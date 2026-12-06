@@ -1,11 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import type { ProviderRuntimeModel } from "../../plugins/provider-runtime-model.types.js";
 import { normalizeAcceptedSessionSpawnResult } from "../accepted-session-spawn.js";
-import { setCompactionSafeguardRuntime } from "../agent-hooks/compaction-safeguard-runtime.js";
-import compactionSafeguardExtension from "../agent-hooks/compaction-safeguard.js";
-import { resolveEffectiveCompactionMode } from "../agent-settings.js";
 import {
   finalizeToolTerminalPresentation,
   peekAdjustedParamsForToolCall,
@@ -17,32 +12,15 @@ import type { ExtensionFactory, SessionManager } from "../sessions/index.js";
 import { isToolResultError } from "../tool-result-error.js";
 import { recordEmbeddedToolReceipt } from "./tool-send-receipts.js";
 
+/** Tool-result bookkeeping; session compaction itself is owned by the session, not an extension. */
 export function buildEmbeddedExtensionFactories(params: {
-  cfg: OpenClawConfig | undefined;
   sessionManager: SessionManager;
-  workspaceDir: string;
-  model: ProviderRuntimeModel | undefined;
   agentId?: string;
   sessionId?: string;
   sessionKey?: string;
   runId?: string;
 }): ExtensionFactory[] {
   const factories: ExtensionFactory[] = [];
-  if (resolveEffectiveCompactionMode(params.cfg) === "safeguard") {
-    const compactionCfg = params.cfg?.agents?.defaults?.compaction;
-    const qualityGuardCfg = compactionCfg?.qualityGuard;
-    setCompactionSafeguardRuntime(params.sessionManager, {
-      identifierPolicy: compactionCfg?.identifierPolicy,
-      qualityGuardEnabled: qualityGuardCfg?.enabled ?? true,
-      qualityGuardMaxRetries: qualityGuardCfg?.maxRetries,
-      model: params.model,
-      recentTurnsPreserve: compactionCfg?.recentTurnsPreserve,
-      workspaceDir: params.workspaceDir,
-      postCompactionSections: compactionCfg?.postCompactionSections,
-      provider: compactionCfg?.provider,
-    });
-    factories.push(compactionSafeguardExtension);
-  }
   const { agentId, sessionKey, runId, sessionManager } = params;
   // Snapshot the prepared session once; tool results must never rediscover
   // mutable session identity after a later turn has started.

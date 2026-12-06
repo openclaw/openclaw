@@ -3,10 +3,9 @@ import { OPENCLAW_AGENT_RUNTIME_ID } from "../../agents/agent-runtime-id.js";
 import { createMissingReplyNotice } from "../../agents/reply-completion.js";
 import {
   createSessionMaintenanceFollowup,
+  prepareSessionMaintenanceRequest,
   scheduleSessionMaintenance,
 } from "../../agents/session-maintenance/run.js";
-import { withSystemEventOwner } from "../../infra/system-event-ownership.js";
-import { enqueueSystemEvent } from "../../infra/system-events.js";
 import { getReplyOperationSessionReader } from "../../sessions/session-controller.state.js";
 import { sessionDeliveryChannel } from "../../utils/delivery-context.read.js";
 import { getCommandOwnerAuthority } from "../command-owner-authority.js";
@@ -24,13 +23,13 @@ import { buildReplyDiagnosticsPayload } from "./agent-runner-result-diagnostics.
 import { prepareReplyAgentPayloads } from "./agent-runner-result-payloads.js";
 import type { FinalizeReplyAgentRunInput } from "./agent-runner-result.types.js";
 import { appendUsageLine } from "./agent-runner-usage-line.js";
-import { enqueueGoalContinuation } from "./goal-continuation.js";
+import { readCreatedGoalContinuationId } from "./goal-continuation-return.js";
+import { enqueueTurnSuccessor } from "./goal-continuation.js";
 import {
   buildRecoverablePendingFinalDeliveryText,
   normalizePendingFinalDeliveryPayloads,
   normalizePendingFinalRecoveryPayloads,
 } from "./pending-final-delivery.js";
-import { readPostCompactionContext } from "./post-compaction-context.js";
 import { warnPrivateMessageToolFinal } from "./private-message-tool-final.js";
 import { enqueueFollowupRun, refreshQueuedFollowupSession } from "./queue.js";
 import { isInternalSourceReplyChannel } from "./source-reply-delivery-mode.js";
@@ -39,7 +38,11 @@ import { resolveStrandedReplyRecovery } from "./stranded-reply-recovery.js";
 export async function finalizeReplyAgentRun(
   context: FinalizeReplyAgentRunInput,
 ): Promise<ReplyPayload | ReplyPayload[] | undefined> {
-  const initialGoalId = context.activeSessionEntry?.goal?.id;
+  const initialGoal = context.activeSessionEntry?.goal;
+  // A completed predecessor must not fence a new goal created by this user turn.
+  const initialGoalId =
+    readCreatedGoalContinuationId(context.runId, context.replyOperation) ??
+    (initialGoal?.status === "complete" ? undefined : initialGoal?.id);
   const { result, accounting: completedAccounting } = await withAgentTurnCompletion(
     {
       agentId: context.followupRun.run.agentId,
@@ -116,7 +119,6 @@ export async function finalizeReplyAgentRun(
 
       if (autoCompactionCount > 0) {
         const previousSessionId = accounting.expectedSession.sessionId;
-        const count = accounting.compactionCount;
         const refreshedSessionEntry =
           sessionKey && activeSessionStore ? activeSessionStore[sessionKey] : undefined;
         if (refreshedSessionEntry) {
@@ -129,27 +131,8 @@ export async function finalizeReplyAgentRun(
           });
         }
 
-        if (sessionKey) {
-          const contextContent = await readPostCompactionContext(followupRun.run.workspaceDir, {
-            cfg,
-            agentId: followupRun.run.agentId,
-          });
-          if (contextContent) {
-            enqueueSystemEvent(
-              contextContent,
-              withSystemEventOwner({ sessionKey }, followupRun.run.agentId),
-            );
-          }
-        }
-
-        if (verboseEnabled) {
-          const suffix = count !== undefined ? ` (count ${count})` : "";
-          prefixNotices.push(
-            setReplyPayloadMetadata(
-              { text: `🧹 Auto-compaction complete${suffix}.` },
-              { hostNotice: true },
-            ),
-          );
+        if (accounting.compactionNotice) {
+          prefixNotices.push(accounting.compactionNotice);
         }
       }
       const trailingPluginStatusPayload = await buildReplyDiagnosticsPayload({
@@ -217,6 +200,7 @@ export async function finalizeReplyAgentRun(
             ? { kind: "none" as const }
             : resolveStrandedReplyRecovery({
                 base: followupRun,
+                replyOperation: current.replyOperation,
                 payloads: finalPayloads,
                 finalText: assistantFinalText,
                 terminalReply: runResult.meta?.terminalReply,
@@ -376,41 +360,39 @@ export async function finalizeReplyAgentRun(
         runtimePolicySessionKey,
       };
       // The descriptor has no foreground authority; delivery settlement gates its new owner.
-      scheduleSessionMaintenance(
-        {
-          prepared: maintenancePrepared,
-          followupRun: createSessionMaintenanceFollowup({
-            run: followupRun.run,
-            sessionEntry: activeSessionEntry,
-            cfg,
-            sessionKey,
-            runtimePolicySessionKey:
-              runtimePolicySessionKey ?? followupRun.run.runtimePolicySessionKey,
-            provider: accounting.providerUsed,
-            model: accounting.modelUsed,
-            auth,
-          }),
-          sessionId: activeSessionEntry.sessionId,
-          lifecycleRevision: activeSessionEntry.lifecycleRevision,
-          lifecycleGeneration: replyOperation.lifecycleGeneration,
-          startedAt: replyOperation.startedAtMs,
-          agentHarnessId: meta.agentMeta.agentHarnessId,
-          compactionRequestBudget: current.execution.compactionRequestBudget,
-        },
-        replyOperation.ownerSettlement.then(
-          () => replyOperation.result?.kind === "completed" && !replyOperation.abortSignal.aborted,
-        ),
-      );
+      const maintenanceRequest = await prepareSessionMaintenanceRequest({
+        prepared: maintenancePrepared,
+        followupRun: createSessionMaintenanceFollowup({
+          run: followupRun.run,
+          sessionEntry: activeSessionEntry,
+          cfg,
+          sessionKey,
+          runtimePolicySessionKey:
+            runtimePolicySessionKey ?? followupRun.run.runtimePolicySessionKey,
+          provider: accounting.providerUsed,
+          model: accounting.modelUsed,
+          auth,
+        }),
+        sessionId: activeSessionEntry.sessionId,
+        lifecycleRevision: activeSessionEntry.lifecycleRevision,
+        lifecycleGeneration: replyOperation.lifecycleGeneration,
+        startedAt: replyOperation.startedAtMs,
+      });
+      if (maintenanceRequest) {
+        scheduleSessionMaintenance(
+          maintenanceRequest,
+          replyOperation.ownerSettlement.then(
+            () =>
+              replyOperation.result?.kind === "completed" && !replyOperation.abortSignal.aborted,
+          ),
+        );
+      }
       return { result: reply, accounting };
     },
   );
-  if (
-    context.sessionKey &&
-    context.storePath &&
-    context.execution.status === "ok" &&
-    completedAccounting.activeSessionEntry?.goal?.status === "active"
-  ) {
-    await enqueueGoalContinuation({
+  if (context.sessionKey && context.storePath && context.execution.status === "ok") {
+    await enqueueTurnSuccessor({
+      goalActive: completedAccounting.activeSessionEntry?.goal?.status === "active",
       base: context.followupRun,
       result: completedAccounting.runResult,
       initialGoalId,

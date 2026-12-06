@@ -8,7 +8,7 @@ import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import { prepareLocalWorkspaceCheckout } from "../gateway/worker-environments/local-workspace-checkout.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { withTempDir } from "../test-utils/temp-dir.js";
-import { AGENT_GIT_SHIM } from "./agent-git-shim.js";
+import { buildAgentGitShimInstallCommand } from "./agent-git-shim-install.js";
 import {
   createSourceCliFixture,
   withSourceCliParent,
@@ -20,6 +20,28 @@ import {
 } from "./openclaw-cli-shim.js";
 
 afterEach(clearGatewayAgentCliShim);
+
+it.skipIf(process.platform === "win32")("binds native Git without a system realpath", () =>
+  withTempDir("agent-git-install-", async (root) => {
+    await fs.symlink("/usr/bin/git", path.join(root, "git"));
+    const install = buildAgentGitShimInstallCommand(path.join(root, "agent"));
+    // Hide realpath from the shell's default utility path as well as PATH.
+    const script = `command() (
+  [ "$2" != realpath ] || exit 127
+  unset -f command
+  command "$@"
+)
+${install}
+PATH=./agent exec git --version`;
+    const result = spawnSync("/bin/sh", ["-c", script], {
+      cwd: root,
+      env: { PATH: root },
+      encoding: "utf8",
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toMatch(/^git version /);
+  }),
+);
 
 async function createGitExecTool(root: string, cwd: string) {
   const fixture = await createSourceCliFixture(root);
@@ -82,7 +104,11 @@ it.skipIf(process.platform === "win32")(
       const tree = git(origin, "rev-parse", "HEAD^{tree}");
       const tool = await createGitExecTool(root, root);
       const shim = path.join(root, "git");
-      await fs.writeFile(shim, AGENT_GIT_SHIM, { mode: 0o755 });
+      const installed = spawnSync("/bin/sh", ["-c", buildAgentGitShimInstallCommand(root)], {
+        env,
+        encoding: "utf8",
+      });
+      expect(installed.status, installed.stderr).toBe(0);
       const packedObjects = (cwd: string) =>
         Number(git(cwd, "count-objects", "-v").match(/in-pack: (\d+)/)?.[1]);
       const pythonCommands: [string, string, ...string[]][] = [
@@ -134,14 +160,16 @@ it.skipIf(process.platform === "win32")(
         const packet = path.join(root, `packet-${index}`);
         let result;
         if (pythonCommands.includes(args)) {
-          const execution = await tool.execute("python-git", {
-            command: `GIT_TRACE_PACKET=${quoteCliArg(packet)} python3 - <<'PY'
+          const execution = await withEnvAsync({ GIT_ALLOW_PROTOCOL: undefined }, () =>
+            tool.execute("python-git", {
+              command: `GIT_TRACE_PACKET=${quoteCliArg(packet)} python3 - <<'PY'
 import subprocess
-subprocess.run(${JSON.stringify(["git", "-c", "protocol.file.allow=always", ...args])}, check=True)
+subprocess.run(${JSON.stringify(["git", "-c", "protocol.allow=never", "-c", "protocol.file.allow=always", ...args])}, check=True)
 PY`,
-            workdir: clone,
-            yieldMs: 120_000,
-          });
+              workdir: clone,
+              yieldMs: 120_000,
+            }),
+          );
           const details = execution.details;
           if (details.status !== "completed" && details.status !== "failed") {
             throw new Error(`Expected a settled Python command, got ${details.status}`);
@@ -271,11 +299,13 @@ it.skipIf(process.platform === "win32")(
       const tool = await createGitExecTool(root, clone);
       const trace = path.join(root, "probe.trace");
       const command = async (args: string[], workdir = clone) => {
-        const result = await tool.execute("git-probe", {
-          command: `GIT_TRACE=${quoteCliArg(trace)} git -c protocol.file.allow=always ${args.map(quoteCliArg).join(" ")}`,
-          workdir,
-          yieldMs: 120_000,
-        });
+        const result = await withEnvAsync({ GIT_ALLOW_PROTOCOL: undefined }, () =>
+          tool.execute("git-probe", {
+            command: `GIT_TRACE=${quoteCliArg(trace)} git -c protocol.allow=never -c protocol.file.allow=always ${args.map(quoteCliArg).join(" ")}`,
+            workdir,
+            yieldMs: 120_000,
+          }),
+        );
         const details = result.details;
         if (details.status !== "completed" && details.status !== "failed") {
           throw new Error(`Expected a settled Git command, got ${details.status}`);
@@ -296,7 +326,7 @@ it.skipIf(process.platform === "win32")(
       }
       expect(await fs.readdir(path.join(clone, ".git/objects/pack"))).toEqual(packs);
       expect(await fs.readFile(trace, "utf8")).not.toContain("fetch origin");
-      expect((await command(["cat-file", "-t", "HEAD"])).aggregated).toBe("commit");
+      expect((await command(["cat-file", "-t", "HEAD"])).aggregated).toBe("commit\n");
       const negative = await command(["merge-base", "--is-ancestor", "HEAD", old]);
       expect(negative.exitCode).toBe(1);
       expect(negative.aggregated).not.toContain("OpenClaw:");
@@ -320,7 +350,7 @@ it.skipIf(process.platform === "win32")(
       expect(
         (await command(["fetch", "origin", missing, "--negotiation-tip=origin/main"])).exitCode,
       ).toBe(0);
-      expect((await command(["cat-file", "-t", missing])).aggregated).toBe("commit");
+      expect((await command(["cat-file", "-t", missing])).aggregated).toBe("commit\n");
       expect(await fs.readFile(path.join(clone, ".git/config"), "utf8")).toBe(config);
       // A fork can contain blobs that the projection's origin cannot hydrate.
       const fork = path.join(root, "fork");
@@ -344,12 +374,13 @@ it.skipIf(process.platform === "win32")(
         signal: new AbortController().signal,
         assertCurrent: () => {},
       });
-      git(
-        projection,
-        "config",
-        `url.${pathToFileURL(origin).href}.insteadOf`,
+      // The projection registers both spellings as promisor remotes.
+      for (const url of [
+        "https://github.com/fixture/base",
         "https://github.com/fixture/base.git",
-      );
+      ]) {
+        git(projection, "config", "--add", `url.${pathToFileURL(origin).href}.insteadOf`, url);
+      }
       for (const content of ["obsolete fork content", "current fork content"]) {
         await fs.writeFile(path.join(fork, "fork.txt"), content);
         git(fork, "add", ".");

@@ -3,12 +3,12 @@ import { buildTerminalAgentRunFailureReplyPayload } from "../../auto-reply/reply
 import { applyModelRuntimeDirective } from "../../auto-reply/reply/directive-handling.model-runtime.js";
 import { resolveSessionAuthProfileOverrideSource } from "../../config/sessions/auth-profile-override-provenance.js";
 import { emitAgentEvent } from "../../infra/agent-events.js";
-import { clearAgentRunTerminalWriteContext } from "../../infra/agent-run-terminal-writes.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import {
   buildAgentHookContextChannelFields,
   buildAgentHookContextIdentityFields,
 } from "../../plugins/hook-agent-context.js";
+import { resolveProviderModelProfilePolicy } from "../../plugins/provider-model-profiles.js";
 import {
   MODEL_SELECTION_LOCKED_MESSAGE,
   ModelSelectionLockedError,
@@ -36,13 +36,13 @@ import {
   hasNewGeneratedMediaTaskForSessionKey,
 } from "../media-generation-activity.js";
 import { findModelInCatalog, prepareModelRunCapabilities } from "../model-catalog-lookup.js";
+import { prepareCandidateModelProfile } from "../model-profile-selection.js";
 import { resolveEffectiveModelFallbacks } from "../model-selection-config.js";
 import {
   resolveConfiguredThinkingDefault,
   resolveThinkingSelection,
 } from "../model-thinking-default.js";
 import { createModelVisibilityPolicy } from "../model-visibility-policy.js";
-import { PreparedModelRuntimeInitialRunAdmissionError } from "../prepared-model-runtime.errors.js";
 import {
   AGENT_RUN_RESTART_ABORT_STOP_REASON,
   createAgentRunRestartAbortError,
@@ -62,8 +62,12 @@ import {
 } from "./attempt-callbacks.js";
 import { persistAgentSession } from "./attempt-execution.shared.js";
 import { createCommandCompactionAccounting } from "./compaction-accounting.js";
-import { createAgentCommandLifecycle } from "./lifecycle.js";
+import { createAgentCommandLifecycle, resolveAgentRunFailureNotice } from "./lifecycle.js";
 import { withCommandThinkingClamp } from "./model-selection.js";
+import {
+  markRunNeverStarted,
+  shouldReportPreStartFailure,
+} from "./run-embedded-attempt-pre-start.js";
 import type { RunEmbeddedAgentAttemptParams } from "./run-embedded-attempt.types.js";
 import { loadAttemptExecutionRuntime, type AgentAttemptResult } from "./runtime-loaders.js";
 import {
@@ -107,6 +111,10 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
     immutableThinkLevel,
     sessionFile,
   } = params.modelSelection;
+  const resolveConfiguredAuthProfileId = (provider: string, model: string) =>
+    provider === defaultProvider && model === defaultModel
+      ? configuredDefaultAuthProfileId
+      : undefined;
   let {
     provider,
     model,
@@ -194,7 +202,6 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
   let fallbackExhausted = false;
   let terminal: EmbeddedAgentRunEntryTerminal;
   let liveSwitchRetries = 0;
-  let candidateAttempts = 0;
   let autoFallbackPrimaryProbeInterruptedByLiveSwitch = false;
   const fastModeStartedAtMs = Date.now();
   const assertTrajectoryCurrent = () => {
@@ -279,6 +286,7 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
           agentDir,
           fallbacksOverride: effectiveFallbacksOverride,
           cyberAccessProgram: sessionEntryForAttempt?.cyberAccessProgram,
+          resolveConfiguredAuthProfileId,
           userLockedAuthProfileId:
             resolveSessionAuthProfileOverrideSource(sessionEntryForAttempt) === "user"
               ? sessionEntryForAttempt?.authProfileOverride
@@ -354,9 +362,7 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
           fallbackTrajectoryRecorder?.recordEvent("model.fallback_step", step);
         },
         runCandidate: async (providerOverride, modelOverride, runOptions) => {
-          candidateAttempts += 1;
-          clearAgentRunTerminalWriteContext(params.preparedRunAdmission.operationalRunInstance);
-          const candidateAccounting = compactionAccounting.beginCandidate(deferredLifecycle.signal);
+          const candidateAccounting = compactionAccounting.beginCandidate();
           maintenanceAuthProfile = undefined;
           attemptMediaTaskIds = getGeneratedMediaTaskIdsForSessionKey(sessionKey, sessionAgentId);
           resetAgentAttemptLifecycle(attemptLifecycleState);
@@ -385,10 +391,6 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
             sessionEntry,
           });
           const fastMode = params.opts.fastMode ?? fastModeState.requestMode;
-          const configuredAuthProfileId =
-            providerOverride === defaultProvider && modelOverride === defaultModel
-              ? configuredDefaultAuthProfileId
-              : undefined;
           const agentHarnessRuntimeOverride = runOptions.agentHarnessRuntimeOverride;
           const candidateRuntime =
             agentHarnessRuntimeOverride ??
@@ -435,7 +437,9 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
                 cfg,
                 catalog: runtimeCatalog,
                 defaultProvider,
-                defaultModel: { provider: defaultProvider, model: defaultModel },
+                ...(defaultModel
+                  ? { defaultModel: { provider: defaultProvider, model: defaultModel } }
+                  : {}),
                 agentId: sessionAgentId,
                 allowManifestNormalization: true,
                 allowPluginNormalization: true,
@@ -443,6 +447,20 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
               }).catalog;
             }
           }
+          const thinkingModel = findModelInCatalog(
+            candidateThinkingCatalog ?? [],
+            providerOverride,
+            modelOverride,
+          );
+          const preparedModelProfile = prepareCandidateModelProfile({
+            provider: providerOverride,
+            modelId: modelOverride,
+            wireModelId: thinkingModel?.id,
+            modelParams: thinkingModel?.params,
+            runtime: candidateRuntime,
+            policy: resolveProviderModelProfilePolicy({ provider: providerOverride }),
+            previous: params.modelSelection.preparedModelProfile,
+          });
           const { requestedLevel, level: candidateThinkLevel } = resolveThinkingSelection({
             cfg,
             agentId: sessionAgentId,
@@ -451,6 +469,7 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
             level: candidateConfiguredThinkLevel,
             catalog: candidateThinkingCatalog,
             agentRuntime: candidateRuntime,
+            preparedModelProfile,
           });
           effectiveTurnThinkLevel = candidateThinkLevel;
           effectiveTurnThinkingCatalog = candidateThinkingCatalog;
@@ -460,11 +479,14 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
               preparedRunAdmission: params.preparedRunAdmission,
               providerOverride,
               modelOverride,
+              preparedModelProfile,
               ...prepareModelRunCapabilities(
                 [candidateThinkingCatalog, params.prepared.configuredThinkingCatalog],
                 [providerOverride, modelOverride, candidateRuntime],
               ),
-              configuredAuthProfileId: runOptions.authProfileId ?? configuredAuthProfileId,
+              configuredAuthProfileId:
+                runOptions.authProfileId ??
+                resolveConfiguredAuthProfileId(providerOverride, modelOverride),
               modelFallbacksOverride: runOptions.modelFallbacksOverride,
               originalProvider: provider,
               cfg,
@@ -479,7 +501,10 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
               body,
               transcriptBody,
               preserveCliSessionBinding: params.preserveUserFacingSessionModelState,
-              resolvedThinkLevel: candidateThinkLevel,
+              resolvedThinkLevel:
+                changedCandidate && !thinkingModel && candidateRuntime === "openclaw"
+                  ? (candidateConfiguredThinkLevel ?? candidateThinkLevel)
+                  : candidateThinkLevel,
               thinkingExplicit: candidateConfiguredThinkLevel !== undefined,
               fastMode,
               fastModeStartedAtMs,
@@ -517,7 +542,6 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
                 userTurnTranscriptRecorder.isBlocked(),
               userTurnTranscriptRecorder,
               onCompactionAccounting: candidateAccounting.observe,
-              onCompactionRequestBudget: candidateAccounting.observeRequestBudget,
               onSuccessfulAuthProfile: (selection) => {
                 // Absence is a valid ambient-auth result; only an uncalled observer is unknown.
                 maintenanceAuthProfile = selection;
@@ -529,6 +553,7 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
               onAgentEvent: attemptLifecycleCallbacks.onAgentEvent,
               onAttemptStart: attemptLifecycleCallbacks.onAttemptStart,
               onAttemptTerminalReplaced: attemptLifecycleCallbacks.onAttemptTerminalReplaced,
+              emitLifecycleStart: () => lifecycle.emitStart(),
               deferTerminalLifecycle: true,
               deferredLifecycle,
             });
@@ -565,18 +590,14 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
       break;
     } catch (caught) {
       let err = caught;
-      if (
-        err instanceof PreparedModelRuntimeInitialRunAdmissionError &&
-        candidateAttempts === 1 &&
-        params.opts.deliver === true &&
-        !params.suppressVisibleSessionEffects
-      ) {
+      if (!executionStarted && shouldReportPreStartFailure(params, err)) {
+        const message = err instanceof Error ? err.message : "Agent run failed";
         try {
           assertTrajectoryCurrent();
           deferredLifecycle.signal.throwIfAborted();
           // Keep the execution failed, but give normal finalization custody of its
           // visible failure notice and receipt before the recovery claim is retired.
-          attemptLifecycleState.lifecycleError = err.message;
+          attemptLifecycleState.lifecycleError = message;
           result = {
             payloads: [
               buildTerminalAgentRunFailureReplyPayload({
@@ -594,7 +615,7 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
             result,
             outcome: buildAgentRunTerminalOutcomeFromLifecycleEvent({
               phase: "error",
-              data: { ...result.meta, error: err.message },
+              data: { ...result.meta, error: message },
             }),
             behavior: {
               kind: "command-rpc",
@@ -664,16 +685,16 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
         );
         continue;
       }
-      const errorLifecycleFields = resolveAgentRunErrorLifecycleFields(
-        err,
-        params.opts.abortSignal,
-      );
       lifecycle.emitBasicError(err instanceof Error ? err : new Error("Agent run failed"), {
-        ...errorLifecycleFields,
+        ...resolveAgentRunErrorLifecycleFields(err, params.opts.abortSignal),
         ...(!executionStarted ? { executionStarted: false, providerStarted: false } : {}),
+        ...resolveAgentRunFailureNotice(err, cfg),
       });
       await fallbackTrajectoryRecorder?.flush();
       await deferredLifecycle.complete();
+      if (!executionStarted) {
+        markRunNeverStarted(err, params.opts.abortSignal);
+      }
       throw err;
     }
   }
@@ -692,7 +713,6 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
     effectiveTurnThinkingCatalog,
     maintenanceAuthProfile,
     compactionAccounting: compactionAccounting.fact,
-    compactionRequestBudget: compactionAccounting.requestBudget,
     internalSessionTarget,
     attemptExecutionRuntime,
     messageChannel,

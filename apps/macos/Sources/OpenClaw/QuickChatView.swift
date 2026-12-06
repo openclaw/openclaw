@@ -162,6 +162,7 @@ struct QuickChatView: View {
         ZStack(alignment: .topLeading) {
             if self.model.text.isEmpty {
                 Text(verbatim: self.model.messagePlaceholder)
+                    .lineLimit(1)
                     .font(.system(size: 16))
                     .foregroundStyle(.secondary)
                     .padding(.leading, 2)
@@ -366,6 +367,7 @@ struct QuickChatView: View {
             fastModeIsInherited: self.model.speed.override == nil,
             showsFastMode: self.model.speed.showsControls,
             supportsFastMode: self.model.speed.supportsFastMode,
+            keepsSessionDefaultVisible: true,
             isEnabled: self.model.canUseModelControls && !self.model.isUpdatingModel,
             onSelectThinkingLevel: self.model.selectThinkingLevel,
             onSelectFastMode: { self.model.selectSpeed($0.map { $0 ? .on : .off }) })

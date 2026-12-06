@@ -1,5 +1,5 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { createHash, X509Certificate } from "node:crypto";
+import { createHash, randomBytes, X509Certificate } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs";
 import http from "node:http";
@@ -20,6 +20,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import * as processRunner from "./crabbox-process.js";
 import { crabboxState } from "./crabbox-state.test-support.js";
 import {
+  createCrabboxInspectedEnrollmentSetup,
   createCrabboxNodeEnrollmentSetup,
   createCrabboxNodeRuntimeSetup,
   type CrabboxWorkerNodeEnrollment,
@@ -35,6 +36,7 @@ import {
   expectResumePublicationFailures,
   readLaunch,
   runtimeManifestSha256,
+  runtimeDeltaFixtureResponse,
   type DesktopFixture,
 } from "./crabbox-worker-node-enrollment.test-support.js";
 import {
@@ -87,6 +89,68 @@ const desktopEnvironment = (runtimeDir = "/run/fixture") => ({
 const packageFixture = (build: string, postinstall = "") =>
   createNodePackageFixture((prefix) => tempDirs.make(prefix), build, receipts, postinstall);
 
+it
+  .skipIf(process.platform === "win32")
+  .each(["complete", "missing", "mismatched", "failed", "malformed", "enrollment-failed"] as const)(
+  "gates remote enrollment on the exact completion verdict (%s)",
+  (outcome) => {
+    const baseCommit = "b".repeat(40);
+    const completion = JSON.stringify({ baseCommit, workspaceDir: "/synthetic/workspace" });
+    const inspected =
+      outcome === "missing"
+        ? "null"
+        : outcome === "mismatched"
+          ? JSON.stringify({ baseCommit: "c".repeat(40) })
+          : outcome === "malformed"
+            ? "invalid-json"
+            : completion;
+    const command = createCrabboxInspectedEnrollmentSetup({
+      baseCommit,
+      inspection: `set -eu
+[ -z "\${CRABBOX_WORKER_SETUP_CODE:-}" ]
+[ -z "\${CRABBOX_WORKER_BOOTSTRAP_TOKEN:-}" ]
+printf '%s' '${inspected}'
+${outcome === "failed" ? "exit 23" : ""}`,
+      enrollment: {
+        command: `set -eu
+[ "$CRABBOX_WORKER_SETUP_CODE" = synthetic-setup ]
+[ "$CRABBOX_WORKER_BOOTSTRAP_TOKEN" = synthetic-token ]
+printf 'enrollment-started\\n'
+${outcome === "enrollment-failed" ? "exit 24" : ""}`,
+        forwardedEnv: {
+          CRABBOX_WORKER_SETUP_CODE: "synthetic-setup",
+          CRABBOX_WORKER_BOOTSTRAP_TOKEN: "synthetic-token",
+        },
+      },
+    });
+    const result = spawnSync("/bin/sh", ["-s"], {
+      input: command,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        HOME: tempDirs.make("crabbox-inspected-enrollment-"),
+        CRABBOX_WORKER_SETUP_CODE: "synthetic-setup",
+        CRABBOX_WORKER_BOOTSTRAP_TOKEN: "synthetic-token",
+      },
+    });
+    const launched = outcome === "complete" || outcome === "enrollment-failed";
+    expect(result.error).toBeUndefined();
+    expect(result.stderr.includes("enrollment-started")).toBe(launched);
+    expect(result.stdout).toBe(
+      launched ? completion : outcome === "failed" || outcome === "malformed" ? "" : "null",
+    );
+    expect(result.status).toBe(
+      outcome === "failed"
+        ? 23
+        : outcome === "malformed"
+          ? 1
+          : outcome === "enrollment-failed"
+            ? 24
+            : 0,
+    );
+  },
+);
+
 function testHome() {
   const home = fs.realpathSync(tempDirs.make("crabbox-bootstrap-home-"));
   const stateDir = path.join(home, ".openclaw", "cloud-workers", leaseId);
@@ -119,6 +183,7 @@ async function serveArtifact(
     resetBeforeTls?: boolean;
     statusCodes?: number[];
     hold?: Promise<void>;
+    corruptDelta?: boolean;
   } = {},
 ) {
   const tls =
@@ -126,6 +191,7 @@ async function serveArtifact(
       ? { cert: PROXY_FIXTURE_CERTIFICATE, key: PROXY_FIXTURE_KEY }
       : undefined;
   const authorizations: Array<string | undefined> = [];
+  const selectedPaths: string[][] = [];
   const requested = Promise.withResolvers<void>();
   const closed = Promise.withResolvers<void>();
   const handle: http.RequestListener = (request, response) => {
@@ -146,6 +212,25 @@ async function serveArtifact(
     if (options.redirect) {
       response.writeHead(302, { location: "https://untrusted.example.test/artifact" });
       response.end();
+      return;
+    }
+    if (request.headers["x-openclaw-artifact"]) {
+      void runtimeDeltaFixtureResponse(
+        archive,
+        request,
+        (paths) => selectedPaths.push(paths),
+        options.corruptDelta,
+      )
+        .then((body) => {
+          response.writeHead(200, {
+            "content-length": body.length,
+            "x-openclaw-content-sha256": createHash("sha256").update(body).digest("hex"),
+          });
+          response.end(body);
+        })
+        .catch((error: unknown) =>
+          response.destroy(error instanceof Error ? error : new Error(String(error))),
+        );
       return;
     }
     response.writeHead(200, { "content-length": archive.length });
@@ -188,7 +273,13 @@ async function serveArtifact(
     bytes: archive.length,
     ...(tls ? { tlsFingerprint: new X509Certificate(tls.cert).fingerprint256 } : {}),
   });
-  return { nodeBootstrap, authorizations, requested: requested.promise, closed: closed.promise };
+  return {
+    nodeBootstrap,
+    authorizations,
+    selectedPaths,
+    requested: requested.promise,
+    closed: closed.promise,
+  };
 }
 
 const servePackage = async (
@@ -212,6 +303,8 @@ async function enroll(
     timeoutMs?: number;
     signal?: AbortSignal;
     trustBin?: string;
+    retainedRuntimeDigests?: string[];
+    disk?: { now: number; availableBlocks: number };
     target?: CrabboxOperatingSystem;
   },
 ) {
@@ -259,6 +352,7 @@ echo 123
         nodeBootstrap,
         workerBundle: workerBundle!,
         target: options?.target,
+        retainedRuntimeDigests: options?.retainedRuntimeDigests,
       })
     : createCrabboxNodeEnrollmentSetup({
         leaseId,
@@ -282,6 +376,12 @@ echo 123
   fs.writeFileSync(
     hooks,
     `require("node:timers/promises").setTimeout = async () => {};
+${
+  options?.disk
+    ? `Date.now = () => ${options.disk.now};
+require("node:fs").statfsSync = () => ({ bavail: ${options.disk.availableBlocks}, bsize: 4096 });`
+    : ""
+}
 const childProcess = require("node:child_process");
 const spawnSync = childProcess.spawnSync;
 // The desktop OS fixture must precede even a system-wide Node directory (such as /usr/bin).
@@ -455,6 +555,148 @@ exit ${testCase.status}`,
     }
   });
 
+  it("reports why tar rejected a downloaded bundle", async () => {
+    const { nodeBootstrap } = await serveArtifact(Buffer.from("not a compressed archive"));
+    const result = await enroll(testHome().home, { ...nodeBootstrap, install: "bundle" });
+    expectFailure(result, /not in gzip format|unrecognized archive format/i);
+  });
+
+  it.for(["unchanged", "damaged", "symlink", "metadata-fifo", "tampered-download"] as const)(
+    "tops up a retained runtime by verified content (%s)",
+    async (condition, { signal }) => {
+      const payload = randomBytes(128 * 1024);
+      const prepare = async (build: string) => {
+        const bytes = await createNodePackageFixture(
+          (prefix) => tempDirs.make(prefix),
+          build,
+          receipts,
+          "",
+          "bundle",
+          { "payload.bin": payload },
+        );
+        const served = await serveArtifact(bytes, {
+          corruptDelta: condition === "tampered-download" && build === "after",
+        });
+        return {
+          ...served,
+          bootstrap: {
+            ...served.nodeBootstrap,
+            install: "bundle" as const,
+            buildId: "fixture-runtime-build",
+            manifestSha256: await runtimeManifestSha256(bytes),
+          },
+        };
+      };
+      const before = await prepare("before");
+      const after = await prepare("after");
+      const worker = await serveArtifact(Buffer.from("verified-worker-archive"));
+      const { home } = testHome();
+      const install = (bootstrap: typeof before.bootstrap) =>
+        enroll(home, bootstrap, undefined, true, workerBundleFor(worker.nodeBootstrap), { signal });
+      const seed = await install(before.bootstrap);
+      expect(seed.code, seed.output).toBe(0);
+      const retained = path.join(runtimePackage(home, before.bootstrap.sha256), "payload.bin");
+      if (condition === "damaged") {
+        fs.writeFileSync(retained, Buffer.alloc(payload.length, 1));
+      }
+      if (condition === "symlink") {
+        fs.unlinkSync(retained);
+        const outside = path.join(home, "outside.bin");
+        fs.writeFileSync(outside, payload);
+        fs.symlinkSync(outside, retained);
+      }
+      if (condition === "metadata-fifo") {
+        const metadata = path.join(
+          runtimePackage(home, before.bootstrap.sha256),
+          "node-runtime.json",
+        );
+        fs.unlinkSync(metadata);
+        execFileSync("mkfifo", [metadata]);
+      }
+      const result =
+        condition === "unchanged"
+          ? await enroll(home, after.bootstrap, undefined, false, undefined, { signal })
+          : await install(after.bootstrap);
+      if (condition === "tampered-download") {
+        expectFailure(result, "assembled runtime failed integrity verification");
+        expectAbsent(runtimePackage(home, after.bootstrap.sha256));
+        return;
+      }
+      expect(result.code, result.output).toBe(0);
+      if (condition === "unchanged") {
+        expect(
+          await readLaunch(
+            path.join(home, ".openclaw", "cloud-workers", leaseId),
+            receipts,
+            signal,
+          ),
+        ).toMatchObject({ build: "after" });
+      }
+      expect(result.output).toContain("runtime-file-reuse");
+      expect(after.authorizations).toHaveLength(2);
+      expect(after.selectedPaths.flat().includes("package/payload.bin")).toBe(
+        condition === "damaged" || condition === "symlink",
+      );
+      expect(
+        fs.readFileSync(path.join(runtimePackage(home, after.bootstrap.sha256), "payload.bin")),
+      ).toEqual(payload);
+      expect(worker.authorizations).toHaveLength(1);
+    },
+  );
+
+  it("keeps npm ci locked after assembling the pinned payload from a retained runtime", async () => {
+    const prepare = async (build: string) => {
+      const bytes = await packageFixture(build);
+      const served = await serveArtifact(bytes);
+      return {
+        bootstrap: {
+          ...served.nodeBootstrap,
+          buildId: "fixture-runtime-build",
+          manifestSha256: await runtimeManifestSha256(bytes),
+        },
+        integrity: "sha512-" + createHash("sha512").update(bytes).digest("base64"),
+      };
+    };
+    const before = await prepare("npm-before");
+    const after = await prepare("npm-after");
+    const lock = await serveArtifact(
+      Buffer.from(
+        JSON.stringify({
+          lockfileVersion: 3,
+          packages: {
+            "": { dependencies: { openclaw: "file:../node-runtime.tgz" } },
+            "node_modules/openclaw": {
+              name: "openclaw",
+              version: "2026.8.1",
+              resolved: "file:../node-runtime.tgz",
+              integrity: after.integrity,
+              hasInstallScript: true,
+            },
+          },
+        }),
+      ),
+    );
+    const worker = await serveArtifact(Buffer.from("worker archive"));
+    const { home } = testHome();
+    await expectSetupPhases(
+      enroll(home, before.bootstrap, undefined, true, workerBundleFor(worker.nodeBootstrap)),
+    );
+    const result = await enroll(
+      home,
+      { ...after.bootstrap, installLock: lock.nodeBootstrap },
+      undefined,
+      true,
+      workerBundleFor(worker.nodeBootstrap),
+    );
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain("runtime-file-reuse");
+    expect(result.output).not.toContain("npm ci rejected lock");
+    expect(readText(home, "npm-calls")).toBe("install\nci\n");
+    expect(readJson(runtimePackage(home, after.bootstrap.sha256), "installed.json")).toMatchObject({
+      scriptsRan: true,
+    });
+  });
+
   it("installs and reuses a bundle beside a retained npm runtime without rerunning npm", async () => {
     const bytes = await createNodePackageFixture(
       (prefix) => tempDirs.make(prefix),
@@ -504,8 +746,8 @@ exit ${testCase.status}`,
       readText(runtimePackage(home, bootstrap.sha256), "node_modules/runtime-fixture/index.js"),
     ).toContain("2026.8.1");
     await expectSetupPhases(prepare(), identity);
-    expect(served.authorizations).toHaveLength(1);
-    expect(worker.authorizations).toHaveLength(2);
+    expect(served.authorizations).toHaveLength(2);
+    expect(worker.authorizations).toHaveLength(1);
     const failed = await enroll(
       home,
       { ...bootstrap, manifestSha256: "0".repeat(64) },
@@ -520,6 +762,84 @@ exit ${testCase.status}`,
     );
     expectAbsent(stateDir);
   });
+
+  it.skipIf(process.platform !== "linux")(
+    "reclaims an old bundle before download only under pressure, leaving recent and rollback installs usable",
+    async () => {
+      const { home } = testHome();
+      const worker = await serveArtifact(Buffer.from("worker archive"));
+      const bundle = workerBundleFor(worker.nodeBootstrap);
+      const prepare = async (label: string) => {
+        const bytes = await createNodePackageFixture(
+          (prefix) => tempDirs.make(prefix),
+          label,
+          receipts,
+          "",
+          "bundle",
+        );
+        const artifact = await serveArtifact(bytes);
+        const bootstrap = {
+          ...artifact.nodeBootstrap,
+          install: "bundle" as const,
+          buildId: "fixture-runtime-build",
+          manifestSha256: await runtimeManifestSha256(bytes),
+        };
+        const prepared = await enroll(home, bootstrap, undefined, true, bundle);
+        expect(prepared.code, prepared.output).toBe(0);
+        return bootstrap.sha256;
+      };
+      const [old, young, rollback] = [
+        await prepare("old"),
+        await prepare("young"),
+        await prepare("rollback"),
+      ];
+      const root = runtimeRoot(home);
+      const day = 86_400_000;
+      const now = Date.now() + 31 * day;
+      const recent = new Date(now - 29 * day);
+      fs.utimesSync(path.join(root, young), recent, recent);
+      fs.writeFileSync(
+        path.join(root, ".prefetch"),
+        [path.join(root, rollback), path.dirname(process.execPath), ""].join("\n"),
+      );
+      const foreign = path.join(root, "9".repeat(64), "notes");
+      fs.mkdirSync(path.dirname(foreign));
+      fs.writeFileSync(foreign, "keep");
+      for (const pressure of [false, true]) {
+        const hold = Promise.withResolvers<void>();
+        const incoming = await serveArtifact(Buffer.from("invalid archive"), {
+          hold: hold.promise,
+        });
+        const setup = enroll(
+          home,
+          { ...incoming.nodeBootstrap, install: "bundle" },
+          undefined,
+          true,
+          bundle,
+          {
+            retainedRuntimeDigests: [rollback],
+            disk: { now, availableBlocks: pressure ? 1 : 1000000 },
+          },
+        );
+        try {
+          await incoming.requested;
+          expect(fs.existsSync(path.join(root, old))).toBe(!pressure);
+          expect(fs.existsSync(path.join(root, young))).toBe(true);
+          expect(readText(foreign)).toBe("keep");
+        } finally {
+          hold.resolve();
+          expectFailure(await setup, /archive extraction failed/);
+        }
+      }
+      expect(
+        execFileSync(
+          process.execPath,
+          [path.join(runtimePackage(home, rollback), "openclaw.mjs"), "--version"],
+          { encoding: "utf8" },
+        ).trim(),
+      ).toBe("OpenClaw 2026.8.1");
+    },
+  );
 
   it.each(["present", "absent", "rejected", "download failure"])(
     "installs a prepared runtime with a %s project lock and keeps fallback available",

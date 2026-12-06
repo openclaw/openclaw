@@ -19,6 +19,7 @@ import { SESSION_FACE_PREFERENCE_PARAM } from "../lib/sessions/route-navigation.
 import { createSessionCapabilityHarness } from "../lib/sessions/session-capability.test-support.ts";
 import { showToast } from "../lib/toast.ts";
 import { setupSidebarTest } from "../test-helpers/app-sidebar-setup.ts";
+import { createApplicationGateway } from "../test-helpers/application-context-fixtures.ts";
 import { createTestGatewayClient } from "../test-helpers/gateway-client.ts";
 import { afterModalHidden, installDialogPolyfill } from "../test-helpers/modal-dialog.ts";
 import { createStorageMock } from "../test-helpers/storage.ts";
@@ -52,7 +53,7 @@ import {
   readLazyShellAction,
   SHELL_APPROVALS_OPEN_EVENT,
 } from "./lazy-shell-action.ts";
-import { shouldMergeChatChrome } from "./mobile-nav-layout.ts";
+import { mobileNavLayoutMediaQuery, shouldMergeChatChrome } from "./mobile-nav-layout.ts";
 import { resolveOnboardingMode } from "./onboarding-mode.ts";
 import { resetServerUiPrefsSync } from "./server-prefs.ts";
 import { loadSettings } from "./settings.ts";
@@ -632,7 +633,12 @@ describe("OpenClaw shell keyboard shortcuts", () => {
 
   it("closes an open navigation drawer before moving its sidebar into desktop layout", async () => {
     await import("../components/app-sidebar.tsx");
-    vi.stubGlobal("matchMedia", () => Object.assign(new EventTarget(), { matches: false }));
+    const drawerMedia = Object.assign(new EventTarget(), { matches: true });
+    const otherMedia = Object.assign(new EventTarget(), { matches: false });
+    const drawerQuery = mobileNavLayoutMediaQuery();
+    vi.stubGlobal("matchMedia", (query: string) =>
+      query === drawerQuery ? drawerMedia : otherMedia,
+    );
     const runtime = bootstrapApplication();
     const shell = createShellOwner();
     shell.runtime = runtime;
@@ -651,7 +657,8 @@ describe("OpenClaw shell keyboard shortcuts", () => {
 
     try {
       connectShellEvents(shell);
-      window.dispatchEvent(new Event("resize"));
+      drawerMedia.matches = false;
+      drawerMedia.dispatchEvent(new Event("change"));
 
       expect(closeNavDrawer).toHaveBeenCalledExactlyOnceWith({ restoreFocus: false });
       expect(dismissTransientMenus).toHaveBeenCalledOnce();
@@ -682,13 +689,13 @@ describe("OpenClaw shell keyboard shortcuts", () => {
   });
 
   it("handles merged header drawer and palette requests", () => {
-    vi.stubGlobal(
-      "matchMedia",
-      vi.fn(() => ({ matches: true })),
-    );
+    const media = Object.assign(new EventTarget(), { matches: true });
+    vi.stubGlobal("matchMedia", () => media);
     const openPalette = vi.fn();
     const trigger = document.createElement("button");
+    const { gateway } = createApplicationGateway();
     const shell = testShell({
+      gateway,
       navigation: { snapshot: { navCollapsed: false }, update: vi.fn() },
     });
     shell.routeState = { routeId: "chat" };
@@ -930,6 +937,14 @@ describe("OpenClaw shell keyboard shortcuts", () => {
       selectedId: "main",
     });
     const shell = testShell(harness.context);
+
+    shell.handleGatewayEvent({
+      event: "config.changed",
+      payload: { changedPaths: ["browser.profiles.temporary", "meta.lastTouchedVersion"] },
+    });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(harness.refreshConfig).toHaveBeenCalledOnce();
+    expect(harness.refreshList).not.toHaveBeenCalled();
 
     shell.handleGatewayEvent({ event: "config.changed", payload: {} });
     shell.handleGatewayEvent({ event: "config.changed", payload: {} });

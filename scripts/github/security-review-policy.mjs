@@ -4,7 +4,7 @@ import { parseDocument } from "yaml";
 
 const policyPath = new URL("../../.github/security-review-policy.yml", import.meta.url);
 /** @type {{
- *   rolloutPullRequest: number | undefined,
+ *   isReleaseManifest: (filename: string) => boolean,
  *   isDependencyManifest: (filename: string) => boolean,
  *   isPackageLockfile: (filename: string) => boolean,
  *   isDependencyFile: (filename: string) => boolean,
@@ -75,16 +75,7 @@ export function loadSecurityReviewPolicy() {
     "exclude",
     "categories",
     "dependencies",
-    "rollout",
   ]);
-  let rolloutPullRequest;
-  if (policy.rollout !== undefined) {
-    const rollout = mapping(policy.rollout, "rollout", ["pull-request"]);
-    if (!Number.isSafeInteger(rollout["pull-request"]) || rollout["pull-request"] <= 0) {
-      invalid("rollout.pull-request must be a positive safe integer");
-    }
-    rolloutPullRequest = rollout["pull-request"];
-  }
   const excluded = Object.entries(mapping(policy.exclude, "exclude")).map(([name, value]) => {
     const rule = mapping(value, `exclude.${name}`, ["paths", "case-insensitive"]);
     if (rule["case-insensitive"] !== undefined && typeof rule["case-insensitive"] !== "boolean") {
@@ -106,6 +97,7 @@ export function loadSecurityReviewPolicy() {
   }
   const dependencies = mapping(policy.dependencies, "dependencies", [
     "manifests",
+    "release-manifests",
     "lockfiles",
     "other",
   ]);
@@ -113,8 +105,8 @@ export function loadSecurityReviewPolicy() {
   const isPackageLockfile = paths(dependencies.lockfiles, "dependencies.lockfiles");
   const isOtherDependencyFile = paths(dependencies.other, "dependencies.other");
   cachedPolicy = {
-    rolloutPullRequest,
     isDependencyManifest,
+    isReleaseManifest: paths(dependencies["release-manifests"], "dependencies.release-manifests"),
     isPackageLockfile,
     isDependencyFile: (filename) => isPackageLockfile(filename) || isOtherDependencyFile(filename),
     collectSecuritySensitiveChanges(files) {

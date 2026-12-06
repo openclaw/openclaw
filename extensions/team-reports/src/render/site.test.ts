@@ -89,10 +89,20 @@ function sessions(login: string, label: string): PersonWorkSessions {
 describe("Team Reports site behavior", () => {
   it("shows a dateline only with multiple stored days and keeps the whole retained range", () => {
     excludes(home({ day: [day("2026-09-07")] }), 'aria-label="Activity dateline"');
-    const days = Array.from({ length: 400 }, (_, index) =>
-      day(new Date(Date.parse("2026-09-07T00:00:00Z") - index * DAY_MS).toISOString().slice(0, 10)),
-    );
+    let keyReads = 0;
+    const days = Array.from({ length: 400 }, (_, index) => {
+      const key = new Date(NOW_MS - index * DAY_MS).toISOString().slice(0, 10);
+      return {
+        ...day(key),
+        get key() {
+          keyReads++;
+          return key;
+        },
+      };
+    });
     const html = home({ day: days });
+    // Allow the overview's sorting, labels and links, but not a history scan for every row.
+    expect(keyReads).toBeLessThan(days.length * 32);
     contains(html, 'aria-label="Activity dateline"', "400 report days");
     contains(html, 'href="/reports/day/2026-09-07/"', days.at(-1)!.key);
   });

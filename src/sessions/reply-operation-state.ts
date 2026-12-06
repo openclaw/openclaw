@@ -1,3 +1,19 @@
+import {
+  visibleMessageText,
+  type ProgressPost,
+} from "../agents/embedded-agent-helpers/messaging-dedupe.js";
+
+/** A steer retires this input's posts, including references already captured by a runtime. */
+export function startReplyInput(previous?: { progress: ProgressPost[] }): {
+  delivered: boolean;
+  progress: ProgressPost[];
+} {
+  for (const post of previous?.progress.splice(0) ?? []) {
+    Object.assign(post, visibleMessageText(""));
+  }
+  return { delivered: false, progress: [] };
+}
+
 /** Synchronous turn lifecycle state; attempts, authority and settlement belong to its operation. */
 export type ReplyOperationActivePhase =
   | "queued"
@@ -60,6 +76,13 @@ export type ReplyOperationEffect =
   | "maintenance-ready"
   | "lane-wait"
   | "lane-ready";
+
+export const replyOperationWaitReasons = {
+  "maintenance-wait": "deferred_maintenance:waiting",
+  "maintenance-ready": "deferred_maintenance:wait_ended",
+  "lane-wait": "global_lane:waiting",
+  "lane-ready": "global_lane:wait_ended",
+} as const satisfies Record<Exclude<ReplyOperationEffect, "activity">, string>;
 
 export function initialReplyOperationState(): ReplyOperationState {
   return {

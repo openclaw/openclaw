@@ -3,9 +3,14 @@ import {
   resolveThinkingSelectionForModel,
   type ThinkingCatalogResolver,
 } from "../auto-reply/thinking.js";
-import { normalizeThinkLevel, type ThinkLevel } from "../auto-reply/thinking.shared.js";
+import {
+  normalizeThinkLevel,
+  type ThinkLevel,
+  type ThinkingCatalogEntry,
+} from "../auto-reply/thinking.shared.js";
 import { MODEL_APIS } from "../config/model-config-vocabulary.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { mergeProfileDefaultOrigin } from "../plugins/provider-manifest-defaults.js";
 import type { ProviderThinkingPolicySource } from "../plugins/provider-thinking.types.js";
 import { resolveAgentEntry } from "./agent-scope-config.js";
 import { createBundledStaticCatalogModelResolver } from "./embedded-agent-runner/model.static-catalog.js";
@@ -13,15 +18,19 @@ import { mergeConfiguredThinkingLevelMap } from "./model-catalog-metadata.js";
 import type { ModelCatalogEntry } from "./model-catalog.types.js";
 import { withoutOverriddenThinkingProfile } from "./model-compat-catalog.js";
 import { resolveModelExtraParamSources } from "./model-extra-params.js";
+import type { PreparedCandidateModelProfile } from "./model-profile.types.js";
 import { buildConfiguredModelCatalog } from "./model-selection-shared.js";
 
 type ThinkingDefaultParams = {
   cfg: OpenClawConfig;
   provider: string;
   model: string;
-  catalog?: ModelCatalogEntry[];
+  catalog?: ThinkingCatalogEntry[];
   agentRuntime?: string | null;
+  preparedModelProfile?: PreparedCandidateModelProfile;
   agentId?: string;
+  /** Resolve what the agent inherits: skip only its own thinkingDefault. */
+  withoutAgentThinkingDefault?: boolean;
   providerPolicySource?: ProviderThinkingPolicySource;
   catalogResolver?: ThinkingCatalogResolver;
 };
@@ -56,7 +65,11 @@ export function buildThinkingCatalog(params: {
     return configured.with(index, {
       ...listed,
       thinkingLevelMap: mergeConfiguredThinkingLevelMap(row, listed),
-      compat: { ...withoutOverriddenThinkingProfile(row.compat, listed.compat), ...listed.compat },
+      compat: mergeProfileDefaultOrigin(
+        { ...withoutOverriddenThinkingProfile(row.compat, listed.compat), ...listed.compat },
+        row.compat,
+        listed.compat,
+      ),
     });
   }
   const entry: ModelCatalogEntry = {
@@ -77,10 +90,12 @@ export function resolveConfiguredThinkingDefaultCore(params: {
   provider: string;
   model: string;
   agentId?: string;
+  withoutAgentThinkingDefault?: boolean;
 }): ThinkLevel | undefined {
-  const agentThinking = params.agentId
-    ? resolveAgentEntry(params.cfg, params.agentId)?.thinkingDefault
-    : undefined;
+  const agentThinking =
+    params.agentId && !params.withoutAgentThinkingDefault
+      ? resolveAgentEntry(params.cfg, params.agentId)?.thinkingDefault
+      : undefined;
   if (agentThinking) {
     return agentThinking;
   }

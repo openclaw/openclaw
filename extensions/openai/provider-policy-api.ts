@@ -692,3 +692,8 @@ export function resolveThinkingProfile(params: ProviderDefaultThinkingPolicyCont
 }
 
 export { resolveNativeWebSearch } from "./native-web-search-policy.js";
+
+export {
+  resolveModelProfileClasses,
+  prepareModelProfileExtraParams,
+} from "./model-profile-policy.js";

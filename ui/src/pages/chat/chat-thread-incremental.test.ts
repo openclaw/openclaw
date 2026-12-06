@@ -1,12 +1,11 @@
 // @vitest-environment node
+
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { normalizeMessage } from "../../lib/chat/message-normalizer.ts";
 import { extractToolCardsCached } from "../../lib/chat/tool-cards.ts";
-import * as displayText from "../../lib/strip-thinking-tags.ts";
 import * as chatThreadBuild from "./chat-thread-build.ts";
 import { buildChatItems, type BuildChatItemsProps } from "./chat-thread-build.ts";
 import * as duplicatePreparation from "./chat-thread-duplicates.ts";
-import * as threadItems from "./chat-thread-items.ts";
 import { createPrependCorpus } from "./chat-thread-prepend-corpus.test-support.ts";
 import { createProps } from "./chat-thread.test-support.ts";
 import {
@@ -14,6 +13,7 @@ import {
   getChatItemsGeneration,
   resetChatThreadState,
 } from "./chat-thread.ts";
+import { compileTranscriptSearch } from "./chat-transcript-query.ts";
 
 function deepFreeze(value: unknown): void {
   if (value && typeof value === "object" && !Object.isFrozen(value)) {
@@ -167,8 +167,12 @@ it.each([
   {},
   { runWorking: true },
   { subagentWait: { runId: "child", startedAt: 1 } },
-  { runWorking: true, searchOpen: true, searchQuery: "unmatched" },
-  { subagentWait: { runId: "child", startedAt: 1 }, searchOpen: true, searchQuery: "unmatched" },
+  { runWorking: true, searchOpen: true, searchQuery: compileTranscriptSearch("unmatched") },
+  {
+    subagentWait: { runId: "child", startedAt: 1 },
+    searchOpen: true,
+    searchQuery: compileTranscriptSearch("unmatched"),
+  },
 ])("does not rebuild populated history when background loading changes for %j", (progress) => {
   resetChatThreadState();
   try {
@@ -226,51 +230,6 @@ it.each([
 });
 
 describe("incremental history build equivalence", () => {
-  it("searches each source once per query across canvas lookahead and visible rows", () => {
-    const messages = [
-      message("request", "user", 1, "Request"),
-      message("match", "assistant", 2, "Needle answer"),
-      message("other-request", "user", 3, "Another request"),
-      message("other-answer", "assistant", 4, "Unrelated answer"),
-    ];
-    const createMatcher = threadItems.createChatSearchMatcher;
-    const matches = vi.fn<(message: unknown) => void>();
-    const factory = vi
-      .spyOn(threadItems, "createChatSearchMatcher")
-      .mockImplementation((...args) => {
-        const matcher = createMatcher(...args);
-        return (source) => {
-          matches(source);
-          return matcher(source);
-        };
-      });
-    try {
-      for (const query of ["Needle", "Unrelated"]) {
-        matches.mockClear();
-        const items = buildChatItems(
-          createProps({ messages, searchOpen: true, searchQuery: query }),
-        );
-        const visible = items.flatMap((item) =>
-          item.kind === "group"
-            ? item.messages.flatMap((entry) =>
-                normalizeMessage(entry.message).content.flatMap((block) =>
-                  block.type === "text" ? [block.text] : [],
-                ),
-              )
-            : [],
-        );
-        expect(visible).toEqual([`${query} answer`]);
-        for (const source of messages) {
-          expect(
-            matches.mock.calls.filter(([sourceMessage]) => sourceMessage === source),
-          ).toHaveLength(1);
-        }
-      }
-    } finally {
-      factory.mockRestore();
-    }
-  });
-
   it.each([
     { searchOpen: false, showToolCalls: true },
     { searchOpen: false, showToolCalls: false },
@@ -278,11 +237,17 @@ describe("incremental history build equivalence", () => {
     { searchOpen: true, showToolCalls: false },
   ])("preserves cold output with search=$searchOpen tools=$showToolCalls", (options) => {
     const { props: base, older } = fixture();
-    const props = { ...base, ...options, searchQuery: "needle" };
-    const prepended = { ...props, messages: [...older, ...props.messages] };
+    const withQuery = (data: BuildChatItemsProps) => ({
+      ...data,
+      ...options,
+      searchQuery: compileTranscriptSearch("needle"),
+    });
+    const withOlder = { ...base, messages: [...older, ...base.messages] };
+    const props = withQuery(base);
+    const prepended = withQuery(withOlder);
     // New object identities guarantee cold normalization and turn-coalescing inputs.
-    const coldInitial = buildChatItems(structuredClone(props));
-    const coldPrepended = buildChatItems(structuredClone(prepended));
+    const coldInitial = buildChatItems(withQuery(structuredClone(base)));
+    const coldPrepended = buildChatItems(withQuery(structuredClone(withOlder)));
     freezeNormalizedMessages(prepended);
     const initial = buildChatItems(props);
     freezeProjectedMessages(initial);
@@ -308,7 +273,9 @@ describe("incremental history build equivalence", () => {
         normalizeMessage(entry.message).content.some((block) => block.type === "canvas"),
       ),
     ).toBe(true);
-    expect(warmPrepended.some((item) => item.kind === "divider" && item.compactionId)).toBe(true);
+    expect(
+      warmPrepended.some((item) => item.kind === "group" && item.compaction?.compactionId),
+    ).toBe(true);
     expect(warmPrepended.some((item) => item.kind === "stream" && item.isStreaming)).toBe(true);
     expect(warmPrepended.some((item) => item.kind === "reading-indicator")).toBe(true);
     expect(
@@ -325,45 +292,6 @@ describe("incremental history build equivalence", () => {
       );
     }
   });
-});
-
-it("does not re-strip retained display payloads when older history is prepended", () => {
-  resetChatThreadState();
-  const strip = vi.spyOn(displayText, "stripThinkingTags");
-  const preparation = vi.spyOn(duplicatePreparation, "prepareMessagesForGrouping");
-  try {
-    const props = createProps({
-      paneId: "prepend-work",
-      sessionKey: "prepend-work",
-      messages: [
-        message("recent-user", "user", 10, "Recent request"),
-        message("recent-answer", "assistant", 11, "Recent answer"),
-      ],
-    });
-    buildCachedChatItems(props);
-    strip.mockClear();
-    preparation.mockClear();
-    const items = buildCachedChatItems({
-      ...props,
-      messages: [
-        message("older-user", "user", 1, "Earlier request"),
-        message("older-answer", "assistant", 2, "Earlier answer"),
-        ...props.messages,
-      ],
-    });
-    expect(items.filter((item) => item.kind === "group")).toHaveLength(4);
-    expect(strip.mock.calls.some(([text]) => text === "Earlier answer")).toBe(true);
-    expect(strip.mock.calls.filter(([text]) => text === "Recent answer")).toHaveLength(0);
-    expect(
-      preparation.mock.calls
-        .flatMap(([source]) => source)
-        .filter((item) => item.kind === "message" && props.messages.includes(item.message)),
-    ).toHaveLength(0);
-  } finally {
-    strip.mockRestore();
-    preparation.mockRestore();
-    resetChatThreadState();
-  }
 });
 
 it("recomputes shared reply attribution without annotating retained grouping segments", () => {
@@ -402,26 +330,6 @@ it("recomputes shared reply attribution without annotating retained grouping seg
     expect(shared?.kind === "group" && shared.replyShared).toBe(true);
   } finally {
     resetChatThreadState();
-  }
-});
-
-it("groups consecutive forwarded turns with linear source work", () => {
-  const preparation = vi.spyOn(duplicatePreparation, "prepareMessagesForGrouping");
-  try {
-    const messages = Array.from({ length: 24 }, (_, index) =>
-      message(`forwarded-${index}`, "assistant", index + 1, `Forwarded update ${index}`, {
-        provenance: { kind: "inter_session", sourceTool: "sessions_send" },
-      }),
-    );
-    const items = buildChatItems(
-      createProps({ paneId: "forwarded-work", sessionKey: "forwarded-work", messages }),
-    );
-    expect(items.filter((item) => item.kind === "group")).toHaveLength(messages.length);
-    expect(preparation.mock.calls.reduce((count, [source]) => count + source.length, 0)).toBe(
-      messages.length,
-    );
-  } finally {
-    preparation.mockRestore();
   }
 });
 
@@ -546,6 +454,73 @@ describe("older-page prepend reuse", () => {
     }
   };
 
+  it("resolves an older installer declaration against a saved slot beyond the rebuilt seam", () => {
+    resetChatThreadState();
+    const receipt = (id: string, ts: number, block: object) =>
+      message(id, "assistant", ts, [block], { provider: "openclaw", model: "gateway-injected" });
+    const planId = "template:planner";
+    const slot = { slotId: "weekly", name: "Weekly review" };
+    const declaration = receipt("plan", 1, {
+      type: "automation_creation_plan",
+      planId,
+      slots: [slot],
+    });
+    const saved = receipt("saved", 100, {
+      type: "automation_creation_result",
+      planId,
+      slotId: slot.slotId,
+      status: "created",
+      jobId: "persisted",
+    });
+    const retained = [
+      ...Array.from({ length: 12 }, (_, i) => [
+        message("prompt-" + i, "user", 2 * i + 2, "Question " + i),
+        message("reply-" + i, "assistant", 2 * i + 3, "Reply " + i),
+      ]).flat(),
+      saved,
+    ];
+    const all = [declaration, ...retained];
+    build("automation-prepend", retained, {});
+    const actual = build("automation-prepend", all, {});
+    expect(actual).toEqual(build("automation-full", all, {}, fresh()));
+    const rows = actual
+      .flatMap((item) => (item.kind === "group" ? item.messages : []))
+      .flatMap((entry) => normalizeMessage(entry.message).content)
+      .flatMap((block) => (block.type === "automation_creation_card" ? block.plan.rows : []));
+    expect(rows).toEqual([{ ...slot, jobId: "persisted" }]);
+    resetChatThreadState();
+  });
+
+  it("moves the fallback notice to its first occurrence even beyond the rebuilt seam", () => {
+    const transition = (id: string, seq: number) =>
+      message(id, "assistant", seq, "", {
+        openclawDeliveryMirror: {
+          kind: "model-fallback",
+          runId: id,
+          fromModel: "demo/large",
+          toModel: "demo/mini",
+        },
+      });
+    const recent = [
+      ...Array.from({ length: 8 }, (_, i) => [
+        message("u-" + i, "user", 2 + 2 * i, "Check " + i),
+        message("a-" + i, "assistant", 3 + 2 * i, "Done " + i),
+      ]).flat(),
+      transition("repeat", 20),
+    ];
+    const keys = (session: string, messages: unknown[]) =>
+      build(session, messages, {})
+        .filter((item) => item.kind === "divider")
+        .map((item) => item.key);
+    expect(keys("paged", recent)).toEqual([expect.stringContaining("repeat")]);
+    expect(keys("paged", [transition("first", 1), ...recent])).toEqual([
+      expect.stringContaining("first"),
+    ]);
+    expect(keys("independent", structuredClone(recent))).toEqual([
+      expect.stringContaining("repeat"),
+    ]);
+  });
+
   it("builds only an older page and its seam turns", () => {
     resetChatThreadState();
     const corpus = createPrependCorpus(3_000);
@@ -559,7 +534,11 @@ describe("older-page prepend reuse", () => {
     [{}, {}, 120],
     [{ showToolCalls: false }, { seed: 3 }, 120],
     [{ archiveNotice: { kind: "notice", key: "archive", text: "", timestamp: 1e13 } }, {}, 120],
-    [{ searchOpen: true, searchQuery: "needle" }, { edges: true, seed: 5 }, 10],
+    [
+      { searchOpen: true, searchQuery: compileTranscriptSearch("needle") },
+      { edges: true, seed: 5 },
+      10,
+    ],
     [{ replyLocalPerson: "local" }, { solo: true, edges: true }, 120],
     [{ replyLocalPerson: "local" }, { solo: true, collision: "person" }, 10],
     ...(["id", "prompt", "reply", "canvas", "model", "divider"] as const).map(
@@ -582,11 +561,30 @@ describe("older-page prepend reuse", () => {
     resetChatThreadState();
   });
 
-  it.each([{}, { edges: true, collision: "canvas" }] as const)(
+  it.each([{}, { edges: true, collision: "canvas" }, { completion: true }] as const)(
     "keeps matching across successive older pages: %o",
     (shape) => {
       resetChatThreadState();
       const corpus = createPrependCorpus(400, shape);
+      if ("completion" in shape) {
+        for (const index of [10, corpus.length - 3]) {
+          const source = corpus[index] as Record<string, unknown>;
+          corpus.splice(index, 0, {
+            role: "assistant",
+            phase: "commentary",
+            timestamp: source.timestamp,
+            content: [{ type: "subagent_completion" }],
+            __openclaw: { id: `finished-${index}` },
+            subagentCompletions: [
+              {
+                runId: "same-child-run",
+                sessionKey: "agent:main:subagent:worker",
+                label: "Worker01",
+              },
+            ],
+          });
+        }
+      }
       let reused = 0;
       for (let loaded = 30; loaded <= corpus.length; loaded += 37) {
         const messages = corpus.slice(-loaded);

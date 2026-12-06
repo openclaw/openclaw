@@ -5,10 +5,18 @@ import { isStandaloneRuntimeExecutable } from "../../cli-invocation.mjs";
 import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import { consumeRootCommandOptionToken, FLAG_TERMINATOR } from "../infra/cli-root-options.js";
 import { pathExists } from "../infra/fs-safe.js";
+import {
+  resolveGitReleaseEntrypointForForwardingTree,
+  resolveGitReleaseEntrypointForLauncher,
+} from "../infra/git-release-paths.js";
 import { readPackageName, readPackageVersion } from "../infra/package-json.js";
 import { realpathOrResolve } from "../infra/path-existence.js";
 import { isPathInside } from "../infra/path-guards.js";
-import { isBunRuntime, isNodeRuntime, resolveRuntimeScriptPosition } from "./runtime-binary.js";
+import {
+  runtimeProcessExternalPackageEntrypoints,
+  runtimeProcessGatewayEntrypointNames,
+} from "../infra/runtime-process-manifest.js";
+import { isBunRuntime, resolveRuntimeScriptPosition } from "./runtime-binary.js";
 import {
   hasGatewayServiceLauncherOverride,
   resolveManagedGatewayServiceProcessEnv,
@@ -73,19 +81,6 @@ export function resolveManagedServiceNodeRunner(
   const runner = args.indexOf("gateway") > 1 ? args[0] : undefined;
   const executable = normalizeOptionalString(runner ? path.basename(runner) : undefined);
   return ["node", "node.exe"].includes(executable?.toLowerCase() ?? "") ? runner : undefined;
-}
-
-/** Candidate startup uses the observed external runtime, not updater-version support policy. */
-export function resolveManagedServiceStartupRuntime(
-  state: GatewayServiceState,
-): string | undefined {
-  const executable = state.effectiveExecutable;
-  return executable &&
-    (path.isAbsolute(executable) || path.win32.isAbsolute(executable)) &&
-    !isStandaloneRuntimeExecutable(executable) &&
-    (isNodeRuntime(executable) || isBunRuntime(executable))
-    ? executable
-    : undefined;
 }
 
 async function haveSameDirectoryIdentity(leftPath: string, rightPath: string): Promise<boolean> {
@@ -179,7 +174,13 @@ export function resolveServiceEntrypoint(
     return undefined;
   }
   if (path.isAbsolute(entrypoint) || path.win32.isAbsolute(entrypoint)) {
-    return entrypoint;
+    // The release launcher starts the release its link selects, and so does a converted
+    // tree's entry, which forwards to that launcher.
+    return (
+      resolveGitReleaseEntrypointForLauncher(entrypoint) ??
+      resolveGitReleaseEntrypointForForwardingTree(entrypoint) ??
+      entrypoint
+    );
   }
   // Service managers resolve relative commands against their configured
   // working directory; without an absolute base, ownership is ambiguous.
@@ -194,6 +195,49 @@ export function resolveServiceEntrypoint(
     return path.win32.resolve(workingDirectory, entrypoint);
   }
   return undefined;
+}
+
+/** The physical program a service starts, not the release a resident launcher would select. */
+export async function findPinnedGatewayReleaseEntry(
+  command: Pick<GatewayServiceCommandConfig, "programArguments" | "workingDirectory">,
+  releasesDirectory: string,
+): Promise<string | undefined> {
+  const { position } = resolveRuntimeScriptPosition(command.programArguments);
+  const entry =
+    typeof position === "number"
+      ? command.programArguments[position]
+      : position.kind === "not-runtime"
+        ? command.programArguments[0]
+        : undefined;
+  if (!entry) {
+    return undefined;
+  }
+  const workingDirectory = command.workingDirectory;
+  const absolute = path.isAbsolute(entry)
+    ? entry
+    : workingDirectory && path.isAbsolute(workingDirectory)
+      ? `${workingDirectory}/${entry}`
+      : undefined;
+  if (!absolute) {
+    return undefined;
+  }
+  const [program, releases] = await Promise.all(
+    [absolute, releasesDirectory].map((file) => fs.realpath(file).catch(() => undefined)),
+  );
+  if (!program || !releases) {
+    return undefined;
+  }
+  const [id, name, ...parts] = path.relative(releases, program).split(path.sep);
+  if (!id || id === ".." || name !== "openclaw") {
+    return undefined;
+  }
+  const file = parts.join("/");
+  return file === runtimeProcessExternalPackageEntrypoints.cliLauncher ||
+    runtimeProcessGatewayEntrypointNames.some(
+      (key) => runtimeProcessExternalPackageEntrypoints[key] === file,
+    )
+    ? program
+    : undefined;
 }
 
 function tryRealpath(value: string): Promise<string>;

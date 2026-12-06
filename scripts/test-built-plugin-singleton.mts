@@ -410,7 +410,7 @@ async function runBuiltPluginSingletonSmoke(signal: AbortSignal) {
       pathToFileURL(path.join(repoRoot, "dist", "plugins", "tool-metadata.js")).href
     );
     signal.throwIfAborted();
-    const { getPluginToolMeta: getSdkPluginToolMeta } = await import(
+    const { getPluginToolMeta: getSdkPluginToolMeta, buildAgentRuntimePlan } = await import(
       pathToFileURL(path.join(repoRoot, "dist", "plugin-sdk", "agent-harness-runtime.js")).href
     );
     signal.throwIfAborted();
@@ -450,6 +450,72 @@ async function runBuiltPluginSingletonSmoke(signal: AbortSignal) {
       mcpMetadata,
       "public agent-harness-runtime SDK did not read the canonical MCP metadata record",
     );
+
+    const openaiPolicy = await import(
+      pathToFileURL(path.join(repoRoot, "dist", "extensions", "openai", "provider-policy-api.js"))
+        .href
+    );
+    signal.throwIfAborted();
+    assert.equal(typeof openaiPolicy.resolveModelProfileClasses, "function");
+    assert.equal(typeof openaiPolicy.prepareModelProfileExtraParams, "function");
+    assert.deepEqual(
+      openaiPolicy.resolveModelProfileClasses({
+        provider: "openai",
+        modelId: "gpt-5.4",
+        runtime: "codex",
+        task: "chat",
+        classes: ["caller-class", "openclaw:gpt-5-prompt"],
+      }),
+      ["caller-class", "openclaw:openai-gpt-5"],
+    );
+    assert.deepEqual(
+      openaiPolicy.prepareModelProfileExtraParams({
+        defaults: { tools: { parallelCalls: false }, generation: { verbosity: "high" } },
+        extraParams: { temperature: 0.2 },
+      }),
+      { temperature: 0.2, parallel_tool_calls: false, text_verbosity: "high" },
+    );
+
+    // No provider instance supplies the hooks: the built host must extract its
+    // selected owner's compiled public artifact, without source transformation.
+    const profileStatsBefore = getPluginModuleLoaderStats();
+    const profileParams = {
+      provider: "openai",
+      modelId: "gpt-5.4",
+      harnessRuntime: "codex",
+      workspaceDir: tempRoot,
+      config: { plugins: { enabled: false } },
+      providerRuntimeHandle: {
+        provider: "openai",
+        modelId: "gpt-5.4",
+        workspaceDir: tempRoot,
+        prepared: true,
+      },
+    };
+    const modelPlan = buildAgentRuntimePlan(profileParams);
+    assert.equal(modelPlan.modelProfile?.resolved.profileId, "openclaw/openai-gpt-5");
+    const deferredPlan = buildAgentRuntimePlan({ ...profileParams, modelProfile: undefined });
+    const promptContext = { provider: "openai", modelId: "gpt-5.4", promptMode: "full" };
+    assert.equal(deferredPlan.modelProfile, undefined);
+    assert.equal(deferredPlan.prompt.resolveSystemPromptContribution(promptContext), undefined);
+    const suppliedPrompt = deferredPlan.prompt.resolveSystemPromptContribution(promptContext, {
+      modelProfile: modelPlan.modelProfile,
+    });
+    assert.ok(suppliedPrompt?.stablePrefix?.includes("<persona_latch>"));
+    for (const plan of [modelPlan, deferredPlan]) {
+      assert.equal(plan.transport.extraParams.parallel_tool_calls, true);
+      assert.equal(plan.transport.extraParams.text_verbosity, "low");
+    }
+    assert.equal(deferredPlan.modelProfile, undefined);
+    const profileStatsAfter = getPluginModuleLoaderStats();
+    assert.ok(profileStatsAfter.nativeHits > profileStatsBefore.nativeHits);
+    for (const counter of [
+      "nativeMisses",
+      "sourceTransformForced",
+      "sourceTransformFallbacks",
+    ] as const) {
+      assert.equal(profileStatsAfter[counter], profileStatsBefore[counter]);
+    }
   } finally {
     process.off("exit", cleanup);
     cleanup();

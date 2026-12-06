@@ -4,11 +4,12 @@ import { AgentRowChip } from "../../components/agent-row-chip.tsx";
 import { handleCopyButton } from "../../components/copy-button-state.ts";
 import { IconButton } from "../../components/solid/icon-button.tsx";
 import { SettingsSelect } from "../../components/solid/settings-select.tsx";
-import { SettingsSection, SettingsSegmented } from "../../components/solid/settings-ui.tsx";
+import { SettingsSection } from "../../components/solid/settings-ui.tsx";
 import { formatDurationCompact } from "../../lib/format-duration.ts";
 import { i18nRevision, t } from "../../lib/reactive/i18n.ts";
 import { useProviderDisplayLabel } from "../../lib/reactive/provider-presentation.tsx";
 import "../../components/tooltip.ts";
+import { usageSessionKeyLabel, usageSessionName } from "./helpers.ts";
 import { formatAnalysisCost, formatUsageTokens } from "./metrics.ts";
 import type { UsageProps, UsageSessionEntry } from "./types.ts";
 
@@ -55,14 +56,6 @@ export function SessionsCard(props: {
   const isTokenMode = createMemo(() => props.usage.display.chartMode === "tokens");
   // The page leads with the costliest sessions; the rest of the page stays one click away.
   const [showAll, setShowAll] = createSignal(false);
-  const averageLabel = createMemo(() => {
-    i18nRevision();
-    const count = props.overview?.tableSessionCount ?? 0;
-    const totals = props.overview?.tableTotals;
-    const value = (isTokenMode() ? totals?.tokens : totals?.cost) ?? 0;
-    const average = count ? value / count : 0;
-    return isTokenMode() ? formatUsageTokens(average) : formatAnalysisCost(average);
-  });
   const sortDirectionLabel = () =>
     t(
       props.usage.display.sessionSortDir === "desc"
@@ -79,27 +72,6 @@ export function SessionsCard(props: {
               ? ` · ${t("usage.sessions.total", { count: props.totalSessions.toLocaleString() })}`
               : ""}
           </div>
-        </div>
-        <div class="sessions-card-meta">
-          <div class="sessions-card-stats">
-            <span>
-              {averageLabel()} {t("usage.sessions.avg")}
-            </span>
-            <span>
-              {(props.overview?.tableTotals.errors ?? 0).toLocaleString()}{" "}
-              {normalizeLowercaseStringOrEmpty(t("usage.overview.errors"))}
-            </span>
-          </div>
-          <SettingsSegmented
-            mode="buttons"
-            value={props.usage.display.sessionsTab}
-            onChange={(tab) => props.usage.callbacks.display.onChange({ sessionsTab: tab })}
-            onReselect={(tab) => props.usage.callbacks.display.onChange({ sessionsTab: tab })}
-            options={[
-              { value: "all", label: t("usage.sessions.all") },
-              { value: "recent", label: t("usage.sessions.recent") },
-            ]}
-          />
           <label class="sessions-sort">
             <span>{t("usage.sessions.sort")}</span>
             <SettingsSelect
@@ -141,20 +113,9 @@ export function SessionsCard(props: {
           ) : undefined}
         </div>
         {props.sessions.length === 0 ? (
-          <div class="usage-empty-block">
-            {t(
-              props.usage.display.sessionsTab === "recent"
-                ? "usage.sessions.noRecent"
-                : "usage.sessions.noneInRange",
-            )}
-          </div>
+          <div class="usage-empty-block">{t("usage.sessions.noneInRange")}</div>
         ) : (
-          <div
-            class={[
-              "session-bars",
-              { "session-bars--recent": props.usage.display.sessionsTab === "recent" },
-            ]}
-          >
+          <div class="session-bars">
             <SessionRows
               sessions={showAll() ? props.sessions : props.sessions.slice(0, SESSION_PREVIEW)}
               selectedSessions={props.usage.filters.selectedSessions}
@@ -177,7 +138,7 @@ export function SessionsCard(props: {
             </Show>
           </div>
         )}
-        <Show when={props.usage.display.sessionsTab === "all" ? props.overview : undefined}>
+        <Show when={props.overview}>
           {(overview) => (
             <div class="data-table-pagination">
               <div class="data-table-pagination__controls">
@@ -242,13 +203,8 @@ function SessionRows(props: {
   return (
     <For each={props.sessions} keyed={(session) => session.key}>
       {(session) => {
-        const label = () => {
-          const raw = session().label || session().key;
-          // Agent session keys often include a token query param; remove it for readability.
-          return raw.startsWith("agent:") && raw.includes("?token=")
-            ? raw.slice(0, raw.indexOf("?token="))
-            : raw;
-        };
+        const name = createMemo(() => usageSessionName(session()));
+        const label = () => name() ?? usageSessionKeyLabel(session().key);
         const meta = createMemo(() => {
           i18nRevision();
           return buildSessionMeta(session(), providerDisplayLabel);
@@ -256,9 +212,12 @@ function SessionRows(props: {
         const valueLabel = createMemo(() => {
           i18nRevision();
           const usage = session().usage;
+          if (!usage) {
+            return t("usage.common.emptyValue");
+          }
           return props.isTokenMode
-            ? formatUsageTokens(usage?.totalTokens ?? 0)
-            : formatAnalysisCost(usage?.totalCost ?? 0);
+            ? formatUsageTokens(usage.totalTokens)
+            : formatAnalysisCost(usage.totalCost);
         });
         const copyIdentity = createMemo(() => ({ label: label() }), {
           equals: (previous, next) => previous.label === next.label,
@@ -283,7 +242,7 @@ function SessionRows(props: {
               }
               onSelect(event);
             }}
-            title={session().key}
+            title={name()}
           >
             <button
               ref={(element) => (selection = element)}

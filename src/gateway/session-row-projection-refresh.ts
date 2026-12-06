@@ -19,6 +19,11 @@ type MaterializationOwner = Parameters<typeof createSessionRowMaterializer>[0];
 type ExactRowPreparation = { completion: Deferred; store: string; bytes: number };
 // Independent archived pages may retain their read scopes concurrently.
 const MAX_CONCURRENT_EXACT_ROW_READS = 2;
+const MAX_PENDING_EXACT_ROWS = DEFAULT_WORKER_PENDING_TASKS * MAX_SESSION_ROW_FACTS_KEYS;
+
+function exactRowInputBytes(id: string) {
+  return 6 * id.length + 3;
+}
 
 /** Refreshes borrow projection state; the projection retains revisions, rows, and archive custody. */
 export function createSessionRowRefresh(
@@ -142,6 +147,7 @@ export function createSessionRowRefresh(
   ) {
     const { cfg } = owner.state();
     const selected = new Set<string>();
+    let inputBytes = 0;
     for (let index = 0; index < queries.length; index++) {
       const query = queries[index]!;
       if (
@@ -157,9 +163,25 @@ export function createSessionRowRefresh(
         continue;
       }
       const row = selectedRows ? selectedRows[index] : owner.lookup(query);
-      if (row && (owner.dirty.has(records.identity(row)) || !records.ready(row))) {
-        selected.add(records.identity(row));
+      if (!row) {
+        continue;
       }
+      const id = records.identity(row);
+      if ((!owner.dirty.has(id) && records.ready(row)) || selected.has(id)) {
+        continue;
+      }
+      const bytes = exactRowInputBytes(id);
+      // A list reselects under its archive pins after each yield. Leave room for another reader.
+      if (
+        fromSelection &&
+        selected.size > 0 &&
+        (selected.size >= MAX_PENDING_EXACT_ROWS / MAX_CONCURRENT_EXACT_ROW_READS ||
+          inputBytes + bytes > DEFAULT_WORKER_PENDING_BYTES / MAX_CONCURRENT_EXACT_ROW_READS)
+      ) {
+        break;
+      }
+      selected.add(id);
+      inputBytes += bytes;
     }
     return selected;
   }
@@ -177,20 +199,22 @@ export function createSessionRowRefresh(
     }
     const joined = new Set([...selected].flatMap((id) => bulkReads.get(id) ?? []));
     const missing = [...selected].filter((id) => !exactReads.has(id) && !bulkReads.has(id));
-    const bytes = missing.reduce((total, id) => total + 6 * id.length + 3, 0);
+    const bytes = missing.reduce((total, id) => total + exactRowInputBytes(id), 0);
     if (
-      exactReads.size + missing.length >
-        DEFAULT_WORKER_PENDING_TASKS * MAX_SESSION_ROW_FACTS_KEYS ||
+      exactReads.size + missing.length > MAX_PENDING_EXACT_ROWS ||
       exactReadBytes + bytes > DEFAULT_WORKER_PENDING_BYTES
     ) {
       throw new WorkerTaskError("Session row preparation capacity reached", "overloaded");
     }
+    // Group the admitted agent/store-prefixed identities before
+    // appending to the FIFO so interleaved list rows share worker admissions.
+    missing.sort();
     for (const id of missing) {
       const row = owner.rows.get(id)!;
       const read: ExactRowPreparation = {
         completion: createDeferredCore(),
         store: `${row.storeTarget.agentId}\0${row.storeTarget.storePath}`,
-        bytes: 6 * id.length + 3,
+        bytes: exactRowInputBytes(id),
       };
       exactReads.set(id, read);
       queuedExactReads.set(id, read);
@@ -208,8 +232,10 @@ export function createSessionRowRefresh(
     if (joined.size === 0) {
       return exact.then(() => undefined);
     }
-    // The bulk read may reject its facts; recheck the rows once it settles.
-    return Promise.all([exact, ...joined]).then(() => prepareExactRows(queries, fromSelection));
+    // A list reselects after this wait. Exact callers still need to recheck a bulk read's facts.
+    return Promise.all([exact, ...joined]).then(() =>
+      fromSelection ? undefined : prepareExactRows(queries),
+    );
   }
   function readRows(
     selected: ReadonlySet<string>,
