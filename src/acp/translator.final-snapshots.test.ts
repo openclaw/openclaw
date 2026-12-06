@@ -170,6 +170,178 @@ describe("acp steered follow-up handoff", () => {
     },
   );
 
+  it.each(["final-event", "send-ack"] as const)(
+    "streams append-only deltas from an already-streaming consuming run after steer handoff via %s",
+    async (source) => {
+      const h = createPromptScenario({
+        send: (params) => ({
+          runId: params?.idempotencyKey,
+          status: source === "send-ack" ? "ok" : "started",
+          ...(source === "send-ack" ? { steerTargetRunId: "run-a" } : {}),
+        }),
+        request: (method, params) =>
+          method === "agent.wait" ? { runId: params?.runId, status: "timeout" } : {},
+      });
+
+      // Consuming run A establishes a snapshot and append-only receipt on this connection before B.
+      await h.chat("run-a", {
+        state: "delta",
+        message: { content: [{ type: "text", text: "Hello" }] },
+      });
+      await h.chat("run-a", {
+        state: "delta",
+        deltaText: " there",
+      });
+      expect(textChunks(h.sessionUpdate)).toEqual([]);
+
+      const pending = await h.active();
+      if (source === "final-event") {
+        await h.chat(pending.runId, { state: "final", steerTargetRunId: "run-a" });
+      }
+      await Promise.resolve();
+      expect(pending.settlement).not.toHaveBeenCalled();
+
+      // Unrelated run on the same session must not leak or disturb run A's baseline.
+      await h.chat("run-unrelated", {
+        state: "delta",
+        message: { content: [{ type: "text", text: "WRONG" }] },
+      });
+      await h.chat("run-unrelated", { state: "delta", deltaText: "!" });
+      await h.chat("run-unrelated", {
+        state: "final",
+        message: { content: [{ type: "text", text: "WRONG!" }] },
+      });
+      expect(pending.settlement).not.toHaveBeenCalled();
+      expect(textChunks(h.sessionUpdate)).toEqual([]);
+
+      // Append-only deltas from A must reach B before A's final arrives.
+      await h.chat("run-a", { state: "delta", deltaText: " reply" });
+      expect(pending.settlement).not.toHaveBeenCalled();
+      expect(textChunks(h.sessionUpdate)).toEqual(["Hello there reply"]);
+
+      await h.chat("run-a", { state: "delta", deltaText: "!" });
+      expect(pending.settlement).not.toHaveBeenCalled();
+      expect(textChunks(h.sessionUpdate)).toEqual(["Hello there reply", "!"]);
+
+      await h.chat("run-a", {
+        state: "final",
+        message: { content: [{ type: "text", text: "Hello there reply! Done." }] },
+      });
+      await expect(pending.result).resolves.toEqual({ stopReason: "end_turn" });
+      expect(textChunks(h.sessionUpdate)).toEqual(["Hello there reply", "!", " Done."]);
+    },
+  );
+
+  it("scopes connection chat baselines by session, agent, and disconnect lifecycle during handoff", async () => {
+    const h = createPromptScenario({
+      send: (params) => ({ runId: params?.idempotencyKey, status: "started" }),
+      request: (method, params) =>
+        method === "agent.wait" ? { runId: params?.runId, status: "timeout" } : {},
+    });
+
+    await h.chat("run-a", {
+      sessionKey: "agent:main:other",
+      state: "delta",
+      message: { content: [{ type: "text", text: "Other session" }] },
+    });
+    await h.chat("run-a", {
+      agentId: "other-agent",
+      state: "delta",
+      message: { content: [{ type: "text", text: "Other agent" }] },
+    });
+
+    const pending = await h.active();
+    await h.chat(pending.runId, { state: "final", steerTargetRunId: "run-a" });
+
+    // Append-only delta with no matching (sessionKey, agentId) baseline must not reuse foreign scope.
+    await h.chat("run-a", { state: "delta", deltaText: " leaked" });
+    expect(textChunks(h.sessionUpdate)).toEqual([]);
+
+    await h.chat("run-a", {
+      state: "delta",
+      message: { content: [{ type: "text", text: "Fresh" }] },
+    });
+    await h.chat("run-a", { state: "delta", deltaText: " start" });
+    expect(textChunks(h.sessionUpdate)).toEqual(["Fresh", " start"]);
+
+    // Disconnect clears connection baselines so an unbaselined delta cannot reuse pre-disconnect text.
+    h.agent.handleGatewayDisconnect("1006: closed");
+    await h.chat("run-a", { state: "delta", deltaText: " stale" });
+    expect(textChunks(h.sessionUpdate)).toEqual(["Fresh", " start"]);
+
+    h.agent.handleGatewayReconnect();
+    await h.chat("run-a", {
+      state: "delta",
+      message: { content: [{ type: "text", text: "Fresh start resumed" }] },
+    });
+    await h.chat("run-a", { state: "delta", deltaText: "!" });
+    expect(textChunks(h.sessionUpdate)).toEqual(["Fresh", " start", " resumed", "!"]);
+
+    await h.chat("run-a", {
+      state: "final",
+      message: { content: [{ type: "text", text: "Fresh start resumed!" }] },
+    });
+    await expect(pending.result).resolves.toEqual({ stopReason: "end_turn" });
+  });
+
+  it("streams a post-handoff replacement snapshot and append-only tail cleanly after pre-handoff text", async () => {
+    let activeRunId = "";
+    const h = createPromptScenario({
+      send: (params) => ({ runId: params?.idempotencyKey, status: "started" }),
+      request: (method, params) => {
+        if (method === "agent.wait") {
+          return { runId: params?.runId, status: "timeout" };
+        }
+        if (method === "chat.history") {
+          return {
+            sessionId: "session-id",
+            messages: [
+              { role: "user", __openclaw: { idempotencyKey: "run-a:user" } },
+              {
+                role: "assistant",
+                content: [{ type: "text", text: "Earlier turn text" }],
+                __openclaw: { id: "msg-1", runId: "run-a" },
+              },
+              {
+                role: "user",
+                __openclaw: { idempotencyKey: `${activeRunId}:user`, steerTargetRunId: "run-a" },
+              },
+              {
+                role: "assistant",
+                content: [{ type: "text", text: "Follow-up reply." }],
+                __openclaw: { id: "msg-2", runId: "run-a" },
+              },
+            ],
+          };
+        }
+        return {};
+      },
+    });
+
+    await h.chat("run-a", {
+      state: "delta",
+      message: { content: [{ type: "text", text: "Earlier turn text" }] },
+    });
+
+    const pending = await h.active();
+    activeRunId = pending.runId;
+    await h.chat(pending.runId, { state: "final", steerTargetRunId: "run-a" });
+
+    await h.chat("run-a", {
+      state: "delta",
+      replace: true,
+      deltaText: "Follow-up",
+      message: { content: [{ type: "text", text: "Follow-up" }] },
+    });
+    await h.chat("run-a", { state: "delta", deltaText: " reply" });
+    expect(pending.settlement).not.toHaveBeenCalled();
+    expect(textChunks(h.sessionUpdate)).toEqual(["Follow-up", " reply"]);
+
+    await h.chat("run-a", { state: "final" });
+    await expect(pending.result).resolves.toEqual({ stopReason: "end_turn" });
+    expect(textChunks(h.sessionUpdate)).toEqual(["Follow-up", " reply", "."]);
+  });
+
   it("recovers steered follow-up reply from history scoped after the steered user turn", async () => {
     let activeRunId = "";
     const h = createPromptScenario({

@@ -15,7 +15,8 @@ import {
 } from "@openclaw/normalization-core/agent-run-terminal-outcome";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { mergeChatStreamMessage } from "../../packages/gateway-client/src/chat-stream-message.js";
+import { parseAgentSessionKeyParts } from "@openclaw/session-url-contract";
+import { GatewayChatStreamProjection } from "../../packages/gateway-client/src/chat-stream-projection.js";
 import { recoverTerminalReply } from "../../packages/gateway-client/src/run-recovery-text.js";
 import type { EventFrame } from "../../packages/gateway-protocol/src/index.js";
 import type { InFlightRunSnapshot } from "../gateway/chat-inflight-snapshot.js";
@@ -73,6 +74,9 @@ export class AcpTranslatorPromptStream {
   private readonly settlingPromptKeys = new Set<string>();
   /** Session key each ACP session subscribed on the current Gateway connection. */
   private readonly messageSubscriptions = new Map<string, { key: string; ready: Promise<void> }>();
+  /** Connection-owned chat stream baselines so steered handoffs keep append-only continuity. */
+  private readonly chatStream = new GatewayChatStreamProjection();
+  private chatStreamGeneration = 0;
   private readonly agentEvents: AcpTranslatorAgentEvents;
   private readonly disconnects: AcpTranslatorDisconnects;
   private stopped = false;
@@ -108,6 +112,8 @@ export class AcpTranslatorPromptStream {
 
   async shutdown(): Promise<void> {
     this.stopped = true;
+    this.chatStreamGeneration += 1;
+    this.chatStream.clear();
     this.disconnects.shutdown();
     const sessions = new Map<
       string,
@@ -184,14 +190,17 @@ export class AcpTranslatorPromptStream {
   }
 
   handleGatewayDisconnect(reason: string): void {
-    // The Gateway drops a connection's subscriptions when it closes.
+    // The Gateway drops a connection's subscriptions and live-text receipts when it closes.
+    this.chatStreamGeneration += 1;
+    this.chatStream.clear();
     this.messageSubscriptions.clear();
     this.disconnects.handleGatewayDisconnect(reason);
   }
 
   async handleGatewayEvent(evt: EventFrame): Promise<void> {
     if (evt.event === "chat") {
-      const payload = evt.payload as Record<string, unknown> | undefined;
+      const projected = this.chatStream.project(evt).event;
+      const payload = projected.payload as Record<string, unknown> | undefined;
       if (!payload) {
         return;
       }
@@ -211,12 +220,8 @@ export class AcpTranslatorPromptStream {
       if (runId && (state === "delta" || state === "final")) {
         void pending.confirmAcceptance?.();
       }
-      const messageData =
-        state === "delta"
-          ? mergeChatStreamMessage(pending.streamMessage, payload)
-          : payload.message;
+      const messageData = payload.message;
       if (isRecord(messageData) && (state === "delta" || state === "final")) {
-        pending.streamMessage = messageData;
         // Consume the terminal snapshot before settling the append-only ACP stream.
         const content = messageData.content as GatewayChatContentBlock[] | undefined;
         const sessionId = pending.sessionId;
@@ -519,12 +524,27 @@ export class AcpTranslatorPromptStream {
       return;
     }
     this.messageSubscriptions.delete(sessionId);
+    const generation = this.chatStreamGeneration;
     try {
       await subscription.ready;
-      await this.gateway.request("sessions.messages.unsubscribe", {
-        key: subscription.key,
-        subscriptionId: `acp:${sessionId}`,
-      });
+      const result = await this.gateway.request<{ key?: unknown }>(
+        "sessions.messages.unsubscribe",
+        {
+          key: subscription.key,
+          subscriptionId: `acp:${sessionId}`,
+        },
+      );
+      if (generation === this.chatStreamGeneration) {
+        const key = typeof result?.key === "string" && result.key ? result.key : subscription.key;
+        const agentId =
+          parseAgentSessionKeyParts(key)?.agentId ??
+          (key === "global" ? parseAgentSessionKeyParts(subscription.key)?.agentId : undefined);
+        this.chatStream.retire((stream) => {
+          const streamAgentId =
+            stream.agentId ?? parseAgentSessionKeyParts(stream.sessionKey)?.agentId;
+          return stream.sessionKey === key && streamAgentId === agentId;
+        });
+      }
     } catch (err) {
       // A closed Gateway connection already dropped its subscriptions.
       this.log(`sessions.messages.unsubscribe failed for ${sessionId}: ${String(err)}`);
@@ -619,7 +639,6 @@ export class AcpTranslatorPromptStream {
       return;
     }
     pending.replyRunId = steerTargetRunId;
-    pending.streamMessage = undefined;
     pending.textLengthBeforeTool = undefined;
     pending.sentPreambles = undefined;
     pending.preambleNeedsSeparator = undefined;

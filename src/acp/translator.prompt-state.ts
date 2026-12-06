@@ -27,7 +27,6 @@ export type AcpPendingPrompt = {
   preambleNeedsSeparator?: boolean;
   preamblePreview?: { itemId: string; text: string; sent: string };
   sentThought?: string;
-  streamMessage?: unknown;
   toolCalls?: Map<string, AcpPendingToolCall>;
 };
 
