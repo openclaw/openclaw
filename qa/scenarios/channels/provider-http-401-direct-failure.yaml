@@ -1,0 +1,116 @@
+title: Provider HTTP 401 in a non-owner's direct chat leaves out Gateway setup steps
+
+scenario:
+  id: provider-http-401-direct-failure
+  surface: dm
+  coverage:
+    primary:
+      - agent-runtime.structured-provider-diagnostics
+      - channels.inbound-routing-dm
+    secondary:
+      - channels.qa-channel-final-reply
+  objective: Verify a provider HTTP 401 gives a known non-owner in a direct chat a plain sign-in notice without Gateway setup steps.
+  gatewayConfigPatch:
+    # Bob messages the Gateway privately; only Alice owns it.
+    commands:
+      ownerAllowFrom: [qa-channel:alice]
+    # One model route and no fallbacks, so the 401 is the turn's terminal failure.
+    agents:
+      defaults:
+        model:
+          fallbacks: []
+      entries:
+        qa:
+          model:
+            fallbacks: []
+  successCriteria:
+    - The mock provider answers the turn's model request with HTTP 401 before any tool runs.
+    - The direct message gets exactly one classified notice in the sender's own direct chat.
+    - The notice says the assistant couldn't sign in and gives no Gateway setup step.
+  docsRefs:
+    - docs/channels/qa-channel.md
+  codeRefs:
+    - src/auto-reply/reply/get-reply-run-helpers.ts
+    - src/auto-reply/reply/agent-runner-failure-audience.ts
+    - extensions/qa-lab/src/providers/mock-openai/mock-openai-after-tool-failures.ts
+  execution:
+    kind: flow
+    retryCount: 0
+    channel: qa-channel
+    summary: Send a non-owner direct message against mock-openai's HTTP 401, then capture the delivered notice.
+    config:
+      requiredProviderMode: mock-openai
+      promptSnippet: Provider HTTP 401 QA check
+      prompt: "Provider HTTP 401 QA check: please look at the stock sheet I just sent."
+      # The first 401 puts the rejected sign-in on cooldown, so each run checks one sender.
+      sender:
+        role: member
+        senderId: bob
+        senderName: Bob
+        expected: "⚠️ This assistant couldn’t sign in to the AI service."
+
+flow:
+  steps:
+    - name: captures the direct-chat sender's sign-in notice
+      actions:
+        - assert:
+            expr: "env.providerMode === config.requiredProviderMode && env.mock && transport.id === 'qa-channel'"
+            message: this seeded scenario is mock-openai only
+        - call: waitForGatewayHealthy
+          args:
+            - ref: env
+            - 60000
+        - call: waitForQaChannelReady
+          args:
+            - ref: env
+            - 60000
+        - call: reset
+        - set: actor
+          value: { ref: config.sender }
+        - set: requestCursorBefore
+          value:
+            expr: "(await fetchJson(`${env.mock.baseUrl}/debug/request-cursor`)).cursor"
+        - sendInbound:
+            conversation:
+              id: { ref: actor.senderId }
+              kind: direct
+            senderId: { ref: actor.senderId }
+            senderName: { ref: actor.senderName }
+            text: { ref: config.prompt }
+          saveAs: inbound
+        # waitForCompletedQaReply rejects isError replies; wait for processing, then
+        # inspect the delivered message.
+        - call: waitForQaInboundCompletion
+          args: [{ ref: state }, { ref: inbound }, { expr: "liveTurnTimeoutMs(env, 120000)" }]
+        - call: sleep
+          args: [{ expr: "liveTurnTimeoutMs(env, 5000)" }]
+        - set: replies
+          value:
+            expr: "state.getSnapshot().messages.filter((message) => message.direction === 'outbound' && message.replyToId === inbound.id)"
+        - assert:
+            expr: "replies.length === 1"
+            message:
+              expr: "`${actor.role}: expected one notice, saw ${replies.length}`"
+        - set: reply
+          value: { expr: "replies[0]" }
+        - assert:
+            expr: "!reply.deleted && reply.isError === true && reply.conversation.kind === 'direct' && reply.conversation.id === actor.senderId"
+            message: expected a classified notice in the sender's own direct chat
+        - set: scenarioRequests
+          value:
+            expr: "(await fetchJson(`${env.mock.baseUrl}/debug/requests?after=${requestCursorBefore}`)).filter((request) => String(request.allInputText ?? '').includes(config.promptSnippet))"
+        - assert:
+            expr: "scenarioRequests.length >= 1 && scenarioRequests.every((request) => request.httpStatus === 401 && !request.toolOutputCallId)"
+            message:
+              expr: "`${actor.role}: expected only HTTP 401 model requests before any tool; saw ${JSON.stringify(scenarioRequests.map((r) => ({ status: r.httpStatus, tool: !!r.toolOutputCallId })))}`"
+        - set: capture
+          value:
+            expr: |-
+              ({ role: actor.role, chat: reply.conversation.kind, sourceId: reply.replyToId, noticeId: reply.id,
+                text: reply.text, notices: replies.length, requests: scenarioRequests.length,
+                httpStatus: scenarioRequests.at(-1).httpStatus })
+        - assert:
+            expr: "capture.text === actor.expected"
+            message:
+              expr: "`unexpected direct-chat notice: ${JSON.stringify(capture)}`"
+      detailsExpr: JSON.stringify(capture)

@@ -401,6 +401,23 @@ describe("qa mock openai server", () => {
     });
   });
 
+  it("rejects the sign-in fixture with OpenAI's HTTP 401 before any tool runs", async () => {
+    const server = await startMockServer();
+    const failure = await postPlain(server, userInputs("Provider HTTP 401 QA check: reply."), {
+      model: "gpt-5.6-luna",
+      tools: [READ_TOOL],
+    });
+
+    expect(failure.status).toBe(401);
+    expect(await failure.json()).toEqual({
+      error: {
+        type: "invalid_request_error",
+        code: "invalid_api_key",
+        message: "Incorrect API key provided.",
+      },
+    });
+  });
+
   it("recovers the stranded-final fixture by calling the message tool on the retry prompt", async () => {
     const server = await startMockServer();
 

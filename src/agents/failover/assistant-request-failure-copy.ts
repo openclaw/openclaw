@@ -115,7 +115,10 @@ const ASSISTANT_REQUEST_FAILURE_COPY = {
   unknown: "",
 } satisfies Record<FailoverReason, string>;
 
-/** A shared room has no private recovery action, even when the Gateway owner starts the turn. */
+/**
+ * A shared room has no private recovery action, even when the Gateway owner starts the turn.
+ * Members get no repair step in any chat, because they cannot run it.
+ */
 export function renderSharedProviderFailureCopy(params: {
   reason: FailoverReason | "missing_auth" | "expired_key" | "login_refresh" | undefined;
   owner: boolean;

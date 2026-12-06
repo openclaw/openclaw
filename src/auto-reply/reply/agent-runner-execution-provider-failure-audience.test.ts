@@ -43,6 +43,7 @@ const dm: TemplateContext = {
   SenderId: memberId,
   MessageSid: "msg",
 };
+const dmOwner: TemplateContext = { ...dm, From: `discord:user:${ownerId}`, SenderId: ownerId };
 const resetAt = Date.UTC(2099, 0, 1, 15, 0);
 const profileId = "openai:private-account@example.test";
 const missingKey = () =>
@@ -171,7 +172,8 @@ describe("provider failures in configured shared rooms", () => {
     ["member overload", member, "overloaded"],
     ["owner overload", owner, "overloaded"],
     ["unidentified room sender", room, "server_error"],
-    ["private direct chat", dm, "server_error"],
+    ["direct-chat member", dm, "server_error"],
+    ["direct-chat owner", dmOwner, "server_error"],
   ] as const)(
     "preserves a replay-unsafe returned failure and its siblings: %s",
     async (_label, ctx, reason) => {
@@ -228,7 +230,7 @@ describe("provider failures in configured shared rooms", () => {
       const notice = returned?.at(-1);
       expect(notice).toBe(terminal);
       expect(getReplyPayloadMetadata(terminal)).toBe(metadata);
-      if (ctx === room || ctx === dm) {
+      if (ctx === room || ctx === dmOwner) {
         expect(notice?.text).toBe(originalText);
         return;
       }
@@ -278,7 +280,8 @@ describe("provider failures in configured shared rooms", () => {
   });
 
   it.each([
-    ["a direct chat", dm, ownerAllowFrom],
+    ["the owner's direct chat", dmOwner, ownerAllowFrom],
+    ["a direct chat with no configured owners", dm, []],
     ["no configured owners", member, []],
     ["a wildcard-only owner list", member, ["*"]],
     ["an owner configured only on another channel", member, [`telegram:${ownerId}`]],
@@ -292,8 +295,8 @@ describe("provider failures in configured shared rooms", () => {
     expect((await admit(ctx, [ownerId])).providerFailureAudience).toBeUndefined();
   });
 
-  it("preserves the private Sign in action", async () => {
-    const payload = await replyTo(expiredLogin(), dm);
+  it("preserves the owner's private Sign in action", async () => {
+    const payload = await replyTo(expiredLogin(), dmOwner);
     expect(payload.presentation).toMatchObject({
       blocks: [
         { buttons: [{ label: "Sign in", action: { type: "command", command: "/login openai" } }] },
@@ -471,7 +474,10 @@ describe("provider failures in configured shared rooms", () => {
     expect(shared.text).toContain("/new");
     expect(shared.text).not.toMatch(/sign in|Models/u);
     expect((await replyTo(expired(), owner)).text).toMatch(/Gateway owner.*\/new.*Models/u);
-    expect((await replyTo(expired(), dm)).text).toContain("sign in under Models");
+    expect((await replyTo(expired(), dmOwner)).text).toContain("sign in under Models");
+    const direct = await replyTo(expired(), dm);
+    expect(direct.text).toContain("/new");
+    expect(direct.text).not.toMatch(/sign in|Models/u);
   });
 
   const localTimeout = () =>
@@ -545,5 +551,76 @@ describe("provider failures in configured shared rooms", () => {
   it("keeps failures that are not about the provider", async () => {
     const error = new Error("Preflight compaction required but failed: summary too large");
     expect((await replyTo(error)).text).toBe((await replyTo(error, room)).text);
+  });
+});
+
+describe("provider failures for non-owners in direct chats", () => {
+  // Shape of the reported failure: a WhatsApp direct chat from a known non-owner whose only
+  // model route answered HTTP 401 before any tool ran.
+  const whatsappOwner = "whatsapp:+12025550101";
+  const whatsappDm: TemplateContext = {
+    Provider: "whatsapp",
+    Surface: "whatsapp",
+    ChatType: "direct",
+    From: "+12025550102",
+    SenderE164: "+12025550102",
+    MessageSid: "msg",
+  };
+  const signInRejected = () =>
+    new FailoverError("401 Unauthorized", {
+      reason: "auth",
+      provider: "openai",
+      model: "gpt-6.2",
+      status: 401,
+    });
+
+  it("tells a non-owner the assistant couldn't sign in, without Gateway setup steps", async () => {
+    const payload = await replyTo(signInRejected(), whatsappDm, [whatsappOwner]);
+    expect(payload.isError).toBe(true);
+    expect(payload.text).toBe("⚠️ This assistant couldn’t sign in to the AI service.");
+    expect(payload.presentation).toBeUndefined();
+  });
+
+  it.each([
+    { label: "a missing API key", error: missingKey, cause: missingSetup },
+    { label: "an expired provider login", error: expiredLogin, cause: /renew its sign-in/u },
+  ])(
+    "names $label without asking the direct-chat member to repair it",
+    async ({ error, cause }) => {
+      const payload = await replyTo(error(), dm);
+      expect(payload.text).toMatch(cause);
+      expectMemberNotice(payload.text);
+      expect(payload.presentation).toBeUndefined();
+    },
+  );
+
+  it("keeps the owner's direct-chat recovery steps", async () => {
+    const { text } = await replyTo(
+      signInRejected(),
+      {
+        ...whatsappDm,
+        From: "+12025550101",
+        SenderE164: "+12025550101",
+      },
+      [whatsappOwner],
+    );
+    expect(text).toContain("openclaw configure");
+  });
+
+  it("keeps the outer error path in parity for a direct-chat member", async () => {
+    const { run, providerFailureAudience } = await admit(dm);
+    expect(providerFailureAudience).toBe("member");
+    const payload = await handleReplyAgentRunError(missingKey(), {
+      sessionCtx: dm,
+      config: run.config,
+      audience: providerFailureAudience,
+      replyExpectation: "required",
+      resolvedVerboseLevel: "off",
+      replyOperation: createMockReplyOperation().replyOperation,
+      resolveVisibleReplyDelivery: async () => false,
+      returnWithQueuedFollowupDrain: (value) => value,
+    });
+    expect(payload?.text).toBe((await replyTo(missingKey(), dm)).text);
+    expectMemberNotice(payload?.text);
   });
 });

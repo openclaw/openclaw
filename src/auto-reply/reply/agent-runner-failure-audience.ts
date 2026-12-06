@@ -72,7 +72,7 @@ export function resolveSharedProviderFailureText(params: {
   const { error, facts, attempts, audience } = params;
   if (
     !audience ||
-    !isNonDirectConversationContext(params.sessionCtx) ||
+    (audience === "owner" && !isNonDirectConversationContext(params.sessionCtx)) ||
     findCliTimeoutError(error) ||
     findCliTerminalStopError(error) ||
     error instanceof AgentHarnessModelRequestPolicyError ||
