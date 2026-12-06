@@ -48,27 +48,20 @@ export function isPreparedModelRuntimePublicationSupersededError(
     return false;
   }
   seen.add(error);
-  const record = error as {
-    code?: unknown;
-    cause?: unknown;
-    error?: unknown;
-    reason?: unknown;
-    errors?: unknown;
-  };
-  if (record.code === PREPARED_MODEL_RUNTIME_PUBLICATION_SUPERSEDED_CODE) {
+  const read = (key: string): unknown => Reflect.get(error, key);
+  if (read("code") === PREPARED_MODEL_RUNTIME_PUBLICATION_SUPERSEDED_CODE) {
     return true;
   }
   if (
-    isPreparedModelRuntimePublicationSupersededError(record.cause, seen) ||
-    isPreparedModelRuntimePublicationSupersededError(record.error, seen) ||
-    isPreparedModelRuntimePublicationSupersededError(record.reason, seen)
+    isPreparedModelRuntimePublicationSupersededError(read("cause"), seen) ||
+    isPreparedModelRuntimePublicationSupersededError(read("error"), seen) ||
+    isPreparedModelRuntimePublicationSupersededError(read("reason"), seen)
   ) {
     return true;
   }
-  if (Array.isArray(record.errors)) {
-    return record.errors.some((entry) =>
-      isPreparedModelRuntimePublicationSupersededError(entry, seen),
-    );
+  const errors = read("errors");
+  if (Array.isArray(errors)) {
+    return errors.some((entry) => isPreparedModelRuntimePublicationSupersededError(entry, seen));
   }
   return false;
 }

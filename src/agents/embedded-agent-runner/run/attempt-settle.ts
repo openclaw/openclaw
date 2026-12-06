@@ -246,10 +246,11 @@ export async function runEmbeddedAttemptSettledPhase(
       messagesSnapshot,
       preflightRecovery: promptState.preflightRecovery,
       subscription,
-      yieldDetected: input.lifecycle.readYieldState().yieldDetected,
-      hasClientToolCalls: sessionRuntime.agentSession.clientToolCallSlots.some(
-        (slot) => slot.completed && Boolean(slot.params),
-      ),
+      yieldDetected: input.lifecycle?.readYieldState().yieldDetected ?? false,
+      hasClientToolCalls:
+        sessionRuntime.agentSession.clientToolCallSlots?.some(
+          (slot) => slot.completed && Boolean(slot.params),
+        ) ?? false,
     });
     markReplyRunStep(attempt.replyOperation, "after-turn");
     await completeEmbeddedAttemptAfterTurn(input, settledStream, {
