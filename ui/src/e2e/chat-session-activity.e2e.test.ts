@@ -227,7 +227,12 @@ suite.define(() => {
             [row(key, "Reader"), row(source, "Review session")],
             [
               delivery(source, long, 1, provenance),
-              delivery(source, "All checks passed.\nReady for review.", 2, provenance),
+              delivery(
+                source,
+                "All checks passed on the desktop and mobile layouts.\nReady for review.",
+                2,
+                provenance,
+              ),
               turn("assistant", "I will review the results.", 2000),
             ],
           );
@@ -291,6 +296,7 @@ suite.define(() => {
             key,
             [row(key, "Reader"), row(sourceKey, label)],
             [
+              turn("user", "Verify the migration receipts.", 500),
               ...[
                 "The verification receipt covers the original install and the saved-session replay. " +
                   "The team confirmed that all three migration checks completed without retrying any step. " +
@@ -362,8 +368,23 @@ suite.define(() => {
               };
             });
           const collapsed = await geometry();
-          expect(collapsed.avatarWidth).toBeGreaterThan(0);
+          // Narrow rows identify the source in text, like other participants.
+          if (width === 390) {
+            expect(collapsed.avatarWidth).toBe(0);
+          } else {
+            expect(collapsed.avatarWidth).toBeGreaterThan(0);
+          }
           expect(collapsed.avatarRight).toBeLessThan(collapsed.bubbleLeft);
+          // Incoming messages share the participant bubble's column, not the agent's.
+          const columns = await page.evaluate(() =>
+            [".chat-group--inter-session", ".chat-group.user:not(.chat-group--inter-session)"].map(
+              (selector) =>
+                getComputedStyle(document.querySelector(selector)!).getPropertyValue(
+                  "--chat-message-column-max",
+                ),
+            ),
+          );
+          expect(columns[0]).toBe(columns[1]);
           expect(Math.abs(collapsed.sourceLeft - collapsed.bubbleLeft)).toBeLessThan(1);
           expect(collapsed.sourceBottom).toBeLessThanOrEqual(collapsed.bubbleTop);
           const first = activity.first();
@@ -389,6 +410,15 @@ suite.define(() => {
                 .evaluate((node) => getComputedStyle(node).pointerEvents),
             ).toBe("none");
           }
+          // Like a participant footer, time shows only for the hovered or tapped message.
+          const timeOpacity = (index: number) =>
+            group
+              .locator(".chat-inter-session-message")
+              .nth(index)
+              .locator(".chat-group-timestamp")
+              .evaluate((node) => getComputedStyle(node).opacity);
+          await expect.poll(() => timeOpacity(0)).toBe("1");
+          expect(await timeOpacity(1)).toBe("0");
           await preview.and(first.locator("[data-preview-overflow]")).waitFor();
           expect(await preview.evaluate((node) => getComputedStyle(node).maskImage)).toContain(
             "linear-gradient",
@@ -560,7 +590,8 @@ suite.define(() => {
               .evaluate((originalLink) => document.activeElement === originalLink),
           ).toBe(true);
           const wide = await widthGeometry();
-          expect(wide.bubbleRight).toBeCloseTo(wide.columnRight, 0);
+          // The open entry sizes to its content inside the participant column, like other participants.
+          expect(wide.bubbleRight).toBeLessThanOrEqual(wide.columnRight + 1);
           expect(wide.bubbleLeft).toBeCloseTo(narrow.bubbleLeft, 0);
           expect(wide.descriptionWidth).toBeCloseTo(wide.originalWidth!, 0);
           expect(wide.descriptionLeft).toBeCloseTo(wide.originalLeft!, 0);
@@ -590,7 +621,7 @@ suite.define(() => {
               entry.closest(".chat-group-messages")!.getBoundingClientRect().right -
               entry.closest(".chat-bubble")!.getBoundingClientRect().right,
           );
-          expect(searchGap).toBeCloseTo(0, 0);
+          expect(searchGap).toBeGreaterThanOrEqual(-1);
           await pane.getByRole("button", { name: "Close search", exact: true }).click();
           await link.click();
           await page.waitForURL((url) => url.pathname.includes("activity-source"));

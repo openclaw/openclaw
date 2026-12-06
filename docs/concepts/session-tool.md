@@ -422,7 +422,8 @@ Supply the message body in the required `message` argument. Hidden aliases such 
 Pass an optional `description` for a sender-written preview up to 280 characters.
 Write one short paragraph without line breaks; any line breaks are replaced by
 spaces. The description cannot be blank. Control UI shows the linked source above
-a collapsed preview of up to two lines. With a description, the preview shows the
+a collapsed preview of up to two lines, in the same bubble as other participants'
+messages; its time appears on hover or tap. With a description, the preview shows the
 description, and **Show more** always reveals the original `message` inline.
 Without one, the preview shows the start of the original `message`, and
 **Show more** appears only when it runs past two lines. **Show less** appears at
