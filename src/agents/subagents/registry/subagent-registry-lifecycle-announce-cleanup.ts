@@ -568,7 +568,9 @@ export const startSubagentAnnounceCleanupFlow = (
               clearTimeout(deadlineTimer);
             },
           });
-        return authority?.requesterOrigin ? authority.runWithRequester(deliver) : deliver();
+        return authority?.requesterOrigin || authority?.runtimePolicySessionKey
+          ? authority.runWithRequester(deliver)
+          : deliver();
       });
     } catch (error) {
       if (hasSqliteWorkerOutcomeUnknown(error)) {

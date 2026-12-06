@@ -628,7 +628,9 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
               );
             }
             return subagentRuns.runWithCompletionBatchAuthority(settledBatch, (authority) =>
-              authority?.requesterOrigin ? authority.runWithRequester(deliver) : deliver(),
+              authority?.requesterOrigin || authority?.runtimePolicySessionKey
+                ? authority.runWithRequester(deliver)
+                : deliver(),
             );
           },
         );
