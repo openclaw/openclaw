@@ -32,6 +32,7 @@ import { emitAgentRunStatusEvent } from "../../infra/agent-run-status-events.js"
 import { bindAgentRunTerminalWriteSettlement } from "../../infra/agent-run-terminal-writes.js";
 import { isDiagnosticsEnabled } from "../../infra/diagnostic-events.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { resolveWorkSessionOpeningState } from "../../infra/work-session-open-guard.js";
 import { logSessionTurnCreated } from "../../logging/diagnostic.js";
 import {
   isCronExecutionInputProvenance,
@@ -169,6 +170,14 @@ async function executeAgentTurnInternalLoop(
         : {}),
       sessionEventDelivery: resolveReplySessionEventDelivery(params.opts, params.followupRun.run),
       sessionEventScheduledOrigin: params.followupRun.run.internalEventExecution?.scheduledOrigin,
+      workSessionOpening: resolveWorkSessionOpeningState({
+        provider: messageProvider,
+        inputProvenanceKind: params.followupRun.run.inputProvenance?.kind,
+        body: params.sessionCtx.BodyForAgent,
+        sourceTarget: params.sessionCtx.OriginatingTo,
+        sourceAccountId: params.sessionCtx.AccountId,
+        sourceThreadId: params.sessionCtx.MessageThreadId,
+      }),
     });
     bindAgentRunTerminalWriteSettlement(preparedRunAdmission.operationalRunInstance);
   }

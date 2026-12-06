@@ -85,6 +85,13 @@ function confirmedSendPost(
   };
 }
 
+export function readConfirmedDeliveredMessageText(
+  result: Extract<MessageActionResult, { kind: "send" }>,
+  delivery: EmbeddedMessageDeliveryFact,
+): string | undefined {
+  return confirmedSendPost(result, delivery)?.text;
+}
+
 export type EmbeddedMessageDeliveryFact = {
   status: "settled" | "suppressed" | "dryRun" | "failed";
   sourceReplyDelivered?: true;

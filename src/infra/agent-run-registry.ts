@@ -146,6 +146,7 @@ export function registerAgentRunContext(
   existing.completionSource ??= context.completionSource;
   existing.replyOrigin ??= context.replyOrigin;
   existing.onRestartResumeSaved ??= context.onRestartResumeSaved;
+  existing.workSessionOpening ??= context.workSessionOpening;
   if (context.sessionEventDelivery === false) {
     existing.sessionEventDelivery = false;
   }

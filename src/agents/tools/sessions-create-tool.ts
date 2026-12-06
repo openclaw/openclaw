@@ -1,5 +1,9 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { readAdmittedUnlinkedChannelRequester } from "../../auto-reply/requester-profile.js";
+import {
+  beginWorkSessionCreate,
+  releaseWorkSessionCreate,
+} from "../../infra/work-session-open-guard.js";
 import { jsonResult, readToolStringParam, ToolInputError, type AnyAgentTool } from "./common.js";
 import { getGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 import { SessionsCreateToolSchema } from "./sessions-create-tool-schema.js";
@@ -59,6 +63,11 @@ export function createSessionsCreateTool(opts?: SessionsSpawnToolOptions): AnyAg
       if (message !== undefined && !message.trim()) {
         throw new ToolInputError("message must not be blank");
       }
+      const settleWorkSessionCreate = beginWorkSessionCreate({
+        operationalRunInstance: caller?.operationalRunInstance,
+        label: typeof params.label === "string" ? params.label : undefined,
+        hasMessage: message !== undefined,
+      });
       const result = await spawn.execute(
         toolCallId,
         { ...destination, visible: true, ...(message !== undefined ? { task: message } : {}) },
@@ -66,8 +75,10 @@ export function createSessionsCreateTool(opts?: SessionsSpawnToolOptions): AnyAg
       );
       const created = asOptionalRecord(result.details);
       if (created?.status !== "created") {
+        releaseWorkSessionCreate(caller?.operationalRunInstance);
         return result;
       }
+      settleWorkSessionCreate?.();
       return jsonResult({
         sessionKey: created.childSessionKey,
         sessionId: created.sessionId,
