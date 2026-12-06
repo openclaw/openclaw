@@ -456,6 +456,11 @@ Changing `HOME` or `XDG_STATE_HOME` cannot establish absence in the old namespac
 
 A prepared capsule with no admitted consumer can be recovered after its owner
 disappears. An admitted consumer requires a persisted writer-settlement receipt.
+On Linux, newly recorded runs can use a separate process owner to record closure
+after their entire writer tree exits, even if the wrapper was killed. A live
+writer, an interrupted process owner without recorded closure, and older admitted
+copies without settlement still prevent recovery. Supported recovery still checks
+claims, source, diagnostics, and live users before removing a copy.
 Git configurations that may launch preparation helpers, or additional local Git
 seed preparation, remain held because parent-command completion does not certify
 those helpers. Their ordinary execution is unchanged. Earlier experimental

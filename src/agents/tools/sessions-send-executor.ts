@@ -624,7 +624,6 @@ export async function executeSessionsSend(
           cfg,
           admissionConfig: communication.admissionConfig,
           callGateway: communication.callGateway,
-          captureReplyAdmission: communication.captureReplyAdmission,
           runId,
           mode,
           sendParams,
@@ -670,6 +669,7 @@ export async function executeSessionsSend(
           targetIsSubagent,
           targetAcpMode: targetAcpMeta?.mode,
           requesterSessionKey: requesterSession.canonicalKey,
+          sameSession,
           targetSession: targetSessionEntry,
           context: {
             callGateway: gatewayCall,
