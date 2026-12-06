@@ -1,6 +1,7 @@
 import type { Command } from "commander";
 import type { StartupConfigPreflightOptions } from "../../commands/startup-config-preflight.js";
 import { setVerbose } from "../../globals.js";
+import { isTruthyEnvValue } from "../../infra/env.js";
 import type { LogLevel } from "../../logging/levels.js";
 import { defaultRuntime } from "../../runtime.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
@@ -11,6 +12,7 @@ import {
   applyCliExecutionStartupPresentation,
   ensureCliExecutionBootstrap,
 } from "../command-execution-startup.js";
+import { inheritOptionFromParent } from "../command-options.js";
 import { resolveCliCommandPathPolicy } from "../command-path-policy.js";
 import { resolveCliStartupPolicy } from "../command-startup-policy.js";
 import { throwExpectedCliError } from "../expected-cli-error.js";
@@ -91,9 +93,10 @@ export function registerPreActionHooks(program: Command, programVersion: string)
       nativeUpdateExecutorCheck || isCommandJsonOutputMode(actionCommand, argv);
     const machineOutputMode = jsonOutputMode || isModelsPlainMachineOutput(argv, actionCommand);
     applyResolvedCommandOutputMode(jsonOutputMode, machineOutputMode);
+    const options = actionCommand.opts();
     const startupPolicy = resolveCliStartupPolicy({
       argv,
-      options: actionCommand.opts(),
+      options,
       commandPath,
       jsonOutputMode,
       machineOutputMode,
@@ -132,6 +135,20 @@ export function registerPreActionHooks(program: Command, programVersion: string)
         secondary !== "validate")
     ) {
       return;
+    }
+    const refreshService =
+      (primary === "gateway" || primary === "daemon") &&
+      secondary === "install" &&
+      options.stageOnly !== true &&
+      (options.force === true || inheritOptionFromParent<boolean>(actionCommand, "force") === true);
+    const updateDoctor =
+      primary === "doctor" &&
+      (options.fix === true || options.repair === true) &&
+      isTruthyEnvValue(process.env.OPENCLAW_UPDATE_IN_PROGRESS);
+    if (refreshService || updateDoctor) {
+      const { waitForServiceRepairState } =
+        await import("../daemon-cli/service-start-maintenance.js");
+      await waitForServiceRepairState();
     }
     await runStateStoreGuard(commandPath);
     if (startupPolicy.skipConfigGuard) {

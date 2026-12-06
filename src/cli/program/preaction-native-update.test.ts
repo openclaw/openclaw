@@ -1,5 +1,6 @@
 import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { StateDatabaseOfflineMaintenanceError } from "../../infra/gateway-state-owner-errors.js";
 import { loggingState } from "../../logging/state.js";
 import { registerPreActionHooks } from "./preaction.js";
 
@@ -38,6 +39,49 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 describe("native update capability startup", () => {
+  it.each(["gateway install --force", "doctor --fix"])(
+    "waits for the managed Gateway to release maintenance before %s",
+    async (command) => {
+      vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", command.startsWith("doctor") ? "1" : undefined);
+      const services = await import("../../daemon/service.js");
+      const owners = await import("../../infra/gateway-state-owner.js");
+      let held = true;
+      let verified = false;
+      let observedRelease = false;
+      const rechecked = Promise.withResolvers<void>();
+      vi.spyOn(owners, "assertStateDatabaseAccessAllowed").mockImplementation((path) => {
+        if (verified) {
+          rechecked.resolve();
+        }
+        if (held) {
+          throw new StateDatabaseOfflineMaintenanceError(path, "startup maintenance", 42, true);
+        }
+        observedRelease = true;
+      });
+      vi.spyOn(services, "resolveGatewayService").mockReturnValue({
+        ...services.resolveGatewayService(),
+        readRuntime: async () => {
+          verified = true;
+          return { status: "running", pid: 42 };
+        },
+      });
+      const parser = new Command().name("openclaw");
+      const repair = vi.fn();
+      parser.command("doctor").option("--fix").action(repair);
+      parser.command("gateway").command("install").option("--force").action(repair);
+      registerPreActionHooks(parser, "test");
+      process.argv = ["node", "openclaw", ...command.split(" ")];
+      const parsing = parser.parseAsync(process.argv);
+      await Promise.race([rechecked.promise, parsing]);
+      expect(repair).not.toHaveBeenCalled();
+      vi.spyOn(performance, "now").mockReturnValue(performance.now() + 60_000);
+      held = false;
+      await parsing;
+      expect(repair).toHaveBeenCalledOnce();
+      expect(observedRelease).toBe(true);
+    },
+  );
+
   it("does not infer cold startup from an unparsed check token", async () => {
     const { resolveCliStartupPolicy } = await import("../command-startup-policy.js");
     expect(
