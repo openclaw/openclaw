@@ -172,11 +172,87 @@ describe("tool schema hints", () => {
     expect(declaration(schema, "output")).toBe(text);
   });
 
+  describe("negation on literal inputs", () => {
+    const ok = { type: "string", const: "ok" };
+    const x = { type: "string", const: "x" };
+    const either = '"ok" | "x"';
+    // Excludes "x", but not "ok". Removing this sibling must restore the plain signature.
+    const not = { type: "string", maxLength: 1 };
+
+    function expectLiteralBoundary(plain: TSchema, negated: TSchema, values: string) {
+      const control = closedObject({ mode: plain });
+      const restricted = closedObject({ mode: negated });
+      const text = `{ mode: ${values} }`;
+      expect(compactCompleteToolInputHint(control)).toBe(text);
+      expect(declaration(control, "input")).toBe(text);
+      expect(compactCompleteToolInputHint(restricted)).toBeUndefined();
+      expect(declaration(restricted, "input")).toBe("{ mode: unknown }");
+      expect(outputHint(restricted)).toBe(text);
+      expect(declaration(restricted, "output")).toBe(text);
+    }
+
+    it.each(["anyOf", "oneOf"])("defers a negated member of a mixed literal %s", (union) => {
+      for (const [first, second] of [
+        [{ type: "string", enum: ["ok"] }, x],
+        [ok, { type: "string", enum: ["x"] }],
+      ] as const) {
+        expectLiteralBoundary(
+          { [union]: [first, second] },
+          { [union]: [first, { ...second, not }] },
+          either,
+        );
+      }
+    });
+
+    it.each([
+      { site: "const leaf", mode: x, values: '"x"' },
+      { site: "enum leaf", mode: { type: "string", enum: ["ok", "x"] }, values: either },
+      { site: "anyOf wrapper", mode: { anyOf: [ok, x] }, values: either },
+      { site: "oneOf wrapper", mode: { oneOf: [ok, x] }, values: either },
+    ])("defers not attached directly to the $site", ({ mode, values }) => {
+      expectLiteralBoundary(mode, { ...mode, not }, values);
+    });
+  });
+
+  it("requires a complete projection, not just printable values", () => {
+    for (const mode of [
+      { const: 2, maximum: 1 },
+      { const: 1.5, type: "integer" },
+      { enum: ["x", 2], type: "string" },
+      { const: "x", enum: ["ok"] },
+      { type: "string", enum: Array.from({ length: 9 }, (_, i) => String(i)) },
+    ]) {
+      expect(compactCompleteToolInputHint(closedObject({ mode }))).toBeUndefined();
+    }
+    const documented = closedObject({ mode: { type: "integer", const: 2, description: "count" } });
+    expect(compactCompleteToolInputHint(documented)).toBe("{ mode: 2 }");
+    expect(
+      compactCompleteToolInputHint({ ...closedIdSchema, enum: [{ id: "ok" }] }),
+    ).toBeUndefined();
+  });
+
+  it("does not turn overlapping oneOf arms into an inclusive input signature", () => {
+    for (const second of [{ const: "x" }, { enum: ["x"] }]) {
+      const arms = [{ const: "x" }, second];
+      const exclusive = closedObject({ mode: { oneOf: arms } });
+      expect(compactCompleteToolInputHint(exclusive)).toBeUndefined();
+      expect(declaration(exclusive, "input")).toBe("{ mode: unknown }");
+      expect(outputHint(exclusive)).toBe('{ mode: "x" }');
+      expect(compactCompleteToolInputHint(closedObject({ mode: { anyOf: arms } }))).toBe(
+        '{ mode: "x" }',
+      );
+    }
+  });
+
   it("keeps an unconstrained eight-literal input signature complete", () => {
     const schema = closedObject({
       mode: Type.Union(Array.from({ length: 8 }, (_, i) => Type.Literal(i))),
     });
-    expect(compactCompleteToolInputHint(schema)).toBe("{ mode: 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 }");
+    const text = "{ mode: 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 }";
+    expect(compactCompleteToolInputHint(schema)).toBe(text);
+    expect(declaration(schema, "input")).toBe(text);
+    expect(outputHint(schema)).toBe(text);
+    expect(declaration(schema, "output")).toBe(text);
   });
 
   it("renders uniqueItems only when the schema enforces it", () => {

@@ -26,17 +26,18 @@ const NUMERIC_INPUT_BOUNDS = [
 ] as const;
 const STRING_INPUT_LENGTH_BOUNDS = ["minLength", "maxLength"] as const;
 const ARRAY_INPUT_COUNT_BOUNDS = ["minItems", "maxItems"] as const;
-// Hard input constraints a literal or union rendering cannot carry alongside its
-// values; showing the values alone would claim a completeness the schema denies.
-const UNRENDERED_INPUT_CONSTRAINT_KEYS = [
-  "minLength",
-  "maxLength",
-  "pattern",
-  "format",
-  "minItems",
-  "maxItems",
-  "uniqueItems",
-] as const;
+// These annotations do not restrict the values accepted by a schema.
+const SCHEMA_ANNOTATIONS = new Set([
+  "$comment",
+  "title",
+  "description",
+  "default",
+  "examples",
+  "readOnly",
+  "writeOnly",
+  "deprecated",
+]);
+type Projection = "const" | "enum" | "anyOf" | "oneOf";
 const UNSUPPORTED_SHAPE_KEYWORDS = [
   "$ref",
   "$dynamicRef",
@@ -96,24 +97,70 @@ function withSupportedShape(schema: Record<string, unknown>, hint: SchemaHint): 
     : hint;
 }
 
-function hasUnrenderedInputConstraints(schema: Record<string, unknown>): boolean {
-  return UNRENDERED_INPUT_CONSTRAINT_KEYS.some((key) => Object.hasOwn(schema, key));
+// A TS union does not express oneOf exclusivity. Prove disjointness only for
+// finite literal arms within the existing literal budget; otherwise defer.
+function hasDisjointLiteralArms(variants: unknown, limit: number): boolean {
+  if (!Array.isArray(variants)) {
+    return false;
+  }
+  if (variants.length === 1) {
+    return true;
+  }
+  const seen = new Set<unknown>();
+  for (const variant of variants) {
+    if (!isRecord(variant)) {
+      return false;
+    }
+    const values = Object.hasOwn(variant, "const") ? [variant.const] : variant.enum;
+    if (!Array.isArray(values) || values.length > limit - seen.size) {
+      return false;
+    }
+    for (const value of values) {
+      if (seen.has(value)) {
+        return false;
+      }
+      seen.add(value);
+    }
+  }
+  return true;
+}
+
+// A value list is not a summary of its sibling assertions. Only claim it is
+// complete when the projection accounts for every non-annotation key. Do not
+// evaluate arbitrary assertions to find out whether they happen to be redundant.
+function isCompleteInputProjection(
+  schema: Record<string, unknown>,
+  projected: Projection,
+  limits: CompactSchemaLimits,
+): boolean {
+  for (const key in schema) {
+    if (!Object.hasOwn(schema, key) || key === projected || SCHEMA_ANNOTATIONS.has(key)) {
+      continue;
+    }
+    if (key === "type") {
+      // Successful literal rendering already bounded and checked the primitive values.
+      const matchesType = (value: unknown) =>
+        schema.type === (value === null ? "null" : typeof value) ||
+        (schema.type === "integer" && Number.isInteger(value));
+      if (
+        (projected === "const" && matchesType(schema.const)) ||
+        (projected === "enum" && Array.isArray(schema.enum) && schema.enum.every(matchesType))
+      ) {
+        continue;
+      }
+    }
+    return false;
+  }
+  return (
+    projected !== "oneOf" ||
+    hasDisjointLiteralArms(schema.oneOf, limits.declaration ? 256 : MAX_COMPACT_ENUM_VALUES)
+  );
 }
 
 function hasUnionOrNegation(schema: Record<string, unknown>): boolean {
   return (
     Object.hasOwn(schema, "anyOf") || Object.hasOwn(schema, "oneOf") || Object.hasOwn(schema, "not")
   );
-}
-
-function withUnrenderedInputConstraints(
-  schema: Record<string, unknown>,
-  hint: SchemaHint,
-  limits: CompactSchemaLimits,
-): SchemaHint {
-  return limits.inputConstraints && hasUnrenderedInputConstraints(schema)
-    ? { ...hint, complete: false }
-    : hint;
 }
 
 function normalizeNullableSchemaForHint(
@@ -228,12 +275,11 @@ function compactSchemaUnion(
   if (literalVariants.every((value) => value !== undefined)) {
     const literalUnion = compactLiteralUnion(literalVariants, limits);
     if (literalUnion) {
-      // A member's other constraints must still hold alongside its const.
       const incompleteInput =
         limits.inputConstraints &&
         variants.some(
           (variant: Record<string, unknown>) =>
-            hasUnrenderedInputConstraints(variant) || hasUnionOrNegation(variant),
+            !isCompleteInputProjection(variant, "const", limits),
         );
       return incompleteInput ? { ...literalUnion, complete: false } : literalUnion;
     }
@@ -520,19 +566,32 @@ function compactSchemaType(
   if (normalizedNullableSchema !== schema) {
     return compactSchemaType(normalizedNullableSchema, depth, limits);
   }
-  const finish = (hint: SchemaHint) => withSupportedShape(schema, hint);
+  const finish = (hint: SchemaHint, projected?: Projection): SchemaHint =>
+    limits.inputConstraints &&
+    hint.complete &&
+    projected &&
+    !isCompleteInputProjection(schema, projected, limits)
+      ? { ...hint, complete: false }
+      : withSupportedShape(schema, hint);
 
   const schemaUnion = compactSchemaUnion(schema, depth, limits);
   if (schemaUnion) {
-    return finish(withUnrenderedInputConstraints(schema, schemaUnion, limits));
+    return finish(schemaUnion, Object.hasOwn(schema, "anyOf") ? "anyOf" : "oneOf");
   }
   const literal = renderPrimitive(schema.const, limits.maxChars);
   if (literal !== undefined) {
-    return finish(withUnrenderedInputConstraints(schema, completeHint(literal), limits));
+    return finish(completeHint(literal), "const");
   }
   const enumUnion = compactLiteralUnion(schema.enum, limits);
   if (enumUnion) {
-    return finish(withUnrenderedInputConstraints(schema, enumUnion, limits));
+    return finish(enumUnion, "enum");
+  }
+  // A base type is at most a best-effort hint if its literal list did not fit.
+  if (
+    limits.inputConstraints &&
+    (Object.hasOwn(schema, "const") || Object.hasOwn(schema, "enum"))
+  ) {
+    return { text: shallowSchemaType(schema), complete: false };
   }
 
   const type = schema.type;
@@ -688,6 +747,8 @@ export function compactCompleteToolInputHint(schema: unknown): string | undefine
   if (
     !isRecord(schema) ||
     schema.type !== "object" ||
+    Object.hasOwn(schema, "const") ||
+    Object.hasOwn(schema, "enum") ||
     hasUnionOrNegation(schema) ||
     UNSUPPORTED_SHAPE_KEYWORDS.some((key) => Object.hasOwn(schema, key))
   ) {
