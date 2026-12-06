@@ -191,6 +191,67 @@ describe("browser sign-in recovery", () => {
     },
   );
 
+  it.each(["reset", "timeout", "cancel"])(
+    "preserves ordinary writes after inconclusive HEAD probes (%s)",
+    async (failure) => {
+      getAuth = () => ({ settings: { token: "secret" } });
+      const controller = new AbortController();
+      const writes: Array<string | null> = [];
+      vi.stubGlobal("fetch", async (_url: string | URL, init: RequestInit) => {
+        if (init.method === "HEAD") {
+          if (failure === "cancel") {
+            controller.abort();
+            controller.signal.throwIfAborted();
+          }
+          throw failure === "timeout"
+            ? new DOMException("Probe timed out", "TimeoutError")
+            : new TypeError("Failed to fetch");
+        }
+        writes.push(new Headers(init.headers).get("Authorization"));
+        return new Response(null, { status: 204 });
+      });
+      const request = fetchControlUiResource("/api/channels/example/default/settings", {
+        method: "PUT",
+        body: "bytes",
+        headers: { Authorization: "Bearer secret" },
+        signal: controller.signal,
+      });
+      if (failure === "cancel") {
+        await expect(request).rejects.toMatchObject({ name: "AbortError" });
+        expect(writes).toEqual([]);
+      } else {
+        expect((await request).status).toBe(204);
+        expect(writes).toEqual(["Bearer secret"]);
+      }
+    },
+  );
+
+  it("keeps an explicit Basic challenge authoritative after an inconclusive bootstrap probe", async () => {
+    getAuth = () => ({ settings: { token: "secret" } });
+    let writes = 0;
+    vi.stubGlobal("fetch", async (url: string | URL, init: RequestInit) => {
+      if (init.method !== "HEAD") {
+        writes++;
+        return new Response(null, { status: 204 });
+      }
+      if (new URL(url, window.location.origin).pathname.endsWith("/control-ui-config.json")) {
+        throw new TypeError("Failed to fetch");
+      }
+      return new Response(null, {
+        status: 401,
+        headers: { "WWW-Authenticate": 'Basic realm="proxy"' },
+      });
+    });
+    await expect(
+      fetchControlUiResource("/nested/upload", {
+        method: "PUT",
+        body: "bytes",
+        headers: { Authorization: "Bearer secret" },
+      }),
+    ).rejects.toThrow("could not verify");
+    expect(writes).toBe(0);
+  });
+
   it.each([true, false])(
     "does not replay a rejected write after transport negotiation (accepted=%s)",
     async (accepted) => {

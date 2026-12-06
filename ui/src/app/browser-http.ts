@@ -88,23 +88,35 @@ async function fetchWithGatewayHttpAuthorization(
       init.signal
         ? AbortSignal.any([init.signal, AbortSignal.timeout(5_000)])
         : AbortSignal.timeout(5_000);
+    const probe = async (probeUrl: string | URL, probeInit: RequestInit) => {
+      try {
+        return await fetch(probeUrl, {
+          ...probeInit,
+          method: "HEAD",
+          cache: "no-store",
+          redirect: "manual",
+          signal: probeSignal(),
+        });
+      } catch {
+        init.signal?.throwIfAborted();
+        // Some proxies reset or time out HEAD while ordinary writes work.
+        // An inconclusive probe must not disable that existing transport.
+        return undefined;
+      }
+    };
     const probeUrl = new URL(CONTROL_UI_BOOTSTRAP_CONFIG_PATH.slice(1), owner.root);
     for (const token of credentials) {
-      const response = await fetch(probeUrl, {
-        method: "HEAD",
+      const response = await probe(probeUrl, {
         credentials: "same-origin",
-        cache: "no-store",
-        redirect: "manual",
-        signal: probeSignal(),
         headers: { [GATEWAY_HTTP_AUTHORIZATION_HEADER]: `Bearer ${token}` },
       });
-      if (response.ok && acceptedGatewayHttpAuthorization(response)) {
+      if (response?.ok && acceptedGatewayHttpAuthorization(response)) {
         dedicated = true;
         break;
       }
       if (
         token === credential.slice(7) &&
-        response.status === 401 &&
+        response?.status === 401 &&
         !requiresBasicAuthorization(response)
       ) {
         // Preserve the existing credential owner's 401 fallback when this
@@ -113,19 +125,16 @@ async function fetchWithGatewayHttpAuthorization(
       }
     }
     if (!dedicated) {
-      const frontDoor = await fetch(url, {
-        method: "HEAD",
+      const frontDoor = await probe(url, {
         headers: init.headers,
         credentials: init.credentials ?? "same-origin",
-        cache: "no-store",
-        redirect: "manual",
-        signal: probeSignal(),
       });
-      if (requiresBasicAuthorization(frontDoor)) {
+      if (frontDoor && requiresBasicAuthorization(frontDoor)) {
         throw new Error(t("connection.browserSignIn.gatewayAuthorizationUnavailable"));
       }
     }
   }
+  init.signal?.throwIfAborted();
   if (!current()) {
     throw new DOMException("Gateway request is no longer current", "AbortError");
   }
