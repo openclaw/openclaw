@@ -359,6 +359,7 @@ describe("prepared node workspace ownership", () => {
     "service-inspection",
     "idle-prewarm",
     "checkpoint",
+    "checkpoint-abort",
     "supervised",
     "command",
     "stdio",
@@ -384,7 +385,7 @@ describe("prepared node workspace ownership", () => {
       ? await serveManifest("", new Map([[bundle.input.build.bundleHash, bundle.archive]]))
       : undefined;
     await using checkpoint =
-      mode === "checkpoint"
+      mode === "checkpoint" || mode === "checkpoint-abort"
         ? await (async () => {
             const transfer = createNodeWorkspaceTransferService({
               temporaryRoot: path.join(f.root, "transfers"),
@@ -449,6 +450,44 @@ describe("prepared node workspace ownership", () => {
           let runtime = new NodeWorkerWorkspaceRuntime(options);
           let activeRun;
           try {
+            if (mode === 'checkpoint-abort') {
+              const { default: http } = await import('node:http');
+              const request = http.request;
+              const cancellation = new AbortController();
+              let cancelled = false;
+              http.request = (...args) => {
+                const pending = request(...args);
+                pending.once('response', response => response.once('end', () => cancellation.abort()));
+                return pending;
+              };
+              try {
+                await runtime.prepare(registration, cancellation.signal, gateway);
+              } catch (error) {
+                if (!cancellation.signal.aborted) throw error;
+                cancelled = true;
+              } finally { http.request = request; }
+              if (!cancelled) throw new Error('checkpoint ignored cancellation');
+              if (process.platform !== 'win32') {
+                const directory = registration.homeDir + '/.openclaw-worker/quiescence';
+                const stranded = fs.readdirSync(directory).filter(name => name.endsWith('.json'));
+                // Clean a failed negative control before reporting it; leave no watchdog behind.
+                if (stranded.length) {
+                  const { workspaceQuiescenceArgv } = await import('./src/gateway/worker-environments/workspace-quiescence-scripts.ts');
+                  const { runWorkspaceCommand } = await import('./src/node-host/node-worker-workspace-commands.ts');
+                  const { withCommandProcessScope } = await import('./src/process/exec-spawn.ts');
+                  for (const file of stranded) {
+                    const { nonce } = JSON.parse(fs.readFileSync(directory + '/' + file, 'utf8'));
+                    await withCommandProcessScope(() => runWorkspaceCommand({
+                      workspaceDir: registration.workspaceDir, homeDir: registration.homeDir,
+                      argv: workspaceQuiescenceArgv(registration.workspaceDir, { action: 'release', nonce }, 'shared-host'),
+                    }));
+                  }
+                  throw new Error('cancelled checkpoint stranded its quiescence lease');
+                }
+              }
+              // Gateway fallback registers completed setup without reusing the spent upload token.
+              delete registration.initialCheckpointCapture;
+            }
             const inspect = async () => {
               const platform = process.platform;
               Object.defineProperty(process, 'platform', { value: 'linux' });
@@ -507,7 +546,7 @@ describe("prepared node workspace ownership", () => {
                 const edited = await runCommandWithTimeout(argv, { timeoutMs: 10000 });
                 if (edited.code !== 0) throw new Error(edited.stderr);
               }
-            } else if (!['idle', 'prewarm', 'service-inspection', 'idle-prewarm', 'checkpoint'].includes(mode)) {
+            } else if (!['idle', 'prewarm', 'service-inspection', 'idle-prewarm', 'checkpoint', 'checkpoint-abort'].includes(mode)) {
               fs.writeFileSync(registration.workspaceDir + '/source.txt', 'external edit');
               if (mode === 'restart') runtime = new NodeWorkerWorkspaceRuntime(options);
               else if (mode === 'refresh') {
@@ -549,7 +588,16 @@ describe("prepared node workspace ownership", () => {
     expect(result.code, result.stderr).toBe(0);
     const body = JSON.parse(result.stdout.trim());
     const observations = await fsp.readFile(stats, "utf8");
-    if (["idle", "prewarm", "service-inspection", "idle-prewarm", "checkpoint"].includes(mode)) {
+    if (
+      [
+        "idle",
+        "prewarm",
+        "service-inspection",
+        "idle-prewarm",
+        "checkpoint",
+        "checkpoint-abort",
+      ].includes(mode)
+    ) {
       expect(body).toEqual({ verified: true });
       expect(observations).toBe("");
     } else {

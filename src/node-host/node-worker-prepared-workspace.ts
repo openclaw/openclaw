@@ -271,6 +271,7 @@ export class NodeWorkerPreparedWorkspaceRuntime {
             }
           };
           const { checkpointToken, publicationToken } = input.initialCheckpointCapture;
+          // Children take the operation signal; keep cleanup open for release after cancellation.
           await withCommandProcessScope(async () => {
             const acquired = await control({
               action: "acquire",
@@ -324,7 +325,7 @@ export class NodeWorkerPreparedWorkspaceRuntime {
             } finally {
               await control({ action: "release", nonce });
             }
-          }, signal);
+          });
           // Seal READY after checkpoint commands and their descendants have settled.
           await verifyPrepared(input, hashMemo);
         }
