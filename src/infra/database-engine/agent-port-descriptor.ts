@@ -68,6 +68,7 @@ import {
   withoutAgentPostgresToolUsage,
 } from "../../state/openclaw-agent-tool-usage-schema.js";
 import { withLegacyAgentPostgresTrajectoryStorage } from "../../state/openclaw-agent-trajectory-storage-migration.js";
+import { ensureTranscriptCjkIndex } from "../../state/openclaw-agent-transcript-fts-schema.js";
 import { withLegacyAgentPostgresWriteLayout } from "../../state/openclaw-agent-write-layout-migration.js";
 import {
   AGENT_ARCHIVE_UNDO_SCHEMA_VERSION,
@@ -508,6 +509,7 @@ export async function loadAgentPortDescriptor(
             file,
             async () => {
               ensureOpenClawAgentDatabaseSchema(db, { agentId, register: false });
+              ensureTranscriptCjkIndex(db);
               for (const {
                 tableName,
                 columnName,
