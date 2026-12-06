@@ -514,6 +514,7 @@ async function runInstalledPluginUpdate(
           timeoutMs: params.timeoutMs,
           workTimeoutMs: params.workTimeoutMs,
           onInstallPolicyWarning: params.onInstallPolicyWarning,
+          onPluginArtifactAccept: capabilityConsent.onPluginArtifactAccept,
           onBeforePluginArtifactCommit: stableVersion.beforeCommit(
             capabilityConsent.onBeforePluginArtifactCommit,
           ),

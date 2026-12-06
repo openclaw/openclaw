@@ -2,7 +2,12 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { CodeModeHeadlessResult } from "../agents/code-mode.js";
 import { parseDurationMs } from "../cli/parse-duration.js";
 import { formatErrorMessageWithCode } from "../infra/errors.js";
-import type { CronTriggerEvaluationResult, CronTriggerFailureCode } from "./types.js";
+import { parseAutomationResult } from "./automation-result.js";
+import type {
+  CronRunOutcome,
+  CronTriggerEvaluationResult,
+  CronTriggerFailureCode,
+} from "./types.js";
 
 const MAX_TRIGGER_STATE_BYTES = 16 * 1024;
 
@@ -54,7 +59,9 @@ export function parseTriggerResult(
 export type CronScriptPayloadExecutionResult =
   | {
       kind: "completed";
+      sessionKey: string;
       notify?: string;
+      result?: CronRunOutcome["result"];
       wake?: "now" | "next-heartbeat";
       stateChanged: boolean;
       state?: unknown;
@@ -99,10 +106,18 @@ function validateCronState(candidate: Record<string, unknown>, label: string) {
 
 export function parseScriptPayloadResult(
   result: Extract<CodeModeHeadlessResult, { status: "completed" }>,
+  sessionKey: string,
 ): CronScriptPayloadExecutionResult {
   const candidate = scriptResultCandidate(result);
   if (!isRecord(candidate)) {
     return scriptFailure("cron script payload must return an object");
+  }
+  const recorded = parseAutomationResult(candidate.result);
+  if (candidate.result !== undefined && !recorded) {
+    return scriptFailure(
+      "cron script payload result must be a valid automation result",
+      "invalid_input",
+    );
   }
   if (candidate.notify !== undefined && typeof candidate.notify !== "string") {
     return scriptFailure("cron script payload notify must be a string");
@@ -135,6 +150,8 @@ export function parseScriptPayloadResult(
   }
   return {
     kind: "completed",
+    sessionKey,
+    ...(recorded ? { result: recorded } : {}),
     ...(candidate.notify !== undefined ? { notify: candidate.notify } : {}),
     ...(candidate.wake !== undefined ? { wake: candidate.wake } : {}),
     stateChanged: state.stateChanged,

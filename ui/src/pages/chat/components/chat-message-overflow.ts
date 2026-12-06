@@ -17,8 +17,6 @@ export function shouldCollapseUserMessage(markdown: string): boolean {
   );
 }
 
-const FORWARDED_MESSAGE_COLLAPSE_LINE_LIMIT = 3;
-
 type MessageOverflowMeasurement = {
   element: HTMLElement;
   read: () => (() => void) | undefined;
@@ -163,14 +161,7 @@ export function messageOverflowRef(
           fadeSize = `${lastLine.clamp - lastLine.top - lastLine.lineHeight * MESSAGE_PREVIEW_FADE_START_FRACTION}px`;
         }
       }
-      const hidden =
-        !expanded &&
-        (forwarded && text
-          ? scrollHeight <=
-            Number.parseFloat(getComputedStyle(text).lineHeight) *
-              FORWARDED_MESSAGE_COLLAPSE_LINE_LIMIT +
-              1
-          : !overflows);
+      const hidden = !expanded && !overflows;
       return () => {
         for (const [property, value] of [
           ["--chat-disclosure-clamp", clamp],

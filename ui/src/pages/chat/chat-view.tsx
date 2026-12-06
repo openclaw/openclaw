@@ -31,7 +31,7 @@ import {
 import { ChatTranscript, type ChatTranscriptInput } from "./chat-view-transcript.tsx";
 import type { ChatActivityPillsProps } from "./components/chat-activity-pills-types.ts";
 import { publicationOutsidePills } from "./components/chat-activity-pills-visibility.ts";
-import { ChatCommentController } from "./components/chat-comment-controller.ts";
+import { ChatCommentController } from "./components/chat-comment-controller.tsx";
 import { ChatComposerPluginContributions } from "./components/chat-composer-plugin-contributions.tsx";
 import {
   ComposerQuestionDock,

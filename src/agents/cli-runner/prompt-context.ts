@@ -102,6 +102,7 @@ export async function prepareCliTurnPromptContext(
     nativeDelegationTools?: readonly string[];
     requesterProfileId?: string;
     configuredTimezone?: string;
+    userMessage?: Parameters<typeof buildTemporalContextText>[0]["userMessage"];
     prompt: string;
     privateContext: boolean;
     backendId: string;
@@ -160,6 +161,7 @@ export async function prepareCliTurnPromptContext(
       labelRuntimeContextText(
         buildTemporalContextText({
           configuredTimezone: params.configuredTimezone,
+          userMessage: params.userMessage,
           sessionStatusAvailable: params.capabilityToolNames.has("session_status"),
         }),
       ),

@@ -253,6 +253,7 @@ export function createManagedPluginArtifactConsentHandler(params: {
   /** Update-only flows may defer consent while every known package entry is disabled. */
   updatingPluginIds?: readonly string[];
 }): {
+  onPluginArtifactAccept: PluginInstallArtifactConsentHandler;
   onBeforePluginArtifactCommit: PluginInstallArtifactConsentHandler;
   applyAcceptedSurface: <T extends PluginInstallRecord>(pluginId: string, record: T) => T;
 } {
@@ -280,10 +281,12 @@ export function createManagedPluginArtifactConsentHandler(params: {
       contextEngineIdsByPlugin: Record<string, string[]>;
     }
   >();
-  return {
-    onBeforePluginArtifactCommit: async (
+  let accepted: { stagedArtifactDir: string; commit: () => Promise<void> } | undefined;
+  const handler: ReturnType<typeof createManagedPluginArtifactConsentHandler> = {
+    onPluginArtifactAccept: async (
       artifact: PluginInstallArtifactConsentRequest,
     ): Promise<void> => {
+      accepted = undefined;
       // A fallback stage cannot inherit an earlier artifact's acceptance or exemption.
       pendingAcceptedSurfaces.clear();
       const matchingOwners = Object.entries(params.previousRecords ?? {}).filter(
@@ -379,41 +382,55 @@ export function createManagedPluginArtifactConsentHandler(params: {
         : (official && !recordOfficialCapabilities) || !enabled || acceptanceCurrent
           ? { reviewToken: review.reviewToken }
           : (acknowledgeCapabilities ?? (await onCapabilityConsent?.(review)));
-      // Review and staged-package rollback remain cancellable. Lock only when
-      // accepting this artifact, then recheck its bytes after the callback yields.
-      if (acknowledgment) {
-        await beforePersistentEffect?.();
+      const recovery = `The plugin was not ${currentArtifactDir ? "updated" : "installed"}. Re-run the same "openclaw plugins install" or "openclaw plugins update" command with --accept-capabilities, keeping its source and other options. For Doctor or setup, complete the plugin command first, then retry Doctor or setup.`;
+      if (!acknowledgment) {
+        throwManagedPluginCapabilityConsentRequired(review, recovery);
       }
-      // Interactive consent yields; re-read the final stage so a replaced artifact cannot inherit it.
-      const {
-        declared: finalDeclared,
-        manifest: finalManifest,
-        contextEngineIdsByPlugin,
-      } = inspectPluginCapabilityArtifact(artifactDir, env, artifactContext);
-      const finalToken = computeDeclaredSurfaceHash(finalDeclared);
-      if (
-        !acknowledgment ||
-        acknowledgment.reviewToken !== finalToken ||
-        (official && !isOfficialArtifact(finalManifest))
-      ) {
-        const finalReview =
-          finalToken === review.reviewToken ? review : reviewArtifact(finalDeclared, finalManifest);
-        const outcome = currentArtifactDir ? "updated" : "installed";
-        throwManagedPluginCapabilityConsentRequired(
-          finalReview,
-          `The plugin was not ${outcome}. Re-run the same "openclaw plugins install" or "openclaw plugins update" command with --accept-capabilities, keeping its source and other options. For Doctor or setup, complete the plugin command first, then retry Doctor or setup.`,
-        );
+      accepted = {
+        stagedArtifactDir: artifactDir,
+        commit: async () => {
+          // Review and staged-package rollback remain cancellable. Lock only when
+          // committing this artifact, then recheck its bytes after npm and the callbacks yield.
+          await beforePersistentEffect?.();
+          // Re-read the final stage so a replaced or changed artifact cannot inherit acceptance.
+          const {
+            declared: finalDeclared,
+            manifest: finalManifest,
+            contextEngineIdsByPlugin,
+          } = inspectPluginCapabilityArtifact(artifactDir, env, artifactContext);
+          const finalToken = computeDeclaredSurfaceHash(finalDeclared);
+          if (
+            acknowledgment.reviewToken !== finalToken ||
+            (official && !isOfficialArtifact(finalManifest))
+          ) {
+            throwManagedPluginCapabilityConsentRequired(
+              finalToken === review.reviewToken
+                ? review
+                : reviewArtifact(finalDeclared, finalManifest),
+              recovery,
+            );
+          }
+          pendingPluginCapabilityReviews.delete(pluginId);
+          // Provenance alone is not operator acceptance; an explicit review is.
+          const acceptedSurface =
+            (!official || recordOfficialCapabilities) && (enabled || acceptanceCurrent)
+              ? finalDeclared
+              : undefined;
+          pendingAcceptedSurfaces.set(artifact.pluginId, {
+            declared: acceptedSurface,
+            contextEngineIdsByPlugin,
+          });
+        },
+      };
+    },
+    onBeforePluginArtifactCommit: async (artifact) => {
+      // Installers without an acceptance slot accept and check in one step.
+      if (accepted?.stagedArtifactDir !== artifact.stagedArtifactDir) {
+        await handler.onPluginArtifactAccept(artifact);
       }
-      pendingPluginCapabilityReviews.delete(pluginId);
-      // Provenance alone is not operator acceptance; an explicit review is.
-      const acceptedSurface =
-        (!official || recordOfficialCapabilities) && (enabled || acceptanceCurrent)
-          ? finalDeclared
-          : undefined;
-      pendingAcceptedSurfaces.set(artifact.pluginId, {
-        declared: acceptedSurface,
-        contextEngineIdsByPlugin,
-      });
+      const current = accepted;
+      accepted = undefined;
+      await current?.commit();
     },
     applyAcceptedSurface: (pluginId, record) => {
       const reviewed = pendingAcceptedSurfaces.get(pluginId);
@@ -430,6 +447,7 @@ export function createManagedPluginArtifactConsentHandler(params: {
       return reviewed.declared ? acceptManagedPluginDeclaredSurface(next, reviewed.declared) : next;
     },
   };
+  return handler;
 }
 
 /** Prepare the same package-owned consent history for every managed installer. */

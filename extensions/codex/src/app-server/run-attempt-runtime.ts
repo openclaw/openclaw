@@ -149,7 +149,6 @@ export async function prepareCodexAttemptRuntime(connection: CodexAttemptConnect
     requestedModelId: _outerRequestedModelId,
     fallbackReason: _outerFallbackReason,
     degradedReason: _outerDegradedReason,
-    thinkLevel: _outerThinkLevel,
     fastMode: _outerFastMode,
     ...paramsWithoutOuterNativeOwnership
   } = params;
@@ -171,7 +170,6 @@ export async function prepareCodexAttemptRuntime(connection: CodexAttemptConnect
         provider: "codex",
         modelId: effectiveRuntimeModelId,
         model: supervisedRuntimeModel,
-        thinkLevel: _outerThinkLevel,
         fastMode: _outerFastMode,
         sessionKey: contextSessionKey,
       }

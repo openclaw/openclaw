@@ -105,11 +105,14 @@ export async function buildTurnStartParams(
         agentDir: params.agentDir,
         config: params.config,
       });
-  const collaborationMode = modelSelection
-    ? buildTurnCollaborationMode(params, {
-        model: modelSelection.model,
-      })
-    : undefined;
+  // Collaboration settings override native effort too. With no requested level,
+  // omit the whole override so the thread keeps its current effort.
+  const collaborationMode =
+    modelSelection && params.thinkLevel !== undefined
+      ? buildTurnCollaborationMode(params, {
+          model: modelSelection.model,
+        })
+      : undefined;
   if (collaborationMode && options.parentLocalEgress) {
     // Catalog collaboration stays native; parent-local context exists only at inference egress.
     collaborationMode.settings.developer_instructions = null;
@@ -117,7 +120,7 @@ export async function buildTurnStartParams(
   const useThreadPermissionProfile = options.appServer.networkProxy && !options.sandboxPolicy;
   const currentSender = params.trigger === "user" ? readCodexCurrentSender(params) : undefined;
   // Codex emits only changed values and cannot retract omitted fragments from model history.
-  // Always send configured-or-host context so warm threads see rollover and removed overrides.
+  // Always send the current calendar so warm threads see sender changes, rollover and removed overrides.
   const additionalContext: NonNullable<CodexTurnStartParams["additionalContext"]> = {
     ...buildCodexTemporalAdditionalContext(params, {
       sessionStatusAvailable: options.sessionStatusAvailable === true,
@@ -216,13 +219,14 @@ export async function buildTurnStartParams(
 }
 
 export function buildCodexTemporalAdditionalContext(
-  params: Pick<CodexRunAttemptParams, "config">,
+  params: Pick<CodexRunAttemptParams, "config" | "userTurnTranscriptRecorder">,
   options: { sessionStatusAvailable: boolean },
 ): NonNullable<CodexTurnStartParams["additionalContext"]> {
   return {
     openclaw_temporal_context: {
       kind: "application",
       value: buildTemporalContextText({
+        userMessage: params.userTurnTranscriptRecorder?.message,
         configuredTimezone: params.config?.agents?.defaults?.userTimezone,
         sessionStatusAvailable: options.sessionStatusAvailable,
       }),
@@ -243,11 +247,12 @@ export function buildTurnCollaborationMode(
     mode: "default",
     settings: {
       model,
-      reasoning_effort: resolveCodexAppServerReasoningEffort({
-        thinkLevel: params.thinkLevel,
-        modelId: model,
-        supportedReasoningEfforts: readCodexSupportedReasoningEfforts(params.model?.compat),
-      }),
+      reasoning_effort:
+        resolveCodexAppServerReasoningEffort({
+          thinkLevel: params.thinkLevel,
+          modelId: model,
+          supportedReasoningEfforts: readCodexSupportedReasoningEfforts(params.model?.compat),
+        }) ?? null,
       developer_instructions: params.trigger === "cron" ? CRON_COLLABORATION_INSTRUCTIONS : null,
     },
   };

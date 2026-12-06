@@ -90,6 +90,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
   bundleTools: Awaited<ReturnType<typeof prepareEmbeddedAttemptBundleTools>>;
   prepareSystemPrompt: (
     getUsageRanking: () => ToolUsageRankingSnapshot | undefined,
+    supportsTurnInstructionReferences: boolean | undefined,
   ) => Promise<Awaited<ReturnType<typeof prepareEmbeddedAttemptSystemPrompt>>>;
   sessionLock: Awaited<ReturnType<typeof prepareEmbeddedAttemptTranscriptLifecycle>>;
   runAbortSignal: AbortSignal;
@@ -183,7 +184,6 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     model: attempt.modelId,
     api: attempt.model.api,
     baseUrl: attempt.model.baseUrl,
-    inHistorySystemUpdates: transcriptPolicy.inHistorySystemUpdates === true,
     // The session's selected human, never the current turn's sender classification.
     personalProfile: attempt.sessionUserProfileId,
     harness: attempt.agentHarnessRuntimeOverride ?? attempt.agentHarnessId ?? "openclaw",
@@ -246,7 +246,10 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     return usageRanking;
   };
   await prepareUsageRanking();
-  const systemPrompt = await input.prepareSystemPrompt(() => usageRanking);
+  const systemPrompt = await input.prepareSystemPrompt(
+    () => usageRanking,
+    transcriptPolicy.supportsTurnInstructionReferences,
+  );
   const { systemPromptReport } = systemPrompt;
   let systemPromptText = systemPrompt.systemPromptText;
   // Retire old overrides before new carriers without checkpointing unadmitted notices.
@@ -266,6 +269,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     attempt.config,
     sessionAgentId,
     readRunOperatorAuthority(attempt)?.participationCeiling,
+    attempt.toolBindings,
   );
   if (usesSystemPromptSeries) {
     const changed = await input.toolCatalog.installToolListingPin(
@@ -289,6 +293,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
               toolPolicy: toolPolicyDigest,
               entries: sessionManager[sessionManagerReadTranscriptBranch](),
               historyBoundaryCount: sessionManager.getBoundaryCount(),
+              requesterMcpListingKey: input.bundleTools.requesterMcpListingKey,
             }),
     );
     if (changed) {
@@ -345,6 +350,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
             systemPrompt: freshSystemPrompt,
             entries,
             historyBoundaryCount: sessionManager.getBoundaryCount(),
+            requesterMcpListingKey: input.bundleTools.requesterMcpListingKey,
           });
           // Keep an attempt's restart visible through subsequent continuation preparations.
           if (prepared.restart || state.systemPromptSeries === undefined) {
@@ -400,6 +406,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
           entries: sessionManager[sessionManagerReadTranscriptBranch](),
           historyBoundaryCount: sessionManager.getBoundaryCount(),
           tools,
+          requesterMcpListingKey: input.bundleTools.requesterMcpListingKey,
           admitNewTools: !toolBase.fixedListing,
           sessionId: attempt.sessionId,
         });
@@ -427,6 +434,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
               ? { activeContextEngineInfo: input.activeContextEngine.info }
               : {}),
             agentCoreThinkingLevel,
+            callableToolNames: input.toolCatalog.toolSearchRunPlan.capabilityToolNames,
             clientToolPreparation: {
               catalogToolHookContext,
               clientTools,
@@ -485,10 +493,9 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     () =>
       sessionLock.withOwnedTranscriptWrite(() =>
         prepareEmbeddedAttemptSessionBoundary({
+          supportsTurnInstructionReferences: transcriptPolicy.supportsTurnInstructionReferences,
           abortSignal: runAbortSignal,
           activeSession,
-          appendOnlyRuntimeContext: transcriptPolicy.appendOnlyRuntimeContext,
-          inHistorySystemUpdates: transcriptPolicy.inHistorySystemUpdates,
           attempt,
           ...preparedSessionManager.userMessageBoundary,
           isRawModelRun: input.isRawModelRun,
@@ -529,7 +536,6 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     getPromptCache: () => state.promptCache,
     onCurrentTurnImageFailure: recordCurrentTurnImageFailure,
     getPromptCacheRetention: () => transport.effectivePromptCacheRetention,
-    getCompactionReplayEnabled: () => transport.compactionReplayEnabled,
     getServerToolClearingEnabled: () => transport.serverToolClearingEnabled,
     toolResultPromptProjectionState,
     getSystemPrompt: () => state.systemPromptText,
@@ -663,7 +669,6 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
 
   const transport = await prepareEmbeddedAttemptTransport({
     attempt,
-    contextEngineInfo: input.activeContextEngine?.info,
     assertCronRootCurrent: sessionLock.assertCronRootCurrent,
     session: activeSession,
     settingsManager,

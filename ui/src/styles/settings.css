@@ -1,3 +1,5 @@
+@import "./channels.css";
+
 /* One structural pattern for every settings surface:
  *   .settings-page > .settings-section > .settings-group > .settings-row
  *
