@@ -79,7 +79,9 @@ export function slackHistoryTargets(ctx: TargetContext): Target[] {
       .digest("hex");
     result.set(scope, { scope, team, enterprise: identity.enterpriseId, channel, requireMention });
   }
-  return [...result.values()].sort((a, b) => Number(a.requireMention) - Number(b.requireMention));
+  return [...result.values()].toSorted(
+    (a, b) => Number(a.requireMention) - Number(b.requireMention),
+  );
 }
 
 function stamp(ms: number) {
@@ -202,7 +204,8 @@ export async function recoverSlackHistoryWindow(params: {
               !user.deleted &&
               !user.is_stranger &&
               (user.team_id === target.team ||
-                (!!target.enterprise && user.enterprise_user?.enterprise_id === target.enterprise)),
+                (Boolean(target.enterprise) &&
+                  user.enterprise_user?.enterprise_id === target.enterprise)),
           );
         }
         if (!humanSenders.get(item.user)) {
@@ -234,7 +237,7 @@ export async function recoverSlackHistoryWindow(params: {
       throw new Error("Slack socket gap exceeds the history recovery bound");
     }
   }
-  for (const message of messages.reverse()) {
+  for (const message of messages.toReversed()) {
     signal.throwIfAborted();
     await params.accept(target.scope, message);
   }
