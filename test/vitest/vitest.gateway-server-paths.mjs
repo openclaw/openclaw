@@ -465,6 +465,7 @@ export const gatewayDatabaseWorkerTestFiles = [
   "src/gateway/worker-environments/placement-dispatch-recovery.test.ts",
   "src/gateway/worker-environments/placement-dispatch-reserve-refresh.test.ts",
   "src/gateway/worker-environments/placement-dispatch-shutdown.test.ts",
+  "src/gateway/worker-environments/placement-dispatch-source-reuse.test.ts",
   "src/gateway/worker-environments/placement-dispatch-staged-results.test.ts",
   "src/gateway/worker-environments/placement-dispatch-transport-authority.test.ts",
   "src/gateway/worker-environments/placement-empty-reserve.test.ts",

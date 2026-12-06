@@ -102,6 +102,7 @@ function allocationSnapshot(
 export function createWorkerProviderIntent(options: WorkerProviderIntentOptions) {
   // Config publication replaces the source generation. Within it, retain only
   // immutable content under the exact profile, agent, commit and credential scope.
+  // Allocation selectors do not change repository metadata or recipe contents.
   const repositorySources = new WeakMap<
     ReturnType<typeof options.getConfig>,
     Map<string, RepositorySourceFacts>
@@ -289,7 +290,7 @@ export function createWorkerProviderIntent(options: WorkerProviderIntentOptions)
           retainCredentialCleanup: createOptions.retainCredentialCleanup,
           signal,
           retainedSources: {
-            scope: stableStringify([profileId, providerId, resolved.profileSnapshot]),
+            scope: stableStringify([profileId, providerId]),
             entries,
           },
           knownRecipe: (admittedProject) => {
