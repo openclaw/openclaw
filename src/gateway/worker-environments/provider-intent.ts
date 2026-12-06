@@ -103,6 +103,10 @@ export function createWorkerProviderIntent(options: WorkerProviderIntentOptions)
     }
     prepared.assertCurrent();
   };
+  const getPreparedRepositorySource = (profileId: string, intent: WorkerProviderPreparedIntent) => {
+    assertPreparedIntentCurrent(profileId, intent);
+    return preparedIntents.get(intent)!.repository;
+  };
   const { store, withLock, providerFor, resumeProvision } = options;
   const requireProfileId = (profileId: string, signal?: AbortSignal) => {
     signal?.throwIfAborted();
@@ -710,5 +714,11 @@ export function createWorkerProviderIntent(options: WorkerProviderIntentOptions)
       );
     });
   };
-  return { prepareIntent, prepareRetention, assertPreparedIntentCurrent, createWithProfile };
+  return {
+    prepareIntent,
+    prepareRetention,
+    assertPreparedIntentCurrent,
+    getPreparedRepositorySource,
+    createWithProfile,
+  };
 }

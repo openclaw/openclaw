@@ -123,9 +123,15 @@ export function createWorkerLeaseInspection(
     }
     if (inspection.status === "active") {
       if (record.sharedHost !== (inspection.sharedHost === true)) {
-        await dedicatedLeases.reconcileSharedHost(record, params.leaseId, inspection, stopOwner);
+        await dedicatedLeases.reconcileSharedHost(
+          record,
+          provider,
+          params.leaseId,
+          inspection,
+          stopOwner,
+        );
       } else {
-        dedicatedLeases.note(record, inspection.explicitlyDedicated);
+        dedicatedLeases.note(record, inspection.explicitlyDedicated, provider);
       }
     }
     // Dormancy retains the same lease; the existing node admission waits for reconnect.
