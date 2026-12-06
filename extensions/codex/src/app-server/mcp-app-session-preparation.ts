@@ -12,6 +12,7 @@ import { readCodexPluginConfig } from "./config-parsing.js";
 import { readCodexRequirementsToml } from "./config-requirements.js";
 import { jsonObjectSchema } from "./json-schema.js";
 import { isCodexAppServerProxyLaunch } from "./launch-args.js";
+import { readCodexNotificationThreadId } from "./notification-correlation.js";
 import {
   buildCodexPluginAppCacheKey,
   buildCodexAppServerRuntimeFingerprint,
@@ -21,6 +22,7 @@ import {
   resolveCodexPluginThreadConfigStartupPolicy,
 } from "./plugin-thread-config-deadline.js";
 import { mergeCodexThreadConfigs } from "./plugin-thread-config.js";
+import { isJsonObject } from "./protocol.js";
 import {
   bindingStoreKey,
   type CodexAppServerBindingIdentity,
@@ -282,8 +284,8 @@ export async function prepareCodexMcpAppSession(params: {
             client.addNotificationHandler((notification) => {
               if (
                 notification.method === "thread/closed" &&
-                (notification.params as { threadId?: unknown } | undefined)?.threadId ===
-                  appThread.threadId
+                isJsonObject(notification.params) &&
+                readCodexNotificationThreadId(notification.params) === appThread.threadId
               ) {
                 drop();
               }
