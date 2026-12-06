@@ -219,8 +219,8 @@ describe("createSlackMessageHandler", () => {
     enqueueMock.mockClear();
     flushKeyMock.mockClear();
     onFlushCallbacks.length = 0;
-    prepareMock.mockClear();
-    dispatchMock.mockClear();
+    prepareMock.mockReset();
+    dispatchMock.mockReset();
     resolveThreadTsMock.mockClear();
   });
 
@@ -247,72 +247,66 @@ describe("createSlackMessageHandler", () => {
   });
 
   it("keeps a migration behind every failed DM across repeated preparation retries", async () => {
-    vi.useFakeTimers({ toFake: ["Date"] });
-    try {
-      await withDurableDms(async ({ app, ingress, receive, receiveDm, queue }) => {
-        const order: string[] = [];
-        const migration = createReceiverEvent("third");
-        migration.body.event = {
-          type: "channel_id_changed",
-          old_channel_id: "D_OLD",
-          new_channel_id: "D_TEST",
-        };
-        app.event("channel_id_changed", async () => {
-          order.push("migration");
-        });
-        const failPreparation = async () => {
-          // Reproduce the race with the migration already claimed, not merely pending.
-          await vi.waitFor(async () =>
-            expect((await queue.listClaims()).map((row) => row.id)).toContain("third"),
-          );
-          throw new Error("temporary preparation failure");
-        };
-        // On the first attempt the migration is claimed but has not entered the Slack
-        // handler yet. On the second it is already waiting inside that handler.
-        const claim = queue.claim.bind(queue);
-        let heldMigration = false;
-        vi.spyOn(queue, "claim").mockImplementation(async (...args) => {
-          const row = await claim(...args);
-          if (row?.id === "third" && !heldMigration) {
-            heldMigration = true;
-            await vi.waitFor(async () =>
-              expect(await queue.listPending()).toEqual(
-                expect.arrayContaining([expect.objectContaining({ id: "first", attempts: 1 })]),
-              ),
-            );
-          }
-          return row;
-        });
-        prepareMock
-          .mockImplementationOnce(failPreparation)
-          .mockImplementationOnce(failPreparation)
-          .mockResolvedValueOnce({ ctxPayload: {}, route: { sessionKey: "shared" } });
-        dispatchMock.mockImplementationOnce(async ({ turnAdoptionLifecycle }) => {
-          order.push("dm");
-          await turnAdoptionLifecycle?.onAdopted();
-        });
-        await receiveDm("first", "2.0");
-        await receiveDm("second", "2.1");
-        await receive(migration);
-        for (const attempts of [1, 2]) {
-          await ingress.waitForIdle();
-          expect(await queue.listPending()).toMatchObject([
-            { id: "first", attempts },
-            { id: "second", attempts },
-            { id: "third", attempts: 0 },
-          ]);
-          expect(order).toEqual([]);
-          // Wake the drain after both source rows' backoff has elapsed.
-          vi.setSystemTime(Date.now() + 10_000);
-          await receive(migration);
-        }
-        await ingress.waitForIdle();
-        expect(order).toEqual(["dm", "migration"]);
-        expect([await queue.listClaims(), await queue.listPending()]).toEqual([[], []]);
+    const now = Date.now.bind(Date);
+    let clockOffset = 0;
+    vi.spyOn(Date, "now").mockImplementation(() => now() + clockOffset);
+    await withDurableDms(async ({ app, ingress, receive, receiveDm, queue }) => {
+      const order: string[] = [];
+      const migration = createReceiverEvent("third");
+      migration.body.event = {
+        type: "channel_id_changed",
+        old_channel_id: "D_OLD",
+        new_channel_id: "D_TEST",
+      };
+      app.event("channel_id_changed", async () => {
+        order.push("migration");
       });
-    } finally {
-      vi.useRealTimers();
-    }
+      // On the first attempt the migration is claimed but has not entered the Slack
+      // handler yet. On the second it is already waiting inside that handler.
+      const claim = queue.claim.bind(queue);
+      let migrationClaimCount = 0;
+      vi.spyOn(queue, "claim").mockImplementation(async (...args) => {
+        const row = await claim(...args);
+        if (row?.id === "third" && ++migrationClaimCount === 1) {
+          await vi.waitFor(async () =>
+            expect(await queue.listPending()).toMatchObject([
+              { id: "first", attempts: 1 },
+              { id: "second", attempts: 1 },
+            ]),
+          );
+        }
+        return row;
+      });
+      for (const attempt of [1, 2]) {
+        prepareMock.mockImplementationOnce(async () => {
+          await vi.waitFor(() => expect(migrationClaimCount).toBeGreaterThanOrEqual(attempt));
+          throw new Error("temporary preparation failure");
+        });
+      }
+      prepareMock.mockResolvedValueOnce({ ctxPayload: {}, route: { sessionKey: "shared" } });
+      dispatchMock.mockImplementationOnce(async ({ turnAdoptionLifecycle }) => {
+        order.push("dm");
+        await turnAdoptionLifecycle?.onAdopted();
+      });
+      await receiveDm("first", "2.0");
+      await receiveDm("second", "2.1");
+      await receive(migration);
+      for (const attempts of [1, 2]) {
+        await ingress.waitForIdle();
+        expect(await queue.listPending()).toMatchObject([
+          { id: "first", attempts },
+          { id: "second", attempts },
+          { id: "third", attempts: 0 },
+        ]);
+        expect(order).toEqual([]);
+        // Wake the drain after both source rows' backoff has elapsed.
+        clockOffset += 10_000;
+        await receive(migration);
+      }
+      await ingress.waitForIdle();
+      expect(order).toEqual(["dm", "migration"]);
+      expect([await queue.listClaims(), await queue.listPending()]).toEqual([[], []]);
+    });
   });
 
   it("requeues a later same-key flush when the earlier flush fails before routing", async () => {

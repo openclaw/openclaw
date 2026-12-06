@@ -125,7 +125,7 @@ export function createSlackMessageHandler(params: {
             // Only the first row checks: the rest are members, not successors, of this flush.
             if ((await entries[0]?.opts.turnAdoptionLifecycle?.debouncePredecessor) === false) {
               await Promise.all(
-                entries.map((entry) => entry.opts.turnAdoptionLifecycle?.onCancelled?.()),
+                entries.map(async (entry) => entry.opts.turnAdoptionLifecycle?.onCancelled?.()),
               );
               for (const completion of completions) {
                 completion.resolve(false);
