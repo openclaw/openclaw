@@ -203,7 +203,7 @@ it("records a visible script error when the original destination cannot be captu
   state.deps.captureSessionEventTarget = async () => undefined;
   expect(await execute()).toMatchObject({
     status: "error",
-    error: expect.stringContaining("no original session target"),
+    error: expect.stringContaining("no original requester or session target"),
   });
   expect(state.deps.enqueueSessionEvent).not.toHaveBeenCalled();
 });
