@@ -91,10 +91,11 @@ it.each([
   ["missing command", {}],
   ["unavailable host", { command: "fixture-operation", host: "sandbox" }],
 ] as const)("keeps rejected calls exact under the instance schema: %s", async (_case, args) => {
-  const { payloads, results } = await captureCalls(
-    createLazyExecTool({ host: "gateway" }),
-    ["First", "Second", "First"].map((title) => ({ ...args, title })),
-  );
+  const { payloads, results } = await captureCalls(createLazyExecTool({ host: "gateway" }), [
+    { ...args, title: "First" },
+    { ...args, title: "Second" },
+    { ...args, title: "First" },
+  ]);
   expect(payloads).toEqual([]);
   expect(results).toHaveLength(3);
   for (const result of results) {
