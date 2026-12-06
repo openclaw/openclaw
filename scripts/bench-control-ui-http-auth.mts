@@ -104,7 +104,8 @@ for (const ref of [values.baseline, "working-tree"]) {
 type Mode = "ordinary" | "old" | "method-basic" | "strip" | "reset-head" | "stall-head";
 let mode: Mode = "ordinary";
 const requests: Array<{ method: string; path: string; status?: number; forwarded?: boolean }> = [];
-let clientNumber = 0;
+// Separate benchmark invocations must not inherit each other's auth-rate limits.
+let clientNumber = (process.pid % 200) * 256;
 let clientIp = "198.18.0.1";
 const server = http.createServer((req, res) => {
   const entry = {
@@ -189,7 +190,7 @@ try {
     ] as const) {
       for (const ref of order) {
         clientNumber++;
-        clientIp = `198.18.${Math.floor(clientNumber / 250)}.${(clientNumber % 250) + 1}`;
+        clientIp = `198.18.${Math.floor(clientNumber / 256) % 256}.${clientNumber % 256}`;
         mode =
           scenario === "old" ||
           scenario === "method-basic" ||
