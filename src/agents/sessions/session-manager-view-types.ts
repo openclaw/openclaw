@@ -8,15 +8,17 @@ import type { SessionTranscriptTargetBinding } from "../../config/sessions/trans
 export const sessionManagerReadTranscriptBranch = Symbol.for(
   "openclaw.session-manager.read-transcript-branch",
 );
+export const sessionManagerReadTranscriptEntry = Symbol.for(
+  "openclaw.session-manager.read-transcript-entry",
+);
+export const sessionManagerReadCacheTtlTimestamp = Symbol.for(
+  "openclaw.session-manager.read-cache-ttl-timestamp",
+);
 export const sessionManagerReadToolResultProjectionEntries = Symbol.for(
   "openclaw.session-manager.read-tool-result-projection-entries",
 );
 
-/** Internal retained-tail construction belongs to the prepared compaction lifecycle. */
-export const sessionManagerFromCompactionSource = Symbol.for(
-  "openclaw.session-manager.from-compaction-source",
-);
-
+export type CacheTtlContext = { provider?: string; modelId?: string };
 export type SessionManagerPersistenceTarget = SessionTranscriptTargetBinding;
 export type SessionManagerBoundedContextLimits = SessionTranscriptContextSelection;
 export type PreparedSessionTranscriptReload = PreparedSessionTranscriptHydration;

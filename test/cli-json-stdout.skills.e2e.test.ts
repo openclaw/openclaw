@@ -1,6 +1,9 @@
 import "../src/test-utils/prepare-compiled-subprocesses.js";
+import fs from "node:fs/promises";
 import path from "node:path";
 import { assert, describe, expect, it } from "vitest";
+import { writeWorkspaceSkills } from "../src/skills/test-support/e2e-test-helpers.js";
+import { getFreePort } from "../src/test-utils/ports.js";
 import {
   cliCase,
   expectCliError,
@@ -10,6 +13,32 @@ import {
 } from "./cli-json-stdout-contract.test-support.js";
 
 describe("cli json stdout contract", () => {
+  it("lists workspace skills without a subcommand when unrelated config is invalid", async () => {
+    await withCliHome(async (home) => {
+      const workspace = path.join(home, "workspace");
+      await writeWorkspaceSkills(workspace, [{ name: "map-room", description: "A local map." }]);
+      const configPath = path.join(home, "openclaw.json");
+      const config = JSON.stringify({
+        agents: { entries: { field: { workspace } } },
+        logging: { level: "invalid-level" },
+      });
+      await fs.writeFile(configPath, config);
+      const result = runIsolatedCli(home, ["skills", "--agent", "field", "--json"], {
+        inheritEnvironment: false,
+        env: {
+          OPENCLAW_CONFIG_PATH: configPath,
+          OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
+          OPENCLAW_GATEWAY_PORT: String(await getFreePort()),
+        },
+      });
+      expect(result.status, result.stderr).toBe(0);
+      expect(JSON.parse(result.stdout).skills).toContainEqual(
+        expect.objectContaining({ name: "map-room" }),
+      );
+      expect(await fs.readFile(configPath, "utf8")).toBe(config);
+    });
+  });
+
   it.each([
     ...["skills search fixture --json", "skills --json search fixture"].map((command) =>
       cliCase(command, { message: "ClawHub /api/v1/search failed (400): offline fixture" }),
@@ -83,9 +112,8 @@ describe("cli json stdout contract", () => {
 
       expect(result.status, result.stderr).toBe(1);
       expectCliError(result.stdout, message);
-      const workshop = testCase.args.includes("workshop");
-      expect(result.stderr.includes(message)).toBe(workshop);
-      expect(result.stderr.includes("[openclaw] The CLI command failed.")).toBe(!workshop);
+      expect(result.stderr).toContain(message);
+      expect(result.stderr).not.toContain("[openclaw] The CLI command failed.");
       expect(result.stderr.length).toBeLessThan(2_048);
     });
   });

@@ -4,7 +4,10 @@
  */
 import { isDirectAnthropicModel } from "@openclaw/ai/internal/anthropic";
 import { requiresReasoningContentReplay } from "@openclaw/ai/internal/openai-completions-compat";
-import { supportsNativeOpenAIResponsesEndpoint } from "@openclaw/ai/internal/openai-responses-payload-policy";
+import {
+  isOpenAIResponsesApi,
+  supportsNativeOpenAIResponsesEndpoint,
+} from "@openclaw/ai/internal/openai-responses-payload-policy";
 import { supportsClaudeInHistorySystemMessages } from "@openclaw/llm-core";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
@@ -39,14 +42,6 @@ const DEFAULT_TRANSCRIPT_POLICY: TranscriptPolicy = {
   allowSyntheticToolResults: false,
 };
 
-function isOpenAiResponsesCompatibleApi(modelApi?: string | null): boolean {
-  return (
-    modelApi === "openai-responses" ||
-    modelApi === "openai-chatgpt-responses" ||
-    modelApi === "azure-openai-responses"
-  );
-}
-
 function modelDisablesReasoningEffort(model?: ProviderRuntimeModel): boolean {
   const compat = model?.compat as { supportsReasoningEffort?: boolean } | undefined;
   return compat?.supportsReasoningEffort === false;
@@ -59,12 +54,15 @@ function modelDisablesReasoningEffort(model?: ProviderRuntimeModel): boolean {
  * This exists to preserve generic custom-provider behavior. Bundled providers
  * should express replay ownership through `buildReplayPolicy` instead.
  */
-function buildUnownedProviderTransportReplayFallback(params: {
-  modelApi?: string | null;
-  modelId?: string | null;
-  model?: ProviderRuntimeModel;
-  inHistorySystemUpdates: boolean;
-}): ProviderReplayPolicy | undefined {
+function buildUnownedProviderTransportReplayFallback(
+  params: {
+    modelApi?: string | null;
+    modelId?: string | null;
+    model?: ProviderRuntimeModel;
+    inHistorySystemUpdates: boolean;
+  },
+  isStrictOpenAiCompatible: boolean,
+): ProviderReplayPolicy | undefined {
   const isGoogle = isGoogleModelApi(params.modelApi);
   if (isAnthropicApi(params.modelApi)) {
     return {
@@ -76,8 +74,7 @@ function buildUnownedProviderTransportReplayFallback(params: {
       ...(modelDisablesReasoningEffort(params.model) ? { dropThinkingBlocks: true } : {}),
     };
   }
-  const isStrictOpenAiCompatible = params.modelApi === "openai-completions";
-  const isOpenAiResponses = isOpenAiResponsesCompatibleApi(params.modelApi);
+  const isOpenAiResponses = isOpenAIResponsesApi(params.modelApi);
   const requiresOpenAiCompatibleToolIdSanitization = isStrictOpenAiCompatible || isOpenAiResponses;
 
   if (!isGoogle && !requiresOpenAiCompatibleToolIdSanitization) {
@@ -156,9 +153,10 @@ export function resolveTranscriptPolicy(params: {
 
   // Provider hooks replace the fallback and can override the shared retention default.
   const buildReplayPolicy = runtimePlugin?.buildReplayPolicy;
+  const isChatCompletions = params.modelApi === "openai-completions";
   const replayPolicy = buildReplayPolicy
     ? (buildReplayPolicy(context) ?? undefined)
-    : buildUnownedProviderTransportReplayFallback(context);
+    : buildUnownedProviderTransportReplayFallback(context, isChatCompletions);
   const policy = { ...DEFAULT_TRANSCRIPT_POLICY };
   for (const [key, value] of Object.entries(replayPolicy ?? {})) {
     if (value != null) {
@@ -171,5 +169,15 @@ export function resolveTranscriptPolicy(params: {
     policy.inHistorySystemUpdates = context.inHistorySystemUpdates;
     policy.appendOnlyRuntimeContext ||= context.inHistorySystemUpdates;
   }
+  // Chat Completions opts into references. Other transports may later select a checkpoint or delta.
+  policy.supportsTurnInstructionReferences = isChatCompletions;
   return policy;
+}
+
+/** The Anthropic transport sends turn-scoped system updates with `clear_at: "next_user_message"`. */
+export function clearsTurnScopedSystemUpdates(
+  policy: Pick<TranscriptPolicy, "inHistorySystemUpdates">,
+  modelApi: string | undefined,
+): boolean {
+  return policy.inHistorySystemUpdates === true && modelApi === "anthropic-messages";
 }

@@ -1,12 +1,17 @@
 /* Reading indicator = working claw: the brand pincer claws in place where the
    reply will materialize while the agent works with nothing visibly
    streaming. Bubble chrome and sizing come from
-   .chat-bubble.chat-reading-indicator (components.css). Filled silhouette;
+   .chat-bubble.chat-reading-indicator. Filled silhouette;
    18px because the claw is denser than a star glyph. The row settles into
    stance once, then the solid claw carries the ongoing working signal. The
    default cycle is two jaw snips with a sympathetic body flex — no lateral
    travel, that read as too busy. Rare surprise moves layer over this loop
    once after a short delay, then the default loop resumes. */
+.chat-bubble.chat-reading-indicator {
+  width: fit-content;
+  padding: 10px 16px;
+}
+
 .chat-reading-indicator {
   --claw-cycle: 2.4s;
   --claw-surprise-delay: 4.8s;
@@ -732,7 +737,7 @@ button.chat-working-indicator__subagents:is(:hover, :focus-visible) {
   }
 }
 
-/* A handoff's waited-on sessions: the waiting line's list and the resume rule.
+/* A handoff's waited-on sessions: the live waiting line and resumed activity row.
    Status is always in words; the line text reuses .chat-working-indicator__status. */
 .chat-subagent-wait {
   display: flex;
@@ -740,22 +745,10 @@ button.chat-working-indicator__subagents:is(:hover, :focus-visible) {
   min-width: 0;
 }
 
-.chat-subagent-wait__toggle,
-.chat-handoff-resume__rule {
-  padding: 0;
-  border: 0;
-  background: none;
-  font-family: inherit;
-}
-
-.chat-handoff-sessions,
-.chat-handoff-resume__rule {
-  color: var(--muted);
-  font-size: var(--control-ui-text-sm);
-}
-
 /* One width for both lists, so the status chips line up. */
 .chat-handoff-sessions {
+  color: var(--muted);
+  font-size: var(--control-ui-text-sm);
   width: 560px;
   max-width: calc(100% - 8px);
   margin: 4px 0 2px 7px;
@@ -778,22 +771,6 @@ button.chat-working-indicator__subagents:is(:hover, :focus-visible) {
   font-size: var(--control-ui-text-xs);
 }
 
-[data-status="attention"] > .chat-handoff-sessions__status,
-.chat-subagent-wait__attention {
+[data-status="attention"] > .chat-handoff-sessions__status {
   color: var(--warn);
-}
-
-.chat-handoff-resume__rule {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  margin: 8px 0;
-  font-size: var(--control-ui-text-xs);
-}
-
-.chat-handoff-resume__rule::after {
-  content: "";
-  flex: 1;
-  border-top: 1px solid var(--border);
 }

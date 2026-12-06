@@ -1,0 +1,99 @@
+import type { WorkboardSessionsBoardSpec } from "@openclaw/workboard-contract";
+import type { OpenClawPluginApi } from "../api.js";
+
+export type SessionReferenceGateway = Pick<
+  OpenClawPluginApi["runtime"]["gateway"],
+  "withSessionFacts"
+>;
+type Board = { sessions?: WorkboardSessionsBoardSpec };
+
+export const SESSION_REFERENCE_FIELDS = ["includeSessionKeys", "hiddenSessionKeys"] as const;
+export type SessionReferenceEdits = {
+  added: readonly string[];
+  removable: Partial<Record<(typeof SESSION_REFERENCE_FIELDS)[number], readonly string[]>>;
+};
+
+export function sessionReferenceKeys(board: Board): string[] {
+  return SESSION_REFERENCE_FIELDS.flatMap((field) => board.sessions?.scope?.[field] ?? []);
+}
+
+async function readableSessionReferences(
+  gateway: SessionReferenceGateway | undefined,
+  keys: readonly string[],
+): Promise<Set<string>> {
+  if (!keys.length || !gateway) {
+    return new Set();
+  }
+  try {
+    // Readability is independent of the board's saved theme, activity window and exclusions.
+    return await gateway.withSessionFacts(
+      {
+        sessionKeys: [...new Set(keys)],
+        archived: "all",
+        includeGlobal: true,
+        includeUnknown: true,
+      },
+      async ({ sessions }) =>
+        new Set(sessions.filter((row) => !row.unavailable).map(({ key }) => key)),
+    );
+  } catch {
+    // Boards are still usable without session facts, but raw references are not a fallback.
+    return new Set();
+  }
+}
+
+export async function presentWorkboardBoards<T extends Board>(
+  gateway: SessionReferenceGateway | undefined,
+  boards: T[],
+): Promise<T[]> {
+  const keys = boards.flatMap(sessionReferenceKeys);
+  if (!keys.length) {
+    return boards;
+  }
+  const readable = await readableSessionReferences(gateway, keys);
+  return boards.map((board) => projectBoard(board, readable));
+}
+
+export async function requireReadableSessionReferences(
+  gateway: SessionReferenceGateway | undefined,
+  keys: readonly string[],
+): Promise<void> {
+  if (!keys.length) {
+    return;
+  }
+  const readable = await readableSessionReferences(gateway, keys);
+  if (keys.some((key) => !readable.has(key))) {
+    throw new Error("Session is not available in this board's scope.");
+  }
+}
+
+function projectBoard<T extends Board>(board: T, readable: Set<string>): T {
+  const sessions = board.sessions;
+  if (!sessions?.scope) {
+    return board;
+  }
+  const { hiddenSessionKeys, includeSessionKeys, ...scope } = sessions.scope;
+  const hidden = hiddenSessionKeys?.filter((key) => readable.has(key));
+  return {
+    ...board,
+    sessions: {
+      ...sessions,
+      scope: {
+        ...scope,
+        ...(hidden?.length ? { hiddenSessionKeys: hidden } : {}),
+        // An explicit empty selection must never look like an unrestricted board.
+        ...(includeSessionKeys
+          ? { includeSessionKeys: includeSessionKeys.filter((key) => readable.has(key)) }
+          : {}),
+      },
+    },
+  };
+}
+
+export async function presentWorkboardBoard<T extends Board>(
+  gateway: SessionReferenceGateway | undefined,
+  board: T,
+): Promise<T> {
+  const keys = sessionReferenceKeys(board);
+  return keys.length ? projectBoard(board, await readableSessionReferences(gateway, keys)) : board;
+}

@@ -144,8 +144,8 @@ describe("Chrome MCP durable tab ownership", () => {
     mockMarkerLookup(pages);
 
     const [first, second] = await Promise.all([
-      openChromeMcpTab("chrome-live", "https://example.com/same", cdpProfile),
-      openChromeMcpTab("chrome-live", "https://example.com/same", cdpProfile),
+      openChromeMcpTab("chrome-live", "https://example.com/same", cdpProfile, { cdpPolicy: {} }),
+      openChromeMcpTab("chrome-live", "https://example.com/same", cdpProfile, { cdpPolicy: {} }),
     ]);
 
     expect(first.ownership).toMatchObject({ nativeTargetId: "NATIVE-2" });
@@ -209,7 +209,7 @@ describe("Chrome MCP durable tab ownership", () => {
         {
           cdpUrl: failure === "abort" ? cdpProfile.cdpUrl : "http://10.0.0.1:9222",
         },
-        { signal: controller.signal },
+        { signal: controller.signal, cdpPolicy: {} },
       ),
     ).rejects.toBe(error);
     expect(pages).toEqual([existingPage]);
@@ -221,9 +221,9 @@ describe("Chrome MCP durable tab ownership", () => {
   it("rejects an empty auto-connected browser before creating a page", async () => {
     const { callTool, pages } = createMarkerSession({ existingPage: false });
 
-    await expect(openChromeMcpTab("chrome-live", "about:blank")).rejects.toThrow(
-      "without an explicit CDP endpoint",
-    );
+    await expect(
+      openChromeMcpTab("chrome-live", "about:blank", undefined, { cdpPolicy: {} }),
+    ).rejects.toThrow("without an explicit CDP endpoint");
     expect(pages).toEqual([]);
     expect(callTool.mock.calls.map(([call]) => call.name)).toEqual(["list_pages"]);
   });
@@ -233,9 +233,9 @@ describe("Chrome MCP durable tab ownership", () => {
     mockMarkerLookup(pages, "ws://127.0.0.1:9222/devtools/page/NATIVE-1");
     mockNativeClose(pages);
 
-    await expect(openChromeMcpTab("chrome-live", "about:blank", cdpProfile)).rejects.toThrow(
-      "without durable CDP ownership",
-    );
+    await expect(
+      openChromeMcpTab("chrome-live", "about:blank", cdpProfile, { cdpPolicy: {} }),
+    ).rejects.toThrow("without durable CDP ownership");
     expect(pages).toEqual([]);
   });
 
@@ -251,9 +251,9 @@ describe("Chrome MCP durable tab ownership", () => {
       mockNativeClose(pages);
 
       const profile = { cdpUrl: "http://127.0.0.1:9333", mcpArgs: [flag, endpoint] };
-      await expect(openChromeMcpTab("chrome-live", "https://example.com", profile)).rejects.toBe(
-        navigateError,
-      );
+      await expect(
+        openChromeMcpTab("chrome-live", "https://example.com", profile, { cdpPolicy: {} }),
+      ).rejects.toBe(navigateError);
       expect(pages).toEqual([]);
       expect(fetchJsonMock.mock.calls.map(([url]) => url)).toEqual([
         "http://127.0.0.1:9222/json/list",
@@ -263,7 +263,7 @@ describe("Chrome MCP durable tab ownership", () => {
         "http://127.0.0.1:9222/json/close/NATIVE-1",
         undefined,
         undefined,
-        undefined,
+        {},
       );
       const calls = callTool.mock.calls;
       expect(calls.map(([call]) => call.name)).not.toContain("close_page");
@@ -282,7 +282,14 @@ describe("Chrome MCP durable tab ownership", () => {
           ? [null, undefined, "not-a-target"]
           : ["NATIVE-A", "NATIVE-B"].map((id) => ({ id, type: "page", url: pages.at(-1)?.url })),
       );
-      const opened = await openChromeMcpTab("chrome-live", "https://example.com/final", cdpProfile);
+      const opened = await openChromeMcpTab(
+        "chrome-live",
+        "https://example.com/final",
+        cdpProfile,
+        {
+          cdpPolicy: {},
+        },
+      );
       expect(opened.ownership).toEqual({ status: "non-durable", reason });
     },
   );

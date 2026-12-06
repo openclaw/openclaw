@@ -5,7 +5,7 @@ import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import type { AgentTool } from "openclaw/plugin-sdk/agent-core";
 import { Type } from "typebox";
-import { describe, expect, it, vi } from "vitest";
+import { assert, describe, expect, it, vi } from "vitest";
 import {
   attachInternalToolExecutionPreparer,
   getInternalToolExecutionPreparer,
@@ -23,6 +23,7 @@ import {
 } from "./admitted-run-context.js";
 import { toClientToolDefinitions, toToolDefinitions } from "./agent-tool-definition-adapter.js";
 import { wrapToolWithBeforeToolCallHook } from "./agent-tools.before-tool-call.js";
+import { createHostWorkspaceEditTool } from "./agent-tools.read.js";
 import { createExecTool } from "./bash-tools.exec-run.js";
 import type { ClientToolDefinition } from "./command/shared-types.js";
 import {
@@ -85,6 +86,38 @@ function sandboxOptions(validateWorkdir: (workdir: string) => Promise<string>) {
 }
 
 describe("agent tool definition adapter", () => {
+  it("returns the invalid replacement index in native edit tool result text", async () => {
+    await withTestDir({ prefix: "openclaw-edit-retry-" }, async (dir) => {
+      const file = path.join(dir, "notes.txt");
+      const original = "one two\n";
+      await fs.writeFile(file, original);
+      const edit = createHostWorkspaceEditTool(dir);
+
+      const result = await executeTool(edit, "bad-edit", {
+        path: "notes.txt",
+        edits: [
+          { oldText: "one", newText: "three" },
+          { oldText: "", newText: "four" },
+        ],
+      });
+      const [block] = result.content;
+      assert(block?.type === "text");
+      expect(JSON.parse(block.text)).toEqual({
+        status: "error",
+        tool: "edit",
+        error:
+          "edits[1].oldText must be a non-empty string. Supply correct parameters before retrying.",
+      });
+      expect(await fs.readFile(file, "utf8")).toBe(original);
+
+      await executeTool(edit, "valid-edit", {
+        path: "notes.txt",
+        edits: [{ oldText: " ", newText: "" }],
+      });
+      expect(await fs.readFile(file, "utf8")).toBe("onetwo\n");
+    });
+  });
+
   it("retains a wrapped native permission refusal for the transcript Grant card", async () => {
     const permissionMissing = {
       nodeId: "mac-node",
@@ -173,7 +206,7 @@ describe("agent tool definition adapter", () => {
     { route: "prepared", owner: "closed" },
     { route: "prepared", owner: "replaced" },
   ] as const)(
-    "checks the retained $route invocation owner before file I/O ($owner)",
+    "finishes the started $route invocation when its owner is $owner",
     async ({ route, owner }, { signal }) => {
       await withTestDir({ prefix: "openclaw-adapter-authority-" }, async (dir) => {
         const runId = `adapter-${route}-${owner}`;
@@ -252,13 +285,8 @@ describe("agent tool definition adapter", () => {
           }
           release.resolve();
           const result = await withinTest(execution, signal);
-          if (owner === "live") {
-            expect(result).toEqual(receipt("written"));
-            expect(await fs.readFile(file, "utf8")).toBe("written by the admitted invocation");
-          } else {
-            expectError(result, expect.stringContaining("authority is no longer active"));
-            expect(await fs.readdir(dir)).toEqual([]);
-          }
+          expect(result).toEqual(receipt("written"));
+          expect(await fs.readFile(file, "utf8")).toBe("written by the admitted invocation");
         } finally {
           admission.close();
           replacement?.close();

@@ -1,5 +1,5 @@
 import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
-import { isCronRunSessionKey, isSubagentSessionKey } from "../sessions/session-key-utils.js";
+import { isOneShotRunSessionKey } from "../sessions/session-key-utils.js";
 import { addSafeTimeoutDelayGraceMs } from "../utils/timer-delay.js";
 import { resolveRequestedExecTarget } from "./bash-tools.exec-target.js";
 import type { ExecToolDefaults } from "./bash-tools.exec-types.js";
@@ -27,7 +27,7 @@ export function resolveExecTimeoutDefaults(
   const timeoutSec = defaults?.timeoutSec;
   const defaultTimeoutSec = resolveExecDefaultTimeoutSec(timeoutSec);
   const runKey = defaults?.notifySessionKey ?? defaults?.runSessionKey ?? defaults?.sessionKey;
-  const oneShotKey = isSubagentSessionKey(runKey) || isCronRunSessionKey(runKey);
+  const oneShotKey = isOneShotRunSessionKey(runKey);
   return [
     defaultTimeoutSec,
     (hiddenSubagent) =>
@@ -39,12 +39,38 @@ export function resolveExecTimeoutDefaults(
   ];
 }
 
+/**
+ * The one owner of an exec call's lifetime. A model timeout below the default only
+ * bounds the wait when the call can return a running handle: the command keeps
+ * running until the default. Without a handle (node host, awaitResults, no process
+ * tool, approval follow-up, services) the model timeout stays the kill deadline.
+ * A model value of 0 disables the kill deadline; larger values extend it.
+ */
+export function resolveExecLifetime<D extends number | null>(
+  timeoutSec: number | null | undefined,
+  defaultTimeoutSec: D,
+  canReturnHandle: boolean,
+): { killAfterSec: number | D; returnAfterMs?: number } {
+  if (typeof timeoutSec !== "number" || !Number.isFinite(timeoutSec)) {
+    return { killAfterSec: defaultTimeoutSec };
+  }
+  if (
+    canReturnHandle &&
+    defaultTimeoutSec !== null &&
+    timeoutSec > 0 &&
+    timeoutSec < defaultTimeoutSec
+  ) {
+    return { killAfterSec: defaultTimeoutSec, returnAfterMs: timeoutSec * 1000 };
+  }
+  return { killAfterSec: timeoutSec };
+}
+
 export function resolveNodeExecTimeouts(
   timeoutSec: number | null | undefined,
   defaultTimeoutSec: number,
 ): { runTimeoutMs: number; invokeDeadlineMs: number; invokeWaitMs: number } {
-  const runTimeoutSec =
-    typeof timeoutSec === "number" && Number.isFinite(timeoutSec) ? timeoutSec : defaultTimeoutSec;
+  // Node system.run has no process handle: the model timeout stays the kill deadline.
+  const runTimeoutSec = resolveExecLifetime(timeoutSec, defaultTimeoutSec, false).killAfterSec;
   // Zero disables only the program timer; node invocation still has a bounded wait.
   const baseTimeoutSec =
     Number.isFinite(runTimeoutSec) && runTimeoutSec > 0 ? runTimeoutSec : defaultTimeoutSec;

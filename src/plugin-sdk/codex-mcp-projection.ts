@@ -1,5 +1,6 @@
 // Private MCP configuration and App bridge operations for the bundled Codex plugin.
 // Workspace preparation and MCP metadata remain separate from live run resources.
+import { isAgentToolExecutionAvailable } from "../agents/agent-tool-availability.js";
 import { pinExecToolTarget } from "../agents/exec-tool-target-pinning.js";
 import type { AgentHarnessHostCapabilities } from "../agents/harness/host-capability-types.js";
 import {
@@ -82,11 +83,17 @@ export async function captureFinalCodexCronCreatorToolAllowlist(
 ) {
   const { captureFinalEffectiveCronCreatorToolAllowlist: capture } =
     await import("../agents/tools/cron-tool.js");
-  return capture(target, captureRef, tools, (tool) => getPluginToolMeta(tool), {
-    canonicalToolNames: options.nativeToolSurfaceEnabled
-      ? CODEX_NATIVE_CRON_CREATOR_AUTHORITY
-      : undefined,
-  });
+  return capture(
+    target,
+    captureRef,
+    tools.filter(isAgentToolExecutionAvailable),
+    (tool) => getPluginToolMeta(tool),
+    {
+      canonicalToolNames: options.nativeToolSurfaceEnabled
+        ? CODEX_NATIVE_CRON_CREATOR_AUTHORITY
+        : undefined,
+    },
+  );
 }
 
 /** Harness-owned form authority without Gateway dispatch internals. */

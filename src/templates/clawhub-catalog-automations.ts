@@ -1,65 +1,52 @@
-import type { TemplatesCatalogDetailResult } from "../../packages/gateway-protocol/src/schema/templates.js";
+import type { TemplatesCatalogDetailResult } from "@openclaw/gateway-protocol";
 import { formatExactDuration } from "../infra/format-time/format-duration-exact.js";
-import { readClawHubCatalogInstructionBytes } from "./clawhub-preview-content.js";
-import type { ResolvedClawHubSource } from "./clawhub-source-artifact.js";
 import { planTemplatePortableAutomation } from "./portable-automation.js";
-import type { TemplateAddPlanAction } from "./types.js";
+import type { TemplateAddPlanAction, TemplateManifest } from "./types.js";
 
 type CatalogAutomation = NonNullable<
   TemplatesCatalogDetailResult["detail"]["contents"]
 >["automations"][number];
 
-export async function projectClawHubCatalogAutomations(input: {
-  verified: ResolvedClawHubSource;
-  rootDir: string;
-  instructions: Array<{ name: string; source: string }>;
-}): Promise<CatalogAutomation[]> {
-  const { manifest } = input.verified;
-  const heartbeatFile = input.instructions.find((file) => file.name === "HEARTBEAT.md");
-  const actions: TemplateAddPlanAction[] = heartbeatFile
-    ? [
-        {
-          kind: "workspaceFile",
-          id: "HEARTBEAT.md",
-          action: "write",
-          target: "HEARTBEAT.md",
-          blocked: false,
-        },
-      ]
-    : [];
-  planTemplatePortableAutomation({
-    actions,
-    heartbeat: manifest.agent.heartbeat,
-    content: heartbeatFile
-      ? await readClawHubCatalogInstructionBytes({
-          sourcePath: heartbeatFile.source,
-          verified: input.verified,
-          rootDir: input.rootDir,
-        })
-      : undefined,
-    config: {},
-    agentId: manifest.agent.id,
-  });
+export function projectClawHubCatalogHeartbeat(
+  manifest: TemplateManifest,
+  content: string | undefined,
+): CatalogAutomation[] {
+  const actions: TemplateAddPlanAction[] =
+    content !== undefined
+      ? [
+          {
+            kind: "workspaceFile",
+            id: "HEARTBEAT.md",
+            action: "write",
+            target: "HEARTBEAT.md",
+            blocked: false,
+          },
+        ]
+      : [];
+  try {
+    planTemplatePortableAutomation({
+      actions,
+      heartbeat: manifest.agent.heartbeat,
+      content: content === undefined ? undefined : Buffer.from(content, "utf8"),
+      config: {},
+      agentId: manifest.agent.id,
+    });
+  } catch {
+    // A legacy checklist that Add cannot convert must not break catalog browsing.
+    return [];
+  }
   // Portable heartbeat conversion produces interval jobs, including imported tasks.
-  const converted = actions.flatMap(({ automation }) =>
-    automation?.schedule.kind === "every"
+  return actions.flatMap(({ automation }) =>
+    automation?.schedule.kind === "every" && automation.payload.kind === "agentTurn"
       ? [
           {
             name: automation.name,
             enabled: automation.enabled,
             schedule: `every ${formatExactDuration(automation.schedule.everyMs)}`,
             timezone: "timezone-independent",
+            message: automation.payload.message,
           },
         ]
       : [],
   );
-  return [
-    ...converted,
-    ...manifest.automations.map((job) => ({
-      name: job.name || job.id,
-      enabled: job.enabled ?? true,
-      schedule: job.schedule.cron,
-      timezone: job.schedule.timezone,
-    })),
-  ];
 }

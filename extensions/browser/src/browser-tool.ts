@@ -31,7 +31,11 @@ import { createBrowserToolDefinition } from "./browser-tool-description.js";
 import { executeBrowserTabAction } from "./browser-tool-dispatch.js";
 import { createBrowserToolSessionTabs } from "./browser-tool-session-tabs.js";
 import { userHasControlResult, withOperatorControlNote } from "./browser-tool.operator-control.js";
-import { resolveBrowserBaseUrl, resolveBrowserToolNodeTarget } from "./browser-tool.routing.js";
+import {
+  discoverBrowserNodeRoutes,
+  resolveBrowserBaseUrl,
+  resolveBrowserToolNodeTarget,
+} from "./browser-tool.routing.js";
 import { BROWSER_ACT_REQUEST_KEYS, type BrowserToolCapabilities } from "./browser-tool.schema.js";
 import type { BrowserScreenshotOptions } from "./browser-tool.screenshot.js";
 import type { browserAct } from "./browser/client-actions.js";
@@ -46,7 +50,7 @@ import {
 } from "./browser/client.js";
 import { resolveBrowserConfig, resolveProfile } from "./browser/config.js";
 import { getBrowserProfileCapabilities } from "./browser/profile-capabilities.js";
-import { withBrowserRequestScope } from "./browser/request-scope.js";
+import { completedPageReads, withBrowserRequestScope } from "./browser/request-scope.js";
 import {
   touchSessionBrowserTab,
   trackSessionBrowserTab,
@@ -560,8 +564,15 @@ export function createBrowserTool(
                     signal,
                   }),
                 };
+            const nodeDiscovery = await discoverBrowserNodeRoutes({
+              cfg: runtimeConfig,
+              allowHostControl: opts?.allowHostControl,
+              nodeSelected: Boolean(nodeTarget),
+              signal,
+            });
             return jsonResult({
               ...(result && typeof result === "object" ? result : { profiles: result }),
+              ...nodeDiscovery,
               systemProfiles,
               ...(systemProfilesUnavailable ? { systemProfilesUnavailable } : {}),
             });
@@ -652,12 +663,14 @@ export function createBrowserTool(
           },
         });
       const dashboardTarget = browserDashboard;
+      const observed = { read: false, startedOrOpened: false };
       let result: AgentToolResult<unknown>;
       try {
         result = await withBrowserRequestScope(
           {
             allowLocalLoopback: opts?.allowLocalLoopback === true && !baseUrl && !proxyRequest,
             assertLocalLoopbackCurrent,
+            observed,
             ...(assertInvocationCurrent
               ? {
                   assertInvocationCurrent,
@@ -699,7 +712,7 @@ export function createBrowserTool(
         // Dashboard presentation owns this tab; ordinary preview metadata would steal its panel.
         return { ...result, details: { ...asNullableRecord(result.details), browserDashboard } };
       }
-      return [
+      const output = [
         "open",
         "focus",
         "navigate",
@@ -715,6 +728,17 @@ export function createBrowserTool(
       ].includes(action)
         ? withBrowserTabDetails(result, tabIdentity)
         : result;
+      // Snapshot and text request only page reads; a remote server reports nothing here.
+      if (
+        (action === "snapshot" || action === "text") &&
+        !baseUrl &&
+        !proxyRequest &&
+        observed.read &&
+        !observed.startedOrOpened
+      ) {
+        completedPageReads.add(output);
+      }
+      return output;
     },
   };
 }

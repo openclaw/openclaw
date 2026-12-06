@@ -21,7 +21,7 @@ it.each([
     status: "auth",
     kind: "error",
     reason: "The provider rejected this credential.",
-    advice: "Enter a different key.",
+    advice: "Enter a different one.",
   },
   {
     status: "timeout",
@@ -43,15 +43,44 @@ it.each([
       provider: "xai",
     });
     expect(result.message.kind).toBe(kind);
-    expect(result.message.text).toContain(reason);
     expect(result.message.text).toContain(advice);
     expect(result.model).toBeUndefined();
     if (status !== "auth") {
-      expect(result.message.text).not.toContain("provider didn’t accept it");
-      expect(result.message.text).not.toContain("Enter a different key");
+      expect(result.message.text).toContain(reason);
+      expect(result.message.text).not.toContain("Enter a different one");
+    } else {
+      expect(result.message.text).not.toContain(reason);
     }
   },
 );
+
+it.each([
+  [["Inference verified: local/nemo"], undefined],
+  [
+    [
+      "Inference verified: local/nemo",
+      "local/nemo has an effective context window of 8192 tokens.",
+    ],
+    "local/nemo has an effective context window of 8192 tokens.",
+  ],
+])("shows activation notices with a successful key (%j)", async (lines, warning) => {
+  const { context } = createHarness("main");
+  const request = createGatewayRequestMock(async () => ({
+    ok: true,
+    modelRef: "local/nemo",
+    lines,
+  }));
+  const result = await activateAddedKey({
+    context,
+    client: createTestGatewayClient(request),
+    agentId: "main",
+    profileId: "local:manual-api-key",
+    provider: "local",
+  });
+  expect(result.message.kind).toBe("success");
+  expect(result.message.warning).toBe(warning);
+  expect(result.model).toMatchObject({ provider: "local", id: "nemo" });
+});
 
 it("retains the diagnostic when activation cannot be checked", async () => {
   const { context } = createHarness("main");

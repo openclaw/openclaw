@@ -1,23 +1,22 @@
 import {
   commitCompactionSummary,
   resolveSummaryFloorChars,
+  type PreparedCompactionFloor,
 } from "../../../../packages/agent-core/src/harness/compaction/compaction-floor.js";
-import { MAX_COMPACTION_SUMMARY_CHARS } from "../../../../packages/agent-core/src/harness/compaction/compaction.js";
-import type { SessionTreeEntry } from "../../../../packages/agent-core/src/harness/types.js";
+import { MAX_COMPACTION_SUMMARY_CHARS } from "../../../../packages/agent-core/src/harness/compaction/compaction-summary-budget.js";
+import { CompactionError } from "../../../../packages/agent-core/src/harness/types.js";
 import { createSubsystemLogger } from "../../../logging/subsystem.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import type { PromptOptions } from "../agent-session-types.js";
 import {
   SAFETY_MARGIN,
+  compactionEstimateLimit,
   createFreshLlmBoundaryTokenEstimator,
   estimateCompactionHistoryTokens,
   estimateVariableRequestTokens,
   type FixedRequestTokenPressure,
 } from "../context-token-pressure.js";
-import type {
-  CompactionRequestBudget,
-  CompactionRequestConstraints,
-} from "./request-budget.types.js";
+import type { CompactionRequestBudget } from "./preparation.types.js";
 
 const log = createSubsystemLogger("agents/session");
 const promptRequestBudgets = new WeakMap<PromptOptions, CompactionRequestBudget>();
@@ -121,7 +120,7 @@ export function withCompactionQueuedContext(
 }
 
 export function estimateCompactedRequestTokens(
-  messages: Iterable<AgentMessage>,
+  messages: AgentMessage[],
   budget: CompactionRequestBudget,
 ): number {
   return (
@@ -137,7 +136,10 @@ export function estimateCompactedRequestTokens(
 export function replayTokenBudget(
   session: {
     agent: {
-      state: Pick<Parameters<typeof createCompactionRequestBudget>[0], "systemPrompt" | "tools">;
+      state: Pick<
+        Parameters<typeof createCompactionRequestBudget>[0],
+        "systemPrompt" | "tools" | "fixedTokenPressure"
+      >;
     };
   },
   model: { contextWindow?: number },
@@ -147,12 +149,13 @@ export function replayTokenBudget(
   if (!model.contextWindow || model.contextWindow <= 0) {
     return undefined;
   }
-  const { systemPrompt, tools } = session.agent.state;
+  const { systemPrompt, tools, fixedTokenPressure } = session.agent.state;
   const budget = createCompactionRequestBudget({
     contextWindow: 0,
     reserveTokens: 0,
     systemPrompt,
     tools,
+    fixedTokenPressure,
   });
   const remaining =
     model.contextWindow - settings.reserveTokens - estimateCompactedRequestTokens(messages, budget);
@@ -166,46 +169,66 @@ export function commitSessionCompactionSummary(
   preparation: Parameters<typeof commitCompactionSummary>[1],
   withoutSummary: boolean,
   replayBudget: () => number | undefined,
+  preparedFloor?: PreparedCompactionFloor,
 ): string {
-  return commitCompactionSummary(result, preparation, withoutSummary, replayBudget, (reduction) =>
-    log.warn(
-      `[compaction] summary floor ${reduction.keptChars ? "shrunk" : "dropped"} for the ` +
-        `${reduction.source} token budget: kept ${reduction.keptChars}/${reduction.floorChars} ` +
-        `floor chars; summaryTokenBudget=${reduction.tokenBudget}`,
-    ),
+  return commitCompactionSummary(
+    result,
+    preparation,
+    withoutSummary,
+    replayBudget,
+    (reduction) =>
+      log.warn(
+        `[compaction] summary floor ${reduction.keptChars ? "shrunk" : "dropped"} for the ` +
+          `${reduction.source} token budget: kept ${reduction.keptChars}/${reduction.floorChars} ` +
+          `floor chars; summaryTokenBudget=${reduction.tokenBudget}`,
+      ),
+    preparedFloor,
   );
 }
 
-export function assertCompactionRequestCanFit(
-  messages: Iterable<AgentMessage>,
+/** Lazy scalar estimates preserve the public array estimator's short-circuit call order. */
+export function assertCompactionRequestCanFitFromTokens(
+  historyTokens: number | (() => number),
   budget: CompactionRequestBudget | undefined,
   hasCompactableHistory: boolean,
 ): void {
+  if (!budget) {
+    return;
+  }
+  const hardLimit = compactionEstimateLimit(budget.contextWindow);
   // Try useful history reduction for pending input; only fixed overhead is unreclaimable here.
-  if (budget && (!hasCompactableHistory || budget.fixedTokens > budget.contextWindow)) {
-    const requestTokens = estimateCompactedRequestTokens(messages, budget);
-    if (requestTokens > budget.contextWindow) {
-      const historyTokens = requestTokens - budget.fixedTokens - budget.pendingTokens;
-      throw new Error(
-        `The estimated foreground request budget still exceeds the ${budget.contextWindow}-token model window ` +
-          `(fixed instructions and tools: ${budget.fixedTokens}; pending input: ${budget.pendingTokens}; retained history: ${historyTokens}). ` +
-          "No further history compaction can make this request fit. Use /context detail to reduce fixed context, shorten the request, or select a larger-context model.",
-      );
-    }
+  if (hasCompactableHistory && budget.fixedTokens <= hardLimit) {
+    return;
+  }
+  const retainedTokens = typeof historyTokens === "function" ? historyTokens() : historyTokens;
+  if (budget.fixedTokens + budget.pendingTokens + retainedTokens > hardLimit) {
+    throw new Error(
+      `The estimated foreground request budget still exceeds the ${budget.contextWindow}-token model window ` +
+        `(fixed instructions and tools: ${budget.fixedTokens}; pending input: ${budget.pendingTokens}; retained history: ${retainedTokens}). ` +
+        "No further history compaction can make this request fit. Use /context detail to reduce fixed context, shorten the request, or select a larger-context model.",
+    );
   }
 }
 
-export function resolveCompactionRetentionBudget(
+export function resolveCompactionRetentionBudgetFromTokens(
   budget: CompactionRequestBudget,
-  messages: Iterable<AgentMessage>,
+  historyTokens: number | (() => number),
   maxSummaryChars = MAX_COMPACTION_SUMMARY_CHARS,
 ) {
-  const preferredTokens =
-    budget.contextWindow - budget.reserveTokens - budget.fixedTokens - budget.pendingTokens;
-  // Fixed prompt and pending input cannot be reclaimed. An approximate reserve
-  // target must not prevent useful history reduction for an accepted request.
-  const maxTokens =
-    preferredTokens <= 0 ? estimateCompactionHistoryTokens(messages, budget) - 1 : preferredTokens;
+  const requiredTokens = budget.fixedTokens + budget.pendingTokens;
+  const preferredTokens = budget.contextWindow - budget.reserveTokens - requiredTokens;
+  // All compaction costs include the safety margin. An opt-in larger summary
+  // keeps its existing, more conservative ceiling.
+  const hardTokens =
+    (maxSummaryChars > MAX_COMPACTION_SUMMARY_CHARS
+      ? budget.contextWindow
+      : compactionEstimateLimit(budget.contextWindow)) - requiredTokens;
+  const shrinkingLimit = () =>
+    Math.min(
+      hardTokens,
+      (typeof historyTokens === "function" ? historyTokens() : historyTokens) - 1,
+    );
+  const maxTokens = preferredTokens > 0 ? hardTokens : shrinkingLimit();
   const summaryTokens = estimateCompactionHistoryTokens([
     {
       role: "compactionSummary",
@@ -216,36 +239,27 @@ export function resolveCompactionRetentionBudget(
     },
   ]);
   return {
-    // The legacy fallback can prefer useful reduction over fitting in one pass.
-    // A raised artifact ceiling must not use that fallback to exceed the window.
-    maxTokens:
-      maxSummaryChars > MAX_COMPACTION_SUMMARY_CHARS
-        ? Math.min(maxTokens, budget.contextWindow - budget.fixedTokens - budget.pendingTokens)
-        : maxTokens,
-    reserveTokens: summaryTokens,
+    maxTokens,
+    // The cut first fits one complete entry (or tool exchange), then reserves
+    // both the summary and the preferred output room before keeping more history.
+    reserveTokens: summaryTokens + (preferredTokens > 0 ? maxTokens - preferredTokens : 0),
+    replacementLimit(emptyRequestTokens: number) {
+      if (preferredTokens <= 0) {
+        return requiredTokens + maxTokens;
+      }
+      const preferredLimit = requiredTokens + preferredTokens;
+      // Leave the summary one token plus the independent rounding allowance.
+      if (Math.floor((preferredLimit - emptyRequestTokens) / SAFETY_MARGIN) > 1) {
+        return preferredLimit;
+      }
+      const limit = requiredTokens + shrinkingLimit();
+      if (emptyRequestTokens > limit) {
+        throw new CompactionError(
+          "summarization_failed",
+          "No complete recent message fits in a smaller foreground request, even with an empty summary. Reduce the request or select a larger context window.",
+        );
+      }
+      return limit;
+    },
   };
-}
-
-/** Locate the admitted pending request before choosing a compaction cut. */
-export function resolveCompactionPendingEntryIndex(
-  pathEntries: SessionTreeEntry[],
-  constraints: CompactionRequestConstraints,
-  pendingUserIdempotencyKey?: string,
-): number {
-  const pendingEntryIndex =
-    constraints.pendingUserEntryId || pendingUserIdempotencyKey
-      ? pathEntries.findLastIndex(
-          (entry) =>
-            entry.type === "message" &&
-            entry.message.role === "user" &&
-            (constraints.pendingUserEntryId
-              ? entry.id === constraints.pendingUserEntryId
-              : "idempotencyKey" in entry.message &&
-                entry.message.idempotencyKey === pendingUserIdempotencyKey),
-        )
-      : -1;
-  if (constraints.pendingUserEntryId && pendingEntryIndex < 0) {
-    throw new Error("Compaction cannot find the admitted pending user request.");
-  }
-  return pendingEntryIndex;
 }

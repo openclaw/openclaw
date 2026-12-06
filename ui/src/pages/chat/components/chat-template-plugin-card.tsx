@@ -26,9 +26,9 @@ function ChatTemplatePluginCard(props: { notice: TemplatePluginInstallNotice }) 
     props.notice.pluginId;
   return (
     <openclaw-chat-clawhub-card data-template-plugin-id={props.notice.pluginId}>
-      <div class="card chat-clawhub-card">
+      <div class="card row clawhub-wrap chat-clawhub-card">
         <button
-          class="chat-clawhub-card__listing"
+          class="row chat-clawhub-card__listing"
           type="button"
           onClick={() =>
             context.navigate("plugins", {
@@ -36,11 +36,11 @@ function ChatTemplatePluginCard(props: { notice: TemplatePluginInstallNotice }) 
             })
           }
         >
-          <span class="chat-clawhub-card__icon" aria-hidden="true">
+          <span class="chat-clawhub-card__icon muted" aria-hidden="true">
             <Icon name="plug" />
           </span>
-          <span class="chat-clawhub-card__identity">
-            <span class="card-title chat-clawhub-card__name">
+          <span class="stack chat-clawhub-card__identity">
+            <span class="card-title row clawhub-wrap chat-clawhub-card__name">
               <span>{props.notice.displayName}</span>
               <Show when={props.notice.official === true}>
                 <span
@@ -59,7 +59,7 @@ function ChatTemplatePluginCard(props: { notice: TemplatePluginInstallNotice }) 
             </Show>
           </span>
         </button>
-        <div class="chat-clawhub-card__actions">
+        <div class="row clawhub-wrap chat-clawhub-card__actions">
           <span
             class={[
               "chip",
@@ -70,7 +70,10 @@ function ChatTemplatePluginCard(props: { notice: TemplatePluginInstallNotice }) 
               },
             ]}
           >
-            <Icon name={props.notice.status === "installed" ? "check" : "circleAlert"} />
+            <Icon
+              name={props.notice.status === "installed" ? "check" : "circleAlert"}
+              style={{ width: "16px", height: "16px" }}
+            />
             <span>
               {props.notice.status === "installed"
                 ? t("pluginsPage.installed")

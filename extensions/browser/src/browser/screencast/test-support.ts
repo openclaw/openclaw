@@ -8,6 +8,7 @@ export function screencastParams(
   overrides: Partial<BrowserScreencastTokenParams> = {},
 ): BrowserScreencastTokenParams {
   return {
+    cdpPolicy: {},
     profileName: "openclaw",
     targetId: "target-1",
     cdpUrl: "http://127.0.0.1:9222",
@@ -45,7 +46,7 @@ export class ScreencastViewer extends EventEmitter {
   }
 }
 
-export type ScreencastFrameHeader = {
+type ScreencastFrameHeader = {
   url: string;
   cssWidth: number;
   cssHeight: number;

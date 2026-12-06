@@ -7,7 +7,6 @@ import {
   validateNodePresenceActivityPayload,
 } from "../../packages/gateway-protocol/src/index.js";
 import { DesktopAvailabilitySchema } from "../../packages/gateway-protocol/src/schema/environments.js";
-import { resolveSessionAgentId } from "../agents/agent-scope.js";
 import { sendDurableMessageBatchCore } from "../channels/message/runtime.js";
 import { normalizeChannelId } from "../channels/plugins/index.js";
 import { createOutboundSendDeps } from "../cli/outbound-send-deps.js";
@@ -15,12 +14,9 @@ import { agentCommandFromGatewayIngress } from "../commands/agent.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { updatePairedDevicePresence } from "../infra/device-pairing.js";
-import { formatErrorMessage } from "../infra/errors.js";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
 import { buildOutboundSessionContext } from "../infra/outbound/session-context.js";
 import { resolveOutboundTarget } from "../infra/outbound/targets.js";
-import type { PromptImageOrderEntry } from "../media/prompt-image-order.js";
-import { deleteMediaBuffer } from "../media/store.js";
 import { runWithGatewayIndependentRootWorkContinuation } from "../process/gateway-work-admission.js";
 import { normalizeMainKey } from "../routing/session-key.js";
 import { defaultRuntime } from "../runtime.js";
@@ -33,10 +29,8 @@ import {
   normalizeNodePresenceAliveReason,
 } from "../shared/node-presence.js";
 import { deliveryContextFromSession } from "../utils/delivery-context.read.js";
-import { resolveChatAttachmentMaxBytes } from "./chat-attachment-policy.js";
 import {
   INLINE_IMAGE_DURABLE_OMISSION_MARKER,
-  parseMessageWithAttachments,
   persistInboundImagesForTranscript,
 } from "./chat-attachments.js";
 import { normalizeRpcAttachmentsToChatAttachments } from "./server-methods/attachment-normalize.js";
@@ -49,6 +43,7 @@ import {
   type NodeEventSessionSource,
 } from "./server-node-event-source.js";
 import { admitNodeAgentRequest } from "./server-node-events-agent-admission.js";
+import { cleanupNodeEventMedia, prepareNodeAgentMedia } from "./server-node-events-agent-media.js";
 import { registerNodeApnsEvent } from "./server-node-events-apns.js";
 import { handleNodeExecEvent } from "./server-node-events-exec-notice.js";
 import { handleNodeNotificationEvent } from "./server-node-events-notifications.js";
@@ -60,7 +55,6 @@ import type {
 } from "./server-node-events-types.js";
 import { resolveSessionStoreIdentity } from "./session-store-key.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "./session-utils-store-worker.js";
-import { resolveGatewayModelSupportsImages, resolveSessionModelRef } from "./session-utils.js";
 import { formatForLog } from "./ws-log.js";
 
 const VOICE_TRANSCRIPT_DEDUPE_WINDOW_MS = 1500;
@@ -197,21 +191,6 @@ function queueSessionStoreTouch(
   }, "node-events:voice-persist").catch((err: unknown) => {
     params.ctx.logGateway.warn("voice session-store update failed: " + formatForLog(err));
   });
-}
-
-async function cleanupNodeEventMedia(
-  media: Iterable<{ id: string }>,
-  ctx: Pick<NodeEventContext, "logGateway">,
-): Promise<void> {
-  for (const { id } of media) {
-    try {
-      await deleteMediaBuffer(id);
-    } catch (cleanupErr) {
-      ctx.logGateway.warn(
-        `Failed to cleanup orphaned media ${id}: ${formatErrorMessage(cleanupErr)}`,
-      );
-    }
-  }
 }
 
 export const handleNodeEvent = (
@@ -449,70 +428,22 @@ async function handlePreparedNodeEvent(
         return { ok: true, event: evt.event, handled: false, reason: "session_unavailable" };
       }
 
-      let message = (link?.message ?? "").trim();
-      let transcriptMessage = message;
-      const normalizedAttachments = normalizeRpcAttachmentsToChatAttachments(
-        link?.attachments ?? undefined,
-      );
-      let images: Awaited<ReturnType<typeof parseMessageWithAttachments>>["images"] = [];
-      let imageOrder: PromptImageOrderEntry[] = [];
-      let offloadedRefs: Awaited<ReturnType<typeof parseMessageWithAttachments>>["offloadedRefs"] =
-        [];
-      if (!message && normalizedAttachments.length === 0) {
-        return { ok: true, event: evt.event, handled: false, reason: "empty_message" };
+      let transcriptMessage = (link?.message ?? "").trim();
+      const prepared = await prepareNodeAgentMedia({
+        ctx,
+        cfg,
+        entry,
+        sessionKey,
+        message: transcriptMessage,
+        normalizedAttachments: normalizeRpcAttachmentsToChatAttachments(
+          link?.attachments ?? undefined,
+        ),
+        opts,
+      });
+      if (prepared.error) {
+        return { ok: true, event: evt.event, handled: false, reason: prepared.error };
       }
-      if (message.length > 20_000) {
-        return { ok: true, event: evt.event, handled: false, reason: "message_too_large" };
-      }
-      if (normalizedAttachments.length > 0) {
-        const sessionAgentId = resolveSessionAgentId({ sessionKey, config: cfg });
-        const modelRef = resolveSessionModelRef(cfg, entry, sessionAgentId);
-        const supportsInlineImages = await resolveGatewayModelSupportsImages({
-          loadGatewayModelCatalog: ctx.loadGatewayModelCatalog,
-          loadGatewayModelCatalogSnapshot: ctx.loadGatewayModelCatalogSnapshot,
-          agentId: sessionAgentId,
-          provider: modelRef.provider,
-          model: modelRef.model,
-        });
-        if (!(await isNodeEventConnectionCurrent(opts))) {
-          return pairingChangedResult(evt.event);
-        }
-        try {
-          const parsed = await parseMessageWithAttachments(message, normalizedAttachments, {
-            maxBytes: resolveChatAttachmentMaxBytes(cfg),
-            log: ctx.logGateway,
-            supportsInlineImages,
-            // server-node-events dispatches via agentCommandFromGatewayIngress which
-            // has no structured media wiring; reject non-image attachments
-            // explicitly rather than saving them where the agent cannot reach them.
-            acceptNonImage: false,
-          });
-          if (!(await isNodeEventConnectionCurrent(opts))) {
-            await cleanupNodeEventMedia(parsed.offloadedRefs ?? [], ctx);
-            return pairingChangedResult(evt.event);
-          }
-          message = parsed.message.trim();
-          images = parsed.images;
-          imageOrder = parsed.imageOrder;
-          offloadedRefs = parsed.offloadedRefs;
-          if (message.length > 20_000) {
-            ctx.logGateway.warn(
-              `agent.request message exceeds limit after attachment parsing (length=${message.length})`,
-            );
-            if (parsed.offloadedRefs && parsed.offloadedRefs.length > 0) {
-              await cleanupNodeEventMedia(parsed.offloadedRefs, ctx);
-            }
-            return { ok: true, event: evt.event, handled: false, reason: "message_too_large" };
-          }
-        } catch (err) {
-          ctx.logGateway.warn(`agent.request attachment parse failed: ${formatErrorMessage(err)}`);
-          return { ok: true, event: evt.event, handled: false, reason: "invalid_attachments" };
-        }
-      }
-
-      if (!message && images.length === 0) {
-        return { ok: true, event: evt.event, handled: false, reason: "empty_message" };
-      }
+      const { agentContent, images, offloadedRefs } = prepared;
 
       const channelRaw = normalizeOptionalString(link?.channel) ?? "";
       let channel = normalizeChannelId(channelRaw) ?? undefined;
@@ -632,9 +563,7 @@ async function handlePreparedNodeEvent(
       const nodeAgentInput: NodeAgentCommandInput = {
         assertTurnAdmissionCurrent: opts?.assertAgentTurnCurrent,
         runId: sessionId,
-        message,
-        images,
-        imageOrder,
+        ...agentContent,
         ...(transcriptMedia.length > 0 ||
         persistedTranscriptMedia.omission === "inline-image-save-failed"
           ? { transcriptMessage, ...(transcriptMedia.length > 0 ? { transcriptMedia } : {}) }
@@ -791,4 +720,3 @@ async function handlePreparedNodeEvent(
       return { ok: true, event: evt.event, handled: false, reason: "unsupported_event" };
   }
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -9,11 +9,13 @@ import UIKit
 @MainActor
 struct ChatCodeBlockView: View {
     let block: ChatCodeBlock
+    var bodyScale: CGFloat = 1
+    @Environment(\.openClawChatWrapCodeLines) private var wrapsCodeLines
 
     var body: some View {
         #if os(iOS) || os(macOS)
         if self.block.language == "mermaid", self.block.isComplete {
-            ChatMermaidBlockView(source: self.block.code)
+            ChatMermaidBlockView(source: self.block.code, bodyScale: self.bodyScale)
         } else {
             self.codeBody
         }
@@ -36,12 +38,14 @@ struct ChatCodeBlockView: View {
                     .frame(height: 20)
             }
             .foregroundStyle(.secondary)
-            ScrollView(.horizontal, showsIndicators: false) {
-                Text(self.attributedCode)
-                    .font(OpenClawChatTypography.mono(size: 13, relativeTo: .footnote))
-                    .foregroundStyle(OpenClawChatTheme.assistantText)
-                    .lineSpacing(2)
-                    .textSelection(.enabled)
+            if self.wrapsCodeLines {
+                self.codeText
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    self.codeText
+                }
             }
         }
         .padding(10)
@@ -52,6 +56,14 @@ struct ChatCodeBlockView: View {
                 .overlay(
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .strokeBorder(Color.white.opacity(0.08), lineWidth: 1)))
+    }
+
+    private var codeText: some View {
+        Text(self.attributedCode)
+            .font(OpenClawChatTypography.mono(size: 13 * self.bodyScale, relativeTo: .footnote))
+            .foregroundStyle(OpenClawChatTheme.assistantText)
+            .lineSpacing(2 * self.bodyScale)
+            .textSelection(.enabled)
     }
 
     private var attributedCode: AttributedString {
@@ -69,7 +81,15 @@ struct ChatMathBlockView: View {
     let block: ChatMathBlock
     let textColor: Color
 
-    @ScaledMetric(relativeTo: .body) private var fontSize: CGFloat = OpenClawChatTypography.bodySize
+    let bodyScale: CGFloat
+    @ScaledMetric private var fontSize: CGFloat
+
+    init(block: ChatMathBlock, textColor: Color, bodyScale: CGFloat = 1) {
+        self.block = block
+        self.textColor = textColor
+        self.bodyScale = bodyScale
+        self._fontSize = ScaledMetric(wrappedValue: OpenClawChatTypography.bodySize * bodyScale, relativeTo: .body)
+    }
 
     var body: some View {
         if self.block.isComplete,
@@ -91,7 +111,7 @@ struct ChatMathBlockView: View {
             ChatCodeBlockView(block: ChatCodeBlock(
                 language: nil,
                 code: self.block.latex,
-                isComplete: false))
+                isComplete: false), bodyScale: self.bodyScale)
         }
     }
 }
@@ -147,6 +167,7 @@ extension ChatMathPlatformView {
 struct ChatMarkdownTableView: View {
     let table: ChatMarkdownTable
     let typography: ChatMarkdownRenderer.Typography
+    let alwaysScrolls: Bool
 
     /// Padding the card adds on both sides of the grid.
     static let cardPadding: CGFloat = 10
@@ -156,8 +177,12 @@ struct ChatMarkdownTableView: View {
     /// wide at the reply's own width keeps them and scrolls instead of squeezing the cells.
     static let minimumColumnWidth: CGFloat = 120
 
+    @Environment(\.self) private var environment
+
     /// Width the reply proposes to this card, so 0 until the first layout pass reports it.
     @State private var cardWidth: CGFloat = 0
+    /// The enclosing message's file labels; nil where file links are off.
+    @Environment(\.openClawChatMarkdownFileLabels) private var fileLabels
 
     var body: some View {
         // A horizontal scroll view proposes an unbounded width, so a grid inside it sizes every
@@ -175,7 +200,12 @@ struct ChatMarkdownTableView: View {
                     .overlay(
                         RoundedRectangle(cornerRadius: 12, style: .continuous)
                             .strokeBorder(Color.white.opacity(0.08), lineWidth: 1)))
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { self.cardWidth = $0 }
+            .onGeometryChange(for: CGFloat.self) { [alwaysScrolls = self.alwaysScrolls] in
+                alwaysScrolls ? 0 : $0.size.width
+            } action: {
+                guard !self.alwaysScrolls else { return }
+                self.cardWidth = $0
+            }
     }
 
     /// Width one of `columns` columns gets when they share the reply's content width equally.
@@ -198,14 +228,14 @@ struct ChatMarkdownTableView: View {
     }
 
     private var scrollsHorizontally: Bool {
-        Self.overflowsReplyWidth(cardWidth: self.cardWidth, columns: self.table.header.count)
+        self.alwaysScrolls || Self.overflowsReplyWidth(cardWidth: self.cardWidth, columns: self.table.header.count)
     }
 
-    /// Width every cell is laid out at, or nil before the reply's width is known, where cells keep
-    /// their ideal width for that first layout pass.
+    /// Width every cell is laid out at. Only tables whose fit still depends on the actual reply
+    /// width keep their ideal width during the first layout pass.
     private var columnWidth: CGFloat? {
-        guard self.cardWidth > 0 else { return nil }
         if self.scrollsHorizontally { return Self.minimumColumnWidth }
+        guard self.cardWidth > 0 else { return nil }
         return Self.sharedColumnWidth(cardWidth: self.cardWidth, columns: self.table.header.count)
     }
 
@@ -222,7 +252,11 @@ struct ChatMarkdownTableView: View {
     }
 
     private var tableGrid: some View {
-        Grid(alignment: .topLeading, horizontalSpacing: Self.columnSpacing, verticalSpacing: 7) {
+        Grid(
+            alignment: .topLeading,
+            horizontalSpacing: Self.columnSpacing,
+            verticalSpacing: 7 * self.typography.bodyScale)
+        {
             GridRow {
                 ForEach(self.table.header.indices, id: \.self) { column in
                     // One cell per column carries the GFM alignment.
@@ -244,8 +278,12 @@ struct ChatMarkdownTableView: View {
     private func cell(_ text: String, isHeader: Bool, column: Int) -> some View {
         // Cells read at the size of the reply's body text; a fixed footnote size stayed
         // smaller than the surrounding prose at every Dynamic Type setting.
-        Text(self.inlineMarkdown(text))
-            .font(isHeader ? self.typography.proseFont.weight(.semibold) : self.typography.proseFont)
+        ChatMarkdownInlineChips.text(
+            ChatMarkdownInlineChips.inlineMarkdown(text),
+            fileLabels: self.fileLabels,
+            font: self.typography.tableCellFont(isHeader: isHeader),
+            environment: self.environment)
+            .font(self.typography.tableCellFont(isHeader: isHeader))
             .foregroundStyle(OpenClawChatTheme.assistantText)
             .textSelection(.enabled)
             // Grid cells otherwise accept compressed row proposals and ellipsize wrapped text.
@@ -257,13 +295,6 @@ struct ChatMarkdownTableView: View {
 
     private func cellAlignment(_ column: Int) -> Alignment {
         Alignment(horizontal: self.columnAlignment(column), vertical: .top)
-    }
-
-    private func inlineMarkdown(_ text: String) -> AttributedString {
-        let options = AttributedString.MarkdownParsingOptions(
-            interpretedSyntax: .inlineOnlyPreservingWhitespace,
-            failurePolicy: .returnPartiallyParsedIfPossible)
-        return (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
     }
 
     private func columnAlignment(_ column: Int) -> HorizontalAlignment {
@@ -283,16 +314,17 @@ struct ChatMarkdownListView: View {
     let variant: ChatMarkdownVariant
     let typography: ChatMarkdownRenderer.Typography
     let textColor: Color
+    var isStreaming = false
 
     var body: some View {
-        Grid(alignment: .topLeading, horizontalSpacing: 8, verticalSpacing: 7) {
+        Grid(alignment: .topLeading, horizontalSpacing: 8, verticalSpacing: 7 * self.typography.bodyScale) {
             ForEach(self.list.items.indices, id: \.self) { index in
                 GridRow(alignment: .top) {
                     self.marker(for: self.list.items[index], at: index)
                         .frame(minWidth: 18, alignment: .trailing)
                         .padding(.top, 1)
 
-                    VStack(alignment: .leading, spacing: 7) {
+                    VStack(alignment: .leading, spacing: 7 * self.typography.bodyScale) {
                         if self.list.items[index].content.isEmpty {
                             Text(verbatim: " ")
                                 .font(self.typography.proseFont)
@@ -346,9 +378,18 @@ struct ChatMarkdownListView: View {
     private func content(_ content: ChatMarkdownListItemContent) -> some View {
         switch content {
         case let .markdown(markdown):
-            self.markdownRenderer(markdown)
+            if self.isStreaming {
+                ChatStreamingAssistantTextBody(
+                    text: ChatStreamingAssistantText(
+                        markdown: markdown,
+                        kind: self.typography == .thinking ? .thinking : .response),
+                    markdownVariant: self.variant,
+                    textColor: self.textColor)
+            } else {
+                self.markdownRenderer(markdown)
+            }
         case let .code(code):
-            ChatCodeBlockView(block: code)
+            ChatCodeBlockView(block: code, bodyScale: self.typography.bodyScale)
         case let .list(list):
             self.nestedListView(list)
         }
@@ -369,7 +410,8 @@ struct ChatMarkdownListView: View {
             context: self.context,
             variant: self.variant,
             typography: self.typography,
-            textColor: self.textColor)
+            textColor: self.textColor,
+            isStreaming: self.isStreaming)
     }
 
     private func markerAccessibilityLabel(at index: Int) -> Text {

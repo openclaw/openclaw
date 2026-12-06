@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   normalizeConfig,
   resolveFastModeSupport,
+  resolveModelRoutes,
   resolveThinkingProfile,
 } from "./provider-policy-api.js";
 
@@ -181,5 +182,80 @@ describe("google provider policy public artifact", () => {
     expect(resolveFastModeSupport({ provider: "google", requestCapabilities, ...ctx })).toBe(
       expected,
     );
+  });
+});
+
+describe("Google AI Ultra plan routes", () => {
+  const authRequirements = (modelId: string) => {
+    const resolution = resolveModelRoutes({ provider: "google", modelId });
+    return resolution?.kind === "routes"
+      ? { ...resolution, routes: resolution.routes.map((route) => route.authRequirement) }
+      : resolution;
+  };
+
+  it.each([
+    "gemini-4-hydrogen",
+    "gemini-4-neon",
+    "gemini-4-carbon",
+    "gemini-3.5-flash-lite",
+    "gemini-flash-lite-latest",
+  ])("serves plan model %s on the plan first and on a Gemini API key", (modelId) => {
+    expect(authRequirements(modelId)).toEqual({
+      kind: "routes",
+      routes: ["subscription", "api-key"],
+      preferredAuthRequirement: "subscription",
+      keepAuthRequirement: true,
+    });
+  });
+
+  it.each([
+    ["gemini-4-argon", "google-interactions"],
+    ["gemini-2.5-pro", "google-interactions"],
+    ["gemma-4-26b-a4b-it", "google-generative-ai"],
+  ])("serves non-plan model %s only with a Gemini API key", (modelId, api) => {
+    const resolution = resolveModelRoutes({ provider: "google", modelId });
+    expect(resolution).toEqual({
+      kind: "routes",
+      routes: [expect.objectContaining({ authRequirement: "api-key", api })],
+    });
+  });
+
+  it("leaves authored endpoints on their single configured route", () => {
+    expect(
+      resolveModelRoutes({
+        provider: "google",
+        modelId: "gemini-4-hydrogen",
+        configuredProvider: { baseUrl: "https://proxy.example.com/v1beta" },
+      }),
+    ).toBeNull();
+  });
+
+  it("keeps an authored API on the Gemini API key route", () => {
+    const resolution = resolveModelRoutes({
+      provider: "google",
+      modelId: "gemini-3.5-flash-lite",
+      configuredProvider: { api: "google-generative-ai" },
+    });
+    expect(resolution?.kind === "routes" && resolution.routes.map((route) => route.api)).toEqual([
+      "google-interactions",
+      "google-generative-ai",
+    ]);
+  });
+});
+
+describe("Google Fast mode", () => {
+  it("is not offered on the Google AI Ultra plan, which ignores the service tier", () => {
+    const request = {
+      provider: "google",
+      modelId: "gemini-4-hydrogen",
+      api: "google-interactions",
+      baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+      requestCapabilities: {
+        endpointClass: "google-generative-ai",
+        allowsAnthropicServiceTier: false,
+      },
+    };
+    expect(resolveFastModeSupport({ ...request, authMode: "api_key" })).toBe(true);
+    expect(resolveFastModeSupport({ ...request, authMode: "oauth" })).toBe(false);
   });
 });

@@ -1,3 +1,4 @@
+import { isUtf8 } from "node:buffer";
 import type { ClawHubFetchOptions } from "../infra/clawhub-client.js";
 import { fetchClawHubSkillCard } from "../infra/clawhub-skills.js";
 import { root as fsSafeRoot } from "../infra/fs-safe.js";
@@ -11,41 +12,6 @@ export type ClawHubTemplateCatalogPreview = {
   name: string;
   content: string;
 };
-
-export async function readClawHubCatalogInstructionBytes(input: {
-  sourcePath: string;
-  verified: ResolvedClawHubSource;
-  rootDir: string;
-}): Promise<Buffer> {
-  const source =
-    input.verified.packageBootstrap?.sourcePath === input.sourcePath
-      ? input.verified.packageBootstrap
-      : input.verified.snapshot.workspaceSources.find(
-          (file) => file.sourcePath === input.sourcePath,
-        );
-  if (!source) {
-    throw new ClawHubSourceError(
-      "clawhub_preview_unavailable",
-      "This workspace file is not available in the verified Template release.",
-    );
-  }
-  const root = await fsSafeRoot(input.rootDir);
-  const read = await root.read(input.sourcePath, {
-    hardlinks: "reject",
-    maxBytes: MAX_MANAGED_FILE_BYTES,
-    symlinks: "reject",
-  });
-  if (
-    read.buffer.byteLength !== source.byteLength ||
-    digestTemplateBytes(read.buffer) !== source.digest
-  ) {
-    throw new ClawHubSourceError(
-      "clawhub_preview_unavailable",
-      "This workspace file changed during preview.",
-    );
-  }
-  return read.buffer;
-}
 
 export async function readClawHubCatalogPreview(input: {
   params: ClawHubFetchOptions & { packageName: string; version: string };
@@ -64,16 +30,43 @@ export async function readClawHubCatalogPreview(input: {
     if (!instruction) {
       return undefined;
     }
-    const content =
-      instruction.source === "CLAW.md#body"
-        ? verified.templateMarkdownBody?.toString("utf8")
-        : (
-            await readClawHubCatalogInstructionBytes({
-              sourcePath: instruction.source,
-              verified,
-              rootDir,
-            })
-          ).toString("utf8");
+    const source =
+      verified.packageBootstrap?.sourcePath === instruction.source
+        ? verified.packageBootstrap
+        : verified.snapshot.workspaceSources.find((file) => file.sourcePath === instruction.source);
+    if (instruction.source !== "CLAW.md#body" && !source) {
+      throw new ClawHubSourceError(
+        "clawhub_preview_unavailable",
+        "This workspace file is not available in the verified Template release.",
+      );
+    }
+    let content: string | undefined;
+    if (instruction.source === "CLAW.md#body") {
+      content = verified.templateMarkdownBody?.toString("utf8");
+    } else {
+      const root = await fsSafeRoot(rootDir);
+      const read = await root.read(instruction.source, {
+        hardlinks: "reject",
+        maxBytes: MAX_MANAGED_FILE_BYTES,
+        symlinks: "reject",
+      });
+      if (
+        read.buffer.byteLength !== source!.byteLength ||
+        digestTemplateBytes(read.buffer) !== source!.digest
+      ) {
+        throw new ClawHubSourceError(
+          "clawhub_preview_unavailable",
+          "This workspace file changed during preview.",
+        );
+      }
+      if (!isUtf8(read.buffer)) {
+        throw new ClawHubSourceError(
+          "clawhub_preview_not_text",
+          "This workspace file is not text, so it has no preview.",
+        );
+      }
+      content = read.buffer.toString("utf8");
+    }
     return content === undefined
       ? undefined
       : { kind: "instruction", name: instruction.name, content };
@@ -126,4 +119,16 @@ export async function readClawHubCatalogPreview(input: {
     return { kind: "skill", name: skill.name, content };
   }
   return undefined;
+}
+
+/** Detail excerpts list binary workspace files, such as images, without text. */
+export async function readClawHubCatalogExcerpt(
+  input: Parameters<typeof readClawHubCatalogPreview>[0],
+): Promise<ClawHubTemplateCatalogPreview | undefined> {
+  return await readClawHubCatalogPreview(input).catch((error: unknown) => {
+    if (error instanceof ClawHubSourceError && error.code === "clawhub_preview_not_text") {
+      return undefined;
+    }
+    throw error;
+  });
 }

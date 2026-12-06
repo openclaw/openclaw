@@ -24,6 +24,46 @@ export type GroupHistoryEntry = {
   media?: HistoryMediaEntry[];
 };
 
+const inFlightHistory = new WeakSet<GroupHistoryEntry>();
+
+export function snapshotGroupHistory(
+  histories: Map<string, GroupHistoryEntry[]>,
+  key: string,
+  reserve: boolean,
+) {
+  const entries = histories.get(key)?.filter((entry) => !reserve || !inFlightHistory.has(entry));
+  if (!entries?.length) {
+    return undefined;
+  }
+  if (reserve) {
+    for (const entry of entries) {
+      inFlightHistory.add(entry);
+    }
+  }
+  let consumed = false;
+  return {
+    entries,
+    markConsumed: () => {
+      consumed = true;
+    },
+    [Symbol.dispose]() {
+      if (reserve) {
+        for (const entry of entries) {
+          inFlightHistory.delete(entry);
+        }
+      }
+      const current = histories.get(key);
+      if (consumed && current) {
+        const read = new Set(entries);
+        histories.set(
+          key,
+          current.filter((entry) => !read.has(entry)),
+        );
+      }
+    },
+  };
+}
+
 type ContextVisibilityMode = "all" | "allowlist" | "allowlist_quote";
 
 type ContextVisibilityOptions = {

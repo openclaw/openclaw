@@ -10,7 +10,8 @@ import {
   loadInheritedAuthProfileStore,
   readRuntimeAuthProfileStoreFromSnapshots,
 } from "./inherited-store.js";
-import { prepareSharedAuthStoreOwnership, resolveSharedAuthStorePath } from "./path-resolve.js";
+import { prepareSharedAuthStoreOwnership } from "./path-resolve.async.js";
+import { resolveSharedAuthStorePath } from "./path-resolve.js";
 import { resolveNativeSharedAuthStorePath } from "./path-resolve.native.js";
 import { mergeAuthProfileStores } from "./persisted.js";
 import { materializePersonalAuthProfile } from "./personal-profiles.js";
@@ -39,6 +40,7 @@ import {
 } from "./runtime-snapshot-owner.js";
 import {
   getPreparedRuntimeAuthProfileStoreSnapshotCore,
+  getRuntimeAuthProfileStoreSnapshotCore,
   setRuntimeAuthProfileStoreSnapshot,
   updateRuntimeAuthProfileStoreSnapshot,
 } from "./runtime-snapshots.js";
@@ -63,6 +65,10 @@ type EnsureAuthProfileStoreOptions = Pick<
   | "syncExternalCli"
 >;
 type StoreReadHost = Pick<RuntimeReadHost, "loadAuthProfileStoreForAgent"> & {
+  findPersistedAuthProfileCredentialAsync: (params: {
+    agentDir?: string;
+    profileId: string;
+  }) => Promise<AuthProfileStore["profiles"][string] | undefined>;
   resolvePersistedLoadOptions: (
     options: Pick<LoadAuthProfileStoreOptions, "allowKeychainPrompt" | "database"> | undefined,
   ) => { allowKeychainPrompt?: boolean; database?: AuthProfileDatabase };
@@ -660,6 +666,20 @@ export function createAuthProfileStoreReadRuntime(host: StoreReadHost) {
     );
   }
 
+  /** Prepare a recorded provider without putting persisted SQLite reads on the caller's thread. */
+  async function prepareAuthProfileProvider(params: {
+    agentDir: string;
+    profileId: string;
+  }): Promise<{ provider: string | undefined }> {
+    const provider = getRuntimeAuthProfileStoreSnapshotCore(params.agentDir)?.profiles[
+      params.profileId
+    ]?.provider;
+    if (provider || isEnvOnlyAuthProfileRuntime()) {
+      return { provider };
+    }
+    return { provider: (await host.findPersistedAuthProfileCredentialAsync(params))?.provider };
+  }
+
   async function prepareAuthProfileStoreForModelRuntime(
     agentDir: string,
     options: { config: OpenClawConfig; inheritedAuthDir?: string; skipCredentials?: boolean },
@@ -704,5 +724,6 @@ export function createAuthProfileStoreReadRuntime(host: StoreReadHost) {
     ensureAuthProfileStoreForLocalUpdate,
     ensureAuthProfileStoreForLocalUpdateAsync,
     prepareAuthProfileStoreForModelRuntime,
+    prepareAuthProfileProvider,
   };
 }
