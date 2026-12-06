@@ -227,6 +227,25 @@ describe("CronService failure repair", () => {
   );
 
   it(
+    "sends no fallback alert when a repair fails after the next failure already alerted",
+    repairCase(async (f) => {
+      const pendingRepair = Promise.withResolvers<void>();
+      f.runCronFailureRepair.mockReturnValueOnce(pendingRepair.promise);
+      const job = await f.addJob("slow repair", owned);
+      await f.cron.run(job.id, "force");
+      vi.setSystemTime(Date.now() + 60_000);
+      await f.cron.run(job.id, "force");
+      expectNotifications(f, 1, 1);
+      pendingRepair.reject(new Error("repair turn timed out"));
+      // A third run of the same failure is quiet; by then a stale fallback would have been sent.
+      vi.setSystemTime(Date.now() + 60_000);
+      await f.cron.run(job.id, "force");
+      expect(f.cron.getJob(job.id)?.state.consecutiveErrors).toBe(3);
+      expectNotifications(f, 1, 1);
+    }),
+  );
+
+  it(
     "notifies the owner for a stored 2026.10 repair marker and drops it",
     repairCase(async (f) => {
       const atMs = Date.now();
