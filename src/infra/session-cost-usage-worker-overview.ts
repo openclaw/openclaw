@@ -285,10 +285,6 @@ export async function projectUsageCostQuartersInWorker(params: {
               })
             : undefined;
         if (states) {
-          const months =
-            operation.kind === "summary"
-              ? undefined
-              : readUsageCostQuarterMonthsInDatabase(db, operation);
           for (const state of states) {
             if (!local.has(state.rollupKey)) {
               continue;
@@ -297,7 +293,6 @@ export async function projectUsageCostQuartersInWorker(params: {
             if (state.state === "pending") {
               continue;
             }
-            const found = months?.get(state.rollupKey);
             entries.set(state.rollupKey, {
               row: {
                 key: state.rollupKey,
@@ -306,13 +301,20 @@ export async function projectUsageCostQuartersInWorker(params: {
                 bodyBytes: 0,
               },
               checked: { fresh: state.state === "fresh", scannedAt: state.scannedAt },
-              months: found?.months ?? [],
-              missingMonths: found?.missingMonths ?? 0,
+              months: [],
+              missingMonths: 0,
             });
           }
         }
         if (operation.kind === "summary") {
           return { entries, checked };
+        }
+        for (const [key, months] of readUsageCostQuarterMonthsInDatabase(db, {
+          startMs: operation.startMs,
+          endMs: operation.endMs,
+          rollupKeys: [...entries.keys()],
+        })) {
+          Object.assign(entries.get(key)!, months);
         }
         for (const [key, entry] of readUsageCostQuarterSnapshotInDatabase(db, {
           filePaths: [
