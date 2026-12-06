@@ -1,5 +1,6 @@
 import { randomInt } from "node:crypto";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
+import { clampPositiveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { FailoverError } from "../agents/failover/error.js";
 import { isRateLimitErrorMessage } from "../agents/failover/message-patterns.js";
 import {
@@ -66,6 +67,27 @@ const admittedAccount = Symbol.for("openclaw.providerRateLimit.admittedAccount")
 const admissionContext = new AsyncContext<{ pendingUntil?: number; probe?: TargetedProbe }>(
   Symbol.for("openclaw.providerRateLimit.retryDeadline"),
 );
+
+// Direct provider calls do not necessarily have an embedded diagnostic context.
+// Retain just their numeric ceiling, never the stream options (key, signal, callbacks).
+const admittedSendLimit = new AsyncContext<number>(
+  Symbol.for("openclaw.providerRateLimit.sendLimit"),
+);
+
+function sendWaitLimit(
+  callCap: number | undefined,
+  timeoutMs: number | undefined,
+  context: ReturnType<typeof getModelTransportContext>,
+) {
+  const enclosingCap = context?.maxRetryDelayMs;
+  const cap = callCap ?? enclosingCap ?? DEFAULT_MAX_RETRY_DELAY_MS;
+  return Math.min(
+    cap > 0 ? cap : Infinity,
+    enclosingCap !== undefined && enclosingCap > 0 ? enclosingCap : Infinity,
+    timeoutMs ?? Infinity,
+    context?.timeoutMs ?? Infinity,
+  );
+}
 
 function hasActiveQueue(gate: Gate): boolean {
   return gate.queue.length > 0 || gate.nextAt > monotonicNow();
@@ -384,7 +406,6 @@ export function waitForOrdinaryProviderSend(
     return undefined;
   }
   const context = getModelTransportContext();
-  const cap = context?.maxRetryDelayMs ?? DEFAULT_MAX_RETRY_DELAY_MS;
   return waitAtGate(gate, {
     physicalSend: true,
     provider: model.provider,
@@ -392,11 +413,7 @@ export function waitForOrdinaryProviderSend(
     signal,
     priority: context?.priority ?? "background",
     onWait: context?.onRateLimitWait,
-    maxRetryDelayMs: Math.min(
-      cap > 0 ? cap : Infinity,
-      timeoutMs ?? Infinity,
-      context?.timeoutMs ?? Infinity,
-    ),
+    maxRetryDelayMs: sendWaitLimit(admittedSendLimit.getStore(), timeoutMs, context),
   });
 }
 
@@ -409,11 +426,22 @@ export function createProviderRateLimitRequest<T extends SimpleStreamOptions>(
   const signal = options?.signal;
   const inherited = key !== undefined && options?.[admittedAccount] === key;
   const retryDeadline = admissionContext.getStore();
+  const admittedOptions = key && !inherited ? { ...options, [admittedAccount]: key } : options;
 
   return {
     // Delegating transports carry one admission to the physical request. A different
     // account or model must enter its own gate; unrelated calls do not inherit admission.
-    options: key && !inherited ? { ...options, [admittedAccount]: key } : options,
+    runWithSendLimit<R>(run: (options: T) => R): R {
+      const inheritedLimit = inherited ? admittedSendLimit.getStore() : undefined;
+      const limit = sendWaitLimit(
+        options.maxRetryDelayMs ?? inheritedLimit,
+        clampPositiveTimerTimeoutMs(options.timeoutMs),
+        getModelTransportContext(),
+      );
+      return admittedSendLimit.run(Math.min(limit, inheritedLimit ?? Infinity), () =>
+        run(admittedOptions),
+      );
+    },
     async wait(
       onWait?: (retryAt: number) => () => void,
       priority: "interactive" | "background" = "background",
