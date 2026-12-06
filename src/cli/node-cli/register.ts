@@ -47,6 +47,27 @@ export function registerNodeCli(program: Command) {
     { hidden: true },
   );
 
+  node
+    .command("prepare-bundle", { hidden: true })
+    .argument("<request>")
+    .action(async (request: string) => {
+      const [
+        { NodeWorkerBundleInstaller, preparedNodeWorkerBundleRoot },
+        { parseNodeWorkerBundleInstallInput },
+      ] = await Promise.all([
+        import("../../node-host/node-worker-bundle-installer.js"),
+        import("../../worker/node-bundle-install-protocol.js"),
+      ]);
+      const input = parseNodeWorkerBundleInstallInput(request);
+      const root = preparedNodeWorkerBundleRoot(process.env);
+      const { join } = await import("node:path");
+      await new NodeWorkerBundleInstaller({
+        root,
+        reusePreparedPrewarm: true,
+        env: { ...process.env, NODE_COMPILE_CACHE: join(root, "compile-cache") },
+      }).ensure({ input });
+    });
+
   addNodeCommandOptions(
     node.command("join").description("Enroll this node with an OpenClaw ID invitation"),
   )

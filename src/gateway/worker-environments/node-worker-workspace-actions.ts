@@ -188,6 +188,10 @@ export function createNodeWorkerWorkspaceActions(params: {
     const transferBaseRef = source.acceptedManifestRef ?? request.baseManifestRef;
     const resultVersion = (await params.supportsGitResults?.()) ? 2 : undefined;
     authorize?.();
+    const baseCommit = params.workspaceTransfer.getBaseCommit(params.environmentId);
+    if (!baseCommit) {
+      throw new Error("Repository checkpoint has no pinned Git base");
+    }
     const token = params.workspaceTransfer.prepareUpload(
       params.environmentId,
       transferBaseRef,
@@ -195,139 +199,162 @@ export function createNodeWorkerWorkspaceActions(params: {
       resultVersion,
     );
     let preparedCheckpoint: { discard: () => Promise<void> } | undefined;
-    try {
-      markPhase?.("repositoryCheckpointUpload");
-      await transfer(
-        {
-          direction: "upload",
-          token,
-          ...(resultVersion ? { resultVersion } : {}),
-          baseManifestRef: transferBaseRef,
-          referenceManifestRef: source.referenceManifestRef,
-        },
-        "Node repository checkpoint upload failed",
-        { assertCurrent: authorize },
-      );
-      const uploaded = params.workspaceTransfer.takeUpload(params.environmentId, transferBaseRef);
+    let checkpointUpload: ReturnType<typeof params.workspaceTransfer.takeUpload> | undefined;
+    let publication: ReturnType<typeof params.workspaceTransfer.takeUpload> | undefined;
+    let publicationDigest: string | undefined;
+    const capturePublication = async () => {
+      let publicationToken: string | undefined;
+      const started = performance.now();
       try {
-        const verifyStable = async () => {
-          markPhase?.("repositoryVerification");
-          authorize?.();
-          const observed = await captureRemoteWorkspaceManifest({
-            runWorkspaceCommand: (command) => exec({ ...command, assertCurrent: authorize }),
-            remoteWorkspaceDir: request.remoteWorkspaceDir,
-            baseCommit: uploaded.base.baseCommit,
-            priorManifestDigests: [
-              uploaded.currentManifestRef.slice(7),
-              uploaded.baseManifestRef.slice(7),
-            ],
-            hashMemo: placementHashMemo,
-            maxHashMemoBytes: NODE_WORKSPACE_HASH_MEMO_BYTES,
-          });
-          authorize?.();
-          if (observed !== uploaded.currentManifestRef) {
-            throw new Error("Repository workspace changed during checkpoint capture");
-          }
-          if (uploaded.gitHistory && !uploaded.gitHistory.unavailableReason) {
-            const head = await exec({
-              argv: ["git", "rev-parse", "--verify", "HEAD^{commit}"],
-              transportRetry: "never",
-              assertCurrent: authorize,
-            });
-            if (head.code !== 0 || head.stdout.trim() !== uploaded.gitHistory.headCommit) {
-              throw new Error("Repository Git HEAD changed during checkpoint capture");
-            }
-          }
-        };
-        if (!uploaded.base.baseCommit) {
-          throw new Error("Repository checkpoint has no pinned Git base");
+        publicationToken = params.workspaceTransfer.prepareUpload(
+          params.environmentId,
+          NODE_WORKSPACE_EMPTY_MANIFEST_REF,
+          authorize,
+        );
+        await transfer(
+          {
+            direction: "upload",
+            token: publicationToken,
+            baseManifestRef: NODE_WORKSPACE_EMPTY_MANIFEST_REF,
+            referenceManifestRef: NODE_WORKSPACE_EMPTY_MANIFEST_REF,
+            publicationBaseCommit: baseCommit,
+          },
+          "Repository publication capture failed",
+          { assertCurrent: authorize },
+        );
+        publication = params.workspaceTransfer.takeUpload(
+          params.environmentId,
+          NODE_WORKSPACE_EMPTY_MANIFEST_REF,
+        );
+        const snapshot = publication.current.entries.find(
+          (entry) => entry.path === "snapshot.json",
+        );
+        if (snapshot?.type !== "file") {
+          throw new Error("Repository publication snapshot is missing");
         }
-        let publicationToken: string | undefined;
-        let publication: ReturnType<typeof params.workspaceTransfer.takeUpload> | undefined;
-        let publicationDigest: string | undefined;
-        try {
-          try {
-            publicationToken = params.workspaceTransfer.prepareUpload(
-              params.environmentId,
-              NODE_WORKSPACE_EMPTY_MANIFEST_REF,
-              authorize,
-            );
-            markPhase?.("repositoryPublicationUpload");
-            await transfer(
-              {
-                direction: "upload",
-                token: publicationToken,
-                baseManifestRef: NODE_WORKSPACE_EMPTY_MANIFEST_REF,
-                referenceManifestRef: NODE_WORKSPACE_EMPTY_MANIFEST_REF,
-                publicationBaseCommit: uploaded.base.baseCommit,
-              },
-              "Repository publication capture failed",
-              { assertCurrent: authorize },
-            );
-            publication = params.workspaceTransfer.takeUpload(
-              params.environmentId,
-              NODE_WORKSPACE_EMPTY_MANIFEST_REF,
-            );
-            const snapshot = publication.current.entries.find(
-              (entry) => entry.path === "snapshot.json",
-            );
-            if (snapshot?.type !== "file") {
-              throw new Error("Repository publication snapshot is missing");
-            }
-            publicationDigest = `sha256:${snapshot.sha256}`;
-          } catch (error) {
-            params.ownerSignal.throwIfAborted();
-            authorize?.();
-            if (!params.isOwnerCurrent()) {
-              throw error;
-            }
-            workspaceLog.warn(
-              `Repository publication capture unavailable: ${boundedWorkerError(error)}`,
-            );
-          } finally {
-            if (publicationToken) {
-              await params.workspaceTransfer.discardUpload(params.environmentId, publicationToken);
-            }
-          }
-          // The caller renews quiescence and verifies remote stability before
-          // acceptance. Earlier scans cannot replace that final check.
-          authorize?.();
-          markPhase?.("repositoryCheckpointStage");
-          const prepared = await source.prepareCheckpoint({
-            stagingRoot: uploaded.stagingRoot,
-            ...(publication && publicationDigest
-              ? { publicationStagingRoot: publication.stagingRoot, publicationDigest }
-              : {}),
-            baseManifestRaw: uploaded.baseRaw,
-            currentManifestRaw: uploaded.currentRaw,
-            baseManifestRef: uploaded.baseManifestRef,
-            currentManifestRef: uploaded.currentManifestRef,
-            gitHistory: uploaded.gitHistory,
-            gitPackPath: uploaded.gitPackPath,
-          });
-          preparedCheckpoint = prepared;
-          return {
-            manifestRef: uploaded.currentManifestRef,
-            changed: uploaded.currentManifestRef !== uploaded.baseManifestRef,
-            verifyStable,
-            verifyLocalStable: () => {
-              authorize?.();
-              return prepared.verify();
-            },
-            publishStagedResult: async () => {
-              authorize?.();
-              await prepared.publish();
-            },
-            discardPreparedStagedResult: () => prepared.discard(),
-          };
-        } finally {
-          if (publication) {
-            await removeNodeWorkspaceUpload(publication);
-          }
+        publicationDigest = `sha256:${snapshot.sha256}`;
+      } catch (error) {
+        params.ownerSignal.throwIfAborted();
+        authorize?.();
+        if (!params.isOwnerCurrent()) {
+          throw error;
         }
+        workspaceLog.warn(
+          `Repository publication capture unavailable: ${boundedWorkerError(error)}`,
+        );
       } finally {
-        await removeNodeWorkspaceUpload(uploaded);
+        if (publicationToken) {
+          await params.workspaceTransfer.discardUpload(params.environmentId, publicationToken);
+        }
+        workspaceLog.info(
+          `Repository publication upload ${Math.round(performance.now() - started)}ms`,
+        );
       }
+    };
+    try {
+      markPhase?.("repositoryCheckpointUploads");
+      // Publication snapshots are read-only and retain their own node drain owner.
+      const publicationTask = capturePublication();
+      const checkpointTask = (async () => {
+        const started = performance.now();
+        try {
+          await transfer(
+            {
+              direction: "upload",
+              token,
+              ...(resultVersion ? { resultVersion } : {}),
+              baseManifestRef: transferBaseRef,
+              referenceManifestRef: source.referenceManifestRef,
+            },
+            "Node repository checkpoint upload failed",
+            { assertCurrent: authorize },
+          );
+          checkpointUpload = params.workspaceTransfer.takeUpload(
+            params.environmentId,
+            transferBaseRef,
+          );
+          return checkpointUpload;
+        } finally {
+          workspaceLog.info(
+            `Repository checkpoint upload ${Math.round(performance.now() - started)}ms`,
+          );
+        }
+      })();
+      // Failure or cancellation cannot release either token or staging tree while its sibling runs.
+      const [checkpoint, capturedPublication] = await Promise.allSettled([
+        checkpointTask,
+        publicationTask,
+      ]);
+      if (checkpoint.status === "rejected") {
+        throw checkpoint.reason;
+      }
+      if (capturedPublication.status === "rejected") {
+        throw capturedPublication.reason;
+      }
+      const uploaded = checkpoint.value;
+      const verifyStable = async () => {
+        markPhase?.("repositoryVerification");
+        authorize?.();
+        const observed = await captureRemoteWorkspaceManifest({
+          runWorkspaceCommand: (command) => exec({ ...command, assertCurrent: authorize }),
+          remoteWorkspaceDir: request.remoteWorkspaceDir,
+          baseCommit: uploaded.base.baseCommit,
+          priorManifestDigests: [
+            uploaded.currentManifestRef.slice(7),
+            uploaded.baseManifestRef.slice(7),
+          ],
+          hashMemo: placementHashMemo,
+          maxHashMemoBytes: NODE_WORKSPACE_HASH_MEMO_BYTES,
+        });
+        authorize?.();
+        if (observed !== uploaded.currentManifestRef) {
+          throw new Error("Repository workspace changed during checkpoint capture");
+        }
+        if (uploaded.gitHistory && !uploaded.gitHistory.unavailableReason) {
+          const head = await exec({
+            argv: ["git", "rev-parse", "--verify", "HEAD^{commit}"],
+            transportRetry: "never",
+            assertCurrent: authorize,
+          });
+          if (head.code !== 0 || head.stdout.trim() !== uploaded.gitHistory.headCommit) {
+            throw new Error("Repository Git HEAD changed during checkpoint capture");
+          }
+        }
+      };
+      if (!uploaded.base.baseCommit) {
+        throw new Error("Repository checkpoint has no pinned Git base");
+      }
+      // The caller renews quiescence and verifies remote stability before
+      // acceptance. Earlier scans cannot replace that final check.
+      authorize?.();
+      markPhase?.("repositoryCheckpointStage");
+      const prepared = await source.prepareCheckpoint({
+        stagingRoot: uploaded.stagingRoot,
+        ...(publication && publicationDigest
+          ? { publicationStagingRoot: publication.stagingRoot, publicationDigest }
+          : {}),
+        baseManifestRaw: uploaded.baseRaw,
+        currentManifestRaw: uploaded.currentRaw,
+        baseManifestRef: uploaded.baseManifestRef,
+        currentManifestRef: uploaded.currentManifestRef,
+        gitHistory: uploaded.gitHistory,
+        gitPackPath: uploaded.gitPackPath,
+      });
+      preparedCheckpoint = prepared;
+      return {
+        manifestRef: uploaded.currentManifestRef,
+        changed: uploaded.currentManifestRef !== uploaded.baseManifestRef,
+        verifyStable,
+        verifyLocalStable: () => {
+          authorize?.();
+          return prepared.verify();
+        },
+        publishStagedResult: async () => {
+          authorize?.();
+          await prepared.publish();
+        },
+        discardPreparedStagedResult: () => prepared.discard(),
+      };
     } catch (error) {
       // Finalizers can reject before the caller receives the checkpoint's disposer.
       try {
@@ -341,9 +368,22 @@ export function createNodeWorkerWorkspaceActions(params: {
       }
       throw error;
     } finally {
-      await params.workspaceTransfer.revoke(params.environmentId, token);
+      try {
+        if (publication) {
+          await removeNodeWorkspaceUpload(publication);
+        }
+      } finally {
+        try {
+          if (checkpointUpload) {
+            await removeNodeWorkspaceUpload(checkpointUpload);
+          }
+        } finally {
+          await params.workspaceTransfer.revoke(params.environmentId, token);
+        }
+      }
     }
   };
+
   const reconcileWorkspaceRun = async (request: WorkerLocalWorkspaceReconcileRequest) => {
     const resultVersion = (await params.supportsGitResults?.()) ? 2 : undefined;
     request.assertCurrent?.();

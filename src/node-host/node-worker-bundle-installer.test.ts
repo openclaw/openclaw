@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import * as timers from "node:timers/promises";
 import { pathToFileURL } from "node:url";
+import { Command } from "commander";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   fixtureReceiptClientSource,
@@ -13,9 +14,14 @@ import {
 } from "../../test/helpers/fixture-receipts.js";
 import { withinTest } from "../../test/helpers/promise.js";
 import * as openclawRoot from "../infra/openclaw-root.js";
+import { runCommandWithTimeout } from "../process/exec.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
 import { NodeWorkerBundleInstallError } from "../worker/node-bundle-install-protocol.js";
-import { NodeWorkerBundleInstaller } from "./node-worker-bundle-installer.js";
+import {
+  NodeWorkerBundleInstaller,
+  preparedNodeWorkerBundleRoot,
+} from "./node-worker-bundle-installer.js";
 import {
   buildBundleFixture,
   interruptAfterStagingWrite,
@@ -686,6 +692,73 @@ describe("node worker bundle installer", () => {
     await ensure();
     await ensure();
     expect(served.requests).toHaveBeenCalledOnce();
+  });
+
+  it("reuses a snapshot's installed bundle and compile cache after the node restarts", async () => {
+    const marker = path.join(root, "prewarm-count");
+    const fixture = await bundleFixture({
+      bundlePrewarm: 1,
+      workerSource: `import fs from "node:fs"; fs.appendFileSync(${JSON.stringify(marker)}, "prewarm\\n");`,
+    });
+    const served = await serve(fixture);
+    const options = { env: { NODE_COMPILE_CACHE: path.join(root, "compile-cache") } };
+    const result = await runCommandWithTimeout(
+      [
+        resolveTestNodeExecPath(),
+        "--import",
+        "./scripts/tsx.mjs",
+        "--input-type=module",
+        "-e",
+        `import fs from "node:fs";
+       const { NodeWorkerBundleInstaller } = await import(${JSON.stringify(pathToFileURL(path.join(process.cwd(), "src/node-host/node-worker-bundle-installer.ts")).href)});
+       const { input, gatewayUrl, options } = JSON.parse(fs.readFileSync(0, "utf8"));
+       await new NodeWorkerBundleInstaller(options).ensure({ input, gatewayUrl });
+       await new NodeWorkerBundleInstaller(options).ensure({ input, gatewayUrl });`,
+      ],
+      {
+        input: JSON.stringify({
+          input: fixture.input,
+          gatewayUrl: served.gatewayUrl,
+          options: { root, reusePreparedPrewarm: true, ...options },
+        }),
+        timeoutMs: 30_000,
+      },
+    );
+    expect(result.code, result.stderr).toBe(0);
+    expect(await fs.readFile(marker, "utf8")).toBe("prewarm\n");
+    expect(served.requests).toHaveBeenCalledOnce();
+  });
+
+  it("prepares the final namespace bundle through the private CLI without enrollment state", async () => {
+    const marker = path.join(root, "prewarmed");
+    const fixture = await bundleFixture({
+      bundlePrewarm: 1,
+      workerSource: `import fs from "node:fs";fs.writeFileSync(${JSON.stringify(marker)}, "ready");`,
+    });
+    await prepareLocalArchive(fixture);
+    vi.stubEnv("HOME", root);
+    vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "lease-state"));
+    try {
+      const { registerNodeCli } = await import("../cli/node-cli/register.js");
+      const program = new Command().exitOverride();
+      registerNodeCli(program);
+      await program.parseAsync(["node", "prepare-bundle", JSON.stringify(fixture.input)], {
+        from: "user",
+      });
+      const installed = new NodeWorkerBundleInstaller({
+        root: preparedNodeWorkerBundleRoot(process.env),
+      });
+      expect(
+        await installed.inspect({
+          gatewayNamespace: fixture.input.gatewayNamespace,
+          bundleHash: fixture.input.build.bundleHash,
+        }),
+      ).toEqual(status(fixture, "installed"));
+      await expectText(marker, "ready");
+      expect(existsSync(path.join(root, "lease-state"))).toBe(false);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("prewarms a downloaded worker with the standalone executable's generic runtime", async () => {

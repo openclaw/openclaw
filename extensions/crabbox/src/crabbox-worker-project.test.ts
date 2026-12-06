@@ -7,7 +7,7 @@ import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import type { WorkerProvider } from "openclaw/plugin-sdk/plugin-entry";
 import type { SpawnResult } from "openclaw/plugin-sdk/process-runtime";
-import { resolveTestNodeExecPath } from "openclaw/plugin-sdk/test-fixtures";
+import { resolveTestNodeExecPath, withinTest } from "openclaw/plugin-sdk/test-fixtures";
 import { describe, expect, it, vi } from "vitest";
 import { crabboxState, openWarmImageStore } from "./crabbox-state.test-support.js";
 import {
@@ -107,6 +107,75 @@ function captureFailure(receipt: unknown, result: Partial<SpawnResult> = {}) {
 }
 
 describe("Crabbox project snapshot provisioning", () => {
+  it.for(["none", "project", "enrollment", "cancel"] as const)(
+    "overlaps a non-capturing fork refresh and enrollment, joining before cleanup (%s failure)",
+    async (failure, { signal }) => {
+      const preparation = { ...reservePreparation(), purpose: "session" as const };
+      let current = projectOptions([], undefined, preparation);
+      const started = { project: createDeferred<void>(), enrollment: createDeferred<void>() };
+      const release = { project: createDeferred<void>(), enrollment: createDeferred<void>() };
+      const cancelled = createDeferred<void>();
+      let fork = false;
+      const { provider, calls } = createWarmProvider(async (call) => {
+        current.observe(call);
+        if (!fork || call.argv[1] !== "run") {
+          return undefined;
+        }
+        const branch = call.options.input === "project-checkout" ? "project" : "enrollment";
+        call.options.signal?.addEventListener("abort", () => cancelled.resolve(), { once: true });
+        started[branch].resolve();
+        await release[branch].promise;
+        if (failure === branch) {
+          return commandResult({ code: 1, stderr: `${branch} failed` });
+        }
+        return undefined;
+      });
+      const source = await provider.provision(PROFILE, "overlap-source", current.options);
+      await provider.notePreparedDemand?.(
+        { ...source, profile: PROFILE },
+        { preparationKey: preparation.key, demandAtMs: preparation.demandAtMs },
+      );
+      const captures = commandCount(calls, "create");
+      const cancellation = new AbortController();
+      const cancelledError = new Error("dispatch cancelled");
+      current = projectOptions([], cancellation, { ...preparation, key: "e".repeat(64) });
+      current.options.project.baseCommit = "f".repeat(40);
+      fork = true;
+      const operation = provider.provision(PROFILE, "overlap-fork", current.options);
+      const outcome = operation.catch((error: unknown) => error);
+      try {
+        await withinTest(started.project.promise, signal);
+        expect(commandCount(calls, "fork")).toBe(1);
+        await withinTest(started.enrollment.promise, signal);
+        expect(commandCount(calls, "create")).toBe(captures);
+        if (failure === "cancel") {
+          cancellation.abort(cancelledError);
+          await withinTest(cancelled.promise, signal);
+          expect(commandCount(calls, "stop")).toBe(0);
+        } else if (failure !== "none") {
+          release[failure].resolve();
+          await withinTest(cancelled.promise, signal);
+          expect(commandCount(calls, "stop")).toBe(0);
+        }
+        release.project.resolve();
+        release.enrollment.resolve();
+        if (failure === "cancel") {
+          expect(await outcome).toBe(cancelledError);
+          expect(commandCount(calls, "stop")).toBe(0);
+        } else if (failure === "none") {
+          expect(await outcome).toMatchObject({ node: { deviceId: "project-node" } });
+        } else {
+          expect(await outcome).toMatchObject({ code: "cleanup_complete" });
+          expect(commandCount(calls, "stop")).toBe(1);
+        }
+      } finally {
+        release.project.resolve();
+        release.enrollment.resolve();
+        await outcome;
+      }
+    },
+  );
+
   it("skips refused native captures across restart until the refresh interval expires", async () => {
     const now = 1_800_000_000_000;
     const clock = vi.spyOn(Date, "now").mockReturnValue(now);
