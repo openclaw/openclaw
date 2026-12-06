@@ -122,6 +122,10 @@ type WorkerRepositoryCheckpointPreparation = {
 
 /** Attested by the dedicated node's one-use workspace binding. */
 export type PreparedRepositoryWorkspace = {
+  initialCheckpoint?: {
+    environmentId: string;
+    snapshot?: import("./prepared-repository-checkpoint.js").PreparedRepositorySnapshot;
+  };
   baseCommit: string;
   workspaceDir: string;
   sourceManifestRef: string;
@@ -290,6 +294,8 @@ export type WorkerTurnTunnelHandle = Omit<
   readLaunchToolNames(): Promise<readonly string[]>;
   /** The currently paired node has approved MCP execution on its local worker transport. */
   supportsLocalMcp?(): Promise<boolean>;
+  /** Actual connected supervisor support; the installed bundle is checked separately. */
+  supportsRequesterProcessStop?(): Promise<boolean>;
   launchTurn(request: WorkerTurnLaunchRequest): Promise<WorkerTurnProcessResult>;
 };
 

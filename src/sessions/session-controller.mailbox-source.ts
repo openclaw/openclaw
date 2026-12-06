@@ -36,9 +36,15 @@ export function bindSessionControllerSource(
   }
   input.sourceAdapter?.authority?.assertCurrent?.();
   input.sourceAdapter?.signal?.throwIfAborted();
+  // A continuation binds its recorded requester here, before the mailbox can start it.
+  // Unattributed system work has no operatorAuthority; never infer the session owner.
+  if (source.operatorAuthority) {
+    input.sourceAdapter ??= {};
+    input.sourceAdapter.initiatingPersonalOperator ??= source.operatorAuthority;
+  }
   input.source = source;
   source.controllerInput = input;
-  notifyGatewayWorkMetricsChanged();
+  notifyGatewayWorkMetricsChanged(input.mailbox.owner.aliases);
 }
 
 export function isSessionControllerSourceQueued(input: SessionControllerInput): boolean {
@@ -98,6 +104,9 @@ export function beginSessionControllerSourceInjection(
   input.injectionAttempted = true;
   input.injection = pending;
   input.phase = "injecting";
+  if (phase === "waiting" && input.custody.rpcAccepted) {
+    notifyGatewayWorkMetricsChanged(input.mailbox.owner.aliases);
+  }
   const diagnosticIdentity = {
     sessionKey: input.mailbox.key,
     sourceId: input.protocolRunId ?? input.instance.id,
@@ -129,6 +138,9 @@ export function beginSessionControllerSourceInjection(
     });
     input.injection = undefined;
     input.phase = phase;
+    if (phase === "waiting" && input.custody.rpcAccepted) {
+      notifyGatewayWorkMetricsChanged(input.mailbox.owner.aliases);
+    }
     pending.settle(consumed);
     if (
       consumed ||
@@ -217,7 +229,7 @@ export function beginSessionControllerSourceInjection(
 
 export function retireSessionControllerSourceCancellation(input: SessionControllerInput): void {
   input.custody.cancellationRetired = true;
-  notifyGatewayWorkMetricsChanged();
+  notifyGatewayWorkMetricsChanged(input.mailbox.owner.aliases);
 }
 
 /** Resolve inline/reset policy on the original input before publishing runnable work. */
@@ -276,12 +288,22 @@ export function trackSessionControllerSourceWork(
   });
 }
 
+/** Publish the live-state change while the exact source still owns its retained cleanup. */
+export function markSessionControllerInputRetiring(input: SessionControllerInput): void {
+  if (!input.retirementRequested) {
+    input.retirementRequested = true;
+    if (input.custody.rpcAccepted) {
+      notifyGatewayWorkMetricsChanged(input.mailbox.owner.aliases);
+    }
+  }
+}
+
 /** Cancellation is not settlement of a native write, source adoption, or selected turn. */
 export function retireSessionControllerInput(input: SessionControllerInput): void {
   if (input.phase === "consumed") {
     return;
   }
-  input.retirementRequested = true;
+  markSessionControllerInputRetiring(input);
   input.steerNow = undefined;
   if (
     input.cancelling ||
@@ -336,7 +358,7 @@ export function retireSessionControllerInput(input: SessionControllerInput): voi
     const index = input.mailbox.entries.indexOf(input);
     if (index >= 0) {
       input.mailbox.entries.splice(index, 1);
-      notifyGatewayWorkMetricsChanged();
+      notifyGatewayWorkMetricsChanged(input.mailbox.owner.aliases);
     }
     if (error !== undefined) {
       input.custody.failure = error;
@@ -368,14 +390,15 @@ export function retireSessionControllerInput(input: SessionControllerInput): voi
 /** Requests cancellation of one exact source; actual write/adoption settlement stays owned. */
 export function abortSessionControllerInput(
   input: SessionControllerInput,
-  reason?: unknown,
+  reason: unknown,
   assertCurrent: () => void = () => {},
+  stopDuringWithdrawal = false,
 ): boolean {
   assertCurrent();
   if (
     input.phase === "consumed" ||
     input.custody.cancellationRetired ||
-    input.withdrawalHolds ||
+    (input.withdrawalHolds && !stopDuringWithdrawal) ||
     input.cancelling ||
     input[inputCancellation].signal.aborted
   ) {
@@ -426,7 +449,7 @@ export function abortSessionControllerInput(
   } finally {
     input.cancelling = false;
     if (committed) {
-      notifyGatewayWorkMetricsChanged();
+      notifyGatewayWorkMetricsChanged(input.mailbox.owner.aliases);
       retireSessionControllerInput(input);
     } else {
       input.retirementRequested = wasRetiring;
@@ -508,11 +531,15 @@ export function holdSessionControllerSourceWithdrawal(
     // The successful durable discard commits this captured capability. Source
     // or requester revocation during publication cannot veto its cleanup, and
     // an index replacement cannot redirect it to a same-ID successor.
-    input.retirementRequested = true;
+    markSessionControllerInputRetiring(input);
     input.cancelling = true;
     try {
-      input[inputCancellation].abort(reason);
-      input.sourceAdapter?.cancel?.(reason);
+      // A committed access loss can already have stopped this exact input. The
+      // durable discard still succeeds, but must not cancel or publish twice.
+      if (!input[inputCancellation].signal.aborted) {
+        input[inputCancellation].abort(reason);
+        input.sourceAdapter?.cancel?.(reason);
+      }
     } finally {
       input.cancelling = false;
       release();

@@ -1,7 +1,11 @@
 import { expect, it, vi } from "vitest";
 import { execLaunchctl } from "./launchd-exec.js";
 import { LAUNCH_AGENT_EXIT_TIMEOUT_SECONDS } from "./launchd-plist.js";
-import { bootstrapLaunchAgentOrThrow, probeLaunchAgentState } from "./launchd-runtime.js";
+import {
+  bootstrapLaunchAgentOrThrow,
+  probeLaunchAgentState,
+  readLoadedLaunchAgentState,
+} from "./launchd-runtime.js";
 import { nativeExit } from "./systemd-exec.test-support.js";
 
 vi.mock("./launchd-exec.js", async (importOriginal) => ({
@@ -92,3 +96,22 @@ it.each([
     vi.useRealTimers();
   },
 );
+
+it("leaves the loaded environment unverified for dotted keys", async () => {
+  vi.mocked(execLaunchctl).mockImplementation(async ([, serviceTarget]) =>
+    nativeExit(
+      job(
+        [
+          "\tpath = /gateway.plist",
+          "\tprogram = /usr/bin/node",
+          "\targuments = {\n\t\t/usr/bin/node\n\t}",
+          "\tenvironment = {\n\t\tapp.mode => test\n\t}",
+        ].join("\n"),
+        serviceTarget,
+      ),
+    ),
+  );
+  await expect(readLoadedLaunchAgentState({ HOME: "/Users/test" })).rejects.toThrow(
+    "Loaded LaunchAgent environment is unavailable",
+  );
+});

@@ -1209,4 +1209,3 @@ describe("tui command handlers", () => {
     expect(harness.sendChat).not.toHaveBeenCalled();
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

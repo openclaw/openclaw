@@ -149,47 +149,17 @@ export const AGENT_FIELD_HELP: Record<string, string> = {
   "agents.defaults.imageQuality":
     'Image-tool media compression preference: "auto" adapts to provider/model limits and image count, "efficient" saves tokens and bytes, "balanced" keeps the current middle ground, and "high" preserves more detail for screenshots and document images.',
   "agents.defaults.compaction":
-    "Compaction behavior for when context nears token limits, including strategy and pre-compaction memory flush behavior. Use this when long-running sessions need stable continuity under tight context windows.",
+    "Compaction behavior for when context nears token limits, including the pre-compaction memory flush. Compaction replaces older history with one checkpoint that has fixed sections, a stated size budget, and the user's own messages quoted verbatim.",
   "agents.defaults.compaction.enabled":
-    "Enable embedded proactive auto-compaction (default: true). Set false to stop threshold-driven embedded compaction while preserving OpenClaw overflow recovery, preflight compaction, and manual /compact.",
-  "agents.defaults.compaction.mode":
-    'Compaction strategy mode: "safeguard" (the effective default when unset) applies guardrails to preserve recent context, while "default" uses baseline summarization without them. Set "default" only if safeguard summarization causes problems for your provider.',
-  "agents.defaults.compaction.provider":
-    "Id of a registered compaction provider plugin used for summarization. When set and the provider is registered, its summarize() method is called instead of the built-in summary request. Falls back to built-in on provider failure. Leave unset to use the default built-in summarization.",
-  "agents.defaults.compaction.thinkingLevel":
-    'Thinking level used only for embedded OpenClaw compaction summaries: "off", "minimal", "low", "medium", "high", "xhigh", "adaptive", "max", "ultra", or "inherit". Defaults to the provider compaction preference, otherwise "low"; native local Ollama prefers "off". Set "inherit" to reuse the session level. Explicit settings override provider defaults, and the selected level is clamped to the actual compaction model/runtime. Native Codex app-server compaction ignores this setting because its compact request has no per-operation thinking override, and OpenClaw logs a warning.',
+    "Enable automatic compaction before a request that would not fit (default: true). Set false to stop threshold-driven compaction while keeping overflow recovery and manual /compact.",
   "agents.defaults.compaction.keepRecentTokens":
     "Minimum token budget preserved from the most recent conversation window during compaction. Use higher values to protect immediate context continuity and lower values to keep more long-tail history.",
-  "agents.defaults.compaction.maxSummaryChars":
-    "Maximum characters in a persisted client-side compaction summary (default: 16000; range: 1000–200000). Larger summaries retain more generated context but increase replay cost on later requests. The active model token budget can require a smaller summary. Does not control provider-native compaction.",
-  "agents.entries.*.compaction":
-    "Per-agent client-side compaction overrides. Omitted settings inherit agents.defaults.compaction.",
-  "agents.entries.*.compaction.maxSummaryChars":
-    "Per-agent persisted client-side summary character ceiling (1000–200000), overriding agents.defaults.compaction.maxSummaryChars. The active model token budget may require a smaller summary.",
-  "agents.defaults.compaction.identifierPolicy":
-    'Identifier-preservation policy for compaction summaries: "strict" prepends built-in opaque-identifier retention guidance (default), while "off" disables this prefix.',
-  "agents.defaults.compaction.recentTurnsPreserve":
-    "Number of most recent user/assistant turns kept verbatim outside safeguard summarization (default: 3). Raise this to preserve exact recent dialogue context, or lower it to maximize compaction savings.",
-  "agents.defaults.compaction.qualityGuard":
-    "Quality-audit retry settings for safeguard compaction summaries. Safeguard mode enables this by default; set enabled: false to skip summary audits and regeneration.",
-  "agents.defaults.compaction.qualityGuard.enabled":
-    "Enables summary quality audits and regeneration retries for safeguard compaction. Default: true in safeguard mode.",
-  "agents.defaults.compaction.qualityGuard.maxRetries":
-    "Maximum number of regeneration retries after a failed safeguard summary quality audit. Use small values to bound extra latency and token cost.",
-  "agents.defaults.compaction.midTurnPrecheck":
-    "Optional estimated-pressure threshold between tool rounds using the compaction reserve. Provider-measured threshold maintenance and hard context-window admission run independently, reusing safe truncation or compaction recovery.",
-  "agents.defaults.compaction.midTurnPrecheck.enabled":
-    "Enable the optional estimated-pressure threshold between tool rounds. Default: false. Measured threshold maintenance and the hard context-window check remain active when this is disabled.",
   "agents.defaults.compaction.postIndexSync":
     'Controls post-compaction session memory reindex mode: "off", "async", or "await" (default: "async"). Use "await" for strongest freshness, "async" for lower compaction latency, and "off" only when session-memory sync is handled elsewhere.',
-  "agents.defaults.compaction.postCompactionSections":
-    'Opt-in AGENTS.md H2/H3 section names re-injected after compaction. Leave unset or set [] to disable reinjection. Explicitly set ["Session Startup", "Red Lines"] to enable the legacy default pair.',
   "agents.defaults.compaction.timeoutSeconds":
     "Seconds a built-in compaction model request may go without progress (default: 180). Each request start and each streamed output token refreshes the window, so a slow request that keeps streaming is not cut off; the complete compaction stops after 10 windows. Plugin-owned compaction receives one window unless the engine explicitly declares onProgress in info.acceptedHostParams and reports progress; the same 10-window ceiling applies.",
-  "agents.defaults.compaction.model":
-    "Optional provider/model or configured bare alias used only for compaction summarization. Bare aliases resolve before dispatch; a configured literal model ID wins if it collides with an alias. Leave unset to keep using the primary agent model.",
   "agents.defaults.compaction.maxActiveTranscriptBytes":
-    'Byte threshold for preflight local compaction in the built-in runtime (bytes or strings like "20mb"). For Codex app-server, bounds fresh-thread history seeds instead: one host summary attempt only when unsummarized history would be omitted, never on ordinary turns or after native /compact. Set to 0 or leave unset to disable. Native rollout-size and token fuses are unchanged.',
+    'History seed bound for runtimes that start a fresh thread from OpenClaw history, such as Codex app-server (bytes or strings like "20mb"). The host summarizes once only when unsummarized history would otherwise be omitted, never on ordinary turns or after native /compact. Set to 0 or leave unset to disable.',
   "agents.defaults.compaction.notifyUser":
     "When enabled, sends brief context-maintenance notices to the user: when compaction starts and completes (for example, '🧹 Compacting context...' and '🧹 Compaction complete'), and when a pre-compaction memory flush is exhausted so the reply continues in a degraded state (for example, '⚠️ Memory maintenance temporarily failed; continuing your reply.'). Disabled by default to keep context maintenance silent and non-intrusive.",
   "agents.defaults.compaction.memoryFlush":
@@ -240,7 +210,7 @@ export const AGENT_FIELD_HELP: Record<string, string> = {
   "commands.restart":
     "Allow /restart, /update, and external SIGUSR2 restart requests (default: true).",
   "commands.ownerAllowFrom":
-    "Explicit owner allowlist for owner-scoped commands. Use channel-native IDs (optionally prefixed like \"whatsapp:+15551234567\"). '*' is ignored.",
+    "Explicit owner allowlist for owner-scoped commands. Use account:<channelId>:<accountId>:<senderId> to scope an owner to one configured account. Bare and channel-prefixed IDs (like \"whatsapp:+15551234567\") grant ownership across accounts. '*' is ignored.",
   "commands.allowFrom":
     "Defines elevated command allow rules by channel and sender for owner-level command surfaces. Use narrow provider-specific identities so privileged commands are not exposed to broad chat audiences.",
   mcp: "Global MCP server definitions managed by OpenClaw. Embedded OpenClaw and other runtime adapters can consume these servers without storing them inside runtime-owned project settings.",

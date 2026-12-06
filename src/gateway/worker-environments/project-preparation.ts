@@ -451,6 +451,9 @@ export function createWorkerProjectPreparation(params: {
                 ),
               );
               requireCurrent();
+              if (inspected === null) {
+                return false;
+              }
               if (!isRecord(inspected) || inspected.baseCommit !== params.project.baseCommit) {
                 throw new Error("Enrolled project has no matching completed workspace");
               }
@@ -459,6 +462,7 @@ export function createWorkerProjectPreparation(params: {
                 readRecipePreparation(inspected.recipePreparation),
               );
               requireCurrent();
+              return true;
             },
           }
         : {}),

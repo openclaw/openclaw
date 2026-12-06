@@ -1,8 +1,10 @@
 import { once } from "node:events";
 import { createServer, type ServerResponse } from "node:http";
 import { buffer } from "node:stream/consumers";
+import { setImmediate } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { withinTest } from "../../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { reserveTestPortListener } from "../../test-utils/port-claims.js";
@@ -313,13 +315,40 @@ it("preserves cancellation before admission and through an active response, with
   expect(calls.map((call) => call.path)).toEqual(["/v1/catalog", route()]);
 });
 
-it("bounds an unfinished response by the existing deadline and releases the connection", async () => {
+it("bounds an unfinished response by the existing deadline and releases the connection", async ({
+  signal,
+}) => {
   mode = "partial";
-  const pending = execute();
-  const response = await started.promise;
-  const closed = once(response, "close");
-  expect((await pending).details).toMatchObject({ kind: "error", provider: "clawrouter" });
-  await closed;
-  expect(response.writableFinished).toBe(false);
-  expect(calls.map((call) => call.path)).toEqual(["/v1/catalog", route()]);
+  const headersReady = Promise.withResolvers<void>();
+  const originalFetch = globalThis.fetch;
+  const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const response = await originalFetch(input, init);
+    if (response.url.endsWith(route())) {
+      headersReady.resolve();
+    }
+    return response;
+  });
+  const controller = new AbortController();
+  // Keep HTTP and body reads native while advancing the unchanged search deadline.
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const pending = execute({}, controller.signal);
+  try {
+    const response = await withinTest(started.promise, signal);
+    const closed = once(response, "close");
+    await withinTest(headersReady.promise, signal);
+    await withinTest(setImmediate(), signal);
+    await withinTest(vi.advanceTimersByTimeAsync(30_000), signal);
+    expect((await withinTest(pending, signal)).details).toMatchObject({
+      kind: "error",
+      provider: "clawrouter",
+    });
+    await withinTest(closed, signal);
+    expect(response.writableFinished).toBe(false);
+    expect(calls.map((call) => call.path)).toEqual(["/v1/catalog", route()]);
+  } finally {
+    controller.abort();
+    vi.useRealTimers();
+    fetchSpy.mockRestore();
+    await pending.catch(() => undefined);
+  }
 }, 45_000);

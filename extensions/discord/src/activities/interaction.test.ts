@@ -1,4 +1,6 @@
 import { InteractionResponseType } from "discord-api-types/v10";
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
+import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import * as loggingCore from "openclaw/plugin-sdk/logging-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -48,6 +50,11 @@ function componentContext(cfg = createActivityTestConfig()): AgentComponentConte
     cfg,
     accountId: "default",
     discordConfig: cfg.channels?.discord,
+    channelRuntime: {
+      inbound: createPluginRuntimeMock({
+        channel: { inbound: { buildContext: buildChannelInboundEventContext } },
+      }).channel.inbound,
+    },
     allowFrom: ["42"],
     dmPolicy: "allowlist",
   };

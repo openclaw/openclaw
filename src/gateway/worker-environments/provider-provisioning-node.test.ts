@@ -506,6 +506,70 @@ describe("node worker provider provisioning", () => {
     }
   });
 
+  it("replaces closed grants when an inspected fork needs runtime repair before enrollment", async () => {
+    const runtimeControllers: AbortController[] = [];
+    const enrollmentControllers: AbortController[] = [];
+    const prepareNodeRuntime = vi.fn(async () => {
+      const controller = new AbortController();
+      runtimeControllers.push(controller);
+      return {
+        nodeBootstrap: support.NODE_BOOTSTRAP,
+        workerBundle: {
+          ...support.NODE_BOOTSTRAP,
+          packageRelativePath: `worker-artifacts/${support.NODE_BOOTSTRAP.sha256}.tgz`,
+        },
+        signal: controller.signal,
+      };
+    });
+    const prepareNodeEnrollment = vi.fn(async () => {
+      const controller = new AbortController();
+      enrollmentControllers.push(controller);
+      return {
+        ...resumeEnrollment("cloud-device-repair", "Cloud repair"),
+        signal: controller.signal,
+      };
+    });
+    const service = nodeService(
+      {
+        provision: async (_profile, _operationId, options) => {
+          const runtime = await options!.prepareNodeRuntime!();
+          const inspection = await options!.beginNodeEnrollment!();
+          expect(runtime.signal?.aborted).toBe(true);
+          const repair = await options!.prepareNodeRuntime!();
+          expect(repair.signal?.aborted).toBe(false);
+          expect(inspection.signal?.aborted).toBe(true);
+          const enrollment = await options!.beginNodeEnrollment!();
+          expect(enrollment.signal?.aborted).toBe(false);
+          expect(repair.signal?.aborted).toBe(true);
+          return {
+            leaseId: "cloud-lease-repair",
+            node: { deviceId: await enrollment.waitForDeviceId() },
+          };
+        },
+      },
+      {
+        prepareNodeRuntime,
+        closeNodeRuntime: (grant) =>
+          runtimeControllers.find((controller) => controller.signal === grant.signal)?.abort(),
+        prepareNodeEnrollment,
+        closeNodeEnrollment: (grant) =>
+          enrollmentControllers.find((controller) => controller.signal === grant.signal)?.abort(),
+        ensureNodeWorkerBundle: cloneReceipt,
+      },
+    );
+    await expect(create(service, "request-node-capture-repair")).resolves.toMatchObject({
+      state: "ready",
+      nodeDeviceId: "cloud-device-repair",
+    });
+    expect(prepareNodeRuntime).toHaveBeenCalledTimes(2);
+    expect(prepareNodeEnrollment).toHaveBeenCalledTimes(2);
+    expect(
+      [...runtimeControllers, ...enrollmentControllers].every(
+        (controller) => controller.signal.aborted,
+      ),
+    ).toBe(true);
+  });
+
   it.each(["provider-timeout", "enrollment-timeout", "runtime-timeout"] as const)(
     "closes the exact enrollment and rejects retained callbacks after %s",
     async (outcome) => {

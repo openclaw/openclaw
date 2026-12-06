@@ -18,6 +18,10 @@ export PATH="$prefix/bin:$prefix/tools/node/bin:$PATH"
 
 bash "$installer" --node-only --prefix "$state"
 bash "$installer" --npm --prefix "$prefix" --version "$driver"
+installed="$("$claw" --version)"
+rm "$prefix/tools/node/bin/npm"
+bash "$installer" --node-only --prefix "$prefix"
+test "$("$claw" --version)" = "$installed"
 "$claw" config set gateway.mode local
 node="$state/tools/node/bin/node"
 "$claw" gateway install --runtime node --runtime-path "$node"

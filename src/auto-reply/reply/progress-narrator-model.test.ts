@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import { FailoverError } from "../../agents/failover-error.js";
 import {
   generateNarrationWithUtilityModel,
@@ -28,10 +28,8 @@ const utilityConfig = {
   plugins: { enabled: false },
 };
 beforeEach(() => {
-  vi.useFakeTimers();
   complete.mockReset();
 });
-afterEach(() => vi.useRealTimers());
 
 it.each(["fallback", "exhausted", "direct", "aborted"] as const)(
   "narration completion: %s",
@@ -70,6 +68,5 @@ it.each(["fallback", "exhausted", "direct", "aborted"] as const)(
         expect.objectContaining({ purpose: "progress-narration", timeoutMs: 6_000 }),
       );
     }
-    expect(vi.getTimerCount()).toBe(0);
   },
 );

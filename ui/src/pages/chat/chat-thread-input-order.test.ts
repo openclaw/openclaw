@@ -5,6 +5,7 @@ import { buildChatItems, type BuildChatItemsProps } from "./chat-thread-build.ts
 import { nativeMessage } from "./chat-thread-fixtures.test-support.ts";
 import { createProps } from "./chat-thread.test-support.ts";
 import { buildCachedChatItems, resetChatThreadState } from "./chat-thread.ts";
+import { compileTranscriptSearch } from "./chat-transcript-query.ts";
 import * as causalBoundary from "./stream-causal-boundary.ts";
 
 type PendingInput = NonNullable<BuildChatItemsProps["pendingInputs"]>[number];
@@ -130,7 +131,12 @@ describe("transcript input order", () => {
             ];
       const rows = (messages: unknown[], searchQuery = "") =>
         visibleRows(
-          { messages, pendingInputs, searchOpen: Boolean(searchQuery), searchQuery },
+          {
+            messages,
+            pendingInputs,
+            searchOpen: Boolean(searchQuery),
+            searchQuery: compileTranscriptSearch(searchQuery),
+          },
           buildCachedChatItems,
         );
       const earlierText = withHistory ? ["Earlier input", "Earlier reply"] : [];
@@ -573,7 +579,7 @@ describe("transcript input order", () => {
           queue: [earlier],
           pendingInputs,
           searchOpen: true,
-          searchQuery: "Earlier input",
+          searchQuery: compileTranscriptSearch("Earlier input"),
         },
         buildCachedChatItems,
       ),

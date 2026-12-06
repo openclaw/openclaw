@@ -3,6 +3,8 @@ import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
 import { createRuntimeImportGraph } from "../../scripts/lib/runtime-import-closure.mts";
 import { runNodeScript } from "../../test/helpers/run-node-script.js";
+import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
+import { setupInferenceDetectionEntrypoint } from "../system-agent/setup-inference-detect-entrypoint.test-support.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 
 const repoRoot = path.resolve(import.meta.dirname, "../..");
@@ -181,11 +183,10 @@ console.log("auth-owner-cold-import-ok");
           plugins: { enabled: false },
           gateway: { mode: "local" },
         });
-        const entry = new URL("../system-agent/setup-inference-detect.ts", import.meta.url).href;
+        const entry = resolveRuntimeWorkerUrl(setupInferenceDetectionEntrypoint);
         const result = await runNodeScript(
-          [
-            "--import",
-            fileURLToPath(new URL("../../scripts/tsx.mjs", import.meta.url)),
+          (workerArgv) => [
+            ...workerArgv(entry).slice(0, -1),
             "--input-type=module",
             "--eval",
             `
@@ -199,12 +200,17 @@ registerHooks({ resolve(specifier, context, nextResolve) {
   }
   return resolved;
 }});
-const { listManualSetupInferenceDetection } = await import(${JSON.stringify(entry)});
+const { listManualSetupInferenceDetection } = await import(${JSON.stringify(entry.href)});
 const result = await listManualSetupInferenceDetection("main");
 console.log(JSON.stringify({ utilityModel: result.utilityModel, setupComplete: result.setupComplete }));
 `,
           ],
-          { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, ...state.envVars },
+          {
+            PATH: process.env.PATH,
+            SystemRoot: process.env.SystemRoot,
+            TSX_DISABLE_CACHE: "1",
+            ...state.envVars,
+          },
           30_000,
         );
         expect(result.error).toBeUndefined();

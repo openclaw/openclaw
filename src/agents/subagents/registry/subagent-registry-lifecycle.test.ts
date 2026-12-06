@@ -4445,4 +4445,3 @@ describe("requester settle wake trigger", () => {
     waitForLifecycleState,
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

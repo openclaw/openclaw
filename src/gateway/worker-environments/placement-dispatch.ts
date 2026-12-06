@@ -391,6 +391,7 @@ export function createWorkerPlacementDispatchService(options: WorkerPlacementDis
         placement,
         environment,
         expectedEnvironmentId,
+        admittedIntent: preparedIntent,
         workspace,
         onTransition,
         authorize: assertCurrent,
@@ -418,7 +419,6 @@ export function createWorkerPlacementDispatchService(options: WorkerPlacementDis
             await failure.teardownEnvironment({
               placement: current,
               environmentId: ownedEnvironment?.environmentId ?? null,
-              ownerEpoch: ownedEnvironment?.ownerEpoch ?? null,
               primaryError: error,
             });
           }

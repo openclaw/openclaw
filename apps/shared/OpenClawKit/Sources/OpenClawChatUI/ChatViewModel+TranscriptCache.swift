@@ -5,6 +5,12 @@ import Foundation
 // of truth and replace cached rows wholesale.
 
 extension OpenClawChatViewModel {
+    /// True once the open chat has applied a live history response, cached rows or not. Hosts use
+    /// it to tell a chat that is still connecting or loading from one that has loaded.
+    public var hasLoadedLiveHistory: Bool {
+        self.hasAppliedLiveHistory
+    }
+
     /// The presenter must prove the same Gateway/account before calling. The old transport must
     /// already be detached. Only display rows cross the handoff; fresh history owns all live state.
     public func inheritTranscriptPresentation(from previous: OpenClawChatViewModel) {
@@ -41,6 +47,7 @@ extension OpenClawChatViewModel {
     var retainedTranscriptPresentation: [OpenClawChatMessage] {
         // Queued rows need their durable outbox status, which the new owner restores itself.
         self.transcriptMessages.filter { self.outboxCommandIDsByMessageID[$0.id] == nil }
+            .map(\.retiringPrivateCommandDisplay)
     }
 
     func canRetainTranscriptPresentation(
@@ -204,7 +211,7 @@ extension OpenClawChatViewModel {
                 await transcriptCache.storeCanonicalTranscript(
                     sessionKey: session.key,
                     agentID: Self.transcriptCacheAgentID(sessionKey: session.key, agentID: session.deliveryAgentID),
-                    messages: messages,
+                    messages: messages.map(\.retiringPrivateCommandDisplay),
                     canonicalMessageIdempotencyKeys: canonicalMessageIdempotencyKeys)
             }
             if let outbox,

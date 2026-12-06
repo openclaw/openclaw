@@ -60,6 +60,7 @@ function resolveCatalogTriggerStatus(
 
 type ModelControlsViewProps = ChatModelControlsProps & {
   showEffort?: boolean;
+  settingsInModelPicker?: boolean;
   initialDefaultsPending?: boolean;
 };
 
@@ -148,6 +149,7 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
       currentOverride: rawCurrentOverride,
       defaultModel,
       defaultLabel,
+      brandedLabel,
       modelOverrideSource,
       options: selectOptions,
     } = resolveChatModelSelectState(
@@ -393,6 +395,10 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
       selectedAgentRuntime,
       sessionModelPinned,
       committedModelLabel,
+      triggerBrandedLabel:
+        brandedLabel && selectedEntry && (!modelSelectionLocked || currentOverride)
+          ? resolveChatModelPickerLabel(selectedEntry, brandedLabel, triggerRuntime)
+          : undefined,
       triggerRuntime,
     };
   });
@@ -465,6 +471,7 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
       selectedAgentRuntime,
       sessionModelPinned,
       committedModelLabel,
+      triggerBrandedLabel,
       triggerRuntime,
     } = selection();
     const catalogState = props.modelCatalogState;
@@ -623,6 +630,7 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
           !props.modelSelectionLocked
             ? ""
             : formatPickerModelLabel(committedModelLabel),
+        triggerBrandedLabel,
         triggerModelValue: currentOverride || undefined,
         triggerStatusLabel: props.modelSelectionLocked
           ? undefined
@@ -671,6 +679,7 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
 
 export function ChatModelControls(props: ModelControlsViewProps) {
   const controls = createChatModelControls(props);
+  const showEffort = () => props.showEffort !== false && controls().showEffort;
   return (
     <div
       class="chat-controls__session chat-controls__model chat-controls__model-settings"
@@ -678,8 +687,14 @@ export function ChatModelControls(props: ModelControlsViewProps) {
         !(controls().model.triggerStatusLabel ?? controls().model.triggerModelLabel) || undefined
       }
     >
-      <ChatModelPicker {...controls().model} />
-      {props.showEffort !== false && controls().showEffort ? (
+      <ChatModelPicker
+        {...controls().model}
+        preserveComposerFocus={props.settingsInModelPicker}
+        sessionPreferences={
+          props.settingsInModelPicker && showEffort() ? controls().effort : undefined
+        }
+      />
+      {!props.settingsInModelPicker && showEffort() ? (
         <ChatEffortPicker {...controls().effort} />
       ) : undefined}
     </div>

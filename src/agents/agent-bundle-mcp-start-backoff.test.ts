@@ -14,7 +14,11 @@ import { projectRuntimeContextFragments } from "./internal-runtime-context.js";
 import { OpenClawStreamableHTTPClientTransport } from "./mcp-http-transport.js";
 import { withMcpOAuthBearer } from "./mcp-oauth-fetch.js";
 import { operatorMcpOAuthIdentity, requesterMcpOAuthIdentity } from "./mcp-oauth-identity.js";
-import { saveMcpOAuthAccessTokenForTest } from "./mcp-oauth.test-support.js";
+import {
+  saveMcpOAuthAccessTokenForTest,
+  seedMcpOAuthStoreForTest,
+  withMcpOAuthProviderForTest,
+} from "./mcp-oauth.test-support.js";
 import * as mcpTransport from "./mcp-transport.js";
 import { acquireNativeMcpServer } from "./native-mcp-runtime.js";
 
@@ -207,6 +211,43 @@ it.each(["embedded", "native"])(
     });
   },
 );
+
+it("waits for sign-in when a prior OAuth refresh has an uncertain outcome", async () => {
+  await withOpenClawTestState({ prefix: "mcp-fenced-refresh-" }, async () => {
+    oauthRequired = true;
+    reachable = true;
+    const identity = operatorMcpOAuthIdentity("remote", remoteServer.url);
+    seedMcpOAuthStoreForTest(identity.storeKey, {
+      refreshClaim: "synthetic-claim",
+      tokens: {
+        access_token: "synthetic-old",
+        refresh_token: "synthetic-refresh",
+        token_type: "Bearer",
+      },
+    });
+    const first = makeRuntime();
+    const denied = await first.getCatalog();
+    expect(denied.diagnostics?.[0]?.message).toContain("uncertain");
+    expect(denied.diagnostics?.[0]?.promptMessage).toContain("Sign in from Settings");
+    await vi.advanceTimersByTimeAsync(601_000);
+    expect(toolNames(await makeRuntime().getCatalog())).toEqual([]);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(transports).toHaveLength(1);
+    expect(initializes).toBe(0);
+
+    await withMcpOAuthProviderForTest(
+      { identity, replaceAuthorization: true },
+      async (provider) => {
+        await provider.saveTokens({
+          access_token: "synthetic-new",
+          token_type: "Bearer",
+          expires_in: 3600,
+        });
+      },
+    );
+    expect(toolNames(await first.getCatalog())).toEqual(["probe"]);
+  });
+});
 
 it.each(["operator", "requester"] as const)(
   "keeps %s OAuth recovery in initial and backed-off model notices",

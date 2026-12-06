@@ -670,7 +670,7 @@ function DreamingReview(props: DreamingProps) {
           <Show when={props.onOpenKnowledge}>
             {(open) => (
               <form
-                class="row wrap items-center gap-2"
+                class="row dreams-review__search"
                 role="search"
                 aria-label={t("dreaming.wiki.searchKnowledge")}
                 onSubmit={(event) => {

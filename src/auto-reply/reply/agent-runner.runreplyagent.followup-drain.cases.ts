@@ -10,6 +10,7 @@ import { expectPendingQuestionAnswerClaimable } from "../../agents/harness/gatew
 import type { AgentQuestionDispatcher } from "../../agents/harness/gateway-question-dispatch.js";
 import { registerPendingAgentQuestion } from "../../agents/harness/gateway-question.js";
 import { withPreparedEmbeddedRunToolAuthority } from "../../agents/harness/tool-authority.runtime.js";
+import { listSubagentRunsForRequester } from "../../agents/subagents/registry/subagent-registry.test-helpers.js";
 import { diagnosticLogger } from "../../logging/diagnostic-runtime.js";
 import {
   createReplyOperation,
@@ -17,6 +18,7 @@ import {
 } from "../../sessions/session-controller.js";
 import type { TemplateContext } from "../templating.js";
 import type { ReplyPayload } from "../types.js";
+import { mockAcceptedWaitingStatusRun } from "./agent-runner.runreplyagent.waiting-status.cases.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import * as pendingToolTaskDrain from "./pending-tool-task-drain.js";
 import { enqueueFollowupRun, scheduleFollowupDrain } from "./queue.js";
@@ -68,6 +70,37 @@ export function registerFollowupDrainCases({
   runEmbeddedAgentMock,
   requireScheduledFollowupRunner,
 }: FollowupDrainFixture): void {
+  it("releases a queued turn's completion child when a separate tool handoff remains pending", async () => {
+    let requesterSessionKey = "";
+    await mockAcceptedWaitingStatusRun(
+      runEmbeddedAgentMock,
+      async (params) => {
+        requesterSessionKey = params.sessionKey ?? "";
+        expect(
+          listSubagentRunsForRequester(requesterSessionKey).map(
+            (child) => child.requesterTurnRunId,
+          ),
+        ).toEqual([params.runId]);
+        return { meta: { durationMs: 0, continuationPending: true } };
+      },
+      "parent",
+    );
+    const { followupRun, run } = createMinimalRun({
+      isActive: true,
+      isRunActive: () => false,
+      shouldFollowup: true,
+      resolvedQueueMode: "collect",
+    });
+
+    await run();
+    await requireScheduledFollowupRunner()(followupRun);
+
+    const children = listSubagentRunsForRequester(requesterSessionKey);
+    expect(children).toMatchObject([{ completionTarget: "parent" }]);
+    expect(children[0]?.requesterTurnRunId).toBeUndefined();
+    expect(children[0]?.requesterSettleWake).toBeUndefined();
+  });
+
   it.each(["the active owner clears", "the queued input is cleared"])(
     "types for a queued input past its dispatch until %s",
     async (end) => {
@@ -95,7 +128,7 @@ export function registerFollowupDrainCases({
       expect(onTypingCleanup).not.toHaveBeenCalled();
 
       if (end === "the queued input is cleared") {
-        clearSessionQueues(["main"]);
+        clearSessionQueues(["main"], "reset");
         await setImmediate();
         expect(onTypingCleanup).toHaveBeenCalledTimes(1);
       }

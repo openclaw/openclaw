@@ -21,7 +21,7 @@ describe("video-generation live-test helpers", () => {
   it("runs buffer-backed video-to-video only for supported providers/models", () => {
     for (const [providerId, modelRef, expected] of [
       ["google", "google/veo-3.1-fast-generate-preview", false],
-      ["runway", "runway/gen4_aleph", true],
+      ["runway", "runway/aleph2", true],
       ["runway", "runway/gen4.5", false],
       ["alibaba", "alibaba/wan2.6-r2v", false],
       ["qwen", "qwen/wan2.6-r2v", false],

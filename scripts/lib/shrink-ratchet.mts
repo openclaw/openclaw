@@ -169,12 +169,7 @@ export function loadRatchetSources(root: string, filePaths: string[], ref = "") 
   return sources;
 }
 
-export function listRatchetRenames(
-  root: string,
-  baseRef: string,
-  staged: boolean,
-  sourceRoots: string[],
-) {
+function listRatchetRenames(root: string, baseRef: string, staged: boolean, sourceRoots: string[]) {
   const args = ["diff", "--name-status", "-z", "--find-renames"];
   if (staged) {
     args.push("--cached");
@@ -199,15 +194,6 @@ export function listRatchetRenames(
     }
   }
   return renames;
-}
-
-export function parseRatchetPaths(source: string) {
-  return new Set(
-    source
-      .split(/\r?\n/u)
-      .map((line) => line.trim())
-      .filter((line) => line && !line.startsWith("#")),
-  );
 }
 
 export function parseRatchetCounts(source: string, baselinePath: string) {

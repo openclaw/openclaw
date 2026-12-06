@@ -3,6 +3,7 @@ import type {
   AdmittedRunOperatorAuthority,
   OperationalRunInstanceRef,
 } from "../agents/admitted-run-context.js";
+import type { ProgressPost } from "../agents/embedded-agent-helpers/messaging-dedupe.js";
 import type { MessagingToolSend } from "../agents/embedded-agent-messaging.types.js";
 import type { ReplyCompletion, ReplyExpectation } from "../agents/reply-completion.types.js";
 import type { RequesterOrigin } from "../agents/requester-origin.js";
@@ -168,6 +169,7 @@ export type ReplyOperation = {
   /** Immutable tool authority accepted by the active backend for steered user turns. */
   readonly toolAuthorityFingerprint?: string;
   readonly requesterPrincipalKey?: string;
+  readonly questionAnswerPrincipalKey?: string | null;
   /** Initial selected model; a concrete attempt must not replace user intent. */
   readonly requestedToolAuthorityRoute?: ReplyToolAuthorityRoute;
   /** Current candidate proven automatic by the fallback owner; identity marks its attempt. */
@@ -291,7 +293,8 @@ export type ReplyOperation = {
     code: Exclude<Extract<ReplyOperationResult, { kind: "failed" }>["code"], "aborted_by_user">,
     cause?: unknown,
   ): void;
-  abort(reason?: unknown): boolean;
+  /** The reason names its cause (`createAgentRunDirectAbortError` or a typed abort). */
+  abort(reason: unknown): boolean;
   abortByUser(): boolean;
   abortForRestart(): boolean;
   /** Watchdog-only terminal attribution; committed outcomes require cleanup, not Stop. */
@@ -369,6 +372,14 @@ export type SessionControllerOperation = ReplyOperation & {
     bindAttemptToolAuthoritySnapshot(snapshot: ReplyToolAuthoritySnapshot): Promise<() => void>;
   };
 };
+
+export type LiveSessionControllerOperation = SessionControllerOperation & {
+  readonly [sessionControllerOperationState]: { readonly sourceReplyProgress: ProgressPost[] };
+};
+
+export function readSourceReplyProgress(operation?: Partial<LiveSessionControllerOperation>) {
+  return operation?.[sessionControllerOperationState]?.sourceReplyProgress;
+}
 
 export type ReplyRunWaiter = {
   finish: (ended: boolean) => void;
@@ -645,6 +656,8 @@ export type SessionControllerMailbox = {
 };
 
 export type SessionControllerSourceAdapter = {
+  /** Exact admitted input source before runtime tool participants are bound. */
+  admittedOperatorAuthority?: AdmittedRunOperatorAuthority;
   /** Original personal ingress, bound at admission; identity evidence, not an execution grant. */
   initiatingPersonalOperator?: AdmittedRunOperatorAuthority;
   readonly scope?: string;
@@ -879,7 +892,12 @@ export type DetachedEmbeddedRunAttachment = EmbeddedRunRegistration & {
 export type ActiveEmbeddedRunAttachment = EmbeddedRunAttachment | DetachedEmbeddedRunAttachment;
 
 export const SESSION_CONTROLLER_DRAIN_TIMEOUT_MS = 15_000;
-export type SessionStopChildrenResult = Readonly<{ stopped: number; failed: number }>;
+/** `execAborted`: a stopped child's command was cancelled, even when no child run was live. */
+export type SessionStopChildrenResult = Readonly<{
+  stopped: number;
+  failed: number;
+  execAborted?: boolean;
+}>;
 
 export type CapturedSessionControllerEffect = Readonly<{
   effect: Effect;

@@ -125,15 +125,17 @@ run:
 At execution time every real tool call returns to OpenClaw, where the normal
 policy, approval, hook, logging, and result handling still apply.
 
-Network-backed results use the active model's normal tool-result budget, including
-the external-content wrapper and sanitization overhead. Tool Search does not
-apply a separate 20,000-character ceiling. Each structured control call carries
-the network provenance of its own result or error.
+`dispatch_action` shows the model the target tool's own content blocks, the same
+text a direct call returns; network text blocks are framed as external content.
+A page sized for a direct call therefore fits a dispatched call. Each structured
+control call carries the network provenance of its own result or error.
 
-If a complete network result cannot fit, Tool Search omits the payload rather than
-showing a partial page with a misleading continuation cursor. For a read-only
-operation, request a smaller page from the same starting position. The original
-operation has already run; do not repeat a mutation just to recover its output.
+If a result cannot fit, it is bounded like any other tool result: the model gets
+the sanitized start and end of the result inline, and the full text goes to a
+private file named in a `Full output:` footer that the agent can read with `read`
+or search. The notice says the inline text is incomplete, so a continuation
+cursor in it must not be followed. A reader that cannot open Gateway files (for
+example a sandboxed or remote agent) gets the same notice without a path.
 
 ## Modes
 
@@ -229,6 +231,28 @@ documented mapping of `directory` to `tools`. Engaged independent
 [Code Mode](/tools/code-mode) ignores these selectors, and Codex-native Tool
 Search is unchanged. Selectors do not change MCP server activation or connection
 behavior.
+
+## Plugin tools that stay loaded
+
+A plugin can mark its most-used tools with `"loading": "always"` in the
+manifest's [`toolMetadata`](/plugins/manifest/capabilities#tool-metadata-reference).
+Those tools keep their full schemas in the model request in both Tool Search
+modes and in [Code Mode](/tools/code-mode), and remain searchable. Plugin tools
+without it are deferred as before.
+
+All marked tools share one budget of 8,000 bytes of tool definitions (name,
+description, and parameters as compact JSON). Each plugin that marks tools gets
+an equal share of it, and a share a plugin does not use goes to the others, so
+one plugin with large tools cannot take the whole budget. Inside its share, a
+plugin's marked tools load in the order its manifest lists them in
+`contracts.tools`. A tool that does not fit stays deferred and searchable, and a
+smaller tool later in the order can still fit. The Gateway log names the tools
+left deferred. Core tools,
+MCP tools, and client tools do not count against the budget.
+
+When `tools.toolSearch` sets `include` or `exclude`, those selectors decide
+placement and plugin requests are ignored. The Codex and Claude CLI harnesses
+keep their own native deferral.
 
 ## Why this exists
 
@@ -449,8 +473,8 @@ description, including `outputSchema`, for runtime consumers.
 ### Call
 
 `dispatch_action` accepts a tool `id` and its target `args`, calls the selected tool
-through OpenClaw, and returns the `{ tool, result }` envelope. The model-facing
-`result` contains the target's content and model-relevant status fields.
+through OpenClaw, and returns the target's own content blocks to the model. The
+tool-call details keep the `{ tool, result }` record with the full target result.
 OpenClaw validates a trusted core or plugin tool's declared input schema before
 execution. Missing required arguments, incorrect types, and forbidden
 properties return actionable tool errors instead of executing the tool;

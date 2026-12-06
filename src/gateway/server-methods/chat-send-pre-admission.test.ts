@@ -312,6 +312,8 @@ it.each([false, true])("scopes Stop by agent and optional session ID (%s)", (str
     await state.writeConfig(cfg);
     setRuntimeConfigSnapshot(cfg);
     params.context.getRuntimeConfig = () => cfg;
+    // Routing is under test; without a session row these runs have no creator, so an admin stops.
+    params.client = { connect: gatewayConnect(["operator.admin"]) } as never;
     const normalized = await normalizeChatSendRequest({
       client: params.client,
       params: {
@@ -434,7 +436,13 @@ it.each(["pending", "active", "accepted", "terminal", "metadata"] as const)(
     }
     expect(await retry(params)).toBe(state !== "metadata");
     if (state === "pending" || state === "active") {
-      expectFailure(params.respond, { code: "UNAVAILABLE", retryable: true });
+      // The refusal names its session for the Gateway log.
+      expect(params.respond).toHaveBeenCalledWith(
+        false,
+        undefined,
+        expect.objectContaining({ code: "UNAVAILABLE", retryable: true }),
+        { sessionKey },
+      );
     } else if (state === "metadata") {
       expect(params.respond).not.toHaveBeenCalled();
     } else {

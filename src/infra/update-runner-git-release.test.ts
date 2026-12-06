@@ -855,7 +855,7 @@ describe.skipIf(process.platform === "win32")("Git release updates", () => {
   it("leaves the legacy slot selected when conversion fails before activation", async () => {
     const { dir, checkout, serving, pulled } = await checkoutWithTwoCommits();
     const prefix = path.join(dir, "state", "git-install");
-    // Main builds since #199706 kept the link and its releases under lib/node_modules.
+    // Older main builds kept the link and its releases under lib/node_modules.
     const legacy = path.join(prefix, "lib", "node_modules", "openclaw");
     const legacyRelease = path.join(
       prefix,

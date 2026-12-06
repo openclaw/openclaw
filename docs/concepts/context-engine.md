@@ -100,26 +100,6 @@ their caller-owned lifetime.
 
 For the bundled non-ACP Codex harness, OpenClaw applies the same lifecycle by projecting assembled context into Codex developer instructions and the current turn prompt. Codex still owns its native thread history and native compactor.
 
-### Provider compaction ownership
-
-On direct OpenAI API-key routes using `openai-responses`, when the active context
-engine declares `info.ownsCompaction: true`, OpenClaw disables native compaction
-and stored Responses checkpoint replay by default. Set
-`params.responsesServerCompaction` explicitly to `true` to opt in. Engines that
-do not own compaction, including `legacy`, retain the existing default-on behavior
-on eligible routes. Native ChatGPT sign-in (`openai-chatgpt-responses`), the Codex
-app-server harness, and other providers are unchanged.
-
-Preexisting Responses checkpoints are bypassed while this ownership guard is
-active; their stored data is not deleted. Explicit opt-in allows a matching
-Responses checkpoint to take precedence over the selected engine's assembled
-context. Choose it only when you want provider-managed context to override engine
-assembly for those requests.
-
-On these direct API-key routes, memory-extraction (memory flush) turns always
-disable native compaction and checkpoint replay, even with explicit opt-in, so
-extraction can use the unsummarized history.
-
 ### Subagent lifecycle (optional)
 
 OpenClaw calls two optional subagent lifecycle hooks:
@@ -313,7 +293,10 @@ After accepted-turn finalization acknowledges `committed` or `duplicate`, the ho
 also offers `maintain()` through the same maintenance scheduler. Engines declaring
 `turnMaintenanceMode: "background"` run deferred maintenance. Background work
 retains the logical turn's engine and supplying resources until it settles, without
-making reply completion wait for maintenance. Engines declaring `"foreground"` or
+making reply completion wait for maintenance. A new turn in the same session
+cancels background maintenance through `maintain({ abortSignal })`, which also
+aborts host LLM requests made through `runtimeContext.llm`; the turn starts once
+the engine has settled and been disposed. Engines declaring `"foreground"` or
 omitting the mode run maintenance inline: accepted-turn finalization and reply
 completion wait for it to settle. Inline maintenance receives the committed
 session target, provider/model/token budget, LLM capability, and transcript rewrite

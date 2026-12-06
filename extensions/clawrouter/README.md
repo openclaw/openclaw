@@ -164,13 +164,20 @@ request; these handlers neither create catalog offers nor activate Worker routes
 Google format declarations and Bedrock embedding offers still require their
 schema/runtime owners' qualification.
 
+Bedrock memory calls require the exact `aws-bedrock` / `embed_text` POST route,
+matching native formats and one of the nine qualified `bedrock/<upstream>` text
+identities. Regional profiles and model aliases do not inherit that permission.
+The catalog must be a recent observation scoped to the same router proxy key.
+An OpenAI-format offer cannot substitute for this contract. These checks preserve
+native and manifest model binding without consulting or signing with AWS credentials.
+
 Direct providers and ClawRouter share the native client builders and vector
 readers. Every response batch must have complete, finite vectors with the admitted
 count and dimensions. The consumer stages split batches until all requests succeed.
 Routed Bedrock Cohere v4 accepts 256, 512, 1024, or 1536 dimensions.
 The direct Bedrock plugin also passes 384 and 768 to its configured endpoint.
 Known Google and Bedrock model IDs supply the input limit for memory chunking.
-For custom catalog aliases the upstream model is known only after discovery.
+For supported non-Bedrock catalog aliases the upstream model is known only after discovery.
 Oversized text for a lower-limit native alias is rejected before dispatch.
 Dimension/task/input settings partition index identity. Credential refresh,
 cancellation, one 30-second deadline, bounded response bytes and SSRF controls
@@ -198,7 +205,17 @@ Model-less offers are supported. The adapter does not infer `/v1/search`, use
 upstream provider credentials, or execute undeclared formats. A router deployment
 that includes endpoint format declarations for the selected offer is required.
 
-Queries accept `query` and `count` (1–10). Catalog and search responses are bounded,
+The frozen xAI `grok-4.7` web-search consumer accepts native or manifest
+`openai.responses` offers only when the selected catalog declares `web_search`,
+supports `low` reasoning effort, and explicitly admits the hosted tool. It shares
+the native xAI request and answer codec: one search tool, `store:false`, no filters
+or paid POST replay. Answer text is sanitized and bounded; credential-bearing
+citation URLs and unqualified inline offsets are discarded. Incomplete and failed
+responses remain errors, not completed answers or evidence of free work. This
+client does not activate a Worker route or add a model, tariff, or `x_search` tool.
+
+Queries accept `query` and `count` (1–10). xAI returns an answer and ignores `count`,
+matching its native web-search consumer. Catalog and search responses are bounded,
 cancellation is propagated, and result text is marked as untrusted web content.
 
 Perplexity Search sends only `query` and `max_results`, without a model or Agent

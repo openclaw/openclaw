@@ -152,6 +152,8 @@ describe("ManagedWorktreeService garbage collection", () => {
   it("retries orphan cleanup after a concurrent inventory change without manual retry", async () => {
     const registered = await materializeDownstreamFixture("retained");
     const orphan = await fs.mkdtemp(path.join(path.dirname(registered.path), "orphan-"));
+    const sibling = path.join(stateDir, "worktrees", "another-fingerprint", "orphan");
+    await fs.mkdir(sibling, { recursive: true });
     const allocate = allocation.withWorktreeAllocationLease;
     const admission = vi
       .spyOn(allocation, "withWorktreeAllocationLease")
@@ -164,8 +166,10 @@ describe("ManagedWorktreeService garbage collection", () => {
     try {
       expect(await service.gc()).toMatchObject({ orphansDeleted: 0, failedCount: 1 });
       expect(await fs.stat(orphan)).toBeTruthy();
-      expect(await service.gc()).toMatchObject({ orphansDeleted: 1, failedCount: 0 });
+      expect(await fs.stat(sibling)).toBeTruthy();
+      expect(await service.gc()).toMatchObject({ orphansDeleted: 2, failedCount: 0 });
       await expect(fs.stat(orphan)).rejects.toMatchObject({ code: "ENOENT" });
+      await expect(fs.stat(sibling)).rejects.toMatchObject({ code: "ENOENT" });
       expect(await fs.readFile(path.join(registered.path, "README.md"), "utf8")).toBe("base\n");
     } finally {
       admission.mockRestore();
