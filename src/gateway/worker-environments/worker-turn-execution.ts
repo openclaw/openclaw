@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { SKILL_RESOURCE_PROTOCOL_FEATURE } from "../../../packages/gateway-protocol/src/schema/skill-resources.js";
+import { WORKER_LOCAL_MCP_PROTOCOL_FEATURE } from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
 import { WORKER_MODEL_OBSERVATION_PROTOCOL_FEATURE } from "../../../packages/gateway-protocol/src/schema/worker-model-observation.js";
 import { WORKER_TURN_ADMISSION_PROTOCOL_FEATURE } from "../../../packages/gateway-protocol/src/schema/worker-turn-admission.js";
 import { readAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
@@ -63,7 +64,6 @@ import {
   filterWorkerPlacementTools,
   prepareWorkerLaunchTools,
   retainWorkerTurnTools,
-  resolveLocalMcpNodeId,
 } from "./worker-turn-tool-surface.js";
 import { resolveWorkerTurnTranscriptTarget } from "./worker-turn-transcript-target.js";
 import {
@@ -217,10 +217,17 @@ export async function executeWorkerTurn(
       )) === true;
     // The receipt identifies the installed bundle, while the reconnect-scoped
     // declaration identifies the process supervisor actually parsing this plan.
-    const supervisorSupportsRequesterProcessStop =
-      !tunnel.supportsRequesterProcessStop || (await tunnel.supportsRequesterProcessStop());
-    const launchToolNames = await tunnel.readLaunchToolNames();
-    const localMcpNodeId = await resolveLocalMcpNodeId(environment, bootstrapReceipt, tunnel);
+    const {
+      requesterProcessStop: supervisorSupportsRequesterProcessStop,
+      toolNames: launchToolNames,
+      localMcp,
+    } = await tunnel.readLaunchCapabilities();
+    const localMcpNodeId =
+      environment.nodeDeviceId &&
+      bootstrapReceipt.protocolFeatures.includes(WORKER_LOCAL_MCP_PROTOCOL_FEATURE) &&
+      localMcp
+        ? environment.nodeDeviceId
+        : undefined;
     const desktop = await prepareWorkerDesktopLaunchPlan({
       desktop: environment.desktop,
       protocolFeatures: bootstrapReceipt.protocolFeatures,
