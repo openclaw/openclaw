@@ -63,6 +63,8 @@ export type AgentDatabaseFileExecutionOwner = {
   readonly creationIdentity?: DatabasePathIdentity;
   readonly fileIdentity?: AgentDatabaseExecutionFileIdentity;
   getPendingPreparation(): Promise<void> | undefined;
+  /** Hold logical custody during asynchronous capture without admitting database work. */
+  retain(): () => Promise<void>;
   getOpeningIdentity(): Readonly<DatabasePathIdentity> | undefined;
   borrow(
     pathname: string,
@@ -91,7 +93,7 @@ export type AgentDatabaseNativeGeneration = {
     createIfMissing?: boolean,
     signal?: AbortSignal,
   ): Promise<T | undefined>;
-  close(): Promise<void>;
+  close(onClose?: (incomplete?: AgentDatabaseExecutionFileIdentity) => void): Promise<void>;
 };
 
 export type AgentDatabaseFileExecutionOpen = {
@@ -102,6 +104,7 @@ export type AgentDatabaseFileExecutionOpen = {
   stateDatabasePath: string;
   environment: SqliteWorkerStateContext["environment"];
   expectedIdentity?: AgentDatabaseExecutionFileIdentity;
+  shutdownCheckpoint?: true;
   /** Captured before a creating request yields; absence is an identity too. */
   creatingIdentity?: DatabasePathIdentity;
   creationClaim?: AgentCreationClaimWitness;

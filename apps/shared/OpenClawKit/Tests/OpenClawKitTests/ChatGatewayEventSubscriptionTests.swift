@@ -22,6 +22,7 @@ struct ChatGatewayEventSubscriptionTests {
                 "metadata:research:false"),
             ("chat.metadata.changed", #"{"modelSelectionChanged":true}"#, "modelSelection"),
             ("config.changed", "null", "modelSelection"),
+            ("users.prefs.changed", #"{"profileId":"me","keys":["ui.railShortcuts"]}"#, "personalPins"),
             (
                 "sessions.changed",
                 #"""
@@ -60,6 +61,51 @@ struct ChatGatewayEventSubscriptionTests {
                 }
                 """#,
                 "observer:global:run-1"),
+            ("presence", #"{"presence":[]}"#, "presence"),
+            (
+                "session.typing",
+                #"""
+                {
+                  "sessionKey":"global",
+                  "sessionId":"transcript-1",
+                  "agentId":"research",
+                  "actor":{"id":"viewer"},
+                  "typing":true
+                }
+                """#,
+                "sessionTyping"),
+            (
+                "session.approval",
+                #"""
+                {
+                  "phase":"participant",
+                  "sessionKey":"global",
+                  "updatedAtMs":5,
+                  "approvalId":"approval-1",
+                  "runId":"run-1",
+                  "participantId":"viewer",
+                  "status":"pending",
+                  "expiresAtMs":99
+                }
+                """#,
+                "approval:global:approval-1"),
+            (
+                "session.suggestion",
+                #"""
+                {
+                  "action":"added",
+                  "suggestion":{
+                    "id":"suggestion-1",
+                    "sessionKey":"global",
+                    "agentId":"research",
+                    "author":{"type":"human","id":"viewer"},
+                    "text":"Synthetic suggestion",
+                    "createdAt":1,
+                    "state":"pending"
+                  }
+                }
+                """#,
+                "suggestion:added:suggestion-1"),
             ("seqGap", "null", "seqGap"),
             ("health", #"{"ok":false}"#, "health:false"),
             (
@@ -109,6 +155,10 @@ struct ChatGatewayEventSubscriptionTests {
                 }
                 """#,
                 "agent:run-1:future-stream"),
+            (
+                "session.tool",
+                #"{"runId":"run-1","stream":"tool","data":{"phase":"start","name":"exec","args":{"command":"ls"}}}"#,
+                "agent:run-1:tool"),
             ("progressCard.changed", #"{"sessionKey":"global","revision":7}"#, "progress:global"),
             (
                 "question.requested",
@@ -154,7 +204,7 @@ struct ChatGatewayEventSubscriptionTests {
         }
         // More traffic than the production 200-frame buffer. None of these names
         // maps to a chat effect, including the intentionally unused narration tail.
-        let noise = ["presence", "node.invoke.request", "talk.mode", "session.narration", "plugin.future.event"]
+        let noise = ["cron", "node.invoke.request", "talk.mode", "session.narration", "plugin.future.event"]
         for index in 0..<250 {
             await gateway._test_broadcastServerEvent(EventFrame(type: "event", event: noise[index % noise.count]))
         }
@@ -177,15 +227,19 @@ struct ChatGatewayEventSubscriptionTests {
             if OpenClawChatGatewayPayloadCodec.event(from: frame) != nil { allMapped += 1 }
         }
         #expect(mapped == fixtures.map(\.expected))
-        #expect(chatMappingAttempts == 16)
-        #expect(allMappingAttempts == 266)
-        #expect(allMapped == 16)
+        #expect(chatMappingAttempts == fixtures.count)
+        #expect(allMappingAttempts == fixtures.count + 250)
+        #expect(allMapped == fixtures.count)
+        let theme = #"{"type":"event","event":"users.prefs.changed","payload":{"profileId":"me","keys":["ui.theme"]}}"#
+        let unrelated = try JSONDecoder().decode(EventFrame.self, from: Data(theme.utf8))
+        #expect(OpenClawChatGatewayPayloadCodec.event(from: unrelated) == nil)
     }
 
     private static func effect(_ event: OpenClawChatTransportEvent) -> String {
         switch event {
         case .tick: "tick"
         case let .chatMetadataChanged(catalog, agent): "metadata:\(agent ?? ""):\(catalog)"
+        case .personalPinsChanged: "personalPins"
         case .modelSelectionChanged: "modelSelection"
         case let .sessionsChanged(change):
             "session:\(change.agentId ?? ""):\(change.sessionKey ?? ""):\(change.reason)"
@@ -198,8 +252,13 @@ struct ChatGatewayEventSubscriptionTests {
             "message:\(message.agentId ?? ""):\(message.message?.transcriptMessageID ?? "")"
         case let .agent(agent): "agent:\(agent.runId):\(agent.stream)"
         case let .progressCardChanged(card): "progress:\(card.sessionkey)"
+        case let .sessionPullRequestsChanged(event): "pullRequests:\(event.sessions.keys.sorted())"
         case let .questionRequested(question): "question:\(question.id)"
         case let .questionResolved(question): "resolved:\(question.id)"
+        case .presence: "presence"
+        case .sessionTyping: "sessionTyping"
+        case let .sessionParticipantApproval(approval): "approval:\(approval.sessionKey):\(approval.approvalId)"
+        case let .sessionSuggestion(event): "suggestion:\(event.action):\(event.suggestion.id)"
         case .routeChanged: "routeChanged"
         case .reconnected: "reconnected"
         }

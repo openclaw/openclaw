@@ -121,10 +121,10 @@ it(
       gateway = await startMcpGateway(gatewayOwner);
       const nodeEnv = nodePlacement.hostEnv(gateway.token);
       const gatewayPort = Number(new URL(gateway.baseUrl).port);
-      node = startNodeProcess(gatewayPort, nodeEnv);
+      node = await startNodeProcess(gatewayPort, nodeEnv, signal);
       const nodeId = await approvePairing(gateway, "device");
       await stopChild(node);
-      node = startNodeProcess(gatewayPort, nodeEnv);
+      node = await startNodeProcess(gatewayPort, nodeEnv, signal);
       await approvePairing(gateway, "node", nodeId);
 
       const invocation = { gateway, nodeId };

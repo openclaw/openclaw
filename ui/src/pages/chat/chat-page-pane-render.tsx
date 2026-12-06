@@ -1,6 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import type { JSX as SolidJSX } from "@solidjs/web";
-import { createMemo, For, Show } from "solid-js";
+import { createMemo, For, lazy, Loading, Show } from "solid-js";
 import "../../components/resizable-divider.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { readDeletedSessionStartup } from "../../app/deleted-session-startup.ts";
@@ -24,6 +24,11 @@ import type { ChatMessageCache } from "./session-message-cache.ts";
 import type { SessionSnapshotStore } from "./session-snapshot-store.ts";
 import type { ChatSplitLayout, ChatSplitColumn, ChatSplitPane } from "./split-layout-types.ts";
 import { findPane, splitRatio } from "./split-layout.ts";
+
+// The overlay is optional: an unavailable chunk must not interrupt the draft or the drop.
+const ChatDropPreview = lazy(() =>
+  import("./chat-drop-preview.tsx").catch(() => ({ default: () => null })),
+);
 
 type ChatPagePaneRenderOptions = {
   active: boolean;
@@ -131,6 +136,28 @@ function ChatPageSession(props: { options: ChatPagePaneRenderOptions; sessionKey
   const presented = () =>
     props.options.presented && visible() && (!props.options.narrow || props.options.active);
   const active = () => props.options.active && visible();
+  const narrow = createMemo(() => props.options.narrow);
+  const mergedChrome = createMemo(() => props.options.mergedChrome && active());
+  const splitAction = createMemo(() => props.options.onOpenSplitView);
+  const drawerOpen = createMemo(() => props.options.navDrawerOpen && active());
+  const gatewayStatus = createMemo(() => (active() ? (props.options.gatewayStatus ?? null) : null));
+  const viewport = {
+    get narrow() {
+      return narrow();
+    },
+    get mergedChrome() {
+      return mergedChrome();
+    },
+    get onOpenSplitView() {
+      return splitAction();
+    },
+    get navDrawerOpen() {
+      return drawerOpen();
+    },
+    get gatewayStatus() {
+      return gatewayStatus();
+    },
+  };
   const routeData = () =>
     props.options.data &&
     areUiSessionKeysEquivalent(props.sessionKey, props.options.data.sessionKey)
@@ -192,6 +219,7 @@ function ChatPageSession(props: { options: ChatPagePaneRenderOptions; sessionKey
         chatMessagesBySession={props.options.chatMessagesBySession}
         sessionSnapshotStore={props.options.sessionSnapshotStore}
         sessionKey={props.sessionKey}
+        catalogProfileRelation={retainedRoute()?.catalogProfileRelation}
         agentId={
           props.options.splitMode ? parseAgentSessionKey(props.sessionKey)?.agentId : undefined
         }
@@ -201,6 +229,9 @@ function ChatPageSession(props: { options: ChatPagePaneRenderOptions; sessionKey
         visuallyPresented={presented()}
         active={active()}
         draft={draft()}
+        routeMessageId={
+          active() && routeData()?.face === "chat" ? routeData()?.messageId : undefined
+        }
         ownsRouteComposer={active() && routeData() !== undefined}
         focusComposer={props.options.draftFocus.shouldFocusPane(
           active(),
@@ -210,12 +241,8 @@ function ChatPageSession(props: { options: ChatPagePaneRenderOptions; sessionKey
         )}
         dashboardExpanded={retainedRoute()?.dashboardExpanded === true}
         routeFace={retainedRoute()?.face}
-        narrow={props.options.narrow}
-        mergedChrome={props.options.mergedChrome && active()}
-        navDrawerOpen={props.options.navDrawerOpen && active()}
-        gatewayStatus={active() ? (props.options.gatewayStatus ?? null) : null}
+        viewport={viewport}
         onboarding={props.options.onboarding}
-        onOpenSplitView={props.options.onOpenSplitView}
         onSplitDown={props.options.onSplitDown}
         onSplitRight={props.options.onSplitRight}
         onClosePane={props.options.onClosePane}
@@ -370,36 +397,20 @@ function SplitLayout(props: { snapshot: ChatPageSnapshot }) {
 }
 
 export function ChatPageBody(props: {
-  context: ApplicationContext;
   snapshot: ChatPageSnapshot | null;
   indicator: DropIndicator | null;
-  containerRef: (element: HTMLDivElement) => void;
 }) {
+  let container!: HTMLDivElement;
   return (
     <Show when={props.snapshot}>
       {(snapshot) => (
-        <div class="chat-split-view__drop-container" ref={props.containerRef}>
+        <div class="chat-split-view__drop-container" ref={(element) => (container = element)}>
           <SplitLayout snapshot={snapshot()} />
           <Show when={props.indicator}>
             {(indicator) => (
-              <div
-                class={[
-                  "chat-split-view__drop-indicator",
-                  { "chat-split-view__drop-indicator--center": indicator().zone.kind === "center" },
-                ]}
-                style={{
-                  left: `${indicator().rect.left}px`,
-                  top: `${indicator().rect.top}px`,
-                  width: `${indicator().rect.width}px`,
-                  height: `${indicator().rect.height}px`,
-                }}
-              >
-                <span class="chat-split-view__drop-indicator-label">
-                  {indicator().zone.kind === "center"
-                    ? t("chat.splitView.dropOpenHere")
-                    : t("chat.splitView.dropSplit")}
-                </span>
-              </div>
+              <Loading>
+                <ChatDropPreview indicator={indicator()} container={container} />
+              </Loading>
             )}
           </Show>
         </div>

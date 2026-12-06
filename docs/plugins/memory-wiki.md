@@ -54,6 +54,10 @@ then confirm the active memory plugin supports public artifacts.
 - `bridge`: reads public memory artifacts and event logs from the active memory plugin through public plugin SDK interfaces. Use this to compile the memory plugin's exported artifacts without reaching into private plugin internals.
 - `unsafe-local`: explicit same-machine escape hatch for local private paths. Intentionally experimental and non-portable; use only when you understand the trust boundary and specifically need local filesystem access bridge mode cannot provide.
 
+Bridge imports read regular files within each provider's workspace and skip
+symlinked source paths. Use `unsafe-local` for explicit local paths outside that
+boundary.
+
 Bridge and unsafe-local source files must contain valid UTF-8. If a changed
 source contains malformed bytes, its import fails without replacing its existing
 wiki page or updating its synchronization metadata. Restore the source as valid
@@ -348,6 +352,12 @@ plugin supports corpus selection.
 
 ## Browsing the wiki in the Control UI
 
+With Knowledge selected as the memory engine, open **Memory → Dreams → Memory wiki**.
+Select **Browse Knowledge** or enter a keyword in **Search Knowledge records**.
+Both actions open the [Knowledge reader](/plugins/knowledge/control-ui) for
+the selected agent under your existing access. You do not need to import the
+records, compile the wiki, or change `search.corpus`.
+
 The [Control UI](/web/control-ui) can browse the compiled wiki directly: open
 the Memory page, then **Dreams → Diary → Memory Wiki**. The tab clusters
 synthesis, entity, and concept pages — plus source and report pages that
@@ -383,6 +393,12 @@ supplements.
 
 ## Configuration
 
+If your config still contains `ingest.maxConcurrentJobs`, `ingest.allowUrlIngest`,
+`render.preserveHumanBlocks`, or `obsidian.openAfterWrites`, run `openclaw doctor --fix`.
+Doctor backs up the config and removes those settings. Ingest still reads local
+files, writes to the same vault still wait for each other, regeneration keeps
+handwritten notes, and writing a page does not open Obsidian.
+
 Put config under `plugins.entries.memory-wiki.config`:
 
 ```json5
@@ -402,7 +418,6 @@ Put config under `plugins.entries.memory-wiki.config`:
             enabled: true,
             useOfficialCli: true,
             vaultName: "OpenClaw Wiki",
-            openAfterWrites: false,
           },
           bridge: {
             enabled: false,
@@ -418,8 +433,6 @@ Put config under `plugins.entries.memory-wiki.config`:
           },
           ingest: {
             autoCompile: true,
-            maxConcurrentJobs: 1,
-            allowUrlIngest: true,
           },
           search: {
             backend: "shared",
@@ -429,7 +442,6 @@ Put config under `plugins.entries.memory-wiki.config`:
             includeCompiledDigestPrompt: false,
           },
           render: {
-            preserveHumanBlocks: true,
             createBacklinks: true,
             createDashboards: true,
           },

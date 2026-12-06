@@ -11,7 +11,7 @@ import {
   appendReplyMediaFailures,
 } from "../auto-reply/reply-payload.js";
 import type { ReplyDirectiveParseResult } from "../auto-reply/reply/reply-directives.js";
-import { createStreamingDirectiveAccumulator } from "../auto-reply/reply/streaming-directives.js";
+import { createStreamingDirectiveSnapshotAccumulator } from "../auto-reply/reply/streaming-directives.js";
 import {
   emitAgentEventWithAssistantSourceIfCurrent,
   readAgentAssistantSource,
@@ -20,10 +20,8 @@ import { findFinalTagMatches } from "../shared/text/final-tags.js";
 import { hasOrphanReasoningCloseBoundary } from "../shared/text/reasoning-tags.js";
 import { trimTextPreservingCode } from "../shared/text/text-projection.js";
 import type { BlockChunkMetadata } from "./embedded-agent-block-chunker.js";
-import {
-  isMessagingToolDuplicateNormalized,
-  normalizeTextForComparison,
-} from "./embedded-agent-helpers/messaging-dedupe.js";
+import { normalizeTextForComparison } from "./embedded-agent-helpers/messaging-dedupe.js";
+import { visibleMessagingToolEvidence } from "./embedded-agent-messaging-evidence.js";
 import { runBestEffortCallback } from "./embedded-agent-subscribe.callback.js";
 import {
   shouldSuppressSourceReplyOutput,
@@ -128,8 +126,7 @@ export function createStreamRendering({
   pushAssistantText,
   shouldSkipAssistantText,
 }: StreamRenderingParams) {
-  const messagingToolSentTextsNormalized = state.messagingToolSentTextsNormalized;
-  const partialReplyDirectiveAccumulator = createStreamingDirectiveAccumulator();
+  const partialReplyDirectiveAccumulator = createStreamingDirectiveSnapshotAccumulator();
   let reasoningProjection = createAssistantThinkingStream();
   const coveredBlockSources = new Map<
     number,
@@ -403,18 +400,24 @@ export function createStreamRendering({
       return;
     }
 
+    const normalizedChunk = normalizeTextForComparison(chunk);
     // Only check committed (successful) messaging tool texts - checking pending texts
     // is risky because if the tool fails after suppression, the user gets no response
-    const normalizedChunk = normalizeTextForComparison(chunk);
-    const normalizedReplaySuffix = prefixReplayCandidate
-      ? normalizeTextForComparison(blockReplySuffix.trimStart())
-      : "";
+    const repeatedTexts = prefixReplayCandidate
+      ? [chunk.trim(), blockReplySuffix.trim()]
+      : [chunk.trim()];
     const isMessagingDuplicate =
-      isMessagingToolDuplicateNormalized(normalizedChunk, messagingToolSentTextsNormalized) ||
-      (prefixReplayCandidate &&
-        isMessagingToolDuplicateNormalized(
-          normalizedReplaySuffix,
-          messagingToolSentTextsNormalized,
+      state.currentSourceMessagingToolSentTexts.some(
+        (sent) => sent.text && repeatedTexts.includes(sent.text.trim()),
+      ) ||
+      // Legacy subscriptions without a source route can only compare their visible aggregate.
+      (!params.currentChannelId &&
+        !params.currentMessagingTarget &&
+        visibleMessagingToolEvidence(
+          state.messagingToolSentTargets,
+          state.messagingToolSentTexts,
+        ).messagingToolSentTexts.some(
+          (sentText) => Boolean(sentText.trim()) && repeatedTexts.includes(sentText.trim()),
         ));
     if (isMessagingDuplicate) {
       if (prefixReplayCandidate) {
@@ -557,6 +560,12 @@ export function createStreamRendering({
 
   const consumePartialReplyDirectives = (text: string, options?: { final?: boolean }) =>
     partialReplyDirectiveAccumulator.consume(text, options);
+  const consumePartialReplyDirectiveSnapshot: EmbeddedAgentSubscribeContext["consumePartialReplyDirectiveSnapshot"] =
+    (text, options) => {
+      state.lastAssistantAudioDirectiveCount = 0;
+      state.pendingAssistantReplyDirectives = undefined;
+      return partialReplyDirectiveAccumulator.consumeSnapshot(text, options);
+    };
   const resetPartialReplyDirectives = () => {
     partialReplyDirectiveAccumulator.reset();
     state.lastAssistantAudioDirectiveCount = 0;
@@ -685,6 +694,9 @@ export function createStreamRendering({
     state.partialBlockState = createAssistantStreamBlockState();
     state.assistantStream = undefined;
     state.nextCommentaryAt = undefined;
+    state.commentaryStreams = undefined;
+    state.commentaryAppend = undefined;
+    state.commentaryDelta = undefined;
     state.commentaryTextProjection = undefined;
     state.currentSourceMessagingToolHeldPartial = undefined;
     state.lastBlockReplyText = undefined;
@@ -700,6 +712,7 @@ export function createStreamRendering({
 
   return {
     consumePartialReplyDirectives,
+    consumePartialReplyDirectiveSnapshot,
     getPartialReplySourceText: () => partialReplyDirectiveAccumulator.sourceText,
     resetPartialReplyDirectives,
     emitBlockChunk,

@@ -8,7 +8,6 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
-import "./test-helpers.mocks.js";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, vi } from "vitest";
 import { buildDeviceAuthPayloadV3 } from "../../packages/gateway-client/src/device-auth.js";
 import { WebSocket } from "../../packages/gateway-client/src/websocket.js";
@@ -41,7 +40,6 @@ import {
 } from "../infra/device-identity.js";
 import { approveDevicePairing } from "../infra/device-pairing-approval.js";
 import { getPairedDevice, requestDevicePairing } from "../infra/device-pairing.js";
-import { writeJsonAtomic } from "../infra/json-files.js";
 import { normalizeLegacySessionEntryDelivery } from "../infra/state-migrations.legacy-session-store.js";
 import { resolveSystemEventQueueKey } from "../infra/system-event-ownership.js";
 import { peekSystemEvents, resetSystemEventsForTest } from "../infra/system-events.js";
@@ -63,7 +61,7 @@ import { GATEWAY_CLIENT_MODES, GATEWAY_CLIENT_NAMES } from "../utils/message-cha
 import { gatewayFixtureLifetime } from "./gateway-fixture-lifetime.test-support.js";
 import type { GatewayServerOptions } from "./server.js";
 import { disposeSessionReadContexts } from "./session-read-contexts.test-support.js";
-import { loadGatewayTestConfig } from "./test-helpers.config-runtime.js";
+import { loadGatewayTestConfig, writeGatewayTestConfig } from "./test-helpers.config-runtime.js";
 import type {
   ConnectReqClient,
   ConnectReqDevice,
@@ -71,6 +69,7 @@ import type {
 } from "./test-helpers.connect-types.js";
 import { GATEWAY_TEST_ENV_KEYS } from "./test-helpers.env.js";
 import { getGatewayTestPort, canRetryPort, startClaimedGateway } from "./test-helpers.listener.js";
+import { gatewayEnvBeforeHelperStubs } from "./test-helpers.mocks.js";
 import { resetTestPluginRegistry } from "./test-helpers.plugin-registry.js";
 import {
   agentCommandMock,
@@ -197,7 +196,7 @@ async function persistTestSessionConfig(): Promise<void> {
       delete config.session;
     }
     // Suite servers may still read config from pending session-change callbacks.
-    await writeJsonAtomic(configPath, config, { durable: false, trailingNewline: true });
+    await writeGatewayTestConfig(configPath, config);
   }
   publishGatewayTestConfig();
   lastSyncedSessionStorePath = testState.sessionStorePath;
@@ -424,6 +423,8 @@ async function cleanupGatewayTestHome(options: { restoreEnv: boolean }) {
   if (options.restoreEnv) {
     gatewayEnvSnapshot?.restore();
     gatewayEnvSnapshot = undefined;
+    // A suite snapshot can hold the helper's import-time stubs, which Vitest no longer tracks.
+    gatewayEnvBeforeHelperStubs.restore();
   }
   if (options.restoreEnv && tempHome) {
     await removeGatewayTestDir(tempHome);
@@ -1113,7 +1114,7 @@ export async function rpcReq<T extends Record<string, unknown>>(
   ws: WebSocket,
   method: string,
   params?: unknown,
-  timeoutMs?: number,
+  timeout?: number | AbortSignal,
 ) {
   // Config publication leaves in-flight session writers owned by the Gateway.
   publishGatewayTestConfig();
@@ -1126,10 +1127,13 @@ export async function rpcReq<T extends Record<string, unknown>>(
   const { randomUUID } = await import("node:crypto");
   const id = randomUUID();
   const started = performance.now();
+  if (typeof timeout === "object") {
+    timeout.throwIfAborted();
+  }
   const responsePromise = onceMessage<GatewayTestResponse<T | null | undefined>>(
     ws,
     responseForId(id),
-    timeoutMs,
+    timeout,
   );
   ws.send(JSON.stringify({ type: "req", id, method, params }));
   try {
@@ -1158,4 +1162,3 @@ export async function waitForSystemEvent(timeoutMs = 2000) {
   }
   throw new Error("timeout waiting for system event");
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

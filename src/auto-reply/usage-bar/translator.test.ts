@@ -9,7 +9,7 @@ function tpl(pieces: unknown[]): UsageBarTemplate {
       weather: ["🥶", "☁️", "🌥", "⛅️", "🌤", "☀️"],
       plants: ["🪾", "🍂", "🌱", "☘️", "🍀", "🌿"],
     },
-    aliases: { models: { "claude-opus-4-6": "opus46" }, reasoning: { medium: "med" } },
+    aliases: { models: { "claude-opus-4-6": "opus46" } },
     output: { sep: "", surfaces: { discord: pieces } },
   };
 }

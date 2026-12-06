@@ -421,4 +421,6 @@ it("guards npm source producers with trusted tooling before Node setup", () => {
   expect(preflight.run).toContain('if [[ "$RELEASE_REF" =~ ^[0-9a-fA-F]{40}$ ]]');
   before(checkout, preflight);
   before(preflight, setup, build);
+  // The pack skips prepack's build:package, so this build must run the package profile's checks.
+  expect(build.run).toBe("pnpm build:package");
 });

@@ -1,7 +1,6 @@
 import type { webhook } from "@line/bot-sdk";
 import { firstDefined } from "openclaw/plugin-sdk/allow-from";
 import {
-  type buildChannelInboundEventContext,
   buildMentionRegexes,
   isChannelPartialDeliveryError,
   logInboundDrop,
@@ -42,7 +41,7 @@ import {
   normalizeOptionalString,
   normalizeStringEntries,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { normalizeLineAllowEntry } from "./bot-access.js";
+import { lineIngressIdentity } from "./bot-access.js";
 import {
   buildLineMessageContext,
   buildLinePostbackContext,
@@ -92,7 +91,6 @@ interface LineHandlerContext {
   cfg: OpenClawConfig;
   account: ResolvedLineAccount;
   runtime: RuntimeEnv;
-  buildContext?: typeof buildChannelInboundEventContext;
   mediaMaxBytes: number;
   processMessage: (
     ctx: LineInboundContext,
@@ -239,12 +237,7 @@ async function resolveLineEventAdmission(
     await getLineRuntime().channel.inbound.ingress.resolveStable({
       channelId: "line",
       accountId: account.accountId,
-      identity: {
-        key: "line-user-id",
-        normalize: (value: string) => normalizeLineAllowEntry(value) || null,
-        sensitivity: "pii",
-        entryIdPrefix: "line-entry",
-      },
+      identity: lineIngressIdentity,
       cfg,
       readStoreAllowFrom: () => readChannelAllowFromStore("line", undefined, account.accountId),
       subject: event.type === "join" ? {} : { stableId: senderId },
@@ -574,7 +567,6 @@ export async function handleLineWebhookEvents(
             resolveChannelIngress: decision.resolveBoundAccess,
             inboundHistory: historyReservation.inboundHistory,
             mentions: decision.mentions,
-            buildContext: context.buildContext,
           });
           if (messageContext) {
             await processMessage(messageContext, {
@@ -685,7 +677,6 @@ export async function handleLineWebhookEvents(
           account: context.account,
           commandAuthorized: decision.access.commandAccess.authorized,
           resolveChannelIngress: decision.resolveBoundAccess,
-          buildContext: context.buildContext,
         });
         if (!postbackContext) {
           return;

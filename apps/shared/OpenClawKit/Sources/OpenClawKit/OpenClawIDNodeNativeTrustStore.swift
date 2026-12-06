@@ -110,6 +110,23 @@ public actor OpenClawIDNodeNativeTrustStore: OpenClawIDNodeTrustStore {
         }
     }
 
+    public func prepareEnrollment(_ request: OpenClawIDEnrollmentTrustRequest) throws {
+        let database = try database()
+        try database.withImmediateTransaction {
+            try self.checkAuthority()
+            guard let replacement = try request.replacement(for: Self.load(
+                hostname: request.hostname, database: database)) else { return }
+            // Retired restart inputs cannot be adopted by another enrollment after the new pin wins.
+            for table in ["openclaw_id_node_enrollments", "openclaw_id_node_targets"] {
+                let delete = try database.prepare("DELETE FROM \(table) WHERE hostname = ?")
+                try delete.bindText(request.hostname, at: 1)
+                _ = try delete.step()
+            }
+            try Self.write(hostname: request.hostname, state: replacement, database: database)
+            try self.checkAuthority()
+        }
+    }
+
     public func commit(_ target: OpenClawIDNodeTrustTarget) throws {
         let database = try database()
         try database.withImmediateTransaction {
@@ -167,7 +184,8 @@ public actor OpenClawIDNodeNativeTrustStore: OpenClawIDNodeTrustStore {
     {
         let query = try database.prepare("""
         SELECT claw_id, root_fingerprint, binding_sequence, snapshot_sequence, snapshot_issued_at,
-          snapshot_binding_sequence, snapshot_gateway_key FROM openclaw_id_node_targets WHERE hostname = ?
+          snapshot_binding_sequence, snapshot_gateway_key, binding_gateway_key
+        FROM openclaw_id_node_targets WHERE hostname = ?
         """)
         try query.bindText(hostname, at: 1)
         guard try query.step() == .row else { return nil }
@@ -179,7 +197,9 @@ public actor OpenClawIDNodeNativeTrustStore: OpenClawIDNodeTrustStore {
             snapshotIssuedAt: query.int64(at: 4),
             snapshotBindingSequence: query.int64(at: 5),
             snapshotGatewayKey: query.valueType(at: 6) == .null ? nil
-                : query.requiredText(at: 6, field: "snapshot Gateway key")).clampedLegacy()
+                : query.requiredText(at: 6, field: "snapshot Gateway key"),
+            bindingGatewayKey: query.valueType(at: 7) == .null ? nil
+                : query.requiredText(at: 7, field: "binding Gateway key")).clampedLegacy()
     }
 
     private static func write(
@@ -191,11 +211,12 @@ public actor OpenClawIDNodeNativeTrustStore: OpenClawIDNodeTrustStore {
         let query = try database.prepare("""
         INSERT INTO openclaw_id_node_targets
           (hostname, claw_id, root_fingerprint, binding_sequence, snapshot_sequence, snapshot_issued_at,
-           snapshot_binding_sequence, snapshot_gateway_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+           snapshot_binding_sequence, snapshot_gateway_key, binding_gateway_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(hostname) DO UPDATE SET binding_sequence = excluded.binding_sequence,
           snapshot_sequence = excluded.snapshot_sequence, snapshot_issued_at = excluded.snapshot_issued_at,
           snapshot_binding_sequence = excluded.snapshot_binding_sequence,
-          snapshot_gateway_key = excluded.snapshot_gateway_key
+          snapshot_gateway_key = excluded.snapshot_gateway_key,
+          binding_gateway_key = excluded.binding_gateway_key
         """)
         try query.bindText(hostname, at: 1)
         try query.bindText(state.clawID, at: 2)
@@ -206,6 +227,7 @@ public actor OpenClawIDNodeNativeTrustStore: OpenClawIDNodeTrustStore {
         try query.bindInt64(state.snapshotBindingSequence, at: 7)
         // An unbound parameter is NULL: a state without a key (never written by this version).
         if let key = state.snapshotGatewayKey { try query.bindText(key, at: 8) }
+        if let key = state.bindingGatewayKey { try query.bindText(key, at: 9) }
         _ = try query.step()
     }
 }

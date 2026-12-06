@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
-import * as tar from "tar";
+import * as tar from "tar/raw";
 import { describe, expect, it } from "vitest";
 import {
   useNodeBootstrapArtifactFixtures,
@@ -39,6 +39,10 @@ describe("offline node bootstrap", () => {
       "node_modules/native-runtime/index.js": "module.exports = 'target-native';",
     });
     const artifact = await createProvider({ ...options, install: "bundle" }).prepare();
+    expect(artifact.platforms).toEqual([
+      { platform: process.platform, arch: process.arch },
+      { platform, arch },
+    ]);
     const installed = await extract(root, artifact);
     expect(JSON.parse(await readText(installed, "node-runtime.json"))).toMatchObject({
       install: "bundle",

@@ -6,6 +6,24 @@ import type {
 
 export type SessionWatchdogProgress = "semantic" | "transport" | "source_arrival" | "finalization";
 
+export type DiagnosticToolAwaiting =
+  | Readonly<{
+      kind: "bridge";
+      method: string;
+      deadlineAtMs: number | null;
+      elapsedMs: number;
+    }>
+  | Readonly<{
+      kind: "exec";
+      phase: "preparing" | "running";
+      deadlineSource: "default" | "explicit" | "none";
+    }>;
+
+export type TrackedWatchdogTool = SessionWatchdogSnapshot["tools"][number] & {
+  touch(): void;
+  awaiting?: readonly DiagnosticToolAwaiting[];
+};
+
 export type SessionWatchdogWait = {
   close: () => void;
   updateDeadline(deadlineAtMs: number): void;
@@ -20,6 +38,7 @@ export type SessionControllerWatchdogAttempt = {
     toolCallId: string;
     toolName: string;
     deadlineAtMs?: number;
+    awaiting?: readonly DiagnosticToolAwaiting[];
   }): (completed?: boolean) => void;
   toolEvent(event: {
     phase: "start" | "end";

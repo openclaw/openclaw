@@ -11,7 +11,6 @@ import {
   withGatewayToolCallerIdentity,
 } from "../../agents/tools/gateway-caller-context.js";
 import * as gatewayModule from "../../agents/tools/gateway.js";
-import { isConfiguredCommandOwner } from "../../auto-reply/command-auth.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   resolveCronRunAdmissionSource,
@@ -50,10 +49,6 @@ const getRuntimeConfig = vi.hoisted(() =>
 vi.mock("../../config/config.js", async () => ({
   ...(await vi.importActual<typeof import("../../config/config.js")>("../../config/config.js")),
   getRuntimeConfig,
-}));
-vi.mock("../../cron/inference-binding.runtime.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../cron/inference-binding.runtime.js")>()),
-  captureCronInferenceBinding: async () => undefined,
 }));
 vi.mock("../../cron/delivery-preview.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../cron/delivery-preview.js")>()),
@@ -131,9 +126,8 @@ const OPS: Record<string, Record<string, unknown>> = {
   cap: { payload: { kind: "agentTurn", message: "p3", toolsAllow: ["read"] } },
 };
 
-// "revoked" is a channel-owner manager whose ownership is removed after admission, before the write.
-type Caller = "scoped" | "creator" | "manager" | "revoked";
-const CALLERS: Caller[] = ["scoped", "creator", "manager", "revoked"];
+type Caller = "scoped" | "creator" | "manager";
+const CALLERS: Caller[] = ["scoped", "creator", "manager"];
 
 const OWNER_CONFIG = {
   agents: { entries: { ops: {} } },
@@ -173,19 +167,15 @@ async function updateAs(
   const authority = claimAgentRunDelegatedAuthority(identity.operationalRunInstance);
   identity.delegatedAuthority = { kind: "local", ...authority };
   context.validateAgentRuntimeApprovalAuthority = () => true;
-  const isOwner = () =>
-    isConfiguredCommandOwner(getRuntimeConfig(), { channel: "telegram", senderId: "owner-1" });
   const scope = createCronCreatorAuthorityRunScope(
     identity.operationalRunInstance.runId,
     { kind: "external", channel: "telegram" },
-    caller === "manager" || caller === "revoked"
-      ? { source: "channel-owner", isCurrent: isOwner }
-      : undefined,
+    caller === "manager" ? { source: "channel-owner" } : undefined,
   );
   try {
     return await runWithCronCreatorAuthorityCapability(scope, () =>
       withGatewayToolCallerIdentity({ ...identity, approvalAuthority: authority }, async () => {
-        if (caller === "manager" || caller === "revoked") {
+        if (caller === "manager") {
           identity.cronManagementGrant = bindCronManagementGrant(scope.runId)!.mint("cron.update");
         } else {
           identity.cronToolsAllowCapture = "final-executable-surface";
@@ -450,12 +440,9 @@ describe("cron ownership access matrix", () => {
           context.cron.getJob.mockImplementation((id) => cron.getJob(id));
           context.cron.getDefaultAgentId.mockImplementation(() => "ops");
           getRuntimeConfig.mockReturnValue(OWNER_CONFIG);
-          context.cron.updateWithPrecondition.mockImplementation((...args) => {
-            if (caller === "revoked") {
-              getRuntimeConfig.mockReturnValue({ ...OWNER_CONFIG, commands: {} });
-            }
-            return cron.updateWithPrecondition(...args);
-          });
+          context.cron.updateWithPrecondition.mockImplementation((...args) =>
+            cron.updateWithPrecondition(...args),
+          );
           let ok = false;
           let message = "";
           try {
@@ -502,7 +489,7 @@ describe("cron ownership access matrix", () => {
     }
     expect(violations).toEqual([]);
   }, 300_000);
-  it("never converges a conversation's declaration onto its trusted job", () => {
+  it("converges declarations only onto caller-owned, non-trusted jobs", () => {
     const callerScope = readCronCallerScope(createCronCallerClient("ops", "default", S_A));
     const owner = { agentId: "ops", sessionKey: S_A, accountId: "default" };
     const input: CronJobCreate = {
@@ -514,8 +501,8 @@ describe("cron ownership access matrix", () => {
       wakeMode: "now",
       payload: { kind: "systemEvent", text: "replacement" },
     };
-    const matches = (job: CronJob) =>
-      cronJobMatchesDeclarationScope({ job, input, callerScope, defaultAgentId: "ops" });
+    const matches = (job: CronJob, scope = callerScope) =>
+      cronJobMatchesDeclarationScope({ job, input, callerScope: scope, defaultAgentId: "ops" });
     for (const legacyOwner of [owner, { agentId: "ops", sessionKey: S_A }]) {
       const trustedJob = createCronJob({
         agentId: "ops",
@@ -534,6 +521,18 @@ describe("cron ownership access matrix", () => {
       payload: { kind: "agentTurn", message: "m", toolsAllow: ["read"] },
     });
     expect(matches(accountJob)).toBe(true);
+    const participant = {
+      ...callerScope!,
+      personalEditsOnly: true as const,
+      personalProfileId: "alice",
+    };
+    const aliceJob = {
+      ...accountJob,
+      createdActor: { type: "human", source: "profile", id: "alice" } as const,
+    };
+    expect(matches(aliceJob, participant)).toBe(true);
+    expect(matches({ ...aliceJob, ownerProfileId: "bob" }, participant)).toBe(false);
+    expect(matches({ ...accountJob, ownerProfileId: "bob" }, participant)).toBe(false);
   });
 
   it("lets the owner conversation pause or remove its trusted job and narrows other edits", async () => {

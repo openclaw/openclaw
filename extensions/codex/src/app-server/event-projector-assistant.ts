@@ -2,11 +2,11 @@ import {
   createStreamingDirectiveAccumulator,
   prepareAgentRunTerminalReply,
   type StreamingDirectiveAccumulator,
-  type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { AssistantMessage } from "openclaw/plugin-sdk/llm";
 import { readStringField as readString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { readCodexAsyncQuestions, type CodexAsyncQuestion } from "./async-questions.js";
+import type { CodexRunAttemptParams } from "./attempt-params.js";
 import {
   createAssistantAsyncDelivery as buildAssistantAsyncDelivery,
   createAssistantCommentaryMessage as buildAssistantCommentaryMessage,
@@ -24,7 +24,7 @@ import type { CodexThreadItem, JsonObject } from "./protocol.js";
 import type { CodexTranscriptCheckpointEntry } from "./transcript-checkpoint.js";
 import { attachCodexAssistantItemIds } from "./upstream-prompt-provenance.js";
 
-type AgentEvent = Parameters<NonNullable<EmbeddedRunAttemptParams["onAgentEvent"]>>[0];
+type AgentEvent = Parameters<NonNullable<CodexRunAttemptParams["onAgentEvent"]>>[0];
 type AnswerCandidateStatus = "candidate" | "superseded" | "selected";
 
 export class CodexAssistantProjection {
@@ -71,7 +71,7 @@ export class CodexAssistantProjection {
   private readonly steeringSegments = new CodexSteeringAssistantSegments();
 
   constructor(
-    private readonly params: EmbeddedRunAttemptParams,
+    private readonly params: CodexRunAttemptParams,
     private readonly emitAgentEvent: (event: AgentEvent) => void,
     private readonly matchesToolProgressEcho: (text: string) => boolean,
     private readonly nextTranscriptTimestamp: () => number,
@@ -135,7 +135,7 @@ export class CodexAssistantProjection {
     const preparedDelta = prepared.accumulator.consume(delta, { final })?.text ?? "";
     prepared.text += preparedDelta;
     if (phase === "final_answer") {
-      this.emitAnswerCandidate(itemId, "candidate");
+      this.emitAnswerCandidate(itemId, "candidate", preparedDelta || delta);
     }
     if (!preparedDelta && !replacement) {
       return;
@@ -251,7 +251,7 @@ export class CodexAssistantProjection {
         } else if (
           item.text &&
           !this.isAsyncAssistantItem(item.id) &&
-          this.isFinalAnswerAssistantItem(item.id)
+          this.assistantPhaseByItem.get(item.id) === "final_answer"
         ) {
           this.emitAnswerCandidate(item.id, "candidate");
         }
@@ -426,7 +426,8 @@ export class CodexAssistantProjection {
       if (
         !this.steeringSegments.isCompleted(itemId) &&
         !this.isAsyncAssistantItem(itemId) &&
-        (this.isFinalAnswerAssistantItem(itemId) || this.isCommentaryAssistantItem(itemId))
+        (this.assistantPhaseByItem.get(itemId) === "final_answer" ||
+          this.isCommentaryAssistantItem(itemId))
       ) {
         if (itemId === this.visibleAnswerCandidateItemId) {
           // Activity needs the preview text to publish its superseded transition.
@@ -585,10 +586,6 @@ export class CodexAssistantProjection {
     return this.isCommentaryAssistantItem(itemId) || this.isAsyncAssistantItem(itemId);
   }
 
-  private isFinalAnswerAssistantItem(itemId: string): boolean {
-    return this.assistantPhaseByItem.get(itemId) === "final_answer";
-  }
-
   private emitCommentaryProgress(params: {
     itemId: string;
     text: string;
@@ -624,7 +621,12 @@ export class CodexAssistantProjection {
     });
   }
 
-  private emitAnswerCandidate(itemId: string, status: AnswerCandidateStatus): void {
+  private emitAnswerCandidate(itemId: string, status: AnswerCandidateStatus, delta = ""): void {
+    const previous = this.lastAnswerCandidateEventByItem.get(itemId);
+    // The assistant stream owns growing text; snapshots belong to lifecycle boundaries.
+    if (delta && (previous?.status === status || (!previous && !delta.trim()))) {
+      return;
+    }
     const text = (
       this.preparedStreams.get(itemId)?.text ??
       prepareAgentRunTerminalReply({ rawText: this.assistantTextByItem.get(itemId) }).text
@@ -636,7 +638,6 @@ export class CodexAssistantProjection {
       this.supersedeVisibleAnswerCandidate();
       this.visibleAnswerCandidateItemId = itemId;
     }
-    const previous = this.lastAnswerCandidateEventByItem.get(itemId);
     if (previous?.status === status && previous.text === text) {
       return;
     }
@@ -659,11 +660,10 @@ export class CodexAssistantProjection {
 
   private supersedeVisibleAnswerCandidate(): void {
     const itemId = this.visibleAnswerCandidateItemId;
-    if (!itemId) {
-      return;
+    if (itemId) {
+      this.emitAnswerCandidate(itemId, "superseded");
+      this.visibleAnswerCandidateItemId = undefined;
     }
-    this.emitAnswerCandidate(itemId, "superseded");
-    this.visibleAnswerCandidateItemId = undefined;
   }
 
   private markLatestTerminalAssistantCandidate(

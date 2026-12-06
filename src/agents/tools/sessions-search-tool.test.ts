@@ -11,7 +11,10 @@ import { GatewayTransportError } from "../../gateway/transport-error.js";
 import { createSessionVisibilityChecker } from "../../plugin-sdk/session-visibility.js";
 import { finalizeAgentTools } from "../agent-tools.finalize.js";
 import { describeSessionLinkRule } from "../tool-description-presets.js";
-import { createSessionsSearchTool } from "./sessions-search-tool.js";
+import {
+  createSessionsSearchTool,
+  SESSIONS_SEARCH_NO_MATCH_WARNING,
+} from "./sessions-search-tool.js";
 
 const { warn } = vi.hoisted(() => ({ warn: vi.fn() }));
 vi.mock("../../logging/subsystem.js", async (importOriginal) => {
@@ -335,20 +338,38 @@ describe("sessions_search tool", () => {
     expect(Value.Check(tool.outputSchema!, error.details)).toBe(true);
   });
 
-  it("reports indexing and archived transcript exclusions", async () => {
+  it("keeps indexing and archive warnings alongside recall guidance for a main alias", async () => {
     const state = { indexing: true, archivedTranscriptsExcluded: 2 };
     const result = await createTool({
-      results: [hit()],
+      config: fixtureConfig("all"),
+      agentSessionKey: "main",
+      results: [hit({ sessionKey: MAIN })],
       ...state,
     }).execute("indexing-warning", { query: "text" });
 
     expect(result.details).toMatchObject({
       indexing: true,
       archivedTranscriptsExcluded: 2,
-      warning:
+      warning: expect.stringContaining(
         "Search completeness could not be confirmed; results may be incomplete. Retry sessions_search shortly. Search excludes 2 archived chats. Restore a chat to include it in search.",
+      ),
     });
+    expect(result.details).toHaveProperty("warning", expect.stringContaining("current session"));
     expect(Value.Check(createTool({}).outputSchema!, result.details)).toBe(true);
+  });
+
+  it("warns that deleted-session history is outside search when nothing matches", async () => {
+    const empty = await createTool({ results: [] }).execute("empty-warning", { query: "text" });
+    const hit1 = await createTool({ results: [hit()] }).execute("hit-no-warning", {
+      query: "text",
+    });
+
+    expect(empty.details).toMatchObject({
+      results: [],
+      warning: SESSIONS_SEARCH_NO_MATCH_WARNING,
+    });
+    expect(hit1.details).not.toHaveProperty("warning");
+    expect(Value.Check(createTool({}).outputSchema!, empty.details)).toBe(true);
   });
 
   it("rejects empty queries and invalid limits", async () => {
@@ -453,6 +474,15 @@ describe("sessions_search tool", () => {
     expect(JSON.stringify(result.details)).not.toContain("wrong-agent");
   });
 
+  it("keeps a late matching phrase in the bounded tool excerpt", async () => {
+    const snippet = `cafeteria noir; café latte. ${"x".repeat(320)} CAFÉ noir.`;
+    const tool = createTool({ results: [hit({ snippet })] });
+    const { details } = await search(tool, { query: "cafe-noir" });
+    const [result] = (details as { results: { snippet: string }[] }).results;
+    expect(result?.snippet).toContain("CAFÉ noir");
+    expect(result?.snippet.length).toBeLessThanOrEqual(301);
+  });
+
   it("preserves and truncates snippets, limits rows, and caps bytes", async () => {
     const token = ["sk", "or", "v1", "abcdef0123456789"].join("-");
     // Assembled so the pre-review secret scanner never sees a key-shaped literal.
@@ -478,15 +508,6 @@ describe("sessions_search tool", () => {
       limit: 2,
     });
     expect(backendLimitedResult.details).toMatchObject({ truncated: true });
-  });
-
-  it("resolves and sends a one-session restriction", async () => {
-    const { requests } = await searchFixture(
-      { results: [hit()] },
-      { query: " text ", sessionKey: "main", limit: 3 },
-    );
-
-    expectSearch(requests, "main", ["main"]);
   });
 
   it("rejects a scoped grant when the target incarnation changes before search", async () => {

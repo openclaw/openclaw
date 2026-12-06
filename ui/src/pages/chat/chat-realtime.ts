@@ -6,6 +6,8 @@ import { loadSettings, type UiSettings } from "../../app/settings.ts";
 import { t } from "../../i18n/index.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { GatewaySpeechPlayback } from "../../lib/speech-playback.ts";
+import { adoptStartedChatRun } from "./run-lifecycle.ts";
+import { prepareTalkChimes } from "./talk/chimes-gesture.ts";
 import {
   createRealtimeTalkConversationState,
   continueRealtimeTalkConversation,
@@ -26,6 +28,8 @@ export type ChatRealtimeState = {
   lastError?: string | null;
   chatError?: string | null;
   realtimeTalk: ChatRealtimeOwner;
+  /** Makes an accepted Talk consult run the chat's active run so Stop response can cancel it. */
+  adoptTalkConsultRun?: (run: { runId: string; sessionKey: string }) => void;
   resetRealtimeTalkConversation: () => void;
   toggleRealtimeTalk: () => Promise<void>;
   toggleRealtimeTalkCamera: () => Promise<void>;
@@ -93,9 +97,22 @@ export function createInitialChatRealtimeState(): Pick<ChatRealtimeState, "realt
   return { realtimeTalk: new ChatRealtimeOwner() };
 }
 
+/** Talk consult runs start outside the composer; adopt one so Stop response can cancel it. */
+export function adoptTalkConsultRun(
+  host: Parameters<typeof adoptStartedChatRun>[0] & { sessionKey: string },
+  run: { runId: string; sessionKey: string },
+): void {
+  if (host.sessionKey === run.sessionKey && !host.chatRunId) {
+    adoptStartedChatRun(host, run.runId, Date.now());
+  }
+}
+
 export function stopChatRealtimeTalk(
   state: ChatRealtimeState,
-  options: RealtimeVoiceCloseOptions & { preserveConversation?: boolean } = {},
+  options: RealtimeVoiceCloseOptions & {
+    preserveConversation?: boolean;
+    userStopped?: boolean;
+  } = {},
 ) {
   const session = state.realtimeTalk.snapshot.realtimeTalkSession;
   const playback = state.realtimeTalk.snapshot.realtimeTalkPlayback;
@@ -122,7 +139,10 @@ export function stopChatRealtimeTalk(
       : createRealtimeTalkConversationState(),
   });
   playback?.stop();
-  void session?.stop({ disposition: options.disposition ?? "detach" });
+  void session?.stop(
+    { disposition: options.disposition ?? "detach" },
+    options.userStopped === true,
+  );
 }
 
 export function dismissRealtimeTalkError(state: ChatRealtimeState) {
@@ -132,7 +152,19 @@ export function dismissRealtimeTalkError(state: ChatRealtimeState) {
   stopChatRealtimeTalk(state);
 }
 
-export function attachChatRealtimeActions(
+export function attachChatRealtimePageActions(
+  state: ChatRealtimeState & Parameters<typeof adoptTalkConsultRun>[0],
+  ...options: [
+    canStart: () => boolean,
+    sendMessage: SplitTalkOptions["sendMessage"],
+    maxSpeechTextLength: () => number | Promise<number>,
+  ]
+) {
+  attachChatRealtimeActions(state, ...options);
+  state.adoptTalkConsultRun = (run) => adoptTalkConsultRun(state, run);
+}
+
+function attachChatRealtimeActions(
   state: ChatRealtimeState,
   canStart: () => boolean = () => true,
   sendMessage?: SplitTalkOptions["sendMessage"],
@@ -210,6 +242,15 @@ export function attachChatRealtimeActions(
       : 0;
     const videoDeviceId = talkSettings.realtimeTalkVideoDeviceId?.trim() || undefined;
     const autoEnableCamera = talkSettings.talkCameraAutoEnable === true;
+    const cues = {
+      wake: talkSettings.talkChimeStart === true,
+      bye: talkSettings.talkChimeEnd === true,
+      follow: talkSettings.talkChimeReply === true,
+    };
+    const talkChimes = cues.wake || cues.bye || cues.follow ? cues : undefined;
+    if (talkChimes && !voiceChange) {
+      prepareTalkChimes();
+    }
     state.realtimeTalk.update({
       // The prepared playback owns this attempt before the lazy voice controller exists.
       realtimeTalkPlayback: playback,
@@ -300,6 +341,7 @@ export function attachChatRealtimeActions(
       split,
       playback,
       autoEnableCamera,
+      talkChimes,
       itemPrefix,
       orderOffset,
       startRealtimeTalk,
@@ -311,7 +353,7 @@ export function attachChatRealtimeActions(
       state.realtimeTalk.snapshot.realtimeTalkSession ||
       state.realtimeTalk.snapshot.realtimeTalkActive
     ) {
-      stopChatRealtimeTalk(state, { disposition: "abort" });
+      stopChatRealtimeTalk(state, { userStopped: true });
       return;
     }
     await startRealtimeTalk();

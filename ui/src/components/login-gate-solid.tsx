@@ -36,7 +36,6 @@ import {
   type LoginFailureStep,
   resolveLoginFailureFeedback,
 } from "./login-gate-feedback.ts";
-import { ReportIssueLink } from "./report-issue-link.tsx";
 import { ConnectCommand } from "./solid/connect-command.tsx";
 import { Icon, type IconName } from "./solid/icon.tsx";
 import { LazyViewError } from "./solid/lazy-view-error.tsx";
@@ -161,7 +160,6 @@ function FailureFooter(props: { feedback: LoginFailureFeedback }) {
       >
         {t("common.learnMore")}
       </a>
-      <ReportIssueLink />
     </footer>
   );
 }
@@ -340,7 +338,7 @@ function StatusBody(
         </p>
       )}
       {waiting() && (
-        <p class="login-gate__failure-summary">
+        <p class="login-gate__failure-summary login-gate__progress">
           <span class="session-run-spinner" aria-hidden="true" />
           {t("login.failure.pairing.waiting")}
         </p>

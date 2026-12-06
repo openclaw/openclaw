@@ -56,7 +56,9 @@ type PlacementReadResult =
   | { status: "unavailable" };
 type PlacementResolution = (
   | { status: "active"; placement: SessionPlacement }
+  | { status: "queued"; placement: SessionPlacement }
   | { status: "dispatch" }
+  | { status: "dispatch-rejected"; error: string }
   | { status: "cancelled" }
   | { status: "interrupted" }
   | { status: "cleanup-rejected"; error: string }
@@ -250,6 +252,9 @@ export async function startSessionPlacementInitialTurn(
   const message = params.message;
   const mentions = params.mentions;
   const cleanupOnCancellation = params.cleanupOnCancellation ?? (() => true);
+  let dispatchReply: PlacementReadResult | undefined;
+  let dispatchFailure: { error: unknown } | undefined;
+  let dispatchError = "";
   const resolvePlacement = async (
     mode: SessionPlacementStartMode,
     initial?: PlacementReadResult,
@@ -262,7 +267,15 @@ export async function startSessionPlacementInitialTurn(
     let emptyPlacements = 0;
     let placementPending = false;
     for (let attempt = 0; attempt < DISPATCH_RECONCILE_ATTEMPTS; attempt += 1) {
-      const result = next ?? (await readPlacement(requests, target.key));
+      const observed = next ?? dispatchReply ?? (await readPlacement(requests, target.key));
+      const result = dispatchReply ?? observed;
+      dispatchReply = undefined;
+      if (dispatchFailure) {
+        dispatchError = formatUiError(dispatchFailure.error);
+        if (!isAmbiguousDispatchError(dispatchFailure.error)) {
+          return { status: "dispatch-rejected", error: dispatchError };
+        }
+      }
       placementPending =
         result.status === "read" &&
         result.placement !== undefined &&
@@ -319,6 +332,12 @@ export async function startSessionPlacementInitialTurn(
         } else if (placement?.state === "active") {
           return { status: "active", placement, sessionId: result.sessionId };
         } else if (
+          placement &&
+          ["requested", "provisioning", "syncing", "starting"].includes(placement.state)
+        ) {
+          // The Gateway stages chat.send durably and waits on this dispatch owner.
+          return { status: "queued", placement, sessionId: result.sessionId };
+        } else if (
           mode === "retry" &&
           (!placement ||
             placement.state === "local" ||
@@ -352,7 +371,6 @@ export async function startSessionPlacementInitialTurn(
     };
   };
   let resolution: PlacementResolution = { status: "dispatch" };
-  let dispatchError = "";
   let initialPlacement: Promise<PlacementReadResult> | undefined;
   const requiredTarget =
     params.target.kind === "profile" && params.target.required ? params.target : undefined;
@@ -388,27 +406,22 @@ export async function startSessionPlacementInitialTurn(
   // Creation already starts mandatory placement. Explicit Retry of a stopped/failed
   // required worker is admitted by chat.send, never by the admin dispatch API.
   if (params.mode !== "resend" && !requiredTarget && resolution.status === "dispatch") {
-    try {
-      const dispatched = await client.request<SessionsDispatchResult>(
-        "sessions.dispatch",
-        sessionPlacementDispatchParams(params),
-      );
-      resolution = await resolvePlacement(
-        "recover",
-        dispatched.placement
+    // Keep dispatch's completion contract; input custody need only wait for its
+    // recorded destination, never for the worker to become active.
+    void (async () => {
+      try {
+        const dispatched = await client.request<SessionsDispatchResult>(
+          "sessions.dispatch",
+          sessionPlacementDispatchParams(params),
+        );
+        dispatchReply = dispatched.placement
           ? { status: "read", placement: dispatched.placement, sessionId: dispatched.sessionId }
-          : undefined,
-      );
-    } catch (error) {
-      dispatchError = formatUiError(error);
-      if (!cleanupOnCancellation() && !isCurrent()) {
-        return { status: "interrupted" };
+          : undefined;
+      } catch (error) {
+        dispatchFailure = { error };
       }
-      if (!isAmbiguousDispatchError(error)) {
-        return { status: "dispatch-rejected", error: dispatchError };
-      }
-      resolution = await resolvePlacement("recover");
-    }
+    })();
+    resolution = await resolvePlacement("recover");
   }
   if (!cleanupOnCancellation() && !isCurrent()) {
     return { status: "interrupted" };
@@ -416,6 +429,7 @@ export async function startSessionPlacementInitialTurn(
   if (
     resolution.status === "cancelled" ||
     resolution.status === "interrupted" ||
+    resolution.status === "dispatch-rejected" ||
     resolution.status === "cleanup-rejected"
   ) {
     return resolution;

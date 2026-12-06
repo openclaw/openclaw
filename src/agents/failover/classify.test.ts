@@ -12,6 +12,7 @@ import { shouldRetryFailoverSignal } from "./retry-evidence.js";
 import { renderRateLimitOrOverloadedCopy } from "./user-copy.js";
 
 const noPlugin = { providerPlugin: null };
+const llamaStartupBanner = `llama.cpp backend initialized\n${".".repeat(180)}\n`;
 type Signal = Parameters<typeof classifyFailoverSignal>[0];
 type Options = Parameters<typeof classifyFailoverSignal>[1];
 const validation = { errorType: "invalid_request_error", code: "unknown_parameter" };
@@ -21,6 +22,8 @@ const validationSignal = (status: number) => ({
   ...validation,
 });
 const rateLimitCode = "rate_limit_exceeded";
+const claudeLoginTimeLimit =
+  "Failed to authenticate: this login reached its time limit and cannot be renewed. Run `claude auth login` to sign in again, or use `claude setup-token` and set CLAUDE_CODE_OAUTH_TOKEN for unattended jobs";
 const rejected = { code: rateLimitCode, message: "Request rejected" };
 const promptRejection = {
   code: rateLimitCode,
@@ -33,6 +36,54 @@ const validationError = {
 };
 
 describe("failover classification", () => {
+  it.each([
+    "model requires more system memory (10.2 GiB) than is available (5.1 GiB)",
+    "CUDA out of memory. Tried to allocate 512 MiB",
+    "llama_model_load: failed to allocate memory",
+    "llama_model_load: unable to allocate CUDA0 buffer",
+    "llama_context: failed to allocate compute buffers",
+    `${llamaStartupBanner}llama_context: failed to allocate compute buffers`,
+    "insufficient memory to load model",
+    "failed to load model: not enough system memory",
+    "process ran out of memory while loading model weights",
+    "llama-server reported out-of-memory during startup: allocation failed",
+  ])("does not replay a model memory failure even with HTTP 500: %s", (message) => {
+    const signal = { status: 500, message, provider: "ollama" };
+    const classification = classifyFailoverSignal(signal, noPlugin);
+    expect(classification).toEqual({ kind: "reason", reason: "route_unavailable" });
+    expect(classifyFailoverReason(message, noPlugin)).toBe("route_unavailable");
+    expect(shouldRetryFailoverSignal({ signal, classification })).toBe(false);
+  });
+
+  it("preserves model memory evidence carried only in the provider body", () => {
+    expect(
+      classifyFailoverSignal(
+        {
+          status: 500,
+          message: "500 Internal Server Error",
+          details: ["model requires more system memory (10.2 GiB) than is available (5.1 GiB)"],
+        },
+        noPlugin,
+      ),
+    ).toEqual({ kind: "reason", reason: "route_unavailable" });
+  });
+
+  it.each([
+    "500 Internal Server Error",
+    "out of memory",
+    "insufficient memory",
+    "failed to allocate memory for the HTTP response",
+    `${llamaStartupBanner}failed to allocate compute buffers`,
+    "model endpoint failed: out of memory in request cache",
+    "oMLX memory guard aborted this request mid-prefill: process memory limit exceeded",
+    "oMLX prefill memory guard rejected this prompt",
+  ])("keeps unrelated HTTP 500s retryable: %s", (message) => {
+    const signal = { status: 500, message, provider: "openai" };
+    const classification = classifyFailoverSignal(signal, noPlugin);
+    expect(classification).toEqual({ kind: "reason", reason: "server_error" });
+    expect(shouldRetryFailoverSignal({ signal, classification })).toBe(true);
+  });
+
   it.each([400, 503])("does not retry an unavailable provider route on HTTP %i", (status) => {
     const signal = { status, message: "Upstream service unavailable; try again later" };
     const classification = classifyFailoverSignal(signal, {
@@ -40,6 +91,13 @@ describe("failover classification", () => {
     });
     expect(classification).toEqual({ kind: "reason", reason: "route_unavailable" });
     expect(shouldRetryFailoverSignal({ signal, classification })).toBe(false);
+    const refused = { code: "ECONNREFUSED", errorType: "local_daemon_connection_refused" };
+    const wrapped = { ...refused, message: `Error: ${status} upstream unavailable` };
+    expect(shouldRetryFailoverSignal({ signal: wrapped, classification })).toBe(false);
+    expect(shouldRetryFailoverSignal({ signal: refused, classification })).toBe(false);
+    expect(shouldRetryFailoverSignal({ signal: { code: refused.code }, classification })).toBe(
+      false,
+    );
   });
 
   it.each([
@@ -87,6 +145,8 @@ describe("failover classification", () => {
       noPlugin,
     ],
     ["auth", { message: "Not logged in · Please run /login", provider: "claude-cli" }],
+    ["auth", { message: claudeLoginTimeLimit, provider: "claude-cli" }],
+    [null, { message: claudeLoginTimeLimit, provider: "openai" }],
     [null, { message: "Not logged in · Please run /login", provider: "openai" }],
     [null, "Not logged in · Please run /login"],
     [

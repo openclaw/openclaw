@@ -1,27 +1,35 @@
+import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type {
   ContextEngine,
+  ContextEngineAssembleBudget,
   ContextEngineRuntimeContext,
   ContextEngineRuntimeSettings,
   ContextEngineSessionTarget,
 } from "../../context-engine/types.js";
+import { formatErrorMessage } from "../../infra/errors.js";
 import { projectRecordedModelPrompt } from "../../sessions/user-turn-transcript.message.js";
 import { mapArrayIfChanged } from "../../shared/map-array-if-changed.js";
 import { resolveEffectiveCompactionReserveTokens } from "../agent-compaction-constants.js";
 import type { Agent, AgentMessage } from "../runtime/index.js";
 import { createFreshLlmBoundaryTokenEstimator } from "../sessions/context-token-pressure.js";
 import { resolveToolResultContextMaxChars } from "../tool-result-limits.js";
-import { formatContextLimitTruncationNotice } from "./context-truncation-notice.js";
+import { log } from "./logger.js";
 import {
   TOOL_IMAGE_CHARS,
   TOOL_RESULT_CHARS_PER_TOKEN_ESTIMATE,
   type MessageCharEstimateCache,
   estimateMessageChars,
+  formatImageOmissionNotice,
   estimateMessageCharsCached,
   getToolResultText,
   isToolResultMessage,
 } from "./tool-result-char-estimator.js";
 import { isToolResultTextBlock } from "./tool-result-text-budget.js";
-import { truncateToolResultMessage, truncateToolResultText } from "./tool-result-truncation.js";
+import {
+  formatOmittedCharsNotice,
+  truncateToolResultMessage,
+  truncateToolResultText,
+} from "./tool-result-truncation.js";
 
 function replaceToolResultContent(
   msg: AgentMessage,
@@ -59,13 +67,6 @@ function truncateToolResultToChars(
     const isText = (block: unknown): block is { type: "text"; text: string } =>
       isToolResultTextBlock(block) && block.type === "text";
     const imageCount = content.filter(isImage).length;
-    const omissionNotice = (retainedImages: number) => {
-      const omittedImages = imageCount - retainedImages;
-      return (
-        `[${omittedImages} image${omittedImages === 1 ? "" : "s"} omitted from context` +
-        `${retainedImages === 0 ? "; no images fit the context limit" : ""}; rerun with fewer images]`
-      );
-    };
     const projectContent = (retainedContent: unknown[], noticeText?: string) => {
       const notice = noticeText ? [{ type: "text", text: noticeText }] : [];
       const reservedChars = estimateMessageChars(msg, [
@@ -77,11 +78,13 @@ function truncateToolResultToChars(
         Math.max(0, maxChars - reservedChars),
         { minimumRawWeight: TOOL_RESULT_CHARS_PER_TOKEN_ESTIMATE },
       );
-      return replaceToolResultContent(msg, [
-        // SAFETY: Array input is preserved or mapped to another array by truncateToolResultMessage.
-        ...(bounded as { content: unknown[] }).content,
-        ...notice,
-      ]);
+      // SAFETY: Array input is preserved or mapped to another array by truncateToolResultMessage.
+      const boundedContent = (bounded as { content: unknown[] }).content;
+      return {
+        message: replaceToolResultContent(msg, [...boundedContent, ...notice]),
+        compactedText: boundedContent.length < retainedContent.length,
+        boundedContent,
+      };
     };
 
     // Image cost alone rules out larger prefixes. The allocator still reserves
@@ -92,21 +95,23 @@ function truncateToolResultToChars(
       const retainedContent = content.filter(
         (block) => !isImage(block) || ++seenImages <= retainedImages,
       );
-      const projected = projectContent(
+      const { message, compactedText, boundedContent } = projectContent(
         retainedContent,
-        retainedImages < imageCount ? omissionNotice(retainedImages) : undefined,
+        retainedImages < imageCount
+          ? formatImageOmissionNotice(imageCount, retainedImages)
+          : undefined,
       );
-      const projectedContent = (projected as { content: unknown[] }).content;
       if (
+        !compactedText &&
         retainedContent.some((block, index) => {
-          const projectedBlock = projectedContent[index];
+          const projectedBlock = boundedContent[index];
           return isText(block) && block.text && (!isText(projectedBlock) || !projectedBlock.text);
         })
       ) {
         continue;
       }
-      if (estimateMessageCharsCached(projected, cache) <= maxChars) {
-        return projected;
+      if (estimateMessageCharsCached(message, cache) <= maxChars) {
+        return message;
       }
     }
     // Dropping unfit non-text content must not flatten away surviving semantic
@@ -118,11 +123,11 @@ function truncateToolResultToChars(
     return projectContent(
       content.filter(isText),
       imageCount > 0
-        ? omissionNotice(0)
-        : formatContextLimitTruncationNotice(
+        ? formatImageOmissionNotice(imageCount, 0)
+        : formatOmittedCharsNotice(
             Math.max(1, Math.floor(omittedChars / TOOL_RESULT_CHARS_PER_TOKEN_ESTIMATE)),
           ),
-    );
+    ).message;
   }
 
   const truncatedText = truncateToolResultText(getToolResultText(msg), maxChars, {
@@ -182,12 +187,17 @@ export function installContextEngineLoopHook(params: {
   modelId: string;
   repairAssembledMessages?: (messages: AgentMessage[]) => AgentMessage[];
   getPrePromptMessageCount?: () => number;
+  getCurrentUserIdempotencyKey?: () => string | undefined;
   onAfterTurnCheckpoint?: (messageCount: number) => void;
   deferredTurn?: { prompt: string; readonly availableTools: Set<string> };
   getRuntimeContext?: (params: {
     messages: AgentMessage[];
     prePromptMessageCount: number;
   }) => ContextEngineRuntimeContext | undefined;
+  /** Prices the pre-assembly request with the host's context-pressure owner. */
+  getAssemblyBudget?: (messages: AgentMessage[]) => ContextEngineAssembleBudget;
+  /** Reports whether the latest mid-turn assembly asked for a compaction. */
+  onCompactionRequest?: (requested: boolean) => void;
   runtimeSettings?: ContextEngineRuntimeSettings;
 }): () => void {
   const { contextEngine, sessionId, sessionKey, sessionFile, tokenBudget, modelId } = params;
@@ -236,6 +246,11 @@ export function installContextEngineLoopHook(params: {
     }
     const preassemblyMessages = providerMessages.slice();
     try {
+      // The tool loop gets the after-turn runtime context: no transcript rewrite capability.
+      const runtimeContext = params.getRuntimeContext?.({
+        messages: transcriptMessages,
+        prePromptMessageCount,
+      });
       if (!params.deferredTurn) {
         if (typeof contextEngine.afterTurn === "function") {
           await contextEngine.afterTurn({
@@ -245,10 +260,7 @@ export function installContextEngineLoopHook(params: {
             messages: transcriptMessages,
             prePromptMessageCount,
             tokenBudget,
-            runtimeContext: params.getRuntimeContext?.({
-              messages: transcriptMessages,
-              prePromptMessageCount,
-            }),
+            runtimeContext,
             runtimeSettings: params.runtimeSettings,
           });
         } else {
@@ -275,10 +287,26 @@ export function installContextEngineLoopHook(params: {
       lastSourceMessages = transcriptMessages;
       // An admitted turn is not in the engine's store yet. Assemble accepted
       // history separately, then retain the host-owned user/tool exchange.
-      const historyLength = params.deferredTurn
-        ? (params.getPrePromptMessageCount?.() ?? 0)
-        : providerMessages.length;
+      let historyLength = providerMessages.length;
+      if (params.deferredTurn) {
+        historyLength = params.getPrePromptMessageCount?.() ?? 0;
+        const currentUserKey = params.getCurrentUserIdempotencyKey?.();
+        const currentUserIndex = currentUserKey
+          ? providerMessages.findLastIndex(
+              (message) =>
+                message.role === "user" &&
+                "idempotencyKey" in message &&
+                message.idempotencyKey === currentUserKey,
+            )
+          : -1;
+        // The engine replaces everything before the fence with its stored history, which
+        // cannot contain the admitted user message; a stale count must not put it there.
+        if (currentUserIndex >= 0) {
+          historyLength = Math.min(historyLength, currentUserIndex);
+        }
+      }
       const pendingMessages = providerMessages.slice(historyLength);
+      const budget = params.getAssemblyBudget?.(providerMessages);
       const assembled = await contextEngine.assemble({
         ...sessionIdentity,
         messages: providerMessages.slice(0, historyLength),
@@ -295,20 +323,28 @@ export function installContextEngineLoopHook(params: {
               }),
         model: modelId,
         runtimeSettings: params.runtimeSettings,
+        runtimeContext,
+        budget,
       });
       signal?.throwIfAborted();
       if (!assembled || !Array.isArray(assembled.messages)) {
         throw new Error("context engine assembly returned invalid messages");
       }
+      params.onCompactionRequest?.(assembled.requestCompaction === true);
       const modelMessages = pendingMessages.length
         ? [...assembled.messages, ...pendingMessages]
         : assembled.messages;
       lastAssembledView = params.repairAssembledMessages?.(modelMessages) ?? modelMessages;
       return lastAssembledView;
-    } catch {
+    } catch (error) {
+      params.onCompactionRequest?.(false);
       // Restore the provider array even when afterTurn mutated it before failing.
       providerMessages.splice(0, providerMessages.length, ...preassemblyMessages);
       signal?.throwIfAborted();
+      log.warn(
+        `[context-engine] context engine ${contextEngine.info.id} mid-turn assembly failed; ` +
+          `sending unassembled history error=${truncateUtf16Safe(formatErrorMessage(error), 300)}`,
+      );
       // Retry from the original fence so failed assembly cannot consume history.
       lastSeenLength = prePromptMessageCount;
       lastAssembledView = null;
