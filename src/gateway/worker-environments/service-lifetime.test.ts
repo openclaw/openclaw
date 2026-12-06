@@ -746,9 +746,13 @@ describe("worker environment service", () => {
     expect(provision).toHaveBeenCalledTimes(1);
   });
 
-  it("retains a destroy queued behind bootstrap when shutdown interrupts it", async () => {
+  it("retains a destroy queued behind bootstrap when shutdown interrupts it", async ({
+    signal,
+  }) => {
+    const bootstrapEntered = createDeferred();
     const { promise: bootstrapPending, resolve: finishBootstrap } = createDeferred();
     support.testState.bootstrapWorker = vi.fn(async () => {
+      bootstrapEntered.resolve();
       await bootstrapPending;
       return support.BOOTSTRAP_RECEIPT;
     });
@@ -758,29 +762,35 @@ describe("worker environment service", () => {
       profileId: "development",
       idempotencyKey: "request-destroy-before-stop",
     });
-    await support.waitForFast(() =>
-      expect(support.testState.bootstrapWorker).toHaveBeenCalledTimes(1),
-    );
-    const environmentId = support.testState.store.list()[0]?.environmentId;
-    expect(environmentId).toBeTruthy();
-    const teardown = workerService.destroy(environmentId!);
-    const teardownResult = expect(teardown).rejects.toThrow("Worker reconciliation paused");
+    try {
+      await withinTest(
+        awaitGateBeforeSettlement(bootstrapEntered.promise, creation, "Creation skipped bootstrap"),
+        signal,
+      );
+      const environmentId = support.testState.store.list()[0]?.environmentId;
+      expect(environmentId).toBeTruthy();
+      const teardown = workerService.destroy(environmentId!);
+      const stopping = workerService.stop();
+      finishBootstrap();
 
-    const stopping = workerService.stop();
-    finishBootstrap?.();
-
-    await expect(creation).resolves.toMatchObject({ state: "ready" });
-    await teardownResult;
-    await stopping;
-    expect(destroy).not.toHaveBeenCalled();
-    expect(workerService.get(environmentId!)).toMatchObject({
-      state: "destroying",
-      lastError: "Worker reconciliation paused",
-    });
-    const restarted = support.createService(support.createProvider({ destroy }));
-    await restarted.reconcileOnce();
-    expect(restarted.get(environmentId!)?.state).toBe("destroyed");
-    expect(destroy).toHaveBeenCalledTimes(1);
+      await Promise.all([
+        expect(creation).resolves.toMatchObject({ state: "ready" }),
+        expect(teardown).rejects.toThrow("Worker reconciliation paused"),
+        stopping,
+      ]);
+      expect(support.testState.bootstrapWorker).toHaveBeenCalledTimes(1);
+      expect(destroy).not.toHaveBeenCalled();
+      expect(workerService.get(environmentId!)).toMatchObject({
+        state: "destroying",
+        lastError: "Worker reconciliation paused",
+      });
+      const restarted = support.createService(support.createProvider({ destroy }));
+      await restarted.reconcileOnce();
+      expect(restarted.get(environmentId!)?.state).toBe("destroyed");
+      expect(destroy).toHaveBeenCalledTimes(1);
+    } finally {
+      finishBootstrap();
+    }
   });
 
   it.each([false, true])(
