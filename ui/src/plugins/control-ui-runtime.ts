@@ -297,7 +297,8 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
     this.catalogStatus = "pending";
     this.loadingCatalog = "pending";
     // Only suspended mounts retain their previous inline labels until reconciled.
-    if (![...this.owners.values()].some((owner) => owner.transport.aborted)) {
+    const verifyingReconnect = [...this.owners.values()].some((owner) => owner.transport.aborted);
+    if (!verifyingReconnect) {
       this.inlineLabels.clear();
     }
     this.publish();
@@ -422,7 +423,9 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
     } catch (error) {
       if (current()) {
         if (this.loadingCatalog === "pending") {
-          this.retireOwners();
+          if (verifyingReconnect) {
+            this.retireOwners();
+          }
           this.catalogStatus = "failed";
         }
         this.loadingCatalog = null;

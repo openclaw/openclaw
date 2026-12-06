@@ -202,7 +202,12 @@ it("retains only verified same-account views, never previous transport replies o
     throw new Error("Unavailable catalog");
   };
   await runtime.refresh();
-  expect(second.signal.aborted).toBe(true);
+  expect(second.signal.aborted).toBe(false);
+  context.gateway.snapshot.phase = "reconnecting";
+  onConnection(context.gateway.snapshot);
+  context.gateway.snapshot.phase = "connected";
+  onConnection(context.gateway.snapshot);
+  await vi.waitFor(() => expect(second.signal.aborted).toBe(true));
   expect(runtime.registrations("navigation")).toEqual([]);
 });
 
