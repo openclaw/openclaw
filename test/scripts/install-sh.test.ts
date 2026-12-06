@@ -3317,22 +3317,57 @@ esac
     },
   );
 
-  it.each([true, false])("keeps an idle LaunchAgent stopped with manual startup %s", (manual) => {
-    const command = manual ? { manualLaunchAgent: true } : {};
-    const result = runInstallShell(`
-      source "${SCRIPT_PATH}"
-      OPENCLAW_BIN=fixture_claw
-      fixture_claw() {
-        case "$*" in
-          'daemon status --no-probe --json') echo '{"service":{"loaded":true,"runtime":{"status":"stopped","state":"not running","subState":"idle"},"command":${JSON.stringify(command)}}}' ;;
-          'gateway install --force') touch "$HOME/refreshed" ;;
-        esac
-      }
-      refresh_gateway_service_if_loaded
-      [[ ${manual ? "-e" : "! -e"} "$HOME/refreshed" ]] && ! gateway_service_should_restart fixture_claw
-    `);
-    expect(result.status, result.stderr || result.stdout).toBe(0);
-  });
+  it.each([
+    { initiallyRunning: false, manual: false },
+    { initiallyRunning: false, manual: true },
+    { initiallyRunning: true, manual: true },
+  ])(
+    "preserves the Gateway state across package replacement: %j",
+    ({ initiallyRunning, manual }) => {
+      const home = tempDirs.make("install-gateway-state-");
+      const actions = join(home, "actions");
+      const command = manual ? { manualLaunchAgent: true } : {};
+      writeFileSync(actions, "");
+      writeFileSync(
+        join(home, "openclaw"),
+        `#!/bin/sh
+case "$*" in
+  'daemon status --no-probe --json')
+    if [ -f "$HOME/replaced" ]; then
+      echo '{"service":{"loaded":true,"runtime":{"status":"stopped","state":"not running","subState":"idle"},"command":${JSON.stringify(command)}}}'
+    else
+      echo '{"service":{"loaded":true,"runtime":{"status":"${initiallyRunning ? "running" : "stopped"}"}}}'
+    fi ;;
+  'gateway install --force'|'daemon restart'|'gateway status --deep --require-rpc')
+    echo "$*" >> "$HOME/actions"
+    [ "$*" != 'gateway status --deep --require-rpc' ] ;;
+  --version) echo '2026.10.35' ;;
+esac\n`,
+        { mode: 0o755 },
+      );
+      const result = runInstallShell(
+        `source "${SCRIPT_PATH}"
+      export PATH="$HOME:$PATH"
+      INSTALL_METHOD=npm; NO_ONBOARD=1; NO_PROMPT=1
+      detect_os_or_die() { OS=macos; }
+      detect_openclaw_checkout() { return 1; }
+      for name in bootstrap_gum_temp ensure_node check_git fix_npm_permissions prepare_git_wrapper_backup_for_npm retire_git_wrapper_after_npm_install warn_duplicate_openclaw_global_installs; do
+        eval "$name() { :; }"
+      done
+      has_openclaw_config() { return 0; }
+      install_openclaw() { touch "$HOME/replaced"; }
+      resolve_installed_openclaw_bin() { echo "$HOME/openclaw"; }
+      npm_global_bin_dir() { echo "$HOME"; }
+      main`,
+        { HOME: home },
+      );
+      expect(readFileSync(actions, "utf8").trim().split("\n").filter(Boolean)).toEqual([
+        ...(manual ? ["gateway install --force"] : []),
+        ...(initiallyRunning ? ["daemon restart", "gateway status --deep --require-rpc"] : []),
+      ]);
+      expect(result.status, result.stdout + result.stderr).toBe(initiallyRunning ? 1 : 0);
+    },
+  );
 
   it.each(["none", "unsupported", "missing"])(
     "reports a successful runtime replacement (%s) without restarting again",

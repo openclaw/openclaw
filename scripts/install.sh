@@ -3386,6 +3386,23 @@ resolve_openclaw_version() {
     echo "$version"
 }
 
+gateway_service_status_json() {
+    bounded_probe_output "openclaw daemon status --no-probe --json" "$1" daemon status --no-probe --json || true
+}
+
+macos_gateway_runtime_before_install() {
+    [[ "${OS:-}" == macos && -n "$1" ]] || return 0
+    OPENCLAW_BIN="$1" has_openclaw_config || return 0
+    gateway_service_status_json "$1" | "${2:-node}" -e '
+try {
+  const { service } = JSON.parse(require("fs").readFileSync(0, "utf8"));
+  if (service?.loaded === true) console.log(service.runtime?.status ?? "unknown");
+} catch {
+  console.log("unknown");
+}
+' || true
+}
+
 gateway_service_refresh_plan() {
     local claw="$1" status_runtime=node
     if [[ "$INSTALL_RUNTIME" == "bun" ]]; then
@@ -3407,12 +3424,12 @@ try {
 } catch {
   console.log("unknown");
 }
-'
+' "${2:-}"
 }
 
 gateway_service_should_restart() {
     local mode
-    read -r mode _ < <(gateway_service_refresh_plan "$1") && [[ "$mode" == restart ]]
+    read -r mode _ < <(gateway_service_refresh_plan "$@") && [[ "$mode" == restart ]]
 }
 
 report_unmanaged_gateway_service() {
@@ -3430,7 +3447,7 @@ refresh_gateway_service_if_loaded() {
 
     local mode port
     local -a install_args=(gateway install --force "$@")
-    read -r mode port < <(gateway_service_refresh_plan "$claw") || mode=unknown
+    read -r mode port < <(gateway_service_refresh_plan "$claw" "${gateway_before_install:-}") || mode=unknown
     case "$mode" in
         stage)
             can_refresh_stopped_gateway "$claw" || return 0
@@ -3902,7 +3919,7 @@ install_with_bun() {
         return 1
     fi
     BUN_PLATFORM="${OS/macos/darwin}-$arch"
-    local registry pin version target installed_pin package_root old_claw
+    local registry pin version target installed_pin package_root old_claw gateway_before_install
     local custom_spec=false
     registry="${OPENCLAW_INSTALL_NPM_REGISTRY:-https://registry.npmjs.org}"
     mktempfile pin
@@ -4124,6 +4141,13 @@ install_with_bun() {
     elif [[ "$mode" == diagnostic-only ]]; then
         report_unmanaged_gateway_service
     fi
+    if [[ "$gateway_before_install" == running ]]; then
+        read -r mode _ < <(gateway_service_refresh_plan "$OPENCLAW_BIN") || mode=unknown
+        if [[ "$mode" == refresh || "$mode" == stopped ]]; then
+            run_quiet_step "Resuming gateway service" "$OPENCLAW_BIN" gateway start || return 1
+        fi
+        VERIFY_INSTALL=1
+    fi
     ui_success "OpenClaw installed with Bun: ${output}"
     [[ "$VERIFY_INSTALL" != 1 ]] || verify_installation "$([[ "$mode" == resume ]] || has_openclaw_config && echo true || echo false)" "${gateway_before_install:+$mode}"
 }
@@ -4198,10 +4222,12 @@ main() {
     fi
 
     # Check for existing installation
-    local is_upgrade=false
+    local is_upgrade=false gateway_before_install=""
     if check_existing_openclaw; then
         is_upgrade=true
         VERIFY_INSTALL=1
+        # Package replacement can stop the current Gateway before finalization inspects it.
+        gateway_before_install="$(macos_gateway_runtime_before_install "$(type -P openclaw || true)")"
     fi
     configure_install_stage_total
     local should_open_dashboard=false
@@ -4259,7 +4285,7 @@ main() {
     local config_present=false defer_success=false
     if has_openclaw_config; then
         config_present=true
-        refresh_gateway_service_if_loaded
+        refresh_gateway_service_if_loaded "$gateway_before_install"
     fi
 
     if [[ "$is_upgrade" == "true" || "$config_present" == "true" || "$VERIFY_INSTALL" == "1" ]]; then
@@ -4317,7 +4343,7 @@ main() {
         if [[ -z "$claw" ]]; then
             claw="$(resolve_installed_openclaw_bin || true)"
         fi
-        if [[ -n "$claw" ]] && gateway_service_should_restart "$claw"; then
+        if [[ -n "$claw" ]] && gateway_service_should_restart "$claw" "$gateway_before_install"; then
             local user_claw
             user_claw="$(openclaw_command_for_user "$claw")"
             ui_info "Gateway daemon detected; restarting"
@@ -4329,7 +4355,7 @@ main() {
         fi
     fi
 
-    if [[ "$defer_success" == "true" ]] && ! verify_installation "$config_present"; then
+    if [[ "$defer_success" == "true" ]] && ! verify_installation "$config_present" "$gateway_before_install"; then
         if [[ "$config_present" != "true" && "$NO_ONBOARD" != "1" ]] && ! is_promptable; then
             local user_claw
             user_claw="$(openclaw_command_for_user "${OPENCLAW_BIN:-}")"
