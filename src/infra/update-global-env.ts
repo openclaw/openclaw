@@ -1,7 +1,9 @@
+import os from "node:os";
 import path from "node:path";
 import { pathExists } from "../utils.js";
 import { applyNpmFreshnessBypassEnv, applyPosixNpmScriptShellEnv } from "./npm-install-env.js";
 import { applyPathPrepend } from "./path-prepend.js";
+import type { CommandRunner } from "./update-global-command-runner.js";
 import { resolvePnpmHome } from "./update-native-package-owner.js";
 
 async function resolvePortableGitPathPrepend(): Promise<string[]> {
@@ -37,6 +39,17 @@ export function applyNonInteractivePackageManagerEnv(
   if (!env.COREPACK_ENABLE_DOWNLOAD_PROMPT?.trim()) {
     env.COREPACK_ENABLE_DOWNLOAD_PROMPT = "0";
   }
+}
+
+/** Global ownership probes must not select executable code from the invoking project. */
+export function globalPackageManagerProbeOptions(
+  timeoutMs: number,
+): Parameters<CommandRunner>[1] & { env: NodeJS.ProcessEnv } {
+  const env = { ...process.env };
+  applyNonInteractivePackageManagerEnv(env);
+  env.COREPACK_ENABLE_PROJECT_SPEC = "0";
+  env.COREPACK_ENV_FILE = "0";
+  return { timeoutMs, cwd: os.homedir(), env, input: "" };
 }
 
 /** Prepares the selected package manager for unattended global installs. */

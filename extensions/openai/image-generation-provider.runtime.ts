@@ -287,12 +287,15 @@ async function resolveOptionalImageAuth(req: ImageGenerationRequest, apiKeyOnly 
 // ChatGPT plans do not all offer the Codex default model. The default stays first so
 // working installs keep their route; configured OpenAI models are the recovery order
 // when the account rejects the model that hosts the image_generation tool.
-async function resolveCodexImageRetryModels(cfg: OpenClawConfig = {}): Promise<string[]> {
+async function resolveCodexImageRetryModels({
+  cfg,
+  agent,
+}: ImageGenerationRequest): Promise<string[]> {
   const { buildModelAliasIndex, resolveModelRefFromString } =
     await import("openclaw/plugin-sdk/agent-runtime");
-  const selection = { cfg, defaultProvider: "openai" };
+  const selection = { cfg, agentId: agent?.id, defaultProvider: "openai" };
   const aliasIndex = buildModelAliasIndex(selection);
-  const agentModel = cfg.agents?.defaults?.model;
+  const agentModel = agent ?? cfg.agents?.defaults?.model;
   const retryModels = new Set<string>();
   for (const ref of [
     resolveAgentModelPrimaryValue(agentModel),
@@ -469,7 +472,7 @@ async function generateOpenAICodexImage(params: {
         ) {
           throw error;
         }
-        retryResponsesModels ??= await resolveCodexImageRetryModels(req.cfg);
+        retryResponsesModels ??= await resolveCodexImageRetryModels(req);
         const nextResponsesModel = retryResponsesModels.shift();
         if (!nextResponsesModel) {
           throw error;
