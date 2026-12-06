@@ -77,7 +77,7 @@ function createReloader(
   context: ReturnType<typeof createGatewayTestContext>,
   clock: ReturnType<typeof createGatewaySchedulerClock>,
   clients: ReturnType<typeof createOperatorWsClient>[],
-  overrides: Partial<Parameters<typeof createManagedReloadTestParams>[0]> = {},
+  overrides: Partial<Parameters<typeof createManagedReloadTestParams>[0]>,
 ) {
   const fixture = createDirectConfigWriteFixture(initialConfig);
   const channelManager = createChannelManager({
