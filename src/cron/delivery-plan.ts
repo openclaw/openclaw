@@ -14,6 +14,7 @@ import {
   resolveCronDeliveryMode,
   type CronDeliveryDefaultsScope,
 } from "./delivery-defaults.js";
+import { resolveAnnounceChannel } from "./delivery-target-validation.js";
 import { hasCanonicalCronDeliveryMode } from "./store/delivery-codec.js";
 import type { CronDelivery, CronJob, CronMessageChannel } from "./types.js";
 
@@ -25,19 +26,6 @@ export type CronDeliveryPlan = Pick<
   source: "delivery";
   requested: boolean;
 };
-
-export function resolveAnnounceChannel(params: {
-  channel?: CronMessageChannel;
-  to?: string;
-}): CronMessageChannel {
-  const channel = normalizeMessageChannel(params.channel);
-  if (channel && channel !== "last") {
-    return channel;
-  }
-  // A prefixed recipient like "slack:C123" is enough to infer the channel when
-  // the cron config intentionally leaves channel at "last" or unset.
-  return resolveTargetPrefixedChannel(params.to) ?? "last";
-}
 
 /**
  * Resolves primary delivery config into the runtime mode/channel/target plan.

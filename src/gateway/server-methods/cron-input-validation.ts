@@ -43,6 +43,7 @@ import {
 } from "../../cron/session-target.js";
 import { cronJobUsesToolRuntime } from "../../cron/tools-allow.js";
 import type { CronJob, CronJobCreate, CronJobPatch, CronStoredJob } from "../../cron/types.js";
+import { listConfiguredMessageChannels } from "../../infra/outbound/channel-selection.js";
 import { resolveTargetPrefixedChannel } from "../../infra/outbound/channel-target-prefix.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
 import {
@@ -146,6 +147,12 @@ export async function assertValidCronUpdatePatch(params: {
     ...params.toolOptions,
     defaultAgentId: params.defaultAgentId,
     cronConfig: params.cfg.cron,
+    configuredChannels:
+      params.patch.delivery?.to &&
+      nextJob.delivery?.threadId != null &&
+      !("threadId" in params.patch.delivery)
+        ? await listConfiguredMessageChannels(params.cfg)
+        : undefined,
   });
   if (
     "agentId" in params.patch ||

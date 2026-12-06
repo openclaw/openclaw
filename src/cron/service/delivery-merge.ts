@@ -5,7 +5,7 @@ import {
 import { deliveryRoutesShareConversation } from "../../channels/conversation-resolution.js";
 import { resolveBaseConversationId } from "../../channels/plugins/session-conversation.js";
 import { normalizeTargetForProvider } from "../../infra/outbound/target-normalization.js";
-import { resolveAnnounceChannel } from "../delivery-plan.js";
+import { resolveAnnounceChannel } from "../delivery-target-validation.js";
 import type {
   CronDelivery,
   CronDeliveryPatch,
@@ -13,12 +13,16 @@ import type {
   CronFailureAlertPatch,
 } from "../types.js";
 
-function movesDeliveryToAnotherChat(before: CronDelivery, after: CronDelivery): boolean {
+function movesDeliveryToAnotherChat(
+  before: CronDelivery,
+  after: CronDelivery,
+  fallbackChannel?: string,
+): boolean {
   if (!before.to || !after.to || before.to === after.to) {
     return false;
   }
-  const channel = resolveAnnounceChannel(after);
-  if (channel !== resolveAnnounceChannel(before)) {
+  const channel = resolveAnnounceChannel(after, fallbackChannel);
+  if (channel !== resolveAnnounceChannel(before, fallbackChannel)) {
     return true;
   }
   const left = resolveBaseConversationId(channel, before.to);
@@ -36,6 +40,7 @@ export function mergeCronDelivery(
   existing: CronDelivery | undefined,
   patch: CronDeliveryPatch,
   implicitMode: CronDelivery["mode"],
+  fallbackChannel?: string,
 ): CronDelivery | undefined {
   const hasCompletionDestinationPatch = "completionDestination" in patch;
   const next: CronDelivery = {
@@ -84,7 +89,11 @@ export function mergeCronDelivery(
   }
   if ("threadId" in patch) {
     next.threadId = normalizeOptionalThreadValue(patch.threadId);
-  } else if (next.threadId != null && existing && movesDeliveryToAnotherChat(existing, next)) {
+  } else if (
+    next.threadId != null &&
+    existing &&
+    movesDeliveryToAnotherChat(existing, next, fallbackChannel)
+  ) {
     delete next.threadId;
   }
   if ("accountId" in patch) {

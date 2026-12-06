@@ -153,6 +153,8 @@ it("previews the outgoing Telegram topic when an automation keeps a separate thr
       job.delivery = { mode: "announce", channel, to: "telegram:-100123", threadId: 111 };
       applyJobPatch(job, { delivery: { to: "tg:-100123" } });
       expect(await preview()).toEqual(externalPreview("-100123:topic:111"));
+      applyJobPatch(job, { delivery: { to: "-100123" } }, { configuredChannels: ["telegram"] });
+      expect(job.delivery?.threadId).toBe(111);
     }
   }));
 

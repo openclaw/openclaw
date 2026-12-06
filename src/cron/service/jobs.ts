@@ -444,7 +444,13 @@ export function applyJobPatch(
   });
   if (patch.delivery) {
     const implicitMode = patch.delivery.mode ?? resolveCronDeliveryMode(job);
-    job.delivery = mergeCronDelivery(job.delivery, patch.delivery, implicitMode);
+    const channels = opts?.configuredChannels;
+    job.delivery = mergeCronDelivery(
+      job.delivery,
+      patch.delivery,
+      implicitMode,
+      channels?.length === 1 ? channels[0] : undefined,
+    );
   }
   if ("failureAlert" in patch) {
     job.failureAlert = mergeCronFailureAlert(job.failureAlert, patch.failureAlert);
