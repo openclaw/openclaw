@@ -38,11 +38,21 @@ suite.define(() => {
       async ({ page }) => {
         const gateway = await installMockGateway(page, {
           models: [
-            modelFixture({ thinkingOptions: ["off", "low"], thinkingDefault: "low" }),
+            modelFixture({
+              thinkingLevels: [
+                { id: "off", label: "off" },
+                { id: "low", label: "low" },
+              ],
+              thinkingDefault: "low",
+            }),
             modelFixture({
               id: "gpt-5.4",
               name: "GPT-5.4",
-              thinkingOptions: ["off", "medium", "high"],
+              thinkingLevels: [
+                { id: "off", label: "off" },
+                { id: "medium", label: "medium" },
+                { id: "high", label: "high" },
+              ],
               thinkingDefault: "medium",
             }),
           ],
