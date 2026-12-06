@@ -42,22 +42,27 @@ it("lets the session owner restore its removed worktree and refuses other member
     // Earlier ordinary restores may retain their prior snapshot. Simulate a checkout
     // without a recovery point by removing the fixture's own ref, not user state.
     const saved = await git(
-     repo,
-     "for-each-ref",
-     "--format=%(refname)",
-     "refs/openclaw/snapshots/" + id,
-     "refs/openclaw/snapshots/*/" + id,
+      repo,
+      "for-each-ref",
+      "--format=%(refname)",
+      "refs/openclaw/snapshots/" + id,
+      "refs/openclaw/snapshots/*/" + id,
     );
-    for (const ref of saved.split("\n").filter(Boolean)) await git(repo, "update-ref", "-d", ref);
+    for (const ref of saved.split("\n").filter(Boolean)) {
+      await git(repo, "update-ref", "-d", ref);
+    }
     await deleteRegistryWorktree(process.env, id);
     await expect(
-     other.request("worktrees.restore", { id, sessionKey: created.key }),
+      other.request("worktrees.restore", { id, sessionKey: created.key }),
     ).rejects.toThrow(
-     "Ask an administrator to restore this workspace, or start a new conversation.",
+      "Ask an administrator to restore this workspace, or start a new conversation.",
     );
     await expect(fs.access(path)).rejects.toMatchObject({ code: "ENOENT" });
     expect(await owner.request("worktrees.restore", { id, sessionKey: created.key })).toMatchObject(
-     { id, path },
+      {
+        id,
+        path,
+      },
     );
     await fs.access(path);
 
