@@ -590,7 +590,7 @@ export async function monitorSingleAccount(params: MonitorSingleAccountParams): 
         ...context,
         handleMessage: handleFeishuMessage,
         resolveDebounceText: ({ event, botOpenId: messageBotOpenId }) =>
-          parseFeishuMessageEvent(event, messageBotOpenId).content,
+          parseFeishuMessageEvent(event, messageBotOpenId).commandSource!,
         hasProcessedMessage: hasProcessedFeishuMessage,
         getBotOpenId: (id) => botOpenIds.get(id),
         resolveSequentialKey: getFeishuSequentialKey,

@@ -195,7 +195,7 @@ export async function monitorZalouserProvider(options: ZalouserMonitorOptions) {
       if (!rawBody) {
         return;
       }
-      const commandBody = message.commandContent?.trim() || rawBody;
+      const commandBody = message.commandContent?.trim() ?? rawBody;
 
       const isGroup = message.isGroup;
       const chatId = message.threadId;
@@ -659,6 +659,12 @@ export async function monitorZalouserProvider(options: ZalouserMonitorOptions) {
         reply: {
           to: normalizedTo,
           originatingTo: normalizedTo,
+        },
+        channelContext: {
+          chat: {
+            commandSource: message.commandSource,
+            commandInvocationText: message.commandInvocationText ?? rawBody,
+          },
         },
         message: {
           body: combinedBody,

@@ -1,5 +1,6 @@
 import { isSenderIdAllowed } from "openclaw/plugin-sdk/allow-from";
 import {
+  projectChannelCommandText,
   type BuildChannelInboundEventContextAsyncParams,
   type BuiltChannelInboundEventContext,
   formatMediaPlaceholderText,
@@ -193,6 +194,7 @@ export async function buildTelegramInboundContextPayload(
     groupThread,
     commandSource,
     nativeCommandBody,
+    executableSource,
     stickerCacheHit,
     audioTranscribedMediaIndex,
     commandAuthorized,
@@ -426,12 +428,17 @@ export async function buildTelegramInboundContextPayload(
     previousTimestamp,
     envelope: envelopeOptions,
   });
-  const commandBody = normalizeCommandBody(nativeCommandBody ?? rawBody, {
-    botUsername: normalizeOptionalLowercaseString(primaryCtx.me?.username),
-    // Preserve multiline text-directive arguments for the core boundary;
-    // native strictness is re-derived core-side from the same text.
-    preserveArguments: true,
-  });
+  const commandBody = normalizeCommandBody(
+    commandSource === "native"
+      ? (nativeCommandBody ?? rawBody)
+      : projectChannelCommandText(executableSource),
+    {
+      botUsername: normalizeOptionalLowercaseString(primaryCtx.me?.username),
+      // Preserve multiline text-directive arguments for the core boundary;
+      // native strictness is re-derived core-side from the same text.
+      preserveArguments: true,
+    },
+  );
 
   const conversationKind = isGroup ? "group" : "direct";
   const visiblePromptContext = isGroup
@@ -563,6 +570,15 @@ export async function buildTelegramInboundContextPayload(
       commandBody,
       inboundHistory,
       sourceModality: msg.voice ? "voice" : undefined,
+    },
+    channelContext: {
+      chat: {
+        commandSource: executableSource,
+        commandInvocationText: normalizeCommandBody(nativeCommandBody ?? executableSource.text, {
+          botUsername: normalizeOptionalLowercaseString(primaryCtx.me?.username),
+          preserveArguments: true,
+        }),
+      },
     },
     sessionTranscript: {
       chatWindow: true,

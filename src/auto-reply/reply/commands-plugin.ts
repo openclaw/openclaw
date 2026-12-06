@@ -18,7 +18,7 @@ import { dispatchGatewayMethodInProcess } from "../../gateway/server-plugin-in-p
 import {
   createPluginCommandRuntime,
   executePluginCommandDispatch,
-  matchPluginCommandInvocation,
+  matchPluginCommandInvocationWithOriginal,
   PLUGIN_COMMAND_DISPATCH,
   pluginCommandResultContinuesAgent,
   takeContinuedPluginCommandResult,
@@ -30,7 +30,7 @@ import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gatew
 import { getCommandOwnerAuthority } from "../command-owner-authority.js";
 import { applyCommandTextToParams } from "./command-context-rewrite.js";
 import { handleCompactCommand } from "./commands-compact.js";
-import { buildPluginCommandContext } from "./commands-context.js";
+import { buildPluginCommandContext, resolveOriginalCommandInvocation } from "./commands-context.js";
 import type { CommandHandler } from "./commands-types.js";
 import { resolveReplyOperationRunState } from "./reply-operation-run-state.js";
 
@@ -60,12 +60,23 @@ export const handlePluginCommand: CommandHandler = async (params, allowTextComma
   if (!planned && !command.commandBodyNormalized.trim().startsWith("/")) {
     return null;
   }
+  const originalCommandBody = resolveOriginalCommandInvocation(
+    params.rootCtx ?? params.ctx,
+    command.commandBodyNormalized,
+    cfg,
+    params.agentId,
+  );
   const dispatch =
     planned?.kind === "plugin"
       ? planned
-      : matchPluginCommandInvocation(createPluginCommandRuntime(), command.commandBodyNormalized, {
-          channel: command.channel,
-        })?.dispatch;
+      : matchPluginCommandInvocationWithOriginal(
+          createPluginCommandRuntime(),
+          command.commandBodyNormalized,
+          originalCommandBody,
+          {
+            channel: command.channel,
+          },
+        )?.dispatch;
   if (!dispatch) {
     return null;
   }
@@ -108,7 +119,7 @@ export const handlePluginCommand: CommandHandler = async (params, allowTextComma
     sessionTarget,
     sessionFile: sessionTarget ? formatSqliteSessionFileMarker(sessionTarget) : undefined,
     authProfileId: targetSessionEntry?.authProfileOverride,
-    commandBody: command.commandBodyNormalized,
+    commandBody: originalCommandBody,
   };
   const execute = async (
     createSubagents?: import("../../plugins/runtime/native-subagent-context.js").NativeSubagentCommandFactory,
@@ -223,7 +234,7 @@ export const handlePluginCommand: CommandHandler = async (params, allowTextComma
             sessionKey: params.sessionKey,
             entry: targetSessionEntry,
             storePath: sessionTarget?.storePath,
-            commandBody: command.commandBodyNormalized,
+            commandBody: originalCommandBody,
           },
           execute,
         )

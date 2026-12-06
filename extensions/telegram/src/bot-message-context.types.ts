@@ -1,5 +1,6 @@
 import type { Bot } from "grammy";
 import type { Message } from "grammy/types";
+import type { ChannelCommandSource } from "openclaw/plugin-sdk/channel-inbound";
 import type {
   ChannelIngressContextBinding,
   ResolvedChannelMessageIngress,
@@ -35,6 +36,8 @@ export type TelegramMessageContextOptions = {
   /** Telegram delivered this request as one original message from an identified human. */
   directUserMessage?: boolean;
   commandSource?: "text" | "native";
+  /** Raw joined text and protected ranges, before Telegram entity rendering. */
+  preparedCommandSource?: ChannelCommandSource;
   forceWasMentioned?: boolean;
   messageIdOverride?: string;
   receivedAtMs?: number;

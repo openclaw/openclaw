@@ -91,6 +91,8 @@ export async function buildDiscordMessageProcessContext(params: {
     isDirectMessage,
     isGroupDm,
     baseText,
+    commandSource,
+    commandBody,
     preflightAudioTranscript,
     threadChannel,
     threadParentId,
@@ -495,9 +497,10 @@ export async function buildDiscordMessageProcessContext(params: {
       // BodyForAgent wins over Body for the model's text, so the notice has to
       // ride the agent-facing source too.
       bodyForAgent: appendMediaUnavailableNotice(agentFacingBody),
-      commandBody: baseText,
+      commandBody,
       inboundHistory,
     },
+    channelContext: { chat: { commandSource, commandInvocationText: baseText } },
     sessionTranscript: {
       historyLimit: shouldIncludeChannelHistory ? historyLimit : 0,
       historyKind: isGuildMessage ? "recent" : "pending",
@@ -517,7 +520,7 @@ export async function buildDiscordMessageProcessContext(params: {
     },
     commandTurn: createCommandTurnContext(hasControlCommand ? "text" : "message", {
       authorized: commandAuthorized,
-      body: baseText,
+      body: commandBody,
     }),
     media: await toInboundMediaFactsWithMetadata(mediaList, {
       transcribed: (_media, index) => index === preflightAudioIndex,
