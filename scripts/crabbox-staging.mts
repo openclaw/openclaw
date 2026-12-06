@@ -59,6 +59,7 @@ import {
   type FrozenSource,
   type SourceWitness,
 } from "./crabbox-staging-witness.mts";
+import { writerClosureName } from "./crabbox-staging-writer.mts";
 
 const prefix = stagingPrefix;
 const receiptName = "staging.json";
@@ -110,6 +111,7 @@ const receiptSchema = z.strictObject({
   payloadIdentity: identitySchema,
   durable: z.boolean(),
   users: z.enum(["none", "admitted", "settled"]),
+  writerGeneration: z.uuid().optional(),
   state: z.enum(["preparing", "prepared", "admitted", "settled", "preserved", "removing"]),
   manifest: z
     .string()
@@ -600,7 +602,7 @@ export type StagingHandle = {
     witness?: SourceWitness,
     observeEntry?: (path: string, stat: Stats) => void,
   ) => void;
-  admitted: (claims?: ClaimNamespace, leases?: string[]) => void;
+  admitted: (claims?: ClaimNamespace, leases?: string[], writerGeneration?: string) => void;
   settled: (leases?: string[]) => void;
   preserved: (artifacts: CrabboxArtifactEvidence) => void;
   hold: (reason: NonNullable<Receipt["hold"]>) => void;
@@ -722,7 +724,8 @@ function stagingHandle(root: string, initialReceipt: Receipt, recorded: boolean)
         witness,
       });
     },
-    admitted: (claims, leases) => update({ state: "admitted", users: "admitted", claims, leases }),
+    admitted: (claims, leases, writerGeneration) =>
+      update({ state: "admitted", users: "admitted", claims, leases, writerGeneration }),
     settled: (leases) =>
       update({ state: "settled", users: "settled", leases: leases ?? receipt.leases }),
     preserved(artifacts) {
@@ -1400,6 +1403,7 @@ export function createMirrorStaging(
       repositoryIdentity: identity(repository),
       state: "preparing",
       users: "none",
+      writerGeneration: undefined,
       claims: undefined,
       leases: undefined,
       witness: undefined,
@@ -1551,6 +1555,17 @@ function readArtifactRecord(root: string, digest: string) {
   }
 }
 
+function writerClosureRecorded(root: string, generation: string) {
+  try {
+    return readBounded(join(root, writerClosureName(generation)), 0).length === 0;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return false;
+    }
+    throw error;
+  }
+}
+
 function recoveryMetadata(root: string, source: string, artifacts?: CrabboxArtifactEvidence) {
   const names = readdirSync(root).toSorted();
   if (names.length > 68) {
@@ -1563,8 +1578,13 @@ function recoveryMetadata(root: string, source: string, artifacts?: CrabboxArtif
   const generations: string[] = [];
   const receipt = readReceipt(root);
   const mirror = receipt.mirror;
+  const writerClosure = receipt.writerGeneration && writerClosureName(receipt.writerGeneration);
   for (const name of names) {
     if (known.has(name)) {
+      continue;
+    }
+    if (name === writerClosure && writerClosureRecorded(root, receipt.writerGeneration!)) {
+      generations.push(name);
       continue;
     }
     if (
@@ -1679,7 +1699,13 @@ function metadataStatus(
         "Preparation or durable recovery metadata is incomplete; preserve this copy for inspection.",
     };
   }
-  if (receipt.users === "admitted" || receipt.state === "preparing") {
+  const writerClosed =
+    receipt.users === "admitted" &&
+    receipt.state === "admitted" &&
+    receipt.writerGeneration &&
+    writerClosureRecorded(root, receipt.writerGeneration);
+  const state = writerClosed ? "settled" : receipt.state;
+  if ((!writerClosed && receipt.users === "admitted") || state === "preparing") {
     return {
       ...base,
       status: "protected",
@@ -1694,7 +1720,10 @@ function metadataStatus(
         "Writer or registration settlement is unverified; inspect and preserve this copy before manual disposition.",
     };
   }
-  if (!explicit && (receipt.hold || (receipt.users === "settled" && receipt.state === "settled"))) {
+  if (
+    !explicit &&
+    (receipt.hold || ((writerClosed || receipt.users === "settled") && state === "settled"))
+  ) {
     return {
       ...base,
       status: "protected",
@@ -1702,7 +1731,7 @@ function metadataStatus(
         "Claim or diagnostic preservation is incomplete; repair the named destination or lease, then run staging recover with this ID to retry.",
     };
   }
-  if (!["prepared", "settled", "preserved", "removing"].includes(receipt.state)) {
+  if (!["prepared", "settled", "preserved", "removing"].includes(state)) {
     return {
       ...base,
       status: "protected",
@@ -2039,7 +2068,6 @@ async function recoverStaging(syncRoot: string, id: string, options: RecoveryOpt
         allocation();
       }
     }
-    // Interrupted owners do not supply settlement evidence for their child tools.
     if (!options.dryRun) {
       mkdirSync(lock, { mode: 0o700 });
       locked = true;
@@ -2085,6 +2113,17 @@ async function recoverStaging(syncRoot: string, id: string, options: RecoveryOpt
       receipt = readReceipt(root);
       currentSignature = receiptSignature(receipt);
     };
+    if (receipt.users === "admitted") {
+      if (!receipt.writerGeneration || !writerClosureRecorded(root, receipt.writerGeneration)) {
+        throw new Error("Staging writer settlement changed while acquiring recovery.");
+      }
+      const settled: Receipt = { ...receipt, users: "settled", state: "settled" };
+      if (options.dryRun) {
+        receipt = settled;
+      } else {
+        saveReceipt(settled);
+      }
+    }
     if (confirmation && !options.dryRun) {
       saveReceipt({
         ...receipt,
