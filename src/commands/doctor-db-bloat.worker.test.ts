@@ -32,7 +32,7 @@ it.each([
       /offline Doctor SQLite compaction to reclaim it and enable incremental vacuum.*gateway stopped.*https:\/\/docs\.openclaw\.ai\/cli\/doctor\/sqlite-maintenance/,
   },
 ])(
-  "reports $autoVacuum database bloat off the host without changing stored artifacts",
+  "reports $autoVacuum database bloat off the host without changing stored data",
   async ({ autoVacuum, remedy }) => {
     await withOpenClawTestState({ label: "doctor-bloat-worker" }, async (state) => {
       const contributions = resolveDoctorHealthContributions().filter(
@@ -58,6 +58,7 @@ it.each([
       const snapshot = async () => {
         const files = (await listDirectoryTreeStrict(state.stateDir))
           .map((walkEntry) => walkEntry.relativePath)
+          .filter((file) => !file.endsWith("-shm"))
           .toSorted();
         const hashes = await Promise.all(
           files.map(async (file) => {

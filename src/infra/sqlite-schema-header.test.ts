@@ -151,23 +151,18 @@ describe("schema-header native reader lifetime", () => {
         writer.close();
       }
       const before = readFamily(pathname, "-wal");
-      if (!includeShm) {
-        await using schemaReader = createAgentSchemaInspectionWorker();
-        await expectMigrationNotReady(schemaReader, pathname, 9);
-      }
+      await using schemaReader = createAgentSchemaInspectionWorker();
+      await expect(
+        schemaReader.inspect({
+          pathname,
+          supportedVersion: 9,
+          requireStartupMigrationReadiness: true,
+        }),
+      ).resolves.toMatchObject({ version: 9, preparationPending: true });
       expect(await inspectSqliteSchemaHeaderInProcess(pathname)).toEqual({
         userVersion: 9,
         writerAppVersion: "from-wal",
       });
-      // Complete quiescent families keep the existing native SHM coordination;
-      // an absent SHM must not be created beside the source.
-      expect(fs.readdirSync(root).toSorted()).toEqual(
-        [
-          "source.sqlite",
-          "source.sqlite-wal",
-          ...(includeShm ? ["source.sqlite-shm"] : []),
-        ].toSorted(),
-      );
       expect(readFamily(pathname, "-wal")).toEqual(before);
     },
   );

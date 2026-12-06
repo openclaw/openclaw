@@ -16,6 +16,7 @@ import { runExistingOpenClawStateWriteTransaction } from "../state/openclaw-stat
 import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
 import type { DB } from "../state/openclaw-state-db.generated.js";
 import { getOpenClawStateFeatureSchemaSql } from "../state/openclaw-state-feature-schema.js";
+import type { OpenClawStateReadOptions } from "../state/openclaw-state-read.types.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "./kysely-sync.js";
 import type { EngineConnection } from "./sql-connection.js";
 import { runSqliteReadSnapshotSync } from "./sqlite-transaction.js";
@@ -155,7 +156,7 @@ export function readPluginCohortRecoveryPairRows(
 
 export function loadPluginCohortRecovery(
   runId: string,
-  options: OpenClawStateDatabaseOptions & { allowNativeRead?: true } = {},
+  options: OpenClawStateDatabaseOptions & Pick<OpenClawStateReadOptions, "current"> = {},
 ): PluginCohortRecoveryPair | undefined {
   return withUpdateRunRead(
     ({ db }) => readPluginCohortRecoveryInDatabase(db, runId),

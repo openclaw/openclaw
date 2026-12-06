@@ -575,7 +575,7 @@ export function runSqliteReadOnlyWorkerSync(
 export function runSqliteReadOnlyWorkerSync(
   pathname: string,
   stagingRoot: undefined,
-  mode: "backup-engine" | "backup-engine-preserving",
+  mode: "backup-engine",
 ): BackupEngine;
 export function runSqliteReadOnlyWorkerSync(
   pathname: string,
@@ -591,7 +591,6 @@ export function runSqliteReadOnlyWorkerSync(
     | "content-version"
     | "file-generation"
     | "update-generation"
-    | "backup-engine-preserving"
     | "state-sqlite-populated"
     | "backup-engine" = "sync",
   expectedSourceIdentity?: DatabaseFileIdentity,
@@ -643,7 +642,7 @@ export function runSqliteReadOnlyWorkerSync(
             ? undefined
             : `exited with ${result.signal ? `signal ${result.signal}` : `code ${result.status}`}`,
       };
-  if (mode === "backup-engine" || mode === "backup-engine-preserving") {
+  if (mode === "backup-engine") {
     return readSqliteReadOnlyWorkerValue(output, mode);
   }
   if (mode === "state-sqlite-populated") {

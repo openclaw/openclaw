@@ -2,19 +2,13 @@ import fs from "node:fs";
 import path from "node:path";
 import { resolveStateDir } from "../config/paths.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../state/openclaw-agent-db-contract.js";
-import {
-  OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
-  OPENCLAW_STATE_SCHEMA_VERSION,
-} from "../state/openclaw-state-db-contract.js";
+import { OPENCLAW_STATE_SCHEMA_VERSION } from "../state/openclaw-state-db-contract.js";
 import { readStateSchemaContentVersion } from "../state/openclaw-state-db-schema-version.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { VERSION } from "../version.js";
 import { resolveUserPath } from "./home-dir.js";
-import {
-  openNodeSqliteDatabase,
-  resolveImmutableSqliteFileUri,
-  resolveReadOnlyShmSqliteFileUri,
-} from "./node-sqlite.js";
+import { openSqliteReadOnlyDatabase } from "./sqlite-snapshot-source.js";
+import { runSqliteReadSnapshotSync } from "./sqlite-transaction.js";
 import { readSqliteUserVersion } from "./sqlite-user-version.js";
 import { collectRegisteredPaths } from "./update-candidate-state.shared.js";
 
@@ -86,17 +80,6 @@ function formatRebuild(platform: NodeJS.Platform, stateDir: string, env: NodeJS.
   ];
 }
 
-/** The header's read and write format versions are 2 for a WAL database. */
-function isClosedWalStore(file: string): boolean {
-  const header = Buffer.alloc(20);
-  const fd = fs.openSync(file, "r");
-  try {
-    return fs.readSync(fd, header, 0, 20, 0) === 20 && header[18] === 2 && header[19] === 2;
-  } finally {
-    fs.closeSync(fd);
-  }
-}
-
 /** Every SQLite store's schema version, by path. */
 export type SchemaVersions = { state: number; agents: Record<string, number> };
 
@@ -115,35 +98,27 @@ export function readSchemaVersions(env: NodeJS.ProcessEnv = process.env): Schema
     for (const id of fs.existsSync(agentsDir) ? fs.readdirSync(agentsDir) : []) {
       agentPaths.add(path.join(agentsDir, id, "agent", "openclaw-agent.sqlite"));
     }
-    // readonly_shm reads committed WAL content without touching the serving Gateway's sidecars;
-    // it cannot open a WAL store a stopped Gateway closed (no -wal), whose file is then whole.
-    // A rollback-journal store (network filesystems) has no -wal while live: it is read with
-    // locks, which wait out a writer's commit and see a hot -journal.
-    const open = (file: string) => {
-      if (fs.existsSync(`${file}-wal`)) {
-        return openNodeSqliteDatabase(resolveReadOnlyShmSqliteFileUri(file), { readOnly: true });
-      }
-      if (!fs.existsSync(`${file}-journal`) && isClosedWalStore(file)) {
-        return openNodeSqliteDatabase(resolveImmutableSqliteFileUri(file), { readOnly: true });
-      }
-      return openNodeSqliteDatabase(file, {
-        readOnly: true,
-        timeout: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
-      });
-    };
+    const open = openSqliteReadOnlyDatabase;
     let state: number;
     const db = open(shared);
     try {
-      // A PostgreSQL store keeps a version-0 SQLite anchor; its schema lives on the server and
-      // migrates through Doctor with writers stopped, which neither the recovery nor the rebuild
-      // covers.
-      if (readSqliteUserVersion(db) === 0) {
+      const version = runSqliteReadSnapshotSync(db, () => {
+        // A PostgreSQL store keeps a version-0 SQLite anchor; its schema lives on the server and
+        // migrates through Doctor with writers stopped, which neither the recovery nor the rebuild
+        // covers.
+        if (readSqliteUserVersion(db) === 0) {
+          return null;
+        }
+        const contentVersion = readStateSchemaContentVersion(db);
+        for (const { source } of collectRegisteredPaths(db, shared, new Map())) {
+          agentPaths.add(source);
+        }
+        return contentVersion;
+      });
+      if (version === null) {
         return null;
       }
-      state = readStateSchemaContentVersion(db);
-      for (const { source } of collectRegisteredPaths(db, shared, new Map())) {
-        agentPaths.add(source);
-      }
+      state = version;
     } finally {
       db.close();
     }

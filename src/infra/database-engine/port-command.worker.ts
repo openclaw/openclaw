@@ -9,12 +9,12 @@ import { openNodeSqliteDatabase } from "../node-sqlite.js";
 import { getPostgresPool } from "../postgres-sync/pool.js";
 import { runtimeProcessEntrypoints } from "../runtime-process-entrypoints.js";
 import { resolveRuntimeWorkerUrl } from "../runtime-worker-url.js";
-import { prepareSqliteReadOnlyLocationSync } from "../sqlite-snapshot-source.js";
+import { openSqliteReadOnlyDatabase } from "../sqlite-snapshot-source.js";
 import { createSqliteWalCheckpoint } from "../sqlite-wal-checkpoint.js";
 import { WorkerTaskError } from "../worker-task-pool.js";
 import { resolveDatabaseEngineInput } from "./config.js";
 import { getScopedDatabaseEngineSelection } from "./context.js";
-import { readBackupEngineImage } from "./physical-store-inspection.js";
+import { readEngineAnchorIdentity } from "./physical-store-inspection.js";
 import { readBackupEngine, type BackupEngine } from "./physical-store.js";
 import {
   assertDatabasePortNamespaceOwner,
@@ -149,12 +149,12 @@ async function inspectSqliteImage(
   };
 }
 async function inspectSqlite(sourcePath: string, descriptor: PortDescriptor, legacyDigest = false) {
-  const prepared = prepareSqliteReadOnlyLocationSync(sourcePath);
+  using db = openSqliteReadOnlyDatabase(sourcePath);
+  db.exec("BEGIN");
   try {
-    using db = openNodeSqliteDatabase(prepared.location, { readOnly: true });
     return await inspectSqliteImage(db, descriptor, false, legacyDigest);
   } finally {
-    prepared.cleanup();
+    db.exec("ROLLBACK");
   }
 }
 async function inspectPostgres(
@@ -412,14 +412,10 @@ export async function executeDatabasePortTask(
   }
   const { loadDatabasePortDescriptor } = await import("./port-provider-descriptor.js");
   const source = await (async () => {
-    // Published sources still need process isolation; private phase inputs already have it.
-    const prepared =
-      task.operation === "migrate" || task.operation === "stage"
-        ? undefined
-        : prepareSqliteReadOnlyLocationSync(task.sourcePath);
-    const imagePath = prepared?.location ?? task.sourcePath;
+    using db = openSqliteReadOnlyDatabase(task.sourcePath);
+    db.exec("BEGIN");
     try {
-      const engine = readBackupEngineImage(imagePath, task.sourcePath);
+      const engine = readEngineAnchorIdentity(db, task.sourcePath);
       if (engine.engine === "postgres") {
         if (task.operation === "migrate" || task.operation === "stage") {
           refuse("private migration and staging require a SQLite image");
@@ -431,7 +427,6 @@ export async function executeDatabasePortTask(
         );
         return { engine, descriptor, admitted: descriptor, facts: undefined };
       }
-      using db = openNodeSqliteDatabase(imagePath, { readOnly: true });
       const descriptor = await loadDatabasePortDescriptor(
         sqliteDatabasePortProvider(db).id,
         "config" in task ? task.config : undefined,
@@ -444,7 +439,7 @@ export async function executeDatabasePortTask(
       );
       return { engine, descriptor, admitted, facts };
     } finally {
-      prepared?.cleanup();
+      db.exec("ROLLBACK");
     }
   })();
   const { engine, descriptor } = source;

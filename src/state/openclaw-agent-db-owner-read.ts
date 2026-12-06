@@ -5,12 +5,14 @@ import { openNodeSqliteDatabase, resolveExistingSqliteFileUri } from "../infra/n
 import type { EngineConnection } from "../infra/sql-connection.js";
 import { setSqliteBusyTimeout } from "../infra/sqlite-busy-timeout.js";
 import { getOrLoadSqliteDatabaseAdmissionForPath } from "../infra/sqlite-database-admission.js";
+import { isSqliteLockError } from "../infra/sqlite-error-diagnostics.js";
 import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker-context.js";
 import {
   invalidateSqliteSchemaFacts,
   runSqliteReadOperationSync,
 } from "../infra/sqlite-schema-facts.js";
 import { openSqliteReadOnlyDatabase } from "../infra/sqlite-snapshot-source.js";
+import { runSqliteReadSnapshotSync } from "../infra/sqlite-transaction.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { agentDatabaseBorrowers as cache } from "./openclaw-agent-db-borrower.js";
 import {
@@ -57,7 +59,10 @@ export async function inspectFreshAgentDatabaseOwner(
       return { status: "unreadable" };
     }
     return { status: "owned", agentId: normalizeAgentId(meta.agentId) };
-  } catch {
+  } catch (error) {
+    if (isSqliteLockError(error)) {
+      throw error;
+    }
     resolveSqliteInspectionSignal()?.throwIfAborted();
     return { status: "unreadable" };
   }
@@ -103,23 +108,31 @@ export function inspectOpenClawAgentDatabaseOwner(
     setSqliteBusyTimeout(db, OPENCLAW_SQLITE_BUSY_TIMEOUT_MS);
     if (agentEngineInput()) {
       engine = openAgentEngineStore(db, undefined, pathname, true);
-    } else if (options?.revalidateSchema) {
-      invalidateSqliteSchemaFacts(db);
-      if (tableExists(db, "openclaw_engine_anchor")) {
-        // An anchor under a SQLite selection is not an ownerless legacy database.
+    }
+    const database = db;
+    const connection = engine ?? database;
+    return runSqliteReadSnapshotSync(connection, () => {
+      if (!agentEngineInput() && options?.revalidateSchema) {
+        invalidateSqliteSchemaFacts(database);
+        if (tableExists(database, "openclaw_engine_anchor")) {
+          // An anchor under a SQLite selection is not an ownerless legacy database.
+          return { status: "unreadable" };
+        }
+      }
+      assertSupportedAgentSchemaVersion(connection, pathname);
+      const existing = readExistingAgentSchemaMeta(connection);
+      if (!existing) {
+        return { status: "unowned" };
+      }
+      if (existing.role !== "agent" || !existing.agentId) {
         return { status: "unreadable" };
       }
+      return { status: "owned", agentId: normalizeAgentId(existing.agentId) };
+    });
+  } catch (error) {
+    if (isSqliteLockError(error)) {
+      throw error;
     }
-    assertSupportedAgentSchemaVersion(engine ?? db, pathname);
-    const existing = readExistingAgentSchemaMeta(engine ?? db);
-    if (!existing) {
-      return { status: "unowned" };
-    }
-    if (existing.role !== "agent" || !existing.agentId) {
-      return { status: "unreadable" };
-    }
-    return { status: "owned", agentId: normalizeAgentId(existing.agentId) };
-  } catch {
     return { status: "unreadable" };
   } finally {
     try {

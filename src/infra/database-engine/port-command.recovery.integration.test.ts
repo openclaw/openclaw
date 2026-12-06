@@ -12,7 +12,6 @@ import {
 } from "../../state/openclaw-state-db.js";
 import * as recovery from "../database-port-recovery.js";
 import { openNodeSqliteDatabase } from "../node-sqlite.js";
-import * as sourceSnapshots from "../sqlite-snapshot-source.js";
 import * as snapshots from "../sqlite-snapshot.js";
 import * as fixtures from "./port-command.integration.test-support.js";
 import * as tasks from "./port-command.worker.js";
@@ -26,8 +25,6 @@ describe.skipIf(!fixtures.connection)("database port command PostgreSQL conforma
         const before = fixtures.canonical(source);
         const query = async (sql: string) => (await client.query(sql)).rows;
         const privateSources = new Set<string>();
-        const isolatedReads = vi.spyOn(sourceSnapshots, "prepareSqliteReadOnlyLocationSync");
-        const isolatedCopies = vi.spyOn(sourceSnapshots, "prepareSqliteReadOnlyLocation");
         const run = tasks.runDatabasePortTask;
         vi.spyOn(tasks, "runDatabasePortTask").mockImplementation(async (...args) => {
           if (args[0].operation === "migrate" || args[0].operation === "stage") {
@@ -64,11 +61,6 @@ describe.skipIf(!fixtures.connection)("database port command PostgreSQL conforma
         }
         expect(fixtures.canonical(source)).toEqual(before);
         expect(privateSources.size).toBeGreaterThan(0);
-        expect(
-          [...isolatedReads.mock.calls, ...isolatedCopies.mock.calls].filter(([file]) =>
-            privateSources.has(file),
-          ),
-        ).toEqual([]);
         expect(readBackupEngine(source)).toEqual({ engine: "sqlite" });
         expect(JSON.parse(fs.readFileSync(state.configPath, "utf8"))).toMatchObject(
           fixtures.portConfig,

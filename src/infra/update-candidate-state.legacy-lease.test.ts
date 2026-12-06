@@ -104,28 +104,10 @@ it.each(["DELETE", "WAL"])(
       backupRoot,
       stagingRoot,
     };
-    const discoveryPreload = path.join(root, "discovery-source-guard.cjs");
-    fs.writeFileSync(
-      discoveryPreload,
-      `const sqlite = require("node:sqlite");
-const { fileURLToPath } = require("node:url");
-sqlite.DatabaseSync = new Proxy(sqlite.DatabaseSync, {
-  construct(target, args, newTarget) {
-    const file = String(args[0]);
-    const pathname = file.startsWith("file:") ? fileURLToPath(file) : file;
-    if (pathname === ${JSON.stringify(shared)}) {
-      throw new Error("Discovery opened the source SQLite database");
-    }
-    return Reflect.construct(target, args, newTarget);
-  },
-});
-require("node:module").syncBuiltinESMExports();`,
-    );
     const run = async (request: Record<string, unknown>): Promise<unknown> => {
       const result = await runCommandBuffered(
         [
           process.execPath,
-          ...(request.mode === "discover" ? ["--require", discoveryPreload] : []),
           ...resolveRuntimeWorkerArgv(
             resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.updateCandidateState),
           ),
@@ -157,7 +139,7 @@ require("node:module").syncBuiltinESMExports();`,
         ),
         sharedVersion: legacyVersion,
       });
-      const discoveryFiles = journal === "WAL" ? walFiles : [shared];
+      const discoveryFiles = journal === "WAL" ? [shared, `${shared}-wal`] : [shared];
       const discoveryBefore = discoveryFiles.map((file) => fs.readFileSync(file));
       const inspectionPlan = legacyPlan.parse(await run({ mode: "discover" }));
       expect(discoveryFiles.map((file) => fs.readFileSync(file))).toEqual(discoveryBefore);

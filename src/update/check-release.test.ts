@@ -32,7 +32,7 @@ afterEach(async () => {
 });
 
 it.each(["DELETE", "WAL"])(
-  "checks old-schema state without migrating or writing artifacts (%s)",
+  "checks old-schema state without migrating or writing data (%s)",
   async (journalMode) => {
     const file = path.join(root, "state", "openclaw.sqlite");
     const db = openNodeSqliteDatabase(file);
@@ -42,13 +42,17 @@ it.each(["DELETE", "WAL"])(
     db.close();
     const before = await fs.readFile(file);
     const configBefore = await fs.readFile(configPath);
-    const filesBefore = listDirectoryTreeStrictSync(root);
+    const filesBefore = listDirectoryTreeStrictSync(root).map((entry) => entry.relativePath);
     const result = await checkRelease({ env, configPath });
     expect(result).toMatchObject({ ok: true });
     expect(result.surfaces).toContainEqual({ plugin: "openai", surface: "manifest" });
     expect(await fs.readFile(file)).toEqual(before);
     expect(await fs.readFile(configPath)).toEqual(configBefore);
-    expect(listDirectoryTreeStrictSync(root)).toEqual(filesBefore);
+    expect(
+      listDirectoryTreeStrictSync(root)
+        .map((entry) => entry.relativePath)
+        .filter((entry) => !/\.sqlite-(wal|shm)$/.test(entry)),
+    ).toEqual(filesBefore);
   },
 );
 

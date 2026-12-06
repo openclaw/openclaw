@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -89,7 +88,7 @@ it.each(["external", "logs", "tmp", "npm", "node_modules", "git-install", "deep"
 );
 
 it.each(["closed", "empty-wal", "live"])(
-  "inventories a %s WAL database without changing source artifacts",
+  "inventories a %s WAL database without changing stored data",
   async (mode) => {
     const root = dirs.make("state-boundary-wal-");
     const file = path.join(root, "agents", "main", "agent", "openclaw-agent.sqlite");
@@ -104,16 +103,7 @@ it.each(["closed", "empty-wal", "live"])(
           fs.writeFileSync(`${file}-wal`, "");
         }
       }
-      const artifacts = () =>
-        Object.fromEntries(
-          fs.readdirSync(path.dirname(file)).map((name) => [
-            name,
-            createHash("sha256")
-              .update(fs.readFileSync(path.join(path.dirname(file), name)))
-              .digest("hex"),
-          ]),
-        );
-      const before = artifacts();
+      const before = fs.readFileSync(file);
       const { targets } = await withArtifactPreservingStateReads(() =>
         discoverDatabases(root, {}, { OPENCLAW_STATE_DIR: root }),
       );
@@ -126,7 +116,7 @@ it.each(["closed", "empty-wal", "live"])(
           }),
         ]),
       );
-      expect(artifacts()).toEqual(before);
+      expect(fs.readFileSync(file)).toEqual(before);
     } finally {
       if (mode === "live") {
         writer.close();
@@ -135,19 +125,40 @@ it.each(["closed", "empty-wal", "live"])(
   },
 );
 
-it("inspects current stores on ordinary boot without allocating a private whole-file image", async () => {
-  const root = dirs.make("state-boundary-current-");
-  const file = path.join(root, "agents", "main", "agent", "openclaw-agent.sqlite");
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  {
-    using db = new DatabaseSync(file);
-    db.exec(`PRAGMA user_version = ${OPENCLAW_AGENT_SCHEMA_VERSION}`);
+it("preflights live WAL versions while a writer commits without copying a database", async () => {
+  const root = dirs.make("state-preflight-live-wal-");
+  const shared = path.join(root, "state", "openclaw.sqlite");
+  const agent = path.join(root, "agents", "main", "agent", "openclaw-agent.sqlite");
+  for (const file of [shared, agent]) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
   }
+  using stateWriter = new DatabaseSync(shared);
+  stateWriter.exec(`PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;
+    ${OPENCLAW_STATE_SCHEMA_SQL}
+    PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION};`);
+  using agentWriter = new DatabaseSync(agent);
+  agentWriter.exec(`PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;
+    PRAGMA user_version = ${OPENCLAW_AGENT_SCHEMA_VERSION - 1};`);
   const prepare = vi.spyOn(sqliteSource, "prepareSqliteReadOnlyLocation");
-  const { targets } = await discoverDatabases(root, {}, { OPENCLAW_STATE_DIR: root });
-  expect(targets).toEqual(
+
+  const pending = preflightStateUpgrade({ OPENCLAW_STATE_DIR: root }, {});
+  agentWriter.exec(`PRAGMA user_version = ${OPENCLAW_AGENT_SCHEMA_VERSION};`);
+  const inventory = await pending;
+
+  expect(inventory.targets).toEqual(
     expect.arrayContaining([
-      expect.objectContaining({ path: file, version: OPENCLAW_AGENT_SCHEMA_VERSION }),
+      expect.objectContaining({
+        kind: "state",
+        path: shared,
+        version: OPENCLAW_STATE_SCHEMA_VERSION,
+        minReader: OPENCLAW_STATE_SCHEMA_VERSION,
+      }),
+      expect.objectContaining({
+        kind: "agent",
+        path: agent,
+        version: OPENCLAW_AGENT_SCHEMA_VERSION,
+        minReader: OPENCLAW_AGENT_SCHEMA_VERSION,
+      }),
     ]),
   );
   expect(prepare).not.toHaveBeenCalled();

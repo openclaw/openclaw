@@ -4,18 +4,16 @@ import path from "node:path";
 import { resolveInstallAgentDir } from "../agents/install-agent-dir.js";
 import type { SessionEntry } from "../config/sessions.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { isArtifactPreservingStateRead } from "../state/artifact-preserving-state-reads.js";
 import { readExistingAgentSchemaMeta } from "../state/openclaw-agent-db-schema-helpers.js";
 import { readDeferredPluginMigrations } from "./deferred-plugin-migrations.js";
 import { preserveDeferredPluginSessionSource } from "./deferred-plugin-session-sources.js";
 import { isErrno } from "./errors.js";
-import { openNodeSqliteDatabase } from "./node-sqlite.js";
 import { isPathInside, safeStatSync } from "./path-guards.js";
 import { resolveSqliteDatabaseFilePaths, SQLITE_SIDECAR_SUFFIXES } from "./sqlite-files.js";
-import { SqliteSnapshotCleanupError } from "./sqlite-lifecycle-errors.js";
 import { resolveSqliteInspectionSignal } from "./sqlite-readonly-worker-context.js";
 import { quoteSqliteIdentifier } from "./sqlite-schema-sql.js";
-import { prepareSqliteReadOnlyLocation } from "./sqlite-snapshot-source.js";
+import { openSqliteReadOnlyDatabase } from "./sqlite-snapshot-source.js";
+import { runSqliteReadSnapshotSync } from "./sqlite-transaction.js";
 import {
   LEGACY_AGENT_DIR_RECEIPT,
   recordCompletedLegacyAgentDirMigration,
@@ -76,22 +74,8 @@ export async function inspectLegacyAgentDir(
   }
 
   try {
-    await using inspection = {
-      prepared: isArtifactPreservingStateRead("agent", databasePath)
-        ? await prepareSqliteReadOnlyLocation(databasePath, { preserveSourceArtifacts: true })
-        : undefined,
-      readerClosed: true,
-      async [Symbol.asyncDispose]() {
-        if (this.readerClosed && this.prepared && !(await this.prepared.cleanupAsync())) {
-          throw new SqliteSnapshotCleanupError("Legacy agent inspection cleanup failed.");
-        }
-      },
-    };
-    const opened = openNodeSqliteDatabase(inspection.prepared?.location ?? databasePath, {
-      readOnly: true,
-    });
-    inspection.readerClosed = false;
-    try {
+    using opened = openSqliteReadOnlyDatabase(databasePath);
+    return runSqliteReadSnapshotSync(opened, () => {
       const schemaOwner = readExistingAgentSchemaMeta(opened);
       if (!schemaOwner || schemaOwner.role !== "agent") {
         return legacyAgentInspectionFailure(
@@ -125,10 +109,7 @@ export async function inspectLegacyAgentDir(
           .get(),
       );
       return { status: hasPayload || hasFilePayload ? "payload" : "empty" };
-    } finally {
-      opened.close();
-      inspection.readerClosed = true;
-    }
+    });
   } catch (error) {
     resolveSqliteInspectionSignal()?.throwIfAborted();
     return legacyAgentInspectionFailure(`legacy agent database ${databasePath}`, error);

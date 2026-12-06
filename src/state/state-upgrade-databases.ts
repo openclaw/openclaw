@@ -23,11 +23,15 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolvePathViaExistingAncestorSync } from "../infra/boundary-path.js";
 import { readEngineAnchorIdentity } from "../infra/database-engine/physical-store-inspection.js";
 import { hasErrnoCode } from "../infra/errno.js";
-import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { listLegacyPairingStoreFiles } from "../infra/pairing-files.js";
 import { retainSqliteDatabaseAdmissionForPath } from "../infra/sqlite-database-admission.js";
 import { isSqliteNotADatabaseError } from "../infra/sqlite-error-diagnostics.js";
-import { prepareSqliteReadOnlyLocation } from "../infra/sqlite-snapshot-source.js";
+import { requiresPrivateRollbackRecovery } from "../infra/sqlite-readonly-location.js";
+import {
+  openSqliteReadOnlyDatabase,
+  prepareSqliteReadOnlyLocation,
+} from "../infra/sqlite-snapshot-source.js";
+import { runSqliteReadSnapshotSync } from "../infra/sqlite-transaction.js";
 import { readSqliteUserVersion } from "../infra/sqlite-user-version.js";
 import { detectLegacyApnsRegistrations } from "../infra/state-migrations.apns.js";
 import { detectLegacyAuditLogs } from "../infra/state-migrations.audit-checkpoints.js";
@@ -66,10 +70,7 @@ import {
 } from "../plugins/plugin-metadata-state.kernel.js";
 import { inspectPostgresUpgrade, preflightPostgresUpgrade } from "../snapshot/database-backup.js";
 import { readRetainedAgentDeletionIds } from "./agent-deletion-journal.snapshot.worker.js";
-import {
-  isArtifactPreservingStateRead,
-  withArtifactPreservingStateReads,
-} from "./artifact-preserving-state-reads.js";
+import { withArtifactPreservingStateReads } from "./artifact-preserving-state-reads.js";
 import { readAgentDatabasePreflightTargets } from "./openclaw-agent-db-registry.read.js";
 import { readExistingAgentSchemaMeta } from "./openclaw-agent-db-schema-read.js";
 import { agentReaderFloor, OPENCLAW_AGENT_SCHEMA_VERSION } from "./openclaw-schema-versions.js";
@@ -148,56 +149,53 @@ export async function discoverDatabases(
       return;
     }
     const inspect = (readable: string) => {
-      using db = openNodeSqliteDatabase(readable, { readOnly: true });
-      const version = readVersion(db, kind);
-      return {
-        anchor: readEngineAnchorIdentity(db, pathname),
-        version: version.version,
-        minReader:
-          kind === "state"
-            ? readStateSchemaMinReader(db)
-            : (readExistingAgentSchemaMeta(db)?.minReader ?? readSqliteUserVersion(db)),
-        state:
-          kind === "state"
-            ? {
-                appVersion: version.appVersion,
-                metadataRows: readPluginMetadataStateRowsInDatabase(db, [
-                  "plugins.installedIndex",
-                  "plugins.bundledDiscovery",
-                ]),
-                retainedIds: new Set(readRetainedAgentDeletionIds(db)),
-                registered: readAgentDatabasePreflightTargets(db, pathname),
-              }
-            : undefined,
-      };
+      using db = openSqliteReadOnlyDatabase(readable);
+      return runSqliteReadSnapshotSync(db, () => {
+        const version = readVersion(db, kind);
+        return {
+          anchor: readEngineAnchorIdentity(db, pathname),
+          version: version.version,
+          minReader:
+            kind === "state"
+              ? readStateSchemaMinReader(db)
+              : (readExistingAgentSchemaMeta(db)?.minReader ?? readSqliteUserVersion(db)),
+          state:
+            kind === "state"
+              ? {
+                  appVersion: version.appVersion,
+                  metadataRows: readPluginMetadataStateRowsInDatabase(db, [
+                    "plugins.installedIndex",
+                    "plugins.bundledDiscovery",
+                  ]),
+                  retainedIds: new Set(readRetainedAgentDeletionIds(db)),
+                  registered: readAgentDatabasePreflightTargets(db, pathname),
+                }
+              : undefined,
+        };
+      });
     };
     let image;
     try {
-      if (
-        isArtifactPreservingStateRead() ||
-        (fs.statSync(`${pathname}-journal`, { throwIfNoEntry: false })?.size ?? 0) > 0
-      ) {
-        const prepared = await prepareSqliteReadOnlyLocation(pathname, {
-          preserveSourceArtifacts: true,
-        });
+      image = inspect(pathname);
+    } catch (error) {
+      if (requiresPrivateRollbackRecovery(pathname, error)) {
+        const prepared = await prepareSqliteReadOnlyLocation(pathname);
         try {
           image = inspect(prepared.location);
         } finally {
           await prepared.cleanupAsync();
         }
       } else {
-        image = inspect(pathname);
+        // SQLite checks the header on first read. A raw header probe here would close a
+        // descriptor of a live database and release this process's POSIX locks on it.
+        if (isSqliteNotADatabaseError(error)) {
+          throw new Error(
+            `Cannot inspect database ${pathname}. Run openclaw doctor --fix with the current version before retrying the update.`,
+            { cause: error },
+          );
+        }
+        throw error;
       }
-    } catch (error) {
-      // SQLite checks the header on first read. A raw header probe here would close a
-      // descriptor of a live database and release this process's POSIX locks on it.
-      if (isSqliteNotADatabaseError(error)) {
-        throw new Error(
-          `Cannot inspect database ${pathname}. Run openclaw doctor with the current version before retrying the update.`,
-          { cause: error },
-        );
-      }
-      throw error;
     }
     if (image.state) {
       metadataRows = image.state.metadataRows;
@@ -364,9 +362,7 @@ export async function hasLegacyStateSources(
         }
         const source = inspectSharedAuthLegacySourceFile(sourcePath);
         if (source.status === "present" && source.size > 0) {
-          const rows = await inspectSharedAuthLegacyRowsReadOnlyAsync(sourcePath, {
-            artifactPreservingReadOnly: isArtifactPreservingStateRead(),
-          });
+          const rows = await inspectSharedAuthLegacyRowsReadOnlyAsync(sourcePath);
           if (rows.store || rows.state) {
             hasLegacySource = true;
             break;

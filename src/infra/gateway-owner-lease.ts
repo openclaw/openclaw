@@ -11,6 +11,7 @@ import {
 } from "../state/openclaw-agent-db-lease-provenance.js";
 import type { OpenClawStateSchemaReadAdmission } from "../state/openclaw-state-db-contract.js";
 import { isStatePostgres } from "../state/openclaw-state-db-engine.js";
+import { withOpenClawStateReadOnlyLocation } from "../state/openclaw-state-db-read-connection.js";
 import {
   executeExistingOpenClawStateRead,
   isArtifactPreservingStateRead,
@@ -57,9 +58,16 @@ import type { EngineConnection } from "./sql-connection.js";
 import { sqliteExtendedResultCode } from "./sqlite-error-diagnostics.js";
 import { throwSqliteLifecycleErrors } from "./sqlite-lifecycle-errors.js";
 import { retainSnapshotTempDirectory } from "./sqlite-readonly-location-cleanup.js";
-import type { AsyncPreparedSqliteReadOnlyLocation } from "./sqlite-readonly-location.types.js";
+import type {
+  AsyncPreparedSqliteReadOnlyLocation,
+  PreparedSqliteReadOnlyLocation,
+} from "./sqlite-readonly-location.types.js";
 import { resolveSqliteInspectionSignal } from "./sqlite-readonly-worker-context.js";
-import { prepareSqliteReadOnlyLocationAwaited } from "./sqlite-snapshot-source.js";
+import {
+  prepareSqliteReadOnlyLocation,
+  prepareSqliteReadOnlyLocationAwaited,
+  prepareSqliteReadOnlyLocationSync,
+} from "./sqlite-snapshot-source.js";
 import {
   runSqliteImmediateTransactionSync,
   runSqliteSingleStatementSync,
@@ -256,22 +264,25 @@ export function readGatewayOwnerLease(
     return withExistingOpenClawStateDatabaseReadOnly(operation, { env: params.env });
   }
   // Reading the current lease needs no write authority, even when its owner is unknown.
-  const allowNativeRead =
-    !isStatePostgres() && !params.openStateSchemaReadAdmission && !isArtifactPreservingStateRead()
-      ? true
-      : undefined;
   try {
     return withExistingOpenClawStateDatabaseCurrentReadOnly(
       operation,
-      { env: params.env, allowNativeRead },
+      { env: params.env },
       params.openStateSchemaReadAdmission,
     );
   } catch (error) {
-    // SQLITE_READONLY_ROLLBACK needs private recovery; cleanup aggregates must still fail.
-    if (!allowNativeRead || isLiveStateRead() || sqliteExtendedResultCode(error) !== 776) {
+    // A hot rollback journal needs writes to replay, so only that case reads a private copy.
+    // Cleanup aggregates must still fail.
+    if (isStatePostgres() || isLiveStateRead() || sqliteExtendedResultCode(error) !== 776) {
       throw error;
     }
-    return withExistingOpenClawStateDatabaseCurrentReadOnly(operation, { env: params.env });
+    const pathname = resolveOpenClawStateSqlitePath(params.env);
+    return withOpenClawStateReadOnlyLocation(
+      operation,
+      pathname,
+      prepareSqliteReadOnlyLocationSync(pathname, undefined, { reuse: true }),
+      params.openStateSchemaReadAdmission,
+    );
   }
 }
 
@@ -291,22 +302,70 @@ export async function readGatewayOwnerLeaseAsync(
     executeExistingOpenClawStateRead(
       { env: params.env },
       { type: "gatewayOwnerLease.read", schemaMaintenance: false },
-      {
-        context,
-        current: true,
-        signal,
-        live: native,
-        snapshotPreparation: "awaited",
-        preferIndependentWarmRead: true,
-      },
+      { context, current: true, signal, live: native, snapshotPreparation: "awaited" },
     );
-  const reply = await (live ? read(true) : withArtifactPreservingStateReads(read)).catch(
+  // A hot rollback journal needs writes to replay, so only that case reads a private copy.
+  const readPrivateCopy = async () => {
+    const pathname = context.admission.databasePath;
+    let prepared: PreparedSqliteReadOnlyLocation | undefined;
+    const source = captureOpenClawStateReadSource();
+    const transport = source.createTransport(
+      { type: "gatewayOwnerLease.read", schemaMaintenance: false },
+      undefined,
+      undefined,
+      true,
+    );
+    const releaseSource = source.own(() => transport.startClose());
+    const authority = {
+      signal: signal ?? new AbortController().signal,
+      assertCurrent() {
+        signal?.throwIfAborted();
+        context.maintenanceScope?.assertReadAdmission();
+        context.admission.assertCurrent();
+      },
+    };
+    try {
+      prepared = await prepareSqliteReadOnlyLocation(pathname, {
+        signal,
+        preserveSourceArtifacts: true,
+        expectedSourceIdentity: context.admission.identity,
+      });
+      const outcome = await transport.startRead(
+        {
+          context,
+          location: prepared.location,
+          snapshotRoot: prepared.cleanupRoot,
+          checkFreshAdmission: true,
+        },
+        authority,
+      );
+      if ("error" in outcome) {
+        throw outcome.error;
+      }
+      const result = outcome.value;
+      if (!result.ok || result.type !== "gatewayOwnerLease.read") {
+        throw new Error("Unexpected Gateway owner lease inspection result");
+      }
+      return result;
+    } finally {
+      try {
+        await transport.startClose();
+      } finally {
+        try {
+          await prepared?.cleanupAsync();
+        } finally {
+          releaseSource();
+        }
+      }
+    }
+  };
+  const reply = await (live ? read(true) : withArtifactPreservingStateReads(() => read())).catch(
     (error: unknown) => {
-      // Only hot-journal recovery needs a private source; cleanup failures must still fail.
-      if (!live || isLiveStateRead() || sqliteExtendedResultCode(error) !== 776) {
+      // Cleanup failures must still fail.
+      if (isStatePostgres() || isLiveStateRead() || sqliteExtendedResultCode(error) !== 776) {
         throw error;
       }
-      return withArtifactPreservingStateReads(read);
+      return withArtifactPreservingStateReads(readPrivateCopy);
     },
   );
   signal?.throwIfAborted();

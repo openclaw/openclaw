@@ -315,7 +315,7 @@ export function writeGatewayServiceRestartIntentSync(opts: {
             const owner = artifactPreservingReads.run(false, () =>
               withExistingOpenClawStateDatabaseCurrentReadOnly(
                 ({ db }) => readGatewayOwnerLeaseFromDatabase(db),
-                { env: opts.env, allowNativeRead: true },
+                { env: opts.env },
               ),
             );
             exclusion.assertCurrent();

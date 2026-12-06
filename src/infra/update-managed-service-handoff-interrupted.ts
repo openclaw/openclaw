@@ -23,12 +23,12 @@ import { readCurrentGitUpdateRecovery } from "./update-runner-git-recovery.js";
 
 /** This one-shot helper already owns the parked state; no installed snapshot worker is needed. */
 export function readManagedHandoffUpdateRun(runId: string) {
-  return withUpdateRunRead(({ db }) => readUpdateRunRecord(db, runId), { allowNativeRead: true });
+  return withUpdateRunRead(({ db }) => readUpdateRunRecord(db, runId), { current: true });
 }
 
 export function readManagedHandoffGatewayStop() {
   return withUpdateRunRead(({ db }) => findUpdateGatewayStop(readUpdateRuns(db, { limit: 100 })), {
-    allowNativeRead: true,
+    current: true,
   });
 }
 
@@ -114,7 +114,7 @@ export async function recoverInterruptedManagedUpdate(params: {
     let warning: string | undefined;
     // The original runtime settles a plugin cohort the killed updater reserved.
     // A failure leaves it for update repair; the original Gateway still restarts.
-    if (loadPluginCohortRecovery(params.runId, { allowNativeRead: true })) {
+    if (loadPluginCohortRecovery(params.runId, { current: true })) {
       const repaired = await params.finalize().catch((error: unknown) => {
         warning = `Plugin recovery remains pending (${String(error)}); run openclaw update repair before the next update.`;
         // A failed repair may still have recorded data risk for this run.
@@ -165,7 +165,7 @@ function assertRestartSafe(run: UpdateRunRecord | undefined) {
   let history: UpdateRunRecord[] | undefined;
   try {
     history = withUpdateRunRead(({ db }) => readUpdateRuns(db, { limit: 100 }), {
-      allowNativeRead: true,
+      current: true,
     });
   } catch {
     history = undefined;

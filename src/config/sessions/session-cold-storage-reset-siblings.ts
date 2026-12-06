@@ -132,9 +132,14 @@ export function findSiblingColdFiles(
         continue;
       }
       using anchor = openSqliteReadOnlyDatabase(sibling, { readOnly: true });
-      const engine = readEngineAnchorIdentity(anchor, sibling);
+      const engine = runSqliteReadSnapshotSync(anchor, () => {
+        const observed = readEngineAnchorIdentity(anchor, sibling);
+        if (observed.engine === "sqlite") {
+          collect(anchor);
+        }
+        return observed;
+      });
       if (engine.engine === "sqlite") {
-        runSqliteReadSnapshotSync(anchor, () => collect(anchor));
         continue;
       }
       const input = getDatabaseEngineSelection()?.postgres;

@@ -28,34 +28,17 @@ credential, and workspace inspections. Stop the Gateway and run
 when you intend to repair state. Hosted diagnosis has a two-minute deadline;
 cancellation or timeout stops its process tree and reports the interruption to the caller.
 
-Standalone lint reports reuse a private shared-state snapshot and its reader for ordinary reads within the report,
-preserving the live database and its WAL files. `--only` reports prepare that shared
-snapshot on the first shared-state read.
-Read-only agent database inspections, including cron inference-account checks
-across jobs sharing an agent, also reuse their captured image until the
-report's readers close. Each new report reads fresh snapshots. Checks that need writable inspection state
-or independent database verification retain their own copies.
+Read-only reports inspect live shared-state and agent SQLite files read-only in
+place with a busy timeout. They do not write the database; a reader slot in
+SQLite's `-shm` file is the only side effect. Checks that initialize plugin runtime
+state still use a private copy so they can write safely.
 
-Snapshot preparation runs asynchronously so cancellation can stop its child and
-remove unfinished copies. Private inspection still needs space for the database,
-WAL, and rollback journal; Doctor checks available space before copying and reports
-the required and available bytes when the cache is too small. This reservation is
-conservative even on filesystems that support copy-on-write clones. Move the cache
-to a larger writable filesystem or free space before retrying.
+An older shared-state schema produces a "migration pending" finding with
+`openclaw doctor --fix` guidance; inspection does not upgrade it. Ordinary Doctor
+and explicit repair retain their migration behavior.
 
-Read-only reports preserve existing SQLite database, WAL, and shared-memory files,
-including their modification times. An older shared-state schema produces a
-"migration pending" finding with `openclaw doctor --fix` guidance; inspection does
-not upgrade it. Ordinary Doctor and explicit repair retain their migration behavior.
-
-Doctor retires private database readers and writers before removing inspection
-snapshots, including their cached database admissions so status cannot report a
-removed inspection image. A cleanup failure preserves completed findings and check counts;
-updater runs report failed temporary-file removal as a warning. If database
-retirement fails, Doctor reports the error and leaves the private snapshot in place.
-
-Plugin source captures use the original profile's temporary storage, outside these
-database snapshots. Their plugin-cache owner retains them until plugin inspection
+Plugin source captures use the original profile's temporary storage.
+Their plugin-cache owner retains them until plugin inspection
 finishes, so later channel setup checks can reuse admitted native files safely.
 Read-only database checks also keep plugin captures outside the profile's state directory.
 

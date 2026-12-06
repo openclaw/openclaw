@@ -1,8 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { readGatewayOwnerLeaseFromDatabase } from "../infra/gateway-owner-lease.read.js";
-import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
+import { isSqliteLockError } from "../infra/sqlite-error-diagnostics.js";
 import { assertSqliteIntegrity } from "../infra/sqlite-integrity.js";
-import { SqliteSnapshotCleanupError } from "../infra/sqlite-lifecycle-errors.js";
 import { withSqlitePostCommitPublications } from "../infra/sqlite-post-commit.js";
 import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker-context.js";
 import {
@@ -12,10 +11,12 @@ import {
   type SqliteTableContractReader,
 } from "../infra/sqlite-schema-contract.js";
 import { throwSqliteSchemaMismatches } from "../infra/sqlite-schema-issues.js";
-import { prepareSqliteReadOnlyLocation } from "../infra/sqlite-snapshot-source.js";
-import { runSqliteDeferredTransactionSync } from "../infra/sqlite-transaction.js";
+import { openSqliteReadOnlyDatabase } from "../infra/sqlite-snapshot-source.js";
+import {
+  runSqliteDeferredTransactionSync,
+  runSqliteReadSnapshotSync,
+} from "../infra/sqlite-transaction.js";
 import { hasLegacyCronRunLogs } from "../infra/state-legacy-cron-presence.js";
-import { hasUpdateDoctorMigrationCapture } from "../infra/update-doctor-migration-context.js";
 import { readAgentDatabaseLeaseProvenance } from "./openclaw-agent-db-lease-provenance.js";
 import {
   getStateRuntimeSchemaAdmission,
@@ -39,68 +40,47 @@ import {
 } from "./openclaw-state-schema-compatibility.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
 
-/** Doctor must yield while preserving the captured source's WAL artifacts. */
+/** Inspect the current schema without migrating or repairing the source. */
 export async function needsOpenClawStateDatabaseSchemaRepair(
   pathname: string,
   scope: "automatic" | "doctor" = "automatic",
   integrityCheck: "quick" | "full" = "quick",
 ): Promise<boolean> {
-  if (!hasUpdateDoctorMigrationCapture()) {
-    return inspectStateSchemaRepair(pathname, pathname, scope, integrityCheck);
-  }
-  const signal = resolveSqliteInspectionSignal();
-  let prepared: Awaited<ReturnType<typeof prepareSqliteReadOnlyLocation>>;
-  try {
-    prepared = await prepareSqliteReadOnlyLocation(pathname, {
-      preserveSourceArtifacts: true,
-      signal,
-      reuse: true,
-    });
-  } catch (error) {
-    if (error instanceof SqliteSnapshotCleanupError) {
-      throw error;
-    }
-    signal?.throwIfAborted();
-    return true;
-  }
-  try {
-    signal?.throwIfAborted();
-    return inspectStateSchemaRepair(pathname, prepared.location, scope, integrityCheck);
-  } finally {
-    await prepared.cleanupAsync();
-  }
+  resolveSqliteInspectionSignal()?.throwIfAborted();
+  return inspectStateSchemaRepair(pathname, scope, integrityCheck);
 }
 
 function inspectStateSchemaRepair(
   pathname: string,
-  location: string,
   scope: "automatic" | "doctor",
   integrityCheck: "quick" | "full",
 ): boolean {
-  let database: DatabaseSync | undefined;
   try {
-    database = openNodeSqliteDatabase(location, { readOnly: true });
-    if (scope === "automatic" && getStateRuntimeSchemaAdmission(database)?.startupReady) {
-      return false;
-    }
-    admitStateSchemaFacts(database, pathname);
-    assertSupportedStateSchemaVersion(database, pathname);
-    const needsRepair =
-      readStateSchemaContentVersion(database) < OPENCLAW_STATE_SCHEMA_VERSION ||
-      hasLegacyCronRunLogs(database) ||
-      (scope === "doctor" && hasHistoricalImageReserveSnapshots(database));
-    if (!needsRepair) {
-      assertCurrentStateRuntimeSchema(database, pathname);
-      if (scope === "doctor") {
-        assertSqliteIntegrity(database, pathname, { check: integrityCheck });
+    using database = openSqliteReadOnlyDatabase(pathname);
+    return runSqliteReadSnapshotSync(database, () => {
+      if (scope === "automatic" && getStateRuntimeSchemaAdmission(database)?.startupReady) {
+        return false;
       }
+      admitStateSchemaFacts(database, pathname);
+      assertSupportedStateSchemaVersion(database, pathname);
+      const needsRepair =
+        readStateSchemaContentVersion(database) < OPENCLAW_STATE_SCHEMA_VERSION ||
+        hasLegacyCronRunLogs(database) ||
+        (scope === "doctor" && hasHistoricalImageReserveSnapshots(database));
+      if (!needsRepair) {
+        assertCurrentStateRuntimeSchema(database, pathname);
+        if (scope === "doctor") {
+          assertSqliteIntegrity(database, pathname, { check: integrityCheck });
+        }
+      }
+      return needsRepair;
+    });
+  } catch (error) {
+    if (isSqliteLockError(error)) {
+      throw error;
     }
-    return needsRepair;
-  } catch {
     // Preserve the repair path's existing diagnostics for unreadable or noncanonical databases.
     return true;
-  } finally {
-    database?.close();
   }
 }
 

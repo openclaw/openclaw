@@ -62,7 +62,6 @@ const inspect = (fixture: Fixture) =>
     ...fixture,
     ...contextFor(fixture),
     additionalPaths: [],
-    preserveSourceArtifacts: true,
   });
 const admit = (fixture: Fixture, versions = schemaVersions) =>
   preserveArtifacts(() => checkSchemas(versions, [contextFor(fixture)]));

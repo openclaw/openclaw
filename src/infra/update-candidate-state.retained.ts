@@ -1,12 +1,11 @@
 import type { OpenClawConfigWithLegacyRoster } from "../config/legacy.roster.js";
 import { resolveConfiguredAgentDatabaseTargets } from "../config/sessions/targets.js";
 import { createAgentDatabaseDeletionClassifier } from "../state/agent-deletion-discovery.js";
-import { readRetainedAgentDeletionsFromDatabase } from "../state/agent-deletion-journal.read.js";
-import type { EngineConnection } from "./sql-connection.js";
+import type { AgentDeletionJournalDisposition } from "../state/agent-deletion-journal.types.js";
 
-/** Classify held stores from the same private shared-state generation as the schema inventory. */
+/** Classify held stores against deletion rows captured with the schema inventory. */
 export function readUpdateHeldAgentPaths(
-  db: EngineConnection,
+  retainedDeletions: AgentDeletionJournalDisposition,
   shared: string,
   files: Iterable<{ spellings: string[] }>,
   registered: { agentId: string | null; source: string }[],
@@ -23,7 +22,7 @@ export function readUpdateHeldAgentPaths(
       registeredDatabases: registeredAgentDatabases,
     }),
     registeredAgentDatabases,
-    retainedDeletions: readRetainedAgentDeletionsFromDatabase(db, shared),
+    retainedDeletions,
   });
   return [...files]
     .flatMap((entry) => entry.spellings)

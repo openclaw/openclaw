@@ -95,7 +95,7 @@ export function initializeFreshDaemonRuntimePinMigration(env: NodeJS.ProcessEnv)
           .limit(1),
       );
     },
-    { env, allowNativeRead: true },
+    { env },
   );
   if (legacyPin) {
     return;
@@ -127,7 +127,7 @@ export function copyDaemonRuntimePins(env: NodeJS.ProcessEnv): void {
                 .select(["state_key", "value_json", "updated_at_ms"])
                 .where("state_key", "like", "daemon-runtime-pin:%"),
             ).rows,
-      { env, allowNativeRead: true },
+      { env },
     ) ?? [];
   withDaemonRuntimePinStore(env, true, (db) => {
     assertNoPinConflict(db, rows);

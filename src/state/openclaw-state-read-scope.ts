@@ -1,57 +1,26 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
-import { isPostgresSqlConnection } from "../infra/sql-connection.js";
 import {
   SqliteCoordinatorError,
   throwSqliteLifecycleErrors,
 } from "../infra/sqlite-lifecycle-errors.js";
-import { configureSqliteSnapshotReadCache } from "../infra/sqlite-snapshot.js";
 import type { DatabasePathIdentity } from "../infra/sqlite-worker-identity.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { StateDatabaseReadAdmissionInvalidatedError } from "./openclaw-state-db-async-lifecycle.js";
 import { registerOpenClawStateDatabaseAsyncResource } from "./openclaw-state-db-cache.js";
-import { isStatePostgres } from "./openclaw-state-db-engine.js";
-import {
-  openOpenClawStateReadOnlyLocation,
-  withOpenClawStateReadOnlyLocation,
-} from "./openclaw-state-db-read-connection.js";
+import { withOpenClawStateReadOnlyLocation } from "./openclaw-state-db-read-connection.js";
 import type {
   OpenClawStateReadOnlyDatabase,
   RetainedReadScope,
 } from "./openclaw-state-read.types.js";
 
-/** Retain the selected reader until admission drains; live reads pin one transaction per operation. */
+/** Each operation pins its own source read transaction under the retained admission. */
 export function readRetainedStateSnapshot<T>(
-  scope: RetainedReadScope & { reader?: ReturnType<typeof openOpenClawStateReadOnlyLocation> },
+  scope: RetainedReadScope,
   source: { location: string },
   operation: (database: OpenClawStateReadOnlyDatabase) => T,
 ): T {
-  const { location } = source;
-  if (isStatePostgres()) {
-    return withOpenClawStateReadOnlyLocation(operation, scope.path, location);
-  }
-  if (!scope.reader) {
-    const reader = openOpenClawStateReadOnlyLocation(scope.path, location);
-    let closed = false;
-    scope.resources.add({
-      async close() {
-        if (!closed) {
-          if (!reader.close()) {
-            throw new Error("Shared-state report reader cleanup is incomplete");
-          }
-          closed = true;
-        }
-      },
-    });
-    if (!isPostgresSqlConnection(reader.database.db)) {
-      configureSqliteSnapshotReadCache(reader.database.db);
-    }
-    scope.reader = reader;
-  }
-  return withOpenClawStateReadOnlyLocation(operation, scope.path, {
-    location,
-    connection: scope.reader,
-  });
+  return withOpenClawStateReadOnlyLocation(operation, scope.path, source.location);
 }
 
 /** Normal drainage and explicit abort retain the selected callback's context. */
@@ -92,7 +61,7 @@ export function createRetainedReadScope(
       if (!scope.active) {
         return Promise.resolve();
       }
-      // The callback owns its private copy until settlement, even if live writers close.
+      // The callback retains admission until its accepted reads settle.
       const ownedIdentity = typeof identity === "function" ? identity() : identity;
       if (ownedIdentity) {
         unregister ??= registerOpenClawStateDatabaseAsyncResource({

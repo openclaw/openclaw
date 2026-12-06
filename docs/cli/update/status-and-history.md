@@ -448,14 +448,12 @@ installation details already discovered at startup. A current package install
 therefore shows **Up to date** in Settings → Updates even when automatic updates
 are off. Missing installation details do not imply that the install is current.
 
-When a history request needs a read-only snapshot, the Gateway prepares it
-asynchronously so other requests can continue. The snapshot preserves the source
-database and its sidecar files. The Gateway's `update.status` reads its two run
-records through the already-open database when available, avoiding full-database
-copies on each poll. Ordinary status reads use a native read-only connection;
-explicit artifact-preserving inspection, including `openclaw update status`,
-retains private snapshots when required. When diagnostics are enabled, status
-requests lasting at least one second log phase
+History and status checks, including `openclaw update status`, read the live
+SQLite file read-only in place with a busy timeout. The Gateway's `update.status`
+reads its two run records through the already-open database when available.
+These checks do not write the database; a reader slot in SQLite's `-shm` file is
+the only side effect. When diagnostics are enabled, status requests lasting at
+least one second log phase
 durations for sentinel refresh, checkout refresh, install identity, reconciliation,
 history, and response.
 

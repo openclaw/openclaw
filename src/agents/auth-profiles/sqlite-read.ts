@@ -9,7 +9,6 @@ import {
 } from "../../infra/database-engine/context.js";
 import { captureSqliteAuthSchema } from "../../infra/sqlite-readonly-auth-schema.js";
 import { runSqliteReadOnlyWorker } from "../../infra/sqlite-readonly-worker.js";
-import { getArtifactPreservingSqliteRead } from "../../infra/sqlite-snapshot-source.js";
 import {
   inspectDatabasePathIdentity,
   type DatabasePathIdentity,
@@ -223,7 +222,6 @@ export async function prepareAgentAuthProfileRowsRead(options: {
     if (!identity.key.startsWith("file:")) {
       return missing;
     }
-    const inspection = getArtifactPreservingSqliteRead(databasePath);
     const rows = postgres
       ? await readAgentAuthProfileRows(
           { path: databasePath, agentId, env },
@@ -231,11 +229,11 @@ export async function prepareAgentAuthProfileRowsRead(options: {
           controller.signal,
           runMaintenanceRead,
         )
-      : await runSqliteReadOnlyWorker(inspection?.canonicalPath ?? databasePath, {
+      : await runSqliteReadOnlyWorker(databasePath, {
           mode: "auth-profile-rows",
-          source: inspection ? "snapshot" : "canonical",
-          expectedIdentity: inspection?.key ?? identity.key,
-          expectedBirthtime: inspection ? inspection.birthtime : identity.birthtime,
+          source: "canonical",
+          expectedIdentity: identity.key,
+          expectedBirthtime: identity.birthtime,
           env,
           signal: controller.signal,
         });
@@ -561,7 +559,7 @@ export async function readPersonalCatalogProfiles(
   const reply = await executeExistingOpenClawStateRead(
     { path: context.admission.databasePath, env: context.environment },
     { type: "userModelAccounts.catalog", selection: { ...selection } },
-    { context, current: true, preferIndependentWarmRead: true },
+    { context, current: true },
   );
   context.admission.assertCurrent();
   const result = reply?.catalog;

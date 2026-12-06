@@ -13,6 +13,7 @@ import {
 } from "../transcripts/store-artifacts.js";
 import type { EngineConnection } from "./sql-connection.js";
 import { openSqliteReadOnlyDatabase } from "./sqlite-snapshot-source.js";
+import { runSqliteReadSnapshotSync } from "./sqlite-transaction.js";
 import {
   hasMatchingRecordedTranscriptArtifact,
   isRecordedCanonicalTranscriptExport,
@@ -256,7 +257,7 @@ export async function readMeetingTranscriptMigrationDetectionState(params: {
   }
   const database = openSqliteReadOnlyDatabase(databasePath, { readOnly: true });
   try {
-    return read({ db: database });
+    return runSqliteReadSnapshotSync(database, () => read({ db: database }));
   } finally {
     database.close();
   }

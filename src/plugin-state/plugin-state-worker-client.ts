@@ -400,7 +400,6 @@ async function executeAdmitted<Key extends keyof PluginStateWorkerOperations>(
           context,
           signal,
           current: true,
-          preferIndependentWarmRead: true,
           mapError(error, phase) {
             operationStarted = phase === "read";
             return error;

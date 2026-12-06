@@ -5,15 +5,12 @@ import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeNullableString } from "@openclaw/normalization-core/string-coerce";
 import { resolveOpenClawCliInvocation } from "../../cli-invocation.mjs";
 import { tryReadJson } from "../infra/json-files.js";
-import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { statIfExists } from "../infra/path-existence.js";
 import { resolveExternalPackageRuntimeEntrypointUrl } from "../infra/runtime-process-url.js";
 import { resolveRuntimeArgs } from "../infra/runtime-worker-url.js";
-import {
-  resolveSqliteInspectionBudget,
-  runSqliteReadOnlyWorker,
-} from "../infra/sqlite-readonly-worker.js";
-import { prepareSqliteReadOnlyLocation } from "../infra/sqlite-snapshot-source.js";
+import { resolveSqliteInspectionBudget } from "../infra/sqlite-readonly-worker.js";
+import { openSqliteReadOnlyDatabase } from "../infra/sqlite-snapshot-source.js";
+import { runSqliteReadSnapshotSync } from "../infra/sqlite-transaction.js";
 import { prepareGitCandidateNodeRuntime } from "../infra/update-runner-git-node-preflight.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../state/openclaw-agent-db-contract.js";
@@ -118,98 +115,62 @@ export async function assertNodeRuntimeUpdateCompatible(params: {
     return;
   }
 
-  const preflightCopy = async (sourcePath: string, agentId?: string) => {
-    const copy = await prepareSqliteReadOnlyLocation(await fs.realpath(sourcePath), {
-      preserveSourceArtifacts: true,
-      signal: params.signal,
+  const preflight = async (sourcePath: string, agentId?: string) => {
+    const inspectionPath = await fs.realpath(sourcePath);
+    const { timeoutMs } = resolveSqliteInspectionBudget(
+      "node update compatibility",
+      sourcePath,
+      (await fs.stat(inspectionPath)).size,
+    );
+    const invocation = resolveOpenClawCliInvocation({
+      execArgv: resolveRuntimeArgs(),
+      entryPath: fileURLToPath(
+        resolveExternalPackageRuntimeEntrypointUrl("cliLauncher", params.packageRoot),
+      ),
+      args: [
+        "database",
+        agentId === undefined ? "preflight" : "preflight-agent",
+        inspectionPath,
+        ...(agentId === undefined ? [] : ["--agent-id", agentId]),
+        "--json",
+      ],
     });
-    let outcome:
-      | { agents: ReturnType<typeof readAgentDatabasePreflightTargets> }
-      | { error: unknown };
+    const result = await runCommandWithTimeout([invocation.command, ...invocation.args], {
+      timeoutMs,
+      signal: params.signal,
+      killProcessTree: true,
+      env,
+    });
+    let report: Record<string, unknown> | null = null;
     try {
-      const consolidated = await runSqliteReadOnlyWorker(copy.location, {
-        mode: "consolidated",
-        stagingRoot: path.dirname(copy.location),
-        signal: params.signal,
-      });
-      const { timeoutMs } = resolveSqliteInspectionBudget(
-        "node update compatibility",
-        sourcePath,
-        (await fs.stat(consolidated)).size,
+      report = asNullableRecord(JSON.parse(result.stdout));
+    } catch {
+      // Command failures may provide only stderr rather than a JSON report.
+    }
+    const expectedSchema =
+      agentId === undefined
+        ? "openclaw.state-schema-preflight.v1"
+        : "openclaw.agent-schema-preflight.v1";
+    if (result.code !== 0 || report?.schema !== expectedSchema || report.status !== "exact") {
+      const detail = normalizeNullableString(report?.reason) ?? result.stderr.trim();
+      throw new Error(
+        `Node auto-update candidate rejected the database${detail ? `: ${detail}` : "."} ${MANUAL_UPDATE_GUIDANCE}`,
       );
-      const invocation = resolveOpenClawCliInvocation({
-        execArgv: resolveRuntimeArgs(),
-        entryPath: fileURLToPath(
-          resolveExternalPackageRuntimeEntrypointUrl("cliLauncher", params.packageRoot),
-        ),
-        args: [
-          "database",
-          agentId === undefined ? "preflight" : "preflight-agent",
-          consolidated,
-          ...(agentId === undefined ? [] : ["--agent-id", agentId]),
-          "--json",
-        ],
-      });
-      const result = await runCommandWithTimeout([invocation.command, ...invocation.args], {
-        timeoutMs,
-        signal: params.signal,
-        killProcessTree: true,
-        env,
-      });
-      let report: Record<string, unknown> | null = null;
-      try {
-        report = asNullableRecord(JSON.parse(result.stdout));
-      } catch {
-        // Command failures may provide only stderr rather than a JSON report.
-      }
-      const expectedSchema =
-        agentId === undefined
-          ? "openclaw.state-schema-preflight.v1"
-          : "openclaw.agent-schema-preflight.v1";
-      if (result.code !== 0 || report?.schema !== expectedSchema || report.status !== "exact") {
-        const detail = normalizeNullableString(report?.reason) ?? result.stderr.trim();
-        throw new Error(
-          `Node auto-update candidate rejected the copied database${detail ? `: ${detail}` : "."} ${MANUAL_UPDATE_GUIDANCE}`,
-        );
-      }
-      if (agentId !== undefined) {
-        outcome = { agents: [] };
-      } else {
-        const database = openNodeSqliteDatabase(consolidated, { readOnly: true });
-        try {
-          outcome = { agents: readAgentDatabasePreflightTargets(database, statePath) };
-        } finally {
-          database.close();
-        }
-      }
-    } catch (error) {
-      outcome = { error };
     }
-    try {
-      if (!(await copy.cleanupAsync())) {
-        throw new Error(
-          `Node auto-update database snapshot cleanup failed: ${copy.cleanupRoot ?? copy.location}`,
-        );
-      }
-    } catch (error) {
-      throw "error" in outcome
-        ? new AggregateError(
-            [outcome.error, error],
-            "Node auto-update compatibility and cleanup failed",
-          )
-        : error;
+    if (agentId !== undefined) {
+      return [];
     }
-    if ("error" in outcome) {
-      throw outcome.error;
-    }
-    return outcome.agents;
+    using database = openSqliteReadOnlyDatabase(inspectionPath);
+    return runSqliteReadSnapshotSync(database, () =>
+      readAgentDatabasePreflightTargets(database, statePath),
+    );
   };
-  const agents = await preflightCopy(statePath);
+  const agents = await preflight(statePath);
   for (const agent of agents) {
     if (!(await statIfExists(agent.path))) {
       continue;
     }
-    await preflightCopy(agent.path, agent.agentId);
+    await preflight(agent.path, agent.agentId);
   }
   params.signal?.throwIfAborted();
 }

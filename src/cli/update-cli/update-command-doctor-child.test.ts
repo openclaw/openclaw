@@ -26,7 +26,7 @@ import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db.j
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { createUpdateProgress } from "./progress.js";
 import { runUpdateDoctorProcess } from "./update-command-doctor-child.js";
-import { withUpdateStateReleasedAcrossRestart } from "./update-command-state-handoff.js";
+import { withUpdateStateReleased } from "./update-command-state-handoff.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterAll);
 afterAll(() => closeOpenClawStateDatabaseAsync());
@@ -55,6 +55,20 @@ it.each([0, 23])("readmits the baseEnv database after Doctor exits with %s", asy
     },
   );
   expect(result.code, result.stderr).toBe(exitCode);
+  expect(() => getUpdateRun(run.runId, { env })).toThrow(/newer schema version/);
+});
+
+it("refuses a schema published during a handoff after an earlier ledger read", async () => {
+  const root = dirs.make("handoff-warm-reader-");
+  const env = { HOME: root, OPENCLAW_STATE_DIR: path.join(root, "state-dir") };
+  const run = createUpdateRun({ trigger: "cli" }, { env });
+  // A warm read retains a connection and its admission facts from before the stamp.
+  expect(getUpdateRun(run.runId, { env })?.runId).toBe(run.runId);
+  await withUpdateStateReleased({ runId: run.runId, env }, async () => {
+    const db = new DatabaseSync(resolveOpenClawStateSqlitePath(env));
+    db.exec(`PRAGMA user_version=${OPENCLAW_STATE_SCHEMA_VERSION + 1}`);
+    db.close();
+  });
   expect(() => getUpdateRun(run.runId, { env })).toThrow(/newer schema version/);
 });
 
@@ -153,7 +167,7 @@ function readRun(file: string, runId: string) {
 it("releases readers for in-place boot migration and records the remaining update steps", async () => {
   const { runId, env, options, live } = await startUpdate();
   await recordUpdateRunPhaseAsync(runId, "verifying", {}, options);
-  await withUpdateStateReleasedAcrossRestart({ runId, env }, async () => {
+  await withUpdateStateReleased({ runId, env }, async () => {
     await migrateInSuccessor(live);
     // Readiness receipts use one-shot ledger writes after migration releases custody.
     recordUpdateRunStep(runId, { step: "gateway verification", status: "completed" }, options);
@@ -185,7 +199,7 @@ it("readmits state after an in-place migration when the restart fails", async ()
   await recordUpdateRunPhaseAsync(runId, "verifying", {}, options);
 
   await expect(
-    withUpdateStateReleasedAcrossRestart({ runId, env }, async () => {
+    withUpdateStateReleased({ runId, env }, async () => {
       await migrateInSuccessor(live);
       throw failure;
     }),

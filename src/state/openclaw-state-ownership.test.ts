@@ -219,43 +219,6 @@ describe("external shared-state ownership", () => {
   });
 
   it.each([
-    { mode: "unmarked", external: false, recoverOrphanedSidecars: undefined },
-    { mode: "external preview", external: true, recoverOrphanedSidecars: false },
-  ])("cleans an adopted snapshot when $mode ownership admission stops", async (scenario) => {
-    const env = createEnv(scenario.external);
-    const databasePath = openOpenClawStateDatabase({ env }).path;
-    closeOpenClawStateDatabaseForTest();
-    const before = snapshotSqliteFamily(databasePath);
-    const controller = new AbortController();
-    const reason = new Error("ownership admission stopped after snapshot");
-    const prepare = sqliteReadonlyLocation.prepareSqliteReadOnlyLocation;
-    let prepared: Awaited<ReturnType<typeof prepare>> | undefined;
-    const snapshot = vi
-      .spyOn(sqliteReadonlyLocation, "prepareSqliteReadOnlyLocation")
-      .mockImplementationOnce(async (pathname, options) => {
-        prepared = await prepare(pathname, options);
-        controller.abort(reason);
-        return prepared;
-      });
-    try {
-      const options = {
-        databasePath,
-        env,
-        recoverOrphanedSidecars: scenario.recoverOrphanedSidecars,
-        openStateSchemaReadAdmission: () => () => {},
-        signal: controller.signal,
-      };
-      await expect(assertOpenClawStateWriteAllowedAtPath(options)).rejects.toBe(reason);
-      expect(prepared).toBeDefined();
-      expect(fs.existsSync(path.dirname(prepared!.location))).toBe(false);
-      assert.deepStrictEqual(snapshotSqliteFamily(databasePath), before);
-    } finally {
-      snapshot.mockRestore();
-      prepared?.cleanup();
-    }
-  });
-
-  it.each([
     { external: false, live: false },
     { external: true, live: false },
     { external: false, live: true },
@@ -417,7 +380,7 @@ describe("external shared-state ownership", () => {
     }
   });
 
-  it("rejects unmarked WAL ownership without modifying the SQLite family", async () => {
+  it("rejects unmarked WAL ownership without changing committed database rows", async () => {
     const env = createEnv(true);
     const databasePath = openOpenClawStateDatabase({ env }).path;
     closeOpenClawStateDatabaseForTest();
@@ -445,17 +408,17 @@ describe("external shared-state ownership", () => {
     }
 
     expect(fs.existsSync(`${copyPath}-shm`)).toBe(false);
-    const before = snapshotSqliteFamily(copyPath);
+    const before = fs.readFileSync(copyPath);
     await expect(
       assertOpenClawStateWriteAllowedAtPath({
         databasePath: copyPath,
         env: withoutExternalMarker(env),
       }),
     ).rejects.toThrow(OpenClawStateOwnershipError);
-    assert.deepStrictEqual(snapshotSqliteFamily(copyPath), before);
+    assert.deepStrictEqual(fs.readFileSync(copyPath), before);
   });
 
-  it("keeps its snapshot stable when a WAL appears after capture", () => {
+  it("reads WAL ownership committed before the first row read", () => {
     const env = createEnv(true);
     const databasePath = openOpenClawStateDatabase({ env }).path;
     closeOpenClawStateDatabaseForTest();
@@ -465,32 +428,39 @@ describe("external shared-state ownership", () => {
       managerId: "transition-manager",
       claimedAt: 2,
     } as const;
-    const { DatabaseSync } = requireNodeSqlite();
-    const prepare = sqliteReadonlyLocation.prepareSqliteReadOnlyLocationSync;
-    let writer: InstanceType<typeof DatabaseSync> | undefined;
+    const { DatabaseSync, StatementSync } = requireNodeSqlite();
+    using writer = new DatabaseSync(databasePath);
+    writer.exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0");
+    const originalGet = Object.getOwnPropertyDescriptor(StatementSync.prototype, "get")?.value as
+      | ((
+          this: import("node:sqlite").StatementSync,
+          ...params: unknown[]
+        ) => Record<string, import("node:sqlite").SQLOutputValue> | undefined)
+      | undefined;
+    if (!originalGet) {
+      throw new Error("StatementSync.get descriptor is unavailable");
+    }
     let injected = false;
-    const snapshot = vi
-      .spyOn(sqliteReadonlyLocation, "prepareSqliteReadOnlyLocationSync")
-      .mockImplementationOnce((pathname) => {
-        const prepared = prepare(pathname);
-        writer = new DatabaseSync(databasePath);
-        writer.exec("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;");
+    const get = vi.spyOn(StatementSync.prototype, "get").mockImplementation(function (
+      this: import("node:sqlite").StatementSync,
+      ...params: unknown[]
+    ) {
+      if (!injected && params[0] === STATE_SUPERVISION_KEY) {
+        injected = true;
         writer
           .prepare(
             "INSERT INTO config_machine_state (state_key, value_json, updated_at_ms) VALUES (?, ?, ?)",
           )
           .run(STATE_SUPERVISION_KEY, JSON.stringify(ownership), ownership.claimedAt);
-        injected = true;
-        return prepared;
-      });
-
+      }
+      return originalGet.apply(this, params);
+    });
     try {
-      expect(inspectOpenClawStateOwnershipAtPath(databasePath)).toBeNull();
+      expect(inspectOpenClawStateOwnershipAtPath(databasePath)).toEqual(ownership);
       expect(injected).toBe(true);
       expect(inspectOpenClawStateOwnershipAtPath(databasePath)).toEqual(ownership);
     } finally {
-      snapshot.mockRestore();
-      writer?.close();
+      get.mockRestore();
     }
   });
 
@@ -596,7 +566,7 @@ describe("external shared-state ownership", () => {
     }
   });
 
-  it("inspects consolidated ownership without modifying its SQLite family or state tree", () => {
+  it("inspects consolidated ownership without changing the main file or state tree", () => {
     const fixture = claimFixture();
     const stateDir = fixture.externalEnv.OPENCLAW_STATE_DIR;
     if (!stateDir) {
@@ -604,7 +574,7 @@ describe("external shared-state ownership", () => {
     }
     fs.rmSync(path.join(stateDir, "tmp"), { force: true, recursive: true });
     expect(fs.readdirSync(stateDir).toSorted()).toEqual(["client", "state"]);
-    const before = snapshotSqliteFamily(fixture.databasePath);
+    const before = fs.readFileSync(fixture.databasePath);
 
     if (process.platform !== "win32") {
       fs.chmodSync(stateDir, 0o500);
@@ -617,7 +587,7 @@ describe("external shared-state ownership", () => {
       }
     }
 
-    assert.deepStrictEqual(snapshotSqliteFamily(fixture.databasePath), before);
+    assert.deepStrictEqual(fs.readFileSync(fixture.databasePath), before);
     expect(fs.readdirSync(stateDir).toSorted()).toEqual(["client", "state"]);
   });
 
@@ -734,7 +704,7 @@ describe("external shared-state ownership", () => {
       } finally {
         exec.mockRestore();
       }
-      expect(immediateTransactionCount).toBe(1);
+      expect(immediateTransactionCount).toBeGreaterThan(0);
 
       using verify = new DatabaseSync(databasePath, { readOnly: true });
       verify.enableDefensive?.(false);
@@ -931,16 +901,27 @@ describe("external shared-state ownership", () => {
       withArtifactPreservingStateReads(() => readConfigHealthStateFromStore(healthDeps)),
     ).toEqual({ entries: {} });
     const afterRead = snapshotSqliteFamily(fixture.databasePath);
-    expect(afterRead.entries).toEqual(before.entries);
-    assert.deepStrictEqual(afterRead, before);
     expect(() =>
       patchConfigHealthEntryToStore(healthDeps, "/tmp/openclaw.json", {
         lastObservedSuspiciousSignature: "test",
       }),
     ).toThrow(OpenClawStateOwnershipError);
     const afterWrite = snapshotSqliteFamily(fixture.databasePath);
-    expect(afterWrite.entries).toEqual(before.entries);
-    assert.deepStrictEqual(afterWrite, before);
+    const databaseName = path.basename(fixture.databasePath);
+    for (const after of [afterRead, afterWrite]) {
+      expect(
+        after.entries.filter(
+          (entry) =>
+            !before.entries.includes(entry) &&
+            entry !== `${databaseName}-wal` &&
+            entry !== `${databaseName}-shm`,
+        ),
+      ).toEqual([]);
+      expect(after.files[`${databaseName}-wal`]?.size ?? 0n).toBe(0n);
+      for (const entry of before.entries) {
+        assert.deepStrictEqual(after.files[entry], before.files[entry]);
+      }
+    }
   });
 
   it("allows read-only access without the external marker", async () => {

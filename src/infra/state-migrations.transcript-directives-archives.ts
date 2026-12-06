@@ -23,11 +23,9 @@ import {
   formatMigrationWarningSummary,
   MIGRATION_WARNING_EXAMPLE_LIMIT,
 } from "./migration-warning-summary.js";
-import { openNodeSqliteDatabase } from "./node-sqlite.js";
 import type { EngineConnection } from "./sql-connection.js";
-import { withPreparedSqliteSnapshot } from "./sqlite-readonly-location-cleanup.js";
 import { resolveSqliteInspectionSignal } from "./sqlite-readonly-worker-context.js";
-import { prepareSqliteReadOnlyLocation } from "./sqlite-snapshot-source.js";
+import { openSqliteReadOnlyDatabase } from "./sqlite-snapshot-source.js";
 import { runSqliteImmediateTransactionSync } from "./sqlite-transaction.js";
 import type { PreparedAgentDatabaseMigrationDiscovery } from "./state-migrations.media-persistence-targets.js";
 import { transformMediaArchiveContent } from "./state-migrations.media-persistence-transform.js";
@@ -615,19 +613,17 @@ export async function prepareCanonicalTranscriptArchiveMigrations(
       }
       continue;
     }
-    const snapshot = await prepareSqliteReadOnlyLocation(target.realPath, {
-      preserveSourceArtifacts: true,
-      allowLiveOwner: true,
-    });
-    await withPreparedSqliteSnapshot(snapshot, async (location) => {
-      const database = openNodeSqliteDatabase(location, { readOnly: true });
+    using database = openSqliteReadOnlyDatabase(target.realPath);
+    database.exec("BEGIN");
+    try {
+      await verify(database);
+    } finally {
       try {
-        await verify(database);
+        database.exec("ROLLBACK");
       } finally {
         clearNodeSqliteKyselyCacheForDatabase(database);
-        database.close();
       }
-    });
+    }
   }
 }
 

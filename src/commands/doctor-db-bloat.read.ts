@@ -3,7 +3,7 @@ import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import type { SqlConnection } from "../infra/sql-connection.js";
 import { SqliteSnapshotCleanupError } from "../infra/sqlite-lifecycle-errors.js";
 import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker-context.js";
-import { prepareSqliteReadOnlyLocation } from "../infra/sqlite-snapshot-source.js";
+import { runSqliteReadSnapshotSync } from "../infra/sqlite-transaction.js";
 import { readRegisteredAgentDatabases } from "../state/openclaw-agent-db-registry-listing.js";
 import { openOpenClawStateReadConnection } from "../state/openclaw-state-db-read-connection.js";
 import {
@@ -132,12 +132,11 @@ async function readSqliteBloatStats(
     return null;
   }
   // Both warnings require this captured main-file size, even when WAL adds pages.
-  // Smaller files cannot produce a finding, so avoid preparing their private copy.
+  // Smaller files cannot produce a finding.
   if (fileBytes < BLOAT_MIN_FILE_BYTES) {
     return null;
   }
-  // Reporting-size files are exactly where the snapshot copy is most expensive;
-  // a validated header read answers this check without one.
+  // A validated header read avoids opening the database when the WAL is empty.
   const headerStats = await readSqliteBloatStatsFromHeader(pathname, fileBytes);
   if (headerStats) {
     return headerStats;
@@ -145,23 +144,19 @@ async function readSqliteBloatStats(
   let stats: SqliteBloatStats | null = null;
   let failure: { error: unknown } | undefined;
   let connection: ReturnType<typeof openOpenClawStateReadConnection> | undefined;
-  let snapshot: Awaited<ReturnType<typeof prepareSqliteReadOnlyLocation>> | undefined;
   try {
-    // Inspect private bytes: even a read-only SQLite open can create source sidecars.
-    snapshot = await prepareSqliteReadOnlyLocation(pathname, {
-      preserveSourceArtifacts: true,
-      signal,
-    });
-    connection = openOpenClawStateReadConnection(pathname, snapshot.location);
+    connection = openOpenClawStateReadConnection(pathname, pathname);
     const db = connection.database.db;
-    const pageSize = readPragmaNumber(db, "page_size") ?? 4096;
-    const freelistCount = readPragmaNumber(db, "freelist_count") ?? 0;
-    const autoVacuum = readPragmaNumber(db, "auto_vacuum") ?? 0;
-    stats = {
-      fileBytes,
-      freeBytes: freelistCount * pageSize,
-      incrementalAutoVacuum: autoVacuum === 2,
-    };
+    stats = runSqliteReadSnapshotSync(db, () => {
+      const pageSize = readPragmaNumber(db, "page_size") ?? 4096;
+      const freelistCount = readPragmaNumber(db, "freelist_count") ?? 0;
+      const autoVacuum = readPragmaNumber(db, "auto_vacuum") ?? 0;
+      return {
+        fileBytes,
+        freeBytes: freelistCount * pageSize,
+        incrementalAutoVacuum: autoVacuum === 2,
+      };
+    });
   } catch (error) {
     if (error instanceof SqliteSnapshotCleanupError || signal?.aborted) {
       failure = { error: error instanceof SqliteSnapshotCleanupError ? error : signal?.reason };
@@ -171,9 +166,6 @@ async function readSqliteBloatStats(
   const closed = connection?.close() ?? true;
   if (!closed) {
     throw new SqliteSnapshotCleanupError("Doctor database size reader cleanup failed.");
-  }
-  if (snapshot && !(await snapshot.cleanupAsync())) {
-    throw new SqliteSnapshotCleanupError("Doctor database size snapshot cleanup failed.");
   }
   if (failure) {
     throw failure.error;

@@ -763,10 +763,10 @@ checks. Native maintenance and private shadow stores keep their existing owners.
 
 Doctor migrations can use `withSqliteReadOnlyInspection(path, inspect)` from
 `openclaw/plugin-sdk/sqlite-runtime`. The synchronous callback borrows a read-only
-connection in one transaction snapshot. For a shared-state path already admitted
-by Doctor after backup, the maintenance scope owns the reader. Other sources use
-an artifact-preserving private copy with the existing unstable-source refusal.
-The helper owns cleanup; callbacks must not retain or close the connection.
+connection to the live file in place, with a busy timeout and one read transaction.
+For a shared-state path already admitted by Doctor after backup, the maintenance
+scope owns the reader. The helper owns cleanup; callbacks must not retain or close
+the connection.
 
 Optional metadata checks can use `isSqliteSnapshotCapacityError(error)` from the
 same facade to report an unavailable inspection when disposable snapshot storage

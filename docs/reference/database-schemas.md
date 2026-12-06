@@ -45,11 +45,10 @@ CLI, Doctor, cron, and plugin child processes must route mutations through the
 Gateway or acquire exclusive ownership while it is stopped. First admission,
 migration, repair, and final live-authority checks retain their existing owners.
 
-Admitted updater mutation guards read current recovery rows directly rather than
-starting a synchronous snapshot subprocess for every effect. Explicit
-artifact-preserving inspection still uses private snapshots. Initial recovery
-admission, finalization checks, executor authority, and refusal of newly committed
-recovery remain unchanged; no recovery decision is cached across an await.
+Updater mutation guards read current recovery rows from the live SQLite file
+read-only in place with a busy timeout. Initial recovery admission, finalization
+checks, executor authority, and refusal of newly committed recovery remain
+unchanged; no recovery decision is cached across an await.
 
 Before Doctor's pre-repair capture admits live SQLite reads, maintenance reuses
 the source content revision while the database, WAL, and journal file identities,
@@ -73,23 +72,21 @@ Restart loads persisted tombstones again. Destructive cleanup retains its curren
 journal-authority checks; schema, retention, and update behavior are unchanged.
 
 Once Gateway startup holds exclusive state ownership, it inspects the previous
-Gateway lease directly in a read-only worker instead of copying the shared
-database. Fresh or unverifiable owners still prevent startup; Doctor's schema
-repair admission keeps its private snapshot on SQLite. PostgreSQL maintenance
-inspects the lease through an admitted state reader without a file snapshot.
-Synchronous CLI startup diagnostics also read the current lease directly when
-the exact SQLite database has a verified live owner. This bounded read does not
-copy the database. Ordinary artifact-preserving shared-state inspection also
-reads directly and read-only when that database has a verified live owner;
-offline inspection retains private copies to avoid creating or changing sidecars.
+Gateway lease directly in a read-only worker. Fresh or unverifiable owners still
+prevent startup. PostgreSQL maintenance inspects the lease through an admitted
+state reader without a file snapshot.
+
+CLI startup diagnostics, Doctor schema and ownership checks, update validation,
+candidate preflight, and status read live SQLite files read-only in place with a
+busy timeout, whether or not a Gateway is running. These checks do not write the
+database; a reader slot in SQLite's `-shm` file is the only side effect.
 After Doctor's backup boundary admits native maintenance reads, its checks reuse
-that held custody and read shared state directly, including legacy-state discovery
-and transcript inspection. Pre-admission inspection and recovery retain private copies.
+that held custody, including legacy-state discovery and transcript inspection.
+Backups, migration rehearsal copies, and hot rollback-journal recovery retain
+their separate copy requirements.
 Admitted in-process readers reuse the owner's published path custody without
 filesystem identity polling. Owner loss, release, and maintenance clear that fact;
 CLI and worker readers without local custody still verify the persisted owner.
-Outside admitted maintenance, explicit frozen inspection scopes, including `openclaw update status`, and Doctor's
-schema repair admission still use private snapshots.
 
 Borrowed worker transactions obtain their initial host grant before `BEGIN
 IMMEDIATE`; writes with domain or publication facts still revalidate those facts

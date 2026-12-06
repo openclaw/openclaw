@@ -477,7 +477,6 @@ export async function createUpdateDatabaseBackupInProcess(
         const current = await inventoryFor(
           await discoverUpdateStateSchemaInspectionInProcess({
             ...input,
-            preserveSourceArtifacts,
             sharedDatabaseImage: input.stopped
               ? databases.find(
                   (database) =>
@@ -652,7 +651,6 @@ export async function createUpdateDatabaseBackup({
           ? await discoverUpdateStateSchemaInspectionInProcess({
               ...workerInput,
               stagingRoot: directory,
-              preserveSourceArtifacts: true,
             })
           : parseUpdateStateInspectionWorker(
               await runUpdateStateInspectionWorker({

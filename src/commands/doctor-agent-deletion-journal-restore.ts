@@ -5,9 +5,9 @@ import { createConfigIO } from "../config/io.js";
 import { resolveConfiguredAgentDatabaseTargets } from "../config/sessions/targets.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { executeSqliteQueryTakeFirstSync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
-import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker-context.js";
-import { prepareSqliteReadOnlyLocation } from "../infra/sqlite-snapshot-source.js";
+import { openSqliteReadOnlyDatabase } from "../infra/sqlite-snapshot-source.js";
+import { runSqliteReadSnapshotSync } from "../infra/sqlite-transaction.js";
 import { readSqliteUserVersion } from "../infra/sqlite-user-version.js";
 import { resolveAgentDeletionRecoveryHolds } from "../state/agent-deletion-journal-recovery.js";
 import {
@@ -49,19 +49,8 @@ function readVerifiedOwner(database: DatabaseSync, agentId: string) {
 }
 
 async function inspectOwner(pathname: string, agentId: string) {
-  const snapshot = await prepareSqliteReadOnlyLocation(pathname, { preserveSourceArtifacts: true });
-  let producer: ReturnType<typeof readVerifiedOwner>;
-  let cleanedUp: boolean;
-  try {
-    using database = openNodeSqliteDatabase(snapshot.location, { readOnly: true });
-    producer = readVerifiedOwner(database, agentId);
-  } finally {
-    cleanedUp = await snapshot.cleanupAsync();
-  }
-  if (!cleanedUp) {
-    throw new Error(`Could not release agent recovery inspection snapshot: ${snapshot.location}`);
-  }
-  return producer;
+  using database = openSqliteReadOnlyDatabase(pathname);
+  return runSqliteReadSnapshotSync(database, () => readVerifiedOwner(database, agentId));
 }
 
 /** Restore configured, verified stores after journal loss; quarantine still needs explicit consent. */
@@ -106,7 +95,6 @@ export async function restoreDoctorMissingJournalStores(params: {
       ? matches(current)
       : withExistingOpenClawStateDatabaseCurrentReadOnly(matches, {
           env: params.env,
-          allowNativeRead: true,
         }) === true;
   };
   const signal = resolveSqliteInspectionSignal();
@@ -254,7 +242,7 @@ export async function restoreDoctorMissingJournalStores(params: {
           readAgentDeletionRecoveryHolds(database).some(
             (entry) => entry.agentId === target.agentId && samePath(entry.path, target.path),
           ),
-        { env: params.env, allowNativeRead: true },
+        { env: params.env },
       );
       if (stillHeld !== false) {
         throw new Error(`Agent ${agentId} restoration left ${target.path} held.`);

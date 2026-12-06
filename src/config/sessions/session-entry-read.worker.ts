@@ -57,7 +57,6 @@ import { readSessionColdMetadataInDatabase } from "./session-cold-storage-invent
 import { prepareSessionColdSourceGuard } from "./session-cold-storage-source-guard.worker.js";
 import { readSessionCreationReceipt } from "./session-creation-receipts.js";
 import { createSessionEntryReadScope } from "./session-entry-cohort.worker.js";
-import { prepareSessionEntryInspectionSnapshot } from "./session-entry-inspection-snapshot.worker.js";
 import { captureSessionEntryReadSource } from "./session-entry-read-source.js";
 import type {
   SessionExactEntriesWorkerInput,
@@ -123,7 +122,7 @@ function selectsChildEntries(
   return request.selection?.kind === "children";
 }
 
-/** Private source preparation belongs to the async worker dispatch, before native row reads. */
+/** Inspection reads the admitted source without acquiring write authority. */
 export async function readExactSessionEntriesWithLifecycleAsync(
   request: SessionExactEntriesWorkerInput,
   signal: AbortSignal,
@@ -134,7 +133,6 @@ export async function readExactSessionEntriesWithLifecycleAsync(
       preserveSourceArtifacts: _,
       expectedIdentity: admittedIdentity,
       inspectionSourcePath,
-      inspectionSnapshot,
       ...selection
     } = request;
     // Cold sources are identified here, without opening or initializing the original database.
@@ -170,54 +168,35 @@ export async function readExactSessionEntriesWithLifecycleAsync(
       }
     };
     assertOriginal();
-    const snapshot = await prepareSessionEntryInspectionSnapshot(request, signal, expectedIdentity);
-    let result: SessionExactEntriesWorkerResult;
-    let cleaned: boolean;
-    try {
-      signal.throwIfAborted();
-      assertOriginal();
-      snapshot.assertCurrent?.();
-      const read = withArtifactPreservingStateReads(() =>
-        withFreshOpenClawAgentDatabaseReadOnly(
-          (database) => {
+    const read = withArtifactPreservingStateReads(() =>
+      withFreshOpenClawAgentDatabaseReadOnly(
+        (database) =>
+          runSqliteReadSnapshotSync(database.db, () => {
             assertCanonicalSqliteSessionKeysCurrent(database);
             return readExactSessionEntriesWithLifecycle(
-              {
-                ...selection,
-                database: { agentId: database.agentId, path: database.path },
-                expectedIdentity: inspectionSnapshot ?? readDatabasePathIdentitySync(database.path),
-              },
+              { ...selection, expectedIdentity },
               database,
             );
-          },
-          { ...request.database, path: snapshot.location, env: request.env },
-        ),
-      );
-      assertOriginal();
-      if (!read.found) {
-        if (read.reason === "database-missing") {
-          throw new Error("Session entry read lost its captured physical owner");
-        }
-        throw new SessionMetadataUnavailableError(read.reason);
+          }),
+        { ...request.database, env: request.env },
+      ),
+    );
+    assertOriginal();
+    if (!read.found) {
+      if (read.reason === "database-missing") {
+        throw new Error("Session entry read lost its captured physical owner");
       }
-      // Keep the private reader's identity intact. The host binds this copy provenance
-      // to its pre-dispatch source and retained writer publications before disclosure.
-      result = {
-        ...read.value,
-        snapshotSource: {
-          agentId: request.database.agentId,
-          path: request.database.path,
-          databaseIdentity: expectedIdentity.key.slice("file:".length),
-          databaseBirthtime: expectedIdentity.birthtime,
-        },
-      };
-    } finally {
-      cleaned = await snapshot.cleanupAsync();
+      throw new SessionMetadataUnavailableError(read.reason);
     }
-    if (!cleaned) {
-      throw new Error("Session authority snapshot cleanup failed");
-    }
-    return result;
+    return {
+      ...read.value,
+      snapshotSource: {
+        agentId: request.database.agentId,
+        path: request.database.path,
+        databaseIdentity: expectedIdentity.key.slice("file:".length),
+        databaseBirthtime: expectedIdentity.birthtime,
+      },
+    };
   }
   return readExactSessionEntriesWithLifecycle(request);
 }

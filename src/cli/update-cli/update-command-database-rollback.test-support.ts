@@ -404,9 +404,9 @@ export function createIndependentPluginRollbackWitness({
           (entry: { version: number }) => entry.version,
         ),
       ).toEqual(migratedVersions);
-      expect(
-        loadPluginCohortRecovery(runId, { env, allowNativeRead: true })?.cohort.transactionId,
-      ).toBe(transactionId);
+      expect(loadPluginCohortRecovery(runId, { env, current: true })?.cohort.transactionId).toBe(
+        transactionId,
+      );
       expect(readState()).toEqual({
         shared: {
           version: migratedVersions[0],

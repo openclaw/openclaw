@@ -1,7 +1,7 @@
 import { beforeEach, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => {
-  const db = { isOpen: true, close: vi.fn<() => void>() };
+  const db = { isOpen: true, isTransaction: true, close: vi.fn<() => void>() };
   const releaseToken = vi.fn<() => void>();
   return {
     db,
@@ -85,7 +85,7 @@ beforeEach(() => {
   }
   mocks.policy.mockReturnValue(false);
   mocks.acquireToken.mockClear();
-  mocks.db = { isOpen: true, close: vi.fn<() => void>() };
+  mocks.db = { isOpen: true, isTransaction: true, close: vi.fn<() => void>() };
   mocks.openTracked.mockReset().mockImplementation(() => mocks.db);
   mocks.openPrivate.mockReset().mockImplementation(() => mocks.db);
   mocks.db.close.mockImplementation(() => {

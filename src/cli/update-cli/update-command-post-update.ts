@@ -54,7 +54,7 @@ import {
   maybeRestartService,
   maybeRestartServiceAfterFailedMutableUpdate,
 } from "./update-command-service.js";
-import { withUpdateStateReleasedAcrossRestart } from "./update-command-state-handoff.js";
+import { withUpdateStateReleased } from "./update-command-state-handoff.js";
 import * as terminal from "./update-command-terminal-publication.js";
 import {
   captureUpdateCommandTerminalRecord,
@@ -578,9 +578,7 @@ async function finishSettledUpdate(
       // Without a restart nothing replaces it during this update; keep the open handles.
       const restartService = (restartParams: Parameters<typeof maybeRestartService>[0]) =>
         restartParams.shouldRestart
-          ? withUpdateStateReleasedAcrossRestart(params.opts.run, () =>
-              maybeRestartService(restartParams),
-            )
+          ? withUpdateStateReleased(params.opts.run, () => maybeRestartService(restartParams))
           : maybeRestartService(restartParams);
       const restart = async () => {
         const restarted = await forward(() =>

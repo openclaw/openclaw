@@ -6,24 +6,7 @@ import type * as Catalog from "./prepared-model-catalog-inspection.js";
 
 const port = parentPort!;
 let task: Catalog.CatalogInspectionTask;
-let sqliteCopies = 0;
-let copyHookObserved: boolean | undefined;
 let plans: Catalog.CatalogInspection["plans"] = [];
-const sqlite = await import("../../infra/sqlite-snapshot-source.js");
-// Bun updates existing namespace bindings when a module is mocked.
-const copySqlite = sqlite.prepareSqliteReadOnlyLocationSync;
-const copySqliteAsync = sqlite.prepareSqliteReadOnlyLocation;
-mockNativeModuleExports(new URL("../../infra/sqlite-snapshot-source.ts", import.meta.url), {
-  ...sqlite,
-  prepareSqliteReadOnlyLocation: (...args: Parameters<typeof copySqliteAsync>) => {
-    sqliteCopies += 1;
-    return copySqliteAsync(...args);
-  },
-  prepareSqliteReadOnlyLocationSync: (...args: Parameters<typeof copySqlite>) => {
-    sqliteCopies += 1;
-    return copySqlite(...args);
-  },
-});
 const models = await import("../models-config.core.js");
 const planModels = models.planOpenClawModelsJsonSourceWithInput;
 mockNativeModuleExports(new URL("../models-config.core.ts", import.meta.url), {
@@ -56,8 +39,6 @@ const captureControl = new WeakRef({});
 const { registerResolvedAgentDir, resolveRegisteredAgentIdForDir, unregisterResolvedAgentDir } =
   await import("../agent-dir-registry.js");
 const { resolveUsableCustomProviderApiKey } = await import("../model-auth-provider-config.js");
-const { inspectSharedAuthLegacyRowsReadOnlyAsync } =
-  await import("../auth-profiles/shared-store-bootstrap.js");
 
 // Observe input with the real handler so initialization cannot consume queued tasks early.
 const on = port.on.bind(port);
@@ -67,16 +48,7 @@ port.on = (event, listener) => {
     return on(event, (message: { input: Catalog.CatalogInspectionTask }) => {
       void (async () => {
         task = message.input;
-        sqliteCopies = 0;
         plans = [];
-        copyHookObserved = undefined;
-        if (task.inspection?.copyProbePath) {
-          await inspectSharedAuthLegacyRowsReadOnlyAsync(task.inspection.copyProbePath, {
-            artifactPreservingReadOnly: true,
-          });
-          copyHookObserved = sqliteCopies > 0;
-          sqliteCopies = 0;
-        }
         const { agentDir, env } = task.value.input;
         for (const agentId of task.inspection?.existingAgentIds ?? []) {
           registerResolvedAgentDir({ agentId, agentDir, env });
@@ -103,8 +75,6 @@ port.postMessage = (message: { status: string; value?: object }, transferList) =
       const sourceFacts = facts.getConfigResolutionFacts(sourceConfigForSecrets);
       const { provider, existingAgentIds, expectedCredential } = task.inspection ?? {};
       const inspection: Catalog.CatalogInspection = {
-        sqliteCopies,
-        ...(copyHookObserved !== undefined ? { copyHookObserved } : {}),
         plans,
         runtimeFactsAbsent: runtimeFacts === null,
         sourceFactsAbsent: sourceFacts === null,

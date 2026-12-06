@@ -1,13 +1,12 @@
 import type { DatabaseSync } from "node:sqlite";
-import {
-  StateDatabaseAdmissionPendingError,
-  StateDatabaseOfflineMaintenanceError,
-} from "../gateway-state-owner-errors.js";
 import { openNodeSqliteDatabase } from "../node-sqlite.js";
-import { isSqliteLockError } from "../sqlite-error-diagnostics.js";
 import { runWithSqliteCleanup, SqliteSnapshotCleanupError } from "../sqlite-lifecycle-errors.js";
-import { tryInspectSqliteReadOnlyInProcess } from "../sqlite-readonly-inspection.js";
-import { prepareSqliteReadOnlyCopyInProcess } from "../sqlite-readonly-location.js";
+import {
+  prepareSqliteReadOnlyCopyInProcess,
+  requiresPrivateRollbackRecovery,
+} from "../sqlite-readonly-location.js";
+import { openSqliteReadOnlyDatabase } from "../sqlite-snapshot-source.js";
+import { runSqliteReadSnapshotSync } from "../sqlite-transaction.js";
 import { readEngineAnchor } from "./open.js";
 import type { BackupEngine } from "./types.js";
 
@@ -36,11 +35,8 @@ export function readEngineAnchorIdentity(db: DatabaseSync, sourcePath: string): 
 }
 
 /** Child-only: ordinary live reads need only the schema and anchor pages. */
-export async function readBackupEngineInProcess(
-  sourcePath: string,
-  preserveSourceArtifacts = false,
-): Promise<BackupEngine> {
-  return inspectPhysicalStoreInProcess(sourcePath, preserveSourceArtifacts, (db) =>
+export async function readBackupEngineInProcess(sourcePath: string): Promise<BackupEngine> {
+  return inspectPhysicalStoreInProcess(sourcePath, (db) =>
     readEngineAnchorIdentity(db, sourcePath),
   );
 }
@@ -48,28 +44,17 @@ export async function readBackupEngineInProcess(
 /** Child-only physical inspection shares the engine reader's source and cleanup custody. */
 export async function inspectPhysicalStoreInProcess<T>(
   sourcePath: string,
-  preserveSourceArtifacts: boolean,
   inspect: (db: DatabaseSync) => T,
 ): Promise<T> {
-  if (!preserveSourceArtifacts) {
-    try {
-      const inspected = tryInspectSqliteReadOnlyInProcess(sourcePath, inspect);
-      if (inspected) {
-        return inspected.value;
-      }
-    } catch (error) {
-      // Offline custody and exclusive source locks can prevent native inspection.
-      // A private read keeps the established committed-image inspection contract.
-      if (
-        !(error instanceof StateDatabaseAdmissionPendingError) &&
-        !(error instanceof StateDatabaseOfflineMaintenanceError) &&
-        !isSqliteLockError(error)
-      ) {
-        throw error;
-      }
+  try {
+    using db = openSqliteReadOnlyDatabase(sourcePath);
+    return runSqliteReadSnapshotSync(db, () => inspect(db));
+  } catch (error) {
+    if (!requiresPrivateRollbackRecovery(sourcePath, error)) {
+      throw error;
     }
   }
-  // Strict captures, hot journals, and incomplete WAL families keep private bytes.
+  // A hot rollback journal requires writable recovery on independent bytes.
   const prepared = await prepareSqliteReadOnlyCopyInProcess(sourcePath);
   return runWithSqliteCleanup(
     {
@@ -84,7 +69,7 @@ export async function inspectPhysicalStoreInProcess<T>(
     "SQLite engine inspection",
     () => {
       using db = openNodeSqliteDatabase(prepared.location, { readOnly: true });
-      return inspect(db);
+      return runSqliteReadSnapshotSync(db, () => inspect(db));
     },
   );
 }

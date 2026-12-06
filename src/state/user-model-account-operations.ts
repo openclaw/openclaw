@@ -208,7 +208,7 @@ export async function readUserModelAccountSummaryAsync(
   const reply = await executeExistingOpenClawStateRead(
     { path: context.admission.databasePath, env: context.environment },
     { type: "userModelAccounts.summary", ...params },
-    { context, current: true, preferIndependentWarmRead: true },
+    { context, current: true },
   );
   context.admission.assertCurrent();
   return reply?.account;
@@ -222,7 +222,7 @@ export async function readUserModelAccountSelectionAsync(
   const reply = await executeExistingOpenClawStateRead(
     { path: context.admission.databasePath, env: context.environment },
     { type: "userModelAccounts.selection", ...params },
-    { context, current: true, preferIndependentWarmRead: true },
+    { context, current: true },
   );
   context.admission.assertCurrent();
   return reply?.selection;

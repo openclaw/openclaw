@@ -16,7 +16,6 @@ import { executeSqliteQuerySync } from "../infra/kysely-sync.js";
 import { projectExistingAgentDatabaseTargets } from "../infra/session-sqlite-migration-readers.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
 import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker-context.js";
-import { prepareArtifactPreservingSqliteRead } from "../infra/sqlite-snapshot-source.js";
 import { buildConversationRef } from "../routing/conversation-ref.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly.js";
 import type { Conversations } from "../state/openclaw-agent-db.generated.js";
@@ -112,7 +111,6 @@ export async function detectTelegramGeneralTopicConversationRepairs(params: {
       agentId: scope.agentId,
       path: databaseOptions.path ?? storePath,
       run: async () => {
-        await prepareArtifactPreservingSqliteRead(databaseOptions.path ?? storePath, signal);
         return withOpenClawAgentDatabaseReadOnly(
           (database) => listLegacyRows(database.db).map(() => ({ agentId: scope.agentId })),
           databaseOptions,

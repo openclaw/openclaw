@@ -163,10 +163,10 @@ inventory, or historical cleanup. Use `doctor --lint --all` when you want the
 full registered lint audit, including those opt-in checks, or `--only <id>` for
 a targeted check.
 
-Doctor reads shared SQLite state directly when it verifies that a running
-Gateway owns the database. Offline reads preserve SQLite recovery files using
-private snapshots. Checks that initialize plugin runtime state still use a
-private copy so they can write safely during inspection.
+Doctor reads live SQLite state read-only in place with a busy timeout, including
+when the Gateway is offline. These checks do not write the database; a reader
+slot in SQLite's `-shm` file is the only side effect. Checks that initialize
+plugin runtime state still use a private copy so they can write safely during inspection.
 
 Heartbeat migration checks use the configured heartbeat agents and their real
 workspaces, including with `--all`. A `heartbeat-file-migration-blocked` error

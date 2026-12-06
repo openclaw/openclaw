@@ -3,6 +3,7 @@ import path from "node:path";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import type { HealthCheck, HealthFinding } from "openclaw/plugin-sdk/health";
+import { withSqliteReadOnlyInspection } from "openclaw/plugin-sdk/sqlite-runtime";
 import { resolveStateDir } from "openclaw/plugin-sdk/state-paths";
 import {
   asOptionalObjectRecord,
@@ -46,52 +47,25 @@ async function readExistingVectorModel(databasePath: string): Promise<string | n
   if (!fs.existsSync(databasePath)) {
     return null;
   }
-  const { openNodeSqliteDatabase, prepareSqliteReadOnlyLocation } =
-    await import("openclaw/plugin-sdk/sqlite-runtime");
-  let prepared: Awaited<ReturnType<typeof prepareSqliteReadOnlyLocation>> | undefined;
-  let db: ReturnType<typeof openNodeSqliteDatabase> | undefined;
-  let failure: unknown;
-  let model: string | null = null;
-  try {
-    // The live agent database is written continuously; a byte-neutral raw copy needs
-    // a quiescent WAL and cannot stabilize on a multi-GB live database. Online backup
-    // holds an ordinary read transaction, like every Gateway reader.
-    prepared = await prepareSqliteReadOnlyLocation(databasePath);
-    db = openNodeSqliteDatabase(prepared.location, { readOnly: true });
+  return withSqliteReadOnlyInspection(databasePath, (db) => {
     const table = db
       .prepare(
         "SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'memory_index_meta'",
       )
       .get();
-    if (table) {
-      const row = db
-        .prepare("SELECT value FROM memory_index_meta WHERE key = ?")
-        .get(MEMORY_INDEX_META_KEY);
-      const parsed = typeof row?.value === "string" ? JSON.parse(row.value) : null;
-      const configuredModel =
-        parsed && typeof parsed === "object" && typeof parsed.model === "string"
-          ? parsed.model.trim()
-          : "";
-      model = configuredModel && configuredModel !== "fts-only" ? configuredModel : null;
+    if (!table) {
+      return null;
     }
-  } catch (error) {
-    failure = error;
-  } finally {
-    try {
-      db?.close();
-    } catch (error) {
-      failure ??= error;
-    }
-    if (prepared && !(await prepared.cleanupAsync())) {
-      failure ??= new Error("Temporary SQLite inspection snapshot cleanup did not complete.");
-    }
-  }
-  if (failure) {
-    throw failure instanceof Error
-      ? failure
-      : new Error("Memory index inspection failed.", { cause: failure });
-  }
-  return model;
+    const row = db
+      .prepare("SELECT value FROM memory_index_meta WHERE key = ?")
+      .get(MEMORY_INDEX_META_KEY);
+    const parsed = typeof row?.value === "string" ? JSON.parse(row.value) : null;
+    const configuredModel =
+      parsed && typeof parsed === "object" && typeof parsed.model === "string"
+        ? parsed.model.trim()
+        : "";
+    return configuredModel && configuredModel !== "fts-only" ? configuredModel : null;
+  });
 }
 
 function resolveConfigPrefix(config: unknown, agentId: string): string {
@@ -126,30 +100,7 @@ async function collectVectorProviderFindings(
       "agent",
       "openclaw-agent.sqlite",
     );
-    let model: string | null;
-    try {
-      model = await readExistingVectorModel(agentDatabasePath);
-    } catch (error) {
-      const { isSqliteSnapshotCapacityError } = await import("openclaw/plugin-sdk/sqlite-runtime");
-      if (!isSqliteSnapshotCapacityError(error)) {
-        throw error;
-      }
-      // Missing disposable inspection space says nothing about the source or another agent's provider.
-      findings.push({
-        checkId: MEMORY_MANAGED_LOCAL_EMBEDDING_SETUP_CHECK_ID,
-        severity: "warning",
-        source: "memory-core",
-        target: agentId,
-        requirement: "memory-index-inspection",
-        errorCode: "memory-index-inspection-unavailable",
-        message:
-          `Memory Core semantic-index readiness for agent ${agentId} could not be verified ` +
-          `because temporary snapshot storage is unavailable (${formatErrorMessage(error)}).`,
-        fixHint:
-          "Free temporary snapshot space or quota, then rerun `openclaw doctor --lint --only memory-core/managed-local-embedding-setup`.",
-      });
-      continue;
-    }
+    const model = await readExistingVectorModel(agentDatabasePath);
     if (!model) {
       continue;
     }

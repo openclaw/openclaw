@@ -18,12 +18,12 @@ import { resolveDatabaseFamilyEngines } from "./database-engine/registry.js";
 import { resolveStatePortRoots } from "./database-engine/state-port.js";
 import { resolveUserPath } from "./home-dir.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "./kysely-sync.js";
-import { openNodeSqliteDatabase } from "./node-sqlite.js";
 import { normalizeWindowsPathPreservingCase } from "./path-guards.js";
 import { resolvePrivateSqliteSnapshotStagingRoot } from "./sqlite-private-directory.js";
-import { tryInspectSqliteReadOnlyInProcess } from "./sqlite-readonly-inspection.js";
 import { retainSnapshotWork } from "./sqlite-readonly-location-cleanup.js";
+import { openSqliteReadOnlyDatabase } from "./sqlite-snapshot-source.js";
 import { createSqliteSnapshotStagingDirectory } from "./sqlite-snapshot-staging.js";
+import { runSqliteReadSnapshotSync } from "./sqlite-transaction.js";
 import {
   StateDatabaseDiscoverySchema,
   UPDATE_CANDIDATE_PLUGIN_PLAN_FILENAME,
@@ -53,7 +53,6 @@ import {
   readSharedDatabaseVersion,
   readUpdatePluginMetadata,
   readUpdateStoreSchemaVersion,
-  withStateDatabaseSnapshot,
   type StateInput,
 } from "./update-candidate-state.shared.js";
 import {
@@ -197,7 +196,7 @@ export async function readUpdateCandidateStateInventoryInProcess(
     });
     const coldArchives = await import("./update-candidate-cold-archives.worker.js");
     await fs.writeFile(planPath, JSON.stringify(plugins));
-    const cold = await coldArchives.measureColdArchiveBytes(files, input.targetStateDir);
+    const cold = await coldArchives.measureColdArchiveBytes(files);
     return {
       databases: files,
       pluginBytes: plugins.bytes + cold.bytes,
@@ -217,44 +216,26 @@ export async function readUpdateCandidateStateInventoryInProcess(
     // This isolated child only needs metadata here, not another whole-store image.
     // Capture registrations and plugin records together; close before filesystem work.
     input.onProgress?.({ phase: "shared database inspection", path: shared });
-    const metadata = tryInspectSqliteReadOnlyInProcess(shared, (db) => {
-      collectRegisteredPaths(db, shared, files);
-      return {
-        pluginIndex: readUpdateCandidatePluginIndex(db),
-        pluginMetadata: input.additionalPaths === undefined ? readUpdatePluginMetadata(db) : [],
-      };
-    });
-    if (metadata) {
-      return measure(undefined, metadata.value.pluginIndex, metadata.value.pluginMetadata);
-    }
-    return withStateDatabaseSnapshot(
-      shared,
-      async (location) => {
-        const db = openNodeSqliteDatabase(location, { readOnly: true });
-        try {
-          collectRegisteredPaths(db, shared, files);
-          return measure(
-            location,
-            undefined,
-            input.additionalPaths === undefined ? readUpdatePluginMetadata(db) : [],
-          );
-        } finally {
-          db.close();
-        }
-      },
-      input.targetStateDir,
-      input.onProgress,
-    );
+    const metadata = (() => {
+      using db = openSqliteReadOnlyDatabase(shared);
+      return runSqliteReadSnapshotSync(db, () => {
+        collectRegisteredPaths(db, shared, files);
+        return {
+          pluginIndex: readUpdateCandidatePluginIndex(db),
+          pluginMetadata: input.additionalPaths === undefined ? readUpdatePluginMetadata(db) : [],
+        };
+      });
+    })();
+    return measure(undefined, metadata.pluginIndex, metadata.pluginMetadata);
   }
   return measure();
 }
 
-/** Discover registered stores from the same private shared-database generation used for inspection. */
+/** Discover registered stores and shared versions from one read transaction. */
 export async function discoverUpdateStateSchemaInspectionInProcess(
   input: StateInput & {
     stagingRoot: string;
     onProgress?: (progress: UpdateStateInspectionProgress) => void;
-    preserveSourceArtifacts?: boolean;
     /** The stopped backup owner already captured this generation and verifies source stability. */
     sharedDatabaseImage?: string;
   },
@@ -276,15 +257,7 @@ export async function discoverUpdateStateSchemaInspectionInProcess(
     path: shared,
     ...(await readSharedDatabaseVersion(location, shared, files, input)),
   });
-  const sharedVersion = input.sharedDatabaseImage
-    ? await read(input.sharedDatabaseImage)
-    : await withStateDatabaseSnapshot(
-        shared,
-        read,
-        input.stagingRoot,
-        input.onProgress,
-        input.preserveSourceArtifacts,
-      );
+  const sharedVersion = await read(input.sharedDatabaseImage ?? shared);
   return { files: [...files], sharedVersion };
 }
 
@@ -294,7 +267,6 @@ export async function readUpdateStateSchemaVersionsInProcess(
     inspectionPlan?: UpdateStateSchemaInspectionPlan;
     stagingRoot?: string;
     onProgress?: (progress: UpdateStateInspectionProgress) => void;
-    preserveSourceArtifacts?: boolean;
   },
 ): Promise<UpdateStateSchemaVersion[]> {
   const shared = path.resolve(input.stateDir, "state", "openclaw.sqlite");
@@ -347,21 +319,12 @@ export async function readUpdateStateSchemaVersionsInProcess(
       inspected.set(identity, await readUpdateStoreSchemaVersion(file, input));
       continue;
     }
-    inspected.set(
-      identity,
-      await withStateDatabaseSnapshot(
-        file,
-        (location) => readSharedDatabaseVersion(location, shared, files, input),
-        input.stagingRoot,
-        input.onProgress,
-        input.preserveSourceArtifacts,
-      ),
-    );
+    inspected.set(identity, await readSharedDatabaseVersion(file, shared, files, input));
   }
   return publishStateDatabaseVersions(files, inspected, input);
 }
 
-/** Released candidates can snapshot shared state even when they cannot expose discovery. */
+/** Released workers without discovery still expose their schema versions separately. */
 async function discoverLegacyUpdateStateSchemaInspection(
   params: Parameters<typeof runUpdateStateInspectionWorker>[0],
 ): Promise<UpdateStateSchemaInspectionPlan> {
@@ -371,39 +334,11 @@ async function discoverLegacyUpdateStateSchemaInspection(
   if (!(await updateStateDatabaseExists(shared))) {
     return { files: [...files], sharedVersion: { path: shared, userVersion: null } };
   }
-  const stagingRoot = await createSqliteSnapshotStagingDirectory(
-    params.stagingRoot,
-    params.root !== undefined,
-    params.signal,
-  );
-  // Settle the copy worker and close the private reader before removing discovery staging.
-  return withStateInspectionCleanup(
-    stagingRoot,
-    async () => {
-      // The selected candidate owns source access; the loaded parent only opens its private copy.
-      const snapshot = parseUpdateStateInspectionWorker(
-        await runUpdateStateInspectionWorker({ ...params, stagingRoot, readOnlySource: shared }),
-        z.object({ ok: z.literal(true), location: z.string() }),
-      );
-      const relative = path.relative(stagingRoot, snapshot.location);
-      if (
-        !relative ||
-        relative === ".." ||
-        relative.startsWith(`..${path.sep}`) ||
-        path.isAbsolute(relative)
-      ) {
-        throw new Error(
-          "Legacy state inspection returned a snapshot outside parent-owned staging.",
-        );
-      }
-      const sharedVersion = {
-        path: shared,
-        ...(await readSharedDatabaseVersion(snapshot.location, shared, files, params.input)),
-      };
-      return { files: [...files], sharedVersion };
-    },
-    { cleanupFailure: "warn" },
-  );
+  const sharedVersion = {
+    path: shared,
+    ...(await readSharedDatabaseVersion(shared, shared, files, params.input)),
+  };
+  return { files: [...files], sharedVersion };
 }
 
 async function discoverStateSchema(params: Parameters<typeof runUpdateStateInspectionWorker>[0]) {
@@ -437,7 +372,7 @@ export async function readUpdateStateDatabaseInventory(input: StateInput) {
   );
 }
 
-/** Schema fencing reads private copies in candidate workers under size-aware deadlines. */
+/** Schema fencing reads sources read-only in candidate workers under size-aware deadlines. */
 export async function readUpdateStateSchemaVersions({
   root,
   nodeRunner = process.execPath,
@@ -451,7 +386,6 @@ export async function readUpdateStateSchemaVersions({
   nodeRunner?: string;
   timeoutMs?: number;
   signal?: AbortSignal;
-  preserveSourceArtifacts?: boolean;
   onInventory?: (files: ReadonlyMap<string, StateDatabaseDiscovery>) => void;
 }): Promise<UpdateStateSchemaVersion[]> {
   if (root === null) {
@@ -597,7 +531,6 @@ export async function snapshotUpdateCandidateState(
       file,
       input.targetStateDir,
       undefined,
-      false,
       { cleanupFailure: "warn" },
     );
     // PostgreSQL anchors have header version zero; versioned SQLite uses online backup directly.

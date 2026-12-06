@@ -110,13 +110,12 @@ it.each(["sqlite", "postgres"] as const)(
     const options = {
       ...input,
       stagingRoot: path.join(stateDir, "staging"),
-      preserveSourceArtifacts: true,
     };
     const version = await readUpdateStoreSchemaVersion(file, options).catch(rethrowImportCause);
     expect(version).toEqual({
       userVersion: engine === "postgres" ? 9 : 0,
     });
-    expect(inspect).toHaveBeenCalledWith(file, options.stagingRoot, undefined, true, {
+    expect(inspect).toHaveBeenCalledWith(file, options.stagingRoot, undefined, {
       cleanupFailure: "warn",
     });
     expect(classify).toHaveBeenCalledOnce();

@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import { MessageChannel } from "node:worker_threads";
 import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { getDatabaseEngineInput } from "../../infra/database-engine/context.js";
-import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
+import { isSqliteLockError } from "../../infra/sqlite-error-diagnostics.js";
 import { openSqliteReadOnlyDatabase } from "../../infra/sqlite-snapshot-source.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import {
@@ -91,10 +91,13 @@ function readAuthProfileSource(
     return (
       withExistingOpenClawStateDatabaseReadOnly(({ db }) => {
         const read = () => readAuthProfileRows(db, source.databasePath, "shared-state");
-        return isPostgresSqlConnection(db) ? runSqliteReadSnapshotSync(db, read) : read();
+        return runSqliteReadSnapshotSync(db, read);
       }, options) ?? missing
     );
-  } catch {
+  } catch (error) {
+    if (isSqliteLockError(error)) {
+      throw error;
+    }
     return isMissingDatabasePath(source.databasePath) ? missing : unreadable;
   }
 }

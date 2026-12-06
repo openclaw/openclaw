@@ -11,16 +11,13 @@ import * as state from "../state/openclaw-state-db.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { requireNativeSqliteDatabase } from "../test-utils/native-sqlite.js";
 import { openNodeSqliteDatabase } from "./node-sqlite.js";
-import {
-  openSqliteReadOnlyDatabase,
-  prepareArtifactPreservingSqliteRead,
-} from "./sqlite-snapshot-source.js";
+import { openSqliteReadOnlyDatabase } from "./sqlite-snapshot-source.js";
 import { buildUpdateRehearsalPathEnv } from "./update-rehearsal-paths.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
 
 it.each(["drained", "wal", "wal-symlink", "journal", "journal-symlink", "unowned"])(
-  "prepares an in-place inspection only with maintenance custody (%s)",
+  "inspects in place without changing the source family (%s)",
   async (kind) => {
     const root = fs.realpathSync(dirs.make("sqlite-custodied-read-"));
     const file = path.join(root, "agent.sqlite");
@@ -49,10 +46,9 @@ it.each(["drained", "wal", "wal-symlink", "journal", "journal-symlink", "unowned
     const inspect = () =>
       reads.withArtifactPreservingStateReads(
         async () => {
-          await prepareArtifactPreservingSqliteRead(requested);
           using db = openSqliteReadOnlyDatabase(requested);
           expect(db.prepare("SELECT value FROM probe").get()).toEqual({ value: 42 });
-          expect(db.location() === file).toBe(kind === "drained");
+          expect(fs.realpathSync(db.location()!)).toBe(file);
           expect(() => db.exec("UPDATE probe SET value = 99")).toThrow(/readonly/);
         },
         { agentDatabases: true },
@@ -104,7 +100,7 @@ function exec(file: string, sql: string) {
 }
 
 it.each(["prepared", "outside", "symlink", "sidecar-symlink", "incomplete", "shared"])(
-  "reuses only prepared rehearsal bytes across checks (%s)",
+  "reads rehearsal databases in place across checks (%s)",
   async (kind) => {
     const root = fs.realpathSync(dirs.make("sqlite-rehearsal-read-"));
     const outside = fs.realpathSync(dirs.make("sqlite-rehearsal-outside-"));
@@ -135,7 +131,6 @@ it.each(["prepared", "outside", "symlink", "sidecar-symlink", "incomplete", "sha
     }
     await withEnvAsync(env, async () => {
       for (const value of [1, 2]) {
-        let reader: ReturnType<typeof openSqliteReadOnlyDatabase> | undefined;
         reads.withArtifactPreservingStateReads(
           () => {
             if (kind === "shared") {
@@ -148,17 +143,14 @@ it.each(["prepared", "outside", "symlink", "sidecar-symlink", "incomplete", "sha
               );
               return;
             }
-            reader = openSqliteReadOnlyDatabase(source, { readOnly: false });
+            using reader = openSqliteReadOnlyDatabase(source, { readOnly: false });
             expect(reader.prepare("SELECT value FROM probe").get()).toEqual({ value });
-            expect(reader.location() === source).toBe(kind === "prepared");
+            expect(fs.realpathSync(reader.location()!)).toBe(fs.realpathSync(file));
             expect(reads.isArtifactPreservingStateRead("agent", source)).toBe(true);
-            expect(() => reader!.exec("UPDATE probe SET value = 99")).toThrow(/readonly/);
+            expect(() => reader.exec("UPDATE probe SET value = 99")).toThrow(/readonly/);
           },
           { agentDatabases: true },
         );
-        if (kind !== "shared") {
-          expect(reader?.isOpen).toBe(false);
-        }
         exec(file, "UPDATE probe SET value = 2");
       }
     });

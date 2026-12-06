@@ -18,7 +18,6 @@ import {
 import type { EngineConnection } from "../infra/sql-connection.js";
 import { isPostgresSqlConnection } from "../infra/sql-connection.js";
 import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker-context.js";
-import { prepareArtifactPreservingSqliteRead } from "../infra/sqlite-snapshot-source.js";
 import {
   createLegacyStateMigrationStepReceipt,
   DoctorStateMigrationRefusalError,
@@ -103,7 +102,6 @@ export async function repairReservedIncognitoSessionKeys(params: {
       agentId: target.agentId,
       path: target.sqlitePath,
       run: async () => {
-        await prepareArtifactPreservingSqliteRead(target.sqlitePath, signal);
         return withOpenClawAgentDatabaseReadOnly((database) => {
           hasPostgresAgent ||= isPostgresSqlConnection(database.db);
           return collectOccupiedSessionKeys(database.db);

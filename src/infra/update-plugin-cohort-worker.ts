@@ -41,7 +41,7 @@ export async function commitReadyUpdatePluginCohort(
       });
       const pair = loadPluginCohortRecovery(input.runId, {
         env: process.env,
-        allowNativeRead: true,
+        current: true,
       });
       const authority = captureUpdateCommandExecutorAuthority(fence, input.runId);
       if (
@@ -105,7 +105,7 @@ export async function settleDelegatedUpdatePluginCohort(
         const authority = captureUpdateCommandExecutorAuthority(fence, input.runId);
         const pair = loadPluginCohortRecovery(input.runId, {
           env: process.env,
-          allowNativeRead: true,
+          current: true,
         });
         if (
           !pair ||

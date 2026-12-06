@@ -1,13 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { isPathInside } from "@openclaw/fs-safe/path";
-import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { withStateDatabaseColdAdmissionAsync } from "../infra/gateway-state-owner-cold-admission.js";
-import {
-  throwSqliteLifecycleErrors,
-  SqliteSnapshotCleanupError,
-} from "../infra/sqlite-lifecycle-errors.js";
-import type { PreparedSqliteReadOnlyLocation } from "../infra/sqlite-readonly-location.types.js";
-import type { DatabasePathIdentity } from "../infra/sqlite-worker-identity.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { OPENCLAW_SQLITE_BUSY_TIMEOUT_MS } from "./openclaw-state-db-contract.js";
 
@@ -17,12 +10,8 @@ export const artifactPreservingReads = resolveGlobalSingleton(
     new AsyncLocalStorage<
       | {
           agentDatabases: boolean;
-          readers: Set<() => void>;
+          /** Private state trees the inspection owns and may write (Doctor lint's image). */
           privateRoots: Set<string>;
-          snapshots: Map<
-            string,
-            PreparedSqliteReadOnlyLocation & { sourceIdentity: DatabasePathIdentity }
-          >;
         }
       | false
     >(),
@@ -62,77 +51,22 @@ export function prepareStateReadAdmission<T>(
 }
 
 /**
- * `agentDatabases` makes every agent-database read a private whole-file copy. It is for
- * offline inspection (Doctor, update checks). Gateway requests read live databases through
- * their owner; a copy of a multi-GB agent database blocks writers for minutes.
+ * Inspection (Doctor lint/JSON, update checks) must not write state. Reads inside it open the
+ * live databases read-only, in place: no data is written, nothing is migrated or checkpointed,
+ * and SQLite's reader slot in `-shm` is the only file effect. `agentDatabases` extends the
+ * write ban to agent databases.
  */
 export function withArtifactPreservingStateReads<T>(
   operation: () => T,
-  options?: { agentDatabases?: true },
-): T;
-export function withArtifactPreservingStateReads(
-  operation: () => unknown,
   options: { agentDatabases?: true } = {},
-): unknown {
+): T {
   if (isArtifactPreservingStateRead("agent")) {
     return operation();
   }
-  // Mutable maintenance keeps source identities; only inspection opts into all readers.
-  const scope = {
-    agentDatabases: options.agentDatabases === true,
-    readers: new Set<() => void>(),
-    privateRoots: new Set<string>(),
-    snapshots: new Map<
-      string,
-      PreparedSqliteReadOnlyLocation & { sourceIdentity: DatabasePathIdentity }
-    >(),
-  };
-  const closeReaders = (errors: unknown[]) => {
-    for (const close of scope.readers) {
-      try {
-        close();
-      } catch (error) {
-        errors.push(error);
-      }
-    }
-  };
-  const finish = (value: unknown, errors: unknown[] = []) => {
-    closeReaders(errors);
-    for (const snapshot of scope.snapshots.values()) {
-      try {
-        if (!snapshot.cleanup()) {
-          throw new SqliteSnapshotCleanupError("SQLite inspection snapshot cleanup failed.");
-        }
-      } catch (error) {
-        errors.push(error);
-      }
-    }
-    throwSqliteLifecycleErrors(errors, "Artifact-preserving inspection and cleanup failed.");
-    return value;
-  };
-  const finishAsync = async (value: unknown, errors: unknown[] = []) => {
-    closeReaders(errors);
-    for (const snapshot of scope.snapshots.values()) {
-      try {
-        if (!(await snapshot.cleanupAsync())) {
-          throw new SqliteSnapshotCleanupError("SQLite inspection snapshot cleanup failed.");
-        }
-      } catch (error) {
-        errors.push(error);
-      }
-    }
-    throwSqliteLifecycleErrors(errors, "Artifact-preserving inspection and cleanup failed.");
-    return value;
-  };
-  let result: unknown;
-  try {
-    result = artifactPreservingReads.run(scope, operation);
-  } catch (error) {
-    return finish(undefined, [error]);
-  }
-  return isPromiseLike(result)
-    ? Promise.resolve(result).then(finishAsync, (error: unknown) => finishAsync(undefined, [error]))
-    : finish(result);
+  return artifactPreservingReads.run(
+    { agentDatabases: options.agentDatabases === true, privateRoots: new Set<string>() },
+    operation,
+  );
 }
 
 export function isArtifactPreservingStateRead(

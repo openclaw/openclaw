@@ -16,9 +16,10 @@ import {
 } from "../state/openclaw-state-db.paths.js";
 import { ignoreMissingPath } from "./errno.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "./kysely-sync.js";
-import { openNodeSqliteDatabase } from "./node-sqlite.js";
 import type { EngineConnection } from "./sql-connection.js";
 import { SCHEMA_DISCOVERY_OWNERSHIP_FILENAME } from "./sqlite-snapshot-retirement.js";
+import { openSqliteReadOnlyDatabase } from "./sqlite-snapshot-source.js";
+import { runSqliteReadSnapshotSync } from "./sqlite-transaction.js";
 import { readSqliteUserVersion } from "./sqlite-user-version.js";
 import {
   StateDatabaseDiscoverySchema,
@@ -27,7 +28,6 @@ import {
   type StateDatabaseDiscovery,
 } from "./update-candidate-paths.js";
 import type { UpdateCandidateBundledSource } from "./update-candidate-plugins.js";
-import type { UpdateStateInspectionProgress } from "./update-candidate-state.diagnostics.js";
 
 const StateSchemaDiscoveryOwnershipSchema = z.record(
   z.string(),
@@ -123,7 +123,7 @@ export function collectRegisteredPaths(
     : [];
   return rows.map(({ path: stored, agent_id: agentId }) => {
     const source = resolveOpenClawRegisteredAgentDatabasePath(shared, stored);
-    // Discover registrations from the exact private generation being inspected.
+    // Discover registrations from the same read transaction as the version metadata.
     // Spellings dedupe on one projection identity per database, but every raw
     // alias stays queued: released workers reported them all, and released
     // rollback baselines compare exact paths against the versions response.
@@ -136,38 +136,6 @@ export function collectRegisteredPaths(
     );
     return { stored, source, agentId };
   });
-}
-
-export async function withStateDatabaseSnapshot<T>(
-  file: string,
-  read: (location: string) => T | Promise<T>,
-  stagingRoot?: string,
-  onProgress?: (progress: UpdateStateInspectionProgress) => void,
-  preserveSourceArtifacts = false,
-): Promise<T> {
-  const { createUpdateStateSnapshotReporter } =
-    await import("./update-candidate-state.diagnostics.js");
-  const { prepareSqliteReadOnlyLocationInProcess, prepareSqliteReadOnlyLocationSyncInProcess } =
-    await import("./sqlite-readonly-location.js");
-  const { withPreparedSqliteSnapshot } = await import("./sqlite-readonly-location-cleanup.js");
-  const progress = createUpdateStateSnapshotReporter(file, "shared database snapshot", onProgress);
-  const snapshot = preserveSourceArtifacts
-    ? prepareSqliteReadOnlyLocationSyncInProcess(file, stagingRoot)
-    : await prepareSqliteReadOnlyLocationInProcess(
-        file,
-        stagingRoot,
-        undefined,
-        progress.onProgress,
-      );
-  // Temporary cleanup cannot replace a candidate result or its original read failure.
-  return withPreparedSqliteSnapshot(
-    snapshot,
-    async (location) => {
-      progress.complete((await fs.stat(location)).size);
-      return read(location);
-    },
-    { cleanupFailure: "warn" },
-  );
 }
 
 export function readUpdatePluginMetadata(db: EngineConnection): PluginMetadataStateRow[] {
@@ -183,33 +151,48 @@ export async function readSharedDatabaseVersion(
   files: Map<string, StateDatabaseDiscovery>,
   input: StateInput,
 ) {
-  const db = openNodeSqliteDatabase(location, { readOnly: true });
-  try {
-    const registered = collectRegisteredPaths(db, shared, files);
-    await collectSupplementalStateDatabasePaths(
-      input,
-      files,
-      input.additionalPaths === undefined ? readUpdatePluginMetadata(db) : [],
-    );
-    let held: string[] = [];
-    if (input.includeRetainedAgentPaths) {
-      const { readUpdateHeldAgentPaths } = await import("./update-candidate-state.retained.js");
-      held = readUpdateHeldAgentPaths(db, shared, files.values(), registered, input);
-    }
-    return {
+  // Retained-store discovery is post-activation only; ordinary inventory must not load its graph.
+  const retained = input.includeRetainedAgentPaths
+    ? await Promise.all([
+        import("./update-candidate-state.retained.js"),
+        import("../state/agent-deletion-journal.read.js"),
+      ])
+    : undefined;
+  const facts = (() => {
+    using db = openSqliteReadOnlyDatabase(location);
+    return runSqliteReadSnapshotSync(db, () => ({
+      registered: collectRegisteredPaths(db, shared, files),
+      metadata: input.additionalPaths === undefined ? readUpdatePluginMetadata(db) : [],
       userVersion: readSqliteUserVersion(db),
       contentVersion: readStateSchemaContentVersion(db),
-      ...(held.length ? { retainedAgentPaths: held } : {}),
-    };
-  } finally {
-    db.close();
-  }
+      retained: retained
+        ? {
+            read: retained[0].readUpdateHeldAgentPaths,
+            deletions: retained[1].readRetainedAgentDeletionsFromDatabase(db, shared),
+          }
+        : undefined,
+    }));
+  })();
+  await collectSupplementalStateDatabasePaths(input, files, facts.metadata);
+  const held =
+    facts.retained?.read(
+      facts.retained.deletions,
+      shared,
+      files.values(),
+      facts.registered,
+      input,
+    ) ?? [];
+  return {
+    userVersion: facts.userVersion,
+    contentVersion: facts.contentVersion,
+    ...(held.length ? { retainedAgentPaths: held } : {}),
+  };
 }
 
 /** A fresh PostgreSQL anchor has header version zero; versioned SQLite needs no payload copy. */
 export async function readUpdateStoreSchemaVersion(
   file: string,
-  input: StateInput & { stagingRoot?: string; preserveSourceArtifacts?: boolean },
+  input: StateInput & { stagingRoot?: string },
 ): Promise<{ userVersion: number }> {
   const { inspectSqliteSchemaHeaderInProcess } =
     await import("./sqlite-schema-header-inspection.js");
@@ -217,7 +200,6 @@ export async function readUpdateStoreSchemaVersion(
     file,
     input.stagingRoot,
     undefined,
-    input.preserveSourceArtifacts,
     { cleanupFailure: "warn" },
   );
   if (userVersion === 0) {

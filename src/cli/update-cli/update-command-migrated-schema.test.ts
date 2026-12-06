@@ -7,7 +7,10 @@ import { createFixtureLifetime } from "../../../test/helpers/fixture-lifetime.js
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { migrateDaemonRuntimePins } from "../../infra/state-migrations.daemon-runtime-pins.js";
 import { readUpdateStateSchemaVersions } from "../../infra/update-candidate-state.js";
-import { readUpdateDatabaseGenerations } from "../../infra/update-database-generations.js";
+import {
+  readMatchingUpdateDatabaseGeneration,
+  readUpdateDatabaseGenerationPair,
+} from "../../infra/update-database-generations.js";
 import { runUpdateSqliteMigration } from "../../infra/update-doctor-migration-context.js";
 import { createUpdateDoctorDatabaseWriteCapture } from "../../infra/update-doctor-result.js";
 import { completeAgentDeletionJournalInDatabase } from "../../state/agent-deletion-journal.js";
@@ -239,12 +242,14 @@ it.each([
       openOpenClawStateDatabase({ env: { OPENCLAW_STATE_DIR: store } });
     }
     await closeStateDatabaseForTest();
-    const artifacts = envKey ? [file, `${file}-wal`, `${file}-shm`] : [file];
+    // Readers record their slot in -shm (SQLite's index); database and WAL bytes stay fixed.
+    const artifacts = envKey ? [file, `${file}-wal`] : [file];
     const before = await Promise.all(artifacts.map((artifact) => fs.readFile(artifact)));
     if (envKey) {
       expect(before[1]?.length).toBeGreaterThan(32);
     }
-    const generations = readUpdateDatabaseGenerations([file]);
+    const observed = readUpdateDatabaseGenerationPair([file]);
+    const generations = observed.committed;
     const schemaVersions = [{ path: file, userVersion: OPENCLAW_STATE_SCHEMA_VERSION }];
     const result = updateResult({ root: candidateRoot, durationMs: 0 });
     await expect(inspect({ result, schemaVersions, config, env })).resolves.toBeUndefined();
@@ -253,14 +258,25 @@ it.each([
       steps: envKey ? [expect.objectContaining({ stderrTail: expect.stringContaining(file) })] : [],
     });
     expect(await Promise.all(artifacts.map((artifact) => fs.readFile(artifact)))).toEqual(before);
-    expect(readUpdateDatabaseGenerations([file])).toEqual(generations);
+    // An in-place read may create or rebuild the WAL index; committed content is unchanged,
+    // matched the way the Doctor capture matches it.
+    const accepted = [generations[file], observed.rebuiltIndexAlternates[file]];
+    expect(
+      readMatchingUpdateDatabaseGeneration(
+        file,
+        accepted.filter((value): value is string => typeof value === "string"),
+      ),
+    ).toBeDefined();
     if (envKey) {
+      // Accepted edge: frames left in the WAL with no live owner (unclean Gateway stop) make the
+      // in-place inspection the first connection, which rebuilds the WAL index. The capture then
+      // cannot prove the backup baseline; Doctor continues and the update reports that automatic
+      // database restoration is unavailable.
+      const warnings: string[] = [];
       const capture = createUpdateDoctorDatabaseWriteCapture(generations, {
         env,
         signal: new AbortController().signal,
-        warn: (message) => {
-          throw new Error(message);
-        },
+        warn: (message) => warnings.push(message),
       })!;
       const scope = createOpenClawDatabaseMaintenanceScope({
         schemaMaintenance: true,
@@ -279,7 +295,10 @@ it.each([
           }),
         );
         await capture.settle();
-        expect(capture.receipt?.unchanged).toBe(true);
+        expect(warnings).toEqual([
+          expect.stringContaining("automatic database restoration is unavailable"),
+        ]);
+        expect(capture.receipt?.unchanged).toBe(false);
       } finally {
         await scope.close();
       }

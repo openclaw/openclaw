@@ -10,10 +10,7 @@ import {
   getOpenClawDatabaseMaintenanceScope,
   maintenanceOwnerHasSourceCustody,
 } from "../state/openclaw-state-maintenance-context.js";
-import {
-  runtimeProcessEntrypoints,
-  SQLITE_READONLY_CHILD_ARG,
-} from "./runtime-process-entrypoints.js";
+import { runtimeProcessEntrypoints } from "./runtime-process-entrypoints.js";
 import { captureRuntimeWorkerSource } from "./runtime-worker-generation.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "./runtime-worker-url.js";
 import { resolvePrivateSqliteSnapshotStagingRoot } from "./sqlite-private-directory.js";
@@ -65,7 +62,6 @@ export async function runUpdateStateInspectionWorker(params: {
   stagingRoot: string;
   databases: Awaited<ReturnType<typeof readUpdateStateDatabaseSizes>>;
   timeoutMs?: number;
-  readOnlySource?: string;
   sources?: readonly string[];
   ioBudget?: "deadline";
   /** Best-effort callers continue after failure and compose their own guidance. */
@@ -74,9 +70,7 @@ export async function runUpdateStateInspectionWorker(params: {
   onProgress?: (progress: UpdateStateInspectionProgress) => void;
 }) {
   const selectedUrl = resolveRuntimeWorkerUrl({
-    ...(params.readOnlySource
-      ? runtimeProcessEntrypoints.sqliteReadOnly
-      : runtimeProcessEntrypoints.updateCandidateState),
+    ...runtimeProcessEntrypoints.updateCandidateState,
     root: params.root,
   });
   // Default inspection belongs to this updater; explicit roots select the target's runtime.
@@ -92,12 +86,11 @@ export async function runUpdateStateInspectionWorker(params: {
     operation: "State schema inspection",
     phase: WORKER_STARTUP_PHASES.get(params.input.mode) ?? "shared database discovery",
     // Size admission omits missing files, so callers that verify absence name their full scope.
-    paths: params.readOnlySource
-      ? [params.readOnlySource]
-      : (params.sources ??
-        (params.input.mode === "discover"
-          ? [path.resolve(params.input.stateDir, "state", "openclaw.sqlite")]
-          : params.databases.map((database) => database.path))),
+    paths:
+      params.sources ??
+      (params.input.mode === "discover"
+        ? [path.resolve(params.input.stateDir, "state", "openclaw.sqlite")]
+        : params.databases.map((database) => database.path)),
     retryAdvice: params.retryAdvice,
     onProgress: params.onProgress,
   });
@@ -109,37 +102,26 @@ export async function runUpdateStateInspectionWorker(params: {
     );
     const run = (signal: AbortSignal | undefined) =>
       runUtf8CommandWithTimeout(
-        [
-          params.nodeRunner,
-          ...resolveRuntimeWorkerArgv(workerUrl, params.nodeRunner),
-          ...(params.readOnlySource
-            ? [SQLITE_READONLY_CHILD_ARG, "sync", params.readOnlySource, params.stagingRoot]
-            : []),
-        ],
+        [params.nodeRunner, ...resolveRuntimeWorkerArgv(workerUrl, params.nodeRunner)],
         {
           cwd: os.tmpdir(),
-          input: params.readOnlySource
-            ? undefined
-            : JSON.stringify({
-                ...params.input,
-                ...(params.input.mode === "discover"
-                  ? { preserveSourceArtifacts: params.input.preserveSourceArtifacts ?? false }
-                  : {}),
-                resultPath,
-                ...(params.root === undefined &&
-                path.basename(params.stagingRoot).startsWith(SQLITE_SNAPSHOT_PREFIX)
-                  ? { stagingTokenDirectory: params.stagingRoot }
-                  : {}),
-                includeLocalStoreVersions: true,
-                includeClientCredentialStoreVersion: true,
-                env: {
-                  HOME: params.sourceEnv.HOME,
-                  OPENCLAW_HOME: params.sourceEnv.OPENCLAW_HOME,
-                  USERPROFILE: params.sourceEnv.USERPROFILE,
-                  OPENCLAW_AGENT_DIR: params.sourceEnv.OPENCLAW_AGENT_DIR,
-                  PI_CODING_AGENT_DIR: params.sourceEnv.PI_CODING_AGENT_DIR,
-                },
-              }),
+          input: JSON.stringify({
+            ...params.input,
+            resultPath,
+            ...(params.root === undefined &&
+            path.basename(params.stagingRoot).startsWith(SQLITE_SNAPSHOT_PREFIX)
+              ? { stagingTokenDirectory: params.stagingRoot }
+              : {}),
+            includeLocalStoreVersions: true,
+            includeClientCredentialStoreVersion: true,
+            env: {
+              HOME: params.sourceEnv.HOME,
+              OPENCLAW_HOME: params.sourceEnv.OPENCLAW_HOME,
+              USERPROFILE: params.sourceEnv.USERPROFILE,
+              OPENCLAW_AGENT_DIR: params.sourceEnv.OPENCLAW_AGENT_DIR,
+              PI_CODING_AGENT_DIR: params.sourceEnv.PI_CODING_AGENT_DIR,
+            },
+          }),
           baseEnv: params.sourceEnv,
           env: {
             XDG_CACHE_HOME: params.stagingRoot,
@@ -187,10 +169,7 @@ export async function runUpdateStateInspectionWorker(params: {
     return {
       ...result,
       stdout:
-        !params.readOnlySource &&
-        result.code === 0 &&
-        result.termination === "exit" &&
-        !result.outputLimitExceeded
+        result.code === 0 && result.termination === "exit" && !result.outputLimitExceeded
           ? await readUpdateStateResult(result.stdout, resultPath)
           : result.stdout,
       stderr: inspection.stderr(),

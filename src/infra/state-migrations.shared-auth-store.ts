@@ -578,15 +578,13 @@ export async function detectSharedAuthStoreMigration(params: {
           (hasPendingSharedAuthCleanup(env, owner.sourcePath, params) ||
             (ownership.location === "legacy-main" &&
               rowsHaveCredentials(
-                await inspectSharedAuthLegacyRowsReadOnlyAsync(owner.sourcePath, params),
+                await inspectSharedAuthLegacyRowsReadOnlyAsync(owner.sourcePath),
               )))
         ) {
           source = { ...owner, hasLegacy: false };
           if (
             ownership.location === "legacy-main" &&
-            rowsHaveCredentials(
-              await inspectSharedAuthLegacyRowsReadOnlyAsync(main.sourcePath, params),
-            )
+            rowsHaveCredentials(await inspectSharedAuthLegacyRowsReadOnlyAsync(main.sourcePath))
           ) {
             source.conflictingSourcePath = main.sourcePath;
           }
@@ -599,7 +597,7 @@ export async function detectSharedAuthStoreMigration(params: {
           hasPendingSharedAuthCleanup(env, source.sourcePath, params);
         if (source.hasLegacy) {
           // After relocation, local rows are overrides unless a pending receipt authorizes cleanup.
-          await inspectSharedAuthLegacyRowsReadOnlyAsync(source.sourcePath, params);
+          await inspectSharedAuthLegacyRowsReadOnlyAsync(source.sourcePath);
         }
         return source;
       },
@@ -661,7 +659,7 @@ export async function migrateSharedAuthStore(params: {
         ownerId: params.detected.ownerId,
         integrityCheck: params.integrityCheck,
       });
-      // Keep potentially copied main-source inspection before the final held-source check.
+      // Inspect the main source before the final held-source check.
       const mainHasCredentials =
         params.detected.ownerId &&
         resolveSharedAuthStoreOwnership(env).location === "legacy-main" &&

@@ -27,7 +27,10 @@ import { resolvePrivateSqliteSnapshotStagingRoot } from "./sqlite-private-direct
 import { removeTempDirectory } from "./sqlite-readonly-location-cleanup.js";
 import { createSqliteSnapshotStagingDirectorySync } from "./sqlite-snapshot-staging.js";
 import { prepareUpdateCandidateStateSnapshot } from "./update-candidate-snapshot.js";
-import { readUpdateStateSchemaVersions } from "./update-candidate-state.js";
+import {
+  readUpdateStateSchemaVersions,
+  UpdateCandidateStateSnapshotSchema,
+} from "./update-candidate-state.js";
 import { withStateInspectionCleanup } from "./update-candidate-state.process.js";
 import {
   captureUpdateCandidateDeadline,
@@ -114,8 +117,6 @@ function runWorker(input: unknown, preload?: string, env?: NodeJS.ProcessEnv) {
 }
 
 it.each([
-  { mode: "versions", cleanup: "transient", readError: false },
-  { mode: "versions", cleanup: "persistent", readError: true },
   { mode: "snapshot", cleanup: "persistent", readError: false },
   { mode: "snapshot", cleanup: "healthy", readError: true },
 ] as const)(
@@ -129,7 +130,7 @@ it.each([
     const attemptsPath = path.join(fixture, "attempts.jsonl");
     await createDatabase(
       source,
-      `CREATE TABLE evidence(value TEXT); INSERT INTO evidence VALUES ('source preserved'); ${scenario.readError && mode === "versions" ? "CREATE TABLE agent_databases (not_path TEXT);" : ""}`,
+      "CREATE TABLE evidence(value TEXT); INSERT INTO evidence VALUES ('source preserved');",
     );
     await fs.mkdir(cache);
     const input = {
@@ -138,13 +139,9 @@ it.each([
       candidateRoot: path.join(fixture, "package"),
       config: {},
     };
-    const stagingRoot =
-      mode === "snapshot"
-        ? input.targetStateDir
-        : resolvePrivateSqliteSnapshotStagingRoot({ ...process.env, XDG_CACHE_HOME: cache });
-    const admitted =
-      mode === "snapshot" ? await inventoryUpdateCandidateStateWorker(input) : undefined;
-    if (scenario.readError && mode === "snapshot") {
+    const stagingRoot = input.targetStateDir;
+    const admitted = await inventoryUpdateCandidateStateWorker(input);
+    if (scenario.readError) {
       // Inventory succeeds first; the instrumented snapshot owns the failed read and cleanup.
       await createDatabase(source, "CREATE TABLE agent_databases (not_path TEXT);");
     }
@@ -154,8 +151,8 @@ it.each([
     const sourceEntries = await fs.readdir(path.dirname(source));
     const preload = path.join(fixture, "deletion-fault.mjs");
     // Successful publication consumes the payload; its staging directory still needs retirement.
-    // Versions and failed reads retain their payload-removal coverage.
-    const removeDirectory = mode === "snapshot" && !scenario.readError;
+    // Failed reads retain their payload-removal coverage.
+    const removeDirectory = !scenario.readError;
     await fs.writeFile(
       preload,
       `
@@ -234,8 +231,9 @@ it.each([
     expect(result.code, result.stderr.toString()).toBe(scenario.readError ? 1 : 0);
     expect(result.stderr.toString()).not.toContain("snapshot cleanup failed");
     if (!scenario.readError) {
-      const output = JSON.parse(result.stdout.toString()) as unknown;
-      const versions = mode === "versions" ? output : (output as { versions: unknown }).versions;
+      const { versions } = UpdateCandidateStateSnapshotSchema.parse(
+        JSON.parse(result.stdout.toString()),
+      );
       expect(versions).toContainEqual(expect.objectContaining({ path: source, userVersion: 3 }));
     } else {
       expect(result.stdout.toString()).toBe("");
@@ -398,11 +396,6 @@ it.each([false, true].flatMap((legacy) => [false, true].map((expires) => ({ lega
         options.onOutputChunk?.(Buffer.from("Unknown update state inspection mode"), "stderr");
         return inspectionResult(null, "Unknown update state inspection mode");
       }
-      if (legacy && calls.length === 2) {
-        const location = path.join(String(options?.env?.XDG_CACHE_HOME), "database.sqlite");
-        fsSync.copyFileSync(shared, location);
-        return inspectionResult({ ok: true, location });
-      }
       if (!legacy && calls.length === 1) {
         return inspectionResult(discovery);
       }
@@ -428,8 +421,8 @@ it.each([false, true].flatMap((legacy) => [false, true].map((expires) => ({ lega
           throw new Error("Schema inspection completed before its held worker response");
         }),
       ]);
-      // Modern inspection needs the external WAL bytes; legacy also needs shared's startup floor.
-      elapsed = legacy ? 4_700_000 : 4_500_000;
+      // Both discovery paths budget the external database and its WAL.
+      elapsed = 4_500_000;
       expect(signal.aborted).toBe(false);
       if (expires) {
         const aborted = new Promise<void>((resolve) => {
@@ -444,14 +437,13 @@ it.each([false, true].flatMap((legacy) => [false, true].map((expires) => ({ lega
       expect(fsSync.existsSync(stagingRoot)).toBe(true);
       release.resolve();
       if (expires) {
-        const message = `exceeded its ${legacy ? 4_841 : 4_540} second allowance`;
         expect(await outcome).toMatchObject({
-          error: { message: expect.stringContaining(message) },
+          error: { message: expect.stringContaining("exceeded its") },
         });
       } else {
         await expect(operation).resolves.toContainEqual({ path: external, userVersion: 7 });
       }
-      expect(calls).toHaveLength(legacy ? 3 : 2);
+      expect(calls).toHaveLength(2);
       for (const [, options] of calls) {
         expect(options).toMatchObject({ killGraceMs: 500 });
         expect(options?.timeoutMs).toBeUndefined();

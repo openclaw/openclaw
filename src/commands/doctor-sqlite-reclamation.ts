@@ -6,11 +6,10 @@ import { setImmediate } from "node:timers/promises";
 import { readEngineAnchorIdentity } from "../infra/database-engine/physical-store-inspection.js";
 import { formatDiskSpaceBytes, tryReadDiskSpace } from "../infra/disk-space.js";
 import { formatErrorMessage } from "../infra/errors.js";
-import { openNodeSqliteDatabase, resolveImmutableSqliteFileUri } from "../infra/node-sqlite.js";
 import { resolveSqliteDatabaseFilePaths } from "../infra/sqlite-files.js";
-import { SqliteSnapshotCleanupError } from "../infra/sqlite-lifecycle-errors.js";
 import { readFiniteSqliteNumber } from "../infra/sqlite-number.js";
-import { prepareSqliteReadOnlyLocation } from "../infra/sqlite-snapshot-source.js";
+import { openSqliteReadOnlyDatabase } from "../infra/sqlite-snapshot-source.js";
+import { runSqliteReadSnapshotSync } from "../infra/sqlite-transaction.js";
 import type { AgentDatabaseMigrationTarget } from "../infra/state-migrations.media-persistence-targets.js";
 import { DoctorMaintenanceRefusalError } from "../infra/update-doctor-result.js";
 import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
@@ -147,38 +146,12 @@ export async function enableDoctorSqliteReclamation(params: {
     let verified = false;
     try {
       assertIdentity();
-      // Drainage makes the main file authoritative when no recovery pages remain.
-      // An immutable reader preserves the absent WAL index without copying the database.
       const requiresConversion = await withArtifactPreservingStateReads(
-        async () => {
-          const recoveryPending =
-            fs.existsSync(`${sqlitePath}-journal`) ||
-            (fs.statSync(`${sqlitePath}-wal`, { throwIfNoEntry: false })?.size ?? 0) > 0;
-          await using snapshot = {
-            prepared: recoveryPending
-              ? await prepareSqliteReadOnlyLocation(sqlitePath, {
-                  preserveSourceArtifacts: true,
-                  signal: params.signal,
-                  requireCleanup: true,
-                })
-              : undefined,
-            readerClosed: true,
-            async [Symbol.asyncDispose]() {
-              if (this.readerClosed && this.prepared && !(await this.prepared.cleanupAsync())) {
-                throw new SqliteSnapshotCleanupError(
-                  "SQLite reclamation inspection cleanup failed.",
-                );
-              }
-            },
-          };
+        () => {
           assertAdmission();
           assertIdentity();
-          const database = openNodeSqliteDatabase(
-            snapshot.prepared?.location ?? resolveImmutableSqliteFileUri(sqlitePath),
-            { readOnly: true },
-          );
-          snapshot.readerClosed = false;
-          try {
+          using database = openSqliteReadOnlyDatabase(sqlitePath);
+          return runSqliteReadSnapshotSync(database, () => {
             if (readEngineAnchorIdentity(database, sqlitePath).engine === "postgres") {
               return false;
             }
@@ -192,10 +165,7 @@ export async function enableDoctorSqliteReclamation(params: {
               assertVacuumSpace(sqlitePath, bytes, params.env);
             }
             return required;
-          } finally {
-            database.close();
-            snapshot.readerClosed = true;
-          }
+          });
         },
         { agentDatabases: true },
       );

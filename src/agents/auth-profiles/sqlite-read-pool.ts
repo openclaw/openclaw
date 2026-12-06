@@ -13,6 +13,7 @@ import {
 } from "../../infra/kysely-sync.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { registerProcessExitCleanup } from "../../infra/process-exit-cleanup.js";
+import { isSqliteLockError } from "../../infra/sqlite-error-diagnostics.js";
 import type { SqliteAuthSchema } from "../../infra/sqlite-readonly-auth-schema.js";
 import { admitSqliteSchema } from "../../infra/sqlite-schema-facts.js";
 import { runInDetachedAsyncContext } from "../../shared/detached-async-context.js";
@@ -147,7 +148,10 @@ export function acquireAuthProfileReadDatabase(
           resolvedPath,
           schema.userVersion,
         );
-      } catch {
+      } catch (error) {
+        if (isSqliteLockError(error)) {
+          throw error;
+        }
         closeAuthProfileReadDatabase(resolvedPath);
         return { status: "unreadable" };
       }
@@ -172,7 +176,10 @@ export function acquireAuthProfileReadDatabase(
     db = openReadOnlyDatabase(resolvedPath, {
       timeout: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
     });
-  } catch {
+  } catch (error) {
+    if (isSqliteLockError(error)) {
+      throw error;
+    }
     return isMissingDatabasePath(resolvedPath) ? { status: "missing" } : { status: "unreadable" };
   }
   // The worker validates identity before transferring rows; native open also binds its own file.
@@ -182,6 +189,8 @@ export function acquireAuthProfileReadDatabase(
     unregisterReadHandleExitClose ??= registerProcessExitCleanup(closeAuthProfileReadPool);
     armReadHandleIdleClose(resolvedPath, candidate);
   }
+  const closeCandidate = () =>
+    inspection ? db.close() : closeAuthProfileReadDatabase(resolvedPath);
   let readable = false;
   try {
     enableNodeSqliteKyselyStatementCache(db);
@@ -192,11 +201,13 @@ export function acquireAuthProfileReadDatabase(
       schema?.userVersion,
     );
     readable = true;
-  } catch {
+  } catch (error) {
+    if (isSqliteLockError(error)) {
+      closeCandidate();
+      throw error;
+    }
     // Invalid readers are disposed below, where native close failures propagate.
   }
-  const closeCandidate = () =>
-    inspection ? db.close() : closeAuthProfileReadDatabase(resolvedPath);
   if (!readable) {
     closeCandidate();
     return { status: "unreadable" };

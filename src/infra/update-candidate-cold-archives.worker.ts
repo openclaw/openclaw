@@ -7,10 +7,8 @@ import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
 import { isHardlinkFallbackError } from "./directory-durability.js";
 import { isMissingPathError } from "./errno.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "./kysely-sync.js";
-import { openNodeSqliteDatabase } from "./node-sqlite.js";
-import { tryInspectSqliteReadOnlyInProcess } from "./sqlite-readonly-inspection.js";
-import { withPreparedSqliteSnapshot } from "./sqlite-readonly-location-cleanup.js";
-import { prepareSqliteReadOnlyLocationInProcess } from "./sqlite-readonly-location.js";
+import { openSqliteReadOnlyDatabase } from "./sqlite-snapshot-source.js";
+import { runSqliteReadSnapshotSync } from "./sqlite-transaction.js";
 import type { StateDatabaseDiscovery } from "./update-candidate-paths.js";
 import { updateStateDatabaseExists } from "./update-candidate-state.sizes.js";
 
@@ -58,7 +56,6 @@ function readColdArchiveNames(database: DatabaseSync): string[] {
  */
 export async function measureColdArchiveBytes(
   databases: ReadonlyMap<string, StateDatabaseDiscovery>,
-  stagingRoot: string,
 ): Promise<{ bytes: number; warnings: string[] }> {
   const measured = new Set<string>();
   const missing: string[] = [];
@@ -68,19 +65,10 @@ export async function measureColdArchiveBytes(
     if (!(await updateStateDatabaseExists(file))) {
       continue;
     }
-    // Preserve incomplete WAL families; opening them directly creates source sidecars.
-    let names = tryInspectSqliteReadOnlyInProcess(file, readColdArchiveNames)?.value;
-    if (!names) {
-      const prepared = await prepareSqliteReadOnlyLocationInProcess(file, stagingRoot);
-      names = await withPreparedSqliteSnapshot(
-        prepared,
-        (location) => {
-          using database = openNodeSqliteDatabase(location, { readOnly: true });
-          return readColdArchiveNames(database);
-        },
-        { cleanupFailure: "warn" },
-      );
-    }
+    const names = (() => {
+      using database = openSqliteReadOnlyDatabase(file);
+      return runSqliteReadSnapshotSync(database, () => readColdArchiveNames(database));
+    })();
     for (const name of names) {
       const payload = resolveSessionColdArchivePath(file, name);
       if (measured.has(payload)) {

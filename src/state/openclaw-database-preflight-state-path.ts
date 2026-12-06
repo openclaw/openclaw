@@ -1,11 +1,11 @@
-import { existsSync, realpathSync } from "node:fs";
+import { realpathSync } from "node:fs";
 import nodePath from "node:path";
-import type { DatabaseSync } from "node:sqlite";
 import { formatErrorMessage } from "../infra/errors.js";
-import { openNodeSqliteDatabase, resolveImmutableSqliteFileUri } from "../infra/node-sqlite.js";
 import { setSqliteBusyTimeout } from "../infra/sqlite-busy-timeout.js";
 import { assertSqliteIntegrity } from "../infra/sqlite-integrity.js";
 import type { SqliteSchemaIssue } from "../infra/sqlite-schema-contract.js";
+import { openSqliteReadOnlyDatabase } from "../infra/sqlite-snapshot-source.js";
+import { runSqliteReadSnapshotSync } from "../infra/sqlite-transaction.js";
 import {
   createNewerSqliteSchemaVersionError,
   readSqliteUserVersion,
@@ -40,7 +40,6 @@ export async function preflightOpenClawStateDatabasePath(
     databasePath: resolvedPath,
     targetVersion: OPENCLAW_STATE_SCHEMA_VERSION,
   } as const;
-  let database: DatabaseSync | undefined;
   let foundVersion: number | null = null;
   let contentVersion: number | undefined;
   let deferredPublication: DeferredStateSchemaPublication | undefined;
@@ -61,74 +60,64 @@ export async function preflightOpenClawStateDatabasePath(
   });
   try {
     const inspectionPath = realpathSync.native(resolvedPath);
-    const sidecars = ["-wal", "-shm", "-journal"].filter((suffix) =>
-      existsSync(`${inspectionPath}${suffix}`),
-    );
-    if (sidecars.length > 0) {
-      throw new Error(
-        `SQLite preflight requires a consolidated snapshot with no sidecars; found ${sidecars.join(", ")}. Create a WAL-aware online backup and preflight the resulting standalone file.`,
-      );
-    }
-    database = openNodeSqliteDatabase(resolveImmutableSqliteFileUri(inspectionPath), {
-      readOnly: true,
-    });
+    using database = openSqliteReadOnlyDatabase(inspectionPath);
     setSqliteBusyTimeout(database, OPENCLAW_SQLITE_BUSY_TIMEOUT_MS);
     configureSqliteReadOnlyPragmas(database);
-    foundVersion = readSqliteUserVersion(database);
-    if (!Number.isSafeInteger(foundVersion) || foundVersion < 0) {
-      throw new Error(
-        `OpenClaw state database ${resolvedPath} has invalid schema version metadata.`,
-      );
-    }
-    contentVersion =
-      foundVersion > OPENCLAW_STATE_SCHEMA_VERSION
-        ? foundVersion
-        : readStateSchemaContentVersion(database);
-    if (contentVersion > OPENCLAW_STATE_SCHEMA_VERSION) {
-      try {
-        ownership = inspectOpenClawStateOwnershipFromDatabase(database, resolvedPath);
-      } catch {
-        // A newer release can own a newer metadata contract; the numeric refusal remains decisive.
+    return runSqliteReadSnapshotSync(database, () => {
+      foundVersion = readSqliteUserVersion(database);
+      if (!Number.isSafeInteger(foundVersion) || foundVersion < 0) {
+        throw new Error(
+          `OpenClaw state database ${resolvedPath} has invalid schema version metadata.`,
+        );
       }
-      return result("incompatible", {
-        reason: createNewerSqliteSchemaVersionError(
-          "OpenClaw state database",
+      contentVersion =
+        foundVersion > OPENCLAW_STATE_SCHEMA_VERSION
+          ? foundVersion
+          : readStateSchemaContentVersion(database);
+      if (contentVersion > OPENCLAW_STATE_SCHEMA_VERSION) {
+        try {
+          ownership = inspectOpenClawStateOwnershipFromDatabase(database, resolvedPath);
+        } catch {
+          // A newer release can own a newer metadata contract; the numeric refusal remains decisive.
+        }
+        return result("incompatible", {
+          reason: createNewerSqliteSchemaVersionError(
+            "OpenClaw state database",
+            resolvedPath,
+            contentVersion,
+            OPENCLAW_STATE_SCHEMA_VERSION,
+            readSqliteWriterAppVersion(database),
+          ).message,
+        });
+      }
+      assertSqliteIntegrity(database, resolvedPath);
+      ownership = inspectOpenClawStateOwnershipFromDatabase(database, resolvedPath);
+      if (readStateSchemaContentVersion(database) < OPENCLAW_STATE_SCHEMA_VERSION) {
+        return result("migration-required", { requiresWrite: true });
+      }
+      if (foundVersion < contentVersion) {
+        deferredPublication = describeDeferredStateSchemaPublication(
+          readStateSchemaPublicationBlocker(database),
           resolvedPath,
+          foundVersion,
           contentVersion,
-          OPENCLAW_STATE_SCHEMA_VERSION,
-          readSqliteWriterAppVersion(database),
-        ).message,
-      });
-    }
-    assertSqliteIntegrity(database, resolvedPath);
-    ownership = inspectOpenClawStateOwnershipFromDatabase(database, resolvedPath);
-    if (readStateSchemaContentVersion(database) < OPENCLAW_STATE_SCHEMA_VERSION) {
-      return result("migration-required", { requiresWrite: true });
-    }
-    if (foundVersion < contentVersion) {
-      deferredPublication = describeDeferredStateSchemaPublication(
-        readStateSchemaPublicationBlocker(database),
+        );
+      }
+      const { blockingIssues, startupRepairableIssues } = inspectCurrentStateStartupSchema(
+        database,
         resolvedPath,
         foundVersion,
-        contentVersion,
       );
-    }
-    const { blockingIssues, startupRepairableIssues } = inspectCurrentStateStartupSchema(
-      database,
-      resolvedPath,
-      foundVersion,
-    );
-    if (blockingIssues.length > 0) {
-      return result("incompatible", { issues: blockingIssues });
-    }
-    assertNoLegacyStateRuntimeRepair(database, resolvedPath);
-    return result(startupRepairableIssues.length > 0 ? "startup-repairable" : "exact", {
-      issues: startupRepairableIssues,
-      requiresWrite: startupRepairableIssues.length > 0,
+      if (blockingIssues.length > 0) {
+        return result("incompatible", { issues: blockingIssues });
+      }
+      assertNoLegacyStateRuntimeRepair(database, resolvedPath);
+      return result(startupRepairableIssues.length > 0 ? "startup-repairable" : "exact", {
+        issues: startupRepairableIssues,
+        requiresWrite: startupRepairableIssues.length > 0,
+      });
     });
   } catch (error) {
     return result("indeterminate", { reason: formatErrorMessage(error) });
-  } finally {
-    database?.close();
   }
 }

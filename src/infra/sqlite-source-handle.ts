@@ -4,7 +4,7 @@ import {
   assertStateDatabaseAccessAllowed,
   withStateDatabaseColdAdmission,
 } from "./gateway-state-owner.js";
-import { openNodeSqliteDatabase, resolveReadOnlyShmSqliteFileUri } from "./node-sqlite.js";
+import { openNodeSqliteDatabase } from "./node-sqlite.js";
 import { withSqliteInspectionOperation } from "./sqlite-error-diagnostics.js";
 
 // A failed native close remains owned until the reader process exits.
@@ -25,20 +25,16 @@ export function withSqliteSourceReadDatabase<T>(
   pathname: string,
   inspectionOperation: "source" | "snapshot",
   operation: (database: DatabaseSync) => T,
-  options: (
+  options:
     | { timeout?: number; waitForAdmission?: false }
     | {
         timeout: number;
         waitForAdmission: true;
-      }
-  ) & { readOnlyShm?: boolean } = {},
+      } = {},
 ): T {
   const openAdmitted = (timeout: number | undefined) => {
     const database = withSqliteInspectionOperation(inspectionOperation, () =>
-      openNodeSqliteDatabase(
-        options.readOnlyShm ? resolveReadOnlyShmSqliteFileUri(pathname) : pathname,
-        { readOnly: true, timeout },
-      ),
+      openNodeSqliteDatabase(pathname, { readOnly: true, timeout }),
     );
     try {
       assertStateDatabaseAccessAllowed(pathname);

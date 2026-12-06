@@ -21,12 +21,10 @@ import {
 } from "../infra/sqlite-lifecycle-errors.js";
 import {
   prepareSqliteReadOnlyLocationSyncInProcess,
-  readSourceJournalMode,
-  readSourceSidecars,
+  requiresPrivateRollbackRecovery,
 } from "../infra/sqlite-readonly-location.js";
 import { readSqliteSchemaCookie } from "../infra/sqlite-schema-contract.js";
-import { prepareSqliteReadOnlyLocationSync } from "../infra/sqlite-snapshot-source.js";
-import { withSqliteSourceReadDatabase } from "../infra/sqlite-source-handle.js";
+import { openSqliteReadOnlyDatabase } from "../infra/sqlite-snapshot-source.js";
 import { runSqliteReadSnapshotSync } from "../infra/sqlite-transaction.js";
 import {
   StateSchemaMutationConflictError,
@@ -173,7 +171,9 @@ export function inspectOwnershipThroughConnection(
   databasePath: string,
   openStateSchemaReadAdmission?: OpenClawStateSchemaReadAdmission,
 ): OpenClawExternalStateOwnership | null {
-  const database = withSqliteNativeOpen(() => openNodeSqliteDatabase(location, { readOnly: true }));
+  const database = withSqliteNativeOpen(() =>
+    openSqliteReadOnlyDatabase(location, { timeout: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS }),
+  );
   let closeAdmission: (() => void) | undefined;
   try {
     closeAdmission = openStateSchemaReadAdmission?.(database);
@@ -200,42 +200,25 @@ export function inspectOpenClawStateOwnershipAtPath(
   if (!existsSync(resolvedPath)) {
     return null;
   }
-  const prepared = prepareSqliteReadOnlyLocationSync(resolvedPath);
-  try {
-    return inspectOwnershipThroughConnection(prepared.location, resolvedPath);
-  } finally {
-    prepared.cleanup();
-  }
+  return inspectOpenClawStateOwnershipInProcess(resolvedPath);
 }
 
-/** Runs only in an isolated child: closing a source must not release a live writer's locks. */
+/** Hot rollback recovery alone needs a private image before reading ownership. */
 export function inspectOpenClawStateOwnershipInProcess(
   databasePath: string,
 ): OpenClawExternalStateOwnership | null {
-  const sidecars = readSourceSidecars(databasePath);
-  if (
-    readSourceJournalMode(databasePath) === "wal" &&
-    sidecars.wal &&
-    sidecars.shm &&
-    !sidecars.journal
-  ) {
-    return withSqliteSourceReadDatabase(databasePath, "source", (database) => {
-      database.exec(
-        `PRAGMA busy_timeout = ${OPENCLAW_SQLITE_BUSY_TIMEOUT_MS}; PRAGMA query_only = ON; PRAGMA trusted_schema = OFF;`,
-      );
-      return runSqliteReadSnapshotSync(
-        database,
-        () => inspectOpenClawStateOwnershipFromDatabase(database, databasePath),
-        { operationLabel: "state.ownership.inspect" },
-      );
-    });
-  }
-  // Incomplete and recovery-required families retain private artifact-preserving inspection.
-  const prepared = prepareSqliteReadOnlyLocationSyncInProcess(databasePath);
   try {
-    return inspectOwnershipThroughConnection(prepared.location, databasePath);
-  } finally {
-    prepared.cleanup();
+    return inspectOwnershipThroughConnection(databasePath, databasePath);
+  } catch (error) {
+    if (!requiresPrivateRollbackRecovery(databasePath, error)) {
+      throw error;
+    }
+    const prepared = prepareSqliteReadOnlyLocationSyncInProcess(databasePath);
+    try {
+      return inspectOwnershipThroughConnection(prepared.location, databasePath);
+    } finally {
+      prepared.cleanup();
+    }
   }
 }
 

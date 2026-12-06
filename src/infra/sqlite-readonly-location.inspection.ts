@@ -72,7 +72,6 @@ export async function inspectSqliteReadOnlyLocation(
         mode !== "staged-async" &&
         mode !== "metadata" &&
         mode !== "backup-engine" &&
-        mode !== "backup-engine-preserving" &&
         mode !== "state-sqlite-populated" &&
         mode !== "consolidated" &&
         mode !== "task-delivery-recovery" &&
@@ -91,18 +90,18 @@ export async function inspectSqliteReadOnlyLocation(
       ]);
       return {
         ok: true,
-        hasExistingData: await inspectPhysicalStoreInProcess(pathname, true, (db) => {
+        hasExistingData: await inspectPhysicalStoreInProcess(pathname, (db) => {
           const facts = inspectStateSqlite(db);
           return !facts.hasEngineAnchor && facts.hasExistingData;
         }),
       };
     }
-    if (mode === "backup-engine" || mode === "backup-engine-preserving") {
+    if (mode === "backup-engine") {
       const { readBackupEngineInProcess } =
         await import("./database-engine/physical-store-inspection.js");
       return {
         ok: true,
-        engine: await readBackupEngineInProcess(pathname, mode === "backup-engine-preserving"),
+        engine: await readBackupEngineInProcess(pathname),
       };
     }
     if (mode === "task-delivery-recovery") {
@@ -249,9 +248,7 @@ export async function inspectSqliteReadOnlyLocation(
     // Engine probes moved native reads into this child; callers still classify corruption.
     // Released snapshot modes retain their exact { ok, message } response shape.
     const errcode =
-      mode === "backup-engine" ||
-      mode === "backup-engine-preserving" ||
-      mode === "state-sqlite-populated"
+      mode === "backup-engine" || mode === "state-sqlite-populated"
         ? sqliteExtendedResultCode(error)
         : undefined;
     return {

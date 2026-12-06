@@ -6,12 +6,14 @@ import {
 } from "../../infra/kysely-sync.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
+import { isSqliteLockError } from "../../infra/sqlite-error-diagnostics.js";
 import { prepareSqliteReadCache } from "../../infra/sqlite-read-cache.js";
 import type { SqliteAuthSchema } from "../../infra/sqlite-readonly-auth-schema.js";
 import {
   getAdmittedSqliteSchemaFacts,
   type SqliteSchemaFacts,
 } from "../../infra/sqlite-schema-facts.js";
+import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import { isArtifactPreservingStateRead } from "../../state/artifact-preserving-state-reads.js";
 import type { DB as OpenClawAgentKyselyDatabase } from "../../state/openclaw-agent-db.generated.js";
 import type { DB as OpenClawStateKyselyDatabase } from "../../state/openclaw-state-db.generated.js";
@@ -152,11 +154,13 @@ export function inspectAuthProfileJsonCell(
   target: "store" | "state",
   databaseKind: "agent" | "shared-state",
 ): PersistedAuthProfileStoreInspection {
-  const tableInspection = inspectAuthProfileTable(db, target, databaseKind);
-  if (tableInspection) {
-    return tableInspection;
-  }
-  return inspectAuthProfileJsonCellContents(db, target, databaseKind);
+  return runSqliteReadSnapshotSync(db, () => {
+    const tableInspection = inspectAuthProfileTable(db, target, databaseKind);
+    if (tableInspection) {
+      return tableInspection;
+    }
+    return inspectAuthProfileJsonCellContents(db, target, databaseKind);
+  });
 }
 
 function inspectAuthProfileJsonCellContents(
@@ -192,13 +196,20 @@ export function inspectAgentAuthProfileJsonCellReadOnly(
   }
   try {
     return inspectAuthProfileJsonCell(acquired.db, target, "agent");
-  } catch {
+  } catch (error) {
+    if (isSqliteLockError(error)) {
+      throw error;
+    }
     closeAuthProfileReadDatabase(databasePath);
     return { status: "unreadable" };
+  } finally {
+    if (isArtifactPreservingStateRead("agent", databasePath)) {
+      acquired.db.close();
+    }
   }
 }
 
-/** Reuse the worker-owned reader; each statement observes the latest committed rows. */
+/** Reuse the worker-owned reader for one consistent pair of auth cells. */
 export function readAuthProfileRowsReadOnly(
   databasePath: string,
   openReadOnlyDatabase: AuthProfileReadDatabaseOpener,
@@ -232,7 +243,10 @@ export function readAuthProfileRowsReadOnly(
       keepReader = false;
     }
     return rows;
-  } catch {
+  } catch (error) {
+    if (isSqliteLockError(error)) {
+      throw error;
+    }
     closeAuthProfileReadDatabase(databasePath);
     return { store: { status: "unreadable" }, state: { status: "unreadable" }, cacheable: false };
   } finally {
@@ -251,87 +265,89 @@ export function readAuthProfileRows(
   databaseKind: "agent" | "shared-state",
   authSchema?: SqliteAuthSchema,
 ): AuthProfileRowRead {
-  const canCache = isPostgresSqlConnection(database)
-    ? () => false
-    : prepareSqliteReadCache(database, databasePath);
-  const storeTable = authProfileTableName("store", databaseKind);
-  const stateTable = authProfileTableName("state", databaseKind);
-  let schemaObjects: Array<Record<string, unknown>>;
-  try {
-    const schema = authSchema ? undefined : getAdmittedSqliteSchemaFacts(database);
-    if (isPostgresSqlConnection(database)) {
-      schemaObjects = [storeTable, stateTable].map((name) => ({ name, type: "table" }));
-    } else if (authSchema) {
-      schemaObjects = [
-        { name: storeTable, type: authSchema.store === "missing" ? undefined : authSchema.store },
-        { name: stateTable, type: authSchema.state === "missing" ? undefined : authSchema.state },
-      ];
-    } else if (schema) {
-      schemaObjects = [storeTable, stateTable].map((name) => ({
-        name,
-        type: authProfileSchemaObjectType(schema, name),
-      }));
-    } else {
-      // Legacy and authorizer-controlled readers still classify both tables natively.
-      schemaObjects = executeWithCachedStatement(
-        database,
-        "SELECT name, type FROM sqlite_master WHERE name IN (?, ?)",
-        [storeTable, stateTable],
-        (statement) => statement.all(storeTable, stateTable),
+  return runSqliteReadSnapshotSync(database, () => {
+    const canCache = isPostgresSqlConnection(database)
+      ? () => false
+      : prepareSqliteReadCache(database, databasePath);
+    const storeTable = authProfileTableName("store", databaseKind);
+    const stateTable = authProfileTableName("state", databaseKind);
+    let schemaObjects: Array<Record<string, unknown>>;
+    try {
+      const schema = authSchema ? undefined : getAdmittedSqliteSchemaFacts(database);
+      if (isPostgresSqlConnection(database)) {
+        schemaObjects = [storeTable, stateTable].map((name) => ({ name, type: "table" }));
+      } else if (authSchema) {
+        schemaObjects = [
+          { name: storeTable, type: authSchema.store === "missing" ? undefined : authSchema.store },
+          { name: stateTable, type: authSchema.state === "missing" ? undefined : authSchema.state },
+        ];
+      } else if (schema) {
+        schemaObjects = [storeTable, stateTable].map((name) => ({
+          name,
+          type: authProfileSchemaObjectType(schema, name),
+        }));
+      } else {
+        // Legacy and authorizer-controlled readers still classify both tables natively.
+        schemaObjects = executeWithCachedStatement(
+          database,
+          "SELECT name, type FROM sqlite_master WHERE name IN (?, ?)",
+          [storeTable, stateTable],
+          (statement) => statement.all(storeTable, stateTable),
+        );
+      }
+    } catch (error) {
+      if (databaseKind === "shared-state" || isSqliteLockError(error)) {
+        throw error;
+      }
+      return { store: { status: "unreadable" }, state: { status: "unreadable" }, cacheable: false };
+    }
+    const inspect = (target: "store" | "state"): PersistedAuthProfileStoreInspection => {
+      const tableName = target === "store" ? storeTable : stateTable;
+      const tableInspection = inspectAuthProfileTableType(
+        schemaObjects.find((row) => row.name === tableName)?.type,
       );
-    }
-  } catch (error) {
-    if (databaseKind === "shared-state") {
-      throw error;
-    }
-    return { store: { status: "unreadable" }, state: { status: "unreadable" }, cacheable: false };
-  }
-  const inspect = (target: "store" | "state"): PersistedAuthProfileStoreInspection => {
-    const tableName = target === "store" ? storeTable : stateTable;
-    const tableInspection = inspectAuthProfileTableType(
-      schemaObjects.find((row) => row.name === tableName)?.type,
+      if (tableInspection) {
+        return tableInspection;
+      }
+      try {
+        return inspectAuthProfileJsonCellContents(database, target, databaseKind);
+      } catch (error) {
+        // Shared-state read ownership handles native failures and poisoned-handle eviction.
+        if (databaseKind === "shared-state" || isSqliteLockError(error)) {
+          throw error;
+        }
+        // A broken state table must not turn an absent credential row into a present source.
+        return { status: "unreadable" };
+      }
+    };
+    let store: PersistedAuthProfileStoreInspection;
+    let state: PersistedAuthProfileStoreInspection;
+    const hasBothTables = [storeTable, stateTable].every((name) =>
+      schemaObjects.some((row) => row.name === name && row.type === "table"),
     );
-    if (tableInspection) {
-      return tableInspection;
-    }
-    try {
-      return inspectAuthProfileJsonCellContents(database, target, databaseKind);
-    } catch (error) {
-      // Shared-state read ownership handles native failures and poisoned-handle eviction.
-      if (databaseKind === "shared-state") {
-        throw error;
+    if (hasBothTables) {
+      try {
+        const texts = readAuthProfileJsonCellTexts(database, databaseKind);
+        store = inspectAuthProfileJsonText(texts.store);
+        state = inspectAuthProfileJsonText(texts.state);
+      } catch (error) {
+        if (databaseKind === "shared-state" || isSqliteLockError(error)) {
+          throw error;
+        }
+        // A damaged legacy table must not hide the other cell's independent presence.
+        store = inspect("store");
+        state = inspect("state");
       }
-      // A broken state table must not turn an absent credential row into a present source.
-      return { status: "unreadable" };
-    }
-  };
-  let store: PersistedAuthProfileStoreInspection;
-  let state: PersistedAuthProfileStoreInspection;
-  const hasBothTables = [storeTable, stateTable].every((name) =>
-    schemaObjects.some((row) => row.name === name && row.type === "table"),
-  );
-  if (hasBothTables) {
-    try {
-      const texts = readAuthProfileJsonCellTexts(database, databaseKind);
-      store = inspectAuthProfileJsonText(texts.store);
-      state = inspectAuthProfileJsonText(texts.state);
-    } catch (error) {
-      if (databaseKind === "shared-state") {
-        throw error;
-      }
-      // A damaged legacy table must not hide the other cell's independent presence.
+    } else {
       store = inspect("store");
       state = inspect("state");
     }
-  } else {
-    store = inspect("store");
-    state = inspect("state");
-  }
-  return {
-    store,
-    state,
-    cacheable: store.status !== "unreadable" && state.status !== "unreadable" && canCache(),
-  };
+    return {
+      store,
+      state,
+      cacheable: store.status !== "unreadable" && state.status !== "unreadable" && canCache(),
+    };
+  });
 }
 
 function inspectAuthProfileRow(
@@ -340,7 +356,10 @@ function inspectAuthProfileRow(
 ): PersistedAuthProfileStoreInspection {
   try {
     return inspectAuthProfileJsonCell(database, target, "agent");
-  } catch {
+  } catch (error) {
+    if (isSqliteLockError(error)) {
+      throw error;
+    }
     // A broken state table must not turn an absent credential row into a present source.
     return { status: "unreadable" };
   }

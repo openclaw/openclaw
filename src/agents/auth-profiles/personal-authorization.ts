@@ -52,7 +52,7 @@ export async function capturePersonalAuthProfileAuthorization(params: {
       const reply = await executeExistingOpenClawStateRead(
         { path: context.admission.databasePath, env: context.environment },
         { type: "userModelAccounts.authorization", authProfileId: params.profileId },
-        { context, current: true, preferIndependentWarmRead: true },
+        { context, current: true },
       );
       assertOwner();
       return reply?.authorization;

@@ -8,12 +8,8 @@ import {
   mapRetainedOperation,
   type RetainedOperation,
 } from "@openclaw/worker-runtime/lifecycle";
-import {
-  artifactPreservingReads,
-  isArtifactPreservingStateRead,
-} from "../state/artifact-preserving-state-reads.js";
+import { isArtifactPreservingStateRead } from "../state/artifact-preserving-state-reads.js";
 import { readCustodiedDrainedSqliteSource } from "../state/openclaw-state-maintenance-context.js";
-import { getDatabaseEngineInput } from "./database-engine/context.js";
 import { openNodeSqliteDatabase, resolveImmutableSqliteFileUri } from "./node-sqlite.js";
 import { SqliteSnapshotCleanupError } from "./sqlite-lifecycle-errors.js";
 import { prepareSqliteSnapshotFromLiveOwner } from "./sqlite-live-snapshot.js";
@@ -24,7 +20,6 @@ import {
   removeTempDirectory,
   removeTempDirectoryAsync,
   registerRetainedSnapshotTempDirectory,
-  retainSnapshotTempDirectory,
 } from "./sqlite-readonly-location-cleanup.js";
 import type {
   PreparedSqliteReadOnlyLocation,
@@ -41,6 +36,7 @@ import {
   runSqliteReadOnlyWorkerSync,
   runSqliteReadOnlyWorkerOnce,
 } from "./sqlite-readonly-worker.js";
+import { SQLITE_SOURCE_READ_BUSY_TIMEOUT_MS } from "./sqlite-snapshot-policy.js";
 import {
   bindReusableSqliteSource,
   captureFamily,
@@ -60,107 +56,7 @@ import {
   createSqliteSnapshotStagingDirectory,
   createSqliteSnapshotStagingDirectorySync,
 } from "./sqlite-snapshot-staging.js";
-import {
-  readDatabasePathIdentitySync,
-  readDatabaseFileIdentity,
-  type DatabaseFileIdentity,
-  type DatabasePathIdentity,
-} from "./sqlite-worker-identity.js";
-import { isUpdateRehearsalPrivateDatabase } from "./update-rehearsal-paths.js";
-
-type ArtifactReadScope = Exclude<
-  ReturnType<typeof artifactPreservingReads.getStore>,
-  false | undefined
->;
-
-/** Aliases share a captured image only while they still name its physical source. */
-function findArtifactSnapshot(scope: ArtifactReadScope, sourceIdentity: DatabasePathIdentity) {
-  const snapshot = scope.snapshots.get(sourceIdentity.canonicalPath);
-  if (
-    snapshot &&
-    (snapshot.sourceIdentity.key !== sourceIdentity.key ||
-      snapshot.sourceIdentity.birthtime !== sourceIdentity.birthtime)
-  ) {
-    throw new Error("SQLite database file identity changed during inspection");
-  }
-  return snapshot;
-}
-
-/** The inspection scope owns private readers until native close and snapshot disposal settle. */
-function retainArtifactSnapshot(
-  scope: ArtifactReadScope,
-  prepared: PreparedSqliteReadOnlyLocation,
-  sourceIdentity: DatabasePathIdentity,
-) {
-  const releaseScope = retainSnapshotTempDirectory(
-    prepared.cleanupRoot ?? path.dirname(prepared.location),
-  );
-  scope.privateRoots.add(prepared.cleanupRoot ?? path.dirname(prepared.location));
-  const snapshot = {
-    ...prepared,
-    sourceIdentity,
-    cleanup: () => {
-      releaseScope();
-      return prepared.cleanup();
-    },
-    cleanupAsync: () => {
-      releaseScope();
-      return prepared.cleanupAsync();
-    },
-  };
-  scope.snapshots.set(sourceIdentity.canonicalPath, snapshot);
-  return snapshot;
-}
-
-/** Borrow report-owned bytes through an awaited worker read; the report owns disposal. */
-export function getArtifactPreservingSqliteRead(
-  pathname: string,
-): DatabasePathIdentity | undefined {
-  const scope = artifactPreservingReads.getStore();
-  if (!scope) {
-    return undefined;
-  }
-  const sourceIdentity = readDatabasePathIdentitySync(pathname);
-  const snapshot = findArtifactSnapshot(scope, sourceIdentity);
-  if (!snapshot) {
-    // The update driver already captured the entire disposable SQLite family.
-    return isUpdateRehearsalPrivateDatabase(pathname, process.env) ? sourceIdentity : undefined;
-  }
-  return readDatabasePathIdentitySync(snapshot.location);
-}
-
-/** Prepare inspection bytes without changing the original-path reader's admission checks. */
-export async function prepareArtifactPreservingSqliteRead(
-  pathname: string,
-  signal?: AbortSignal,
-): Promise<void> {
-  const scope = artifactPreservingReads.getStore();
-  if (
-    !scope ||
-    getDatabaseEngineInput("agent") ||
-    !isArtifactPreservingStateRead("agent", pathname) ||
-    isUpdateRehearsalPrivateDatabase(pathname, process.env) ||
-    readCustodiedDrainedSqliteSource(pathname)
-  ) {
-    return;
-  }
-  const sourceIdentity = readDatabasePathIdentitySync(pathname);
-  if (findArtifactSnapshot(scope, sourceIdentity)) {
-    return;
-  }
-  const prepared = await prepareSqliteReadOnlyLocation(pathname, {
-    preserveSourceArtifacts: true,
-    signal,
-    reuse: true,
-    expectedSourceIdentity: sourceIdentity,
-  });
-  // Concurrent callers can join one producer; the report retains only one of its leases.
-  if (scope.snapshots.has(sourceIdentity.canonicalPath)) {
-    await prepared.cleanupAsync();
-  } else {
-    retainArtifactSnapshot(scope, prepared, sourceIdentity);
-  }
-}
+import { readDatabaseFileIdentity, type DatabaseFileIdentity } from "./sqlite-worker-identity.js";
 
 // Immutable reads cannot detect a writer, so a changed source invalidates what was read.
 function assertCustodiedSourceUnchanged(pathname: string, before: BigIntStats): void {
@@ -176,50 +72,35 @@ function assertCustodiedSourceUnchanged(pathname: string, before: BigIntStats): 
   }
 }
 
-/** The inspection scope owns private readers until native close and snapshot disposal settle. */
+/**
+ * Open a database read-only, in place. A source drained under the updater's exclusive custody
+ * is opened immutable, because the custodian's lock would refuse an ordinary reader.
+ */
 export function openSqliteReadOnlyDatabase(
   pathname: string,
   options: Parameters<typeof openNodeSqliteDatabase>[1] = {},
 ) {
-  const scope = artifactPreservingReads.getStore();
-  if (!scope || !isArtifactPreservingStateRead("agent", pathname)) {
-    return openNodeSqliteDatabase(pathname, { ...options, readOnly: true });
+  const canonicalPath = fs.existsSync(pathname) ? fs.realpathSync.native(pathname) : pathname;
+  const drained = readCustodiedDrainedSqliteSource(canonicalPath);
+  if (!drained) {
+    return openNodeSqliteDatabase(pathname, {
+      timeout: SQLITE_SOURCE_READ_BUSY_TIMEOUT_MS,
+      ...options,
+      readOnly: true,
+    });
   }
-  // The published updater already prepared this image. Keep inspection read-only
-  // and scoped, but do not copy the same database again for each canary check.
-  const sourceIdentity = readDatabasePathIdentitySync(pathname);
-  let snapshot = findArtifactSnapshot(scope, sourceIdentity);
-  const drained = snapshot
-    ? undefined
-    : readCustodiedDrainedSqliteSource(sourceIdentity.canonicalPath);
-  if (!snapshot && !drained && !isUpdateRehearsalPrivateDatabase(pathname, process.env)) {
-    const prepared = prepareSqliteReadOnlyLocationSync(pathname);
-    snapshot = retainArtifactSnapshot(scope, prepared, sourceIdentity);
-  }
-  const release = snapshot
-    ? retainSnapshotTempDirectory(snapshot.cleanupRoot ?? path.dirname(snapshot.location))
-    : undefined;
-  const native: { close?: () => void } = {};
-  const close = () => {
-    native.close?.();
-    release?.();
-    scope.readers.delete(close);
-  };
-  scope.readers.add(close);
-  const location =
-    snapshot?.location ??
-    (drained ? resolveImmutableSqliteFileUri(sourceIdentity.canonicalPath) : pathname);
-  const db = openNodeSqliteDatabase(location, { ...options, readOnly: true });
+  const db = openNodeSqliteDatabase(resolveImmutableSqliteFileUri(canonicalPath), {
+    ...options,
+    readOnly: true,
+  });
   const dispose = db.close.bind(db);
-  native.close = () => {
+  // `using` calls Symbol.dispose, which closes natively without calling an overridden close.
+  db.close = db[Symbol.dispose] = () => {
     if (db.isOpen) {
       dispose();
-      if (drained) {
-        assertCustodiedSourceUnchanged(sourceIdentity.canonicalPath, drained);
-      }
+      assertCustodiedSourceUnchanged(canonicalPath, drained);
     }
   };
-  db.close = close;
   return db;
 }
 

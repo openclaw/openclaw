@@ -6,10 +6,7 @@ import { readEngineAnchorIdentity } from "../../infra/database-engine/physical-s
 import { withDatabasePortConnection } from "../../infra/database-engine/port-provider.js";
 import { readPostgresStoreMetadata } from "../../infra/database-engine/postgres-store-metadata.js";
 import { quoteSqliteIdentifier as quote } from "../../infra/sqlite-schema-sql.js";
-import {
-  openSqliteReadOnlyDatabase,
-  prepareArtifactPreservingSqliteRead,
-} from "../../infra/sqlite-snapshot-source.js";
+import { openSqliteReadOnlyDatabase } from "../../infra/sqlite-snapshot-source.js";
 import {
   readJsonPredicateScalar,
   scanJsonObjectFields,
@@ -54,96 +51,101 @@ export async function inspectWorkspaceMigrationSessions(
   ) {
     return [];
   }
-  await prepareArtifactPreservingSqliteRead(pathname);
   using db = openSqliteReadOnlyDatabase(pathname);
-  const anchor = readEngineAnchorIdentity(db, pathname);
-  const sessions: PersistedSandboxSession[] = [];
-  const append = (row: Record<string, unknown>) => {
-    if (
-      typeof row.session_key !== "string" ||
-      (row.entry_json !== null && typeof row.entry_json !== "string")
-    ) {
-      throw new Error("Invalid stored sandbox session row");
-    }
-    const fields = scanJsonObjectFields(row.entry_json ?? "{}", ["sandbox", "sandboxMode"]);
-    if (!fields.valid) {
-      throw new Error("Invalid stored sandbox session policy");
-    }
-    sessions.push({
-      sessionKey: row.session_key,
-      entry: {
-        ...(readJsonPredicateScalar(fields.last.get("sandbox")) === "required"
-          ? { sandbox: "required" }
-          : {}),
-        ...(readJsonPredicateScalar(fields.last.get("sandboxMode")) === "off"
-          ? { sandboxMode: "off" }
-          : {}),
-      },
-    });
-  };
-  if (anchor.engine === "postgres") {
-    await withDatabasePortConnection(
-      scope.cfg,
-      async (client) => {
-        // Anchor identity, agent ownership and session policy must describe one image.
-        await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
-        const metadata = await readPostgresStoreMetadata(client, anchor);
-        const ns = quote(anchor.namespace);
-        const { rows: owners } = await client.query<ExistingAgentSchemaMeta>(
-          `SELECT role, agent_id AS "agentId", schema_version::integer AS "schemaVersion" FROM ${ns}.schema_meta WHERE meta_key = 'primary'`,
-        );
-        assertCurrentAgentSchemaMetadata(
-          metadata.store === "agent" ? (owners[0] ?? null) : null,
-          owner.agentId,
-          pathname,
-          metadata.version,
-        );
-        await client.query(
-          `DECLARE workspace_sessions NO SCROLL CURSOR FOR SELECT session_key, entry_json FROM ${ns}.session_nodes ORDER BY session_key`,
-        );
-        for (;;) {
-          const { rows } = await client.query<Record<string, unknown>>(
-            "FETCH FORWARD 128 FROM workspace_sessions",
+  db.exec("BEGIN");
+  try {
+    const anchor = readEngineAnchorIdentity(db, pathname);
+    const sessions: PersistedSandboxSession[] = [];
+    const append = (row: Record<string, unknown>) => {
+      if (
+        typeof row.session_key !== "string" ||
+        (row.entry_json !== null && typeof row.entry_json !== "string")
+      ) {
+        throw new Error("Invalid stored sandbox session row");
+      }
+      const fields = scanJsonObjectFields(row.entry_json ?? "{}", ["sandbox", "sandboxMode"]);
+      if (!fields.valid) {
+        throw new Error("Invalid stored sandbox session policy");
+      }
+      sessions.push({
+        sessionKey: row.session_key,
+        entry: {
+          ...(readJsonPredicateScalar(fields.last.get("sandbox")) === "required"
+            ? { sandbox: "required" }
+            : {}),
+          ...(readJsonPredicateScalar(fields.last.get("sandboxMode")) === "off"
+            ? { sandboxMode: "off" }
+            : {}),
+        },
+      });
+    };
+    if (anchor.engine === "postgres") {
+      await withDatabasePortConnection(
+        scope.cfg,
+        async (client) => {
+          // Anchor identity, agent ownership and session policy must describe one image.
+          await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+          const metadata = await readPostgresStoreMetadata(client, anchor);
+          const ns = quote(anchor.namespace);
+          const { rows: owners } = await client.query<ExistingAgentSchemaMeta>(
+            `SELECT role, agent_id AS "agentId", schema_version::integer AS "schemaVersion" FROM ${ns}.schema_meta WHERE meta_key = 'primary'`,
           );
-          rows.forEach(append);
-          if (rows.length < 128) {
-            break;
+          assertCurrentAgentSchemaMetadata(
+            metadata.store === "agent" ? (owners[0] ?? null) : null,
+            owner.agentId,
+            pathname,
+            metadata.version,
+          );
+          await client.query(
+            `DECLARE workspace_sessions NO SCROLL CURSOR FOR SELECT session_key, entry_json FROM ${ns}.session_nodes ORDER BY session_key`,
+          );
+          for (;;) {
+            const { rows } = await client.query<Record<string, unknown>>(
+              "FETCH FORWARD 128 FROM workspace_sessions",
+            );
+            rows.forEach(append);
+            if (rows.length < 128) {
+              break;
+            }
           }
-        }
-        await client.query("COMMIT");
-      },
-      scope.env,
-    );
-  } else {
-    const version = assertSupportedAgentSchemaVersion(db, pathname);
-    // The shipped schema-1 store predates SQLite sessions.
-    if (version < 8) {
-      return [];
-    }
-    assertCurrentAgentSchemaMetadata(
-      readExistingAgentSchemaMeta(db),
-      owner.agentId,
-      pathname,
-      version,
-    );
-    // Schema 14 preserves route/history-only nodes with empty policy (backfillSessionNodes).
-    const source =
-      version >= 14
-        ? "session_nodes"
-        : `(
+          await client.query("COMMIT");
+        },
+        scope.env,
+      );
+    } else {
+      const version = assertSupportedAgentSchemaVersion(db, pathname);
+      // The shipped schema-1 store predates SQLite sessions.
+      if (version < 8) {
+        return [];
+      }
+      assertCurrentAgentSchemaMetadata(
+        readExistingAgentSchemaMeta(db),
+        owner.agentId,
+        pathname,
+        version,
+      );
+      // Schema 14 preserves route/history-only nodes with empty policy (backfillSessionNodes).
+      const source =
+        version >= 14
+          ? "session_nodes"
+          : `(
       SELECT keys.session_key, entries.entry_json FROM (
         SELECT session_key FROM session_entries UNION SELECT session_key FROM session_routes
         UNION SELECT session_key FROM sessions
       ) AS keys LEFT JOIN session_entries AS entries USING (session_key)
     )`;
-    const rows = db // sqlite-allow-raw -- Historical source projection before current-schema admission.
-      .prepare(
-        `SELECT session_key, CAST(entry_json AS TEXT) AS entry_json FROM ${source} ORDER BY session_key`,
-      )
-      .iterate();
-    for (const row of rows) {
-      append(row);
+      const rows = db // sqlite-allow-raw -- Historical source projection before current-schema admission.
+        .prepare(
+          `SELECT session_key, CAST(entry_json AS TEXT) AS entry_json FROM ${source} ORDER BY session_key`,
+        )
+        .iterate();
+      for (const row of rows) {
+        append(row);
+      }
+      return sessions;
     }
+    return sessions;
+  } finally {
+    db.exec("ROLLBACK");
   }
-  return sessions;
 }

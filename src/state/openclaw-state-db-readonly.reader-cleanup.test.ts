@@ -6,7 +6,7 @@ const mocks = vi.hoisted(() => ({
   schema: vi.fn<() => void>(),
 }));
 vi.mock("../infra/node-sqlite.js", () => ({
-  openNodeSqliteDatabase: () => ({}),
+  openNodeSqliteDatabase: () => ({ isTransaction: true }),
 }));
 vi.mock("../infra/sqlite-schema-facts.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/sqlite-schema-facts.js")>()),

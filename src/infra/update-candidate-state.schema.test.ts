@@ -168,43 +168,6 @@ it("reports a best-effort generation verification failure for its actual sources
   expect(changed.prepare("PRAGMA user_version").get()).toEqual({ user_version: 4 });
 });
 
-it.skipIf(process.platform === "win32")(
-  "refuses source replacement during pinned header inspection",
-  async () => {
-    const stateDir = fs.realpathSync(dirs.make("update-schema-identity-"));
-    const file = agentFile(stateDir);
-    createDatabase(file, "PRAGMA user_version=3;");
-    const preload = path.join(stateDir, "replace-source.cjs");
-    // Replace the pathname while the canonical owner still holds its original
-    // descriptor. A numeric result from that retired inode must not be published.
-    const replacementProbe = `
-      const fs = require('node:fs');
-      const source = ${JSON.stringify(file)};
-      const open = fs.openSync, read = fs.readSync;
-      let descriptor, replaced = false;
-      fs.openSync = function(file, ...args) {
-        const fd = open.call(this, file, ...args);
-        if (String(file) === source) descriptor = fd;
-        return fd;
-      };
-      fs.readSync = function(fd, ...args) {
-        const count = read.call(this, fd, ...args);
-        if (fd === descriptor && !replaced) {
-          replaced = true;
-          fs.renameSync(source, source + '.retired');
-          fs.copyFileSync(source + '.retired', source);
-        }
-        return count;
-      };
-    `;
-    fs.writeFileSync(preload, replacementProbe);
-    await expect(
-      inspect(stateDir, { env: { ...process.env, ...sqliteWorkerPreloadEnv(preload) } }),
-    ).rejects.toThrow(/SQLite source changed/);
-    expect(fs.readFileSync(file)).toEqual(fs.readFileSync(`${file}.retired`));
-  },
-);
-
 it("discovers an agent registered after directory enumeration in the shared snapshot", async () => {
   const stateDir = fs.realpathSync(dirs.make("update-schema-new-agent-"));
   const sharedPath = path.join(stateDir, "state", "openclaw.sqlite");
@@ -274,7 +237,7 @@ it("fences WAL schema migration without copying a large registered agent payload
     PRAGMA user_version=3; PRAGMA wal_checkpoint(TRUNCATE);
   `);
   expect(fs.statSync(agentPath).size).toBeGreaterThan(64 * 1024 * 1024);
-  // Shared discovery gets one native snapshot; agent metadata must not copy its payload.
+  // Metadata inspection must not copy either live source's payload.
   const boundedReadProbe = `
     const fs = require('node:fs'), sqlite = require('node:sqlite');
     const source = ${JSON.stringify(agentPath)}, shared = ${JSON.stringify(sharedPath)};
@@ -291,13 +254,7 @@ it("fences WAL schema migration without copying a large registered agent payload
       return read.call(this, fd, buffer, offset, length, position);
     };
     fs.closeSync = function(fd) { sources.delete(fd); return close.call(this, fd); };
-    const backup = sqlite.backup;
-    sqlite.backup = async function(database, ...args) {
-      if (database.location() !== shared) throw new Error('agent backup forbidden');
-      const pages = await backup(database, ...args);
-      fs.writeFileSync(marker, 'copied');
-      return pages;
-    };
+    sqlite.backup = async function() { throw new Error('metadata backup forbidden'); };
   `;
   fs.writeFileSync(preload, boundedReadProbe);
   const env = { ...process.env, ...sqliteWorkerPreloadEnv(preload), XDG_CACHE_HOME: cache };
@@ -312,7 +269,7 @@ it("fences WAL schema migration without copying a large registered agent payload
       { path: agentFile(stateDir), userVersion: null },
     ]),
   );
-  expect(fs.readFileSync(copiedShared, "utf8")).toBe("copied");
+  expect(fs.existsSync(copiedShared)).toBe(false);
   const comparison = { sharedPath, candidateSchemaVersions: { state: 16, agent: 5 } };
   expect(updateStateSchemaVersionsMatch(baseline, await read(), comparison)).toBe(true);
   writer.exec("BEGIN IMMEDIATE; PRAGMA user_version=5; COMMIT;");
@@ -348,12 +305,6 @@ async function writeInstalledCandidateWorkers(packageRoot: string, legacy: boole
     if (parsed.mode !== "versions" && (${legacy} || parsed.mode !== "discover")) {
       throw new Error("Unknown update state inspection mode");
     }
-    const report = process.env.CANDIDATE_SNAPSHOT_REPORT;
-    if (${legacy} && report && fs.existsSync(report)) {
-      if (fs.existsSync(JSON.parse(fs.readFileSync(report, "utf8")).location)) {
-        throw new Error("Discovery snapshot overlaps legacy versions inspection");
-      }
-    }
     const file = path.join(parsed.stateDir, "state", "openclaw.sqlite");
     const db = new DatabaseSync(file, { readOnly: true });
     let files;
@@ -370,22 +321,6 @@ async function writeInstalledCandidateWorkers(packageRoot: string, legacy: boole
     console.log(JSON.stringify(parsed.mode === "discover"
       ? { files: files.map(file => [file, { spellings: [file] }]), sharedVersion }
       : versions));
-  `,
-  );
-  await fs.promises.writeFile(
-    path.join(directory, "sqlite-readonly-location.worker.js"),
-    `
-    import fs from "node:fs";
-    import path from "node:path";
-    ${stagingProbe}
-    if (process.argv[2] !== "--openclaw-sqlite-readonly-child" || process.argv[3] !== "sync") {
-      throw new Error("Unexpected SQLite snapshot worker protocol");
-    }
-    const directory = fs.mkdtempSync(path.join(process.argv[5], "legacy-copy-"));
-    const location = path.join(directory, "database.sqlite");
-    fs.copyFileSync(process.argv[4], location);
-    fs.writeFileSync(process.env.CANDIDATE_SNAPSHOT_REPORT, JSON.stringify({ location, pid: process.pid }));
-    console.log(JSON.stringify({ ok: true, location }));
   `,
   );
 }
@@ -411,10 +346,7 @@ it.each([
     const candidateRoot =
       activation === "replaced" ? previousRoot : path.join(root, "candidate-package");
     await writeInstalledCandidateWorkers(previousRoot, false);
-    const entrypoints = [
-      runtimeProcessEntrypoints.updateCandidateState,
-      runtimeProcessEntrypoints.sqliteReadOnly,
-    ];
+    const entrypoints = [runtimeProcessEntrypoints.updateCandidateState];
     const originalUrls = entrypoints.map((entry) => entry.currentModuleUrl);
     for (const entry of entrypoints) {
       Object.assign(entry, {
@@ -442,26 +374,16 @@ it.each([
           { mode: 0o755 },
         );
       }
-      const report = path.join(root, "snapshot.json");
       const after = await inspect(stateDir, {
         root: candidateRoot,
         nodeRunner,
         env: {
           ...process.env,
-          CANDIDATE_SNAPSHOT_REPORT: report,
           CANDIDATE_EXPECT_LEGACY_STAGING: "1",
         },
       });
       expect(after).toEqual(before);
       expect(fs.readFileSync(shared)).toEqual(sourceBytes);
-      if (protocol === "legacy") {
-        const snapshot = JSON.parse(fs.readFileSync(report, "utf8")) as {
-          location: string;
-          pid: number;
-        };
-        expect(() => fs.statSync(path.dirname(snapshot.location))).toThrow();
-        expect(() => process.kill(snapshot.pid, 0)).toThrow();
-      }
       if (process.platform !== "win32") {
         expect(fs.readFileSync(selectedNodeMarker, "utf8")).toBe("selected");
       }

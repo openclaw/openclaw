@@ -25,7 +25,6 @@ import {
   loadDeliveryQueueEntry,
 } from "../infra/delivery-queue-sqlite.test-support.js";
 import { requireNodeSqlite } from "../infra/node-sqlite.js";
-import { isPathInside } from "../infra/path-guards.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import type { SqlConnection } from "../infra/sql-connection.js";
 import { readStableSqliteFileGeneration } from "../infra/sqlite-file-generation.js";
@@ -2077,67 +2076,30 @@ describe("openclaw state database", () => {
     });
   });
 
-  it.each(["directory removal", "native close"] as const)(
-    "retains a read-only snapshot until failed %s succeeds",
-    async (failureStage) => {
-      const stateDir = createTempStateDir();
-      const databasePath = materializeCurrentStateDatabase(stateDir);
-      const database = await openExistingOpenClawStateDatabaseReadOnly({ path: databasePath });
-      if (!database) {
-        throw new Error("Expected the existing state snapshot");
-      }
-      const privatePath = requireNativeSqliteDatabase(database.db).location();
-      if (!privatePath) {
-        throw new Error("Expected a filesystem-backed snapshot");
-      }
-      const privateDirectory = path.dirname(privatePath);
-      const failure = new Error("snapshot native close failed");
-      let restore: () => void;
-      if (failureStage === "native close") {
-        const close = vi.spyOn(database.db, "close").mockImplementationOnce(() => {
-          throw failure;
-        });
-        restore = () => close.mockRestore();
-      } else {
-        const rmSync = fs.rmSync.bind(fs);
-        let failRemoval = true;
-        const remove = vi.spyOn(fs, "rmSync").mockImplementation(((pathname, options) => {
-          if (
-            failRemoval &&
-            isPathInside(
-              fs.realpathSync.native(String(pathname)),
-              fs.realpathSync.native(privateDirectory),
-            )
-          ) {
-            failRemoval = false;
-            const error = new Error("busy");
-            (error as NodeJS.ErrnoException).code = "EBUSY";
-            throw error;
-          }
-          return rmSync(pathname, options);
-        }) as typeof fs.rmSync);
-        restore = () => remove.mockRestore();
-      }
-      try {
-        if (failureStage === "native close") {
-          expect(() => database.walMaintenance.close()).toThrow(failure);
-          expect(database.db.isOpen).toBe(true);
-        } else {
-          expect(database.walMaintenance.close()).toBe(false);
-        }
-        expect(fs.existsSync(privateDirectory)).toBe(true);
-        expect(database.walMaintenance.close()).toBe(true);
-        expect(database.db.isOpen).toBe(false);
-        expect(fs.existsSync(privateDirectory)).toBe(false);
-        expect(database.walMaintenance.close()).toBe(false);
-      } finally {
-        restore();
-        database.walMaintenance.close();
-      }
-    },
-  );
+  it("keeps a read-only connection available until a failed native close succeeds", async () => {
+    const stateDir = createTempStateDir();
+    const databasePath = materializeCurrentStateDatabase(stateDir);
+    const database = await openExistingOpenClawStateDatabaseReadOnly({ path: databasePath });
+    if (!database) {
+      throw new Error("Expected the existing state reader");
+    }
+    const failure = new Error("reader native close failed");
+    const close = vi.spyOn(database.db, "close").mockImplementationOnce(() => {
+      throw failure;
+    });
+    try {
+      expect(() => database.walMaintenance.close()).toThrow(failure);
+      expect(database.db.isOpen).toBe(true);
+      expect(database.walMaintenance.close()).toBe(true);
+      expect(database.db.isOpen).toBe(false);
+      expect(database.walMaintenance.close()).toBe(false);
+    } finally {
+      close.mockRestore();
+      database.walMaintenance.close();
+    }
+  });
 
-  it("retains refused snapshot cleanup for lifecycle retry without hiding the schema error", async () => {
+  it("retains a refused reader for lifecycle retry without hiding the schema error", async () => {
     const { databasePath } = createStateFixture();
 
     const futureVersion = OPENCLAW_STATE_SCHEMA_VERSION + 1;
@@ -2145,7 +2107,6 @@ describe("openclaw state database", () => {
     source.exec(`PRAGMA user_version = ${futureVersion}`);
     source.close();
     const readers = new Set<DatabaseSync>();
-    let privateDirectory: string | undefined;
     let refuseClose = true;
     const sqlite = await import("../infra/node-sqlite.js");
     const openNative = sqlite.openNodeSqliteDatabase;
@@ -2157,15 +2118,13 @@ describe("openclaw state database", () => {
         if (
           options?.readOnly &&
           readerPath &&
-          readerPath !== databasePath &&
           reader.prepare("PRAGMA user_version").get()?.user_version === futureVersion
         ) {
           readers.add(reader);
-          privateDirectory = path.dirname(readerPath);
           const closeNative = reader.close.bind(reader);
           reader.close = () => {
             if (refuseClose) {
-              throw new Error("refused snapshot native close failed");
+              throw new Error("refused reader native close failed");
             }
             closeNative();
           };
@@ -2177,15 +2136,13 @@ describe("openclaw state database", () => {
         openExistingOpenClawStateDatabaseReadOnly({ path: databasePath }),
       ).rejects.toMatchObject({ name: "SqliteSchemaVersionError" });
       const reader = readers.values().next().value;
-      if (!reader || !privateDirectory) {
-        throw new Error("Expected the refused private snapshot reader");
+      if (!reader) {
+        throw new Error("Expected the refused reader");
       }
       expect(reader.isOpen).toBe(true);
-      expect(fs.existsSync(privateDirectory)).toBe(true);
       refuseClose = false;
       closeOpenClawStateDatabaseForTest();
       expect(reader.isOpen).toBe(false);
-      expect(fs.existsSync(privateDirectory)).toBe(false);
     } finally {
       refuseClose = false;
       open.mockRestore();
@@ -2217,14 +2174,8 @@ describe("openclaw state database", () => {
     expect(
       database?.db.prepare("SELECT task_id FROM task_runs WHERE task_id = ?").get("task-live-wal"),
     ).toEqual({ task_id: "task-live-wal" });
-    const openedPath = database?.db.prepare("PRAGMA database_list").get() as
-      | { file?: unknown }
-      | undefined;
-    expect(path.resolve(String(openedPath?.file))).not.toBe(path.resolve(writer.path));
-    const privateDirectory = path.dirname(String(openedPath?.file));
     expect(database?.walMaintenance.close()).toBe(true);
 
-    expect(fs.existsSync(privateDirectory)).toBe(false);
     deepStrictEqual(fs.readFileSync(writer.path), beforeMain);
     deepStrictEqual(fs.readFileSync(`${writer.path}-wal`), beforeWal);
     expect(fs.statSync(`${writer.path}-shm`).size).toBe(beforeShmSize);

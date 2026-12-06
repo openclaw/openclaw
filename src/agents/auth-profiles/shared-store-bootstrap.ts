@@ -11,13 +11,11 @@ import {
 } from "../../infra/kysely-sync.js";
 import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../../infra/sql-connection.js";
+import { isSqliteLockError } from "../../infra/sqlite-error-diagnostics.js";
 import { resolveSqliteInspectionSignal } from "../../infra/sqlite-readonly-worker-context.js";
-import {
-  prepareSqliteReadOnlyLocation,
-  prepareSqliteReadOnlyLocationSync,
-} from "../../infra/sqlite-snapshot-source.js";
+import { openSqliteReadOnlyDatabase } from "../../infra/sqlite-snapshot-source.js";
+import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import { registerListener } from "../../shared/listeners.js";
-import { isArtifactPreservingStateRead } from "../../state/artifact-preserving-state-reads.js";
 import { writeConfigMachineState } from "../../state/config-machine-state-write.js";
 import { agentEngineInput, openAgentEngineStore } from "../../state/openclaw-agent-db-engine.js";
 import type { DB as OpenClawAgentKyselyDatabase } from "../../state/openclaw-agent-db.generated.js";
@@ -173,32 +171,12 @@ function inspectNativeSharedAuthLegacyRows(sourcePath: string): SharedAuthLegacy
   if (inspectSharedAuthLegacySourceFile(sourcePath).status === "missing") {
     return { store: null, state: null };
   }
-  let prepared: ReturnType<typeof prepareSqliteReadOnlyLocationSync> | undefined;
-  try {
-    // Prepare in a child: closing the original inode here can release this
-    // process's live auth writer locks on Linux, even through a read-only handle.
-    prepared =
-      !postgres && isArtifactPreservingStateRead()
-        ? prepareSqliteReadOnlyLocationSync(sourcePath)
-        : undefined;
-  } catch (error) {
-    throw new SharedAuthStoreSourceInspectionError(sourcePath, "open", error);
-  }
-  try {
-    return inspectSharedAuthLegacyRowsAtLocation(
-      sourcePath,
-      prepared?.location ?? sourcePath,
-      postgres,
-    );
-  } finally {
-    prepared?.cleanup();
-  }
+  return inspectSharedAuthLegacyRowsAtLocation(sourcePath, postgres);
 }
 
-/** Doctor prepares private bytes asynchronously; native bootstrap retains its synchronous contract. */
+/** Doctor inspects the source read-only; native bootstrap retains its synchronous contract. */
 export async function inspectSharedAuthLegacyRowsReadOnlyAsync(
   sourcePath: string,
-  behavior: { artifactPreservingReadOnly?: boolean } = {},
 ): Promise<SharedAuthLegacyRows> {
   const signal = resolveSqliteInspectionSignal();
   signal?.throwIfAborted();
@@ -206,35 +184,12 @@ export async function inspectSharedAuthLegacyRowsReadOnlyAsync(
   if (inspectSharedAuthLegacySourceFile(sourcePath).status === "missing") {
     return { store: null, state: null };
   }
-  let prepared: Awaited<ReturnType<typeof prepareSqliteReadOnlyLocation>> | undefined;
-  try {
-    prepared =
-      !postgres && (behavior.artifactPreservingReadOnly || isArtifactPreservingStateRead())
-        ? await prepareSqliteReadOnlyLocation(sourcePath, {
-            preserveSourceArtifacts: true,
-            signal,
-            requireCleanup: true,
-          })
-        : undefined;
-  } catch (error) {
-    signal?.throwIfAborted();
-    throw new SharedAuthStoreSourceInspectionError(sourcePath, "open", error);
-  }
-  try {
-    signal?.throwIfAborted();
-    return inspectSharedAuthLegacyRowsAtLocation(
-      sourcePath,
-      prepared?.location ?? sourcePath,
-      postgres,
-    );
-  } finally {
-    await prepared?.cleanupAsync();
-  }
+  signal?.throwIfAborted();
+  return inspectSharedAuthLegacyRowsAtLocation(sourcePath, postgres);
 }
 
 function inspectSharedAuthLegacyRowsAtLocation(
   sourcePath: string,
-  readLocation: string,
   postgres: boolean,
 ): SharedAuthLegacyRows {
   if (postgres) {
@@ -242,8 +197,11 @@ function inspectSharedAuthLegacyRowsAtLocation(
   }
   let anchor: DatabaseSync;
   try {
-    anchor = openNodeSqliteDatabase(readLocation, { readOnly: !postgres });
+    anchor = postgres ? openNodeSqliteDatabase(sourcePath) : openSqliteReadOnlyDatabase(sourcePath);
   } catch (error) {
+    if (isSqliteLockError(error)) {
+      throw error;
+    }
     throw new SharedAuthStoreSourceInspectionError(sourcePath, "open", error);
   }
   let database: EngineConnection = anchor;
@@ -260,8 +218,13 @@ function inspectSharedAuthLegacyRowsAtLocation(
         },
       );
     }
-    return readSharedAuthLegacyRowsFromDatabase(database);
+    return runSqliteReadSnapshotSync(database, () =>
+      readSharedAuthLegacyRowsFromDatabase(database),
+    );
   } catch (error) {
+    if (isSqliteLockError(error)) {
+      throw error;
+    }
     throw new SharedAuthStoreSourceInspectionError(sourcePath, "read", error);
   } finally {
     try {

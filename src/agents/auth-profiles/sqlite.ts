@@ -12,11 +12,13 @@ import { assertEngineStoreExecutionAllowed } from "../../infra/database-engine/a
 import { getDatabaseEngineInput } from "../../infra/database-engine/context.js";
 import { openNodeSqliteDatabase, resolveExistingSqliteFileUri } from "../../infra/node-sqlite.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
+import { isSqliteLockError } from "../../infra/sqlite-error-diagnostics.js";
 import { resolveSqliteDatabaseFilePaths } from "../../infra/sqlite-files.js";
 import { stageSqliteTransactionState } from "../../infra/sqlite-post-commit.js";
 import { openSqliteReadOnlyDatabase } from "../../infra/sqlite-snapshot-source.js";
 import type { DatabaseFileIdentity } from "../../infra/sqlite-worker-identity.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
+import { isArtifactPreservingStateRead } from "../../state/artifact-preserving-state-reads.js";
 import { openAgentEngineStore } from "../../state/openclaw-agent-db-engine.js";
 import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
 import { agentDatabaseLifecycle } from "../../state/openclaw-agent-db-lifecycle.js";
@@ -243,11 +245,17 @@ export function assertAuthProfileStoreAgentOwner(agentDir: string, agentId: stri
   if (acquired.status === "unreadable") {
     throw new Error(`Unable to read agent auth database ${pathname}.`);
   }
-  assertExistingAgentSchemaOwner(
-    readExistingAgentSchemaMeta(acquired.db),
-    normalizeAgentId(agentId),
-    pathname,
-  );
+  try {
+    assertExistingAgentSchemaOwner(
+      readExistingAgentSchemaMeta(acquired.db),
+      normalizeAgentId(agentId),
+      pathname,
+    );
+  } finally {
+    if (isArtifactPreservingStateRead("agent", pathname)) {
+      acquired.db.close();
+    }
+  }
 }
 
 function readSelectedAgentAuthDatabase<T>(
@@ -293,7 +301,10 @@ function readAuthProfileDatabaseReadOnly<T>(
           ...(databaseTarget.env ? { env: databaseTarget.env } : {}),
         }) ?? reader.unavailable({ status: "missing", reason: "database" })
       );
-    } catch {
+    } catch (error) {
+      if (isSqliteLockError(error)) {
+        throw error;
+      }
       return reader.unavailable(
         isMissingDatabasePath(databaseTarget.path)
           ? { status: "missing", reason: "database" }
@@ -307,7 +318,10 @@ function readAuthProfileDatabaseReadOnly<T>(
         readSelectedAgentAuthDatabase(databaseTarget, (db) => reader.read(db, "agent"))?.value ??
         reader.unavailable({ status: "missing", reason: "database" })
       );
-    } catch {
+    } catch (error) {
+      if (isSqliteLockError(error)) {
+        throw error;
+      }
       return reader.unavailable({ status: "unreadable" });
     }
   }
@@ -362,7 +376,13 @@ export function readAuthProfileStateJsonTextReadOnly(
   if (acquired.status !== "readable") {
     throw new Error("Auth profile rotation-state source is unavailable; retry Doctor.");
   }
-  return readAuthProfileJsonCellText(acquired.db, "state", "agent");
+  try {
+    return readAuthProfileJsonCellText(acquired.db, "state", "agent");
+  } finally {
+    if (isArtifactPreservingStateRead("agent", target.path)) {
+      acquired.db.close();
+    }
+  }
 }
 
 function inspectPersistedAuthProfileCell(

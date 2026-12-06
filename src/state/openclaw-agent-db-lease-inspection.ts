@@ -6,8 +6,6 @@ import type { EngineConnection } from "../infra/sql-connection.js";
 import { isPostgresSqlConnection } from "../infra/sql-connection.js";
 import { runWithSqliteBusyTimeout } from "../infra/sqlite-busy-timeout.js";
 import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker-context.js";
-import { prepareSqliteReadOnlyLocation } from "../infra/sqlite-snapshot-source.js";
-import { isLiveStateRead } from "./artifact-preserving-state-reads.js";
 import { createAgentDatabaseLeaseStaleReasonReader } from "./openclaw-agent-db-lease-provenance.js";
 import { readAgentDatabaseLeases } from "./openclaw-agent-db-lease-rows.js";
 import { OpenClawAgentDatabaseLeaseActiveError } from "./openclaw-agent-db-lease.js";
@@ -16,7 +14,6 @@ import type {
   OpenClawStateDatabaseOptions,
   OpenClawStateSchemaReadAdmission,
 } from "./openclaw-state-db-contract.js";
-import { isStatePostgres } from "./openclaw-state-db-engine.js";
 import { withOpenClawStateReadOnlyLocation } from "./openclaw-state-db-read-connection.js";
 import { tableExists } from "./openclaw-state-db-schema-helpers.js";
 import { resolveOpenClawStateSqlitePath } from "./openclaw-state-db.paths.js";
@@ -42,30 +39,15 @@ export async function readActiveOpenClawAgentDatabaseLeasesReadOnly(
     ? openClawStateDatabaseCache.getOpenClawStateDatabaseIfOpenAtPath(pathname)
     : undefined;
   if (!cached) {
-    const prepared =
-      isStatePostgres() || isLiveStateRead()
-        ? undefined
-        : await prepareSqliteReadOnlyLocation(pathname, {
-            signal,
-            preserveSourceArtifacts: true,
-            requireCleanup: true,
-            reuse: true,
-          });
-    try {
-      signal?.throwIfAborted();
-      return withEngineStoreAdmission(() =>
-        withOpenClawStateReadOnlyLocation(
-          ({ db }) => readActiveOpenClawAgentDatabaseLeasesInDatabase(db),
-          pathname,
-          prepared?.location ?? pathname,
-          admitSchema,
-          undefined,
-          prepared?.cleanupRoot,
-        ),
-      );
-    } finally {
-      await prepared?.cleanupAsync();
-    }
+    signal?.throwIfAborted();
+    return withEngineStoreAdmission(() =>
+      withOpenClawStateReadOnlyLocation(
+        ({ db }) => readActiveOpenClawAgentDatabaseLeasesInDatabase(db),
+        pathname,
+        pathname,
+        admitSchema,
+      ),
+    );
   }
   signal?.throwIfAborted();
   return withEngineStoreAdmission(() => {

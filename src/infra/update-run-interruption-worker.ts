@@ -16,7 +16,7 @@ export async function readInterruptedUpdateCandidateAsync(
     executeExistingOpenClawStateRead(
       options,
       { type: "updateRuns.interruptedCandidate" },
-      { context, preferIndependentWarmRead: true },
+      { context },
     ),
   );
   if (!reply) {

@@ -20,10 +20,7 @@ import {
   getAdmittedSqliteSchemaFacts,
   invalidateSqliteSchemaFacts,
 } from "../infra/sqlite-schema-facts.js";
-import {
-  openSqliteReadOnlyDatabase,
-  prepareArtifactPreservingSqliteRead,
-} from "../infra/sqlite-snapshot-source.js";
+import { openSqliteReadOnlyDatabase } from "../infra/sqlite-snapshot-source.js";
 import { assertTransactionUsable } from "../infra/sqlite-transaction.js";
 import {
   StateSchemaMutationConflictError,
@@ -322,15 +319,10 @@ type DoctorStateDatabaseOpenOptions = OpenClawStateDatabaseOptions & {
   clientCredentialMigrationFromVersion?: number;
 };
 
-/** Await initial capture before publishing the ordinary cached Doctor writer. */
+/** Open the ordinary cached Doctor writer under its captured admission. */
 export async function openOpenClawStateDatabaseForDoctor(
   options: DoctorStateDatabaseOpenOptions = {},
 ): Promise<OpenClawStateDatabase> {
-  const signal = resolveSqliteInspectionSignal(getAsyncWorkSignal());
-  await prepareArtifactPreservingSqliteRead(
-    options.database?.path ?? resolveDatabasePath(options),
-    signal,
-  );
   return runStateOpenStepsAsync(openStateDatabaseSteps(options));
 }
 

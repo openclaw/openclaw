@@ -165,7 +165,7 @@ export async function readSelectedSecretStoreEntries(params: {
   const reply = await executeExistingOpenClawStateRead(
     { path: context.admission.databasePath, env: context.environment },
     { type: "secrets.selected", input: { names } },
-    { context, preferIndependentWarmRead: true },
+    { context },
   );
   context.admission.assertCurrent();
   params.assertCurrent?.();
@@ -196,7 +196,7 @@ export async function readSecretStoreExecEnvironment(params: {
   const reply = await executeExistingOpenClawStateRead(
     { path: context.admission.databasePath, env: context.environment },
     { type: "secrets.execEnvironment", input: { excludeNames: [...(params.excludeNames ?? [])] } },
-    { context, preferIndependentWarmRead: true },
+    { context },
   );
   const rows = reply?.rows ?? [];
   // Worker isolates cannot register with the host's redaction or sentinel owners.
@@ -252,7 +252,7 @@ export async function readSecretStoreValue(params: {
     const reply = await executeExistingOpenClawStateRead(
       { path: context.admission.databasePath, env: context.environment },
       { type: "secrets.value", input: { name } },
-      { context, preferIndependentWarmRead: true },
+      { context },
     );
     const row = reply?.row;
     if (row?.kind === "secret") {

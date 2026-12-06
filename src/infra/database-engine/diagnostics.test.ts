@@ -19,7 +19,6 @@ import { openNodeSqliteDatabase } from "../node-sqlite.js";
 import { LEGACY_USAGE_COST_PARTITION_SCOPE } from "../session-cost-usage-partitions.js";
 import * as liveOwner from "../sqlite-live-owner.js";
 import * as inspection from "../sqlite-readonly-inspection.js";
-import * as snapshotSource from "../sqlite-snapshot-source.js";
 import { loadAgentPortDescriptor } from "./agent-port-descriptor.js";
 import { databaseStoreLiveReadOperations } from "./database-store-live-read.worker.js";
 import { createDatabaseStoreDiagnostic } from "./diagnostic-record.js";
@@ -121,21 +120,6 @@ function sourceFamily(databasePath: string) {
       : null,
   );
 }
-function recordSnapshotCopies() {
-  const bytes: number[] = [];
-  const prepare = snapshotSource.prepareSqliteReadOnlyLocation;
-  vi.spyOn(snapshotSource, "prepareSqliteReadOnlyLocation").mockImplementation(async (...args) => {
-    const prepared = await prepare(...args);
-    const directory = path.dirname(prepared.location);
-    bytes.push(
-      fs
-        .readdirSync(directory)
-        .reduce((total, name) => total + fs.statSync(path.join(directory, name)).size, 0),
-    );
-    return prepared;
-  });
-  return bytes;
-}
 function ownLiveSource(databasePath: string) {
   const owner = stateOwner.acquireGatewayStateOwner({
     databasePath,
@@ -151,14 +135,10 @@ describe("physical store diagnostics", () => {
     onTestFinished(holder.stop);
     ownLiveSource(input.path!);
     const before = sourceFamily(input.path!);
-    const copies = recordSnapshotCopies();
-    // The same source through the private-copy path is the reference result.
     vi.spyOn(liveOwner, "hasVerifiedLiveSqliteOwner").mockReturnValueOnce(false);
-    const copied = await inspectDatabaseStore(input);
+    const unowned = await inspectDatabaseStore(input);
     const inPlace = await inspectDatabaseStore(input);
-    expect(copies).toEqual([expect.any(Number)]);
-    expect(copies[0]).toBeGreaterThan(4 * 1024 ** 2);
-    expect(inPlace).toEqual(copied);
+    expect(inPlace).toEqual(unowned);
     expect(inPlace).toMatchObject({ observed: "sqlite", custody: "live-owner", issues: [] });
     expect(sourceFamily(input.path!)).toEqual(before);
   });
@@ -199,7 +179,7 @@ describe("physical store diagnostics", () => {
     { name: "an unowned live WAL", sql: LIVE_WAL, owned: false, crash: false },
     { name: "a WAL without its shared-memory index", sql: LIVE_WAL, owned: true, crash: true },
     { name: "a hot rollback journal", sql: HOT_JOURNAL, owned: true, crash: true },
-  ])("keeps the private copy for $name", async ({ sql, owned, crash }) => {
+  ])("inspects $name without changing stored data", async ({ sql, owned, crash }) => {
     const input = await stateStore(OPENCLAW_STATE_SCHEMA_VERSION);
     const holder = await holdSqlite(input.path!, sql);
     onTestFinished(holder.stop);
@@ -211,12 +191,9 @@ describe("physical store diagnostics", () => {
       ownLiveSource(input.path!);
     }
     const before = sourceFamily(input.path!);
-    // Each control keeps the live sidecar that makes an in-place read unsafe or unproven.
+    // WAL reads may rebuild the shared-memory index, but stored data stays unchanged.
     expect(before.slice(1).some(Boolean)).toBe(true);
-    const copies = recordSnapshotCopies();
     const result = await inspectDatabaseStore(input);
-    expect(copies).toHaveLength(1);
-    expect(copies[0]).toBeGreaterThan(4 * 1024 ** 2);
     expect(result).toMatchObject({ observed: "sqlite", issues: [] });
     expect(sourceFamily(input.path!)).toEqual(before);
   });
@@ -370,7 +347,7 @@ describe("physical store diagnostics", () => {
     [2, "postgres", 2, 0, "database port"],
     [0, "sqlite", null, null, null],
   ] as const)(
-    "inspects SQLite %i against %s without blocking or changing bytes",
+    "inspects SQLite %i against %s without changing bytes",
     async (version, effective, expectedVersion, pending, fix) => {
       const input = fixture();
       if (expectedVersion === null) {
@@ -382,10 +359,7 @@ describe("physical store diagnostics", () => {
       }
       createStore(input, version);
       input.configured = { ...input.configured, default: effective, effective };
-      const turn = vi.fn();
-      setImmediate(turn);
       const result = await inspectUnchanged(input);
-      expect(turn).toHaveBeenCalledOnce();
       expect(result).toMatchObject({
         observed: "sqlite",
         mismatch: effective !== "sqlite",

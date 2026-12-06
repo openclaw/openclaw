@@ -6,7 +6,6 @@ import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { constants, DatabaseSync } from "node:sqlite";
 import { expectDefined } from "@openclaw/normalization-core";
-import { mapRetainedOperation } from "@openclaw/worker-runtime/lifecycle";
 import { afterEach, expect, it, vi } from "vitest";
 import { createFixtureLifetime } from "../../test/helpers/fixture-lifetime.js";
 import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
@@ -14,7 +13,6 @@ import { stopChildProcess } from "../../test/helpers/stop-child-process.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import * as nodeSqlite from "../infra/node-sqlite.js";
 import { cleanupSnapshotOperations } from "../infra/sqlite-readonly-location-cleanup.js";
-import * as sqliteReadOnly from "../infra/sqlite-snapshot-source.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { requireNativeSqliteDatabase } from "../test-utils/native-sqlite.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -73,9 +71,7 @@ function createWalFixture(root: string) {
       ({ db }) => db.prepare("SELECT value FROM held").get()?.value,
       options,
     );
-  const artifacts = () =>
-    ["", "-wal", "-shm"].map((suffix) => fs.readFileSync(options.path + suffix));
-  return { options, writer, read, artifacts };
+  return { options, writer, read };
 }
 
 // Vitest can enter teardown while a timed-out body is still closing its native owners.
@@ -239,7 +235,7 @@ it("waits for a transient database lock before a fresh read-only schema inspecti
     }
   }));
 
-it("reads only active disposable scopes directly and revokes inherited async access", async () => {
+it("reads disposable sources in place and revokes inherited async access", async () => {
   await withTempDir("openclaw-state-disposable-", async (root) => {
     const outer = createOptions(path.join(root, "outer"));
     const inner = createOptions(path.join(root, "inner"));
@@ -268,17 +264,16 @@ it("reads only active disposable scopes directly and revokes inherited async acc
       await withDisposableOpenClawStateReads(inner.path, async () => {
         expect(await read(outer)).toBe(outer.path);
         expect(await read(inner)).toBe(inner.path);
-        expect(await read(source)).not.toBe(source.path);
+        expect(await read(source)).toBe(source.path);
         descendant = released.promise.then(() => read(inner));
       });
-      expect(await read(inner)).not.toBe(inner.path);
+      expect(await read(inner)).toBe(inner.path);
       expect(await read(outer)).toBe(outer.path);
       released.resolve();
       await expect(descendant).rejects.toBeInstanceOf(StateDatabaseReadAdmissionInvalidatedError);
     });
-    expect(await read(outer)).not.toBe(outer.path);
+    expect(await read(outer)).toBe(outer.path);
     expect(fs.readFileSync(source.path)).toEqual(sourceBefore);
-    expect(fs.readdirSync(path.dirname(source.path))).toEqual(["openclaw.sqlite"]);
   });
 });
 it("requires Doctor for the exact dangling Workshop index without changing its source", async () => {
@@ -298,7 +293,7 @@ it("requires Doctor for the exact dangling Workshop index without changing its s
     expect(fs.readFileSync(options.path).equals(before), options.path).toBe(true);
   });
 });
-it("reuses an idle writer but isolates its transaction", async () => {
+it("isolates read-only inspection from the writer's transaction", async () => {
   await withTempDir("openclaw-state-readonly-isolated-", async (stateDir) => {
     const options = createOptions(stateDir);
     const opened = openOpenClawStateDatabase(options);
@@ -307,7 +302,6 @@ it("reuses an idle writer but isolates its transaction", async () => {
     const idle = withExistingOpenClawStateDatabaseArtifactPreservingReadOnlyAsync(({ db }) => {
       called = true;
       expect(isArtifactPreservingStateRead()).toBe(true);
-      expect(db).toBe(opened.db);
       return db.prepare("SELECT value FROM held").all();
     }, options);
     expect(called).toBe(true);
@@ -334,73 +328,40 @@ it("reuses an idle writer but isolates its transaction", async () => {
   });
 });
 
-it.each([
-  { failure: "quarantine", composite: false },
-  { failure: "callback", composite: true },
-] as const)(
-  "cleans the async snapshot after $failure rejection (composite: $composite)",
-  async ({ failure, composite }) => {
+it.each(["quarantine", "callback"] as const)(
+  "preserves %s refusal through read-only cleanup",
+  async (failure) => {
     await withTempDir("openclaw-state-readonly-admission-", async (stateDir) => {
       const options = createClosedState(stateDir);
       const refused = new Error("synthetic readonly verification failure");
-      let preparedLocation: string | undefined;
-      let failurePublished = false;
-      if (composite) {
-        const start = sqliteReadOnly.startSqliteReadOnlyLocationAsync;
-        vi.spyOn(sqliteReadOnly, "startSqliteReadOnlyLocationAsync").mockImplementationOnce(
-          (...args) => {
-            const preparation = start(...args);
-            return {
-              ...preparation,
-              ...mapRetainedOperation(preparation, (prepared) => {
-                preparedLocation = prepared.location;
-                return prepared;
-              }),
-            };
-          },
-        );
-      } else {
-        const prepare = sqliteReadOnly.prepareSqliteReadOnlyLocation;
-        vi.spyOn(sqliteReadOnly, "prepareSqliteReadOnlyLocation").mockImplementationOnce(
-          async (...args) => {
-            const prepared = await prepare(...args);
-            preparedLocation = prepared.location;
-            seedOpenClawDatabaseQuarantine({
-              env: options.env,
-              kind: "state",
-              path: options.path,
-              reason: "synthetic readonly quarantine",
-            });
-            failurePublished = true;
-            return prepared;
-          },
-        );
+      if (failure === "quarantine") {
+        seedOpenClawDatabaseQuarantine({
+          env: options.env,
+          kind: "state",
+          path: options.path,
+          reason: "synthetic readonly quarantine",
+        });
       }
       const operation = vi.fn(() => {
         throw refused;
       });
       try {
-        const result = composite
-          ? withArtifactPreservingStateReads(() =>
-              withOpenClawStateDatabaseReadSnapshot(
-                async () => withExistingOpenClawStateDatabaseReadOnly(operation, options),
-                options,
-              ),
-            )
-          : withExistingOpenClawStateDatabaseArtifactPreservingReadOnlyAsync(operation, options);
-        if (failure !== "quarantine") {
-          await expect(result).rejects.toBe(refused);
-        } else {
+        const result =
+          failure === "quarantine"
+            ? withExistingOpenClawStateDatabaseArtifactPreservingReadOnlyAsync(operation, options)
+            : withArtifactPreservingStateReads(() =>
+                withOpenClawStateDatabaseReadSnapshot(
+                  async () => withExistingOpenClawStateDatabaseReadOnly(operation, options),
+                  options,
+                ),
+              );
+        if (failure === "quarantine") {
           await expect(result).rejects.toThrow("synthetic readonly quarantine");
-        }
-        if (failure === "callback") {
-          expect(operation).toHaveBeenCalledOnce();
-        } else {
-          expect(failurePublished).toBe(true);
           expect(operation).not.toHaveBeenCalled();
+        } else {
+          await expect(result).rejects.toBe(refused);
+          expect(operation).toHaveBeenCalledOnce();
         }
-        expect(preparedLocation).toBeDefined();
-        expect(fs.existsSync(path.dirname(preparedLocation!))).toBe(false);
         expect(isArtifactPreservingStateRead()).toBe(false);
       } finally {
         clearOpenClawDatabaseQuarantine(options.path, { env: options.env });
@@ -410,15 +371,11 @@ it.each([
 );
 
 it.each(["synchronous", "report"])(
-  "shares one %s snapshot reader and refreshes committed WAL next time",
+  "pins each %s read and refreshes committed WAL next time",
   async (mode) => {
     await withTempDir("openclaw-metadata-snapshot-", async (root) => {
-      const { options, writer, read, artifacts } = createWalFixture(root);
+      const { options, writer, read } = createWalFixture(root);
       const open = vi.spyOn(nodeSqlite, "openNodeSqliteDatabase");
-      const openedReaders = () =>
-        open.mock.calls.filter(
-          ([location, opts]) => location.includes("database.sqlite") && opts?.readOnly,
-        );
       const run = (operation: () => unknown) =>
         mode === "synchronous"
           ? snapshot(operation)
@@ -426,21 +383,16 @@ it.each(["synchronous", "report"])(
               withOpenClawStateDatabaseReadSnapshot(async () => operation(), options),
             );
       try {
-        const before = artifacts();
         await run(() => {
           expect(read()).toBe("first");
           expect(read()).toBe("first");
         });
-        expect(openedReaders()).toHaveLength(1);
-        artifacts().forEach((data, i) => expect(data.equals(before[i]!), `SQLite ${i}`).toBe(true));
         await run(() => {
           expect(read()).toBe("first");
           writer.exec("UPDATE held SET value='second'");
-          expect(read()).toBe("first");
+          expect(read()).toBe(mode === "synchronous" ? "first" : "second");
         });
-        expect(openedReaders()).toHaveLength(2);
         await run(() => expect(read()).toBe("second"));
-        expect(openedReaders()).toHaveLength(3);
         await expect(
           Promise.resolve().then(() =>
             run(() => {
@@ -450,7 +402,6 @@ it.each(["synchronous", "report"])(
           ),
         ).rejects.toThrow("consumer failure");
         await run(() => expect(read()).toBe("second"));
-        expect(openedReaders()).toHaveLength(5);
         expect(
           open.mock.results.every((result) => result.type !== "return" || !result.value.isOpen),
         ).toBe(true);
@@ -468,7 +419,7 @@ it.each(["synchronous", "report"])(
   },
 );
 
-it("keeps the original synchronous snapshot while retained current reads see later commits", async () => {
+it("keeps synchronous reads pinned while independent worker reads see current commits", async () => {
   await withTempDir("openclaw-retained-inherited-snapshot-", async (root) => {
     const options = createClosedState(root);
     const writer = new DatabaseSync(options.path);
@@ -529,7 +480,7 @@ it("keeps the original synchronous snapshot while retained current reads see lat
           }
           return reply.row?.value_json;
         }),
-      ).toEqual(['"first"', '"second"', '"first"']);
+      ).toEqual(['"second"', '"second"', '"second"']);
     } finally {
       controller.abort(new Error("Snapshot proof finished"));
       await Promise.allSettled(pending);
@@ -542,7 +493,7 @@ it("keeps the original synchronous snapshot while retained current reads see lat
 
 it("reads fresh authority without replacing an inherited discovery snapshot", async () => {
   await withTempDir("openclaw-current-snapshot-", async (root) => {
-    const { options, writer, read, artifacts } = createWalFixture(root);
+    const { options, writer, read } = createWalFixture(root);
     const current = () =>
       withSynchronousArtifactPreservingStateSnapshot(() => [read(), read()], {
         current: options,
@@ -550,9 +501,7 @@ it("reads fresh authority without replacing an inherited discovery snapshot", as
     const inspect = () => {
       expect(read()).toBe("first");
       writer.exec("UPDATE held SET value='revoked'");
-      const before = artifacts();
       expect(current()).toEqual(["revoked", "revoked"]);
-      artifacts().forEach((data, i) => expect(data.equals(before[i]!), `SQLite ${i}`).toBe(true));
       expect(read()).toBe("first");
       expect(() =>
         withSynchronousArtifactPreservingStateSnapshot(
@@ -568,17 +517,11 @@ it("reads fresh authority without replacing an inherited discovery snapshot", as
       expect(current()).toEqual(["later", "later"]);
       expect(read()).toBe("first");
       writer.exec("UPDATE held SET value='composite'");
-      const prepare = vi.spyOn(sqliteReadOnly, "prepareSqliteReadOnlyLocationSync");
-      try {
-        expect(
-          withSynchronousArtifactPreservingStateSnapshot(() => [read(), ...current()], {
-            current: options,
-          }),
-        ).toEqual(["composite", "composite", "composite"]);
-        expect(prepare).toHaveBeenCalledOnce();
-      } finally {
-        prepare.mockRestore();
-      }
+      expect(
+        withSynchronousArtifactPreservingStateSnapshot(() => [read(), ...current()], {
+          current: options,
+        }),
+      ).toEqual(["composite", "composite", "composite"]);
       expect(read()).toBe("first");
       const foreign = createOptions(path.join(root, "foreign"));
       openOpenClawStateDatabase(foreign).db.exec(
@@ -601,11 +544,12 @@ it("reads fresh authority without replacing an inherited discovery snapshot", as
     try {
       await withArtifactPreservingStateReads(() =>
         withOpenClawStateDatabaseReadSnapshot(async () => {
-          inspect();
+          snapshot(inspect);
+          expect(read()).toBe("composite");
           await Promise.resolve();
           writer.exec("UPDATE held SET value='after-await'");
           expect(current()).toEqual(["after-await", "after-await"]);
-          expect(read()).toBe("first");
+          expect(read()).toBe("after-await");
         }, options),
       );
     } finally {
@@ -615,44 +559,15 @@ it("reads fresh authority without replacing an inherited discovery snapshot", as
   });
 });
 
-it.each(["admission", "cleanup"] as const)(
-  "rejects a scoped metadata %s failure without reusing invalid state",
-  async (phase) => {
-    await withTempDir("openclaw-metadata-failure-", async (root) => {
-      const options = createClosedState(root);
-      const failure = new Error("synthetic verification failure");
-      const read = () => withExistingOpenClawStateDatabaseReadOnly(() => 1, options);
-      const scope = (operation = read) => snapshot(operation);
-      if (phase === "admission") {
-        scope(() => {
-          expect(read()).toBe(1);
-          recordOpenClawStateDatabaseOpenFailure(options.path, failure);
-          expect(read).toThrow("synthetic verification failure");
-          return 1;
-        });
-      } else {
-        const prepare = sqliteReadOnly.prepareSqliteReadOnlyLocationSync;
-        let cleanup: (() => boolean) | undefined;
-        vi.spyOn(sqliteReadOnly, "prepareSqliteReadOnlyLocationSync").mockImplementationOnce(
-          (pathname) => {
-            const prepared = prepare(pathname);
-            cleanup = prepared.cleanup;
-            return {
-              ...prepared,
-              cleanup: vi
-                .fn()
-                .mockImplementationOnce(() => false)
-                .mockImplementation(prepared.cleanup),
-            };
-          },
-        );
-        try {
-          expect(() => scope()).toThrow("metadata snapshot cleanup failed");
-          expect(scope()).toBe(1);
-        } finally {
-          cleanup?.();
-        }
-      }
+it("rejects scoped metadata after admission fails without reusing invalid state", async () => {
+  await withTempDir("openclaw-metadata-failure-", async (root) => {
+    const options = createClosedState(root);
+    const failure = new Error("synthetic verification failure");
+    const read = () => withExistingOpenClawStateDatabaseReadOnly(() => 1, options);
+    snapshot(() => {
+      expect(read()).toBe(1);
+      recordOpenClawStateDatabaseOpenFailure(options.path, failure);
+      expect(read).toThrow("synthetic verification failure");
     });
-  },
-);
+  });
+});

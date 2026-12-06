@@ -394,15 +394,17 @@ export function registerDatabaseCommand(program: Command): void {
 
   database
     .command("preflight")
-    .description("Compare one copied SQLite file with this release's state schema")
-    .argument("<path>", "explicit copied SQLite database path")
+    .description("Compare one SQLite file with this release's state schema, read-only in place")
+    .argument("<path>", "explicit SQLite database path")
     .option("--json", "emit machine-readable JSON", false)
     .action(runDatabasePreflight);
 
   database
     .command("preflight-agent")
-    .description("Compare one copied agent SQLite file with this release's agent schema and owner")
-    .argument("<path>", "explicit copied agent SQLite database path")
+    .description(
+      "Compare one agent SQLite file with this release's agent schema and owner, read-only in place",
+    )
+    .argument("<path>", "explicit agent SQLite database path")
     .requiredOption("--agent-id <id>", "exact agent owner ID")
     .option("--json", "emit machine-readable JSON", false)
     .action(runDatabasePreflight);

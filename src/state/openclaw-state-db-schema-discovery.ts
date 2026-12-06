@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { isPostgresSqlConnection } from "../infra/sql-connection.js";
 import { openSqliteReadOnlyDatabase } from "../infra/sqlite-snapshot-source.js";
+import { runSqliteReadSnapshotSync } from "../infra/sqlite-transaction.js";
 import { hasUpdateDoctorMigrationCapture } from "../infra/update-doctor-migration-context.js";
 import type {
   OpenClawStateDatabaseOptions,
@@ -14,7 +15,7 @@ import {
 import { detectOpenClawStateDatabaseSchemaMigrationsFromDatabase } from "./openclaw-state-db-schema-repair.js";
 import { resolveDatabasePath } from "./openclaw-state-db.paths.js";
 
-/** Doctor prepares its private source before entering synchronous schema inspection. */
+/** Doctor inspects the source through its read-only admission. */
 export async function detectOpenClawStateDatabaseSchemaMigrationsAsync(
   options: OpenClawStateDatabaseOptions = {},
 ): Promise<OpenClawStateDatabaseSchemaMigration[]> {
@@ -58,7 +59,9 @@ export function detectOpenClawStateDatabaseSchemaMigrations(
   }
   const db = openSqliteReadOnlyDatabase(pathname, { readOnly: true });
   try {
-    return detectOpenClawStateDatabaseSchemaMigrationsFromDatabase(db, pathname);
+    return runSqliteReadSnapshotSync(db, () =>
+      detectOpenClawStateDatabaseSchemaMigrationsFromDatabase(db, pathname),
+    );
   } finally {
     db.close();
   }

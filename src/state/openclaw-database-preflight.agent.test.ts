@@ -37,7 +37,6 @@ function family(root: string) {
 describe("explicit agent preflight", () => {
   for (const kind of [
     "directory",
-    "wal",
     "wrong-owner",
     "empty-owner",
     "shared-role",
@@ -48,9 +47,6 @@ describe("explicit agent preflight", () => {
       let input = f.file;
       if (kind === "directory") {
         input = f.root;
-      }
-      if (kind === "wal") {
-        fs.writeFileSync(f.file + "-" + kind, "owned sidecar");
       }
       if (kind === "shared-role") {
         const db = new (requireNodeSqlite().DatabaseSync)(f.file);

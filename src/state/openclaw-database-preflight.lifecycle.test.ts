@@ -4,11 +4,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { createDeferred, withTestTimeout } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { observeSettlement as trackSettlement } from "../agents/promise-settlement.test-support.js";
 import * as sqliteInspection from "../infra/sqlite-readonly-worker.js";
-import * as snapshots from "../infra/sqlite-snapshot-source.js";
 import { sqliteWorkerPreloadEnv } from "../infra/sqlite-worker-preload.test-support.js";
 import { withAgentDatabaseStartupAdmission } from "./agent-database-startup.js";
 import {
@@ -56,9 +54,9 @@ it.each([
     outcome,
     owner: "caller" as const,
   })),
-  { source: "snapshot", outcome: "close-failure", owner: "caller" },
+  { source: "closed WAL", outcome: "close-failure", owner: "caller" },
   ...(["startup", "scope"] as const).map((owner) => ({
-    source: "snapshot",
+    source: "closed WAL",
     outcome: "cancel" as const,
     owner,
   })),
@@ -69,13 +67,11 @@ it.each([
     const initialized = databaseFixture(path.join(root, "initialized"));
     const paths = ["first", "second", "queued"].map((id) => initialized.agent(id).path);
     closeDatabases();
-    const { inspect: inspectDatabases, statePath } = createPreflightState(
-      path.join(root, "active-state"),
-    );
+    const { inspect: inspectDatabases } = createPreflightState(path.join(root, "active-state"));
     for (const [index, pathname] of paths.entries()) {
       execSql(
         pathname,
-        `PRAGMA journal_mode=${source === "snapshot" ? "WAL" : "DELETE"};` +
+        `PRAGMA journal_mode=${source === "direct" ? "DELETE" : "WAL"};` +
           (outcome === "failure" && index === 0
             ? "PRAGMA foreign_keys=OFF; CREATE TABLE lifecycle_parent(id INTEGER PRIMARY KEY); CREATE TABLE lifecycle_child(parent_id REFERENCES lifecycle_parent(id)); INSERT INTO lifecycle_child VALUES (42);"
             : ""),
@@ -88,15 +84,12 @@ it.each([
       path.toNamespacedPath(fs.realpathSync.native(pathname)),
     );
     const originalBytes = paths.map((pathname) => fs.readFileSync(pathname));
-    const locations: string[] = [];
-    const cleanedSnapshots = new Set<number>();
-    const firstSnapshotCleaned = createDeferred();
     const readPaths = marker("read-paths.json");
     const publishReadPaths = (values: string[]) => {
       fs.writeFileSync(`${readPaths}.tmp`, JSON.stringify(values));
       fs.renameSync(`${readPaths}.tmp`, readPaths);
     };
-    publishReadPaths(source === "direct" ? sources : locations);
+    publishReadPaths(sources);
     fs.writeFileSync(
       preload,
       `
@@ -124,7 +117,7 @@ it.each([
             const keepAlive = setInterval(() => {
               if (fs.existsSync(path.join(root, 'exit-release'))) clearInterval(keepAlive);
             }, 10);
-            throw new Error('native snapshot close failure');
+            throw new Error('native reader close failure');
           }
         }
         return close.call(this);
@@ -134,30 +127,6 @@ it.each([
     for (const [key, value] of Object.entries(sqliteWorkerPreloadEnv(preload))) {
       vi.stubEnv(key, value);
     }
-    const prepareLocation = snapshots.prepareSqliteReadOnlyLocation;
-    const prepare = vi
-      .spyOn(snapshots, "prepareSqliteReadOnlyLocation")
-      .mockImplementation(async (pathname, options) => {
-        const prepared = await prepareLocation(pathname, options);
-        if (pathname === statePath) {
-          return prepared;
-        }
-        const index = sources.indexOf(path.toNamespacedPath(pathname));
-        expect(index).toBeGreaterThanOrEqual(0);
-        locations[index] = path.toNamespacedPath(fs.realpathSync.native(prepared.location));
-        publishReadPaths(locations);
-        return {
-          ...prepared,
-          cleanupAsync: async () => {
-            const removed = await prepared.cleanupAsync();
-            cleanedSnapshots.add(index);
-            if (index === 0) {
-              firstSnapshotCleaned.resolve();
-            }
-            return removed;
-          },
-        };
-      });
     vi.mocked(fork).mockClear();
     const controller = new AbortController();
     const cancellation = new Error("intentional reader cancellation");
@@ -196,16 +165,9 @@ it.each([
         { timeout: 10_000 },
       );
       expect(settled()).toBe(false);
-      expect(
-        prepare.mock.calls.filter(([pathname]) =>
-          sources.includes(path.toNamespacedPath(pathname)),
-        ),
-      ).toHaveLength(source === "snapshot" ? 2 : 0);
-      expect(cleanedSnapshots.size).toBe(0);
-      // Snapshot-copy workers use spawn; this counts the two schema-reader children.
       expect(fork).toHaveBeenCalledTimes(2);
       expect(fs.existsSync(marker("close-2"))).toBe(false);
-      const readLocations = source === "snapshot" ? locations : sources;
+      const readLocations = sources;
       const [firstReadLocation, secondReadLocation] = readLocations;
       if (firstReadLocation === undefined || secondReadLocation === undefined) {
         throw new Error("Both paused readers must have a prepared database path");
@@ -239,33 +201,21 @@ it.each([
           });
           expect(settled()).toBe(false);
           expect(closedChildren).toBe(0);
-          expect(cleanedSnapshots.size).toBe(0);
           expect(fs.existsSync(firstReadLocation)).toBe(true);
           fs.writeFileSync(marker("exit-release"), "resume");
         }
         if (outcome === "failure" || outcome === "close-failure") {
           await childClosures[0];
-          if (source === "snapshot") {
-            await withTestTimeout(
-              firstSnapshotCleaned.promise,
-              10_000,
-              "failed-close child snapshot did not clean up after exit",
-            );
-          }
           // Drain the first child's result before checking the still-owned peer.
           await setImmediate();
           expect(settled()).toBe(false);
-          if (source === "snapshot") {
-            expect(cleanedSnapshots).toEqual(new Set([0]));
-            expect(fs.existsSync(secondReadLocation)).toBe(true);
-          }
           expect(fork).toHaveBeenCalledTimes(2);
         }
         fs.writeFileSync(marker("release-1"), "resume");
         if (outcome === "failure") {
           await expect(run).rejects.toMatchObject({ name: "SqliteIntegrityError" });
         } else if (outcome === "close-failure") {
-          await expect(run).rejects.toThrow("native snapshot close failure");
+          await expect(run).rejects.toThrow("native reader close failure");
         } else {
           await expect(run).resolves.toEqual(compatible);
         }
@@ -286,19 +236,9 @@ it.each([
           stateSealCount: 0,
         });
       }
-      expectFiles(
-        locations.map((location) => path.dirname(location)),
-        false,
-      );
       deepStrictEqual(
         paths.map((pathname) => fs.readFileSync(pathname)),
         originalBytes,
-      );
-      expectFiles(
-        paths.flatMap((pathname) =>
-          ["-wal", "-shm", "-journal"].map((suffix) => pathname + suffix),
-        ),
-        false,
       );
     } finally {
       fs.writeFileSync(marker("release-0"), "resume");
@@ -307,153 +247,5 @@ it.each([
       controller.abort(cancellation);
       await Promise.allSettled([run, ...childClosures]);
     }
-  },
-);
-
-function createSnapshotCandidates() {
-  const { inspect } = createPreflightState(tempDirs.make("openclaw-preflight-lifecycle-state-"));
-  const directory = tempDirs.make("openclaw-preflight-lifecycle-agents-");
-  const paths = [0, 1, 2].map((index) => path.join(directory, `agent-${index}.sqlite`));
-
-  // Closed WAL families retain the private snapshot recovery path.
-  for (const pathname of paths) {
-    execSql(
-      pathname,
-      `PRAGMA journal_mode=WAL; PRAGMA user_version = ${supportedVersions.agent + 1};`,
-    );
-    expectFiles([`${pathname}-wal`, `${pathname}-shm`], false);
-  }
-
-  return { inspect, paths };
-}
-
-it.each(["cancel", "failure"] as const)(
-  "drains started snapshots before propagating %s",
-  async (outcome) => {
-    const fixture = createSnapshotCandidates();
-    const cancel = outcome === "cancel";
-    const secondPrepared = createDeferred();
-    const cleanupStarted = createDeferred();
-    const firstCleaned = createDeferred();
-    const release = createDeferred();
-    const cleaned: string[] = [];
-    let active = 0,
-      peak = 0,
-      cleanupCount = 0;
-    let peerCleanupFinished = false;
-    const sourcePaths = new Set(fixture.paths.map((pathname) => fs.realpathSync.native(pathname)));
-    const prepare = snapshots.prepareSqliteReadOnlyLocation;
-    const preparedPaths: string[] = [],
-      locations: string[] = [];
-    vi.spyOn(snapshots, "prepareSqliteReadOnlyLocation").mockImplementation(
-      async (pathname, options) => {
-        const prepared = await prepare(pathname, options);
-        if (!sourcePaths.has(pathname)) {
-          return prepared;
-        }
-        const ordinal = preparedPaths.length;
-        preparedPaths.push(pathname);
-        locations.push(prepared.location);
-        active += 1;
-        peak = Math.max(peak, active);
-        if (!cancel && ordinal === 0) {
-          await secondPrepared.promise;
-        }
-        if (ordinal === 1) {
-          secondPrepared.resolve();
-        }
-        return {
-          ...prepared,
-          ...(!cancel && ordinal === 0
-            ? { location: path.join(path.dirname(prepared.location), "missing.sqlite") }
-            : {}),
-          cleanupAsync: async () => {
-            cleanupCount += 1;
-            if (cancel ? cleanupCount === 2 : ordinal === 1) {
-              cleanupStarted.resolve();
-            }
-            if (cancel || ordinal === 1) {
-              await release.promise;
-            }
-            const removed = await prepared.cleanupAsync();
-            active -= 1;
-            cleaned.push(pathname);
-            if (ordinal === 0) {
-              firstCleaned.resolve();
-            }
-            if (ordinal === 1) {
-              peerCleanupFinished = true;
-            }
-            return removed;
-          },
-        };
-      },
-    );
-    const controller = new AbortController();
-    const run = fixture.inspect({
-      supportedVersions,
-      requireStartupMigrationReadiness: true,
-      configuredAgentDatabaseCandidatePaths: fixture.paths,
-      signal: cancel ? controller.signal : undefined,
-    });
-    const settled = trackSettlement(run);
-    let settledBeforeRelease = true,
-      preparedBeforeRelease = -1;
-    try {
-      await withTestTimeout(cleanupStarted.promise, 10_000, "snapshot cleanup did not start");
-      if (cancel) {
-        expect({ active, peak, paths: preparedPaths.length, locations: locations.length }).toEqual({
-          active: 2,
-          peak: 2,
-          paths: 2,
-          locations: 2,
-        });
-        expectFiles(
-          locations.map((location) => path.dirname(location)),
-          true,
-        );
-        controller.abort(new Error("intentional preflight cancellation"));
-      } else {
-        await withTestTimeout(firstCleaned.promise, 10_000, "failing snapshot did not clean up");
-      }
-      await Promise.resolve();
-      settledBeforeRelease = settled();
-      preparedBeforeRelease = preparedPaths.length;
-    } finally {
-      secondPrepared.resolve();
-      release.resolve();
-      if (cancel) {
-        controller.abort(new Error("intentional preflight cancellation"));
-      }
-      await Promise.allSettled([run]);
-    }
-    if (cancel) {
-      await expect(run).rejects.toThrow("intentional preflight cancellation");
-    } else {
-      await expect(run).rejects.toThrow();
-    }
-    expect({
-      settledBeforeRelease,
-      preparedBeforeRelease,
-      prepared: preparedPaths.length,
-      cleaned: cleaned.length,
-      active,
-      peak,
-      peerCleanupFinished,
-      locations: locations.length,
-    }).toEqual({
-      settledBeforeRelease: false,
-      preparedBeforeRelease: 2,
-      prepared: 2,
-      cleaned: 2,
-      active: 0,
-      peak: 2,
-      peerCleanupFinished: true,
-      locations: 2,
-    });
-    expectFiles(
-      locations.map((location) => path.dirname(location)),
-      false,
-    );
   },
 );

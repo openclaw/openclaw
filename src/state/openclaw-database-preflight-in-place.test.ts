@@ -6,7 +6,6 @@ import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { withLiveStateReads } from "./artifact-preserving-state-reads.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "./openclaw-agent-db-contract.js";
 import { createAgentSchemaInspectionWorker } from "./openclaw-agent-schema-inspection-worker.js";
-import { inspectAgentSchemaInPlace } from "./openclaw-database-preflight-in-place.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
@@ -32,17 +31,12 @@ function closedStore(journalMode: "wal" | "delete", damaged = false) {
 const maintenance = (
   reader: ReturnType<typeof createAgentSchemaInspectionWorker>,
   input: ReturnType<typeof closedStore>,
-  options: { preserveSourceArtifacts?: boolean; signal?: AbortSignal } = {},
-) => inspectAgentSchemaInPlace(input, reader.inspect, { purpose: "maintenance", ...options });
+  options: { signal?: AbortSignal } = {},
+) => reader.inspect(input, options.signal);
 
-it("reads a cleanly closed WAL store in place only for a live maintenance read", async () => {
+it("reads a cleanly closed WAL store in place for maintenance", async () => {
   const input = closedStore("wal");
   await using reader = createAgentSchemaInspectionWorker();
-  // Offline inspection and explicit artifact preservation keep the private snapshot.
-  expect(await maintenance(reader, input)).toBeNull();
-  expect(
-    await withLiveStateReads(() => maintenance(reader, input, { preserveSourceArtifacts: true })),
-  ).toBeNull();
   const before = fs.statSync(input.pathname, { bigint: true });
   const live = await withLiveStateReads(() => maintenance(reader, input));
   expect(live?.version).toBe(OPENCLAW_AGENT_SCHEMA_VERSION);
@@ -52,20 +46,19 @@ it("reads a cleanly closed WAL store in place only for a live maintenance read",
   expect(fs.statSync(`${input.pathname}-wal`).size).toBe(0);
 });
 
-it("falls back to the snapshot only after a failed closed-WAL read", async () => {
+it("reports malformed closed stores without a copy fallback", async () => {
   await using reader = createAgentSchemaInspectionWorker();
-  // The newly enabled read hands a damaged store to the snapshot owner, which reports it.
-  expect(await withLiveStateReads(() => maintenance(reader, closedStore("wal", true)))).toBeNull();
+  await expect(maintenance(reader, closedStore("wal", true))).rejects.toThrow(
+    /malformed|not a database/u,
+  );
   // A rollback store was already read in place before; its failure stays its own.
   await expect(
     withLiveStateReads(() => maintenance(reader, closedStore("delete", true))),
   ).rejects.toThrow(/malformed|not a database/u);
   // Runtime reads of a closed WAL store also keep reporting their own failure.
-  await expect(
-    withLiveStateReads(() =>
-      inspectAgentSchemaInPlace(closedStore("wal", true), reader.inspect, { purpose: "runtime" }),
-    ),
-  ).rejects.toThrow(/malformed|not a database/u);
+  await expect(withLiveStateReads(() => reader.inspect(closedStore("wal", true)))).rejects.toThrow(
+    /malformed|not a database/u,
+  );
 });
 
 it("propagates cancellation instead of falling back", async () => {

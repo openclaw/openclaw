@@ -254,7 +254,6 @@ export async function readExecApprovalsPolicyReadOnlyAsync(
 export function readExecApprovalsForMaintenance(): ExecApprovalsFile | undefined {
   return withExistingOpenClawStateDatabaseCurrentReadOnly(
     ({ db }) => snapshotFromExecApprovalsDatabase(db).file,
-    { allowNativeRead: true },
   );
 }
 

@@ -9,6 +9,8 @@ import { setSqliteBusyTimeout } from "../infra/sqlite-busy-timeout.js";
 import { readSqliteDatabaseIntegrityVerification } from "../infra/sqlite-database-admission.js";
 import { readSqliteIntegrityFileIdentity } from "../infra/sqlite-file-generation.js";
 import { tryInspectSqliteReadOnlyInProcess } from "../infra/sqlite-readonly-inspection.js";
+import { readSourceSidecars } from "../infra/sqlite-readonly-location.js";
+import { SQLITE_SOURCE_READ_BUSY_TIMEOUT_MS } from "../infra/sqlite-snapshot-policy.js";
 import { withSqliteSourceReadDatabase } from "../infra/sqlite-source-handle.js";
 import { runSqliteReadSnapshotSync } from "../infra/sqlite-transaction.js";
 import { readExistingAgentSchemaMeta } from "./openclaw-agent-db-metadata.js";
@@ -69,15 +71,15 @@ async function inspectRequest(request: InspectionRequest): Promise<void> {
           { timeout: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS },
         );
         readSqliteIntegrityFileIdentity(snapshot.pathname, snapshot.identity);
-      } else if (input.purpose === "runtime") {
+      } else if (input.purpose !== "runtime" && readSourceSidecars(input.pathname).journal) {
+        inspection = tryInspectSqliteReadOnlyInProcess(input.pathname, inspect)?.value;
+      } else {
         inspection = withSqliteSourceReadDatabase(
           input.pathname,
           "source",
           (database) => runSqliteReadSnapshotSync(database, () => inspect(database)),
-          { timeout: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS, waitForAdmission: true },
+          { timeout: SQLITE_SOURCE_READ_BUSY_TIMEOUT_MS, waitForAdmission: true },
         );
-      } else {
-        inspection = tryInspectSqliteReadOnlyInProcess(input.pathname, inspect)?.value;
       }
       send({
         requestId,
@@ -138,7 +140,10 @@ async function inspectRequest(request: InspectionRequest): Promise<void> {
         ? readSqliteDatabaseIntegrityVerification(input.pathname)
         : undefined;
     const inspect = (database: DatabaseSync, verification = readVerification()) => {
-      setSqliteBusyTimeout(database, OPENCLAW_SQLITE_BUSY_TIMEOUT_MS);
+      setSqliteBusyTimeout(
+        database,
+        snapshot ? OPENCLAW_SQLITE_BUSY_TIMEOUT_MS : SQLITE_SOURCE_READ_BUSY_TIMEOUT_MS,
+      );
       if (input.requireStartupMigrationReadiness) {
         configureSqliteMaintenanceCache(database);
       }
@@ -156,12 +161,15 @@ async function inspectRequest(request: InspectionRequest): Promise<void> {
         return inspect(database);
       });
       readSqliteIntegrityFileIdentity(snapshot.pathname, snapshot.identity);
+    } else if (readSourceSidecars(input.pathname).journal) {
+      inspection = tryInspectSqliteReadOnlyInProcess(input.pathname, inspect)?.value;
     } else {
-      inspection = tryInspectSqliteReadOnlyInProcess(input.pathname, inspect, {
-        allowClosedWal: input.allowClosedWal || readVerification() !== undefined,
-        preserveSourceArtifacts: input.preserveSourceArtifacts,
-        snapshotAfterClosedWalFailure: input.snapshotAfterClosedWalFailure,
-      })?.value;
+      inspection = withSqliteSourceReadDatabase(
+        input.pathname,
+        "source",
+        (database) => runSqliteReadSnapshotSync(database, () => inspect(database)),
+        { timeout: SQLITE_SOURCE_READ_BUSY_TIMEOUT_MS, waitForAdmission: true },
+      );
     }
     send({
       requestId,

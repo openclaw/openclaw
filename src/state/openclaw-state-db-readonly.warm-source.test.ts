@@ -42,14 +42,12 @@ function createSource() {
   const database = state.openOpenClawStateDatabase(options);
   database.db.prepare(insert).run(stateKey, valueJson, 1);
   const backup = vi.spyOn(sqliteBackup, "backupNodeSqliteDatabase");
-  const read = (preferIndependentWarmRead?: true) =>
+  const read = () =>
     reads.withArtifactPreservingStateReads(() =>
-      reads.executeExistingOpenClawStateRead(options, request, { preferIndependentWarmRead }),
+      reads.executeExistingOpenClawStateRead(options, request),
     );
-  const verifyRead = async (independent: boolean, snapshot = !independent) => {
-    await expect(read(independent ? true : undefined)).resolves.toEqual(
-      snapshot ? expectedSnapshotReply : expectedReply,
-    );
+  const verifyRead = async (snapshot = false) => {
+    await expect(read()).resolves.toEqual(snapshot ? expectedSnapshotReply : expectedReply);
     expect(backup).toHaveBeenCalledTimes(snapshot ? 1 : 0);
     if (snapshot) {
       expect(backup.mock.calls[0]?.[0]).toBe(database.db);
@@ -59,9 +57,7 @@ function createSource() {
   return { options, database, backup, read, verifyRead };
 }
 
-it.each([false, true])("reads the warm owner (independent=%s)", (independent) =>
-  createSource().verifyRead(independent),
-);
+it("reads the committed warm owner", () => createSource().verifyRead());
 
 // Windows SQLite handles do not allow renaming the open native database.
 it.runIf(process.platform !== "win32")(
@@ -75,7 +71,7 @@ it.runIf(process.platform !== "win32")(
     const successor = "invalid successor; must never be opened or modified by this read";
     fs.writeFileSync(options.path, successor);
     try {
-      await verifyRead(true, true);
+      await verifyRead(true);
       expect(fs.readFileSync(options.path, "utf8")).toBe(successor);
     } finally {
       fs.rmSync(options.path);
@@ -84,13 +80,16 @@ it.runIf(process.platform !== "win32")(
   },
 );
 
-it("preserves native transaction refusal for the independent warm-read opt-in", async () => {
+it("keeps an independent read separate from its owner's uncommitted rows", async () => {
   const { database, backup, read } = createSource();
   database.db.exec("BEGIN");
   using _ = { [Symbol.dispose]: () => database.db.exec("ROLLBACK") };
-  await expect(read(true)).rejects.toThrow(
-    "Asynchronous shared-state reads cannot run inside a native transaction",
-  );
+  database.db
+    .prepare(
+      "UPDATE config_machine_state SET value_json = ?, updated_at_ms = 2 WHERE state_key = ?",
+    )
+    .run(JSON.stringify({ source: "uncommitted owner" }), stateKey);
+  await expect(read()).resolves.toEqual(expectedReply);
   expect(database.db.isTransaction).toBe(true);
   expect(backup).not.toHaveBeenCalled();
 });

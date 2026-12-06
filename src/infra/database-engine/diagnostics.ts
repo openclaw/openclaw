@@ -5,19 +5,19 @@ import { parseGatewayLockPayload } from "../gateway-lock-payload.js";
 import { decodeGatewayOwnerLease } from "../gateway-owner-lease.read.js";
 import { isGatewayStateOwnerDefinitelyStale } from "../gateway-state-owner-record.js";
 import { captureGatewayStateOwner, resolveGatewayStateOwnerPath } from "../gateway-state-owner.js";
-import { openNodeSqliteDatabase } from "../node-sqlite.js";
+import { isSqliteLockError } from "../sqlite-error-diagnostics.js";
 import { hasVerifiedLiveSqliteOwner } from "../sqlite-live-owner.js";
 import {
   runSqliteReadOnlyOperation,
   withSqliteReadOnlyWorkerScope,
 } from "../sqlite-readonly-worker.js";
 import { quoteSqliteIdentifier as quote } from "../sqlite-schema-sql.js";
-import { prepareSqliteReadOnlyLocation } from "../sqlite-snapshot-source.js";
 import { readDatabasePathIdentity } from "../sqlite-worker-identity.js";
 import {
   createDatabaseStoreDiagnostic,
   type DatabaseStoreDiagnostic,
 } from "./diagnostic-record.js";
+import { inspectPhysicalStoreInProcess } from "./physical-store-inspection.js";
 import type { BackupEngine } from "./physical-store.js";
 import type { PortDescriptor } from "./port-types.js";
 import { readPostgresStoreMetadata, withPostgresConnection } from "./postgres-store-metadata.js";
@@ -204,7 +204,7 @@ async function readLiveWalSource(input: DatabaseStoreInspection, result: Databas
   }
 }
 
-/** Operator-only, read-only inspection: a live WAL read in place, else one private SQLite snapshot, and at most one PG connection. */
+/** Operator-only, read-only inspection in place, with at most one PG connection. */
 export async function inspectDatabaseStore(
   input: DatabaseStoreInspection,
 ): Promise<DatabaseStoreDiagnostic> {
@@ -284,24 +284,23 @@ export async function inspectDatabaseStore(
       Object.assign(result, live.diagnostic);
       engine = live.engine;
     } else {
-      const prepared = await prepareSqliteReadOnlyLocation(input.path, {
-        preserveSourceArtifacts: true,
-      });
-      try {
-        using db = openNodeSqliteDatabase(prepared.location, { readOnly: true });
-        engine = inspectSqliteStoreImage(result, db, input.path, input.descriptor);
-      } finally {
-        await prepared.cleanupAsync();
-      }
+      engine = await inspectPhysicalStoreInProcess(input.path, (db) =>
+        inspectSqliteStoreImage(result, db, input.path!, input.descriptor),
+      );
     }
     if (engine.engine === "postgres") {
       await inspectPostgres(result, engine, input.postgres);
     }
-  } catch {
-    result.issues.push("The physical store could not be inspected safely.");
-    result.nextSteps.push(
-      "Run openclaw doctor --fix with the matching version, or restore this store's verified backup.",
-    );
+  } catch (error) {
+    if (isSqliteLockError(error)) {
+      result.issues.push("The physical store is busy; inspection could not complete.");
+      result.nextSteps.push("Retry openclaw doctor after the active transaction completes.");
+    } else {
+      result.issues.push("The physical store could not be inspected safely.");
+      result.nextSteps.push(
+        "Run openclaw doctor --fix with the matching version, or restore this store's verified backup.",
+      );
+    }
   }
   if (result.observed === "postgres" && result.degraded === null) {
     result.nextSteps.push(

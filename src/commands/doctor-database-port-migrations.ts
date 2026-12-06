@@ -13,6 +13,7 @@ import {
 import { statePortProvider } from "../infra/database-engine/state-port.js";
 import { admitSqliteSchema, getAdmittedSqliteSchemaFacts } from "../infra/sqlite-schema-facts.js";
 import { openSqliteReadOnlyDatabase } from "../infra/sqlite-snapshot-source.js";
+import { runSqliteReadSnapshotSync } from "../infra/sqlite-transaction.js";
 import { createPluginDoctorStateMigrationInput } from "../infra/state-migrations.plugin-doctor.js";
 import type { PluginDoctorStateMigrationEntry } from "../plugins/doctor-contract-module.js";
 import {
@@ -50,22 +51,24 @@ function assertDatabasePortReservedIncognitoKeysRepaired(params: {
       continue;
     }
     using db = openSqliteReadOnlyDatabase(pathname);
-    admitSqliteSchema(db);
-    const tables = getAdmittedSqliteSchemaFacts(db)!.tables;
-    let pending = false;
-    if (statePortProvider.matchesSqlite(tables)) {
-      const state = readReservedIncognitoKeyRepairState(db);
-      pending = state.reservedKeys.length > 0 || state.renames.length > 0;
-    } else if (params.includeAgents && agentPortProvider.matchesSqlite(tables)) {
-      pending = listReservedIncognitoKeys(db).length > 0;
-    }
-    if (pending) {
-      throw new DatabasePortReservedIncognitoKeysError();
-    }
+    runSqliteReadSnapshotSync(db, () => {
+      admitSqliteSchema(db);
+      const tables = getAdmittedSqliteSchemaFacts(db)!.tables;
+      let pending = false;
+      if (statePortProvider.matchesSqlite(tables)) {
+        const state = readReservedIncognitoKeyRepairState(db);
+        pending = state.reservedKeys.length > 0 || state.renames.length > 0;
+      } else if (params.includeAgents && agentPortProvider.matchesSqlite(tables)) {
+        pending = listReservedIncognitoKeys(db).length > 0;
+      }
+      if (pending) {
+        throw new DatabasePortReservedIncognitoKeysError();
+      }
+    });
   }
 }
 
-/** Metadata discovery can open shared state too; preserve sources before the repair gate. */
+/** Metadata discovery stays read-only before the repair gate. */
 export function inspectDatabasePortSources(
   ctx: Context,
   config: OpenClawConfig,

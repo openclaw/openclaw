@@ -7,7 +7,7 @@ import * as diskSpace from "../infra/disk-space.js";
 import * as nodeSqlite from "../infra/node-sqlite.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import * as sqliteIntegrity from "../infra/sqlite-integrity.js";
-import * as sqliteSnapshots from "../infra/sqlite-snapshot-source.js";
+import * as sqliteReads from "../infra/sqlite-snapshot-source.js";
 import { configureSqliteWalMaintenance } from "../infra/sqlite-wal.js";
 import type { AgentDatabaseMigrationTarget } from "../infra/state-migrations.media-persistence-targets.js";
 import { DoctorMaintenanceRefusalError } from "../infra/update-doctor-result.js";
@@ -136,7 +136,7 @@ it("converts legacy stores once, preserves canonical rowids/search, and enables 
     }
     const physicalFamily = () =>
       paths.flatMap((pathname) =>
-        [pathname, `${pathname}-wal`, `${pathname}-shm`, `${pathname}-journal`].map((file) => {
+        [pathname, `${pathname}-journal`].map((file) => {
           const stat = fs.statSync(file, { bigint: true, throwIfNoEntry: false });
           return stat
             ? {
@@ -151,12 +151,10 @@ it("converts legacy stores once, preserves canonical rowids/search, and enables 
       );
     const compactedFamily = physicalFamily();
     const log = vi.fn();
-    const snapshots = vi.spyOn(sqliteSnapshots, "prepareSqliteReadOnlyLocation");
     await expect(convert(state, { agents, log })).resolves.toEqual({ warnings: [] });
     expect(log).not.toHaveBeenCalled();
     expect(physicalFamily()).toEqual(compactedFamily);
     expect(fs.readFileSync(pg)).toEqual(pgBytes);
-    expect(snapshots).not.toHaveBeenCalled();
 
     const db = openNodeSqliteDatabase(shared);
     const maintenance = configureSqliteWalMaintenance(db, {
@@ -206,19 +204,25 @@ it.each([
       const open = nodeSqlite.openNodeSqliteDatabase;
       let replaced = false;
       const replaceOnClose = (database: ReturnType<typeof open>) => {
-        const close = database.close.bind(database);
-        vi.spyOn(database, "close").mockImplementation(() => {
+        const closeMethod = replaceAfter === "read" ? Symbol.dispose : "close";
+        const close = database[closeMethod].bind(database);
+        vi.spyOn(database, closeMethod).mockImplementation(() => {
           close();
           fs.renameSync(shared, original);
           fs.renameSync(replacement, shared);
           replaced = true;
         });
       };
-      vi.spyOn(nodeSqlite, "openNodeSqliteDatabase").mockImplementation((pathname, options) => {
-        const database = open(pathname, options);
-        if (replaceAfter === "read" && options?.readOnly && !replaced) {
+      const openRead = sqliteReads.openSqliteReadOnlyDatabase;
+      vi.spyOn(sqliteReads, "openSqliteReadOnlyDatabase").mockImplementation((...args) => {
+        const database = openRead(...args);
+        if (replaceAfter === "read" && !replaced) {
           replaceOnClose(database);
         }
+        return database;
+      });
+      vi.spyOn(nodeSqlite, "openNodeSqliteDatabase").mockImplementation((pathname, options) => {
+        const database = open(pathname, options);
         if (
           replaceAfter === "write" &&
           !options?.readOnly &&

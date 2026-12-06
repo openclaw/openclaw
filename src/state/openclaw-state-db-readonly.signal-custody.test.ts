@@ -3,12 +3,7 @@ import fs from "node:fs";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import * as sqliteRuntime from "../infra/bun-sqlite-library.js";
-import {
-  adoptPreparedLocation,
-  cleanupSnapshotOperations,
-} from "../infra/sqlite-readonly-location-cleanup.js";
-import type { PreparedSqliteReadOnlyLocation } from "../infra/sqlite-readonly-location.types.js";
+import { cleanupSnapshotOperations } from "../infra/sqlite-readonly-location-cleanup.js";
 import { readDatabasePathIdentitySync } from "../infra/sqlite-worker-identity.js";
 import { AsyncWorkScope, getAsyncWorkSignal, trackAsyncWork } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -19,10 +14,6 @@ import {
   withArtifactPreservingStateReads as preservingArtifacts,
   withOpenClawStateDatabaseReadSnapshot as withSnapshot,
 } from "./openclaw-state-db-readonly.js";
-import {
-  observeAsyncFixture,
-  retainFixturePreparation,
-} from "./openclaw-state-db-readonly.test-support.js";
 import type {
   OpenClawStateReadAuthority,
   OpenClawStateReadLocation,
@@ -36,16 +27,10 @@ const readResult: OpenClawStateReadOutcome = {
 };
 
 const mocks = vi.hoisted(() => ({
-  cleanupKey: Symbol("signal-custody snapshot cleanup"),
-  exitCleanup: undefined as (() => void) | undefined,
   source: "",
   sourceIdentity: { key: "", canonicalPath: "" },
-  directory: "/synthetic/state/snapshot",
   resources: new Set<OpenClawStateDatabaseAsyncResource>(),
-  removed: [] as string[],
   events: [] as string[],
-  prepare: vi.fn<Prepare>(),
-  removeAsync: vi.fn<(file: string) => Promise<void>>(),
   close: vi.fn<() => Promise<void>>(),
   read: vi.fn<Read>(),
   admission: (databasePath: string): OpenClawStateWorkerContext["admission"] => ({
@@ -59,57 +44,11 @@ const mocks = vi.hoisted(() => ({
     throw new Error("This controlled custody test must not open SQLite or start a worker");
   }),
 }));
-type Prepare = typeof import("../infra/sqlite-snapshot-source.js").prepareSqliteReadOnlyLocation;
 type Read = (
   source: OpenClawStateReadLocation,
   authority: OpenClawStateReadAuthority,
 ) => Promise<OpenClawStateReadOutcome>;
 
-// Synthetic files and captured exit callbacks must not reuse another file's native cleanup owner.
-vi.mock("../shared/global-singleton.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../shared/global-singleton.js")>();
-  return {
-    ...actual,
-    resolveGlobalSingleton: (...args: Parameters<typeof actual.resolveGlobalSingleton>) => {
-      const [key, ...rest] = args;
-      return actual.resolveGlobalSingleton(
-        key === Symbol.for("openclaw.sqliteSnapshotCleanup") ? mocks.cleanupKey : key,
-        ...rest,
-      );
-    },
-  };
-});
-
-vi.mock("node:fs", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("node:fs")>();
-  const remove = (
-    file: Parameters<typeof actual.rmSync>[0],
-    options?: Parameters<typeof actual.rmSync>[1],
-  ) => {
-    if (file !== mocks.directory && file !== "/synthetic/state/initial-snapshot") {
-      return actual.rmSync(file, options);
-    }
-    mocks.removed.push(file);
-    mocks.events.push("remove");
-  };
-  return {
-    ...actual,
-    default: {
-      ...actual,
-      rmSync: remove,
-      promises: { ...actual.promises, rm: mocks.removeAsync },
-    },
-  };
-});
-vi.mock("../cli/signal-exit-barrier.js", () => ({ registerSignalExitFinalizer: vi.fn() }));
-// mock-isolation: invoke the real snapshot callback without retiring unrelated process owners.
-vi.mock("../infra/process-exit-cleanup.js", () => ({
-  registerProcessExitCleanup: (cleanup: () => void) => {
-    mocks.exitCleanup = cleanup;
-    return () => {};
-  },
-}));
-vi.mock("../logging/logger.js", () => ({ getChildLogger: () => ({ warn: vi.fn() }) }));
 // mock-isolation: admit only the synthetic source without opening the real SQLite cache.
 vi.mock("./openclaw-state-db-cache.js", () => ({
   captureOpenClawStateDatabaseReadAdmission: mocks.admission,
@@ -138,18 +77,8 @@ vi.mock("./openclaw-state-worker-context.js", () => ({
 }));
 
 vi.mock("../infra/sqlite-snapshot-source.js", () => ({
-  prepareSqliteReadOnlyLocation: mocks.prepare,
-  startSqliteReadOnlyLocationAsync: (...args: Parameters<typeof mocks.prepare>) =>
-    retainFixturePreparation(
-      observeAsyncFixture(async () => {
-        const prepared = await mocks.prepare(...args);
-        return {
-          ...prepared,
-          startCleanup: () => observeAsyncFixture(() => prepared.cleanupAsync()),
-        };
-      }),
-    ),
-  prepareSqliteReadOnlyLocationSync: mocks.forbidden,
+  prepareSqliteReadOnlyLocation: mocks.forbidden,
+  startSqliteReadOnlyLocationAsync: mocks.forbidden,
 }));
 vi.mock("../infra/sqlite-readonly-location.js", () => ({
   prepareSqliteReadOnlyLocationFromOwnedDatabase: mocks.forbidden,
@@ -175,21 +104,14 @@ vi.mock("./openclaw-state-read-worker.js", async () => {
 afterAll(async () => {
   await cleanupSnapshotOperations();
   expect(mocks.resources.size).toBe(0);
-  Reflect.deleteProperty(globalThis, mocks.cleanupKey);
 });
 
 beforeEach(() => {
   mocks.source = join(tempDirs.make("openclaw-signal-custody-source-"), "source.sqlite");
   fs.writeFileSync(mocks.source, "Controlled source identity; this fixture never opens SQLite.");
   mocks.sourceIdentity = readDatabasePathIdentitySync(mocks.source);
-  mocks.removed.length = 0;
   mocks.events.length = 0;
   mocks.forbidden.mockClear();
-  mocks.removeAsync.mockReset().mockImplementation(async (file) => {
-    mocks.removed.push(file);
-    mocks.events.push("remove");
-  });
-  mocks.prepare.mockReset().mockImplementation(async () => location());
   mocks.close.mockReset().mockResolvedValue();
   mocks.read.mockReset().mockResolvedValue(readResult);
 });
@@ -205,8 +127,6 @@ afterEach(async () => {
 const runDirectRead = () => preservingArtifacts(read);
 const read = () => executeRead({ path: mocks.source }, { type: "backup.runs" });
 const snapshot = <T>(callback: () => Promise<T>) => withSnapshot(callback, { path: mocks.source });
-const location = (deferCleanup = false) =>
-  adoptPreparedLocation(`${mocks.directory}/database.sqlite`, mocks.directory, deferCleanup);
 
 function stage<T>(value: T, event?: string) {
   const entered = createDeferredCore();
@@ -243,7 +163,7 @@ async function expectEntered(entered: Promise<unknown>, operation: Promise<unkno
 }
 
 function expectCallerPending(caller: AsyncWorkScope, drained = false) {
-  expect([mocks.removed, caller.hasPendingWork, drained]).toEqual([[], true, false]);
+  expect([caller.hasPendingWork, drained]).toEqual([true, false]);
 }
 
 function captureOutcome(operation: Promise<unknown>) {
@@ -251,13 +171,6 @@ function captureOutcome(operation: Promise<unknown>) {
     (value) => ({ value }),
     (error: unknown) => ({ error }),
   );
-}
-
-function assertFilesRetained() {
-  expect(mocks.removed).toEqual([]);
-  expect(mocks.exitCleanup).toBeTypeOf("function");
-  mocks.exitCleanup?.();
-  expect(mocks.removed).toEqual([]);
 }
 
 async function duringCleanup(
@@ -277,84 +190,16 @@ async function duringCleanup(
   }
 }
 
-it.each([
-  { capable: false, failure: "busy", succeeds: true },
-  { capable: true, failure: "busy", succeeds: true },
-  { capable: false, failure: "permission", succeeds: false },
-  { capable: false, failure: "read", succeeds: false },
-  { capable: false, failure: "native close", succeeds: false },
-] as const)(
-  "settles discovery with $failure cleanup (native close capable: $capable)",
-  async ({ capable, failure, succeeds }) => {
-    const runtime = vi.spyOn(sqliteRuntime, "getSqliteRuntimeCapabilities").mockReturnValue({
-      ...sqliteRuntime.getSqliteRuntimeCapabilities(),
-      explicitSqliteCloseReleasesNativeResources: capable,
-    });
-    const busy = Object.assign(new Error("private SQLite file is still open"), {
-      code: failure === "permission" ? "EACCES" : "EBUSY",
-      syscall: "rmdir",
-    });
-    mocks.prepare.mockImplementation(async () => location(true));
-    mocks.removeAsync.mockRejectedValue(busy);
-    if (failure === "native close") {
-      mocks.close.mockRejectedValue(new Error("native close failed"));
-    }
-    try {
-      const result = await captureOutcome(
-        snapshot(async () => {
-          await read();
-          if (failure === "read") {
-            throw new Error("discovery read failed");
-          }
-          return "discovered";
-        }),
-      );
-      expect(mocks.removed).toEqual([]);
-      mocks.close.mockResolvedValue();
-      mocks.removeAsync.mockImplementation(async (file) => {
-        mocks.removed.push(file);
-      });
-      await closeResources();
-      await cleanupSnapshotOperations();
-      expect(mocks.removed).toEqual([mocks.directory]);
-      expect(mocks.read).toHaveBeenCalledOnce();
-      if (succeeds) {
-        expect(result).toEqual({ value: "discovered" });
-      } else {
-        expect(result).toHaveProperty("error");
-      }
-    } finally {
-      runtime.mockRestore();
-    }
-  },
-);
-
-it.each(["direct", "snapshot"] as const)(
-  "joins a pending %s preparation handoff before removing its directory",
-  async (kind) => {
-    const preparation = hold(mocks.prepare, location());
-    const operation = captureOutcome(
-      kind === "direct" ? runDirectRead() : snapshot(async () => "complete"),
-    );
-    await expectEntered(preparation.entered, operation);
-    await duringCleanup(operation, [preparation], assertFilesRetained);
-    expect(mocks.removed).toEqual([mocks.directory]);
-    expect(mocks.read).not.toHaveBeenCalled();
-  },
-);
-
-it("joins the direct reader and its transport close before deleting prepared bytes", async () => {
+it("joins the direct reader and its transport close during shutdown", async () => {
   const reading = hold(mocks.read, readResult, "read-settled");
   const closing = hold(mocks.close, undefined, "close-settled");
   const operation = captureOutcome(runDirectRead());
   await reading.entered;
   await duringCleanup(operation, [reading, closing], async () => {
-    assertFilesRetained();
     reading.release();
     await closing.entered;
-    assertFilesRetained();
   });
-  expect(mocks.events).toEqual(["read-settled", "close-settled", "remove"]);
+  expect(mocks.events).toEqual(["read-settled", "close-settled"]);
 });
 
 it("retains an enclosing snapshot callback while cleanup closes new read admission", async () => {
@@ -368,14 +213,13 @@ it("retains an enclosing snapshot callback while cleanup closes new read admissi
   );
   await callback.entered;
   await duringCleanup(operation, [callback], async () => {
-    assertFilesRetained();
     const rejected = await escaped(() => captureOutcome(Promise.resolve().then(read)));
     expect(
       "error" in rejected && isStateDatabaseReadAdmissionInvalidatedError(rejected.error),
     ).toBe(true);
     expect(mocks.read).not.toHaveBeenCalled();
   });
-  expect(mocks.events).toEqual(["callback-settled", "remove"]);
+  expect(mocks.events).toEqual(["callback-settled"]);
 });
 
 it("retains failed-close custody through both cleanup paths until the same reader closes", async () => {
@@ -387,67 +231,13 @@ it("retains failed-close custody through both cleanup paths until the same reade
   const [resource] = mocks.resources;
   try {
     await cleanupSnapshotOperations();
-    assertFilesRetained();
   } finally {
     mocks.close.mockResolvedValue();
     await resource?.close();
     await cleanupSnapshotOperations();
   }
   expect(mocks.resources.size).toBe(0);
-  expect(mocks.removed).toEqual([mocks.directory]);
 });
-
-it.each(["registered", "not-yet-registered"] as const)(
-  "joins preparation admitted during removal when its directory is %s",
-  async (registration) => {
-    const initialDirectory = "/synthetic/state/initial-snapshot";
-    const initialRemoval = stage(undefined);
-    const preparing = createDeferredCore();
-    const stopped = createDeferredCore();
-    const finishPreparation = createDeferredCore<PreparedSqliteReadOnlyLocation>();
-    let prepared: PreparedSqliteReadOnlyLocation | undefined;
-    let preparationSignal: AbortSignal | undefined;
-    const prepareLocation = () => (prepared ??= location());
-    mocks.removeAsync.mockImplementation(async (file) => {
-      if (file === initialDirectory) {
-        await initialRemoval.run();
-      }
-      mocks.removed.push(file);
-      mocks.events.push("remove");
-    });
-    mocks.prepare.mockImplementation((_pathname, options) => {
-      if (registration === "registered") {
-        prepareLocation();
-      }
-      preparationSignal = options?.signal;
-      preparationSignal?.addEventListener("abort", () => stopped.resolve(), { once: true });
-      preparing.resolve();
-      return finishPreparation.promise;
-    });
-    adoptPreparedLocation(`${initialDirectory}/database.sqlite`, initialDirectory);
-    const cleanup = cleanupSnapshotOperations();
-    await initialRemoval.entered;
-    const operation = captureOutcome(runDirectRead());
-    await preparing.promise;
-    try {
-      expect(preparationSignal).toBeDefined();
-      initialRemoval.release();
-      const progress = await Promise.race([
-        stopped.promise.then(() => "late-work-stopped"),
-        cleanup.then(() => "cleanup-returned"),
-      ]);
-      expect(mocks.removed).toEqual([initialDirectory]);
-      expect(progress).toBe("late-work-stopped");
-    } finally {
-      initialRemoval.release();
-      finishPreparation.resolve(prepareLocation());
-      await operation;
-      await cleanup;
-    }
-    expect(mocks.removed).toEqual([initialDirectory, mocks.directory]);
-    expect(mocks.read).not.toHaveBeenCalled();
-  },
-);
 
 it.each(["query", "cleanup"] as const)(
   "forwards caller cancellation during %s while retaining descendants and transport close",
@@ -513,53 +303,9 @@ it.each(["query", "cleanup"] as const)(
       await operation;
       await (draining ?? caller.drain());
     }
-    expect(mocks.events).toEqual([
-      "close-settled",
-      "descendant-settled",
-      "remove",
-      "caller-drained",
-    ]);
-    expect(mocks.removed).toEqual([mocks.directory]);
+    expect(mocks.events).toEqual(["close-settled", "descendant-settled", "caller-drained"]);
   },
 );
-
-it("preserves caller cancellation that precedes snapshot callback admission", async () => {
-  const caller = new AsyncWorkScope();
-  const reason = new Error("Controlled cancellation during preparation");
-  const callback = stage(undefined);
-  let observed: { aborted: boolean | undefined; reason: unknown } | undefined;
-  let draining: Promise<void> | undefined;
-  const preparation = hold(mocks.prepare, location());
-  const operation = captureOutcome(
-    caller.track(() =>
-      snapshot(async () => {
-        const signal = getAsyncWorkSignal();
-        observed = { aborted: signal?.aborted, reason: signal?.reason };
-        await callback.run();
-      }),
-    ),
-  );
-  try {
-    await expectEntered(preparation.entered, operation);
-    caller.beginClose(reason);
-    draining = caller.drain();
-    preparation.release();
-    const progress = await Promise.race([
-      callback.entered.then(() => "callback-entered"),
-      operation.then(() => "operation-settled"),
-    ]);
-    expect(progress).toBe("callback-entered");
-    expect(observed?.aborted).toBe(true);
-    expect(observed?.reason).toBe(reason);
-    expectCallerPending(caller);
-  } finally {
-    preparation.release();
-    callback.release();
-    await operation;
-    await (draining ?? caller.drain());
-  }
-  expect(mocks.removed).toEqual([mocks.directory]);
-});
 
 it("retains tracked abort-listener cleanup when a snapshot callback completes normally", async () => {
   const listener = stage(undefined, "listener-tail-settled");
@@ -591,7 +337,6 @@ it("retains tracked abort-listener cleanup when a snapshot callback completes no
     await new Promise<void>((resolve) => {
       setImmediate(resolve);
     });
-    expect(mocks.removed).toEqual([]);
     expect(operationSettled).toBe(false);
     expect(listenerSignal).toBe(callbackSignal);
   } finally {
@@ -600,6 +345,5 @@ it("retains tracked abort-listener cleanup when a snapshot callback completes no
     await operation;
   }
   expect(await operation).toEqual({ value: "complete" });
-  expect(mocks.events).toEqual(["listener-tail-settled", "remove", "operation-settled"]);
-  expect(mocks.removed).toEqual([mocks.directory]);
+  expect(mocks.events).toEqual(["listener-tail-settled", "operation-settled"]);
 });

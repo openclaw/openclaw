@@ -20,7 +20,10 @@ import {
   type SqliteFileGeneration,
 } from "../infra/sqlite-file-generation.js";
 import { openSqliteReadOnlyDatabase } from "../infra/sqlite-snapshot-source.js";
-import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
+import {
+  runSqliteImmediateTransactionSync,
+  runSqliteReadSnapshotSync,
+} from "../infra/sqlite-transaction.js";
 import {
   OpenClawQuarantineReadCleanupError,
   type OpenClawDatabaseKind,
@@ -217,7 +220,11 @@ function readPersistedQuarantineDecision(
   });
   let outcome: { value: QuarantineDecision | undefined } | { error: unknown };
   try {
-    outcome = { value: readQuarantineDecision(database, pathname, storePath, fresh) };
+    outcome = {
+      value: runSqliteReadSnapshotSync(database, () =>
+        readQuarantineDecision(database, pathname, storePath, fresh),
+      ),
+    };
   } catch (error) {
     outcome = { error };
   }

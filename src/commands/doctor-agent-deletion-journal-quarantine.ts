@@ -11,7 +11,6 @@ import { isSqliteCorruptionError } from "../infra/sqlite-error-diagnostics.js";
 import { SQLITE_SIDECAR_SUFFIXES } from "../infra/sqlite-files.js";
 import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker-context.js";
 import { invalidateSqliteSchemaFacts } from "../infra/sqlite-schema-facts.js";
-import { prepareSqliteReadOnlyLocation } from "../infra/sqlite-snapshot-source.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { hasSqliteFileFamily } from "../state/agent-deletion-discovery.js";
 import {
@@ -128,21 +127,7 @@ export async function quarantineAgentDeletionJournal(params: {
             inspectOwnership: true,
             inspectEmptyStore: true,
           };
-          let inspection = await reader.inspect(input, signal);
-          if (!inspection) {
-            const snapshot = await prepareSqliteReadOnlyLocation(target.path, {
-              preserveSourceArtifacts: true,
-              requireCleanup: true,
-              signal,
-            });
-            try {
-              inspection = await reader.inspect(input, signal, snapshot.location);
-            } finally {
-              if (!(await snapshot.cleanupAsync())) {
-                inspection = null;
-              }
-            }
-          }
+          const inspection = await reader.inspect(input, signal);
           if (inspection?.emptyStore === true) {
             continue;
           }

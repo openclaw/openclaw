@@ -1,4 +1,3 @@
-import { deepStrictEqual } from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -490,7 +489,7 @@ it.each([
   if (typeof sql === "function") {
     expectNewerSchema(result.reason ?? "");
   }
-  deepStrictEqual(snapshotSourceFamily(databasePath), before);
+  expectLiveReadSourceFamily(databasePath, before);
 });
 
 it("rejects genuine drift alongside legacy additive columns without writes", async () => {
@@ -510,7 +509,7 @@ it("rejects genuine drift alongside legacy additive columns without writes", asy
     config: {},
   });
   await expect(admission).rejects.toThrow("requires repair");
-  deepStrictEqual(snapshotSourceFamily(databasePath), before);
+  expectLiveReadSourceFamily(databasePath, before);
 });
 
 it.each(["gateway-startup", "gateway-restart"] as const)(
@@ -530,7 +529,7 @@ it.each(["gateway-startup", "gateway-restart"] as const)(
   },
 );
 
-it("rejects an explicit preflight path with sidecars without touching it", async () => {
+it("preflights an explicit live WAL path without changing stored data", async () => {
   const { databasePath } = createStateDatabase();
   using writer = openRawDatabase(databasePath);
   writer.exec(`PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;
@@ -538,12 +537,11 @@ it("rejects an explicit preflight path with sidecars without touching it", async
   const before = snapshotSourceFamily(databasePath);
 
   await expect(preflightOpenClawStateDatabasePath(databasePath)).resolves.toMatchObject({
-    foundVersion: null,
-    status: "indeterminate",
+    foundVersion: OPENCLAW_STATE_SCHEMA_VERSION,
+    status: "exact",
     requiresWrite: false,
-    reason: expect.stringMatching(/consolidated snapshot.*sidecars.*online backup/iu),
   });
-  deepStrictEqual(snapshotSourceFamily(databasePath), before);
+  expectLiveReadSourceFamily(databasePath, before);
 });
 
 it.each([33, 34])(

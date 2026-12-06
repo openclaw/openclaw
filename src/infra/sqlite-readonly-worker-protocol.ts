@@ -24,7 +24,6 @@ export const SQLITE_READONLY_SESSION_READY_ARG = "--openclaw-sqlite-readonly-rea
 export type SqliteReadOnlyWorkerMode =
   | "sync"
   | "backup-engine"
-  | "backup-engine-preserving"
   | "state-sqlite-populated"
   | "private-fork"
   | "content-version"
@@ -275,7 +274,7 @@ export function readSqliteReadOnlyWorkerValue(
 ): boolean;
 export function readSqliteReadOnlyWorkerValue(
   params: SqliteReadOnlyWorkerOutput,
-  mode: "backup-engine" | "backup-engine-preserving",
+  mode: "backup-engine",
 ): BackupEngine;
 export function readSqliteReadOnlyWorkerValue(
   params: SqliteReadOnlyWorkerOutput,
@@ -342,9 +341,7 @@ export function readSqliteReadOnlyWorkerValue(
     if (
       !result.ok &&
       result.errcode !== undefined &&
-      (mode === "backup-engine" ||
-        mode === "backup-engine-preserving" ||
-        mode === "state-sqlite-populated") &&
+      (mode === "backup-engine" || mode === "state-sqlite-populated") &&
       (params.status === 0 || params.status === 1)
     ) {
       Object.assign(error, { errcode: result.errcode });
@@ -374,7 +371,7 @@ export function readSqliteReadOnlyWorkerValue(
   if (mode === "staging-sweep" && "reclamation" in result) {
     return result.reclamation;
   }
-  if ((mode === "backup-engine" || mode === "backup-engine-preserving") && "engine" in result) {
+  if (mode === "backup-engine" && "engine" in result) {
     return result.engine;
   }
   if (mode === "state-sqlite-populated" && "hasExistingData" in result) {

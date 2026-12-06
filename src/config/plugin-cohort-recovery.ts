@@ -101,7 +101,7 @@ function recordConfigPublication(
   const assertCurrent = createConfigWriteAuthorityGuard(capture.assertCurrent, assertWriterCurrent);
   assertCurrent();
   // Doctor children and earlier writes can advance the journal. Never append through a cached pair.
-  const pair = loadPluginCohortRecovery(capture.runId, { env: capture.env, allowNativeRead: true });
+  const pair = loadPluginCohortRecovery(capture.runId, { env: capture.env, current: true });
   if (!pair) {
     throw new Error("Plugin cohort configuration recovery was retired before publication.");
   }

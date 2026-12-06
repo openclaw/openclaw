@@ -7,7 +7,6 @@ import { observeSettlement as trackSettlement } from "../agents/promise-settleme
 import { prepareGatewayStartupSessions } from "../gateway/server-startup-session-migration.js";
 import { requireNodeSqlite } from "../infra/node-sqlite.js";
 import { revokeSqliteDatabaseAdmissionsForPath } from "../infra/sqlite-database-admission.js";
-import * as snapshots from "../infra/sqlite-snapshot-source.js";
 import { recordLegacyMigrationReceipt } from "../infra/state-migrations.receipts.js";
 import { readAgentDatabaseAdmissionRefusal } from "./agent-database-admission.js";
 import { withAgentDatabaseStartupAdmission } from "./agent-database-startup.js";
@@ -257,7 +256,6 @@ it.for(["native", "ACP-only"] as const)(
         },
       });
     });
-    const prepare = vi.spyOn(snapshots, "prepareSqliteReadOnlyLocation");
     await withAgentDatabaseStartupAdmission(async () => {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
       const readiness = fleet.ready();
@@ -276,7 +274,6 @@ it.for(["native", "ACP-only"] as const)(
         expect(bootstrap.agentRefusals).toContain(refusal);
         expect(readAgentDatabaseAdmissionRefusal(agentId, { env: fleet.env })).toBe(refusal);
         expect(selectedInspections).toBe(1);
-        expect(prepare.mock.calls.filter(([source]) => source === pathname)).toEqual([]);
       } finally {
         vi.useRealTimers();
         release.resolve();
@@ -327,16 +324,6 @@ it("preserves configured ownership when reusing an unchanged inspected database"
   });
 });
 
-it("reads unsealed state for runtime preflight without a private snapshot", async () => {
-  const fleet = databaseFixture(tempDirs.make("preflight-live-state-"));
-  fleet.state();
-  closeDatabases();
-  revokeSqliteDatabaseAdmissionsForPath(fleet.statePath);
-  const prepare = vi.spyOn(snapshots, "prepareSqliteReadOnlyLocation");
-  expect(await fleet.inspect({ scope: "state" }, "runtime")).toEqual(compatible);
-  expect(prepare).not.toHaveBeenCalled();
-});
-
 it("reads newly registered stores without copying admitted state after startup writes", async () => {
   const fleet = createFleet();
   await withImmediateAdmission(async () => {
@@ -353,7 +340,6 @@ it("reads newly registered stores without copying admitted state after startup w
       changedPath,
       `PRAGMA journal_mode=DELETE; PRAGMA user_version=${supportedVersions.agent + 1};`,
     );
-    const prepare = vi.spyOn(snapshots, "prepareSqliteReadOnlyLocation");
     const exec = vi.spyOn(requireNodeSqlite().DatabaseSync.prototype, "exec");
     expect(await fleet.inspect()).toMatchObject({
       incompatible: [versionRow("agent", changedPath, supportedVersions.agent + 1)],
@@ -361,10 +347,6 @@ it("reads newly registered stores without copying admitted state after startup w
     });
     expect(exec.mock.calls.filter(([sql]) => /PRAGMA busy_timeout/iu.test(sql))).toEqual([]);
     exec.mockRestore();
-    const statePath = fs.realpathSync.native(
-      path.join(fleet.env.OPENCLAW_STATE_DIR, "state", "openclaw.sqlite"),
-    );
-    expect(prepare.mock.calls.filter(([pathname]) => pathname === statePath)).toHaveLength(0);
     fleet.expectInspections(1);
     await fleet.ready();
     expect(fleet.onRegisteredAgentDatabases).toHaveBeenLastCalledWith(

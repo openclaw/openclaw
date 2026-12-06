@@ -255,19 +255,10 @@ with a one-time `SQLITE_EARLY_TOPOLOGY` warning explaining its retained layout. 
 decision at creation; those started before it completes remain conservative for
 their lifetime, while later workers inherit the completed result.
 
-On conservative runtimes, a successful service runtime-pin inspection can leave
-private snapshot files pending cleanup until process exit. OpenClaw records a
-cleanup warning and retains ownership of those files without failing the
-inspection. Read errors and required-cleanup failures still stop the operation;
-the original state database is unchanged.
-
-Gateway discovery, database schema preflight, and state ownership inspection
-follow the same policy when Windows reports a private snapshot as busy after a
-successful read. On a runtime without qualified native close, startup records a
-`SQLite snapshot cleanup deferred` warning and keeps the snapshot registered for
-cleanup at exit or by the next process's abandoned-snapshot reclamation. Read, schema, admission,
-native-close, and other removal errors still fail; runtimes with qualified native
-close continue to require immediate cleanup.
+Service runtime-pin inspection, Gateway discovery, database schema preflight,
+and state ownership inspection read live SQLite files read-only in place with a
+busy timeout. They do not require private inspection snapshots or snapshot cleanup.
+Read, schema, admission, and native-close errors still fail the operation.
 
 The result is never saved in config or state. Each new long-lived host checks its
 selected runtime and library again, including after an upgrade, downgrade, or rollback.

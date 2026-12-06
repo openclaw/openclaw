@@ -48,13 +48,13 @@ export function assertUpdateCommandRecoveryState(
     );
   }
   const current =
-    opts.run && loadUpdateRecovery(opts.run.runId, { env: opts.run.env, allowNativeRead: true });
+    opts.run && loadUpdateRecovery(opts.run.runId, { env: opts.run.env, current: true });
   if (current) {
     const run = opts.run;
     if (run?.executorFence) {
       const pair = loadPluginCohortRecovery(run.runId, {
         env: run.env,
-        allowNativeRead: true,
+        current: true,
       });
       if (pair) {
         assertPluginCohortRecoveryContinuation(
@@ -90,7 +90,7 @@ export function assertUpdateCommandRecoveryObservation(
   if (!run) {
     return;
   }
-  const options = { env: run.env, allowNativeRead: true as const };
+  const options = { env: run.env, current: true };
   if (originalPair && !pluginCohortRecoveryMatchesSource(originalPair, options)) {
     throw new UpdateRecoveryRequiredError(originalPair.reservation);
   }

@@ -40,10 +40,7 @@ import {
   iterateSqliteQuerySync,
 } from "../../../infra/kysely-sync.js";
 import { isPostgresSqlConnection } from "../../../infra/sql-connection.js";
-import {
-  prepareArtifactPreservingSqliteRead,
-  startSqliteReadOnlyLocationAsync,
-} from "../../../infra/sqlite-snapshot-source.js";
+import { runSqliteReadSnapshotSync } from "../../../infra/sqlite-transaction.js";
 import {
   assertExistingDatabaseIdentity,
   readDatabasePathIdentitySync,
@@ -60,10 +57,7 @@ import {
   withOpenClawAgentDatabaseAsync,
   type OpenClawAgentDatabase,
 } from "../../../state/openclaw-agent-db.js";
-import {
-  getOpenClawDatabaseMaintenanceScope,
-  readCustodiedDrainedSqliteSource,
-} from "../../../state/openclaw-state-maintenance-context.js";
+import { getOpenClawDatabaseMaintenanceScope } from "../../../state/openclaw-state-maintenance-context.js";
 import { chunkItems } from "../../../utils/chunk-items.js";
 import {
   deliveryContextFromSession,
@@ -109,7 +103,7 @@ export async function scanDoctorSessionEntryRecords(
       expectedIdentity.birthtime,
     );
   };
-  // The snapshot owner removes its copy immediately; its reader must not enter the idle cache.
+  // Captured repair inspection must not reuse an idle runtime reader.
   const readDatabase = captured
     ? withFreshOpenClawAgentDatabaseReadOnly
     : withOpenClawAgentDatabaseReadOnly;
@@ -117,8 +111,9 @@ export async function scanDoctorSessionEntryRecords(
     withEngineStoreAdmission(() =>
       readDatabase((database) => {
         assertOpenClawAgentDatabaseIdentity(database, identity);
-        const legacyState = isPostgresSqlConnection(database.db)
-          ? /* kysely-allow-raw: native JSON filtering bounds parsing; JSON.parse owns duplicate-key precedence. */ sql<boolean>`CASE WHEN entry_json IS JSON OBJECT THEN EXISTS (
+        return runSqliteReadSnapshotSync(database.db, () => {
+          const legacyState = isPostgresSqlConnection(database.db)
+            ? /* kysely-allow-raw: native JSON filtering bounds parsing; JSON.parse owns duplicate-key precedence. */ sql<boolean>`CASE WHEN entry_json IS JSON OBJECT THEN EXISTS (
             SELECT 1 FROM json_each(entry_json::json)
             WHERE key IN (${sql.join(LEGACY_SESSION_ENTRY_STATE_FIELDS)})
               OR key IN ('provider', 'lastProvider', 'room')
@@ -128,7 +123,7 @@ export async function scanDoctorSessionEntryRecords(
               OR (key = 'status' AND value #>> '{}' IN ('running', 'queued'))
               OR (key IN (${sql.join(SESSION_ENTRY_NUMERIC_FIELDS)}) AND json_typeof(value) = 'string')
           ) WHEN entry_json IS JSON THEN FALSE ELSE TRUE END`
-          : /* kysely-allow-raw: native JSON filtering bounds parsing; JSON.parse owns duplicate-key precedence. */ sql<boolean>`CASE WHEN json_valid(entry_json) THEN EXISTS (
+            : /* kysely-allow-raw: native JSON filtering bounds parsing; JSON.parse owns duplicate-key precedence. */ sql<boolean>`CASE WHEN json_valid(entry_json) THEN EXISTS (
             SELECT 1 FROM json_each(entry_json)
             WHERE key IN (${sql.join(LEGACY_SESSION_ENTRY_STATE_FIELDS)})
               OR key IN ('provider', 'lastProvider', 'room')
@@ -138,70 +133,47 @@ export async function scanDoctorSessionEntryRecords(
               OR (key = 'status' AND value IN ('running', 'queued'))
               OR (key IN (${sql.join(SESSION_ENTRY_NUMERIC_FIELDS)}) AND type = 'text')
           ) ELSE 1 END`;
-        const query = getSessionKysely(database.db)
-          .selectFrom("session_nodes")
-          .select(["session_key", "entry_json"]);
-        const visitLegacyRow = (row: { session_key: string; entry_json: string }) => {
-          const entry = safeParseJsonRecord(row.entry_json);
-          if (entry) {
-            assertSupportedSessionStoreEntry(entry);
-            visit({ sessionKey: row.session_key, entry });
-          }
-        };
-        if (visitStartupRow) {
-          for (const row of iterateSqliteQuerySync(
-            database.db,
-            query
-              .select(["current_session_id", "updated_at"])
-              .select(legacyState.as("legacy_state")),
-          )) {
-            visitStartupRow(row, database);
-            if (row.legacy_state) {
+          const query = getSessionKysely(database.db)
+            .selectFrom("session_nodes")
+            .select(["session_key", "entry_json"]);
+          const visitLegacyRow = (row: { session_key: string; entry_json: string }) => {
+            const entry = safeParseJsonRecord(row.entry_json);
+            if (entry) {
+              assertSupportedSessionStoreEntry(entry);
+              visit({ sessionKey: row.session_key, entry });
+            }
+          };
+          if (visitStartupRow) {
+            for (const row of iterateSqliteQuerySync(
+              database.db,
+              query
+                .select(["current_session_id", "updated_at"])
+                .select(legacyState.as("legacy_state")),
+            )) {
+              visitStartupRow(row, database);
+              if (row.legacy_state) {
+                visitLegacyRow(row);
+              }
+            }
+          } else {
+            for (const row of iterateSqliteQuerySync(database.db, query.where(legacyState))) {
               visitLegacyRow(row);
             }
           }
-        } else {
-          for (const row of iterateSqliteQuerySync(database.db, query.where(legacyState))) {
-            visitLegacyRow(row);
-          }
-        }
+        });
       }, options),
     );
-  const read = async () => {
-    if (!captured) {
-      await prepareArtifactPreservingSqliteRead(scope.storePath);
-      return scan(databaseOptions, expectedIdentity);
-    }
+  if (captured) {
     assertSourceCurrent();
-    if (readCustodiedDrainedSqliteSource(scope.storePath)) {
-      // The backup owner has already drained WAL under the same maintenance custody.
-      const inPlace = withArtifactPreservingStateReads(
-        () => scan(databaseOptions, expectedIdentity),
-        { agentDatabases: true },
-      );
-      assertSourceCurrent();
-      return inPlace;
-    }
-    // The child pins the original source identity; the reader keeps its private identity.
-    await using capturedSnapshot = {
-      preparation: startSqliteReadOnlyLocationAsync(scope.storePath, {
-        preserveSourceArtifacts: true,
-        expectedSourceIdentity: expectedIdentity,
-      }),
-      async [Symbol.asyncDispose]() {
-        await this.preparation.startClose().result;
-      },
-    };
-    const snapshot = await capturedSnapshot.preparation.result;
+  }
+  const result = captured
+    ? withArtifactPreservingStateReads(() => scan(databaseOptions, expectedIdentity), {
+        agentDatabases: true,
+      })
+    : scan(databaseOptions, expectedIdentity);
+  if (captured) {
     assertSourceCurrent();
-    const result = scan(
-      { ...databaseOptions, path: snapshot.location },
-      readDatabasePathIdentitySync(snapshot.location),
-    );
-    assertSourceCurrent();
-    return result;
-  };
-  const result = await read();
+  }
   if (!result.found) {
     throw new Error(`Session database unavailable during raw state inspection: ${result.reason}`);
   }

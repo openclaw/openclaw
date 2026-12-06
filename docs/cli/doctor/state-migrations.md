@@ -406,9 +406,9 @@ action. Updates use the same migration and keep their existing backup and rollba
 ownership.
 
 Doctor shares its initial fleet schema and ownership inspection across the update
-guard and admission checks. Database readers use a bounded worker pool, including
-private snapshots for closed WAL databases, so large fleets do not launch a new
-process for every agent at every check. Repairs still verify the resulting schemas
+guard and admission checks. Database readers use a bounded worker pool and read
+live files read-only in place with a busy timeout, so large fleets do not launch
+a new process for every agent at every check. Repairs still verify the resulting schemas
 before reporting completion; only successful recovery of a misplaced copy clears
 that copy's ownership refusal.
 

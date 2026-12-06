@@ -1,6 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import path from "node:path";
-import { createRetainedOperation } from "@openclaw/worker-runtime/lifecycle";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import {
@@ -8,18 +7,10 @@ import {
   StateDatabaseOfflineMaintenanceError,
 } from "../infra/gateway-state-owner-record.js";
 import { cleanupSnapshotOperations } from "../infra/sqlite-readonly-location-cleanup.js";
-import type {
-  RetainedPreparedSqliteReadOnlyLocation,
-  RetainedSqliteSnapshotPreparation,
-} from "../infra/sqlite-readonly-location.types.js";
-import * as snapshotWorker from "../infra/sqlite-readonly-worker.js";
 import { AsyncWorkScope, getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { expectCalls, makeReadSource, settle } from "./openclaw-state-db-fixtures.test-support.js";
-import {
-  createReadWorkerFixture,
-  observeAsyncFixture,
-} from "./openclaw-state-db-readonly.test-support.js";
+import { createReadWorkerFixture } from "./openclaw-state-db-readonly.test-support.js";
 import type { OpenClawStateReadOutcome } from "./openclaw-state-read.types.js";
 
 const mocks = vi.hoisted(() => ({
@@ -28,9 +19,6 @@ const mocks = vi.hoisted(() => ({
   capture: vi.fn(),
   assertFresh: vi.fn<() => void>(),
   prepare: vi.fn(),
-  fork: vi.fn(),
-  start: vi.fn<(...args: unknown[]) => RetainedSqliteSnapshotPreparation>(),
-  closePreparation: vi.fn<() => Promise<void>>(),
   cleanup: vi.fn<() => Promise<boolean>>(),
   read: vi.fn<Parameters<typeof createReadWorkerFixture>[0]>(),
   forbiddenNative: vi.fn(() => {
@@ -66,9 +54,6 @@ vi.mock("./openclaw-state-db-cache.js", async (importOriginal) => {
 vi.mock("../infra/sqlite-snapshot-source.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/sqlite-snapshot-source.js")>()),
   prepareSqliteReadOnlyLocation: mocks.prepare,
-  prepareSqliteReadOnlyLocationSync: mocks.forbiddenNative,
-  startSqliteReadOnlyLocationAsync: mocks.start,
-  forkSqlitePrivateSnapshot: mocks.fork,
 }));
 vi.mock("../infra/sqlite-readonly-location-cleanup.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/sqlite-readonly-location-cleanup.js")>()),
@@ -93,11 +78,9 @@ import {
   hasActiveOpenClawStateDatabaseReadSnapshot as hasSnapshot,
   withDisposableOpenClawStateReads,
   withExistingOpenClawStateDatabaseCurrentReadOnly as readCurrent,
-  withExistingOpenClawStateDatabaseArtifactPreservingReadOnlyAsync as readPreserving,
   withExistingOpenClawStateDatabaseReadOnly as readOnly,
   withOpenClawStateDatabaseReadSnapshot as withSnapshot,
   withSynchronousArtifactPreservingStateSnapshot as withSyncSnapshot,
-  withArtifactPreservingStateReads,
 } from "./openclaw-state-db-readonly.js";
 import {
   getExistingOpenClawStateSchemaPath as existingSchemaPath,
@@ -122,11 +105,9 @@ beforeEach(() => {
   source = makeReadSource(directories, "state-snapshot-admission-").path;
   options = { path: source };
   mocks.forbiddenNative.mockClear();
-  mocks.fork.mockReset();
   mocks.read.mockReset().mockResolvedValue(emptyRead());
   mocks.assertFresh.mockReset();
   mocks.cleanup.mockReset().mockResolvedValue(true);
-  mocks.closePreparation.mockReset().mockResolvedValue();
   mocks.capture.mockReset().mockImplementation((databasePath: string) => ({
     databasePath,
     identity: {},
@@ -136,33 +117,10 @@ beforeEach(() => {
     location: "/fixture/private.sqlite",
     cleanupAsync: mocks.cleanup,
   });
-  mocks.start.mockReset().mockImplementation(() => {
-    const retained = preparation(() => retained.resolve(privateSource()));
-    return retained.operation;
-  });
 });
-
-function preparation(service: () => void = () => {}) {
-  const retained = createRetainedOperation<RetainedPreparedSqliteReadOnlyLocation>(service);
-  return {
-    ...retained,
-    operation: {
-      ...retained.operation,
-      startClose: () => observeAsyncFixture(mocks.closePreparation),
-    },
-  };
-}
 
 function readRows(readOptions?: Parameters<typeof readExisting>[2]) {
   return readExisting(options, { type: "backup.runs" }, readOptions);
-}
-
-function privateSource(): RetainedPreparedSqliteReadOnlyLocation {
-  return {
-    location: "/fixture/private.sqlite",
-    cleanupAsync: mocks.cleanup,
-    startCleanup: () => observeAsyncFixture(mocks.cleanup),
-  };
 }
 
 it("closes an unused lazy scope without source admission, including escaped readers", async () => {
@@ -177,95 +135,7 @@ it("closes an unused lazy scope without source admission, including escaped read
   );
   await escaped(expectRetiredAdmission);
   expect(hasSnapshot(options)).toBe(false);
-  expectCalls(0, mocks.capture, mocks.prepare, mocks.start, mocks.cleanup, mocks.forbiddenNative);
-});
-
-it("lets a sync reader join the same lazy preparation started by an async reader", async () => {
-  let ready = false;
-  let delivered = false;
-  mocks.start.mockImplementation(() => {
-    const retained = preparation(() => {
-      if (ready) {
-        retained.resolve(privateSource());
-      }
-    });
-    return retained.operation;
-  });
-  await withSnapshot(
-    async () => {
-      const reading = readRows().then((result) => {
-        delivered = true;
-        return result;
-      });
-      expect(mocks.start).toHaveBeenCalledOnce();
-      expect(mocks.read).not.toHaveBeenCalled();
-      ready = true;
-      const snapshot = activeSnapshot(options);
-      expect(snapshot?.location).toBe("/fixture/private.sqlite");
-      expect(delivered).toBe(false);
-      await expect(reading).resolves.toMatchObject({ runs: [] });
-      await readRows();
-      expect(activeSnapshot(options)).toBe(snapshot);
-      expect(mocks.read.mock.calls.map(([location]) => location.location)).toEqual([
-        "/fixture/private.sqlite",
-        "/fixture/private.sqlite",
-      ]);
-      expect(mocks.cleanup).not.toHaveBeenCalled();
-    },
-    { ...options, lazy: true },
-  );
-  expectCalls(1, mocks.start, mocks.cleanup, mocks.closePreparation);
-  expectCalls(0, mocks.prepare, mocks.forbiddenNative);
-});
-
-it("honors preservation entered after a lazy report was created", async () => {
-  const identity = { key: "file:7:9" };
-  const refusal = new Error("stop after observing nested preservation admission");
-  mocks.capture.mockReturnValue({ identity, assertCurrent() {} });
-  mocks.start.mockImplementation(() => {
-    const retained = preparation();
-    retained.reject(refusal);
-    return retained.operation;
-  });
-  await expect(
-    withSnapshot(
-      async () => {
-        expect(mocks.start).not.toHaveBeenCalled();
-        await readPreserving(() => "unreachable", options);
-      },
-      { ...options, lazy: true },
-    ),
-  ).rejects.toBe(refusal);
-  expect(mocks.start).toHaveBeenCalledWith(
-    source,
-    expect.objectContaining({
-      preserveSourceArtifacts: true,
-      expectedSourceIdentity: identity,
-    }),
-  );
-  expectCalls(1, mocks.start, mocks.closePreparation);
-  expectCalls(0, mocks.prepare, mocks.forbiddenNative);
-});
-
-it("joins in-flight materialization before lending a private fork", async () => {
-  const retained = preparation();
-  mocks.start.mockReturnValue(retained.operation);
-  const family = { root: "/fixture", main: "1:2:3:4:5:6", wal: "1:7:8:9:10:11" };
-  const fork = { location: "/fixture/fork.sqlite" };
-  mocks.fork.mockResolvedValue(fork);
-  await withSnapshot(
-    async () => {
-      const reading = readRows();
-      const forking = forkSnapshot(options);
-      expect(mocks.fork).not.toHaveBeenCalled();
-      retained.resolve({ ...privateSource(), privateFamily: family });
-      expect(await forking).toBe(fork);
-      await reading;
-      expect(mocks.start).toHaveBeenCalledOnce();
-      expect(mocks.fork.mock.calls[0]?.slice(0, 2)).toEqual(["/fixture/private.sqlite", family]);
-    },
-    { ...options, lazy: true },
-  );
+  expectCalls(0, mocks.capture, mocks.prepare, mocks.cleanup, mocks.forbiddenNative);
 });
 
 it("drains a cancelled fork before releasing the report source", async () => {
@@ -273,11 +143,7 @@ it("drains a cancelled fork before releasing the report source", async () => {
   const finish = createDeferredCore();
   const caller = new AsyncWorkScope();
   const cancelled = new Error("caller cancelled private fork");
-  mocks.prepare.mockResolvedValue({
-    ...privateSource(),
-    privateFamily: { root: "/fixture", main: "1:2:3:4:5:6", wal: null },
-  });
-  mocks.fork.mockImplementation(async (_path, _family, signal: AbortSignal) => {
+  mocks.prepare.mockImplementation(async (_path, { signal }: { signal: AbortSignal }) => {
     entered.resolve();
     await finish.promise;
     signal.throwIfAborted();
@@ -295,39 +161,7 @@ it("drains a cancelled fork before releasing the report source", async () => {
   finish.resolve();
   expect(await operation).toEqual({ error: cancelled });
   await caller.drain();
-  expect(mocks.cleanup).toHaveBeenCalledOnce();
-});
-
-it("joins failed eager retained production and preserves its cleanup failure", async () => {
-  const failure = new Error("retained producer failed");
-  const cleanupFailure = new Error("retained producer cleanup failed");
-  const closing = createDeferredCore();
-  const finishClose = createDeferredCore();
-  mocks.start.mockImplementation(() => {
-    const retained = preparation();
-    retained.reject(failure);
-    return retained.operation;
-  });
-  mocks.closePreparation.mockImplementation(async () => {
-    closing.resolve();
-    await finishClose.promise;
-    throw cleanupFailure;
-  });
-  let settled = false;
-  const operation = settle(
-    withArtifactPreservingStateReads(() => withSnapshot(async () => "unreachable", options)),
-  ).then((result) => {
-    settled = true;
-    return result;
-  });
-  await closing.promise;
-  expect(settled).toBe(false);
-  finishClose.resolve();
-  expect(await operation).toMatchObject({
-    error: { cause: failure, errors: [failure, cleanupFailure] },
-  });
-  expectCalls(1, mocks.start, mocks.closePreparation);
-  expectCalls(0, mocks.prepare, mocks.cleanup);
+  expect(mocks.cleanup).not.toHaveBeenCalled();
 });
 
 it("keeps current and live reads outside the lazy report source", async () => {
@@ -335,94 +169,27 @@ it("keeps current and live reads outside the lazy report source", async () => {
     async () => {
       await readRows({ current: true });
       await readRows({ live: true });
-      expect(mocks.start).not.toHaveBeenCalled();
       await readRows();
       await readRows({ current: true });
       expect(mocks.read.mock.calls.map(([location]) => location.location)).toEqual([
         source,
         source,
-        "/fixture/private.sqlite",
+        source,
         source,
       ]);
     },
     { ...options, lazy: true },
   );
-  expectCalls(1, mocks.start, mocks.cleanup);
+  expect(mocks.prepare).not.toHaveBeenCalled();
 });
 
-it("rechecks source admission after lazy materialization and cleans rejected bytes", async () => {
-  const failure = new Error("source admission changed during preparation");
-  mocks.capture.mockImplementation((databasePath: string) => ({
-    databasePath,
-    identity: {},
-    assertCurrent: throwError(failure),
-  }));
-  await expect(
-    withSnapshot(async () => activeSnapshot(options), { ...options, lazy: true }),
-  ).rejects.toBe(failure);
-  expectCalls(1, mocks.start, mocks.cleanup, mocks.closePreparation);
-  expectCalls(0, mocks.read, mocks.forbiddenNative);
-});
-
-it("joins lazy preparation close after caller cancellation", async () => {
-  const caller = new AsyncWorkScope();
-  const started = createDeferredCore();
-  const closing = createDeferredCore();
-  const finishClose = createDeferredCore();
-  const cancelled = new Error("caller cancelled lazy preparation");
-  mocks.closePreparation.mockImplementation(async () => {
-    closing.resolve();
-    await finishClose.promise;
-  });
-  mocks.start.mockImplementation((_pathname, value) => {
-    const { signal } = value as { signal: AbortSignal };
-    const retained = preparation(() => {
-      started.resolve();
-      if (signal.aborted) {
-        retained.reject(signal.reason);
-      }
-    });
-    signal.addEventListener("abort", () => retained.operation.service(), { once: true });
-    return retained.operation;
-  });
-  let settled = false;
-  const result = settle(
-    caller.track(() =>
-      withSnapshot(
-        async () => {
-          await readRows();
-        },
-        { ...options, lazy: true },
-      ),
-    ),
-  ).then((value) => {
-    settled = true;
-    return value;
-  });
-  await started.promise;
-  caller.beginClose(cancelled);
-  try {
-    await closing.promise;
-    expect(settled).toBe(false);
-  } finally {
-    finishClose.resolve();
-  }
-  expect(await result).toEqual({ error: cancelled });
-  await caller.drain();
-  expectCalls(1, mocks.start, mocks.closePreparation);
-  expectCalls(0, mocks.read, mocks.cleanup, mocks.forbiddenNative);
-});
-
-it("does not query a canceled read after the shared preparation completes", async () => {
+it("does not query a canceled read while allowing the scope's other reads", async () => {
   const caller = new AbortController();
   const cancelled = new Error("only this read was cancelled");
-  const retained = preparation();
-  mocks.start.mockReturnValue(retained.operation);
   await withSnapshot(
     async () => {
       const reading = settle(readRows({ signal: caller.signal }));
       caller.abort(cancelled);
-      retained.resolve(privateSource());
       expect(await reading).toEqual({ error: cancelled });
       expect(mocks.read).not.toHaveBeenCalled();
       await expect(readRows()).resolves.toMatchObject({
@@ -431,36 +198,7 @@ it("does not query a canceled read after the shared preparation completes", asyn
     },
     { ...options, lazy: true },
   );
-  expectCalls(1, mocks.start, mocks.read, mocks.cleanup, mocks.closePreparation);
-});
-
-it("bounds sync joining even when the async caller owns the deadline", async () => {
-  const budget = vi.spyOn(snapshotWorker, "readSqliteInspectionBudget").mockReturnValue({
-    timeoutMs: 0,
-    size: "controlled fixture",
-  });
-  mocks.start.mockImplementation((_pathname, value) => {
-    const { signal } = value as { signal: AbortSignal };
-    const retained = preparation(() => {
-      if (signal.aborted) {
-        retained.reject(signal.reason);
-      }
-    });
-    signal.addEventListener("abort", () => retained.operation.service(), { once: true });
-    return retained.operation;
-  });
-  try {
-    await expect(
-      snapshotWorker.withSqliteReadOnlyWorkerScope(
-        () => withSnapshot(async () => activeSnapshot(options), { ...options, lazy: true }),
-        { signal: new AbortController().signal, deadlineOwnedByCaller: true },
-      ),
-    ).rejects.toThrow("SQLite read-only snapshot timed out");
-    expectCalls(1, mocks.start, mocks.closePreparation);
-    expectCalls(0, mocks.read, mocks.cleanup, mocks.forbiddenNative);
-  } finally {
-    budget.mockRestore();
-  }
+  expectCalls(1, mocks.read);
 });
 
 it.each(["schema", "offline"] as const)(
@@ -490,7 +228,7 @@ it.each(["schema", "offline"] as const)(
       expectCalls(0, mocks.capture, mocks.prepare, operation);
       await vi.advanceTimersByTimeAsync(65_000);
       expect(await outcome).toEqual({ value: "admitted" });
-      expectCalls(1, mocks.capture, mocks.prepare, operation, mocks.cleanup);
+      expectCalls(1, mocks.capture, operation);
       expect(mocks.warn.mock.calls).toEqual([
         [expect.stringMatching(/300 s remaining.*process 1234/)],
         [expect.stringMatching(/270 s remaining.*process 5678/)],
@@ -576,29 +314,7 @@ it("preserves discovery capture failure without preparing bytes", async () => {
   expectCalls(0, mocks.prepare, operation);
 });
 
-it.each([false, true])(
-  "retires snapshot admission even when discovery cleanup fails (lazy=%s)",
-  async (lazy) => {
-    mocks.cleanup.mockResolvedValueOnce(false);
-    let escape!: ReturnType<typeof AsyncLocalStorage.snapshot>;
-    await expect(
-      withSnapshot(
-        async () => {
-          escape = AsyncLocalStorage.snapshot();
-          expect(activeSnapshot(options)).toBeDefined();
-          return 1;
-        },
-        { ...options, lazy },
-      ),
-    ).rejects.toThrow("snapshot cleanup failed");
-    await escape(expectRetiredAdmission);
-    const other = { path: path.join(path.dirname(source), "other") };
-    expect(escape(() => activeSnapshot(other))).toBeUndefined();
-    expectCalls(0, mocks.forbiddenNative, mocks.read);
-  },
-);
-
-// Escaped continuations retain ALS, but admission ends before private bytes are removed.
+// Escaped continuations retain ALS, but admission ends when the scope drains.
 async function expectRetiredAdmission() {
   const attempts = {
     fork: () => forkSnapshot(options),
@@ -659,7 +375,7 @@ it.each(["snapshot", "lazy", "disposable"] as const)(
     expect(await read).toEqual(emptyRead().value);
     await escape(expectRetiredAdmission);
     expect(mocks.forbiddenNative).not.toHaveBeenCalled();
-    expect(mocks.cleanup).toHaveBeenCalledTimes(kind !== "disposable" ? 1 : 0);
+    expect(mocks.cleanup).not.toHaveBeenCalled();
   },
 );
 
@@ -680,5 +396,5 @@ it("keeps captured schema authority while selecting current rows", async () => {
     }, options),
   );
   expect(mocks.forbiddenNative).not.toHaveBeenCalled();
-  expect(mocks.cleanup).toHaveBeenCalledOnce();
+  expect(mocks.cleanup).not.toHaveBeenCalled();
 });

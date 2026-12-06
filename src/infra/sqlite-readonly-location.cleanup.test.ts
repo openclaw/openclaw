@@ -31,7 +31,6 @@ import { admitSqliteSchema } from "./sqlite-schema-facts.js";
 import { prepareSingleFlightSqliteSnapshot } from "./sqlite-snapshot-single-flight.js";
 import {
   openSqliteReadOnlyDatabase,
-  prepareArtifactPreservingSqliteRead,
   prepareSqliteReadOnlyLocation,
   startSqliteReadOnlyLocationAsync,
 } from "./sqlite-snapshot-source.js";
@@ -131,30 +130,29 @@ function expectSnapshot(location: string, present: boolean) {
   ]).toEqual([present, present, present]);
 }
 
-it("shares one awaited image across original-path inspection readers and drains it asynchronously", async () => {
+it("reads the live source in place during inspection and copies nothing", async () => {
   const root = tempDirs.make("snapshot-awaited-read-");
   const source = path.join(root, "source.sqlite");
   createDatabase(source, "CREATE TABLE probe(value TEXT); INSERT INTO probe VALUES('original');");
-  const original = fs.readFileSync(source);
+  using writer = openNodeSqliteDatabase(source);
+  writer.exec("PRAGMA journal_mode=WAL");
   vi.stubEnv("XDG_CACHE_HOME", root);
   const worker = vi.spyOn(readOnlyWorker, "runSqliteReadOnlyWorker");
+  const workerSync = vi.spyOn(readOnlyWorker, "runSqliteReadOnlyWorkerSync");
   await withArtifactPreservingStateReads(
     async () => {
-      await Promise.all([
-        prepareArtifactPreservingSqliteRead(source),
-        prepareArtifactPreservingSqliteRead(source),
-      ]);
-      using first = openSqliteReadOnlyDatabase(source);
-      using second = openSqliteReadOnlyDatabase(source);
-      expect(first.location()).toBe(second.location());
-      expect(first.location()).not.toBe(source);
-      expect(second.prepare("SELECT value FROM probe").get()).toEqual({ value: "original" });
-      expect(worker.mock.calls.filter(([pathname]) => pathname === source)).toHaveLength(1);
+      using reader = openSqliteReadOnlyDatabase(source);
+      expect(reader.location()).toBe(source);
+      expect(reader.prepare("SELECT value FROM probe").get()).toEqual({ value: "original" });
+      writer.exec("UPDATE probe SET value = 'committed'");
+      expect(reader.prepare("SELECT value FROM probe").get()).toEqual({ value: "committed" });
+      expect(() => reader.exec("UPDATE probe SET value = 'x'")).toThrow(/readonly/);
     },
     { agentDatabases: true },
   );
-  expect(fs.readFileSync(source)).toEqual(original);
-  expect(fs.readdirSync(resolvePrivateSqliteSnapshotStagingRoot())).toEqual([]);
+  expect([worker.mock.calls.length, workerSync.mock.calls.length]).toEqual([0, 0]);
+  const staging = resolvePrivateSqliteSnapshotStagingRoot();
+  expect(fs.existsSync(staging) ? fs.readdirSync(staging) : []).toEqual([]);
 });
 
 it("keeps mutable inspection copies exclusive while preparation overlaps a shared read", async () => {

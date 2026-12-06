@@ -4,8 +4,6 @@ import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { sha256File } from "../infra/crypto-digest.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
-import { SqliteSnapshotCleanupError } from "../infra/sqlite-lifecycle-errors.js";
-import * as snapshots from "../infra/sqlite-snapshot-source.js";
 import { BLOAT_MIN_FILE_BYTES } from "./doctor-db-bloat.constants.js";
 import { readSqliteDatabaseBloat } from "./doctor-db-bloat.read.js";
 
@@ -31,18 +29,11 @@ function createSizedFile(size: number): string {
   return pathname;
 }
 
-it.each([
-  { size: BLOAT_MIN_FILE_BYTES - 1, preparations: 0 },
-  { size: BLOAT_MIN_FILE_BYTES, preparations: 1 },
-])(
-  "prepares $preparations snapshots at the $size-byte reporting boundary",
-  async ({ size, preparations }) => {
+it.each([BLOAT_MIN_FILE_BYTES - 1, BLOAT_MIN_FILE_BYTES])(
+  "omits unavailable stats at the %s-byte reporting boundary",
+  async (size) => {
     const pathname = createSizedFile(size);
-    const prepare = vi.spyOn(snapshots, "prepareSqliteReadOnlyLocation").mockImplementation(() => {
-      throw new Error("controlled preparation failure");
-    });
     expect(await readSqliteDatabaseBloat({ path: pathname, env: {} })).toEqual([]);
-    expect(prepare).toHaveBeenCalledTimes(preparations);
   },
 );
 
@@ -58,43 +49,18 @@ it("skips a small main file with a large live WAL without changing source artifa
     expect(fs.statSync(`${pathname}-wal`).size).toBeGreaterThan(BLOAT_MIN_FILE_BYTES);
     const family = [pathname, `${pathname}-wal`, `${pathname}-shm`];
     const before = await Promise.all(family.map((member) => sha256File(member)));
-    const prepare = vi.spyOn(snapshots, "prepareSqliteReadOnlyLocation").mockImplementation(() => {
-      throw new Error("unexpected snapshot preparation");
-    });
 
     expect(await readSqliteDatabaseBloat({ path: pathname, env: {} })).toEqual([]);
-    expect(prepare).not.toHaveBeenCalled();
     expect(await Promise.all(family.map((member) => sha256File(member)))).toEqual(before);
   } finally {
     database.close();
   }
 });
 
-it.each([
-  { error: new Error("unavailable read"), cleanup: false },
-  { error: new SqliteSnapshotCleanupError("incomplete cleanup"), cleanup: true },
-])("preserves cleanup failure=$cleanup without opening SQLite", async ({ error, cleanup }) => {
-  const prepare = vi.spyOn(snapshots, "prepareSqliteReadOnlyLocation").mockImplementation(() => {
-    throw error;
-  });
-  // The reporting-size file reaches preparation; the controlled failure prevents a database open.
-  const pathname = createSizedFile(BLOAT_MIN_FILE_BYTES);
-  const read = () => readSqliteDatabaseBloat({ path: pathname, env: {} });
-  if (cleanup) {
-    await expect(read()).rejects.toThrow(error);
-  } else {
-    expect(await read()).toEqual([]);
-  }
-  expect(prepare).toHaveBeenCalledOnce();
-});
-
-it("cancels database-size preparation instead of swallowing the aborted inspection", async () => {
+it("cancels database-size inspection instead of swallowing the aborted inspection", async () => {
   const controller = new AbortController();
   const reason = new Error("Doctor inspection cancelled");
-  vi.spyOn(snapshots, "prepareSqliteReadOnlyLocation").mockImplementation(() => {
-    controller.abort(reason);
-    throw reason;
-  });
+  controller.abort(reason);
   const pathname = createSizedFile(BLOAT_MIN_FILE_BYTES);
   await expect(
     readSqliteDatabaseBloat({ path: pathname, env: {}, signal: controller.signal }),
@@ -141,29 +107,21 @@ function createPaddedDatabase(params: {
   return pathname;
 }
 
-it("answers reporting-size files from the header without preparing a snapshot", async () => {
+it("answers reporting-size files from the header", async () => {
   const pathname = createPaddedDatabase({ label: "doctor-bloat-header-", pageSize: 4096 });
-  const prepare = vi.spyOn(snapshots, "prepareSqliteReadOnlyLocation").mockImplementation(() => {
-    throw new Error("unexpected snapshot preparation");
-  });
   const results = await readSqliteDatabaseBloat({ path: pathname, env: {} });
   expect(results).toHaveLength(1);
   expect(results[0]?.stats.fileBytes).toBe(BLOAT_MIN_FILE_BYTES);
   expect(results[0]?.stats.freeBytes).toBe(readFreelistCount(pathname) * 4096);
   expect(results[0]?.stats.incrementalAutoVacuum).toBe(false);
-  expect(prepare).not.toHaveBeenCalled();
 });
 
 it("decodes a stored page-size value of 1 as 65536 from the header", async () => {
   const pathname = createPaddedDatabase({ label: "doctor-bloat-header-big-", pageSize: 65536 });
-  const prepare = vi.spyOn(snapshots, "prepareSqliteReadOnlyLocation").mockImplementation(() => {
-    throw new Error("unexpected snapshot preparation");
-  });
   const results = await readSqliteDatabaseBloat({ path: pathname, env: {} });
   expect(results).toHaveLength(1);
   // An exact PRAGMA comparison fails if the stored value 1 was not decoded.
   expect(results[0]?.stats.freeBytes).toBe(readFreelistCount(pathname) * 65536);
-  expect(prepare).not.toHaveBeenCalled();
 });
 
 it.each([
@@ -199,30 +157,7 @@ it("answers a WAL-mode file with nothing uncheckpointed from the header without 
   expect(results[0]?.stats.freeBytes).toBe(readFreelistCount(pathname) * 4096);
 });
 
-it.each([
-  { damage: "freelist beyond the file extent", offset: 36, bytes: [0xff, 0xff, 0xff, 0xff] },
-  { damage: "unsupported write version", offset: 18, bytes: [3] },
-  { damage: "unsupported read version", offset: 19, bytes: [3] },
-])("falls back for $damage in an otherwise valid header", async ({ offset, bytes }) => {
-  const pathname = createPaddedDatabase({
-    label: "doctor-bloat-header-freelist-",
-    pageSize: 4096,
-  });
-  // Keep valid magic and page size so the damaged field must select the fallback.
-  const handle = fs.openSync(pathname, "r+");
-  try {
-    fs.writeSync(handle, Buffer.from(bytes), 0, bytes.length, offset);
-  } finally {
-    fs.closeSync(handle);
-  }
-  const prepare = vi.spyOn(snapshots, "prepareSqliteReadOnlyLocation").mockImplementation(() => {
-    throw new Error("controlled preparation failure");
-  });
-  expect(await readSqliteDatabaseBloat({ path: pathname, env: {} })).toEqual([]);
-  expect(prepare).toHaveBeenCalledOnce();
-});
-
-it("falls back to the snapshot path for a WAL file with uncheckpointed committed frames", async () => {
+it("reads uncheckpointed committed freelist changes from the live WAL", async () => {
   const pathname = path.join(tempDirs.make("doctor-bloat-header-wal-live-"), "database.sqlite");
   // Build the reporting-size body and a committed freelist in rollback mode first:
   // the header then holds the pre-WAL freelist count the reader must not trust.
@@ -238,9 +173,6 @@ it("falls back to the snapshot path for a WAL file with uncheckpointed committed
     seed.close();
   }
   fs.truncateSync(pathname, BLOAT_MIN_FILE_BYTES);
-  const prepare = vi.spyOn(snapshots, "prepareSqliteReadOnlyLocation").mockImplementation(() => {
-    throw new Error("controlled preparation failure");
-  });
   const database = openNodeSqliteDatabase(pathname);
   try {
     // The writer stays open across the inspection so the committed freelist change
@@ -257,19 +189,14 @@ it("falls back to the snapshot path for a WAL file with uncheckpointed committed
     expect(fs.statSync(`${pathname}-wal`).size).toBeGreaterThan(0);
 
     const results = await readSqliteDatabaseBloat({ path: pathname, env: {} });
-    expect(prepare).toHaveBeenCalledOnce();
-    expect(results).toEqual([]);
+    expect(results[0]?.stats.freeBytes).toBe(liveFreelist * 4096);
   } finally {
     database.close();
   }
 });
 
-it("falls back to snapshot preparation when the header magic does not validate", async () => {
+it("omits unavailable stats when the header magic does not validate", async () => {
   const pathname = path.join(tempDirs.make("doctor-bloat-header-garbage-"), "database.sqlite");
   fs.writeFileSync(pathname, Buffer.alloc(BLOAT_MIN_FILE_BYTES, 0x41));
-  const prepare = vi.spyOn(snapshots, "prepareSqliteReadOnlyLocation").mockImplementation(() => {
-    throw new Error("controlled preparation failure");
-  });
   expect(await readSqliteDatabaseBloat({ path: pathname, env: {} })).toEqual([]);
-  expect(prepare).toHaveBeenCalledOnce();
 });

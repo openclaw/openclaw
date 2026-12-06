@@ -413,7 +413,7 @@ export function completeUpdateCommandRun(
     if (run.requesterAuthority?.isCurrent() === false) {
       throw new Error("Foreground update requester is no longer authorized.");
     }
-    const pair = loadPluginCohortRecovery(run.runId, { env: run.env, allowNativeRead: true });
+    const pair = loadPluginCohortRecovery(run.runId, { env: run.env, current: true });
     if (pair) {
       assertPluginCohortRecoveryContinuation(
         pair,

@@ -9,8 +9,6 @@ import {
 import { getDatabaseEngineInput } from "../infra/database-engine/context.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
-import { deferSqliteSnapshotCleanupAfterRead } from "../infra/sqlite-readonly-location-cleanup.js";
-import { prepareSqliteReadOnlyLocation } from "../infra/sqlite-snapshot-source.js";
 import { runSqliteDeferredTransactionSync } from "../infra/sqlite-transaction.js";
 import {
   AgentDatabaseAdmissionError,
@@ -25,16 +23,12 @@ import type {
   AgentDeletionJournalDisposition,
   AgentDeletionJournalPurpose,
 } from "./agent-deletion-journal.types.js";
-import {
-  isArtifactPreservingStateRead,
-  isLiveStateRead,
-} from "./artifact-preserving-state-reads.js";
+import { isLiveStateRead } from "./artifact-preserving-state-reads.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "./openclaw-agent-db-contract.js";
 import { createAgentSchemaInspectionWorker } from "./openclaw-agent-schema-inspection-worker.js";
 import type { AgentSchemaInspection } from "./openclaw-agent-schema-inspection.js";
 import { preflightAgentDatabasesBounded } from "./openclaw-database-preflight-agent-scheduler.js";
 import { cleanupOpenClawStatePreflight } from "./openclaw-database-preflight-cleanup.js";
-import { inspectAgentSchemaInPlace } from "./openclaw-database-preflight-in-place.js";
 import {
   collectAgentDatabasePreflightTargets,
   inspectDatabaseCandidatePresence,
@@ -184,9 +178,7 @@ export async function preflightOpenClawDatabaseSchemas(
 ): Promise<OpenClawDatabaseSchemaPreflight> {
   const startedAt = performance.now();
   const stateMetrics: Partial<AgentDatabasePreflightStats> = {};
-  const options = isArtifactPreservingStateRead("agent")
-    ? { ...inputOptions, preserveSourceArtifacts: true }
-    : inputOptions;
+  const options = inputOptions;
   options.signal?.throwIfAborted();
   const supportedVersions = options.supportedVersions ?? {
     state: OPENCLAW_STATE_SCHEMA_VERSION,
@@ -257,7 +249,6 @@ export async function preflightOpenClawDatabaseSchemas(
   };
   let stateDatabase: DatabaseSync | undefined;
   let closeStateSchemaReadAdmission: (() => void) | undefined;
-  let stateSnapshot: Awaited<ReturnType<typeof prepareSqliteReadOnlyLocation>> | undefined;
   const stateInspectionErrors: unknown[] = [];
   const statePresence = inspectDatabaseCandidatePresence(statePath);
   if (statePresence.status === "indeterminate") {
@@ -287,7 +278,7 @@ export async function preflightOpenClawDatabaseSchemas(
         registeredDatabases = read.inspection.registeredDatabases ?? [];
         deletionJournal = read.inspection.deletionJournal ?? deletionJournal;
       } else {
-        // Reuse the admitted source: live at startup, private for offline inspection.
+        // A retained scope selects the source; each operation reads a fresh short transaction.
         const activeSnapshot = await getActiveOpenClawStateDatabaseReadSnapshotAsync({
           env: options.env,
         });
@@ -298,8 +289,7 @@ export async function preflightOpenClawDatabaseSchemas(
           (isLiveStateRead() ||
             (!getOpenClawDatabaseMaintenanceScope() && options.preserveSourceArtifacts !== true)) &&
           (!activeSnapshot || activeSnapshot.location === statePath);
-        let stateLocation =
-          activeSnapshot?.location ?? (liveState || assertStateSource ? statePath : undefined);
+        const stateLocation = activeSnapshot?.location ?? statePath;
         options.signal?.throwIfAborted();
         const input: StateSchemaInspectionInput = {
           pathname: statePath,
@@ -309,55 +299,35 @@ export async function preflightOpenClawDatabaseSchemas(
           scope: options.scope,
           purpose,
         };
-        const inspectSource =
-          stateLocation === undefined && options.preserveSourceArtifacts === false;
         await using reader =
           !assertStateSource &&
-          (purpose === "runtime" || inspectSource) &&
+          purpose === "runtime" &&
           (!options.requireStartupMigrationReadiness || liveState) &&
           !options.openStateSchemaReadAdmission
             ? (options.takeStateSchemaReader?.() ?? createAgentSchemaInspectionWorker())
             : undefined;
         // Online inspection needs one native read transaction, not a payload-sized copy.
         // Keep it in the child: closing a source here could release this process's writer locks.
-        let inspection =
-          reader && (inspectSource || liveState)
-            ? await reader.inspectState(input, options.signal)
-            : null;
-        if (!inspection) {
-          if (stateLocation === undefined) {
-            stateSnapshot = await prepareSqliteReadOnlyLocation(realpathSync.native(statePath), {
-              preserveSourceArtifacts: options.preserveSourceArtifacts ?? true,
-              allowLiveOwner: options.preserveSourceArtifacts !== false,
-              signal: options.signal,
-              // Any failed removal refuses admission; keep its cause for the Bun EBUSY deferral.
-              requireCleanup: true,
-              reuse: true,
-            });
-            stateLocation = stateSnapshot.location;
-          }
+        let inspection = reader ? await reader.inspectState(input, options.signal) : null;
+        if (!reader) {
           options.signal?.throwIfAborted();
-          if (reader) {
-            inspection = await reader.inspectState(input, options.signal, stateLocation);
-          } else {
-            // Boot admission exposes this native handle to its enclosing migration owner.
-            stateDatabase = openNodeSqliteDatabase(stateLocation, {
-              readOnly: true,
-              timeout: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
-            });
-            closeStateSchemaReadAdmission = options.openStateSchemaReadAdmission?.(stateDatabase);
-            const admittedDatabase = stateDatabase;
-            assertStateSource?.();
-            inspection =
-              assertStateSource || stateLocation === statePath
-                ? runSqliteDeferredTransactionSync(
-                    admittedDatabase,
-                    () => inspectStateDatabaseSchema(admittedDatabase, input),
-                    { operationLabel: "state.schema-preflight" },
-                  )
-                : inspectStateDatabaseSchema(stateDatabase, input);
-            assertStateSource?.();
-          }
+          // Boot admission exposes this native handle to its enclosing migration owner.
+          stateDatabase = openNodeSqliteDatabase(stateLocation, {
+            readOnly: true,
+            timeout: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
+          });
+          closeStateSchemaReadAdmission = options.openStateSchemaReadAdmission?.(stateDatabase);
+          const admittedDatabase = stateDatabase;
+          assertStateSource?.();
+          inspection =
+            assertStateSource || stateLocation === statePath
+              ? runSqliteDeferredTransactionSync(
+                  admittedDatabase,
+                  () => inspectStateDatabaseSchema(admittedDatabase, input),
+                  { operationLabel: "state.schema-preflight" },
+                )
+              : inspectStateDatabaseSchema(stateDatabase, input);
+          assertStateSource?.();
         }
         if (!inspection) {
           throw new Error("Missing state schema inspection result");
@@ -410,7 +380,6 @@ export async function preflightOpenClawDatabaseSchemas(
     await cleanupOpenClawStatePreflight({
       database: stateDatabase,
       closeAdmission: closeStateSchemaReadAdmission,
-      snapshot: stateSnapshot,
       inspectionErrors: stateInspectionErrors,
     });
   }
@@ -497,8 +466,6 @@ export async function preflightOpenClawDatabaseSchemas(
         }
         return undefined;
       }
-      let agentSnapshot: Awaited<ReturnType<typeof prepareSqliteReadOnlyLocation>> | undefined;
-      let readSucceeded = false;
       try {
         // Preserve SQLite's filesystem traversal through symlink/.. locators.
         const realAgentPath = realpathSync.native(agentPath);
@@ -531,30 +498,10 @@ export async function preflightOpenClawDatabaseSchemas(
             options.preserveSourceArtifacts !== true &&
             scheduling?.canDefer(row),
         };
-        schemaInspection ??= await inspectAgentSchemaInPlace(schemaInput, inspectSchema, {
-          purpose,
-          preserveSourceArtifacts: options.preserveSourceArtifacts,
-          signal: options.signal,
-        });
-        if (!schemaInspection) {
-          // The parent retains cleanup ownership for the isolated snapshot worker.
-          agentSnapshot = await prepareSqliteReadOnlyLocation(realAgentPath, {
-            preserveSourceArtifacts: options.preserveSourceArtifacts ?? true,
-            allowLiveOwner: options.preserveSourceArtifacts !== false,
-            signal: options.signal,
-            requireCleanup: true,
-          });
-          options.signal?.throwIfAborted();
-          schemaInspection = await inspectSchema(
-            schemaInput,
-            options.signal,
-            agentSnapshot.location,
-          );
-        }
+        schemaInspection ??= await inspectSchema(schemaInput, options.signal);
         if (!schemaInspection) {
           throw new Error(`Agent database inspection returned no result: ${agentPath}`);
         }
-        readSucceeded = !schemaInspection.failure && !schemaInspection.reason;
         const { version: agentVersion, writerAppVersion, agentSchemaMeta } = schemaInspection;
         // Runtime readers use the published floor; explicit target/maintenance checks stay strict.
         const agentAdmissionVersion =
@@ -658,37 +605,6 @@ export async function preflightOpenClawDatabaseSchemas(
         };
         indeterminateCauses.set(failure, error);
         inspection.indeterminate.push(failure);
-      } finally {
-        if (agentSnapshot) {
-          let failure: { error: unknown } | undefined;
-          try {
-            if (!(await agentSnapshot.cleanupAsync())) {
-              failure = {
-                error: new Error(
-                  `SQLite read-only worker snapshot cleanup failed: ${agentSnapshot.location}`,
-                ),
-              };
-            }
-          } catch (error) {
-            if (
-              !readSucceeded ||
-              !deferSqliteSnapshotCleanupAfterRead(error, agentSnapshot.cleanupRoot)
-            ) {
-              failure = { error };
-            }
-          }
-          if (failure && !recordInspectionFailure(row, inspection, failure.error)) {
-            if (row.holdForDeletionRecovery) {
-              recordRecoveryFailure(agentPath, formatErrorMessage(failure.error));
-            } else {
-              inspection.indeterminate.push({
-                kind: "agent",
-                path: agentPath,
-                reason: formatErrorMessage(failure.error),
-              });
-            }
-          }
-        }
       }
       return undefined;
     },

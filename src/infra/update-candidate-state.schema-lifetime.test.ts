@@ -12,7 +12,6 @@ import * as commands from "../process/exec.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { createCommandResult } from "../test-utils/npm-spec-install-test-helpers.js";
 import { openNodeSqliteDatabase } from "./node-sqlite.js";
-import { SQLITE_READONLY_CHILD_ARG } from "./runtime-process-entrypoints.js";
 import { resolvePrivateSqliteSnapshotStagingRoot } from "./sqlite-private-directory.js";
 import { cleanupSnapshotOperations } from "./sqlite-readonly-location-cleanup.js";
 import { createSqliteSnapshotStagingTokenSync } from "./sqlite-snapshot-staging.js";
@@ -88,8 +87,6 @@ it.each([
   ["metadata", "uncertain", "metadata inventory"],
   ["discover", "uncertain", "shared database discovery"],
   ["versions", "uncertain", "schema inspection startup"],
-  ["legacy-copy", "uncertain", "shared database discovery"],
-  ["legacy-copy", "forced", "shared database discovery"],
 ] as const)(
   "retains %s staging until command cleanup is %s",
   async (phase, settlement, expectedPhase) => {
@@ -119,17 +116,9 @@ it.each([
       if (input.directory) {
         return { ...result, stdout: JSON.stringify({ facts: "0".repeat(64), bytes: 0 }) };
       }
-      const current = input.files
-        ? "metadata"
-        : argv.includes(SQLITE_READONLY_CHILD_ARG)
-          ? "legacy-copy"
-          : input.mode;
+      const current = input.files ? "metadata" : input.mode;
       const stagingRoot = String(options.env?.XDG_CACHE_HOME);
       roots.add(stagingRoot);
-      if (phase === "legacy-copy" && current === "discover") {
-        options.onOutputChunk?.(Buffer.from("Unknown update state inspection mode"), "stderr");
-        return { ...result, code: 1, stdout: "" };
-      }
       if (current !== phase) {
         return run(argv, options);
       }

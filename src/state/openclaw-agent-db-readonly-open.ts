@@ -138,7 +138,7 @@ export function withFreshOpenClawAgentDatabaseReadOnly<T>(
     return opened;
   }
   try {
-    return behavior.snapshot
+    return behavior.snapshot || isArtifactPreservingStateRead("agent", opened.database.path)
       ? readOpenClawAgentDatabaseSnapshot(opened.database, operation)
       : readOpenClawAgentDatabase(opened.database, operation);
   } finally {

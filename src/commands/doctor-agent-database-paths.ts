@@ -55,7 +55,7 @@ function countOpenClawAgentDatabasePathRepairs(env: NodeJS.ProcessEnv): number {
               .orderBy("path"),
           ).rows,
         ).pending,
-      { env, allowNativeRead: true },
+      { env },
     ) ?? 0
   );
 }

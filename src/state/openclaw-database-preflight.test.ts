@@ -3,16 +3,11 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { gunzipSync } from "node:zlib";
 import { afterEach, expect, it, vi } from "vitest";
-import { expectFamilyEqual, expectFilesEqual } from "../../test/helpers/file-snapshots.js";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { revokeSqliteDatabaseAdmissionsForPath } from "../infra/sqlite-database-admission.js";
-import { SqliteReadOnlyInspectionContentionError } from "../infra/sqlite-readonly-worker-protocol.js";
-import { SqliteSnapshotCapacityError } from "../infra/sqlite-snapshot-capacity-error.js";
-import * as snapshots from "../infra/sqlite-snapshot-source.js";
 import { SQLITE_STAGING_TOKEN_FILES } from "../infra/sqlite-staging-token.js";
 import { createUpdateRun } from "../infra/update-run-ledger.js";
-import { withAgentDatabaseStartupAdmission } from "./agent-database-startup.js";
 import {
   compatible,
   databaseFixture,
@@ -22,7 +17,6 @@ import {
   closeDatabases,
   execSql,
   openRawDatabase,
-  rejectSnapshot,
 } from "./database-preflight-fixtures.test-support.js";
 import { OpenClawAgentDatabaseMediaMigrationRequiredError } from "./openclaw-agent-db-migration-required.js";
 import { stampAgentSchemaForTest } from "./openclaw-agent-db.test-support.js";
@@ -231,7 +225,7 @@ it.each([false, true])(
     }
     const before = snapshotSourceFamily(statePath);
     const result = await fixture.inspect({ verifyCurrentSchemaShape: true });
-    expectFamilyEqual(snapshotSourceFamily(statePath), before);
+    expectLiveReadSourceFamily(statePath, before);
     const indeterminate = damaged
       ? [
           expect.objectContaining({
@@ -332,7 +326,7 @@ it("holds an unregistered store without deletion history or creating shared stat
       }),
     }),
   );
-  expectFamilyEqual(snapshotSourceFamily(agent.path), before);
+  expectLiveReadSourceFamily(agent.path, before);
   expect(fs.existsSync(statePath)).toBe(false);
 });
 
@@ -411,19 +405,13 @@ it("admits a dangling Workshop index only for Doctor without mutating the source
   const statePath = fixture.state().path;
   closeOpenClawStateDatabaseForTest();
   createDanglingSkillWorkshopReviewIndex(statePath);
-  const sourceDir = path.dirname(statePath);
-  const snapshot = () =>
-    fs
-      .readdirSync(sourceDir)
-      .toSorted()
-      .map((name) => ({ name, bytes: fs.readFileSync(path.join(sourceDir, name)) }));
-  const before = snapshot();
+  const before = snapshotSourceFamily(statePath);
 
   const runtime = await fixture.inspect({ scope: "state" });
   expect(runtime.indeterminate).toEqual([
     expect.objectContaining({ reason: expect.stringMatching(/openclaw doctor --fix/) }),
   ]);
-  expectFilesEqual(snapshot(), before);
+  expectLiveReadSourceFamily(statePath, before);
 
   await expect(
     fixture.inspect({
@@ -432,80 +420,7 @@ it("admits a dangling Workshop index only for Doctor without mutating the source
       supportedVersions,
     }),
   ).resolves.toEqual(compatible);
-  expectFilesEqual(snapshot(), before);
-});
-
-it.each([
-  {
-    name: "snapshot storage exhaustion",
-    error: new SqliteSnapshotCapacityError("snapshot storage unavailable (code=ENOSPC)"),
-    guidance: "Free snapshot disk space or quota, then retry the inspection.",
-    restore: false,
-  },
-  {
-    name: "worker-hydrated snapshot quota exhaustion",
-    error: Object.assign(new Error("snapshot storage unavailable (code=EDQUOT)"), {
-      name: "SqliteSnapshotCapacityError",
-    }),
-    guidance: "Free snapshot disk space or quota, then retry the inspection.",
-    restore: false,
-  },
-  {
-    name: "retryable snapshot contention",
-    error: new SqliteReadOnlyInspectionContentionError("snapshot did not stabilize"),
-    guidance: "Wait a moment for write activity to settle, then retry the inspection.",
-    restore: false,
-  },
-  {
-    name: "database corruption",
-    error: new Error("database disk image is malformed"),
-    guidance: "Stop OpenClaw processes, then restore the affected database from a verified backup.",
-    restore: true,
-  },
-])(
-  "keeps Doctor's refusal and gives the next step for $name",
-  async ({ error, guidance, restore }) => {
-    const fixture = databaseFixture(tempDirs.make("doctor-readiness-guidance-"));
-    fixture.state();
-    closeDatabases();
-    vi.spyOn(snapshots, "prepareSqliteReadOnlyLocation").mockRejectedValueOnce(error);
-
-    const failure = await fixture.doctor().catch((cause: unknown) => cause);
-    expect(failure).toBeInstanceOf(Error);
-    for (const message of ["Doctor could not complete repair", error.message, guidance]) {
-      expect(failure).toMatchObject({ message: expect.stringContaining(message) });
-    }
-    if (!restore) {
-      expect(failure).toMatchObject({ message: expect.not.stringContaining("restore") });
-    }
-  },
-);
-
-it("keeps capacity, retry, and restore guidance with their affected agent databases", async () => {
-  const fixture = databaseFixture(tempDirs.make("doctor-mixed-readiness-"));
-  const busy = fixture.agent("busy");
-  const corrupt = fixture.agent("corrupt");
-  const full = fixture.agent("full");
-  closeDatabases();
-  const prepare = snapshots.prepareSqliteReadOnlyLocation;
-  vi.spyOn(snapshots, "prepareSqliteReadOnlyLocation").mockImplementation((source, options) => {
-    if (source === busy.path) {
-      throw new SqliteReadOnlyInspectionContentionError("snapshot did not stabilize");
-    }
-    if (source === corrupt.path) {
-      throw new Error("database disk image is malformed");
-    }
-    if (source === full.path) {
-      throw new SqliteSnapshotCapacityError("snapshot storage unavailable (code=ENOSPC)");
-    }
-    return prepare(source, options);
-  });
-
-  await expect(
-    withArtifactPreservingStateReads(() => fixture.doctor(), { agentDatabases: true }),
-  ).rejects.toThrow(
-    `Doctor could not complete repair because persisted database readiness could not be verified:\nagent ${busy.path}: snapshot did not stabilize Wait a moment for write activity to settle, then retry the inspection.\nagent ${corrupt.path}: database disk image is malformed Stop OpenClaw processes, then restore the affected database from a verified backup.\nagent ${full.path}: snapshot storage unavailable (code=ENOSPC) Free snapshot disk space or quota, then retry the inspection.`,
-  );
+  expectLiveReadSourceFamily(statePath, before);
 });
 
 it("upgrades captured subagent authority state without rewriting rows and refuses schema-24 targets", async () => {
@@ -574,24 +489,26 @@ it("upgrades captured subagent authority state without rewriting rows and refuse
   });
 });
 
-it("keeps readiness on the admitted shared-state snapshot and observes changes in the next admission", async () => {
+it("reads each preflight's committed version and refuses a newer version within one retained scope", async () => {
   const fixture = databaseFixture(tempDirs.make("schema-admitted-snapshot-"));
   const state = fixture.state();
   const inspect = () => fixture.inspect({ scope: "state", requireStartupMigrationReadiness: true });
   try {
+    state.db.exec(`PRAGMA user_version = ${supportedVersions.state + 1};`);
     await withArtifactPreservingStateReads(() =>
       withOpenClawStateDatabaseReadSnapshot(
         async () => {
-          state.db.exec(`PRAGMA user_version = ${supportedVersions.state + 1};`);
+          state.db.exec(`PRAGMA user_version = ${supportedVersions.state};`);
           expect(await inspect()).toEqual(compatible);
+          state.db.exec(`PRAGMA user_version = ${supportedVersions.state + 1};`);
+          expect(await inspect()).toMatchObject({
+            incompatible: [versionRow("state", state.path, supportedVersions.state + 1)],
+            indeterminate: [],
+          });
         },
         { env: fixture.env },
       ),
     );
-    expect(await inspect()).toMatchObject({
-      incompatible: [versionRow("state", state.path, supportedVersions.state + 1)],
-      indeterminate: [],
-    });
   } finally {
     state.db.exec(`PRAGMA user_version = ${supportedVersions.state};`);
   }
@@ -605,7 +522,6 @@ it.each(["DELETE", "WAL"])(
     closeOpenClawStateDatabaseForTest();
     using writer = openRawDatabase(pathname);
     writer.exec(`PRAGMA journal_mode=${journalMode}; PRAGMA wal_autocheckpoint=0;`);
-    rejectSnapshot(pathname, "No space for a shared-state snapshot", true);
     const inspect = () =>
       fixture.inspect({
         scope: "state",
@@ -640,7 +556,6 @@ it("checks fresh metadata without space for an agent snapshot", async () => {
   closeDatabases();
   using writer = openRawDatabase(agentPath);
   writer.exec("PRAGMA journal_mode=DELETE; PRAGMA wal_autocheckpoint=0;");
-  rejectSnapshot(agentPath, "No space for a full agent database snapshot", true);
   const config = { agents: { entries: { worker: {} } } };
   const ready = (operation: "doctor" | "gateway-restart" | "gateway-startup") =>
     operation === "doctor"
@@ -719,88 +634,6 @@ it("checks fresh metadata without space for an agent snapshot", async () => {
     indeterminate: [expect.objectContaining({ kind: "agent", path: agentPath })],
   });
 });
-
-it.each([
-  { mode: "header", cleanupFailure: "false" },
-  { mode: "startup", cleanupFailure: "reject" },
-] as const)(
-  "finishes sibling inspections after private snapshot cleanup $cleanupFailure ($mode)",
-  async ({ mode, cleanupFailure }) => {
-    const fixture = databaseFixture(tempDirs.make("schema-owned-snapshot-"));
-    const agentPath = fixture.agent("worker").path;
-    for (const agentId of ["sibling", "queued"]) {
-      fixture.agent(agentId);
-    }
-    closeDatabases();
-    const snapshotPath = path.join(tempDirs.make("schema-owned-copy-"), "snapshot.sqlite");
-    fs.copyFileSync(agentPath, snapshotPath);
-    const cleanup = vi.fn(() => true);
-    const controller = new AbortController();
-    const onAgentInspection = vi.fn();
-    const rejectedCleanup = new Error("snapshot cleanup failed: fixture removal rejected");
-    const prepare = snapshots.prepareSqliteReadOnlyLocation;
-    vi.spyOn(snapshots, "prepareSqliteReadOnlyLocation").mockImplementation(
-      async (pathname, options) => {
-        if (path.resolve(pathname) !== agentPath) {
-          return prepare(pathname, options);
-        }
-        return { location: snapshotPath, cleanup, cleanupAsync: async () => cleanup() };
-      },
-    );
-    const inspect = () => {
-      const run = () =>
-        fixture.inspect({
-          preserveSourceArtifacts: true,
-          verifyCurrentSchemaShape: mode !== "header",
-          requireStartupMigrationReadiness: mode === "startup",
-          signal: controller.signal,
-          onAgentInspection,
-          supportedVersions,
-        });
-      return mode === "startup" ? withAgentDatabaseStartupAdmission(run) : run();
-    };
-    expect(await inspect()).toEqual(compatible);
-    if (cleanupFailure === "false") {
-      cleanup.mockReturnValue(false);
-    } else {
-      cleanup.mockImplementation(() => {
-        throw rejectedCleanup;
-      });
-    }
-    onAgentInspection.mockClear();
-    expect(await inspect()).toEqual({
-      ...compatible,
-      ...(mode === "startup"
-        ? {
-            agentRefusals: [
-              expect.objectContaining({
-                agentId: "worker",
-                paths: [agentPath],
-                code: "agent-database-inspection-failed",
-                reason: expect.stringContaining("snapshot cleanup failed"),
-              }),
-            ],
-          }
-        : {
-            indeterminate: [
-              failureRow("agent", agentPath, expect.stringContaining("snapshot cleanup failed")),
-            ],
-          }),
-    });
-    expect(onAgentInspection).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ schemaInspectionCount: 3 }),
-    );
-    if (cleanupFailure === "reject") {
-      const cancelled = new Error("caller stopped during cleanup");
-      cleanup.mockImplementation(() => {
-        controller.abort(cancelled);
-        throw rejectedCleanup;
-      });
-      await expect(inspect()).rejects.toBe(cancelled);
-    }
-    expect(cleanup).toHaveBeenCalledTimes(cleanupFailure === "reject" ? 3 : 2);
-  },
-);
 
 it("keeps every same-version additive column bare and canonical", () => {
   using database = createDatabase();

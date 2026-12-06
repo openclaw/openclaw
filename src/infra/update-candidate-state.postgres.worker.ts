@@ -1,4 +1,5 @@
 import path from "node:path";
+import { readRetainedAgentDeletionsFromDatabase } from "../state/agent-deletion-journal.read.js";
 import { openExistingStatePostgresConnectionFromAnchor } from "../state/openclaw-state-db-engine.js";
 import { readStateSchemaContentVersion } from "../state/openclaw-state-db-schema-version.js";
 import { isNativeClientCredentialBootstrap } from "./client-credential-native-bootstrap.js";
@@ -8,8 +9,9 @@ import { getPostgresPhysicalFacts } from "./database-engine/physical-facts.js";
 import { readBackupEngine } from "./database-engine/physical-store.js";
 import { withPostgresStoreMetadata } from "./database-engine/postgres-store-metadata.js";
 import { openNodeSqliteDatabase } from "./node-sqlite.js";
-import { prepareSqliteReadOnlyLocationSyncInProcess } from "./sqlite-readonly-location.js";
 import { getAdmittedSqliteSchemaFacts } from "./sqlite-schema-facts.js";
+import { openSqliteReadOnlyDatabase } from "./sqlite-snapshot-source.js";
+import { runSqliteReadSnapshotSync } from "./sqlite-transaction.js";
 import { readUpdateCandidatePluginIndex } from "./update-candidate-plugins.js";
 import type {
   UpdatePostgresStateReply,
@@ -38,9 +40,8 @@ serveWorkerTasks<UpdatePostgresStateReply, UpdatePostgresStateTask>(
     const shared = path.resolve(input.stateDir, "state", "openclaw.sqlite");
     const identity = readBackupEngine(shared);
     if (identity.engine !== "postgres") {
-      const snapshot = prepareSqliteReadOnlyLocationSyncInProcess(shared);
-      try {
-        using source = openNodeSqliteDatabase(snapshot.location, { readOnly: true });
+      using source = openSqliteReadOnlyDatabase(shared);
+      return runSqliteReadSnapshotSync(source, () => {
         const credentials = isNativeClientCredentialBootstrap(source);
         const facts = getAdmittedSqliteSchemaFacts(source)!;
         const empty =
@@ -62,9 +63,7 @@ serveWorkerTasks<UpdatePostgresStateReply, UpdatePostgresStateTask>(
           version: { userVersion: 0, contentVersion: 0 },
           pluginIndex: { value: { index: { installRecords: {} } }, records: {} },
         };
-      } finally {
-        snapshot.cleanup();
-      }
+      });
     }
     // Capture already holds maintenance custody; inspection retains its read-only anchor.
     const connection = openExistingStatePostgresConnectionFromAnchor(
@@ -78,7 +77,13 @@ serveWorkerTasks<UpdatePostgresStateReply, UpdatePostgresStateTask>(
         const files = new Map(entries);
         const registered = collectRegisteredPaths(db, shared, files);
         const held = input.includeRetainedAgentPaths
-          ? readUpdateHeldAgentPaths(db, shared, files.values(), registered, input)
+          ? readUpdateHeldAgentPaths(
+              readRetainedAgentDeletionsFromDatabase(db, shared),
+              shared,
+              files.values(),
+              registered,
+              input,
+            )
           : [];
         return {
           version: {

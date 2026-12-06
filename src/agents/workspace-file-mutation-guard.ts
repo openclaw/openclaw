@@ -11,9 +11,8 @@ export function assertCurrentAgentDeletionRecoveryHolds(
   predicate: AgentDeletionRecoveryHoldPredicate,
 ): void {
   withEngineStoreAdmission(() =>
-    withExistingOpenClawStateDatabaseCurrentReadOnly(
-      (database) => assertAgentDeletionRecoveryHoldPredicate(database, predicate),
-      { allowNativeRead: true },
+    withExistingOpenClawStateDatabaseCurrentReadOnly((database) =>
+      assertAgentDeletionRecoveryHoldPredicate(database, predicate),
     ),
   );
 }

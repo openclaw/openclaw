@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -38,35 +38,30 @@ function isolatedOptions() {
   return { env: { OPENCLAW_STATE_DIR: tempDirs.make("openclaw-update-ledger-") } };
 }
 
-function snapshotDatabaseFiles(filename: string) {
-  const metadata = (pathname: string) => {
-    const stat = fs.lstatSync(pathname, { bigint: true });
+// SQLite owns the -wal/-shm files any reader may create or checkpoint; a read must
+// leave the database's version, schema and rows unchanged.
+function snapshotDatabaseContent(filename: string) {
+  const db = new DatabaseSync(filename, { readOnly: true });
+  try {
+    const tables = db
+      .prepare("SELECT name, sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY name")
+      .all() as Array<{ name: string; sql: string }>; // SAFETY: fixed sqlite_schema columns.
     return {
-      dev: stat.dev,
-      ino: stat.ino,
-      mode: stat.mode,
-      uid: stat.uid,
-      gid: stat.gid,
-      size: stat.size,
-      mtimeNs: stat.mtimeNs,
-      ctimeNs: stat.ctimeNs,
+      version: db.prepare("PRAGMA user_version").get(),
+      tables: tables.map(({ name, sql }) => ({
+        sql,
+        rows: sql.startsWith("CREATE TABLE")
+          ? db
+              .prepare(`SELECT * FROM "${name.replaceAll('"', '""')}"`)
+              .all()
+              .map((row) => JSON.stringify(row))
+              .toSorted()
+          : [],
+      })),
     };
-  };
-  const directory = path.dirname(filename);
-  return {
-    directory: metadata(directory),
-    entries: fs.readdirSync(directory).toSorted(),
-    files: ["", "-wal", "-shm", "-journal"].map((suffix) => {
-      const pathname = `${filename}${suffix}`;
-      return fs.existsSync(pathname)
-        ? {
-            suffix,
-            metadata: metadata(pathname),
-            sha256: createHash("sha256").update(fs.readFileSync(pathname)).digest("hex"),
-          }
-        : { suffix, absent: true };
-    }),
-  };
+  } finally {
+    db.close();
+  }
 }
 
 describe("update run history reads", () => {
@@ -98,13 +93,13 @@ describe("update run history reads", () => {
 
     openOpenClawStateDatabase(options);
     closeOpenClawStateDatabaseForTest();
-    const before = snapshotDatabaseFiles(filename);
+    const before = snapshotDatabaseContent(filename);
     expect(getUpdateRun(runId, options)).toBeUndefined();
     expect(listUpdateRuns({}, options)).toEqual([]);
     expect(findActiveUpdateRun(options)).toBeUndefined();
     expect(await getUpdateRunAsync(runId, options)).toBeUndefined();
     expect(await listUpdateRunsAsync({}, options)).toEqual([]);
-    expect(snapshotDatabaseFiles(filename)).toEqual(before);
+    expect(snapshotDatabaseContent(filename)).toEqual(before);
 
     const initial = openOpenClawStateDatabase(options);
     const hasLedger = () =>
@@ -248,7 +243,7 @@ describe("update run history reads", () => {
       const filename = resolveOpenClawStateSqlitePath(options.env);
       expect(fs.existsSync(`${filename}-shm`)).toBe(false);
       expect(fs.existsSync(`${filename}-wal`)).toBe(retainedWal);
-      const before = snapshotDatabaseFiles(filename);
+      const before = snapshotDatabaseContent(filename);
       const nativeCalls =
         reader.endsWith("-async") || reader === "status" ? observeMainThreadSql() : undefined;
       const result =
@@ -272,7 +267,7 @@ describe("update run history reads", () => {
       );
       expect(nativeCalls?.count() ?? 0).toBe(0);
       vi.restoreAllMocks();
-      expect(snapshotDatabaseFiles(filename)).toEqual(before);
+      expect(snapshotDatabaseContent(filename)).toEqual(before);
     },
   );
 
@@ -294,31 +289,31 @@ describe("update run history reads", () => {
     const created = createUpdateRun({ trigger: "cli" }, options);
     const { db } = openOpenClawStateDatabase(options);
     const filename = resolveOpenClawStateSqlitePath(options.env);
-    const before = snapshotDatabaseFiles(filename);
+    const before = snapshotDatabaseContent(filename);
     expect(getUpdateRun(created.runId, options)).toEqual(created);
     expect(listUpdateRuns({}, options)).toEqual([created]);
     expect(findActiveUpdateRun(options)).toEqual(created);
-    expect(snapshotDatabaseFiles(filename)).toEqual(before);
+    expect(snapshotDatabaseContent(filename)).toEqual(before);
     expect(db.isOpen).toBe(true);
     expect(recordUpdateRunPhase(created.runId, "staging", {}, options).phase).toBe("staging");
   });
 
-  it("keeps asynchronous history reads on the inherited snapshot", async () => {
+  it("reads newly committed history in each asynchronous operation", async () => {
     const options = isolatedOptions();
     const created = createUpdateRun({ trigger: "cli" }, options);
     await withOpenClawStateDatabaseReadSnapshot(async () => {
-      recordUpdateRunPhase(created.runId, "staging", {}, options);
-      expect(await getUpdateRunAsync(created.runId, options)).toEqual(created);
-      expect(await listUpdateRunsAsync({}, options)).toEqual([created]);
+      const staged = recordUpdateRunPhase(created.runId, "staging", {}, options);
+      expect(await getUpdateRunAsync(created.runId, options)).toEqual(staged);
+      expect(await listUpdateRunsAsync({}, options)).toEqual([staged]);
       expect(await getUpdateRunStatusAsync(options)).toEqual({
-        activeRun: created,
-        lastRun: created,
+        activeRun: staged,
+        lastRun: staged,
       });
     }, options);
     expect((await getUpdateRunAsync(created.runId, options))?.phase).toBe("staging");
   });
 
-  it("keeps committed native reads separate and refuses asynchronous borrowing during a transaction", async () => {
+  it("keeps committed reads separate from an owner's uncommitted transaction", async () => {
     const options = isolatedOptions();
     const created = createUpdateRun({ trigger: "cli" }, options);
     const { db } = openOpenClawStateDatabase(options);
@@ -332,15 +327,11 @@ describe("update run history reads", () => {
         activeRun: created,
         lastRun: created,
       });
-      for (const read of [
-        () => getUpdateRunAsync(created.runId, options),
-        () => listUpdateRunsAsync({}, options),
-        () => withArtifactPreservingStateReads(() => getUpdateRunStatusAsync(options)),
-      ]) {
-        await expect(read()).rejects.toThrow(
-          "Asynchronous shared-state reads cannot run inside a native transaction",
-        );
-      }
+      expect(await getUpdateRunAsync(created.runId, options)).toEqual(created);
+      expect(await listUpdateRunsAsync({}, options)).toEqual([created]);
+      expect(
+        await withArtifactPreservingStateReads(() => getUpdateRunStatusAsync(options)),
+      ).toEqual({ activeRun: created, lastRun: created });
       expect(db.isTransaction).toBe(true);
       expect(
         db.prepare("SELECT phase FROM update_runs WHERE run_id = ?").get(created.runId),

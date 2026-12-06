@@ -2,6 +2,7 @@ import { captureUpdateCommandExecutorAuthority } from "../cli/update-cli/update-
 import { resolveConfigPath, resolveStateDir } from "../config/paths.js";
 import type { OpenClawStateDatabaseOptions } from "../state/openclaw-state-db-contract.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
+import type { OpenClawStateReadOptions } from "../state/openclaw-state-read.types.js";
 import { resolveIdentityPathViaExistingAncestorSync } from "./path-existence.js";
 import type { PluginCohortRecoveryPair } from "./update-plugin-cohort-schema.js";
 import { withUpdateRunRead } from "./update-run-read-admission.js";
@@ -17,13 +18,13 @@ export type { UpdateRecoveryFence, UpdateRecoveryHandoff } from "./update-run-re
 export { UpdateRecoveryRequiredError } from "./update-run-recovery-schema.js";
 export type { UpdateRecoveryRecord } from "./update-run-recovery-schema.js";
 export { inspectUpdateRecoveries } from "./update-run-recovery-store.js";
-export type UpdateRecoveryAdmissionOptions = OpenClawStateDatabaseOptions & {
-  pluginCohort?: PluginCohortRecoveryContinuation;
-  allowNativeRead?: true;
-};
+export type UpdateRecoveryAdmissionOptions = OpenClawStateDatabaseOptions &
+  Pick<OpenClawStateReadOptions, "current"> & {
+    pluginCohort?: PluginCohortRecoveryContinuation;
+  };
 export function loadUpdateRecovery(
   runId: string,
-  options: OpenClawStateDatabaseOptions & { allowNativeRead?: true } = {},
+  options: OpenClawStateDatabaseOptions & Pick<OpenClawStateReadOptions, "current"> = {},
 ): UpdateRecoveryRecord | undefined {
   return withUpdateRunRead(({ db }) => readRecovery(db, runId), options);
 }

@@ -705,8 +705,6 @@ The copy worker uses the inventoried plugin plan. If an install record, plugin
 owner, or database registration changes before its copy, preparation refuses
 that unmeasured state so the next update can inventory it again.
 These copies remain disposable validation state; rollback does not restore them.
-If even the initial SQLite inspection copy cannot fit, the refusal reports that
-required lower bound and marks plugin size as not yet inspected.
 
 Snapshot placement belongs to the updater already running. The published
 2026.9.3 and 2026.9.4 updaters prepare their snapshot before the new version’s code runs,

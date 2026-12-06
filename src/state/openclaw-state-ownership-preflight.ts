@@ -84,14 +84,15 @@ async function assertWriteAllowed(options: StateWriteAdmissionOptions): Promise<
     );
     return;
   }
-  // Gateway maintenance reads through SQLite itself; only offline inspection preserves artifacts.
-  const prepared = isLiveStateRead()
-    ? undefined
-    : await prepareSqliteReadOnlyLocation(databasePath, {
-        preserveSourceArtifacts: true,
-        signal: options.signal,
-        reuse: true,
-      });
+  // Only a rollback journal can require a private image for recovery before inspection.
+  const prepared =
+    !isLiveStateRead() && existsSync(`${databasePath}-journal`)
+      ? await prepareSqliteReadOnlyLocation(databasePath, {
+          preserveSourceArtifacts: true,
+          signal: options.signal,
+          reuse: true,
+        })
+      : undefined;
   let readSucceeded = false;
   try {
     options.signal?.throwIfAborted();

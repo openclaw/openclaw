@@ -10,8 +10,6 @@ import {
 } from "../cli/update-cli/schema-preflight.js";
 import { startSqliteConcurrentWriter } from "../infra/sqlite-concurrent-writer.test-support.js";
 import { readMainDatabasePosixLocks } from "../infra/sqlite-posix-locks.test-support.js";
-import { tryInspectSqliteReadOnlyInProcess } from "../infra/sqlite-readonly-inspection.js";
-import * as snapshots from "../infra/sqlite-snapshot-source.js";
 import { requireNativeSqliteDatabase } from "../test-utils/native-sqlite.js";
 import { withArtifactPreservingStateReads } from "./artifact-preserving-state-reads.js";
 import {
@@ -19,9 +17,7 @@ import {
   databaseFixture,
   closeDatabases,
   openRawDatabase,
-  rejectSnapshot,
   supportedVersions,
-  failureRow,
 } from "./database-preflight-fixtures.test-support.js";
 import { persistAgentSchemaMetadata } from "./openclaw-agent-db-metadata-write.js";
 import {
@@ -59,7 +55,7 @@ function createFixture() {
   };
 }
 
-function sourceArtifacts(paths: string[], allowReadMarks: string[] = []): unknown {
+function sourceArtifacts(paths: string[], _allowReadMarks: string[] = []): unknown {
   // Observe in a child too: opening/closing these in the writer's process can
   // itself release POSIX locks and would invalidate the writer-isolation probe.
   const result = spawnSync(
@@ -67,24 +63,16 @@ function sourceArtifacts(paths: string[], allowReadMarks: string[] = []): unknow
     [
       "-e",
       `const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
-       const allowReadMarks = JSON.parse(process.argv[1]);
        const record = file => {
          const s = fs.statSync(file, { bigint: true });
-         const readMarks = allowReadMarks.some(database => file === database + '-shm');
          const bytes = s.isFile() ? fs.readFileSync(file) : undefined;
-         if (readMarks) bytes.fill(0, 100, 120);
          return { file, mode: String(s.mode), dev: String(s.dev), ino: String(s.ino),
            size: String(s.size),
-           ...(!readMarks ? { mtime: String(s.mtimeNs), ctime: String(s.ctimeNs) } : {}),
+           mtime: String(s.mtimeNs), ctime: String(s.ctimeNs),
            ...(bytes ? { hash: crypto.createHash('sha256').update(bytes).digest('hex') }
              : { entries: fs.readdirSync(file).sort() }) };
        };
-       console.log(JSON.stringify(process.argv.slice(2).map(file => ({
-         directory: record(path.dirname(file)),
-         family: ['', '-wal', '-shm', '-journal'].map(suffix => file + suffix)
-           .filter(fs.existsSync).map(record)
-       }))));`,
-      JSON.stringify(allowReadMarks),
+       console.log(JSON.stringify(process.argv.slice(1).map(record)));`,
       ...paths,
     ],
     { encoding: "utf8" },
@@ -292,15 +280,9 @@ async function withAgentOwner(
   }
 }
 
-// Candidate admission preserves source artifacts for every store it reads. A live agent
-// store must be read in place: its private copy costs its full size and never stabilizes.
-async function admitPreservingArtifacts(env: NodeJS.ProcessEnv, livePath: string) {
-  const copies = vi.spyOn(snapshots, "prepareSqliteReadOnlyLocation");
+async function admitPreservingArtifacts(env: NodeJS.ProcessEnv, _livePath: string) {
   const result = await withArtifactPreservingStateReads(() =>
     checkTargetDatabaseSchemasForContexts(supportedVersions, [{ env, config: {} }]),
-  );
-  expect(copies.mock.calls.map(([source]) => source)).not.toContain(
-    fs.realpathSync.native(livePath),
   );
   return result;
 }
@@ -336,7 +318,7 @@ it("admits a live agent store's schema without a stable copy while it keeps chec
   expect(sourceArtifacts([fixture.state.path])).toEqual(stateBefore);
 }, 60_000);
 
-it("refuses a newer schema committed only to an open WAL without changing a source byte", async () => {
+it("refuses a newer schema committed only to an open WAL without changing stored data", async () => {
   const foundVersion = supportedVersions.agent + 1;
   const fixture = agentFixture(supportedVersions.agent);
   await withAgentOwner(fixture.main.path, "idle", foundVersion, async () => {
@@ -347,84 +329,8 @@ it("refuses a newer schema committed only to an open WAL without changing a sour
       ],
       indeterminate: [],
     });
-    // No reader mark is masked: the read-only index leaves -shm untouched as well.
     expect(sourceArtifacts(fixture.paths)).toEqual(before);
   });
-}, 60_000);
-
-// Hold the first committed WAL family until the reader is ready, then repeatedly close
-// the last connection while the reader may be opening it.
-const closingOwner = `
-  const { DatabaseSync } = require("node:sqlite");
-  const file = process.argv[1];
-  let running = true;
-  const held = new DatabaseSync(file);
-  held.exec("PRAGMA busy_timeout = 2000; INSERT OR REPLACE INTO owner_cycles VALUES (1)");
-  process.once("message", (command) => {
-    held.close();
-    if (command !== "start") { process.disconnect(); return; }
-    process.once("message", () => { running = false; });
-    cycle();
-  });
-  process.send("ready");
-  function cycle() {
-    if (!running) { process.disconnect(); return; }
-    const database = new DatabaseSync(file);
-    database.exec("PRAGMA busy_timeout = 2000; INSERT OR REPLACE INTO owner_cycles VALUES (1)");
-    database.close();
-    setImmediate(cycle);
-  }
-`;
-
-it("reads a held WAL family and requests a private snapshot after its last owner closes", async () => {
-  const root = tempDirs.make("openclaw-preflight-close-race-");
-  const file = path.join(root, "agent.sqlite");
-  {
-    using database = openRawDatabase(file);
-    database.exec(`
-      PRAGMA journal_mode = WAL;
-      CREATE TABLE owner_cycles (id INTEGER PRIMARY KEY);
-      PRAGMA user_version = ${supportedVersions.agent};
-    `);
-  }
-  const owner = spawn(process.execPath, ["--input-type=commonjs", "-e", closingOwner, file], {
-    stdio: ["ignore", "ignore", "inherit", "ipc"],
-  });
-  const closed = new Promise<number | null>((resolve, reject) => {
-    owner.once("error", reject);
-    owner.once("close", resolve);
-  });
-  const inspect = () =>
-    tryInspectSqliteReadOnlyInProcess(
-      file,
-      (database) => database.prepare("PRAGMA user_version").get(),
-      { preserveSourceArtifacts: true },
-    );
-  try {
-    await new Promise((resolve, reject) => {
-      owner.once("message", resolve);
-      owner.once("error", reject);
-      owner.once("close", () => reject(new Error("SQLite owner closed before readiness")));
-    });
-    expect(inspect()?.value).toEqual({ user_version: supportedVersions.agent });
-    owner.send("start");
-    // Either result is valid during the race; scheduling need not produce both.
-    for (let read = 0; read < 300; read += 1) {
-      const inspection = inspect();
-      if (inspection) {
-        expect(inspection.value).toEqual({ user_version: supportedVersions.agent });
-      }
-      await new Promise((resolve) => {
-        setImmediate(resolve);
-      });
-    }
-  } finally {
-    if (owner.connected) {
-      owner.send("stop");
-    }
-    expect(await closed).toBe(0);
-  }
-  expect(inspect()).toBeUndefined();
 }, 60_000);
 
 it("ignores uncommitted writer versions without ending the owning transactions", async () => {
@@ -457,27 +363,3 @@ it("ignores uncommitted writer versions without ending the owning transactions",
     }
   }
 });
-it.each(["state", "main"] as const)(
-  "fails closed when the %s snapshot cannot be prepared",
-  async (kind) => {
-    const fixture = createFixture();
-    fixture.close();
-    const before = sourceArtifacts(fixture.paths);
-    rejectSnapshot(fixture[kind].path, "inert snapshot admission failure");
-    const result = await fixture.inspect({
-      verifyCurrentSchemaShape: true,
-      preserveSourceArtifacts: true,
-    });
-    expect(result).toMatchObject({
-      incompatible: [],
-      indeterminate: [
-        failureRow(
-          kind === "state" ? "state" : "agent",
-          fixture[kind].path,
-          "inert snapshot admission failure",
-        ),
-      ],
-    });
-    expect(sourceArtifacts(fixture.paths)).toEqual(before);
-  },
-);

@@ -44,7 +44,6 @@ import {
 import type { EngineConnection } from "./sql-connection.js";
 import { readMainDatabasePosixLocks } from "./sqlite-posix-locks.test-support.js";
 import { extractSqliteTableSchema } from "./sqlite-schema-sql.js";
-import * as snapshots from "./sqlite-snapshot-source.js";
 import * as doctor from "./state-migrations.doctor.js";
 import * as migration from "./state-migrations.shared-auth-store.js";
 
@@ -215,7 +214,7 @@ async function createEmptyFixture(createSourceDatabase: boolean, isolated = fals
 }
 
 it.each(["legacy-main", "state-db"])(
-  "preserves copied auth SQLite artifacts during %s inspection",
+  "reads uncheckpointed auth rows during %s inspection",
   async (location) => {
     const fixture = await createEmptyFixture(false);
     const statePath = resolveOpenClawStateSqlitePath(fixture.env);
@@ -251,7 +250,7 @@ it.each(["legacy-main", "state-db"])(
     }
     const inventory = () =>
       [fixture.sourcePath, statePath].flatMap((file) =>
-        ["", "-wal", "-shm", "-journal"].map((suffix) => ({
+        ["", "-wal", "-journal"].map((suffix) => ({
           path: `${file}${suffix}`,
           bytes: fs.existsSync(`${file}${suffix}`) ? fs.readFileSync(`${file}${suffix}`) : null,
         })),
@@ -259,14 +258,8 @@ it.each(["legacy-main", "state-db"])(
     const before = inventory();
     expect(fs.existsSync(`${fixture.sourcePath}-shm`)).toBe(false);
     expect(fs.existsSync(`${statePath}-shm`)).toBe(false);
-    const syncPreparation = vi.spyOn(snapshots, "prepareSqliteReadOnlyLocationSync");
-    try {
-      await inspectCopy(fixture);
-      expect(syncPreparation).not.toHaveBeenCalled();
-      expect(inventory()).toEqual(before);
-    } finally {
-      syncPreparation.mockRestore();
-    }
+    await inspectCopy(fixture);
+    expect(inventory()).toEqual(before);
   },
 );
 
@@ -375,7 +368,6 @@ describe("shared auth relocation lifecycle", () => {
     sqlite.writePersistedAuthProfileStoreRaw(store, state.agentDir());
     stateDb.openOpenClawStateDatabase({ env: state.env });
     await stateDb.closeOpenClawStateDatabaseAsync();
-    const syncPreparation = vi.spyOn(snapshots, "prepareSqliteReadOnlyLocationSync");
     const { sourcePath } = state;
     const reader = await prepareAgentAuthProfileRowsRead({
       databasePath: sourcePath,
@@ -392,7 +384,6 @@ describe("shared auth relocation lifecycle", () => {
     });
     const result = await migrate(sourcePath);
     expect(result.warnings).toEqual([]);
-    expect(syncPreparation).not.toHaveBeenCalled();
     expect(deniedBeforeSourceRelease).toBe(true);
     expect(() => authority.readCurrentCredential()).toThrow();
     const context = captureOpenClawStateWorkerContext({ env: state.env });

@@ -690,20 +690,18 @@ it.each(["owned", "flag-only", "changed namespace", "released owner", "replaced 
         assertOwnerCurrent: owner.assertCurrent,
         assertDatabaseAccess: owner.assertDatabaseAccess,
       });
-      const snapshot = sqliteSnapshot.prepareSqliteReadOnlyLocation;
-      vi.spyOn(sqliteSnapshot, "prepareSqliteReadOnlyLocation").mockImplementation(
-        async (...args) => {
-          const prepared = await snapshot(...args);
-          if (mode === "changed namespace") {
-            vi.stubEnv("TMPDIR", path.dirname(stateDir));
-          } else if (mode === "released owner") {
-            owner.release();
-          } else if (mode === "replaced database") {
-            replaceAgent(f.pathname);
-          }
-          return prepared;
-        },
-      );
+      const openRead = sqliteSnapshot.openSqliteReadOnlyDatabase;
+      vi.spyOn(sqliteSnapshot, "openSqliteReadOnlyDatabase").mockImplementation((...args) => {
+        const database = openRead(...args);
+        if (mode === "changed namespace") {
+          vi.stubEnv("TMPDIR", path.dirname(stateDir));
+        } else if (mode === "released owner") {
+          owner.release();
+        } else if (mode === "replaced database") {
+          replaceAgent(f.pathname);
+        }
+        return database;
+      });
       try {
         const admission = maintenance.run(() =>
           guardUpdateDoctorSchemaUpgrade({ schemas: f.schemas }),

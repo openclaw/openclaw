@@ -543,7 +543,7 @@ export async function listUserProfileAuthLinksAsync(
   const reply = await executeExistingOpenClawStateRead(
     { path: context.admission.databasePath, env: context.environment },
     { type: "userModelAccounts.links", profileId },
-    { context, current: true, preferIndependentWarmRead: true },
+    { context, current: true },
   );
   context.admission.assertCurrent();
   const links = reply?.links ?? [];

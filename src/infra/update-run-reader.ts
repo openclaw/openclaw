@@ -77,9 +77,7 @@ export async function getUpdateRunAsync(
   runId: string,
   options: OpenClawStateDatabaseOptions = {},
 ): Promise<UpdateRunRecord | undefined> {
-  return await withArtifactPreservingStateReads(() =>
-    readUpdateRunAsync(runId, options, { preferIndependentWarmRead: true }),
-  );
+  return await withArtifactPreservingStateReads(() => readUpdateRunAsync(runId, options));
 }
 
 /** The active updater already writes this ledger, so SQLite sidecars need no private copy.
@@ -96,7 +94,7 @@ export function getUpdateRunForProgressAsync(
 async function readUpdateRunAsync(
   runId: string,
   options: OpenClawStateDatabaseOptions,
-  readOptions: OpenClawStateReadOptions,
+  readOptions?: OpenClawStateReadOptions,
 ): Promise<UpdateRunRecord | undefined> {
   const reply = await executeExistingOpenClawStateRead(
     options,
@@ -187,11 +185,7 @@ async function readUpdateRunStatusAsync(
   options: OpenClawStateDatabaseOptions,
   readOptions: Pick<OpenClawStateReadOptions, "current"> = {},
 ) {
-  const reply = await executeExistingOpenClawStateRead(
-    options,
-    { type },
-    { ...readOptions, preferIndependentWarmRead: true },
-  );
+  const reply = await executeExistingOpenClawStateRead(options, { type }, readOptions);
   return reply?.status ?? {};
 }
 
@@ -205,7 +199,7 @@ export async function listUpdateRunsAsync(
     executeExistingOpenClawStateRead(
       options,
       { type: "updateRuns.list", input: { ...input } },
-      { ...readOptions, preferIndependentWarmRead: true },
+      readOptions,
     ),
   );
   if (!reply) {

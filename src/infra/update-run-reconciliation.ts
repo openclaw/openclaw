@@ -56,7 +56,6 @@ function prepareReconciliation(options: ReconciliationOptions) {
         executeExistingOpenClawStateRead(captured, command, {
           context,
           signal: captured.signal,
-          preferIndependentWarmRead: captured.snapshot ? undefined : true,
         }),
       );
       assertCurrent();

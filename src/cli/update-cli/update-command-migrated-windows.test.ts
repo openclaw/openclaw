@@ -12,7 +12,7 @@ import {
 } from "../../daemon/service.test-helpers.js";
 import * as nodeSqlite from "../../infra/node-sqlite.js";
 import * as updateLedger from "../../infra/update-run-ledger.js";
-import { createUpdateRun, getUpdateRun } from "../../infra/update-run-ledger.js";
+import { createUpdateRun } from "../../infra/update-run-ledger.js";
 import { runUtf8CommandBuffersWithTimeout } from "../../process/exec-runner.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "../../state/openclaw-state-db-contract.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
@@ -168,12 +168,6 @@ it.each([
       }
       recovery?.beginMutation();
       expect({ running, enabled: mocks.enabled }).toEqual({ running: false, enabled: false });
-      // Candidate Doctor publishes a schema the retained updater cannot open.
-      await closeStateDatabaseForTest();
-      const database = new DatabaseSync(resolveOpenClawStateSqlitePath());
-      database.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 1}`);
-      database.close();
-      expect(() => getUpdateRun(runId)).toThrow(/newer schema version/);
       let enabledAtWorkerStart: boolean | undefined;
       const stdout = vi.spyOn(process.stdout, "write").mockReturnValue(true);
       const onResult = vi.fn();
@@ -190,6 +184,10 @@ it.each([
         if (outcome === "launch failure") {
           throw new Error("candidate finalizer unavailable");
         }
+        // Candidate Doctor publishes a schema the retained updater cannot open.
+        const database = new DatabaseSync(resolveOpenClawStateSqlitePath());
+        database.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 1}`);
+        database.close();
         if (replaced) {
           mocks.enabled = true;
           programArguments =

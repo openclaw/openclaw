@@ -79,7 +79,6 @@ export async function migrateRetainedAgentStores(params: {
       env,
       supportedVersion: OPENCLAW_AGENT_SCHEMA_VERSION,
       inspectOwnership: true,
-      allowClosedWal: true,
     });
     if (
       !inspection ||

@@ -17,15 +17,12 @@ export type CatalogInspectionTask = Omit<PreparedModelCatalogWorkerTask, "value"
     provider?: string;
     expectedCredential?: string;
     failCatalog?: boolean;
-    copyProbePath?: string;
     observeConfigSnapshots?: boolean;
     collectConfigCaptures?: boolean;
   };
 };
 
 export type CatalogInspection = {
-  sqliteCopies: number;
-  copyHookObserved?: boolean;
   registeredAgentId?: string;
   foreignReleased?: boolean;
   runtimeFactsAbsent: boolean;

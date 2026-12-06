@@ -566,10 +566,9 @@ there is no new post-commit cleanup hook. Retired startup-migration backups,
 SQLite `.bak` files, and media-persistence recovery images remain subject to
 their existing operator or Doctor retention decisions.
 
-Offline Doctor prepares no extra inspection image when its existing maintenance
-owner proves custody and the database has no WAL frames or rollback journal.
-These drained SQLite families use immutable reads. Retained WAL, journals, and
-unowned sources keep private snapshots so inspections preserve recovery receipts.
+Offline Doctor reads live SQLite files read-only in place with a busy timeout.
+Checks do not write the database; a reader slot in SQLite's `-shm` file is the only
+side effect. Hot rollback-journal recovery retains its private recovery copy.
 Stopped-update backup inventory verification reads registrations from
 the completed backup image while retaining filesystem inventory and source-change
 checks. The candidate must contain these changes; backup publication, integrity
@@ -710,10 +709,10 @@ candidate snapshot worker must contain this fix; validation remains strict and
 live plugin configuration is unchanged.
 
 During captured SQLite migrations, candidate Doctor reads current update authority
-through private snapshots. It does not retain an independent WAL reader that can
-block its own next migration's exclusive lock. Exec approvals policy, local socket
-credentials, and verified rollback attribution retain their existing checks. This
-repair requires the candidate Doctor; the installed updater needs no change.
+from the live file read-only in place with a busy timeout. It closes the read
+transaction before the next migration needs an exclusive lock. Exec approvals
+policy, local socket credentials, and verified rollback attribution retain their
+existing checks.
 
 When retrying an update from a restored 2026.9.37 profile, Doctor configures
 shared-state journaling before taking the exclusive schema migration lock. This
@@ -741,22 +740,18 @@ also reconciles intent when credential cutover already completed. The candidate
 must contain this fix; older installed updaters are unchanged.
 
 After draining database readers and writers, candidate Doctor inspects SQLite
-reclamation mode without copying databases whose WAL is empty or absent and whose
-rollback journal is absent. Immutable reads preserve source artifacts; databases
-with recovery content retain the private snapshot path. Conversion still uses the
-existing maintenance, space, and integrity checks. This requires the candidate
-Doctor; the installed updater needs no new protocol.
+reclamation mode by reading the live file read-only in place with a busy timeout.
+Hot rollback-journal recovery retains its private recovery copy. Conversion still
+uses the existing maintenance, space, and integrity checks.
 
 Synchronous integrity workers preserve the migration owner's selected schema-only
 check, matching the asynchronous worker path. Explicit full verification keeps
 its full coverage; the candidate must contain this transport fix.
 
-Candidate Doctor prepares its read-only SQLite inspection snapshots asynchronously,
-including lease and auth inspection and captured session repair planning. Cancellation
-joins the snapshot child and its cleanup. Snapshot allocation checks the destination's
-free space against the database, WAL, and rollback journal before copying; unknown
-capacity retains best-effort behavior. These fixes must be present in the candidate
-Doctor and snapshot worker; they do not change an older installed updater's inspection.
+Candidate Doctor reads live SQLite files read-only in place with a busy timeout
+for lease and auth inspection and captured session repair planning. These checks
+do not require database-sized temporary storage.
+
 New macOS and Windows agent leases record platform boot identity so a dead owner from
 the same boot can use existing quick recovery admission. Legacy or unknown provenance
 still requires the full integrity gate; existing leases are not backfilled.
@@ -939,10 +934,9 @@ recovery: the health RPC must verify the expected version and recorded build.
 A named risk to data still prevents automatic recovery.
 
 During overlapping Gateway restarts, config recovery reads health facts through
-the same isolated read-only transaction used for startup plugin metadata while
-the previous database owner is verified alive. It avoids copying unrelated
-shared state. Offline recovery, retained snapshots, and schema maintenance keep
-their private snapshot path; config repair still completes before admission.
+a read-only transaction on the live SQLite file with a busy timeout, as do startup
+plugin metadata and offline inspection. Hot rollback-journal recovery retains
+its private recovery copy; config repair still completes before admission.
 
 Update inspection and snapshot workers bind plugin metadata discovery to the
 selected installation's state directory, including requests from older installed
@@ -1428,16 +1422,14 @@ Failed split-install activation also keeps recovery results valid when restoring
 the original service is unverified. These fixes must be in the installed updater;
 downloading a candidate cannot change the older driver's reservation or reporting.
 
-After Doctor backs up and admits shared-state maintenance reads, native Codex
-assignment detection reads one database transaction snapshot. Lease renewals and
-other maintenance writes can continue without requiring the database files to
-stop changing for a private copy. Inspection without that admission still uses
-an artifact-preserving copy and refuses an inconsistent source. This is
-candidate-side behavior; the installed updater runs first with its shipped checks.
+Native Codex assignment detection reads one read-only transaction on the live
+SQLite file with a busy timeout, including before Doctor admits maintenance.
+Lease renewals and other maintenance writes can continue without requiring the
+database files to stop changing for a private copy.
 
-During update finalization, disposable plugin source copies and private SQLite
-inspection snapshots use the candidate helper's absolute `TMPDIR` (including
-when an older installed updater starts that helper). Normal Gateway cache
+During update finalization, disposable plugin source copies use the candidate
+helper's absolute `TMPDIR` (including when an older installed updater starts that
+helper). Normal Gateway cache
 placement is unchanged. Installed plugin projects, retained native admissions,
 and recovery or migration backups remain with their existing durable owners;
 `TMPDIR` does not relocate those writes or remove the need for free space on the

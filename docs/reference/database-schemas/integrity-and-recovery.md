@@ -669,46 +669,18 @@ even when the recorded owner is dead or unverifiable. Reading committed ownershi
 does not require write authority. A raw SQLite hot-journal recovery refusal keeps
 the private recovery path; explicit artifact-preserving admission remains unchanged.
 
-Private snapshots remain necessary for offline artifact-preserving inspection,
-including incomplete WAL families and rollback journals requiring private recovery.
-Those consumers keep source DB/WAL/SHM unchanged and release their private copy
-when inspection drains. Immutable reads require a sealed source or a verified
-private or explicit consolidated copy; they cannot read live WAL state.
-`openclaw database preflight` performs the release-local shape comparison for an
-explicit copied file.
+Doctor and update checks read live SQLite files read-only in place with a busy
+timeout, including offline schema, ownership, validation, candidate preflight, and
+status checks. They do not write the database; a reader slot in SQLite's `-shm`
+file is the only side effect. Hot rollback-journal recovery retains its private
+recovery copy.
 
-Concurrent asynchronous requests for the same physical live database share one
-snapshot operation. When the current runtime already owns an open SQLite
-connection, that owner supplies SQLite's online backup instead of reopening or
-copying the live database family. Each caller retains an independent cleanup
-lease, and cancellation detaches only that caller while the shared operation and
-remaining leases keep their original owner and cleanup authority.
+Immutable reads require a sealed source or a verified private or explicit
+consolidated copy; they cannot read live WAL state. `openclaw database preflight`
+performs the release-local shape comparison for an explicit copied file.
 
-Shared-state reads capture their source and lifecycle authority before queuing.
-Read-only state inspections in one `doctor` or `update` process share a retained
-private image while the source's main file and WAL are unchanged, instead of copying
-the database for each schema, lease, or single-row read. Inside these processes a
-one-shot child seeds the image, so no retained child outlives the read that needed
-it. A commit, a replaced file, or a rollback journal retires the image, and the
-process retires it before finishing. A failed removal of a retired image logs a
-warning and stays with the exit retry and the Gateway sweep. The Gateway itself never
-holds one.
-
-An explicitly inherited snapshot keeps its original bytes. A fresh
-artifact-preserving copy checks the admitted physical file key at each main-file
-open and refuses changed identity rather than following a replacement. Requests
-with different source identities do not share a preparation. Cached creation-time
-metadata is not treated as a file-lifetime guarantee.
-
-Fresh and inherited snapshot reads retain preparation, query, and cleanup under
-one operation. A later retained request can service an earlier asynchronous
-request without releasing its custody early. The existing spawn broker owns the
-snapshot child independently of disposable Workers; losing a Worker does not
-count as native child closure. Failed preparation still joins its original
-cleanup, and unresolved cleanup keeps the original directory and admission
-fenced. A cached native database that outlives its pathname continues to use its
-exact owner's awaited backup; it does not gain synchronous retained progress.
-These changes preserve schemas, stored bytes, retention, and update migrations.
+A cached native database that outlives its pathname continues to use its exact
+owner's awaited backup.
 
 Ordinary observed config loads, including runtime reload preparation, read pending
 plugin migration obligations through the existing live shared-state reader or

@@ -291,7 +291,7 @@ it.each([
     const observePluginCohort = () => {
       const pair = loadPluginCohortRecovery(run.runId, {
         env: serviceEnv,
-        allowNativeRead: true,
+        current: true,
       });
       assert(pair, "The real transaction must retain its plugin cohort before publication");
       cohortTransactionId = pair.cohort.transactionId;
@@ -619,8 +619,8 @@ it.each([
               expect.any(String),
             );
             expect(
-              loadPluginCohortRecovery(run.runId, { env: serviceEnv, allowNativeRead: true })
-                ?.cohort.transactionId,
+              loadPluginCohortRecovery(run.runId, { env: serviceEnv, current: true })?.cohort
+                .transactionId,
             ).toBe(cohortTransactionId);
             if (scenario === "exited-writer") {
               // Capture under maintenance custody must not rebuild the source WAL index.
@@ -840,7 +840,7 @@ it.each([
               expect(starts).toEqual(["1.0.0", "1.0.0"]);
             }
             expect(
-              loadPluginCohortRecovery(run.runId, { env: serviceEnv, allowNativeRead: true }),
+              loadPluginCohortRecovery(run.runId, { env: serviceEnv, current: true }),
             ).toBeUndefined();
             verifySettledHistory = () => {
               const record = getUpdateRun(run.runId, { env });

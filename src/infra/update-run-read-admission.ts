@@ -7,13 +7,16 @@ import {
   withExistingOpenClawStateDatabaseArtifactPreservingReadOnly,
   withExistingOpenClawStateDatabaseCurrentReadOnly,
 } from "../state/openclaw-state-db-readonly.js";
-import type { OpenClawStateReadOnlyDatabase } from "../state/openclaw-state-read.types.js";
+import type {
+  OpenClawStateReadOnlyDatabase,
+  OpenClawStateReadOptions,
+} from "../state/openclaw-state-read.types.js";
 import { withEngineStoreAdmission } from "./database-engine/admission-scope.js";
 
-/** PostgreSQL reads admitted rows; SQLite retains private snapshots and legacy catalog admission. */
+/** Read existing state in place, retaining explicit current-read and legacy catalog admission. */
 export function withUpdateRunRead<T>(
   operation: (database: OpenClawStateReadOnlyDatabase) => T,
-  options: OpenClawStateDatabaseOptions & { allowNativeRead?: true },
+  options: OpenClawStateDatabaseOptions & Pick<OpenClawStateReadOptions, "current">,
   schemaAdmission?: OpenClawStateSchemaReadAdmission,
 ): T | undefined {
   if (isStatePostgres()) {
@@ -21,7 +24,7 @@ export function withUpdateRunRead<T>(
       withExistingOpenClawStateDatabaseCurrentReadOnly(operation, options),
     );
   }
-  const read = options.allowNativeRead
+  const read = options.current
     ? withExistingOpenClawStateDatabaseCurrentReadOnly
     : withExistingOpenClawStateDatabaseArtifactPreservingReadOnly;
   return read(operation, options, schemaAdmission);

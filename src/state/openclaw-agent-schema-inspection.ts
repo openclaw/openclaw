@@ -1,14 +1,15 @@
-import { existsSync, realpathSync, statSync } from "node:fs";
+import { realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { toStringifiedError } from "@openclaw/normalization-core/error-coercion";
 import { formatErrorMessage } from "../infra/errors.js";
 import { clearNodeSqliteKyselyCacheForDatabase } from "../infra/kysely-sync.js";
-import { openNodeSqliteDatabase, resolveImmutableSqliteFileUri } from "../infra/node-sqlite.js";
 import { setSqliteBusyTimeout } from "../infra/sqlite-busy-timeout.js";
 import { assertSqliteIntegrity } from "../infra/sqlite-integrity.js";
 import { readSqliteSchemaHeader } from "../infra/sqlite-schema-header.js";
+import { openSqliteReadOnlyDatabase } from "../infra/sqlite-snapshot-source.js";
 import { readMainTableList } from "../infra/sqlite-strict.js";
+import { runSqliteReadSnapshotSync } from "../infra/sqlite-transaction.js";
 import { readSqliteUserVersion, readSqliteWriterAppVersion } from "../infra/sqlite-user-version.js";
 import { configureSqliteReadOnlyPragmas } from "../infra/sqlite-wal.js";
 import { isValidAgentId } from "../routing/session-key.js";
@@ -35,11 +36,6 @@ export type AgentSchemaInspectionInput = {
   verifyCurrentSchemaShape?: boolean;
   inspectOwnership?: boolean;
   requireStartupMigrationReadiness?: boolean;
-  allowClosedWal?: boolean;
-  /** Only a failed closed-WAL read falls back to the private snapshot; other reads keep their failure. */
-  snapshotAfterClosedWalFailure?: boolean;
-  /** Read the source only when that changes none of its bytes; otherwise return no result. */
-  preserveSourceArtifacts?: boolean;
   deferRuntimeIntegrity?: boolean;
   startupIntegrityVerification?: { verifiedAt: number };
   inspectEmptyStore?: boolean;
@@ -231,7 +227,7 @@ export function inspectAgentDatabaseSchema(
   }
 }
 
-/** Validate one consolidated agent copy using this release's exact maintenance reader.
+/** Validate one agent file using this release's exact read-only maintenance reader.
  * This never discovers, registers, migrates, or opens an ordinary runtime store.
  */
 export async function preflightOpenClawAgentDatabasePath(
@@ -247,7 +243,7 @@ export async function preflightOpenClawAgentDatabasePath(
     requiresWrite: false,
     issues: [],
   };
-  let database: DatabaseSync | undefined;
+  let openedDatabase: DatabaseSync | undefined;
   let foundVersion: number | null = null;
   let status: "indeterminate" | "incompatible" = "indeterminate";
   try {
@@ -258,30 +254,27 @@ export async function preflightOpenClawAgentDatabasePath(
     }
     const inspectionPath = realpathSync.native(resolvedPath);
     if (inspectionPath !== resolvedPath || !statSync(inspectionPath).isFile()) {
-      throw new Error("Agent preflight requires a canonical regular copied database path.");
+      throw new Error("Agent preflight requires a canonical regular database path.");
     }
-    if (["-wal", "-shm", "-journal"].some((suffix) => existsSync(inspectionPath + suffix))) {
-      throw new Error("Agent preflight requires a consolidated snapshot with no SQLite sidecars.");
-    }
-    database = openNodeSqliteDatabase(resolveImmutableSqliteFileUri(inspectionPath), {
-      readOnly: true,
-    });
+    const database = (openedDatabase = openSqliteReadOnlyDatabase(inspectionPath));
     setSqliteBusyTimeout(database, OPENCLAW_SQLITE_BUSY_TIMEOUT_MS);
     configureSqliteReadOnlyPragmas(database);
-    assertSqliteIntegrity(database, resolvedPath);
-    foundVersion = readSqliteUserVersion(database);
-    status = "incompatible";
-    assertOpenClawAgentDatabaseForMaintenance(database, { agentId, pathname: resolvedPath });
-    // Maintenance-compatible storage can still require a retired-schema repair
-    // before runtime admission. A read-only proof must never bless that repair.
-    assertOpenClawAgentCurrentRuntimeSchema(database, { agentId, pathname: resolvedPath });
-    return { ...base, foundVersion, status: "exact" as const };
+    return runSqliteReadSnapshotSync(database, () => {
+      assertSqliteIntegrity(database, resolvedPath);
+      foundVersion = readSqliteUserVersion(database);
+      status = "incompatible";
+      assertOpenClawAgentDatabaseForMaintenance(database, { agentId, pathname: resolvedPath });
+      // Maintenance-compatible storage can still require a retired-schema repair
+      // before runtime admission. A read-only proof must never bless that repair.
+      assertOpenClawAgentCurrentRuntimeSchema(database, { agentId, pathname: resolvedPath });
+      return { ...base, foundVersion, status: "exact" as const };
+    });
   } catch (error) {
     return { ...base, foundVersion, status, reason: formatErrorMessage(error) };
   } finally {
-    if (database) {
-      clearNodeSqliteKyselyCacheForDatabase(database);
+    if (openedDatabase) {
+      clearNodeSqliteKyselyCacheForDatabase(openedDatabase);
     }
-    database?.close();
+    openedDatabase?.close();
   }
 }

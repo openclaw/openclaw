@@ -143,7 +143,6 @@ export async function inspectImmutableUpdateCoverage(params: {
           stateDir,
           config,
           env,
-          preserveSourceArtifacts: true,
           onInventory: (files) => {
             inventory = files;
           },

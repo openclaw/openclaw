@@ -13,8 +13,8 @@ import {
   executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
 } from "../infra/kysely-sync.js";
-import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
-import { prepareSqliteReadOnlyLocation } from "../infra/sqlite-snapshot-source.js";
+import { openSqliteReadOnlyDatabase } from "../infra/sqlite-snapshot-source.js";
+import { runSqliteReadSnapshotSync } from "../infra/sqlite-transaction.js";
 import type { UpdateDoctorWriteAuthority } from "../infra/update-doctor-result.js";
 import { POST_CORE_UPDATE_ENV } from "../infra/update-post-core-context.js";
 import { resolveUpdateRehearsalRoot } from "../infra/update-rehearsal-paths.js";
@@ -59,15 +59,11 @@ function sameSnapshotFile(
 }
 
 async function readDrivingUpdater(sharedContentUpgrade = false) {
-  // The runtime ledger reader consults quarantine state. This diagnostic must
-  // not open any live database, including a quarantine store needing recovery.
-  const snapshot = await prepareSqliteReadOnlyLocation(resolveOpenClawStateSqlitePath(), {
-    preserveSourceArtifacts: true,
-  });
+  // Avoid runtime/quarantine bootstrap while inspecting the update ledger read-only.
+  const database = openSqliteReadOnlyDatabase(resolveOpenClawStateSqlitePath());
+  let closeSchemaReadAdmission: (() => void) | undefined;
   try {
-    const database = openNodeSqliteDatabase(snapshot.location, { readOnly: true });
-    let closeSchemaReadAdmission: (() => void) | undefined;
-    try {
+    return runSqliteReadSnapshotSync(database, () => {
       closeSchemaReadAdmission = openDoctorStateSchemaReadAdmission(database);
       if (
         sharedContentUpgrade &&
@@ -146,16 +142,14 @@ async function readDrivingUpdater(sharedContentUpgrade = false) {
           stepStatus("openclaw doctor") === "completed" &&
           stepStatus("post-update verification") === "in_progress",
       };
-    } finally {
-      try {
-        closeSchemaReadAdmission?.();
-      } finally {
-        clearNodeSqliteKyselyCacheForDatabase(database);
-        database.close();
-      }
-    }
+    });
   } finally {
-    await snapshot.cleanupAsync();
+    try {
+      closeSchemaReadAdmission?.();
+    } finally {
+      clearNodeSqliteKyselyCacheForDatabase(database);
+      database.close();
+    }
   }
 }
 

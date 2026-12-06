@@ -41,6 +41,7 @@ import { getDatabaseEngineInput } from "./database-engine/context.js";
 import { executeSqliteQuerySync } from "./kysely-sync.js";
 import type { EngineConnection } from "./sql-connection.js";
 import { openSqliteReadOnlyDatabase } from "./sqlite-snapshot-source.js";
+import { runSqliteReadSnapshotSync } from "./sqlite-transaction.js";
 
 type SessionStoreTarget = ResolvedSessionStoreTarget & { sqlitePath?: string };
 
@@ -501,7 +502,7 @@ function readSessionDatabase<T>(
   let database: DatabaseSync | undefined;
   try {
     database = openSqliteReadOnlyDatabase(sqlitePath, { readOnly: true });
-    return { ok: true, value: read(database) };
+    return { ok: true, value: runSqliteReadSnapshotSync(database, () => read(database!)) };
   } catch (error) {
     return { error, ok: false };
   } finally {

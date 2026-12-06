@@ -1,7 +1,6 @@
 import { configHealthReadOperations } from "../config/io.health-state.kernel.js";
 import { StateDatabaseAdmissionPendingError } from "../infra/gateway-state-owner-record.js";
 import { assertStateDatabaseAccessAllowed } from "../infra/gateway-state-owner.js";
-import { openNodeSqliteDatabase, resolveImmutableSqliteFileUri } from "../infra/node-sqlite.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
 import { readSqliteDatabaseCleanClose } from "../infra/sqlite-database-admission.js";
 import { runWithSqliteCleanup } from "../infra/sqlite-lifecycle-errors.js";
@@ -14,6 +13,8 @@ import type {
   SqliteReadOnlyOperationContext,
   SqliteReadOnlyOperationExecutionContext,
 } from "../infra/sqlite-readonly-operation-types.js";
+import { openSqliteReadOnlyDatabase } from "../infra/sqlite-snapshot-source.js";
+import { runSqliteReadSnapshotSync } from "../infra/sqlite-transaction.js";
 import {
   StateSchemaMutationConflictError,
   withStateDatabaseSchemaMaintenance,
@@ -23,7 +24,6 @@ import {
   type UpdateRunAdmissionReadCommand,
 } from "../infra/update-run-admission.types.js";
 import { pluginMetadataReadOperations } from "../plugins/plugin-metadata-state.read.worker.js";
-import { OPENCLAW_SQLITE_BUSY_TIMEOUT_MS } from "./openclaw-state-db-contract.js";
 import { openDoctorStateSchemaReadAdmission } from "./openclaw-state-db-doctor-schema.js";
 import {
   admitStateSchemaFacts,
@@ -91,15 +91,11 @@ export const startupMetadataReadOperations = {
       return withStateDatabaseSchemaMaintenance(
         { databasePath: context.path, busyTimeoutMs: 0 },
         () => {
-          // The parent seal is only a hint. Custody keeps this checkpoint immutable
-          // through native close, including while another Gateway starts.
+          // Custody retains the clean generation while the read transaction is open.
           if (!readSqliteDatabaseCleanClose(context.path)) {
             return undefined;
           }
-          const database = openNodeSqliteDatabase(resolveImmutableSqliteFileUri(context.path), {
-            readOnly: true,
-            timeout: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
-          });
+          const database = openSqliteReadOnlyDatabase(context.path);
           return runWithSqliteCleanup(
             {
               release: () => {
@@ -107,7 +103,7 @@ export const startupMetadataReadOperations = {
               },
             },
             "Sealed startup metadata inspection",
-            () => ({ value: inspect(database) }),
+            () => ({ value: runSqliteReadSnapshotSync(database, () => inspect(database)) }),
           );
         },
       );

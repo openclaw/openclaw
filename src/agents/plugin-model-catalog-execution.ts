@@ -4,7 +4,6 @@ import { createSessionWorkerExecutionSource } from "../config/sessions/session-w
 import { resolveStateDir } from "../config/state-dir.js";
 import { runtimeProcessEntrypoints } from "../infra/runtime-process-entrypoints.js";
 import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
-import { getArtifactPreservingSqliteRead } from "../infra/sqlite-snapshot-source.js";
 import {
   assertDatabaseFileIdentity,
   readDatabasePathIdentity,
@@ -103,12 +102,10 @@ export async function loadPersistedPluginModelCatalogs(
       if (!identity.key.startsWith("file:")) {
         return [];
       }
-      const inspection = getArtifactPreservingSqliteRead(options.path);
       const catalogs = await readPluginModelCatalogsInWorker(
         {
           ...options,
-          path: inspection?.canonicalPath ?? options.path,
-          expectedIdentity: inspection,
+          expectedIdentity: identity,
           env: { ...env, OPENCLAW_STATE_DIR: resolveStateDir(env) },
           pluginIds: pluginIds && [...pluginIds],
         },

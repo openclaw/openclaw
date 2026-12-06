@@ -53,7 +53,7 @@ export async function withUpdatePluginCohortConfigCapture<T>(
     return await operation();
   }
   const env = cloneEnvWithPlatformSemantics(process.env);
-  if (!loadPluginCohortRecovery(run.runId, { env, allowNativeRead: true })) {
+  if (!loadPluginCohortRecovery(run.runId, { env, current: true })) {
     return await operation();
   }
   const authority = captureUpdateCommandExecutorAuthority(fence, run.runId);

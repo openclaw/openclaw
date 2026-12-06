@@ -252,7 +252,7 @@ it.for(["snapshot", "discover"] as const)(
           .filter((line) => line.startsWith("State schema progress: "))
           .map((line) => JSON.parse(line.slice("State schema progress: ".length)));
         const completed = progressFrames.filter((entry) => entry.snapshot?.status === "completed");
-        expect(completed).toHaveLength(mode === "snapshot" ? 3 : 1);
+        expect(completed).toHaveLength(mode === "snapshot" ? 3 : 0);
         for (const { snapshot } of completed) {
           expect(snapshot.copiedBytes).toBeGreaterThan(4194304);
           expect(snapshot.copiedPages).toBeGreaterThan(0);
@@ -261,7 +261,7 @@ it.for(["snapshot", "discover"] as const)(
         }
         // One fresh materialization per source; verification consumes that private image.
         expect((await fs.readFile(backups, "utf8")).split("\n").filter(Boolean)).toHaveLength(
-          mode === "snapshot" ? 3 : 1,
+          mode === "snapshot" ? 3 : 0,
         );
         const observedAfter = await readWriterGeneration(progress);
         expect(observedAfter).toBeGreaterThan(before);

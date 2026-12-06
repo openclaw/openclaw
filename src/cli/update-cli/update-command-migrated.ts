@@ -51,6 +51,7 @@ import {
   stripGatewayServiceMarkerEnv,
 } from "./update-command-service-env.js";
 import { createWindowsTaskAutoStartGuard } from "./update-command-service-maintenance.js";
+import { withUpdateStateReleased } from "./update-command-state-handoff.js";
 import {
   deferMigratedUpdateCommandTerminalResult,
   recordUpdatePackageCompletion,
@@ -96,9 +97,6 @@ export async function inspectActivatedUpdateState(
       nodeRunner: params.packageUpdateNodeRunner,
       timeoutMs: params.timeoutMs,
       includeRetainedAgentPaths: true,
-      // Preserved artifacts keep the final Doctor's captured generation valid. A Git
-      // release captures none, and a full copy of a live store never stabilizes.
-      preserveSourceArtifacts: !gitRelease,
       onInventory: (files) => addAgentInventoryPaths(agentPaths, files),
     });
     const sharedPath = resolveOpenClawStateSqlitePath(env);
@@ -359,9 +357,10 @@ export async function continueMigratedUpdateInFreshProcess(
           }
         },
       });
-    const child = executorFence
-      ? await withUpdateCommandExecutorChild(executorFence, root, runChild)
-      : await runChild();
+    // The candidate finalizer runs Doctor; later ledger reads must admit its schema cold.
+    const child = await withUpdateStateReleased(run, () =>
+      executorFence ? withUpdateCommandExecutorChild(executorFence, root, runChild) : runChild(),
+    );
     // Cancellation stops the observer before the runner finishes draining output.
     // Flush only the retained bytes not already forwarded; stdout stays terminal-owned.
     const pendingStderr = child.stderr.subarray(

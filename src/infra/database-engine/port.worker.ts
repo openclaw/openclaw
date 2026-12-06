@@ -512,6 +512,7 @@ export async function inspectDatabasePort(
 ) {
   const descriptor = await admitDatabasePortDescriptor(source, baseDescriptor);
   let definitions: Awaited<ReturnType<typeof referenceCatalog>> | undefined;
+  const ownsSqliteSnapshot = source.engine === "sqlite" && !source.db.isTransaction;
   if (source.engine === "postgres") {
     await assertSourceIdentity(source, descriptor, storeId ?? "");
     definitions =
@@ -519,7 +520,7 @@ export async function inspectDatabasePort(
         ? await referenceCatalog(source, descriptor, source)
         : undefined;
     await source.db.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
-  } else {
+  } else if (ownsSqliteSnapshot) {
     source.db.exec("BEGIN");
   }
   try {
@@ -539,7 +540,7 @@ export async function inspectDatabasePort(
   } finally {
     if (source.engine === "postgres") {
       await source.db.query("ROLLBACK");
-    } else {
+    } else if (ownsSqliteSnapshot) {
       source.db.exec("ROLLBACK");
     }
   }

@@ -60,6 +60,7 @@ export function snapshotPreflightSourceManifest(
       const [stateDir, allowAgentReadMarks, entries] = process.argv.slice(1);
       const manifest = JSON.parse(entries)
         .filter(entry => !entry.startsWith("tmp" + path.sep))
+        .filter(entry => !entry.endsWith(".sqlite-shm"))
         .filter(entry => fs.statSync(path.join(stateDir, entry)).isFile())
         .toSorted().map(entry => {
           const pathname = path.join(stateDir, entry);
@@ -79,9 +80,10 @@ export function snapshotPreflightSourceManifest(
   return JSON.parse(result.stdout);
 }
 
-function expectAddedReadSidecars(databasePath: string, additions: string[]) {
+function expectAddedReadSidecars(_databasePath: string, additions: string[]) {
   for (const pathname of additions) {
-    expect([`${databasePath}-wal`, `${databasePath}-shm`]).toContain(pathname);
+    expect(pathname).toMatch(/\.sqlite-(?:wal|shm)$/u);
+    expect(fs.existsSync(pathname.slice(0, -4))).toBe(true);
     if (pathname.endsWith("-wal")) {
       expect(fs.statSync(pathname).size).toBe(0);
     }
@@ -107,9 +109,12 @@ export function expectLiveReadSourceManifest(
 }
 
 export function snapshotSourceFamily(databasePath: string) {
-  const paths = [databasePath, `${databasePath}-wal`, `${databasePath}-shm`].filter(fs.existsSync);
+  const paths = [databasePath, `${databasePath}-wal`].filter(fs.existsSync);
   return {
-    entries: fs.readdirSync(path.dirname(databasePath)).toSorted(),
+    entries: fs
+      .readdirSync(path.dirname(databasePath))
+      .filter((entry) => !entry.endsWith(".sqlite-shm"))
+      .toSorted(),
     files: paths.map((pathname) => {
       const stat = fs.statSync(pathname, { bigint: true });
       return {
