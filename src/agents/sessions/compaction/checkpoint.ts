@@ -408,7 +408,9 @@ function renderCheckpointSummary(params: {
 
 /**
  * Cold pre-pass: the oldest tool results become stubs, then the oldest messages are dropped,
- * until the history fits `maxTokens`. Dropping never leaves a tool result first.
+ * until the history fits `maxTokens`. The result never starts with an assistant reply or a
+ * tool result: strict chat templates reject that order, and it starts the same way when the
+ * kept history begins mid-turn after an earlier compaction.
  */
 export function fitColdHistory(
   history: readonly { id: string; message: AgentMessage }[],
@@ -436,7 +438,9 @@ export function fitColdHistory(
   let start = 0;
   while (
     start < messages.length &&
-    (tokens > maxTokens || (start > 0 && messages[start]!.role === "toolResult"))
+    (tokens > maxTokens ||
+      messages[start]!.role === "assistant" ||
+      messages[start]!.role === "toolResult")
   ) {
     tokens -= estimateMessageTokenPressure(messages[start]!);
     start += 1;
