@@ -78,6 +78,7 @@ const enChatCommandResults = {
         costToday: "Today: {cost}",
         costLast30: "Last 30 days: {cost}",
         costPartial: " (partial)",
+        costStale: " (stale)",
         costUnpriced: "unpriced",
         costCacheNote: "Usage totals may be incomplete ({status}). Run `/usage cost` again later.",
         footerSet: "⚙️ Usage footer: {mode}.",

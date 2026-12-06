@@ -550,27 +550,35 @@ async function executeUsageCost(
     const agentQuery = agentId ? { agentId } : {};
     // The whole-history read carries the session's lifetime cost; the 30-day window
     // provides the same Today/Last-30d aggregates the gateway-side /usage cost reports.
+    // The window read only consumes aggregates, so it asks for the overview projection:
+    // detail reports reject ranges over 20,000 session instances regardless of row limit.
     const [lifetime, window] = await Promise.all([
       requestSessionUsage(
         client,
         { range: "all", scope: "instance", timeZone: "local", ...agentQuery },
         { key: sessionKey },
       ),
-      requestSessionUsage(client, {
-        range: "30d",
-        scope: "instance",
-        timeZone: "local",
-        ...agentQuery,
-      }),
+      requestSessionUsage(
+        client,
+        {
+          range: "30d",
+          scope: "instance",
+          timeZone: "local",
+          ...agentQuery,
+        },
+        { projection: "overview" },
+      ),
     ]);
     assertCurrentSlashCommand(context);
     const row = lifetime.sessions.find((item) => areUiSessionKeysEquivalent(item.key, sessionKey));
     const usage = row?.usage ?? null;
     const lines = [`**${t("chat.commandResults.usage.costTitle")}**`];
     if (usage) {
-      const sessionPartial = Boolean(
-        lifetime.partial || row?.computing || usage.missingCostEntries > 0,
-      );
+      // Mirror the channel-side formatter: a stale lifetime total outranks the partial caveat.
+      const sessionStale = usage.staleSince !== undefined;
+      const sessionPartial =
+        !sessionStale &&
+        Boolean(lifetime.partial || row?.computing || usage.missingCostEntries > 0);
       const tokens = usage.totalTokens
         ? t("chat.commandResults.usage.costSessionTokens", {
             count: formatCompactTokenCount(usage.totalTokens),
@@ -578,7 +586,11 @@ async function executeUsageCost(
         : "";
       lines.push(
         t("chat.commandResults.usage.costSession", {
-          cost: `${formatUsageCostAmount(usage.totalCost, usage.missingCostEntries)}${usageCostSuffix(sessionPartial)}${tokens}`,
+          cost: `${formatUsageCostAmount(usage.totalCost, usage.missingCostEntries)}${
+            sessionStale
+              ? t("chat.commandResults.usage.costStale")
+              : usageCostSuffix(sessionPartial)
+          }${tokens}`,
         }),
       );
     } else {

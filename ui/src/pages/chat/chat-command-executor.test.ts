@@ -457,10 +457,35 @@ describe("executeSlashCommand directives", () => {
         resultText("usage.costLast30", { cost: `**${formatCost(0.05)}**` }),
       ].join("\n"),
     );
-    const ranges = request.mock.calls
-      .filter(([method]) => method === "sessions.usage")
-      .map(([, params]) => (params as { range?: string })?.range);
-    expect(ranges).toEqual(["all", "30d"]);
+    const usageCalls = request.mock.calls.filter(([method]) => method === "sessions.usage");
+    expect(usageCalls.map(([, params]) => (params as { range?: string })?.range)).toEqual([
+      "all",
+      "30d",
+    ]);
+    // The aggregates-only window read must use the overview projection: detail reports
+    // reject ranges over 20,000 session instances regardless of the row limit.
+    expect((usageCalls[1][1] as { projection?: string })?.projection).toBe("overview");
+  });
+
+  it("marks a stale session lifetime total instead of presenting it as final", async () => {
+    const request = usageCostRequest(
+      {
+        sessions: [{ key: "agent:main:main", usage: { ...defaultSessionUsage, staleSince: 123 } }],
+        totals: { totalCost: 0.0041, missingCostEntries: 0 },
+        aggregates: {},
+      },
+      usageCostWindow(),
+    );
+    const result = await runCommand(request, "usage", "cost");
+    expect(result.content).toContain(
+      resultText("usage.costSession", {
+        cost: `**${formatCost(0.0041)}**${resultText("usage.costStale")}${resultText(
+          "usage.costSessionTokens",
+          { count: formatCompactTokenCount(728) },
+        )}`,
+      }),
+    );
+    expect(result.content).not.toContain(resultText("usage.costPartial"));
   });
 
   it("marks unpriced usage instead of showing a $0 session total", async () => {
