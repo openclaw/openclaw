@@ -261,7 +261,11 @@ describe("ensureConfigReady", () => {
       expect(preflightMock).toHaveBeenCalledTimes(6);
       expectNoCalls(readSnapshotMock, runtime.exit);
       resetConfigGuardStateForTests();
-      preflightMock.mockRejectedValueOnce(held);
+      // Startup may reacquire maintenance between the ownership check and the config read.
+      preflightMock
+        .mockRejectedValueOnce(held)
+        .mockRejectedValueOnce(held)
+        .mockResolvedValueOnce(preflightResult(failed));
       readRuntime.mockResolvedValueOnce({ status: "running", pid: 42 });
       using clock = vi.spyOn(performance, "now");
       admission.mockImplementationOnce(() => {
@@ -269,7 +273,7 @@ describe("ensureConfigReady", () => {
         throw held;
       });
       await guard("gateway install", { serviceRefresh: true });
-      expect(preflightMock).toHaveBeenCalledTimes(8);
+      expect(preflightMock).toHaveBeenCalledTimes(10);
     } finally {
       resolve.mockRestore();
     }

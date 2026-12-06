@@ -14,14 +14,13 @@ import { isJsonOutputModeActive } from "../json-output-mode.js";
 import { createGatewayRestartDeadline } from "./restart-health-deadline.js";
 
 /** Retry the original config read after the managed Gateway releases maintenance. */
-export async function readServiceStartupConfig<T>(
+export async function readServiceStartupConfig<T extends object>(
   read: () => Promise<T>,
   snapshotOf: (value: T) => ConfigFileSnapshot,
   action: "start" | "repair",
   json?: boolean,
 ): Promise<T> {
-  let held: InstanceType<typeof StateDatabaseOfflineMaintenanceError>;
-  try {
+  const readConfig = async () => {
     const result = await read();
     const snapshot = snapshotOf(result);
     // Plugin validation can retain the refusal on a failed snapshot rather than throw it.
@@ -29,20 +28,22 @@ export async function readServiceStartupConfig<T>(
       !snapshot.valid && isConfigReadFailure(snapshot)
         ? createConfigReadError(snapshot).cause
         : undefined;
-    if (!(cause instanceof StateDatabaseOfflineMaintenanceError)) {
-      return result;
+    if (cause instanceof StateDatabaseOfflineMaintenanceError) {
+      throw cause;
     }
-    held = cause;
+    return result;
+  };
+  try {
+    return await readConfig();
   } catch (error) {
-    if (!(error instanceof StateDatabaseOfflineMaintenanceError)) {
-      throw error;
+    if (error instanceof StateDatabaseOfflineMaintenanceError) {
+      const result = await waitForServiceStartupMaintenance(error, action, readConfig, json);
+      if (result !== undefined) {
+        return result;
+      }
     }
-    held = error;
+    throw error;
   }
-  if (!(await waitForServiceStartupMaintenance(held, action, json))) {
-    throw held;
-  }
-  return read();
 }
 
 /** Wait for a running Gateway to finish its startup migration before update Doctor begins. */
@@ -57,13 +58,14 @@ export async function waitForServiceRepairState(): Promise<void> {
   }
 }
 
-async function waitForServiceStartupMaintenance(
+async function waitForServiceStartupMaintenance<T extends object>(
   held: InstanceType<typeof StateDatabaseOfflineMaintenanceError>,
   action: "start" | "repair",
+  retryRead?: () => Promise<T>,
   json?: boolean,
-): Promise<boolean> {
+): Promise<T | undefined> {
   if (!held.localHolder || !held.holderPid) {
-    return false;
+    return undefined;
   }
   const ordinaryStart = resolveGatewayStartupTiming();
   const timing =
@@ -88,21 +90,28 @@ async function waitForServiceStartupMaintenance(
       }),
     );
     if (runtime.status !== "running" || runtime.pid !== held.holderPid) {
-      return false;
+      return undefined;
     }
     for (;;) {
       deadline.signal.throwIfAborted();
       try {
-        assertStateDatabaseAccessAllowed(held.databasePath);
-        break;
-      } catch (error) {
-        if (error instanceof StateDatabaseAdmissionPendingError) {
-          break; // Ordinary read admission owns transient schema leases.
+        try {
+          assertStateDatabaseAccessAllowed(held.databasePath);
+        } catch (error) {
+          if (!(error instanceof StateDatabaseAdmissionPendingError)) {
+            throw error;
+          }
+          // Ordinary read admission owns transient schema leases.
         }
+        // The same Gateway can reacquire maintenance between migrations. Keep the
+        // actual read inside the wait, with the original PID and deadline.
+        return await retryRead?.();
+      } catch (error) {
         if (
           !(error instanceof StateDatabaseOfflineMaintenanceError) ||
           !error.localHolder ||
-          error.holderPid !== held.holderPid
+          error.holderPid !== held.holderPid ||
+          error.databasePath !== held.databasePath
         ) {
           throw error;
         }
@@ -128,5 +137,4 @@ async function waitForServiceStartupMaintenance(
   } finally {
     deadline.dispose();
   }
-  return true;
 }
