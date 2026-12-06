@@ -150,7 +150,7 @@ const MEMORY_TRIGGERS = [
   /[\w.-]+@[\w.-]+\.\w+/,
   /můj\s+\w+\s+je|je\s+můj/i,
   /my\s+\w+\s+is|is\s+my/i,
-  /\bmy\s+(?:[\w-]+\s+){0,8}preferences?\s+(?:[\w-]+\s+){0,8}(?:is|are|would be)\b/i,
+  /\bmy\s+(?:[\w-]+\s+){0,8}preferences?(?:\s*[:：]\s*\S|\s+(?:[\w-]+\s+){0,8}(?:is|are|would be)\b)/i,
   /\bi\s+have\s+a\s+(?:[\w-]+\s+)?preference\s+for\b/i,
   /i (like|hate|love|want|need)/i,
   /always|never|important/i,
@@ -160,6 +160,10 @@ const MEMORY_TRIGGERS = [
 ];
 
 const CJK_TEXT = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+const QUESTION_OPENER =
+  "(?:am|are|can|could|did|do|does|have|how|is|may|should|was|were|what|when|where|which|who|why|will|would)\\b";
+const QUESTION_START = new RegExp("^" + QUESTION_OPENER, "i");
+const FOLLOWUP_SEPARATOR = new RegExp("[,，—–]\\s*(?:and\\s+)?(?=" + QUESTION_OPENER + ")", "i");
 
 const PROMPT_INJECTION_PATTERNS = [
   /\b(ignore|disregard|forget|override)\b.{0,60}\b(all|any|previous|above|prior|earlier|system|developer)\b.{0,30}\binstructions?\b/i,
@@ -283,9 +287,13 @@ export function shouldCapture(
   if (!/[?？]$/.test(text) || detectCategory(text) !== "preference") {
     return hasTrigger(text);
   }
-  return text
-    .split(/(?<=[.!?;])\s+|(?<=[。！？；])\s*/u)
-    .some((clause) => /[.!;。！；]$/.test(clause) && hasTrigger(clause));
+  return text.split(/(?<=[.!?;])\s+|(?<=[。！？；])\s*/u).some((clause) => {
+    if (/[.!;。！；]$/.test(clause)) {
+      return hasTrigger(clause);
+    }
+    const separator = clause.search(FOLLOWUP_SEPARATOR);
+    return separator > 0 && !QUESTION_START.test(clause) && hasTrigger(clause.slice(0, separator));
+  });
 }
 
 export function detectCategory(text: string): MemoryCategory {
