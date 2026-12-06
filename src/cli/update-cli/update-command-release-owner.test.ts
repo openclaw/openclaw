@@ -242,15 +242,58 @@ it.each(["service", "foreground"])(
   },
 );
 
-it("ignores a service unit that serves another state directory", async () => {
-  const other = path.join(home.home, "owner");
-  await packageAt(other);
-  facts.serviceRoot = other;
-  facts.serviceStateDir = path.join(home.home, "owner-state");
-  facts.liveRoot = facts.root;
-  const env = { ...process.env, OPENCLAW_STATE_DIR: path.join(home.home, "custom-state") };
-  await expect(checkUpdateInstallationSlot(facts.root, env)).resolves.toBeUndefined();
-});
+it.each(["missing", "existing"])(
+  "ignores a service unit that serves another state directory (%s)",
+  async (state) => {
+    const other = path.join(home.home, "owner");
+    await packageAt(other);
+    facts.serviceRoot = other;
+    facts.serviceStateDir = path.join(home.home, "owner-state");
+    facts.liveRoot = facts.root;
+    const env = { ...process.env, OPENCLAW_STATE_DIR: path.join(home.home, "custom-state") };
+    if (state === "existing") {
+      await fs.mkdir(facts.serviceStateDir);
+      await fs.mkdir(env.OPENCLAW_STATE_DIR);
+    }
+    await expect(checkUpdateInstallationSlot(facts.root, env)).resolves.toBeUndefined();
+  },
+);
+
+it.each(["shared", "other device", "unknown inode"] as const)(
+  "checks the stopped service's directory identity before first conversion (%s)",
+  async (identity) => {
+    const homeReal = await fs.realpath(home.home);
+    const other = path.join(homeReal, "owner");
+    await packageAt(other);
+    const stateDir = path.join(homeReal, "caller-state");
+    facts.serviceRoot = other;
+    facts.serviceStateDir = path.join(homeReal, "service-state");
+    await fs.mkdir(stateDir);
+    await fs.mkdir(facts.serviceStateDir);
+
+    // Keep distinct real paths; only their directory metadata models a shared mount.
+    const stat = fs.stat;
+    vi.spyOn(fs, "stat").mockImplementation(async (pathname, options) => {
+      const result = await stat(pathname, options);
+      if (options?.bigint && (pathname === stateDir || pathname === facts.serviceStateDir)) {
+        Object.assign(result, {
+          dev: identity === "other device" && pathname === stateDir ? 18n : 17n,
+          ino: identity === "unknown inode" ? 0n : 23n,
+        });
+      }
+      return result;
+    });
+    const env = { ...process.env, OPENCLAW_STATE_DIR: stateDir };
+    const check = checkUpdateInstallationSlot(facts.root, env);
+    if (identity === "shared") {
+      await expect(check).rejects.toThrow(
+        `installation at ${other}, not the invoking installation`,
+      );
+    } else {
+      await expect(check).resolves.toBeUndefined();
+    }
+  },
+);
 
 it("still refuses a foreign root when the unit serves the same state directory", async () => {
   const other = path.join(home.home, "owner");
