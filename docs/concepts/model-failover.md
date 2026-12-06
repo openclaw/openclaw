@@ -165,7 +165,7 @@ A failed profile is put in cooldown, and OpenClaw tries the next one.
 - A rate limit usually blocks only the affected model. Other models on the profile still work. Billing blocks cover the whole profile.
 - With an explicit `auth.order`, OpenClaw returns to an earlier profile as soon as it is usable.
 - Cooldowns survive a Gateway restart.
-- ClawRouter, LiteLLM, OpenRouter, and Kilo Gateway do their own routing, so OpenClaw does not put them in cooldown for rate limits or overload.
+- A provider plugin can declare `managesOwnAvailability: true` in `openclaw.plugin.json` when its upstream gateway owns capacity recovery. This applies to the plugin's declared providers and skips only rate-limit and overload cooldowns (`rate_limit` and `overloaded`), including the in-memory shared rate-limit gate, so a long `Retry-After` from one routed account does not hold later requests locally. ClawRouter, LiteLLM, OpenRouter, and Kilo Gateway use this declaration. Billing, authentication, permanent credential failures, and provider-reported subscription blocks remain enforced. Routing and auth status use the same policy, including before the provider runtime loads. A rate-limit or overload window stored before the declaration is ignored, and a later failure of another kind starts its own window. Its failure count restarts too, unless another active restriction, such as a billing disable or subscription block, keeps the count. There is no user configuration setting.
 
 When every account of a provider is in cooldown, OpenClaw checks the primary model now and then, at most once every 30 seconds. After a temporary failure, it can also try other models of that provider.
 
