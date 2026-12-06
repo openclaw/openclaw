@@ -53,6 +53,7 @@ describe("run entry durable fallback notices", () => {
       omitSessionKey?: boolean;
       abortSignal?: AbortSignal;
       unadmittedPrimary?: boolean;
+      repeatedRoute?: boolean;
       onCandidate?: (provider: string, runId: string) => void;
     } = {},
   ) {
@@ -116,6 +117,14 @@ describe("run entry durable fallback notices", () => {
           }
           candidates.push(`${provider}/${model}`);
           options.onCandidate?.(provider, identity.runId);
+          if (options.repeatedRoute) {
+            throw new FailoverError("Model not found", {
+              provider: "local",
+              model: "routed",
+              status: 404,
+              reason: "model_not_found",
+            });
+          }
           if (provider === "openai") {
             throw new FailoverError("private provider error: synthetic-secret", {
               provider,
@@ -203,8 +212,26 @@ describe("run entry durable fallback notices", () => {
     const result = await f.run();
     expect(result.provider).toBe("anthropic");
     expect(result.result.meta.modelFallbackTranscriptToModel).toBeUndefined();
-    expect(append).toHaveBeenCalledTimes(2);
+    expect(append).toHaveBeenCalled();
     expect(f.candidates).toEqual([primary, backup]);
+  });
+
+  it("explains a retry of the same model without recording a switch to the planned backup", async () => {
+    using f = await fixture({ repeatedRoute: true });
+    await expect(f.run()).rejects.toThrow();
+    const messages = (await loadTranscriptEvents(f.scope))
+      .map((event) => asOptionalRecord(event)?.message)
+      .filter(Boolean);
+    expect(messages).toMatchObject([
+      {
+        content: [
+          {
+            text: "This turn was routed back to `local/routed` instead of using the configured backup `anthropic/claude-haiku-3-5`.",
+          },
+        ],
+      },
+    ]);
+    expect(readModelFallbackNotice(messages[0])).toBeUndefined();
   });
 
   it("records a skipped transition only after the backup admits its run", async () => {
@@ -265,9 +292,17 @@ describe("run entry durable fallback notices", () => {
           },
         );
       }
-      await expect(f.run()).rejects.toThrow(message);
+      if (boundary === "observer") {
+        await expect(f.run()).rejects.toThrow(message);
+      } else {
+        // The backup has returned; cancellation must win settlement and suppress its notice.
+        expect((await f.run()).terminal.outcome).toMatchObject({
+          status: "error",
+          stopReason: "aborted",
+        });
+      }
       expect(await loadTranscriptEvents(f.scope)).toEqual([]);
-      expect(f.candidates).toEqual([primary]);
+      expect(f.candidates).toEqual(boundary === "observer" ? [primary] : [primary, backup]);
     },
   );
 

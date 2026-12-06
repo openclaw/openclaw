@@ -32,6 +32,14 @@ process holding state. An "Internal state ownership error" instead means the
 current command lost its maintenance scope; retry the command and report the
 error if it persists.
 
+## Chat history projection recovery
+
+If a session fails with `Active transcript bounded message page is incomplete`,
+update OpenClaw and restart the Gateway. Startup maintenance detects missing
+leading projection rows and rebuilds them from the durable chat history.
+The rebuild preserves stored events and healthy sessions. Cold-archived sessions
+must be restored before this maintenance can rebuild their projection.
+
 ## Integrity checks
 
 Admission validates SQLite format, schema, required indexes, and required
@@ -70,6 +78,12 @@ opens record `deferred/pending`, log repaired index names, and leave full verifi
 owed without minting a verification timestamp or clean-close seal. Gateway startup
 can defer verification only for an exact read-ready schema with a live background
 verifier; pending schema/index repair retains foreground verification.
+
+Agent version-only upgrades check only the relations declared by the pending
+steps. They do not scan unchanged session tables for startup-additive repairs
+that the version phase does not run. Historical rebuilds and ordinary additive
+convergence retain their affected-table FULL checks. The Gateway startup owner
+still runs whole-file verification in a background worker after preparation.
 
 Full admission can also repair a missing or drifted canonical unique index that
 backs a foreign key. Physical integrity checks run first. If SQLite then reports

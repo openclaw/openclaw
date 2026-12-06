@@ -32,7 +32,8 @@ type EnglishCatalog = TranslationMap & {
       "allowedHosts" | "allowedHostsPlaceholder" | "protectedSecret" | "agentReadable" | "hint",
       string
     >;
-  pluginsPage: TranslationMap & Record<"installed" | "official" | "install", string>;
+  pluginsPage: TranslationMap &
+    Record<"installed" | "official" | "install" | "needsAttention", string>;
   mcpApp: TranslationMap;
   linkReader: TranslationMap;
   openclawId: TranslationMap;
@@ -379,7 +380,6 @@ const startupEnglish = {
     dashboard: "Dashboard",
   },
   common: {
-    reportBug: "Report a bug",
     suggestFeature: "Suggest a feature",
     showDetails: "Show details",
     uploadsDisabled: "File and image uploads are disabled.",
@@ -475,9 +475,7 @@ const startupEnglish = {
     importing: "Importing…",
     unsavedChanges: "You have unsaved changes",
     working: "Working",
-    showQr: "Show QR",
     relink: "Relink",
-    waitForScan: "Wait for scan",
     logout: "Logout",
     skipToMainContent: "Skip to main content",
   },
@@ -1028,7 +1026,7 @@ const startupEnglish = {
     cron: "Automations",
     skills: "Skills",
     plugins: "Plugins",
-    clawhub: "ClawHub",
+    customize: "Customize",
     skillWorkshop: "Skill workshop",
     devices: "Devices",
     templates: "Templates",
@@ -1152,6 +1150,7 @@ const startupEnglish = {
     installed: "Installed",
     official: "Official",
     install: "Install",
+    needsAttention: "Needs attention",
   },
   labsPage: {
     sectionDescription: "Changes save without restarting the Gateway.",
@@ -1572,6 +1571,12 @@ const startupEnglish = {
       runningSetup: "Running setup",
       provisioningEnvironment: "Provisioning environment",
       startingFromSnapshot: "Starting from snapshot",
+      allocating: "Allocating cloud device",
+      booting: "Booting cloud device",
+      "preparing-repository": "Preparing repository",
+      enrolling: "Enrolling cloud device",
+      starting: "Starting",
+      saving: "Saving snapshot",
       preparingCloudEnvironment: "Preparing cloud environment",
       savingSnapshot: "Saving snapshot",
       preparingContext: "Preparing reply",

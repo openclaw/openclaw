@@ -14,19 +14,16 @@ import { useConfigCliIntegrationHarness } from "./config-cli.integration.test-ha
 
 const cronOwnerRefusal = await import("../config/io.cron-owner-refusal.js");
 const {
-  registeredRuntimeLogs: logs,
-  registeredRuntimeErrors: errors,
+  logs,
+  errors,
   runRegisteredConfigCommand: invoke,
-  withConfigFileHarness: withFile,
+  set,
+  reject,
+  withConfig,
 } = useConfigCliIntegrationHarness();
 
 const read = (file: string) => fs.readFileSync(file, "utf8");
 const load = (file: string) => JSON5.parse(read(file));
-const set = (...args: string[]) => invoke(["config", "set", ...args]);
-const reject = (result: Promise<unknown>) =>
-  expect(result).rejects.toMatchObject({ name: "ExitError", code: 1 });
-const withConfig = (raw: string, visit: Parameters<typeof withFile>[2]) =>
-  withFile("config-cli-", raw, visit);
 
 describe("config cli roster integration", () => {
   it("preserves a shorthand subagent primary through an indexed roster edit", async () => {

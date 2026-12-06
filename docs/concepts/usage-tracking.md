@@ -99,6 +99,23 @@ lineage includes retained earlier instances of a session; the date range still
 controls which activity appears in the chart. Totals and daily charts come from
 the same session report, including sessions beyond the visible list limit.
 
+On agent databases stored in SQLite, usage totals count provider-reported tokens
+and estimated costs as each turn is committed, including aborted, rewound or
+abandoned branches, so totals reflect actual spend rather than only the active
+conversation path. A session whose history was rewritten, or written by an older
+OpenClaw version, is recounted from its stored transcript. Agent databases on
+PostgreSQL count the turns in the stored transcript instead, so a turn removed
+from the transcript no longer counts.
+
+On SQLite agent databases, the Usage overview keeps a session's counted usage while
+it is recounted and shows that totals are still updating. Deleting a session does
+not remove its spend from the overview totals and its agent; it leaves the
+channel and **Started by** groups. Two reports still drop a deleted session's
+spend: the overview of an agent that also keeps transcript files (archived or
+imported sessions), which reads usage per session and counts a deleted session
+only through its archived transcript, and the `usage.cost` summary on any agent.
+Neither counts deleted spend twice.
+
 A recorded zero-dollar cost is valid cost data. If the selected usage has no
 known price, the cost total and the cost per minute under **Throughput** show
 **Unpriced** instead of `$0.00`. Token throughput still appears when turn timing

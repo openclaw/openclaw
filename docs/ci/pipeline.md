@@ -68,7 +68,11 @@ preflight-only evidence remains an explicit existing exception to full-campaign
 validation; this tier does not change publication authority.
 Fork repositories keep their existing full tooling coverage because they do not
 use the shared changed-test planner. Fork-origin PRs targeting this repository
-use the standard PR selection and retain changed-owner coverage.
+use the standard PR selection and retain changed-owner coverage. The PR planner
+adds cross-boundary proofs for specific owners, such as prompt-cache requests,
+compaction and reply maintenance, and native subagent registration and Stop.
+Ordinary affected tests and prompt snapshots still run. This selection does not
+change hourly main or release coverage.
 
 Main push plans already omitted named tooling shards; they now also omit the
 maintainer leaves previously retained by fast configs, even for tooling-owner
@@ -1009,6 +1013,18 @@ automation account, and SecOps-owned-path cases before declaring enforcement act
 5. Current plans with guards run `check:coercion-helpers` there once; fast-only plans retain its standalone row. Other platform and runtime lanes fan out independently: `checks-fast-core` (including startup corpus), `checks-fast-contracts-plugins`, `checks-fast-contracts-channels`, `checks-windows`, `macos-node`, `macos-swift`, `ios-build`, `ios-screenshot-capture`, and `android`.
 6. PR jobs and independent check steps keep running after failures, including forks and reruns. `check-plan` materializes its outputs before running required global guards; consumers need those outputs rather than a green guard result. Prepared SDK and candidate-package consumers likewise need the uploaded artifact, rather than every check in the producer job passing. Independent shell checks collect every exit and then fail together. Node projects, static compiler groups, lint, documentation checks, and Docker seed lanes finish their selected inventory. Setup/build/plan failures still prevent consumers of missing data, and contract envelopes stop after failure to avoid admitting another envelope before safe cleanup. Cancellation, watchdogs, and timeouts remain deliberate stops. Failing runs take longer and consume more runner time; selection, names, runner counts, and concurrency stay unchanged. `pr-failure-report` waits for the planned jobs, then uses `ci-known-main-red.mjs` to compare every failed or timed-out job with the same name/shard in the newest completed scheduled `ci.yml` run on main. A matching failed job is **pre-existing**, with matching signatures required wherever the existing Node or static evidence helpers support comparison. Other jobs identify their job-name-only match in the reason; check the failing tests against main before attributing those failures. A main pass or different failure signature is **new**. A missing, canceled, unplanned, or otherwise incomparable main job is **unknown**; unavailable supported evidence never implies a match. Detected build-verifier or lint-mode scope differences are **unknown**; the reason notes when selected scope was not compared. The compact summary links the main run and job and is copied into `openclaw/ci-gate`'s summary and log. JSON output exposes `job`, `conclusion`, `class`, `mainRunId`, `mainJobId`, and `reason` for scripts and agents. Reporting keeps the existing runner routes and fanout budget; it never cancels work.
 7. `openclaw/ci-gate` waits for every selected lane and the failure report. Preflight and security must succeed; downstream jobs may skip only when unselected by the manifest and existing event, runner, and compatibility conditions. Unexpected selected skips, failures, and cancellations retain their existing gate semantics, including the known-main-red allowance below. Classification alone does not make a failed gate pass. Superseded runs keep their existing concurrency behavior.
+
+Ordinary PR behavior jobs follow test ownership independently of the static,
+compiler, and build gates. When a production module has a named test family,
+changed-path Node planning keeps that family and import consumers instead of
+using unrelated neighboring test families. Small directories without a named
+family retain their fallback. An edit limited to existing, unshared Control UI
+unit tests uses the selected-unit shard budget; shared fixtures, browser/source
+changes, and full validation retain their existing coverage. PostgreSQL
+conformance retains database, cron, Gateway lifecycle and shared harness inputs
+without treating every Gateway RPC feature as a database owner. Android PR
+coverage follows Android and its shared assets and contracts, not Apple-only
+Swift sources. Scheduled and release coverage are unchanged.
 
 Bot-authored, same-repository PRs containing only generated native locale data
 and resources retain strict native source and generated-parity verification,
