@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { setImmediate as checkpoint } from "node:timers/promises";
+import * as workerThreads from "node:worker_threads";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   openFixtureReceiptChannel,
@@ -66,6 +67,7 @@ vi.mock("../logging/subsystem.js", async (importOriginal) => {
 
 const {
   makeTempDir,
+  waitForWorkers,
   observeCatalogEntry: observeEntry,
   observeWorkers,
 } = usePreparedCatalogWorkerFixtures({ observeCatalogWork: true });
@@ -161,6 +163,16 @@ afterAll(async () => {
   await receipts.close();
 });
 
+function installCatalogWorkerProbe(source: string) {
+  const probe = path.join(makeTempDir("openclaw-catalog-routes-"), "probe.cjs");
+  fs.writeFileSync(probe, source);
+  vi.stubEnv(
+    "NODE_OPTIONS",
+    [process.env.NODE_OPTIONS, `--require=${JSON.stringify(probe)}`].filter(Boolean).join(" "),
+  );
+  return probe;
+}
+
 function observeCatalogEntry(marker: string, agentDir: string) {
   return observeEntry(receipts, { marker, agentDir });
 }
@@ -172,6 +184,76 @@ describe("Gateway catalog worker pool", () => {
   beforeEach(() => {
     vi.stubEnv("CODEX_HOME", makeTempDir("openclaw-worker-empty-codex-"));
   });
+  it.skipIf(Boolean(process.versions.bun))(
+    "removes live nested worker routes on catalog retirement",
+    async () => {
+      const probe = installCatalogWorkerProbe(`
+      const { getEnvironmentData, setEnvironmentData, threadId, workerData, isInternalThread } = require("node:worker_threads");
+      if (!isInternalThread) {
+        const catalog = getEnvironmentData(__filename);
+        if (catalog !== undefined) {
+          process.on("workerMessage", () => {});
+          require("node:fs").appendFileSync(__filename + "." + catalog, threadId + "\\n");
+        } else if (workerData?.sourceCaptureDirectory) {
+          setEnvironmentData(__filename, threadId);
+        }
+      }
+    `);
+      const observed = observeWorkers();
+      const fixture = await createFleetFixture(observed.subscribe, true, { agentCount: 1 });
+      const [catalog] = await loadFleetCatalogs(fixture);
+      expectGeneration(catalog!);
+      expect(observed.spawned).toHaveLength(1);
+      const [worker] = observed.spawned;
+      const routes = fs
+        .readFileSync(`${probe}.${worker!.threadId}`, "utf8")
+        .trimEnd()
+        .split("\n")
+        .map(Number);
+      expect(routes.length).toBeGreaterThan(0);
+      const deliver = (id: number) => workerThreads.postMessageToThread(id, null, [], 3_000);
+      await Promise.all(routes.map(deliver));
+
+      await retireFleet(fixture);
+      await waitForWorkers({ requireCreated: true });
+      await checkpoint();
+      await Promise.all(
+        routes.map((id) =>
+          expect(deliver(id)).rejects.toMatchObject({ code: "ERR_WORKER_MESSAGING_FAILED" }),
+        ),
+      );
+    },
+  );
+
+  it.skipIf(Boolean(process.versions.bun))(
+    "joins the catalog worker when its retirement reply is lost",
+    async () => {
+      const probe = installCatalogWorkerProbe(`
+      const { workerData, parentPort } = require("node:worker_threads");
+      if (workerData?.sourceCaptureDirectory) {
+        const send = parentPort.postMessage.bind(parentPort);
+        parentPort.postMessage = (message, ...args) => {
+          if (message?.value === "retired") {
+            require("node:fs").writeFileSync(__filename + ".lost", "");
+            return;
+          }
+          return send(message, ...args);
+        };
+      }
+    `);
+      const observed = observeWorkers();
+      const fixture = await createFleetFixture(observed.subscribe, true, { agentCount: 1 });
+      await loadFleetCatalogs(fixture);
+      expect(observed.spawned).toHaveLength(1);
+      const worker = observed.spawned[0]!;
+      await closePreparedModelRuntimeSnapshots();
+      expect(worker.threadId).toBe(-1);
+      expect(fs.existsSync(`${probe}.lost`)).toBe(true);
+      expect(observed.spawned).toEqual([worker]);
+      await expect(renew(fixture.snapshots[0]!)).rejects.toThrow();
+    },
+  );
+
   it("keeps Gateway catalogs available across temporary skill environments", async () => {
     const observed = observeWorkers();
     const fixture = await createFleetFixture(observed.subscribe, true, { agentCount: 2 });

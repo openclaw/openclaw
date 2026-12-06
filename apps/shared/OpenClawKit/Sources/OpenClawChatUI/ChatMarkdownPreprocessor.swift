@@ -134,7 +134,7 @@ enum ChatMarkdownPreprocessor {
         let images: [InlineImage]
     }
 
-    static func preprocess(markdown raw: String) -> Result {
+    static func preprocess(markdown raw: String, extractImages: Bool = true) -> Result {
         let withoutEnvelope = self.stripEnvelope(raw)
         let withoutMessageIdHints = self.stripMessageIdHints(withoutEnvelope)
         let withoutContextBlocks = self.stripInboundContextBlocks(withoutMessageIdHints)
@@ -159,11 +159,8 @@ enum ChatMarkdownPreprocessor {
 
         for occurrence in collector.images.reversed() {
             let range = NSRange(occurrence.range, in: markdown)
-            if let inlineImage = self.inlineImage(
-                label: occurrence.label,
-                source: occurrence.source)
-            {
-                images.append(inlineImage)
+            if let payload = self.inlineImagePayload(occurrence.source) {
+                if extractImages { images.append(self.inlineImage(label: occurrence.label, payload: payload)) }
                 cleaned.replaceCharacters(in: range, with: "")
             } else {
                 cleaned.replaceCharacters(
@@ -175,7 +172,7 @@ enum ChatMarkdownPreprocessor {
         return Result(cleaned: self.normalize(cleaned as String), images: images.reversed())
     }
 
-    private static func inlineImage(label: String, source: String) -> InlineImage? {
+    private static func inlineImagePayload(_ source: String) -> Substring? {
         let trimmed = source.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let comma = trimmed.firstIndex(of: ","),
               trimmed[..<comma].range(
@@ -185,8 +182,11 @@ enum ChatMarkdownPreprocessor {
             return nil
         }
 
-        let b64 = String(trimmed[trimmed.index(after: comma)...])
-        let image = Data(base64Encoded: b64).flatMap(OpenClawPlatformImage.init(data:))
+        return trimmed[trimmed.index(after: comma)...]
+    }
+
+    private static func inlineImage(label: String, payload: Substring) -> InlineImage {
+        let image = Data(base64Encoded: String(payload)).flatMap(OpenClawPlatformImage.init(data:))
         return InlineImage(label: label, image: image)
     }
 

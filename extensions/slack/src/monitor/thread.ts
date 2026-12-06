@@ -125,7 +125,11 @@ export function invalidateSlackThreadStarter(params: SlackThreadStarterKey): voi
 }
 
 export async function resolveSlackThreadStarter(
-  params: SlackThreadStarterKey & { client: SlackWebClient; refresh?: boolean },
+  params: SlackThreadStarterKey & {
+    client: SlackWebClient;
+    refresh?: boolean;
+    signal?: AbortSignal;
+  },
 ): Promise<SlackThreadStarter | null> {
   try {
     const { value } = await threadStarterCache.read(
@@ -151,10 +155,11 @@ export async function resolveSlackThreadStarter(
           files,
         };
       },
-      { allowStale: false, refresh: params.refresh },
+      { allowStale: false, refresh: params.refresh, signal: params.signal },
     );
     return value;
   } catch (err) {
+    params.signal?.throwIfAborted();
     logVerbose(
       `slack thread starter fetch failed channel=${params.channelId} ts=${params.threadTs}: ${formatErrorMessage(err)}`,
     );

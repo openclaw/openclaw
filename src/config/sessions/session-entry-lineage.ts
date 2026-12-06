@@ -1,7 +1,12 @@
 import { isDeepStrictEqual } from "node:util";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import type { TelegramPostingRestriction } from "../../channels/telegram-posting-restrictions.types.js";
-import type { SessionEntry } from "./types.js";
+import type { InternalSessionEntryCore, SessionEntry } from "./types.js";
+
+/** Host-only lineage for the user entry copied when a tool call forks its requester. */
+export type SessionEntryWithForkRequesterInput = InternalSessionEntryCore & {
+  forkRequesterUserEntryId?: string;
+};
 
 /** True when this entry's transcript began as a copy of a parent (actual forkSource ancestry or the legacy/thread-settled marker). */
 export function sessionEntryForkedFromParent(

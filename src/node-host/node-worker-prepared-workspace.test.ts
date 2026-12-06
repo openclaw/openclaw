@@ -6,6 +6,8 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createNodeWorkspaceTransferService } from "../gateway/worker-environments/node-workspace-transfer-service.js";
+import { prepareRepositoryCheckpoint } from "../gateway/worker-environments/prepared-repository-checkpoint.js";
 import * as workspaceManifestWorker from "../gateway/worker-environments/workspace-manifest-worker.js";
 import { captureWorkspaceManifest } from "../gateway/worker-environments/workspace-manifest-worker.js";
 import {
@@ -14,6 +16,7 @@ import {
 } from "../gateway/worker-environments/workspace-manifest.js";
 import { workspaceProcessTestEntrypoints } from "../gateway/worker-environments/workspace-process-runtime.test-support.js";
 import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
+import { flushLogger, setLoggerOverride } from "../logging/logger.js";
 import * as processExec from "../process/exec.js";
 import { stateNativeProcessEntrypoints } from "../state/native-process-runtime.test-support.js";
 import {
@@ -197,6 +200,74 @@ function manifestPath(homeDir: string, manifestRef: string) {
 }
 
 describe("prepared node workspace ownership", () => {
+  it.each(["context", "capture", "staging", "cleanup"] as const)(
+    "registers and binds without artifacts after preparation %s fails",
+    async (phase) => {
+      const f = await fixture(true);
+      const logFile = path.join(f.root, "preparation.log");
+      setLoggerOverride({ level: "warn", consoleLevel: "silent", file: logFile });
+      const transfer = createNodeWorkspaceTransferService({
+        temporaryRoot: path.join(f.root, "transfers"),
+        getOwner: () => ({
+          credential: undefined,
+          environment: {
+            ownerEpoch: 2,
+            provisionOperationId: "preparation",
+            attachedSessionIds: [],
+            destroyRequestedAtMs: null,
+            state: "provisioning",
+          },
+        }),
+      });
+      if (phase === "context") {
+        vi.spyOn(transfer, "prepareRepository").mockRejectedValueOnce(
+          new Error("context unavailable"),
+        );
+      }
+      if (phase === "staging") {
+        vi.spyOn(transfer, "takeUpload").mockImplementationOnce(() => {
+          throw new Error("staging unavailable");
+        });
+      }
+      if (phase === "cleanup") {
+        const close = transfer.close;
+        vi.spyOn(transfer, "close").mockImplementationOnce(async (environmentId) => {
+          await close(environmentId);
+          throw new Error("cleanup unavailable");
+        });
+      }
+      try {
+        const checkpoint = await prepareRepositoryCheckpoint({
+          environmentId: binding.environmentId,
+          ownerEpoch: binding.ownerEpoch,
+          provisionOperationId: "preparation",
+          baseCommit: f.baseCommit,
+          sourceManifestRef: f.registration.sourceManifestRef,
+          preparedManifestRef: f.registration.preparedManifestRef,
+          transfer,
+          assertCurrent: () => {},
+          capture: (tokens) =>
+            f.runtime.prepare({
+              ...f.registration,
+              ...(phase === "capture" && tokens ? { initialCheckpointCapture: tokens } : {}),
+            }),
+        });
+        expect(checkpoint).toBeUndefined();
+        expect(
+          await new NodeWorkerPreparedWorkspaceStore({ env: f.env }).find(binding.environmentId),
+        ).toMatchObject({ state: "available" });
+        expect(await f.runtime.prepare(binding)).toMatchObject({ verifiedInitialState: true });
+        await flushLogger();
+        expect(await fsp.readFile(logFile, "utf8")).toContain(
+          "continuing without preparation artifacts",
+        );
+      } finally {
+        await transfer.closeAll();
+        await flushLogger();
+        setLoggerOverride(null);
+      }
+    },
+  );
   it("reuses checkpoint hashes across registration and bind processes, falling back for missing or corrupt memos", async () => {
     const workspaceUrl = resolveRuntimeWorkerUrl(workspaceProcessTestEntrypoints.nodeWorkspace);
     const stateUrl = resolveRuntimeWorkerUrl(stateNativeProcessEntrypoints.stateDatabase);
@@ -278,13 +349,15 @@ describe("prepared node workspace ownership", () => {
     ).toBe("available");
     await fsp.writeFile(path.join(f.workspaceDir, "source.txt"), "setup changed source\n");
     const bound = await f.runtime.prepare(binding);
+    expect(bound).toMatchObject({ verifiedInitialState: true });
     expect(bound).toMatchObject({
       sourceManifestRef: f.registration.sourceManifestRef,
       preparedManifestRef: f.registration.preparedManifestRef,
     });
     await fsp.writeFile(path.join(f.workspaceDir, "source.txt"), "session changes\n");
     const restarted = new NodeWorkerWorkspaceRuntime(f.options);
-    await expect(restarted.prepare(binding)).resolves.toEqual(bound);
+    const { verifiedInitialState: _verified, ...replayed } = bound;
+    await expect(restarted.prepare(binding)).resolves.toEqual(replayed);
     expect(await fsp.readFile(path.join(f.workspaceDir, "source.txt"), "utf8")).toBe(
       "session changes\n",
     );
@@ -525,7 +598,7 @@ describe("prepared node workspace ownership", () => {
       "does not match",
     );
     await expect(f.runtime.acquireManagedWorkspaceAsync(f.request)).rejects.toThrow("does not own");
-    const bound = await f.runtime.prepare(binding);
+    const { verifiedInitialState: _verified, ...bound } = await f.runtime.prepare(binding);
     await expect(f.runtime.prepare(binding)).resolves.toEqual(bound);
     const restarted = new NodeWorkerWorkspaceRuntime(f.options);
     expect(

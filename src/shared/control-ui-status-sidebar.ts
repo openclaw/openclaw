@@ -46,6 +46,8 @@ export const controlUiStatusSidebarStyles = `
   --status-sidebar-rail: light-dark(#f0f0f0, #15171c);
   --status-sidebar-ink: light-dark(#353535, #bcbcc0);
   --status-sidebar-muted: light-dark(#5e5e5e, #8e8e97);
+  --status-sidebar-rail-ink: light-dark(rgb(53 53 53 / 0.6), rgb(188 188 192 / 0.484));
+  --status-sidebar-divider: light-dark(#ededed, #1d1f24);
   display: flex;
   min-width: 0;
   min-height: 0;
@@ -61,7 +63,7 @@ export const controlUiStatusSidebarStyles = `
   align-items: center;
   gap: 8px;
   padding: 8px 4px;
-  color: light-dark(rgb(53 53 53 / 0.6), rgb(188 188 192 / 0.484));
+  color: var(--status-sidebar-rail-ink);
 }
 .status-sidebar__slot {
   display: grid;
@@ -97,7 +99,7 @@ export const controlUiStatusSidebarStyles = `
   flex: 1;
   min-width: 0;
   padding: 12px 8px;
-  border-inline-end: 1px solid light-dark(#ededed, #1d1f24);
+  border-inline-end: 1px solid var(--status-sidebar-divider);
   border-start-start-radius: calc(18px * var(--openclaw-corner-radius-scale, 1));
   border-end-start-radius: calc(18px * var(--openclaw-corner-radius-scale, 1));
   corner-shape: superellipse(1.5);

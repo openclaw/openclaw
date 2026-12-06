@@ -63,7 +63,7 @@ type TelegramPollingSessionOpts = {
   accountId: string;
   ownerAgentId?: string;
   runtime: Parameters<typeof createTelegramBot>[0]["runtime"];
-  buildContext?: Parameters<typeof createTelegramBot>[0]["buildContext"];
+  buildContext: Parameters<typeof createTelegramBot>[0]["buildContext"];
   dispatchReplyFromConfig?: Parameters<typeof createTelegramBot>[0]["dispatchReplyFromConfig"];
   proxyFetch: Parameters<typeof createTelegramBot>[0]["proxyFetch"];
   botInfo?: Parameters<typeof createTelegramBot>[0]["botInfo"];
@@ -148,7 +148,7 @@ export class TelegramPollingSession {
     } finally {
       // Release the transport's dispatchers on session shutdown. Without
       // this, the undici keep-alive sockets survive beyond the session and
-      // leak to api.telegram.org; see openclaw#68128.
+      // leak to api.telegram.org.
       await this.#transportState.dispose();
       this.#status.noteStop();
     }
@@ -521,7 +521,7 @@ export class TelegramPollingSession {
         abortMedia();
         // The worker only issues getUpdates, so a 409 is always a duplicate
         // poller (or stale webhook) conflict. Re-clear the webhook, rotate
-        // the transport (#69787), and
+        // the transport, and
         // restart with backoff instead of crashing the whole account.
         const isConflict = pollState.errorCode === 409;
         if (isConflict) {

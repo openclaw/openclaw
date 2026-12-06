@@ -96,6 +96,8 @@ type RecoveryCompactionRequest = {
   attempt: number;
   maxAttempts: number;
   currentTokenCount?: number;
+  /** Prepare as `/compact` does with its minimum tail, so a rejected earlier row is summarized. */
+  manualPreparation?: true;
 };
 
 /** The host owns recovery progress even when the engine produces no hook notices. */
@@ -122,7 +124,13 @@ export async function compactEmbeddedRunForRecovery(
   };
   let end: Parameters<typeof emitProgress>[1] = { completed: false };
   emitProgress("start");
+  let releaseParentWindow: (() => void) | undefined;
   try {
+    if (recovery.trigger === "timeout_recovery") {
+      releaseParentWindow = input.runParams.onRecoveryCompactionWindow?.(
+        resolveCompactionTimeoutMs(input.runParams.config),
+      );
+    }
     if (recovery.trigger === "overflow") {
       // The detached flush needs its own capacity ticket, while this source keeps custody.
       let outcome: string;
@@ -157,6 +165,7 @@ export async function compactEmbeddedRunForRecovery(
     }
     return result;
   } finally {
+    releaseParentWindow?.();
     emitProgress("end", end);
   }
 }
@@ -271,7 +280,10 @@ async function executeRecoveryCompaction(
                 requestBudget: input.state.compactionRequestBudget,
                 requestFromEntryId,
                 pendingRequestState:
-                  recovery.trigger === "timeout_recovery" ? undefined : "unresolved",
+                  recovery.trigger === "timeout_recovery" || recovery.manualPreparation
+                    ? undefined
+                    : "unresolved",
+                ...(recovery.manualPreparation ? { manualPreparation: true } : {}),
                 memoryTranscript: owner.sessionManager
                   ? {
                       sessionManager: owner.sessionManager,

@@ -3,7 +3,11 @@ import type {
   ResponseCreateParamsStreaming,
   ResponseStreamEvent,
 } from "openai/resources/responses/responses.js";
-import { codeModeToolSurfaceObserver, type BaseOpenAIStreamOptions } from "../provider-options.js";
+import {
+  codeModeToolSurfaceObserver,
+  providerToolResultObserver,
+  type BaseOpenAIStreamOptions,
+} from "../provider-options.js";
 import { prepareModelRequestBody } from "../transports/model-request-body.js";
 import {
   buildOpenAIResponsesReasoningReplayMetadata,
@@ -15,6 +19,7 @@ import {
   type OpenAIResponsesRequestParams,
 } from "../transports/openai-responses-contracts.js";
 import { ResponsesStreamFailure } from "../transports/openai-responses-debug.js";
+import { normalizeOpenAIServiceTier } from "../transports/openai-responses-payload-policy.js";
 import {
   createResponsesStreamWithRecovery,
   createResponsesItemConflictRecovery,
@@ -234,6 +239,7 @@ export async function runResponsesStreamLifecycle<TApi extends Api>(params: {
     let started = false;
     let admittedRequest: OpenAIResponsesRequestParams | undefined;
     let requestedTier: unknown;
+    let responseHeaders: Headers | undefined;
     const requestOptions: ResponsesRequestOptions = {
       signal: firstEvent.signal,
       ...(options?.timeoutMs !== undefined ? { timeout: options.timeoutMs } : {}),
@@ -252,6 +258,7 @@ export async function runResponsesStreamLifecycle<TApi extends Api>(params: {
       canRetryStream: () => output.content.length === 0,
       onServiceTierRejected: (tier) => responsesServiceTierObserver.reject(options, tier),
       async wrapStream({ stream: openaiStream, response, attempt }) {
+        responseHeaders = response.headers;
         requestedTier = attempt.request.service_tier;
         admittedRequest = attempt.kind === "initial" ? attempt.request : undefined;
         await prepareProviderResponseStream({
@@ -285,12 +292,11 @@ export async function runResponsesStreamLifecycle<TApi extends Api>(params: {
         : undefined;
     await processResponsesStream(hookedOpenAIStream, output, stream, model, {
       ...processStreamOptions,
+      getResponseHeaders: () => responseHeaders,
+      onProviderToolResult: providerToolResultObserver.get(options),
       promptCacheTtl: requestParams.prompt_cache_options?.ttl,
-      resolveServiceTier: (responseTier, originalTier) =>
-        responseTier ??
-        (requestedTier === "priority" || requestedTier === "default"
-          ? requestedTier
-          : originalTier),
+      resolveServiceTier: (responseTier) =>
+        responseTier ?? normalizeOpenAIServiceTier(requestedTier),
       onServiceTier: (responseTier, response) =>
         responsesServiceTierObserver.observe(options, requestedTier, responseTier, response),
       canRetryIdentityConflict: () => hasOnlyResponsesFunctionTools(admittedRequest),

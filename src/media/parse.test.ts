@@ -956,6 +956,16 @@ describe("explicit Markdown file attachments", () => {
     expect(splitMediaFromOutput(text).mediaUrls).toBeUndefined();
   });
 
+  it("removes emphasis belonging only to a linked attachment", () => {
+    const url = "file:///workspace/report.zip";
+    const parsed = splitMediaFromOutput(`See **[Download ZIP](${url})** for the **full report**.`);
+    expect(parsed.segments).toEqual([
+      { type: "text", text: "See" },
+      { type: "media", url },
+      { type: "text", text: "for the **full report**." },
+    ]);
+  });
+
   it("does not extract links while selecting tool-owned images", () => {
     const text = "[ZIP](file:///workspace/output/final.zip)";
     expect(splitMediaFromOutput(text, { extractMediaDirectives: false })).toEqual({ text });

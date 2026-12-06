@@ -1,7 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { emitAgentEvent } from "../infra/agent-events.js";
 import type { ExecAllowlistAnalysis } from "../infra/exec-approvals-allowlist.js";
-import type { ExecAutoReviewDecision } from "../infra/exec-auto-review.js";
 import { tail } from "./bash-process-registry.js";
 import { formatExecApprovalContinuationSourceOutput } from "./bash-tools.exec-approval-output.js";
 import type {
@@ -195,27 +194,17 @@ export async function resolveGatewayExecApprovalFollowupText(params: {
 
 export function publishGatewayGuardianReview(
   params: ProcessGatewayAllowlistParams,
-  status: ExecToolApprovalReview["status"],
-  decision?: ExecAutoReviewDecision,
+  review: ExecToolApprovalReview | undefined,
 ): void {
-  if (!params.toolCallId) {
+  if (!review || !params.runId) {
     return;
   }
   const approvalReviewOutcome =
-    status === "in_progress" ? "reviewing" : status === "approved" ? "approved" : "denied";
-  const review: ExecToolApprovalReview = {
-    id: `guardian:${params.toolCallId}`,
-    label: "Guardian",
-    status,
-    ...(decision ? { riskLevel: decision.risk, rationale: decision.rationale } : {}),
-  };
-  // Preserve terminal evidence before synchronous listeners can change reviewed operands.
-  if (status !== "in_progress") {
-    params.onApprovalReview?.(review);
-  }
-  if (!params.runId) {
-    return;
-  }
+    review.status === "in_progress"
+      ? "reviewing"
+      : review.status === "approved"
+        ? "approved"
+        : "denied";
   emitAgentEvent({
     runId: params.runId,
     sessionKey: params.sessionKey,
@@ -227,7 +216,7 @@ export function publishGatewayGuardianReview(
       toolCallId: params.toolCallId,
       hideFromChannelProgress: true,
       approvalReviewOutcome,
-      review,
+      review: { ...review },
     },
   });
 }

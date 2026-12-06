@@ -267,7 +267,7 @@ it.for([
           "preparing successor abort controller",
         );
         entry.adapter.abortStopReason = "rpc";
-        expect(requestRpcSourceCancellation(entry)).toBe(true);
+        expect(requestRpcSourceCancellation(entry, undefined)).toBe(true);
       }
       release.resolve();
       const result = await sending;

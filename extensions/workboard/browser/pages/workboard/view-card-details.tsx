@@ -30,6 +30,7 @@ import {
   formatEventLabel,
   formatLifecycle,
   formatPriorityLabel,
+  workboardSessionName,
   workboardErrorMessage,
   workboardMutationContext,
   workboardViewState,
@@ -55,18 +56,18 @@ const workboardCardDetailTitleId = "workboard-card-detail-title";
 const detailEditors = new WeakMap<WorkboardUiState, Set<WorkboardInlineText>>();
 const inlineDiscardOpen = new WeakMap<WorkboardUiState, () => void>();
 
-export function openCardDetails(state: WorkboardUiState, card: WorkboardCard) {
+export function setCardDetails(state: WorkboardUiState, cardId: string | null) {
   inlineDiscardOpen.delete(state);
-  state.detailCardId = card.id;
+  state.detailCardId = cardId;
   state.detailTab = "overview";
-  state.detailCommentBody = state.detailCommentDrafts.get(card.id) ?? "";
+  state.detailCommentBody = (cardId && state.detailCommentDrafts.get(cardId)) ?? "";
 }
 
-function closeCardDetails(state: WorkboardUiState) {
-  inlineDiscardOpen.delete(state);
-  state.detailCardId = null;
-  state.detailTab = "overview";
-  state.detailCommentBody = "";
+export function selectCardDetails(props: WorkboardProps, cardId: string | null) {
+  const state = getWorkboardState(props.host);
+  setCardDetails(state, cardId);
+  props.onNavigate?.(state.boardFilter, cardId ?? "");
+  props.onRequestUpdate?.();
 }
 
 export function getVisibleDetailCard(state: WorkboardUiState): WorkboardCard | null {
@@ -140,11 +141,7 @@ function CardDetailsContent(props: WorkboardProps & { card: WorkboardCard }) {
     transition();
     return true;
   };
-  const dismissDetails = () =>
-    requestTransition(() => {
-      closeCardDetails(state());
-      props.onRequestUpdate?.();
-    });
+  const dismissDetails = () => requestTransition(() => selectCardDetails(props, null));
   const navigateAutomation = (event: MouseEvent) => {
     if (
       event.defaultPrevented ||
@@ -221,7 +218,7 @@ function CardDetailsContent(props: WorkboardProps & { card: WorkboardCard }) {
         returnFocusTarget: initialReturnFocusTarget,
         className: "drawer drawer--floating",
         label: card().title,
-        description: lifecycle().session?.displayName ?? formatted().detail,
+        description: workboardSessionName(lifecycle().session) ?? formatted().detail,
         style:
           "--openclaw-modal-width: 620px; --openclaw-modal-backdrop-filter: none; --openclaw-modal-backdrop-color: rgba(0, 0, 0, 0.24);",
         onCancel: dismissDetails,

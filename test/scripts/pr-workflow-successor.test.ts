@@ -125,60 +125,239 @@ const ordinaryFixture = reuseBaselineFixture(createFixture);
 const baselineFixture = reuseBaselineFixture((root) => createFixture(root, true));
 const fixture = (baseline = false) => (baseline ? baselineFixture : ordinaryFixture)();
 
+function advanceSuccessorMain(
+  f: Pick<ReturnType<typeof createFixture>, "env" | "repo" | "root" | "current">,
+  advanced: string,
+  phase: "initial" | "tracking" | "handoff" | "qualification",
+) {
+  const realGit = spawnSync("sh", ["-c", "command -v git"], {
+    env: f.env,
+    encoding: "utf8",
+  }).stdout.trim();
+  const handoff = join(f.root, "handoff-reached");
+  const fetched = join(f.root, "qualification-fetched");
+  // Change external Git state before selection, at the descriptor reader or private fetch;
+  // selection, supervision, fetching and locked admission remain native.
+  if (phase === "initial") {
+    for (const ref of ["refs/remotes/origin/main", "refs/heads/main"]) {
+      const result = spawnSync(realGit, ["-C", f.repo, "update-ref", ref, advanced, f.current], {
+        env: f.env,
+        encoding: "utf8",
+      });
+      expectExit(result, 0);
+    }
+  } else if (phase !== "qualification") {
+    writeFileSync(
+      join(f.root, "bin/node"),
+      `#!/bin/sh
+set -e
+case " $* " in
+  *' workflow-context-read '*)
+    if [ ! -f '${handoff}' ]; then
+      '${realGit}' -C '${f.repo}' update-ref refs/remotes/origin/main '${advanced}' '${f.current}'
+      ${phase === "handoff" ? `'${realGit}' -C '${f.repo}' update-ref refs/heads/main '${advanced}' '${f.current}'` : ":"}
+      printf reached > '${handoff}'
+    fi ;;
+esac
+exec '${process.execPath}' "$@"
+`,
+      { mode: 0o700 },
+    );
+  }
+  const proxy = join(f.root, "qualification-git");
+  writeFileSync(
+    proxy,
+    `#!/usr/bin/env node
+const fs = require('node:fs'), cp = require('node:child_process');
+const args = process.argv.slice(2);
+const target = args.find(arg => arg.includes(':refs/openclaw/pr-workflow-qualification/42/'));
+if (args.includes('fetch') && target && !fs.existsSync(${JSON.stringify(fetched)})) {
+  ${phase === "qualification" ? `cp.execFileSync(${JSON.stringify(realGit)}, ['-C', ${JSON.stringify(f.repo)}, 'update-ref', 'refs/heads/main', ${JSON.stringify(advanced)}, ${JSON.stringify(f.current)}]);` : ""}
+}
+const result = cp.spawnSync(${JSON.stringify(realGit)}, args, {stdio: 'inherit'});
+if (result.error) throw result.error;
+if (result.status === 0 && target) {
+  fs.writeFileSync(${JSON.stringify(fetched)}, cp.execFileSync(${JSON.stringify(realGit)}, ['-C', ${JSON.stringify(f.repo)}, 'rev-parse', target.split(':')[1]]));
+}
+if (result.signal) process.kill(process.pid, result.signal);
+else process.exit(result.status ?? 1);
+`,
+    { mode: 0o700 },
+  );
+  return { handoff, fetched, extra: { OPENCLAW_PR_GIT: proxy } };
+}
+
 describePosix("workflow successor selection handoff", () => {
-  it.each([false, true])(
-    "requalifies the captured request after tracking advances, fresh main advances=%s",
-    (advanceMain) => {
+  it.each(["initial", "tracking", "handoff", "qualification"] as const)(
+    "retains the selected workflow when unrelated main advances during %s",
+    (phase) => {
       const f = fixture();
+      if (phase === "initial" || phase === "qualification") {
+        const unrelated = "unrelated-main.txt";
+        const inventory = f.git(
+          f.repo,
+          "show",
+          `${f.current}:scripts/pr-lib/wrapper-components.txt`,
+        );
+        expect(inventory.split("\n")).not.toContain(unrelated);
+        writeFileSync(join(f.repo, unrelated), "Unrelated main content\n");
+        f.git(f.repo, "add", unrelated);
+      }
+      const advancedTree = f.git(f.repo, "write-tree");
+      if (phase === "initial" || phase === "qualification") {
+        expect(advancedTree).not.toBe(f.git(f.repo, "rev-parse", `${f.current}^{tree}`));
+      }
       const advanced = f.git(
         f.repo,
         "commit-tree",
         "-S",
-        `${f.current}^{tree}`,
+        advancedTree,
         "-p",
         f.current,
         "-m",
         "Unrelated main advance",
       );
-      const realGit = spawnSync("sh", ["-c", "command -v git"], {
-        env: f.env,
-        encoding: "utf8",
-      }).stdout.trim();
-      const reached = join(f.root, "handoff-reached");
-      // Change only the fixture's external Git state at the real descriptor
-      // reader. The supervisor, held descriptor and locked admission stay real.
-      writeFileSync(
-        join(f.root, "bin/node"),
-        `#!/bin/sh
-case " $* " in
-  *' workflow-context-read '*)
-    if [ ! -f '${reached}' ]; then
-      '${realGit}' -C '${f.repo}' update-ref refs/remotes/origin/main '${advanced}' '${f.current}' || exit
-      ${advanceMain ? `'${realGit}' -C '${f.repo}' update-ref refs/heads/main '${advanced}' '${f.current}' || exit` : ":"}
-      printf reached > '${reached}'
-    fi ;;
-esac
-exec '${process.execPath}' "$@"
-`,
-        { mode: 0o700 },
-      );
-      const result = f.transition();
-      expect(readFileSync(reached, "utf8")).toBe("reached");
-      if (advanceMain) {
-        expectExit(result, 1);
-        expect(result.stdout + result.stderr).toContain("Workflow successor identity changed");
-        expect(f.git(f.repo, "rev-parse", bindingRef)).toBe(f.binding);
-        expect(f.readLocal("gates.env").equals(f.originalGate)).toBe(true);
-      } else {
-        expectExit(result, 0);
-        expect(JSON.parse(f.git(f.repo, "show", `${bindingRef}:binding.json`))).toMatchObject({
-          predecessor: f.binding,
-          source: f.current,
-        });
+      f.git(f.repo, "reset", "--hard", f.current);
+      const { handoff, fetched, extra } = advanceSuccessorMain(f, advanced, phase);
+      const previousArchives = new Set(readdirSync(join(f.worktree, ".local")));
+      const result = f.transition(extra);
+      if (phase === "tracking" || phase === "handoff") {
+        expect(readFileSync(handoff, "utf8")).toBe("reached");
       }
+      expectExit(result, 0);
+      expect(readFileSync(fetched, "utf8").trim()).toBe(
+        phase === "tracking" ? f.current : advanced,
+      );
+      expect(JSON.parse(f.git(f.repo, "show", `${bindingRef}:binding.json`))).toMatchObject({
+        predecessor: f.binding,
+        source: f.current,
+        continuation: { head: f.head, tree: f.tree, hostedHead: f.hosted, review: f.review },
+      });
+      f.expectAbsent("gates.env");
+      const archives = readdirSync(join(f.worktree, ".local")).filter(
+        (name) => name.startsWith("prep-evidence.") && !previousArchives.has(name),
+      );
+      expect(archives).toHaveLength(1);
+      expect(readFileSync(f.local(`${archives[0]}/gates.env`))).toEqual(f.originalGate);
       f.unchanged();
     },
   );
+
+  it.each(
+    (["initial", "qualification"] as const).flatMap((phase) =>
+      [
+        "content",
+        "mode",
+        "inventory addition",
+        "inventory removal",
+        "missing inventory",
+        "nonancestor",
+      ].map((fault) => ({ phase, fault })),
+    ),
+  )("refuses $fault during $phase without retiring qualification", ({ phase, fault }) => {
+    const f = fixture();
+    // An eager component outside pr-lib catches incomplete closure comparisons.
+    const component = "scripts/lib/record-shared.mjs";
+    const inventory = "scripts/pr-lib/wrapper-components.txt";
+    if (fault === "content") {
+      writeFileSync(join(f.repo, component), readFileSync(join(f.repo, component), "utf8") + "\n");
+    } else if (fault === "inventory addition") {
+      writeFileSync(join(f.repo, "docs/new-component.md"), "new wrapper input\n");
+      writeFileSync(
+        join(f.repo, inventory),
+        readFileSync(join(f.repo, inventory), "utf8") + "docs/new-component.md\n",
+      );
+    } else if (fault === "inventory removal") {
+      const before = readFileSync(join(f.repo, inventory), "utf8");
+      expect(before.split("\n")).toContain(component);
+      writeFileSync(
+        join(f.repo, inventory),
+        before
+          .split("\n")
+          .filter((path) => path !== component)
+          .join("\n"),
+      );
+    } else if (fault === "missing inventory") {
+      f.git(f.repo, "rm", inventory);
+    }
+    f.git(f.repo, "add", "--all");
+    if (fault === "mode") {
+      f.git(f.repo, "update-index", "--chmod=+x", component);
+    }
+    const advanced = f.git(
+      f.repo,
+      "commit-tree",
+      "-S",
+      f.git(f.repo, "write-tree"),
+      "-p",
+      fault === "nonancestor" ? f.source : f.current,
+      "-m",
+      "Changed qualification source",
+    );
+    f.git(f.repo, "reset", "--hard", f.current);
+    const previousArchives = readdirSync(join(f.worktree, ".local")).filter((name) =>
+      name.startsWith("prep-evidence."),
+    );
+    const { fetched, extra } = advanceSuccessorMain(f, advanced, phase);
+    const result = f.transition(extra);
+    if (phase === "qualification") {
+      expect(readFileSync(fetched, "utf8").trim()).toBe(advanced);
+    } else {
+      expect(existsSync(fetched)).toBe(false);
+    }
+    expectExit(result, 1);
+    expect(result.stdout + result.stderr).toContain(
+      fault === "nonancestor" || (phase === "initial" && fault === "missing inventory")
+        ? "Git read failed"
+        : phase === "initial" || fault === "mode"
+          ? "Workflow successor differs from authenticated current main"
+          : "Current main workflow changed",
+    );
+    expect(f.git(f.repo, "rev-parse", bindingRef)).toBe(f.binding);
+    expect(f.readLocal("gates.env")).toEqual(f.originalGate);
+    expect(
+      readdirSync(join(f.worktree, ".local")).filter((name) => name.startsWith("prep-evidence.")),
+    ).toEqual(previousArchives);
+    f.unchanged();
+  });
+
+  it("refuses a selected workflow that does not descend from the bound source", () => {
+    const f = fixture();
+    const tree = f.git(f.repo, "rev-parse", `${f.current}^{tree}`);
+    const selected = f.git(f.repo, "commit-tree", "-S", tree, "-m", "Unrelated workflow root");
+    const advanced = f.git(
+      f.repo,
+      "commit-tree",
+      "-S",
+      tree,
+      "-p",
+      f.current,
+      "-p",
+      selected,
+      "-m",
+      "Main includes both workflow histories",
+    );
+    f.git(f.repo, "merge-base", "--is-ancestor", f.source, advanced);
+    f.git(f.repo, "merge-base", "--is-ancestor", selected, advanced);
+    const previousArchives = readdirSync(join(f.worktree, ".local")).filter((name) =>
+      name.startsWith("prep-evidence."),
+    );
+    const { fetched, extra } = advanceSuccessorMain(f, advanced, "initial");
+    const result = f.run(
+      "prepare-workflow-successor",
+      f.args({ "--to-workflow": selected }),
+      extra,
+    );
+    expectExit(result, 1);
+    expect(result.stdout + result.stderr).toContain("Git read failed");
+    expect(existsSync(fetched)).toBe(false);
+    expect(f.git(f.repo, "rev-parse", bindingRef)).toBe(f.binding);
+    expect(f.readLocal("gates.env")).toEqual(f.originalGate);
+    expect(
+      readdirSync(join(f.worktree, ".local")).filter((name) => name.startsWith("prep-evidence.")),
+    ).toEqual(previousArchives);
+    f.unchanged();
+  });
 });
 
 function expectExit(result: ReturnType<typeof spawnSync>, status: number) {
@@ -1139,6 +1318,61 @@ describePosix("maintainer acceptance of pending proof", () => {
 });
 
 describePosix("pending-proof correction publication", () => {
+  it("retains the reviewed proof workflow when main advanced before invocation", () => {
+    const f = proofFixture(true);
+    f.review.tests.result = "fail";
+    f.review.tests.ran = ["Package behavior fixture failed before its first request."];
+    f.review.tests.gaps = ["Exact package proof remains unavailable; the failure is unattributed."];
+    f.writeReview();
+    const before = f.snapshot([
+      "review.json",
+      "correction-review.json",
+      "correction-incoming-review.json",
+    ]);
+    f.expectAbsent("gates.env");
+    const previousArchives = new Set(readdirSync(join(f.worktree, ".local")));
+    const advanced = f.advanceMain("Unrelated main advance");
+    expect(f.git(f.repo, "rev-parse", `${advanced}^{tree}`)).not.toBe(
+      f.git(f.repo, "rev-parse", `${f.current}^{tree}`),
+    );
+    f.git(f.repo, "reset", "--hard", f.current);
+    const { fetched, extra } = advanceSuccessorMain(f, advanced, "initial");
+    const result = f.run("prepare-workflow-successor", [...f.args(), "--for-proof"], extra);
+    expectExit(result, 0);
+    expect(readFileSync(fetched, "utf8").trim()).toBe(advanced);
+    expect(JSON.parse(f.git(f.repo, "show", `${bindingRef}:binding.json`))).toMatchObject({
+      predecessor: f.binding,
+      source: f.current,
+      continuation: {
+        head: f.head,
+        tree: f.tree,
+        hostedHead: f.hosted,
+        review: f.reviewOid(),
+      },
+    });
+    f.expectSnapshot(before);
+    expect(JSON.parse(f.readLocal("correction-review.json").toString())).toMatchObject({
+      recommendation: "NEEDS WORK",
+      tests: {
+        result: "fail",
+        ran: ["Package behavior fixture failed before its first request."],
+        gaps: ["Exact package proof remains unavailable; the failure is unattributed."],
+      },
+      correction: { resolvedFindings: [{ id: "I1", resolution: "" }] },
+    });
+    expect(f.prepGit("rev-parse", "HEAD")).toBe(f.head);
+    expect(f.prepGit("rev-parse", "HEAD^{tree}")).toBe(f.tree);
+    expect(f.prepGit("status", "--porcelain", "--untracked-files=no")).toBe("");
+    f.expectAbsent("gates.env", "prepare-push-result.env", "pending-proof-acceptance.json");
+    const archives = readdirSync(join(f.worktree, ".local")).filter(
+      (name) => name.startsWith("prep-evidence.") && !previousArchives.has(name),
+    );
+    expect(archives).toHaveLength(1);
+    expect(readFileSync(f.local(`${archives[0]}/correction-review.json`))).toEqual(
+      before["correction-review.json"],
+    );
+  });
+
   it("permits a resolved historical BLOCKER while preserving the current proof finding", () => {
     const f = proofFixture(false, false, true);
     const before = f.snapshot([

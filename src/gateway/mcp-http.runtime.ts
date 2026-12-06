@@ -4,6 +4,11 @@ import {
   type AdmittedRunContext,
 } from "../agents/admitted-run-context.js";
 import { resolveSessionAgentIds } from "../agents/agent-scope.js";
+import {
+  gateAgentToolExecution,
+  isAgentToolExecutionAvailable,
+  markAgentToolExecutionUnavailable,
+} from "../agents/agent-tool-availability.js";
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
 import { hasMixedCliInput } from "../agents/cli-runner/input-attribution.js";
 import {
@@ -18,6 +23,7 @@ import {
   isCoreCodingSurfaceToolName,
   listCoreToolFactoryDescriptors,
 } from "../agents/tool-catalog.js";
+import { readToolExecutionRefusal } from "../agents/tool-effect-receipt.js";
 import { normalizeToolPolicyName, toolPolicyRestrictsTools } from "../agents/tool-policy.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import { getInProcessGatewayToolContext } from "../agents/tools/in-process-gateway.js";
@@ -236,7 +242,7 @@ async function resolvePairedComputerNodeScope(
   const policyResolved = await resolveMcpLoopbackTools(params, mode);
   params.assertCurrent();
   const computerAllowed = policyResolved.tools.some(
-    (tool) => readMcpLoopbackToolName(tool) === "computer",
+    (tool) => readMcpLoopbackToolName(tool) === "computer" && isAgentToolExecutionAvailable(tool),
   );
   const pairedComputerUseAvailability = await loadPairedComputerUseAvailabilityForSurface({
     computerAllowed,
@@ -370,12 +376,36 @@ async function constructMcpLoopbackTools(
   const scoped = await resolveGatewayScopedTools(scopeOptions, params.assertCurrent);
   params.assertCurrent();
   const permissionTools = scoped.permissionTools ?? scoped.tools;
-  const tools =
+  const allowedTools = new Set(
     mode === "exact"
       ? applyGrantToolsAllow(permissionTools, toolsAllow)
-      : applyPolicyToolsAllow(permissionTools, toolsAllow);
+      : applyPolicyToolsAllow(permissionTools, toolsAllow),
+  );
+  // A session's loopback lists one tool set; its grant refuses what it omits at call time.
+  // A sessionless grant, or a grant that allows nothing, keeps removing tools.
+  const tools =
+    params.admittedRunContext && toolsAllow?.length
+      ? permissionTools.map((tool) =>
+          // An unavailable tool can still run part of its work (a scoped read split), so only
+          // an inert refusal keeps its own message; anything else outside the grant is refused.
+          allowedTools.has(tool) || readToolExecutionRefusal(tool.execute)?.pureGate === true
+            ? tool
+            : // A grant refusal is a run-policy denial: authority readers must not count it.
+              markAgentToolExecutionUnavailable(
+                gateAgentToolExecution(
+                  tool,
+                  `${tool.name} is outside the tools this run's grant allows. Do not retry ${tool.name}.`,
+                ),
+                true,
+              ),
+        )
+      : [...allowedTools];
   const toolSchema = buildMcpToolSchema(tools);
-  scoped.captureFinalCronCreatorTools?.(new Set(toolSchema.map((tool) => tool.name)));
+  // Automation authority carries only what this grant allows, not every listed definition.
+  const grantedNames = new Set([...allowedTools].map((tool) => tool.name));
+  scoped.captureFinalCronCreatorTools?.(
+    new Set(toolSchema.map((tool) => tool.name).filter((name) => grantedNames.has(name))),
+  );
   const presentedNames = new Set(scoped.tools.map((tool) => tool.name));
   return {
     agentId: scoped.agentId,

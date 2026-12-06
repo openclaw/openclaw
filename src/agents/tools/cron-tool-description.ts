@@ -6,29 +6,20 @@ export function buildCronToolDescription(params: {
   selfRemoveOnly?: boolean;
   activeRun?: boolean;
   nextCheckEnabled?: boolean;
-  managementOnly?: boolean;
   allowCommandJobs?: boolean;
   /** A Gateway or owner-agent default destination routes announce jobs that name no route. */
   defaultDestinationConfigured?: boolean;
 }): string {
   if (params.selfRemoveOnly) {
-    return params.managementOnly
-      ? "Inspect or remove only the current automation. Actions: list [includeDisabled] (enabled only by default), get jobId (saved state), remove jobId. Use the current job ID; other jobs and management actions are unavailable."
-      : buildCronSelfDescription({
-          activeRun: params.activeRun === true,
-          nextCheckEnabled: params.nextCheckEnabled === true,
-        });
+    return buildCronSelfDescription({
+      activeRun: params.activeRun === true,
+      nextCheckEnabled: params.nextCheckEnabled === true,
+    });
   }
   const commandPolicySuffix =
     params.allowCommandJobs === false
       ? "\nGateway policy forbids creating, editing, enabling or running command jobs and on-exit command watchers. Use direct Gateway administration for those operations."
       : "";
-  if (params.managementOnly) {
-    return (
-      'Manage any existing automation on this Gateway with the admitted automation management authority. Actions: list [includeDisabled,limit,offset] (enabled-only compact summaries by default; follow nextOffset); get jobId (full saved state, including streamStatus for a known watcher); update jobId job (partial patch, null clears); run jobId (runMode:"force" runs now; waits up to timeoutMs, default 60s; unfinished runs return runId); remove jobId (operator removal requests cancellation of an active run; the result reports activeRunCancellationRequested:true); bind jobId (links an automation that names this conversation only by key to its current incarnation). To stop a saved watcher, use update with job:{enabled:false}, or open it on the Automations page and turn off its Active switch. This pauses the watcher without deleting its saved record. The enabled flag alone does not prove source termination; use get jobId to inspect state.streamStatus. Creator attribution and scheduled execution policy stay intact. Use the Automations page for other actions.' +
-      commandPolicySuffix
-    );
-  }
   const scopeDescription = params.callerScoped
     ? "Gateway policy restricts every model turn to caller-visible automations, including administrator-started conversations. Lists and counts reflect only this scope"
     : "Authenticated configured channel owners and Control UI administrators can manage any Gateway automation. Other turns see caller-visible jobs and scoped counts only";
@@ -78,7 +69,8 @@ ADD: First call {action:"plan",names:["Morning brief"]} (or ALL requested names 
 ${watcherSetup}
 
 SCHEDULE:
-- {kind:"at",at:"ISO-8601"}: one-shot; missing timezone=UTC. Auto-deletes after successful completion unless an explicit session continuation calls next_check; failed/unknown required delivery retains it disabled.
+For local reminders, use the requested zone or this turn's sender_time_zone. If null, ask for the zone; if absent, use the configured user or host zone. Count “tomorrow” from the sender's date at message arrival.
+- {kind:"at",at:"YYYY-MM-DDTHH:mm",tz:"Area/City"}: one-shot at the local date and time. Copy the clock time; do not append Z or convert to UTC. An explicit Z or offset fixes the instant; without tz or offset, at means UTC. Auto-deletes after successful completion unless an explicit session continuation calls next_check; failed/unknown required delivery retains it disabled.
 - {kind:"every",everyMs}.
 - {kind:"cron",expr,tz?:"IANA"}: wall time in tz, never UTC-convert; omitted tz=Gateway host local.${streamScheduleLine}${eventScheduleLine}
 

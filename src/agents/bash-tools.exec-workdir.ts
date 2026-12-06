@@ -9,9 +9,10 @@ import {
   normalizeOptionalString,
   readNonBlankString,
 } from "@openclaw/normalization-core/string-coerce";
-import { safeRealpathSync } from "../infra/boundary-path.js";
 import type { ExecHost } from "../infra/exec-approvals.js";
-import { isPathInside, safeStatSync } from "../infra/path-guards.js";
+import { realpathForExec } from "../infra/exec-command-resolution.js";
+import { safeStat } from "../infra/path-existence.js";
+import { isPathInside } from "../infra/path-guards.js";
 import type { BashSandboxConfig } from "./bash-tools.shared.js";
 import { assertSandboxPath } from "./sandbox-paths.js";
 
@@ -45,9 +46,10 @@ function unavailable(requestedCwd: string): ExecWorkdirResolution {
   return { kind: "unavailable", requestedCwd };
 }
 
-function resolveExistingHostWorkdir(workdir: string): string | null {
-  const stats = safeStatSync(workdir);
-  return stats?.isDirectory() ? (safeRealpathSync(workdir) ?? path.resolve(workdir)) : null;
+async function resolveExistingHostWorkdir(workdir: string): Promise<string | null> {
+  return (await safeStat(workdir))?.isDirectory()
+    ? realpathForExec(workdir).catch(() => path.resolve(workdir))
+    : null;
 }
 
 function safeCurrentCwd(): string | null {
@@ -188,17 +190,14 @@ async function mapExistingHostPath(params: {
       filePath: params.hostPath,
       cwd: params.hostRoot,
       root: params.hostRoot,
+      directoryOnly: true,
     });
   } catch {
     return { kind: "invalid" };
   }
-  const stats = safeStatSync(resolved.resolved);
   const relative = resolved.relative.split(path.sep).join(path.posix.sep);
-  if (!stats) {
+  if (!resolved.directoryExists) {
     return { kind: "missing", relative };
-  }
-  if (!stats.isDirectory()) {
-    return { kind: "invalid" };
   }
   return {
     kind: "available",
@@ -258,7 +257,7 @@ async function resolveBackendValidatedSandboxWorkdir(params: {
   workdir: string;
   sandbox: BashSandboxConfig;
 }): Promise<SandboxWorkdir | null> {
-  const workspaceHostCwd = resolveExistingHostWorkdir(params.sandbox.workspaceDir);
+  const workspaceHostCwd = await resolveExistingHostWorkdir(params.sandbox.workspaceDir);
   if (!workspaceHostCwd) {
     return null;
   }
@@ -304,9 +303,9 @@ async function resolveHostValidatedSandboxWorkdir(params: {
       filePath: candidateWorkdir,
       cwd: candidateRoot,
       root: candidateRoot,
+      directoryOnly: true,
     });
-    const stats = await fs.stat(resolved.resolved);
-    if (!stats.isDirectory()) {
+    if (!resolved.directoryExists) {
       return null;
     }
     const relative = resolved.relative
@@ -409,14 +408,14 @@ export async function resolveExecWorkdir(params: {
   }
   let hostPath = requestedCwd;
   if (explicitWorkdir && defaultCwd && !path.isAbsolute(requestedCwd)) {
-    const baseCwd = resolveExistingHostWorkdir(defaultCwd);
+    const baseCwd = await resolveExistingHostWorkdir(defaultCwd);
     if (!baseCwd) {
       return unavailable(defaultCwd);
     }
     // Preserve filesystem traversal through symlinks and reject missing path segments.
     hostPath = `${baseCwd}${path.sep}${requestedCwd}`;
   }
-  const resolved = resolveExistingHostWorkdir(hostPath);
+  const resolved = await resolveExistingHostWorkdir(hostPath);
   if (resolved) {
     await confined(resolved);
   }

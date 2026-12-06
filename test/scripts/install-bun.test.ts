@@ -61,7 +61,7 @@ case "$1" in
     printf 'cli:%s\\n' "$*" >> "$FIXTURE_ROOT/effects"
     case "$1" in
       --version) echo "OpenClaw \${CLI_VERSION:-${version}}" ;;
-      daemon) printf '{"service":{"loaded":%s}}\\n' "\${SERVICE_LOADED:-false}" ;;
+      daemon) printf '{"service":{"loaded":%s,"runtime":{"state":"active"}},"gateway":{"port":28789,"portSource":"service args"}}\\n' "\${SERVICE_LOADED:-false}" ;;
       gateway) printf '%s' "\${TMPDIR-unset}" > "$FIXTURE_ROOT/service-tmpdir" ;;
     esac
     ;;
@@ -167,6 +167,18 @@ function output(result: ReturnType<ReturnType<typeof fixture>["run"]>) {
 }
 
 describe("install.sh Bun runtime", () => {
+  it("rejects an archive-shaped registry version before downloading a runtime", () => {
+    const f = fixture();
+    writeFileSync(join(f.root, "registry.json"), JSON.stringify({ latest: "2026.10.1-beta.TAR" }));
+    const result = f.run(["--runtime", "bun", "--dry-run"]);
+    expect(result.status, output(result)).toBe(1);
+    expect(output(result)).toContain("Registry did not return an exact published npm version.");
+    expect(readFileSync(join(f.root, "requests"), "utf8")).toBe(
+      "https://registry.test/-/package/openclaw/dist-tags\n",
+    );
+    expect(existsSync(join(f.root, "effects"))).toBe(false);
+  });
+
   it("rejects a renamed Bun executable before package or profile changes", () => {
     const f = fixture();
     const renamed = join(f.root, "bun-canary");
@@ -311,7 +323,7 @@ describe("install.sh Bun runtime", () => {
       expect(sha(readFileSync(target))).toBe(f.artifact.executableSha256);
       expect(readFileSync(join(f.root, "service-tmpdir"), "utf8")).toBe(f.tmp);
       expect(readFileSync(join(f.root, "effects"), "utf8")).toBe(
-        `add:add -g --trust openclaw@${version} launcher:${target}\ncli:--version\ncli:daemon status --json\ncli:gateway install --runtime bun --runtime-path ${target} --force\n`,
+        `add:add -g --trust openclaw@${version} launcher:${target}\ncli:--version\ncli:daemon status --no-probe --json\ncli:gateway install --runtime bun --runtime-path ${target} --force --port 28789\n`,
       );
       expect(readFileSync(join(f.home, ".bashrc"), "utf8").trim().split("\n").at(-1)).toBe(
         `export PATH="${f.home}/.bun/bin:$PATH"`,
@@ -322,7 +334,7 @@ describe("install.sh Bun runtime", () => {
       expect(updated.status, output(updated)).toBe(0);
       const updatedTarget = join(f.home, ".openclaw/tools/bun-openclaw-new-pin/bun");
       expect(readFileSync(join(f.root, "effects"), "utf8")).toContain(
-        `cli:gateway install --runtime bun --runtime-path ${updatedTarget} --force`,
+        `cli:gateway install --runtime bun --runtime-path ${updatedTarget} --force --port 28789`,
       );
       expect(readdirSync(f.tmp)).toEqual([]);
     },

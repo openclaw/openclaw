@@ -721,10 +721,13 @@
   min-width: 0;
 }
 
-/* iPadOS can float its keyboard accessory over the expanded footer without
-   changing the viewport or safe area. Keep its physical-right clearance in RTL
-   too. The unfocused one-line composer has no footer box and needs no gutter. */
-:root[data-ipad-browser] .agent-chat__composer-footer {
+/* The floating iPad accessory can appear without a viewport resize. Only
+   reserve its physical-right space while the editor or keyboard is active. */
+:root[data-ipad-browser]
+  .agent-chat__composer-footer:is(
+    [data-shell-keyboard] *,
+    :is(.agent-chat__composer-input-row, .cmd-palette__entry):focus-within ~ *
+  ) {
   padding-right: calc(6px + var(--chat-composer-send-size));
 }
 
@@ -793,7 +796,9 @@
   height: var(--chat-composer-icon-size);
 }
 
-.agent-chat__input :is(.chat-send-btn--send, .new-session-page__start-submit) > svg {
+.agent-chat__input
+  :is(.chat-send-btn--send, .chat-send-btn--talk-idle, .new-session-page__start-submit)
+  > svg {
   width: var(--chat-composer-primary-icon-size);
   height: var(--chat-composer-primary-icon-size);
 }
@@ -893,9 +898,8 @@
   background: var(--chat-composer-hover);
 }
 
-/* Send is the primary action of the whole surface, so it gets the same solid
-   accent treatment as .btn.primary; variants (--stop, --voice*) override the
-   fill instead of reintroducing borders. */
+/* The primary action (Send or idle Talk) shares the solid accent treatment of
+   .btn.primary. Stop and capture controls override the fill. */
 .chat-send-btn {
   width: 36px;
   border-radius: var(--radius-full);
@@ -1010,10 +1014,6 @@
   color: var(--chat-composer-secondary, var(--text));
 }
 
-.agent-chat__input .chat-send-btn--talk-idle:not(:disabled, [aria-disabled="true"]) {
-  color: var(--accent);
-}
-
 .agent-chat__input .chat-send-btn--voice:disabled {
   background: transparent;
 }
@@ -1054,10 +1054,6 @@
   background: color-mix(in srgb, var(--text-strong) 7%, transparent);
 }
 
-.chat-mobile-primary-action {
-  display: none;
-}
-
 .chat-desktop-primary-action {
   display: contents;
 }
@@ -1065,6 +1061,8 @@
 /* Soft danger fill so Stop reads as the one destructive control
    next to the accent-filled send button. */
 .chat-send-btn--stop {
+  /* Paint the square relative to the disc so fractional positions round together. */
+  contain: paint;
   background: color-mix(in srgb, var(--danger) 12%, transparent);
   color: var(--danger);
   box-shadow: none;
@@ -1091,9 +1089,7 @@
    The idle microphone joins the tier so its wash matches the disc beside it. */
 .agent-chat__input .agent-chat__attach-menu .agent-chat__input-btn.agent-chat__input-btn--attach,
 .agent-chat__input :where(.agent-chat__composer-actions > .chat-talk-control) .chat-send-btn--voice,
-.agent-chat__input.agent-chat__input--chat
-  :is(.chat-mobile-primary-action, .chat-desktop-primary-action)
-  .chat-send-btn,
+.agent-chat__input.agent-chat__input--chat .chat-desktop-primary-action .chat-send-btn,
 .new-session-page__composer .agent-chat__input .chat-send-btn.new-session-page__start-submit {
   width: var(--chat-composer-send-size);
   min-width: var(--chat-composer-send-size);
@@ -1486,7 +1482,7 @@
       min-height: var(--chat-mobile-row-target-size);
       /* The 44px picker targets already leave 7px below the 30px primary disc. */
       margin-bottom: 0;
-      padding: 4px 8px 0;
+      padding: 4px var(--chat-mobile-inset, 8px) 0;
     }
 
     .agent-chat__input--mobile-toolbar
@@ -1540,21 +1536,19 @@
 /* Keep the separate control targets reachable when a side panel leaves only
    a phone-narrow composer. Spend the outer inset before shrinking controls. */
 @container chat-composer (max-width: 320px) {
-  .agent-chat__input--mobile-toolbar .agent-chat__composer-footer {
-    padding-inline: 4px;
+  .agent-chat__input--mobile-toolbar {
+    --chat-mobile-inset: 4px;
   }
 }
 
-/* With Talk shown, a narrow composer may not fit Dictation, Talk and Send on one
-   row; the actions then wrap to a trailing row. Composers that fit keep one row,
-   so the new-session to thread handoff keeps its height. */
+/* Active Talk can add camera and Stop response controls. Let those controls
+   wrap at narrow widths without changing the idle Talk/Send layout. */
 @container chat-composer (max-width: 360px) {
-  .agent-chat__composer-footer:has(.chat-send-btn--talk-idle, .chat-send-btn--voice-live) {
+  .agent-chat__composer-footer:has(.chat-send-btn--voice-live) {
     flex-wrap: wrap;
   }
 
-  .agent-chat__composer-footer:has(.chat-send-btn--talk-idle, .chat-send-btn--voice-live)
-    .agent-chat__composer-actions {
+  .agent-chat__composer-footer:has(.chat-send-btn--voice-live) .agent-chat__composer-actions {
     margin-inline-start: auto;
   }
 
@@ -1562,7 +1556,7 @@
      above the actions: the group shares the row with the leading controls when it
      fits, else takes the next row and shrinks the chips beside the actions. */
   .agent-chat__input--mobile-toolbar
-    .agent-chat__composer-footer:has(.chat-send-btn--talk-idle, .chat-send-btn--voice-live)
+    .agent-chat__composer-footer:has(.chat-send-btn--voice-live)
     .agent-chat__composer-trail {
     display: flex;
     flex: 1 1 auto;

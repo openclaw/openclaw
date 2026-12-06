@@ -15,6 +15,7 @@ type PreparationPhase =
   | "mutationWait"
   | "workspaceWait"
   | "capacityWait"
+  | "capacityReclamation"
   | "repository"
   | "sources"
   | "sourceRelease"

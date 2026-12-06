@@ -358,6 +358,7 @@ describeLive("cron placement identity through production Gateway routing", () =>
             expect(outcome).toMatchObject({
               status: "ok",
               terminalReply: { disposition: "visible", text: `${marker}_REPLY` },
+              ...(queuedRunId ? {} : { payloads: [{ text: `${marker}_REPLY` }] }),
             });
             expect(gate.effects).toBe(1);
             const completedHistory = await historyFor(oldRun);
@@ -369,7 +370,7 @@ describeLive("cron placement identity through production Gateway routing", () =>
             }
             expect(
               await connected.request("agent.wait", { runId: accepted.runId, timeoutMs: 0 }),
-            ).toEqual(outcome);
+            ).toEqual(queuedRunId ? { ...outcome, payloads: undefined } : outcome);
             const counts = await connected.request<{
               calls: Record<string, { hooks: number; providers: number; error?: string }>;
               providerStarts: number;
@@ -380,7 +381,7 @@ describeLive("cron placement identity through production Gateway routing", () =>
               providers: 0,
             });
             logLiveProgress(
-              `hook settlement: ${marker}; hooks=1; provider dispatches=0; outbound effects=${gate.effects}; settlement=${outcome.status}; repeated wait unchanged`,
+              `hook settlement: ${marker}; hooks=1; provider dispatches=0; outbound effects=${gate.effects}; settlement=${outcome.status}; repeated wait preserved settlement`,
             );
           }
         },

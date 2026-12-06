@@ -62,3 +62,9 @@ it("tells the catalog which providers share a manifest group", () => {
   expect(groupOf("minimax")).toBe("minimax");
   expect(groupOf("minimax-portal")).toBe("minimax");
 });
+
+it("offers llmman a quick API-key setup", () => {
+  expect(bundledCapabilities(["llmman"], {})).toMatchObject([
+    { provider: "llmman", apiKeySupported: true, quickApiKeySetup: true },
+  ]);
+});

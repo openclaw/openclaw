@@ -36,6 +36,7 @@ import {
 import { createSyntheticPluginRuntimeClient } from "./server-plugin-runtime-client.js";
 import { prepareSessionCreatorProfile } from "./session-creator.js";
 import { resolveSessionMemberAccess } from "./session-member-access.js";
+import { readSessionMemberFacts } from "./session-member-profile.js";
 import {
   authorizePreparedSessionMutation,
   authorizeSessionAgentRun,
@@ -120,10 +121,7 @@ function assertPublicationParticipation(
       scopes: snapshot.scopes,
       creator: false,
       admin: false,
-      member: {
-        present: facts.membership.has(ceiling.profileId),
-        access: facts.memberAccess?.[ceiling.profileId],
-      },
+      member: readSessionMemberFacts(ceiling.profileId, facts),
       visibility: resolveSessionVisibility(facts.target.entry),
       incognito: facts.target.entry.incognito,
     });

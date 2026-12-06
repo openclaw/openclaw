@@ -72,7 +72,7 @@ function registeredRun(
         broadcast,
         nodeSendToSession: () => {},
       },
-      { runId },
+      { diagnosticReason: "rpc", runId },
     );
   return { runId, entry, registration, drain, abort };
 }
@@ -300,8 +300,9 @@ describe("delegated abort authority", () => {
       broadcast: vi.fn(),
       nodeSendToSession: vi.fn(),
     };
-    const abort = (options: Omit<Parameters<typeof abortChatRunById>[1], "runId"> = {}) =>
-      abortChatRunById(ops, { runId, ...options });
+    const abort = (
+      options: Omit<Parameters<typeof abortChatRunById>[1], "runId" | "diagnosticReason"> = {},
+    ) => abortChatRunById(ops, { runId, diagnosticReason: "rpc", ...options });
     return { authority, operationalRunInstance, chatRunState, ops, registration, abort };
   }
 

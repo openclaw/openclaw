@@ -22,6 +22,8 @@ export type PreparedModelRuntimeAuth = Readonly<{
 export type PreparedModelCatalogAuth = PreparedModelRuntimeAuth &
   Readonly<{
     providerAuthLabels: ModelCatalogAuthLabels;
+    /** Unconditional OAuth refresh hooks observed by the catalog discovery owner. */
+    oauthRefreshProviders?: readonly string[];
     /** Unobserved discovery credentials cannot authorize account-inventory retention. */
     credentials?: Readonly<AuthStorageData>;
   }>;
@@ -152,7 +154,7 @@ export type PreparedAccountCatalogAccess = {
     credential: AuthProfileCredential;
     allowDiscovery: boolean;
     refresh?: boolean;
-    load: () => Promise<readonly ProviderCatalogOutcome[]>;
+    load: (assertCurrent: () => void) => Promise<readonly ProviderCatalogOutcome[]>;
   }) => Promise<{
     outcomes: readonly ProviderCatalogOutcome[];
     /** Distinguishes an authoritative empty publication from a cold private catalog. */

@@ -751,9 +751,7 @@ describe("devices inventory rendering", () => {
     expect(buttons).not.toContain("Remove…");
     expect(buttons).toContain("Rotate");
     expect(section.textContent).toContain("Manage people on the Access page");
-    expect(section.querySelector("a")?.getAttribute("href")).toBe(
-      "/plugin?plugin=openclaw-id-access&id=access",
-    );
+    expect(section.querySelector("a")?.getAttribute("href")).toBe("/access");
   });
 
   it("keeps roles and scopes no token carries", () => {
@@ -857,4 +855,35 @@ describe("devices access gating", () => {
     expect(onNodeReject).not.toHaveBeenCalled();
     expect(container.textContent).not.toContain("Command approvals");
   });
+});
+
+it("shows an actionable old-node background Stop warning", () => {
+  const container = renderDevicesContainer({
+    nodes: [
+      {
+        nodeId: "old",
+        displayName: "Old node",
+        connected: true,
+        paired: true,
+        sessionHost: true,
+        workerHost: { requesterProcessStop: false },
+      },
+      {
+        nodeId: "new",
+        displayName: "New node",
+        connected: true,
+        paired: true,
+        sessionHost: true,
+        workerHost: { requesterProcessStop: true },
+      },
+    ],
+  });
+  const rows = Array.from(getInventorySection(container).querySelectorAll(".device-entry"));
+  const old = rows.find((row) => row.textContent?.includes("Old node"));
+  const current = rows.find((row) => row.textContent?.includes("New node"));
+  expect(old?.textContent).toContain("Background Stop limited");
+  expect(old?.querySelector(".device-entry__facts")?.textContent).toContain(
+    "openclaw node restart",
+  );
+  expect(current?.textContent).not.toContain("Background Stop limited");
 });

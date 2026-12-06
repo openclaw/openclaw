@@ -1,8 +1,6 @@
-import type { TtsSpeakResult } from "@openclaw/gateway-protocol";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { DEFAULT_MAX_TEXT_LENGTH } from "../../../src/tts/tts-limits.js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
-import { base64ToBytes } from "./bytes-base64.ts";
 import { listen } from "./reactive/listener.ts";
 
 const AUDIO_PRIMER_TIMEOUT_MS = 1_000;
@@ -119,7 +117,7 @@ export class GatewaySpeechPlayback {
         cancelled,
         ready: this.ready,
         current: () => generation === this.generation && isCurrent(),
-        play: (result) => this.play(audio, result),
+        play: (clip) => this.play(audio, clip),
       });
     } finally {
       controller.abort();
@@ -129,10 +127,8 @@ export class GatewaySpeechPlayback {
     }
   }
 
-  private async play(audio: HTMLAudioElement, result: TtsSpeakResult): Promise<void> {
-    const url = URL.createObjectURL(
-      new Blob([base64ToBytes(result.audioBase64)], { type: result.mimeType }),
-    );
+  private async play(audio: HTMLAudioElement, clip: Blob): Promise<void> {
+    const url = URL.createObjectURL(clip);
     audio.src = url;
     audio.load();
     await new Promise<void>((resolve, reject) => {

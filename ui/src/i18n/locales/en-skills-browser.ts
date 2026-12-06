@@ -32,6 +32,14 @@ const catalog = {
     adding: "Adding…",
     addNamed: "Add {name}",
     requirements: "Requirements",
+    missingFiles: "Missing files",
+    missingFilesCount: "{count} with missing files",
+    missingFileNotice: "{file} line {line} refers to {target}, which isn't there",
+    moreMissingFilesNotice:
+      "{file} line {line} refers to {target}, which isn't there, and {count} more",
+    fixInChat: "Fix in chat",
+    fixMissingFilesRequest:
+      "My {name} skill ({path}) refers to files that aren't there. Point each reference to a file that exists, or remove it.",
     binary: "Binary",
     environmentVariable: "Environment variable",
     configuration: "Configuration",

@@ -23,7 +23,7 @@ import { createSubscribedToolSearchExecutor } from "./attempt-tool-search-execut
 afterEach(() => vi.restoreAllMocks());
 
 it.each(["accepted", "rejected", "superseded"] as const)(
-  "retains effect evidence while holding terminal presentation for %s activity",
+  "retains effect evidence and returns the real result for %s activity",
   async (outcome) => {
     const manager = SessionManager.inMemory();
     const append = manager.appendMessageAsync.bind(manager);
@@ -106,13 +106,16 @@ it.each(["accepted", "rejected", "superseded"] as const)(
         current = false;
       }
       releaseAppend.resolve();
-      if (rejected) {
-        expect(await settled).toEqual({ error: persistenceError });
-        expect(subscription.getReplayState().replayInvalid).toBe(true);
-      } else {
-        expect(await settled).toHaveProperty("result");
-      }
-      expect(terminalEvents).toEqual(outcome === "accepted" ? ["item:true", "tool:true"] : []);
+      // A failed activity row is a recording failure: the tool's result stands.
+      expect(await settled).toHaveProperty("result");
+      expect(subscription.getReplayState().replayInvalid).toBe(true);
+      expect(terminalEvents).toEqual(
+        outcome === "accepted"
+          ? ["item:true", "tool:true"]
+          : rejected
+            ? ["item:false", "tool:false"]
+            : [],
+      );
       expect(await readAttemptNestedToolActivity(manager, nestedToolActivityState)).toMatchObject(
         rejected ? [] : [{ details: { toolCallId: "nested-write", toolName: "write" } }],
       );

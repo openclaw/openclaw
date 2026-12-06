@@ -40,6 +40,8 @@ type GuestGatewayOptions = {
   invitedTools?: string[];
   cronEnabled?: boolean;
   invitedAlsoAllow?: string[];
+  /** Registry projects the invited role may use without operator.write. */
+  invitedProjects?: "*" | string[];
   setupPlugins?: (
     state: Awaited<ReturnType<typeof createOpenClawTestState>>,
   ) => Promise<OpenClawConfig["plugins"]>;
@@ -243,6 +245,7 @@ async function startInvitedGuestGateway(
             invited: {
               agents: ["main"],
               scopes: invitedScopes,
+              ...(options.invitedProjects ? { projects: options.invitedProjects } : {}),
               sessions: {
                 others: options.others ?? "invited",
                 maxInvitedAccess: options.maxInvitedAccess,
