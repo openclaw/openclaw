@@ -98,7 +98,7 @@ async function sharedProxyPort() {
 
 async function connectSharedUi(
   identityPath: string,
-  params: Omit<Parameters<typeof connectOperatorUi>[0], "port" | "identityPath"> = {},
+  params: Omit<Parameters<typeof connectOperatorUi>[0], "port" | "identityPath">,
 ) {
   return connectOperatorUi({ port: await sharedProxyPort(), identityPath, ...params });
 }
