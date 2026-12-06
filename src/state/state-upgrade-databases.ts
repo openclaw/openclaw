@@ -28,6 +28,7 @@ import { listLegacyPairingStoreFiles } from "../infra/pairing-files.js";
 import { retainSqliteDatabaseAdmissionForPath } from "../infra/sqlite-database-admission.js";
 import { isSqliteNotADatabaseError } from "../infra/sqlite-error-diagnostics.js";
 import { prepareSqliteReadOnlyLocation } from "../infra/sqlite-snapshot-source.js";
+import { runSqliteReadSnapshotSync } from "../infra/sqlite-transaction.js";
 import { readSqliteUserVersion } from "../infra/sqlite-user-version.js";
 import { detectLegacyApnsRegistrations } from "../infra/state-migrations.apns.js";
 import { detectLegacyAuditLogs } from "../infra/state-migrations.audit-checkpoints.js";
@@ -149,10 +150,10 @@ export async function discoverDatabases(
     }
     const inspect = (readable: string) => {
       using db = openNodeSqliteDatabase(readable, { readOnly: true });
-      const version = readVersion(db, kind);
-      return {
+      // One read snapshot: a serving Gateway may commit between these statements.
+      return runSqliteReadSnapshotSync(db, () => ({
         anchor: readEngineAnchorIdentity(db, pathname),
-        version: version.version,
+        ...readVersion(db, kind),
         minReader:
           kind === "state"
             ? readStateSchemaMinReader(db)
@@ -160,7 +161,6 @@ export async function discoverDatabases(
         state:
           kind === "state"
             ? {
-                appVersion: version.appVersion,
                 metadataRows: readPluginMetadataStateRowsInDatabase(db, [
                   "plugins.installedIndex",
                   "plugins.bundledDiscovery",
@@ -169,7 +169,7 @@ export async function discoverDatabases(
                 registered: readAgentDatabasePreflightTargets(db, pathname),
               }
             : undefined,
-      };
+      }));
     };
     let image;
     try {
@@ -201,7 +201,7 @@ export async function discoverDatabases(
     }
     if (image.state) {
       metadataRows = image.state.metadataRows;
-      stateAppVersion = image.state.appVersion;
+      stateAppVersion = image.appVersion;
       retainedAgentIds = image.state.retainedIds;
       registeredAgents = image.state.registered;
     }
@@ -364,9 +364,7 @@ export async function hasLegacyStateSources(
         }
         const source = inspectSharedAuthLegacySourceFile(sourcePath);
         if (source.status === "present" && source.size > 0) {
-          const rows = await inspectSharedAuthLegacyRowsReadOnlyAsync(sourcePath, {
-            artifactPreservingReadOnly: isArtifactPreservingStateRead(),
-          });
+          const rows = await inspectSharedAuthLegacyRowsReadOnlyAsync(sourcePath);
           if (rows.store || rows.state) {
             hasLegacySource = true;
             break;
@@ -457,7 +455,7 @@ export async function preflightStateUpgrade(
 ): Promise<StateUpgradeInventory> {
   const stateDir = path.resolve(resolveStateDir(env));
   const inventory: StateUpgradeInventory = fs.existsSync(stateDir)
-    ? await withArtifactPreservingStateReads(() => discoverDatabases(stateDir, config, env))
+    ? await discoverDatabases(stateDir, config, env)
     : { targets: [], metadataRows: [], registeredAgents: [] };
   for (const target of inventory.targets) {
     const supported = expectedVersion(target);

@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -151,6 +152,68 @@ it("inspects current stores on ordinary boot without allocating a private whole-
     ]),
   );
   expect(prepare).not.toHaveBeenCalled();
+});
+
+// Every configured catalog exists, so discovery never needs the fresh-catalog source scan.
+function openCurrentStores(root: string, sql: string) {
+  const files = ["state", "main", "openclaw", "crestodian"].map((id) =>
+    id === "state"
+      ? path.join(root, "state", "openclaw.sqlite")
+      : path.join(root, "agents", id, "agent", "openclaw-agent.sqlite"),
+  );
+  const versions = files.map((_, index) =>
+    index === 0 ? OPENCLAW_STATE_SCHEMA_VERSION : OPENCLAW_AGENT_SCHEMA_VERSION,
+  );
+  const stores = files.map((file, index) => {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const db = new DatabaseSync(file);
+    db.exec(`${sql}; ${index === 0 ? OPENCLAW_STATE_SCHEMA_SQL : ""}`);
+    db.exec(`PRAGMA user_version = ${versions[index]}`);
+    return db;
+  });
+  return { files, stores, expected: files.map((file, index) => [file, versions[index]]).sort() };
+}
+
+it("inventories live stores in place during the update check while a writer commits", async () => {
+  const root = dirs.make("state-boundary-in-place-");
+  // Only the live WAL holds the schemas and versions, so a stale image would miss them.
+  const sql = "PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0; CREATE TABLE rig (v)";
+  const { stores, expected } = openCurrentStores(root, sql);
+  try {
+    const statSync = fs.statSync;
+    vi.spyOn(fs, "statSync").mockImplementation(((...args: Parameters<typeof statSync>) => {
+      stores[1].exec("INSERT INTO rig VALUES (1)");
+      return statSync(...args);
+    }) as typeof statSync);
+    const prepare = vi.spyOn(sqliteSource, "prepareSqliteReadOnlyLocation");
+    const { targets } = await preflightStateUpgrade({ OPENCLAW_STATE_DIR: root }, {});
+    expect(prepare).not.toHaveBeenCalled();
+    expect(stores[1].prepare("SELECT count(*) AS n FROM rig").get()).not.toEqual({ n: 0 });
+    expect(targets.map((target) => [target.path, target.version]).sort()).toEqual(expected);
+  } finally {
+    stores.forEach((db) => db.close());
+  }
+});
+
+it("still inspects a database with a hot rollback journal through a private copy", async () => {
+  const root = dirs.make("state-boundary-hot-journal-");
+  const { files, stores, expected } = openCurrentStores(root, "CREATE TABLE rig (b BLOB)");
+  stores[1].exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 64)
+    INSERT INTO rig SELECT zeroblob(4096) FROM n`);
+  stores.forEach((db) => db.close());
+  // A writer killed mid-transaction after spilling pages leaves a hot journal.
+  const crash = `const db = new (require("node:sqlite").DatabaseSync)(${JSON.stringify(files[1])});
+    db.exec("PRAGMA cache_size = 1; BEGIN; UPDATE rig SET b = randomblob(4096)");
+    process.kill(process.pid, "SIGKILL");`;
+  spawnSync(process.execPath, ["-e", crash]);
+  const bytes = () => [files[1], `${files[1]}-journal`].map((file) => fs.readFileSync(file));
+  const before = bytes();
+  expect(before[1].length).toBeGreaterThan(0);
+  const prepare = vi.spyOn(sqliteSource, "prepareSqliteReadOnlyLocation");
+  const { targets } = await preflightStateUpgrade({ OPENCLAW_STATE_DIR: root }, {});
+  expect(prepare.mock.calls).toEqual([[files[1], { preserveSourceArtifacts: true }]]);
+  expect(targets.map((target) => [target.path, target.version]).sort()).toEqual(expected);
+  expect(bytes()).toEqual(before);
 });
 
 it("does not refuse an unrelated upgrade for a missing unconfigured retained registration", async () => {
