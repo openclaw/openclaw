@@ -995,6 +995,47 @@ describe("recoverEmbeddedRunAttempt", () => {
     });
   });
 
+  it("retries mid-turn after settled tools on HTTP 401 wrapping upstream 503 overload without poisoning auth", async () => {
+    const auth503Message =
+      '401: authentication failed (status=503): {"error":"Too many concurrent requests"}';
+    const fixture = await recoverAfterTransportDrop({
+      errorMessage: auth503Message,
+      errorCode: "authentication_error",
+      diagnostics: [],
+      content: [],
+      replaySafe: false,
+    });
+
+    expect(fixture.recovery).toMatchObject({
+      action: "retry",
+      authRetryPending: false,
+      lastRetryFailoverReason: "overloaded",
+    });
+    expect(sleepWithAbort).toHaveBeenCalledOnce();
+    expect(fixture.markOwnedTranscriptRetry).toHaveBeenCalledOnce();
+    expect(fixture.continueFromCurrentTranscript).toHaveBeenCalledExactlyOnceWith({
+      includeToolFailureInstruction: false,
+      messages: undefined,
+      unsettledTail: false,
+    });
+    expectNoProfileFailure(fixture);
+
+    const exhausted = await recoverAfterTransportDrop({
+      errorMessage: auth503Message,
+      errorCode: "authentication_error",
+      diagnostics: [],
+      content: [],
+      replaySafe: false,
+      retryAvailable: false,
+    });
+    expectNoContinuation(exhausted);
+    await expect(handleAssistantFailureAfterRecovery(exhausted)).resolves.toMatchObject({
+      action: "proceed",
+      assistantProfileFailureReason: null,
+    });
+    expectNoProfileFailure(exhausted);
+  });
+
   it("bypasses prompt failover for an operation-scoped compaction failure", async () => {
     const promptFailover = vi.fn(async () => {
       throw new Error("prompt failover must not run");

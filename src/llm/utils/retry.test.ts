@@ -97,6 +97,26 @@ describe("isRetryableAssistantError", () => {
     ["OpenAI API error (500): 500 server error", true],
     ["500 request timed out", true, { errorType: "invalid_request_error" }],
     ["529 Overloaded", true, { errorType: "invalid_request_error" }],
+    [
+      '401: authentication failed (status=503): {"error":"Too many concurrent requests"}',
+      true,
+      { provider: "openai", errorCode: "authentication_error" },
+    ],
+    [
+      "401: authentication failed (status=502): Bad Gateway",
+      true,
+      { provider: "openai", errorCode: "authentication_error" },
+    ],
+    [
+      "401: authentication failed (status=401): invalid token",
+      false,
+      { provider: "openai", errorCode: "authentication_error" },
+    ],
+    [
+      "401: authentication failed (status=503): api key revoked",
+      false,
+      { provider: "openai", errorCode: "authentication_error" },
+    ],
   ])("applies retry evidence for %s (%j)", (text, expected, overrides) =>
     expectRetry(text, expected, overrides),
   );

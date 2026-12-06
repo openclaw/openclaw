@@ -392,9 +392,37 @@ export function isBillingErrorMessage(raw: string): boolean {
 export function isAuthPermanentErrorMessage(raw: string): boolean {
   return matchesErrorPatterns(raw, ERROR_PATTERNS.authPermanent);
 }
+// Auth edges can wrap an upstream auth-service 5xx/429 or concurrency overload inside
+// HTTP 401/403 (e.g. `401: authentication failed (status=503): {"error":"Too many concurrent requests"}`).
+const AUTH_WRAPPED_UPSTREAM_TRANSIENT_STATUS_RE =
+  /\b(?:authentication\s+failed|failed\s+to\s+authenticate)\s*\(\s*(?:(?:http\s+)?status\s*[:=]\s*)?(429|5\d{2})\s*\)/i;
+const TOO_MANY_CONCURRENT_REQUESTS_RE = /\btoo many concurrent requests\b/i;
+
+export function extractAuthWrappedTransientHttpStatus(raw: string | undefined): number | undefined {
+  if (!raw || isAuthPermanentErrorMessage(raw)) {
+    return undefined;
+  }
+  const match = AUTH_WRAPPED_UPSTREAM_TRANSIENT_STATUS_RE.exec(raw);
+  if (!match) {
+    return undefined;
+  }
+  const code = Number(match[1]);
+  return Number.isInteger(code) && (code === 429 || (code >= 500 && code <= 599))
+    ? code
+    : undefined;
+}
+
+export function isTooManyConcurrentRequestsErrorMessage(raw: string | undefined): boolean {
+  return Boolean(
+    raw && !isAuthPermanentErrorMessage(raw) && TOO_MANY_CONCURRENT_REQUESTS_RE.test(raw),
+  );
+}
 export function isAuthErrorMessage(raw: string): boolean {
   return (
-    !resolveExecutionApprovalFailureMessage(raw) && matchesErrorPatterns(raw, ERROR_PATTERNS.auth)
+    !resolveExecutionApprovalFailureMessage(raw) &&
+    extractAuthWrappedTransientHttpStatus(raw) === undefined &&
+    !isTooManyConcurrentRequestsErrorMessage(raw) &&
+    matchesErrorPatterns(raw, ERROR_PATTERNS.auth)
   );
 }
 export function isOverloadedErrorMessage(raw: string): boolean {

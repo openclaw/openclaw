@@ -19,6 +19,7 @@ import {
 } from "../embedded-agent-helpers/image-errors.js";
 import { isModelNotFoundErrorMessage } from "../live-model-errors.js";
 import {
+  classifyAuthWrappedTransientHttpStatusReason,
   classifyCoreFailoverReasonFromErrorType,
   classifyFailoverClassificationFromHttpStatus,
   classifyFailoverReasonFrom402Text,
@@ -148,6 +149,10 @@ function classifyFailoverClassificationFromMessage(
   const leadingStatus = extractLeadingHttpStatus(raw.trim());
   if (leadingStatus?.code !== 429 && isBillingErrorMessage(raw)) {
     return toReasonClassification("billing");
+  }
+  const authWrappedTransientReason = classifyAuthWrappedTransientHttpStatusReason(raw);
+  if (authWrappedTransientReason) {
+    return toReasonClassification(authWrappedTransientReason);
   }
   if (isPeriodicUsageLimitErrorMessage(raw)) {
     return toReasonClassification(isBillingErrorMessage(raw) ? "billing" : "rate_limit");
@@ -346,7 +351,10 @@ export function classifyFailoverSignalCore(
     effectiveMessageClassification,
     signal.status,
     signal.provider,
-    { preserveProviderSignalClassification: providerPluginReason !== null },
+    {
+      preserveProviderSignalClassification: providerPluginReason !== null,
+      details: signal.details,
+    },
   );
   const classification =
     statusClassification ??
