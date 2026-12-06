@@ -10,7 +10,10 @@ import type {
 } from "../auto-reply/reply/session-event-contract.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
-import { listSessionPendingInputs } from "../config/sessions/session-pending-input-history.js";
+import {
+  listSessionPendingInputs,
+  readSessionPendingInput,
+} from "../config/sessions/session-pending-input-history.js";
 import { removeSessionMember } from "../config/sessions/session-sharing-store.js";
 import { loadCronJobsStore } from "../cron/store.js";
 import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db.js";
@@ -343,15 +346,12 @@ it("readmits persisted participant work after restart without substituting the c
         providerReplies.reply = undefined;
       });
       await withinTest(recovery.promise, signal);
-      await vi.waitFor(async () => {
-        const pending = await listSessionPendingInputs({ ...target, sessionId });
-        expect(pending.items.find((item) => item.id === inputId)).toMatchObject({
-          state: "cancelled",
-          endCause: "revoked",
-        });
-        const history = await fixture.sender.request("chat.history", target, { signal });
-        expect(JSON.stringify(history)).toContain("this run could not resume");
-      });
+      // Recovery has settled both writes; neither read needs a polling deadline.
+      expect(
+        await withinTest(readSessionPendingInput({ ...target, sessionId }, inputId), signal),
+      ).toMatchObject({ state: "cancelled", endCause: "revoked" });
+      const history = await fixture.sender.request("chat.history", target, { signal });
+      expect(JSON.stringify(history)).toContain("this run could not resume");
       expect(providerRequests).toHaveLength(beforeRestart);
       expect((await loadCronJobsStore()).jobs[0]?.operatorSource).toEqual(job.operatorSource);
       const activeSender = fixture.sender;
