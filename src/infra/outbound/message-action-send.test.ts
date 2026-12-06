@@ -77,6 +77,7 @@ describe("runMessageAction plugin dispatch", () => {
     useActionHubPluginFixture();
     it("routes an inherited reply through its canonical root", async () => {
       const sessionKey = "agent:main:forum:channel:123:thread:root-42";
+      const assertDirectAdapterHandoff = vi.fn();
       vi.mocked(resolveOutboundSessionRoute).mockResolvedValueOnce({
         sessionKey,
         baseSessionKey: "base",
@@ -110,6 +111,7 @@ describe("runMessageAction plugin dispatch", () => {
       await runMessageAction({
         params: { channel: "forum", target: "forum:123", message: "Reply" },
         agentId: "main",
+        assertDirectAdapterHandoff,
         toolContext: {
           currentChannelId: "forum:123",
           currentChannelProvider: "forum",
@@ -120,7 +122,11 @@ describe("runMessageAction plugin dispatch", () => {
       });
 
       expect(resolveOutboundSessionRoute).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ replyToId: "root-42", threadId: "root-42" }),
+        expect.objectContaining({
+          replyToId: "root-42",
+          threadId: "root-42",
+          assertDirectAdapterHandoff,
+        }),
       );
       expect(mocks.executeSendAction).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({

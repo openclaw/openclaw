@@ -1,4 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
+import { captureFeishuSendAuthority, withFeishuRequestContext } from "./send-context.js";
 
 const getChatInfoMock = vi.fn();
 const getChatMembersMock = vi.fn();
@@ -47,15 +48,23 @@ describe("resolveFeishuOutboundSessionRoute", () => {
   });
 
   it("routes a p2p chat id to the sender-scoped direct peer while keeping the chat address", async () => {
-    getChatInfoMock.mockResolvedValue({ chat_id: "oc_dm", chat_mode: "p2p" });
+    async function prepared<T>(result: T): Promise<T> {
+      await Promise.resolve();
+      captureFeishuSendAuthority()?.();
+      return result;
+    }
+    getChatInfoMock.mockImplementationOnce(() => prepared({ chat_id: "oc_dm", chat_mode: "p2p" }));
     // The member list of a p2p chat excludes bot members, so the single
     // returned member is the human counterpart.
-    getChatMembersMock.mockResolvedValue({ members: [{ member_id: "ou_sender" }] });
+    getChatMembersMock.mockImplementationOnce(() =>
+      prepared({ members: [{ member_id: "ou_sender" }] }),
+    );
 
     const route = await resolveFeishuOutboundSessionRoute({
       cfg: {},
       agentId: "main",
       target: "oc_dm",
+      assertDirectAdapterHandoff: vi.fn(),
     });
 
     expect(route).toMatchObject({
@@ -73,6 +82,45 @@ describe("resolveFeishuOutboundSessionRoute", () => {
       undefined,
       "open_id",
     );
+  });
+
+  it.each([
+    ["info", "route"],
+    ["members", "route"],
+    ["members", "inherited"],
+    ["info", "nested"],
+  ] as const)("propagates %s preparation cancellation with %s authority", async (lookup, scope) => {
+    const sender = new AbortController();
+    const reason = new Error("sender retired");
+    const read = vi.fn();
+    getChatInfoMock.mockResolvedValue({ chat_mode: "p2p" });
+    const preparing = lookup === "info" ? getChatInfoMock : getChatMembersMock;
+    preparing.mockImplementationOnce(async () => {
+      await Promise.resolve();
+      sender.abort(reason);
+      try {
+        captureFeishuSendAuthority()?.();
+      } catch (cause) {
+        throw new Error("SDK lookup failed", { cause });
+      }
+      read();
+    });
+
+    const assertActive = () => sender.signal.throwIfAborted();
+    const nestedRouteGuard = scope === "nested" ? vi.fn() : undefined;
+    const routing = withFeishuRequestContext(scope === "route" ? undefined : assertActive, () =>
+      resolveFeishuOutboundSessionRoute({
+        cfg: {},
+        agentId: "main",
+        target: "oc_dm",
+        assertDirectAdapterHandoff: scope === "route" ? assertActive : nestedRouteGuard,
+      }),
+    );
+    await expect(routing).rejects.toBe(reason);
+    expect(read).not.toHaveBeenCalled();
+    if (lookup === "info") {
+      expect(getChatMembersMock).not.toHaveBeenCalled();
+    }
   });
 
   it("keeps genuine groups group-scoped", async () => {
@@ -135,6 +183,7 @@ describe("resolveFeishuOutboundSessionRoute", () => {
       cfg: {},
       agentId: "main",
       target: "oc_dm",
+      assertDirectAdapterHandoff: vi.fn(),
     });
 
     expect(route).toMatchObject({
@@ -158,6 +207,25 @@ describe("resolveFeishuOutboundSessionRoute", () => {
     expect(getChatMembersMock).not.toHaveBeenCalled();
   });
 
+  it("does not read p2p members when the sender retires during the chat lookup", async () => {
+    const sender = new AbortController();
+    const retired = new Error("sender retired");
+    getChatInfoMock.mockImplementationOnce(async () => {
+      sender.abort(retired);
+      return { chat_id: "oc_dm", chat_mode: "p2p" };
+    });
+
+    await expect(
+      resolveFeishuOutboundSessionRoute({
+        cfg: {},
+        agentId: "main",
+        target: "oc_dm",
+        assertDirectAdapterHandoff: () => sender.signal.throwIfAborted(),
+      }),
+    ).rejects.toBe(retired);
+    expect(getChatMembersMock).not.toHaveBeenCalled();
+  });
+
   it("falls back to group routing when chat metadata cannot be resolved", async () => {
     getChatInfoMock.mockRejectedValue(new Error("feishu unavailable"));
 
@@ -165,6 +233,7 @@ describe("resolveFeishuOutboundSessionRoute", () => {
       cfg: {},
       agentId: "main",
       target: "oc_unknown",
+      assertDirectAdapterHandoff: vi.fn(),
     });
 
     expect(route).toMatchObject({
