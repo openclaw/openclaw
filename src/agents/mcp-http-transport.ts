@@ -14,6 +14,10 @@ import {
   type JSONRPCMessage,
 } from "@modelcontextprotocol/client";
 import { materializeErrorStack } from "../infra/error-graph-internal.js";
+import {
+  collectRequestHeaderSecretValues,
+  createExactSecretValueRedactor,
+} from "../infra/request-header-secrets.js";
 
 const STREAM_RETRY_EXHAUSTED_RE = /^Maximum reconnection attempts \(\d+\) exceeded\.$/;
 const SESSION_TERMINATION_TIMEOUT_MS = 5_000;
@@ -259,7 +263,59 @@ function createSseEndpointObserver(onEndpoint: (data: string) => void) {
   };
 }
 
+/** A remote error can quote its own endpoint or credentials outside a recognizable header. */
+export function createMcpHttpErrorRedactor(url: URL, headers?: HeadersInit) {
+  const pathAndQuery = new Set(url.searchParams.values());
+  for (const field of url.search.slice(1).split("&")) {
+    const equals = field.indexOf("=");
+    if (equals >= 0) {
+      pathAndQuery.add(field.slice(equals + 1));
+    }
+  }
+  for (const part of [url.pathname, ...url.pathname.split("/")]) {
+    if (!part || part === "/") {
+      continue;
+    }
+    pathAndQuery.add(part);
+    try {
+      pathAndQuery.add(decodeURIComponent(part));
+    } catch {
+      // URL accepts literal percent signs in paths; retain the wire form.
+    }
+  }
+  const sentAuthorizations = new Set<string>();
+  let mask: ReturnType<typeof createExactSecretValueRedactor> | undefined;
+  return {
+    observeAuthorization: (value: string) => {
+      if (!sentAuthorizations.has(value)) {
+        sentAuthorizations.add(value);
+        mask = undefined;
+      }
+    },
+    redact: (message: string) => {
+      if (!mask) {
+        const values = [
+          ...pathAndQuery,
+          ...collectRequestHeaderSecretValues(new Headers(headers)),
+          ...[...sentAuthorizations].flatMap((authorization) =>
+            collectRequestHeaderSecretValues({ authorization }),
+          ),
+        ];
+        mask = createExactSecretValueRedactor(
+          values.flatMap((value) => {
+            const bytes = Buffer.from(value);
+            return [value, bytes.toString("base64"), bytes.toString("base64url")];
+          }),
+        );
+      }
+      return mask(message, false);
+    },
+  };
+}
+
 abstract class OpenClawMcpHttpTransport implements Transport {
+  constructor(private readonly redactErrorMessage: (message: string) => string) {}
+
   onclose?: () => void;
   onerror?: (error: Error) => void;
   onmessage?: (message: JSONRPCMessage) => void;
@@ -286,7 +342,15 @@ abstract class OpenClawMcpHttpTransport implements Transport {
   async start(): Promise<void> {
     // The SDK transport exposes callback properties rather than EventTarget listeners.
     // oxlint-disable-next-line unicorn/prefer-add-event-listener
-    this.transport.onmessage = (message) => this.onmessage?.(message);
+    this.transport.onmessage = (message) =>
+      this.onmessage?.(
+        "error" in message
+          ? {
+              ...message,
+              error: { ...message.error, message: this.redactErrorMessage(message.error.message) },
+            }
+          : message,
+      );
     // oxlint-disable-next-line unicorn/prefer-add-event-listener
     this.transport.onclose = () => this.emitClose();
     // oxlint-disable-next-line unicorn/prefer-add-event-listener
@@ -316,8 +380,12 @@ export class OpenClawSSEClientTransport extends OpenClawMcpHttpTransport {
   private announcedEndpoint?: string;
   private sessionReplacedError?: McpSseSessionExpiredError;
 
-  constructor(url: URL, options?: SSEClientTransportOptions) {
-    super();
+  constructor(
+    url: URL,
+    options?: SSEClientTransportOptions,
+    redactErrorMessage = createMcpHttpErrorRedactor(url, options?.requestInit?.headers).redact,
+  ) {
+    super(redactErrorMessage);
     const baseFetch = options?.fetch ?? fetch;
     const limitedFetch = withMcpHttpResponseLimits(baseFetch);
     const eventSourceInit = options?.eventSourceInit;
@@ -417,8 +485,9 @@ export class OpenClawStreamableHTTPClientTransport extends OpenClawMcpHttpTransp
     url: URL,
     options: StreamableHTTPClientTransportOptions = {},
     private readonly modernClientCapabilities?: ClientCapabilities,
+    redactErrorMessage = createMcpHttpErrorRedactor(url, options.requestInit?.headers).redact,
   ) {
-    super();
+    super(redactErrorMessage);
     this.url = url;
     this.cleanupFetch = options.fetch ?? fetch;
     this.requestInit = options.requestInit;

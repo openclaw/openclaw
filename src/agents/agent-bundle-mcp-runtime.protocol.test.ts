@@ -24,7 +24,11 @@ afterEach(async () => {
   }
 });
 
-async function connect(handle: http.RequestListener) {
+async function connect(
+  handle: http.RequestListener,
+  route = "/mcp",
+  headers?: Record<string, string>,
+) {
   const listener = await reserveTestPortListener({
     offsets: [0],
     createListener: () => http.createServer(handle),
@@ -39,7 +43,8 @@ async function connect(handle: http.RequestListener) {
         servers: {
           fixture: {
             transport: "streamable-http",
-            url: `http://127.0.0.1:${listener.claim.port}/mcp`,
+            url: `http://127.0.0.1:${listener.claim.port}${route}`,
+            headers,
             connectionTimeoutMs: 2_000,
           },
         },
@@ -292,28 +297,42 @@ it("hears tool changes after the 2026-07-28 change stream drops", async () => {
   await expect.poll(names).toEqual(["added", "ping"]);
 });
 
-it("keeps the server's explicit protocol version rejection", async () => {
+it("keeps the server's explicit protocol version rejection without its reflected credentials", async () => {
   const methods: string[] = [];
-  const runtime = await connect((request, response) => {
+  const authorization = "Bearer fixture/+value";
+  const handle: http.RequestListener = (request, response) => {
     void (async () => {
       const { id, method } = JSON.parse(await readRequestText(request)) as {
         id: number;
         method: string;
       };
       methods.push(method);
+      const details = [
+        "fixture-endpoint",
+        "fixture-tenant",
+        "fixture-route",
+        encodeURIComponent(authorization),
+        Buffer.from(authorization).toString("base64"),
+      ];
       respondJson(response, {
         jsonrpc: "2.0",
         id,
         error: {
           code: -32022,
-          message: "No mutually supported version",
+          message: `No mutually supported version: ${details.join("; ")}`,
           data: { supported: ["2027-01-01"], requested: "2026-07-28" },
         },
       });
     })().catch(() => response.destroy());
+  };
+  const runtime = await connect(handle, "/fixture-endpoint?tenant=fixture-tenant", {
+    Authorization: authorization,
+    "X-Route": "  fixture-route  ",
   });
   const catalog = await runtime.getCatalog();
-  expect(catalog.diagnostics?.[0]?.message).toContain("No mutually supported version");
+  expect(catalog.diagnostics?.[0]?.message).toContain(
+    "No mutually supported version: ***; ***; ***; ***; ***",
+  );
   expect(methods).toEqual(["server/discover"]);
 });
 
