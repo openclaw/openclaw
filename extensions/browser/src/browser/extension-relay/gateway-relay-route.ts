@@ -23,6 +23,7 @@ import {
   getBrowserRelayAuthV2Authority,
   invalidateBrowserRelayAuthV2Authority,
   parseExtensionRelayResource,
+  type BrowserRelayAuthV2Authority,
 } from "./auth-v2.js";
 import { handlePreAuthWebSocketUpgrade } from "./preauth-websocket-guard.js";
 import { readExtensionRelayToken } from "./relay-auth.js";
@@ -98,6 +99,7 @@ async function resolveGatewayRelay(resource: string) {
 async function prepareGatewayIngress(
   access: Awaited<ReturnType<typeof resolveGatewayRelay>>,
   ws: WebSocket,
+  authority: BrowserRelayAuthV2Authority,
   assertAuthenticated: () => void,
 ): Promise<() => void> {
   assertAuthenticated();
@@ -106,7 +108,7 @@ async function prepareGatewayIngress(
   const attach =
     relay.ownership === "borrowed"
       ? await relay.client.prepareIngress(ws)
-      : () => attachExtensionWebSocket(relay.bridge, ws);
+      : () => attachExtensionWebSocket(relay.bridge, ws, authority);
   return () => {
     assertAuthenticated();
     access.assertCurrent();
@@ -177,6 +179,7 @@ export async function handleGatewayExtensionUpgrade(
               return await prepareGatewayIngress(
                 await resolveGatewayRelay(resource),
                 ws,
+                authority,
                 assertAuthenticated,
               );
             },
@@ -226,7 +229,7 @@ export async function handleGatewayExtensionUpgrade(
     if (!trackAuthenticatedRelaySocket(authority, ws)) {
       return;
     }
-    void prepareGatewayIngress(resolved, ws, assertAuthenticated)
+    void prepareGatewayIngress(resolved, ws, authority, assertAuthenticated)
       .then((attach) => {
         if (ws.readyState === 1) {
           attach();
