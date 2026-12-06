@@ -719,42 +719,24 @@ suite.define(() => {
             .poll(() => model.evaluate((node) => node === document.activeElement))
             .toBe(true);
         }
-        // Desktop retains the independent effort gauge and its focus and motion behavior.
-        await page.emulateMedia({ reducedMotion: "no-preference" });
-        const needle = effort.locator(".chat-controls__effort-gauge-needle");
-        const needleAngle = () =>
-          needle.evaluate((node) => {
-            const matrix = new DOMMatrixReadOnly(getComputedStyle(node).transform);
-            return Math.round((Math.atan2(matrix.b, matrix.a) * 180) / Math.PI);
-          });
-        await expect.poll(needleAngle).toBe(120);
-        expect(
-          await needle.evaluate((node) =>
-            Number.parseFloat(getComputedStyle(node).transitionDuration),
-          ),
-        ).toBeGreaterThan(0);
-        expect(await needle.evaluate((node) => node.namespaceURI)).toBe(
-          "http://www.w3.org/2000/svg",
-        );
+        // On desktop the separate trigger describes the current effort in text.
+        const effortLabel = effort.locator(".chat-controls__inline-select-label");
+        await effortLabel.waitFor();
         await effort.click();
         const slider = composer.locator('[data-chat-thinking-slider="true"]');
         await expect.poll(() => slider.isVisible()).toBe(true);
         await slider.press("Home");
         await expect.poll(() => effort.getAttribute("data-chat-thinking-value")).toBe("low");
-        await expect.poll(needleAngle).toBe(-120);
+        await expect.poll(() => effortLabel.textContent()).toMatch(/low/i);
         if (route === "chat") {
           expect((await gateway.waitForRequest("sessions.patch")).params).toMatchObject({
             key: "agent:main:main",
             thinkingLevel: "low",
           });
         }
-        await page.emulateMedia({ reducedMotion: "reduce" });
-        expect(await needle.evaluate((node) => getComputedStyle(node).transitionProperty)).toBe(
-          "none",
-        );
         await slider.press("End");
         await expect.poll(() => effort.getAttribute("data-chat-thinking-value")).toBe("high");
-        expect(await needleAngle()).toBe(120);
+        await expect.poll(() => effortLabel.textContent()).toMatch(/high/i);
         // The expanded picker suppresses its trigger hint while owning Escape.
         await slider.hover();
         const openTooltips = page.locator("openclaw-tooltip[open]");
@@ -763,7 +745,7 @@ suite.define(() => {
         await effort.hover();
         await expect.poll(() => openTooltips.count()).toBe(0);
         expect(await slider.isVisible()).toBe(true);
-        expect(await slider.inputValue()).toBe("1");
+        expect(await slider.getAttribute("aria-valuetext")).toMatch(/high/i);
         expect(await effort.getAttribute("data-chat-thinking-value")).toBe("high");
         expect(await slider.evaluate((node) => node === document.activeElement)).toBe(true);
         await page.keyboard.press("Escape");
