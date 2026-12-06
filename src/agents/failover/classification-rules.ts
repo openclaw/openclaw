@@ -193,6 +193,24 @@ export function failoverReasonFromClassification(
   }
   return classification.kind === "reason" ? classification.reason : "context_overflow";
 }
+// A gateway can answer 401/403 because its own auth dependency failed, naming that
+// dependency's status in the body: `authentication failed (status=503): {"error":"Too many
+// concurrent requests"}` from ChatGPT's Responses backend. That is an outage, not a credential.
+const EMBEDDED_TRANSIENT_STATUS_RE = /\(status[=:]\s*(429|5\d\d)\)/i;
+
+function classifyEmbeddedTransientStatus(
+  message: string | undefined,
+): FailoverClassification | null {
+  const embedded = message?.match(EMBEDDED_TRANSIENT_STATUS_RE)?.[1];
+  if (!message || !embedded) {
+    return null;
+  }
+  if (embedded === "429" || isRateLimitErrorMessage(message)) {
+    return toReasonClassification("rate_limit");
+  }
+  return toReasonClassification(embedded === "503" ? "overloaded" : "server_error");
+}
+
 export function classifyFailoverClassificationFromHttpStatus(
   status: number | undefined,
   message: string | undefined,
@@ -244,6 +262,10 @@ export function classifyFailoverClassificationFromHttpStatus(
     }
     if (message && isAuthPermanentErrorMessage(message)) {
       return toReasonClassification("auth_permanent");
+    }
+    const embeddedTransient = classifyEmbeddedTransientStatus(message);
+    if (embeddedTransient) {
+      return embeddedTransient;
     }
     // Provider-owned billing classifications on ambiguous 401/403 responses
     // take precedence over generic auth.
