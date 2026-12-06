@@ -273,11 +273,11 @@ it.each(["shared", "other device", "unknown inode"] as const)(
 
     // Keep distinct real paths; only their directory metadata models a shared mount.
     const stat = fs.stat;
-    vi.spyOn(fs, "stat").mockImplementation(async (pathname, options) => {
-      const result = await stat(pathname, options);
+    vi.spyOn(fs, "stat").mockImplementation(async (pathname, statOptions) => {
+      const result = await stat(pathname, statOptions);
       if (
         result !== undefined &&
-        options?.bigint &&
+        statOptions?.bigint &&
         (pathname === stateDir || pathname === facts.serviceStateDir)
       ) {
         Object.assign(result, {
