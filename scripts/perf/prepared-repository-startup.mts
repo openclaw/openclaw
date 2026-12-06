@@ -3,7 +3,7 @@
 // through the node runtime and authenticated loopback workspace-transfer route.
 // Set the node's existing trusted-ancestor policy before launch if the scratch root needs it.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, fork } from "node:child_process";
 import fs from "node:fs/promises";
 import { createServer } from "node:http";
 import os from "node:os";
@@ -16,6 +16,7 @@ const root = path.resolve(process.argv[2]);
 const fileCount = Number(process.argv[3] ?? 64_000);
 const sampleCount = Number(process.argv[4] ?? 5);
 const mode = process.argv[5] ?? "prepared";
+const trustedAncestors = process.env.OPENCLAW_NODE_TRUSTED_WRITABLE_ANCESTORS;
 assert.ok(["prepared", "snapshot", "full", "refreshed", "refresh-full"].includes(mode));
 const refresh = mode === "refreshed" || mode === "refresh-full";
 const prepareArtifacts = mode === "prepared" || mode === "snapshot" || mode === "refreshed";
@@ -65,6 +66,55 @@ for (const method of ["find", "register", "bind"] as const) {
 const gitAuthor = { name: "Synthetic Benchmark", email: "synthetic@example.invalid" };
 const url = "https://github.com/example/synthetic.git";
 const assertCurrent = () => {};
+function createFreshNode(env: NodeJS.ProcessEnv) {
+  type Runtime = InstanceType<typeof NodeWorkerWorkspaceRuntime>;
+  const child = fork(fileURLToPath(new URL("./prepared-repository-node.mts", import.meta.url)), {
+    env,
+    stdio: ["ignore", "inherit", "inherit", "ipc"],
+  });
+  let sequence = 0;
+  const pending = new Map<
+    number,
+    { resolve: (value: unknown) => void; reject: (error: Error) => void }
+  >();
+  child.on("message", (reply: { id: number; value?: unknown; error?: string }) => {
+    const operation = pending.get(reply.id)!;
+    pending.delete(reply.id);
+    if (reply.error) {
+      operation.reject(new Error(reply.error));
+    } else {
+      operation.resolve(reply.value);
+    }
+  });
+  child.on("exit", (code) => {
+    for (const operation of pending.values()) {
+      operation.reject(new Error(`Node exited: ${code}`));
+    }
+    pending.clear();
+  });
+  const call = <T,>(method: string, args: unknown[]) =>
+    new Promise<unknown>((resolve, reject) => {
+      const id = ++sequence;
+      pending.set(id, { resolve, reject });
+      child.send({ id, method, args });
+    }) as Promise<T>; // The task-owned IPC endpoint dispatches only these typed runtime methods.
+  return {
+    prepare: (...args: Parameters<Runtime["prepare"]>) =>
+      call<Awaited<ReturnType<Runtime["prepare"]>>>("prepare", args),
+    exec: (...args: Parameters<Runtime["exec"]>) =>
+      call<Awaited<ReturnType<Runtime["exec"]>>>("exec", args),
+    quiescence: {
+      close: async () => {
+        const exited = new Promise<void>((resolve) => {
+          child.once("exit", () => resolve());
+        });
+        await call("close", []);
+        await exited;
+      },
+    },
+    processes: { close: async () => {} },
+  };
+}
 try {
   for (let sample = 0; sample < sampleCount; sample++) {
     trace.reset();
@@ -135,14 +185,16 @@ try {
     }
     const env = {
       ...process.env,
+      ...(trustedAncestors ? { OPENCLAW_NODE_TRUSTED_WRITABLE_ANCESTORS: trustedAncestors } : {}),
       HOME: nodeHome,
       OPENCLAW_STATE_DIR: path.join(nodeHome, "state"),
     };
-    let runtime = new NodeWorkerWorkspaceRuntime({
+    const runtimeOptions = {
       env,
       ephemeral: true,
       filesystemIsolation: process.platform === "linux",
-    });
+    };
+    let runtime = snapshot ? createFreshNode(env) : new NodeWorkerWorkspaceRuntime(runtimeOptions);
     const phases: Record<string, number> = {};
     const timed = async <T,>(name: string, operation: () => Promise<T>) => {
       const start = performance.now();
@@ -292,10 +344,11 @@ try {
         await runtime.quiescence.close();
         identity.environmentId = `fork-${sample}`;
         registration.environmentId = identity.environmentId;
-        runtime = new NodeWorkerWorkspaceRuntime({
-          env: { ...env, OPENCLAW_STATE_DIR: path.join(nodeHome, "fork-state") },
-          ephemeral: true,
-          filesystemIsolation: process.platform === "linux",
+        // Preparation has exited. The restored reserve registers on its serving
+        // node with a fresh process-global computation pool, then reports READY.
+        runtime = createFreshNode({
+          ...env,
+          OPENCLAW_STATE_DIR: path.join(nodeHome, "fork-state"),
         });
         await timed("forkRegistration", () => runtime.prepare(registration));
       }
@@ -453,6 +506,7 @@ console.log(
         "Node RPC transport latency",
         ...(process.platform === "linux" ? [] : ["Linux filesystem isolation"]),
         "AWS lazy storage reads and production repository content sizes",
+        "Cold page cache: fixture creation warms pages; snapshot mode isolates Node/pool memory only",
       ],
       platform: process.platform,
       node: process.version,

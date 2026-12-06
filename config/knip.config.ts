@@ -289,6 +289,8 @@ const repositoryScriptEntries = [
   "scripts/perf/plugin-invocation-scope-measure.ts!",
   "scripts/perf/prepared-plugin-lease-measure.mjs!",
   "scripts/perf/plugin-state-polling.mts!",
+  "scripts/perf/prepared-repository-startup.mts!",
+  "scripts/perf/prepared-repository-node.mts!",
   "scripts/bench-codex-validators.mts!",
   "scripts/bench-control-ui-navigation.ts!",
   // Per-method delay census and cross-engine readiness comparison.
