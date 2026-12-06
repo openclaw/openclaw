@@ -1023,7 +1023,9 @@ recreated replacement directory.
 Object-only restoration also keeps a versioned native Git recovery receipt for
 the newly allocated directory incarnation. It publishes complete files and the
 original index atomically while native Git locks exclude staging and HEAD
-writers through registry finalization. Retry the same restore command after an
+writers through registry finalization. If the Git metadata directory changes
+during publication, restore refuses and preserves the recovery snapshot.
+Retry the same restore command after an
 interruption; it resumes only that receipt-owned directory and preserves changed
 or replacement sources. Publishing the exact index is the restoration commit
 point: a retry after that point preserves subsequent workfile edits and only
