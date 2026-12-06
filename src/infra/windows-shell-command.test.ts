@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { analyzeWindowsShellCommand, isWindowsPlatform } from "./windows-shell-command.js";
+import {
+  analyzeWindowsShellCommand,
+  isWindowsPlatform,
+  rebuildWindowsShellCommandFromSource,
+} from "./windows-shell-command.js";
 
 describe("isWindowsPlatform", () => {
   it("respects explicit platform overrides", () => {
@@ -33,5 +37,48 @@ describe("analyzeWindowsShellCommand", () => {
     } finally {
       Object.defineProperty(process, "platform", { value: originalPlatform, configurable: true });
     }
+  });
+
+  it.each([
+    ['pwsh -c "node a.js" ; echo "b"', ";"],
+    ['pwsh -NoLogo ;echo -c "node a.js"', ";"],
+    ['pwsh -WorkingDirectory "$(echo x)" -c "node a.js"', "$"],
+    ['& pwsh -c "node a.js" ; echo "b"', ";"],
+  ])("rejects unsafe tokens outside a PowerShell wrapper payload: %s", async (command, token) => {
+    const result = await analyzeWindowsShellCommand({ command, platform: "win32" });
+    expect(result.ok).toBe(false);
+    expect(result.reason).toBe(`unsupported windows shell token: ${token}`);
+
+    const rebuilt = rebuildWindowsShellCommandFromSource({
+      command,
+      renderSegment: (raw) => ({ ok: true, rendered: raw }),
+    });
+    expect(rebuilt.ok).toBe(false);
+    expect(rebuilt.reason).toBe(`unsupported windows shell token: ${token}`);
+  });
+
+  it("does not unwrap unquoted multi-argument PowerShell -c commands containing quoted tokens", async () => {
+    const result = await analyzeWindowsShellCommand({
+      command: 'pwsh -c echo a "; echo b"',
+      platform: "win32",
+    });
+    expect(result.ok).toBe(true);
+    expect(result.segments[0]?.argv).toEqual(["pwsh", "-c", "echo", "a", "; echo b"]);
+  });
+
+  it.each([
+    [
+      'powershell -WorkingDirectory "C:\\Users\\Jane Doe\\proj" -Command "node a.js"',
+      ["node", "a.js"],
+    ],
+    ['powershell -Command "node a.js ""hello world"""', ["node", "a.js", "hello world"]],
+    ["powershell -Command 'node a.js ''hello world'''", ["node", "a.js", "hello world"]],
+    ['pwsh -NoLogo -c "node a.js"', ["node", "a.js"]],
+    ["pwsh --command node a.js", ["node", "a.js"]],
+    ['pwsh -c "node tool.js ""--filter=a|b"""', ["node", "tool.js", "--filter=a|b"]],
+  ])("still unwraps safe PowerShell wrapper invocations: %s", async (command, expectedArgv) => {
+    const result = await analyzeWindowsShellCommand({ command, platform: "win32" });
+    expect(result.ok).toBe(true);
+    expect(result.segments[0]?.argv).toEqual(expectedArgv);
   });
 });
