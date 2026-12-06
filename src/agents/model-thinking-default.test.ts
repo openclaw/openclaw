@@ -1038,103 +1038,104 @@ it("uses the registered Qwen owner for the selected profile defaults", async () 
       expect(model.id).toBe(physicalModelId);
 
       {
-        const modelId = "qwen4-max";
-        const physicalModelId = "proxy/selected-qwen4";
-        const profileId = "openclaw/qwen-4-max";
-        const profileSpec = QWEN_4_MAX_MODEL_PROFILE.spec;
-        const profileCommon = profileSpec.common;
-        const profileBehavior = profileCommon?.behavior;
-        const profileChat = profileBehavior?.chat;
-        const profileDefaults = profileChat?.defaults;
-        const reasoning = profileDefaults?.reasoning;
-        assert(reasoning, "Missing authored Qwen4 Max reasoning default");
-        expect(reasoning.level).toBe("high");
-        const profile: AgentProfileV2Resource = {
+        const qwen4ModelId = "qwen4-max";
+        const qwen4PhysicalModelId = "proxy/selected-qwen4";
+        const qwen4ProfileId = "openclaw/qwen-4-max";
+        const qwen4ProfileSpec = QWEN_4_MAX_MODEL_PROFILE.spec;
+        const qwen4ProfileCommon = qwen4ProfileSpec.common;
+        const qwen4ProfileBehavior = qwen4ProfileCommon?.behavior;
+        const qwen4ProfileChat = qwen4ProfileBehavior?.chat;
+        const qwen4ProfileDefaults = qwen4ProfileChat?.defaults;
+        const qwen4Reasoning = qwen4ProfileDefaults?.reasoning;
+        assert(qwen4Reasoning, "Missing authored Qwen4 Max reasoning default");
+        expect(qwen4Reasoning.level).toBe("high");
+        const qwen4Profile: AgentProfileV2Resource = {
           ...QWEN_4_MAX_MODEL_PROFILE,
           spec: {
-            ...profileSpec,
+            ...qwen4ProfileSpec,
             common: {
-              ...profileCommon,
+              ...qwen4ProfileCommon,
               behavior: {
-                ...profileBehavior,
+                ...qwen4ProfileBehavior,
                 chat: {
-                  ...profileChat,
+                  ...qwen4ProfileChat,
                   defaults: {
-                    ...profileDefaults,
-                    reasoning: { ...reasoning, level: "low" },
+                    ...qwen4ProfileDefaults,
+                    reasoning: { ...qwen4Reasoning, level: "low" },
                   },
                 },
               },
             },
           },
         };
-        const resolveProfile = prepareOpenClawModelProfiles(
+        const resolveQwen4Profile = prepareOpenClawModelProfiles(
           {
             schemaVersion: 2,
-            profiles: [parseAgentProfileV2Yaml(BASE_MODEL_PROFILE_YAML), profile],
-            bindings: [{ selector: { canonicalModelId: modelId }, profileId }],
+            profiles: [parseAgentProfileV2Yaml(BASE_MODEL_PROFILE_YAML), qwen4Profile],
+            bindings: [{ selector: { canonicalModelId: qwen4ModelId }, profileId: qwen4ProfileId }],
           },
           { fallbackProfileId: "openclaw/base", baseProfileIds: ["openclaw/base"] },
         );
-        const preparedModelProfile = {
-          modelProfile: resolveProfile({
+        const qwen4PreparedModelProfile = {
+          modelProfile: resolveQwen4Profile({
             providerId: "qwen",
-            canonicalModelId: modelId,
-            wireModelId: physicalModelId,
+            canonicalModelId: qwen4ModelId,
+            wireModelId: qwen4PhysicalModelId,
             runtime: "embedded",
             task: "chat",
           }),
           policy: undefined,
         };
-        expect(preparedModelProfile.modelProfile.resolved.profileId).toBe(profileId);
-        expect(preparedModelProfile.modelProfile.resolved.context).toMatchObject({
+        expect(qwen4PreparedModelProfile.modelProfile.resolved.profileId).toBe(qwen4ProfileId);
+        expect(qwen4PreparedModelProfile.modelProfile.resolved.context).toMatchObject({
           providerId: "qwen",
-          canonicalModelId: modelId,
-          wireModelId: physicalModelId,
+          canonicalModelId: qwen4ModelId,
+          wireModelId: qwen4PhysicalModelId,
           runtime: "embedded",
           task: "chat",
         });
         expect(
-          preparedModelProfile.modelProfile.resolved.common?.behavior?.chat?.defaults?.reasoning,
+          qwen4PreparedModelProfile.modelProfile.resolved.common?.behavior?.chat?.defaults
+            ?.reasoning,
         ).toEqual({ level: "low" });
         expect(
-          preparedModelProfile.modelProfile.resolved.origins[
+          qwen4PreparedModelProfile.modelProfile.resolved.origins[
             "/behavior/chat/defaults/reasoning/level"
           ],
-        ).toMatchObject({ profileId, inherited: false });
+        ).toMatchObject({ profileId: qwen4ProfileId, inherited: false });
         expect(
           QWEN_4_MAX_MODEL_PROFILE.spec.common?.behavior?.chat?.defaults?.reasoning?.level,
         ).toBe("high");
-        const row: ModelCatalogEntry = {
+        const qwen4Row: ModelCatalogEntry = {
           provider: "qwen",
-          id: physicalModelId,
-          name: modelId,
+          id: qwen4PhysicalModelId,
+          name: qwen4ModelId,
           reasoning: true,
           api: "openai-completions",
         };
-        const selection = resolveThinkingSelection({
+        const qwen4Selection = resolveThinkingSelection({
           cfg,
           provider: "qwen",
-          model: modelId,
+          model: qwen4ModelId,
           // The caller has selected this wire row; preserve its identity with the prepared profile.
-          catalogResolver: () => row,
+          catalogResolver: () => qwen4Row,
           agentRuntime: "openclaw",
           providerPolicySource: registry,
-          preparedModelProfile,
+          preparedModelProfile: qwen4PreparedModelProfile,
         });
-        expect(selection).toEqual({
+        expect(qwen4Selection).toEqual({
           requestedLevel: "low",
           level: "low",
           supported: true,
           requestedProfileDefault: true,
         });
-        const wrap = registry.providers.find(({ provider }) => provider.id === "qwen")?.provider
-          .wrapStreamFn;
-        assert(wrap, "Missing registered Qwen stream wrapper");
-        const model: Model<"openai-completions"> = {
+        const wrapQwen4 = registry.providers.find(({ provider }) => provider.id === "qwen")
+          ?.provider.wrapStreamFn;
+        assert(wrapQwen4, "Missing registered Qwen stream wrapper");
+        const qwen4Model: Model<"openai-completions"> = {
           provider: "qwen",
-          id: physicalModelId,
-          name: modelId,
+          id: qwen4PhysicalModelId,
+          name: qwen4ModelId,
           api: "openai-completions",
           baseUrl: "https://example.test/v1",
           reasoning: true,
@@ -1143,28 +1144,28 @@ it("uses the registered Qwen owner for the selected profile defaults", async () 
           contextWindow: 1_000_000,
           maxTokens: 131_072,
         };
-        const payload: Record<string, unknown> = { messages: [] };
-        const streamFn: StreamFn = async (wireModel, _context, options) => {
-          expect(wireModel.id).toBe(physicalModelId);
-          await options?.onPayload?.(payload, wireModel);
+        const qwen4Payload: Record<string, unknown> = { messages: [] };
+        const qwen4StreamFn: StreamFn = async (wireModel, _context, options) => {
+          expect(wireModel.id).toBe(qwen4PhysicalModelId);
+          await options?.onPayload?.(qwen4Payload, wireModel);
           return createAssistantMessageEventStream();
         };
-        assert(selection.level !== "ultra", "Qwen profiles do not select host-only Ultra");
-        const wrapped = wrap({
+        assert(qwen4Selection.level !== "ultra", "Qwen profiles do not select host-only Ultra");
+        const wrappedQwen4 = wrapQwen4({
           provider: "qwen",
-          modelId,
-          model,
-          thinkingLevel: selection.level,
-          streamFn,
+          modelId: qwen4ModelId,
+          model: qwen4Model,
+          thinkingLevel: qwen4Selection.level,
+          streamFn: qwen4StreamFn,
         });
-        assert(wrapped, "Qwen wrapper declined its selected model");
-        await wrapped(model, { messages: [] }, {});
-        expect(payload).toEqual({
+        assert(wrappedQwen4, "Qwen wrapper declined its selected model");
+        await wrappedQwen4(qwen4Model, { messages: [] }, {});
+        expect(qwen4Payload).toEqual({
           messages: [],
           enable_thinking: true,
           reasoning_effort: "low",
         });
-        expect(model.id).toBe(physicalModelId);
+        expect(qwen4Model.id).toBe(qwen4PhysicalModelId);
       }
     } finally {
       await disposePluginRegistryInstances(registry);
