@@ -31,12 +31,6 @@ import { createTestFollowupRun } from "./agent-runner.test-fixtures.js";
 import { createReplyParams } from "./test-helpers.js";
 import { createTypingController } from "./typing.js";
 
-type ResponsesInput = { input: unknown[]; instructions?: string; tools?: unknown[] };
-
-function estimateInputTokens({ input, instructions, tools }: ResponsesInput): number {
-  return Math.ceil(JSON.stringify({ input, instructions, tools }).length / 4);
-}
-
 // Real reply/session/attempt owners reach a deterministic local provider. The
 // Responses tool loop must compact before the next oversized request.
 it("answers after compaction without repeating it next turn", async () => {
@@ -48,7 +42,7 @@ it("answers after compaction without repeating it next turn", async () => {
     let summariesBeforeAnswer = 0;
     let publishedBeforeSummary = 0;
     let rateLimitedAfterSummary = false;
-    const requests: Array<ResponsesInput & { body: string; tokens: number }> = [];
+    const requests: Array<{ body: string; input: unknown[]; tokens: number }> = [];
     const contextWindow = 1_000_000;
     const reportPath = path.join(state.workspaceDir, "report.txt");
     await writeFile(reportPath, "Project evidence row.\n".repeat(1_800));
@@ -59,8 +53,19 @@ it("answers after compaction without repeating it next turn", async () => {
         body += chunk;
       });
       request.on("end", () => {
-        const wire = JSON.parse(body) as ResponsesInput & { max_output_tokens?: number };
-        const tokens = estimateInputTokens(wire);
+        const wire = JSON.parse(body) as {
+          input: unknown[];
+          instructions?: string;
+          tools?: unknown[];
+          max_output_tokens?: number;
+        };
+        const tokens = Math.ceil(
+          JSON.stringify({
+            input: wire.input,
+            instructions: wire.instructions,
+            tools: wire.tools,
+          }).length / 4,
+        );
         const output = wire.max_output_tokens;
         if (summaryRequests === 0) {
           publishedBeforeSummary = Math.max(
@@ -78,7 +83,7 @@ it("answers after compaction without repeating it next turn", async () => {
           );
           return;
         }
-        requests.push({ ...wire, body, tokens });
+        requests.push({ body, input: wire.input, tokens });
         if (isCompactionSummaryRequest(body)) {
           summaryRequests += 1;
           writeOpenAiResponsesText(response, {
@@ -246,12 +251,9 @@ it("answers after compaction without repeating it next turn", async () => {
       );
       expect(summaryIndex).toBeGreaterThan(0);
       const [previous, summary] = [requests[summaryIndex - 1]!, requests[summaryIndex]!];
-      const threshold = contextWindow * 0.85;
-      for (const request of requests.slice(0, summaryIndex)) {
-        expect(request.tokens).toBeLessThan(threshold);
-      }
-      const triggeringInput = estimateInputTokens({ ...summary, input: summary.input.slice(0, -1) });
-      expect(triggeringInput).toBeGreaterThanOrEqual(threshold);
+      // The first settled tool result over the threshold gets one chance to answer.
+      const firstCrossing = requests.findIndex((request) => request.tokens >= contextWindow * 0.85);
+      expect(firstCrossing).toBe(summaryIndex - 1);
       const previousItems = JSON.stringify(previous.input).slice(0, -1);
       expect(JSON.stringify(summary.input).startsWith(previousItems)).toBe(true);
       const added = summary.input.slice(previous.input.length) as Array<Record<string, unknown>>;
