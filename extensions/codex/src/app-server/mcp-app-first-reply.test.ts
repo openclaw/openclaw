@@ -108,7 +108,10 @@ async function appFixture(threadIds: string[]) {
           config: params.config!,
           mcpServerNames: ["demo"],
           assertCurrent: () => params.hostCapabilities.assertActive(),
-          prepareSession: async () => preparation,
+          prepareSession: async () => ({
+            ...preparation,
+            params: { ...params, permissionMode: "full" },
+          }),
         },
         { bindingStore: testCodexAppServerBindingStore, pluginConfig },
       ),
@@ -145,6 +148,30 @@ it.each([true, false])(
     }
   },
 );
+
+it("starts a new App thread after the session resets under the same key", async () => {
+  const app = await appFixture(["app-thread", "reset-app-thread"]);
+  const first = await app.openApp();
+  first!.releaseLease();
+  await first!.runtime.joinCleanup?.();
+  // A reset keeps the sessionKey and starts a new session generation.
+  app.params.sessionId = "session-after-reset";
+  registerCodexTestSessionIdentity(
+    app.params.sessionFile,
+    app.params.sessionId,
+    app.params.sessionKey,
+  );
+  app.wire.request.mockClear();
+  const second = await app.openApp();
+  try {
+    expect(app.methods().filter((method) => method === "thread/start")).toHaveLength(1);
+    expect(isCodexAppServerLiveThreadProtected(app.wire.client, "reset-app-thread")).toBe(true);
+    expect(isCodexAppServerLiveThreadProtected(app.wire.client, "app-thread")).toBe(false);
+  } finally {
+    second!.releaseLease();
+    await second!.runtime.joinCleanup?.();
+  }
+});
 
 it.each([false, true])(
   "keeps the chat's native thread when an App opens after a restart (pending /codex resume=%s)",

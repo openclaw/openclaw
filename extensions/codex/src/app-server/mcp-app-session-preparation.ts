@@ -49,17 +49,23 @@ type CodexMcpAppThreadEntry = { started: Promise<CodexMcpAppThread>; thread?: Co
  * thread is never the session binding, so the chat keeps its native thread.
  */
 const appThreads = new Map<string, CodexMcpAppThreadEntry>();
+// The session generation is part of the key, so a reset under the same sessionKey starts a new App
+// thread. Accepted edge: the previous generation's App thread stays until idle eviction or its view closes.
+const appThreadKey = (identity: CodexAppServerBindingIdentity) =>
+  identity.kind === "session"
+    ? `${bindingStoreKey(identity)}:${identity.sessionId}`
+    : bindingStoreKey(identity);
 
 /** The settled App thread of an earlier request, if any. */
 export function peekCodexMcpAppThread(identity: CodexAppServerBindingIdentity) {
-  return appThreads.get(bindingStoreKey(identity))?.thread;
+  return appThreads.get(appThreadKey(identity))?.thread;
 }
 
 export function forgetCodexMcpAppThread(
   identity: CodexAppServerBindingIdentity,
   thread?: CodexMcpAppThread,
 ) {
-  const key = bindingStoreKey(identity);
+  const key = appThreadKey(identity);
   if (!thread || appThreads.get(key)?.thread === thread) {
     appThreads.delete(key);
   }
@@ -305,7 +311,7 @@ export async function prepareCodexMcpAppSession(params: {
         releaseLeasedSharedCodexAppServerClient(client);
       }
     };
-    const key = bindingStoreKey(sessionBindingIdentity(input));
+    const key = appThreadKey(sessionBindingIdentity(input));
     const pending = appThreads.get(key);
     if (pending) {
       // Concurrent App requests share one App thread; each keeps its own admission.
