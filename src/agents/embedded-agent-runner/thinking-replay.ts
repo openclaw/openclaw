@@ -14,7 +14,7 @@ function isToolCallBlock(block: AssistantContentBlock): boolean {
   return type === "toolCall" || type === "tool_use" || type === "function_call";
 }
 
-export type ThinkingReplayAdapter<T, B> = {
+type ThinkingReplayAdapter<T, B> = {
   role(message: T): string | undefined;
   content(message: T): readonly B[] | undefined;
   thinking(block: B): boolean;
@@ -23,7 +23,7 @@ export type ThinkingReplayAdapter<T, B> = {
   replace(message: T, content: B[], placeholder: string): T;
 };
 
-export function transformThinkingReplay<T, B>(
+function transformThinkingReplay<T, B>(
   messages: T[],
   adapter: ThinkingReplayAdapter<T, B>,
   operation: "invalid-signatures" | "drop-thinking" | "drop-reasoning" | "strip-all",
@@ -70,7 +70,7 @@ function withoutThinking<T, B>(
  * bind the replaced prompt prefix, so every request replays those turns without thinking,
  * including the in-flight tool turn; a turn's replay never changes after it was sent.
  */
-export function dropStaleThinkingWithAdapter<T, B>(
+function dropStaleThinkingWithAdapter<T, B>(
   messages: T[],
   adapter: ThinkingReplayAdapter<T, B>,
   timestamp: (message: T) => number | undefined,
@@ -133,7 +133,7 @@ const thinkingArrayAdapter: ThinkingReplayAdapter<AgentMessage, AssistantContent
       : message,
 };
 
-export function hasReplayableThinkingSignature(block: AssistantContentBlock): boolean {
+function hasReplayableThinkingSignature(block: AssistantContentBlock): boolean {
   const record = asOptionalObjectRecord(block);
   if (!record) {
     return false;

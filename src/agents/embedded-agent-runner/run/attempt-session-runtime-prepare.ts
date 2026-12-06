@@ -404,6 +404,8 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
           entries: sessionManager[sessionManagerReadTranscriptBranch](),
           historyBoundaryCount: sessionManager.getBoundaryCount(),
           tools,
+          requesterMcpListingKey:
+            toolSurface === "direct" ? input.bundleTools.requesterMcpListingKey : undefined,
           admitNewTools: !toolBase.fixedListing,
           sessionId: attempt.sessionId,
         });
@@ -431,6 +433,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
               ? { activeContextEngineInfo: input.activeContextEngine.info }
               : {}),
             agentCoreThinkingLevel,
+            callableToolNames: input.toolCatalog.toolSearchRunPlan.capabilityToolNames,
             clientToolPreparation: {
               catalogToolHookContext,
               clientTools,
@@ -534,7 +537,6 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     getPromptCache: () => state.promptCache,
     onCurrentTurnImageFailure: recordCurrentTurnImageFailure,
     getPromptCacheRetention: () => transport.effectivePromptCacheRetention,
-    getCompactionReplayEnabled: () => transport.compactionReplayEnabled,
     getServerToolClearingEnabled: () => transport.serverToolClearingEnabled,
     toolResultPromptProjectionState,
     getSystemPrompt: () => state.systemPromptText,
@@ -668,7 +670,6 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
 
   const transport = await prepareEmbeddedAttemptTransport({
     attempt,
-    contextEngineInfo: input.activeContextEngine?.info,
     assertCronRootCurrent: sessionLock.assertCronRootCurrent,
     session: activeSession,
     settingsManager,

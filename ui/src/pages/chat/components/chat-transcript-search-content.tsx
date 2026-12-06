@@ -126,6 +126,7 @@ export function TranscriptSearchContent(props: TranscriptSearchProps & { query: 
                       return;
                     }
                     if (!first) {
+                      matcher.onNextMatch(revealWhenReady);
                       return;
                     }
                     // A live reply can keep the viewport mounted before a matching page arrives.

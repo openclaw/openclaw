@@ -54,7 +54,7 @@ import { prepareLegacySessionSurfaces } from "../plugins/legacy-session-surfaces
 import { preflightPostgresUpgrade } from "../snapshot/database-backup.js";
 import { resolveRuntimeServiceBuildId, resolveRuntimeServiceCommit, VERSION } from "../version.js";
 import { withArtifactPreservingStateReads } from "./artifact-preserving-state-reads.js";
-import { writeConfigMachineState } from "./config-machine-state-write.js";
+import { writeConfigMachineStateAsync } from "./config-machine-state-async.js";
 import { readConfigMachineState } from "./config-machine-state.js";
 import { openAgentEngineStore } from "./openclaw-agent-db-engine.js";
 import { withAgentDatabaseMaintenanceLease } from "./openclaw-agent-db-maintenance-lease.js";
@@ -613,7 +613,7 @@ export async function upgradeStateDirectory(params: {
               inventory.targets.some((target) => target.kind === "state" && target.version > 0)
             ) {
               try {
-                writeConfigMachineState(CONVERGED_BUILD_KEY, buildId, { env });
+                await writeConfigMachineStateAsync(CONVERGED_BUILD_KEY, buildId, { env });
               } catch (error) {
                 warnMigration("converged build record", error);
               } finally {
