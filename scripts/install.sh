@@ -1015,16 +1015,23 @@ function run(paths) {
     # A volume without exchange needs two renames. Keep the displaced package
     # outside temp cleanup until the new one is in place.
     previous="$(mktemp -d "${live%/*}/.openclaw.previous.XXXXXXXX")" || return 1
-    if ! node -e '
-const fs = require("node:fs");
-const [candidate, live, previous] = process.argv.slice(1);
-fs.renameSync(live, previous);
-try {
-  fs.renameSync(candidate, live);
-} catch (error) {
-  if (!fs.lstatSync(live, {throwIfNoEntry: false})) fs.renameSync(previous, live);
-  throw error;
-}' "$candidate" "$live" "$previous/openclaw"; then
+    if ! /usr/bin/osascript -l JavaScript -e '
+function run(paths) {
+    const [candidate, live, previous, parent] = paths;
+    const volume = $.NSURL.fileURLWithPath(parent), supported = Ref();
+    const exclusive = volume.getResourceValueForKeyError(supported, $.NSURLVolumeSupportsExclusiveRenamingKey, null) &&
+        Boolean(ObjC.unwrap(supported[0]));
+    if (exclusive) ObjC.bindFunction("renamex_np", ["int", ["char *", "char *", "unsigned int"]]);
+    function moveIfAbsent(source, destination) {
+        return exclusive ? $.renamex_np(source, destination, 4) === 0 :
+            $.NSFileManager.defaultManager.moveItemAtPathToPathError(source, destination, null);
+    }
+    if (!moveIfAbsent(live, previous)) throw Error("Could not retain the installed package");
+    if (!moveIfAbsent(candidate, live)) {
+        moveIfAbsent(previous, live);
+        throw Error("Could not publish the staged package");
+    }
+}' "$candidate" "$live" "$previous/openclaw" "${live%/*}"; then
         if [[ -e "$previous/openclaw" || -L "$previous/openclaw" ]]; then
             ui_error "Could not restore the previous OpenClaw package. It is at $previous/openclaw"
             exit 1
@@ -3452,19 +3459,15 @@ function servingLegacyRelease() {
         Number(endpoint.port || (endpoint.protocol === "wss:" ? 443 : 80)) !== servicePort) return false;
   }
 
-  const sockets = port?.listeners ?? [];
-  const observed = sockets.filter(l => validPid(l.pid));
   const read = (file, args) => execFileSync(file, args, {encoding: "utf8", stdio: ["ignore", "pipe", "ignore"]}).trim();
-  if (!observed.length || observed.length !== sockets.length) {
-    // With incomplete listener data, ask the same endpoint which process answered.
-    if (!rpc.url || !Number.isInteger(servicePort)) return false;
-    const info = read(process.argv[2], ["gateway", "call", "system.info", "--port", String(servicePort),
-      "--expect-url", rpc.url, "--json"]);
-    const {pid} = JSON.parse(info);
-    if (!validPid(pid)) return false;
-    observed.push({pid});
+  let observed = port?.listeners ?? [];
+  if (!observed.length || observed.some(l => !validPid(l.pid))) {
+    // Keep the original authenticated probe. Resolve missing listener facts locally.
+    if (!Number.isInteger(servicePort) || servicePort < 1 || servicePort > 65535) return false;
+    const fields = read("/usr/sbin/lsof", ["-nP", "-iTCP:" + servicePort, "-sTCP:LISTEN", "-Fp"]);
+    observed = Array.from(fields.matchAll(/^p([1-9][0-9]*)$/gm), match => ({pid: Number(match[1])}));
   }
-  if (!observed.every(l => l.pid === job ||
+  if (!observed.length || !observed.every(l => l.pid === job ||
       (l.ppid ?? Number(read("/bin/ps", ["-o", "ppid=", "-p", String(l.pid)]))) === job)) return false;
   return expected.listeners.length ? observed.every(l => !expected.listeners.includes(l.pid)) :
     validPid(expected.pid) && job !== expected.pid;
@@ -3476,7 +3479,7 @@ try {
 if (!matches) {
   console.error("Could not verify that the Gateway is running the installed OpenClaw release.");
   process.exitCode = 1;
-}' "$NPM_GATEWAY_RELEASE" "$1"
+}' "$NPM_GATEWAY_RELEASE"
 }
 
 verify_installation() {

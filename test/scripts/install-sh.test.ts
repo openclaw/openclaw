@@ -1096,18 +1096,24 @@ CLI
     expect(result.status, result.stderr + result.stdout).toBe(0);
   });
 
-  it("publishes a complete directory without swap support and restores it on a failed rename", () => {
-    const result = runInstallShell(`
+  it.runIf(process.platform === "darwin")(
+    "publishes a complete directory without swap support and restores it on a failed rename",
+    () => {
+      const result = runInstallShell(`
       source "${SCRIPT_PATH}"
-      function /usr/bin/osascript { echo unsupported; }
+      function /usr/bin/osascript {
+        if [[ "$4" == *NSURLVolumeSupportsSwapRenamingKey* ]]; then echo unsupported
+        else command /usr/bin/osascript "$@"; fi
+      }
       mkdir -p "$HOME/live" "$HOME/staged"
       touch "$HOME/staged/new-release"
       publish_macos_npm_package "$HOME/staged" "$HOME/live" || exit 1
       if publish_macos_npm_package "$HOME/missing" "$HOME/live"; then exit 1; fi
       [[ -f "$HOME/live/new-release" ]]
     `);
-    expect(result.status, result.stderr).toBe(0);
-  });
+      expect(result.status, result.stderr).toBe(0);
+    },
+  );
 
   it("fails before npm mutation on invalid versions and rejects a remaining guard", () => {
     const tmp = tempDirs.make("openclaw-install-lifecycle-fail-");
