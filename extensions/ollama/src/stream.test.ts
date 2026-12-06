@@ -487,7 +487,7 @@ describe("createOllamaStreamFn thinking events", () => {
 
   it("redacts reflected request headers from streamed Ollama errors", async () => {
     const bearer = "review-test-value";
-    const custom = "custom-test-value-with-tail";
+    const custom = "custom/+key?value-with-tail";
     await withNativeServer(
       (req, res) => {
         const proxyAuth = req.headers["x-proxy-auth"];
@@ -497,12 +497,16 @@ describe("createOllamaStreamFn thinking events", () => {
         }
         res.writeHead(200, { "content-type": "application/x-ndjson" });
         const encoded = Buffer.from(bearer).toString("base64");
-        const error = `stream echoed ${req.headers.authorization} ${proxyAuth}: ${encoded} (${proxyAuth.slice(0, 18)}...)`;
+        const twice = encodeURIComponent(encodeURIComponent(proxyAuth)).replace("%252F", "%252f");
+        const escaped = [...bearer]
+          .map((c) => `\\u${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0")}`)
+          .join("");
+        const error = `stream echoed ${req.headers.authorization} ${proxyAuth}: ${encoded} (${proxyAuth.slice(0, 18)}...) ${twice} ${escaped}; retry id%252f7 \\u004a`;
         res.end(`${JSON.stringify({ error, status: 503 })}\n`);
       },
       async (streamFn) => {
         const events = await requestEvents(streamFn, { apiKey: bearer });
-        const error = "stream echoed *** ***: *** (***...)";
+        const error = "stream echoed *** ***: *** (***...) *** ***; retry id%252f7 \\u004a";
         expect(events).toMatchObject([
           {
             type: "error",

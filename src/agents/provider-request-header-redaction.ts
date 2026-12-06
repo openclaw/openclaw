@@ -32,10 +32,10 @@ export function redactProviderResponseErrorText(
       }
     }
   }
-  const exactRedacted = createExactSecretValueRedactor([...values])(
-    text,
-    options?.sourceTruncated === true,
-  );
+  const exactRedacted = createExactSecretValueRedactor(
+    [...values],
+    options?.streamed ? credentials : undefined,
+  )(text, options?.sourceTruncated === true);
   return redactToolPayloadText(exactRedacted);
 }
 
