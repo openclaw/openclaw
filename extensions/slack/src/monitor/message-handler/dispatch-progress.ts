@@ -175,8 +175,12 @@ export function createSlackProgressRuntime(runtimeParams: {
       return snapshot;
     }
     const lines = [...snapshot.lines];
-    const isCommentary = (line: (typeof lines)[number] | undefined) =>
-      typeof line === "object" && line.id?.startsWith("commentary:") === true;
+    const isCommentary = (line: unknown) =>
+      typeof line === "object" &&
+      line !== null &&
+      "id" in line &&
+      typeof line.id === "string" &&
+      line.id.startsWith("commentary:");
     for (const note of commentaryNotes) {
       let index = note.afterLineId
         ? lines.findIndex((line) => typeof line === "object" && line.id === note.afterLineId) + 1
@@ -639,7 +643,9 @@ export function createSlackProgressRuntime(runtimeParams: {
     const finalThreadTs = delivery.nativeFinalThreadTs();
     // Optional progress may still be buffered locally. Join its stream so
     // final delivery cannot leave a second message to be flushed by stop.
-    const canFinishInStream = delivery.canFinishNativeFinal(payload, streamReady);
+    const canFinishInStream =
+      account.config.streaming?.nativeProgressFinalReply !== "separate" &&
+      delivery.canFinishNativeFinal(payload, streamReady);
     if (canFinishInStream) {
       await nativeStream.prepareForAnswer(payload);
       progressDraft.markFinalReplyStarted();

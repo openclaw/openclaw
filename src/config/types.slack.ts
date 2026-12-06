@@ -54,7 +54,10 @@ export type SlackStreamingProgressConfig = ChannelStreamingProgressConfig & {
   /** Use Slack-native task cards for card-style progress. Default: true. */
   nativeTaskCards?: boolean;
 };
-export type SlackChannelStreamingConfig = ChannelStreamingConfig<SlackStreamingProgressConfig>;
+export type SlackChannelStreamingConfig = ChannelStreamingConfig<SlackStreamingProgressConfig> & {
+  /** Where to deliver the final text reply when using native progress cards. Default: "stream". */
+  nativeProgressFinalReply?: "stream" | "separate";
+};
 export type SlackExecApprovalConfig = ChannelExecApprovalConfig;
 export type SlackCapabilitiesConfig = string[];
 

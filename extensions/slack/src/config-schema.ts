@@ -29,6 +29,7 @@ const SlackStreamingProgressSchema = ChannelStreamingProgressSchema.extend({
 }).strict();
 const SlackStreamingConfigSchema = ChannelPreviewStreamingConfigSchema.extend({
   nativeTransport: z.boolean().optional(),
+  nativeProgressFinalReply: z.enum(["stream", "separate"]).optional(),
   progress: SlackStreamingProgressSchema.optional(),
 }).strict();
 

@@ -15,6 +15,7 @@ import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import type { ReplyDispatchKind, ReplyPayload } from "openclaw/plugin-sdk/reply-runtime";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { mergeSlackAccountConfig } from "./accounts.js";
+import { postSlackMessageBestEffort } from "./client-delivery.js";
 import {
   BLOCKS_FINAL_PRESENTATION,
   BLOCKS_FINAL_TEXT,
@@ -1117,6 +1118,77 @@ describe("slack delivery trace goldens", () => {
         assertNoRuntimeError: () => expect(traceRuntimeError).not.toHaveBeenCalled(),
       }),
   );
+
+  it("posts a separate final reply below an intervening bot post with native progress", async () => {
+    const answer = "Both files have been checked.";
+    const update = "Waiting for the second file.";
+    const events = await runSlackTrace("progress-native-unified", {
+      configure: (prepared) => {
+        prepared.message.thread_ts = INBOUND_TS;
+        prepared.message.ts = "1767225600.000200";
+        prepared.account.config.streaming = {
+          mode: "progress",
+          nativeProgressFinalReply: "separate",
+          progress: { nativeTaskCards: true, toolProgress: true, commentary: false },
+        };
+      },
+      steps: turnSteps(
+        { kind: "tool-progress", name: "read", phase: "start" },
+        { kind: "advance", ms: 2000 },
+        { kind: "tool-progress", name: "read", phase: "result" },
+        { kind: "final", text: answer },
+      ),
+      beforeStep: async (step) => {
+        if (step.kind === "final") {
+          await postSlackMessageBestEffort({
+            client: traceState.client as unknown as WebClient,
+            channelId: CHANNEL_ID,
+            threadTs: INBOUND_TS,
+            text: update,
+          });
+        }
+      },
+    });
+    const messages = events.filter((event) =>
+      ["chat.startStream", "chat.postMessage"].includes(event.kind),
+    );
+    expect(messages.map((event) => event.kind)).toEqual([
+      "chat.startStream",
+      "chat.postMessage",
+      "chat.postMessage",
+    ]);
+    expect(wirePayloads(messages, "chat.startStream")[0]).toMatchObject({
+      thread_ts: INBOUND_TS,
+      task_display_mode: "plan",
+    });
+    expect(wirePayloads(messages, "chat.postMessage")).toMatchObject([
+      { thread_ts: INBOUND_TS, text: update },
+      { thread_ts: INBOUND_TS, text: answer },
+    ]);
+    expect(collectSlackWireTexts(events).filter((text) => text.includes(answer))).toHaveLength(1);
+    expect(wirePayloads(events, "chat.appendStream")).toContainEqual(
+      expect.objectContaining({
+        chunks: expect.arrayContaining([
+          expect.objectContaining({ type: "task_update", status: "complete" }),
+        ]),
+      }),
+    );
+    expect(wirePayloads(events, "chat.stopStream")).toHaveLength(1);
+    expect(traceRuntimeError).not.toHaveBeenCalled();
+  });
+
+  it("sends a short separate final reply without starting a native card", async () => {
+    const events = await runSlackTrace("progress-native-unified", {
+      configure: (prepared) => {
+        prepared.account.config.streaming = { nativeProgressFinalReply: "separate" };
+      },
+      steps: turnSteps({ kind: "final", text: "Yes." }),
+    });
+    expect(wirePayloads(events, "chat.startStream")).toHaveLength(0);
+    expect(wirePayloads(events, "chat.postMessage")).toMatchObject([
+      { thread_ts: INBOUND_TS, text: "Yes." },
+    ]);
+  });
 
   it("removes a progress card detached by a later human message", async () => {
     let progressEvents = 0;
