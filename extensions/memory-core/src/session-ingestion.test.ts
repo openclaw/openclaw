@@ -39,6 +39,34 @@ function corpusSource(
   );
 }
 
+// Mirrors the export wrap: the sanitized text is split at 800 characters and
+// each segment gets the role prefix.
+function exportSegments(label: string, text: string): string[] {
+  const normalized = text.trim();
+  const segments: string[] = [];
+  let cursor = 0;
+  while (cursor < normalized.length) {
+    if (normalized.length - cursor <= 800) {
+      segments.push(normalized.slice(cursor).trim());
+      break;
+    }
+    const limit = cursor + 800;
+    let splitAt = limit;
+    for (let index = limit; index > cursor; index -= 1) {
+      if (normalized[index] === " ") {
+        splitAt = index;
+        break;
+      }
+    }
+    segments.push(normalized.slice(cursor, splitAt).trim());
+    cursor = splitAt;
+    while (cursor < normalized.length && normalized[cursor] === " ") {
+      cursor += 1;
+    }
+  }
+  return segments.map((segment) => `${label}: ${segment}`);
+}
+
 async function createArchive() {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-session-ingestion-"));
   tempDirs.push(dir);
@@ -96,6 +124,39 @@ describe("session ingestion", () => {
 
     expect(upgraded.candidates).toEqual([]);
     expect(upgraded.legacyMatch).toEqual({ firstLine: 1, count: 1 });
+  });
+
+  it("keeps a pending long voice note pending after the projection upgrade", async () => {
+    const { archiveFile, source, scan } = await createArchive();
+    const timestamp = "2026-04-05T18:00:00.000Z";
+    const note = `Remind me about the plumber ${"and the boiler ".repeat(120)}tomorrow`.trim();
+    const releasedSegments = exportSegments("User", formatAudioTranscriptForAgent(note));
+    await fs.writeFile(
+      archiveFile,
+      recordLine("message-1", formatAudioTranscriptForAgent(note), timestamp),
+    );
+
+    // The earlier release read and recorded only the first segment of the note.
+    const consumedReceipt = releasedSessionMessageHash(
+      source.scope,
+      Date.parse(timestamp),
+      1,
+      releasedSegments[0]!.replace(/\s+/g, " ").trim().slice(0, 280),
+    );
+    const upgraded = await scan({
+      includePreviouslySeen: true,
+      seenMessages: { [source.scope]: [consumedReceipt] },
+    });
+
+    // The pending second segment is still pending, so its speech is not lost.
+    expect(releasedSegments.length).toBeGreaterThan(1);
+    // Only the segment the earlier release already read is suppressed.
+    expect(upgraded.candidates.map((candidate) => candidate.contentIndex)).toEqual([1, 2]);
+    for (const candidate of upgraded.candidates) {
+      expect(candidate.snippet.startsWith("User: ")).toBe(true);
+      expect(candidate.snippet).not.toContain("machine-transcribed");
+      expect(candidate.snippet).toContain("boiler");
+    }
   });
 
   it("verifies backfill content despite an unchanged size and mtime", async () => {
