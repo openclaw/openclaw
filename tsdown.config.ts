@@ -1166,7 +1166,21 @@ const configs: UserConfig[] = [
               },
             ],
           }
-        : entry.split,
+        : name === "worker"
+          ? {
+              // Keep optional imports lazy without resolving thousands of small chunks per turn.
+              groups: [
+                {
+                  name: "worker-bootstrap",
+                  test: /(?:^|[\\/])src[\\/]worker[\\/]worker-deploy-entry\.ts$/u,
+                },
+                {
+                  name: "worker-turn",
+                  test: /(?:^|[\\/])src[\\/]worker[\\/](?:embedded-agent|inference-stream)\.runtime\.ts$/u,
+                },
+              ],
+            }
+          : entry.split,
     ),
   ),
   ...createManagedHandoffBuildConfigs().map((config) =>
