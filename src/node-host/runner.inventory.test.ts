@@ -81,7 +81,7 @@ describe("MSIX isolated desktop diagnostics", () => {
     const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
     await expectStartupTimeout();
     expect(stderr).not.toHaveBeenCalledWith(expect.stringContaining("Windows Hub"));
-    expect(lastCapturedOptions()?.commands).toEqual(expect.arrayContaining(scenario.commands));
+    expect(lastCapturedOptions()?.commands).toEqual(expect.arrayContaining([...scenario.commands]));
   });
 
   it("uses the filtered manifest rather than available plugin capabilities", async () => {
