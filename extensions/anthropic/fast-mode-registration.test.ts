@@ -1,0 +1,77 @@
+import { configureAiTransportHost, getAiTransportHost } from "@openclaw/ai";
+import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
+import type { OpenClawPluginApi, ProviderPlugin } from "openclaw/plugin-sdk/plugin-entry";
+import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
+import { resolveProviderEndpoint } from "openclaw/plugin-sdk/provider-model-shared";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { makeModel } from "./model-contract-cases.test-support.js";
+import { registerAnthropicPlugin } from "./register.runtime.js";
+
+const initialTransportHost = getAiTransportHost();
+beforeAll(() => {
+  configureAiTransportHost({
+    ...initialTransportHost,
+    resolveProviderRequestCapabilities: (input) => ({
+      ...initialTransportHost.resolveProviderRequestCapabilities(input),
+      endpointClass: resolveProviderEndpoint(input.baseUrl).endpointClass,
+      allowsAnthropicServiceTier: input.provider === "anthropic",
+    }),
+  });
+});
+afterAll(() => configureAiTransportHost(initialTransportHost));
+
+/** One plugin registration whose state store stops working once its registry is retired. */
+function register(storedUnsupported: string[]) {
+  let retired = false;
+  const warn = vi.fn();
+  let provider: ProviderPlugin | undefined;
+  const openKeyedStoreV2 = () => {
+    if (retired) {
+      throw new Error('Plugin "anthropic" runtime is no longer active.');
+    }
+    return {
+      entries: async () => storedUnsupported.map((key) => ({ key })),
+      register: async () => {},
+    };
+  };
+  registerAnthropicPlugin(
+    createTestPluginApi({
+      id: "anthropic",
+      runtime: { state: { openKeyedStoreV2 } } as unknown as OpenClawPluginApi["runtime"],
+      logger: { info() {}, warn, error() {}, debug() {} },
+      registerProvider: (registered: ProviderPlugin) => {
+        provider = registered;
+      },
+    }),
+  );
+  return {
+    provider: provider!,
+    warn,
+    retire: () => {
+      retired = true;
+    },
+  };
+}
+
+it("reads stored fast-mode answers through the registration serving the request", async () => {
+  // The Gateway's registration stays live; a prepared model runtime registers again and is retired.
+  const live = register(["claude-opus-5"]);
+  const prepared = register([]);
+  prepared.retire();
+
+  const payload: Record<string, unknown> = {};
+  const base: StreamFn = (model, _context, options) => {
+    options?.onPayload?.(payload as never, model);
+    return {} as never;
+  };
+  const stream = live.provider.wrapStreamFn!({
+    provider: "anthropic",
+    modelId: "claude-opus-5",
+    streamFn: base,
+    extraParams: { fastMode: true },
+  } as never)!;
+  await stream(makeModel("claude-opus-5"), {} as never, { apiKey: "sk-ant-api03-test-key" });
+
+  expect(payload).not.toHaveProperty("speed");
+  expect([live.warn.mock.calls, prepared.warn.mock.calls]).toEqual([[], []]);
+});
