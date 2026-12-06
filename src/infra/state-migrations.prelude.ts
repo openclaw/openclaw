@@ -228,7 +228,7 @@ export function buildLegacyStateMigrationPreludeSteps(params: {
   };
   let preparedRepairTargets: readonly AgentDatabaseMigrationTarget[] | undefined =
     params.mode === "doctor" ? [] : undefined;
-  let admittedNavigationTargets: readonly AgentDatabaseMigrationTarget[] = [];
+  let admittedAgentTargets: readonly AgentDatabaseMigrationTarget[] = [];
   let inspectedEntryStatePaths = new Set<string>();
   let mediaEntryStatePreparationError: Error | undefined;
   const versionMigrationPaths = new Set(
@@ -307,7 +307,7 @@ export function buildLegacyStateMigrationPreludeSteps(params: {
             }
           },
           onAdmittedTargets: (targets) => {
-            admittedNavigationTargets = targets;
+            admittedAgentTargets = targets;
           },
           onPreparedRepairTargets: (targets) => {
             preparedRepairTargets = targets;
@@ -329,8 +329,8 @@ export function buildLegacyStateMigrationPreludeSteps(params: {
             cfg: params.config,
             env: stateEnv,
             integrityCheck: params.integrityCheck,
-            targets: preparedRepairTargets
-              ?.filter(
+            targets: admittedAgentTargets
+              .filter(
                 (target) => !inspectedEntryStatePaths.has(normalizeDatabasePath(target.realPath)),
               )
               .map((target) => ({
@@ -349,7 +349,7 @@ export function buildLegacyStateMigrationPreludeSteps(params: {
           await import("./state-migrations.cold-navigation.js");
         return await migrateSessionColdNavigation({
           ...agentMigrationOptions,
-          preparedTargets: admittedNavigationTargets,
+          preparedTargets: admittedAgentTargets,
         });
       }),
     );
