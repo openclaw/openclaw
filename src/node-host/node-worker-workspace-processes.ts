@@ -507,20 +507,13 @@ export class NodeWorkerWorkspaceProcesses {
     if (!previous || previous.epoch <= input.ownerEpoch) {
       this.stopped.set(environmentKey, marker);
     }
-    const owners = [...this.owners.values()].filter(
-      (owner) =>
-        owner.gatewayNamespace === input.gatewayNamespace &&
-        owner.environmentId === input.environmentId &&
-        owner.generation <= input.ownerEpoch &&
-        owner.sessionId === input.sessionId,
-    );
-    const native = [...this.nativeCommands].filter(
-      ({ owner }) =>
-        owner.gatewayNamespace === input.gatewayNamespace &&
-        owner.environmentId === input.environmentId &&
-        owner.generation <= input.ownerEpoch &&
-        owner.sessionId === input.sessionId,
-    );
+    const matchesStop = (owner: NativeWorkspaceCommand["owner"]) =>
+      owner.gatewayNamespace === input.gatewayNamespace &&
+      owner.environmentId === input.environmentId &&
+      owner.generation <= input.ownerEpoch &&
+      owner.sessionId === input.sessionId;
+    const owners = [...this.owners.values()].filter(matchesStop);
+    const native = [...this.nativeCommands].filter(({ owner }) => matchesStop(owner));
     // Failed cleanup keeps admission closed; retries join the exact earlier stop.
     const stopping = (previous?.settled ?? Promise.resolve())
       .catch(() => undefined)

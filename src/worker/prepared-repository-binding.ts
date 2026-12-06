@@ -34,7 +34,7 @@ type BindingProgram = (
 export const runPreparedRepositoryBinding = compileFunction(
   `return (async () => {${BIND_PROGRAM}})();`,
   ["input", "workspaceDir", "realpath", "git"],
-) as BindingProgram;
+) as BindingProgram; // SAFETY: The static program and named arguments implement this signature.
 
 export const BIND_PREPARED_REPOSITORY_JS = String.raw`const fs = require("node:fs");
 const { spawnSync } = require("node:child_process");
