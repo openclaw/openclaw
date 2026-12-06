@@ -433,6 +433,12 @@ export class SessionManagerCore extends SessionManagerNavigation {
     );
   }
 
+  /** True when a bounded view's active path starts after older history it does not hold. */
+  startsAfterOmittedHistory(): boolean {
+    const first = this[sessionManagerReadTranscriptBranch]()[0];
+    return first !== undefined && (this.boundedParentIds.get(first.id) ?? null) !== null;
+  }
+
   getHeader(): SessionHeader | null {
     this.assertTranscriptViewAvailable();
     this.ownTranscriptEntries([this.fileEntries.find((entry) => entry.type === "session")]);

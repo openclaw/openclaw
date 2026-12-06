@@ -1283,9 +1283,9 @@ const config = {
     // Direct release-checkout and global-package boundary tests consume these helpers;
     // the full-tree scan still audits their exports against those consumers.
     "src/cli/update-cli/update-command-git.ts": ["exports"],
-    // These in-module helpers are direct seams in compaction-floor.test.ts and
+    // These in-module helpers are direct seams in checkpoint.test.ts and
     // package-release-retention.test.ts. The full-tree scan verifies those consumers.
-    "packages/agent-core/src/harness/compaction/compaction-floor.ts": ["exports"],
+    "src/agents/sessions/compaction/checkpoint.ts": ["exports"],
     "src/infra/package-release-retention.ts": ["exports"],
     "src/infra/package-release-slot.ts": ["exports"],
     // P3-6c.1 stages manifest write/archive and typed replacement outcomes for P3-6c.2.

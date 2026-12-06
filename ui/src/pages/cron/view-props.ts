@@ -2,12 +2,12 @@ import {
   normalizeSortedUniqueTrimmedStringList,
   normalizeUniqueTrimmedStringList,
 } from "@openclaw/normalization-core/string-normalization";
-import { userProfileDisplayName } from "../../../../src/shared/user-profile-display-name.js";
 import type { GatewayAgentRow } from "../../api/types.ts";
 import { hasCronFormErrors } from "../../lib/cron/form.ts";
 import { validateCronModelThinkingSelection } from "../../lib/cron/model-thinking-validation.ts";
 import { getCronRunsForDisplay, getCronRunsViewState } from "../../lib/cron/runs.ts";
 import type { ModelCatalogPresentation } from "../../lib/model-catalog-store.ts";
+import { presenceViewerLabel, profilePresenceViewer } from "../../lib/presence-users.ts";
 import { profileDirectory } from "../../lib/profile-directory.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { resolveTimezoneSuggestions } from "../../lib/timezone-suggestions.ts";
@@ -83,9 +83,7 @@ export function buildCronViewProps(page: ReturnType<typeof createCronPage>) {
   const profiles = directory.result?.profiles.filter((profile) => !profile.mergedInto) ?? [];
   const ownerOptions = profiles.map((profile) => ({
     value: profile.id,
-    label:
-      userProfileDisplayName(profile.id, profile.displayName, profile.githubIdentity?.login) ||
-      profile.id,
+    label: presenceViewerLabel(profilePresenceViewer(profile)),
   }));
   if (!selectedOwner || !profiles.some((profile) => profile.id === selectedOwner)) {
     ownerOptions.unshift({

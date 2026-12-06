@@ -370,6 +370,8 @@ export async function runProvisionSetup(
     timeoutMs?: number;
     forwardedEnv?: Record<string, string>;
     assertCurrent?: () => void;
+    /** The fork owner joins parallel preparation before stopping its lease. */
+    deferCleanup?: boolean;
   },
 ): Promise<void> {
   try {
@@ -428,6 +430,9 @@ export async function runProvisionSetup(
     }
   } catch (error) {
     params.signal?.throwIfAborted();
+    if (params.deferCleanup) {
+      throw error;
+    }
     return await failProvisionAfterCleanup({ ...params, id: params.inspect.id }, error);
   }
   params.signal?.throwIfAborted();

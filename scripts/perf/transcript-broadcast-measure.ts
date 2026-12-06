@@ -3912,7 +3912,7 @@ if (values["seed-history"]) {
     import("../../src/state/openclaw-state-db.js"),
     import("../../src/shared/global-singleton.js"),
     import("./team-shape-sessions.js"),
-    import("../../packages/ai/src/transports/openai-responses-compaction-replay.js"),
+    import("../../packages/ai/src/transports/provider-replay-context.js"),
   ]);
   try {
     if (soakScenario) {

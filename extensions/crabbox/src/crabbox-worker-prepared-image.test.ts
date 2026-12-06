@@ -182,6 +182,12 @@ describe("Crabbox prepared image demand and custody", () => {
     });
     current.options.project.baseCommit = "a".repeat(40);
     const source = await provider.provision(profile, "prepared-source", current.options);
+    expect(await provider.resolvePreparedRepositorySnapshot?.(source.leaseId, "a".repeat(40))).toBe(
+      CHECKPOINT_ID,
+    );
+    expect(
+      await provider.resolvePreparedRepositorySnapshot?.(source.leaseId, BASE_COMMIT),
+    ).toBeUndefined();
     expect(events.indexOf("capture")).toBeLessThan(events.indexOf("enrollment-begun"));
     await noteDemand(provider, source, preparation.key, now, profile);
     await stop(provider, source, profile);
@@ -190,6 +196,9 @@ describe("Crabbox prepared image demand and custody", () => {
     current.options.project.prepare.mockResolvedValueOnce(preparedCapture);
     calls.length = 0;
     const changed = await provider.provision(profile, "prepared-changed", current.options);
+    expect(
+      await provider.resolvePreparedRepositorySnapshot?.(changed.leaseId, BASE_COMMIT),
+    ).toBeUndefined();
     expect(captures).toBe(1);
     expect(await warmImage()).toMatchObject({
       checkpointId: CHECKPOINT_ID,
@@ -217,6 +226,12 @@ describe("Crabbox prepared image demand and custody", () => {
     });
     current.options.project.prepare.mockResolvedValueOnce(preparedCapture);
     const reserve = await provider.provision(profile, "prepared-reserve", current.options);
+    expect(await provider.resolvePreparedRepositorySnapshot?.(reserve.leaseId, BASE_COMMIT)).toBe(
+      "chk_commit_b",
+    );
+    expect(await provider.listPreparedRepositorySnapshots?.()).toEqual(
+      expect.arrayContaining([CHECKPOINT_ID, "chk_commit_b"]),
+    );
     expect(captures).toBe(2);
     expect(await warmImage()).toMatchObject({
       checkpointId: "chk_commit_b",
