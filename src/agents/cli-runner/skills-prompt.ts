@@ -1,5 +1,6 @@
 import { resolveSessionSkillExecutionWorkspace } from "../../skills/loading/workspace-skill-roots.js";
 import { resolveReusableWorkspaceSkillSnapshot } from "../../skills/runtime/session-snapshot.js";
+import type { SkillReadResources } from "../../skills/runtime/skill-read-index.js";
 import type { SkillSnapshot, SkillUsagePath } from "../../skills/types.js";
 import { resolveAgentWorkspaceDir } from "../agent-scope-config.js";
 import {
@@ -38,7 +39,12 @@ export async function resolveCliSkillsPrompt(params: {
   run: Pick<RunCliAgentParams, "skillsSnapshot" | "sessionEntry">;
   workspaceDir: string;
   executionWorkspaceDir: string;
-}): Promise<{ prompt: string; usagePaths?: SkillUsagePath[]; skillsSnapshot?: SkillSnapshot }> {
+}): Promise<{
+  prompt: string;
+  usagePaths?: SkillUsagePath[];
+  skillsSnapshot?: SkillSnapshot;
+  skillReadResources?: SkillReadResources;
+}> {
   const agentWorkspaceDir = resolveAgentWorkspaceDir(params.config ?? {}, params.agentId);
   const executionWorkspace = resolveSessionSkillExecutionWorkspace(
     params.run.sessionEntry,

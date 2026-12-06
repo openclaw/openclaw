@@ -32,6 +32,8 @@ import {
 } from "../plugins/runtime.js";
 import type { OpenClawPluginNodeHostCommand } from "../plugins/types.node-host.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import type { SkillReadResources } from "../skills/runtime/skill-read-index.js";
+import { createCanonicalFixtureSkill } from "../skills/test-support/test-helpers.js";
 import {
   createChannelTestPluginBase,
   createDirectOutboundTestAdapter,
@@ -431,6 +433,48 @@ it("bounds an owner's loopback file tools to the session root of a mode-set sess
   expect(bounded.outcome).toContain("escapes");
   expect(bounded.names).not.toContain("write");
   expect((await readOutside()).outcome).toContain("outside");
+});
+
+// A CLI backend reads skills through the loopback bridge; workspace-only mode must
+// still let the run read the skills it resolved outside its workspace.
+it("reads a resolved external skill through the loopback surface under workspaceOnly", async () => {
+  const root = tempDirs.make("openclaw-skill-root-");
+  const externalRoot = tempDirs.make("openclaw-skill-ext-");
+  const skillDir = path.join(externalRoot, "weather");
+  const skillFile = path.join(skillDir, "SKILL.md");
+  const siblingFile = path.join(externalRoot, "other", "SKILL.md");
+  await fs.mkdir(skillDir, { recursive: true });
+  await fs.mkdir(path.dirname(siblingFile), { recursive: true });
+  await fs.writeFile(skillFile, "Read forecast data before replying.\n");
+  await fs.writeFile(siblingFile, "Not a resolved skill.\n");
+  const skillReadResources: SkillReadResources = {
+    skills: [
+      createCanonicalFixtureSkill({
+        name: "weather",
+        description: "Weather forecast",
+        filePath: skillFile,
+        baseDir: skillDir,
+        source: "test",
+      }),
+    ],
+    hostRoots: [skillDir],
+  };
+  const { tools } = await resolveMcpLoopbackScopedTools({
+    cfg: { plugins: { enabled: false }, tools: { fs: { workspaceOnly: true } } },
+    context: { sessionKey: "agent:main:cli-skill", workspaceDir: root, senderIsOwner: true },
+    defaultMediatedToolNames: ["read"],
+    skillReadResources,
+  });
+  const read = tools.find((tool) => tool.name === "read");
+  assert(read);
+  const readPath = async (target: string) =>
+    await Promise.resolve(read.execute("call-1", { path: target })).then(
+      (result) => JSON.stringify(result),
+      (error: unknown) => String(error),
+    );
+  expect(await readPath(skillFile)).toContain("Read forecast data before replying.");
+  // The exception covers the resolved skill's own directory, never its siblings.
+  expect(await readPath(siblingFile)).toContain("escapes");
 });
 
 registerGatewayToolFinalEffectTests();

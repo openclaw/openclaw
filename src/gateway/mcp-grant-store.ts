@@ -40,6 +40,7 @@ import type { InputProvenance } from "../sessions/input-provenance.js";
 import type { ReplyTurnParticipants } from "../sessions/session-controller.contracts.js";
 import { resolveGlobalMap } from "../shared/global-singleton.js";
 import type { SkillLibraryAuthoringCapability } from "../skills/library/authoring.js";
+import type { SkillReadResources } from "../skills/runtime/skill-read-index.js";
 import type { CronCreatorAuthorityGrant } from "./cron-creator-authority-grant.types.js";
 
 /** Set by MCP authentication; caller-token conversation headers cannot select a binding. */
@@ -209,6 +210,8 @@ type StoredMcpLoopbackClientGrant = McpLoopbackClientGrant & {
   /** Original CLI policy, rebound only to this stored row's exact lifetime. */
   bindQuestionAnswerAuthority?: (assertActive: () => void) => PreparedQuestionAnswerAuthority;
   skillLibraryAuthoring?: SkillLibraryAuthoringCapability;
+  /** Skill read roots the minting CLI run already resolved for its own prompt. */
+  skillReadResources?: SkillReadResources;
   /** Configured MCP tools owned by the minting CLI run; disposed with that run. */
   bundledTools?: readonly AnyAgentTool[];
   activeCaptureKey?: string;
@@ -355,6 +358,7 @@ export function mintMcpLoopbackClientGrant(
     assertCurrent: params.assertCurrent,
     bindQuestionAnswerAuthority: params.bindQuestionAnswerAuthority,
     skillLibraryAuthoring: params.skillLibraryAuthoring,
+    ...(params.skillReadResources ? { skillReadResources: params.skillReadResources } : {}),
     ...(params.bundledTools?.length ? { bundledTools: params.bundledTools } : {}),
     ...(params.toolAuth ? { toolAuth: structuredClone(params.toolAuth) } : {}),
   };
@@ -399,6 +403,8 @@ export function bindMcpLoopbackClientGrantAdmission(params: {
   token: string;
   runtimeOwnerToken: string;
   admittedRunContext: AdmittedRunContext;
+  /** Skill read roots the run resolved after minting its grant. */
+  skillReadResources?: SkillReadResources;
 }): boolean {
   const grant = clientGrantsByToken.get(params.token);
   if (
@@ -408,7 +414,11 @@ export function bindMcpLoopbackClientGrantAdmission(params: {
   ) {
     return false;
   }
-  replaceMcpLoopbackClientGrant({ ...grant, admittedRunContext: params.admittedRunContext });
+  replaceMcpLoopbackClientGrant({
+    ...grant,
+    admittedRunContext: params.admittedRunContext,
+    ...(params.skillReadResources ? { skillReadResources: params.skillReadResources } : {}),
+  });
   return true;
 }
 
@@ -561,6 +571,7 @@ export function resolveMcpLoopbackClientGrant(params: {
       withCronManagementToolConstruction?: <T>(run: () => T) => T;
       questionAnswerAuthority?: PreparedQuestionAnswerAuthority;
       skillLibraryAuthoring?: SkillLibraryAuthoringCapability;
+      skillReadResources?: SkillReadResources;
       bundledTools?: readonly AnyAgentTool[];
       isCurrent: () => boolean;
       toolAuth?: McpLoopbackToolAuth;
@@ -633,6 +644,7 @@ export function resolveMcpLoopbackClientGrant(params: {
       : undefined,
     questionAnswerAuthority,
     skillLibraryAuthoring: grant.skillLibraryAuthoring,
+    ...(grant.skillReadResources ? { skillReadResources: grant.skillReadResources } : {}),
     ...(grant.bundledTools ? { bundledTools: grant.bundledTools } : {}),
     isCurrent,
 

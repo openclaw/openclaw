@@ -1,5 +1,6 @@
 import { resolveSkillsPrompt } from "../../skills/loading/workspace-skill-prompt.js";
 import { resolveEmbeddedRunSkillEntries } from "../../skills/runtime/embedded-run-entries.js";
+import { prepareSkillReadResources } from "../../skills/runtime/skill-read-index.js";
 import type { SkillEntry } from "../../skills/types.js";
 import {
   mapSandboxSkillEntriesForPrompt,
@@ -50,6 +51,14 @@ export async function resolveRuntimeSkillsPrompt(params: RuntimeSkillsPromptPara
   );
   return {
     skillsSnapshot: prepared.skillsSnapshot,
+    // Host read exceptions use exact eligible resources; a sandbox keeps its
+    // materialized copies as the only roots.
+    skillReadResources: params.sandbox?.enabled
+      ? undefined
+      : prepareSkillReadResources(
+          prepared.skillsSnapshot,
+          prepared.shouldLoadSkillEntries ? prepared.skillEntries : [],
+        ),
     ...(params.sandbox ? { usagePaths: prepared.skillUsagePaths } : {}),
     prompt: await resolveSkillsPrompt({
       assertCurrent: params.assertCurrent,
