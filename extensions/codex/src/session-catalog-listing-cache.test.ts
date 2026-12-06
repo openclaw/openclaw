@@ -182,9 +182,9 @@ it("keeps a title-search cursor chain on its initial App Server configuration", 
     sessions: [{ threadId: "new-match" }],
   });
   expect(
-    commandRpcMocks.codexControlRequest.mock.calls.map(([, , request, options]) => [
-      options.startOptions.command,
-      request.cursor,
+    commandRpcMocks.codexControlRequest.mock.calls.map((call) => [
+      call[3].startOptions.command,
+      call[2].cursor,
     ]),
   ).toEqual([
     ["codex-initial", undefined],
