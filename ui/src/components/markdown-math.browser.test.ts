@@ -128,10 +128,14 @@ describe("Control UI lazy LaTeX rendering", () => {
     expect(scroller, "wide math needs a local horizontal reading surface").toBeDefined();
     const readingSurface = scroller!;
     readingSurface.focus();
-    await waitForPaint();
     expect(document.activeElement).toBe(readingSurface);
-    await userEvent.keyboard("{ArrowRight}");
-    await expect.poll(() => readingSurface.scrollLeft).toBeGreaterThan(0);
+    // WebKit can coalesce keyup with a pending keyboard-scroll start.
+    await userEvent.keyboard("{ArrowRight>}");
+    try {
+      await expect.poll(() => readingSurface.scrollLeft).toBeGreaterThan(0);
+    } finally {
+      await userEvent.keyboard("{/ArrowRight}");
+    }
     expect(readingSurface.getBoundingClientRect().width).toBeLessThanOrEqual(180);
     const groups = leaf.querySelectorAll<HTMLElement>(".katex-html > .katex-base");
     expect(groups.length).toBeGreaterThan(0);
