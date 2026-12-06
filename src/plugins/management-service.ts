@@ -16,7 +16,6 @@ import { resolvePluginActivationSourceConfig } from "./activation-source-config.
 import { resolvePendingPluginCapabilityReview } from "./capability-consent.js";
 import {
   buildPluginCapabilitySummary,
-  computeDeclaredSurfaceHash,
   resolvePluginInstallRecordIntegrity,
   resolvePluginInstallRecordTrust,
   resolvePluginPackageDeclaredSurface,
@@ -29,6 +28,7 @@ import {
 import { resolvePluginCredentialDescriptors } from "./credential-descriptors.js";
 import { inspectPluginCredentialPresence } from "./credential-inspection.js";
 import { getProcessGatewayPluginMetadataSnapshot } from "./current-plugin-metadata-state.js";
+import { computeDeclaredSurfaceHash } from "./declared-surface-hash.js";
 import {
   emptyInstalledPluginComponents,
   projectInstalledPluginComponents,

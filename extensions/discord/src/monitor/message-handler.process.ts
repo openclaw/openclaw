@@ -17,7 +17,10 @@ import {
   isReplyPayloadNonTerminalToolErrorWarning,
   resolveSendableOutboundReplyParts,
 } from "openclaw/plugin-sdk/reply-payload";
-import { isReplyPayloadStatusNotice } from "openclaw/plugin-sdk/reply-reference";
+import {
+  isReplyPayloadStatusNotice,
+  isSingleUseReplyToMode,
+} from "openclaw/plugin-sdk/reply-reference";
 import type {
   GetReplyOptions,
   ReplyDispatchRuntimeInfo,
@@ -645,7 +648,7 @@ export async function processDiscordMessage(ctx: DiscordMessagePreflightContext)
         skillFilter: ctx.channelConfig?.skills,
         sourceReplyDeliveryMode,
         queuedOriginReply:
-          replyToMode === "batched" && sourceReplyToId
+          isSingleUseReplyToMode(replyToMode) && sourceReplyToId
             ? { source: "implicit", replyToId: sourceReplyToId, mode: "first" }
             : undefined,
         typingKeepalive: shouldDisableCoreTypingKeepalive ? false : undefined,

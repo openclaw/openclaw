@@ -304,6 +304,39 @@ OPENCLAW_UPDATE_RESTART_CMD='' scripts/update-gateway.sh
 For a plain single-user source install, prefer `openclaw update --channel dev`
 instead — it manages the checkout, build, and gateway restart for you.
 
+### Git update fails at git-update-history
+
+Git installs on stable releases before **2026.12.1** can fail to update to dev
+when the Git object list exceeds 16 MiB. Look for `fetch-failed` with
+`outputLimitExceeded: true` at `git-update-history` ([#214174](https://github.com/openclaw/openclaw/issues/214174)).
+The Git-to-Git updater stopped using this step in **2026.12.1-beta.1**.
+
+Use this one-time recovery from a clean checkout at a release tag. Fetch the
+commit rather than pulling: a release tag need not be an ancestor of main.
+Check that `origin` is the official OpenClaw repository and `git status --short`
+is empty. Keep the same service account and profile, and stop any sibling
+Gateways sharing the checkout before rebuilding.
+
+```bash
+mkdir -p "$HOME/openclaw-backups" &&
+openclaw backup create --output "$HOME/openclaw-backups" --verify &&
+git fetch --no-tags origin refs/heads/main &&
+target=$(git rev-parse 'FETCH_HEAD^{commit}') &&
+openclaw gateway stop --force &&
+git switch --detach "$target" &&
+pnpm install --frozen-lockfile &&
+pnpm build &&
+openclaw doctor --fix --non-interactive &&
+openclaw gateway start &&
+openclaw gateway health &&
+openclaw update --channel dev &&
+openclaw gateway status --deep
+```
+
+Switching to the fetched commit leaves local branches alone. If a step fails,
+stop there and keep the [verified backup](/install/updating/rollback-and-recovery#before-updating-create-a-verified-backup);
+switching Git back does not undo a database migration.
+
 ## Alternative: re-run the installer
 
 ```bash

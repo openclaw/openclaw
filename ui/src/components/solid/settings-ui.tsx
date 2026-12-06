@@ -336,7 +336,9 @@ export function SettingsNavRow(
 
 export function SettingsToggleRow(
   props: SettingsToggleControl &
+    Pick<JSX.HTMLAttributes<HTMLDivElement>, "onFocus" | "onFocusOut"> &
     SettingsRowIdentity & {
+      inputRef?: (element: HTMLInputElement) => void;
       icon?: JSX.Element;
       title: JSX.Element;
       ariaLabel?: JSX.Element;
@@ -354,6 +356,8 @@ export function SettingsToggleRow(
       id={props.setting}
       data-settings-info={props.info ? "" : undefined}
       class="settings-row settings-row--toggle"
+      onFocus={props.onFocus}
+      onFocusOut={props.onFocusOut}
       onClick={(event) => {
         // Links, buttons, and fields own their clicks; plain row areas toggle the input.
         if (
@@ -375,7 +379,10 @@ export function SettingsToggleRow(
         <Switch
           {...props}
           ariaLabel={undefined}
-          inputRef={(element) => (input = element)}
+          inputRef={(element) => {
+            input = element;
+            props.inputRef?.(element);
+          }}
           label={props.ariaLabel}
           ariaLabelledBy={props.ariaLabel == null ? titleId() : undefined}
         />

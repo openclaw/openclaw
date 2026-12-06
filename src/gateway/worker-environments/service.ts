@@ -168,6 +168,8 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
     now,
     isStopping: () => stopping,
     cancelInferenceEnvironment: (environmentId) => inference.cancelEnvironment(environmentId),
+    onSessionAttached: (previous, attached) =>
+      providerLifecycle.noteLeaseAttachment(previous, attached),
     move,
     withLock,
   });
@@ -596,11 +598,11 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
     inspectTurnLease: (params: Parameters<typeof providerLifecycle.inspectTurnLease>[0]) => {
       const signal = params.signal ? AbortSignal.any([scope.signal, params.signal]) : scope.signal;
       const operation = trackOperation(
-        withLock(params.environmentId, async () => {
+        (async () => {
           signal.throwIfAborted();
           await store.ready();
           await providerLifecycle.inspectTurnLease({ ...params, signal });
-        }),
+        })(),
       );
       // A cancelled waiter cannot detach accepted cleanup from the service lifetime.
       return racePromiseWithAbortSignal(operation, signal);

@@ -182,7 +182,7 @@ suite.define(() => {
           expect(settled).toMatchObject({
             url: goBack ? bUrl : aUrl,
             name: goBack ? b.name : saved.name,
-            title: goBack ? b.name : outcome === "error" ? a.name : saved.name,
+            title: "Edit automation",
             samePage: true,
           });
         }

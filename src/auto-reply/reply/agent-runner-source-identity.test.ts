@@ -222,7 +222,7 @@ it("keeps pending input as the sole recovery owner while before_agent_run is pen
   }
 });
 
-it("commits deferred user-turn content together with lifecycle and writer handoff after before_agent_run approves", async () => {
+it.each(["approved", "handled"])("commits %s input and writer handoff", async (outcome) => {
   const registry = createEmptyPluginRegistry();
   registry.typedHooks.push({
     pluginId: "policy-gate",
@@ -272,7 +272,12 @@ it("commits deferred user-turn content together with lifecycle and writer handof
       expect(await loadTranscriptEvents(target)).toEqual([]);
       expect(loadSessionEntry(target)?.lifecycleRunId).toBeUndefined();
 
-      await recorder.persistApproved();
+      if (outcome === "handled") {
+        await recorder.persistHandledReply?.();
+      } else {
+        await recorder.persistApproved();
+      }
+      await recorder.persistFallback();
       expect(recorder.hasPersisted()).toBe(true);
       expect((await listSessionPendingInputs(target)).items).toEqual([]);
       const entryAfterApprove = loadSessionEntry(target);
@@ -290,6 +295,7 @@ it("commits deferred user-turn content together with lifecycle and writer handof
             message: expect.objectContaining({
               role: "user",
               content: "Approved user turn after gate",
+              ...(outcome === "handled" ? { excludeFromContext: true } : {}),
             }),
           }),
         ]),

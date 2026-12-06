@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
+import timers from "node:timers/promises";
 import { maxBytesForKind, mediaKindFromMime } from "@openclaw/media-core/constants";
 import { mimeTypeFromFilePath } from "@openclaw/media-core/mime";
 import { hasHttpUrlPrefix } from "@openclaw/net-policy/url-protocol";
@@ -299,6 +300,7 @@ export async function cleanupManagedOutgoingMediaRecords(params?: {
   sessionKey?: string;
   agentId?: string;
   forceDeleteSessionRecords?: boolean;
+  scheduledSweep?: { intervalMs: number; signal: AbortSignal };
   hasActiveSessionRun?: (sessionKey: string, agentId: string | undefined) => boolean;
 }): Promise<void> {
   const stateDir = params?.stateDir ?? resolveStateDir();
@@ -384,8 +386,31 @@ export async function cleanupManagedOutgoingMediaRecords(params?: {
     }
   }
 
+  // Leave time between scheduled session reads for chat, without holding a reader or a
+  // transaction. Spend at most half the interval on pacing, and keep small sweeps quick.
+  const scheduled = params?.scheduledSweep;
+  const pauseMs = scheduled
+    ? Math.min(500, Math.floor(scheduled.intervalMs / (2 * history.size)))
+    : 0;
+  let firstSession = true;
   const assertCallerCurrent = captureChannelReadScope()?.assertCurrent ?? (() => {});
   for (const { sessionKey, agentId, messageIds, records } of history.values()) {
+    if (scheduled) {
+      if (scheduled.signal.aborted) {
+        return;
+      }
+      if (!firstSession && pauseMs > 0) {
+        try {
+          await timers.setTimeout(pauseMs, undefined, { signal: scheduled.signal });
+        } catch (error) {
+          if (scheduled.signal.aborted) {
+            return;
+          }
+          throw error;
+        }
+      }
+      firstSession = false;
+    }
     const matches = await withManagedImageSessionRead<Set<string> | false>(
       {
         cfg: getCleanupConfig(),

@@ -17,6 +17,7 @@ import {
   parseSessionPendingInputMessage,
   pendingInputWithStoredProjection,
   resolvePendingInputRelocation,
+  withPendingInputContextExclusion,
 } from "./session-pending-input-value.js";
 import type {
   SessionPendingInputWorkerFacts,
@@ -225,8 +226,10 @@ export function createSessionActorMemoryMessages(
         "Pending input custody ended before transcript promotion",
       );
     }
+    const acceptedForContext =
+      acceptedMessage && withPendingInputContextExclusion(acceptedMessage, input.message);
     let approvedMessage =
-      acceptedMessage ?? (input.preparedMessage ? input.preparedMessage.message : input.message);
+      acceptedForContext ?? (input.preparedMessage ? input.preparedMessage.message : input.message);
     if (relocating && acceptedMessage) {
       const source = state.events.find(
         ({ event }) => isRecord(event) && event.id === facts?.transcriptInputId,
@@ -238,8 +241,8 @@ export function createSessionActorMemoryMessages(
       );
     }
     const promotingGoal = !promoted ? pendingGoal : undefined;
-    if (acceptedMessage && promotingGoal) {
-      approvedMessage = withPendingGoalIntent(acceptedMessage, promotingGoal);
+    if (acceptedForContext && promotingGoal) {
+      approvedMessage = withPendingGoalIntent(acceptedForContext, promotingGoal);
     }
     if (approvedMessage === undefined) {
       return { result: undefined };
@@ -257,7 +260,7 @@ export function createSessionActorMemoryMessages(
     }
     const messageJson =
       usesCustody && facts
-        ? relocating || promotingGoal
+        ? relocating || promotingGoal || acceptedForContext !== acceptedMessage
           ? JSON.stringify(approvedMessage)
           : facts.messageJson
         : (input.messageJson ?? JSON.stringify(approvedMessage));
