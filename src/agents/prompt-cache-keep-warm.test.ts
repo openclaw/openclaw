@@ -5,6 +5,7 @@ import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import * as sessionTargets from "../config/sessions/targets-runtime.js";
 import * as hostMemory from "../infra/host-memory.js";
 import { resetGatewayWorkAdmission } from "../process/gateway-work-admission.js";
+import { makeResponsesModel } from "./openai-transport-stream.test-harness.js";
 import { promptCacheKeepWarmState } from "./prompt-cache-keep-warm-candidates.js";
 import {
   readObservedPromptCacheTtlMs,
@@ -13,9 +14,25 @@ import {
   runPromptCacheKeepWarm,
 } from "./prompt-cache-keep-warm.js";
 import * as sessionForkRun from "./session-fork-run.js";
+import { AuthStorage, ModelRegistry } from "./sessions/index.js";
 import { withSessionState } from "./sessions/session-manager-fixtures.test-support.js";
 import { SessionManager } from "./sessions/session-manager.js";
 import type { SessionEntry as TranscriptEntry } from "./sessions/session-manager.js";
+
+function resolvedTestModel(contextWindow: number) {
+  const authStorage = AuthStorage.inMemory();
+  return {
+    authStorage,
+    modelRegistry: ModelRegistry.inMemory(authStorage),
+    logicalRef: { provider: "openai", model: "gpt-5.6" },
+    model: makeResponsesModel({
+      id: "gpt-5.6",
+      contextWindow,
+      compat: { supportsPromptCacheKey: true, supportsLongCacheRetention: true },
+      cost: { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2 },
+    }),
+  };
+}
 
 const modelRuntime = vi.hoisted(() => ({ loaded: false }));
 
@@ -277,17 +294,7 @@ describe("keep-warm eligibility and route miss circuit breaker", () => {
         vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
         vi.spyOn(Date, "now").mockReturnValue(dueNow);
         const modelResolver = await import("./embedded-agent-runner/model.js");
-        vi.spyOn(modelResolver, "resolveModelAsync").mockResolvedValue({
-          model: {
-            id: "gpt-5.6",
-            provider: "openai",
-            api: "openai-responses",
-            baseUrl: "https://api.openai.com/v1",
-            contextWindow: 200_000,
-            compat: { supportsPromptCacheKey: true, supportsLongCacheRetention: true },
-            cost: { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2 },
-          },
-        } as unknown as Awaited<ReturnType<(typeof modelResolver)["resolveModelAsync"]>>);
+        vi.spyOn(modelResolver, "resolveModelAsync").mockResolvedValue(resolvedTestModel(200_000));
         vi.spyOn(sessionForkRun, "prepareSessionFork").mockResolvedValue({
           workspaceDir: fixtureState.workspaceDir,
         });
@@ -335,17 +342,7 @@ describe("keep-warm eligibility and route miss circuit breaker", () => {
         vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
         vi.spyOn(Date, "now").mockReturnValue(dueNow);
         const modelResolver = await import("./embedded-agent-runner/model.js");
-        vi.spyOn(modelResolver, "resolveModelAsync").mockResolvedValue({
-          model: {
-            id: "gpt-5.6",
-            provider: "openai",
-            api: "openai-responses",
-            baseUrl: "https://api.openai.com/v1",
-            contextWindow: 400_000,
-            compat: { supportsPromptCacheKey: true, supportsLongCacheRetention: true },
-            cost: { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2 },
-          },
-        } as unknown as Awaited<ReturnType<(typeof modelResolver)["resolveModelAsync"]>>);
+        vi.spyOn(modelResolver, "resolveModelAsync").mockResolvedValue(resolvedTestModel(400_000));
         vi.spyOn(sessionForkRun, "prepareSessionFork").mockResolvedValue({
           workspaceDir: fixtureState.workspaceDir,
         });
