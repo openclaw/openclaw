@@ -1,14 +1,22 @@
 import { expect, it } from "vitest";
 import { createAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import { getAgentCommandAdmissionFacts } from "../../agents/agent-command-admission-facts.js";
+import { sendExecApprovalFollowup } from "../../agents/bash-tools.exec-approval-followup.js";
 import type { AgentCommandGatewayIngressOpts } from "../../agents/command/types.js";
 import { resolveConversationCapabilityProfile } from "../../agents/conversation-capability-profile.js";
 import { projectConversationToolNames } from "../../agents/conversation-tool-policy-pipeline.js";
 import type { RequesterOrigin } from "../../agents/requester-origin.js";
+import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
+import { createGatewayMethodRegistry } from "../methods/registry.js";
+import { createGatewayInstanceRuntime } from "../server-instance-runtime.js";
+import { registerGatewayLifecycleRuntime } from "../server-lifecycle-runtime-context.js";
 import { createSyntheticPluginRuntimeClient } from "../server-plugin-runtime-client.js";
+import { agentRunHandler } from "./agent-run-handler.js";
+import { agentHandlers } from "./agent.js";
 import {
   getAgentTestMocks,
+  makeContext,
   primeMainAgentRun,
   operatorWriteCliClient,
   waitForAgentCommandCall,
@@ -17,6 +25,91 @@ import {
 
 export function registerAgentOwnerPolicyCases(): void {
   const mocks = getAgentTestMocks();
+
+  it.each([
+    [
+      "restricted denial",
+      "restricted",
+      false,
+      "Exec denied (gateway id=req, user-denied): echo ok",
+    ],
+    [
+      "restricted completion",
+      "restricted",
+      false,
+      "Exec finished (node=node-1 id=req, code 0)\nok",
+    ],
+    ["allowed denial", "allowed", true, "Exec denied (gateway id=req, user-denied): echo ok"],
+  ] as const)(
+    "preserves requester policy in an exec follow-up: %s",
+    async (_name, senderId, canRead, resultText) => {
+      const cfg = { tools: { toolsBySender: { "id:restricted": { deny: ["read"] } } } };
+      mocks.loadConfigReturn = cfg;
+      primeMainAgentRun({ cfg });
+      let availableTools: string[] | undefined;
+      mocks.agentCommand.mockImplementation(async (opts: AgentCommandGatewayIngressOpts) => {
+        availableTools = projectConversationToolNames({
+          capabilityProfile: resolveConversationCapabilityProfile({
+            ...opts,
+            workspaceDir: opts.workspaceDir ?? undefined,
+            config: cfg,
+          }),
+          toolNames: ["read", "exec"],
+          warn: () => undefined,
+        });
+        return { payloads: [{ text: "ok" }], meta: {} };
+      });
+      const context = makeContext();
+      const registry = createGatewayMethodRegistry([
+        {
+          name: "agent",
+          handler: agentRunHandler,
+          owner: { kind: "core", area: "test" },
+          scope: "operator.write",
+        },
+        {
+          name: "agent.wait",
+          handler: agentHandlers["agent.wait"]!,
+          owner: { kind: "core", area: "test" },
+          scope: "operator.read",
+        },
+      ]);
+      const runtime = createGatewayInstanceRuntime({
+        getContext: () => context,
+        getMethodRegistry: () => registry,
+        isDispatchAvailable: () => true,
+      });
+      const release = registerGatewayLifecycleRuntime(runtime.lifecycle);
+      try {
+        await withGatewayToolCallerIdentity(
+          {
+            agentId: "main",
+            sessionKey: "agent:main:main",
+            requesterOrigin: {
+              sessionKey: "agent:main:main",
+              messageProvider: "telegram",
+              senderId,
+            },
+          },
+          async () => {
+            await Promise.resolve();
+            expect(
+              await sendExecApprovalFollowup({
+                approvalId: `follow-up-${senderId}-${_name}`,
+                sessionKey: "agent:main:main",
+                turnSourceChannel: "webchat",
+                resultText,
+              }),
+            ).toBe(true);
+          },
+        );
+        expect(availableTools).toEqual(canRead ? ["read", "exec"] : ["exec"]);
+      } finally {
+        release();
+        runtime.close();
+      }
+    },
+  );
 
   it("does not let public provenance suppress visible session accounting", async () => {
     primeMainAgentRun({ cfg: mocks.loadConfigReturn });
