@@ -62,6 +62,9 @@ version="$(jq -er '.version | select(length > 0)' <<< "$expected")"
 ready() {
   curl -fsS --retry-all-errors --retry 60 --retry-delay 1 --max-time 5 "http://127.0.0.1:$port/readyz" >/dev/null
 }
+rpc() {
+  "$claw" gateway status --url "ws://127.0.0.1:$port" --token "$token" --require-rpc --timeout 30000 --json
+}
 reinstall() {
   setsid --wait bash "$installer" --install-method npm --version "$pkg" "$@" </dev/null 2>&1 | tee "$HOME/installer.log"
 }
@@ -71,7 +74,10 @@ candidate_cli() {
 }
 
 npm install --global --no-audit --no-fund openclaw@2026.10.34
-"$claw" config set gateway.mode local
+mkdir -p "$HOME/.openclaw"
+jq -n --argjson port "$port" --arg token "$token" \
+  '{gateway: {mode: "local", bind: "loopback", port: $port, auth: {mode: "token", token: $token}}}' \
+  > "$HOME/.openclaw/openclaw.json"
 "$claw" gateway install --force --runtime node --port "$port" --token "$token"
 systemctl --user start "$unit"
 ready
@@ -96,14 +102,14 @@ stopped() {
 running() {
   systemctl --user start "$unit"
   ready
+  rpc | jq -e '.rpc.ok' >/dev/null
   local before
   before="$(field InvocationID)"
   test -n "$before"
   reinstall --no-prompt --no-onboard --verify
   candidate_cli
   ready
-  "$claw" gateway status --url "ws://127.0.0.1:$port" --token "$token" --require-rpc --timeout 30000 --json |
-    jq -e --arg build "$build" '.rpc.ok and .rpc.server.buildId == $build'
+  rpc | jq -e --arg build "$build" '.rpc.ok and .rpc.server.buildId == $build'
   test "$(field ActiveState)" = active
   test "$(field InvocationID)" != "$before"
   if grep -F 'Gateway restart failed' "$HOME/installer.log"; then
