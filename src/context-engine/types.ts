@@ -32,20 +32,23 @@ export type AssembleResult = {
    */
   contextProjection?: ContextEngineProjection;
   /**
-   * Mid-turn tool-loop assembly only: ask the host to compact the active session
-   * at the next settled tool boundary, then continue the same turn. Return it
-   * again on later assemblies until `compact()` runs; the host ignores it once
-   * `budget.compactionDeclined` is true and in pre-turn assembly.
+   * Mid-turn tool-loop assembly only, engines that own compaction: ask the host to
+   * call `compact({ force: true, reason: "budget" })` at the next settled tool
+   * boundary, then continue the same turn. Return it again on later assemblies
+   * until `compact()` runs; ignored in pre-turn assembly and once
+   * `budget.compactionDeclined` is true.
    */
   requestCompaction?: boolean;
 };
 
 /**
- * Host-measured request size for mid-turn tool-loop assembly. The host starts
- * maintenance when `promptTokens` reaches `contextWindowTokens - reserveTokens`.
+ * Host-measured size of the next request, for mid-turn tool-loop assembly. The host
+ * starts no compaction from these numbers for an engine that owns compaction.
  */
 export type ContextEngineAssembleBudget = {
+  /** Context window the host budgets this run with. */
   contextWindowTokens: number;
+  /** Compaction reserve from the session settings. */
   reserveTokens: number;
   /**
    * Next request size before assembly: the last request's provider-reported
@@ -57,7 +60,7 @@ export type ContextEngineAssembleBudget = {
   source: "provider_context_usage" | "transcript_estimate";
   /** Provider-reported context tokens of the last request (input including cached, plus output). */
   measuredTokens?: number;
-  /** Maintenance could not reduce context earlier in this run; compaction requests are ignored. */
+  /** A compaction the engine requested earlier in this run compacted nothing; requests are ignored. */
   compactionDeclined: boolean;
 };
 
@@ -509,7 +512,7 @@ export interface ContextEngine {
     prompt?: string;
     runtimeSettings?: ContextEngineRuntimeSettings;
     runtimeContext?: ContextEngineRuntimeContext;
-    /** Mid-turn tool-loop assembly only: measured request size and host maintenance threshold. */
+    /** Mid-turn tool-loop assembly only: host-measured size of the next request. */
     budget?: ContextEngineAssembleBudget;
   }): Promise<AssembleResult>;
 

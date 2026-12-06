@@ -321,27 +321,34 @@ Engines that own compaction (`info.ownsCompaction: true`) get the tool-loop
   token budget, prompt-cache telemetry, `llm.complete`). It has no
   `rewriteTranscriptEntries`; transcript rewrites stay in `maintain()`. An
   `llm.complete` call here delays the next model request, so keep it rare.
-- `budget`: the request size the host measures, so engines see the same numbers
-  that start host compaction:
-  - `contextWindowTokens` and `reserveTokens`: host maintenance starts when
-    `promptTokens` reaches `contextWindowTokens - reserveTokens`.
+- `budget`: the size of the next request, as the host measures it. The host
+  does not start any compaction from these numbers for an engine that owns
+  compaction; they are for the engine's own decisions:
+  - `contextWindowTokens`: the context window the host budgets this run with.
+  - `reserveTokens`: the compaction reserve from the session settings.
   - `promptTokens`: the size of the next request before assembly. With
     `source: "provider_context_usage"` it is the provider-reported size of the
-    last request (`measuredTokens`: input including cached tokens, plus output)
-    plus an estimate of the messages added since. With
+    last request of this model (`measuredTokens`: input including cached tokens,
+    plus output) plus an estimate of the messages added since. With
     `source: "transcript_estimate"` no measurement exists yet and the whole
-    request is estimated.
-  - `compactionDeclined`: an earlier compaction in this run removed nothing, so
-    the host ignores compaction requests for the rest of the run.
+    request is estimated. Both assume the engine keeps the history it returned
+    for the previous request.
+  - `compactionDeclined`: a compaction this engine requested earlier in this run
+    compacted nothing, so the host ignores `requestCompaction` for the rest of
+    the run.
 
-An engine can return `requestCompaction: true` from a tool-loop `assemble()` to
-ask for compaction during a long turn, for example after a plugin tool such as
-`context_compact` records the model's request in engine state. The host waits for
-the next settled tool boundary (every tool call has its result, no tool is still
-running), calls `compact({ force: true, reason: "budget" })`, and continues the
-same turn from the transcript; tool calls are not replayed. Return the flag on
-each assembly until `compact()` runs. A request that does not fit the window is
-still handled by overflow recovery first. Pre-turn assembly ignores this field.
+For an engine that owns compaction, the host calls `compact()` during a turn
+only for overflow recovery or when the engine asks. To ask, return
+`requestCompaction: true` from a tool-loop `assemble()`, for example after a
+plugin tool such as `context_compact` records the model's request in engine
+state. The host waits for the next settled tool boundary (every tool call has
+its result, no tool is still running or waiting for approval), calls
+`compact({ force: true, reason: "budget" })` before it sends the next request,
+and continues the same turn from the transcript; tool calls are not replayed.
+Return the flag on each assembly until `compact()` runs. A request the provider
+rejects as too large still goes to overflow recovery. Pre-turn assembly ignores
+this field. Engines that do not own compaction keep the host's automatic
+checkpoint at the request boundary and do not get this call.
 
 Tool-loop assembly runs before every model request in the turn. Keep its output
 byte-stable between requests: do not render `budget` numbers into the assembled
