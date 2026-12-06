@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { expectDefined } from "@openclaw/normalization-core";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { getReplyPayloadMetadata, type ReplyPayload } from "../../auto-reply/reply-payload.js";
@@ -346,6 +347,9 @@ export async function finalizeChatSendDispatchedReplies(
         config: cfg,
       });
     if (deferCommandTranscript && commandText !== undefined) {
+      // Reserve the assistant row identity now so the immediate response and the deferred
+      // append share it; connection-owned private display survives history refresh by id.
+      const deferredReplyEventId = randomUUID();
       if (authorizeDelivery("transcript append")) {
         // Deferring through the recorder keeps the prepared content, TTS marker, and media
         // retention callback: the acknowledgement persists exactly as it would have inline.
@@ -354,10 +358,16 @@ export async function finalizeChatSendDispatchedReplies(
           agentId: transcriptAgentId,
           storePath: latestStorePath,
           expectedSessionId: sessionId,
+          eventId: deferredReplyEventId,
           commandText,
           commandId: clientRunId,
           replyId: "gateway-ack",
           replyText: transcriptReply,
+          // The admitted user turn keeps its authenticated sender when it is committed
+          // after the active turn settles; the recorder writes only the acknowledgement.
+          commandInputCommitted: true,
+          commandReplyOnly: true,
+          persistDeferredInput: () => persistUserTurnTranscript(),
           ...(persistedContentForAppend?.length
             ? {
                 content: retainAssistantModelContent(persistedContentForAppend),
@@ -369,6 +379,14 @@ export async function finalizeChatSendDispatchedReplies(
           config: cfg,
           onMessageCommitted: retainCommittedChatReplyMedia,
         });
+        message = {
+          role: "assistant",
+          ...(assistantContent?.length ? { content: assistantContent } : {}),
+          ...(displayReply ? { text: displayReply } : {}),
+          timestamp: Date.now(),
+          ...(ttsSupplementMarker ? { openclawTtsSupplement: ttsSupplementMarker } : {}),
+          __openclaw: { id: deferredReplyEventId },
+        };
       }
     } else {
       if (contextFreeCommand) {

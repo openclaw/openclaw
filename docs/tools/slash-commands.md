@@ -87,18 +87,11 @@ Command replies delivered through the shared dispatcher are part of the conversa
 on every channel. Native command menus and button selections on Discord and
 Telegram, Slack argument menus, and Mattermost model pickers are also retained after delivery.
 These exchanges appear in session history and later model context, except read-only
-<<<<<<< HEAD
 `/status` replies, fast `/approve` exchanges, and directive acknowledgements (such as
 `/think`) sent while a turn is running: their command and reply remain visible in history
 but do not enter the active turn's context or interrupt it. The directive itself still
 applies. Other exchanges delivered while a turn is running are recorded after that turn
 settles, preserving the running answer and including the exchange in later model context.
-=======
-`/status` replies: their command and reply remain visible in history but do not enter
-model context or interrupt an active turn. An exchange delivered while a turn is running
-is recorded after that turn settles, so the running answer is kept and the exchange still
-enters later model context.
->>>>>>> refs/remotes/fork/fix/directive-ack-active-turn
 Login codes, pairing codes,
 login URLs, and sensitive `/config set` or `/debug set` values are redacted in the
 recorded copy; delivered instructions and command execution are unchanged.

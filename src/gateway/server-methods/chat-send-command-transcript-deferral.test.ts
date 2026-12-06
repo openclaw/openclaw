@@ -26,7 +26,12 @@ async function readMessages(fixture: Fixture) {
   ).map((entry) => entry.message);
 }
 
-async function finalizeCommand(fixture: Fixture, payload: ReplyPayload, commandText: string) {
+async function finalizeCommand(
+  fixture: Fixture,
+  payload: ReplyPayload,
+  commandText: string,
+  persistUserTurnTranscript: () => Promise<unknown> = async () => undefined,
+) {
   await finalizeChatSendDispatchedReplies({
     accountId: undefined,
     context: fixture.context,
@@ -43,7 +48,7 @@ async function finalizeCommand(fixture: Fixture, payload: ReplyPayload, commandT
     },
     deliveredReplies: [{ kind: "final", input: { kind: "raw", payload } }],
     foldCommandBlocks: true,
-    persistUserTurnTranscript: async () => undefined,
+    persistUserTurnTranscript,
     runtimeOwnsTranscript: false,
     state: "final",
     commandText,
@@ -82,41 +87,42 @@ async function expectTranscriptUntouchedWhileActive(fixture: Fixture, before: un
   });
 }
 
+// The fixture stubs the Gateway's admitted user-turn persistence; production defers that
+// authenticated write through the recorder, so only the acknowledgement lands here.
 async function expectExchangeAfterSettle(
   fixture: Fixture,
   before: unknown[],
+  persistUserTurnTranscript: ReturnType<typeof vi.fn>,
   assertAck: (ack: Record<string, unknown>) => void,
 ) {
   await vi.waitFor(
     async () => {
       const messages = await readMessages(fixture);
-      expect(messages.length).toBe(before.length + 2);
-      expect(messages.at(-2)).toMatchObject({
-        role: "user",
-        content: [{ type: "text", text: expect.stringMatching(/^\//) }],
-      });
+      expect(messages.length).toBe(before.length + 1);
       const ack = messages.at(-1) as Record<string, unknown>;
       expect(ack).toMatchObject({ role: "assistant", model: "command" });
-      for (const message of messages.slice(before.length)) {
-        expect(message).not.toHaveProperty("excludeFromContext");
-      }
+      expect(ack).not.toHaveProperty("excludeFromContext");
       assertAck(ack);
     },
     { timeout: 15_000 },
   );
+  expect(persistUserTurnTranscript).toHaveBeenCalledTimes(1);
 }
 
 it("records a mid-turn command exchange through finalization only after the session settles", async () => {
   await withActiveFixture(async (fixture, activeRun) => {
     const before = await readMessages(fixture);
+    const persistUserTurnTranscript = vi.fn(async () => undefined);
     await finalizeCommand(
       fixture,
       setReplyPayloadMetadata({ text: "Thinking level set to ultra." }, { commandReply: true }),
       "/think ultra",
+      persistUserTurnTranscript,
     );
     await expectTranscriptUntouchedWhileActive(fixture, before);
+    expect(persistUserTurnTranscript).not.toHaveBeenCalled();
     activeRun.complete();
-    await expectExchangeAfterSettle(fixture, before, (ack) => {
+    await expectExchangeAfterSettle(fixture, before, persistUserTurnTranscript, (ack) => {
       expect(ack.content).toEqual([{ type: "text", text: "Thinking level set to ultra." }]);
     });
   });
@@ -126,6 +132,7 @@ it("keeps prepared rich content and its TTS marker on the deferred acknowledgeme
   await withActiveFixture(async (fixture, activeRun) => {
     const audioPath = writeTtsAudio();
     const before = await readMessages(fixture);
+    const persistUserTurnTranscript = vi.fn(async () => undefined);
     await finalizeCommand(
       fixture,
       setReplyPayloadMetadata(
@@ -137,10 +144,11 @@ it("keeps prepared rich content and its TTS marker on the deferred acknowledgeme
         { commandReply: true },
       ),
       "/tts audio Hello",
+      persistUserTurnTranscript,
     );
     await expectTranscriptUntouchedWhileActive(fixture, before);
     activeRun.complete();
-    await expectExchangeAfterSettle(fixture, before, (ack) => {
+    await expectExchangeAfterSettle(fixture, before, persistUserTurnTranscript, (ack) => {
       expect(ack.openclawTtsSupplement).toEqual({ textSha256: expect.any(String) });
       // A text-only exchange would lose the audio attachment the reply delivered.
       expect(readAssistantDisplayContent(ack).some((block) => block.type !== "text")).toBe(true);

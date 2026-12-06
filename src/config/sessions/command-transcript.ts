@@ -110,7 +110,13 @@ export function prepareCommandTranscriptReply(rawCommandText: string, replyText:
 
 type CommandExchangeOwnerParams = Pick<
   Parameters<typeof appendAssistantMessageToSessionTranscript>[0],
-  "agentId" | "sessionKey" | "storePath" | "config" | "contextFreeCommand" | "expectedWriterRunId"
+  | "agentId"
+  | "sessionKey"
+  | "storePath"
+  | "config"
+  | "contextFreeCommand"
+  | "expectedWriterRunId"
+  | "eventId"
 >;
 
 type CommandExchangeParams = CommandExchangeOwnerParams &
@@ -131,6 +137,10 @@ type CommandExchangeParams = CommandExchangeOwnerParams &
     /** Companion TTS marker kept when the reply's audio attachment is persisted beside it. */
     ttsSupplement?: { textSha256: string };
     stopReason?: "stop" | "aborted";
+    /** Persists the admitted user turn once the deferred exchange is ready to commit. */
+    persistDeferredInput?: () => Promise<unknown>;
+    /** Keeps the command row model when the admitted user turn is persisted separately. */
+    commandReplyOnly?: boolean;
     /** Retains committed reply media after the deferred append commits. */
     onMessageCommitted?: Parameters<
       typeof appendAssistantMessageToSessionTranscript
@@ -207,6 +217,7 @@ async function recordAfterActiveTurnSettles(
     // Only the receiving physical session's turn gates this write.
     await waitForSessionRunIdle(params.sessionKey, undefined, target ? { target } : undefined);
     if (!shouldDeferUntilActiveTurnSettles(params, target)) {
+      await params.persistDeferredInput?.();
       return await recordDeliveredCommandExchangeNow(params);
     }
   }
@@ -248,7 +259,9 @@ async function recordCommandExchange(params: CommandExchangeParams) {
     ...params,
     text: redactCommandTranscriptText(commandText, params.replyText),
     ...(params.commandInputCommitted
-      ? {}
+      ? params.commandReplyOnly
+        ? { commandReplyOnly: true }
+        : {}
       : {
           command: {
             text: redactCommandTranscriptText(
