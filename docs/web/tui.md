@@ -73,6 +73,7 @@ openclaw tui --local
 - When started without `--session`, gateway-mode TUI resumes the last selected session. The gateway, agent, and session scope must match, and that session must still exist. Passing `--session`, `/session`, `/new`, or `/reset` remains explicit.
 - Session details and remembered-session restoration keep the selected agent and exact conversation, even when another agent has the same session name. After reconnecting, metadata from the previous connection is discarded.
 - Bare `global` selects the agent's Home: `agent:<id>:main` in per-sender scope, or `global` in global scope. An explicit `agent:<id>:global` selects that stored conversation when it exists. If an exact history read confirms it is absent, the legacy alias selects the same agent's Home. History errors never select a fallback conversation.
+- Unsent drafts stay with their chat while the TUI is open. Switch back to continue a draft. Text typed after a picker selection goes to the selected chat; text typed while `/new` opens a chat stays in the new chat’s editor.
 - Messages submitted while a new session selection is loading stay in the editor. Press Enter again after it is ready. If history fails to load, retry `/session <key>` or select another session; session-dependent commands also remain unavailable until the selection is ready.
 
 ## Sending + delivery
@@ -87,7 +88,7 @@ openclaw tui --local
 - Model picker: list the selected agent's published models and set the session override. Unavailable choices stay visible with their reason. Selecting one shows guidance without changing the session. Choices with unknown availability remain selectable. Gateways predating published catalogs retain their existing selection behavior.
 - Agent picker: choose a different agent.
 - Session picker: shows up to 50 sessions for the current agent updated in the last 7 days. Use `/session <key>` to jump to an older known session.
-- Settings (`/settings`): toggle tool output expansion and thinking visibility. This panel does not control delivery.
+- Settings (`/settings`): toggle tool output expansion and thinking visibility. Showing or hiding thinking keeps a visible `/btw` answer on screen. This panel does not control delivery.
 
 Esc or Ctrl+C closes a picker. You can dismiss the agent or session picker while its list loads without stopping a running reply. In the session picker, the first press clears a nonempty filter. Press again to close it.
 
@@ -142,7 +143,7 @@ prompt, never in the composer.
 - Ctrl+G: agent picker
 - Ctrl+P: session picker
 - Ctrl+O: toggle tool output expansion
-- Ctrl+T: toggle thinking visibility (reloads history)
+- Ctrl+T: show or hide thinking without dismissing a visible `/btw` answer
 
 ## Slash commands
 
@@ -174,13 +175,14 @@ Session controls:
 - `/reasoning <on|off|stream>`
 - `/usage <off|tokens|full|cost|reset>` (`cost` shows session, today, and 30-day costs). `reset`/`inherit`/`clear`/`default` clears the session override.
 - `/goal <objective> | /goal [status] | /goal start <objective> | /goal edit <objective> | /goal pause|resume|complete|block|clear`
-- `/btw <side question>` (alias: `/side`) asks without changing future session context. If the Gateway is disconnected, the question stays in the editor. Press Return after reconnecting to send it.
+- `/btw <side question>` (alias: `/side`) asks without changing future session context. If the Gateway is disconnected or a session change is still in progress, a blocked question stays in the editor. Press Return once the Gateway reconnects or the session change finishes to send it. An answer already on screen stays visible when the TUI reconnects to the same session. Reopening the TUI does not restore it.
   Multiline questions follow the same ephemeral path in local mode; neither the
   question nor its answer is added to the main session transcript.
 - `/elevated <on|off|ask|full>` (alias: `/elev`)
 - `/activation <mention|always>`
 - `/queue <steer|followup|collect|interrupt> [debounce:<duration>] [cap:<n>] [drop:<summarize|old|new>]`
 - `/queue default` (or `/queue reset`) clears the session override
+- `/followup <message>` starts a separate turn without changing the queue mode. If you submit it during `/reset`, the message stays in the editor. Press Return after the reset to send it.
 
 Session lifecycle:
 

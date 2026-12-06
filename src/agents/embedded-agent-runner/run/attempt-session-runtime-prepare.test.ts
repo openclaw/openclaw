@@ -40,7 +40,11 @@ import {
 } from "../../sessions/session-manager-view-types.js";
 import { createMcpStubTool, createStubTool } from "../../test-helpers/agent-tool-stubs.js";
 import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
-import { createToolSearchTools, applyToolSearchCatalog } from "../../tool-search.js";
+import {
+  createToolSearchTools,
+  applyToolSearchCatalog,
+  resolveToolSearchConfig,
+} from "../../tool-search.js";
 import { createGitHubPublishTool } from "../../tools/github-publish-tool.js";
 import { prepareEmbeddedAttemptClientTools } from "./attempt-client-tools.js";
 import { createAttemptSetupFixture } from "./attempt-setup.test-support.js";
@@ -137,7 +141,6 @@ function createCheckpointWriter(entries: SessionEntry[], prefix: string) {
 
 function createHistoryFixture(messages?: ReturnType<typeof buildSystemUpdateMessage>[]) {
   const fixture = createFixture();
-  fixture.transcriptPolicy.inHistorySystemUpdates = true;
   const entries: SessionEntry[] = [];
   const appendCustomEntryAsync = createCheckpointWriter(entries, "marker");
   Object.assign(fixture.sessionManager, {
@@ -190,7 +193,7 @@ function createFixture() {
     buildAbortSettlePromise: vi.fn(() => null),
     contextGuards: { remove: vi.fn() },
     trajectoryRecorder: { kind: "trajectory", recordEvent: vi.fn() },
-    transcriptPolicy: { repairToolUseResultPairing: true, inHistorySystemUpdates: false },
+    transcriptPolicy: { repairToolUseResultPairing: true },
     getUserTranscriptContexts: vi.fn(() => []),
     onSessionYieldReady: vi.fn(() => order.push("own-yield")),
     externalAbortController: {
@@ -280,7 +283,10 @@ function createFixture() {
       sessionAgentId: "main",
       effectiveWorkspace: "/tmp/workspace",
     },
-    toolBase: { codeModeControlsEnabledForRun: false },
+    toolBase: {
+      codeModeControlsEnabledForRun: false,
+      toolSearchConfig: resolveToolSearchConfig({ tools: { toolSearch: false } }),
+    },
     toolCatalog: {
       installToolListingPin: vi.fn(async () => false),
       effectiveTools: [],
@@ -321,6 +327,39 @@ afterEach(async () => {
 });
 
 describe("prepareEmbeddedAttemptSessionRuntime", () => {
+  it("keeps a signed-in browser's prompt and tool listing through an internal continuation without its account", async () => {
+    const fixture = createHistoryFixture();
+    fixture.input.toolBase.fixedListing = true;
+    const alice = createMcpStubTool("accounts", "whoami", "Alice's account");
+    const bob = createMcpStubTool("accounts", "whoami", "Bob's account");
+    const turn = async (person?: "alice" | "bob") => {
+      fixture.input.attempt.trigger = person ? "user" : "event";
+      fixture.input.bundleTools.requesterMcpListingKey = person;
+      const runtime = await fixture.prepare();
+      const prompt = await runtime.prepareSystemPromptUpdate!("same chat");
+      prompt.commit?.();
+      const { pinTools } = mocks.prepareAgentSession.mock.calls.at(-1)![0].clientToolPreparation;
+      const [listed] = pinTools(person ? [person === "alice" ? alice : bob] : []);
+      await fixture.persist(runtime);
+      return { prompt: runtime.state.systemPromptSeries, listed };
+    };
+    expect((await turn("alice")).listed).toMatchObject({
+      description: alice.description,
+      execute: alice.execute,
+    });
+    const internal = await turn();
+    expect(internal).toMatchObject({ prompt: "pinned", listed: { name: alice.name } });
+    expect((await internal.listed.execute("internal", {})).details).toMatchObject({ gated: true });
+    expect(await turn("alice")).toMatchObject({
+      prompt: "pinned",
+      listed: { execute: alice.execute },
+    });
+    expect((await turn("bob")).listed).toMatchObject({
+      description: bob.description,
+      execute: bob.execute,
+    });
+  });
+
   it.each([false, true])(
     "keeps established GitHub listing through async discovery and refreshes on config change (codeMode=%s)",
     async (codeMode) => {
@@ -618,13 +657,11 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
       const model = makeProviderModelFixture({ provider, id, api, baseUrl });
       const policy = resolveTranscriptPolicy({
         config: {},
-        directApiKey: true,
         provider: model.provider,
         modelApi: model.api,
         modelId: model.id,
         model,
       });
-      expect(policy.inHistorySystemUpdates).toBeFalsy();
       Object.assign(fixture.transcriptPolicy, policy);
       const userTurn = await prepareEmbeddedAttemptSessionRuntime(fixture.input);
       const admitted = await userTurn.prepareSystemPromptUpdate!(
@@ -811,11 +848,7 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
   );
 
   it("keeps permission admission retryable and restores a fresh rendering of the pinned policy", async () => {
-    const runtimeContext = buildRuntimeContextCustomMessage(
-      "Retained turn facts",
-      undefined,
-      true,
-    )!;
+    const runtimeContext = buildRuntimeContextCustomMessage("Retained turn facts")!;
     const fixture = createHistoryFixture([
       runtimeContext,
       buildSystemUpdateMessage("Retired override", "prompt-update", false),
@@ -897,7 +930,6 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
     expect(guardInput.getPrePromptMessageCount()).toBe(7);
     expect(guardInput.getPromptCache()).toEqual({ cacheRead: 3 });
     expect(guardInput.getPromptCacheRetention()).toBe("long");
-    expect(guardInput.getCompactionReplayEnabled()).toBe(true);
     expect(guardInput.getSystemPrompt()).toBe("updated prompt");
     guardInput.onCurrentTurnImageFailure(2);
     guardInput.onCurrentTurnImageFailure(1);

@@ -191,10 +191,17 @@ export function createSessionsPage(
     },
     {
       getGateway: () => application.gateway,
-      onIdentityChange: () => {
-        const retiredResult = listBinding?.sessions.listSnapshot(listBinding.query).result;
-        resetProviderState();
-        appliedListResult = retiredResult;
+      onIdentityChange: ({ presentationChanged }) => {
+        appliedListResult = listBinding?.sessions.listSnapshot(listBinding.query).result;
+        state.result = null;
+        state.error = null;
+        state.selectedSessions = new Map();
+        // A replacement client retires reads and selections, not the reader's place.
+        if (presentationChanged) {
+          transcriptSearch.reset("");
+          state.expandedSessionKey = null;
+          deepLinkSessionKey = null;
+        }
       },
       invalidateRequests: () => {
         if (active) {
@@ -228,18 +235,6 @@ export function createSessionsPage(
     transcriptSearch.reset();
     state.loading = false;
     state.refreshing = false;
-  }
-
-  function resetProviderState() {
-    state.result = null;
-    state.error = null;
-    state.loading = false;
-    state.refreshing = false;
-    transcriptSearch.reset("");
-    state.selectedSessions = new Map();
-    state.expandedSessionKey = null;
-    deepLinkSessionKey = null;
-    appliedListResult = undefined;
   }
 
   const archiveActions = createSessionsArchive({

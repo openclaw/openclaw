@@ -7,14 +7,21 @@ import {
   CatalogDiscoverySection,
   CatalogDiscoverySearch,
 } from "../../components/solid/catalog-discovery.tsx";
+import { CatalogPageSentinel } from "../../components/solid/catalog-page-sentinel.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { registryCategoryIcon } from "../../components/solid/registry-category-icon.tsx";
-import { SettingsEmpty, SettingsGroup } from "../../components/solid/settings-ui.tsx";
+import {
+  SettingsEmpty,
+  SettingsGroup,
+  SettingsStatus,
+} from "../../components/solid/settings-ui.tsx";
 import { registerSkillsBrowserEnglish } from "../../i18n/locales/en-skills-browser.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { formatNumber } from "../../lib/format.ts";
+import { handleNavigationClick } from "../../lib/navigation-click.ts";
 import { t } from "../../lib/reactive/i18n.ts";
+import { isSkillAvailable } from "../../lib/skills-shared.ts";
 import type { ClawHubSearchResult } from "../../lib/skills/clawhub-search.ts";
 import { PluginCatalogGrid } from "../plugins/catalog-grid.tsx";
 import { renderCatalogGridSkeleton } from "../plugins/catalog-skeleton.tsx";
@@ -95,22 +102,34 @@ function DiscoveryRow(props: {
   };
   return (
     <article class="plugin-catalog-card plugin-catalog-row" data-skill-id={props.entry.id}>
-      {(installed() || !props.entry.remote?.installOnly) && (
+      {props.entry.library ? (
         <button
           type="button"
           class="plugin-catalog-card__primary-link skill-discovery-card__open"
           aria-label={t("skillsPage.openDetails", { name: props.entry.name })}
-          onClick={() => {
-            const entry = props.entry;
-            if (entry.library) {
-              props.skills.onLibraryOpen?.(entry.library.skillId);
-            } else if (entry.skill) {
-              props.skills.onDetailOpen(entry.skill.skillKey);
-            } else {
-              props.skills.onClawHubDetailOpen(reference());
-            }
-          }}
+          onClick={() => props.skills.onLibraryOpen?.(props.entry.library!.skillId)}
         />
+      ) : (
+        (props.entry.skill || !props.entry.remote?.installOnly) && (
+          <a
+            class="plugin-catalog-card__primary-link skill-discovery-card__open"
+            aria-label={t("skillsPage.openDetails", { name: props.entry.name })}
+            href={
+              props.entry.skill
+                ? props.skills.installedHref(props.entry.skill.skillKey)
+                : props.skills.clawHubHref(reference())
+            }
+            onClick={(event) =>
+              handleNavigationClick(event, () => {
+                if (props.entry.skill) {
+                  props.skills.onDetailOpen(props.entry.skill.skillKey);
+                } else {
+                  props.skills.onClawHubDetailOpen(reference());
+                }
+              })
+            }
+          />
+        )
       )}
       <div class="plugin-catalog-card__content" ref={(element) => props.contentRef?.(element)}>
         <div class="plugin-catalog-row__main">
@@ -181,6 +200,20 @@ function InstalledShelf(props: { entries: SkillDiscoveryEntry[]; onOpen: () => v
           {t("skillGroups.installed")} (
           <data value={props.entries.length}>{formatNumber(props.entries.length)}</data>)
         </strong>
+        <Show
+          when={
+            props.entries.filter(
+              ({ skill }) => skill?.missingFiles && !skill.disabled && isSkillAvailable(skill),
+            ).length
+          }
+        >
+          {(count) => (
+            <SettingsStatus
+              kind="warn"
+              label={t("skillsPage.missingFilesCount", { count: String(count()) })}
+            />
+          )}
+        </Show>
         <span class="skill-installed-shelf__names" aria-hidden="true">
           {props.entries
             .slice(0, 12)
@@ -366,7 +399,7 @@ export function SkillDiscovery(props: SkillsProps) {
                   type="button"
                   class="btn btn--sm"
                   onClick={() => {
-                    if (props.hasNextPage) {
+                    if (props.nextPage) {
                       props.onLoadMore();
                     } else {
                       props.onClawHubQueryChange(query());
@@ -506,25 +539,34 @@ export function SkillDiscovery(props: SkillsProps) {
               </CatalogDiscoverySection>
             </Show>
           </Show>
-          <Show when={scope() === "all" && props.hasNextPage && sections()}>
-            <div class="plugin-catalog-load-more">
-              <button
-                type="button"
-                class="btn btn--sm oc-action oc-action-secondary"
-                disabled={pending()}
-                onClick={() => props.onLoadMore()}
+          <Errored fallback={() => null}>
+            <Loading on={props.nextPage} fallback={null}>
+              <Show
+                when={
+                  connected() &&
+                  scope() === "all" &&
+                  sections() &&
+                  props.readClawHubSearch() &&
+                  props.nextPage
+                }
+                keyed
               >
-                {t(pending() ? "skillsPage.loadingMore" : "skillsPage.loadMore")}
-              </button>
-            </div>
-          </Show>
+                {(page) => (
+                  <CatalogPageSentinel
+                    initialCount={page.initial ? sections()?.ungrouped.length : undefined}
+                    onLoadMore={() => props.onLoadMore()}
+                  />
+                )}
+              </Show>
+            </Loading>
+          </Errored>
         </div>
       </Show>
       <Errored fallback={() => null}>
         <Loading on={[query(), category(), connected(), epoch()]} fallback={null}>
           {props.readClawHubSearch() &&
             (category() || inventoryReady()) &&
-            !props.hasNextPage &&
+            !props.nextPage &&
             installedSection().length + remoteRows().length === 0 &&
             !shelf() &&
             props.state.connected && (

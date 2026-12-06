@@ -16,19 +16,20 @@ export function isCronOneShotContinuationJob(
   );
 }
 
-/** Only a later slot armed after a failed occurrence is a pending retry. */
-export function pendingOneShotRetryAtMs(job: CronJob, lastRunStatus: CronRunStatus | undefined) {
-  const { lastRunAtMs, nextRunAtMs } = job.state;
+/** A finished one-shot can leave a separate retry or an explicit next check pending. */
+export function pendingOneShotFollowUpAtMs(job: CronJob, lastRunStatus: CronRunStatus | undefined) {
+  const { lastRunAtMs, nextRunAtMs, pacedNextRunAtMs } = job.state;
   return job.schedule.kind === "at" &&
-    lastRunStatus === "error" &&
     lastRunAtMs !== undefined &&
     nextRunAtMs !== undefined &&
-    nextRunAtMs > lastRunAtMs
+    nextRunAtMs > lastRunAtMs &&
+    (lastRunStatus === "error" ||
+      (pacedNextRunAtMs === nextRunAtMs && isCronOneShotContinuationJob(job)))
     ? nextRunAtMs
     : undefined;
 }
 
-/** A retained one-shot owns its authored or retry occurrence until consumption or a schedule edit. */
+/** A retained one-shot owns its occurrence until consumption or a schedule edit. */
 export function resolveForcePreservedOneShotAtMs(job: CronJob): number | undefined {
   if (job.schedule.kind !== "at") {
     return undefined;
@@ -82,13 +83,14 @@ export function computeOneShotNextRunAtMs(job: CronJob, lastRunStatus: CronRunSt
     return preserved;
   }
   const atMs = job.schedule.kind === "at" ? parseAbsoluteTimeMs(job.schedule.at) : null;
-  // One-shot jobs stay due until they successfully finish, but if the
-  // schedule was updated to a time after the last run, re-arm the job.
-  if (lastRunStatus === "ok" && job.state.lastRunAtMs) {
-    if (atMs !== null && Number.isFinite(atMs) && atMs > job.state.lastRunAtMs) {
-      return atMs;
+  // A consumed occurrence stays ended unless the schedule was moved past the last run.
+  if (job.state.oneShotEnded || lastRunStatus === "ok") {
+    const startedAt = job.state.oneShotEnded
+      ? (job.state.runningAtMs ?? job.state.lastRunAtMs)
+      : job.state.lastRunAtMs;
+    if (startedAt !== undefined && atMs !== null && atMs <= startedAt) {
+      return undefined;
     }
-    return undefined;
   }
-  return atMs !== null && Number.isFinite(atMs) ? atMs : undefined;
+  return atMs ?? undefined;
 }

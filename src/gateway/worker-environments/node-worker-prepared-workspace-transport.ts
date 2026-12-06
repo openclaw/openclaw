@@ -1,12 +1,19 @@
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { NODE_WORKER_WORKSPACE_PREPARE_COMMAND } from "../../infra/node-commands.js";
+import { pathEntryExists } from "../../infra/path-existence.js";
 import {
   parseNodeWorkerPreparedWorkspaceResult,
   type NodeWorkerPreparedWorkspaceInput,
 } from "../../worker/node-workspace-prepared-protocol.js";
 import type { NodeWorkerSupervisorTransport } from "../node-registry-private.js";
+import type { NodeWorkspaceTransferService } from "./node-workspace-transfer-service.js";
 import type { WorkerSessionPlacementStore } from "./placement-store.js";
 import { readWorkerProjectPreparation } from "./preparation-identity.schema.js";
+import {
+  prepareRepositoryCheckpoint,
+  preparedRepositoryArtifactPath,
+} from "./prepared-repository-checkpoint.js";
+import { readWorkerProjectSnapshot } from "./project-preparation.js";
 import type { WorkerProviderLifecycleInputOptions } from "./provider-lifecycle.types.js";
 import type { WorkerEnvironmentStore } from "./store.js";
 
@@ -20,6 +27,7 @@ export function createNodeWorkerPreparedWorkspaceTransport(options: {
   placementStore: WorkerSessionPlacementStore;
   getNodeTransport: () => NodeWorkerSupervisorTransport | undefined;
   gatewayNamespace: string;
+  workspaceTransfer: NodeWorkspaceTransferService;
 }): PreparedWorkspaceTransport {
   const invokePreparedWorkspace = async (request: {
     deviceId: string;
@@ -45,7 +53,7 @@ export function createNodeWorkerPreparedWorkspaceTransport(options: {
     if (!node || !transport.isCurrent(node)) {
       throw new Error("Prepared workspace node protocol is unavailable");
     }
-    // Registration and first binding verify completed contents; exact bind replay preserves edits.
+    // Registration may capture initial artifacts; first binding verifies contents and replay preserves edits.
     const timeoutMs = input.action === "register" ? 10 * 60_000 + 5_000 : 30_000;
     const result = await transport.invoke({
       node,
@@ -86,7 +94,14 @@ export function createNodeWorkerPreparedWorkspaceTransport(options: {
     return registered;
   };
   return {
-    registerPreparedWorkspace: async ({ record, deviceId, workspace, assertCurrent, signal }) => {
+    registerPreparedWorkspace: async ({
+      record,
+      checkpointSnapshot: snapshot,
+      deviceId,
+      workspace,
+      assertCurrent,
+      signal,
+    }) => {
       const enrollment = options.store.get(record.environmentId);
       const assertRegistrationCurrent = () => {
         signal?.throwIfAborted();
@@ -97,6 +112,7 @@ export function createNodeWorkerPreparedWorkspaceTransport(options: {
         if (
           !(
             current?.state === "provisioning" ||
+            (current?.state === "idle" && current.preparation?.consumedAtMs === null) ||
             (current?.state === "ready" && current.preparation?.consumedAtMs != null)
           ) ||
           current.ownerEpoch !== record.ownerEpoch ||
@@ -112,16 +128,54 @@ export function createNodeWorkerPreparedWorkspaceTransport(options: {
           throw new Error("Prepared workspace lost its exact provisioning owner");
         }
       };
-      await invokePreparedWorkspace({
-        deviceId,
+      const register = (initialCheckpointCapture?: {
+        checkpointToken: string;
+        publicationToken: string;
+      }) =>
+        invokePreparedWorkspace({
+          deviceId,
+          assertCurrent: assertRegistrationCurrent,
+          signal,
+          input: {
+            action: "register",
+            gatewayNamespace: options.gatewayNamespace,
+            environmentId: record.environmentId,
+            ...workspace,
+            ...(initialCheckpointCapture ? { initialCheckpointCapture } : {}),
+          },
+        });
+      const project = readWorkerProjectSnapshot(record.profileSnapshot.project);
+      if (
+        !project ||
+        !("source" in project) ||
+        (!snapshot && (!record.preparation || record.preparation.consumedAtMs != null))
+      ) {
+        await register();
+        return;
+      }
+      if (snapshot) {
+        const root = preparedRepositoryArtifactPath(
+          record.environmentId,
+          { baseCommit: project.baseCommit, ...workspace },
+          snapshot,
+        );
+        if (await pathEntryExists(root)) {
+          // Incomplete pairs keep ordinary startup; adoption owns their validation.
+          await register();
+          return;
+        }
+      }
+      await prepareRepositoryCheckpoint({
+        snapshot,
+        environmentId: record.environmentId,
+        ownerEpoch: record.ownerEpoch,
+        provisionOperationId: record.provisionOperationId,
+        baseCommit: project.baseCommit,
+        ...workspace,
+        transfer: options.workspaceTransfer,
         assertCurrent: assertRegistrationCurrent,
         signal,
-        input: {
-          action: "register",
-          gatewayNamespace: options.gatewayNamespace,
-          environmentId: record.environmentId,
-          ...workspace,
-        },
+        capture: register,
       });
     },
     bindPreparedWorkspace: async ({ assertCurrent, signal, ...binding }) => {
@@ -166,7 +220,11 @@ export function createNodeWorkerPreparedWorkspaceTransport(options: {
         deviceId,
         assertCurrent: assertBindingCurrent,
         signal,
-        input: { action: "bind", gatewayNamespace: options.gatewayNamespace, ...binding },
+        input: {
+          action: "bind",
+          gatewayNamespace: options.gatewayNamespace,
+          ...binding,
+        },
       });
     },
   };

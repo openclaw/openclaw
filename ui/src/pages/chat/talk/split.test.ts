@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { GATEWAY_STARTUP_ADMISSION_WAIT_MS } from "../../../../../packages/gateway-protocol/src/startup-unavailable.js";
 import { createDeferred } from "../../../../../test/helpers/promise.js";
 import type { GatewayEventFrame } from "../../../api/gateway.ts";
+import { patchSettings } from "../../../app/settings.ts";
 import { createRuntimeConfigCapability } from "../../../lib/config/runtime-config-capability.ts";
 import { sessionsResult } from "../../../lib/sessions/session-capability.test-support.ts";
 import { GatewaySpeechPlayback } from "../../../lib/speech-playback.ts";
@@ -17,6 +18,7 @@ import { createStorageMock } from "../../../test-helpers/storage.ts";
 import { stopChatRealtimeTalk, type ChatRealtimeState } from "../chat-realtime.ts";
 import { createChatPageStateContext } from "../chat-state-context.test-support.ts";
 import { createPageState } from "../chat-state-page.ts";
+import { TalkChimes } from "./chimes.ts";
 
 type AudioProcessor = {
   onaudioprocess: ((event: { inputBuffer: { getChannelData: () => Float32Array } }) => void) | null;
@@ -26,6 +28,7 @@ const tracks: Array<{ stop: ReturnType<typeof vi.fn> }> = [];
 const audios: FakeAudio[] = [];
 const states: ChatRealtimeState[] = [];
 let speechStarted = createDeferred();
+const createSpeechObjectUrl = vi.fn(() => "blob:synthetic-speech");
 const sessionKey = "agent:local:main";
 const transcript = "Tell me something local";
 const config = (provider?: string) => ({
@@ -74,6 +77,7 @@ class FakeAudio extends EventTarget {
 
 beforeEach(() => {
   vi.useFakeTimers();
+  createSpeechObjectUrl.mockClear();
   speechStarted = createDeferred();
   processors.length = tracks.length = audios.length = 0;
   vi.stubGlobal("localStorage", createStorageMock());
@@ -82,7 +86,10 @@ beforeEach(() => {
   vi.stubGlobal("navigator", {
     mediaDevices: {
       getUserMedia: vi.fn(async () => {
-        const track = Object.assign(new EventTarget(), { stop: vi.fn() });
+        const track = Object.assign(new EventTarget(), {
+          stop: vi.fn(),
+          getSettings: () => ({ echoCancellation: true }),
+        });
         tracks.push(track);
         return { getTracks: () => [track], getAudioTracks: () => [track] };
       }),
@@ -91,7 +98,7 @@ beforeEach(() => {
   vi.stubGlobal(
     "URL",
     class extends URL {
-      static override createObjectURL = vi.fn(() => "blob:synthetic-speech");
+      static override createObjectURL = createSpeechObjectUrl;
       static override revokeObjectURL = vi.fn();
     },
   );
@@ -280,14 +287,15 @@ it.each([
     h.utterance();
     await sent;
     expect(expectDefined(tracks[0], "captured microphone track").stop).toHaveBeenCalledOnce();
-    h.expectSend({ expectedLeafEntryId: leaf });
+    h.expectSend({ expectedLeafEntryId: leaf, useTalkSettings: true });
     h.answer("Wrong answer", "unrelated");
     h.answer("The local model answered.");
     await h.speech.promise;
     await speechStarted.promise;
-    expect(h.request).toHaveBeenCalledWith(provider ? "talk.speak" : "tts.speak", {
-      text: "The local model answered.",
-    });
+    expect(h.request.mock.calls.map(([method, params]) => [method, params])).toContainEqual([
+      provider ? "talk.speak" : "tts.speak",
+      { text: "The local model answered." },
+    ]);
     expect(audios).toHaveLength(1);
     expect(tracks).toHaveLength(1);
     expectDefined(audios[0], "speech playback").dispatchEvent(new Event("ended"));
@@ -297,7 +305,215 @@ it.each([
   },
 );
 
-it("stopping during the model response aborts the owned run and ignores late output", async () => {
+it.each([false, true])(
+  "only signals reply readiness after playback and while active (stop: %s)",
+  async (stop) => {
+    patchSettings({ talkChimeReply: true });
+    const resumed = vi.spyOn(TalkChimes.prototype, "resumedSplitCapture");
+    const h = harness();
+    await h.state.toggleRealtimeTalk();
+    expect(resumed).not.toHaveBeenCalled();
+    const sent = observeSend(h);
+    h.utterance();
+    await sent;
+    h.answer("Reply");
+    await speechStarted.promise;
+    expect(resumed).not.toHaveBeenCalled();
+    if (stop) {
+      await h.state.toggleRealtimeTalk();
+    }
+    audios[0]?.dispatchEvent(new Event("ended"));
+    if (stop) {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(resumed).not.toHaveBeenCalled();
+      expect(tracks).toHaveLength(1);
+    } else {
+      await vi.waitFor(() => expect(resumed).toHaveBeenCalledExactlyOnceWith(true));
+      await h.state.toggleRealtimeTalk();
+    }
+  },
+);
+
+it("withdraws prefetched speech the final reply corrects", async () => {
+  const h = harness();
+  await h.state.toggleRealtimeTalk();
+  const sent = observeSend(h);
+  h.utterance();
+  await sent;
+  h.emit("chat", {
+    runId: h.getRunId(),
+    state: "delta",
+    message: {
+      role: "assistant",
+      content: [{ type: "text", text: "Opening sentence. The answer is 41. Working" }],
+    },
+  });
+  await speechStarted.promise;
+  h.answer("Opening sentence. The answer is 42. Here is why.");
+  await vi.advanceTimersByTimeAsync(0);
+  const audio = expectDefined(audios[0], "speech playback");
+  for (let i = 0; i < 3; i++) {
+    audio.dispatchEvent(new Event("ended"));
+    await vi.advanceTimersByTimeAsync(0);
+  }
+  expect(
+    h.request.mock.calls.filter(([method]) => method === "tts.speak").map(([, params]) => params),
+  ).toEqual([
+    { text: "Opening sentence." },
+    { text: "The answer is 41." },
+    { text: "The answer is 42." },
+    { text: "Here is why." },
+  ]);
+  // The prefetched "41" clip was requested but never played: three clips, not four.
+  expect(audio.play).toHaveBeenCalledTimes(4); // unlock clip + three spoken clips
+  await h.nextCapture.promise;
+});
+
+it.each([
+  ["a changed separator", "Opening sentence.\nSecond sentence. Third sentence."],
+  ["a dropped unfinished tail", "Opening sentence. Second sentence."],
+])("keeps queued speech when the final reply only has %s", async (_case, final) => {
+  const h = harness();
+  await h.state.toggleRealtimeTalk();
+  const sent = observeSend(h);
+  h.utterance();
+  await sent;
+  h.emit("chat", {
+    runId: h.getRunId(),
+    state: "delta",
+    message: {
+      role: "assistant",
+      content: [{ type: "text", text: "Opening sentence. Second sentence. Working" }],
+    },
+  });
+  await speechStarted.promise;
+  h.answer(final);
+  await vi.advanceTimersByTimeAsync(0);
+  const audio = expectDefined(audios[0], "speech playback");
+  for (let i = 0; i < 3; i++) {
+    audio.dispatchEvent(new Event("ended"));
+    await vi.advanceTimersByTimeAsync(0);
+  }
+  const spoken = h.request.mock.calls
+    .filter(([method]) => method === "tts.speak")
+    .map(([, params]) => params);
+  // Each sentence is synthesized and played once: no repeat, no lost prefetched clip.
+  expect(spoken).toEqual(
+    final.endsWith("Third sentence.")
+      ? [{ text: "Opening sentence." }, { text: "Second sentence." }, { text: "Third sentence." }]
+      : [{ text: "Opening sentence." }, { text: "Second sentence." }],
+  );
+  expect(audio.play).toHaveBeenCalledTimes(spoken.length + 1); // unlock clip + spoken clips
+  await h.nextCapture.promise;
+});
+
+it("keeps a fenced code block in one speech request", async () => {
+  const h = harness();
+  await h.state.toggleRealtimeTalk();
+  const sent = observeSend(h);
+  h.utterance();
+  await sent;
+  const fence = '```js\nconsole.log("Hello.");\nconsole.log("World.");\n```';
+  h.emit("chat", {
+    runId: h.getRunId(),
+    state: "delta",
+    message: {
+      role: "assistant",
+      content: [{ type: "text", text: `Here is the code.\n\n${fence}\n\nThat prints` }],
+    },
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  const spoken = () =>
+    h.request.mock.calls.filter(([method]) => method === "tts.speak").map(([, params]) => params);
+  // Playback holds one clip ahead: the opening sentence and the whole code block.
+  expect(spoken()).toEqual([{ text: "Here is the code." }, { text: fence }]);
+  await speechStarted.promise;
+  h.answer(`Here is the code.\n\n${fence}\n\nThat prints both lines.`);
+  await vi.advanceTimersByTimeAsync(0);
+  const audio = expectDefined(audios[0], "speech playback");
+  for (let i = 0; i < 3; i++) {
+    audio.dispatchEvent(new Event("ended"));
+    await vi.advanceTimersByTimeAsync(0);
+  }
+  expect(spoken()).toEqual([
+    { text: "Here is the code." },
+    { text: fence },
+    { text: "That prints both lines." },
+  ]);
+  await h.nextCapture.promise;
+});
+
+it("starts speaking before the final chat event and prefetches one clip", async () => {
+  const h = harness();
+  await h.state.toggleRealtimeTalk();
+  const sent = observeSend(h);
+  h.utterance();
+  await sent;
+  const runId = h.getRunId();
+  h.emit("chat", {
+    runId,
+    state: "delta",
+    message: {
+      role: "assistant",
+      content: [{ type: "text", text: "First sentence. Second sentence. Third" }],
+    },
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  const spoken = () =>
+    h.request.mock.calls.filter(([method]) => method === "tts.speak").map(([, params]) => params);
+  expect(spoken()).toEqual([{ text: "First sentence." }, { text: "Second sentence." }]);
+  await speechStarted.promise;
+  h.answer("First sentence. Second sentence. Third sentence.");
+  await vi.advanceTimersByTimeAsync(0);
+  expect(spoken()).toHaveLength(2);
+  const audio = expectDefined(audios[0], "speech playback");
+  audio.dispatchEvent(new Event("ended"));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(spoken()).toEqual([
+    { text: "First sentence." },
+    { text: "Second sentence." },
+    { text: "Third sentence." },
+  ]);
+  expect(tracks).toHaveLength(1);
+  audio.dispatchEvent(new Event("ended"));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(tracks).toHaveLength(1);
+  audio.dispatchEvent(new Event("ended"));
+  await h.nextCapture.promise;
+});
+
+it("Stop aborts the pending split Talk speech request and discards late audio", async () => {
+  const h = harness();
+  const release = createDeferred();
+  h.intercept("tts.speak", async (next) => {
+    await release.promise;
+    return next();
+  });
+  await h.state.toggleRealtimeTalk();
+  const sent = observeSend(h);
+  h.utterance();
+  await sent;
+  h.emit("chat", {
+    runId: h.getRunId(),
+    state: "delta",
+    message: { role: "assistant", content: [{ type: "text", text: "First sentence. Second" }] },
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  const request = expectDefined(
+    h.request.mock.calls.find(([method]) => method === "tts.speak"),
+    "pending speech request",
+  );
+  const signal = expectDefined(request[2]?.signal, "speech cancellation signal");
+  expect(signal.aborted).toBe(false);
+  await h.state.toggleRealtimeTalk();
+  expect(signal.aborted).toBe(true);
+  release.resolve();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(createSpeechObjectUrl).not.toHaveBeenCalled();
+  expect(tracks).toHaveLength(1);
+});
+
+it("stopping during the model response detaches the owned run and ignores late output", async () => {
   const h = harness();
   await h.state.toggleRealtimeTalk();
   const sent = observeSend(h);
@@ -308,7 +524,7 @@ it("stopping during the model response aborts the owned run and ignores late out
   await h.state.toggleRealtimeTalk();
   h.answer("Too late", runId);
   await Promise.resolve();
-  expect(h.request).toHaveBeenCalledWith("chat.abort", { sessionKey, runId });
+  expect(h.called("chat.abort")).toBe(false);
   expect(h.called("tts.speak")).toBe(false);
   expect(tracks).toHaveLength(1);
 });
@@ -358,7 +574,7 @@ it.each(["page cleanup", "Read aloud"])(
   },
 );
 
-it.each(["Stop", "cleanup"])(
+it.each(["End Talk", "cleanup", "explicit abort"])(
   "preserves the %s disposition when chat admission acknowledges late",
   async (reason) => {
     const h = harness();
@@ -371,15 +587,17 @@ it.each(["Stop", "cleanup"])(
     await h.state.toggleRealtimeTalk();
     h.utterance();
     await h.sent.promise;
-    if (reason === "Stop") {
+    if (reason === "End Talk") {
       await h.state.toggleRealtimeTalk();
+    } else if (reason === "explicit abort") {
+      stopChatRealtimeTalk(h.state, { disposition: "abort" });
     } else {
       stopChatRealtimeTalk(h.state);
     }
     admitted.resolve();
     await vi.advanceTimersByTimeAsync(0);
     const aborts = h.request.mock.calls.filter(([method]) => method === "chat.abort");
-    if (reason === "Stop") {
+    if (reason === "explicit abort") {
       expect(aborts).toContainEqual(["chat.abort", { sessionKey, runId: "accepted-run" }]);
     } else {
       expect(aborts).toEqual([]);
@@ -429,7 +647,10 @@ it.each(["started", "text before", "empty before", "text after"])(
       await speechStarted.promise;
       expect(h.request.mock.calls.filter(([method]) => method === "chat.send")).toHaveLength(1);
     }
-    expect(h.request).toHaveBeenCalledWith("tts.speak", { text: "Already answered." });
+    expect(h.request.mock.calls.map(([method, params]) => [method, params])).toContainEqual([
+      "tts.speak",
+      { text: "Already answered." },
+    ]);
   },
 );
 

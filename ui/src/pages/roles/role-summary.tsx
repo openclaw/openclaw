@@ -15,13 +15,21 @@ function othersLabel(definition: RoleDefinition) {
 
 /** One line for the role list: session reach, sandbox, agents and admin. */
 export function roleFacts(definition: RoleDefinition, agentCount: number): string {
+  const { others, maxInvitedAccess } = definition.sessions;
   const parts = [
-    definition.sessions.others === "invited"
+    others === "invited"
       ? t("rolesOptions.others.invited.label") +
         " · " +
-        t("rolesOptions.access." + (definition.sessions.maxInvitedAccess ?? "read") + ".label")
+        t("rolesOptions.access." + (maxInvitedAccess ?? "read") + ".label")
       : othersLabel(definition),
   ];
+  if (others !== "invited" && maxInvitedAccess) {
+    parts.push(
+      t("rolesPage.summaryInvitationsUpTo", {
+        access: t("rolesOptions.access." + maxInvitedAccess + ".label"),
+      }),
+    );
+  }
   if (definition.sandbox === "required") {
     parts.push(t("rolesPage.summarySandboxed"));
   }
@@ -57,6 +65,19 @@ export function RoleSummary(props: {
         PERMISSION_KEYS[d().sessions.invitedPermission ?? "workspace"] +
         ".label",
     );
+  const invitation = () => (
+    <>
+      <li>{t("rolesPage.summaryInvitedAccess", { access: access() })}</li>
+      <Show when={d().sessions.maxInvitedAccess === "send"}>
+        <li>
+          {t("rolesPage.summaryInvitedTurns", {
+            permission: permission(),
+            count: String(participantTools(d()).length),
+          })}
+        </li>
+      </Show>
+    </>
+  );
   return (
     <div class="roles-summary">
       <div class="roles-summary__column">
@@ -87,21 +108,20 @@ export function RoleSummary(props: {
             </Match>
             <Match when={d().sessions.others === "invited"}>
               <li>{t("rolesPage.summaryInvited")}</li>
-              <li>{t("rolesPage.summaryInvitedAccess", { access: access() })}</li>
-              <Show when={d().sessions.maxInvitedAccess === "send"}>
-                <li>
-                  {t("rolesPage.summaryInvitedTurns", {
-                    permission: permission(),
-                    count: String(participantTools(d()).length),
-                  })}
-                </li>
-              </Show>
+              {invitation()}
             </Match>
             <Match when={d().sessions.others === "view"}>
-              <li>{t("rolesPage.summaryView")}</li>
+              <Show
+                when={d().sessions.maxInvitedAccess}
+                fallback={<li>{t("rolesPage.summaryView")}</li>}
+              >
+                <li>{t("rolesPage.summaryReadAll")}</li>
+                {invitation()}
+              </Show>
             </Match>
             <Match when={d().sessions.others === "suggest"}>
               <li>{t("rolesPage.summarySuggest")}</li>
+              <Show when={d().sessions.maxInvitedAccess}>{invitation()}</Show>
             </Match>
             <Match when={d().sessions.others === "write"}>
               <li>{t("rolesPage.summaryWrite")}</li>

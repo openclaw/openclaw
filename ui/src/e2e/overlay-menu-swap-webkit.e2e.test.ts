@@ -4,7 +4,7 @@ import { controlUiE2eWaitTimeoutMs, installMockGateway } from "../test-helpers/c
 import { createControlUiSessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
-// openclaw/openclaw#196820: WebKit never finished style resolution when an overlay left the
+// WebKit never finished style resolution when an overlay left the
 // top layer while it still tried position fallbacks, freezing the whole Control UI.
 
 let webkitBrowser: Browser | undefined;

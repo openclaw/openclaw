@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { resolveTimestampMsToIsoString } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { withPendingGoalIntent, type SessionTurnGoalIntent } from "./goals-operation-policy.js";
 import type {
   TranscriptMessageAppendOptions,
   TranscriptMessageAppendResult,
@@ -75,6 +76,7 @@ export function createSessionActorMemoryMessages(
   };
   const appendMessage = (
     input: MessageInput,
+    pendingGoal?: SessionTurnGoalIntent,
   ): {
     result: TranscriptMessageAppendResult<unknown> | undefined;
     receipt?: SessionPendingInputWorkerReceipt;
@@ -235,6 +237,10 @@ export function createSessionActorMemoryMessages(
         input.message,
       );
     }
+    const promotingGoal = !promoted ? pendingGoal : undefined;
+    if (acceptedMessage && promotingGoal) {
+      approvedMessage = withPendingGoalIntent(acceptedMessage, promotingGoal);
+    }
     if (approvedMessage === undefined) {
       return { result: undefined };
     }
@@ -250,11 +256,11 @@ export function createSessionActorMemoryMessages(
       input.fresh?.();
     }
     const messageJson =
-      usesCustody && facts && !relocating
-        ? facts.messageJson
-        : relocating
+      usesCustody && facts
+        ? relocating || promotingGoal
           ? JSON.stringify(approvedMessage)
-          : (input.messageJson ?? JSON.stringify(approvedMessage));
+          : facts.messageJson
+        : (input.messageJson ?? JSON.stringify(approvedMessage));
     if (!state.events.length) {
       writeEvent(createSessionTranscriptHeader({ sessionId: entry.sessionId, cwd: input.cwd }));
     }

@@ -14,9 +14,6 @@ import type { SidebarAttentionItem } from "./sidebar-attention-entries.ts";
 
 registerOpenClawIdEnglish();
 
-// Access → People, the plugin page where the owner decides join requests.
-const PEOPLE_PAGE_SEARCH = `?${new URLSearchParams({ plugin: "openclaw-id-access", id: "access" })}`;
-
 function buildOpenClawIdKeyAttention(
   status: OpenClawIdStatusResult,
   publication?: OpenClawIdPublication | null,
@@ -107,8 +104,8 @@ function joinRequestAttention(
     arrivedAtMs: request.requestedAt * 1000,
     action: {
       kind: "navigate",
-      routeId: "plugin",
-      search: `${PEOPLE_PAGE_SEARCH}&${new URLSearchParams({ "p.request": `${request.kind}:${request.inviteId}` })}`,
+      routeId: "access",
+      search: `?${new URLSearchParams({ request: `${request.kind}:${request.inviteId}` })}`,
     },
   };
 }
@@ -144,8 +141,8 @@ function recoveryUseAttention(
     arrivedAtMs: use.usedAt * 1000,
     action: {
       kind: "navigate",
-      routeId: "plugin",
-      search: `${PEOPLE_PAGE_SEARCH}&${new URLSearchParams({ "p.member": use.accountId, "p.device": use.peerKey })}`,
+      routeId: "access",
+      search: `?${new URLSearchParams({ member: use.accountId, device: use.peerKey })}`,
     },
   };
 }
@@ -157,13 +154,13 @@ function timeLeftRefreshMs(remainingMs: number): number {
 }
 
 /** One read's Inbox rows; join requests count down and drop out as they expire. */
-export type OpenClawIdAttention = {
+type OpenClawIdAttention = {
   items(nowMs: number): SidebarAttentionItem[];
   /** When a pending join request's time left or presence next changes. */
   nextChangeAt(nowMs: number): number | undefined;
 };
 
-export async function readOpenClawIdAttention(
+async function readOpenClawIdAttention(
   client: GatewayBrowserClient,
   current: () => boolean,
 ): Promise<OpenClawIdAttention | null> {

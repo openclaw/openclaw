@@ -1,5 +1,6 @@
 /** Transcript-backed prompt projection state cached by an embedded session lifecycle. */
 import { stripSystemPromptCacheBoundary } from "@openclaw/ai/internal/shared";
+import { stableStringify } from "@openclaw/normalization-core";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
@@ -22,6 +23,7 @@ import {
   type CacheTtlCheckpoint,
   type CacheTtlProjectionInput,
 } from "./cache-ttl-checkpoint.js";
+import { log } from "./logger.js";
 import { extractAttemptPermissionNotice } from "./run/attempt-system-prompt.js";
 import { buildSystemUpdateMessage } from "./run/runtime-context-prompt.js";
 import { promptDelta } from "./session-prompt-delta.js";
@@ -74,12 +76,12 @@ const SYSTEM_PROMPT_ROUTE_PARTS = [
   "model",
   "api",
   "baseUrl",
-  "inHistorySystemUpdates",
+  null, // Reserved legacy runtime-policy slot in stored positional keys.
   "personalProfile",
   "harness",
   "surface",
 ] as const;
-type SystemPromptRoutePart = (typeof SYSTEM_PROMPT_ROUTE_PARTS)[number];
+type SystemPromptRoutePart = Exclude<(typeof SYSTEM_PROMPT_ROUTE_PARTS)[number], null>;
 type SystemPromptRestartReason =
   | "new"
   | "history"
@@ -91,7 +93,9 @@ export type SystemPromptSeriesStatus = "pinned" | `restarted:${SystemPromptResta
 export function buildSystemPromptRouteKey(
   route: Partial<Record<SystemPromptRoutePart, string | boolean | undefined>>,
 ): string {
-  return JSON.stringify(SYSTEM_PROMPT_ROUTE_PARTS.map((part) => route[part]));
+  return JSON.stringify(
+    SYSTEM_PROMPT_ROUTE_PARTS.map((part) => (part === null ? false : route[part])),
+  );
 }
 
 export function parseSystemPromptRouteKey(
@@ -111,9 +115,24 @@ export function parseSystemPromptRouteKey(
   }
   const route: Partial<Record<SystemPromptRoutePart, unknown>> = {};
   SYSTEM_PROMPT_ROUTE_PARTS.forEach((part, index) => {
-    route[part] = parts[index];
+    if (part !== null) {
+      route[part] = parts[index];
+    }
   });
   return route;
+}
+
+function sameSystemPromptRoute(previous: unknown, current: string): boolean {
+  if (previous === current) {
+    return true;
+  }
+  const before = parseSystemPromptRouteKey(previous);
+  const after = before && parseSystemPromptRouteKey(current);
+  return Boolean(
+    before &&
+    after &&
+    SYSTEM_PROMPT_ROUTE_PARTS.every((part) => part === null || before[part] === after[part]),
+  );
 }
 
 function changedPromptRoutePart(previous: unknown, current: string): SystemPromptRestartReason {
@@ -121,7 +140,7 @@ function changedPromptRoutePart(previous: unknown, current: string): SystemPromp
   const after = parseSystemPromptRouteKey(current);
   const part =
     before && after
-      ? SYSTEM_PROMPT_ROUTE_PARTS.find((name) => before[name] !== after[name])
+      ? SYSTEM_PROMPT_ROUTE_PARTS.find((name) => name !== null && before[name] !== after[name])
       : undefined;
   return part ? `route:${part}` : "new";
 }
@@ -170,7 +189,9 @@ export async function prepareSessionToolUsageRanking(params: {
   }
   const sameBoundary = previous
     ? previous.routeKey === params.routeKey && previous.historyId === historyId
-    : data?.routeKey === params.routeKey && data.historyId === historyId && !afterModelChange;
+    : sameSystemPromptRoute(data?.routeKey, params.routeKey) &&
+      data?.historyId === historyId &&
+      !afterModelChange;
   let snapshot = sameBoundary
     ? previous
       ? previous.snapshot
@@ -229,7 +250,8 @@ function resolveSessionToolSurface(params: ToolSurfaceInput) {
   const historyId = resolvePromptHistoryId(params);
   const restored = (): ToolSurface | undefined => {
     const pin = readToolSurfaceCheckpoint(params.entries);
-    return pin?.routeKey === params.routeKey &&
+    return pin &&
+      sameSystemPromptRoute(pin.routeKey, params.routeKey) &&
       pin.historyId === historyId &&
       pin.toolPolicy === params.toolPolicy
       ? {
@@ -238,6 +260,7 @@ function resolveSessionToolSurface(params: ToolSurfaceInput) {
           toolPolicy: params.toolPolicy,
           tools: pin.tools,
           publicationListing: pin.publicationListing,
+          requesterMcpListingKey: pin.requesterMcpListingKey,
         }
       : undefined;
   };
@@ -318,6 +341,7 @@ export function prepareSessionPublicationToolListing(
         tool.name === name ? { name, description, parameters } : tool,
       ),
       publicationListing: listing,
+      requesterMcpListingKey: known?.requesterMcpListingKey,
     };
   }
   const { scope: _scope, ...pin } = listing;
@@ -342,26 +366,81 @@ export function prepareSessionPublicationToolListing(
   );
 }
 
-/** The series' first request pins tools and definitions; unbuilt pinned tools refuse calls. */
+const reportedToolDefinitionDrift = resolveGlobalSingleton(
+  Symbol.for("openclaw.embeddedSessionToolDefinitionDrift"),
+  () => new Map<string, Set<string>>(),
+);
+
+/** Names the definition fields a turn built differently from the session pin. */
+function describeToolDefinitionDrift(pin: ToolDefinition, tool: AnyAgentTool): string[] {
+  const fields = pin.description === tool.description ? [] : ["description"];
+  if (!sameToolParameters(pin.parameters, tool.parameters)) {
+    const pinned = isRecord(pin.parameters) ? pin.parameters : {};
+    const built = isRecord(tool.parameters) ? tool.parameters : {};
+    const pinnedProperties = isRecord(pinned.properties) ? pinned.properties : {};
+    const builtProperties = isRecord(built.properties) ? built.properties : {};
+    const properties = [
+      ...new Set([...Object.keys(pinnedProperties), ...Object.keys(builtProperties)]),
+    ].filter(
+      (name) => stableStringify(pinnedProperties[name]) !== stableStringify(builtProperties[name]),
+    );
+    fields.push(
+      ...(properties.length > 0
+        ? properties.map((name) => `parameters.properties.${name}`)
+        : ["parameters"]),
+    );
+  }
+  return fields;
+}
+
+/**
+ * The series' first request pins tools and definitions; unbuilt pinned tools refuse calls.
+ * A turn that builds a pinned tool differently is served the pinned bytes on every listing.
+ */
 export function prepareSessionToolSurface(
-  params: ToolSurfaceInput & { admitNewTools?: boolean },
+  params: ToolSurfaceInput & {
+    admitNewTools?: boolean;
+    sessionId?: string;
+    requesterMcpListingKey?: string;
+  },
 ): AnyAgentTool[] {
   const { known, historyId } = resolveSessionToolSurface(params);
-  const previous = new Map(known?.tools?.map((pin) => [pin.name, pin]));
-  // Surfaces that still filter per turn admit new tools and changed schemas, as before.
+  // A turn without a requester has no new account observation. Keep the declarations, not the executors.
+  const requesterMcpListingKey = params.requesterMcpListingKey ?? known?.requesterMcpListingKey;
+  let pinned = requesterMcpListingKey === known?.requesterMcpListingKey ? known?.tools : undefined;
+  const previous = new Map(pinned?.map((pin) => [pin.name, pin]));
+  // Surfaces that still filter per turn admit tools the pin lacks. A pinned name keeps the
+  // definition its series first sent until compaction, a route or tool policy change.
   const admitted =
-    !known?.tools || params.admitNewTools
-      ? params.tools.filter(
-          (tool) =>
-            !previous.has(tool.name) ||
-            // Computer discovery supplies live facts, never a new session definition. A promoted
-            // on-demand tool keeps the definition its first direct call sent.
-            (tool.name !== "computer" &&
-              tool.catalogMode !== "on-demand" &&
-              !sameToolParameters(previous.get(tool.name)?.parameters, tool.parameters)),
-        )
-      : [];
-  let pinned = known?.tools;
+    !pinned || params.admitNewTools ? params.tools.filter((tool) => !previous.has(tool.name)) : [];
+  const reported = params.sessionId
+    ? (reportedToolDefinitionDrift.get(params.sessionId) ?? new Set<string>())
+    : new Set<string>();
+  for (const tool of params.tools) {
+    const pin = previous.get(tool.name);
+    // Computer discovery supplies live facts, never a new session definition. A promoted
+    // on-demand tool keeps the definition its first direct call sent.
+    if (
+      !pin ||
+      tool.name === "computer" ||
+      tool.catalogMode === "on-demand" ||
+      reported.has(tool.name)
+    ) {
+      continue;
+    }
+    const fields = describeToolDefinitionDrift(pin, tool);
+    if (fields.length > 0) {
+      reported.add(tool.name);
+      log.info(
+        `[prompt-cache] tool definition differs from the session pin; serving the pinned definition: tool=${tool.name} fields=${fields.join(",")}${params.sessionId ? ` sessionId=${params.sessionId}` : ""}`,
+      );
+    }
+  }
+  if (params.sessionId && reported.size > 0) {
+    reportedToolDefinitionDrift.delete(params.sessionId);
+    reportedToolDefinitionDrift.set(params.sessionId, reported);
+    pruneMapToMaxSize(reportedToolDefinitionDrift, MAX_SESSION_PROMPT_STATES);
+  }
   if (!pinned || admitted.length > 0) {
     const definitions = new Map([
       ...previous,
@@ -373,6 +452,7 @@ export function prepareSessionToolSurface(
       historyId,
       toolPolicy: params.toolPolicy,
       publicationListing: known?.publicationListing,
+      requesterMcpListingKey,
       tools: pinned,
     };
   }
@@ -448,7 +528,7 @@ export function prepareSessionSystemPrompt(params: {
       typeof data.prefix === "string" &&
       data.hash === sha256Hex(data.prefix) &&
       typeof data.renderedPrefix === "string" &&
-      data.routeKey === params.routeKey &&
+      sameSystemPromptRoute(data.routeKey, params.routeKey) &&
       data.historyId === historyId &&
       !afterCheckpoint.some((later) => later.type === "model_change")
     ) {
@@ -588,6 +668,7 @@ export async function persistSessionSystemPrompt(
               toolPolicy: toolSurface.toolPolicy,
               tools: toolSurface.tools,
               publicationListing: toolSurface.publicationListing,
+              requesterMcpListingKey: toolSurface.requesterMcpListingKey,
             }
           : snapshot,
       );

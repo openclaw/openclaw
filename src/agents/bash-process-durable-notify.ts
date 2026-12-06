@@ -2,6 +2,7 @@ import { captureSessionEventTargetForHost } from "../auto-reply/reply/session-ev
 import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { isCronSessionKey, isSubagentSessionKey } from "../sessions/session-key-utils.js";
+import { waitForAgentDatabasePreparation } from "../state/agent-database-preparation-context.js";
 import { resolveAgentConfig } from "./agent-scope-config.js";
 import type { ProcessSession } from "./bash-process-registry.js";
 import {
@@ -14,6 +15,9 @@ import { withoutGatewayToolCallerIdentity } from "./tools/gateway-caller-context
 export async function prepareAdoptedDurableProcessNotification(
   session: ProcessSession,
 ): Promise<void> {
+  // Pre-custody records cannot prove who requested their next turn. Keep the result visible,
+  // but require a new request instead of borrowing the current session principal.
+  session.operatorSource ??= { kind: "unavailable", reason: "no-source" };
   session.notifySessionTarget = undefined;
   const { agentId, sessionKey } = session;
   if (
@@ -39,6 +43,10 @@ export async function prepareAdoptedDurableProcessNotification(
   };
   try {
     assertNotificationsEnabled();
+    if (session.exited) {
+      // Adoption must not block other agents. Only a pending exit needs its chat's writer.
+      await waitForAgentDatabasePreparation(agentId);
+    }
     const target = await withoutGatewayToolCallerIdentity(() =>
       captureSessionEventTargetForHost(agentId, sessionKey, {
         assertCurrent: assertNotificationsEnabled,

@@ -343,7 +343,9 @@ function Ask(props: { model: LogbookModel; actions: LogbookActions }) {
         />
         <ActionButton
           type="submit"
-          disabled={props.actions.askPending() || props.model.state.askLoading}
+          disabled={
+            !question().trim() || props.actions.askPending() || props.model.state.askLoading
+          }
         >
           {props.actions.askPending() || props.model.state.askLoading
             ? t("common.loading")

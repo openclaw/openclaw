@@ -13,6 +13,7 @@ import { workboardCardBoardId } from "../../lib/workboard/board-filter.ts";
 import { workboardBoardName } from "../../lib/workboard/board-presentation.ts";
 import type { WorkboardCapability } from "../../lib/workboard/capability.ts";
 import { workboardCardSessionKey } from "../../lib/workboard/card-state.ts";
+import { indexWorkboardSessions } from "../../lib/workboard/lifecycle.ts";
 import {
   configureWorkboardLiveRefresh,
   handleWorkboardChanged,
@@ -34,6 +35,7 @@ import {
   buildAgentFilterOptions,
   normalizeActiveAgentFilter,
   matchesAgentScope,
+  workboardAgentsList,
 } from "./agent-filter.ts";
 import { matchesBoardFilter, WORKBOARD_ALL_BOARDS_FILTER } from "./board-filter.ts";
 import { openLinkedCardDetails, reconcileCardOverlays } from "./card-navigation.ts";
@@ -59,7 +61,7 @@ import {
 import { reconcileSelectionScope } from "./view-selection.tsx";
 import { SessionsBoard } from "./view-sessions-board.tsx";
 import { SessionsScopeHeading } from "./view-sessions-scope.tsx";
-import { WorkboardUnavailableBoard } from "./view-unavailable-board.tsx";
+import { WorkboardUnavailableTarget } from "./view-unavailable-target.tsx";
 import { WorkboardView } from "./view.tsx";
 
 export function createWorkboardPage(
@@ -77,7 +79,8 @@ export function createWorkboardPage(
     type PagePresentation = {
       workboardProps: WorkboardProps & { onRefresh: () => void };
       selectedBoard: (typeof state.boards)[number] | null | undefined;
-      boardUnavailable: boolean;
+      boardAutomation?: AutomationRead["state"];
+      unavailableTarget: "board" | "card" | undefined;
       boards: typeof state.boards;
       boardDraft: BoardDraft | null;
       revision: number;
@@ -95,9 +98,17 @@ export function createWorkboardPage(
     let observedScope: string | null | undefined;
     let lastLinkedCard: string | undefined;
     let pendingLinkedCard: string | undefined;
+    let linkedCardUnavailable = false;
     const routeBoardId = () =>
       context.props.boardId || context.props.boardFilter || WORKBOARD_ALL_BOARDS_FILTER;
+    const navigateBoard = (boardId?: string, cardId = context.props.cardId ? "" : undefined) =>
+      host.navigation.openPage(workboardPageTarget(boardId, cardId), {
+        replace: true,
+        preserveSearch: true,
+      });
     const state = workboard.state;
+    let roster: typeof host.sessions.rows | undefined;
+    let sessions = indexWorkboardSessions([]);
     const publishPresentation = () => {
       if (disposed || queued) {
         return;
@@ -125,9 +136,9 @@ export function createWorkboardPage(
       ) {
         return loaded;
       }
-      // Keep failed navigation pending; consume successes once so dismissing stays final.
+      // Keep failed reads pending; settle successful reads once so closing details stays final.
       pendingLinkedCard = undefined;
-      openLinkedCardDetails(
+      linkedCardUnavailable = !openLinkedCardDetails(
         state,
         linkedCard,
         host.agents.defaultId ?? host.connection.assistantAgentId,
@@ -207,10 +218,8 @@ export function createWorkboardPage(
     };
     const update = () => {
       synchronizeConnection();
-      const agents = host.agents.rows;
-      const defaultId = host.agents.defaultId;
-      const defaultAgentId = defaultId ?? host.connection.assistantAgentId;
-      const agentsList = defaultId === null ? null : { defaultId, agents: [...agents] };
+      const defaultAgentId = host.agents.defaultId ?? host.connection.assistantAgentId;
+      const agentsList = workboardAgentsList(host.agents);
       const boardId = routeBoardId();
       const scope = host.agents.scopeId;
       if (observedScope !== scope) {
@@ -237,13 +246,17 @@ export function createWorkboardPage(
       if (connected && context.presented) {
         refreshActive = true;
         const linkedCard = context.props.cardId || undefined;
-        const newLinkedCard = linkedCard && lastLinkedCard !== linkedCard;
+        const newLinkedCard =
+          linkedCard !== lastLinkedCard && linkedCard !== state.detailCardId
+            ? linkedCard
+            : undefined;
         if (lastLinkedCard !== linkedCard) {
           if (lastLinkedCard === state.detailCardId) {
             state.detailCardId = null;
           }
-          pendingLinkedCard = linkedCard;
+          pendingLinkedCard = newLinkedCard;
           lastLinkedCard = linkedCard;
+          linkedCardUnavailable = false;
         }
         const force = configureWorkboardLiveRefresh({
           host: workboard,
@@ -305,25 +318,19 @@ export function createWorkboardPage(
           ? sessionResolution.error
           : undefined;
       const pageError = [metadataError, sessionError].filter(Boolean).join("\n") || undefined;
-      const candidates =
-        sessionResolution?.status === "resolved"
-          ? [sessionResolution.session]
-          : (sessionResolution?.candidates ?? []);
-      const sessions = [
-        ...new Map(
-          [...host.sessions.rows, ...candidates].map((session) => [session.key, session]),
-        ).values(),
-      ];
+      // Use only the window the host already holds. Session boards bring their own rows.
+      const nextRoster =
+        connected && selectedBoard?.kind !== "sessions" ? host.sessions.rows : undefined;
+      if (nextRoster !== roster) {
+        roster = nextRoster;
+        sessions = indexWorkboardSessions(roster ?? []);
+      }
       const onNewBoard = () => {
         boardDraft = createNewBoardDraft();
         publishPresentation();
       };
-      const onBoardChange = (boardFilter: string) =>
-        host.navigation.openPage(workboardPageTarget(boardFilter), {
-          replace: true,
-          preserveSearch: true,
-        });
       const workboardProps: WorkboardProps & { onRefresh: () => void } = {
+        getRecoveryStorage: () => host.recoveryStorage,
         pageError,
         overlayOpen: Boolean(boardDraft),
         presented: context.presented,
@@ -350,7 +357,7 @@ export function createWorkboardPage(
           sessionResolver.refresh();
           void refreshCards("manual");
         },
-        onBoardFilterChange: onBoardChange,
+        onNavigate: navigateBoard,
         onNewBoard,
         onRequestUpdate: publishPresentation,
       };
@@ -362,7 +369,15 @@ export function createWorkboardPage(
       setPresentation({
         workboardProps,
         selectedBoard,
-        boardUnavailable: selectedBoard === undefined && workboard.boardsReady,
+        boardAutomation: selectedBoard?.automationJobId
+          ? automations.get(selectedBoard.automationJobId)?.state
+          : undefined,
+        unavailableTarget:
+          selectedBoard === undefined && workboard.boardsReady
+            ? "board"
+            : selectedBoard !== undefined && lastLinkedCard && linkedCardUnavailable
+              ? "card"
+              : undefined,
         boards: state.boards,
         boardDraft,
         revision: ++revision,
@@ -447,14 +462,10 @@ export function createWorkboardPage(
               }}
             />
           </Show>
-          <Show when={board()?.automationJobId}>
-            {(jobId) => (
-              <BoardAutomationHeading
-                automation={automations.get(jobId())?.state}
-                revision={presentation()?.revision}
-              />
-            )}
-          </Show>
+          <BoardAutomationHeading
+            automation={presentation()?.boardAutomation}
+            revision={presentation()?.revision}
+          />
         </div>
       );
     }
@@ -514,8 +525,10 @@ export function createWorkboardPage(
                   />
                 }
               >
-                <Match when={current().boardUnavailable}>
-                  <WorkboardUnavailableBoard
+                <Match when={current().unavailableTarget}>
+                  <WorkboardUnavailableTarget
+                    kind={current().unavailableTarget!}
+                    boardId={current().selectedBoard?.id}
                     heading={<PageHeading />}
                     navigation={host.navigation}
                     onFocusTarget={onFocusTarget}
@@ -534,17 +547,20 @@ export function createWorkboardPage(
                     overlayOpen={Boolean(current().boardDraft)}
                     onNewBoard={() => current().workboardProps.onNewBoard?.()}
                     onEditBoard={() => editBoard(current().selectedBoard!, true)}
-                    onBoardChange={(boardFilter) =>
-                      current().workboardProps.onBoardFilterChange?.(boardFilter)
-                    }
+                    onBoardChange={navigateBoard}
                   />
                 </Match>
               </Switch>
               {/* Keyed: one draft object lives for one dialog, so closing never reads a cleared draft. */}
-              <Show when={!current().boardUnavailable && current().boardDraft} keyed>
+              <Show when={current().unavailableTarget !== "board" && current().boardDraft} keyed>
                 {(draft) => (
                   <BoardModal
                     draft={draft}
+                    automation={
+                      current().selectedBoard?.id === draft.id
+                        ? current().boardAutomation
+                        : undefined
+                    }
                     revision={current().revision}
                     toastOwner={state}
                     pageError={workboardErrorMessage(state, current().workboardProps.pageError)}
@@ -581,10 +597,7 @@ export function createWorkboardPage(
                           return;
                         }
                         if (creating) {
-                          host.navigation.openPage(workboardPageTarget(board.id), {
-                            replace: true,
-                            preserveSearch: true,
-                          });
+                          navigateBoard(board.id);
                         } else if (
                           state.boards.find((candidate) => candidate.id === state.boardFilter)
                             ?.kind === "sessions"
@@ -616,10 +629,7 @@ export function createWorkboardPage(
     });
     const unsubscribeState = workboard.subscribe((deletedBoardId) => {
       if (context.presented && deletedBoardId === routeBoardId()) {
-        host.navigation.openPage(
-          workboardPageTarget(state.boards.find((board) => !board.archivedAt)?.id),
-          { replace: true, preserveSearch: true },
-        );
+        navigateBoard(state.boards.find((board) => !board.archivedAt)?.id);
       }
       publishPresentation();
     });

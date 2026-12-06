@@ -146,7 +146,7 @@ Gateway startup and reload yield to the event loop between plugin registrations 
 
 The llama.cpp plugin follows this split for setup, server management, embeddings, image descriptions, and streaming. Registration exposes its capabilities and embedding index identities immediately; the corresponding asynchronous operation loads its implementation on first use.
 
-Web-provider discovery honors exact prepared generations, including empty selections. It reuses an ordinary request-owned registry when it covers the selected providers; otherwise an empty result requires a complete inspected manifest inventory. Partial capability callbacks retain discovery of undeclared providers. Prepared cron runs and Doctor tool construction do not register the same plugins again merely to check whether web search is configured. Doctor keeps provider-specific schema normalization outside its selected tool generation.
+Web-provider discovery inside a Gateway turn answers from the turn's prepared generation, including empty selections; hosts without a generation (CLI, Doctor, secrets preparation) load only the candidate plugins. Prepared cron runs and Doctor tool construction do not register the same plugins again merely to check whether web search is configured. Doctor keeps provider-specific schema normalization outside its selected tool generation.
 
 Web-fetch execution awaits necessary cold provider discovery through the asynchronous loader, which prepares external plugin sources in the existing worker. Provider selection and undeclared-provider discovery stay the same; plugin evaluation and registration still run in their original owner.
 

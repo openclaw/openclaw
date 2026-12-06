@@ -25,12 +25,13 @@ import {
 } from "../../sessions/session-controller.mailbox.js";
 import { captureSessionTarget } from "../../sessions/session-controller.target.js";
 import { transferCommandOwnerAuthorityToSuccessor } from "../command-owner-authority.js";
+import { SILENT_REPLY_TOKEN } from "../tokens.js";
 import {
   createGoalContinuationReturnScope,
   deferGoalContinuation,
   isNativeGoalBarrier,
 } from "./goal-continuation-return.js";
-import type { GoalContinuation } from "./goal-continuation.types.js";
+import type { GoalContinuation, PlanFollowup } from "./goal-continuation.types.js";
 import { refreshActiveGoalContext } from "./inbound-meta.js";
 import { scheduleFollowupDrain } from "./queue/drain.js";
 import { enqueueFollowupRun } from "./queue/enqueue.js";
@@ -93,7 +94,7 @@ function isGoalActive(continuation: GoalContinuation, entry: SessionEntry | unde
   );
 }
 
-export function isGoalContinuationCurrent(
+function isGoalContinuationCurrent(
   continuation: GoalContinuation,
   entry: SessionEntry | undefined,
 ): boolean {
@@ -185,16 +186,12 @@ function hasIndependentGoalSource(base: FollowupRun): boolean {
   );
 }
 
-export async function enqueueGoalContinuation(params: GoalContinuationParams): Promise<boolean> {
-  const native = new Set<SessionControllerInput>();
-  const deferNative = (input: SessionControllerInput) => {
-    if (!isNativeGoalBarrier(input)) {
-      return false;
-    }
-    native.add(input);
-    return true;
-  };
-  const eligible = () =>
+/** Queue checks shared by every automatic successor of a completed turn. */
+function createSuccessorEligibility(
+  params: Omit<GoalContinuationParams, "result">,
+  deferNative: (input: SessionControllerInput) => boolean,
+): () => boolean {
+  return () =>
     params.isCurrent?.() !== false &&
     !params.controllerInput?.abortSignal.aborted &&
     !params.operation.abortSignal.aborted &&
@@ -207,13 +204,13 @@ export async function enqueueGoalContinuation(params: GoalContinuationParams): P
       params.base.run.agentId,
       deferNative,
     );
-  if (
-    !hasIndependentGoalSource(params.base) ||
-    !isGoalContinuationOutcome(params.result) ||
-    !eligible()
-  ) {
-    return false;
-  }
+}
+
+/** A child still owes its result, or an owed result wakes its own turn. */
+async function hasOwedRequesterWork(
+  params: Omit<GoalContinuationParams, "result">,
+  eligible: () => boolean,
+): Promise<boolean> {
   const { listUnsettledRequesterChildren } =
     await import("../../agents/subagents/registry/subagent-registry.js");
   const children = await listUnsettledRequesterChildren({
@@ -221,15 +218,121 @@ export async function enqueueGoalContinuation(params: GoalContinuationParams): P
     requesterAgentId: params.base.run.agentId,
   });
   if (children.length > 0 || !eligible()) {
-    return false;
+    return true;
   }
-  // An owed result (for example an exec completion) wakes its own turn, which continues the Goal.
   const chat = chatRef({
     agentId: params.base.run.agentId,
     storePath: params.storePath,
     sessionKey: params.sessionKey,
   });
-  if ((await shouldWake(chat)) || !eligible()) {
+  return (await shouldWake(chat)) || !eligible();
+}
+
+/** Builds and queues one automatic transcript turn after the completed source turn. */
+function enqueueTranscriptSuccessor(
+  params: Omit<GoalContinuationParams, "result">,
+  successor: Pick<
+    FollowupRun,
+    "goalContinuation" | "planFollowup" | "summaryLine" | "messageId"
+  > & {
+    prompt: string;
+    sourceTool: string;
+  },
+): boolean {
+  const source = params.base.queuedFollowupReplyDisposition;
+  if (source?.kind === "drop") {
+    return false;
+  }
+  const base = params.base;
+  const cancellation = new AbortController();
+  const transcript = buildTranscriptFollowupRun(base, {
+    prompt: successor.prompt,
+    sourceTool: successor.sourceTool,
+    expiredSkillAuthoringMessage:
+      "Skill authoring requires a fresh user request after the previous turn settled.",
+  });
+  // A session-event turn (for example a background exec completion) owns an
+  // occurrence-scoped signal, settlement hooks, and one-shot source delivery that
+  // all end when the event settles. The successor outlives that occurrence, so it
+  // keeps only its own cancellation and the session's ordinary routed delivery.
+  // It still is not an authenticated channel turn, so the event origin and its
+  // explicit delivery suppression stay on the run as data, and inherited owner
+  // authority moves to the requester's own live check.
+  const sourceEvent = base.run.internalEventExecution;
+  const sourceSignal = sourceEvent ? undefined : base.abortSignal;
+  // A plan check follows an answer that was already delivered, so it owes no answer of its own.
+  let run: FollowupRun["run"] = successor.planFollowup
+    ? { ...transcript.run, terminalReplyExpectation: "optional" }
+    : transcript.run;
+  if (sourceEvent) {
+    run = {
+      ...run,
+      internalEventExecution: undefined,
+      sessionEventOrigin: sourceEvent.deliver === false ? { deliver: false } : {},
+    };
+    if (transferCommandOwnerAuthorityToSuccessor(run) === "removed") {
+      run.senderIsOwner = false;
+    }
+  }
+  const nudge: FollowupRun = {
+    ...transcript,
+    run,
+    ...(sourceEvent ? { queuedFollowupReplyDisposition: undefined } : {}),
+    // Exactly one admission marker: the predecessor's own marker must not gate this turn.
+    goalContinuation: successor.goalContinuation,
+    planFollowup: successor.planFollowup,
+    summaryLine: successor.summaryLine,
+    messageId: successor.messageId,
+    abortSignal: sourceSignal
+      ? AbortSignal.any([sourceSignal, cancellation.signal])
+      : cancellation.signal,
+    controllerInput: params.controllerInput,
+    strandedReplyRetry: undefined,
+    stalledTurnRecovery: undefined,
+  };
+  if (params.controllerInput) {
+    bindSessionControllerSource(params.controllerInput, nudge);
+  }
+  const enqueued = enqueueFollowupRun(
+    params.queueKey,
+    nudge,
+    params.settings,
+    "message-id",
+    params.runFollowup,
+    false,
+    { storePath: params.storePath },
+  );
+  if (enqueued) {
+    // Model completion precedes source delivery. A later terminal handling failure
+    // invalidates this queued candidate before the existing owner starts its drain.
+    runAfterReplyOperationClear(params.operation, () => {
+      if (params.operation.result?.kind !== "completed") {
+        cancellation.abort();
+      }
+    });
+  }
+  return enqueued;
+}
+
+async function enqueueGoalContinuation(params: GoalContinuationParams): Promise<boolean> {
+  const native = new Set<SessionControllerInput>();
+  const deferNative = (input: SessionControllerInput) => {
+    if (!isNativeGoalBarrier(input)) {
+      return false;
+    }
+    native.add(input);
+    return true;
+  };
+  const eligible = createSuccessorEligibility(params, deferNative);
+  if (
+    !hasIndependentGoalSource(params.base) ||
+    !isGoalContinuationOutcome(params.result) ||
+    !eligible()
+  ) {
+    return false;
+  }
+  // An owed result (for example an exec completion) wakes its own turn, which continues the Goal.
+  if (await hasOwedRequesterWork(params, eligible)) {
     return false;
   }
   const entry = await readSessionEntryReadOnlyInWorker(
@@ -278,75 +381,87 @@ export async function enqueueGoalContinuation(params: GoalContinuationParams): P
     }
     return false;
   }
-  const source = params.base.queuedFollowupReplyDisposition;
-  if (source?.kind === "drop") {
-    return false;
-  }
-  const base = params.base;
-  const cancellation = new AbortController();
-  const transcript = buildTranscriptFollowupRun(base, {
+  return enqueueTranscriptSuccessor(params, {
     prompt:
       "Advance the active goal; keep it active until fully achieved. Use the current goal context, and verify the entire objective before marking it complete.",
     sourceTool: "session_goal_continue",
-    expiredSkillAuthoringMessage:
-      "Skill authoring requires a fresh user request after the previous turn settled.",
-  });
-  // A session-event turn (for example a background exec completion) owns an
-  // occurrence-scoped signal, settlement hooks, and one-shot source delivery that
-  // all end when the event settles. The Goal turn outlives that occurrence, so it
-  // keeps only its own cancellation and the session's ordinary routed delivery.
-  // It still is not an authenticated channel turn, so the event origin and its
-  // explicit delivery suppression stay on the run as data, and inherited owner
-  // authority moves to the requester's own live check.
-  const sourceEvent = base.run.internalEventExecution;
-  const sourceSignal = sourceEvent ? undefined : base.abortSignal;
-  let run = transcript.run;
-  if (sourceEvent) {
-    run = {
-      ...transcript.run,
-      internalEventExecution: undefined,
-      sessionEventOrigin: sourceEvent.deliver === false ? { deliver: false } : {},
-    };
-    if (transferCommandOwnerAuthorityToSuccessor(run) === "removed") {
-      run.senderIsOwner = false;
-    }
-  }
-  const nudge: FollowupRun = {
-    ...transcript,
-    run,
-    ...(sourceEvent ? { queuedFollowupReplyDisposition: undefined } : {}),
     goalContinuation: continuation,
+    planFollowup: undefined,
     summaryLine: "goal-continuation",
     messageId: ["goal", continuation.sessionId, continuation.goalId, params.sourceRunId].join(":"),
-    abortSignal: sourceSignal
-      ? AbortSignal.any([sourceSignal, cancellation.signal])
-      : cancellation.signal,
-    controllerInput: params.controllerInput,
-    strandedReplyRetry: undefined,
-    stalledTurnRecovery: undefined,
-  };
-  if (params.controllerInput) {
-    bindSessionControllerSource(params.controllerInput, nudge);
-  }
-  const enqueued = enqueueFollowupRun(
-    params.queueKey,
-    nudge,
-    params.settings,
-    "message-id",
-    params.runFollowup,
-    false,
-    { storePath: params.storePath },
+  });
+}
+
+const PLAN_FOLLOWUP_SOURCE_TOOL = "plan_completion_check";
+
+/** The same session lifecycle (an acknowledged compaction successor counts), not stopped. */
+function isPlanFollowupCurrent(followup: PlanFollowup, entry: SessionEntry | undefined): boolean {
+  return Boolean(
+    entry &&
+    !entry.abortedLastRun &&
+    matchesSessionGeneration({ ...followup, exact: "lifecycle" }, entry),
   );
-  if (enqueued) {
-    // Model completion precedes source delivery. A later terminal handling failure
-    // invalidates this queued candidate before the existing owner starts its drain.
-    runAfterReplyOperationClear(params.operation, () => {
-      if (params.operation.result?.kind !== "completed") {
-        cancellation.abort();
-      }
-    });
+}
+
+/** Admission check for a queued automatic successor (Goal or plan); other turns pass. */
+export function isAutomaticSuccessorCurrent(
+  queued: Pick<FollowupRun, "goalContinuation" | "planFollowup">,
+  entry: SessionEntry | undefined,
+): boolean {
+  if (queued.goalContinuation) {
+    return isGoalContinuationCurrent(queued.goalContinuation, entry);
   }
-  return enqueued;
+  return !queued.planFollowup || isPlanFollowupCurrent(queued.planFollowup, entry);
+}
+
+/**
+ * The turn's answer is already delivered. When its run left a saved plan unfinished, queue one
+ * follow-up turn that checks the remaining steps. The follow-up never queues another.
+ */
+async function enqueuePlanFollowup(
+  params: Omit<GoalContinuationParams, "initialGoalId">,
+): Promise<boolean> {
+  const eligible = createSuccessorEligibility(params, () => false);
+  if (
+    !params.result.unfinishedPlanSaved ||
+    params.base.planFollowup ||
+    params.result.meta.terminalReplyExpectation === "optional" ||
+    // An authored NO_REPLY ends the turn deliberately; it is not an answer to check after.
+    params.result.meta.terminalReply?.disposition === "silent" ||
+    !hasIndependentGoalSource(params.base) ||
+    !isGoalContinuationOutcome(params.result) ||
+    !eligible() ||
+    (await hasOwedRequesterWork(params, eligible))
+  ) {
+    return false;
+  }
+  const entry = await readSessionEntryReadOnlyInWorker(
+    { storePath: params.storePath, sessionKey: params.sessionKey },
+    undefined,
+    params.reader,
+  );
+  const followup: PlanFollowup = {
+    sessionId: params.expectedSession.sessionId,
+    lifecycleRevision: params.expectedSession.lifecycleRevision,
+  };
+  if (!eligible() || entry?.goal?.status === "active" || !isPlanFollowupCurrent(followup, entry)) {
+    return false;
+  }
+  return enqueueTranscriptSuccessor(params, {
+    prompt: `Your previous reply was delivered. The latest plan you saved still has unfinished steps. Check whether those steps remain required and authorized under the latest user instructions. Continue feasible work from the current transcript; do not repeat completed actions, and reconcile uncertain effects before retrying. If work is complete, reconcile the plan. If user input, approval, an external dependency, or an explicit pause prevents further work and your previous reply already said so, or nothing can advance, reply with only ${SILENT_REPLY_TOKEN}. Do not invent completion or new authority.`,
+    sourceTool: PLAN_FOLLOWUP_SOURCE_TOOL,
+    goalContinuation: undefined,
+    planFollowup: followup,
+    summaryLine: "plan-followup",
+    messageId: ["plan", followup.sessionId, params.sourceRunId].join(":"),
+  });
+}
+
+/** The next automatic turn after a completed one: the active Goal's continuation, else a plan check. */
+export function enqueueTurnSuccessor(
+  params: GoalContinuationParams & { goalActive: boolean },
+): Promise<boolean> {
+  return params.goalActive ? enqueueGoalContinuation(params) : enqueuePlanFollowup(params);
 }
 
 /** Child results can carry Goal context. Automatic successors still require eligible placement. */

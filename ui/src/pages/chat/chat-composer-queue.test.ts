@@ -161,7 +161,6 @@ describe("chat composer steering queue", () => {
     });
 
     const rows = all(container, "item");
-    expect(rows).toHaveLength(2);
     expect(rows.map((row) => row.getAttribute("data-chat-queue-item"))).toEqual(["failed", "held"]);
     expect(rows[0]?.classList.contains("chat-queue__item--failed")).toBe(true);
     expect(text(rows[0], "error .chat-queue__badge")).toBe(t("common.failed"));
@@ -271,7 +270,6 @@ describe("chat composer queue reordering", () => {
     const rows = all(container, "item");
     const grips = rows.map((row) => find(row, "grip"));
     if (editing) {
-      expect(grips.every((grip) => grip !== null)).toBe(true);
       expect(grips.map((grip) => grip!.hasAttribute("disabled"))).toEqual([true, true, true]);
       expect(rows[1]?.classList.contains("chat-queue__item--editing")).toBe(true);
     }

@@ -10,15 +10,9 @@ import { createPluginCache, withPluginCache } from "./plugin-cache.js";
 import { createPluginManifestRecordFixture } from "./plugin-metadata.test-support.js";
 import { writeArtifacts } from "./public-surface.test-support.js";
 import { resolvePluginWebContentExtractors } from "./web-content-extractors.runtime.js";
-import {
-  resolvePluginWebFetchProviders,
-  resolvePluginWebFetchProvidersAsync,
-} from "./web-fetch-providers.runtime.js";
+import { resolvePluginWebFetchProviders } from "./web-fetch-providers.runtime.js";
 import { resolveBundledWebSearchProvidersFromPublicArtifacts } from "./web-provider-public-artifacts.js";
-import {
-  resolvePluginWebSearchProviders,
-  resolveRuntimeWebSearchProviders,
-} from "./web-search-providers.runtime.js";
+import { resolvePluginWebSearchProviders } from "./web-search-providers.runtime.js";
 
 const dirs = useAutoCleanupTempDirTracker((cleanup) =>
   afterEach(async () => {
@@ -111,8 +105,7 @@ const setupResolvers = [
   ["web-search-contract-api.js", resolvePluginWebSearchProviders],
   ["web-fetch-contract-api.js", resolvePluginWebFetchProviders],
 ] as const;
-type Providers = { label: string }[];
-type Resolver = (params: Resolution) => Providers | Promise<Providers>;
+type Resolver = (params: Resolution) => { label: string }[];
 const fromProcess =
   (resolve: Resolver): Resolver =>
   (params) => {
@@ -124,9 +117,6 @@ const resolvers: ReadonlyArray<readonly [string, Resolver]> = [
     ([artifact, resolve]) =>
       [artifact, (params: Resolution) => resolve({ ...params, mode: "setup" })] as const,
   ),
-  ["web-search-contract-api.js", resolveRuntimeWebSearchProviders],
-  ["web-fetch-provider.js", resolvePluginWebFetchProviders],
-  ["web-fetch-provider.js", resolvePluginWebFetchProvidersAsync],
   ["document-extractor.js", fromProcess(resolvePluginDocumentExtractors)],
   ["web-content-extractor.js", fromProcess(resolvePluginWebContentExtractors)],
 ];
@@ -156,19 +146,18 @@ describe("public artifact environment ownership", () => {
     },
   );
 
-  it.each(resolvers)("reuses caller-owned %s artifacts (%#)", async (artifact, resolve) => {
+  it.each(resolvers)("loads and reuses each caller's %s artifact", async (artifact, resolve) => {
     const ambient = environment("ambient");
     const caller = environment("caller");
     useProcessEnvironment(ambient);
     await using cache = createPluginCache();
-    await withPluginCache(cache, async () => {
+    withPluginCache(cache, () => {
       for (const [fixture, expected] of [
         [caller, "caller"],
         [ambient, "ambient"],
         [caller, "caller"],
       ] as const) {
-        const providers = await resolve(resolution(fixture));
-        expect(providers.map((provider) => provider.label)).toEqual([expected]);
+        expect(resolve(resolution(fixture)).map((provider) => provider.label)).toEqual([expected]);
       }
     });
     expect(ambient.evaluations()).toEqual([artifact]);

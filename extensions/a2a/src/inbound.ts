@@ -158,7 +158,7 @@ export async function dispatchA2aInbound(params: {
   let queuedAsFollowup = false;
   let runStarted = false;
   let runFailed = false;
-  // Core reports completed or failed runs; a cancelled run reports neither.
+  // A stopped (aborted) run is neither completed nor failed; finishRun reports it aborted.
   let runCompleted = false;
   try {
     const dispatch = await params.channelRuntime.inbound.dispatch({
@@ -192,7 +192,7 @@ export async function dispatchA2aInbound(params: {
         onAgentRunTerminalOutcome: (outcome) => {
           if (outcome === "completed") {
             runCompleted = true;
-          } else {
+          } else if (outcome === "failed") {
             runFailed = true;
             void params.store.fail(params.taskId, "Agent run failed").catch(reportPersistenceError);
           }

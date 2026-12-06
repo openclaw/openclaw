@@ -212,7 +212,7 @@ export class TalkRealtimeRelayOutputOwnership {
 
   bind(
     provider: RealtimeVoiceProviderPlugin,
-    runAgentConsult: RealtimeVoiceAgentConsultRunner,
+    runAgentConsult: RealtimeVoiceAgentConsultRunner | undefined,
   ): RealtimeVoiceProviderPlugin {
     return {
       ...provider,
@@ -335,7 +335,7 @@ export type CreateTalkRealtimeRelaySessionParams = {
   runAuthority?: TalkClientRunAuthority;
   provider: RealtimeVoiceProviderPlugin;
   providerConfig: RealtimeVoiceProviderConfig;
-  controlSource: "delegation" | "transcript";
+  controlSource: "delegation" | "transcript" | "none";
   capabilities?: InternalRealtimeVoiceProviderCapabilities;
   clientCapabilities?: readonly "voice-selection"[];
   voiceChangeId?: string;
@@ -516,9 +516,9 @@ export function retireRelayAgentRuns(session: RelaySession, reason?: string): vo
       if (source) {
         abortChatRunById(session.context, {
           runId,
-          sessionKey: run.sessionKey,
           expectedEntry: source,
           stopReason: reason,
+          diagnosticReason: "talk",
         });
       }
     }
@@ -561,7 +561,8 @@ export function resetTalkRealtimeRelayContinuity(
   session.pendingWorkingToolResults.clear();
   session.forcedTerminalProviderResults.clear();
   session.harness.forcedConsults.clear();
-  retireRelayAgentRuns(session, reason);
+  // Reconnecting resets provider audio/tool state, not accepted agent work.
+  retireRelayAgentRuns(session);
   const turnId = session.harness.talk.activeTurnId;
   session.harness.flushOutput(noFallbackRelayOutputFlush);
   session.harness.finishOutputAudio(reason);

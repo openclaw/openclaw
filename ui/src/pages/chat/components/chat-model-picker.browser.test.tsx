@@ -297,7 +297,7 @@ it("keeps the picker open when clicking its provider title and blank space", asy
 it("does not highlight an unselected model until keyboard navigation", async () => {
   const { picker, open, params, toggle, trigger } = mountPicker();
   await open();
-  await page.getByRole("tab", { name: "Other", exact: true }).click();
+  await page.getByRole("tab", { name: "other", exact: true }).click();
   const gamma = option("other/gamma");
   expect(gamma.getAttribute("aria-selected")).toBe("false");
   expect(gamma.hasAttribute("data-chat-model-highlighted")).toBe(false);
@@ -682,7 +682,7 @@ it("keeps the desktop panel fixed above its model chip across provider and searc
     await page.getByText("Beta", { exact: true }).hover();
     await vi.waitFor(() => expect(getComputedStyle(beta).backgroundColor).not.toBe(background));
     expect(getSearch().getAttribute("aria-activedescendant")).toBe(highlighted);
-    await page.getByRole("tab", { name: "Other", exact: true }).click();
+    await page.getByRole("tab", { name: "other", exact: true }).click();
     await vi.waitFor(() => expect(option("other/gamma")?.checkVisibility()).toBe(true));
     const search = getSearch();
     search.value = "no matching model";
@@ -700,6 +700,28 @@ it("keeps the desktop panel fixed above its model chip across provider and searc
   }
 });
 
+function preserveProviderOrder() {
+  const key = "openclaw.control.modelProviderOrder.v1";
+  const savedOrder = localStorage.getItem(key);
+  onTestFinished(() => {
+    if (savedOrder === null) {
+      localStorage.removeItem(key);
+    } else {
+      localStorage.setItem(key, savedOrder);
+    }
+  });
+}
+
+it("moves a provider to the destination of a native drag", async () => {
+  await page.viewport(1280, 900);
+  preserveProviderOrder();
+  const { open } = mountPicker();
+  await open();
+  const tabs = page.getByRole("tab");
+  await page.getByRole("tab", { name: "other" }).dropTo(page.getByRole("tab", { name: "example" }));
+  await expect.element(tabs.first()).toHaveAccessibleName("other");
+});
+
 it.each(["cancel", "drop"])(
   "keeps the dragged provider visible and restores tabs on %s",
   async (end) => {
@@ -712,15 +734,7 @@ it.each(["cancel", "drop"])(
     expect(tabs).toHaveLength(3);
     const selected = tabs[0]!;
     const dragged = tabs[1]!;
-    const orderKey = "openclaw.control.modelProviderOrder.v1";
-    const previousOrder = localStorage.getItem(orderKey);
-    onTestFinished(() => {
-      if (previousOrder === null) {
-        localStorage.removeItem(orderKey);
-      } else {
-        localStorage.setItem(orderKey, previousOrder);
-      }
-    });
+    preserveProviderOrder();
     const bounds = dragged.getBoundingClientRect();
     const point = { clientX: Math.round(bounds.x + 18), clientY: Math.round(bounds.y + 18) };
     const destination = { ...point, clientY: point.clientY + 40 };
@@ -749,7 +763,7 @@ it.each(["cancel", "drop"])(
       }
     });
     expect([...picker.querySelectorAll('[role="tab"]')].map((tab) => tab.ariaLabel)).toEqual(
-      end === "drop" ? ["Example", "Third", "Other"] : ["Example", "Other", "Third"],
+      end === "drop" ? ["example", "third", "other"] : ["example", "other", "third"],
     );
   },
 );
@@ -757,15 +771,7 @@ it.each(["cancel", "drop"])(
 it("reveals the selected provider on open, vertical navigation and reorder", async () => {
   await page.viewport(1280, 900);
   const { picker, params, update, toggle, trigger } = mountPicker();
-  const key = "openclaw.control.modelProviderOrder.v1";
-  const savedOrder = localStorage.getItem(key);
-  onTestFinished(() => {
-    if (savedOrder === null) {
-      localStorage.removeItem(key);
-    } else {
-      localStorage.setItem(key, savedOrder);
-    }
-  });
+  preserveProviderOrder();
   params.modelOptions = Array.from({ length: 12 }, (_, index) =>
     modelOption(`provider-${index}`, "model", { label: `Model ${index}` }),
   );

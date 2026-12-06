@@ -3,6 +3,10 @@ import type { Model } from "../llm/types.js";
 import type { ActiveRemoteModelCatalog } from "../model-catalog/remote-overlay.js";
 import type { RemoteModelCatalogWorkerTransfer } from "../model-catalog/remote-startup-snapshot.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
+import type {
+  ProfileDefaultBinding,
+  ProfileDefaultSource,
+} from "../plugins/provider-manifest-defaults.types.js";
 import type { PreparedSyntheticAuthFacts } from "../plugins/provider-synthetic-auth.js";
 import type { AuthProfileCredentialReceipts } from "../state/user-model-account-authority.js";
 import type { captureTemplateInstallSchemaVersionFacts } from "../templates/provenance-runtime-read.js";
@@ -34,6 +38,9 @@ export type PreparedModelCatalogWorkerInput = Readonly<{
   preferBuiltPluginArtifacts: boolean;
   installedIndexFingerprint: string;
   pluginMetadataSnapshot: Omit<PluginMetadataSnapshot, "normalizePluginId">;
+  profileDefaultSources?: readonly ProfileDefaultSource[];
+  metadataProfileDefaultBindings?: readonly ProfileDefaultBinding[];
+  configuredProfileDefaultBindings?: readonly ProfileDefaultBinding[];
 }>;
 
 export type PreparedModelCatalogWorkerTask = {
@@ -46,7 +53,13 @@ export type PreparedModelCatalogWorkerTask = {
     | (Omit<PreparedModelCatalogWorkerInput, "remoteCatalog"> & {
         remoteCatalog: RemoteModelCatalogWorkerTransfer | null;
       })
-    | Omit<PreparedModelCatalogWorkerInput, "remoteCatalog" | "pluginMetadataSnapshot">;
+    | Omit<
+        PreparedModelCatalogWorkerInput,
+        | "remoteCatalog"
+        | "pluginMetadataSnapshot"
+        | "profileDefaultSources"
+        | "metadataProfileDefaultBindings"
+      >;
   request: PreparedModelWorkerRequest;
 };
 
@@ -76,12 +89,15 @@ export type PreparedModelWorkerOutcome =
           | {
               kind: "catalog";
               snapshot: ModelCatalogSnapshot;
+              profileDefaultBindings?: readonly ProfileDefaultBinding[];
               runtimeModels: Map<string, Model[]>;
               providerExpiries: Map<string, number>;
+              refreshedResponseKeys?: ReadonlySet<string>;
               /** Planned generated catalogs; only the main thread persists them. */
               pluginCatalogs: readonly PersistedPluginModelCatalog[];
               configuredRuntimeModels: PreparedModelRuntimeCatalogFacts["configuredRuntimeModels"];
               providerAuthLabels: ModelCatalogAuthLabels;
+              oauthRefreshProviders: readonly string[];
             }
           | { kind: "auth-refresh" }
         )

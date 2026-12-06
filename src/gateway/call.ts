@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { redactSensitiveUrlLikeString } from "@openclaw/net-policy/redact-sensitive-url";
 import { startGatewayClientWhenEventLoopReady } from "../../packages/gateway-client/src/readiness.js";
-import { resolvePreauthHandshakeTimeoutMs } from "../../packages/gateway-client/src/timeouts.js";
 import {
   GATEWAY_CLIENT_CAPS,
   GATEWAY_CLIENT_MODES,
@@ -23,11 +22,9 @@ import { resolveConfigPath, resolveGatewayPort, resolveStateDir } from "../confi
 import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createAbortError } from "../infra/abort-signal.js";
-import { isVitestRuntimeEnv } from "../infra/env.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import type { DeviceAuthEntry } from "../shared/device-auth.js";
 import { roleScopesAllow } from "../shared/operator-scope-compat.js";
-import { resolveSafeTimeoutDelayMs } from "../utils/timer-delay.js";
 import { VERSION } from "../version.js";
 import {
   GatewayCredentialsRequiredError,
@@ -43,7 +40,12 @@ import type {
   CallGatewayOptions,
 } from "./call-options.js";
 import { ensureGatewaySupportsRequiredFeatures } from "./call-required-features.js";
-import { fitScopesToStoredDeviceGrant, resolveCliScopeRetry } from "./call-scopes.js";
+import {
+  fitScopesToStoredDeviceGrant,
+  resolveCliScopeRetry,
+  resolveDefaultCliScopes,
+} from "./call-scopes.js";
+import { modelRunWaitOptions, resolveGatewayCallTimeout } from "./call-timeout.js";
 import { isReadOnlyGatewayCliCall } from "./cli-read-policy.js";
 import {
   ensureExplicitGatewayAuth,
@@ -340,29 +342,6 @@ export type GatewayTargetClassificationOptions = Pick<
   CallGatewayBaseOptions,
   "config" | "url" | "localPortOverride" | "ignoreEnvUrlOverride"
 >;
-
-function resolveGatewayCallTimeout(timeoutValue: unknown): {
-  timeoutMs: number | null;
-  startupTimeoutMs: number;
-  safeTimerTimeoutMs: number;
-} {
-  const hasEnvHandshakeTimeout =
-    Boolean(process.env.OPENCLAW_HANDSHAKE_TIMEOUT_MS) ||
-    Boolean(isVitestRuntimeEnv() && process.env.OPENCLAW_TEST_HANDSHAKE_TIMEOUT_MS);
-  const resolvedHandshakeTimeoutMs = hasEnvHandshakeTimeout
-    ? resolvePreauthHandshakeTimeoutMs()
-    : undefined;
-  const defaultTimeoutMs =
-    typeof resolvedHandshakeTimeoutMs === "number" && resolvedHandshakeTimeoutMs > 10_000
-      ? resolvedHandshakeTimeoutMs
-      : 10_000;
-  const explicitTimeoutMs =
-    typeof timeoutValue === "number" && Number.isFinite(timeoutValue) ? timeoutValue : undefined;
-  const startupTimeoutMs = explicitTimeoutMs ?? defaultTimeoutMs;
-  const timeoutMs = timeoutValue === null ? null : (explicitTimeoutMs ?? defaultTimeoutMs);
-  const safeTimerTimeoutMs = resolveSafeTimeoutDelayMs(timeoutMs ?? startupTimeoutMs);
-  return { timeoutMs, startupTimeoutMs, safeTimerTimeoutMs };
-}
 
 async function resolveGatewayCallContext(
   opts: CallGatewayBaseOptions,
@@ -663,6 +642,7 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
     }
     let settled = false;
     let timer: NodeJS.Timeout | undefined;
+    const wait = modelRunWaitOptions(opts, safeTimerTimeoutMs, () => timer?.refresh());
     let responseWork: Promise<void> | undefined;
     const startAbort = new AbortController();
     let primaryRequestStarted = false;
@@ -734,7 +714,7 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
         GATEWAY_CLIENT_CAPS.QUESTION_FORM_MESSAGE,
         ...(opts.caps ?? []),
       ],
-      onEvent: opts.onEvent,
+      ...wait.client,
       platform: opts.platform,
       mode: opts.mode ?? GATEWAY_CLIENT_MODES.CLI,
       ...(opts.approvalRuntimeToken ? { approvalRuntimeToken: opts.approvalRuntimeToken } : {}),
@@ -788,9 +768,8 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
             primaryRequestStarted = true;
             const result = await client.request<T>(opts.method, opts.params, {
               expectFinal: opts.expectFinal,
-              timeoutMs: opts.timeoutMs,
+              ...wait.request(hello.features?.events),
               signal: opts.signal,
-              onAccepted: opts.onAccepted,
             });
             if (opts.onResponse) {
               const onResponse = opts.onResponse;
@@ -947,7 +926,7 @@ async function callGatewayWithScopeEscalation<T>(
 export async function callGatewayCli<T = Record<string, unknown>>(
   input: CallGatewayCliOptions,
 ): Promise<T> {
-  assertGatewayCliMessageContext(input.method, input.params);
+  assertGatewayCliMessageContext(input.method);
   // Only finite read calls borrow the command lifetime. Explicit signals and
   // multi-request/stream owners keep their existing cancellation contracts.
   const signal =
@@ -962,14 +941,7 @@ export async function callGatewayCli<T = Record<string, unknown>>(
   if (Array.isArray(input.scopes)) {
     return await callGatewayWithScopes(opts, input.scopes, { explicitScopes: true });
   }
-  const {
-    CLI_DEFAULT_OPERATOR_SCOPES,
-    isGatewayMethodClassified,
-    resolveLeastPrivilegeOperatorScopesForMethod,
-  } = await import("./method-scopes.js");
-  const scopes = isGatewayMethodClassified(input.method)
-    ? resolveLeastPrivilegeOperatorScopesForMethod(input.method, input.params)
-    : CLI_DEFAULT_OPERATOR_SCOPES;
+  const scopes = await resolveDefaultCliScopes(input);
   if (input.method === "chat.abort" || input.method === "sessions.abort") {
     return await callGatewayWithScopes(opts, scopes, { localCliAbort: true });
   }
@@ -1001,4 +973,3 @@ export async function callGateway<T = Record<string, unknown>>(
 export function randomIdempotencyKey() {
   return randomUUID();
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
