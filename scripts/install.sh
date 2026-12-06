@@ -3267,6 +3267,7 @@ try {
   if (process.platform === "linux" && service?.loaded === false && state === "active") console.log("verify");
   else if (service?.loaded !== true) console.log(service?.loaded === false ? "unloaded" : "unknown");
   else if (process.platform !== "linux" || state === "active" || state === "failed") console.log("restart" + port);
+  else if (state === "activating" && service.runtime.subState === "auto-restart") console.log("verify");
   else console.log(state === "inactive" ? "stage" + port : "unknown");
 } catch {
   console.log("unknown");
