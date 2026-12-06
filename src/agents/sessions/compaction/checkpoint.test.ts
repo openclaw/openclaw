@@ -314,6 +314,27 @@ describe("checkpoint compaction", () => {
     expect(summary).toContain("[m:6 User] Ship it.");
   });
 
+  it("lists the cited and newest messages in an index that fits the checkpoint budget", async () => {
+    const previous = checkpointText({ Constraints: "- no prod [m:1]" });
+    const first = await run({ warm: async () => reply(previous) });
+    const warm = vi.fn<CheckpointRequest>(async () => reply(previous));
+    const messages = Array.from({ length: 3_000 }, (_, index) => ({
+      ref: index + 10,
+      origin: "User",
+      text: `Request ${index}: ${"detail ".repeat(20)}`,
+    }));
+
+    await run({ warm, previousSummary: first.summary, messages, summaryTokenBudget: 2_000 });
+
+    const instruction = warm.mock.calls[0]![0];
+    const index = instruction.slice(instruction.indexOf("Message index"));
+    expect(index).toContain("[m:1 User] Deploy to staging-eu-2 only. Never touch prod.");
+    expect(index).toContain("[m:3009 User] Request 2999:");
+    expect(index).not.toContain("[m:10 User]");
+    expect(index).toMatch(/^\(\d+ older messages not listed\.\)$/m);
+    expect(index.length).toBeLessThan(2_000 * 4);
+  });
+
   it("asks to rewrite a legacy summary once into the fixed layout", async () => {
     const warm = vi.fn<CheckpointRequest>(async () => reply(checkpointText()));
 

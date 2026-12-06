@@ -194,10 +194,50 @@ function formatIndexLine(message: CheckpointMessage): string {
   }`;
 }
 
+/**
+ * Index lines within `budgetTokens`: every ref the previous checkpoint cites (bounded by its
+ * own budget), then the newest messages. One line counts the older messages left out.
+ */
+function renderIndex(
+  index: readonly CheckpointMessage[],
+  cited: ReadonlySet<number>,
+  budgetTokens: number,
+): string {
+  const lines = new Map<number, string>();
+  let tokens = 0;
+  for (const message of index) {
+    if (cited.has(message.ref)) {
+      const line = formatIndexLine(message);
+      tokens += estimateTokens(`${line}\n`);
+      lines.set(message.ref, line);
+    }
+  }
+  for (let position = index.length - 1; position >= 0; position -= 1) {
+    const message = index[position]!;
+    if (lines.has(message.ref)) {
+      continue;
+    }
+    const line = formatIndexLine(message);
+    const cost = estimateTokens(`${line}\n`);
+    if (tokens + cost > budgetTokens) {
+      break;
+    }
+    tokens += cost;
+    lines.set(message.ref, line);
+  }
+  const omitted = index.length - lines.size;
+  const listed = index.flatMap((message) => lines.get(message.ref) ?? []);
+  return [...(omitted > 0 ? [`(${omitted} older messages not listed.)`] : []), ...listed].join(
+    "\n",
+  );
+}
+
 /** The one summary instruction, shared by the warm and cold requests. */
 function buildCheckpointInstruction(params: {
   /** Citable messages ordered by ref: the previous entry's and this region's. */
   index: readonly CheckpointMessage[];
+  /** Refs the previous checkpoint cites; they stay listed so it can keep them. */
+  cited: ReadonlySet<number>;
   previous?: Pick<PreviousCheckpoint, "checkpoint" | "legacy">;
   /** Bounded operator focus and resumed request, already wrapped as data. */
   additional?: string;
@@ -232,9 +272,13 @@ function buildCheckpointInstruction(params: {
   if (params.additional) {
     parts.push(params.additional);
   }
+  // The index lets the model cite; one larger than the checkpoint it serves cannot be used,
+  // and on a small window it would leave the cold request no room for history.
   parts.push(
     `Message index ([m:<n> <origin>] <first ${INDEX_PREVIEW_CHARS} characters>):\n${
-      params.index.length > 0 ? params.index.map(formatIndexLine).join("\n") : "(none)"
+      params.index.length > 0
+        ? renderIndex(params.index, params.cited, params.budgetTokens)
+        : "(none)"
     }`,
   );
   return parts.join("\n\n");
@@ -610,6 +654,7 @@ export async function runCheckpointCompaction(params: {
         );
   const instruction = buildCheckpointInstruction({
     index: [...messages.values()].toSorted((left, right) => left.ref - right.ref),
+    cited: new Set(previousCited),
     previous,
     additional: params.additionalInstructions,
     budgetTokens,
