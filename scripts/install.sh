@@ -1000,6 +1000,41 @@ run_npm_global_install() {
     (( install_status == 0 )) || return "$install_status"
 }
 
+publish_macos_npm_package() {
+    local candidate="$1" live="$2" exchange previous
+    exchange="$(/usr/bin/osascript -l JavaScript -e '
+function run(paths) {
+    const volume = $.NSURL.fileURLWithPath(paths[2]), supported = Ref();
+    if (!volume.getResourceValueForKeyError(supported, $.NSURLVolumeSupportsSwapRenamingKey, null) ||
+        !ObjC.unwrap(supported[0])) return "unsupported";
+    ObjC.bindFunction("renamex_np", ["int", ["char *", "char *", "unsigned int"]]);
+    if ($.renamex_np(paths[0], paths[1], 2) !== 0) throw Error("Could not exchange the installed packages");
+}' "$candidate" "$live" "${live%/*}")" || return 1
+    [[ "$exchange" == unsupported ]] || return 0
+
+    # A volume without exchange needs two renames. Keep the displaced package
+    # outside temp cleanup until the new one is in place.
+    previous="$(mktemp -d "${live%/*}/.openclaw.previous.XXXXXXXX")" || return 1
+    if ! node -e '
+const fs = require("node:fs");
+const [candidate, live, previous] = process.argv.slice(1);
+fs.renameSync(live, previous);
+try {
+  fs.renameSync(candidate, live);
+} catch (error) {
+  if (!fs.lstatSync(live, {throwIfNoEntry: false})) fs.renameSync(previous, live);
+  throw error;
+}' "$candidate" "$live" "$previous/openclaw"; then
+        if [[ -e "$previous/openclaw" || -L "$previous/openclaw" ]]; then
+            ui_error "Could not restore the previous OpenClaw package. It is at $previous/openclaw"
+            exit 1
+        fi
+        rmdir "$previous"
+        return 1
+    fi
+    TMPFILES+=("$previous")
+}
+
 run_verified_npm_global_install() {
     local npm_cmd="" npm_root="" live="" stage="" candidate="" globalconfig=""
     npm_cmd="$(npm_command_path npm)" || return 1
@@ -1034,8 +1069,8 @@ fs.unlinkSync(link); fs.symlinkSync(target, link);' "$candidate" || return 1
         release="$(node -e '
 const fs = require("node:fs"), path = require("node:path");
 const [statusFile, live, candidate] = process.argv.slice(1);
-let service;
-try { ({service} = JSON.parse(fs.readFileSync(statusFile, "utf8"))); } catch {}
+let service, port;
+try { ({service, port} = JSON.parse(fs.readFileSync(statusFile, "utf8"))); } catch {}
 if (service?.loaded && service.runtime?.status === "running" &&
     service.layout?.packageRootReal === fs.realpathSync(live)) {
   let buildId;
@@ -1043,21 +1078,19 @@ if (service?.loaded && service.runtime?.status === "running" &&
     const value = require(path.join(candidate, "dist/build-info.json")).buildId;
     if (typeof value === "string") buildId = value.trim();
   } catch {}
-  process.stdout.write(buildId ? JSON.stringify({buildId}) : "version");
+  if (buildId) {
+    process.stdout.write(JSON.stringify({buildId}));
+  } else {
+    const stat = fs.statSync(candidate, {bigint: true});
+    const listeners = (port?.listeners ?? []).map(l => l.pid).filter(p => Number.isSafeInteger(p) && p > 1);
+    if (service.runtime.pid > 1 || listeners.length) {
+      process.stdout.write(JSON.stringify({root: live, directory: `${stat.dev}:${stat.ino}`, pid: service.runtime.pid, listeners}));
+    }
+  }
 }' "$before" "$live" "$candidate")" || return 1
-        if [[ "$release" == version ]]; then
-            local version
-            version="$(resolve_openclaw_version "$candidate/openclaw.mjs")"
-            [[ -n "$version" ]] || return 1
-            release="$(node -p 'JSON.stringify({version: process.argv[1]})' "$version")" || return 1
-        fi
     fi
     ensure_openclaw_bin_link "$candidate/openclaw.mjs" || return 1
-    /usr/bin/osascript -l JavaScript -e '
-function run(paths) {
-    ObjC.bindFunction("renamex_np", ["int", ["char *", "char *", "unsigned int"]]);
-    if ($.renamex_np(paths[0], paths[1], 2) !== 0) throw Error("Could not exchange the installed packages");
-}' "$candidate" "$live" || return 1
+    publish_macos_npm_package "$candidate" "$live" || return 1
     if [[ -n "$release" ]]; then
         NPM_GATEWAY_RELEASE="$release"
         VERIFY_INSTALL=1
@@ -3300,7 +3333,7 @@ fi
 resolve_openclaw_version() {
     local version=""
     local raw_version_output=""
-    local claw="${1:-${OPENCLAW_BIN:-}}"
+    local claw="${OPENCLAW_BIN:-}"
     if [[ -z "$claw" ]] && command -v openclaw &> /dev/null; then
         claw="$(command -v openclaw)"
     fi
@@ -3313,7 +3346,7 @@ resolve_openclaw_version() {
             version="$raw_version_output"
         fi
     fi
-    if [[ -z "$version" && $# == 0 ]]; then
+    if [[ -z "$version" ]]; then
         local npm_root=""
         npm_root=$(npm root -g 2>/dev/null || true)
         if [[ -n "$npm_root" && -f "$npm_root/openclaw/package.json" ]]; then
@@ -3402,10 +3435,19 @@ refresh_gateway_service_if_loaded() {
 verify_npm_gateway_release() {
     "$1" gateway status --deep --require-rpc --json | node -e '
 const fs = require("node:fs");
-const { rpc } = JSON.parse(fs.readFileSync(0, "utf8"));
+const { rpc, service, port } = JSON.parse(fs.readFileSync(0, "utf8"));
 const expected = JSON.parse(process.argv[1]);
-const server = rpc?.server;
-const matchesRelease = expected.buildId ? server?.buildId === expected.buildId : server?.version === expected.version;
+let matchesRelease = rpc?.server?.buildId === expected.buildId;
+if (!expected.buildId) {
+  // The advertised version can be overridden. Bind a replacement process to the published directory.
+  const stat = fs.statSync(service?.layout?.packageRootReal ?? expected.root, {bigint: true});
+  const listeners = (port?.listeners ?? []).map(l => l.pid).filter(p => Number.isSafeInteger(p) && p > 1);
+  const pid = service?.runtime?.pid;
+  const replaced = listeners.length && expected.listeners.length
+    ? listeners.every(p => !expected.listeners.includes(p))
+    : pid > 1 && expected.pid > 1 && pid !== expected.pid;
+  matchesRelease = replaced && `${stat.dev}:${stat.ino}` === expected.directory;
+}
 if (!rpc?.ok || !matchesRelease) {
   console.error("The Gateway has not started the installed OpenClaw release.");
   process.exitCode = 1;

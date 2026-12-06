@@ -557,17 +557,14 @@ export async function bootstrapLaunchAgentOrThrow(params: {
       }
     }
     const remainingMs = teardownDeadline - performance.now();
-    if (
-      !params.retryPendingTeardown ||
-      !isLaunchctlBootstrapPendingTeardown(boot) ||
-      remainingMs <= 0
-    ) {
-      throw new Error(`launchctl bootstrap failed: ${detail}`, { cause: boot });
-    }
+    const retryTeardown =
+      remainingMs > 0 && params.retryPendingTeardown && isLaunchctlBootstrapPendingTeardown(boot);
     // Duplicate registration also returns EIO. The retiring job can still be visible
     // during bootout, so verify that this registration is the replacement.
     if (
       params.replacement &&
+      remainingMs > 0 &&
+      (retryTeardown || isLaunchctlAlreadyLoaded(boot)) &&
       (await isRegisteredLaunchAgentReplacement(
         params.replacement,
         params.serviceTarget,
@@ -580,6 +577,9 @@ export async function bootstrapLaunchAgentOrThrow(params: {
     ) {
       params.deadline?.signal.throwIfAborted();
       return "already-loaded";
+    }
+    if (!retryTeardown) {
+      throw new Error(`launchctl bootstrap failed: ${detail}`, { cause: boot });
     }
     await sleep(
       Math.min(

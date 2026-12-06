@@ -352,7 +352,7 @@ describe("launchd install", () => {
         serviceRunning: !idle,
         bootstrapStartsService: !idle,
         bootstrapCode: 5,
-        bootstrapError: "Bootstrap failed: 5: Input/output error",
+        bootstrapError: idle ? BOOTSTRAP_EXISTS : "Bootstrap failed: 5: Input/output error",
         bootstrapLoadsServiceOnFailure: true,
         bootstrapTransient: true,
       });
