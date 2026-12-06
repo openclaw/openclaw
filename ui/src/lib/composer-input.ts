@@ -61,6 +61,23 @@ export function focusComposerInput(
     input.focus(options);
   }
 }
+/** One isolated edit over the whole draft, so a single undo step reverts it. */
+export function replaceComposerDraft(target: HTMLTextAreaElement, text: string) {
+  focusComposerInput(target, { preventScroll: true });
+  const editor = readComposerEditor(target);
+  if (editor) {
+    editor.replaceAll(text);
+    return;
+  }
+  target.setSelectionRange(0, target.value.length);
+  if (!target.ownerDocument.execCommand?.("insertText", false, text)) {
+    target.setRangeText(text, 0, target.value.length, "end");
+    target.dispatchEvent(
+      new InputEvent("input", { bubbles: true, inputType: "insertText", data: text }),
+    );
+  }
+}
+
 export function composerInputHasFocus(input: HTMLTextAreaElement | null | undefined) {
   return Boolean(input && composerInputElement(input).contains(input.ownerDocument.activeElement));
 }

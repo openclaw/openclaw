@@ -1,5 +1,9 @@
 import { t } from "../../../i18n/index.ts";
-import { focusComposerInput, selectComposerInput } from "../../../lib/composer-input.ts";
+import {
+  focusComposerInput,
+  replaceComposerDraft,
+  selectComposerInput,
+} from "../../../lib/composer-input.ts";
 import type { ComposerMicrophoneOwner } from "../composer-microphone-picker.ts";
 import { adjustTextareaHeight } from "./chat-composer-dom.ts";
 import { commitComposerDraft, composerDraftKey } from "./chat-composer-state.ts";
@@ -40,9 +44,14 @@ export function createComposerDictationOptions(
       if (!insertion) {
         return;
       }
-      if (target) {
-        target.value = insertion.value;
-        adjustTextareaHeight(target);
+      if (target && target.value !== insertion.value) {
+        // A newer recording still owns its locked preview; do not record it in history.
+        if (!preservePreview && !target.readOnly && !target.disabled) {
+          replaceComposerDraft(target, insertion.value);
+        } else {
+          target.value = insertion.value;
+          adjustTextareaHeight(target);
+        }
       }
       commitComposerDraft(props, insertion.value);
       state.dictationSelection = insertion.captured;
