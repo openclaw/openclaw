@@ -669,7 +669,7 @@ App Actions availability depends on the device, Google Play Services version, an
 
 ## Notification forwarding
 
-Turn on notification forwarding in **Settings > Notifications** on your phone. Unless the phone has a saved destination for this Gateway, alerts go to the main conversation of the system agent (`agents.defaults.systemAgent.agentId`). In a single-agent setup, that is your agent.
+Turn on notification forwarding in **Settings > Notifications** on your phone. Unless the phone has a saved destination for this Gateway, alerts go to the main conversation of the agent set in `gateway.nodes.notifications.agentId`, or of the system agent (`agents.defaults.systemAgent.agentId`) when that is unset. In a single-agent setup, that is your agent.
 
 In either filter mode, a forwarded notification can start an agent turn. Its title and preview may contain private information or instructions written by someone else, even from an app you trust. The agent can act on that text using tools available in the conversation. See [Prompt injection](/gateway/security/prompt-injection) for ways to limit that risk.
 
