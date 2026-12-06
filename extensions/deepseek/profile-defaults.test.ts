@@ -3,9 +3,6 @@ import path from "node:path";
 import { normalizeModelCatalog } from "@openclaw/model-catalog-core/model-catalog-normalize";
 import { parseAgentProfileV2Yaml } from "agentprofiles";
 import { expect, it } from "vitest";
-import { buildDeepSeekProvider, DEEPSEEK_MODEL_CATALOG } from "../../extensions/deepseek/api.js";
-import deepseekPlugin from "../../extensions/deepseek/index.js";
-import manifest from "../../extensions/deepseek/openclaw.plugin.json" with { type: "json" };
 import {
   assembleModelCatalogBundle,
   assembleVersionedModelCatalogBundle,
@@ -22,6 +19,9 @@ import {
   hasProfileDefaultOrigin,
   prepareProviderManifestModelDefaults,
 } from "../../src/plugins/provider-manifest-defaults.js";
+import { buildDeepSeekProvider, DEEPSEEK_MODEL_CATALOG } from "./api.js";
+import deepseekPlugin from "./index.js";
+import manifest from "./openclaw.plugin.json" with { type: "json" };
 
 const repoRoot = path.resolve(import.meta.dirname, "../..");
 const modelId = "deepseek-v4-flash";
