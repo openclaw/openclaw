@@ -23,6 +23,7 @@ suite.define(() => {
         const composer = page.locator(".new-session-page__composer");
         const trigger = composer.locator("[data-chat-model-select]");
         const label = trigger.locator(".chat-controls__inline-select-label");
+        const menu = composer.locator(".chat-controls__model-menu");
         await expect.poll(() => label.textContent()).toBe(models[0]!.name);
         await composer.locator("textarea").fill("Help me plan the next release.");
         for (const id of ["short", "long", "short"]) {
@@ -31,7 +32,11 @@ suite.define(() => {
           await expect
             .poll(() => label.textContent())
             .toBe(models.find((model) => model.id === id)!.name);
-          await page.locator(".chat-controls__model-menu").waitFor({ state: "hidden" });
+          if (width === 390) {
+            expect(await menu.isVisible()).toBe(true);
+            await page.keyboard.press("Escape");
+          }
+          await menu.waitFor({ state: "hidden" });
           if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
             const frame = await takeControlUiScreenshotFrame(page, composer, [trigger, label], {
               animations: "disabled",
