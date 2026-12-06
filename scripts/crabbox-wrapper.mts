@@ -30,7 +30,7 @@ import {
 import { addAbortSignal } from "node:stream";
 import { buffer as consumeStream } from "node:stream/consumers";
 import { StringDecoder } from "node:string_decoder";
-import { setImmediate as yieldToSignals, setTimeout as delay } from "node:timers/promises";
+import { setImmediate as yieldToSignals } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { sanitizeForLog, stripAnsi } from "@openclaw/terminal-core/ansi";
@@ -4419,6 +4419,12 @@ if (sourceStaging?.recorded) {
     try {
       ownedStagingWriter = await prepareStagingWriter(
         sourceStaging.root,
+        {
+          command: childInvocation.command,
+          args: childInvocation.args,
+          cwd: childCwd,
+          env: childEnv,
+        },
         captureLeaseTimingJSON,
         childKillGraceMs,
       );
@@ -4585,12 +4591,7 @@ child.on("error", (error) => {
   })();
 });
 
-ownedStagingWriter?.start({
-  command: childInvocation.command,
-  args: childInvocation.args,
-  cwd: childCwd,
-  env: childEnv,
-});
+ownedStagingWriter?.start();
 
 if (fullCheckout) {
   try {
@@ -4619,37 +4620,17 @@ function settleChildTree(childProcess: ChildProcess, signal?: Signal): Promise<b
       );
     }
   };
-  const finalize = async () => {
-    if (ownedStagingWriter) {
-      if (signal && childProcess.exitCode === null && childProcess.signalCode === null) {
-        childProcess.kill(signal);
-      }
-      // Start the ordinary drain at native leader exit, not witness exit. On
-      // timeout keep inputs intact; the witness can still record later closure.
-      const joined = await Promise.race([
-        ownedStagingWriter.joined,
-        delay(signal ? childKillGraceMs * 2 + 1_000 : childKillGraceMs, undefined, { ref: false }),
-      ]);
-      if (!joined) {
-        throw Object.assign(new Error("Independent staging writer closure was not confirmed"), {
-          processTreeState: "indeterminate",
-        });
-      }
-      recordSettlement();
-      if (joined.groupError) {
-        throw new Error(joined.groupError);
-      }
-      return;
-    }
-    return finalizeManagedChild(childProcess, signal, {
-      platform: process.platform,
-      runTaskkill: spawnSync,
-      forceKillDelayMs: childKillGraceMs,
-      drainTimeoutMs: childKillGraceMs,
-      onTerminated: recordSettlement,
-    });
-  };
-  return (childSettlement ??= finalize().then(
+  return (childSettlement ??= (
+    ownedStagingWriter
+      ? ownedStagingWriter.finalize(signal, recordSettlement)
+      : finalizeManagedChild(childProcess, signal, {
+          platform: process.platform,
+          runTaskkill: spawnSync,
+          forceKillDelayMs: childKillGraceMs,
+          drainTimeoutMs: childKillGraceMs,
+          onTerminated: recordSettlement,
+        })
+  ).then(
     () => {
       childTreeSettled = true;
       runningChild = undefined;

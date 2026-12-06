@@ -1090,8 +1090,9 @@ if (entry === ${JSON.stringify(implementationPath)}) {
       git("remote", "add", "origin", producer);
       git("update-ref", "refs/remotes/origin/main", "HEAD");
       if (interruptedWriter) {
-        git("checkout", "--quiet", "--detach");
-        git("commit", "--allow-empty", "-qm", "unreferenced staging fixture");
+        // Keep the capsule base, but give the interruption fixture no retained source witness.
+        git("checkout", "--detach", "-q");
+        git("commit", "--allow-empty", "-qm", "unreferenced source snapshot");
       }
       const sourceIndex = git("ls-files", "--stage", "-z");
       const args = retainedLease

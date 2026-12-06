@@ -46,6 +46,12 @@ import {
 } from "./crabbox-staging-identity.mts";
 import { canRecordStaging, stagingPrefix } from "./crabbox-staging-location.mts";
 import {
+  headerLimit,
+  readBounded,
+  receiptName,
+  writerClosureName,
+} from "./crabbox-staging-metadata.mts";
+import {
   currentProcessProvenance,
   currentBootTimeNs,
   processDomain,
@@ -59,12 +65,9 @@ import {
   type FrozenSource,
   type SourceWitness,
 } from "./crabbox-staging-witness.mts";
-import { writerClosureName } from "./crabbox-staging-writer.mts";
 
 const prefix = stagingPrefix;
-const receiptName = "staging.json";
 const manifestName = "manifest.json";
-const headerLimit = 32 * 1024;
 const manifestLimit = 64 * 1024 * 1024;
 const identitySchema = crabboxArtifactIdentitySchema;
 const witnessSchema = z.strictObject({
@@ -198,37 +201,6 @@ function safeRelative(path: string) {
     !path.includes("\0") &&
     path.split("/").every((part) => part !== "" && part !== "." && part !== "..")
   );
-}
-
-function readBounded(path: string, limit: number, observe?: (stat: BigIntStats) => void) {
-  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-  try {
-    const before = fstatSync(fd, { bigint: true });
-    if (!before.isFile() || before.size > BigInt(limit)) {
-      throw new Error("staging metadata is not a bounded regular file");
-    }
-    const bytes = Buffer.alloc(Number(before.size));
-    for (let offset = 0; offset < bytes.length;) {
-      const count = readSync(fd, bytes, offset, bytes.length - offset, null);
-      if (!count) {
-        throw new Error("staging metadata became shorter while reading");
-      }
-      offset += count;
-    }
-    const after = fstatSync(fd, { bigint: true });
-    if (
-      before.ino !== after.ino ||
-      before.size !== after.size ||
-      before.mtimeNs !== after.mtimeNs ||
-      before.ctimeNs !== after.ctimeNs
-    ) {
-      throw new Error("staging metadata changed while reading");
-    }
-    observe?.(before);
-    return bytes;
-  } finally {
-    closeSync(fd);
-  }
 }
 
 function writeAtomic(root: string, name: string, bytes: string, durable = true) {

@@ -1,89 +1,62 @@
 import { spawn, spawnSync } from "node:child_process";
-import {
-  closeSync,
-  constants,
-  fstatSync,
-  fsyncSync,
-  openSync,
-  readFileSync,
-  unlinkSync,
-} from "node:fs";
+import { closeSync, constants, fsyncSync, openSync, unlinkSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import {
+  headerLimit,
+  readBounded,
+  receiptName,
   writerClosureName,
+} from "./crabbox-staging-metadata.mts";
+import {
+  writerOwnerStatus,
   writerStdio,
   type WriterExit,
-  type WriterMessage,
   type WriterStart,
 } from "./crabbox-staging-writer.mts";
 import { finalizeManagedChild } from "./lib/managed-child-process.mts";
 
-// The producer passes the opened staging root, not a pathname we could follow
-// to a replacement after the producer dies. It is never passed to the writer.
-const [generationArg, graceArg, packageHook] = process.argv.slice(2);
+// Use the opened root, never a pathname that can be replaced after producer loss.
+// Reopen close-on-exec before spawning the native writer.
 const rootFd = openSync("/proc/self/fd/3", constants.O_RDONLY | constants.O_DIRECTORY);
-closeSync(3); // Node's reopened descriptor is close-on-exec.
+closeSync(3);
 const directory = "/proc/self/fd/" + rootFd;
 
 function admitted(generation: string) {
-  let fd: number | undefined;
   try {
-    fd = openSync(
-      directory + "/staging.json",
-      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+    const receipt = JSON.parse(
+      readBounded(directory + "/" + receiptName, headerLimit).toString("utf8"),
     );
-    const stat = fstatSync(fd);
-    if (!stat.isFile() || stat.size > 32 * 1024) {
-      return false;
-    }
-    const receipt = JSON.parse(readFileSync(fd, "utf8"));
     return receipt.users === "admitted" && receipt.writerGeneration === generation;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
       throw error;
     }
     return false;
-  } finally {
-    if (fd !== undefined) {
-      closeSync(fd);
-    }
   }
 }
 
 function attestClosure(generation: string) {
   const path = directory + "/" + writerClosureName(generation);
-  // Creation is the only publication step: no partial contents can be read.
-  const fd = openSync(path, "wx", 0o600);
+  // Creation publishes the complete, empty generation marker in one operation.
   try {
-    fsyncSync(fd);
-    fsyncSync(rootFd);
+    const fd = openSync(path, "wx", 0o600);
+    try {
+      fsyncSync(fd);
+      fsyncSync(rootFd);
+    } catch (error) {
+      unlinkSync(path);
+      throw error;
+    } finally {
+      closeSync(fd);
+    }
   } catch (error) {
-    unlinkSync(path);
-    throw error;
-  } finally {
-    closeSync(fd);
-  }
-}
-
-async function report(message: WriterMessage) {
-  if (process.connected) {
-    await new Promise<void>((resolve) => {
-      process.send!(message, () => resolve());
-    });
-  }
-}
-
-async function reportClosure(generation: string, groupError?: string) {
-  try {
-    attestClosure(generation);
-  } catch (error) {
+    // A live producer can still act on joined ownership and record settlement.
     console.error("[crabbox] staging settlement receipt failed: " + (error as Error).message);
   }
-  await report({ type: "closed", groupError });
 }
 
-async function main() {
-  const generation = generationArg;
+async function ownWriter() {
+  const [generation, graceArg, packageHook] = process.argv.slice(2);
   if (!process.send || !generation || !/^[a-f0-9-]{36}$/u.test(generation)) {
     throw new Error("Missing private staging writer admission");
   }
@@ -94,18 +67,27 @@ async function main() {
     await import("../src/process/supervisor/linux-child-subreaper.ts");
   const tree = acquireLinuxChildSubreaper();
   const graceMs = Number(graceArg);
-  let cancelled: NodeJS.Signals | undefined;
-  let stop = (signal: NodeJS.Signals) => {
-    cancelled ??= signal;
-  };
+  let cancelDeadline: number | undefined;
+  let child: ReturnType<typeof spawn> | undefined;
+  let group: Promise<string | void> | undefined;
+  const finalizeGroup = (root: ReturnType<typeof spawn>, signal?: NodeJS.Signals) =>
+    (group ??= finalizeManagedChild(root, signal, {
+      platform: "linux",
+      runTaskkill: spawnSync,
+      forceKillDelayMs: graceMs,
+      drainTimeoutMs: graceMs,
+    }).catch((error: unknown) => (error instanceof Error ? error.message : String(error))));
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
-    process.on(signal, () => stop(signal));
+    process.on(signal, () => {
+      if (cancelDeadline === undefined) {
+        cancelDeadline = performance.now() + graceMs;
+        if (child) {
+          void finalizeGroup(child, signal);
+        }
+      }
+    });
   }
   const launch = await new Promise<WriterStart | undefined>((resolve) => {
-    if (!process.connected) {
-      resolve(undefined);
-      return;
-    }
     process.once("message", resolve);
     process.once("disconnect", () => resolve(undefined));
     process.send!("ready", (error) => {
@@ -114,63 +96,42 @@ async function main() {
       }
     });
   });
-  // A disconnect may occur between the producer's admission write and start.
-  // Still attest that empty generation; do not touch a merely prepared copy.
+  // A producer can die between admitting this generation and sending start.
+  // Verify receipt even without launch; do not touch a merely prepared copy.
   if (!admitted(generation)) {
-    if (!launch) {
-      return;
+    if (launch) {
+      throw new Error("Staging writer generation was not admitted");
     }
-    throw new Error("Staging writer generation was not admitted");
+    return writerOwnerStatus.unverified;
   }
-  if (!launch || cancelled) {
-    if (tree.drain()) {
-      await reportClosure(generation);
-    }
-    return;
-  }
-  const child = spawn(launch.command, launch.args, {
-    cwd: launch.cwd,
-    detached: true,
-    env: launch.env,
-    stdio: [...writerStdio],
-  });
-  for (const fd of writerStdio) {
-    closeSync(fd);
-  }
-  if (child.pid) {
-    tree.retainSpawnedChild(child.pid, child);
-  }
-  let groupFinalization: Promise<string | undefined> | undefined;
-  const finalizeGroup = (signal?: NodeJS.Signals) =>
-    (groupFinalization ??= finalizeManagedChild(child, signal, {
-      platform: "linux",
-      runTaskkill: spawnSync,
-      forceKillDelayMs: graceMs,
-      drainTimeoutMs: graceMs,
-    }).then(
-      () => undefined,
-      (error: unknown) => (error instanceof Error ? error.message : String(error)),
-    ));
-  let cancelDeadline: number | undefined;
-  stop = (signal: NodeJS.Signals) => {
-    if (cancelDeadline === undefined) {
-      cancelDeadline = performance.now() + graceMs;
-      void finalizeGroup(signal);
-    }
-  };
-  const outcome = await new Promise<WriterExit>((resolve) => {
-    child.once("exit", (code, signal) => resolve({ code, signal }));
-    child.once("error", (error) => {
-      console.error("[crabbox] failed to execute staging writer: " + error.message);
-      resolve({ code: 2, signal: null });
+  if (launch && cancelDeadline === undefined) {
+    const root = spawn(launch.command, launch.args, {
+      cwd: launch.cwd,
+      detached: true,
+      env: launch.env,
+      stdio: [...writerStdio],
     });
-  });
-  await report({ type: "exit", ...outcome });
-  if (process.connected) {
-    void finalizeGroup(outcome.signal ?? undefined);
+    child = root;
+    // The owner can outlive the wrapper but must not hold native I/O open.
+    for (const fd of writerStdio) {
+      closeSync(fd);
+    }
+    if (root.pid) {
+      tree.retainSpawnedChild(root.pid, root);
+    }
+    const outcome = await new Promise<WriterExit>((resolve) => {
+      root.once("exit", (code, signal) => resolve({ code, signal }));
+      root.once("error", (error) => {
+        console.error("[crabbox] failed to execute staging writer: " + error.message);
+        resolve({ code: 2, signal: null });
+      });
+    });
+    if (process.connected) {
+      process.send(outcome, () => {});
+      void finalizeGroup(root, outcome.signal ?? undefined);
+    }
   }
-  // Group cleanup is not authority to signal escaped writers. Without an explicit
-  // cancellation, keep reaping passively, including after the wrapper times out.
+  // Only explicit cancellation authorizes signaling adopted escaped writers.
   while (
     !tree.drain(
       cancelDeadline === undefined
@@ -182,14 +143,22 @@ async function main() {
   ) {
     await delay(process.connected || cancelDeadline !== undefined ? 20 : 1_000);
   }
-  await reportClosure(generation, await groupFinalization);
+  attestClosure(generation);
+  const error = await group;
+  if (error !== undefined) {
+    console.error("[crabbox] child cleanup failed: " + error);
+    return writerOwnerStatus.groupFailed;
+  }
+  return writerOwnerStatus.closed;
 }
 
 try {
-  await main();
+  // Only the path past ECHILD can return a joined status. The marker, not the
+  // status of this process, is the authority for later recovery.
+  process.exitCode = await ownWriter();
 } catch (error) {
   console.error("[crabbox] staging writer ownership failed: " + (error as Error).message);
-  process.exitCode = 1;
+  process.exitCode = writerOwnerStatus.unverified;
 } finally {
   closeSync(rootFd);
   if (process.connected) {
