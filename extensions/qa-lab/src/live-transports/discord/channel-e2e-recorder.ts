@@ -66,6 +66,7 @@ export function createDiscordE2eRecorder(params: {
   sutId: string;
   assertActive: () => void;
   record: (event: Record<string, unknown>) => void;
+  onMessage: (message: RecordedMessage) => void;
 }) {
   const channels = new Set([params.channelId]);
   const messages = new Map<string, RecordedMessage>();
@@ -166,6 +167,9 @@ export function createDiscordE2eRecorder(params: {
       });
       if (isDelete && previous) {
         previous.deleted = true;
+      }
+      if (isMessage && message) {
+        params.onMessage(message);
       }
     }
   }

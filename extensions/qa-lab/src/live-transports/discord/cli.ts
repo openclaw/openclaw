@@ -31,5 +31,21 @@ export const discordQaCliRegistration: LiveTransportQaCliRegistration = {
       "--channel-driver <live|crabline>",
       "Channel driver: live (default) or Crabline local provider server",
     );
+    command
+      .command("cleanup <receipt-file>")
+      .description("Recover an interrupted live Discord QA run with its original bot credentials")
+      .action(async (receiptFile: string) => {
+        const [{ recoverDiscordChannelE2eCleanup }, { resolveDiscordQaRuntimeEnv }] =
+          await Promise.all([
+            import("./channel-e2e-cleanup.js"),
+            import("./discord-live.runtime.js"),
+          ]);
+        const result = await recoverDiscordChannelE2eCleanup({
+          receiptFile,
+          env: resolveDiscordQaRuntimeEnv(),
+          assertActive: () => {},
+        });
+        console.log(JSON.stringify(result));
+      });
   },
 };

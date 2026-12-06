@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import * as credentialLease from "../shared/credential-lease.runtime.js";
 import { createDiscordQaTransportAdapter } from "./adapter.runtime.js";
+import { recoverDiscordChannelE2eCleanup } from "./channel-e2e-cleanup.js";
 import type { DiscordE2eNativeMessage } from "./channel-e2e-recorder.js";
 import * as channelE2e from "./channel-e2e.js";
 import { createDiscordChannelE2eSession, type DiscordChannelE2eSession } from "./channel-e2e.js";
@@ -90,6 +91,7 @@ function fixture(options: { manageThreads?: boolean; missingPermissions?: boolea
   let nextId = 523456789012345678n;
   let sequence = 1;
   const messages = new Map<string, DiscordE2eNativeMessage>();
+  const threads = new Map<string, { archived: boolean }>();
   const mutations: Array<{ method: string; route: string; token: string | null }> = [];
   const permissions = [6, 10, 11, 15, 16, 35, 38, ...(options.manageThreads ? [34] : [])]
     .reduce((bits, bit) => bits | (1n << BigInt(bit)), 0n)
@@ -118,6 +120,7 @@ function fixture(options: { manageThreads?: boolean; missingPermissions?: boolea
     }
     const thread = route.match(/^\/channels\/(\d+)\/messages\/(\d+)\/threads$/u);
     if (thread && method === "POST") {
+      threads.set(thread[2]!, { archived: false });
       return Response.json({ id: thread[2], parent_id: channelId, guild_id: guildId, type: 11 });
     }
     const messageRoute = route.match(/^\/channels\/(\d+)\/messages(?:\/(\d+))?$/u);
@@ -155,6 +158,24 @@ function fixture(options: { manageThreads?: boolean; missingPermissions?: boolea
       }
     }
     if (/^\/channels\/\d+$/u.test(route)) {
+      const id = route.split("/").at(-1)!;
+      const metadata = threads.get(id);
+      if (metadata && method === "GET") {
+        return Response.json({
+          id,
+          parent_id: channelId,
+          guild_id: guildId,
+          type: 11,
+          owner_id: driverId,
+          thread_metadata: metadata,
+        });
+      }
+      if (metadata && method === "PATCH") {
+        metadata.archived = true;
+      }
+      if (method === "GET") {
+        return new Response(null, { status: 404 });
+      }
       return new Response(null, { status: 204 });
     }
     throw new Error(`unexpected fixture route ${method} ${route}`);
@@ -184,6 +205,10 @@ function fixture(options: { manageThreads?: boolean; missingPermissions?: boolea
     messages,
     mutations,
     fetcher,
+    async receiptFile() {
+      const [directory] = await readdir(outputDir);
+      return path.join(outputDir, directory!, "cleanup-receipts.json");
+    },
     loseLease: () => {
       leaseActive = false;
     },
@@ -210,6 +235,36 @@ function fixture(options: { manageThreads?: boolean; missingPermissions?: boolea
 }
 
 describe("Discord agent E2E authority and evidence", () => {
+  it("replays private receipts without the live session or claiming other bot traffic", async () => {
+    const f = fixture();
+    const starter = await f.driver.send({ text: "owned" });
+    const { threadId } = await f.driver.thread({ name: "owned", messageId: starter.id });
+    const trigger = await f.driver.send({ text: "trigger", threadId });
+    const sutReply = nativeMessage("623456789012345679", "answer", {
+      channel_id: threadId,
+      message_reference: { message_id: trigger.id },
+    });
+    const unrelated = nativeMessage("623456789012345680", "unrelated", { channel_id: threadId });
+    for (const message of [sutReply, unrelated]) {
+      f.messages.set(message.id, message);
+      f.emit("MESSAGE_CREATE", message);
+    }
+    await f.session.stop();
+    const receiptFile = await f.receiptFile();
+    expect((await stat(receiptFile)).mode & 0o777).toBe(0o600);
+    const recover = () =>
+      recoverDiscordChannelE2eCleanup({ receiptFile, env: runtimeEnv, assertActive() {} });
+    // An author mismatch must fail before any cleanup writes, even with valid bot credentials.
+    f.messages.set(sutReply.id, { ...sutReply, author: { id: driverId } });
+    await expect(recover()).rejects.toThrow("different author or channel");
+    expect([...f.messages.keys()]).toEqual([starter.id, trigger.id, sutReply.id, unrelated.id]);
+    f.messages.set(sutReply.id, sutReply);
+    const result = { messagesAbsent: 3, threadDispositions: ["archived"] };
+    await expect(recover()).resolves.toEqual(result);
+    expect([...f.messages.keys()]).toEqual([unrelated.id]);
+    await expect(recover()).resolves.toEqual(result);
+  });
+
   it("reading an unrelated message does not grant mutation or cleanup ownership", async () => {
     const f = fixture();
     const unrelated = "623456789012345678";

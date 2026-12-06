@@ -175,6 +175,22 @@ Without existing thread-management permission, owned threads are archived,
 not deleted. Slash commands, component clicks, modals, ephemeral interactions,
 and bot DMs require a manual Discord client; user-account automation is not used.
 
+If a live scenario is interrupted, stop its QA process and SUT Gateway before
+recovering. Preserve the private `cleanup-receipts.json` in its
+`discord-e2e-*` output directory and run:
+
+```bash
+pnpm openclaw qa discord cleanup /path/to/cleanup-receipts.json
+```
+
+Use the Discord environment variables below with credentials authorized for the
+original two bots and channel. The command does not obtain a replacement lease.
+It verifies exact objects, removes only receipt-owned messages and reactions,
+and archives rather than deletes owned threads, so unrecorded activity is not
+deleted with them. Missing messages are safe to replay. A write with no confirmed
+receipt is reported for manual reconciliation; the recovery command does not
+search channel history or resend it.
+
 Required env when `--credential-source env`:
 
 - `OPENCLAW_QA_DISCORD_GUILD_ID`
