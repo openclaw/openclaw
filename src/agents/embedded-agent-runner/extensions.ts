@@ -47,19 +47,24 @@ export function buildEmbeddedExtensionFactories(params: {
           resolveAssistantMessagePhase(message) === "commentary" ||
           resolveProviderRefusal(message)
         ) {
-          return;
+          return undefined;
         }
         const reportBlock = message.content.findLast((part) => part.type === "text");
         const report = memoryScribe.formatReport(
           message.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n"),
         );
         if (reportBlock?.type !== "text" || report === undefined) {
-          return;
+          return undefined;
         }
         // One canonical report: don't leave draft counts alongside confirmed progress.
-        const content = message.content
-          .filter((part) => part.type !== "text" || part === reportBlock)
-          .map((part) => (part === reportBlock ? { ...reportBlock, text: report } : part));
+        const content: typeof message.content = [];
+        for (const part of message.content) {
+          if (part === reportBlock) {
+            content.push({ ...reportBlock, text: report });
+          } else if (part.type !== "text") {
+            content.push(part);
+          }
+        }
         return { message: { ...message, content } };
       });
     }

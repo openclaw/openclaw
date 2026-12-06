@@ -588,11 +588,11 @@ export class CodexAppServerEventProjector extends CodexTurnProjection {
     });
   }
 
-  private async handleTurnCompleted(turn: CodexTurn | undefined): Promise<void> {
-    if (!turn || turn.id !== this.turnId) {
+  private async handleTurnCompleted(receipt: CodexTurn | undefined): Promise<void> {
+    if (!receipt || receipt.id !== this.turnId) {
       return;
     }
-    turn = this.settlement.projectCompletedAnswer(turn)?.turn ?? turn;
+    const turn = this.settlement.projectCompletedAnswer(receipt)?.turn ?? receipt;
     this.completedTurn = turn;
     this.eventProjection.endSafetyBuffering();
     const compactionFailure =
