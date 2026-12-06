@@ -35,12 +35,14 @@ export function createEngineRequestedCompactionBoundary(params: {
   compactionRequested: () => boolean;
   onRequested: () => void;
 }) {
-  return async (_streamFn: unknown, _model: Model, context: Context): Promise<void> => {
+  // The request context is the engine's assembled view, which may fold tool results away;
+  // settlement is read from the host-owned execution history.
+  return async (_streamFn: unknown, _model: Model, _context: Context): Promise<void> => {
     if (
       params.compactionRequested() &&
       !isEngineCompactionDeclined(params.runId) &&
-      context.messages.findLast((message) => !hasRuntimeContextMarker(message))?.role ===
-        "toolResult" &&
+      params.session.agent.state.messages.findLast((message) => !hasRuntimeContextMarker(message))
+        ?.role === "toolResult" &&
       params.session.agent.state.pendingToolCalls.size === 0 &&
       params.isToolBoundarySafe()
     ) {

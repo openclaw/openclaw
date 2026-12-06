@@ -692,24 +692,46 @@ describe("warm text compaction at the request boundary", () => {
 // and history over the window compacts through the single client path first.
 describe("engine-requested compaction at the request boundary", () => {
   it.each([
-    ["stops after the settled tool round", { declined: false, safe: true }, 1],
-    ["sends the request once requests are declined", { declined: true, safe: false }, 2],
-    ["sends the request while a tool batch is unsettled", { declined: false, safe: false }, 2],
-  ] as const)("%s", async (_name, { declined, safe }, sent) => {
+    ["stops after the settled tool round", { declined: false, safe: true, folded: false }, 1],
+    [
+      "stops after the settled tool round when the engine folds it into a summary",
+      { declined: false, safe: true, folded: true },
+      1,
+    ],
+    [
+      "sends the request once requests are declined",
+      { declined: true, safe: false, folded: false },
+      2,
+    ],
+    [
+      "sends the request while a tool batch is unsettled",
+      { declined: false, safe: false, folded: false },
+      2,
+    ],
+  ] as const)("%s", async (_name, { declined, safe, folded }, sent) => {
     const manager = SessionManager.inMemory();
     manager.appendMessage({ role: "user", content: "remember copper", timestamp: 1 });
     manager.appendMessage(createAssistant(model, [{ type: "text", text: "noted" }], "stop", 10));
     const onRequested = vi.fn();
     const f = await fixture({
       history: manager,
-      compactBeforeRequest: (session) =>
-        createEngineRequestedCompactionBoundary({
+      compactBeforeRequest: (session) => {
+        const boundary = createEngineRequestedCompactionBoundary({
           session,
           runId: "engine-run",
           isToolBoundarySafe: () => safe || declined,
           compactionRequested: () => true,
           onRequested,
-        }),
+        });
+        // A non-deferred engine view can replace the settled tool exchange with a summary.
+        return folded
+          ? (streamFn, activeModel, context) =>
+              boundary(streamFn, activeModel, {
+                ...context,
+                messages: [{ role: "user", content: "folded summary", timestamp: 2 }],
+              })
+          : boundary;
+      },
     });
     if (declined) {
       declineEngineCompaction("engine-run");
