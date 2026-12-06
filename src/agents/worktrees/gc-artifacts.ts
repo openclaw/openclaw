@@ -180,6 +180,8 @@ export async function collectRetiredWorktreeArtifacts({
               beforeRemoval,
             );
           } catch (error) {
+            guard.signal?.throwIfAborted();
+            guard.commitGuard?.();
             progress.error("orphans", error);
             log.warn(`worktree orphan cleanup deferred: ${String(error)}`);
           }

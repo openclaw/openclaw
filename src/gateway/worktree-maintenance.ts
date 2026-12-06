@@ -310,7 +310,9 @@ export function startWorktreeMaintenance(params: {
                       now: scheduler.now(),
                       assertCurrent: assertScratchCurrent,
                       pause: async (milliseconds) => {
+                        assertBetweenRemovals();
                         await pause(milliseconds, suspension.signal);
+                        assertBetweenRemovals();
                         scratchPressure = await hasIoPressure();
                       },
                       cursor: scratchCursor,

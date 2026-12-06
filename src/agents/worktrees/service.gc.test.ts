@@ -183,6 +183,7 @@ describe("ManagedWorktreeService garbage collection", () => {
     let started = 0;
     let stopping = false;
 
+    const warnings = createWarnLogCapture("openclaw-orphan-suspend");
     await expect(
       service.gc({
         beforeArtifactRemoval: () => {
@@ -207,6 +208,9 @@ describe("ManagedWorktreeService garbage collection", () => {
       ),
     );
     expect(kept.filter(Boolean)).toHaveLength(1);
+    // Stopping is not a cleanup failure.
+    expect(await warnings.findText("worktree orphan cleanup deferred")).toBeUndefined();
+    warnings.cleanup();
   });
 
   it("exempts manual worktrees and garbage collects idle run-owned worktrees", async () => {
