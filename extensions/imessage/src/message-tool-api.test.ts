@@ -85,6 +85,15 @@ describe("iMessage message-tool artifact", () => {
     },
   );
 
+  it("advertises edit for the macOS 26 translation edit selector", () => {
+    cacheStatus({ selectors: { editMessageItemTranslation: true, retractMessagePart: true } });
+    expect(discover()?.actions).toContain("edit");
+
+    // A bridge with no edit selector still hides the action.
+    cacheStatus({ selectors: { retractMessagePart: true } });
+    expect(discover()?.actions).not.toContain("edit");
+  });
+
   it.each([
     { rpcMethods: [], supported: false },
     { rpcMethods: ["send", "poll.send", "poll.vote", "messages.poll.vote"], supported: true },
