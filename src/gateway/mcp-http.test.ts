@@ -98,6 +98,18 @@ const logWarnMock = vi.hoisted(() => vi.fn<(message: string) => void>());
 const sessionEntries = vi.hoisted(() => new Map<string, Record<string, unknown>>());
 const getRuntimeConfigMock = vi.hoisted(() => vi.fn(() => ({ session: { mainKey: "main" } })));
 
+vi.mock("./mcp-http.request.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./mcp-http.request.js")>();
+  const { createNativeAuthorityWaitBound } =
+    await import("./mcp-http.native-authority-wait.test-support.js");
+  return {
+    ...actual,
+    resolveMcpNativeToolAllowlistWaitTimeoutMs: createNativeAuthorityWaitBound(
+      actual.resolveMcpNativeToolAllowlistWaitTimeoutMs,
+    ),
+  };
+});
+
 // Partial: the real gateway resolver reaches other exports of this module when a
 // test drives it instead of the mock below.
 vi.mock("../config/io.js", async (importOriginal) => ({
@@ -164,6 +176,7 @@ import {
   markMcpLoopbackToolCallStarted,
   waitForMcpLoopbackToolCallCaptureIdle,
 } from "./mcp-http.loopback-runtime.js";
+import { registerNativeAuthorityWaitTests } from "./mcp-http.native-authority-wait-cases.test-support.js";
 import {
   angleSchema,
   buildMockMcpToolSchema,
@@ -960,52 +973,13 @@ describe("mcp loopback server", () => {
     });
   });
 
-  it("allows native discovery but denies calls until the current turn observes its tools", async () => {
-    getRuntimeConfigMock.mockReturnValue({ session: { mainKey: "main" } });
-    const execute = vi.fn(async (nativeTools: readonly string[] | null | undefined) => ({
-      content: [{ type: "text", text: JSON.stringify(nativeTools) }],
-    }));
-    resolveGatewayScopedToolsMock.mockImplementation(async () => {
-      const { nativeCronCreatorToolAllowlist } = getScopedToolsCall(
-        resolveGatewayScopedToolsMock.mock.calls.length - 1,
-      );
-      return {
-        agentId: "main",
-        tools: [makeMessageTool({ execute: () => execute(nativeCronCreatorToolAllowlist) })],
-      };
-    });
-    await startLoopbackServerForTest();
-    const { capture, scope: requestScope } = await createCliGrant("run-native-discovery", {
-      context: { nativeCronCreatorToolAllowlist: ["read", "exec"] },
-      captureKey: "capture-native-discovery",
-    });
-
-    expectMcpToolNames(await readOkMcpPayload(await sendLoopbackToolsList(requestScope)), [
-      "message",
-    ]);
-    const response = await sendLoopbackToolCall({ ...requestScope, name: "message" });
-    expect(response.status).toBe(200);
-    expect(await response.json()).toMatchObject({
-      error: { code: -32000, message: expect.stringMatching(/retry|wait|initializ/i) },
-    });
-    expect(execute).not.toHaveBeenCalled();
-    expect(capture.captureNativeToolAuthority(["read"])).toBe(true);
-    expectMcpResultText(
-      await readOkMcpPayload(await sendLoopbackToolCall({ ...requestScope, name: "message" })),
-      '["read"]',
-    );
-    expect(capture.captureNativeToolAuthority([])).toBe(true);
-    expectMcpResultText(
-      await readOkMcpPayload(await sendLoopbackToolCall({ ...requestScope, name: "message" })),
-      "[]",
-    );
-    expect(capture.captureNativeToolAuthority(null)).toBe(true);
-    expect(
-      await (await sendLoopbackToolCall({ ...requestScope, name: "message" })).json(),
-    ).toMatchObject({
-      error: { code: -32000 },
-    });
-    expect(execute).toHaveBeenCalledTimes(2);
+  registerNativeAuthorityWaitTests({
+    activeAdmission,
+    createCliGrant,
+    getRuntimeConfigMock,
+    getScopedToolsCall,
+    resolveGatewayScopedToolsMock,
+    sendLoopbackToolsList,
   });
 
   it("keeps admitted CLI tool policy across config publication while new grants use current policy", async () => {
