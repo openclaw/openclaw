@@ -61,6 +61,26 @@ it("accepts a config whose agents section has no entries, like every other confi
   expect(await checkRelease({ env, configPath })).toMatchObject({ ok: true });
 });
 
+it("admits repairable legacy settings in a single-file config without writing it", async () => {
+  const config = {
+    agents: {
+      defaults: {
+        heartbeat: { every: "4h" },
+        compaction: { memoryFlush: { enabled: true, model: "example/model" } },
+      },
+      entries: { main: { heartbeat: { every: "4h" } } },
+    },
+  };
+  await fs.writeFile(configPath, JSON.stringify(config));
+  const before = await fs.readFile(configPath);
+  const filesBefore = listDirectoryTreeStrictSync(root);
+
+  const result = await checkRelease({ env, configPath });
+  expect(result.ok, result.reason).toBe(true);
+  expect(await fs.readFile(configPath)).toEqual(before);
+  expect(listDirectoryTreeStrictSync(root)).toEqual(filesBefore);
+});
+
 it("admits an unavailable configured plugin path and reports its typed warning", async () => {
   const missing = path.join(root, "missing-plugin");
   await fs.writeFile(configPath, JSON.stringify({ plugins: { load: { paths: [missing] } } }));
