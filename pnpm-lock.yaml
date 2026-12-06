@@ -240,14 +240,14 @@ importers:
         specifier: 0.137.0
         version: 0.137.0(zod@4.6.7)
       '@babel/generator':
-        specifier: 8.1.3
-        version: 8.1.3
+        specifier: 8.1.4
+        version: 8.1.4
       '@babel/parser':
         specifier: 8.1.3
         version: 8.1.3
       '@babel/traverse':
-        specifier: 8.1.3
-        version: 8.1.3
+        specifier: 8.1.4
+        version: 8.1.4
       '@clack/core':
         specifier: 1.6.0
         version: 1.6.0
@@ -294,8 +294,8 @@ importers:
         specifier: 0.28.2
         version: 0.28.2
       '@openclaw/proc-safe':
-        specifier: 0.6.0
-        version: 0.6.0
+        specifier: 0.8.0
+        version: 0.8.0
       '@openclaw/proxyline':
         specifier: 0.4.3
         version: 0.4.3(undici@8.13.1)
@@ -400,7 +400,7 @@ importers:
         version: 12.2.1
       openai:
         specifier: 7.65.0
-        version: 7.65.0(@aws-sdk/credential-provider-node@3.972.92)(@smithy/hash-node@4.5.2)(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1(supports-color@10.2.2))(undici@8.13.1)(ws@8.23.0)(zod@4.6.7)
+        version: 7.65.0(@aws-sdk/credential-provider-node@3.972.92)(@smithy/hash-node@4.5.2)(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1(supports-color@10.2.2))(undici@8.13.1)(ws@8.23.1)(zod@4.6.7)
       p-limit:
         specifier: 7.3.3
         version: 7.3.3
@@ -444,8 +444,8 @@ importers:
         specifier: 0.27.2
         version: 0.27.2
       ws:
-        specifier: 8.23.0
-        version: 8.23.0
+        specifier: 8.23.1
+        version: 8.23.1
       yaml:
         specifier: 2.9.1
         version: 2.9.1
@@ -586,8 +586,8 @@ importers:
         specifier: 1.64.1
         version: 1.64.1
       postcss:
-        specifier: 8.5.33
-        version: 8.5.33
+        specifier: 8.5.34
+        version: 8.5.34
       postcss-selector-parser:
         specifier: 7.2.1
         version: 7.2.1
@@ -728,7 +728,7 @@ importers:
     dependencies:
       openai:
         specifier: 7.65.0
-        version: 7.65.0(@aws-sdk/credential-provider-node@3.972.92)(@smithy/hash-node@4.5.2)(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1(supports-color@10.2.2))(undici@8.13.1)(ws@8.23.0)(zod@4.6.7)
+        version: 7.65.0(@aws-sdk/credential-provider-node@3.972.92)(@smithy/hash-node@4.5.2)(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1(supports-color@10.2.2))(undici@8.13.1)(ws@8.23.1)(zod@4.6.7)
       zod:
         specifier: 4.6.7
         version: 4.6.7
@@ -988,8 +988,8 @@ importers:
         specifier: workspace:*
         version: link:../..
       ws:
-        specifier: 8.23.0
-        version: 8.23.0
+        specifier: 8.23.1
+        version: 8.23.1
 
   extensions/cloudflare:
     dependencies:
@@ -1038,8 +1038,8 @@ importers:
         specifier: 1.4.5
         version: 1.4.5
       ws:
-        specifier: 8.23.0
-        version: 8.23.0
+        specifier: 8.23.1
+        version: 8.23.1
       zod:
         specifier: 4.6.7
         version: 4.6.7
@@ -1248,8 +1248,8 @@ importers:
         specifier: 8.13.1
         version: 8.13.1
       ws:
-        specifier: 8.23.0
-        version: 8.23.0
+        specifier: 8.23.1
+        version: 8.23.1
       zod:
         specifier: 4.6.7
         version: 4.6.7
@@ -1710,8 +1710,8 @@ importers:
         specifier: 44.0.0
         version: 44.0.0(patch_hash=823022214a1466879aba6c60460809768e76f747411fd95c8a99d56096100f48)
       music-metadata:
-        specifier: 12.3.2
-        version: 12.3.2(supports-color@10.2.2)
+        specifier: 12.8.5
+        version: 12.8.5(supports-color@10.2.2)
       typebox:
         specifier: 1.4.5
         version: 1.4.5
@@ -1795,7 +1795,7 @@ importers:
         version: 21.2.0
       openai:
         specifier: 7.65.0
-        version: 7.65.0(@aws-sdk/credential-provider-node@3.972.92)(@smithy/hash-node@4.5.2)(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1(supports-color@10.2.2))(undici@8.13.1)(ws@8.23.0)(zod@4.6.7)
+        version: 7.65.0(@aws-sdk/credential-provider-node@3.972.92)(@smithy/hash-node@4.5.2)(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1(supports-color@10.2.2))(undici@8.13.1)(ws@8.23.1)(zod@4.6.7)
       typebox:
         specifier: 1.4.5
         version: 1.4.5
@@ -2118,8 +2118,8 @@ importers:
         specifier: 0.25.2
         version: 0.25.2(supports-color@10.2.2)
       ws:
-        specifier: 8.23.0
-        version: 8.23.0
+        specifier: 8.23.1
+        version: 8.23.1
       zod:
         specifier: 4.6.7
         version: 4.6.7
@@ -2242,8 +2242,8 @@ importers:
         specifier: 7.8.6
         version: 7.8.6
       ws:
-        specifier: 8.23.0
-        version: 8.23.0
+        specifier: 8.23.1
+        version: 8.23.1
       yaml:
         specifier: 2.9.1
         version: 2.9.1
@@ -2818,8 +2818,8 @@ importers:
         specifier: 1.4.5
         version: 1.4.5
       ws:
-        specifier: 8.23.0
-        version: 8.23.0
+        specifier: 8.23.1
+        version: 8.23.1
     devDependencies:
       '@openclaw/plugin-sdk':
         specifier: workspace:*
@@ -2924,7 +2924,7 @@ importers:
         version: 1.44.0
       openai:
         specifier: 7.65.0
-        version: 7.65.0(@aws-sdk/credential-provider-node@3.972.92)(@smithy/hash-node@4.5.2)(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1(supports-color@10.2.2))(undici@8.13.1)(ws@8.23.0)(zod@4.6.7)
+        version: 7.65.0(@aws-sdk/credential-provider-node@3.972.92)(@smithy/hash-node@4.5.2)(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1(supports-color@10.2.2))(undici@8.13.1)(ws@8.23.1)(zod@4.6.7)
       partial-json:
         specifier: 0.1.7
         version: 0.1.7
@@ -2963,8 +2963,8 @@ importers:
         specifier: 2.5.0
         version: 2.5.0
       ws:
-        specifier: 8.23.0
-        version: 8.23.0
+        specifier: 8.23.1
+        version: 8.23.1
     devDependencies:
       '@openclaw/normalization-core':
         specifier: workspace:*
@@ -3353,8 +3353,8 @@ importers:
         specifier: 1.64.1
         version: 1.64.1
       postcss:
-        specifier: 8.5.33
-        version: 8.5.33
+        specifier: 8.5.34
+        version: 8.5.34
       vite:
         specifier: 8.3.5
         version: 8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)
@@ -3799,8 +3799,8 @@ packages:
     resolution: {integrity: sha512-gZbepsdh3WDtgZKWL+vTPh71LSBrm/Y4/QDZBVCcYfmeTEEuoOYwlSy+G1StfJg+/Zy550u/3TATbm7qDbbMtg==}
     engines: {node: '>=6.9.0'}
 
-  '@babel/generator@8.1.3':
-    resolution: {integrity: sha512-lfUz17Qtr+EinAoqyK1+4J5F0GtgsZjXktM5o+QXWM8KRUOauR/WuwBHWGU/aaSp4FI99M7rj6kg851XYWDvmQ==}
+  '@babel/generator@8.1.4':
+    resolution: {integrity: sha512-pK5fBMR2lWVPILB71LQkXNGCDhiR+ctNtN6xlNK04+rGaHhJiLZ5VGTDjpqqiNKzXNzn91wH/L1XcbBHXyTQ6g==}
     engines: {node: ^22.18.0 || >=24.11.0}
 
   '@babel/helper-compilation-targets@7.29.7':
@@ -3892,8 +3892,8 @@ packages:
     resolution: {integrity: sha512-B3lYAs2nkKskbgQ1nfy8Ma9ao9Q1rntTAQHrzzyDuj+TSO+X3le6PfWwqDvodsb+OumE10eMFfuMCTQSQ5iuIQ==}
     engines: {node: '>=6.9.0'}
 
-  '@babel/traverse@8.1.3':
-    resolution: {integrity: sha512-Mil7E37zLel1sjGwcgAF0wn8tbTJp3LLVMb0fqgDxWJJm52NXBv3MJaqmNOp76qzInY/0uDH3rSZfl3BqCjHiw==}
+  '@babel/traverse@8.1.4':
+    resolution: {integrity: sha512-HMv5dlDElg36crW+z+GPQ8RRGFfD85sfaQoBnE7+iXix4H+m8a+mEkQkjWvJBTeVrHajRwUk5caX40GLb+OmTg==}
     engines: {node: ^22.18.0 || >=24.11.0}
 
   '@babel/types@7.29.8':
@@ -3913,6 +3913,9 @@ packages:
 
   '@borewit/text-codec@0.2.2':
     resolution: {integrity: sha512-DDaRehssg1aNrH4+2hnj1B7vnUGEjU6OIlyRdkMd0aUdIUvKXrJfXsy8LVtXAy7DRvYVluWbMspsRhz2lcW0mQ==}
+
+  '@borewit/text-codec@0.2.3':
+    resolution: {integrity: sha512-49CycTz1aAZmvFcwkeFyhud1HUmRIB5Tabf7ALV+VA4Iu85MTfz2cUwzPagMFAdVBvrWdkCxG67I30tUwwpKsw==}
 
   '@bramus/specificity@2.4.3':
     resolution: {integrity: sha512-0GEz8qJWokkUVYQYRukmkSHIFNoBH8QTreeHrAFbvz1XFYc3Y+puhMs8PQ5x8GNugiC2l5jvDBXKLbBIByeSBw==}
@@ -5370,72 +5373,72 @@ packages:
       node-pty:
         optional: true
 
-  '@openclaw/proc-safe-darwin-arm64@0.6.0':
-    resolution: {integrity: sha512-hVJq53CQJnUoCcgGMT7AwfaHGUFt+yvTalqM4KPQn3Y2G4WdZp2gsSCtGavYCgxQoY8qzdtiqY5NvIVZvOl5Pg==}
+  '@openclaw/proc-safe-darwin-arm64@0.8.0':
+    resolution: {integrity: sha512-yHzMdCAn+fnRK21xEAGuCL/AZFrbfSM2RHc1e7dTXAQdjZflMBLiAdZ8uZfL5Tgsr7i0QyqHIOvHw0Ob8nQG3w==}
     engines: {node: '>=22'}
     cpu: [arm64]
     os: [darwin]
 
-  '@openclaw/proc-safe-darwin-x64@0.6.0':
-    resolution: {integrity: sha512-hgQbSewquHCEPUPw68YDmHEBSJPcLUZ0FiCnuIRM4L9mQCfMsEH9CmMLJJ4zX/EsFOLCVqYiYoYLqInMpABH6Q==}
+  '@openclaw/proc-safe-darwin-x64@0.8.0':
+    resolution: {integrity: sha512-TU0gOue/6thKJwBjcCdA2QXEOSkP2IiwNnl5leoSLboX0CXwkzuMlfUAe1FzBQZJgWtzYPSX4QsycpBI02TNNw==}
     engines: {node: '>=22'}
     cpu: [x64]
     os: [darwin]
 
-  '@openclaw/proc-safe-freebsd-arm64@0.6.0':
-    resolution: {integrity: sha512-eSZjEtt48ns4m3EVbzDcs1mnqzpXiRT2Fo4TMAxsV3schErUROFVCkkYBV0DTjnlo4Syk+egGHMXTUaI9fDsoA==}
+  '@openclaw/proc-safe-freebsd-arm64@0.8.0':
+    resolution: {integrity: sha512-th0VIgPWSYlzEklfpHQb0sZ5f99Ivl/67Y4zcrQUlY1T6wcRELZHATLj0uu49/DqZmSb1nYWlCBNKW5CTENHuQ==}
     engines: {node: '>=22'}
     cpu: [arm64]
     os: [freebsd]
 
-  '@openclaw/proc-safe-freebsd-x64@0.6.0':
-    resolution: {integrity: sha512-TPxbVZVUDE9wsEj9eYAKYH9QwTv2pWEDbn6EYqXAX/8XaQ6Dsax0kfad4ZnvXuvAZ/HDxU74pUdo3UUJN0Sb/Q==}
+  '@openclaw/proc-safe-freebsd-x64@0.8.0':
+    resolution: {integrity: sha512-xab0ad2cn9fpG5LkgA63Ta5JExYHwuagKYl/iLTKpjG0SQlIzDRto4Ub67DW6bHLPlUA4gRdK8LjrFjLW5nWqw==}
     engines: {node: '>=22'}
     cpu: [x64]
     os: [freebsd]
 
-  '@openclaw/proc-safe-linux-arm64-gnu@0.6.0':
-    resolution: {integrity: sha512-9DKqemKWI2bTxNwwVmQXCI35QbNpObYFTxZIOQSb3QebplksRGmqQ2WVD1+1IUpCFfEdYUaXt9/iiqeLKxtIhQ==}
+  '@openclaw/proc-safe-linux-arm64-gnu@0.8.0':
+    resolution: {integrity: sha512-JZgbA522cpTyFNN3/rrTr11fTj9/osw9Jj/19qrbWiAtSZMo7CjbG7B13bjuF+8qElqLK9rwA0jAcC8xgFBKqQ==}
     engines: {node: '>=22'}
     cpu: [arm64]
     os: [linux]
     libc: [glibc]
 
-  '@openclaw/proc-safe-linux-arm64-musl@0.6.0':
-    resolution: {integrity: sha512-WVMlhEmT8h2PdtIPzIZec7Y6KhY3Kmd0dECCTf+oXeG1PaPCc4DrLQuBSgdDfk0qc/lEtXAC5gQMcY5TIaEPyg==}
+  '@openclaw/proc-safe-linux-arm64-musl@0.8.0':
+    resolution: {integrity: sha512-jXUmolzYK+T9PICDCmYennxfwp6kz7M8/EUXdkJmdqhiaV/q2Kx+ckA6731D9ebAaNumLdsY33aAXncgWYzMGg==}
     engines: {node: '>=22'}
     cpu: [arm64]
     os: [linux]
     libc: [musl]
 
-  '@openclaw/proc-safe-linux-x64-gnu@0.6.0':
-    resolution: {integrity: sha512-exhQwqyeUTrFQijsUkDVN+kAcyfhX6h3l9IicBc/vUpNGQ+Yn0VlXHBbjwrQWCSDjzldQBvL53XHI16ijDXixA==}
+  '@openclaw/proc-safe-linux-x64-gnu@0.8.0':
+    resolution: {integrity: sha512-FcTH1gl2I9v3vN6QwW9r7TQtPobxhch6BUWy6LhjjT7GgI6sHqWVYgt9b6B9KJh1FsViLkl3kwAw/58mExeSLw==}
     engines: {node: '>=22'}
     cpu: [x64]
     os: [linux]
     libc: [glibc]
 
-  '@openclaw/proc-safe-linux-x64-musl@0.6.0':
-    resolution: {integrity: sha512-bZcnPVZP7rG6yfoO6vcbtTpjhUn5LtXUXkLAkXCBcJr0qSQ6vG7sAsQRpiYB3JEhON+L+0OOUEUuxYH8+lJRcQ==}
+  '@openclaw/proc-safe-linux-x64-musl@0.8.0':
+    resolution: {integrity: sha512-BWStEjQnYl736QW6QRRnRQO4tmuwEwYr0QueU1pPVKXsaQoOGamwGl1NDyxJhNIA/xAa/hmkMJL+v/Al5R8ehQ==}
     engines: {node: '>=22'}
     cpu: [x64]
     os: [linux]
     libc: [musl]
 
-  '@openclaw/proc-safe-win32-arm64-msvc@0.6.0':
-    resolution: {integrity: sha512-2GMBTeTQusN/KKi2uDPrVFQDu9NAj40ZB16HmNbwB5R8MaxurjbjPlpUnXkwDhUq9GQuKBJ4wPnyouhOMdAsNw==}
+  '@openclaw/proc-safe-win32-arm64-msvc@0.8.0':
+    resolution: {integrity: sha512-+cj403UPn/vcgc4gbpX2UvueLhE2nTVrkuJ1PLEyptMku1wmsB9SjuAwHQYT2225ccOcqS4ybEcc60IhYW8eJA==}
     engines: {node: '>=22'}
     cpu: [arm64]
     os: [win32]
 
-  '@openclaw/proc-safe-win32-x64-msvc@0.6.0':
-    resolution: {integrity: sha512-FAapRHqiC2h5GpFXIjRpmT08Qai3sCsm6GipOUeYaOLgb0wZ7yblxbiK4V1UMtWmbzODzGe6D6//1X6H7HVw9g==}
+  '@openclaw/proc-safe-win32-x64-msvc@0.8.0':
+    resolution: {integrity: sha512-hzGvTSVWOD8bEWjn4JnTdrxRcKHodslZaBRoVQXvpxfcP1n5Wbh/v+CiQ8EWCBKJCLxk7vv1v2RurxlKBFkAxA==}
     engines: {node: '>=22'}
     cpu: [x64]
     os: [win32]
 
-  '@openclaw/proc-safe@0.6.0':
-    resolution: {integrity: sha512-kzchOmtyJ9Tj0wyW5lk5OXZPQiZiJOCFHMwOfpRGJtQGdhAu4rg9U7jnY7uzcpFa3608Q2Js0FDT9F8aMmDjSw==}
+  '@openclaw/proc-safe@0.8.0':
+    resolution: {integrity: sha512-SDG/o1JCZs89rB3lJbZE5TNfRe5tMbmNmWl8x5A9c1OMzVOihZf63uCFmkE07Glc3Jum7drw883+iZVdXq8P4Q==}
     engines: {node: '>=22'}
 
   '@openclaw/proxyline@0.4.3':
@@ -9498,8 +9501,8 @@ packages:
     resolution: {integrity: sha512-uR/mHK6eyfl8h3jVCobF5b38Mfg1IDJMiBxIVbmm5F+G1OXEFcUpQHveO84tJBAqvY93GCRY2R4kDyx7s06Rug==}
     engines: {node: '>=18'}
 
-  music-metadata@12.3.2:
-    resolution: {integrity: sha512-U+Wu8c/7xa8wP331oVuRTAJSHcEWQIkLjpuyRJG+CAIszGYhpr5CRDv6PqkkVHDoX3ndjmdJlB6S49AaLq8SbQ==}
+  music-metadata@12.8.5:
+    resolution: {integrity: sha512-WucIMzPnSBvjjGIqsUu716xTK1SbUf7G80qvbbHiCvVuQj5p3Q/JlRpd5Ni0PNlIDeawdBma47gdqRcDwU5bpA==}
     engines: {node: '>=22'}
 
   nanoid@3.3.20:
@@ -10000,8 +10003,8 @@ packages:
   postcss-value-parser@4.2.0:
     resolution: {integrity: sha512-1NNCs6uurfkVbeXG4S8JFT9t19m45ICnif8zWLd5oPSZ50QnwMfK+H3jv408d4jw/7Bttv5axS5IiHoLaVNHeQ==}
 
-  postcss@8.5.33:
-    resolution: {integrity: sha512-RVHEU9/Pp1Fnjr/MpAJsZoADukCKhfIi15OunEYiGktIkYLkPVvC1sioWolGDS7XByMTx9m/IGbro0Js13zhnQ==}
+  postcss@8.5.34:
+    resolution: {integrity: sha512-P1Qzj0XXZjMda74C7qiVnBG90UKNbyNUAOeQRBW8X63RsIMV57gevRqjnkELdwtZ/S2/uQFksJhmwuN8xShLPw==}
     engines: {node: ^10 || ^12 || >=14}
 
   postgres-array@2.0.0:
@@ -10548,12 +10551,12 @@ packages:
     resolution: {integrity: sha512-PgAsgIuizbZN/r4+g4UNvbVCTpJWdoIdI71kIWwKmdIH0vJ0q7ylMVGU8PWj2s9O98y4MtFWiDTIrtNukZMMgQ==}
     engines: {node: '>=18'}
 
-  strtok3@10.6.2:
-    resolution: {integrity: sha512-BkdixFFUt7r7LsX6aGNPVyYMLjW+M1USLlKPNbZsrZEmLFh5tGqhdfckKo6xgsZIJqdDD0CZGkeCJJwNWQIKQA==}
-    engines: {node: '>=18'}
-
   strtok3@10.6.3:
     resolution: {integrity: sha512-MD8mENgyXMr2mDaDfzP3RWYDSyYQxIIou7HhCiCJiBekrsoDtUG0id3vYnjDfY9ndOEbazFXe13Qw6u/1AB8ew==}
+    engines: {node: '>=18'}
+
+  strtok3@10.8.0:
+    resolution: {integrity: sha512-e6bW3fD6V01DPmcbLfNtn0cjsiHvTKS/hivgbzqYMfHb/nLes4QQ0H5QBxlkPQayF4xv08AvlSgptGwN86Eemw==}
     engines: {node: '>=18'}
 
   style-mod@4.1.4:
@@ -11110,8 +11113,8 @@ packages:
     resolution: {integrity: sha512-OTIk8iR8/aCRWBqvxrzxR0hgxWpnYBblY1S5hDWBQfk/VFmJwzmJgQFN3WsoUKHISv2eAwe+PpbUzyL1CKTLXg==}
     engines: {node: ^20.17.0 || >=22.9.0}
 
-  ws@8.23.0:
-    resolution: {integrity: sha512-wCkmX8QMOrKjgO8HW2WyDbTSGeqkocxgDzS9iR79rEAexty6/2qzilx3Ag8Tqf9ykop3irLKle0MtVn5qjVnoQ==}
+  ws@8.23.1:
+    resolution: {integrity: sha512-1rzWDSN0NOi3tpwgHsQExjWRoKUGtjCkJ2gZRaaRtzhYLboMytOI9pj9PU7yCgY37auqdd4OyLofZDbkeuZmPA==}
     engines: {node: '>=10.0.0'}
     peerDependencies:
       bufferutil: ^4.0.1
@@ -11956,7 +11959,7 @@ snapshots:
       '@jridgewell/trace-mapping': 0.3.31
       jsesc: 3.1.0
 
-  '@babel/generator@8.1.3':
+  '@babel/generator@8.1.4':
     dependencies:
       '@babel/parser': 8.1.3
       '@babel/types': 8.1.3
@@ -12055,10 +12058,10 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  '@babel/traverse@8.1.3':
+  '@babel/traverse@8.1.4':
     dependencies:
       '@babel/code-frame': 8.0.6
-      '@babel/generator': 8.1.3
+      '@babel/generator': 8.1.4
       '@babel/helper-globals': 8.0.6
       '@babel/parser': 8.1.3
       '@babel/template': 8.1.2
@@ -12080,6 +12083,8 @@ snapshots:
   '@blazediff/core@1.10.0': {}
 
   '@borewit/text-codec@0.2.2': {}
+
+  '@borewit/text-codec@0.2.3': {}
 
   '@bramus/specificity@2.4.3':
     dependencies:
@@ -12417,14 +12422,14 @@ snapshots:
 
   '@d-fischer/connection@10.0.1':
     dependencies:
-      '@d-fischer/isomorphic-ws': 7.0.2(ws@8.23.0)
+      '@d-fischer/isomorphic-ws': 7.0.2(ws@8.23.1)
       '@d-fischer/logger': 4.2.4
       '@d-fischer/shared-utils': 3.6.4
       '@d-fischer/typed-event-emitter': 3.3.3
       '@types/node': 20.19.43
       '@types/ws': 8.18.2
       tslib: 2.8.1
-      ws: 8.23.0
+      ws: 8.23.1
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
@@ -12435,9 +12440,9 @@ snapshots:
 
   '@d-fischer/escape-string-regexp@5.0.0': {}
 
-  '@d-fischer/isomorphic-ws@7.0.2(ws@8.23.0)':
+  '@d-fischer/isomorphic-ws@7.0.2(ws@8.23.1)':
     dependencies:
-      ws: 8.23.0
+      ws: 8.23.1
 
   '@d-fischer/logger@4.2.4':
     dependencies:
@@ -12477,7 +12482,7 @@ snapshots:
       discord-api-types: 0.38.60
       prism-media: 1.3.5
       tslib: 2.8.1
-      ws: 8.23.0
+      ws: 8.23.1
     transitivePeerDependencies:
       - '@discordjs/opus'
       - '@emnapi/core'
@@ -12689,7 +12694,7 @@ snapshots:
       google-auth-library: 10.9.1(supports-color@10.2.2)
       p-retry: 4.6.2
       protobufjs: 8.8.1
-      ws: 8.23.0
+      ws: 8.23.1
     optionalDependencies:
       '@modelcontextprotocol/sdk': 1.32.2(supports-color@10.2.2)(zod@4.6.7)
     transitivePeerDependencies:
@@ -12970,7 +12975,7 @@ snapshots:
       lodash.pickby: 4.6.0
       protobufjs: 8.8.1
       qs: 6.17.1
-      ws: 8.23.0
+      ws: 8.23.1
     transitivePeerDependencies:
       - bufferutil
       - debug
@@ -13199,7 +13204,7 @@ snapshots:
     dependencies:
       '@modelcontextprotocol/sdk': 1.32.2(supports-color@10.2.2)(zod@4.6.7)
       '@opentelemetry/semantic-conventions': 1.44.0
-      ws: 8.23.0
+      ws: 8.23.1
       zod: 4.6.7
       zod-to-json-schema: 3.25.2(zod@4.6.7)
     optionalDependencies:
@@ -13219,7 +13224,7 @@ snapshots:
     dependencies:
       '@modelcontextprotocol/sdk': 1.32.2(supports-color@10.2.2)(zod@4.6.7)
       '@opentelemetry/semantic-conventions': 1.44.0
-      ws: 8.23.0
+      ws: 8.23.1
       zod: 4.6.7
       zod-to-json-schema: 3.25.2(zod@4.6.7)
     optionalDependencies:
@@ -13400,7 +13405,7 @@ snapshots:
       proper-lockfile: 4.1.2(patch_hash=ef83b3d51ecb27f8b06d2a3660d509c3da303d7e1d2074712b0ecc2f6256b7cf)
       protobufjs: 8.8.1
       re2js: 2.8.6
-      ws: 8.23.0
+      ws: 8.23.1
       yaml: 2.9.1
       zod: 4.6.7
     transitivePeerDependencies:
@@ -13543,48 +13548,48 @@ snapshots:
     dependencies:
       ghostty-web: 0.4.0(patch_hash=d4c6598b6840564dac4a469f3aa9b8df24fe6eab48a6744302707017e095a524)
 
-  '@openclaw/proc-safe-darwin-arm64@0.6.0':
+  '@openclaw/proc-safe-darwin-arm64@0.8.0':
     optional: true
 
-  '@openclaw/proc-safe-darwin-x64@0.6.0':
+  '@openclaw/proc-safe-darwin-x64@0.8.0':
     optional: true
 
-  '@openclaw/proc-safe-freebsd-arm64@0.6.0':
+  '@openclaw/proc-safe-freebsd-arm64@0.8.0':
     optional: true
 
-  '@openclaw/proc-safe-freebsd-x64@0.6.0':
+  '@openclaw/proc-safe-freebsd-x64@0.8.0':
     optional: true
 
-  '@openclaw/proc-safe-linux-arm64-gnu@0.6.0':
+  '@openclaw/proc-safe-linux-arm64-gnu@0.8.0':
     optional: true
 
-  '@openclaw/proc-safe-linux-arm64-musl@0.6.0':
+  '@openclaw/proc-safe-linux-arm64-musl@0.8.0':
     optional: true
 
-  '@openclaw/proc-safe-linux-x64-gnu@0.6.0':
+  '@openclaw/proc-safe-linux-x64-gnu@0.8.0':
     optional: true
 
-  '@openclaw/proc-safe-linux-x64-musl@0.6.0':
+  '@openclaw/proc-safe-linux-x64-musl@0.8.0':
     optional: true
 
-  '@openclaw/proc-safe-win32-arm64-msvc@0.6.0':
+  '@openclaw/proc-safe-win32-arm64-msvc@0.8.0':
     optional: true
 
-  '@openclaw/proc-safe-win32-x64-msvc@0.6.0':
+  '@openclaw/proc-safe-win32-x64-msvc@0.8.0':
     optional: true
 
-  '@openclaw/proc-safe@0.6.0':
+  '@openclaw/proc-safe@0.8.0':
     optionalDependencies:
-      '@openclaw/proc-safe-darwin-arm64': 0.6.0
-      '@openclaw/proc-safe-darwin-x64': 0.6.0
-      '@openclaw/proc-safe-freebsd-arm64': 0.6.0
-      '@openclaw/proc-safe-freebsd-x64': 0.6.0
-      '@openclaw/proc-safe-linux-arm64-gnu': 0.6.0
-      '@openclaw/proc-safe-linux-arm64-musl': 0.6.0
-      '@openclaw/proc-safe-linux-x64-gnu': 0.6.0
-      '@openclaw/proc-safe-linux-x64-musl': 0.6.0
-      '@openclaw/proc-safe-win32-arm64-msvc': 0.6.0
-      '@openclaw/proc-safe-win32-x64-msvc': 0.6.0
+      '@openclaw/proc-safe-darwin-arm64': 0.8.0
+      '@openclaw/proc-safe-darwin-x64': 0.8.0
+      '@openclaw/proc-safe-freebsd-arm64': 0.8.0
+      '@openclaw/proc-safe-freebsd-x64': 0.8.0
+      '@openclaw/proc-safe-linux-arm64-gnu': 0.8.0
+      '@openclaw/proc-safe-linux-arm64-musl': 0.8.0
+      '@openclaw/proc-safe-linux-x64-gnu': 0.8.0
+      '@openclaw/proc-safe-linux-x64-musl': 0.8.0
+      '@openclaw/proc-safe-win32-arm64-msvc': 0.8.0
+      '@openclaw/proc-safe-win32-x64-msvc': 0.8.0
 
   '@openclaw/proxyline@0.4.3(undici@8.13.1)':
     dependencies:
@@ -15196,7 +15201,7 @@ snapshots:
       sirv: 3.0.2
       tinyrainbow: 3.2.0
       vitest: 5.0.5(patch_hash=1aca6d2c713739c6cbd32d4af2aed8655bb01cd558d5a1cc86cf8187eaa59609)(@opentelemetry/api@1.9.1)(@types/node@26.6.11)(@vitest/browser-playwright@5.0.5)(@vitest/coverage-v8@5.0.5)(@vitest/ui@5.0.5)(jsdom@30.1.3(@noble/hashes@2.4.0))(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))
-      ws: 8.23.0
+      ws: 8.23.1
     transitivePeerDependencies:
       - bufferutil
       - msw
@@ -15540,7 +15545,7 @@ snapshots:
       pino: 9.14.0
       protobufjs: 8.8.1
       whatsapp-rust-bridge: 0.5.4
-      ws: 8.23.0
+      ws: 8.23.1
     optionalDependencies:
       audio-decode: 3.12.0
     transitivePeerDependencies:
@@ -17884,17 +17889,15 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  music-metadata@12.3.2(supports-color@10.2.2):
+  music-metadata@12.8.5(supports-color@10.2.2):
     dependencies:
-      '@borewit/text-codec': 0.2.2
+      '@borewit/text-codec': 0.2.3
       '@tokenizer/token': 0.3.0
       content-type: 3.1.1
       debug: 4.4.3(supports-color@10.2.2)
-      file-type: 22.3.0(supports-color@10.2.2)
       media-typer: 2.0.0
-      strtok3: 10.6.2
+      strtok3: 10.8.0
       token-types: 6.1.2
-      uint8array-extras: 1.6.0
       win-guid: 0.2.1
     transitivePeerDependencies:
       - supports-color
@@ -17916,7 +17919,7 @@ snapshots:
   node-edge-tts@1.2.12(supports-color@10.2.2):
     dependencies:
       https-proxy-agent: 7.0.6(supports-color@10.2.2)
-      ws: 8.23.0
+      ws: 8.23.1
       yargs: 17.7.3
     transitivePeerDependencies:
       - bufferutil
@@ -18034,14 +18037,14 @@ snapshots:
       - encoding
     optional: true
 
-  openai@7.65.0(@aws-sdk/credential-provider-node@3.972.92)(@smithy/hash-node@4.5.2)(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1(supports-color@10.2.2))(undici@8.13.1)(ws@8.23.0)(zod@4.6.7):
+  openai@7.65.0(@aws-sdk/credential-provider-node@3.972.92)(@smithy/hash-node@4.5.2)(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1(supports-color@10.2.2))(undici@8.13.1)(ws@8.23.1)(zod@4.6.7):
     optionalDependencies:
       '@aws-sdk/credential-provider-node': 3.972.92
       '@smithy/hash-node': 4.5.2
       '@smithy/signature-v4': 5.7.4
       google-auth-library: 10.9.1(supports-color@10.2.2)
       undici: 8.13.1
-      ws: 8.23.0
+      ws: 8.23.1
       zod: 4.6.7
 
   optionator@0.9.4:
@@ -18320,9 +18323,9 @@ snapshots:
 
   pngjs@7.0.0: {}
 
-  postcss-safe-parser@7.1.0(postcss@8.5.33):
+  postcss-safe-parser@7.1.0(postcss@8.5.34):
     dependencies:
-      postcss: 8.5.33
+      postcss: 8.5.34
 
   postcss-selector-parser@7.2.1:
     dependencies:
@@ -18330,7 +18333,7 @@ snapshots:
 
   postcss-value-parser@4.2.0: {}
 
-  postcss@8.5.33:
+  postcss@8.5.34:
     dependencies:
       nanoid: 3.3.20
       picocolors: 1.1.1
@@ -18921,11 +18924,11 @@ snapshots:
     dependencies:
       '@tokenizer/token': 0.3.0
 
-  strtok3@10.6.2:
+  strtok3@10.6.3:
     dependencies:
       '@tokenizer/token': 0.3.0
 
-  strtok3@10.6.3:
+  strtok3@10.8.0:
     dependencies:
       '@tokenizer/token': 0.3.0
 
@@ -18971,8 +18974,8 @@ snapshots:
       micromatch: 4.0.8
       normalize-path: 3.0.0
       picocolors: 1.1.1
-      postcss: 8.5.33
-      postcss-safe-parser: 7.1.0(postcss@8.5.33)
+      postcss: 8.5.34
+      postcss-safe-parser: 7.1.0(postcss@8.5.34)
       postcss-selector-parser: 7.2.1
       postcss-value-parser: 4.2.0
       string-width: 8.3.0
@@ -19304,7 +19307,7 @@ snapshots:
     dependencies:
       lightningcss: 1.33.0
       picomatch: 4.0.7
-      postcss: 8.5.33
+      postcss: 8.5.34
       rolldown: 1.2.14
       tinyglobby: 0.2.17(patch_hash=80f03d093d02b02b01bb368d96c6f8fc70b768c4c2a226f8bb1c1cd1a1cd63d7)
     optionalDependencies:
@@ -19442,7 +19445,7 @@ snapshots:
     dependencies:
       signal-exit: 4.1.0
 
-  ws@8.23.0: {}
+  ws@8.23.1: {}
 
   wsl-utils@1.0.1:
     dependencies:
@@ -19545,7 +19548,7 @@ snapshots:
       semver: 7.8.6
       spark-md5: 3.0.2
       tough-cookie: 6.0.2
-      ws: 8.23.0
+      ws: 8.23.1
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
