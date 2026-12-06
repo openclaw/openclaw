@@ -30,6 +30,7 @@ import {
   legacyAuditMoveCandidates,
   legacyAuditClaimPathForArchive,
   resolveAuditArchiveRelativePaths,
+  restoreOrPreserveLegacyAuditClaim,
   type AuditArchiveRelativePaths,
 } from "./state-migrations.audit-moves.js";
 import {
@@ -159,58 +160,6 @@ async function archiveLegacyAuditClaim(params: {
     }
   }
   return { moved, ...(moved ? { rawRelativePath: archivePaths.raw } : {}) };
-}
-
-async function restoreOrPreserveLegacyAuditClaim(params: {
-  source: LegacyAuditLogSource;
-  claimRelativePath: string;
-  sourceRelativePath: string;
-  archivePaths: AuditArchiveRelativePaths;
-  root: AuditMigrationRoot;
-  warnings: string[];
-}): Promise<boolean> {
-  try {
-    if (!(await params.root.exists(params.claimRelativePath))) {
-      return true;
-    }
-    if (!(await params.root.exists(params.sourceRelativePath))) {
-      await moveLegacyMigrationFileNoReplace(
-        params.root,
-        params.claimRelativePath,
-        params.sourceRelativePath,
-      );
-      return await secureAuditArchiveFile({
-        root: params.root,
-        relativePath: params.sourceRelativePath,
-        label: params.source.label,
-        warnings: params.warnings,
-      });
-    }
-    await moveLegacyMigrationFileNoReplace(
-      params.root,
-      params.claimRelativePath,
-      params.archivePaths.raw,
-    );
-    await secureAuditArchiveFile({
-      root: params.root,
-      relativePath: params.archivePaths.raw,
-      label: `preserved ${params.source.label}`,
-      warnings: params.warnings,
-    });
-    params.warnings.push(
-      `Preserved claimed ${params.source.label} at ${path.join(path.dirname(params.source.logicalSourcePath), path.basename(params.archivePaths.raw))} because an old writer recreated ${params.source.logicalSourcePath}`,
-    );
-    return false;
-  } catch (error) {
-    if (error instanceof LegacyMigrationMoveUnavailableError) {
-      params.warnings.push(formatLegacyAuditMoveWarning(error, params.root.rootDir));
-      return true;
-    }
-    params.warnings.push(
-      `Failed restoring claimed ${params.source.label} ${params.source.logicalSourcePath}: ${String(error)}`,
-    );
-    return false;
-  }
 }
 
 async function migrateLegacyAuditLogSource(params: {
@@ -429,6 +378,19 @@ async function migrateLegacyAuditLogSource(params: {
           : `Refused ${params.source.label} recovery because its sanitized companion is missing and the raw archive contains unimported records; left ${params.source.sourcePath} in place. Restore ${params.source.sanitizedArchivePath} from a verified backup, then rerun openclaw doctor --fix against the same state directory.`,
       );
       return result(alreadyImported ? "skipped" : "refused");
+    }
+    if (
+      previousCheckpoint?.phase === "raw" &&
+      sanitizedRelativePath &&
+      prepared.records.length === 0
+    ) {
+      await using companion = await root.open(sanitizedRelativePath);
+      if (companion.stat.size < previousCheckpoint.sanitizedSize) {
+        warnings.push(
+          `Skipped ${params.source.label} recovery because its sanitized companion is truncated and no records remain to import. ${AUDIT_SKIP_RECOVERY_GUIDANCE}`,
+        );
+        return result("skipped");
+      }
     }
     // SQLite may commit before the sanitized merge/checkpoint. Keep raw-derived
     // candidates intact so retry can still prove and materialize the artifact tail.

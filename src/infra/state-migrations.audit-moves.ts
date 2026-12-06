@@ -4,7 +4,64 @@ import { quoteCliArg, quotePowerShellArg } from "../cli/quote-cli-arg.js";
 import { escapeRegExp } from "../shared/regexp.js";
 import type { Root } from "./fs-safe.js";
 import type { LegacyAuditLogSource } from "./state-migrations.audit-logs.types.js";
-import type { LegacyMigrationMoveUnavailableError } from "./state-migrations.no-replace-move.js";
+import type { AuditMigrationRoot } from "./state-migrations.audit-recovery.js";
+import { secureAuditArchiveFile } from "./state-migrations.audit-sanitized.js";
+import {
+  LegacyMigrationMoveUnavailableError,
+  moveLegacyMigrationFileNoReplace,
+} from "./state-migrations.no-replace-move.js";
+
+export async function restoreOrPreserveLegacyAuditClaim(params: {
+  source: LegacyAuditLogSource;
+  claimRelativePath: string;
+  sourceRelativePath: string;
+  archivePaths: AuditArchiveRelativePaths;
+  root: AuditMigrationRoot;
+  warnings: string[];
+}): Promise<boolean> {
+  try {
+    if (!(await params.root.exists(params.claimRelativePath))) {
+      return true;
+    }
+    if (!(await params.root.exists(params.sourceRelativePath))) {
+      await moveLegacyMigrationFileNoReplace(
+        params.root,
+        params.claimRelativePath,
+        params.sourceRelativePath,
+      );
+      return await secureAuditArchiveFile({
+        root: params.root,
+        relativePath: params.sourceRelativePath,
+        label: params.source.label,
+        warnings: params.warnings,
+      });
+    }
+    await moveLegacyMigrationFileNoReplace(
+      params.root,
+      params.claimRelativePath,
+      params.archivePaths.raw,
+    );
+    await secureAuditArchiveFile({
+      root: params.root,
+      relativePath: params.archivePaths.raw,
+      label: `preserved ${params.source.label}`,
+      warnings: params.warnings,
+    });
+    params.warnings.push(
+      `Preserved claimed ${params.source.label} at ${path.join(path.dirname(params.source.logicalSourcePath), path.basename(params.archivePaths.raw))} because an old writer recreated ${params.source.logicalSourcePath}`,
+    );
+    return false;
+  } catch (error) {
+    if (error instanceof LegacyMigrationMoveUnavailableError) {
+      params.warnings.push(formatLegacyAuditMoveWarning(error, params.root.rootDir));
+      return true;
+    }
+    params.warnings.push(
+      `Failed restoring claimed ${params.source.label} ${params.source.logicalSourcePath}: ${String(error)}`,
+    );
+    return false;
+  }
+}
 
 /** Destination-first names reserved by the audit migration, in recovery order. */
 export async function legacyAuditMoveCandidates(
