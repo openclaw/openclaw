@@ -263,16 +263,20 @@ it("answers after compaction without repeating it next turn", async () => {
         "message",
       ]);
       expect(added.at(-1)).toMatchObject({ role: "user" });
-      // The retry after compaction resends the keyed turn once, with no hidden prompt.
-      // The first one is rate limited; the second retry after the same compaction
-      // sends the identical request.
+      // The retry after compaction continues the split turn: its completed tool calls stay
+      // last, so the request is not resent after them as a new task. The first retry is rate
+      // limited; the second retry after the same compaction extends its request.
       const [limited, retry] = [requests[summaryIndex + 1]!, requests[summaryIndex + 2]!];
-      expect(JSON.stringify(retry.input)).toBe(JSON.stringify(limited.input));
-      const userTurns = (retry.input as Array<Record<string, unknown>>).filter((item) =>
-        JSON.stringify(item.content ?? "").includes('] First question after the long history."'),
+      const limitedPrefix = JSON.stringify(limited.input).slice(0, -1);
+      expect(JSON.stringify(retry.input).slice(0, limitedPrefix.length)).toBe(limitedPrefix);
+      const retryItems = retry.input as Array<Record<string, unknown>>;
+      const lastToolOutput = retryItems.findLastIndex(
+        (item) => item.type === "function_call_output",
       );
-      expect(userTurns).toHaveLength(1);
-      expect(retry.body).not.toContain("Continue the current task from the existing transcript");
+      expect(lastToolOutput).toBeGreaterThan(-1);
+      expect(JSON.stringify(retryItems.slice(lastToolOutput + 1))).not.toContain(
+        "First question after the long history.",
+      );
       expect(turnOneResult).toMatchObject({
         text: "ANSWER-1",
       });
@@ -288,7 +292,7 @@ it("answers after compaction without repeating it next turn", async () => {
       const summariesAfterFirstTurn = summaryRequests;
       const turnTwoStart = requests.length;
       expect(await turn("Second question.", "turn-2")).toMatchObject({ text: "ANSWER-2" });
-      // The next turn extends turn one's last request: the question stays in its history.
+      // The next turn extends turn one's last request: the summary keeps the question.
       const turnOneLast = requests[turnTwoStart - 1]!;
       const next = requests[turnTwoStart]!;
       expect(
@@ -296,7 +300,7 @@ it("answers after compaction without repeating it next turn", async () => {
       ).toBe(true);
       expect(
         (next.input as Array<Record<string, unknown>>).filter((item) =>
-          JSON.stringify(item.content ?? "").includes('] First question after the long history."'),
+          JSON.stringify(item.content ?? "").includes("First question after the long history."),
         ),
       ).toHaveLength(1);
       expect(summaryRequests).toBe(summariesAfterFirstTurn);
