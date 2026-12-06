@@ -138,9 +138,11 @@ export type { FastModeAutoProgressState } from "../shared/fast-mode.js";
 export type {
   AgentHarness,
   AgentHarnessV2,
+  AgentHarnessV3,
   AgentHarnessAuthBindingFingerprintParams,
   AgentHarnessAttemptParams,
   AgentHarnessAttemptParamsV2,
+  AgentHarnessAttemptParamsV3,
   AgentHarnessAttemptResult,
   AgentHarnessCompactParams,
   AgentHarnessCompactResult,
@@ -220,6 +222,15 @@ export type EmbeddedRunAttemptParams = EmbeddedRunAttemptParamsBase & {
 export type EmbeddedRunAttemptParamsV2 = EmbeddedRunAttemptParamsBase & {
   hostCapabilities: import("../agents/harness/host-capability-types.js").AgentHarnessHostCapabilities;
 };
+/** V3 preserves native default ownership without changing required V1/V2 levels. */
+export type EmbeddedRunAttemptParamsV3 =
+  | EmbeddedRunAttemptParamsV2
+  | (Omit<EmbeddedRunAttemptParamsV2, "thinkLevel" | "expectedSessionRuntimeOwnership"> & {
+      expectedSessionRuntimeOwnership: NonNullable<
+        EmbeddedRunAttemptParamsV2["expectedSessionRuntimeOwnership"]
+      > & { model: "native"; auth: "native" };
+      thinkLevel?: EmbeddedRunAttemptParamsV2["thinkLevel"];
+    });
 export type { EmbeddedRunAttemptResult };
 export type {
   ContextEngine as HarnessContextEngine,

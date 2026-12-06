@@ -2146,6 +2146,7 @@ src/shared/regexp.ts
 src/shared/rosetta-translation.ts
 src/shared/run-failure-notice.ts
 src/shared/sandbox-workspace-paths.ts
+src/shared/search-case.ts
 src/shared/settle-within.ts
 src/shared/store-writer-acquisitions.ts
 src/shared/store-writer-queue.ts
@@ -2702,6 +2703,7 @@ packages/ai/src/providers/transform-messages.ts
 packages/ai/src/replay-turn-classification.ts
 packages/ai/src/session-resources.ts
 packages/ai/src/stream.ts
+packages/ai/src/tool-arguments-replay.ts
 packages/ai/src/transcript-transform.ts
 packages/ai/src/transports/json-unsafe-integers.ts
 packages/ai/src/transports/model-request-body.ts

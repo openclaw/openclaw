@@ -47,6 +47,10 @@ import { createSubagentRunManager } from "./subagent-registry-run-manager.js";
 import { clearSubagentRunsReadCacheForTest } from "./subagent-registry-state.js";
 import { reconcileProvisionalSubagentKill } from "./subagent-registry-sweep-kill.js";
 import {
+  hasRestartResumeCustody,
+  settleRestartInterruptedSubagentRun,
+} from "./subagent-registry-sweep-settle.js";
+import {
   createSubagentRegistrySweeper,
   retireSupersededSubagentRun as retireSupersededSubagentRunForSweep,
 } from "./subagent-registry-sweeper.js";
@@ -57,8 +61,16 @@ import {
 } from "./subagent-requester-settle-identity.js";
 import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
 import { isClaimedByLiveRequesterTurn } from "./subagent-requester-turn-liveness.js";
-import { getSubagentRunRuntimeKey, isSameSubagentRunOwner } from "./subagent-run-generation.js";
-import { isSubagentRunLive, isSubagentRunQueued } from "./subagent-run-liveness.js";
+import {
+  getSubagentRunRuntimeKey,
+  isSameSubagentRunOwner,
+  latestSubagentRun,
+} from "./subagent-run-generation.js";
+import {
+  hasSubagentRunEnded,
+  isSubagentRunLive,
+  isSubagentRunQueued,
+} from "./subagent-run-liveness.js";
 import { resolveSubagentWaitTimeoutMs } from "./subagent-run-timeout.js";
 import {
   resolveSubagentSessionCompletion,
@@ -550,7 +562,10 @@ export {
   resolveRootSubagentRequester,
 } from "./subagent-registry-read.js";
 
-/** Shutdown interrupts execution; the completion owner still owes the requester its outcome. */
+/**
+ * Shutdown interrupts execution; the completion owner still owes the requester its outcome.
+ * A child marked for restart resume stays open for its resumed run.
+ */
 export async function terminateLiveSubagentsForShutdown(
   resolveGatewayContext: GatewayContextResolver,
 ): Promise<void> {
@@ -562,17 +577,68 @@ export async function terminateLiveSubagentsForShutdown(
       getGatewayContextResolver(entry)?.() === gateway,
   );
   await Promise.all(
-    entries.map((entry) =>
+    entries.map(async (entry) => {
+      if (isSubagentRunLive(entry) && (await hasRestartResumeCustody(entry))) {
+        return;
+      }
       // Shutdown joins this terminal write after new-root admission has closed.
-      completeSubagentRunAttempt(subagentLifecycleController, {
+      await completeSubagentRunAttempt(subagentLifecycleController, {
         runId: entry.runId,
         reason: SUBAGENT_ENDED_REASON_ERROR,
         outcome: { status: "error", error: "Gateway stopped" },
         triggerCleanup: false,
         suppressSessionEffects: true,
-      }),
-    ),
+      });
+    }),
   );
+}
+
+function findRestartRetainedSubagentRun(childSessionKey: string) {
+  const entry = latestSubagentRun(getSubagentRunsForChildSession(childSessionKey));
+  return entry &&
+    entry.execution.status === "running" &&
+    !hasSubagentRunEnded(entry) &&
+    !isSubagentRunLive(entry)
+    ? entry
+    : undefined;
+}
+
+/** The restart resume run of a child kept open at shutdown takes over its row and owed completion. */
+export async function adoptRestartRetainedSubagentRun(params: {
+  childSessionKey: string;
+  runId: string;
+  sessionEntry?: SubagentRunRecord["childSessionIdentity"];
+  gatewayContextResolver?: GatewayContextResolver;
+  assertCurrent?: () => void;
+}): Promise<boolean> {
+  const retained = findRestartRetainedSubagentRun(params.childSessionKey);
+  if (!retained) {
+    return false;
+  }
+  return subagentRunManager.replaceSubagentRunAfterSteer({
+    previousRunId: retained.runId,
+    nextRunId: params.runId,
+    expected: retained,
+    refreshCompletionAuthority: true,
+    // The resumed run continues the same task; a yielded requester still waits on its result.
+    preserveRequesterSettleWake: true,
+    sessionEntry: params.sessionEntry,
+    gatewayContextResolver: params.gatewayContextResolver,
+    assertCurrent: params.assertCurrent,
+  });
+}
+
+/** A refused or failed restart resume settles the child's row once, as interrupted. */
+export async function settleRestartRetainedSubagentRun(childSessionKey: string): Promise<void> {
+  const entry = findRestartRetainedSubagentRun(childSessionKey);
+  if (entry) {
+    await settleRestartInterruptedSubagentRun({
+      runId: entry.runId,
+      entry,
+      complete: completeSubagentRunWithRecovery,
+      processStartedAt: Number.POSITIVE_INFINITY,
+    });
+  }
 }
 
 export async function activateSubagentRegistry(

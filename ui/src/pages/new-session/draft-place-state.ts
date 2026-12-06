@@ -34,7 +34,6 @@ import {
   selectDraftCloudProfile,
   selectDraftWorktree,
 } from "./draft-target-actions.ts";
-import { DraftTerminalHostState } from "./draft-terminal-host-state.ts";
 import { DraftRestoredFolderValidation } from "./folder-validation.ts";
 import { newSessionSearch } from "./location.ts";
 import { NewSessionModelControl } from "./model-control.ts";
@@ -49,33 +48,44 @@ import type { DraftRemoteProject } from "./project-chip.ts";
 registerNewSessionSetupEnglish();
 
 export class DraftPlaceState {
-  private readonly terminalHost = new DraftTerminalHostState();
+  private terminalHostIdValue = "gateway:local";
+  private terminalHostInitialized = false;
 
   get terminalHostId(): string {
-    return this.terminalHost.hostId;
+    return this.terminalHostIdValue;
   }
 
   get terminalOnNode(): boolean {
-    return this.terminalHost.onNode;
+    return this.terminalHostIdValue.startsWith("node:");
   }
 
   selectTerminalHost(hostId: string) {
-    this.terminalHost.select(hostId, this.read().submitting, () => {
-      this.folderValidation.cancel();
-      this.browser.clearProjectSelection();
-      this.repositoryState.reset();
-      this.folderValue = this.terminalOnNode ? "" : this.workspacePath();
-      this.selection.folderSelectedByUser = true;
-      if (!this.terminalOnNode) {
-        this.repositoryState.load();
-      }
-      this.callbacks.changed();
-    });
+    if (this.read().submitting) {
+      return;
+    }
+    this.terminalHostInitialized = true;
+    if (hostId === this.terminalHostIdValue) {
+      return;
+    }
+    this.terminalHostIdValue = hostId;
+    this.folderValidation.cancel();
+    this.browser.clearProjectSelection();
+    this.repositoryState.reset();
+    this.folderValue = this.terminalOnNode ? "" : this.workspacePath();
+    this.selection.folderSelectedByUser = true;
+    if (!this.terminalOnNode) {
+      this.repositoryState.load();
+    }
+    this.callbacks.changed();
   }
 
   synchronizeTerminalHosts() {
-    this.terminalHost.synchronize(this.read().data?.terminalHosts, (hostId) =>
-      this.selectTerminalHost(hostId),
+    const hosts = this.read().data?.terminalHosts;
+    if (this.terminalHostInitialized || !hosts?.length) {
+      return;
+    }
+    this.selectTerminalHost(
+      hosts.find((host) => host.hostId === this.terminalHostIdValue)?.hostId ?? hosts[0]!.hostId,
     );
   }
   readonly suggestedCloudProfile: DraftSuggestedCloudProfile;
@@ -483,7 +493,8 @@ export class DraftPlaceState {
 
   resetDraft() {
     this.routeModelIntentActive = true;
-    this.terminalHost.reset();
+    this.terminalHostIdValue = "gateway:local";
+    this.terminalHostInitialized = false;
     this.agentSelectedByUser = false;
     this.folderValue = "";
     this.browser.clearProjectSelection();

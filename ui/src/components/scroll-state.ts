@@ -1,5 +1,5 @@
 /** Horizontal strips: stops short of the region's scroll-padding, which keeps edge fades clear. */
-export function revealInlineInScrollRegion(region: HTMLElement, option: HTMLElement): void {
+export function revealInlineInScrollRegion(region: Element, option: Element | Range): void {
   const bounds = region.getBoundingClientRect();
   const item = option.getBoundingClientRect();
   const style = getComputedStyle(region);

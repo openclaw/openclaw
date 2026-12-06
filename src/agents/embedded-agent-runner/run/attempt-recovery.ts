@@ -257,7 +257,11 @@ export async function recoverEmbeddedRunAttempt(input: {
       updates?.lastRetryFailoverReason === undefined
         ? input.lastRetryFailoverReason
         : updates.lastRetryFailoverReason,
-    thinkLevel: updates?.thinkLevel ?? runtime.thinkLevel,
+    // Native V3 owns both explicit intent and omission across all retry paths.
+    thinkLevel:
+      runtime.thinking.kind === "native"
+        ? runtime.thinkLevel
+        : (updates?.thinkLevel ?? runtime.thinkLevel),
   });
   const buildAttemptErrorMeta = () =>
     buildErrorAgentMeta({
@@ -395,9 +399,8 @@ export async function recoverEmbeddedRunAttempt(input: {
       provider: preparedRuntime.provider,
       model: preparedRuntime.modelId,
       authProfileId: runtime.lastProfileId,
-      authProfileIdSource: params.authProfileBinding
-        ? (params.authProfileIdSource ?? "auto")
-        : runtime.lastProfileId && runtime.lastProfileId === preparedRuntime.lockedProfileId
+      authProfileIdSource:
+        runtime.lastProfileId && runtime.lastProfileId === preparedRuntime.lockedProfileId
           ? "user"
           : "auto",
     },
