@@ -6,6 +6,7 @@ import JSZip from "jszip";
 import { describe, expect, it } from "vitest";
 import { canonicalizeJsonValue } from "../../scripts/lib/canonical-json.mjs";
 import { semanticQualificationInputs } from "../../scripts/release-qualification-admission.mjs";
+import { fullReleaseCandidateBindingFixture } from "../helpers/full-release-candidate.js";
 import {
   createDispatchFixture,
   ghApiEndpoint,
@@ -29,7 +30,84 @@ function dispatches(fixture: ReturnType<typeof createDispatchFixture>) {
 }
 
 describe("candidate-owned full release dispatch entry point", () => {
-  it("warns in the dispatch preview when ordinary reuse does not enable pinned recovery", () => {
+  it("pins the newest matching sealed publication artifacts in the admitted request", () => {
+    const publicationSelection = publicationSelectionFixture();
+    const priorQ = "b".repeat(40);
+    const f = createDispatchFixture({
+      candidateOwned: true,
+      publicationParents: (targetSha) =>
+        [59, 58, 57, 56, 55, 54, 53, 52, 51].map((id) => ({
+          id,
+          run_attempt: 3,
+          head_sha: priorQ,
+          plan: {
+            parentRunId: String(id),
+            parentRunAttempt: 1,
+            gates: [
+              { name: "Prepare release npm artifacts", result: "success" },
+              { name: "Qualify release npm artifacts", result: "success" },
+              { name: "Prepare exact plugin npm artifacts", result: "success" },
+              {
+                name: "Prepare release Docker artifacts",
+                result: id === 57 ? "failure" : "success",
+              },
+            ],
+            sourceAdmission: {
+              runId: String(id),
+              candidateSha: id === 54 ? "c".repeat(40) : targetSha,
+              repository: "openclaw/openclaw",
+              targetContextRef: "release/2026.8.1",
+              validationPurpose: "publish",
+              qualificationAdmission: {},
+              ...(id === 56
+                ? {
+                    coverage: {
+                      publication_artifact_source_json: JSON.stringify({
+                        runId: "52",
+                        runAttempt: 1,
+                      }),
+                    },
+                  }
+                : {}),
+              publicationSelection:
+                id === 53 ? { ...publicationSelection, plugins: ["other"] } : publicationSelection,
+            },
+            candidate:
+              id === 55
+                ? null
+                : fullReleaseCandidateBindingFixture({
+                    targetSha,
+                    toolingSha: priorQ,
+                    releaseProfile: id === 59 ? "full" : "stable",
+                    upgradeSurvivorBaseline: frozenBaselines.upgradeBaseline,
+                    upgradeSurvivorBaselines: (id === 58
+                      ? [frozenBaselines.upgradeBaseline]
+                      : frozenBaselines.upgradeSurvivorBaselines
+                    ).join(" "),
+                  }),
+          },
+        })),
+    });
+    const result = f.run([
+      "-f",
+      "validation_purpose=publish",
+      "-f",
+      "publication_selection_json=" + JSON.stringify(publicationSelection),
+      "-f",
+      "qualification_baselines_json=" + JSON.stringify(frozenBaselines),
+    ]);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout, result.stderr).toContain("actions/runs/52 (attempt 3)");
+    expect(result.stderr).not.toContain("Pinned recovery unavailable");
+    expect(dispatches(f)).toEqual([P, Q]);
+    const envelope = JSON.parse(f.record().admission.request.inputs.trusted_workflow_json);
+    expect(JSON.parse(envelope.laneInputs.publication_artifact_source_json)).toEqual({
+      runId: "52",
+      runAttempt: 3,
+    });
+  });
+
+  it.each([false, true])("warns without a pinned source (opt-out: %s)", (optOut) => {
     const f = createDispatchFixture({ candidateOwned: true });
     const result = f.run([
       "--dry-run",
@@ -41,6 +119,7 @@ describe("candidate-owned full release dispatch entry point", () => {
       "reuse_evidence=true",
       "-f",
       "rerun_group=all",
+      ...(optOut ? ["-f", "publication_artifact_source_json="] : []),
     ]);
     expect(result.status, result.stderr).toBe(0);
     expect(result.stderr).toContain(
@@ -48,7 +127,52 @@ describe("candidate-owned full release dispatch entry point", () => {
     );
     expect(result.stderr).toContain("reuse_evidence alone");
     expect(dispatches(f)).toEqual([]);
+    expect(
+      f.calls().some((args) => ghApiEndpoint(args) === Q.replace("/dispatches", "/runs")),
+    ).toBe(!optOut);
   });
+
+  it.each([false, true])(
+    "protects frozen Q without the artifact lane key (explicit: %s)",
+    (explicit) => {
+      const laneInputsPath = "scripts/lib/full-release-publication-inputs.mjs";
+      const f = createDispatchFixture({
+        candidateOwned: true,
+        targetSource: {
+          [laneInputsPath]: readFileSync(laneInputsPath, "utf8").replace(
+            '      "publication_artifact_source_json",\n',
+            "",
+          ),
+        },
+      });
+      const result = f.run([
+        "-f",
+        "validation_purpose=publish",
+        "-f",
+        "publication_selection_json=" + JSON.stringify(publicationSelectionFixture()),
+        ...(explicit
+          ? ["--dry-run", "-f", 'publication_artifact_source_json={"runId":"51","runAttempt":1}']
+          : []),
+      ]);
+      const unsupported =
+        "Tooling SHA " + f.targetSha + " does not support publication_artifact_source_json";
+      if (explicit) {
+        expectDispatchFailure(result, unsupported);
+        expect(dispatches(f)).toEqual([]);
+        expect(f.refs()).toEqual([]);
+      } else {
+        expect(result.status, result.stderr).toBe(0);
+        expect(result.stderr).toContain(unsupported);
+        expect(dispatches(f)).toEqual([P, Q]);
+        const envelope = JSON.parse(f.readPayload().body.inputs.trusted_workflow_json!);
+        expect(envelope.laneInputs).not.toHaveProperty("publication_artifact_source_json");
+        expect(f.readPayload().body.inputs.reuse_evidence).toBe("true");
+      }
+      expect(
+        f.calls().some((args) => ghApiEndpoint(args) === Q.replace("/dispatches", "/runs")),
+      ).toBe(false);
+    },
+  );
 
   it("rejects an invalid frozen mock before dispatch unless the local preflight is skipped", () => {
     const f = createDispatchFixture({
@@ -94,6 +218,9 @@ describe("candidate-owned full release dispatch entry point", () => {
     ]);
     expect(result.status, result.stderr).toBe(0);
     expect(dispatches(f)).toEqual([P, Q]);
+    expect(
+      f.calls().some((args) => ghApiEndpoint(args) === Q.replace("/dispatches", "/runs")),
+    ).toBe(false);
     const repairedP = runGit(f.origin, ["rev-parse", "refs/heads/main"]);
     expect(result.stderr).not.toContain("Pinned recovery unavailable");
     expect(repairedP).not.toBe(f.workflowSha);
