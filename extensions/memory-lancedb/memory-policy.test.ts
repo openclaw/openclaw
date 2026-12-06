@@ -11,6 +11,9 @@ test("auto-capture requires a preference statement rather than a question or a n
   expect(shouldCapture("My rounding preference is half to even.")).toBe(true);
   expect(shouldCapture("I have a preference for rounding half to even.")).toBe(true);
   expect(shouldCapture("I prefer rounding half to even. Can you remember that?")).toBe(true);
+  expect(shouldCapture("My preference for rounding is half to even.")).toBe(true);
+  expect(shouldCapture("I prefer rounding half to even; can you remember that?")).toBe(true);
+  expect(shouldCapture("Remember my email is alex@example.com. Do I prefer dark mode?")).toBe(true);
 });
 
 test("recall escapes markup while preserving whitespace and inert legacy media text", () => {

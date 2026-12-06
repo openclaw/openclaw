@@ -150,7 +150,7 @@ const MEMORY_TRIGGERS = [
   /[\w.-]+@[\w.-]+\.\w+/,
   /můj\s+\w+\s+je|je\s+můj/i,
   /my\s+\w+\s+is|is\s+my/i,
-  /\bmy\s+(?:[\w-]+\s+)*preferences?\s+(?:is|are|would be)\b/i,
+  /\bmy\s+(?:[\w-]+\s+){0,8}preferences?\s+(?:[\w-]+\s+){0,8}(?:is|are|would be)\b/i,
   /\bi\s+have\s+a\s+(?:[\w-]+\s+)?preference\s+for\b/i,
   /i (like|hate|love|want|need)/i,
   /always|never|important/i,
@@ -276,23 +276,16 @@ export function shouldCapture(
   if (looksLikePromptInjection(text)) {
     return false;
   }
-  if (text.length < 10 && !CJK_TEXT.test(text)) {
-    return false;
-  }
   const hasTrigger = (candidate: string) =>
-    MEMORY_TRIGGERS.some((r) => r.test(candidate)) ||
-    matchesCustomTrigger(candidate, options?.customTriggers);
+    (candidate.length >= 10 || CJK_TEXT.test(candidate)) &&
+    (MEMORY_TRIGGERS.some((r) => r.test(candidate)) ||
+      matchesCustomTrigger(candidate, options?.customTriggers));
   if (!/[?？]$/.test(text) || detectCategory(text) !== "preference") {
     return hasTrigger(text);
   }
   return text
-    .split(/(?<=[.!?])\s+|(?<=[。！？])\s*/u)
-    .some(
-      (sentence) =>
-        /[.!。！]$/.test(sentence) &&
-        detectCategory(sentence) === "preference" &&
-        hasTrigger(sentence),
-    );
+    .split(/(?<=[.!?;])\s+|(?<=[。！？；])\s*/u)
+    .some((clause) => /[.!;。！；]$/.test(clause) && hasTrigger(clause));
 }
 
 export function detectCategory(text: string): MemoryCategory {
