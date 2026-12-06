@@ -12,10 +12,3 @@
 .chat-group--inter-session .chat-reply-attribution {
   max-width: 100%;
 }
-
-/* Like a participant footer, the time appears on hover, focus or tap. */
-.chat-inter-session-message > .chat-session-activity__meta .chat-group-timestamp {
-  opacity: var(--chat-footer-disclosure-opacity, 0);
-  pointer-events: var(--chat-footer-disclosure-pointer-events, none);
-  transition: opacity 120ms ease-out;
-}
