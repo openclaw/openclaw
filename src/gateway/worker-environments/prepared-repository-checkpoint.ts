@@ -9,13 +9,13 @@ import { removeNodeWorkspaceUpload } from "./node-workspace-upload-reader.js";
 import { publicationRef } from "./session-repository-checkpoint-refs.js";
 import { stageRepositoryCheckpointArtifacts } from "./session-repository-checkpoints.js";
 import type { PreparedRepositoryWorkspace } from "./tunnel-contract.js";
-import { loadStagedWorkspaceManifest } from "./workspace-manifest-worker.js";
 import {
   publishImmutableWorkspaceResultRefs,
   requireWorkspaceResultGit,
   workspaceResultCheckpointInitArgs,
   readWorkspaceResultRefObjects,
 } from "./workspace-result-git.js";
+import { readStagedWorkerWorkspaceResult } from "./workspace-result-staging.js";
 
 export function preparedRepositoryArtifactPath(environmentId: string) {
   return path.join(
@@ -131,7 +131,7 @@ export async function adoptPreparedRepositoryCheckpoint(params: {
   // Older, refreshed, or incomplete reserves keep the ordinary capture path.
   let objects: Map<string, string>;
   try {
-    const manifest = await loadStagedWorkspaceManifest(root, checkpointRef);
+    const manifest = await readStagedWorkerWorkspaceResult(root, checkpointRef);
     objects = await readWorkspaceResultRefObjects(root, refs);
     if (
       manifest.base.baseCommit !== prepared.baseCommit ||
