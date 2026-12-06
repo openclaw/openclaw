@@ -7,6 +7,7 @@ import { uniqueStrings } from "@openclaw/normalization-core/string-normalization
 import { getChannelPlugin } from "../channels/plugins/registry.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { GroupToolPolicyConfig } from "../config/types.tools.js";
+import { manifestToolPolicyNames } from "../plugins/manifest-tool-operations.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import type { RuntimePluginToolGrant } from "../plugins/runtime/tool-grant.js";
 import type { InputProvenance } from "../sessions/input-provenance.js";
@@ -50,9 +51,11 @@ function resolveManifestToolProfileNames(
   }
   return uniqueStrings(
     (snapshot?.plugins ?? []).flatMap((plugin) =>
-      (plugin.contracts?.tools ?? []).filter((toolName) =>
-        plugin.toolMetadata?.[toolName]?.profiles?.some((candidate) => candidate === profile),
-      ),
+      (plugin.contracts?.tools ?? [])
+        .filter((toolName) =>
+          plugin.toolMetadata?.[toolName]?.profiles?.some((candidate) => candidate === profile),
+        )
+        .flatMap((name) => manifestToolPolicyNames(plugin, name)),
     ),
   );
 }
