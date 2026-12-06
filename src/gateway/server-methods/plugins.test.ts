@@ -26,7 +26,8 @@ const { managementMocks, searchMock, catalogMocks, readers } = vi.hoisted(() => 
   readers: { installed: vi.fn(), catalog: vi.fn() },
 }));
 
-vi.mock("../../plugins/management-service.js", () => ({
+vi.mock("../../plugins/management-service.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../plugins/management-service.js")>()),
   inspectManagedPlugin: (...args: unknown[]) => managementMocks.inspect(...args),
   listManagedPlugins: (...args: unknown[]) => managementMocks.list(...args),
   resolveManagedPluginMetadata: (...args: unknown[]) => managementMocks.metadata(...args),
