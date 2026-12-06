@@ -1594,6 +1594,10 @@ if (values["cron-operator-turn"]) {
 if (stressWorktree) {
   cfg.agents.entries.main.workspace = stressWorktree;
 }
+if (scenario !== "plugins.reload") {
+  cfg.plugins ??= {};
+  cfg.plugins.entries ??= {};
+}
 if (values["active-work-diagnostics"]) {
   if (scenario !== "transcript-broadcast") {
     throw new Error("--active-work-diagnostics requires --scenario transcript-broadcast");

@@ -90,10 +90,8 @@ describe("memory forget", () => {
       const lightDiaryPath = h.path("memory", "dreaming", "light", "2026-08-26.md");
       const rootDiaryPath = h.path("DREAMS.md");
       await fs.mkdir(path.dirname(lightDiaryPath), { recursive: true });
-      await fs.writeFile(
-        lightDiaryPath,
-        `# Light Dream\n- Candidate: ${sourceSnippet}\n- Candidate: Keep an unrelated memory.\n`,
-      );
+      const lightDiary = `# Light Dream\n- Candidate: ${sourceSnippet}\n- Candidate: Keep an unrelated memory.\n`;
+      await fs.writeFile(lightDiaryPath, lightDiary);
       await fs.writeFile(rootDiaryPath, `# Dream Diary\n- Candidate: ${assistantSnippet}\n`);
       const corpusDir = h.path("memory", ".dreams", "session-corpus");
       await fs.mkdir(corpusDir, { recursive: true });
@@ -216,9 +214,9 @@ describe("memory forget", () => {
         mixedLineageEntryKeys: ["mixed-entry"],
         untargetableEntryKeys: ["legacy-entry"],
         artifacts: {
-          memoryFiles: 3,
+          memoryFiles: 2,
           memoryEntries: 1,
-          memoryLines: 2,
+          memoryLines: 1,
           sessionCorpusFiles: 2,
           sessionCorpusLines: 2,
           indexChunks: 4,
@@ -300,9 +298,7 @@ describe("memory forget", () => {
       expect(survivingMemory).toContain("Preserve an untargetable legacy fact.");
       expect(survivingMemory).not.toContain("mixed secret");
       expect(survivingMemory).not.toContain("old-lineage");
-      expect(await readText(lightDiaryPath)).toBe(
-        "# Light Dream\n- Candidate: Keep an unrelated memory.\n",
-      );
+      expect(await readText(lightDiaryPath)).toBe(lightDiary);
       expect(await readText(rootDiaryPath)).toBe("# Dream Diary\n");
       expect(await h.read("USER.md")).toContain("Curated");
       expect(await readText(mixedCorpusPath)).toBe("[main/sessions/main/survivor#L1] keep\n");

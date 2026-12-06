@@ -35,7 +35,11 @@ describe("memory CLI owner admission", () => {
       "memory.sessionBackfill.apply.owner",
       true,
     ],
-    [["session-backfill", "--rem"], "memory.sessionBackfill.preview.owner", true],
+    [
+      ["session-backfill", "--archive-files", "archive.jsonl"],
+      "memory.sessionBackfill.preview.owner",
+      true,
+    ],
   ] as const)("admits %j through %s before domain execution", async (args, method, offline) => {
     const refused = new Error("fixture owner refused");
     fixture.admit.mockRejectedValueOnce(refused);

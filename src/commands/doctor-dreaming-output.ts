@@ -54,10 +54,10 @@ function hasExclusiveContent(relative: string, content: string): boolean {
         (line, index) =>
           [
             /^- Candidate: .+$/,
-            /^  - confidence: \d\.\d{2}$/,
-            /^  - evidence: .+:\d+-\d+$/,
-            /^  - recalls: \d+$/,
-            /^  - status: staged$/,
+            /^ {2}- confidence: \d\.\d{2}$/,
+            /^ {2}- evidence: .+:\d+-\d+$/,
+            /^ {2}- recalls: \d+$/,
+            /^ {2}- status: staged$/,
           ][index % 5]?.test(line) === true,
       )
     );
@@ -74,7 +74,7 @@ function hasExclusiveContent(relative: string, content: string): boolean {
       body
         .slice(0, truths - 1)
         .every((line) =>
-          /^(?:- No strong patterns surfaced\.|- Theme: .+ kept surfacing across \d+ memories\.|  - (?:confidence: \d\.\d{2}|evidence: .+|note: reflection))$/.test(
+          /^(?:- No strong patterns surfaced\.|- Theme: .+ kept surfacing across \d+ memories\.| {2}- (?:confidence: \d\.\d{2}|evidence: .+|note: reflection))$/.test(
             line,
           ),
         ) &&

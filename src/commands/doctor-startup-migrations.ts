@@ -31,7 +31,7 @@ export async function planRequiredDreamingStartupMigration(
           pending: "work",
           requiredBeforeServing: true,
           databasePaths: [plan.databasePath],
-          apply: plan.apply,
+          apply: () => plan.apply(),
         }
       : undefined;
   } catch (error) {

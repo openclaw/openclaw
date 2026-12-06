@@ -194,9 +194,12 @@ async function prepareStartupConfig(
         },
       );
       if (recoveredConfig) {
-        // The recovered config is now live; run the normal offline state cutover
-        // that admission intentionally skipped while recovery was still pending.
-        read = await readAdmitted();
+        const { planRequiredDreamingStartupMigration } =
+          await import("./doctor-startup-migrations.js");
+        const dreaming = await withLiveStateReads(() => planRequiredDreamingStartupMigration(env));
+        // Only pending retirement needs the offline cutover after recovery.
+        // Ordinary config recovery leaves deferred session sources to Doctor.
+        read = dreaming ? await readAdmitted() : await readSnapshot();
       }
       if (!read.snapshot.valid) {
         return result(read);
