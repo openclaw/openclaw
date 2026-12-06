@@ -297,13 +297,15 @@ describe("checkpoint compaction", () => {
   it("carries a quoted message's exact text through repeated compactions", async () => {
     // Pasted text with lines that look like a quote header and the omission line.
     const text = [
-      "Print this sample:",
+      "  \tPrint this\u2028sample\u2029exactly:",
       "[m:42 User] example",
       "(3 more messages not quoted.)",
       "",
       "  indented",
-      "Keep production untouched.",
-    ].join("\n");
+      "Keep production untouched.  \t",
+      "",
+      "",
+    ].join("\r\n");
     const cited = checkpointText({ Constraints: "- keep production untouched [m:1]" });
     const first = await run({
       warm: async () => reply(checkpointText({})),
@@ -632,8 +634,15 @@ describe("checkpoint compaction", () => {
 describe("checkpoint inputs", () => {
   it("indexes external, unmarked and inter-session users but not cron or internal input", () => {
     const messages = [
-      ["telegram ask", undefined],
-      ["web ask", { kind: "external_user" }],
+      ["  \ttelegram ask\n\n", undefined],
+      [
+        [
+          { type: "text", text: "  web ask " },
+          { type: "text", text: "\n" },
+          { type: "text", text: " more\n\n" },
+        ],
+        { kind: "external_user" },
+      ],
       ["child result", { kind: "inter_session" }],
       ["cron tick", { kind: "internal_system", sourceTool: "cron" }],
       ["handoff", { kind: "internal_system" }],
@@ -650,8 +659,8 @@ describe("checkpoint inputs", () => {
     );
 
     expect(collected).toEqual([
-      { ref: 2, origin: "User", text: "telegram ask", entryId: "e0" },
-      { ref: 3, origin: "User", text: "web ask", entryId: "e1" },
+      { ref: 2, origin: "User", text: "  \ttelegram ask\n\n", entryId: "e0" },
+      { ref: 3, origin: "User", text: "  web ask \n\n\n more\n\n", entryId: "e1" },
       { ref: 4, origin: "Inter-session input", text: "child result", entryId: "e2" },
     ]);
   });
