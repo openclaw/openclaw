@@ -914,6 +914,10 @@ describe("cron trigger save checks", () => {
       "reads an absent exec() field only in a catch handler",
       "const r = await exec({ command: 'printf ok' }); try { await github__whoami({}); } catch { r.stdout.trim(); await fetch_page({}); } return { fire: false };",
     ],
+    [
+      "returns no boolean fire after emitting a json() result",
+      "json({ fire: false }); return { fire: null };",
+    ],
   ])("saves a trigger that %s", async (_name, script) => {
     const h = await createHarness();
     const job = await h.cron.add(

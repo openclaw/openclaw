@@ -125,6 +125,9 @@ export function findCronScriptDefect(
   const dereferenced = new Set<AnyNode>();
   // Names the script tests with `typeof` before calling them; such calls may be skipped.
   const typeofNames = new Set<string>();
+  // A trigger that returns no boolean fire falls back to its last json() output, so a script that
+  // calls json() anywhere may still produce a valid result.
+  let emitsJson = false;
   // The parse source wraps the script in one async arrow; its own returns are the script's result.
   // Calls and reads that may not run (a branch, loop body, right side of a logical, or try block
   // whose error may be caught) are not judged. A function body is judged as if it runs.
@@ -170,6 +173,7 @@ export function findCronScriptDefect(
       }
       case "CallExpression": {
         const name = identifierName(node.callee);
+        emitsJson ||= name === "json";
         if (name !== undefined && !uncertain) {
           calls.push(name);
         }
@@ -241,7 +245,7 @@ export function findCronScriptDefect(
     }
   }
 
-  if (opts.trigger) {
+  if (opts.trigger && !emitsJson) {
     for (const value of returns) {
       // A later property, computed key or spread can override fire, so only the last fire of a
       // literal with plain keys is judged.
