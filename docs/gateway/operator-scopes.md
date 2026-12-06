@@ -413,6 +413,14 @@ identity. Node connections,
 shared-secret/password access, and Gateways without named-role enforcement retain
 their existing behavior.
 
+For a new operator device, a valid bootstrap request stages the requested profile
+against the signed device key until the original setup credential expires. With
+named roles enabled, the handshake returns `AUTH_VERIFIED_USER_REQUIRED` before
+pairing or issuing a device token. Sign in through the trusted proxy or Tailscale
+and reconnect with the same device key, omitting the bootstrap credential. The
+Gateway applies the current pairing policy and the verified user's role to that
+connection. The staged profile supplies no permissions.
+
 For sessions created by other people, `sessions.others` supports these values:
 
 - `"none"`: hides foreign sessions from lists and targeted access, filters

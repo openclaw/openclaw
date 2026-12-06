@@ -161,7 +161,7 @@ export async function authorizeGatewayConnectDevice(
       | { code: typeof ConnectErrorDetailCodes.AUTH_VERIFIED_USER_REQUIRED };
     closeCause?: { cause: string; meta: Record<string, unknown> };
     closeReason?: string;
-  }) => {
+  }): undefined => {
     const { message, details, closeCause, closeReason } = params;
     setHandshakeState("failed");
     if (closeCause) {
@@ -172,6 +172,14 @@ export async function authorizeGatewayConnectDevice(
   };
   const roleConfiguredHumanOperator =
     role === "operator" && isNamedOperatorRoleEnforcementEnabled(configSnapshot);
+  if (roleConfiguredHumanOperator && authMethod === "bootstrap-token") {
+    // The signed setup request is already staged. Pair only on an identity-authenticated connect.
+    return failPairingHandshake({
+      message:
+        "device setup is pending: sign in through the trusted proxy or Tailscale and reconnect without the setup credential",
+      details: { code: ConnectErrorDetailCodes.AUTH_VERIFIED_USER_REQUIRED },
+    });
+  }
   // An admitted OpenClaw ID owner device is the Gateway owner, like a shared-secret client.
   const sharedSecretOwner =
     authMethod === "token" ||
@@ -184,12 +192,11 @@ export async function authorizeGatewayConnectDevice(
     !authResult.user?.trim() &&
     state.remoteIngressPrincipal?.operatorRoleActor.kind !== "operator"
   ) {
-    failPairingHandshake({
+    return failPairingHandshake({
       message:
         "operator role policies require a verified user identity for this authentication method; reconnect through the trusted proxy or Tailscale, or use the shared gateway token/password",
       details: { code: ConnectErrorDetailCodes.AUTH_VERIFIED_USER_REQUIRED },
     });
-    return undefined;
   }
   let hasServerApprovedDeviceTokenBaseline = false;
   let pairedClientId: string | undefined;
