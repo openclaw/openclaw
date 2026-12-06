@@ -101,7 +101,7 @@ if (JSON.stringify(args) === JSON.stringify(['api', 'user', '--include'])) {
   const git = (args: string[], cwd = root) =>
     execFileSync("git", args, { cwd, env, encoding: "utf8" }).trim();
   const assertOperationReleased = (
-    operation: string,
+    operationName: string,
     result: { status: number | null; signal: NodeJS.Signals | null; stderr: string },
   ) => {
     const lock = spawnSync(
@@ -117,7 +117,7 @@ if (JSON.stringify(args) === JSON.stringify(['api', 'user', '--include'])) {
       { env, encoding: "utf8" },
     );
     const diagnostic = JSON.stringify({
-      operation,
+      operation: operationName,
       ...result,
       lock: lock.stdout,
       lockError: lock.stderr,
