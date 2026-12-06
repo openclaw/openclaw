@@ -3,6 +3,7 @@
  * The projection keeps loopback approval defaults and header env placeholders
  * compatible with Codex's MCP config shape.
  */
+import crypto from "node:crypto";
 import { clampPositiveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { normalizeTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
@@ -210,6 +211,27 @@ function selectCodexBundleMcpConfig(
   };
 }
 
+function stableJsonValue(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(stableJsonValue);
+  }
+  if (!value || typeof value !== "object") {
+    return value;
+  }
+  return Object.fromEntries(
+    Object.entries(value as Record<string, unknown>)
+      .toSorted(([left], [right]) => left.localeCompare(right))
+      .map(([key, child]) => [key, stableJsonValue(child)]),
+  );
+}
+
+function fingerprintCodexMcpServersConfig(config: CodexMcpServersConfig): string {
+  return crypto
+    .createHash("sha256")
+    .update(JSON.stringify(stableJsonValue(config)))
+    .digest("hex");
+}
+
 /** Load bundle MCP config for one Codex app-server thread. */
 export async function loadCodexBundleMcpThreadConfigCore(
   params: LoadCodexBundleMcpThreadConfigParams,
@@ -220,7 +242,12 @@ export async function loadCodexBundleMcpThreadConfigCore(
     toolsAllow: params.toolsAllow,
   });
   if (!shouldCreateRuntime) {
-    return { diagnostics: [], staticServerNames: [], userStaticServerNames: [] };
+    return {
+      diagnostics: [],
+      evaluated: true,
+      staticServerNames: [],
+      userStaticServerNames: [],
+    };
   }
   const bundleMcp = loadEnabledBundleMcpConfig({
     workspaceDir: params.workspaceDir,
@@ -275,9 +302,12 @@ export async function loadCodexBundleMcpThreadConfigCore(
   });
   const diagnostics = [...bundleMcp.diagnostics, ...preparedDataDirs.diagnostics];
   const mcpServers = buildCodexMcpServersConfig(preparedDataDirs.config);
+  const hasServers = Object.keys(mcpServers).length > 0;
   return {
-    ...(Object.keys(mcpServers).length > 0 ? { configPatch: { mcp_servers: mcpServers } } : {}),
+    ...(hasServers ? { configPatch: { mcp_servers: mcpServers } } : {}),
     diagnostics,
+    evaluated: true,
+    ...(hasServers ? { fingerprint: fingerprintCodexMcpServersConfig(mcpServers) } : {}),
     staticServerNames,
     userStaticServerNames,
   };

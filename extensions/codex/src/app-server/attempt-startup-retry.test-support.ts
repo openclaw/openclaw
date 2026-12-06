@@ -21,6 +21,8 @@ export function startFixtureAttempt(
   const bundleMcpThreadConfig = {
     configPatch: undefined,
     diagnostics: [],
+    evaluated: false,
+    fingerprint: undefined,
     staticServerNames: [],
     userStaticServerNames: [],
   } satisfies CodexBundleMcpThreadConfig;

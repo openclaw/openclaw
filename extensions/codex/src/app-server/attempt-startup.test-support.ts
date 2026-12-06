@@ -226,6 +226,8 @@ export function createAttemptParams(paths: AttemptPaths): EmbeddedRunAttemptPara
 const bundleMcpThreadConfig = {
   configPatch: undefined,
   diagnostics: [],
+  evaluated: false,
+  fingerprint: undefined,
   staticServerNames: [],
   userStaticServerNames: [],
 } satisfies CodexBundleMcpThreadConfig;
