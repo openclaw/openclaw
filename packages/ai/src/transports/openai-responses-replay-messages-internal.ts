@@ -271,6 +271,19 @@ export function cloneResponsesInputForPayloadHook<T>(value: T): T {
   return copy;
 }
 
+function hasPlaintextReasoningText(item: { content?: unknown }): boolean {
+  return (
+    Array.isArray(item.content) &&
+    item.content.some(
+      (part) =>
+        isRecord(part) &&
+        part.type === "reasoning_text" &&
+        typeof part.text === "string" &&
+        part.text.length > 0,
+    )
+  );
+}
+
 function convertResponsesMessagesWithStyle(
   model: Model,
   context: Context,
@@ -485,6 +498,15 @@ function convertResponsesMessagesWithStyle(
             // item_conflict. Ciphertext is self-contained; dependent message and call IDs follow.
             // Foundry instead validates ciphertext against its original ID.
             if (replayableReasoningItem.encrypted_content && (nativeOpenAI || !replayItemIds)) {
+              delete replayableReasoningItem.id;
+            } else if (
+              // Stateless Responses-compatible endpoints (DeepSeek) verify the plaintext chain of
+              // thought itself; it carries no ciphertext and no stored ID to point at.
+              !nativeOpenAI &&
+              !replayItemIds &&
+              !("encrypted_content" in replayableReasoningItem) &&
+              hasPlaintextReasoningText(replayableReasoningItem)
+            ) {
               delete replayableReasoningItem.id;
             } else if (
               // Summaries alone cannot verify stateless reasoning and poison the next cached continuation.
