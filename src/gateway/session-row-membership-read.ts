@@ -92,21 +92,23 @@ export function createSessionRowFactsReadiness(
       return change;
     },
     needsPreparation: () => categories.size > 0,
+    /** Prepare the categories pending at this call; later ones wait for the next caller. */
     async prepare(this: void) {
-      const queries: records.Lookup[] = [];
-      for (const id of categories) {
-        const row = rows.get(id)!;
-        queries.push({ agentId: row.agentId, key: row.key, storePath: row.storeTarget.storePath });
-        if (queries.length === MAX_SESSION_ROW_FACTS_KEYS) {
-          break;
+      const pending = [...categories];
+      for (let start = 0; start < pending.length; start += MAX_SESSION_ROW_FACTS_KEYS) {
+        const queries = pending.slice(start, start + MAX_SESSION_ROW_FACTS_KEYS).flatMap((id) => {
+          const row = categories.has(id) ? rows.get(id) : undefined;
+          return row
+            ? [{ agentId: row.agentId, key: row.key, storePath: row.storeTarget.storePath }]
+            : [];
+        });
+        if (queries.length > 0) {
+          await withReadySessionRows(
+            owner(),
+            () => queries,
+            () => undefined,
+          );
         }
-      }
-      if (queries.length > 0) {
-        await withReadySessionRows(
-          owner(),
-          () => queries,
-          () => undefined,
-        );
       }
     },
     clear() {
@@ -130,23 +132,17 @@ export function createSessionRowMembershipReadAccess(params: {
   prepareRowFacts: () => Promise<void>;
 }) {
   const { membership } = params;
-  const needsMembershipFactsPreparation = () =>
-    params.isActive() && (params.topologyDirty() || membership.needsPreparation);
   const needsMembershipPreparation = () =>
-    needsMembershipFactsPreparation() || (params.isActive() && params.needsRowFactsPreparation());
+    params.isActive() &&
+    (params.topologyDirty() || membership.needsPreparation || params.needsRowFactsPreparation());
+  /** Await the current topology and membership reads once; later changes reach the next read. */
   async function prepareMembershipFacts() {
-    do {
-      if (params.isActive() && params.topologyDirty()) {
-        await params.runInOwner(params.topology);
-      }
-      if (!params.isActive()) {
-        return;
-      }
-      if (params.topologyDirty()) {
-        continue;
-      }
+    if (params.isActive() && params.topologyDirty()) {
+      await params.runInOwner(params.topology);
+    }
+    if (params.isActive() && !params.topologyDirty()) {
       await params.runInOwner(() => membership.prepare());
-    } while (needsMembershipFactsPreparation());
+    }
   }
   const sharingTarget = (query: records.Lookup) => {
     if (!params.isActive() || params.topologyDirty() || isIncognitoSessionKey(query.key)) {
@@ -201,17 +197,15 @@ export function createSessionRowMembershipReadAccess(params: {
     },
     prepareMembershipFacts,
     async prepareMembership() {
-      do {
-        await prepareMembershipFacts();
-        if (!params.isActive()) {
-          return;
-        }
+      await prepareMembershipFacts();
+      if (params.isActive()) {
         await params.runInOwner(params.prepareRowFacts);
-      } while (needsMembershipPreparation());
+      }
     },
     needsMembershipPreparation,
     sessionGroupTargets() {
-      if (!params.isActive() || params.topologyDirty() || membership.needsPreparation) {
+      // Serve published membership; invalidations during this request reach the next one.
+      if (!params.isActive() || params.topologyDirty()) {
         throw new Error("Session group membership changed; prepare current facts before reading");
       }
       return membership.groupTargets();

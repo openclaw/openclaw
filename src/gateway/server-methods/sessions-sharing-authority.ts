@@ -44,7 +44,7 @@ export async function prepareSessionSharingAccess(
   };
   assertCaller();
   if (params.prepareMembership) {
-    while (projection.needsMembershipPreparation()) {
+    if (projection.needsMembershipPreparation()) {
       await projection.prepareMembership();
       assertCaller();
     }
