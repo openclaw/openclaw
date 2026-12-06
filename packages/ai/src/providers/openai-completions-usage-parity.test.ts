@@ -313,3 +313,37 @@ describe.each(["package", "managed"])("%s Chat Completions usage", (name) => {
     }
   });
 });
+
+describe.each(["package", "managed"])("%s Cortecs usage cost unit", (name) => {
+  it.each([
+    { unit: undefined, sentUnit: "USD", reportedCost: 0.0009, expectedCost: 0.0009 },
+    { unit: "usd", sentUnit: "usd", reportedCost: 0.0009, expectedCost: 0.0009 },
+    // 13,674 credits is EUR 0.013674; it must not become a USD total.
+    { unit: "CREDITS", sentUnit: "CREDITS", reportedCost: 13_674, expectedCost: 0.00007 },
+  ])("records $reportedCost reported with unit $unit", async (scenario) => {
+    installUsageChunk({ usage: wireUsage(30, 20, { cost: scenario.reportedCost }) });
+    const sentUnits: (string | null)[] = [];
+    const fetchFixture = getAiTransportHost().buildModelFetch(model);
+    configureAiTransportHost({
+      buildModelFetch: () => async (input, init) => {
+        sentUnits.push(new Headers(init?.headers).get("x-cortecs-cost-unit"));
+        return fetchFixture(input, init);
+      },
+    });
+    const result = await createFixtureStream(
+      {
+        ...model,
+        provider: "cortecs",
+        baseUrl: "https://api.cortecs.ai/v1",
+        ...(scenario.unit ? { headers: { "X-Cortecs-Cost-Unit": scenario.unit } } : {}),
+      },
+      name === "managed",
+    ).result();
+
+    expect(sentUnits).toEqual([scenario.sentUnit]);
+    expect(result.usage.cost.total).toBeCloseTo(scenario.expectedCost, 10);
+    expect(result.usage.cost.totalOrigin).toBe(
+      scenario.expectedCost === scenario.reportedCost ? "provider-billed" : undefined,
+    );
+  });
+});

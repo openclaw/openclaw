@@ -225,6 +225,9 @@ aggregate without complete per-request costs omits the cost instead of treating
 the summed tokens as one large request. Provider-billed totals, including zero,
 take precedence over catalog estimates and remain visible even when token counts
 are unavailable. Unknown token counts are not inferred from a billed amount.
+Cortecs reports costs in credits unless asked otherwise, so OpenClaw sends
+`x-cortecs-cost-unit: USD` to `api.cortecs.ai`. If a provider's `headers` set another
+unit, OpenClaw keeps the catalog estimate instead of the reported amount.
 
 Transcript reports preserve valid recorded per-call totals and allocations, including priority/flex adjustments, and use current catalog pricing only for missing costs or unknown-price zero placeholders.
 Anthropic fast-mode estimates multiply base and tier rates alike, preserving tier thresholds and mixed 5-minute/1-hour cache-write pricing.

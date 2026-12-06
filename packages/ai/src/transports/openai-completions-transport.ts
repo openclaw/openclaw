@@ -59,6 +59,7 @@ import {
   resolveCodeModeResponsesVisibleToolNames,
 } from "./openai-transport-params.js";
 import {
+  addCortecsCostUnitHeader,
   createOpenAIProviderAcceptanceHook,
   resolveOpenAIClientBaseUrl,
   resolvePromptCacheKey,
@@ -292,6 +293,7 @@ export function streamOpenAICompletionsRequest(
                   throw new Error(`No API key for provider: ${model.provider}`);
                 }
                 const headers = { ...model.headers };
+                addCortecsCostUnitHeader(model, headers);
                 if (model.provider === "github-copilot") {
                   Object.assign(headers, buildCopilotDynamicHeaders(context.messages));
                 }
