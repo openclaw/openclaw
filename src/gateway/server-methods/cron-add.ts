@@ -23,7 +23,6 @@ import type { CronDeliveryPreview, CronJobCreate } from "../../cron/types.js";
 import { validateScheduleTimestamp } from "../../cron/validate-timestamp.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { formatErrorMessage } from "../../infra/errors.js";
-import type { UserModelAccountSelection } from "../model-account-authority.js";
 import { operatorRefusalText } from "../operator-refusal.js";
 import {
   applyCronCreateCallerScopeDefault,
@@ -42,12 +41,12 @@ import {
   captureCronCreatorSession,
   requiresExplicitAgentRuntimeToolsAllow,
   normalizeCronAddRequest,
+  prepareCronModelSelectionGuard,
   assertValidCronSessionTarget,
 } from "./cron-input-validation.js";
 import { respondInvalidCronParams, respondRefusedCronAgent } from "./cron-job-access.js";
 import { withCronStreamExecApproval } from "./cron-stream-approval.js";
 import type { GatewayRequestHandler, RespondFn } from "./types.js";
-import { preparePersonalModelSelection } from "./users-model-account-access.js";
 import { assertValidParams } from "./validation.js";
 
 // A title is optional. Share one short budget across setup and both model attempts.
@@ -171,20 +170,20 @@ export const cronAddHandler: GatewayRequestHandler = async ({
   }
   let creatorOptions: Awaited<ReturnType<typeof captureCronCreatorSession>> | undefined;
   let namingAuthority: AdmittedRunOperatorAuthority | undefined;
-  let personalSelection: UserModelAccountSelection | undefined;
+  let assertPersonalModelSelectionCurrent: (() => void) | undefined;
   const commitGuard = () => {
     commandCreation.creation?.assertCurrent();
     assertMutationCurrent?.();
     capture?.assertCurrent();
-    personalSelection?.assertCurrent();
+    assertPersonalModelSelectionCurrent?.();
     assertCronModelJobAllowed(client, cfg, jobCreate);
     creator.assertCurrent();
     execPolicy?.assertCurrentSource?.();
   };
   try {
-    personalSelection = await preparePersonalModelSelection(
+    assertPersonalModelSelectionCurrent = await prepareCronModelSelectionGuard(
       { client, context, signal },
-      jobCreate.payload.kind === "agentTurn" ? jobCreate.payload.model : undefined,
+      jobCreate.payload,
     );
     // Consume once, then retain the result and its current-authority guard through commit.
     const runtimeAuthority = capture?.captureRuntimeAuthority();
