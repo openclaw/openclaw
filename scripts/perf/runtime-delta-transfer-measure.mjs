@@ -30,6 +30,9 @@ const { values } = parseArgs({
     seed: { type: "string" },
     output: { type: "string" },
     runs: { type: "string", default: "5" },
+    install: { type: "string", default: "bundle" },
+    "node-only": { type: "boolean", default: false },
+    "min-byte-reduction": { type: "string", default: "0.75" },
   },
 });
 for (const key of ["artifacts", "before", "after", "seed", "output"]) {
@@ -37,6 +40,9 @@ for (const key of ["artifacts", "before", "after", "seed", "output"]) {
 }
 const runs = Number(values.runs);
 assert(Number.isSafeInteger(runs) && runs >= 1);
+assert(values.install === "bundle" || values.install === "npm");
+const byteReduction = Number(values["min-byte-reduction"]);
+assert(Number.isFinite(byteReduction) && byteReduction >= 0 && byteReduction < 1);
 const output = path.resolve(values.output);
 await fs.mkdir(output);
 process.env.OPENCLAW_STATE_DIR = path.join(output, "gateway-state");
@@ -57,8 +63,13 @@ const { classifyWorkerBootstrapArtifactTransferPath, WORKER_BOOTSTRAP_ARTIFACT_T
   await import(pathToFileURL(path.join(repo, "src/gateway/gateway-http-route-contracts.ts")));
 const read = async (file) => JSON.parse(await fs.readFile(file, "utf8"));
 const artifacts = {
-  node: await read(path.join(values.artifacts, "main/bundle.json")),
-  worker: await read(path.join(values.artifacts, "main/worker.json")),
+  node: await read(path.join(values.artifacts, "main", values.install + ".json")),
+  ...(values["node-only"]
+    ? {}
+    : { worker: await read(path.join(values.artifacts, "main/worker.json")) }),
+  ...(values.install === "npm"
+    ? { lock: await read(path.join(values.artifacts, "main/lock.json")) }
+    : {}),
 };
 const setups = { before: await read(values.before), after: await read(values.after) };
 const seed = await read(values.seed);
@@ -68,8 +79,15 @@ let activeBytes = 0;
 let nextByteAt = 0;
 let activeRequests = [];
 const server = http.createServer((req, res) => {
-  const kind = req.url === "/node" ? "node" : req.url === "/worker" ? "worker" : undefined;
-  if (!kind) {
+  const kind =
+    req.url === "/node"
+      ? "node"
+      : req.url === "/worker"
+        ? "worker"
+        : req.url === "/lock"
+          ? "lock"
+          : undefined;
+  if (!kind || !artifacts[kind]) {
     res.writeHead(404).end();
     return;
   }
@@ -151,7 +169,10 @@ try {
           kind,
           service.prepare({
             artifact,
-            transferBytes: artifacts.node.tarballBytes + artifacts.worker.tarballBytes,
+            transferBytes: Object.values(artifacts).reduce(
+              (sum, transfer) => sum + transfer.tarballBytes,
+              0,
+            ),
             isAuthorized: () => true,
             signal: owner.signal,
           }).token,
@@ -160,7 +181,12 @@ try {
       setup.forwardedEnv.CRABBOX_WORKER_BOOTSTRAP_TOKEN = JSON.stringify({
         nodeBootstrap: tokens.node,
         workerBundle: tokens.worker,
+        installLock: tokens.lock,
       });
+      if (values.install === "npm") {
+        setup.forwardedEnv.npm_config_timing = "true";
+        setup.forwardedEnv.npm_config_logs_dir = path.join(output, pair + "-" + variant + "-npm");
+      }
       activeBytes = 0;
       activeRequests = [];
       nextByteAt = 0;
@@ -181,15 +207,22 @@ try {
           artifacts.node.tarballSha256,
           "node_modules/openclaw",
         );
-        const pin = await fs.readFile(path.join(packageRoot, "node-runtime.manifest.json"));
-        assert.equal(createHash("sha256").update(pin).digest("hex"), artifacts.node.manifestSha256);
-        const worker = await fs.readFile(
-          path.join(packageRoot, "worker-artifacts", artifacts.worker.tarballSha256 + ".tgz"),
-        );
-        assert.equal(
-          createHash("sha256").update(worker).digest("hex"),
-          artifacts.worker.tarballSha256,
-        );
+        if (values.install !== "npm") {
+          const pin = await fs.readFile(path.join(packageRoot, "node-runtime.manifest.json"));
+          assert.equal(
+            createHash("sha256").update(pin).digest("hex"),
+            artifacts.node.manifestSha256,
+          );
+        }
+        if (artifacts.worker) {
+          const worker = await fs.readFile(
+            path.join(packageRoot, "worker-artifacts", artifacts.worker.tarballSha256 + ".tgz"),
+          );
+          assert.equal(
+            createHash("sha256").update(worker).digest("hex"),
+            artifacts.worker.tarballSha256,
+          );
+        }
         samples.push({
           pair,
           variant,
@@ -206,7 +239,7 @@ try {
           path.join(output, "samples.json"),
           JSON.stringify(
             {
-              rule: ">=75% fewer response bytes and lower median installer wall time, same manifest/worker pins",
+              rule: `>=${byteReduction * 100}% fewer response bytes and lower median installer wall time, same runtime verification`,
               rateBytesPerSecond: 1_400_000,
               artifacts: Object.fromEntries(
                 Object.entries(artifacts).map(([key, { manifest: _manifest, ...artifact }]) => [
@@ -244,7 +277,9 @@ try {
       ];
     }),
   );
-  assert(summary.after.bytes.every((bytes) => bytes < summary.before.bytes[0] * 0.25));
+  assert(
+    summary.after.bytes.every((bytes) => bytes <= summary.before.bytes[0] * (1 - byteReduction)),
+  );
   assert(summary.after.medianMs < summary.before.medianMs);
   await fs.writeFile(path.join(output, "summary.json"), JSON.stringify(summary, null, 2));
   console.log(JSON.stringify(summary));
