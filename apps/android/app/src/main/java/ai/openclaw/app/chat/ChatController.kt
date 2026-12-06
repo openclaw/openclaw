@@ -1748,7 +1748,7 @@ class ChatController internal constructor(
         return@runOutboxSessionMutation null
       }
       val editorText = root?.get("editorText").asStringOrNull()
-      val historyApplied = refreshHistoryForSessionAction(snapshot, actionHistoryGeneration)
+      val historyApplied = refreshHistoryForSessionAction(snapshot, actionHistoryGeneration, branchChanged = true)
       val branchApplied =
         historyApplied != null &&
           refreshSessionBranches(
@@ -1832,7 +1832,7 @@ class ChatController internal constructor(
       requestGatewayBound(snapshot.gatewayScope?.gatewayId, "sessions.branches.switch", params.toString())
       val branchConfirmed = confirmOutboxBranchChange(snapshot, leaf, mutationLease)
       if (!isCurrentBranchSwitch(snapshot, switchGeneration)) return@runOutboxSessionMutation false
-      val historyApplied = refreshHistoryForSessionAction(snapshot, actionHistoryGeneration)
+      val historyApplied = refreshHistoryForSessionAction(snapshot, actionHistoryGeneration, branchChanged = true)
       val branchesApplied =
         historyApplied?.let { refreshSessionBranches(snapshot, it.branchState, BranchRefreshPurpose.ReadOnly) } == true
       if (!branchConfirmed || historyApplied == null) recoverOutboxAfterSessionMutationRefreshFailure(snapshot, mutationLease)
@@ -2376,8 +2376,12 @@ class ChatController internal constructor(
     snapshot: SessionActionSnapshot,
     generation: Long,
     mutationReconciliationState: ChatOutboxBranchState? = null,
+    branchChanged: Boolean = false,
   ): HistoryRefreshResult.Applied? {
-    if (!isCurrentSessionAction(snapshot)) return null
+    synchronized(gatewayScopeApplyLock) {
+      if (!isCurrentSessionAction(snapshot)) return null
+      if (branchChanged) clearSideAnswers()
+    }
     return runCatchingCancellable {
       fetchAndApplyHistory(
         sessionKey = snapshot.sessionKey,
@@ -6754,6 +6758,15 @@ class ChatController internal constructor(
     outboxRecoveryMutex.withLock { outboxRecoveryComplete = false }
   }
 
+  private fun parkedSideQuestion(runId: String): PendingRunProjection? {
+    val scope = currentCacheScope() ?: return null
+    val row = _outboxItems.value.firstOrNull { it.id == runId } ?: return null
+    if (row.status != ChatOutboxStatus.Failed || row.lastError != OUTBOX_DELIVERY_UNCONFIRMED_ERROR) return null
+    if (row.gatedEpoch != scope.connectionGeneration || row.branchEpoch != row.scopeBranchEpoch) return null
+    val owner = ChatComposerOwner(scope.gatewayId, row.ownerAgentId ?: return null, normalizeRequestedSessionKey(row.sessionKey))
+    return PendingRunProjection(owner, optimisticUserMessage(runId, row.text, emptyList()).copy(id = row.id, timestampMs = row.createdAtMs), row)
+  }
+
   private fun handleSideResult(payloadJson: String) {
     val payload = json.parseToJsonElement(payloadJson).asObjectOrNull() ?: return
     if (payload.nonBlankString("kind") != "btw") return
@@ -6765,6 +6778,7 @@ class ChatController internal constructor(
           pendingRunProjectionsByRunId[runId]
             ?: acknowledgedRunIdByRowId[runId]?.let(pendingRunProjectionsByRunId::get)
             ?: dispatchingFlushProjection?.takeIf { it.outboxItem.id == runId || acknowledgedRunIdByRowId[it.outboxItem.id] == runId }
+            ?: parkedSideQuestion(runId)
             ?: return
         val owner = projection.owner
         if (owner.gatewayStableId != currentCacheScope()?.gatewayId || owner.sessionKey != payload.nonBlankString("sessionKey")) return
@@ -7052,7 +7066,7 @@ class ChatController internal constructor(
         requestOutboxFlush()
         return@launch
       }
-      val historyApplied = refreshHistoryForSessionAction(snapshot, eventHistoryGeneration)
+      val historyApplied = refreshHistoryForSessionAction(snapshot, eventHistoryGeneration, branchChanged = true)
       val branchesApplied =
         historyApplied?.let { refreshSessionBranches(snapshot, it.branchState, BranchRefreshPurpose.Reconcile) } == true
       if (!branchesApplied) requestOutboxFlush()
