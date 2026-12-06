@@ -11,6 +11,7 @@ import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coer
 import { classifyQwenFailoverReason } from "./failover.js";
 import {
   isQwen38ModelId,
+  isQwen4MaxModelId,
   isQwenCodingPlanBaseUrl,
   isQwenStandardOnlyModelId,
   isQwenTokenPlanDeepSeekV4ModelId,
@@ -238,6 +239,14 @@ function resolveQwenTokenPlanThinkingProfile(modelId: string) {
 }
 
 function resolveQwenThinkingProfile(modelId: string) {
+  if (isQwen4MaxModelId(modelId)) {
+    return {
+      levels: (["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const).map((id) => ({
+        id,
+      })),
+      defaultLevel: "high" as const,
+    };
+  }
   return isQwen38ModelId(modelId)
     ? {
         levels: (["off", "low", "medium", "xhigh"] as const).map((id) => ({ id })),
@@ -268,7 +277,16 @@ export default defineSingleProviderPluginEntry({
     wrapStreamFn: wrapQwenProviderStream,
     wrapSimpleCompletionStreamFn: wrapQwenProviderStream,
     classifyFailoverReason: classifyQwenFailoverReason,
-    resolveThinkingProfile: ({ modelId }) => resolveQwenThinkingProfile(modelId),
+    resolveThinkingProfile: (ctx) => {
+      const profile = resolveQwenThinkingProfile(ctx.modelId);
+      const requestedDefaultLevel =
+        normalizeLowercaseStringOrEmpty(ctx.modelId) === "qwen3.8-flash"
+          ? ctx.modelProfileDefaultThinkingLevel
+          : undefined;
+      return profile && requestedDefaultLevel !== undefined
+        ? { ...profile, requestedDefaultLevel }
+        : profile;
+    },
     normalizeConfig: ({ providerConfig }) => {
       if (!isQwenCodingPlanBaseUrl(providerConfig.baseUrl)) {
         return undefined;

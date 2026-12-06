@@ -223,10 +223,11 @@ beforeEach(async () => {
   testState.agentConfig = { workspace: defaultWorkspace };
   ({ storePath } = await createSessionStoreDir());
   const { getRuntimeConfig } = await getGatewayConfigModule();
-  const { provider, model } = resolveDefaultModelForAgent({
-    cfg: getRuntimeConfig(),
-    agentId: "main",
-  });
+  const defaultModel = resolveDefaultModelForAgent({ cfg: getRuntimeConfig(), agentId: "main" });
+  if (!defaultModel) {
+    throw new Error("gateway test config must configure a model");
+  }
+  const { provider, model } = defaultModel;
   agentDiscoveryMock.models = [
     { provider, id: model, name: "Default fixture model", reasoning: false },
   ];
@@ -346,6 +347,33 @@ test.each([
     }
   },
 );
+
+test("visible worktree spawns keep the parent's project", async () => {
+  const project = await registerProjectRegistry({ path: repository });
+  const parent = await createSession({ ...parentCreateParams, projectId: project.id });
+  expect(parent.entry.projectId).toBe(project.id);
+  const { context, spawn } = await createVisibleSpawnTool();
+  mockDispatch();
+  let childKey: string | undefined;
+  try {
+    const result = await spawn({
+      label: "Project child",
+      worktree: true,
+      worktreeName: "project-child",
+    });
+    expect(result.details, JSON.stringify(result.details)).toMatchObject({ status: "accepted" });
+    if (isRecord(result.details) && typeof result.details.childSessionKey === "string") {
+      childKey = result.details.childSessionKey;
+    }
+    await settleWorkspaceRuns(context, storePath, childKey!);
+    expect(readEntry(childKey!)?.projectId).toBe(project.id);
+  } finally {
+    if (childKey) {
+      await settleWorkspaceRuns(context, storePath, childKey, true);
+    }
+    dispatchInboundMessageMock.mockReset();
+  }
+});
 
 test("worktree spawns inherit the managed parent when the default workspace is unavailable", async () => {
   const { entry: parent } = await createManagedProjectParent(true);
@@ -728,7 +756,7 @@ test("keyed worktree creation reuses its recorded base after reopening the regis
     });
   const created = await createSession(params);
   const parent = created.entry;
-  expect(created.worktree).toMatchObject({ branch: "openclaw/release-planning" });
+  expect(created.worktree.path).toMatch(/\/release-planning-[\da-f]{6}$/);
   expect(parent).toMatchObject({
     spawnedCwd: created.worktree.path,
     sessionRoot: created.worktree.path,

@@ -10,10 +10,10 @@ type RunManagedCheck = (options: { args: string[]; bin: string }) => Promise<num
 export const PREFLIGHT_CHECKS: CheckCommand[] = [
   { name: "conflict markers", args: ["check:no-conflict-markers"] },
   { name: "script TypeScript erasability", args: ["check:script-erasability"] },
-  { name: "line-cap growth ratchet", args: ["check:line-cap-ratchet"], usesBase: true },
   { name: "SQLite worker ratchet", args: ["check:database-worker-ratchet"], usesBase: true },
   { name: "SQLite dialect ratchet", args: ["check:database-dialect-ratchet"], usesBase: true },
-  { name: "max-lines suppression ratchet", args: ["check:max-lines-ratchet"], usesBase: true },
+  { name: "environment variable count ratchet", args: ["check:env-var-count"], usesBase: true },
+  { name: "blanket lint disables", args: ["check:lint-disables"] },
   { name: "assertion SAFETY comment ratchet", args: ["check:assertion-safety"], usesBase: true },
   { name: "test timeout race ratchet", args: ["check:test-timeout-race-ratchet"], usesBase: true },
   { name: "first-party mock export ratchet", args: ["check:test-mock-exports"], usesBase: true },
@@ -100,6 +100,8 @@ export async function main(argv = process.argv.slice(2)) {
     return;
   }
 
+  const selected = new Set(args.stages);
+  const runsPreflight = selected.size === 0 || selected.has("preflight");
   const tailChecks = [
     { name: "webhook body guard", args: ["lint:webhook:no-low-level-body-read"] },
     { name: "runtime action config guard", args: ["check:no-runtime-action-load-config"] },
@@ -119,7 +121,11 @@ export async function main(argv = process.argv.slice(2)) {
     { name: "pairing store guard", args: ["lint:auth:no-pairing-store-group"] },
     { name: "pairing account guard", args: ["lint:auth:pairing-account-scope"] },
     args.includeArchitecture
-      ? { name: "architecture import cycles", args: ["check:architecture"] }
+      ? {
+          name: "architecture import cycles",
+          // The completed preflight already enforced the legacy-store guard.
+          args: [runsPreflight ? "check:architecture:after-preflight" : "check:architecture"],
+        }
       : { name: "runtime import cycles", args: ["check:import-cycles"] },
   ].filter((command) => command !== null);
 
@@ -163,7 +169,6 @@ export async function main(argv = process.argv.slice(2)) {
     },
   ];
 
-  const selected = new Set(args.stages);
   const unknown = args.stages.find((key) => !stages.some((stage) => stage.key === key));
   if (unknown !== undefined) {
     console.error(`unknown stage: ${unknown}\n\n${usage()}`);

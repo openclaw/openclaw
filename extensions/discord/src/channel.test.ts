@@ -292,6 +292,13 @@ it.each([
 });
 
 describe("discordPlugin outbound", () => {
+  it("resolves the conversation selected by an attached thread", () => {
+    const resolve = discordPlugin.threading?.resolveCurrentChannelId;
+    assert(resolve);
+    expect(resolve({ to: "channel:123", threadId: "456" })).toBe("channel:456");
+    expect(resolve({ to: "channel:123" })).toBe("channel:123");
+  });
+
   it.each([
     ["1234567890123456789", "1234567890123456789"],
     ["855a9b56-ced7-4627-b9ca-454c30a91f9d", undefined],
@@ -418,6 +425,30 @@ describe("discordPlugin outbound", () => {
       expect(fetch.mock.calls[0]?.[1]).toMatchObject({ method: "POST" });
     } finally {
       resolveRest.mockRestore();
+    }
+  });
+
+  it("sends DM typing to the user's resolved DM channel", async () => {
+    const fetch = vi.fn(async (url: string, _init?: RequestInit) =>
+      url.endsWith("/users/@me/channels")
+        ? Response.json({ id: "dm-789" })
+        : new Response(null, { status: 204 }),
+    );
+    vi.stubGlobal("fetch", fetch);
+    try {
+      await discordPlugin.heartbeat!.sendTypingGuarded!({
+        cfg: createCfg(),
+        to: "user:123",
+        signal: new AbortController().signal,
+        assertPlatformSendAuthorized: () => {},
+      });
+      expect(fetch.mock.calls.map(([url, init]) => [url, init?.method])).toEqual([
+        ["https://discord.com/api/v10/users/@me/channels", "POST"],
+        ["https://discord.com/api/v10/channels/dm-789/typing", "POST"],
+      ]);
+      expect(fetch.mock.calls[0]?.[1]?.body).toBe(JSON.stringify({ recipient_id: "123" }));
+    } finally {
+      vi.unstubAllGlobals();
     }
   });
 

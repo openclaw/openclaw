@@ -85,6 +85,16 @@ let missing = 0;
       join(consumerRoot, "index.ts"),
       `import { buildChannelConfigSchema, DmPolicySchema } from "openclaw/plugin-sdk/channel-config-schema";
 import { defineChannelPluginEntry } from "openclaw/plugin-sdk/core";
+import { resolveThinkingDefault } from "openclaw/plugin-sdk/agent-runtime";
+import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
+import type {
+  AgentHarness,
+  AgentHarnessV2,
+  AgentHarnessAttemptParams as HarnessAttempt,
+  AgentHarnessAttemptParamsV2 as HarnessAttemptV2,
+  EmbeddedRunAttemptParams as EmbeddedAttempt,
+  EmbeddedRunAttemptParamsV2 as EmbeddedAttemptV2,
+} from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { sendDurableMessageBatch } from "openclaw/plugin-sdk/channel-outbound";
 import type {
   EmbeddingBatchChunk,
@@ -92,6 +102,11 @@ import type {
   EmbeddingProviderBatchRuntime,
 } from "openclaw/plugin-sdk/embedding-provider-runtime-contract";
 import { defineToolPlugin } from "openclaw/plugin-sdk/tool-plugin";
+import type {
+  ProviderPlugin,
+  ProviderModelProfileClassesContext,
+  ProviderModelProfileExtraParamsContext,
+} from "openclaw/plugin-sdk/plugin-entry";
 import { identityEntryAuthenticationClassifier, meetsIdentifierAuthentication } from "openclaw/plugin-sdk/channel-ingress-runtime";
 import type {
   ChannelIngressIdentitySubjectInput,
@@ -111,16 +126,123 @@ import { WebSocket, type ClientOptions } from "openclaw/plugin-sdk/websocket-run
 import { z } from "zod";
 ${privateRuntimeConsumers}
 
+// Installed declarations must expose both optional hooks with their public contexts.
+type ProfilePolicy = Pick<ProviderPlugin, "resolveModelProfileClasses" | "prepareModelProfileExtraParams">;
+const noProfilePolicy: ProfilePolicy = {};
+const profilePolicy: ProfilePolicy = {
+  resolveModelProfileClasses: (ctx: ProviderModelProfileClassesContext) => ctx.classes,
+  prepareModelProfileExtraParams: (ctx: ProviderModelProfileExtraParamsContext) => ({ ...ctx.extraParams }),
+};
+void noProfilePolicy;
+void profilePolicy;
+
 type RequireNever<T extends never> = T;
 type RequireTrue<T extends true> = T;
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends
   (<T>() => T extends B ? 1 : 2) ? true : false;
+// Registration accepts both released contracts without changing either input shape.
+type RegistrationInput = Parameters<OpenClawPluginApi["registerAgentHarness"]>[0];
+type RegistrationVersions = RequireTrue<Equal<RegistrationInput, AgentHarness | AgentHarnessV2>>;
+type RequiredThinking<T extends { thinkLevel?: unknown }> = Equal<Pick<T, "thinkLevel">, { thinkLevel: T["thinkLevel"] }>;
+type HarnessThinkingRequired = RequireTrue<RequiredThinking<HarnessAttempt>>;
+type HarnessV2ThinkingRequired = RequireTrue<RequiredThinking<HarnessAttemptV2>>;
+type EmbeddedThinkingRequired = RequireTrue<RequiredThinking<EmbeddedAttempt>>;
+type EmbeddedV2ThinkingRequired = RequireTrue<RequiredThinking<EmbeddedAttemptV2>>;
+type HarnessThinkingDefined = RequireTrue<Equal<Extract<HarnessAttempt["thinkLevel"], undefined>, never>>;
+type HarnessV2ThinkingDefined = RequireTrue<Equal<Extract<HarnessAttemptV2["thinkLevel"], undefined>, never>>;
+type EmbeddedThinkingDefined = RequireTrue<Equal<Extract<EmbeddedAttempt["thinkLevel"], undefined>, never>>;
+type EmbeddedV2ThinkingDefined = RequireTrue<Equal<Extract<EmbeddedAttemptV2["thinkLevel"], undefined>, never>>;
+type LegacyHostOptional = RequireTrue<Equal<{} extends Pick<HarnessAttempt, "hostCapabilities"> ? true : false, true>>;
+type V2HostRequired = RequireTrue<Equal<{} extends Pick<HarnessAttemptV2, "hostCapabilities"> ? true : false, false>>;
+declare const pluginApi: OpenClawPluginApi;
+declare const legacyHarness: AgentHarness;
+declare const currentHarness: AgentHarnessV2;
+pluginApi.registerAgentHarness(legacyHarness);
+pluginApi.registerAgentHarness(currentHarness);
+
+// Unannotated inline callbacks retain the legacy context, not any or a union.
+pluginApi.registerAgentHarness({
+  id: "inline-harness-type-check",
+  label: "Inline harness type check",
+  supports: () => ({ supported: true }),
+  runAttempt: async (params) => {
+    type InferredAttempt = RequireTrue<Equal<typeof params, HarnessAttempt>>;
+    // @ts-expect-error Unrecognized fields must not be accepted through any.
+    params.unknownAttemptField;
+    // @ts-expect-error Thinking remains the declared finite level union.
+    params.thinkLevel = "unknown-thinking-level";
+    return legacyHarness.runAttempt(params);
+  },
+  classify: (_result, params) => {
+    type InferredClassification = RequireTrue<Equal<typeof params, HarnessAttempt>>;
+    // @ts-expect-error Classification retains the legacy attempt shape.
+    params.unknownClassificationField;
+    return undefined;
+  },
+  finalizeSettledTurn: async (params) => {
+    type LegacyFinalization = Parameters<NonNullable<AgentHarness["finalizeSettledTurn"]>>[0];
+    type InferredFinalization = RequireTrue<Equal<typeof params, LegacyFinalization>>;
+    // @ts-expect-error Finalization retains the declared attempt shape.
+    params.attempt.unknownFinalizationField;
+    return Promise.reject(new Error("compile-only finalization callback"));
+  },
+  runSideQuestion: async (params) => {
+    type LegacySideQuestion = Parameters<NonNullable<AgentHarness["runSideQuestion"]>>[0];
+    type InferredSideQuestion = RequireTrue<Equal<typeof params, LegacySideQuestion>>;
+    // @ts-expect-error Side questions retain their declared shape.
+    params.unknownSideQuestionField;
+    return { text: "compile-only side question" };
+  },
+});
+
 type PrivateQueueContextKeys =
   | "conversationDeliveryTarget"
   | "deliveryQueueStateContext"
   | "databaseAgentId"
   | "supervisorMode"
   | "env";
+// A plugin can index the protected session writer through the public runtime.
+type RunParams = Parameters<PluginRuntime["agent"]["runEmbeddedAgent"]>[0];
+type Manager = NonNullable<RunParams["sessionManager"]>;
+type Admission = Parameters<Manager["persistWorkerRecord"]>[2];
+type Actor = Extract<Admission, { actor: unknown }>["actor"];
+type Outcome = Awaited<ReturnType<Actor["appendTranscriptEvent"]>>;
+type Append = NonNullable<Extract<Outcome, { kind: "committed" }>["receipt"]["transcript"]["append"]>;
+type Reload = NonNullable<Extract<Append, { kind: "metadata" }>["value"]["reload"]>;
+type WorkerNode = NonNullable<Extract<Reload, { ok: false }>["error"]>["nodes"][number];
+type StandaloneTag = "state-admission-pending" | "state-offline-maintenance" | "ownership-metadata"
+  | "state-owner-contention" | "auth-profile-store-unreadable" | "mcp-oauth-corruption"
+  | "sandbox-state-owner-required" | "state-maintenance-scope" | "session-worktree-owner-mismatch";
+type MissingTag = { [K in StandaloneTag]: Extract<WorkerNode, { type: K }> extends never ? K : never }[StandaloneTag];
+type AllTagsExtractable = RequireNever<MissingTag>;
+declare const workerNode: WorkerNode;
+const holderPid: number | undefined = workerNode.holderPid;
+if (workerNode.type === "state-admission-pending") {
+  const narrowedPid: number | undefined = workerNode.holderPid;
+  void narrowedPid;
+}
+void holderPid;
+if ("refusal" in workerNode) {
+  const tag: "session-transcript-writer-claim-rebound" = workerNode.type;
+  void tag;
+}
+if ("blockedByRun" in workerNode) {
+  const tag: "worktree-removal-contention" = workerNode.type;
+  void tag;
+}
+if ("blobCode" in workerNode) {
+  const tag: "plugin-blob" = workerNode.type;
+  void tag;
+}
+if ("libraryCode" in workerNode) {
+  const tag: "skill-library" = workerNode.type;
+  void tag;
+}
+if ("currentRevision" in workerNode) {
+  const tag: "skill-library" = workerNode.type;
+  void tag;
+}
+
 type SendParams = Parameters<typeof sendDurableMessageBatch>[0];
 type KeysOfUnion<T> = T extends unknown ? keyof T : never;
 // Database context stays private even when public aliases derive from core types.
@@ -141,6 +263,31 @@ type AckOptionsUnchanged = RequireTrue<Equal<NonNullable<Parameters<QueueOwner["
   suppressCompletionReceipt?: boolean;
   expectedPlatformSendAttemptId?: string | null;
 }>>;
+
+// The shipped thinking resolver accepts named catalog rows and public resolver options.
+type ThinkingDefaultParams = Parameters<typeof resolveThinkingDefault>[0];
+type ThinkingDefaultCatalogNameUnchanged = RequireTrue<
+  Equal<NonNullable<ThinkingDefaultParams["catalog"]>[number]["name"], string>
+>;
+type PreparedThinkingProfileIsPrivate = RequireNever<
+  Extract<keyof ThinkingDefaultParams, "preparedModelProfile">
+>;
+resolveThinkingDefault({
+  cfg: {},
+  provider: "fixture-provider",
+  model: "fixture-model",
+  catalog: [{
+    provider: "fixture-provider",
+    id: "fixture-model",
+    name: "Fixture Model",
+    reasoning: true,
+  }],
+  agentId: "fixture-agent",
+  agentRuntime: "openclaw",
+  withoutAgentThinkingDefault: true,
+  providerPolicySource: "active",
+  catalogResolver: ({ provider, model }) => provider && model ? { provider, id: model } : undefined,
+});
 
 // Compile-only consumers retain the WebSocket contract shipped in v2026.9.6.
 type WebSocketOptionsUnchanged = RequireTrue<Equal<ClientOptions, PublishedClientOptions>>;

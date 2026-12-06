@@ -43,6 +43,7 @@ actor GatewayConnection: Observable {
     nonisolated static let operatorClientCaps = [
         OpenClawGatewayClientCapability.agentKind,
         OpenClawGatewayClientCapability.inlineWidgets,
+        OpenClawGatewayClientCapability.personalSessionPins,
         OpenClawGatewayClientCapability.modelSelectionPolicy,
         OpenClawGatewayClientCapability.ultrafast,
         OpenClawGatewayClientCapability.usageRefreshing,
@@ -1698,8 +1699,10 @@ extension GatewayConnection {
         thinking: String?,
         idempotencyKey: String,
         attachments: [OpenClawChatAttachmentPayload],
+        useTalkSettings: Bool = false,
         runTimeoutMs: Int? = nil,
         requestTimeoutMs: Int? = nil,
+        replyToId: String? = nil,
         ifCurrentRoute route: Route? = nil,
         distinguishPreDispatchRouteChange: Bool = false) async throws -> OpenClawChatSendResponse
     {
@@ -1713,6 +1716,11 @@ extension GatewayConnection {
         guard expectedSessionSettings == nil || supportsSettingsCAS else {
             throw OpenClawChatTransportSendError.notDispatched
         }
+        let supportsTalkSettings = if useTalkSettings, let route {
+            await self.supportsServerCapability(.talkChatSettings, ifCurrentRoute: route) == true
+        } else {
+            false
+        }
         let request = OpenClawChatGatewayRequests.sendMessage(
             sessionKey: self.canonicalizeSessionKey(sessionKey),
             agentID: agentID,
@@ -1724,8 +1732,10 @@ extension GatewayConnection {
             thinking: thinking,
             idempotencyKey: idempotencyKey,
             attachments: attachments,
+            useTalkSettings: supportsTalkSettings,
             runTimeoutMs: runTimeoutMs,
-            requestTimeoutMs: requestTimeoutMs)
+            requestTimeoutMs: requestTimeoutMs,
+            replyToId: replyToId)
 
         let data = try await self.request(
             request,

@@ -82,7 +82,9 @@ function toolOutput(body: unknown, name: string): string | undefined {
   return output === undefined ? undefined : promptStrings(output).join("");
 }
 
-async function startModelServer(completion: "children" | "claimed" | "successor" = "children") {
+async function startModelServer(
+  completion: "children" | "claimed" | "unclaimed" | "successor" = "children",
+) {
   const rootSettlements: string[] = [];
   const middleDone = createDeferred<string>();
   const middleYieldResult = createDeferred<string>();
@@ -117,6 +119,11 @@ async function startModelServer(completion: "children" | "claimed" | "successor"
           throw new Error("Requester did not receive its child spawn receipt");
         }
         spawned.resolve(receipt);
+        if (completion === "unclaimed") {
+          await finishRequester.promise;
+          reply("REQUESTER-DONE", "requester_done");
+          return;
+        }
         if (completion === "claimed") {
           if (!calls.includes("sessions_send")) {
             await allowFollowup.promise;
@@ -199,7 +206,7 @@ async function startModelServer(completion: "children" | "claimed" | "successor"
         reply("CHILD-READY", "child_ready");
         return;
       }
-      if (completion === "claimed") {
+      if (completion === "claimed" || completion === "unclaimed") {
         await allowMessageWait.promise;
         writeToolCall(response, "sessions_yield", {
           waitFor: "message",
@@ -279,6 +286,115 @@ async function within<T>(promise: Promise<T>, ms: number, describe: () => string
 
 afterEach(() => resetSubagentRegistryForTests({ persist: false }));
 
+it("returns content-free metadata for the selected child generation through the Gateway", async () => {
+  const parentPrompt = "Inspect the correlation metadata for the child.";
+  const childTask = "PRIVATE_CORRELATION_CHILD_TASK";
+  const releaseChild = createDeferred();
+  const modelId = "subagent-correlation-proof";
+  let selection: { runId: string; generation: number } | undefined;
+  const waitOutputs: string[] = [];
+  const model = await startOpenAiResponsesModelServer({
+    modelId,
+    bindError: "Expected correlation model server address",
+    onRequest: async (request, response) => {
+      const raw = await readRequestText(request);
+      const body = JSON.parse(raw) as unknown;
+      if (!raw.includes(parentPrompt)) {
+        await releaseChild.promise;
+        writeOpenAiResponsesText(response, {
+          text: "Child finished.",
+          messageId: "correlation_child",
+          responseId: "correlation_child_response",
+        });
+        return;
+      }
+      if (!calledTools(body).includes("sessions_spawn")) {
+        writeToolCall(response, "sessions_spawn", { task: childTask, context: "isolated" });
+        return;
+      }
+      if (!selection) {
+        const receipt = findSubagentSpawnReceipt(toolOutput(body, "sessions_spawn"));
+        const run = receipt && getSubagentRunByRunId(receipt.runId);
+        if (!run || typeof run.generation !== "number") {
+          throw new Error("Expected a live child registry entry with a generation");
+        }
+        selection = { runId: run.runId, generation: run.generation };
+      }
+      const items = inputItems(body);
+      const calls = items.filter(
+        (item) => item.type === "function_call" && item.name === "subagents",
+      );
+      const outputs = calls.flatMap((call) => {
+        const output = items.find(
+          (item) => item.type === "function_call_output" && item.call_id === call.call_id,
+        )?.output;
+        return output === undefined ? [] : [promptStrings(output).join("")];
+      });
+      waitOutputs.splice(0, waitOutputs.length, ...outputs);
+      if (waitOutputs.length < 2) {
+        writeToolCall(response, "subagents", {
+          action: "wait",
+          runIds: [selection.runId],
+          timeoutSeconds: 0,
+          metadataOnly: true,
+          expectedGenerations: [
+            { runId: selection.runId, generation: selection.generation + waitOutputs.length },
+          ],
+        });
+        return;
+      }
+      writeOpenAiResponsesText(response, {
+        text: "Finished checking the child metadata.",
+        messageId: "correlation_parent",
+        responseId: "correlation_parent_response",
+      });
+    },
+  });
+  const state = await createOpenClawTestState({ label: modelId });
+  try {
+    const gateway = await startGatewayWithClient({
+      cfg: createSubagentModelConfig(state.workspaceDir, {
+        baseUrl: `${model.baseUrl}/v1`,
+        modelId,
+        runtime: true,
+      }),
+      configPath: state.configPath,
+      token: "correlation-proof-token",
+    });
+    try {
+      await gateway.server.startupSettled;
+      const accepted = await gateway.client.request<{ runId: string }>("chat.send", {
+        sessionKey: "main",
+        message: parentPrompt,
+        idempotencyKey: randomUUID(),
+        deliver: false,
+      });
+      await expect(waitForRun(gateway.client, accepted.runId)).resolves.toMatchObject({
+        status: "ok",
+      });
+      if (!selection) {
+        throw new Error("Expected a selected child generation");
+      }
+      expect(waitOutputs).toHaveLength(2);
+      expect(JSON.parse(waitOutputs[0]!)).toMatchObject({ status: "ok", runs: [selection] });
+      expect(waitOutputs[0]).not.toContain(childTask);
+      expect(JSON.parse(waitOutputs[1]!)).toMatchObject({
+        status: "ok",
+        reason: "unavailable",
+        runs: [],
+        unavailable: [selection.runId],
+      });
+    } finally {
+      releaseChild.resolve();
+      await disconnectGatewayClient(gateway.client);
+      await gateway.server.close({ reason: "subagent correlation proof complete" });
+    }
+  } finally {
+    await model.close();
+    await state.cleanup();
+  }
+});
+
 it("treats a subagent's waitFor yield for its own children as a child wait, not a pause", async () => {
   const model = await startModelServer();
   const state = await createOpenClawTestState({ label: "subagent-yield-wait-scope" });
@@ -344,13 +460,14 @@ it("treats a subagent's waitFor yield for its own children as a child wait, not 
 });
 
 it.each([
-  ["before", false],
-  ["after", false],
-  ["before", true],
+  ["before", false, true],
+  ["after", false, true],
+  ["before", true, true],
+  ["after", false, false],
 ] as const)(
-  "closes a claimed child's message wait when its requester finishes %s it parks (later turn: %s)",
-  async (order, laterTurn) => {
-    const model = await startModelServer("claimed");
+  "settles only claimed message waits when requester finishes %s parking (later turn: %s, claimed: %s)",
+  async (order, laterTurn, claimed) => {
+    const model = await startModelServer(claimed ? "claimed" : "unclaimed");
     const state = await createOpenClawTestState({ label: "subagent-message-wait-requester-done" });
     const gateway = await startGatewayWithClient({
       cfg: {
@@ -374,7 +491,7 @@ it.each([
       }
     };
     const stop = subscribeSubagentRunChanges("persistence", observeChild);
-    // Terminal session effects publish after the registry row; join their own receipt.
+    // An earlier yield-status event can overlap the terminal row publication.
     const stopClosed = onSessionLifecycleEvent((event) => {
       if (
         event.sessionKey === child?.childSessionKey &&
@@ -382,7 +499,14 @@ it.each([
         child &&
         getSubagentRunByRunId(child.runId)?.execution.outcome
       ) {
-        closed.resolve();
+        void readSessionEntryReadOnlyInWorker({
+          agentId: "main",
+          sessionKey: child.childSessionKey,
+        }).then((entry) => {
+          if (entry?.status === "failed" && entry.lifecycleRunId === undefined) {
+            closed.resolve();
+          }
+        }, closed.reject);
       }
     });
     try {
@@ -398,14 +522,17 @@ it.each([
         30_000,
         () => "requester never spawned the child",
       );
-      await expect(waitForRun(gateway.client, bootstrap.runId)).resolves.toMatchObject({
-        status: "ok",
-      });
-      model.allowFollowup();
-      child = await within(model.claimed, 30_000, () => "requester never claimed the child");
-      expect(subagentRuns.getRequesterRunInstance(getSubagentRunByRunId(child.runId)!)?.runId).toBe(
-        requester.runId,
-      );
+      child = bootstrap;
+      if (claimed) {
+        await expect(waitForRun(gateway.client, bootstrap.runId)).resolves.toMatchObject({
+          status: "ok",
+        });
+        model.allowFollowup();
+        child = await within(model.claimed, 30_000, () => "requester never claimed the child");
+        expect(
+          subagentRuns.getRequesterRunInstance(getSubagentRunByRunId(child.runId)!)?.runId,
+        ).toBe(requester.runId);
+      }
       observeChild();
       const finishRequester = async () => {
         model.finishRequester();
@@ -450,22 +577,28 @@ it.each([
       } else {
         await finishRequester();
       }
-      await within(
-        closed.promise,
-        5_000,
-        () =>
-          `finished requester left child parked: ${JSON.stringify(getSubagentRunByRunId(child!.runId)?.execution)}`,
-      );
-      expect(getSubagentRunByRunId(child.runId)?.execution.outcome).toMatchObject({
-        status: "error",
-        error: expect.stringMatching(/requester/i),
-      });
+      if (claimed) {
+        await within(
+          closed.promise,
+          5_000,
+          () =>
+            `finished requester left child parked: ${JSON.stringify(getSubagentRunByRunId(child!.runId)?.execution)}`,
+        );
+        expect(getSubagentRunByRunId(child.runId)?.execution.outcome).toMatchObject({
+          status: "error",
+          error: expect.stringMatching(/requester/i),
+        });
+      } else {
+        await testing.sweepOnceForTests();
+        expect(getSubagentRunByRunId(child.runId)?.execution.outcome).toBeUndefined();
+        expect(getSubagentRunByRunId(child.runId)?.pauseReason).toBe("sessions_yield");
+      }
       const entry = await readSessionEntryReadOnlyInWorker({
         agentId: "main",
         sessionKey: child.childSessionKey,
       });
       expect(entry).toBeDefined();
-      expect(entry?.lifecycleRunId).toBeUndefined();
+      expect(entry?.lifecycleRunId).toBe(claimed ? undefined : child.runId);
       // The writer fence remains, but the completed wait must allow a new turn.
       const followup = await gateway.client.request<{ runId: string; status: string }>(
         "sessions.send",

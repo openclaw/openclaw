@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import * as sessionEntryRuntime from "../config/sessions/session-entry-read-runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import type { WorkerInferenceExecutionParams } from "../gateway/worker-environments/inference-runtime.js";
+import type { WorkerInferenceExecutor } from "../gateway/worker-environments/connection-identity.js";
 import { executeWorkerInference } from "../gateway/worker-environments/inference.js";
 import { identityFor, REQUEST } from "../gateway/worker-environments/inference.test-support.js";
 import * as workerTurnOwner from "../gateway/worker-environments/placement-turn-claim-events.js";
@@ -14,6 +14,7 @@ import { runIsolatedCompletion } from "./isolated-completion.js";
 import { acquireAgentRunPreparedModelRuntime } from "./prepared-model-runtime.js";
 import { resetPreparedModelRuntimeSnapshotsForTest } from "./prepared-model-runtime.test-support.js";
 import type { BoundAgentRunSessionTarget } from "./run-session-target.types.js";
+import { ModelRegistry } from "./sessions/model-registry.js";
 import {
   acquireSimpleCompletionModelForAgent,
   completeWithPreparedSimpleCompletionModel,
@@ -204,7 +205,7 @@ module.exports = {
             context: completionContext("Synthetic input.", 0),
             options: { maxTokens: 64 },
           };
-          const request: WorkerInferenceExecutionParams = {
+          const request: Parameters<WorkerInferenceExecutor>[0] = {
             sessionTarget,
             request: start,
             identity: { ...identityFor(start), credentialExpiresAtMs: Number.MAX_SAFE_INTEGER },
@@ -231,6 +232,7 @@ module.exports = {
             },
           });
         } else {
+          const fork = vi.spyOn(ModelRegistry.prototype, "fork").mockClear();
           const acquired = await acquireSimpleCompletionModelForAgent({
             cfg,
             agentId: "main",
@@ -240,6 +242,7 @@ module.exports = {
           assertPrepared(acquired);
           await using prepared = acquired;
           expect(prepared.model.id).toBe(expected);
+          expect(fork.mock.lastCall?.[2]).toEqual({ provider, modelId: expected });
           const result = await completeWithPreparedSimpleCompletionModel({
             cfg,
             model: prepared.model,

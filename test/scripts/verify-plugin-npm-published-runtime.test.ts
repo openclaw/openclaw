@@ -1,4 +1,8 @@
-import { expect, it } from "vitest";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { createSync as createTar } from "tar/raw";
+import { afterEach, expect, it } from "vitest";
 import {
   collectPluginNpmPublishedRuntimeErrors,
   findPackedPackageReadmePath,
@@ -8,6 +12,9 @@ import {
   resolveNpmPackFilename,
   usage,
 } from "../../scripts/verify-plugin-npm-published-runtime.mts";
+import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 function runtimeErrors(openclaw: Record<string, unknown>, files: string[], error: string) {
   expect(
@@ -158,3 +165,85 @@ it("rejects empty or unsupported npm readme metadata", () => {
   expect(parseNpmReadmeMetadata(JSON.stringify(["# One", "# Two"]))).toBe("");
   expect(parseNpmReadmeMetadata("{")).toBe("");
 });
+
+it.skipIf(process.platform === "win32")(
+  "extracts a packed npm tarball before checking the published package runtime",
+  () => {
+    const root = tempDirs.make("openclaw-plugin-npm-packed-");
+    const source = path.join(root, "source");
+    mkdirSync(path.join(source, "package/dist"), { recursive: true });
+    writeFileSync(
+      path.join(source, "package/package.json"),
+      JSON.stringify({
+        name: "@fixture/plugin",
+        version: "1.0.0",
+        openclaw: { extensions: ["./dist/index.js"] },
+      }),
+    );
+    writeFileSync(
+      path.join(source, "package/openclaw.plugin.json"),
+      JSON.stringify({ id: "fixture" }),
+    );
+    writeFileSync(path.join(source, "package/dist/index.js"), "export {};\n");
+    writeFileSync(path.join(source, "package/README.md"), "# Packed Readme\n");
+    const fixtureTarball = path.join(root, "fixture.tgz");
+    createTar({ cwd: source, file: fixtureTarball, gzip: true }, ["package"]);
+
+    const binDir = path.join(root, "bin");
+    mkdirSync(binDir);
+    const fakeNpm = path.join(binDir, "npm");
+    writeFileSync(
+      fakeNpm,
+      `#!/bin/sh
+set -eu
+case "$1" in
+  pack)
+    dest=""
+    prev=""
+    for arg in "$@"; do
+      if [ "$prev" = "--pack-destination" ]; then dest="$arg"; fi
+      prev="$arg"
+    done
+    cp '${fixtureTarball}' "$dest/openclaw-fixture-plugin-1.0.0.tgz"
+    printf '%s\\n' "openclaw-fixture-plugin-1.0.0.tgz"
+    ;;
+  view)
+    printf '%s' '""'
+    ;;
+  *)
+    echo "unexpected npm args: $*" >&2
+    exit 1
+    ;;
+esac
+`,
+      { mode: 0o755 },
+    );
+
+    const result = spawnSync(
+      process.execPath,
+      [
+        "--import",
+        "tsx",
+        "scripts/verify-plugin-npm-published-runtime.mts",
+        "@fixture/plugin@1.0.0",
+      ],
+      {
+        cwd: process.cwd(),
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ""}`,
+          OPENCLAW_PLUGIN_NPM_VERIFY_ATTEMPTS: "1",
+          OPENCLAW_PLUGIN_NPM_README_VERIFY_ATTEMPTS: "1",
+          OPENCLAW_PLUGIN_NPM_README_VERIFY_DELAY_MS: "1",
+        },
+      },
+    );
+
+    expect(result.stderr).toContain("verified README from published tarball instead");
+    expect(result.stdout.trim()).toBe(
+      "plugin-npm-published-runtime-check: @fixture/plugin@1.0.0 OK (4 files, 15 readme chars)",
+    );
+    expect(result.status).toBe(0);
+  },
+);

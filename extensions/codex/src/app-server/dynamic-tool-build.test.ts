@@ -22,6 +22,7 @@ import {
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { setRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { isCodexDynamicToolCallable } from "./dynamic-tool-availability.js";
 import { registerCodexCompletionCommandTest } from "./dynamic-tool-build.completion.test-support.js";
 import {
   disableCodexPluginThreadConfig,
@@ -302,12 +303,16 @@ it.each([
       await expect(fs.readFile(targetPath, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
       expect(result.success).toBe(false);
       expect(beforeToolCall).not.toHaveBeenCalled();
+      // The session lists the coding tools; the conversation policy refuses the writers.
       const codingTools = tools.filter(({ name }) =>
         ["read", "write", "edit", "apply_patch", "exec", "process"].includes(name),
       );
-      expect(codingTools.map((tool) => tool.name).toSorted()).toEqual(
-        source === "intersection" ? ["read"] : ["apply_patch", "read"],
-      );
+      expect(
+        codingTools
+          .filter((tool) => isCodexDynamicToolCallable(tool))
+          .map((tool) => tool.name)
+          .toSorted(),
+      ).toEqual(source === "intersection" ? ["read"] : ["apply_patch", "read"]);
       const nativeTools = await buildTools({
         sandboxSessionKey: params.sandboxSessionKey ?? params.sessionKey,
       });
@@ -1044,6 +1049,35 @@ it("builds the durable registered-tool superset without loading a provider runti
   ]);
 });
 
+it("blocks a previously declared intent callback on the next admitted turn after a deny", async () => {
+  const config = {
+    plugins: { allow: ["memory-core"], entries: { "memory-core": { enabled: true } } },
+  };
+  params.config = config;
+  params.senderIsOwner = true;
+  await bindProductionCodexHostCapabilities(params, hostCapabilityClosers);
+  const firstTurn = createBridge(await buildTools({ sandbox: null }));
+  const args = { action: "list" };
+  const positive = await call(firstTurn, "intent", args, "before-deny");
+  expect(positive.success, JSON.stringify(positive.contentItems)).toBe(true);
+  expect(positive.contentItems).toEqual([
+    { type: "inputText", text: expect.stringMatching(/"intents"\s*:\s*\[\]/) },
+  ]);
+  expectDefined(hostCapabilityClosers.pop(), "first turn host admission")();
+
+  params = { ...params, runId: "after-deny", config: { ...config, tools: { deny: ["intent"] } } };
+  await bindProductionCodexHostCapabilities(params, hostCapabilityClosers);
+  const nextTurn = createBridge(await buildTools({ sandbox: null }), {
+    registeredSpecs: firstTurn.specs,
+  });
+  await expect(call(nextTurn, "intent", args, "after-deny")).resolves.toMatchObject({
+    success: false,
+    contentItems: [
+      { type: "inputText", text: "OpenClaw tool is not available for this turn: intent" },
+    ],
+  });
+});
+
 it("enables gateway subagent binding for forced private QA Codex runs", async () => {
   vi.stubEnv("OPENCLAW_BUILD_PRIVATE_QA", "1");
   vi.stubEnv("OPENCLAW_QA_FORCE_RUNTIME", "codex");
@@ -1217,4 +1251,3 @@ it.each([
     expect(onMessageToolTargetResolved).toHaveBeenCalledExactlyOnceWith(expected);
   },
 );
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

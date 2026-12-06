@@ -124,7 +124,7 @@ async function admitQueued(
 }
 
 afterEach(() => {
-  clearFollowupQueue(sessionKey);
+  clearFollowupQueue(sessionKey, "reset");
 });
 
 async function seedSession(thinkingLevel = "low", overrides: Partial<SessionEntry> = {}) {
@@ -450,6 +450,7 @@ it.each([
         cfg,
         agentId: "main",
         sessionKey,
+        runtimePolicySessionKey: sessionKey,
         storePath: path.join(state.sessionsDir(), "sessions.json"),
         sessionEntry,
         sessionStore: { [sessionKey]: sessionEntry },

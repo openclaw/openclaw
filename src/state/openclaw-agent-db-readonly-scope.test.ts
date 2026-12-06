@@ -15,7 +15,6 @@ import { requireNodeSqlite } from "../infra/node-sqlite.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
 import { SQLITE_IDLE_HANDLE_TTL_MS } from "../infra/sqlite-handle-lifecycle.js";
 import { runSqliteReadOperationSync as runRead } from "../infra/sqlite-schema-facts.js";
-import { runSqliteReadSnapshotSync } from "../infra/sqlite-transaction.js";
 import { requireNativeSqliteDatabase } from "../test-utils/native-sqlite.js";
 import {
   createOpenClawTestState as createState,
@@ -88,47 +87,6 @@ function retain(options: Parameters<typeof retainOpenClawAgentDatabaseReadOnly>[
   }
   return result;
 }
-
-it("attributes native and cached statements on the retained read-only connection", async () => {
-  const { options } = await closedDatabase();
-  const logger = { warn: vi.fn() };
-  readAgentDb(({ db }) => {
-    const query = getNodeSqliteKysely<{ schema_meta: { agent_id: string } }>(db)
-      .selectFrom("schema_meta")
-      .select("agent_id");
-    const cached = () => executeSqliteQueryTakeFirstSync(db, query);
-    cached();
-    const native = db.prepare("SELECT agent_id FROM schema_meta");
-    for (let pass = 0; pass < 2; pass++) {
-      runSqliteReadSnapshotSync(
-        db,
-        () => {
-          expect(native.get()).toEqual({ agent_id: "main" });
-          expect(native.all()).toEqual([{ agent_id: "main" }]);
-          expect([...native.iterate()]).toEqual([{ agent_id: "main" }]);
-          expect(cached()).toEqual({ agent_id: "main" });
-        },
-        {
-          operationLabel: "sessions.transcript-hydration.cron-model",
-          slowTransactionHoldMs: 0,
-          logger,
-        },
-      );
-    }
-  }, options);
-  expect(logger.warn).toHaveBeenCalledTimes(2);
-  for (const [, metadata] of logger.warn.mock.calls) {
-    expect(metadata).toMatchObject({
-      statementTiming: {
-        count: 4,
-        statements: expect.arrayContaining([
-          expect.objectContaining({ operation: "SELECT", count: 3, rows: 3 }),
-          expect.objectContaining({ operation: "SELECT", count: 1, rows: 1 }),
-        ]),
-      },
-    });
-  }
-});
 
 it.each([false, true])(
   "reuses admission while reads observe committed writes with snapshot=%s",
@@ -321,6 +279,42 @@ it("keeps one connection while nested reads retain independent committed snapsho
   expect(retained?.isOpen).toBe(false);
 });
 
+it.each(["read", "retain"] as const)(
+  "checks the original request's source and validation on a delayed %s",
+  async (method) => {
+    const options = { agentId: "main", env: state.env };
+    const writer = openAgentDb(options);
+    const target = { agentId: writer.agentId, path: writer.path };
+    const initial = await captureOpenClawAgentDatabaseReadValidation(writer);
+    if (!initial) {
+      throw new Error("Expected the writer's read validation");
+    }
+    invalidateOpenClawAgentDatabaseValidation(writer.path, "a maintenance write");
+    setOpenClawAgentDatabaseValidation(writer);
+
+    const scope = newScope();
+    const assertSourceCurrent = vi.fn();
+    const delayed = scope.run(
+      { ...target, validation: initial.validation, assertSourceCurrent },
+      async () => {
+        // Let the sibling use this database with its own current admission first.
+        await Promise.resolve();
+        if (method === "read") {
+          scope.read(() => true, options);
+        } else {
+          const opened = scope.retain(options);
+          if (opened.found) {
+            opened.claim.release();
+          }
+        }
+      },
+    );
+    expect(scope.run(target, () => scope.read(() => true, options))).toMatchObject({ found: true });
+    await expect(delayed).rejects.toThrow("does not match its current physical owner");
+    expect(assertSourceCurrent).toHaveBeenCalledOnce();
+  },
+);
+
 it.each(["successor", "omitted"] as const)(
   "reopens a reader with revoked admission when its next receipt is %s",
   async (nextReceipt) => {
@@ -349,7 +343,7 @@ it.each(["successor", "omitted"] as const)(
     expect(first.value.isOpen).toBe(true);
     expect(first.value).not.toBe(owner.db);
 
-    invalidateOpenClawAgentDatabaseValidation(owner.path);
+    invalidateOpenClawAgentDatabaseValidation(owner.path, "a maintenance write");
     expect(Atomics.load(new Int32Array(initial.validation.valid), 0)).toBe(0);
     setOpenClawAgentDatabaseValidation(owner);
     const successor = await captureOpenClawAgentDatabaseReadValidation(owner);

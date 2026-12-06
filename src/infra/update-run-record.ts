@@ -112,6 +112,14 @@ export function summarizeUpdateStepFailure(
 
 export type UpdateRunRecord = z.infer<typeof UpdateRunRecordSchema>;
 
+export const UPDATE_RUN_REPAIRED_STEP = "finalize:repaired-run";
+
+/** Standalone repair finishes an installed version without staging or validation. */
+export function isUpdateRepairRun(run: Pick<UpdateRunRecord, "steps">): boolean {
+  const steps = new Set(run.steps.map(({ step }) => step));
+  return steps.has("repairing") && !steps.has("staging") && !steps.has("validating");
+}
+
 /** Operational captures and in-memory recovery fields are outside the public run schema. */
 export function toPublicUpdateRun(record: UpdateRunRecord): PublicUpdateRunRecord {
   const origin = { ...record.origin };
@@ -121,6 +129,7 @@ export function toPublicUpdateRun(record: UpdateRunRecord): PublicUpdateRunRecor
   delete origin.packageStage;
   delete origin.packageRelease;
   delete origin.gitActivation;
+  delete origin.releaseAdmission;
   // The wire driver is closed: recorded boot namespaces stay local.
   if (origin.driver) {
     origin.driver = toUpdateRunDriver(origin.driver);
@@ -212,9 +221,12 @@ export function finishUpdateRunRecord(
   // Terminal runs cannot retain live steps after their lifecycle closes.
   for (const step of record.steps) {
     if (step.step === record.phase || step.status === "in_progress") {
+      // A phase its writer already ended (the launcher's measured restart) keeps that end.
+      if (step.status === "in_progress" || step.endedAtMs === undefined) {
+        step.endedAtMs = now;
+      }
       step.status =
         result.status === "failed" || result.status === "skipped" ? result.status : "completed";
-      step.endedAtMs = now;
     }
   }
   record.status = result.status;
