@@ -232,11 +232,12 @@ export class WorkboardStore extends WorkboardNotificationStore {
   async failPreparedLaunch(
     id: string,
     input: { expectedLaunch: WorkboardPreparedLaunch; reason: string; failedAt: number },
+    isCurrent?: () => boolean,
   ): Promise<boolean> {
     const failedAt = Math.max(input.failedAt, input.expectedLaunch.preparedAt);
     const reason = capText(input.reason, 2000) ?? "Dispatcher could not start worker.";
     const launchReason = capText(reason, 800) ?? "Prepared launch failed.";
-    return await this.enqueueMutation(async () => {
+    return await this.enqueueLifecycleMutation(isCurrent, async () => {
       const result = await this.updateLatestCard(id, (card) => {
         if (!preparedLaunchMatchesCard(card, input.expectedLaunch)) {
           return undefined;
@@ -268,8 +269,9 @@ export class WorkboardStore extends WorkboardNotificationStore {
       now: number;
       association?: WorkboardLifecycleAssociation;
     },
+    isCurrent?: () => boolean,
   ): Promise<boolean> {
-    return await this.enqueueMutation(async () => {
+    return await this.enqueueLifecycleMutation(isCurrent, async () => {
       const result = await this.updateLatestCard(id, (card) => {
         if (card.metadata?.archivedAt) {
           return undefined;

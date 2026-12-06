@@ -562,36 +562,51 @@ describe("Workboard lifecycle service", () => {
     vi.useFakeTimers();
   });
   afterEach(() => vi.useRealTimers());
-  it("discards a queued settlement when the service owner is replaced", async () => {
-    const sessionKey = "agent:main:retired-settlement";
-    const card = await createLinkedCard(store, { status: "running", sessionKey });
-    const entered = Promise.withResolvers<void>();
-    const release = Promise.withResolvers<void>();
-    const list = store.list.bind(store);
-    using read = vi.spyOn(store, "list");
-    read.mockImplementationOnce(async () => {
-      entered.resolve();
-      await release.promise;
-      return list();
-    });
-    const original = managedService(async () => lifecycleSnapshot());
-    const replacement = managedService(async () => lifecycleSnapshot());
-    await original.start(serviceContext());
-    const pending = original.onRunSettled({
-      sessionKey,
-      runId: "run-agent",
-      stream: "lifecycle",
-      seq: 1,
-      ts: card.updatedAt + 1,
-      data: { phase: "end", executionSettled: true },
-    });
-    await entered.promise;
-    original.stop();
-    await replacement.start(serviceContext());
-    release.resolve();
-    await pending;
-    expect((await store.get(card.id))?.status).toBe("running");
-  });
+  it.each(["card lookup", "mutation admission"])(
+    "discards a queued settlement when its owner is replaced during %s",
+    async (stage) => {
+      const sessionKey = "agent:main:retired-settlement";
+      const card = await createLinkedCard(store, { status: "running", sessionKey });
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const waitForReplacement = async () => {
+        entered.resolve();
+        await release.promise;
+      };
+      const list = store.list.bind(store);
+      const sync = store.syncLifecycle.bind(store);
+      using read = vi.spyOn(store, "list");
+      using write = vi.spyOn(store, "syncLifecycle");
+      if (stage === "card lookup") {
+        read.mockImplementationOnce(async (...args) => {
+          await waitForReplacement();
+          return list(...args);
+        });
+      } else {
+        write.mockImplementationOnce(async (...args) => {
+          await waitForReplacement();
+          return sync(...args);
+        });
+      }
+      const original = managedService(async () => lifecycleSnapshot());
+      const replacement = managedService(async () => lifecycleSnapshot());
+      await original.start(serviceContext());
+      const pending = original.onRunSettled({
+        sessionKey,
+        runId: "run-agent",
+        stream: "lifecycle",
+        seq: 1,
+        ts: card.updatedAt + 1,
+        data: { phase: "end", executionSettled: true },
+      });
+      await entered.promise;
+      original.stop();
+      await replacement.start(serviceContext());
+      release.resolve();
+      await pending;
+      expect((await store.get(card.id))?.status).toBe("running");
+    },
+  );
 
   it.each(["interval", "plugin reload"] as const)(
     "waits for Gateway readiness and reconciles again after %s until drain",
@@ -679,9 +694,108 @@ describe("Workboard lifecycle service", () => {
       await runOperation.mock.results[0]?.value;
     }
   });
+
+  it.each(["stop", "gateway abort", "restart"] as const)(
+    "discards a successful read from the old sweep after %s",
+    async (boundary) => {
+      const keys = ["agent:main:one", "agent:main:two"];
+      for (const sessionKey of keys) {
+        await createLinkedCard(store, { sessionKey });
+      }
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const updatedAt = Date.now() + 1;
+      const readSessions = vi
+        .fn(async ({ sessionKey }: { sessionKey: string }) =>
+          lifecycleSnapshot(lifecycleSession(sessionKey, "done", updatedAt)),
+        )
+        .mockImplementationOnce(async ({ sessionKey }) => {
+          entered.resolve();
+          await release.promise;
+          return lifecycleSnapshot(lifecycleSession(sessionKey, "failed", updatedAt));
+        });
+      const onMatched = vi.fn();
+      const service = createWorkboardLifecycleService({ store, readSessions, onMatched });
+      using operations = vi.spyOn(store, "runOperation");
+      using writes = vi.spyOn(store, "syncLifecycle");
+      const gateway = new AbortController();
+      try {
+        await service.start(serviceContext());
+        service.onGatewayStart(gateway.signal);
+        await entered.promise;
+        if (boundary === "gateway abort") {
+          gateway.abort();
+        } else {
+          service.stop();
+        }
+        if (boundary === "restart") {
+          await service.start(serviceContext());
+        }
+        release.resolve();
+        await Promise.all(operations.mock.results.map((result) => result.value));
+        const expectedWrites = boundary === "restart" ? keys.length : 0;
+        expect(readSessions).toHaveBeenCalledTimes(1 + expectedWrites);
+        expect(writes.mock.calls.map(([, input]) => input.targetStatus)).toEqual(
+          Array.from({ length: expectedWrites }, () => "review"),
+        );
+        expect(onMatched).toHaveBeenCalledTimes(expectedWrites);
+        expect((await store.list()).map((card) => card.status)).toEqual(
+          keys.map(() => (boundary === "restart" ? "review" : "running")),
+        );
+      } finally {
+        release.resolve();
+        service.onGatewayStop();
+        await Promise.all(operations.mock.results.map((result) => result.value));
+      }
+    },
+  );
+
+  it.each(["subagent:workboard-provisional", "unknown"])(
+    "stops discovering sessions for %s when the Gateway drains during owner lookup",
+    async (sessionKey) => {
+      await createLinkedCard(store, { sessionKey });
+      const entered = Promise.withResolvers<void>();
+      const owners = { agents: [{ id: "main" }, { id: "other" }], selectionRequired: false };
+      const ownership = Promise.withResolvers<typeof owners>();
+      const request = vi.fn(async (method: string) => {
+        if (method === "agents.list") {
+          entered.resolve();
+          return await ownership.promise;
+        }
+        return { session: null, sessions: [] };
+      });
+      const service = managedService(sessionReader(request));
+      using operations = vi.spyOn(store, "runOperation");
+      const gateway = new AbortController();
+      try {
+        await service.start(serviceContext());
+        service.onGatewayStart(gateway.signal);
+        await entered.promise;
+        gateway.abort();
+      } finally {
+        ownership.resolve(owners);
+        await operations.mock.results[0]?.value;
+      }
+      expect(request.mock.calls.map(([method]) => method)).toEqual(["agents.list"]);
+    },
+  );
 });
 
 describe("Workboard lifecycle session discovery", () => {
+  it("skips the session request if the sweep stops during the availability check", async () => {
+    const availability = Promise.withResolvers<boolean>();
+    const lifetime = new AbortController();
+    const request = vi.fn();
+    const read = readWorkboardLifecycleSessions(
+      { isAvailable: () => availability.promise, request },
+      { sessionKey: "agent:main:draining", isCurrent: () => !lifetime.signal.aborted },
+    );
+    lifetime.abort();
+    availability.resolve(true);
+    await expect(read).resolves.toEqual({ sessions: [], complete: false });
+    expect(request).not.toHaveBeenCalled();
+  });
+
   it("returns an incomplete empty snapshot without requesting while Gateway is unavailable", async () => {
     const request = vi.fn();
 
@@ -766,6 +880,31 @@ describe("Workboard prepared launch restart recovery", () => {
         readSessions: async () => ({ sessions, complete }),
       }),
     );
+
+  it("keeps a prepared launch when its absence is reported after stop", async () => {
+    const entered = Promise.withResolvers<void>();
+    const result = Promise.withResolvers<LifecycleSnapshot>();
+    const service = managedService(async () => {
+      entered.resolve();
+      return await result.promise;
+    });
+    using operations = vi.spyOn(store, "runOperation");
+    using failures = vi.spyOn(store, "failPreparedLaunch");
+    try {
+      await service.start(serviceContext());
+      service.onGatewayStart();
+      await entered.promise;
+      service.stop();
+    } finally {
+      result.resolve(lifecycleSnapshot());
+      await operations.mock.results[0]?.value;
+    }
+    expect(failures).not.toHaveBeenCalled();
+    await expect(read()).resolves.toMatchObject({
+      status: "running",
+      metadata: { automation: { launch: { phase: "prepared" } } },
+    });
+  });
 
   it.each(["running", "done"] as const)(
     "fails a prepared %s session without acceptance evidence",

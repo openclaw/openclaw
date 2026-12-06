@@ -11,6 +11,8 @@ import type {
   WorkboardWriteAuthority,
 } from "./persistence-types.js";
 
+class StoppedLifecycleGenerationError extends Error {}
+
 export class WorkboardStoreRuntime {
   protected boardList: Promise<{ boards: WorkboardBoardSummary[] }> | undefined;
   protected readonly cardLists = new Map<
@@ -170,6 +172,10 @@ export class WorkboardStoreRuntime {
         }
         return result;
       } catch (error) {
+        if (error instanceof StoppedLifecycleGenerationError) {
+          // Admission was denied before the worker received the write.
+          throw error;
+        }
         // A rejected reply may follow a commit. Retire cached facts without replaying the write.
         this.invalidateCards();
         if (sessions) {
@@ -189,6 +195,27 @@ export class WorkboardStoreRuntime {
 
   announceChangeEpoch(): void {
     this.emit();
+  }
+
+  protected async enqueueLifecycleMutation(
+    isCurrent: (() => boolean) | undefined,
+    run: () => Promise<boolean>,
+  ): Promise<boolean> {
+    if (!isCurrent) {
+      return await this.enqueueMutation(run);
+    }
+    try {
+      return await this.enqueueMutation(run, () => {
+        if (!isCurrent()) {
+          throw new StoppedLifecycleGenerationError("Workboard lifecycle generation stopped.");
+        }
+      });
+    } catch (error) {
+      if (error instanceof StoppedLifecycleGenerationError) {
+        return false;
+      }
+      throw error;
+    }
   }
 
   protected async enqueueMutation<T>(
