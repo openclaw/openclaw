@@ -1,9 +1,9 @@
 import type { cleanupBrowserSessionsForLifecycleEnd } from "../../../browser-lifecycle-cleanup.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { callGateway as defaultCallGateway } from "../../../gateway/call.js";
+import type { PreparedSessionRun } from "../../../gateway/in-process-session-run.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
 import type { createSubagentRegistryContextCleanup } from "./subagent-registry-context-cleanup.js";
-import type { SubagentRecoveryManager } from "./subagent-registry-run-recovery.js";
 import type { SubagentRunRecord, SubagentSessionEffects } from "./subagent-registry.types.js";
 
 type CaptureSubagentCompletionReply =
@@ -41,7 +41,11 @@ export type SubagentLifecycleOptions = {
     entry: SubagentRunRecord,
     assertCurrent?: () => void,
   ): Promise<void>;
-  adoptDescendantReview: SubagentRecoveryManager["adoptDescendantReview"];
+  adoptDescendantReview(
+    child: SubagentRunRecord,
+    review: PreparedSessionRun,
+    assertChildCurrent: () => void,
+  ): Promise<void>;
   resumeSubagentRun(runId: string): void;
   /** Confirms a provisional kill once its run's controller operation settles. */
   confirmProvisionalKill(entry: SubagentRunRecord): void;

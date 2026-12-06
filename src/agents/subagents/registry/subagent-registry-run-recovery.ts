@@ -1,4 +1,5 @@
 import { adoptGoalContinuationReturn } from "../../../auto-reply/reply/goal-continuation-return.js";
+import { matchesPersistedClientRunId } from "../../../config/sessions/terminal-status.js";
 import type { PreparedSessionRun } from "../../../gateway/in-process-session-run.js";
 import { captureQueuedOperatorRecoverySource } from "../../../gateway/operator-run-recovery-source.js";
 import type { GatewayContextResolver } from "../../../gateway/server-methods/types.js";
@@ -352,26 +353,29 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
     if (
       !parent ||
       !instance ||
-      (requester && requester.runId !== parent.runId) ||
+      (requester && !isSameSubagentRunOwner(this.options.runs.get(requester.runId), parent)) ||
       parent.createdAt >= child.createdAt ||
       parent.completionTarget !== "parent" ||
       review.sessionKey !== child.requesterSessionKey ||
       !matchesSubagentChildSessionOwner(parent, review.sessionKey, child.requesterAgentId) ||
-      !review.lifecycleRevision ||
-      parent.childSessionIdentity?.sessionId !== review.sessionId ||
-      parent.childSessionIdentity.lifecycleRevision !== review.lifecycleRevision ||
+      resolveSubagentChildAuthority(parent, {
+        sessionId: review.sessionId,
+        lifecycleRevision: review.lifecycleRevision ?? undefined,
+      }).status !== "verified" ||
       receipt?.state !== "consumed" ||
-      receipt.runId !== review.runId
+      !receipt.runId ||
+      !matchesPersistedClientRunId(receipt.runId, review.runId)
     ) {
       return;
     }
     // An individual review cannot speak for a multi-child cohort, including a sibling
     // already cleaned up. Use the spawning attempt's accepted receipts, not session history.
-    const accepted = mergeAcceptedSessionSpawnsForRun(instance);
+    const [spawn, sibling] = mergeAcceptedSessionSpawnsForRun(instance);
     if (
-      accepted.length !== 1 ||
-      accepted[0]?.runId !== child.runId ||
-      accepted[0].childSessionKey !== child.childSessionKey
+      !spawn ||
+      sibling ||
+      !isSameSubagentRunOwner(this.options.runs.get(spawn.runId), child) ||
+      spawn.childSessionKey !== child.childSessionKey
     ) {
       return;
     }

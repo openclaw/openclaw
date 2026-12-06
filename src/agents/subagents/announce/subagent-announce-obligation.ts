@@ -6,6 +6,7 @@ import {
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { isGatewayRestartUnavailableError } from "../../../../packages/gateway-protocol/src/restart-unavailable.js";
 import { completionRequiresMessageToolDelivery } from "../../../auto-reply/reply/completion-delivery-policy.js";
+import { matchesPersistedClientRunId } from "../../../config/sessions/terminal-status.js";
 import type { SessionEntry } from "../../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { sourceDeliveryTargetsMatch } from "../../../infra/outbound/source-delivery-plan.js";
@@ -559,7 +560,9 @@ function readAnnounceResponseFacts(
     requesterReview:
       requesterFinished &&
       hasVisibleNonSilentGatewayPayload &&
-      context.boundReview?.runId === directAnnounceRecord?.runId
+      context.boundReview &&
+      typeof directAnnounceRecord?.runId === "string" &&
+      matchesPersistedClientRunId(directAnnounceRecord.runId, context.boundReview.runId)
         ? context.boundReview
         : undefined,
     automaticEvidence,
