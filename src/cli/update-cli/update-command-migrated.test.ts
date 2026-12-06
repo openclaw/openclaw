@@ -712,7 +712,9 @@ it.each([0, 1])(
           );
           // Even a failed native start may have opened the new schema. Never offer the database back.
           expect(final.candidateStartAttempted).toBe(true);
-          if (final.preparedFailure) throw final.preparedFailure;
+          if (final.preparedFailure) {
+            throw final.preparedFailure;
+          }
           return final;
         }),
       { json: true, onResult },
