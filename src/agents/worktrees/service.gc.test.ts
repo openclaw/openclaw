@@ -37,6 +37,8 @@ import {
   useManagedWorktreeTestRepository,
   materializeManagedWorktreeFixture,
 } from "./service.test-support.js";
+import { prepareWorktreeTemplate } from "./template-cache.js";
+import { listTemplatesAsync } from "./template-registry-async.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -130,6 +132,47 @@ describe("ManagedWorktreeService garbage collection", () => {
     } finally {
       acquire.mockRestore();
     }
+  });
+
+  it("lets its caller stop between the last template removal and orphan cleanup", async () => {
+    const template = await prepareWorktreeTemplate({
+      env,
+      now: () => 1,
+      options: { commitGuard: () => {} },
+      cacheKey: "runtime",
+      contentKey: "commit",
+      repoRoot: repo,
+      commonDir: path.join(repo, ".git"),
+      worktreeRoot: path.join(root, "templates"),
+      sourceCommit: "commit",
+      backend: "sandbox-test",
+      requireSpace: async () => {},
+      validate: async () => true,
+      prepare: async (record) => void (await fs.mkdir(record.path, { recursive: true })),
+    });
+    await template!.release();
+    const orphan = path.join(stateDir, "worktrees", "another-fingerprint", "orphan");
+    await fs.mkdir(orphan, { recursive: true });
+    let removing = false;
+    let stopping = false;
+
+    await expect(
+      service.gc({
+        beforeTemplateRemoval: async () => {
+          removing = true;
+        },
+        checkpoint: async () => {
+          stopping = removing;
+        },
+        commitGuard: () => {
+          if (stopping) {
+            throw new Error("stopped");
+          }
+        },
+      }),
+    ).rejects.toThrow("stopped");
+    expect(await listTemplatesAsync(env)).toEqual([]);
+    expect(await fs.stat(orphan)).toBeTruthy();
   });
 
   it("exempts manual worktrees and garbage collects idle run-owned worktrees", async () => {

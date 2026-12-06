@@ -34,6 +34,7 @@ import {
 } from "../infra/scratch-cleanup.js";
 import {
   isGatewayWorkAdmissionClosed,
+  onGatewaySuspendAdmissionChange,
   runWithGatewayIndependentRootWorkAdmission,
 } from "../process/gateway-work-admission.js";
 import { onMaintenanceWorktreeArchive } from "../sessions/session-lifecycle-events.js";
@@ -88,6 +89,7 @@ export function startWorktreeMaintenance(params: {
   const inOwnerContext = AsyncLocalStorage.snapshot();
   let receipt: ManagedWorktreeGcReceipt | undefined;
   let sweepPending = false;
+  const suspended = new Error("Worktree cleanup yielded to Gateway suspension");
   const configChanged = new Error(
     "Worktree cleanup canceled because its runtime configuration changed",
   );
@@ -107,19 +109,23 @@ export function startWorktreeMaintenance(params: {
       );
     }
   };
-  const pause = (delayMs: number) =>
+  const pause = (delayMs: number, wake?: AbortSignal) =>
     new Promise<void>((resolve, reject) => {
       const abort = () =>
         reject(toErrorObject(scheduler.signal.reason, "Worktree cleanup canceled"));
       scheduler.signal.addEventListener("abort", abort, { once: true });
-      scheduler.schedule({
+      const resume = () => {
+        scheduler.signal.removeEventListener("abort", abort);
+        wake?.removeEventListener("abort", resume);
+        job.cancel();
+        resolve();
+      };
+      const job = scheduler.schedule({
         id: `maintenance:worktrees:resume:${randomUUID()}`,
         delayMs,
-        run: () => {
-          scheduler.signal.removeEventListener("abort", abort);
-          resolve();
-        },
+        run: resume,
       });
+      wake?.addEventListener("abort", resume, { once: true });
     });
   const warmPending = new Map<
     string,
@@ -226,7 +232,15 @@ export function startWorktreeMaintenance(params: {
         error: null,
       };
       receipt = current;
+      // A suspension wakes a paused sweep, which then ends; the next pass resumes the
+      // backlog. Guards also run inside removals, so they only see the suspension once
+      // the sweep has reached a point between removals.
+      const suspension = new AbortController();
+      let yielding = false;
       const assertCurrent = () => {
+        if (yielding) {
+          throw suspended;
+        }
         assertActive();
         const nextConfig = params.getRuntimeConfig();
         const publication = getRuntimeConfigSnapshotMetadata();
@@ -244,20 +258,25 @@ export function startWorktreeMaintenance(params: {
           id: "maintenance:worktrees:run",
           delayMs: 0,
           run: () => {
+            let stopObserving: (() => void) | undefined;
             current.state = "running";
             current.startedAt = scheduler.now();
             let batchStartedAt = scheduler.now();
             let batchItems = 0;
-            const beforeRemoval = async () => {
+            const assertBetweenRemovals = () => {
+              yielding ||= suspension.signal.aborted;
               assertCurrent();
+            };
+            const beforeRemoval = async () => {
+              assertBetweenRemovals();
               if (scheduler.now() < nextRemovalAt) {
-                await pause(nextRemovalAt - scheduler.now());
+                await pause(nextRemovalAt - scheduler.now(), suspension.signal);
               }
               while (await hasIoPressure()) {
-                assertCurrent();
-                await pause(PRESSURE_BACKOFF_MS);
+                assertBetweenRemovals();
+                await pause(PRESSURE_BACKOFF_MS, suspension.signal);
               }
-              assertCurrent();
+              assertBetweenRemovals();
               nextRemovalAt = scheduler.now() + REMOVAL_INTERVAL_MS;
               batchStartedAt = scheduler.now();
               batchItems = 0;
@@ -266,6 +285,12 @@ export function startWorktreeMaintenance(params: {
             // Preserve that work scope when admitting the maintenance root.
             return runWithGatewayIndependentRootWorkAdmission(
               async () => {
+                // A pass that had to wait out a suspension must not yield to it afterwards.
+                stopObserving = onGatewaySuspendAdmissionChange((phase) => {
+                  if (phase !== "accepting") {
+                    suspension.abort();
+                  }
+                });
                 await previousDrain;
                 assertCurrent();
                 let scratchPressure = false;
@@ -323,11 +348,18 @@ export function startWorktreeMaintenance(params: {
                   beforeTemplateRemoval: beforeRemoval,
                   checkpoint: async (progress) => {
                     Object.assign(current, progress);
+                    // Runs while removal errors propagate, so it leaves the throw to the next guard.
+                    if ((yielding ||= suspension.signal.aborted)) {
+                      return;
+                    }
                     assertCurrent();
                     if (++batchItems < 8 && scheduler.now() - batchStartedAt < 5_000) {
                       return;
                     }
-                    await pause(1_000);
+                    await pause(1_000, suspension.signal);
+                    if ((yielding ||= suspension.signal.aborted)) {
+                      return;
+                    }
                     assertCurrent();
                     batchItems = 0;
                     batchStartedAt = scheduler.now();
@@ -358,11 +390,15 @@ export function startWorktreeMaintenance(params: {
                 sweepPending ||= error === configChanged;
                 current.state = "failed";
                 current.error = error instanceof Error ? error.message : String(error);
-                params.onError(current.error);
+                if (error !== suspended) {
+                  params.onError(current.error);
+                }
               })
               .finally(() => {
+                stopObserving?.();
                 current.completedAt = scheduler.now();
-                if (sweepPending && isActive()) {
+                // After a suspension attempt the next pass takes this, so a retry finds cleanup idle.
+                if (sweepPending && !suspension.signal.aborted && isActive()) {
                   sweepPending = false;
                   owner.request();
                 }
