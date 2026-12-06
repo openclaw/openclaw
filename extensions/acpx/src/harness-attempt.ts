@@ -21,6 +21,7 @@ import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { appendSessionTranscriptMessageByIdentityStrict } from "openclaw/plugin-sdk/session-transcript-runtime";
 import type { AcpRuntimeHandle, AcpRuntimeTurnInput } from "../runtime-api.js";
+import { readAcpSelectOption } from "./harness-config-option.js";
 import type { CompleteAcpRuntime } from "./runtime-proxy.js";
 
 export async function runAcpHarnessAttempt(params: {
@@ -132,10 +133,31 @@ export async function runAcpHarnessAttempt(params: {
     assertActive();
     const status = await runtime.getStatus({ handle });
     assertActive();
-    if (status.models?.currentModelId !== input.modelId) {
+    const modelChanged = status.models?.currentModelId !== input.modelId;
+    if (modelChanged) {
       await runtime.setModel({ handle, model: input.modelId, signal, assertActive });
     }
     assertActive();
+    const effort = params.agent === "antigravity" ? input.requestedThinkLevel : undefined;
+    if (effort !== undefined) {
+      const selected = modelChanged ? await runtime.getStatus({ handle, signal }) : status;
+      const option = readAcpSelectOption(selected.details?.configOptions, "thought_level");
+      if (selected.models?.currentModelId !== input.modelId || !option?.values.includes(effort)) {
+        throw new Error(`${params.label} does not offer thinking level ${effort} for this model.`);
+      }
+      const accepted = await runtime.setConfigOption({
+        handle,
+        key: option.id,
+        value: effort,
+        signal,
+        assertActive,
+      });
+      assertActive();
+      const applied = readAcpSelectOption(accepted?.configOptions, "thought_level");
+      if (applied?.id !== option.id || applied.currentValue !== effort) {
+        throw new Error(`${params.label} did not accept thinking level ${effort} for this model.`);
+      }
+    }
     const lastRequestId = status.lastRequestId;
     const previousAssistantIndex = lastRequestId
       ? entries.findLastIndex(

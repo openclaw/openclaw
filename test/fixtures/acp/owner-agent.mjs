@@ -37,6 +37,18 @@ const configOptions = (state) => [
       { value: "brief", name: "Brief" },
     ],
   },
+  ...(modelControls && state.currentModelId === "selected"
+    ? [
+        {
+          id: "thinking_level",
+          category: "thought_level",
+          name: "Effort",
+          type: "select",
+          currentValue: "high",
+          options: ["low", "high"].map((value) => ({ value, name: value })),
+        },
+      ]
+    : []),
   ...(modelControls
     ? [
         {
