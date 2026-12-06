@@ -131,6 +131,35 @@ it("keeps retrying a local server that answers 503 while it loads the model", as
   expect(sleepWithAbort).toHaveBeenCalled();
 });
 
+// ChatGPT's backend answered 401 while its own auth service was overloaded (recorded cron run).
+it.each([
+  ['401: authentication failed (status=503): {"error":"Too many concurrent requests"}', true],
+  ["401: authentication failed", false],
+  ['401: {"error":{"type":"authentication_error","message":"Invalid token"}}', false],
+])(
+  "retries a ChatGPT 401 only when it names an upstream overload: %s",
+  async (errorMessage, retried) => {
+    const { requests } = await countRequests({
+      errorMessage,
+      errorCode: "authentication_error",
+      errorType: "authentication_error",
+      diagnostics: [],
+      noTools: true,
+      replaySafe: true,
+      content: [],
+    });
+    if (retried) {
+      // Bounded by the transient retry budget, not the 20-request harness cap.
+      expect(requests).toBeGreaterThan(1);
+      expect(requests).toBeLessThan(20);
+      expect(sleepWithAbort).toHaveBeenCalled();
+    } else {
+      expect(requests).toBe(1);
+      expect(sleepWithAbort).not.toHaveBeenCalled();
+    }
+  },
+);
+
 const unsettledBatches: Array<[string, TransportDropScenario]> = [
   ["a tool result is missing", { missingToolResult: true }],
   ["a lifecycle item remains active", { activeCount: 1 }],
