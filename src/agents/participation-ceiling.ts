@@ -7,6 +7,7 @@ import { intersectExecPolicyCeilings, type ExecPolicyCeiling } from "../infra/ex
 import { DEFAULT_PARTICIPATION_TOOLS } from "../shared/participation-tools.js";
 import { AgentHarnessPreflightError } from "./harness/errors.js";
 import { intersectSessionPermissionModes } from "./session-permission-mode.js";
+import { filterToolOperations } from "./tool-operation-policy.js";
 import { createToolPolicyMatcher } from "./tool-policy-match.js";
 import {
   attachToolAllowlistIntersection,
@@ -90,12 +91,19 @@ export function filterParticipationTools<T extends { name: string }>(
   if (!ceiling) {
     return tools;
   }
+  return filterToolOperations(tools, participationToolMatcher(tools, ceiling, toolMeta));
+}
+
+export function participationToolMatcher<T extends { name: string }>(
+  tools: T[],
+  ceiling: ParticipationCeiling,
+  toolMeta: (tool: T) => { pluginId: string; ownerUnverified?: boolean } | undefined,
+) {
   const policy = expandPolicyWithPluginGroups(
     participationToolPolicy(ceiling),
     buildPluginToolGroups({ tools, toolMeta }),
   );
-  const matches = createToolPolicyMatcher(policy);
-  return tools.filter((tool) => matches(tool.name));
+  return createToolPolicyMatcher(policy);
 }
 
 /** Test a core capability at admission using the same matcher as the tool surface. */
