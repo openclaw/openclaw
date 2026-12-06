@@ -321,6 +321,27 @@ review_transition_recover() {
     "$PR_WORKFLOW_SOURCE_REVISION" "$PR_WORKFLOW_BINDING_OID"
 }
 
+recover_missing_worktree() {
+  local mode="$1" pr="$2" plan="$3" seal="$4" root state
+  # Containment-only entry must not replay a transition, fetch, or replace refs.
+  enter_worktree "$pr" false true || return 1
+  root=$(repo_root) || return 1
+  state=$(pr_worktree_state "$PWD" "" entry) || return 1
+  merge_outcome_load_local "$pr" || return 1
+  [ -n "$MERGE_OUTCOME_OID" ] && printf '%s\n' "$MERGE_OUTCOME_RECORD" |
+    jq -e '.version == 1 and (.phase == "merged" or .phase == "complete") and .accepted == true' >/dev/null || {
+      echo "Worktree recovery requires a validated accepted merge outcome." >&2
+      return 1
+    }
+  mark_pr_operation_side_effects_started || return 1
+  # Do not retain a shell cwd in the damaged checkout during holder admission.
+  cd "$root" || return 1
+  node "$(dirname "${BASH_SOURCE[0]}")/worktree-recovery.mjs" \
+    "$mode" "$pr" "$plan" "$seal" "$root" "$PR_OPERATION_LOCK_REF" \
+    "$PR_OPERATION_LOCK_OWNER_OID" "$PR_WORKFLOW_SOURCE_REVISION" \
+    "$PR_WORKFLOW_BINDING_OID" "$MERGE_OUTCOME_OID" "$state"
+}
+
 checkout_pr_worktree_target() {
   local pr="$1"
   local target_ref="$2"

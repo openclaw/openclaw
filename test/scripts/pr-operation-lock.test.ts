@@ -2466,7 +2466,7 @@ exec ${shellQuote(mktemp)} "$@"
     expect(readFileSync(join(sibling, "marker"), "utf8")).toBe("preserve sibling\n");
     expect(readFileSync(join(siblingAdmin, "gitdir"))).toEqual(siblingBacklink);
   });
-  it("preserves native remove failure after partial deletion", () => {
+  it("preserves branches when completed native removal reports failure", () => {
     const repoDir = createRepo();
     const worktreeDir = join(repoDir, ".worktrees", "pr-42");
     mkdirSync(dirname(worktreeDir), { recursive: true });
