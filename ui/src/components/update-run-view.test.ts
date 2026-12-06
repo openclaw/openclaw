@@ -463,7 +463,9 @@ it("preserves unresolved plugin failures, warnings, and owed work when labeling 
   expect(view.report.headline).toBe(
     "Historical update run (version was 2026.9.5) — Gateway is now serving 2026.11.3.",
   );
-  expect(view.report.lines.some((line) => line.includes("Failed step: plugin updates."))).toBe(true);
+  expect(view.report.lines.some((line) => line.includes("Failed step: plugin updates."))).toBe(
+    true,
+  );
   expect(view.report.lines).toContain(`Next: ${nextAction}`);
   expect(view.report.lines.some((line) => line.includes("Plugin check warned."))).toBe(true);
   expect(view.report.lines.some((line) => line.includes("Re-run plugin convergence."))).toBe(true);
