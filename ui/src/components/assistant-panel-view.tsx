@@ -6,6 +6,7 @@ import {
   retryStaleChunkReloadWhenReachable,
 } from "../app/stale-chunk-reload.ts";
 import { t } from "../lib/reactive/i18n.ts";
+import { createMediaQuery } from "../lib/reactive/platform.ts";
 import type { JSX } from "../types/solid-elements.d.ts";
 import type { AssistantPanelOwner } from "./assistant-panel-controller.ts";
 import { AssistantPanelLoading } from "./assistant-panel-loading.tsx";
@@ -25,6 +26,7 @@ export function AssistantPanelView(props: {
   const state = () => props.state();
   const visible = () => state().available() && state().dockLayout.open;
   const dock = () => state().dockLayout.dock;
+  const phone = createMediaQuery("(max-width: 640px)");
   const waitingForHome = () => state().destination() === "home" && !state().homeStarted();
   const contentActive = () => visible() && !waitingForHome();
   const session = () => {
@@ -120,11 +122,21 @@ export function AssistantPanelView(props: {
             class="oc-icon-button oc-icon-button--28 rail-header__action assistant-panel-icon"
             type="button"
             aria-label={
-              dock() === "bottom" ? t("assistantPanel.dockRight") : t("assistantPanel.dockBottom")
+              phone()
+                ? t(dock() === "bottom" ? "assistantPanel.expand" : "assistantPanel.collapse")
+                : t(dock() === "bottom" ? "assistantPanel.dockRight" : "assistantPanel.dockBottom")
             }
             onClick={() => state().dockLayout.setDock(dock() === "bottom" ? "right" : "bottom")}
           >
-            {dock() === "bottom" ? <Icon name="panelRightOpen" /> : <Icon name="panelBottomOpen" />}
+            <Icon
+              name={
+                dock() === "right"
+                  ? "panelBottomOpen"
+                  : phone()
+                    ? "panelBottomClose"
+                    : "panelRightOpen"
+              }
+            />
           </button>
           <button
             class="oc-icon-button oc-icon-button--28 rail-header__action assistant-panel-icon"
