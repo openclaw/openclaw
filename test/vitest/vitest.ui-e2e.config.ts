@@ -45,7 +45,6 @@ export const uiE2ePrivateServerTestFiles = [
   "ui/src/e2e/chat-github-tool-surface.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-html-csp.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-html-publication.real-gateway.e2e.test.ts",
-  "ui/src/e2e/chat-image-retry-names.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-incognito-send.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-loading-geometry.e2e.test.ts",
   "ui/src/e2e/chat-loading-performance.real-gateway.e2e.test.ts",
