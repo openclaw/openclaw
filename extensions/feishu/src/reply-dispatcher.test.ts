@@ -1479,6 +1479,24 @@ describe("createFeishuReplyDispatcher streaming behavior", () => {
     expect(sendStructuredCardFeishuMock).not.toHaveBeenCalled();
   });
 
+  it("does not repeat the answer when a hidden continuation closes on NO_REPLY", async () => {
+    const { result, options } = createDispatcherHarness();
+    await options.onReplyStart?.();
+    result.replyOptions.onAssistantMessageStart?.();
+    result.replyOptions.onPartialReply?.({ text: "I will check." });
+    result.replyOptions.onAssistantMessageStart?.();
+    result.replyOptions.onPartialReply?.({ text: "Found the answer." });
+    await options.final({ text: "Found the answer." });
+    // Core injects the hidden plan-completion-check as a new assistant message that
+    // answers NO_REPLY, so the terminal payload still carries the previous answer.
+    result.replyOptions.onAssistantMessageStart?.();
+    await options.final({ text: "Found the answer." });
+    await options.onIdle?.();
+    expect(stream(0).closeWithResult).toHaveBeenCalledTimes(1);
+    expectClosed("I will check.\n\nFound the answer.");
+    expectNoStaticReply();
+  });
+
   it("shares one closed streaming settlement with every delayed payload owner", async () => {
     const { options, firstMedia, secondMedia, firstPending, secondPending } = await holdMediaPair(
       "first",

@@ -76,6 +76,22 @@ function mergeStreamingFinalText(
   return `${previousText}\n\n${nextText}`;
 }
 
+/**
+ * A hidden continuation (for example `openclaw.plan-completion-check`) starts a new
+ * assistant message without emitting visible text. Its final still carries the previous
+ * answer, so prefixing the frozen snapshot would repeat prose the card already shows.
+ */
+function mergeSnapshotFinalText(snapshotBaseText: string, nextText: string): string {
+  if (!snapshotBaseText || !nextText) {
+    return nextText;
+  }
+  const frozen = snapshotBaseText.trimEnd();
+  if (frozen.endsWith(nextText)) {
+    return frozen;
+  }
+  return `${snapshotBaseText}${nextText}`;
+}
+
 /** Maximum age (ms) for a message to receive a typing indicator reaction.
  * Messages older than this are likely replays after context compaction. */
 const TYPING_INDICATOR_MAX_AGE_MS = 2 * 60_000;
@@ -1096,7 +1112,7 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
         info?.kind === "final" && !hasIndependentPresentation
           ? mergeStreamingFinalText(
               streamText,
-              payload.isError ? reply.text : `${snapshotBaseText}${reply.text}`,
+              payload.isError ? reply.text : mergeSnapshotFinalText(snapshotBaseText, reply.text),
               payload.isError === true && hasStreamingFinalText,
             )
           : reply.text;
