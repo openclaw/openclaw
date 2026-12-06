@@ -14,7 +14,7 @@ import {
 } from "./connection-owner.js";
 import { resolveComparableIdentity, type WhatsAppSelfIdentity } from "./identity.js";
 import type { ActiveWebListener, WebListenerCloseReason } from "./inbound/types.js";
-import { computeBackoff, sleepWithAbort, type ReconnectPolicy } from "./reconnect.js";
+import { resolveReconnectDelayMs, sleepWithAbort, type ReconnectPolicy } from "./reconnect.js";
 import { getWhatsAppChannelRuntime } from "./runtime.js";
 import {
   createWaSocket,
@@ -719,7 +719,7 @@ export class WhatsAppConnectionController {
       };
     }
 
-    return { ...this.consumeReconnectAttempt(), normalized };
+    return { ...this.consumeReconnectAttempt(normalized.statusCode), normalized };
   }
 
   resolveSetupErrorDecision(error: unknown): WhatsAppConnectionCloseDecision | "aborted" | null {
@@ -735,12 +735,10 @@ export class WhatsAppConnectionController {
     });
   }
 
-  consumeReconnectAttempt(): WhatsAppReconnectAttemptDecision {
-    this.reconnectAttempts += 1;
-    if (
-      this.params.reconnectPolicy.maxAttempts > 0 &&
-      this.reconnectAttempts >= this.params.reconnectPolicy.maxAttempts
-    ) {
+  consumeReconnectAttempt(statusCode?: number): WhatsAppReconnectAttemptDecision {
+    const policy = this.params.reconnectPolicy;
+    const delayMs = resolveReconnectDelayMs(policy, ++this.reconnectAttempts, statusCode);
+    if (delayMs === null) {
       return {
         action: "stop",
         reconnectAttempts: this.reconnectAttempts,
@@ -750,7 +748,7 @@ export class WhatsAppConnectionController {
 
     return {
       action: "retry",
-      delayMs: computeBackoff(this.params.reconnectPolicy, this.reconnectAttempts),
+      delayMs,
       reconnectAttempts: this.reconnectAttempts,
       healthState: "reconnecting",
     };
