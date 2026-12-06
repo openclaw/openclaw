@@ -61,31 +61,32 @@ audio as a file attachment; the WhatsApp send fails. See
 These repository plugins serve text-to-speech, and availability on your host depends on installation, configuration, and credentials.
 Run `openclaw infer tts providers` to see providers on this host.
 
-| Provider id     | Plugin                                                    | Availability                                                            |
-| --------------- | --------------------------------------------------------- | ----------------------------------------------------------------------- |
-| `azure`         | [azure-speech](/plugins/reference/azure-speech)           | Included in OpenClaw                                                    |
-| `azure-speech`  | [azure-speech](/plugins/reference/azure-speech)           | Included in OpenClaw                                                    |
-| `bytedance`     | [volcengine](/plugins/reference/volcengine)               | [Install separately](/plugins/reference/volcengine#distribution)        |
-| `clawrouter`    | [clawrouter](/plugins/reference/clawrouter)               | Included in OpenClaw                                                    |
-| `cli`           | [tts-local-cli](/plugins/reference/tts-local-cli)         | Included in OpenClaw                                                    |
-| `deepinfra`     | [deepinfra](/plugins/reference/deepinfra)                 | [Install separately](/plugins/reference/deepinfra#distribution)         |
-| `doubao`        | [volcengine](/plugins/reference/volcengine)               | [Install separately](/plugins/reference/volcengine#distribution)        |
-| `edge`          | [microsoft](/plugins/reference/microsoft)                 | Included in OpenClaw                                                    |
-| `elevenlabs`    | [elevenlabs](/plugins/reference/elevenlabs)               | Included in OpenClaw                                                    |
-| `fish-audio`    | [fish-audio-speech](/plugins/reference/fish-audio-speech) | [Install separately](/plugins/reference/fish-audio-speech#distribution) |
-| `google`        | [google](/plugins/reference/google)                       | Included in OpenClaw                                                    |
-| `gradium`       | [gradium](/plugins/reference/gradium)                     | [Install separately](/plugins/reference/gradium#distribution)           |
-| `inworld`       | [inworld](/plugins/reference/inworld)                     | [Install separately](/plugins/reference/inworld#distribution)           |
-| `microsoft`     | [microsoft](/plugins/reference/microsoft)                 | Included in OpenClaw                                                    |
-| `mimo`          | [xiaomi](/plugins/reference/xiaomi)                       | [Install separately](/plugins/reference/xiaomi#distribution)            |
-| `minimax`       | [minimax](/plugins/reference/minimax)                     | Included in OpenClaw                                                    |
-| `openai`        | [openai](/plugins/reference/openai)                       | Included in OpenClaw                                                    |
-| `openrouter`    | [openrouter](/plugins/reference/openrouter)               | Included in OpenClaw                                                    |
-| `tts-local-cli` | [tts-local-cli](/plugins/reference/tts-local-cli)         | Included in OpenClaw                                                    |
-| `volcengine`    | [volcengine](/plugins/reference/volcengine)               | [Install separately](/plugins/reference/volcengine#distribution)        |
-| `vydra`         | [vydra](/plugins/reference/vydra)                         | [Install separately](/plugins/reference/vydra#distribution)             |
-| `xai`           | [xai](/plugins/reference/xai)                             | Included in OpenClaw                                                    |
-| `xiaomi`        | [xiaomi](/plugins/reference/xiaomi)                       | [Install separately](/plugins/reference/xiaomi#distribution)            |
+| Provider id         | Plugin                                                    | Availability                                                            |
+| ------------------- | --------------------------------------------------------- | ----------------------------------------------------------------------- |
+| `azure`             | [azure-speech](/plugins/reference/azure-speech)           | Included in OpenClaw                                                    |
+| `azure-speech`      | [azure-speech](/plugins/reference/azure-speech)           | Included in OpenClaw                                                    |
+| `bytedance`         | [volcengine](/plugins/reference/volcengine)               | [Install separately](/plugins/reference/volcengine#distribution)        |
+| `clawrouter`        | [clawrouter](/plugins/reference/clawrouter)               | Included in OpenClaw                                                    |
+| `cli`               | [tts-local-cli](/plugins/reference/tts-local-cli)         | Included in OpenClaw                                                    |
+| `deepinfra`         | [deepinfra](/plugins/reference/deepinfra)                 | [Install separately](/plugins/reference/deepinfra#distribution)         |
+| `doubao`            | [volcengine](/plugins/reference/volcengine)               | [Install separately](/plugins/reference/volcengine#distribution)        |
+| `edge`              | [microsoft](/plugins/reference/microsoft)                 | Included in OpenClaw                                                    |
+| `elevenlabs`        | [elevenlabs](/plugins/reference/elevenlabs)               | Included in OpenClaw                                                    |
+| `fish-audio`        | [fish-audio-speech](/plugins/reference/fish-audio-speech) | [Install separately](/plugins/reference/fish-audio-speech#distribution) |
+| `google`            | [google](/plugins/reference/google)                       | Included in OpenClaw                                                    |
+| `gradium`           | [gradium](/plugins/reference/gradium)                     | [Install separately](/plugins/reference/gradium#distribution)           |
+| `inworld`           | [inworld](/plugins/reference/inworld)                     | [Install separately](/plugins/reference/inworld#distribution)           |
+| `microsoft`         | [microsoft](/plugins/reference/microsoft)                 | Included in OpenClaw                                                    |
+| `mimo`              | [xiaomi](/plugins/reference/xiaomi)                       | [Install separately](/plugins/reference/xiaomi#distribution)            |
+| `minimax`           | [minimax](/plugins/reference/minimax)                     | Included in OpenClaw                                                    |
+| `openai`            | [openai](/plugins/reference/openai)                       | Included in OpenClaw                                                    |
+| `openrouter`        | [openrouter](/plugins/reference/openrouter)               | Included in OpenClaw                                                    |
+| `tts-local-cli`     | [tts-local-cli](/plugins/reference/tts-local-cli)         | Included in OpenClaw                                                    |
+| `vercel-ai-gateway` | [vercel-ai-gateway](/plugins/reference/vercel-ai-gateway) | [Install separately](/plugins/reference/vercel-ai-gateway#distribution) |
+| `volcengine`        | [volcengine](/plugins/reference/volcengine)               | [Install separately](/plugins/reference/volcengine#distribution)        |
+| `vydra`             | [vydra](/plugins/reference/vydra)                         | [Install separately](/plugins/reference/vydra#distribution)             |
+| `xai`               | [xai](/plugins/reference/xai)                             | Included in OpenClaw                                                    |
+| `xiaomi`            | [xiaomi](/plugins/reference/xiaomi)                       | [Install separately](/plugins/reference/xiaomi#distribution)            |
 
 <!-- openclaw-plugin-inventory:speech-end -->
 
