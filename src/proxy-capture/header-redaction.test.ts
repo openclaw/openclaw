@@ -3,7 +3,11 @@ import { Headers as UndiciHeaders } from "undici";
 import { afterEach, describe, expect, it } from "vitest";
 import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
 import { resetSecretRedactionRegistryForTest } from "../logging/secret-redaction-registry.test-support.js";
-import { prepareCaptureRequestHeaders, redactedCaptureHeaders } from "./header-redaction.js";
+import {
+  prepareCaptureRequestHeaders,
+  redactCaptureText,
+  redactedCaptureHeaders,
+} from "./header-redaction.js";
 
 afterEach(() => {
   resetSecretRedactionRegistryForTest();
@@ -45,6 +49,13 @@ describe("redactedCaptureHeaders", () => {
       "X-Routing-Target": "[REDACTED]",
       Accept: "text/plain",
     });
+  });
+
+  it("redacts configured values only in the request that uses them", () => {
+    const value = "example-routing-label";
+    const { redactHeaderValues } = prepareCaptureRequestHeaders({ "x-route": value }, ["x-route"]);
+    expect(redactCaptureText(value, redactHeaderValues)).toBe("***");
+    expect(redactCaptureText(value)).toBe(value);
   });
 
   it("flattens node's array-valued headers instead of dropping them", () => {

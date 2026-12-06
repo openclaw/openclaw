@@ -20,7 +20,7 @@ import { DEBUG_PROXY_CHILD_CAPTURE_PATH } from "./child-transport.js";
 import { debugProxyCaptureWriteCommandSchema } from "./cli-contract.js";
 import { DEBUG_PROXY_CHILD_CAPTURE_USERNAME, type DebugProxySettings } from "./env.js";
 import {
-  type CaptureShortValueRedactor,
+  type CaptureHeaderValueRedactor,
   prepareCaptureRequestHeaders,
   redactCaptureText,
   redactedCaptureHeaders,
@@ -119,7 +119,7 @@ function appendBodyPreviewCapture(capture: BodyPreviewCapture, chunk: Buffer | s
 
 function finishBodyPreviewCapture(
   capture: BodyPreviewCapture,
-  redactShort?: CaptureShortValueRedactor,
+  redactHeaderValues?: CaptureHeaderValueRedactor,
 ): {
   dataText: string;
   metaJson?: string;
@@ -129,7 +129,7 @@ function finishBodyPreviewCapture(
   const preview = new StringDecoder("utf8").write(
     Buffer.concat(capture.chunks, capture.previewBytes),
   );
-  const redacted = redactCaptureText(preview, redactShort, truncated);
+  const redacted = redactCaptureText(preview, redactHeaderValues, truncated);
   return {
     dataText:
       redacted === preview ? preview : truncateUtf8Prefix(redacted, CAPTURE_BODY_PREVIEW_BYTES),
@@ -320,7 +320,9 @@ export async function startDebugProxyServer(params: {
         return;
       }
       const requestCapture = createBodyPreviewCapture();
-      const { headers: requestHeaders, redactShort } = prepareCaptureRequestHeaders(req.headers);
+      const { headers: requestHeaders, redactHeaderValues } = prepareCaptureRequestHeaders(
+        req.headers,
+      );
       const upstream = (target.protocol === "https:" ? httpsRequest : httpRequest)(
         target,
         {
@@ -364,8 +366,10 @@ export async function startDebugProxyServer(params: {
               direction: "inbound",
               kind: "response",
               status: upstreamRes.statusCode,
-              headersJson: JSON.stringify(redactedCaptureHeaders(upstreamRes.headers, redactShort)),
-              ...finishBodyPreviewCapture(responseCapture, redactShort),
+              headersJson: JSON.stringify(
+                redactedCaptureHeaders(upstreamRes.headers, redactHeaderValues),
+              ),
+              ...finishBodyPreviewCapture(responseCapture, redactHeaderValues),
             });
           });
           res.on("error", handleDownstreamFailure);
@@ -420,7 +424,7 @@ export async function startDebugProxyServer(params: {
           direction: "outbound",
           kind: "request",
           headersJson: JSON.stringify(requestHeaders),
-          ...finishBodyPreviewCapture(requestCapture, redactShort),
+          ...finishBodyPreviewCapture(requestCapture, redactHeaderValues),
         });
       });
       req.on("error", (error) => {
