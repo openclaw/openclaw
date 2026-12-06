@@ -1,4 +1,5 @@
 import { parseJsonPreservingUnsafeIntegers } from "openclaw/plugin-sdk/json-unsafe-integers";
+import { redactProviderResponseErrorText } from "openclaw/plugin-sdk/provider-http";
 import { MALFORMED_STREAMING_FRAGMENT_ERROR_MESSAGE } from "openclaw/plugin-sdk/provider-stream-shared";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { OllamaToolCall } from "./stream-messages.js";
@@ -89,13 +90,14 @@ export async function* readOllamaNdjsonLines(
 
 export async function* parseNdjsonStream(
   reader: ReadableStreamDefaultReader<Uint8Array>,
+  requestHeaders: HeadersInit = {},
 ): AsyncGenerator<OllamaChatResponse> {
   for await (const line of readOllamaNdjsonLines(reader)) {
-    yield parseOllamaNdjsonRecord(line);
+    yield parseOllamaNdjsonRecord(line, requestHeaders);
   }
 }
 
-function parseOllamaNdjsonRecord(value: string): OllamaChatResponse {
+function parseOllamaNdjsonRecord(value: string, requestHeaders: HeadersInit): OllamaChatResponse {
   let parsed: unknown;
   try {
     parsed = parseJsonPreservingUnsafeIntegers(value);
@@ -106,17 +108,15 @@ function parseOllamaNdjsonRecord(value: string): OllamaChatResponse {
     throw new Error(MALFORMED_STREAMING_FRAGMENT_ERROR_MESSAGE);
   }
   if (typeof parsed.error === "string") {
+    const detail = redactProviderResponseErrorText(parsed.error, requestHeaders);
     const status =
       typeof parsed.status === "number" && Number.isFinite(parsed.status)
         ? parsed.status
         : undefined;
-    throw Object.assign(
-      new Error(status === undefined ? parsed.error : `${status}: ${parsed.error}`),
-      {
-        ...(status === undefined ? {} : { status }),
-        body: parsed,
-      },
-    );
+    throw Object.assign(new Error(status === undefined ? detail : `${status}: ${detail}`), {
+      ...(status === undefined ? {} : { status }),
+      body: redactProviderResponseErrorText(value, requestHeaders),
+    });
   }
   if (!isRecord(parsed.message) || typeof parsed.done !== "boolean") {
     throw new Error(MALFORMED_STREAMING_FRAGMENT_ERROR_MESSAGE);
