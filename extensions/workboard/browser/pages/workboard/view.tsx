@@ -675,7 +675,7 @@ export function WorkboardView(
             tone={view().visibleError ? "error" : "info"}
           />
           <CardModal {...props} />
-          <CardDetailsPanel {...props} />
+          <CardDetailsPanel {...props} cardRow={cardRefs.get} />
           <SelectionDialog workboard={props} />
         </section>
       )}

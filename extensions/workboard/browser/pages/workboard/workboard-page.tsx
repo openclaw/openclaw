@@ -327,6 +327,7 @@ export function createWorkboardPage(
           preserveSearch: true,
         });
       const workboardProps: WorkboardProps & { onRefresh: () => void } = {
+        getRecoveryStorage: () => host.recoveryStorage,
         pageError,
         overlayOpen: Boolean(boardDraft),
         presented: context.presented,
