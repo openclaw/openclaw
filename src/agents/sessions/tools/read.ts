@@ -3,6 +3,7 @@ import { opendir as fsOpendir, readdir as fsReaddir, stat as fsStat } from "node
 import * as os from "node:os";
 import { basename, dirname, isAbsolute, relative, resolve as resolvePath, sep } from "node:path";
 import type { Component, Keybinding, Text } from "@earendil-works/pi-tui";
+import { FsSafeError } from "@openclaw/fs-safe/errors";
 import { classifyAttachmentBytes } from "@openclaw/media-core/attachment-classify";
 import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
 import { hasErrnoCode, toErrorObject } from "../../../infra/errors.js";
@@ -15,6 +16,7 @@ import {
 } from "../../../media/media-reference.js";
 import { normalizeNativePathSeparators } from "../../../shared/ignore-rules.js";
 import { levenshteinDistance } from "../../../shared/levenshtein-distance.js";
+import { openSkillReadRoot, type SkillReadPath } from "../../../skills/runtime/resource-root.js";
 import {
   getLanguageFromPath,
   highlightCode,
@@ -106,6 +108,26 @@ function normalizeReadError(error: unknown, filePath: string): Error {
     );
   }
   return toErrorObject(error, "Non-Error rejection");
+}
+
+async function assertSkillReadableFile(admission: SkillReadPath): Promise<void> {
+  const directory = await openSkillReadRoot(admission);
+  let stat;
+  try {
+    const resolved = await directory.resolve(admission.relativePath);
+    stat = await directory.stat(`.${sep}${relative(directory.rootReal, resolved)}`);
+  } catch (error) {
+    if (error instanceof FsSafeError && error.code === "not-found") {
+      throw Object.assign(new Error("Skill file not found", { cause: error }), { code: "ENOENT" });
+    }
+    throw error;
+  }
+  if (stat.isDirectory) {
+    throw Object.assign(new Error("Read requires a file"), { code: "EISDIR" });
+  }
+  if (!stat.isFile) {
+    throw new Error("Read only supports regular files");
+  }
 }
 
 async function assertLocalReadableFile(filePath: string): Promise<void> {
@@ -322,9 +344,11 @@ async function resolveReadToolPathFromAbsolute(
   ops: ReadOperations,
   absolutePath: string,
   signal?: AbortSignal,
+  access = ops.access,
+  suggestPaths = ops === defaultReadOperations,
 ): Promise<{ absolutePath: string; note?: string }> {
   try {
-    await ops.access(absolutePath, signal);
+    await access(absolutePath, signal);
     return { absolutePath };
   } catch (error) {
     if (!hasErrnoCode(error, "ENOENT") && !hasErrnoCode(error, "ENOTDIR")) {
@@ -334,7 +358,7 @@ async function resolveReadToolPathFromAbsolute(
     const matches: string[] = [];
     for (const candidate of getReadPathVariants(absolutePath)) {
       try {
-        await ops.access(candidate, signal);
+        await access(candidate, signal);
         matches.push(candidate);
       } catch (candidateError) {
         if (!hasErrnoCode(candidateError, "ENOENT") && !hasErrnoCode(candidateError, "ENOTDIR")) {
@@ -357,8 +381,7 @@ async function resolveReadToolPathFromAbsolute(
       };
     }
 
-    const suggestion =
-      ops === defaultReadOperations ? await suggestLocalReadPaths(absolutePath) : "";
+    const suggestion = suggestPaths ? await suggestLocalReadPaths(absolutePath) : "";
     throw Object.assign(
       new Error(`File not found: ${absolutePath}.${suggestion}`, { cause: error }),
       {
@@ -453,9 +476,10 @@ function formatReadResult(
   return text;
 }
 
-export function createReadToolDefinition(
+function createReadToolDefinitionInternal(
   cwd: string,
   options?: ReadToolOptions,
+  resolveSkillRoot?: (absolutePath: string) => SkillReadPath | undefined,
 ): ToolDefinition<typeof readToolInputSchema, ReadToolDetails> {
   const autoResizeImages = options?.autoResizeImages ?? true;
   const ops = options?.operations ?? defaultReadOperations;
@@ -508,10 +532,22 @@ export function createReadToolDefinition(
                 queueKeysResolution,
                 async () => {
                   const absoluteInputPath = await inputPathResolution;
+                  const skillRoot = resolveSkillRoot?.(absoluteInputPath);
+                  const selectedPath = (candidate: string) => {
+                    const selected = resolveSkillRoot?.(candidate);
+                    if (!selected) {
+                      throw new Error("Selected skill read lost its prepared directory");
+                    }
+                    return selected;
+                  };
                   const resolved = await resolveReadToolPathFromAbsolute(
                     ops,
                     absoluteInputPath,
                     signal,
+                    skillRoot
+                      ? async (candidate) => assertSkillReadableFile(selectedPath(candidate))
+                      : ops.access,
+                    !skillRoot && ops === defaultReadOperations,
                   );
                   assertFileToolNotAborted(signal);
                   return {
@@ -520,6 +556,7 @@ export function createReadToolDefinition(
                       ? await captureLocalReadFile(
                           resolved.absolutePath,
                           {
+                            skillRoot: skillRoot ? selectedPath(resolved.absolutePath) : undefined,
                             offset: offset ?? 1,
                             cursor,
                             limit:
@@ -734,6 +771,22 @@ export function createReadToolDefinition(
     },
   };
   return options?.operations ? definition : bindAgentToolReplaySafety(definition, "bounded-read");
+}
+
+export function createReadToolDefinition(
+  cwd: string,
+  options?: ReadToolOptions,
+): ToolDefinition<typeof readToolInputSchema, ReadToolDetails> {
+  return createReadToolDefinitionInternal(cwd, options);
+}
+
+/** Core-only selected-root admission; the public SDK factory keeps its existing contract. */
+export function createSkillRootReadTool(
+  cwd: string,
+  options: ReadToolOptions,
+  resolveSkillRoot: (absolutePath: string) => SkillReadPath | undefined,
+): AgentTool<typeof readToolInputSchema, ReadToolDetails> {
+  return wrapToolDefinition(createReadToolDefinitionInternal(cwd, options, resolveSkillRoot));
 }
 
 export function createReadTool(

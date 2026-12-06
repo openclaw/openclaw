@@ -1,0 +1,125 @@
+import fs from "node:fs";
+import path from "node:path";
+import {
+  assertDirectoryIdentitySync,
+  resolvePathViaExistingAncestorSync,
+} from "@openclaw/fs-safe/advanced";
+import { FsSafeError } from "@openclaw/fs-safe/errors";
+import { isPathInside } from "@openclaw/fs-safe/path";
+import { root as createRoot } from "@openclaw/fs-safe/root";
+import type { Skill } from "../loading/skill-contract.js";
+
+export type SkillReadRoot = Readonly<{
+  directoryPath: string;
+  identity: Readonly<NonNullable<Skill["resourceRootIdentity"]>>;
+}>;
+export type SkillReadPath = SkillReadRoot & { readonly relativePath: string };
+
+export function prepareSkillReadRoot(
+  directoryPath: string,
+  identity: NonNullable<Skill["resourceRootIdentity"]>,
+): SkillReadRoot {
+  return Object.freeze({
+    directoryPath,
+    identity: Object.freeze(
+      "error" in identity
+        ? { error: identity.error }
+        : { realPath: identity.realPath, dev: identity.dev, ino: identity.ino },
+    ),
+  });
+}
+
+/** Keep the admitted raw tail, including symlink/.. traversal and literal ~ names. */
+function relativeSkillReadPath(directoryPath: string, filePath: string): string | undefined {
+  if (!isPathInside(directoryPath, filePath)) {
+    return undefined;
+  }
+  const separators = process.platform === "win32" ? /[\\/]/g : /\//g;
+  const rootLength = path.parse(filePath).root.length;
+  for (const match of filePath.matchAll(separators)) {
+    const prefix = filePath.slice(0, Math.max(rootLength, match.index));
+    if (path.isAbsolute(prefix) && path.relative(directoryPath, prefix) === "") {
+      return `.${path.sep}${filePath.slice(Math.max(rootLength, match.index + 1))}`;
+    }
+  }
+  return path.relative(directoryPath, filePath) === "" ? "." : undefined;
+}
+
+/** Capture caller-owned workspace aliases before any selected directory can be replaced. */
+export function createSkillReadPathResolver(
+  roots: readonly SkillReadRoot[],
+  workspaceRoots: readonly string[],
+): (filePath: string) => SkillReadPath | undefined {
+  const workspaces = [...new Set(workspaceRoots)].map((directoryPath) => ({
+    directoryPath: path.resolve(directoryPath),
+    realPath: resolvePathViaExistingAncestorSync(directoryPath),
+  }));
+  const aliases = roots
+    .flatMap((root) => {
+      const paths = new Set([root.directoryPath]);
+      if (!("error" in root.identity)) {
+        paths.add(root.identity.realPath);
+        for (const workspace of workspaces) {
+          const prefix = workspace.realPath.endsWith(path.sep)
+            ? workspace.realPath
+            : workspace.realPath + path.sep;
+          const relative =
+            root.identity.realPath === workspace.realPath
+              ? ""
+              : root.identity.realPath.startsWith(prefix)
+                ? root.identity.realPath.slice(prefix.length)
+                : undefined;
+          if (relative !== undefined) {
+            paths.add(path.resolve(workspace.directoryPath, relative));
+          }
+        }
+      }
+      return [...paths].map((directoryPath) => ({ root, directoryPath }));
+    })
+    .toSorted((a, b) => b.directoryPath.length - a.directoryPath.length);
+  return (filePath) => {
+    for (const alias of aliases) {
+      const relativePath = relativeSkillReadPath(alias.directoryPath, filePath);
+      if (relativePath !== undefined) {
+        return { ...alias.root, relativePath };
+      }
+    }
+    return undefined;
+  };
+}
+
+/** Legacy SDK snapshots need the same directory admission as discovery-owned snapshots. */
+export function captureSkillReadRoot(directoryPath: string): SkillReadRoot {
+  try {
+    const directory = `${directoryPath}${path.sep}.`;
+    const realPath = fs.realpathSync.native(directory);
+    const stat = fs.statSync(realPath, { bigint: true });
+    assertDirectoryIdentitySync(directory, { dev: stat.dev, ino: stat.ino, realPath });
+    return prepareSkillReadRoot(directoryPath, {
+      realPath,
+      dev: stat.dev.toString(),
+      ino: stat.ino.toString(),
+    });
+  } catch (error) {
+    return prepareSkillReadRoot(directoryPath, {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
+/** Reconstitute the admitted physical root in the process that will open the file. */
+export async function openSkillReadRoot(admission: SkillReadRoot) {
+  if ("error" in admission.identity) {
+    throw new Error(admission.identity.error);
+  }
+  const resource = await createRoot(admission.directoryPath);
+  const admitted = await resource.stat(".");
+  if (
+    resource.rootReal !== admission.identity.realPath ||
+    admitted.exactIdentity?.dev.toString() !== admission.identity.dev ||
+    admitted.exactIdentity.ino.toString() !== admission.identity.ino
+  ) {
+    throw new FsSafeError("path-mismatch", "Skill resource directory changed after preparation");
+  }
+  return resource;
+}
