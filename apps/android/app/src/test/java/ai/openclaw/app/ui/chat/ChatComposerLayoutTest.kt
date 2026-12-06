@@ -6332,9 +6332,9 @@ class ChatComposerLayoutTest {
       composeRule.onNodeWithText(title, substring = true).performScrollTo().assertIsDisplayed()
     }
     composeRule.onAllNodesWithText("Retry")[1].performScrollTo().performClick()
-    composeRule.waitUntil { model.chatOutboxItems.value.any { it.id == "Winter" && it.status == ChatOutboxStatus.Queued } }
+    composeRule.waitUntil { composeRule.runOnIdle { model.chatOutboxItems.value.any { it.id == "Winter" && it.status == ChatOutboxStatus.Queued } } }
     composeRule.onNode(hasText("Delete") and !inHistory).performScrollTo().performClick()
-    composeRule.waitUntil { model.chatOutboxItems.value.map { it.id } == listOf("Winter") }
+    composeRule.waitUntil { composeRule.runOnIdle { model.chatOutboxItems.value.map { it.id } == listOf("Winter") } }
   }
 
   @Test
