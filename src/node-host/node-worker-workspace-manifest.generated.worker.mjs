@@ -6,8 +6,9 @@ const require = createRequire(import.meta.url);
 process.argv.splice(1, 1);
 const childProcess = require("node:child_process");
 const MAX_WORKSPACE_HASH_MEMO_BYTES = 8388608;
+const manifestFilesystem = require("node:fs");
 const crypto = require("node:crypto");
-const fs = typeof manifestFilesystem === "undefined" ? require("node:fs") : manifestFilesystem;
+const fs = manifestFilesystem;
 const captureDiagnostics = require("node:diagnostics_channel").channel(
   "openclaw.workspace.capture.step",
 );

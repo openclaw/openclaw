@@ -72,7 +72,7 @@ if [ -n "$author_email" ]; then git config user.email "$author_email"; fi
 `;
 
 export const WORKSPACE_MANIFEST_PROGRAM = String.raw`const crypto = require("node:crypto");
-const fs = typeof manifestFilesystem === "undefined" ? require("node:fs") : manifestFilesystem;
+const fs = manifestFilesystem;
 const captureDiagnostics = require("node:diagnostics_channel").channel("openclaw.workspace.capture.step");
 const path = require("node:path");
 ${WORKSPACE_PATH_EXCLUSIONS_JS}
@@ -613,6 +613,7 @@ export function createRemoteWorkspaceManifestScript(
 ): string {
   return String.raw`const childProcess = require("node:child_process");
 const MAX_WORKSPACE_HASH_MEMO_BYTES = ${maxHashMemoBytes};
+const manifestFilesystem = require("node:fs");
 ${WORKSPACE_MANIFEST_PROGRAM}
 function readManifestInput() { return fs.readFileSync(0, "utf8"); }
 function assertManifestCurrent() {}

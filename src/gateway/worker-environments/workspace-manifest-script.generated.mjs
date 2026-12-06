@@ -8,10 +8,10 @@ export async function runWorkspaceManifestProgram(
   assertManifestCurrent,
   readManifestGit,
   MAX_WORKSPACE_HASH_MEMO_BYTES,
-  manifestFilesystem,
+  manifestFilesystem = require("node:fs"),
 ) {
   const crypto = require("node:crypto");
-  const fs = typeof manifestFilesystem === "undefined" ? require("node:fs") : manifestFilesystem;
+  const fs = manifestFilesystem;
   const captureDiagnostics = require("node:diagnostics_channel").channel(
     "openclaw.workspace.capture.step",
   );
