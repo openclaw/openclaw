@@ -56,6 +56,7 @@ import {
   getFinishedSession,
   getActiveBackgroundExecSessionCount,
   createProcessSession,
+  hasExecYieldWake,
   markBackgrounded,
   processSessionInstanceId,
   type ProcessSession,
@@ -780,9 +781,25 @@ void it("reports each wake-armed ordinary command a restart lost, once, with wha
       assert.ok(suspended?.commit());
       try {
         // Only the first command started inside the unclean Gateway lifetime the boot owner recorded.
-        await initializeDurableProcesses({
-          crashWindows: { main: [{ startedAt: crashed.startedAt, endedAt: stopped.startedAt }] },
-        });
+        const prep = createDeferredCore();
+        const preparation = {
+          hasPendingAgents: true,
+          registerInputRecovery: () => {},
+          isAgentInputRecoveryPending: () => false,
+          waitForAgentPreparation: () => prep.promise,
+        };
+        await withAgentDatabasePreparationContext(
+          () => preparation,
+          () =>
+            initializeDurableProcesses({
+              crashWindows: {
+                main: [{ startedAt: crashed.startedAt, endedAt: stopped.startedAt }],
+              },
+            }),
+        );
+        // While lost-command reporting awaits agent-DB readiness, startup sees a live exec wake.
+        assert.equal(hasExecYieldWake({ agentId: "main", sessionKey }), true);
+        prep.resolve();
         // Display prefixes can collide; unrelated notices must not identify this process.
         assert.ok(
           enqueueSystemEvent(`Unrelated completion (${crashed.id.slice(0, 8)})`, {
@@ -824,6 +841,7 @@ void it("reports each wake-armed ordinary command a restart lost, once, with wha
           1,
         );
         await disposeDurableProcesses();
+        assert.equal(hasExecYieldWake({ agentId: "main", sessionKey }), false);
         assert.deepEqual(await store.list(), []);
         const { consumeSelectedSystemEventEntries } = await import("../infra/system-events.js");
         consumeSelectedSystemEventEntries(sessionKey, peekSystemEventEntries(sessionKey));

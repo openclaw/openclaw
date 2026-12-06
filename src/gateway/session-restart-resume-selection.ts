@@ -81,7 +81,7 @@ export async function selectLiveRestartResumeSessions(
     const liveChildRow = liveChildren.find(
       (child) => child.sessionKey === input.sessionKey && child.agentId === inputAgentId,
     );
-    const liveChild = liveChildRow !== undefined;
+    const liveChild = liveChildRow !== undefined || input.liveChild === true;
     const root: Awaited<ReturnType<typeof resolveRootSubagentRequester>> =
       input.parked || input.directChat || liveChild
         ? start
@@ -115,6 +115,7 @@ export async function selectLiveRestartResumeSessions(
         storePath,
         sessionKey: root.sessionKey,
         sessionId: root === start ? input.sessionId : undefined,
+        sourceRunId: root === start ? input.sourceRunId : undefined,
         needsResume: input.needsResume !== false,
         scheduledAutomation: root === start && input.scheduledAutomation,
         parked: input.parked,
@@ -129,6 +130,9 @@ export async function selectLiveRestartResumeSessions(
         (existing.needsResume || (!input.parked && input.needsResume !== false));
       if (root === start) {
         existing.sessionId ??= input.sessionId;
+        existing.liveChild ||= liveChild;
+        existing.sourceRunId ??= input.sourceRunId;
+        existing.operatorSource ??= operatorSource;
       }
     }
     const selected = sessions.get(key)!;
@@ -237,7 +241,7 @@ export async function selectLiveRestartResumeSessions(
     if (session.sessionId) {
       session.sourceRunId =
         liveSources.get(sourceKey(session.agentId, session.sessionKey, session.sessionId)) ??
-        undefined;
+        session.sourceRunId;
     }
   }
   return sessions;
