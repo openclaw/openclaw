@@ -860,8 +860,10 @@ suite.define(() => {
           ).toBe(false);
           return;
         }
-        await expect.poll(() => preferences.textContent()).toContain("Standard");
+        await expect.poll(() => preferences.textContent()).toBe("Effort & Speed");
         await preferences.click();
+        const speedValue = menu.locator(".chat-controls__speed-panel .oc-menu-heading__value");
+        expect(await speedValue.textContent()).toBe("Standard");
         expect(await menu.getByRole("slider").count()).toBe(0);
         const fast = menu.getByRole("radio", { name: "Fast", exact: true });
         await fast.click();
@@ -870,7 +872,7 @@ suite.define(() => {
           fastMode: true,
         });
         await expect.poll(() => fast.getAttribute("aria-checked")).toBe("true");
-        await expect.poll(() => preferences.textContent()).toContain("Fast");
+        await expect.poll(() => speedValue.textContent()).toBe("Fast");
         await page.keyboard.press("Escape");
         await expect
           .poll(() => model.evaluate((node) => node === document.activeElement))

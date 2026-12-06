@@ -58,12 +58,15 @@ suite.define(() => {
         const selected = await trigger.getAttribute("data-chat-select-value");
         for (const [index, exit] of ["backdrop", "close"].entries()) {
           await trigger.tap();
-          await sheet.locator('[data-tab-value="preferences"]').tap();
+          await sheet.getByRole("tab", { name: "Effort & Speed", exact: true }).tap();
           if (exit === "backdrop") {
             await page.touchscreen.tap(196, 6);
           } else {
             const fast = sheet.getByRole("radio", { name: "Fast", exact: true });
+            const effort = sheet.locator("[data-chat-thinking-preview-committed]");
+            const level = await effort.textContent();
             await fast.tap();
+            expect(await effort.textContent()).toBe(level);
             expect(await fast.getAttribute("aria-checked")).toBe("true");
             await sheet.getByRole("button", { name: "Close model picker", exact: true }).tap();
           }
@@ -138,8 +141,11 @@ suite.define(() => {
         const trigger = page.locator("[data-chat-model-select]");
         await trigger.click();
         const panel = page.locator(".chat-picker-overlay:popover-open");
-        await page.locator("[data-chat-model-more-toggle]").click();
         const options = panel.locator(".chat-controls__model-options");
+        await panel.getByRole("option").first().waitFor();
+        // The disclosure is the final virtual row of the collapsed list.
+        await options.evaluate((node) => node.scrollTo(0, node.scrollHeight));
+        await panel.locator("[data-chat-model-more-toggle]").click();
         await options.evaluate((node) => node.scrollTo(0, node.scrollHeight));
         const lastModel = panel.locator('[data-chat-model-option="example/model-23"]');
         await lastModel.scrollIntoViewIfNeeded();

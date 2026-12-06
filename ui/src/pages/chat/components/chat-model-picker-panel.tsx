@@ -16,11 +16,7 @@ import { Tabs } from "../../../components/solid/tabs.tsx";
 import { registerModelProviderAuthEnglish } from "../../../i18n/locales/en-model-provider-auth.ts";
 import { i18nRevision, t } from "../../../lib/reactive/i18n.ts";
 import { ChatEffortPickerPanel } from "./chat-effort-picker-panel.tsx";
-import {
-  createChatEffortPickerView,
-  formatEffortLabel,
-  type ChatEffortPickerParams,
-} from "./chat-effort-picker.tsx";
+import { createChatEffortPickerView, type ChatEffortPickerParams } from "./chat-effort-picker.tsx";
 import {
   ChatModelAccountOptions,
   ChatModelAccountSectionView,
@@ -261,11 +257,16 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
     search?.clearQuery();
     setSearchExpanded(false);
   };
-  const reasoning = () => preferences()?.thinking;
-  const speed = () => preferences()?.fastMode;
   function PreferencesPanel(props: { value: ChatEffortPickerParams }) {
     const view = createChatEffortPickerView(() => props.value);
-    return <ChatEffortPickerPanel {...props.value} view={view()} embedded />;
+    return (
+      <ChatEffortPickerPanel
+        {...props.value}
+        view={view()}
+        phonePreferences={preferencesActive()}
+        embedded
+      />
+    );
   }
   const prefetchAccounts = () => {
     const provider = state().activeProvider;
@@ -811,30 +812,7 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
                   value: "preferences",
                   id: preferencesTabId,
                   panelId: preferencesTabId + "-panel",
-                  label: (
-                    <>
-                      {reasoning()?.options.length
-                        ? formatEffortLabel(reasoning()!.selection.displayLabel)
-                        : undefined}
-                      <Show when={speed()?.supported && speed()}>
-                        {(value) => (
-                          <>
-                            {reasoning()?.options.length ? " · " : ""}
-                            <Icon name="zap" />
-                            {value().currentOverride === "auto"
-                              ? value().label
-                              : t(
-                                  value().currentOverride === "ultrafast"
-                                    ? "chat.modelControls.ultrafast"
-                                    : value().active
-                                      ? "chat.modelControls.fast"
-                                      : "chat.modelControls.standard",
-                                )}
-                          </>
-                        )}
-                      </Show>
-                    </>
-                  ),
+                  label: t("chat.modelControls.effortSpeedTab"),
                 },
               ]}
             />
