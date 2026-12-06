@@ -47,7 +47,7 @@ export type MicrophonePickerProps = {
   realtimeStatus: ComposerTalkCapabilityStatus;
   dictationStatus: ComposerTalkCapabilityStatus;
   splitTalkMissing?: SplitTalkMissing;
-  onOpen: () => void;
+  onOpen: (requestPermission?: boolean) => void;
   onClose: () => void;
   onSelect: (deviceId: string) => void;
   onStartTalk?: () => void;
@@ -128,13 +128,13 @@ export class ComposerMicrophoneOwner extends EventTarget {
     void this.loadCatalog();
   }
 
-  readonly handleOpen = (): void => {
+  readonly handleOpen = (requestPermission = true): void => {
     if (this.open) {
       return;
     }
     this.open = true;
-    this.deviceWatch ??= observeRealtimeTalkDevices(() => void this.discover());
-    void this.discover();
+    this.deviceWatch ??= observeRealtimeTalkDevices(() => void this.discover(requestPermission));
+    void this.discover(requestPermission);
     void this.loadCatalog();
   };
 
@@ -162,14 +162,14 @@ export class ComposerMicrophoneOwner extends EventTarget {
     this.loading = false;
   }
 
-  private readonly discover = async (): Promise<void> => {
+  private readonly discover = async (requestPermission: boolean): Promise<void> => {
     this.loading = true;
     this.issue = null;
     const request = ++this.discoveryRequest;
     this.dispatchEvent(new Event("change"));
     // A closed or replaced picker cannot turn delayed discovery into a prompt.
     const result = await discoverRealtimeTalkInputs(
-      () => this.open && request === this.discoveryRequest,
+      () => requestPermission && this.open && request === this.discoveryRequest,
     ).catch(() => ({ devices: [], issue: "failed" as const }));
     if (request !== this.discoveryRequest) {
       return;
