@@ -79,6 +79,81 @@ describe("tool schema hints", () => {
     expect(outputHint(schema)).not.toContain("/*");
   });
 
+  it.each([
+    { type: "string", minLength: -1 },
+    { type: "string", maxLength: 1.5 },
+    { type: "string", maxLength: "500" },
+    { type: "string", pattern: 42 },
+    { type: "string", pattern: "x".repeat(97) },
+    { type: "array", items: { type: "string" }, minItems: -1 },
+    { type: "array", items: { type: "string" }, maxItems: "20" },
+    { type: "array", items: { type: "string" }, uniqueItems: "yes" },
+  ])("defers malformed string and array constraints instead of inventing them: %j", (schema) => {
+    expect(inputHint(schema)).toBe("unknown");
+  });
+
+  it("renders nested string length and array item-count constraints within the input budget", () => {
+    const schema = closedObject({
+      items: Type.Array(
+        closedObject({
+          text: Type.String({ minLength: 1, maxLength: 500 }),
+          kind: Type.Union([Type.Literal("fact"), Type.Literal("preference")]),
+        }),
+        { minItems: 1, maxItems: 20 },
+      ),
+    });
+    const input = inputHint(schema);
+    expect(input).toContain("text: string /* minLength 1, maxLength 500 */");
+    expect(input).toContain("/* minItems 1, maxItems 20 */");
+    expect(input.length).toBeLessThanOrEqual(300);
+    expect(outputHint(schema)).not.toContain("/*");
+    expect(declaration(schema)).toContain("maxLength 500");
+  });
+
+  it.each([
+    { pattern: "^[a-z]{8}$", annotation: '"^[a-z]{8}$"' },
+    { pattern: "^.*/foo$", annotation: '"^.*\\/foo$"' },
+  ])(
+    "renders a bounded string pattern exactly in both hint and declaration: %j",
+    ({ pattern, annotation }) => {
+      const schema = closedObject({ id: Type.String({ pattern }) });
+      const expected = `{ id: string /* pattern ${annotation} */ }`;
+      expect(inputHint(schema)).toBe(expected);
+      expect(declaration(schema)).toBe(expected);
+      expect(JSON.parse(annotation)).toBe(pattern);
+    },
+  );
+
+  it("demotes format-constrained strings instead of claiming completeness", () => {
+    const schema = closedObject({ requestId: Type.String({ format: "uuid" }) });
+    expect(inputHint(schema)).toBe("{ requestId: string }");
+    expect(declaration(schema)).toBe("{ requestId: unknown }");
+    expect(outputHint(schema)).toBe("{ requestId: string }");
+  });
+
+  it.each([
+    { leaf: { ...Type.Literal("ready"), maxLength: 5 }, text: '"ready"' },
+    { leaf: { ...Type.String(), enum: ["a", "b"], maxLength: 1 }, text: '"a" | "b"' },
+    {
+      leaf: { ...Type.Union([Type.Literal("a"), Type.Literal("b")]), maxLength: 1 },
+      text: '"a" | "b"',
+    },
+  ])("keeps sibling input constraints from hiding behind literal values: %j", ({ leaf, text }) => {
+    const schema = closedObject({ mode: leaf });
+    expect(inputHint(schema)).toBe(`{ mode: ${text} }`);
+    expect(declaration(schema)).toBe("{ mode: unknown }");
+    expect(outputHint(schema)).toBe(`{ mode: ${text} }`);
+  });
+
+  it("renders uniqueItems only when the schema enforces it", () => {
+    expect(inputHint({ type: "array", items: { type: "string" }, uniqueItems: true })).toBe(
+      "Array<string> /* uniqueItems */",
+    );
+    expect(inputHint({ type: "array", items: { type: "string" }, uniqueItems: false })).toBe(
+      "Array<string>",
+    );
+  });
+
   it("keeps input hints small while allowing larger exact output contracts", () => {
     const schema = fields(16, (i) => `field_${String(i).padStart(2, "0")}_with_long_name`);
 

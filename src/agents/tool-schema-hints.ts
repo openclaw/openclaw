@@ -24,6 +24,19 @@ const NUMERIC_INPUT_BOUNDS = [
   ["exclusiveMinimum", ">"],
   ["exclusiveMaximum", "<"],
 ] as const;
+const STRING_INPUT_LENGTH_BOUNDS = ["minLength", "maxLength"] as const;
+const ARRAY_INPUT_COUNT_BOUNDS = ["minItems", "maxItems"] as const;
+// Hard input constraints a literal or union rendering cannot carry alongside its
+// values; showing the values alone would claim a completeness the schema denies.
+const UNRENDERED_INPUT_CONSTRAINT_KEYS = [
+  "minLength",
+  "maxLength",
+  "pattern",
+  "format",
+  "minItems",
+  "maxItems",
+  "uniqueItems",
+] as const;
 const UNSUPPORTED_SHAPE_KEYWORDS = [
   "$ref",
   "$dynamicRef",
@@ -79,6 +92,17 @@ function completeHint(text: string): SchemaHint {
 
 function withSupportedShape(schema: Record<string, unknown>, hint: SchemaHint): SchemaHint {
   return UNSUPPORTED_SHAPE_KEYWORDS.some((key) => Object.hasOwn(schema, key))
+    ? { ...hint, complete: false }
+    : hint;
+}
+
+function withUnrenderedInputConstraints(
+  schema: Record<string, unknown>,
+  hint: SchemaHint,
+  limits: CompactSchemaLimits,
+): SchemaHint {
+  return limits.numericInputConstraints &&
+    UNRENDERED_INPUT_CONSTRAINT_KEYS.some((key) => Object.hasOwn(schema, key))
     ? { ...hint, complete: false }
     : hint;
 }
@@ -484,15 +508,15 @@ function compactSchemaType(
 
   const schemaUnion = compactSchemaUnion(schema, depth, limits);
   if (schemaUnion) {
-    return finish(schemaUnion);
+    return finish(withUnrenderedInputConstraints(schema, schemaUnion, limits));
   }
   const literal = renderPrimitive(schema.const, limits.maxChars);
   if (literal !== undefined) {
-    return finish(completeHint(literal));
+    return finish(withUnrenderedInputConstraints(schema, completeHint(literal), limits));
   }
   const enumUnion = compactLiteralUnion(schema.enum, limits);
   if (enumUnion) {
-    return finish(enumUnion);
+    return finish(withUnrenderedInputConstraints(schema, enumUnion, limits));
   }
 
   const type = schema.type;
@@ -532,9 +556,30 @@ function compactSchemaType(
     );
   }
   if (type === "array") {
+    const constraints: string[] = [];
+    if (limits.numericInputConstraints) {
+      for (const key of ARRAY_INPUT_COUNT_BOUNDS) {
+        const bound = schema[key];
+        if (bound === undefined) {
+          continue;
+        }
+        if (typeof bound !== "number" || !Number.isInteger(bound) || bound < 0) {
+          return UNKNOWN_HINT;
+        }
+        constraints.push(`${key} ${bound}`);
+      }
+      if (Object.hasOwn(schema, "uniqueItems")) {
+        if (typeof schema.uniqueItems !== "boolean") {
+          return UNKNOWN_HINT;
+        }
+        if (schema.uniqueItems) {
+          constraints.push("uniqueItems");
+        }
+      }
+    }
     const itemHint = compactSchemaType(schema.items, depth + 1, limits);
     return finish({
-      text: `Array<${itemHint.text}>`,
+      text: `Array<${itemHint.text}>${constraints.length > 0 ? ` /* ${constraints.join(", ")} */` : ""}`,
       complete: itemHint.complete,
       overflowed: itemHint.overflowed,
     });
@@ -542,7 +587,41 @@ function compactSchemaType(
   if (type === "object") {
     return finish(compactObjectHint(schema, depth + 1, limits));
   }
-  if (type === "string" || type === "boolean" || type === "null") {
+  if (type === "string") {
+    if (!limits.numericInputConstraints) {
+      return finish(completeHint(type));
+    }
+    const constraints: string[] = [];
+    for (const key of STRING_INPUT_LENGTH_BOUNDS) {
+      const bound = schema[key];
+      if (bound === undefined) {
+        continue;
+      }
+      if (typeof bound !== "number" || !Number.isInteger(bound) || bound < 0) {
+        return UNKNOWN_HINT;
+      }
+      constraints.push(`${key} ${bound}`);
+    }
+    if (Object.hasOwn(schema, "pattern")) {
+      if (typeof schema.pattern !== "string") {
+        return UNKNOWN_HINT;
+      }
+      // JSON leaves "/" unescaped, so a raw */ would close the annotation comment early;
+      // \/ is an equivalent JSON escape that keeps the pattern readable and intact.
+      const rendered = JSON.stringify(schema.pattern).replaceAll("*/", "*\\/");
+      if (rendered.length > (limits.declaration ? limits.maxChars : MAX_COMPACT_ENUM_CHARS)) {
+        return UNKNOWN_HINT;
+      }
+      constraints.push(`pattern ${rendered}`);
+    }
+    const hint = completeHint(
+      `string${constraints.length > 0 ? ` /* ${constraints.join(", ")} */` : ""}`,
+    );
+    // Formats are enforced on draft-07 inputs but have no faithful compact rendering,
+    // so keep the describe fallback instead of claiming completeness.
+    return finish(Object.hasOwn(schema, "format") ? { ...hint, complete: false } : hint);
+  }
+  if (type === "boolean" || type === "null") {
     return finish(completeHint(type));
   }
   return UNKNOWN_HINT;

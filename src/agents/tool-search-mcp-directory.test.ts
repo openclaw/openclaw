@@ -232,7 +232,32 @@ describe("MCP directory in the system prompt", () => {
         closed,
       ),
     });
-    const mixed = apply([getIssue, opaque, composed, hostile, spaced]).directory;
+    // Hard input constraints ride along with the signature; a constrained schema the
+    // signature cannot show whole keeps describe-first instead of a partial hint.
+    const remember = Object.assign(mcpTool("memory", "remember", "Remember."), {
+      parameters: Type.Object(
+        {
+          items: Type.Array(Type.Object({ text: Type.String({ maxLength: 500 }) }, closed), {
+            minItems: 1,
+            maxItems: 20,
+          }),
+        },
+        closed,
+      ),
+    });
+    const wide = Object.assign(mcpTool("memory", "wide", "Wide."), {
+      parameters: Type.Object(
+        Object.fromEntries(
+          Array.from({ length: 12 }, (_, i) => [`field_${i}`, Type.String({ maxLength: 500 })]),
+        ),
+        closed,
+      ),
+    });
+    const mixed = apply([getIssue, opaque, composed, hostile, spaced, remember, wide]).directory;
+    expect(mixed).toContain(
+      "- mcp:memory:memory__remember { items: Array<{ text: string /* maxLength 500 */ }> /* minItems 1, maxItems 20 */ }",
+    );
+    expect(mixed).toMatch(/^- mcp:memory:memory__wide: /mu);
     for (const name of ["opaque", "composed", "hostile", "spaced"]) {
       const row = mixed
         .split("\n")
