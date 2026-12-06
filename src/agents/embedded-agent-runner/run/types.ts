@@ -16,7 +16,6 @@ import type { AgentRunAttemptTerminal } from "../../agent-run-terminal-outcome.j
 import type { PreparedAgentRunTerminalReply } from "../../agent-run-terminal-reply.js";
 import type { AgentTerminalSnapshot } from "../../agent-terminal-snapshot.js";
 import type { AuthProfileStore } from "../../auth-profiles/types.js";
-import type { ContextPressure } from "../../context-pressure.js";
 import type { ContextWindowInfo } from "../../context-window-guard.js";
 import type { DelegationCapability } from "../../delegation-capability.js";
 import type {
@@ -45,7 +44,6 @@ import type {
   EmbeddedAttemptDeferredLifecycleOwner,
 } from "./deferred-lifecycle-owner.js";
 import type { RunEmbeddedAgentParams } from "./params.js";
-import type { PreemptiveCompactionRoute } from "./preemptive-compaction.types.js";
 
 export type StreamRunState = {
   aborted: boolean;
@@ -342,15 +340,8 @@ export type EmbeddedRunAttemptResult = {
   assistantTranscriptIdempotencyKey?: string;
   /** Host-private terminal identity used to close the accepted transcript turn. */
   contextEngineTerminalAnchor?: import("../../../config/sessions/transcript-entry-anchor.js").TranscriptEntryAnchor;
-  preflightRecovery?: {
-    route: Exclude<PreemptiveCompactionRoute, "fits">;
-    /** Only "overflow" may fail the turn; "maintenance" always continues it. */
-    pressure: ContextPressure;
-    source?: "mid-turn";
-    estimatedPromptTokens?: number;
-    promptBudgetBeforeReserve?: number;
-    overflowTokens?: number;
-  } & ({ handled: true; truncatedCount?: number } | { handled?: false });
+  /** The request boundary committed a compaction and stopped the attempt to continue from it. */
+  requestBoundaryCompacted?: true;
   sessionIdUsed: string;
   sessionFileUsed?: string;
   diagnosticTrace?: DiagnosticTraceContext;

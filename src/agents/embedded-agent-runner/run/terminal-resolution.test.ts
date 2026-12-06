@@ -36,7 +36,6 @@ import {
   assistantAttempt,
   expectComplete,
   emptyAssistant,
-  compactionAssistantFixture,
   makeTerminalInput,
   resolveTerminal,
 } from "./terminal-resolution.test-support.js";
@@ -1049,13 +1048,13 @@ describe("terminal resolution", () => {
     expect(input.sessionPromptState.activateInternalPrompt).not.toHaveBeenCalled();
   });
 
-  it("activates the prompt owner for an OpenAI Responses compaction checkpoint", async () => {
-    const assistant = compactionAssistantFixture("cmp-terminal-retry");
+  it("activates the prompt owner when compaction interrupts the visible answer", async () => {
     const input = makeTerminalInput({
-      assistant,
+      assistant: emptyAssistant({ stopReason: "length" }),
       attemptOverrides: {
         currentAttemptReplayMetadata: { hadPotentialSideEffects: false, replaySafe: true },
       },
+      attemptCompactionCount: 1,
     });
 
     await expect(resolveEmbeddedRunTerminal(input)).resolves.toEqual({ action: "retry" });

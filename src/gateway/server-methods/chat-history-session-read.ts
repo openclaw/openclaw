@@ -28,6 +28,8 @@ import {
 } from "../session-sharing-policy.js";
 import {
   prepareSessionMutationFacts,
+  type PreparedSessionSourceFacts,
+  type SessionFactsRead,
   SessionMutationFactsUnavailableError,
 } from "../session-sharing-preparation.js";
 import {
@@ -385,15 +387,14 @@ export async function prepareChatHistorySessionRead({
         // A queued successor may rotate the current row while sharing preparation or retained binding checks await.
         // Reacquire sharing once and repeat every transcript and authority check.
         for (let attempt = 0; attempt < 2; attempt += 1) {
-          let releaseFacts: (() => void) | undefined;
+          let facts: SessionFactsRead<PreparedSessionSourceFacts> | undefined;
           try {
-            const facts = await prepareSessionMutationFacts({
+            facts = await prepareSessionMutationFacts({
               cfg: context.getRuntimeConfig(),
               sessionKey: canonicalKey,
               agentId: sessionAgentId,
               allowMissing: true,
             });
-            releaseFacts = facts.release;
             if (!(await publication.verify())) {
               unavailable("retained chat history changed while reading");
               return;
@@ -451,8 +452,11 @@ export async function prepareChatHistorySessionRead({
             if (!(error instanceof SessionMutationFactsUnavailableError) || attempt === 1) {
               throw error;
             }
+            // A pending replacement can hide the old facts before its commit changes the root identity.
+            // Join that publication before reacquiring, so both sides of one write use only one retry.
+            await facts?.prepareRead();
           } finally {
-            releaseFacts?.();
+            facts?.release();
           }
         }
       },

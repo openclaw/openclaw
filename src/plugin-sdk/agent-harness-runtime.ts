@@ -740,11 +740,13 @@ export {
 export {
   estimateRenderedLlmBoundaryTokenPressure,
   formatPrePromptPrecheckLog,
-  PREEMPTIVE_OVERFLOW_ERROR_TEXT,
   shouldPreemptivelyCompactBeforePrompt,
   type LlmBoundaryTokenPressure,
   type PreemptiveCompactionDecision,
 } from "../agents/embedded-agent-runner/run/preemptive-compaction.js";
+/** Kept for shipped plugins; the runner no longer raises this precheck error. */
+export const PREEMPTIVE_OVERFLOW_ERROR_TEXT =
+  "Context overflow: prompt too large for the model (precheck).";
 export { resolveContextEngineOwnerPluginId } from "../context-engine/registry.js";
 export {
   runAgentHarnessAfterToolCallHook,

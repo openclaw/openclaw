@@ -229,6 +229,7 @@ it("sums the unfiltered overview in SQL exactly like per-session rows", async ()
           uncached.mockRestore();
         }
       };
+      const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(now);
       const comparable = ({ updatedAt: _updatedAt, cacheStatus, ...result }: SessionsUsageResult) =>
         settled({ ...result, cacheStatus: { ...cacheStatus, refreshedAt: undefined } });
       for (const groupBy of ["family", "instance"]) {
@@ -256,6 +257,8 @@ it("sums the unfiltered overview in SQL exactly like per-session rows", async ()
           },
           // The retained owner of main-4's history sorts off the page; main-4 is selected.
           { sort: "tokens", selectedSessions: ["agent:main:dashboard:summed-main-4"] },
+          // A one-day range (Today) has a single day bucket.
+          { startDate: today, endDate: today },
         ]) {
           const params = { ...request, groupBy, ...order };
           const worker = vi.spyOn(usageWorkerRuntime, "runUsageCostWorker");

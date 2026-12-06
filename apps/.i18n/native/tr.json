@@ -4959,6 +4959,7 @@
     "native.apple.ccc00528d93d0664": "Token payı: %@ · fiyatlandırma bilinmiyor",
     "native.apple.cced3f1dba867c36": " (\\(command) pid \\(pid))",
     "native.apple.ccfa2446b23d96b2": "Ses için hazır bir ağ adresi yok.",
+    "native.apple.ccffc84c12c641cc": "Güncellenen Gateway başlatılamadığı için OpenClaw önceki sürüme geri döndü. Yeniden denemek için OpenClaw’dan çıkıp uygulamayı yeniden açın.",
     "native.apple.cd0a3051d699b98a": "Canlı deşifre",
     "native.apple.cd0d41d2c20a48ff": "\\(self.fixture.responsePrefix) \\(subject) konusunda yardımcı olabilir, mevcut proje bağlamını özetleyebilir, ajan eylemlerini hazırlayabilir ve mobil iş akışının Gateway'e bağlı kalmasını sağlayabilirim.",
     "native.apple.cd0f84f421fa43de": "Oturum açma işlemi tamamlanmadı.",

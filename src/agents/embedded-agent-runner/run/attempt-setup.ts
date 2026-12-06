@@ -1,8 +1,5 @@
 import path from "node:path";
-import {
-  providerToolResultObserver,
-  resolveCompactionThreshold,
-} from "@openclaw/ai/internal/shared";
+import { providerToolResultObserver } from "@openclaw/ai/internal/shared";
 import { isPathRelativeEscape } from "@openclaw/fs-safe/path";
 import { getRuntimeConfigSnapshot } from "../../../config/config.js";
 import type { ModelCompatConfig } from "../../../config/zod-schema.model-compat.js";
@@ -43,7 +40,6 @@ import { readModelPromptProjection } from "../../../sessions/user-turn-transcrip
 import { extractTextFromChatContent } from "../../../shared/chat-content.js";
 import { createStageTimingTracker } from "../../../shared/stage-timing.js";
 import { resolveAdmittedRunActiveAssertion } from "../../admitted-run-context.js";
-import { decideContextPressure } from "../../context-pressure.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../../defaults.js";
 import type { EmbeddedContextFile } from "../../embedded-agent-helpers/context-file.js";
 import { resolveImageSanitizationLimits } from "../../image-sanitization.js";
@@ -51,7 +47,6 @@ import { isSandboxProvisioningError } from "../../sandbox/provisioning-error.js"
 import type { SandboxContext } from "../../sandbox/types.js";
 import type { guardSessionManager } from "../../session-tool-result-guard-wrapper.js";
 import { sanitizeToolUseResultPairingForModel } from "../../session-transcript-repair.js";
-import { agentSessionDeferThresholdCompaction } from "../../sessions/agent-session-types.js";
 import type { AgentSession } from "../../sessions/index.js";
 import { setSessionToolResultSpill } from "../../sessions/session-tool-result-preparation.js";
 import type { SpillOwner } from "../../sessions/tools/private-temp-file.js";
@@ -66,11 +61,8 @@ import {
   installToolResultContextGuard,
 } from "../tool-result-context-guard.js";
 import {
-  estimateToolResultReductionPotential,
-  projectToolResultMessages,
   pruneExpiredCacheTtlToolResults,
   resolveCacheTtlPruningSettings,
-  resolveLiveToolResultMaxChars,
 } from "../tool-result-truncation.js";
 import { mapThinkingLevel, mapThinkingLevelForProvider } from "../utils.js";
 import { publishEmbeddedRequestContext } from "./attempt-context-accounting.js";
@@ -83,8 +75,7 @@ import {
 } from "./attempt-stage-timing.js";
 import { hydratePromptMediaMessages } from "./images.js";
 import type { EmbeddedRunAttemptInternalParams } from "./internal-params.js";
-import { MidTurnPrecheckSignal, type MidTurnPrecheckRequest } from "./midturn-precheck.js";
-import { resolveProjectedRequestPressure } from "./preemptive-compaction.js";
+import { estimateProjectedRequestTokenPressure } from "./preemptive-compaction.js";
 import { promptImageSessionKey } from "./prompt-image-decisions.js";
 import type { EmbeddedRunAttemptParams, EmbeddedRunAttemptResult } from "./types.js";
 
@@ -265,7 +256,6 @@ export function installEmbeddedAttemptContextGuards(input: {
   getPrePromptMessageCount: () => number;
   getPromptCache: () => EmbeddedRunAttemptResult["promptCache"];
   getPromptCacheRetention: () => PromptCacheRetention;
-  getCompactionReplayEnabled: () => boolean;
   getServerToolClearingEnabled: () => boolean;
   toolResultPromptProjectionState: ToolResultPromptProjectionState;
   getSystemPrompt: () => string;
@@ -287,10 +277,6 @@ export function installEmbeddedAttemptContextGuards(input: {
         DEFAULT_CONTEXT_TOKENS,
     ),
   );
-  const toolResultMaxChars = resolveLiveToolResultMaxChars({
-    contextWindowTokens: contextTokenBudget,
-  });
-  let pendingMidTurnPrecheckRequest: MidTurnPrecheckRequest | null = null;
   let afterTurnCheckpoint: number | null = null;
 
   const cacheTtlCompat: ModelCompatConfig | undefined = attempt.model.compat;
@@ -461,76 +447,19 @@ export function installEmbeddedAttemptContextGuards(input: {
   };
 
   return {
-    checkMidTurnPrecheck: async (
+    /** Prices the projected request for context accounting; compaction belongs to the request boundary. */
+    observeRequestPressure: async (
       request: Pick<
-        Parameters<typeof resolveProjectedRequestPressure>[0],
+        Parameters<typeof estimateProjectedRequestTokenPressure>[0],
         "context" | "previousRequest" | "fixedTokenPressure"
-      > & { measuredContextTokens?: number; boundarySafe?: () => boolean },
+      >,
     ) => {
-      // Deferring maintenance never authorizes an over-window provider request.
-      const deferThreshold = activeSession[agentSessionDeferThresholdCompaction];
-      const compaction = attempt.config?.agents?.defaults?.compaction;
-      const reserveTokens = settingsManager.getCompactionReserveTokens();
-      const threshold = resolveCompactionThreshold({
-        contextWindowTokens: contextTokenBudget,
-        reserveTokensFloor: reserveTokens,
-      });
-      // Provider-measured occupancy drives proactive maintenance. An estimate of
-      // pending content protects the hard window without declaring a full prompt's
-      // conservative estimate to be a provider refusal.
-      const proactive =
-        !deferThreshold &&
-        compaction?.enabled !== false &&
-        (request.measuredContextTokens ?? request.previousRequest?.contextTokens ?? 0) >= threshold;
-      // The reserve only selects the compaction target; context-pressure owns the verdict.
-      const decision = resolveProjectedRequestPressure({
+      const { estimatedPromptTokens } = estimateProjectedRequestTokenPressure({
         ...request,
-        // Provider projections may contain text that the transcript owner cannot rewrite.
-        estimateRecoverableToolResultChars: () =>
-          estimateToolResultReductionPotential({
-            messages: projectToolResultMessages({
-              messages: input.sessionManager.buildSessionContext().messages,
-              projectionState: input.toolResultPromptProjectionState,
-              recovering: true,
-            }).messages,
-            contextWindowTokens: contextTokenBudget,
-            maxCharsOverride: toolResultMaxChars,
-            preserveSentToolResults: true,
-          }).maxReducibleChars,
-        contextTokenBudget,
-        reserveTokens: deferThreshold
-          ? 0
-          : proactive
-            ? contextTokenBudget - threshold
-            : activeContextEngine?.info.ownsCompaction ||
-                compaction?.midTurnPrecheck?.enabled === true
-              ? reserveTokens
-              : 0,
-        toolResultMaxChars,
-        replay: {
-          model: attempt.model,
-          sessionId: attempt.sessionId,
-          enabled: input.getCompactionReplayEnabled(),
-        },
+        model: attempt.model,
       });
-      await publishEmbeddedRequestContext(attempt, decision.estimatedPromptTokens);
-      const pressure = decideContextPressure({
-        estimatedPromptTokens: decision.estimatedPromptTokens,
-        windowTokens: contextTokenBudget,
-        maintenanceDue: decision.route !== "fits",
-        // Evaluated lazily: only due maintenance needs the tool-batch evidence.
-        boundarySafe: decision.route !== "fits" && (request.boundarySafe?.() ?? false),
-        runId: attempt.runId,
-      });
-      if (pressure) {
-        pendingMidTurnPrecheckRequest = {
-          ...decision,
-          pressure,
-          route: decision.route === "fits" ? "compact_only" : decision.route,
-        };
-        throw new MidTurnPrecheckSignal(pendingMidTurnPrecheckRequest);
-      }
-      return decision.estimatedPromptTokens;
+      await publishEmbeddedRequestContext(attempt, estimatedPromptTokens);
+      return estimatedPromptTokens;
     },
     getAfterTurnCheckpoint: () => afterTurnCheckpoint,
     recordCacheTouch: cacheTouch.recordCacheTouch,
@@ -540,11 +469,6 @@ export function installEmbeddedAttemptContextGuards(input: {
       removeToolResultGuard();
       removeContextEngineLoopHook?.();
       activeSession.agent.transformContext = previousCacheTtlTransform;
-    },
-    takePendingMidTurnPrecheckRequest: () => {
-      const request = pendingMidTurnPrecheckRequest;
-      pendingMidTurnPrecheckRequest = null;
-      return request;
     },
   };
 }

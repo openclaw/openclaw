@@ -24,22 +24,13 @@ function sanitizeAssistant(content: unknown[], overrides: Record<string, unknown
 function sanitizeReplay(overrides: Record<string, unknown>) {
   return sanitizeAssistant([], { providerReplay: { ...replay, ...overrides } });
 }
-function expectReplay(overrides: Record<string, unknown>, expected: Record<string, unknown>) {
-  const result = sanitizeReplay(structuredClone(overrides));
-  expect(result).toHaveProperty("providerReplay", { ...replay, ...expected });
-}
 const text = (value: string) => ({ type: "text", text: value });
-const compaction = { type: "compaction", id: "cmp_1", encrypted_content: ciphertext };
 const toolCall = (command = "API_TOKEN=sk-abcdef1234567890xyz") => ({
   type: "toolCall",
   id: "call_1",
   name: "exec",
   arguments: { command },
 });
-function compactedWindow(content: unknown) {
-  const message = { type: "message", role: "user", content: [content] };
-  return { state: "ready", output: JSON.stringify([message, compaction], null, 2) };
-}
 
 it("preserves secret-shaped text, tool arguments, details, and sender metadata", () => {
   const source = "API_TOKEN = computeToken()\nAPI_KEY=sk-abcdef1234567890xyz";
@@ -119,39 +110,9 @@ it("canonicalizes OpenAI-compatible tool reasoning without changing arguments", 
 });
 
 it.each([
-  { provider: "other-provider" },
-  { baseUrlHash: "not a valid hash" },
-  { replayIndex: -1 },
-  { data: "not an opaque token" },
-])("rejects a malformed or foreign compaction checkpoint: %j", (override) => {
+  { type: "openai-responses-retained-compaction" },
+  { type: "openai-responses-compaction", replayIndex: 0 },
+  { type: "anthropic-compaction", ...anthropicRoute, replayIndex: 0 },
+])("drops a stored provider compaction checkpoint: %j", (override) => {
   expect(sanitizeReplay(override)).not.toHaveProperty("providerReplay");
-});
-
-it("preserves exact canonical retained windows including secret-shaped source text", () => {
-  const window = compactedWindow({ type: "input_text", text: "API_KEY=sk-abcdef1234567890xyz" });
-  expectReplay({ compactedWindow: window, extra: "discarded" }, { compactedWindow: window });
-});
-
-it.each([
-  { type: "input_image", image_url: `data:image/jpeg;base64,${image}` },
-  { type: "input_text", text: 42 },
-])("retains the newest barrier when its stored window needs refreshing: %j", (content) => {
-  expectReplay(
-    { compactedWindow: compactedWindow(content) },
-    { compactedWindow: { state: "refresh-required" } },
-  );
-});
-
-it("preserves Anthropic compaction summaries and validates the attached route", () => {
-  const providerReplay = {
-    ...replay,
-    type: "anthropic-compaction",
-    ...anthropicRoute,
-    data: "summary containing sk-abcdef1234567890xyz",
-    encryptedContent: ciphertext,
-    replayIndex: 0,
-  };
-  const { id: _id, ...expected } = providerReplay;
-  const result = sanitizeAssistant([], { providerReplay, ...anthropicRoute });
-  expect(result).toHaveProperty("providerReplay", expected);
 });

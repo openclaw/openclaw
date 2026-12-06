@@ -1,9 +1,14 @@
 /** Canonical debug-proxy capture header redaction. */
 import { Headers as UndiciHeaders } from "undici";
 import { afterEach, describe, expect, it } from "vitest";
+import { collectRequestHeaderSecretValues } from "../infra/request-header-secrets.js";
 import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
 import { resetSecretRedactionRegistryForTest } from "../logging/secret-redaction-registry.test-support.js";
-import { prepareCaptureRequestHeaders, redactedCaptureHeaders } from "./header-redaction.js";
+import {
+  prepareCaptureRequestHeaders,
+  redactCaptureText,
+  redactedCaptureHeaders,
+} from "./header-redaction.js";
 
 afterEach(() => {
   resetSecretRedactionRegistryForTest();
@@ -45,6 +50,98 @@ describe("redactedCaptureHeaders", () => {
       "X-Routing-Target": "[REDACTED]",
       Accept: "text/plain",
     });
+  });
+
+  it("redacts configured values only in the request that uses them", () => {
+    const value = "example-route/α";
+    const { redactHeaderValues } = prepareCaptureRequestHeaders(
+      { "x-route": value, Cookie: 'a="mint"; b=v=2' },
+      ["x-route"],
+    );
+    const encoded = [...Buffer.from(value)]
+      .map((byte) => "%" + byte.toString(16).padStart(2, "0"))
+      .join("");
+    for (const form of [
+      value,
+      encoded,
+      encodeURIComponent(encoded),
+      encodeURIComponent(encodeURIComponent(encodeURIComponent(encoded))),
+      encodeURIComponent(value.replace("-", String.raw`\u002d`)),
+      value.replace("-", "%2d"),
+      value.replace("/", "\\/"),
+      "mint",
+      "v=2",
+    ]) {
+      const message = "keep %2d: " + form + "!";
+      expect(redactCaptureText(message, redactHeaderValues)).toBe("keep %2d: ***!");
+      expect(redactCaptureText(message)).toBe(message);
+    }
+  });
+
+  it("masks mixed form and JSON spellings without rewriting unrelated escapes", () => {
+    const { redactHeaderValues } = prepareCaptureRequestHeaders({ "x-api-key": "m +/α" });
+    const ordinary = String.raw`keep %2d \u002e \/: `;
+    // An encoded plus is literal; only the source + in form data denotes a space.
+    for (const reflection of ["%6d+%2B%2f%Ce%b1", String.raw`\u006d +\/\u03B1`]) {
+      expect(redactCaptureText(ordinary + reflection, redactHeaderValues)).toBe(ordinary + "***");
+    }
+    const literalPlus = ordinary + "%6d%2b%2B%2f%Ce%b1";
+    expect(redactCaptureText(literalPlus, redactHeaderValues)).toBe(literalPlus);
+    expect(redactCaptureText("%6d+%2B%2f%Ce%b1")).toBe("%6d+%2B%2f%Ce%b1");
+  });
+
+  it("masks a clipped escape only when it continues the reflected credential", () => {
+    const { redactHeaderValues } = prepareCaptureRequestHeaders({ "x-api-key": "m +/α" });
+    const prefix = "keep %2d: ";
+    for (const reflection of [
+      "%6d+%2B/%",
+      "%6d+%2B/%ce%b",
+      String.raw`%6d+%2B/\u03B`,
+      encodeURIComponent("%6d%20%2b%2f"),
+    ]) {
+      expect(redactCaptureText(prefix + reflection, redactHeaderValues, true)).toBe(prefix + "***");
+      expect(redactCaptureText(prefix + reflection, redactHeaderValues)).toBe(prefix + reflection);
+    }
+    for (const ordinary of [String.raw`m +/\u002`, "m +/%ce%a", "m +/%25", "not a credential %"]) {
+      const message = prefix + ordinary;
+      expect(redactCaptureText(message, redactHeaderValues, true)).toBe(message);
+    }
+  });
+
+  it("distinguishes an unfinished outer escape from an unrelated literal percent", () => {
+    const { redactHeaderValues } = prepareCaptureRequestHeaders({ "x-api-key": "abc" });
+    const encodedPrefix = "%2561%2562";
+    for (const ending of ["", "%", "%2", "%25", "%256"]) {
+      const clipped = encodedPrefix + ending;
+      expect(redactCaptureText(clipped, redactHeaderValues, true)).toBe("***");
+      expect(redactCaptureText(clipped, redactHeaderValues)).toBe(clipped);
+    }
+    const ordinary = "%2521; ab%25";
+    expect(redactCaptureText(ordinary, redactHeaderValues, true)).toBe(ordinary);
+  });
+
+  it("collects bare Cookie values for capture, not for global registration", () => {
+    const headers = { Cookie: 'theme="blue"; id=x=1', Authorization: "Bearer mint" };
+    expect(collectRequestHeaderSecretValues(headers)).toEqual([
+      headers.Cookie,
+      "Bearer mint",
+      "mint",
+    ]);
+    const { redactHeaderValues } = prepareCaptureRequestHeaders(headers);
+    expect(redactCaptureText("blue x=1 mint", redactHeaderValues)).toBe("*** *** ***");
+    expect(redactCaptureText("blue x=1 mint")).toBe("blue x=1 mint");
+  });
+
+  it("masks reflected header names without losing values when masked names coincide", () => {
+    const { redactHeaderValues } = prepareCaptureRequestHeaders({
+      Authorization: "Bearer private",
+    });
+    expect(
+      redactedCaptureHeaders(
+        { "x-private": "first", "x-***": "second", via: "proxy" },
+        redactHeaderValues,
+      ),
+    ).toEqual({ "x-***": "first, second", via: "proxy" });
   });
 
   it("flattens node's array-valued headers instead of dropping them", () => {
