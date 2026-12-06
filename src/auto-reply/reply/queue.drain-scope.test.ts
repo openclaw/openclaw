@@ -32,6 +32,7 @@ it.each([
   { originatingAccountId: "other" },
   { originatingThreadId: "other" },
   { originatingReplyToId: "other" },
+  { originatingNativeChannelId: "native-B" },
   { currentInboundEventKind: "room_event" as const },
 ])("keeps completed-reply context scoped to the next matching queued input: %j", async (route) => {
   const key = "completed-reply-route";
@@ -44,6 +45,7 @@ it.each([
     },
     { sessionKey: key, sourceReplyDeliveryMode: "message_tool_only" },
   );
+  Object.assign(source, { originatingNativeChannelId: "native-A" });
   const operation = createReplyOperation({
     sessionKey: key,
     sessionId: source.run.sessionId,
