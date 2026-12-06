@@ -76,7 +76,7 @@ import type { VerboseLevel } from "../thinking.js";
 import type { ReplyPayload } from "../types.js";
 import {
   isNonDirectConversationContext,
-  resolveNonOwnerProviderFailureText,
+  resolveSharedProviderFailureText,
   type ReplyFailureAudience,
 } from "./agent-runner-failure-audience.js";
 
@@ -587,14 +587,14 @@ export function buildKnownAgentRunFailureReplyPayload(params: {
   }
   const failoverFacts = resolveReplyFailoverFacts(params.err, message, params.config);
   const attempts = readFallbackAttempts(params.err);
-  const nonOwnerText = resolveNonOwnerProviderFailureText({
+  const sharedText = resolveSharedProviderFailureText({
     ...params,
     attempts,
     error: params.err,
     facts: failoverFacts,
   });
-  if (nonOwnerText) {
-    return markAgentRunFailureReplyPayload({ text: nonOwnerText });
+  if (sharedText) {
+    return markAgentRunFailureReplyPayload({ text: sharedText });
   }
   const failureSummary = resolveReplyFailureSummary({
     error: params.err,

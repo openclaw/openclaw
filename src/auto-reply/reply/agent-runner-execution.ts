@@ -239,6 +239,7 @@ async function executeAgentTurnInternalLoop(
   let didNotifyAgentRunStart = false;
   let lastRunStartupPhase: ReturnType<typeof resolveRunStartupPhase>;
   // Failed candidates cannot lend prepared facts or late callbacks to their successor.
+  let toolExecutionStarted = false;
   const createAgentRunStartCallbacks = () => {
     let active = true;
     let preparedTranscriptStart: PreparedReplyTranscriptStart | null | undefined =
@@ -320,6 +321,9 @@ async function executeAgentTurnInternalLoop(
         info.phase === "process_spawned"
       ) {
         params.mcpAppContextLease?.commit();
+      }
+      if (info.phase === "tool_execution_started") {
+        toolExecutionStarted = true;
       }
       if (info.phase === "before_agent_reply") {
         // A dispatched hook can accept external work even when it declines the reply.
@@ -444,6 +448,7 @@ async function executeAgentTurnInternalLoop(
       const action = await handleAgentExecutionError({
         turn: params,
         error: err,
+        toolExecutionStarted,
         runtimeConfig,
         runId,
         state: fallbackCycleState,

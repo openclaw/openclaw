@@ -5,9 +5,11 @@ import {
 } from "../../agents/auth-profiles/oauth-refresh-failure.js";
 import { isCompactionFailureError } from "../../agents/embedded-agent-helpers/context-overflow-observation.js";
 import { findCliTimeoutError, isFailoverError } from "../../agents/failover-error.js";
+import { CONTEXT_OVERFLOW_REPLY_CAUSE } from "../../agents/failover/assistant-request-failure-copy.js";
 import { isClaudeCliAuthError } from "../../agents/failover/classification-rules.js";
 import { isLikelyContextOverflowError } from "../../agents/failover/context-overflow.js";
 import { isCliPartialOutputRejected } from "../../agents/failover/error.js";
+import { findLocalWorkerTaskFailure } from "../../agents/failover/local-preparation-error.js";
 import { resolveReplyFailoverFacts } from "../../agents/failover/request-error-facts.js";
 import { isAgentHarnessPreflightError } from "../../agents/harness/errors.js";
 import { LiveSessionModelSwitchError } from "../../agents/live-model-switch-error.js";
@@ -28,7 +30,7 @@ import { buildContextOverflowRecoveryText } from "./agent-runner-context-recover
 import type { AgentTurnInternalResult, AgentTurnParams } from "./agent-runner-execution.types.js";
 import {
   isNonDirectConversationContext,
-  resolveNonOwnerProviderFailureText,
+  resolveSharedProviderFailureText,
 } from "./agent-runner-failure-audience.js";
 import {
   buildAuthProfileFailoverFailureText,
@@ -56,6 +58,7 @@ type ErrorAction =
 export async function handleAgentExecutionError(params: {
   turn: AgentTurnParams;
   error: unknown;
+  toolExecutionStarted: boolean;
   runtimeConfig: AgentTurnParams["followupRun"]["run"]["config"];
   runId: string;
   state: AgentFallbackCycleState;
@@ -298,6 +301,10 @@ export async function handleAgentExecutionError(params: {
     });
     return { kind: "aborted", reason: "restart" };
   }
+  if (findLocalWorkerTaskFailure(err)) {
+    // A provider-shaped wrapper does not change the work status of a local worker failure.
+    return await settleFailure(buildExternalRunFailureReply({ message, error: err }));
+  }
   if (isCompactionFailure) {
     takePendingLifecycleTerminal().emit("error", err);
     defaultRuntime.error(
@@ -307,18 +314,19 @@ export async function handleAgentExecutionError(params: {
     return finalFailure(buildContextOverflowRecoveryText());
   }
   const replayPrevented = findCliTimeoutError(err)?.cliTimeout.observedActivity === true;
-  const nonOwnerText = resolveNonOwnerProviderFailureText({
+  const sharedText = resolveSharedProviderFailureText({
     error: err,
     facts: failoverFacts,
     sessionCtx: turn.sessionCtx,
     attempts,
-    audience: turn.followupRun.run,
+    audience: turn.followupRun.providerFailureAudience,
+    toolExecutionStarted: params.toolExecutionStarted,
     config: params.runtimeConfig,
   });
-  if (nonOwnerText) {
-    // The reader cannot act on this; the operator still needs the cause.
+  if (sharedText) {
+    // Keep the cause in the Gateway log; the channel gets only the shared notice.
     defaultRuntime.error(`Embedded agent failed before reply: ${message}`);
-    return await settleFailure({ text: nonOwnerText });
+    return await settleFailure({ text: sharedText });
   }
   if (providerRequestError) {
     return await settleFailure(
@@ -328,7 +336,7 @@ export async function handleAgentExecutionError(params: {
   defaultRuntime.error(`Embedded agent failed before reply: ${message}`);
   if (isContextOverflow) {
     return await settleFailure({
-      text: "⚠️ Context overflow — prompt too large for this model. Try a shorter message or a larger-context model.",
+      text: `⚠️ ${CONTEXT_OVERFLOW_REPLY_CAUSE}`,
     });
   }
   if (

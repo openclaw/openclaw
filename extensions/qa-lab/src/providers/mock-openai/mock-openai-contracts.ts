@@ -44,6 +44,7 @@ export type QaMockProviderDispatchResult = {
   model: string;
   failure?: QaMockProviderFailure;
   onResponseSent?: () => void;
+  recordHttpFailureStatus?: (status: number) => void;
   previewPauseMs?: number;
   previewPause?: () => Promise<void>;
   responsePauseMs?: number;
@@ -171,6 +172,8 @@ export type MockOpenAiRequestSnapshot = QaMockRequestSnapshot & {
   requestKind: MockOpenAiRequestKind;
   compactionSummaryFaultMode: MockCompactionSummaryFaultMode;
   outcome: MockOpenAiRequestOutcome;
+  /** Status actually written by the HTTP transport for an injected failure, not a WebSocket frame. */
+  httpStatus?: number;
   errorCode?: string;
   rawByteLength: number;
   plannedToolItemId?: string;

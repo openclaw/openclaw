@@ -6,15 +6,21 @@ import {
   findCliTimeoutError,
   isFailoverError,
 } from "../../agents/failover-error.js";
+import {
+  API_KEY_EXPIRED_ERROR_CODE,
+  renderSharedProviderFailureCopy,
+} from "../../agents/failover/assistant-request-failure-copy.js";
+import { CLI_LIVE_SESSION_REFUSAL_TEXT } from "../../agents/failover/error.js";
 import type { resolveReplyFailoverFacts } from "../../agents/failover/request-error-facts.js";
 import type { ReplyFallbackAttempt } from "../../agents/failover/user-copy.js";
+import { AgentHarnessModelRequestPolicyError } from "../../agents/harness/errors.js";
 import { isProviderAuthError } from "../../agents/model-auth-runtime-shared.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { collectErrorGraphCandidates, readErrorCauses } from "../../infra/errors.js";
 import type { TemplateContext } from "../templating.js";
 import type { FollowupRun } from "./queue/types.js";
 
-export type ReplyFailureAudience = Pick<FollowupRun["run"], "senderIsOwner" | "ownerNumbers">;
+export type ReplyFailureAudience = FollowupRun["providerFailureAudience"];
 
 type ExternalFailureConversationContext = Pick<
   TemplateContext,
@@ -26,89 +32,109 @@ export function isNonDirectConversationContext(ctx: ExternalFailureConversationC
   return chatType === "group" || chatType === "channel";
 }
 
-const OPERATOR_PROVIDER_FAILURE_REASONS: ReadonlySet<string> = new Set([
-  "auth",
-  "auth_permanent",
-  "billing",
-  "rate_limit",
-  "overloaded",
-  "server_error",
-  "route_unavailable",
-  "tls_certificate",
-  "model_not_found",
-]);
-
-/**
- * Shared rooms can include people who do not run this gateway. Credential, billing,
- * limit and outage copy tells the reader to fix provider setup, which they cannot do
- * and often read as a problem with their own install. Without an owner list every sender
- * reads as a non-owner, the operator included, so unknown ownership keeps today's copy.
- */
-export function resolveNonOwnerProviderFailureText(params: {
-  error: unknown;
-  facts: ReturnType<typeof resolveReplyFailoverFacts>;
-  attempts?: readonly ReplyFallbackAttempt[];
-  sessionCtx: ExternalFailureConversationContext;
-  audience?: ReplyFailureAudience;
-  config?: OpenClawConfig;
-}): string | undefined {
-  const { error, facts } = params;
+function formatSharedRetryTime(
+  resetAt: number | undefined,
+  config?: OpenClawConfig,
+): string | undefined {
   if (
-    params.audience?.senderIsOwner !== false ||
-    // Admission already excluded wildcards and owners on other channels.
-    !params.audience.ownerNumbers?.length ||
-    !isNonDirectConversationContext(params.sessionCtx) ||
-    // CLI timeout and stop copy says whether work may already have run; keep it.
-    findCliTimeoutError(error) !== undefined ||
-    findCliTerminalStopError(error) !== undefined
+    resetAt === undefined ||
+    resetAt <= Date.now() ||
+    !Number.isFinite(new Date(resetAt).getTime())
   ) {
     return undefined;
   }
-  // A fallback summary carries the last attempt's reason. An earlier billing or credential
-  // failure still produces operator copy; earlier transient failures do not.
-  const isProviderFailure =
-    (facts.reason !== undefined && OPERATOR_PROVIDER_FAILURE_REASONS.has(facts.reason)) ||
-    params.attempts?.some(
-      (attempt) =>
-        attempt.reason === "billing" ||
-        attempt.reason === "auth" ||
-        attempt.reason === "auth_permanent",
-    ) ||
-    classifyOAuthRefreshFailureError(error) !== null ||
-    collectErrorGraphCandidates(error, readErrorCauses).some(
-      (candidate) =>
-        candidate instanceof CliCredentialRemovedError ||
-        isProviderAuthError(candidate) ||
-        (isFailoverError(candidate) && candidate.authProfileFailure !== undefined),
-    );
-  if (!isProviderFailure) {
-    return undefined;
-  }
-  // Only a provider rate-limit reset promises a time when retrying will work.
-  const soon = Date.now() + 60_000;
-  const resetAt =
-    facts.rateLimitResetAt ??
-    params.attempts?.find(
-      (attempt) => attempt.reason === "rate_limit" && (attempt.rateLimitResetAt ?? 0) > soon,
-    )?.rateLimitResetAt;
-  if (resetAt === undefined || !Number.isFinite(resetAt) || resetAt <= soon) {
-    return "⚠️ This assistant is temporarily unavailable. Please try again later.";
-  }
-  let when: string;
   try {
-    // Same shape as the provider reset time in the rate-limit copy.
-    when = new Intl.DateTimeFormat(params.config?.ui?.prefs?.locale, {
+    return new Intl.DateTimeFormat(config?.ui?.prefs?.locale, {
       year: "numeric",
       month: "short",
       day: "numeric",
       hour: "numeric",
       minute: "2-digit",
+      second: "2-digit",
       timeZoneName: "short",
-      timeZone: params.config?.agents?.defaults?.userTimezone,
+      timeZone: config?.agents?.defaults?.userTimezone,
     }).format(resetAt);
   } catch {
-    // Invalid saved display preferences must not hide the reset time.
-    when = new Date(resetAt).toISOString();
+    return new Date(resetAt).toISOString();
   }
-  return `⚠️ This assistant is temporarily unavailable. Please try again after ${when}.`;
+}
+
+export function resolveSharedProviderFailureText(params: {
+  error: unknown;
+  facts: ReturnType<typeof resolveReplyFailoverFacts>;
+  attempts?: readonly ReplyFallbackAttempt[];
+  sessionCtx: ExternalFailureConversationContext;
+  audience?: ReplyFailureAudience;
+  toolExecutionStarted?: boolean;
+  config?: OpenClawConfig;
+}): string | undefined {
+  const { error, facts, attempts, audience } = params;
+  if (
+    !audience ||
+    !isNonDirectConversationContext(params.sessionCtx) ||
+    findCliTimeoutError(error) ||
+    findCliTerminalStopError(error) ||
+    error instanceof AgentHarnessModelRequestPolicyError ||
+    (isFailoverError(error) && error.providerAuthoredUserMessage) ||
+    facts.providerRequestError?.code === "provider_conversation_state_error" ||
+    CLI_LIVE_SESSION_REFUSAL_TEXT.has(facts.code) ||
+    facts.code === "incomplete_tool_call"
+  ) {
+    return undefined;
+  }
+  // A fallback's credential cause or reset must not describe a different requested route.
+  // Without a requested route, a blocking credential or billing failure is more useful than
+  // a later transient outage, but must not mask a specific terminal reason.
+  const summary = isFailoverError(error) ? error : undefined;
+  const requested = summary?.requested;
+  const ownCause =
+    !requested || (summary?.provider === facts.provider && summary?.model === facts.model);
+  const transient =
+    facts.reason === "timeout" ||
+    facts.reason === "server_error" ||
+    facts.reason === "overloaded" ||
+    facts.reason === "rate_limit";
+  const blockingAttempt =
+    !requested && transient
+      ? attempts?.find(
+          (a) => a.reason === "billing" || a.reason === "auth" || a.reason === "auth_permanent",
+        )
+      : undefined;
+  const credentialReason =
+    ownCause && facts.reason !== "context_overflow" ? resolveCredentialReason(error) : undefined;
+  const reason =
+    facts.code === API_KEY_EXPIRED_ERROR_CODE
+      ? "expired_key"
+      : (blockingAttempt?.reason ?? credentialReason ?? facts.reason);
+  const selected = requested
+    ? attempts?.findLast((a) => a.provider === requested.provider && a.model === requested.model)
+    : undefined;
+  // Attempt records have no observation timestamp. Rendering an earlier relative hint now
+  // would extend the provider’s deadline by the time spent trying fallbacks.
+  const resetAt =
+    requested && attempts?.length ? selected?.rateLimitResetAt : facts.rateLimitResetAt;
+  const retryAt =
+    reason === "rate_limit" || reason === "overloaded"
+      ? formatSharedRetryTime(resetAt, params.config)
+      : undefined;
+  return renderSharedProviderFailureCopy({
+    reason,
+    owner: audience === "owner",
+    retryAt,
+    checkWork:
+      params.toolExecutionStarted ||
+      (facts.rateLimitRetriesExhausted ?? 0) > 0 ||
+      (facts.reason === "timeout" && reason !== "timeout"),
+  });
+}
+
+function resolveCredentialReason(error: unknown) {
+  const causes = collectErrorGraphCandidates(error, readErrorCauses);
+  if (causes.some((c) => isProviderAuthError(c))) {
+    return "missing_auth";
+  }
+  if (classifyOAuthRefreshFailureError(error)) {
+    return "login_refresh";
+  }
+  return causes.some((c) => c instanceof CliCredentialRemovedError) ? "auth" : undefined;
 }
