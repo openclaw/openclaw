@@ -18,7 +18,7 @@ struct GatewayBasicProxySettingsTests {
     @Test(.timeLimit(.minutes(1)))
     func `source resources retain Basic authentication and videos use the WebSocket path`() async throws {
         let owner = "resource-proxy-\(UUID().uuidString)"
-        let url = try #require(URL(string: "wss://resource-proxy.invalid/claw"))
+        let url = try #require(URL(string: "wss://127.0.0.1:1/claw"))
         let login = try GatewayBasicProxyLogin(url: url, username: "alice", password: "fixture")
         let requests = OSAllocatedUnfairLock(initialState: [URLRequest]())
         let authorization = try GatewayIngressAuthorization(
@@ -67,12 +67,14 @@ struct GatewayBasicProxySettingsTests {
         let loader = IOSSourceResourceLoader(gateway: gateway, connectionProvider: {
             .init(config: config, gatewayID: owner, customHeaders: [:])
         })
+        let usesTicketedUpload = await loader.supportsVideoUpload(route)
+        if usesTicketedUpload { await gateway.disconnect() }
+        try #require(usesTicketedUpload == false)
         #expect(await loader.loadFavicon(host: "docs.example.com", ifCurrentRoute: route) == Data("png".utf8))
         #expect(requests.withLock { requests in
             requests.count == 1 && requests[0].url?.path == "/claw/__openclaw__/link-favicon/docs.example.com" &&
                 requests[0].value(forHTTPHeaderField: "Authorization") == "Basic YWxpY2U6Zml4dHVyZQ=="
         })
-        #expect(await loader.supportsVideoUpload(route) == false)
         let ordinary = GatewayConnectConfig(url: url, stableID: owner, nodeOptions: options)
         let ordinaryLoader = IOSSourceResourceLoader(gateway: gateway, connectionProvider: {
             .init(config: ordinary, gatewayID: owner, customHeaders: [:])
