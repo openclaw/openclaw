@@ -461,7 +461,8 @@ export function ChatPaneMobileComposition(props: {
         {(_surface) => {
           onSettled(() => () => {
             if (chromeRoot) {
-              closeMenusWithin(chromeRoot);
+              // A responsive handoff dismisses the menu without parking its invoker.
+              closeMenusWithin(chromeRoot, { restoreFocus: panePresented() });
             }
           });
           return undefined;

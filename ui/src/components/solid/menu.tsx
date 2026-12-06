@@ -94,14 +94,19 @@ export type MenuHandle = {
 };
 
 /** Close through the owner even when a menu surface has moved into the top layer. */
-export function closeMenusWithin(root: Pick<Node, "contains"> & { ownerDocument: Document }): void {
+export function closeMenusWithin(
+  root: Pick<Node, "contains"> & { ownerDocument: Document },
+  options: { restoreFocus?: boolean } = {},
+): void {
   for (const overlay of registryFor(root.ownerDocument).members.keys()) {
     if (
       overlay.open &&
       overlay.surface.getAttribute("role") === "menu" &&
       (root.contains(overlay.surface) || (overlay.trigger && root.contains(overlay.trigger)))
     ) {
-      overlay.request(false);
+      const returnFocus =
+        options.restoreFocus && overlay.trigger?.checkVisibility() && overlay.containsFocus();
+      overlay.request(false, returnFocus ? "return" : "none");
     }
   }
 }

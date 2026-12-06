@@ -116,6 +116,72 @@ async function openMobilePanelLauncher(page: Page) {
 }
 
 suite.define(() => {
+  it.each([
+    [901, 900],
+    [900, 901],
+  ])("returns keyboard focus when session actions close at %i → %i px", async (from, to) => {
+    await suite.withPage(
+      { ...mobile, hasTouch: false, reducedMotion: "reduce", viewport: { width: to, height: 844 } },
+      async ({ page }) => {
+        const key = "agent:main:resize-keyboard-menu";
+        await installSessionSharing(page, key, "Release notes", "owner");
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, key));
+        const pane = nativePane(page);
+        const name = { name: "Actions for Release notes", exact: true };
+        const trigger = pane.getByRole("button", name);
+        const menu = page.getByRole("menu", name);
+        const atTrigger = () => trigger.evaluate((button) => document.activeElement === button);
+        const phoneHeader = pane.locator(".agent-chat__header--mobile");
+        const waitForLayout = (width: number) =>
+          expect.poll(() => phoneHeader.count()).toBe(width === 900 ? 1 : 0);
+        const openWithKeyboard = async () => {
+          await trigger.focus();
+          await page.keyboard.press("Enter");
+          await menu.waitFor();
+          await expect
+            .poll(() =>
+              menu.evaluate((panel) =>
+                panel.contains(document.activeElement?.closest('[role^="menuitem"]') ?? null),
+              ),
+            )
+            .toBe(true);
+        };
+
+        await waitForLayout(to);
+        await openWithKeyboard();
+        await page.keyboard.press("Escape");
+        await menu.waitFor({ state: "hidden" });
+        await expect.poll(atTrigger).toBe(true);
+        await page.keyboard.press("Tab");
+        const nextControl =
+          to === 900
+            ? page.getByRole("link", { name: "Skip to message composer", exact: true })
+            : pane.getByRole("button", { name: "Panels", exact: true });
+        const atNextControl = () =>
+          nextControl.evaluate((control) => document.activeElement === control);
+        expect(await atNextControl()).toBe(true);
+
+        await page.setViewportSize({ width: from, height: 844 });
+        await waitForLayout(from);
+        await openWithKeyboard();
+        await page.setViewportSize({ width: to, height: 844 });
+        await waitForLayout(to);
+        await menu.waitFor({ state: "hidden" });
+        await expect.poll(atTrigger).toBe(true);
+        await page.keyboard.press("Escape");
+        expect(await atTrigger()).toBe(true);
+        await page.keyboard.press("Tab");
+        expect(await atNextControl()).toBe(true);
+
+        // A real click must reach the invoker, not the dismissed top-layer panel.
+        await trigger.click();
+        await menu.waitFor();
+        await page.keyboard.press("Escape");
+        await menu.waitFor({ state: "hidden" });
+      },
+    );
+  });
+
   it("keeps the light mobile Panels sheet bounded and its actions reachable", () =>
     withMobilePage(async (page) => {
       const sessionKey = "agent:main:mobile-layout";
