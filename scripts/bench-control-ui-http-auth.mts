@@ -45,6 +45,7 @@ const { values } = parseArgs({
     out: { type: "string" },
     trace: { type: "string" },
     scenario: { type: "string", multiple: true },
+    "latency-ms": { type: "string", default: "0" },
   },
 });
 if (!values.out) {
@@ -144,19 +145,26 @@ const server = http.createServer((req, res) => {
   if (mode === "strip" && entry.path === "/tools/invoke") {
     delete headers["x-openclaw-gateway-authorization"];
   }
-  entry.forwarded = true;
-  const forwarded = http.request(upstream, { method: req.method, headers }, (response) => {
-    entry.status = response.statusCode;
-    res.writeHead(response.statusCode ?? 502, response.headers);
-    response.pipe(res);
-  });
-  forwarded.on("error", () => {
-    if (!res.headersSent) {
-      res.writeHead(502);
-    }
-    res.end();
-  });
-  req.pipe(forwarded);
+  const forward = () => {
+    entry.forwarded = true;
+    const forwarded = http.request(upstream, { method: req.method, headers }, (response) => {
+      entry.status = response.statusCode;
+      res.writeHead(response.statusCode ?? 502, response.headers);
+      response.pipe(res);
+    });
+    forwarded.on("error", () => {
+      if (!res.headersSent) {
+        res.writeHead(502);
+      }
+      res.end();
+    });
+    req.pipe(forwarded);
+  };
+  if (Number(values["latency-ms"]) > 0) {
+    setTimeout(forward, Number(values["latency-ms"]));
+  } else {
+    forward();
+  }
 });
 await new Promise<void>((resolve) => {
   server.listen(0, "127.0.0.1", resolve);
@@ -335,7 +343,7 @@ try {
     }
     await writeFile(
       values.out,
-      `${JSON.stringify({ baseline: values.baseline, head: execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim(), rows, failures }, null, 2)}\n`,
+      `${JSON.stringify({ baseline: values.baseline, head: execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim(), forwardingLatencyMs: Number(values["latency-ms"]), rows, failures }, null, 2)}\n`,
     );
     console.log(`Completed interleaved sample ${sample + 1}`);
   }
