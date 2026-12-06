@@ -1,6 +1,7 @@
 import { Type, type TSchema } from "typebox";
 import { describe, expect, it } from "vitest";
 import {
+  compactCompleteToolInputHint,
   compactToolInputHint as inputHint,
   compactToolOutputHint as outputHint,
   toolSchemaDeclaration as declaration,
@@ -143,6 +144,34 @@ describe("tool schema hints", () => {
     expect(inputHint(schema)).toBe(`{ mode: ${text} }`);
     expect(declaration(schema, "input")).toBe("{ mode: unknown }");
     expect(outputHint(schema)).toBe(`{ mode: ${text} }`);
+  });
+
+  it.each([
+    { union: "anyOf", constraint: { minLength: 2 } },
+    { union: "oneOf", constraint: { pattern: "^ok$" } },
+    { union: "anyOf", constraint: { format: "uuid" } },
+  ])("demotes literal input unions with a constrained branch: %j", ({ union, constraint }) => {
+    const schema = closedObject({
+      mode: {
+        [union]: [
+          { type: "string", const: "ok" },
+          { type: "string", const: "x", ...constraint },
+        ],
+      },
+    });
+    const text = '{ mode: "ok" | "x" }';
+    expect(compactCompleteToolInputHint(schema)).toBeUndefined();
+    expect(inputHint(schema)).toBe(text);
+    expect(declaration(schema, "input")).toBe("{ mode: unknown }");
+    expect(outputHint(schema)).toBe(text);
+    expect(declaration(schema, "output")).toBe(text);
+  });
+
+  it("keeps an unconstrained eight-literal input signature complete", () => {
+    const schema = closedObject({
+      mode: Type.Union(Array.from({ length: 8 }, (_, i) => Type.Literal(i))),
+    });
+    expect(compactCompleteToolInputHint(schema)).toBe("{ mode: 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 }");
   });
 
   it("renders uniqueItems only when the schema enforces it", () => {

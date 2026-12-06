@@ -96,13 +96,16 @@ function withSupportedShape(schema: Record<string, unknown>, hint: SchemaHint): 
     : hint;
 }
 
+function hasUnrenderedInputConstraints(schema: Record<string, unknown>): boolean {
+  return UNRENDERED_INPUT_CONSTRAINT_KEYS.some((key) => Object.hasOwn(schema, key));
+}
+
 function withUnrenderedInputConstraints(
   schema: Record<string, unknown>,
   hint: SchemaHint,
   limits: CompactSchemaLimits,
 ): SchemaHint {
-  return limits.inputConstraints &&
-    UNRENDERED_INPUT_CONSTRAINT_KEYS.some((key) => Object.hasOwn(schema, key))
+  return limits.inputConstraints && hasUnrenderedInputConstraints(schema)
     ? { ...hint, complete: false }
     : hint;
 }
@@ -219,7 +222,10 @@ function compactSchemaUnion(
   if (literalVariants.every((value) => value !== undefined)) {
     const literalUnion = compactLiteralUnion(literalVariants, limits);
     if (literalUnion) {
-      return literalUnion;
+      // Flattening to const values drops constraints on the individual branches.
+      return limits.inputConstraints && variants.some(hasUnrenderedInputConstraints)
+        ? { ...literalUnion, complete: false }
+        : literalUnion;
     }
   }
   if (variants.length > (limits.declaration ? 256 : MAX_COMPACT_UNION_TYPES)) {
