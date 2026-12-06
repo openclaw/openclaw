@@ -146,7 +146,7 @@ export function createReplyInputAdmission(params: {
           bindDeferredUserTurnAdmission(recorder, {
             target: admissionTarget,
             sessionLifecyclePatch,
-            onPersisted: (entry) => params.setEntry(entry),
+            onPersisted: (persistedEntry) => params.setEntry(persistedEntry),
           });
         } else {
           const persisted = await recorder.persistApproved({
