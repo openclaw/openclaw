@@ -36,12 +36,11 @@ import { collectSessionTranscriptMessages } from "./session-transcript-source-pa
 
 const childKey = "agent:main:dashboard:spawned-worker";
 const peerKey = "agent:main:dashboard:independent-peer";
-const childInput = (runId: string, extra: Record<string, unknown> = {}) => ({
+const childInput = (runId: string) => ({
   role: "user",
   content: "Worker integration checkpoint",
   idempotencyKey: `${runId}:user`,
   provenance: { kind: "inter_session", sourceTool: "sessions_send", sourceSessionKey: childKey },
-  ...extra,
 });
 const response = (runId: string, text: string) => ({
   role: "assistant",
