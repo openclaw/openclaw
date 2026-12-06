@@ -260,6 +260,8 @@ async function readPlan(
     cfg,
     provider: route.provider,
     modelId: route.model,
+    modelContextTokens:
+      typeof resolved.model.contextTokens === "number" ? resolved.model.contextTokens : undefined,
     modelContextWindow: resolved.model.contextWindow,
     defaultTokens: DEFAULT_CONTEXT_TOKENS,
   }).tokens;
@@ -355,11 +357,7 @@ async function processCandidate(
   if (series.pings >= series.maxPings || now - series.interactionAt > MAX_SERIES_MS) {
     return undefined;
   }
-  const routeKey = `${series.route.provider}/${series.route.model}`;
-  if (
-    (state.providerBackoffUntil.get(series.route.provider) ?? 0) > now ||
-    (state.routeBackoffUntil.get(routeKey) ?? 0) > now
-  ) {
+  if ((state.providerBackoffUntil.get(series.route.provider) ?? 0) > now) {
     return undefined;
   }
   if (!source) {
@@ -373,6 +371,10 @@ async function processCandidate(
     turnModel: turn?.model,
   });
   if (model?.provider !== series.route.provider || model.model !== series.route.model) {
+    return undefined;
+  }
+  const routeKey = `${candidate.agentId}\u0000${model.authProfileId ?? ""}\u0000${series.route.provider}/${series.route.model}`;
+  if ((state.routeBackoffUntil.get(routeKey) ?? 0) > now) {
     return undefined;
   }
   // A prewarm has no caller and runs no tools, so it never holds owner authority.
@@ -443,7 +445,7 @@ async function processCandidate(
       state.routeMissStreaks.delete(routeKey);
       state.routeBackoffUntil.set(routeKey, Date.now() + ROUTE_MISS_BACKOFF_MS);
       log.warn(
-        `Prompt cache keep-warm paused for ${routeKey} for 60m after ${streak} consecutive misses.`,
+        `Prompt cache keep-warm paused for ${series.route.provider}/${series.route.model} (agent=${candidate.agentId}) for 60m after ${streak} consecutive misses.`,
       );
     } else {
       state.routeMissStreaks.set(routeKey, streak);

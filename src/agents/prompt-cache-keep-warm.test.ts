@@ -371,9 +371,9 @@ describe("keep-warm eligibility and route miss circuit breaker", () => {
 
         await runPromptCacheKeepWarm(new AbortController().signal);
         expect(forkSpy).toHaveBeenCalledTimes(5);
-        expect(promptCacheKeepWarmState.routeBackoffUntil.get("openai/gpt-5.6")).toBe(
-          dueNow + 60 * 60_000,
-        );
+        expect(
+          promptCacheKeepWarmState.routeBackoffUntil.get("main\u0000\u0000openai/gpt-5.6"),
+        ).toBe(dueNow + 60 * 60_000);
       } finally {
         promptCacheKeepWarmState.candidates.clear();
         promptCacheKeepWarmState.providerBackoffUntil.clear();
