@@ -32,7 +32,16 @@ suite.define(() => {
     try {
       const page = await context.newPage();
       const gateway = await installMockGateway(page, {
-        models: [{ id: "gpt-5.5", name: "GPT-5.5", provider: "openai", reasoning: true }],
+        models: [
+          {
+            id: "gpt-5.5",
+            name: "GPT-5.5",
+            provider: "openai",
+            reasoning: true,
+            thinkingLevels: thinkingLevels("low", "medium", "high"),
+            thinkingDefault: "medium",
+          },
+        ],
         sessions: [
           createControlUiSessionRow("agent:main:main", "Main", 1, {
             thinkingLevel: "medium",

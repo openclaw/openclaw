@@ -4377,7 +4377,8 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
     > .chat-controls__model-menu {
       flex: none;
       position: relative;
-      height: min(240px, 90%);
+      /* Fit both section headings and 44px speed controls above the keyboard. */
+      height: min(256px, 90%);
       border-radius: var(--menu-radius) var(--menu-radius) 0 0;
     }
   }
