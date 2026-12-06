@@ -44,6 +44,7 @@ it("batches the reply project in the local full-suite plan", () => {
   const { cwd, targets } = createReplyTests();
   vi.stubEnv("CI", "");
   vi.stubEnv("GITHUB_ACTIONS", "");
+  vi.stubEnv("OPENCLAW_VITEST_INCLUDE_FILE", undefined);
   const plans = buildFullSuiteVitestRunPlans([], cwd).filter(
     ({ config }) => config === replyConfig,
   );
