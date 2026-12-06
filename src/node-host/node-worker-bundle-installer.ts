@@ -24,6 +24,7 @@ import { resolveRuntimeArgs, resolveRuntimeWorkerEnv } from "../infra/runtime-wo
 import { redactSensitiveText } from "../logging/redact.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { KeyedAsyncQueue } from "../plugin-sdk/keyed-async-queue.js";
+import { recordUnobservedProcessExecution } from "../process/process-execution-witness.js";
 import {
   DEFAULT_WORKER_BUNDLE_ARCHIVE_LIMITS,
   extractWorkerBundleArchive,
@@ -630,6 +631,7 @@ export class NodeWorkerBundleInstaller {
             const entry = resolveRuntimeDeployEntrypointUrl("worker", destination);
             const prewarmStarted = performance.now();
             try {
+              recordUnobservedProcessExecution();
               await execFileAsync(
                 process.execPath,
                 [...resolveRuntimeArgs(), fileURLToPath(entry), "--internal-worker-prewarm"],
