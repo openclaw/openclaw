@@ -617,6 +617,12 @@ it.for([
         expect(refusal()).toMatchObject({
           code: "agent-database-inspection-pending",
         });
+        if (agentId === "worker") {
+          expectPreparedModel(agentId);
+          markPreparedModelRuntimeSnapshotsStale("concurrent model publication", {
+            agentIds: new Set([agentId]),
+          });
+        }
         preparationRelease.resolve();
         await waitForRecovery();
         await withinTest(maintenanceCompleted.promise, signal);
