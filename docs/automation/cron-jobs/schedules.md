@@ -92,6 +92,8 @@ opens. If you edit its active hours, or change `agents.defaults.userTimezone`
 while the job is waiting on a `user` window, the scheduler checks the new window
 without waiting for the old retry time. Recurring `every` and `cron`
 schedules skip an out-of-window occurrence and advance to the next scheduled time.
+If nothing started, the job shows **Skipped** as its last result without adding a
+run to history. An explicit **Run now** attempt still appears in history.
 
 ```bash
 openclaw automations add \
