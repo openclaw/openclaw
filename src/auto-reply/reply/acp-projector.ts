@@ -4,6 +4,7 @@ import {
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { buildCodeSpanIndex } from "../../../packages/markdown-core/src/code-spans.js";
 import { resolveAcpToolTerminalOutcome } from "../../acp/tool-status.js";
 import { EmbeddedBlockChunker } from "../../agents/embedded-agent-block-chunker.js";
 import { createVerifiedConversationContextStreamFilter } from "../../agents/embedded-agent-helpers/sanitize-user-facing-text.js";
@@ -97,6 +98,7 @@ export function createAcpReplyProjector(params: {
   let lastVisibleOutputTail: string | undefined;
   let pendingHiddenBoundary = false;
   let bufferedText = "";
+  let bufferedTextStartsAtLineStart = true;
   let liveIdleTimer: NodeJS.Timeout | undefined;
   const pendingToolDeliveries: BufferedToolDelivery[] = [];
   const toolLifecycleById = new Map<string, ToolLifecycleState>();
@@ -109,46 +111,79 @@ export function createAcpReplyProjector(params: {
   const drainChunker = () => {
     chunker.drain({
       force: true,
-      emit: (chunk) => {
-        blockReplyPipeline.enqueue({ text: chunk });
+      emit: (chunk, source) => {
+        // Distinct source pieces may contain identical text.
+        blockReplyPipeline.enqueue(
+          setReplyPayloadMetadata({ text: chunk }, { blockSourceText: source?.sourceText }),
+        );
       },
     });
   };
 
-  const flushLiveBuffer = (idle = false) => {
+  const flushLiveBuffer = (reason: "idle" | "stream" | "final"): boolean => {
     if (!bufferedText) {
-      return;
+      return false;
     }
+    const idleText = reason === "idle" ? bufferedText.trimEnd() : "";
+    const endsWithSentence = /[.!?][)"'`]*$/.test(idleText);
     if (
-      idle &&
+      reason === "idle" &&
       !(
         bufferedText.length >= ACP_LIVE_IDLE_MIN_CHARS ||
-        /[.!?][)"'`]*$/.test(bufferedText.trimEnd()) ||
+        endsWithSentence ||
         bufferedText.includes("\n")
       )
     ) {
-      return;
+      return false;
     }
-    const text = bufferedText;
-    bufferedText = "";
+    let end = bufferedText.length;
+    if (reason !== "final") {
+      const code = buildCodeSpanIndex(bufferedText, undefined, {
+        atLineStart: bufferedTextStartsAtLineStart,
+      });
+      // Leave unfinished text in the buffer. The chunker can emit a prefix
+      // within the channel limit as a single block without splitting it again.
+      end = Math.min(
+        end - (code.fenceState.pendingLine?.text.length ?? 0),
+        streaming.chunking.maxChars,
+      );
+      const completeIdleSentence =
+        endsWithSentence && end === bufferedText.length && !code.isInside(idleText.length - 1);
+      if (!completeIdleSentence) {
+        while (
+          end > 0 &&
+          (!/[ \t\n]/.test(bufferedText.charAt(end - 1)) || code.isInside(end - 1))
+        ) {
+          end--;
+        }
+      }
+    }
+    const text = bufferedText.slice(0, end);
+    if (reason !== "final" && !text.trim()) {
+      return false;
+    }
+    bufferedText = bufferedText.slice(end);
+    bufferedTextStartsAtLineStart = text.endsWith("\n");
     chunker.append(text);
     drainChunker();
+    return true;
   };
 
   const scheduleLiveIdleFlush = () => {
+    clearLiveIdleTimer();
     if (!bufferedText) {
       return;
     }
-    clearLiveIdleTimer();
     liveIdleTimer = setTimeout(() => {
-      flushLiveBuffer(true);
+      liveIdleTimer = undefined;
+      flushLiveBuffer("idle");
     }, liveIdleFlushMs);
   };
 
   const flush = async (): Promise<void> => {
     if (isLive) {
       clearLiveIdleTimer();
-      flushLiveBuffer();
+      flushLiveBuffer("final");
       drainChunker();
     } else {
       if (await params.shouldSendToolSummaries()) {
@@ -311,11 +346,11 @@ export function createAcpReplyProjector(params: {
             /[.!?][)"'`]*\s$/.test(bufferedText) ||
             (bufferedText.length >= ACP_LIVE_SOFT_FLUSH_CHARS && /\s$/.test(bufferedText))
           ) {
-            clearLiveIdleTimer();
-            flushLiveBuffer();
-          } else {
-            scheduleLiveIdleFlush();
+            while (flushLiveBuffer("stream") && bufferedText.length >= ACP_LIVE_HARD_FLUSH_CHARS) {
+              // A single delta can contain several complete channel-sized blocks.
+            }
           }
+          scheduleLiveIdleFlush();
         }
       }
       if (accepted.length < text.length) {
