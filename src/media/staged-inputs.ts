@@ -105,7 +105,7 @@ export function stagedInputFileName(name: string): string {
   return sanitizeUntrustedFileName(`input-${name}`, "input-attachment");
 }
 
-/** Maps producer-stamped upload handles to exact private paths for the current turn. */
+/** Maps upload handles and media:// references to exact private paths for the current turn. */
 export function resolveStagedInputMediaPaths(
   media: readonly MediaFact[] | undefined,
 ): ReadonlyMap<string, string> {
@@ -121,11 +121,11 @@ export function resolveStagedInputMediaPaths(
       continue;
     }
     const fileName = fact.path.slice(prefix.length);
-    if (!/^file_[^/\\]+$/u.test(fileName)) {
-      continue;
+    const aliases = fact.url?.startsWith("media://") ? [fact.url] : [];
+    if (/^file_[^/\\]+$/u.test(fileName)) {
+      const extension = path.posix.extname(fileName);
+      aliases.push(fileName, ...(extension ? [fileName.slice(0, -extension.length)] : []));
     }
-    const extension = path.posix.extname(fileName);
-    const aliases = extension ? [fileName, fileName.slice(0, -extension.length)] : [fileName];
     for (const alias of aliases) {
       if (ambiguous.has(alias)) {
         continue;

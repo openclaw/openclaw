@@ -17,6 +17,7 @@ import {
 import {
   createSandboxMutationOperations,
   createSandboxReadOperations,
+  type SandboxFileOperationsParams,
 } from "./agent-tools.read.operations.js";
 import type { AnyAgentTool } from "./agent-tools.types.js";
 import { assertSandboxPathWithinAnyRoot } from "./agent-tools.workspace-roots.js";
@@ -30,7 +31,6 @@ import {
   type HostWorkspaceMutationOptions,
 } from "./host-mutation-operations.js";
 import type { ImageSanitizationLimits } from "./image-sanitization.js";
-import type { MemoryWriteProvenanceObserver } from "./memory-write-provenance.js";
 import {
   mapContainerPathToWorkspaceRoot,
   resolveContainerPathCandidate,
@@ -536,11 +536,7 @@ export function wrapToolWorkspaceRootGuardWithOptions<TDetails>(
   };
 }
 
-type SandboxToolParams = {
-  abortSignal?: AbortSignal;
-  root: string;
-  bridge: SandboxFsBridge;
-  memoryWriteProvenance?: MemoryWriteProvenanceObserver;
+type SandboxToolParams = SandboxFileOperationsParams & {
   modelContextWindowTokens?: number;
   imageSanitization?: ImageSanitizationLimits;
   modelHasVision?: boolean;

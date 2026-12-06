@@ -40,7 +40,11 @@ export async function resolveSandboxedBridgeMediaPath(params: {
   inboundFallbackDir?: string;
 }): Promise<{ resolved: string; rewrittenFrom?: string }> {
   const mediaPathInfo = params.inboundFallbackDir
-    ? resolveMediaReferenceSandboxPath(params.mediaPath, params.inboundFallbackDir)
+    ? resolveMediaReferenceSandboxPath(
+        params.mediaPath,
+        params.inboundFallbackDir,
+        params.sandbox.stagedMediaPaths,
+      )
     : { resolved: params.mediaPath };
   let filePath = /^file:/iu.test(mediaPathInfo.resolved)
     ? safeFileURLToPath(mediaPathInfo.resolved, "linux")
