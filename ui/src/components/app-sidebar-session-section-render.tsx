@@ -44,7 +44,7 @@ export function renderSessionSection(params: {
   );
   const collapsed = createMemo(
     () =>
-      section().renderHeader &&
+      (section().renderHeader || section().id.startsWith("agent:")) &&
       (section().revealOnOpen || host().collapsedSessionSections.has(section().id)),
   );
   const sessionWindow = createSidebarSessionWindow(displayRows, host, () => !collapsed());
@@ -106,15 +106,17 @@ export function renderSessionSection(params: {
         : personOwnerValue.label || personOwnerValue.id
       : sectionValue.id === "pinned"
         ? t("chat.sidebar.pinned")
-        : sectionValue.project
-          ? sectionValue.project.name
-          : sectionValue.groups
-            ? t("chat.sidebar.groups")
-            : sectionValue.work
-              ? t("chat.sidebar.coding")
-              : groupValue
-                ? groupValue
-                : t("chat.sidebar.otherSessions");
+        : sectionValue.id === "agent:multi"
+          ? t("chat.sidebar.multiAgent")
+          : sectionValue.project
+            ? sectionValue.project.name
+            : sectionValue.groups
+              ? t("chat.sidebar.groups")
+              : sectionValue.work
+                ? t("chat.sidebar.coding")
+                : groupValue
+                  ? groupValue
+                  : t("chat.sidebar.otherSessions");
   });
   const zone = createMemo(() => {
     const personOwnerValue = personOwner();

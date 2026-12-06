@@ -400,7 +400,7 @@ describe("AppSidebar session attention", () => {
     await waitForFast(() => {
       expect(
         dom.query(`openclaw-sidebar-agent-roster [data-session-key="${parentKey}"]`),
-      ).toBeNull();
+      ).not.toBeNull();
       expect(agentHeader()).not.toBeNull();
       expect(agentHeader()?.querySelector('[data-session-attention="error"]')).toBeNull();
     });

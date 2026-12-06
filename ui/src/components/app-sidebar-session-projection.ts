@@ -638,6 +638,7 @@ export class SidebarSessionProjection {
       const revealOnOpen = frozen && !visibleLimit && !requiredRowCount && totalRowCount > 0;
       const renderHeader =
         revealOnOpen ||
+        section.id === "agent:multi" ||
         (!section.id.startsWith("agent:") &&
           section.id !== soloOwnerSectionId &&
           (section.id !== "ungrouped" || ungroupedHasPeerHeader));
