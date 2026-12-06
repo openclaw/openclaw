@@ -64,7 +64,6 @@ async function fetchWithGatewayHttpAuthorization(
   if (
     !owner ||
     target?.origin !== owner.root.origin ||
-    !target.pathname.startsWith(owner.root.pathname) ||
     !credential?.toLowerCase().startsWith("bearer ")
   ) {
     return fetch(url, init);
@@ -81,37 +80,38 @@ async function fetchWithGatewayHttpAuthorization(
   const readOnly = !init.method || /^(GET|HEAD)$/i.test(init.method);
   let dedicated = false;
   if (!readOnly) {
-    // Qualify the target path: a proxy may protect only selected routes. A
-    // successful bootstrap on another path cannot establish this path's policy.
+    // Prefer the verified Gateway transport for every write method. A proxy may
+    // allow HEAD while requiring Basic for PUT or POST. The legacy target probe
+    // only determines whether an unavailable transport needs an explicit error.
     const probeSignal = () =>
       init.signal
         ? AbortSignal.any([init.signal, AbortSignal.timeout(5_000)])
         : AbortSignal.timeout(5_000);
-    const frontDoor = await fetch(url, {
-      method: "HEAD",
-      headers: init.headers,
-      credentials: init.credentials ?? "same-origin",
-      cache: "no-store",
-      redirect: "manual",
-      signal: probeSignal(),
-    });
-    if (requiresBasicAuthorization(frontDoor)) {
-      const probeUrl = new URL(CONTROL_UI_BOOTSTRAP_CONFIG_PATH.slice(1), owner.root);
-      for (const token of credentials) {
-        const response = await fetch(probeUrl, {
-          method: "HEAD",
-          credentials: "same-origin",
-          cache: "no-store",
-          redirect: "manual",
-          signal: probeSignal(),
-          headers: { [GATEWAY_HTTP_AUTHORIZATION_HEADER]: `Bearer ${token}` },
-        });
-        if (response.ok && acceptedDedicatedAuthorization(response)) {
-          dedicated = true;
-          break;
-        }
+    const probeUrl = new URL(CONTROL_UI_BOOTSTRAP_CONFIG_PATH.slice(1), owner.root);
+    for (const token of credentials) {
+      const response = await fetch(probeUrl, {
+        method: "HEAD",
+        credentials: "same-origin",
+        cache: "no-store",
+        redirect: "manual",
+        signal: probeSignal(),
+        headers: { [GATEWAY_HTTP_AUTHORIZATION_HEADER]: `Bearer ${token}` },
+      });
+      if (response.ok && acceptedDedicatedAuthorization(response)) {
+        dedicated = true;
+        break;
       }
-      if (!dedicated) {
+    }
+    if (!dedicated) {
+      const frontDoor = await fetch(url, {
+        method: "HEAD",
+        headers: init.headers,
+        credentials: init.credentials ?? "same-origin",
+        cache: "no-store",
+        redirect: "manual",
+        signal: probeSignal(),
+      });
+      if (requiresBasicAuthorization(frontDoor)) {
         throw new Error(t("connection.browserSignIn.gatewayAuthorizationUnavailable"));
       }
     }

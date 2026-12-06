@@ -148,6 +148,48 @@ describe("browser sign-in recovery", () => {
     },
   );
 
+  it.each([true, false])(
+    "uses a verified Gateway transport when only the write requires Basic (ack=%s)",
+    async (ack) => {
+      getAuth = () => ({ settings: { token: "secret" } });
+      const writes: Array<{ path: string; authorization: string | null }> = [];
+      vi.stubGlobal("fetch", async (url: string | URL, init: RequestInit) => {
+        const path = new URL(url, window.location.origin).pathname;
+        const headers = new Headers(init.headers);
+        if (init.method === "HEAD") {
+          return new Response(null, {
+            headers:
+              ack && path.endsWith("/control-ui-config.json")
+                ? { "X-OpenClaw-Gateway-Authorization-Accepted": "v1" }
+                : {},
+          });
+        }
+        const authorization = headers.get("Authorization");
+        writes.push({ path, authorization });
+        const accepted = ack
+          ? authorization === null &&
+            headers.get("X-OpenClaw-Gateway-Authorization") === "Bearer secret"
+          : authorization === "Bearer secret";
+        return new Response(null, { status: accepted ? 204 : 401 });
+      });
+      for (const path of ["/nested/upload", "/api/channels/example/default/settings"]) {
+        const response = await fetchControlUiResource(path, {
+          method: "PUT",
+          body: "bytes",
+          headers: { Authorization: "Bearer secret" },
+        });
+        expect(response.status).toBe(204);
+      }
+      expect(writes).toEqual([
+        { path: "/nested/upload", authorization: ack ? null : "Bearer secret" },
+        {
+          path: "/api/channels/example/default/settings",
+          authorization: ack ? null : "Bearer secret",
+        },
+      ]);
+    },
+  );
+
   it.each(["browser", "native"])(
     "recovers failed reads through %s sign-in without navigating the chat",
     async (host) => {
