@@ -145,8 +145,6 @@ export async function runCrabboxCommand(params: {
             if (
               typeof receipt === "object" &&
               receipt !== null &&
-              "run_id" in receipt &&
-              receipt.run_id === runId &&
               "exit_code" in receipt &&
               typeof receipt.exit_code === "number" &&
               Number.isInteger(receipt.exit_code) &&
