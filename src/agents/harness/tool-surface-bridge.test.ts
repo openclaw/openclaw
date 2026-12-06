@@ -7,15 +7,16 @@ import {
 } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import * as logger from "../../logger.js";
-import { setPluginToolMeta } from "../../plugins/tool-metadata.js";
+import { buildPluginToolMetadataKey, setPluginToolMeta } from "../../plugins/tool-metadata.js";
 import { createCanonicalAgentConfigFixture } from "../../test-utils/config-roster.js";
 import {
   finalizeAgentToolAvailability,
   gateAgentToolExecution,
   markAgentToolExecutionUnavailable,
 } from "../agent-tool-availability.js";
-import { copyAgentToolMetadata } from "../agent-tool-metadata.js";
+import { bindGatewayToolPolicyControl, copyAgentToolMetadata } from "../agent-tool-metadata.js";
 import { runWithAgentRingZeroTools } from "../agent-tools.ring-zero-context.js";
+import { markCodeModeControlTool } from "../code-mode-control-tools.js";
 import { applyEmbeddedAttemptToolsAllow } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { prepareOpenClawModelProfiles } from "../model-profile.js";
 import { BASE_MODEL_PROFILE_YAML } from "../model-profiles/base.generated.js";
@@ -27,7 +28,10 @@ import { TOOL_CALL_RAW_TOOL_NAME, createToolSearchTools } from "../tool-search.j
 import { prepareAgentToolSurfacePresentation } from "../tool-surface-plan.js";
 import { createAgentsWaitTool } from "../tools/agents-wait-tool.js";
 import { createSessionsSpawnTool } from "../tools/sessions-spawn-tool.js";
-import { createAgentHarnessPromptToolPolicy } from "./prompt-tool-policy.js";
+import {
+  collectPluginToolRoutes,
+  createAgentHarnessPromptToolPolicy,
+} from "./prompt-tool-policy.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "./tool-surface-bridge.js";
 
 type RuntimeOptions = Parameters<typeof createAgentHarnessToolSurfaceRuntimeCore>[0];
@@ -93,6 +97,44 @@ afterEach(() => {
   }
   clearRuntimeConfigSnapshot();
   vi.restoreAllMocks();
+});
+
+it("certifies plugin reads only from the concrete direct or dispatchable binding", () => {
+  const tool = createStubTool("read_claim");
+  const key = buildPluginToolMetadataKey("fixture", tool.name);
+  const policy = (definitions: (typeof tool)[]) => collectPluginToolRoutes(definitions).get(key);
+  expect(policy([tool])).toBeUndefined();
+  setPluginToolMeta(tool, { pluginId: "fixture", optional: false });
+  expect(policy([tool])).toBe("direct");
+  expect(policy([tool, createStubTool(tool.name)])).toBeUndefined();
+  const dispatcher = createStubTool("dispatch_action");
+  const catalog = [
+    {
+      id: "openclaw:fixture:read_claim",
+      name: tool.name,
+      source: "openclaw" as const,
+      sourceName: "fixture",
+      description: tool.description,
+      tool,
+    },
+  ];
+  expect(collectPluginToolRoutes([dispatcher], catalog).get(key)).toBeUndefined();
+  expect(
+    collectPluginToolRoutes([bindGatewayToolPolicyControl(dispatcher)], catalog).get(key),
+  ).toBe("dispatch");
+  const executor = markCodeModeControlTool(createStubTool("exec"));
+  const client = {
+    ...catalog[0]!,
+    source: "client" as const,
+    id: "client:Read_Claim",
+    name: "Read_Claim",
+    tool: createStubTool("Read_Claim"),
+  };
+  expect(collectPluginToolRoutes([executor], [...catalog, client]).get(key)).toEqual({
+    callableName: "read_claim",
+  });
+  setPluginToolMeta(tool, { pluginId: "fixture", optional: false, ownerUnverified: true });
+  expect(collectPluginToolRoutes([dispatcher], catalog).get(key)).toBeUndefined();
 });
 
 describe("createAgentHarnessToolSurfaceRuntime", () => {

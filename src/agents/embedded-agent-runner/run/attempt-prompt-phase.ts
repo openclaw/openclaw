@@ -206,6 +206,8 @@ export async function runEmbeddedAttemptPromptPhase(
       runtimeModel: attempt.blindPrompt ? undefined : runtimeInfo.model,
       systemPromptText,
       runAbortSignal: input.runAbortController.signal,
+      getPluginToolRoutes: () => promptToolPolicy.current.getPluginToolRoutes(),
+      workspaceMemoryPath: prepared.bootstrap.workspaceMemoryPath,
       hasBaselineTools: promptToolPolicy.hasBaselineTools,
       setActiveSessionSystemPrompt,
       applyPromptBuildToolsAllow: (toolsAllow, pruneForDecision) => {

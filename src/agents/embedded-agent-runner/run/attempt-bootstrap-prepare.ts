@@ -12,6 +12,7 @@ import {
 } from "../../bootstrap-routing.js";
 import { buildBootstrapContextForFiles } from "../../embedded-agent-helpers/bootstrap.js";
 import type { EmbeddedContextFile } from "../../embedded-agent-helpers/context-file.js";
+import { admittedWorkspaceMemoryPath } from "../../project-memory-bootstrap.js";
 import { isUnreadableWorkspaceBootstrapFile } from "../../workspace-bootstrap-read.js";
 import { resolveRunBootstrapWorkspaceDir } from "../../workspace-run.js";
 import {
@@ -26,7 +27,7 @@ import type { EmbeddedRunAttemptBase, EmbeddedRunAttemptParams } from "./types.j
 
 export async function prepareEmbeddedAttemptBootstrap(params: {
   attempt: Omit<EmbeddedRunAttemptBase, "workspaceDir" | "prompt" | "timeoutMs" | "runId"> &
-    Pick<EmbeddedRunAttemptParams, "operation">;
+    Pick<EmbeddedRunAttemptParams, "operation" | "preparedModelRuntime">;
   setup: Pick<
     EmbeddedAttemptSetup,
     "effectiveWorkspace" | "resolvedWorkspace" | "sessionAgentId"
@@ -172,8 +173,15 @@ export async function prepareEmbeddedAttemptBootstrap(params: {
     );
   }
 
+  const workspaceMemoryPath = admittedWorkspaceMemoryPath(
+    bootstrapWorkspaceDir,
+    hookAdjustedBootstrapFiles,
+    injectedContextFiles,
+    attempt.preparedModelRuntime?.activeProjectKeys,
+  );
   return {
     ...bootstrapBudget,
+    ...(workspaceMemoryPath && { workspaceMemoryPath }),
     bootstrapMode,
     bootstrapCompleted: bootstrapRouting.bootstrapCompleted,
     contextFiles,
