@@ -29,10 +29,10 @@ function executable(path: string, source: string) {
   chmodSync(path, 0o755);
 }
 
-function fixture() {
+function fixture(homeName = "home") {
   const root = tempDirs.make("install-bun-");
   const bin = join(root, "bin");
-  const home = join(root, "home");
+  const home = join(root, homeName);
   const tmp = join(root, "tmp");
   for (const path of [bin, home, tmp, join(root, "bun-linux-x64")]) {
     mkdirSync(path);
@@ -300,13 +300,14 @@ describe("install.sh Bun runtime", () => {
   it.runIf(process.platform === "linux")(
     "offers setup without probing or activating an unconfigured restart loop",
     () => {
-      const f = fixture();
+      const f = fixture("home with spaces");
       const result = f.run(["--runtime", "bun", "--verify"], {
         SERVICE_STATE: "activating",
         SERVICE_SUBSTATE: "auto-restart",
       });
       expect(result.status, output(result)).toBe(0);
-      expect(output(result)).toContain("onboard --skip-daemon");
+      const launcher = join(f.home, ".bun/bin/openclaw").replaceAll(" ", "\\ ");
+      expect(output(result)).toContain(`Run: ${launcher} onboard --skip-daemon`);
       expect(readFileSync(join(f.root, "effects"), "utf8")).not.toMatch(/cli:(gateway |onboard )/);
     },
   );

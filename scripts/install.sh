@@ -3816,7 +3816,7 @@ install_with_bun() {
         ui_warn "Could not check whether the Gateway was running; leaving it unchanged"
     elif [[ "$NO_ONBOARD" != 1 && ( "$mode" == unloaded || "$mode" == verify ) ]] && ! has_openclaw_config; then
         if [[ "$mode" == verify ]]; then
-            ui_info "Run: $OPENCLAW_BIN onboard --skip-daemon"
+            ui_info "Run: $(openclaw_command_for_user "$OPENCLAW_BIN") onboard --skip-daemon"
         elif is_promptable; then
             "$OPENCLAW_BIN" onboard --install-daemon --daemon-runtime bun <"$(controlling_tty_path)"
             # Onboarding has no runtime-path option; record the exact fork now.
