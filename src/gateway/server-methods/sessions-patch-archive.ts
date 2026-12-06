@@ -138,7 +138,7 @@ function archiveTargetChanged(params: {
     (patch.expectedSessionId !== undefined &&
       currentEntry?.sessionId !== patch.expectedSessionId) ||
     (patch.expectedLifecycleRevision !== undefined &&
-      currentEntry?.lifecycleRevision !== patch.expectedLifecycleRevision) ||
+      (currentEntry?.lifecycleRevision ?? null) !== patch.expectedLifecycleRevision) ||
     (baselineEntry === undefined) !== (currentEntry === undefined) ||
     currentEntry?.sessionId !== baselineEntry?.sessionId ||
     currentEntry?.lifecycleRevision !== baselineEntry?.lifecycleRevision
@@ -177,7 +177,7 @@ const archivePolicyFields = [
   "modelOverrideFallbackOriginModel",
 ] as const;
 
-export async function prepareSessionPatchArchive(
+async function prepareSessionPatchArchive(
   params: SessionPatchArchiveParams,
 ): Promise<Result<SessionPatchArchivePreparation, ErrorShape>> {
   const metadata = captureSessionEntryMetadataRead(

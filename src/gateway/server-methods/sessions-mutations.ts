@@ -56,6 +56,7 @@ import { executeSessionPatchMutations } from "./sessions-patch-engine.js";
 import { createCommitGuard } from "./sessions-patch-errors.js";
 import { patchPersonalSessionPins } from "./sessions-patch-personal-pins.js";
 import { projectSessionPatchManyResult } from "./sessions-patch-response.js";
+import { getDeferredSelfSnoozeChat } from "./sessions-patch-self-snooze.js";
 import { requireSessionKey } from "./sessions-shared.js";
 import { sharingExpectedEntry } from "./sessions-sharing-authority.js";
 import type { GatewayRequestHandlers } from "./types.js";
@@ -163,6 +164,7 @@ function createSessionPatchHandler(
         diagnostics,
         archiveUndo: archive.caller,
         participationOnly: sessionMutationAuthorization?.participationCeiling !== undefined,
+        deferredSelfSnooze: request.many ? undefined : getDeferredSelfSnoozeChat(request.params),
         operatorAuthority: preparingOperator,
         followSharingRegistration: sessionMutationAuthorization?.followRegistration,
         readSessionSharing: sessionMutationAuthorization?.readTargetSharing,
@@ -497,6 +499,12 @@ export const sessionMutationHandlers: GatewayRequestHandlers = {
               {
                 owner,
                 assignedBy,
+                // Re-assigning the current owner keeps when they became owner; spawned
+                // children compare it with their creation to detect a re-owned parent.
+                ...(target.entry.owner?.actor.type === owner.type &&
+                target.entry.owner.actor.id === owner.id
+                  ? { assignedAt: target.entry.owner.assignedAt }
+                  : {}),
                 expectedSessionId,
                 expectedEntry: {
                   ...sharingExpectedEntry(target),
@@ -623,13 +631,12 @@ export const sessionMutationHandlers: GatewayRequestHandlers = {
     if (!assertValidParams(params, validateSessionsResetParams, "sessions.reset", respond)) {
       return;
     }
-    const p = params;
-    const key = requireSessionKey(p.key, respond);
+    const key = requireSessionKey(params.key, respond);
     if (!key) {
       return;
     }
 
-    const reason = p.reason === "new" ? "new" : "reset";
+    const reason = params.reason === "new" ? "new" : "reset";
     const { performGatewaySessionReset } = await loadSessionLifecycleRuntime();
     const captured = await prepareGatewayOperatorRunAuthority({
       client,
@@ -646,7 +653,7 @@ export const sessionMutationHandlers: GatewayRequestHandlers = {
         readSessionSharing: sessionMutationAuthorization?.readTargetSharing,
         getCurrentSessionAccessCap: () => operatorSessionCap(client, context.getRuntimeConfig()),
         key,
-        ...(p.agentId ? { agentId: p.agentId } : {}),
+        ...(params.agentId ? { agentId: params.agentId } : {}),
         reason,
         commandSource: "gateway:sessions.reset",
         creation: resolveOperatorSessionCreation(client),
@@ -660,7 +667,7 @@ export const sessionMutationHandlers: GatewayRequestHandlers = {
         armSessionDiffBaselineCapture: true,
         workerPlacementContext: context,
         assertAuthorizedInstance: sessionMutationAuthorization?.assertCurrent,
-        expectedSessionId: p.expectedSessionId,
+        expectedSessionId: params.expectedSessionId,
       });
       if (!result.ok) {
         respond(false, undefined, result.error);

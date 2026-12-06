@@ -399,7 +399,7 @@ describe("worker-side before_agent_run admission", () => {
       execute,
       store: createWorkerInferenceStore({ path: database.path }),
     });
-    const committer = createWorkerTranscriptCommitter({ getConfig: () => input.config });
+    const committer = createWorkerTranscriptCommitter();
     const applyLiveEvent = vi.fn<
       NonNullable<Parameters<typeof createWorkerTurnRpc>[0]["liveEvents"]>["apply"]
     >(async ({ request }) => ({ ok: true, result: { ackedSeq: request.seq } }));

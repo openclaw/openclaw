@@ -104,6 +104,7 @@ export async function prepareSessionMutationFacts(
   let pendingTopologyChanges: SessionRowChange[] | undefined;
   let facts: PreparedSessionSourceFacts | undefined;
   let missingDatabaseIdentity: string | undefined;
+  let singleOwnerAbsence = false;
   let assertRegistryPublication: (() => void) | undefined;
   let followRegistration: ((change: AgentDatabaseRegistryChange) => void) | undefined;
   let creation: SessionEntryCreationOperation | undefined;
@@ -150,7 +151,9 @@ export async function prepareSessionMutationFacts(
         }
         if (
           beforeDiscovery ||
-          (facts?.target &&
+          (facts &&
+            (facts.target ||
+              (singleOwnerAbsence && !isOpenClawAgentDatabaseRegistryChange(change))) &&
             typeof change.scope === "object" &&
             change.scope.agentId &&
             change.scope.agentId !== agentId &&
@@ -577,6 +580,12 @@ export async function prepareSessionMutationFacts(
       const selectedDatabase = resolveUnsuffixedSqliteTargetFromSessionStorePath(
         selected.storePath,
       );
+      // A missing row in one bound agent database has a known owner, unlike an unbound absence.
+      singleOwnerAbsence =
+        sharing?.source.agentId === agentId &&
+        selectedDatabase.agentId === agentId &&
+        discoveryCandidates.length === 1 &&
+        !inventory.registryDiscovery;
       missingDatabaseIdentity = candidateIdentities.find(
         ({ candidate, identity }) =>
           candidate.path === selectedDatabase.path && identity.birthtime === undefined,

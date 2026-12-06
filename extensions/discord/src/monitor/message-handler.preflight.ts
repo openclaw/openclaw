@@ -1,10 +1,7 @@
 import { recordChannelActivity } from "openclaw/plugin-sdk/channel-activity-runtime";
 import {
-  buildMentionRegexes,
   classifyChannelInboundEvent,
   recordChannelBotPairLoopAndCheckSuppression,
-  resolveInboundMentionDecision,
-  resolveGroupThreadMentionFacts,
   resolveUnmentionedGroupInboundPolicy,
   toHistoryMediaEntries,
   toInboundMediaFactsWithMetadata,
@@ -17,17 +14,12 @@ import { parseDateStringTimestampMs } from "openclaw/plugin-sdk/number-runtime";
 import { createChannelHistoryWindow } from "openclaw/plugin-sdk/reply-history";
 import { getChildLogger, logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { enqueueRoutedSystemEvent } from "openclaw/plugin-sdk/system-event-runtime";
-import { ChannelType, MessageType, type User } from "../internal/discord.js";
+import { MessageType } from "../internal/discord.js";
 import { resolveDiscordMentionPolicy } from "./allow-list.js";
-import { resolveDiscordChannelNameSafe } from "./channel-access.js";
-import {
-  resolveDiscordChannelInfo,
-  resolveDiscordMessageChannelId,
-} from "./message-channel-info.js";
-import {
-  resolveDiscordMessageStickers,
-  resolveDiscordReferencedReplyMessage,
-} from "./message-forwarded.js";
+import { discordRouteMentionRegexes, resolveDiscordMessageAddress } from "./message-address.js";
+import { resolveDiscordMessageChannelId } from "./message-channel-info.js";
+import { hasDiscordOtherAddress } from "./message-debounce.js";
+import { resolveDiscordMessageStickers } from "./message-forwarded.js";
 import {
   prepareDiscordMessageAccess,
   type PreparedDiscordMessageAccess,
@@ -36,11 +28,8 @@ import { resolveDiscordDmPreflightAccess } from "./message-handler.dm-preflight.
 import type { DiscordHistoryEntry } from "./message-handler.history.js";
 import { hydrateDiscordMessageIfNeeded } from "./message-handler.hydration.js";
 import {
-  hasRawDiscordUserMention,
   isBoundThreadBotSystemMessage,
   isDiscordThreadChannelMessage,
-  matchesActiveDiscordMentionPatterns,
-  resolveDiscordMentionState,
   shouldIgnoreBoundThreadWebhookMessage,
 } from "./message-handler.preflight-helpers.js";
 import { buildDiscordPreflightHistoryEntry } from "./message-handler.preflight-history.js";
@@ -49,19 +38,14 @@ import {
   loadPreflightAudioRuntime,
   loadSystemEventsRuntime,
 } from "./message-handler.preflight-runtime.js";
-import { resolveDiscordPreflightThreadContext } from "./message-handler.preflight-thread.js";
+import { resolveDiscordMessageLocation } from "./message-handler.preflight-thread.js";
 import type {
   DiscordMessagePreflightContext,
   DiscordMessagePreflightParams,
 } from "./message-handler.preflight.types.js";
 import { resolveDiscordPreflightRoute } from "./message-handler.routing-preflight.js";
-import { resolveForwardedMediaList, resolveMediaList } from "./message-media.js";
-import {
-  resolveDiscordMessageBatch,
-  resolveDiscordMessageMentionDocuments,
-  resolveDiscordMessageText,
-} from "./message-text.js";
-import { buildDiscordRoutePeer } from "./route-resolution.js";
+import { resolveDiscordMessageBatchMedia, resolveMediaList } from "./message-media.js";
+import { resolveDiscordMessageBatchText } from "./message-text.js";
 import { resolveDiscordSenderIdentity, resolveDiscordWebhookId } from "./sender-identity.js";
 import {
   DISCORD_ATTACHMENT_IDLE_TIMEOUT_MS,
@@ -149,22 +133,22 @@ export async function preflightDiscordMessage(
 
   const hydratedSources: Awaited<ReturnType<typeof hydrateDiscordMessageIfNeeded>>[] = [];
   // The admitted event stays last so batch IDs and reply references do not change.
-  for (const source of [...(params.precedingMessages ?? []), message]) {
+  for (const source of params.batch ?? [{ message, kind: undefined }]) {
     hydratedSources.push(
-      await hydrateDiscordMessageIfNeeded({
-        client: params.client,
-        message: source,
-        messageChannelId,
-      }),
+      source.kind
+        ? source
+        : await hydrateDiscordMessageIfNeeded({
+            client: params.client,
+            message: source.message,
+            messageChannelId,
+          }),
     );
     if (params.abortSignal?.aborted || params.isPolicyCurrent?.() === false) {
       return null;
     }
   }
-  message = resolveDiscordMessageBatch(
-    hydratedSources.at(-1)!.message,
-    hydratedSources.slice(0, -1).map((source) => source.message),
-  );
+  const messages = hydratedSources.map((source) => source.message);
+  message = messages.at(-1)!;
 
   const pluralkitConfig = params.discordConfig?.pluralkit;
   const webhookId = resolveDiscordWebhookId(message);
@@ -182,18 +166,22 @@ export async function preflightDiscordMessage(
     logVerbose(`discord: drop recent outbound echo message ${message.id}`);
     return null;
   }
-  const isGuildMessage = Boolean(params.data.guild_id);
-  const channelInfo = await resolveDiscordChannelInfo(params.client, messageChannelId);
-  if (params.abortSignal?.aborted || params.isPolicyCurrent?.() === false) {
+  const location = await resolveDiscordMessageLocation(params, message, messageChannelId);
+  if (!location || params.abortSignal?.aborted || params.isPolicyCurrent?.() === false) {
     return null;
   }
-  const isGroupDm = channelInfo?.type === ChannelType.GroupDM;
-  const isDirectMessage =
-    channelInfo?.type === ChannelType.DM ||
-    (!isGuildMessage && !isGroupDm && channelInfo?.type == null);
-  const messageText = resolveDiscordMessageText(message, {
-    includeForwarded: true,
-  });
+  const {
+    isGuildMessage,
+    channelInfo,
+    isGroupDm,
+    isDirectMessage,
+    channelName,
+    threadChannel,
+    threadParentId,
+    threadParentName,
+    threadParentType,
+  } = location;
+  const messageText = resolveDiscordMessageBatchText(messages, { includeForwarded: true });
   // Only bot/webhook traffic can be rejected before canonical routing; ordinary
   // messages should reach the single authoritative binding lookup below.
   const injectedBoundThreadBinding =
@@ -279,41 +267,13 @@ export async function preflightDiscordMessage(
   }
 
   const botId = params.botUserId;
-  const baseText = resolveDiscordMessageText(message, {
-    includeForwarded: false,
-  });
+  const baseText = resolveDiscordMessageBatchText(messages, { includeForwarded: false });
 
   recordChannelActivity({
     channel: "discord",
     accountId: params.accountId,
     direction: "inbound",
   });
-
-  // Resolve thread parent early for binding inheritance
-  const channelName =
-    channelInfo?.name ??
-    (isGuildMessage || isGroupDm
-      ? resolveDiscordChannelNameSafe(
-          "channel" in message ? (message as { channel?: unknown }).channel : undefined,
-        )
-      : undefined);
-  const threadContext = await resolveDiscordPreflightThreadContext({
-    client: params.client,
-    isGuildMessage,
-    message,
-    channelInfo,
-    messageChannelId,
-    abortSignal: params.abortSignal,
-  });
-  if (!threadContext || params.isPolicyCurrent?.() === false) {
-    return null;
-  }
-  const {
-    earlyThreadChannel: threadChannel,
-    earlyThreadParentId: threadParentId,
-    earlyThreadParentName: threadParentName,
-    earlyThreadParentType: threadParentType,
-  } = threadContext;
 
   // Routing inputs are payload-derived, but config must come from the boundary
   // snapshot already threaded into the monitor path.
@@ -344,38 +304,13 @@ export async function preflightDiscordMessage(
   if (ignoreBoundThreadMessage(threadBinding, () => isBoundThreadSession)) {
     return null;
   }
-  const mentionRegexes = buildMentionRegexes(params.cfg, effectiveRoute.agentId, {
-    provider: "discord",
-    conversationId: messageChannelId,
-    providerPolicy: params.discordConfig?.mentionPatterns,
-  });
+  const mentionRegexes = discordRouteMentionRegexes(
+    params,
+    effectiveRoute.agentId,
+    messageChannelId,
+  );
   const requiresActiveBotMention =
     author.bot === true && !sender.isPluralKit && allowBotsMode === "mentions";
-  const mentionSources = hydratedSources.map(({ message: source, kind }) => {
-    const documents = resolveDiscordMessageMentionDocuments(source);
-    const hasRawMention =
-      (kind === "unavailable" || (requiresActiveBotMention && source.type === MessageType.Reply)) &&
-      documents.some((text) => hasRawDiscordUserMention(text, botId));
-    const explicitlyMentioned = Boolean(
-      botId &&
-      (source.mentionedUsers?.some((user: User) => user.id === botId) ||
-        (kind === "unavailable" && hasRawMention)),
-    );
-    return {
-      documents,
-      explicitlyMentioned,
-      activeNativeMention:
-        explicitlyMentioned && (source.type !== MessageType.Reply || hasRawMention),
-    };
-  });
-  const explicitlyMentioned = mentionSources.some((source) => source.explicitlyMentioned);
-  const hasUserOrRoleMention =
-    !isDirectMessage &&
-    ((message.mentionedUsers?.length ?? 0) > 0 || (message.mentionedRoles?.length ?? 0) > 0);
-  const hasAnyMention =
-    hasUserOrRoleMention ||
-    (!isDirectMessage && message.mentionedEveryone && (!author.bot || sender.isPluralKit));
-
   if (
     isGuildMessage &&
     (message.type === MessageType.ChatInputCommand ||
@@ -413,6 +348,7 @@ export async function preflightDiscordMessage(
     isGuildMessage,
     historyLimit: params.historyLimit,
     message,
+    messageText,
     senderLabel: sender.label,
     sender,
     memberRoleIds,
@@ -454,79 +390,41 @@ export async function preflightDiscordMessage(
   if (params.isPolicyCurrent?.() === false) {
     return null;
   }
-  const { hasTypedText, transcript: preflightTranscript } =
-    await resolveDiscordPreflightAudioMentionContext({
-      message,
-      isDirectMessage,
-      shouldRequireMention: shouldRequireMention || requiresActiveBotMention,
-      mentionRegexes,
-      cfg: params.cfg,
-      abortSignal: params.abortSignal,
-    });
+  const { transcript: preflightTranscript } = await resolveDiscordPreflightAudioMentionContext({
+    message: messages.length === 1 ? message : { content: baseText },
+    isDirectMessage,
+    shouldRequireMention: shouldRequireMention || requiresActiveBotMention,
+    mentionRegexes,
+    cfg: params.cfg,
+    abortSignal: params.abortSignal,
+  });
   if (params.abortSignal?.aborted || params.isPolicyCurrent?.() === false) {
     return null;
   }
 
-  const { implicitMentionKinds, wasMentioned: wasNormallyMentioned } = resolveDiscordMentionState({
-    botId,
-    authorIsBot: Boolean(author.bot),
-    hasAnyMention,
-    isDirectMessage,
-    isExplicitlyMentioned: explicitlyMentioned,
-    mentionRegexes,
-    mentionText: hasTypedText ? baseText : "",
-    mentionedEveryone: message.mentionedEveryone,
-    referencedAuthorId: message.referencedMessage?.author?.id,
-    senderIsPluralKit: sender.isPluralKit,
-    transcript: preflightTranscript,
-  });
-  const hasActiveBotMention =
-    requiresActiveBotMention &&
-    !isDirectMessage &&
-    (mentionSources.some(
-      (source) =>
-        source.activeNativeMention ||
-        source.documents.some((text) => matchesActiveDiscordMentionPatterns(text, mentionRegexes)),
-    ) ||
-      matchesActiveDiscordMentionPatterns(preflightTranscript ?? "", mentionRegexes));
-  const groupThread = resolveGroupThreadMentionFacts({
-    cfg: params.cfg,
-    channel: "discord",
-    peerId: isDirectMessage
-      ? buildDiscordRoutePeer({
-          isDirectMessage,
-          isGroupDm,
-          directUserId: author.id,
-          conversationId: messageChannelId,
-        }).id
-      : params.cfg.broadcast?.[`discord:${messageChannelId}`] !== undefined
-        ? messageChannelId
-        : (threadParentId ?? messageChannelId),
-    text: (hasTypedText ? baseText : "") || preflightTranscript || "",
-    sessionKey: boundSessionKey || effectiveRoute.sessionKey,
-    acpBinding: Boolean(configuredBinding),
-  });
-  const wasMentioned =
-    wasNormallyMentioned || hasActiveBotMention || Boolean(groupThread?.mentionedAgentIds.length);
-
   const hasAbortRequest = isAbortRequestText(baseText);
 
-  const canDetectMention = Boolean(groupThread) || Boolean(botId) || mentionRegexes.length > 0;
-  const mentionDecision = resolveInboundMentionDecision({
-    facts: {
-      canDetectMention,
-      wasMentioned,
-      hasAnyMention,
-      implicitMentionKinds,
-    },
-    policy: {
-      isGroup: isGuildMessage,
-      requireMention: shouldRequireMention,
-      allowedImplicitMentionKinds: mentionPolicy.allowedImplicitMentionKinds,
-      allowTextCommands,
-      hasControlCommand: hasControlCommandInMessage,
-      commandAuthorized,
-    },
+  const {
+    groupThread,
+    hasAnyMention,
+    meetsBotMentionRequirement,
+    wasMentioned,
+    canDetectMention,
+    mentionDecision,
+  } = resolveDiscordMessageAddress({
+    preflight: params,
+    location,
+    author,
+    hydratedSources,
+    route: routeState,
+    senderIsPluralKit: sender.isPluralKit,
+    requiresActiveBotMention,
+    mentionRegexes,
+    transcript: preflightTranscript,
+    mentionPolicy: { ...mentionPolicy, requireMention: shouldRequireMention },
+    allowTextCommands,
+    hasControlCommand: hasControlCommandInMessage,
+    commandAuthorized,
   });
   const effectiveWasMentioned = mentionDecision.effectiveWasMentioned;
   const inboundEventKind = classifyChannelInboundEvent({
@@ -551,30 +449,14 @@ export async function preflightDiscordMessage(
     return null;
   }
 
-  if (requiresActiveBotMention) {
-    const botMentioned =
-      isDirectMessage ||
-      hasActiveBotMention ||
-      mentionDecision.matchedImplicitMentionKinds.some((kind) => kind !== "reply_to_bot");
-    if (!botMentioned) {
-      logVerbose("discord: drop bot message (allowBots=mentions, missing mention)");
-      return null;
-    }
+  if (!meetsBotMentionRequirement) {
+    logVerbose("discord: drop bot message (allowBots=mentions, missing mention)");
+    return null;
   }
-  const ignoreOtherMentions =
-    channelConfig?.ignoreOtherMentions ?? guildInfo?.ignoreOtherMentions ?? false;
-  const referencedReply = resolveDiscordReferencedReplyMessage(message);
-  const referencedWebhookId = referencedReply ? resolveDiscordWebhookId(referencedReply) : null;
-  const referencedAuthor = referencedReply?.author;
-  const replyTargetsOtherBot =
-    Boolean(botId) &&
-    Boolean(referencedAuthor?.bot) &&
-    referencedAuthor?.id !== botId &&
-    !referencedWebhookId;
   if (
     isGuildMessage &&
-    ignoreOtherMentions &&
-    (hasUserOrRoleMention || replyTargetsOtherBot) &&
+    messageAccess.ignoreOtherMentions &&
+    hasDiscordOtherAddress(message, botId) &&
     !wasMentioned &&
     !mentionDecision.implicitMention
   ) {
@@ -669,19 +551,14 @@ export async function preflightDiscordMessage(
     totalTimeoutMs: DISCORD_ATTACHMENT_TOTAL_TIMEOUT_MS,
     abortSignal: params.abortSignal,
   };
-  const preparedMedia = await resolveMediaList(message, params.mediaMaxBytes, mediaResolveOptions);
-  if (params.abortSignal?.aborted) {
-    return null;
-  }
-  const forwardedMedia = await resolveForwardedMediaList(
-    message,
+  const preparedMedia = await resolveDiscordMessageBatchMedia(
+    messages,
     params.mediaMaxBytes,
     mediaResolveOptions,
   );
   if (params.abortSignal?.aborted) {
     return null;
   }
-  preparedMedia.push(...forwardedMedia);
 
   return {
     cfg: params.cfg,
@@ -707,7 +584,7 @@ export async function preflightDiscordMessage(
     groupThread,
     data,
     message,
-    sourceMessageIds: hydratedSources.map((source) => source.message.id),
+    sourceMessageIds: messages.map((source) => source.id),
     messageChannelId,
     author,
     sender,
@@ -748,4 +625,3 @@ export async function preflightDiscordMessage(
     canDetectMention,
   };
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

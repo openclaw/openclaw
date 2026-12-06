@@ -100,6 +100,7 @@ export function prepareFactsRead(
     previousDelayMs: number;
   }> = [];
   return {
+    canConfirmAbsence: sharing.entryFilter === undefined,
     read(record: MaterializedRow) {
       if (
         record.entry.incognito ||

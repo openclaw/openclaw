@@ -1,5 +1,14 @@
 import type { JSX } from "@solidjs/web";
-import { Errored, Loading, Show, createMemo, createSignal, isPending, latest } from "solid-js";
+import {
+  Errored,
+  Loading,
+  Show,
+  createMemo,
+  createSignal,
+  isPending,
+  latest,
+  onSettled,
+} from "solid-js";
 import type { ChatInputRegion } from "../../../app/chat-input-owner.ts";
 import { ElapsedTime } from "../../../components/elapsed-time.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
@@ -18,6 +27,8 @@ import { parseAgentSessionKey } from "../../../lib/sessions/session-key.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../../../lib/solid-bridge.ts";
 import type { PaneSessionChangeOptions } from "../chat-pane-shared.ts";
 import { endedWithoutFinishing, isUnfinishedSubagent } from "../chat-spawned-subagent.ts";
+import { SubagentReaderHeader } from "../chat-subagent-reader-header.tsx";
+import type { ChildView } from "../subagents-panel-children.ts";
 import { SubagentsPanelData, type SubagentsPanelRow } from "../subagents-panel-data.ts";
 import {
   SessionPanelGroups,
@@ -29,7 +40,10 @@ import { ChatSubagentsMobileList, type ChatSubagentMobileItem } from "./chat-sub
 import "./chat-session-panels.css";
 import "./chat-subagents-panel.css";
 import { ChatSubagentsNative } from "./chat-subagents-native.tsx";
-import { ChatSubagentsPanelDesktop } from "./chat-subagents-panel-desktop.tsx";
+import {
+  ChatSubagentsPanelDesktop,
+  pausedSubagentStatus,
+} from "./chat-subagents-panel-desktop.tsx";
 import { createSubagentsPresentation } from "./chat-subagents-presentation.ts";
 
 registerEnglishCatalog(registerChatSessionOptionalEnglish);
@@ -67,6 +81,7 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
         agentId: host.agentId,
         presented: host.presented,
         includeDescendants: host.mobile !== true,
+        mobile: host.mobile === true,
       }),
       SubagentsPanelData,
       syncSelection,
@@ -138,13 +153,14 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
         </Loading>
       </Errored>
     );
+    const canShowEmpty = () =>
+      data().hasResult && !data().hasMore && !data().pageError && !data().stopError;
     const Empty = () => (
       <Show when={!data().nativeSnapshot && !data().nativeError}>
         <Show
           when={!data().hasResult && isPending(readiness.read)}
           fallback={
-            data().hasResult &&
-            !data().stopError && (
+            canShowEmpty() && (
               <PanelEmptyState
                 presentation={props.mobile === true ? "mobile" : undefined}
                 icon={<Icon name="bot" />}
@@ -160,20 +176,9 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
     );
     // An applied request must not reopen detail after the user returns to the list.
     let appliedRequest: Props["showRequest"];
-    // Keep a local choice until the authoritative roster removes it or denies access.
-    const [selected, setSelected] = createSignal<{ key: string; agentId: string } | null>(
-      (previous) => {
-        const owner = data();
-        return previous &&
-          !owner.loading &&
-          ((owner.error && !owner.rows.length) ||
-            (owner.hasResult &&
-              !owner.error &&
-              !owner.rows.some((row) => row.session.key === previous.key)))
-          ? null
-          : (previous ?? null);
-      },
-    );
+    const selected = () => data().selection.target;
+    const setSelected = (target: { key: string; agentId: string } | null) =>
+      data().selection.select(target?.key ?? null, target?.agentId);
     const subagentAgentId = (key: string) =>
       data().rows.find((row) => row.session.key === key)?.session.agentId ??
       parseAgentSessionKey(key)?.agentId ??
@@ -267,7 +272,7 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
           : status === "running"
             ? t("common.running")
             : status === "waiting"
-              ? t("chat.waitingOnSubagents")
+              ? (pausedSubagentStatus(row.session) ?? t("chat.waitingOnSubagents"))
               : status === "failed"
                 ? t("common.failed")
                 : status === "stopped"
@@ -276,6 +281,9 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
       return {
         key: row.session.key,
         title,
+        modelLabel: row.modelLabel,
+        modelCompactLabel: row.modelCompactLabel,
+        modelProvider: row.modelProvider,
         status,
         statusLabel,
         elapsed: renderElapsed(row),
@@ -306,6 +314,45 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
             : undefined,
       };
     };
+    const formatCount = (count: number) =>
+      data().hasCompleteRoster
+        ? String(count)
+        : t("chat.subagentsPanel.loadedCount", { count: String(count) });
+    const moreLabel = (view: ChildView) =>
+      t(
+        view === "working"
+          ? "chat.subagentsPanel.showMoreWorking"
+          : "chat.subagentsPanel.showMoreFinished",
+      );
+    const PageNotice = () => (
+      <Show when={data().pageError}>
+        {(error) => (
+          <div class="chat-subagents__error" role="alert">
+            <span>{error()}</span>
+            <button class="btn btn--sm" type="button" onClick={() => void data().retryPage()}>
+              {t("common.retry")}
+            </button>
+          </div>
+        )}
+      </Show>
+    );
+    const MoreRows = (paging: { view: ChildView }) => (
+      <Show when={data().nextPageViews.includes(paging.view)}>
+        <button
+          class="btn btn--sm chat-subagents__more"
+          type="button"
+          disabled={data().loadingMore}
+          onClick={() => {
+            if (paging.view === "finished") {
+              setFinishedOpen(true);
+            }
+            void data().loadMore(paging.view);
+          }}
+        >
+          {moreLabel(paging.view)}
+        </button>
+      </Show>
+    );
     const mobileRunning = createMemo(() =>
       props.mobile === true ? running().map(mobileItem) : [],
     );
@@ -359,6 +406,7 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
                         </button>
                       </div>
                     )}
+                    <PageNotice />
                     <ChatSubagentsNative
                       snapshot={data().nativeSnapshot}
                       error={data().nativeError}
@@ -366,6 +414,10 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
                   </>
                 }
                 empty={<Empty />}
+                hasMore={data().hasMore}
+                formatCount={formatCount}
+                runningMore={<MoreRows view="working" />}
+                finishedMore={<MoreRows view="finished" />}
               />
             </ReadBoundary>
           </div>
@@ -380,6 +432,13 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
               emptyLoading={emptyLoading()}
               error={data().stopError}
               hasResult={data().hasResult}
+              nextPageViews={data().nextPageViews}
+              canShowEmpty={canShowEmpty()}
+              formatCount={formatCount}
+              pageNotice={<PageNotice />}
+              moreLabel={moreLabel}
+              loadingMore={data().loadingMore}
+              onLoadMore={(view) => data().loadMore(view)}
               nativeSnapshot={data().nativeSnapshot}
               nativeError={data().nativeError}
               active={!selected() && props.presented}
@@ -420,11 +479,14 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
                     snapshot={data().nativeSnapshot}
                     error={data().nativeError}
                   />
-                  <Show when={data().rows.length} fallback={<Empty />}>
+                  <Show when={data().rows.length || data().hasMore} fallback={<Empty />}>
                     <SessionPanelGroups
                       kind="subagents"
                       running={running()}
                       finished={finished()}
+                      formatCount={formatCount}
+                      runningMore={<MoreRows view="working" />}
+                      finishedMore={<MoreRows view="finished" />}
                       keyFor={(row) => row.session.key}
                       finishedId={finishedId}
                       finishedOpen={finishedOpen()}
@@ -525,31 +587,42 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
                       }}
                     </SessionPanelGroups>
                   </Show>
+                  <PageNotice />
                 </div>
               </ReadBoundary>
             </Show>
           }
         >
-          {(identity) => (
-            <openclaw-chat-pane
-              class="chat-subagents__detail-pane"
-              prop:paneId={props.paneId}
-              prop:presentationId={identity}
-              prop:sessionKey={selected()!.key}
-              prop:agentId={selected()!.agentId}
-              prop:inputRegion={props.inputRegion}
-              prop:mergedChrome={props.mobile === true}
-              prop:compact={true}
-              prop:active={false}
-              prop:presented={props.presented}
-              prop:onBackToSubagents={() => setSelected(null)}
-              prop:onPaneSessionChange={(
-                _paneId: string,
-                key: string,
-                options?: PaneSessionChangeOptions,
-              ) => props.onSessionSelect?.(key, options)}
-            />
-          )}
+          {(identity) => {
+            onSettled(() => {
+              const owner = data();
+              owner.inspect(selected()?.key ?? null);
+              return () => owner.inspect(null);
+            });
+            return (
+              <openclaw-chat-pane
+                class="chat-subagents__detail-pane"
+                prop:paneId={props.paneId}
+                prop:presentationId={identity}
+                prop:sessionKey={selected()!.key}
+                prop:agentId={selected()!.agentId}
+                prop:inputRegion={props.inputRegion}
+                prop:viewport={{ mergedChrome: props.mobile === true }}
+                prop:compact={true}
+                prop:active={false}
+                prop:presented={props.presented}
+                prop:subagentReader={{
+                  component: SubagentReaderHeader,
+                  onBack: () => setSelected(null),
+                }}
+                prop:onPaneSessionChange={(
+                  _paneId: string,
+                  key: string,
+                  options?: PaneSessionChangeOptions,
+                ) => props.onSessionSelect?.(key, options)}
+              />
+            );
+          }}
         </Show>
       </>
     );

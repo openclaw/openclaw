@@ -37,7 +37,7 @@ export function selectableAgentsList(agentsList: AgentsListResult): AgentsListRe
   return { ...agentsList, agents: listSelectableAgents(agentsList.agents) };
 }
 
-type AgentDisplayTools = Pick<ToolsConfig, "allow" | "alsoAllow" | "deny"> & {
+export type AgentDisplayTools = Pick<ToolsConfig, "allow" | "alsoAllow" | "deny"> & {
   profile?: string;
   github?: Partial<Pick<GitHubToolIdentityConfig, "profileId" | "gitAuthor">>;
 };

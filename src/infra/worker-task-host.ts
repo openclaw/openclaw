@@ -90,6 +90,9 @@ export function createWorkerTaskHost(
     createMemoryBudget: (pool, url, maxWorkers) =>
       createWorkerPoolMemoryBudget(pool, url, maxWorkers, !owner.nativeResource),
     requiresReady: owner.retainedTransport,
+    isSharedWorker: isHostedWorkerEndpoint,
+    sharedReader: (worker) =>
+      isHostedWorkerEndpoint(worker) && worker.kind === "state-read" ? worker : undefined,
     createWorker(url, options) {
       const workerOptions = { execArgv: resolveRuntimeWorkerThreadExecArgv(url), ...options };
       if (workerOptions.env === undefined) {

@@ -1,7 +1,8 @@
 import { isDeepStrictEqual } from "node:util";
-import type {
-  EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
-  resolveSandboxContext,
+import {
+  isSubagentSessionKey,
+  resolveSubagentCapabilities,
+  type resolveSandboxContext,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
   resolveAgentConfig,
@@ -16,6 +17,7 @@ import {
   type PreparedSessionSourceAssertion,
 } from "openclaw/plugin-sdk/session-binding-runtime";
 import type { SessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
+import type { CodexRunAttemptParams } from "./attempt-params.js";
 
 type ExecHost = "sandbox" | "gateway" | "node";
 type ExecTarget = "auto" | ExecHost;
@@ -28,6 +30,8 @@ type ExecHostOverride = {
 /** Effective execution-host policy for the Codex app-server native tool surface. */
 export type CodexNativeExecutionPolicy = {
   nativeToolSurfaceAllowed: boolean;
+  /** Hidden-child scope resolved from the captured depth and the current configured cap. */
+  subagentControlScope?: "children" | "none";
   sandboxed: boolean;
   requestedExecHost: ExecTarget;
   effectiveExecHost: ExecHost;
@@ -50,7 +54,7 @@ type RunPolicyOptions = {
   sandbox?: Awaited<ReturnType<typeof resolveSandboxContext>>;
 };
 
-function resolveRunPolicyParams(params: EmbeddedRunAttemptParams, options: RunPolicyOptions) {
+function resolveRunPolicyParams(params: CodexRunAttemptParams, options: RunPolicyOptions) {
   return {
     config: params.config,
     requesterFacts: params.preparedWebSearchPolicy?.requesterFacts,
@@ -70,7 +74,7 @@ function resolveRunPolicyParams(params: EmbeddedRunAttemptParams, options: RunPo
 }
 
 export function prepareCodexNativeExecutionPolicyForRun(
-  params: EmbeddedRunAttemptParams,
+  params: CodexRunAttemptParams,
   options: RunPolicyOptions = {},
 ): Promise<PreparedCodexNativeExecutionPolicy> {
   return prepareCodexNativeExecutionPolicy(resolveRunPolicyParams(params, options));
@@ -81,7 +85,7 @@ export async function prepareCodexNativeExecutionPolicy(
   params: Omit<Parameters<typeof resolveCodexNativeExecutionPolicy>[0], "sessionEntry"> & {
     sessionEntry?: SessionEntry | null;
     requesterFacts?: NonNullable<
-      EmbeddedRunAttemptParams["preparedWebSearchPolicy"]
+      CodexRunAttemptParams["preparedWebSearchPolicy"]
     >["requesterFacts"];
   },
 ): Promise<PreparedCodexNativeExecutionPolicy> {
@@ -249,6 +253,14 @@ export function resolveCodexNativeExecutionPolicy(params: {
     params.execOverrides?.node ?? sessionEntry?.execNode ?? agentExec?.node ?? globalExec?.node;
   return {
     nativeToolSurfaceAllowed: effectiveExecHost !== "node",
+    ...(sessionKey && isSubagentSessionKey(sessionKey)
+      ? {
+          subagentControlScope: resolveSubagentCapabilities({
+            depth: sessionEntry?.spawnDepth ?? 1,
+            maxSpawnDepth: config.agents?.defaults?.subagents?.maxSpawnDepth,
+          }).controlScope,
+        }
+      : {}),
     sandboxed,
     requestedExecHost,
     effectiveExecHost,

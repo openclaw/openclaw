@@ -519,6 +519,7 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
         },
       },
       extra: {
+        SenderTimeZone: isDirectMessage ? undefined : conversationRef.timezone,
         GroupSubject: !isDirectMessage ? conversationType : undefined,
         ReplyToIsQuote: quoteInfo ? true : undefined,
       },
@@ -544,17 +545,6 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
       sharePointSiteId: admittedMSTeamsCfg?.sharePointSiteId,
     });
 
-    const senderTimezone = conversationRef.timezone;
-    const turnConfig =
-      senderTimezone && !currentCfg.agents?.defaults?.userTimezone
-        ? {
-            ...currentCfg,
-            agents: {
-              ...currentCfg.agents,
-              defaults: { ...currentCfg.agents?.defaults, userTimezone: senderTimezone },
-            },
-          }
-        : currentCfg;
     try {
       await dispatchCore.channel.inbound.run({
         channel: "msteams",
@@ -570,7 +560,7 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
             raw: activity,
           }),
           resolveTurn: () => ({
-            cfg: turnConfig,
+            cfg: currentCfg,
             channel: "msteams",
             accountId: route.accountId,
             route: { agentId: route.agentId, sessionKey: route.sessionKey },

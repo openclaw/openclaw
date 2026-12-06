@@ -17,6 +17,7 @@ import {
 } from "./accounts.js";
 import { getSlackChannelPolicyKeys } from "./channel-policy-state.js";
 import { getSlackInstallationKind } from "./installation-identity-state.js";
+import { parseSlackTarget } from "./target-parsing.js";
 
 type SlackChannelPolicyEntry = {
   requireMention?: boolean;
@@ -111,9 +112,24 @@ function resolveSlackGroupPolicyScope(params: ChannelGroupContext) {
       ? params.groupChannel?.replace(/^#/, "")
       : undefined;
   const allowUnscoped = getSlackInstallationKind(accountId) !== "enterprise";
+  let channelId = params.groupId;
+  let teamId = params.groupSpace;
+  const groupId = params.groupId?.trim();
+  if (groupId && /^team:/i.test(groupId)) {
+    try {
+      const target = parseSlackTarget(groupId);
+      if (target?.kind === "channel" && target.teamId) {
+        // The session-derived workspace takes precedence over caller-supplied facts.
+        channelId = target.id;
+        teamId = target.teamId;
+      }
+    } catch {
+      // Preserve the existing lookup behavior for malformed persisted targets.
+    }
+  }
   const candidates = buildChannelKeyCandidates(
-    ...buildSlackChannelIdCandidates(params.groupId, params.groupSpace, { allowUnscoped }),
-    ...getSlackChannelPolicyKeys(accountId, params.groupId),
+    ...buildSlackChannelIdCandidates(channelId, teamId, { allowUnscoped }),
+    ...getSlackChannelPolicyKeys(accountId, channelId),
     channelName ? `#${channelName}` : undefined,
     channelName,
     normalizeHyphenSlug(channelName),

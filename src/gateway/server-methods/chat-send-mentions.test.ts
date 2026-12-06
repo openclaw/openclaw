@@ -28,6 +28,7 @@ import * as workerAdmission from "../../infra/sqlite-worker-operation-admission.
 import { sqliteWorkerOwnerProbe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
+import { ensureOpenClawIdInvitePlaceholder } from "../../state/user-profile-openclaw-id.worker.js";
 import { setDisplayName, setUserProfileRole } from "../../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
@@ -257,6 +258,26 @@ describe("committed human mentions", () => {
     ]);
   });
 
+  it("labels an invited placeholder only for clients that advertise it", async () => {
+    await using fixture = await createGuestMentionFixture();
+    const placeholder = ensureOpenClawIdInvitePlaceholder(
+      { name: "dana@example.test", role: "administrator", reuseProfileIds: [] },
+      {},
+    );
+    const lookup = async (caps: string[]) => {
+      fixture.client.connect = { ...fixture.client.connect, caps };
+      const respond = await fixture.request("users.mentionable", {
+        sessionKey: fixture.scope.sessionKey,
+        query: "dana",
+      });
+      return (respond.mock.lastCall![1] as { users: Array<Record<string, unknown>> }).users;
+    };
+    expect(await lookup(["invite-pending-profiles"])).toEqual([
+      expect.objectContaining({ profileId: placeholder.id, invitePending: true, online: false }),
+    ]);
+    expect((await lookup([]))[0]?.invitePending).toBeUndefined();
+  });
+
   it("keeps session-only mention lookup and sending within current authority", async () => {
     await using fixture = await createGuestMentionFixture();
     const rejected = (response: RespondFn) => {
@@ -388,7 +409,7 @@ describe("committed human mentions", () => {
     };
   }
 
-  it("leaves transcript fencing to the commit owner while rechecking invitation permission", async () => {
+  it("leaves transcript fencing to the commit owner and retains admitted invitation permission", async () => {
     await using fixture = await createInvitationFixture();
     const entry = loadSessionEntry(fixture.scope);
     if (!entry) {
@@ -407,7 +428,7 @@ describe("committed human mentions", () => {
     expect(() => prepared.assertCurrent()).not.toThrow();
     expect(prepared.invitation.expectedEntry.sessionId).toBe(writerEntry);
     setUserProfileRole(fixture.bobId, "staff");
-    expect(() => prepared.assertCurrent()).toThrow("Mention invitation is not authorized");
+    expect(() => prepared.assertCurrent()).not.toThrow();
   });
 
   it("invites a guest at the original human commit and never regrants a removed membership on replay", async () => {
@@ -538,7 +559,7 @@ describe("committed human mentions", () => {
     },
   );
 
-  it("rolls back an invitation when the sender loses admin authority at the original commit", async () => {
+  it("commits an admitted invitation when the sender loses admin authority at the original commit", async () => {
     await using fixture = await createInvitationFixture({ creator: "carol" });
     const cfg = getRuntimeConfig();
     const roles = cfg.gateway!.roles!;
@@ -590,20 +611,16 @@ describe("committed human mentions", () => {
       admit(request, grant);
     });
     try {
-      await expect(recorder.persistApproved()).rejects.toThrow(
-        "Mention invitation is not authorized",
-      );
+      expect((await recorder.persistApproved())?.appended).toBe(true);
     } finally {
       observe.mockRestore();
     }
     expect(revoked).toBe(true);
-    expect(recorder.hasPersisted()).toBe(false);
-    expect(fixture.readTranscript()).toEqual(fixture.activeTranscript);
-    expect(await fixture.members()).toEqual([]);
-    expect(
-      loadSessionEntry(fixture.scope)?.profileInvolvement?.profiles[fixture.bobId],
-    ).toBeUndefined();
-    expect(await fixture.read()).toEqual([]);
+    expect(recorder.hasPersisted()).toBe(true);
+    expect(await fixture.members()).toEqual([
+      expect.objectContaining({ identityId: fixture.bobId, addedBy: fixture.aliceId }),
+    ]);
+    expect(fixture.readTranscript()).not.toEqual(fixture.activeTranscript);
   });
 
   it.each([false, true])(
@@ -847,7 +864,9 @@ describe("committed human mentions", () => {
       const captured = await captureSessionQueuedInputsForRestart(target);
       expect(captured.queuedInputIds).toHaveLength(1);
       await persistRunningSessionsForRestart({ cfg: getRuntimeConfig() });
-      expect(loadSessionEntry(fixture.scope)?.resumeAfterRestart).toEqual({});
+      expect(loadSessionEntry(fixture.scope)?.resumeAfterRestart).toEqual({
+        operatorSource: { kind: "unavailable", reason: "no-source" },
+      });
       rotateAgentEventLifecycleGeneration();
       await fixture.finishDispatch();
       await patchSessionEntryCore(fixture.scope, () => ({ status: "done" }));

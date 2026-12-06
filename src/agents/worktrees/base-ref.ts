@@ -1,4 +1,3 @@
-import { readFile } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
@@ -93,24 +92,27 @@ export async function resolveWorktreeCreationBase(
       warning: undefined,
     };
   }
-  if (!params.baseRef) {
-    // Only the default-branch base fetches; pinned commits and explicit refs resolve locally.
-    params.onProgress?.("base");
-  }
-  return params.prepareBase && !params.baseRef
-    ? await params.prepareBase({
-        signal: params.signal,
-        assertCurrent: params.commitGuard,
-        localDefault: "fast-forward",
-        waitBudget: params.waitBudget,
-      })
-    : await resolveWorktreeBase(
-        repoRoot,
-        params.baseRef,
-        params.signal,
-        params.commitGuard,
-        "fast-forward",
-      );
+  const { prepareBase, waitBudget, signal, commitGuard } = params;
+  return await resolveWorktreeBase(
+    repoRoot,
+    params.baseRef,
+    signal,
+    commitGuard,
+    "fast-forward",
+    undefined,
+    async () => {
+      // Only the default-branch preparation fetches; named refs and pinned commits resolve locally.
+      params.onProgress?.("base");
+      return prepareBase
+        ? await prepareBase({
+            signal,
+            assertCurrent: commitGuard,
+            localDefault: "fast-forward",
+            waitBudget,
+          })
+        : await prepareLocalDefault(repoRoot, signal, commitGuard, "fast-forward");
+    },
+  );
 }
 
 export async function resolveWorktreeBase(
@@ -120,41 +122,25 @@ export async function resolveWorktreeBase(
   assertCurrent?: () => void,
   localDefault: "preserve" | "fast-forward" = "preserve",
   idleIoPriority?: boolean,
+  prepareDefault = () =>
+    prepareLocalDefault(repoRoot, signal, assertCurrent, localDefault, idleIoPriority),
 ): Promise<ResolvedWorktreeBase> {
-  if (baseRef) {
-    const verified = await runGit(
-      repoRoot,
-      [
-        "-c",
-        "core.warnAmbiguousRefs=true",
-        "rev-parse",
-        "--verify",
-        "--end-of-options",
-        `${baseRef === "-" ? "@{-1}" : baseRef}^{commit}`,
-      ],
-      { signal, beforeRun: assertCurrent },
-    );
-    signal?.throwIfAborted();
-    if (
-      verified.termination === "exit" &&
-      typeof verified.code === "number" &&
-      verified.code !== 0
-    ) {
-      throw new InvalidWorktreeBaseRefError({
-        cause: commandError("git rev-parse --verify", verified),
-      });
-    }
-    const commit = requireGitCommandOutput("git rev-parse --verify", verified).trim();
-    if (!commit || commit.includes("\n") || verified.stderr.trim()) {
-      throw new InvalidWorktreeBaseRefError({
-        cause: commandError("git rev-parse --verify", verified),
-      });
-    }
-    // `worktree add -b` forwards its start point to `git branch`, which parses
-    // options again without another `--`; pass the verified commit for dashed refs.
-    const gitOperand = baseRef !== "-" && baseRef.startsWith("-") ? commit : baseRef;
-    return { commit, gitOperand, recordRef: baseRef };
+  if (!baseRef) {
+    return await prepareDefault();
   }
+  return (
+    (await resolveDefaultBranchBase(repoRoot, baseRef, prepareDefault, signal, assertCurrent)) ??
+    (await resolveNamedBase(repoRoot, baseRef, signal, assertCurrent))
+  );
+}
+
+async function prepareLocalDefault(
+  repoRoot: string,
+  signal: AbortSignal | undefined,
+  assertCurrent: (() => void) | undefined,
+  localDefault: "preserve" | "fast-forward",
+  idleIoPriority?: boolean,
+): Promise<ResolvedWorktreeBase> {
   const options = {
     idleIoPriority,
     signal,
@@ -177,6 +163,106 @@ export async function resolveWorktreeBase(
   return await withWorktreeBasePreparation({ repoRoot: checkout, commonDir }, (resolve) =>
     resolve({ signal, assertCurrent, localDefault, idleIoPriority }),
   );
+}
+
+/** `origin/<default>` when a ref spells origin's recorded default branch as a remote branch or bare name. */
+export async function namesRemoteDefault(
+  repoRoot: string,
+  baseRef: string,
+  signal?: AbortSignal,
+  assertCurrent?: () => void,
+): Promise<string | undefined> {
+  const head = await runGit(repoRoot, ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"], {
+    signal,
+    beforeRun: assertCurrent,
+  });
+  signal?.throwIfAborted();
+  // No `origin/HEAD` means no known default; an interrupted lookup still fails.
+  const branch =
+    head.termination === "exit" && head.code !== 0
+      ? undefined
+      : requireGitCommandOutput("git symbolic-ref", head)
+          .trim()
+          .replace(/^refs\/remotes\/origin\//u, "");
+  return branch && [branch, `origin/${branch}`, `refs/remotes/origin/${branch}`].includes(baseRef)
+    ? `origin/${branch}`
+    : undefined;
+}
+
+/**
+ * A base naming origin's default branch starts from origin's tracking ref after the default
+ * preparation refreshed it; a later explicit fetch may also have moved it. Undefined means the
+ * ref resolves as named: another ref, a default origin has since renamed, or a local default
+ * with commits origin lacks.
+ */
+export async function resolveDefaultBranchBase(
+  repoRoot: string,
+  baseRef: string,
+  prepareDefault: () => Promise<ResolvedWorktreeBase>,
+  signal?: AbortSignal,
+  assertCurrent?: () => void,
+): Promise<ResolvedWorktreeBase | undefined> {
+  const defaultRef = await namesRemoteDefault(repoRoot, baseRef, signal, assertCurrent);
+  if (!defaultRef) {
+    return undefined;
+  }
+  const base = await prepareDefault();
+  if (base.recordRef !== defaultRef) {
+    return undefined;
+  }
+  // The full ref stays unambiguous next to a tag or local branch named `origin/<default>`.
+  const tip = await resolveNamedBase(repoRoot, `refs/remotes/${defaultRef}`, signal, assertCurrent);
+  if (`origin/${baseRef}` === defaultRef) {
+    const local = await runGit(
+      repoRoot,
+      ["merge-base", "--is-ancestor", `refs/heads/${baseRef}`, tip.commit],
+      { signal, beforeRun: assertCurrent },
+    );
+    signal?.throwIfAborted();
+    // Exit 1: the local branch has commits origin lacks. A missing local branch exits 128.
+    if (local.termination === "exit" && local.code === 1) {
+      return undefined;
+    }
+  }
+  return tip.commit === base.commit
+    ? base
+    : { ...tip, recordRef: defaultRef, fetchSucceeded: base.fetchSucceeded, warning: base.warning };
+}
+
+async function resolveNamedBase(
+  repoRoot: string,
+  baseRef: string,
+  signal?: AbortSignal,
+  assertCurrent?: () => void,
+): Promise<ResolvedWorktreeBase> {
+  const verified = await runGit(
+    repoRoot,
+    [
+      "-c",
+      "core.warnAmbiguousRefs=true",
+      "rev-parse",
+      "--verify",
+      "--end-of-options",
+      `${baseRef === "-" ? "@{-1}" : baseRef}^{commit}`,
+    ],
+    { signal, beforeRun: assertCurrent },
+  );
+  signal?.throwIfAborted();
+  if (verified.termination === "exit" && typeof verified.code === "number" && verified.code !== 0) {
+    throw new InvalidWorktreeBaseRefError({
+      cause: commandError("git rev-parse --verify", verified),
+    });
+  }
+  const commit = requireGitCommandOutput("git rev-parse --verify", verified).trim();
+  if (!commit || commit.includes("\n") || verified.stderr.trim()) {
+    throw new InvalidWorktreeBaseRefError({
+      cause: commandError("git rev-parse --verify", verified),
+    });
+  }
+  // `worktree add -b` forwards its start point to `git branch`, which parses
+  // options again without another `--`; pass the verified commit for dashed refs.
+  const gitOperand = baseRef !== "-" && baseRef.startsWith("-") ? commit : baseRef;
+  return { commit, gitOperand, recordRef: baseRef };
 }
 
 /** Capture a creation cohort before capacity waits, without fetching until a source owner consumes it. */
@@ -451,19 +537,14 @@ async function assertWorktreeGitOperationsIdle(
     if (primary.some((name) => ["rebase-merge", "rebase-apply", "BISECT_LOG"].includes(name))) {
       throw busy();
     }
-    // Expected-missing reservations otherwise pay fs/promises' rejection and async stack capture.
-    const read = (directory: string, name: string) =>
-      new Promise<string | undefined>((resolve, reject) => {
-        readFile(path.join(directory, name), "utf8", (error, contents) => {
-          if (error && error.code !== "ENOENT") {
-            reject(error);
-          } else {
-            resolve(error ? undefined : contents);
-          }
-        });
-      });
-    // Rebase exec can reattach HEAD; reservations cannot be inferred from detached status.
-    // Read only reservation files, with bounded I/O and no per-worktree directory listing.
+    const read = (directory: string, file: string) =>
+      fs.readFile(path.join(directory, file), "utf8").catch(ignoreMissingPath);
+    const rebaseReservations = [
+      ["rebase-merge", "rebase-merge/head-name"],
+      ["rebase-apply", "rebase-apply/head-name"],
+      ["rebase-merge", "rebase-merge/update-refs"],
+    ] as const;
+    // Git merge does not check linked reservations, even when a rebase reattaches HEAD.
     const checked = await runTasksWithConcurrency({
       limit: 16,
       errorMode: "stop",
@@ -471,20 +552,23 @@ async function assertWorktreeGitOperationsIdle(
         options.signal?.throwIfAborted();
         options.beforeRun?.();
         const directory = path.join(worktreesDir, name);
-        for (const file of [
-          "rebase-merge/head-name",
-          "rebase-apply/head-name",
-          "rebase-merge/update-refs",
-        ]) {
-          if ((await read(directory, file))?.trim().split("\n").includes(localRef)) {
+        const names = (await fs.readdir(directory).catch(ignoreMissingPath)) ?? [];
+        for (const [state, file] of rebaseReservations) {
+          if (
+            names.includes(state) &&
+            (await read(directory, file))?.trim().split("\n").includes(localRef)
+          ) {
             throw busy();
           }
         }
-        const bisect = (await read(directory, "BISECT_START"))?.trim();
-        if (bisect === localRef || bisect === localRef.slice("refs/heads/".length)) {
-          if ((await read(directory, "BISECT_LOG")) !== undefined) {
-            throw busy();
-          }
+        const bisect = names.includes("BISECT_START")
+          ? (await read(directory, "BISECT_START"))?.trim()
+          : undefined;
+        if (
+          (bisect === localRef || bisect === localRef.slice("refs/heads/".length)) &&
+          (await read(directory, "BISECT_LOG")) !== undefined
+        ) {
+          throw busy();
         }
       }),
     });
@@ -534,7 +618,6 @@ async function fastForwardLocalDefault(
     () =>
       withWorktreeGitConfig(repoRoot, true, options, async (git) => {
         try {
-          await assertWorktreeGitOperationsIdle(commonDir, localRef, options);
           const checkouts = (await listGitWorktrees(repoRoot, options)).filter(
             (entry) => entry.branch === localRef,
           );
@@ -567,6 +650,7 @@ async function fastForwardLocalDefault(
           if (dirty.termination !== "exit" || dirty.code !== 0 || dirty.stdout.trim()) {
             throw new LocalDefaultBusyError();
           }
+          await assertWorktreeGitOperationsIdle(commonDir, localRef, options);
           const current = await runGit(repoRoot, ["symbolic-ref", "--quiet", "HEAD"], options);
           if (
             current.termination !== "exit" ||

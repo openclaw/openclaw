@@ -154,13 +154,11 @@ function webClient(options: { deviceId?: string; userProfileId?: string }) {
   } as never;
 }
 
-function subscribe(
-  options: {
-    deviceId?: string;
-    userProfileId?: string;
-    config?: Record<string, unknown>;
-  } = {},
-) {
+function subscribe(options: {
+  deviceId?: string;
+  userProfileId?: string;
+  config?: Record<string, unknown>;
+}) {
   return request(
     "push.web.subscribe",
     { endpoint, keys },
@@ -171,7 +169,7 @@ function subscribe(
 
 function boundRequest(
   method: "push.web.preferences.get" | "push.web.preferences.set" | "push.web.unsubscribe",
-  params: Record<string, unknown> = {},
+  params: Record<string, unknown>,
   options: { deviceId?: string; userProfileId?: string } = {},
 ) {
   return request(
@@ -481,7 +479,12 @@ describe("bound Web Push handlers", () => {
 
       const normalized = {
         ...preferences,
-        categories: { ...preferences.categories, humanMentioned: humanMentioned ?? false },
+        categories: {
+          ...preferences.categories,
+          humanMentioned: humanMentioned ?? false,
+          accountSecurity: true,
+        },
+        sessionScope: "involving-me",
       };
       expect(setCanonicalUserPreferences).toHaveBeenCalledWith(
         "profile-owner",

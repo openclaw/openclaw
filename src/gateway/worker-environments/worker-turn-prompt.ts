@@ -41,6 +41,7 @@ import type { Model } from "../../llm/types.js";
 import { logWarn } from "../../logger.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import { resolveProviderRuntimePluginHandle } from "../../plugins/provider-hook-runtime.js";
+import { buildPersistedUserTurnMessage } from "../../sessions/user-turn-transcript.js";
 import type { WorkerConnectionIdentity } from "./connection-identity.js";
 import type { WorkerGatewayToolRuntime } from "./worker-gateway-tool-contract.js";
 import { resolveWorkerTurnTranscriptTarget } from "./worker-turn-transcript-target.js";
@@ -77,6 +78,10 @@ export async function prepareWorkerTurnPrompt(params: {
   assertCurrent: () => void;
 }) {
   const { turn, agentId, model, transcriptPolicy } = params;
+  // Raw worker input must use the same timestamp for first delivery and replay.
+  const userTurnMessage =
+    turn.userTurnTranscriptRecorder?.message ??
+    buildPersistedUserTurnMessage({ text: turn.transcriptPrompt ?? turn.prompt });
   const bootstrapWorkspaceDir =
     turn.bootstrapWorkspaceDir ?? resolveAgentWorkspaceDir(turn.config ?? {}, agentId);
   const preparedModelRuntime = Object.freeze({
@@ -134,6 +139,7 @@ export async function prepareWorkerTurnPrompt(params: {
     bootstrap,
     remoteWorkspace: true,
     workerPlacement: true,
+    supportsTurnInstructionReferences: transcriptPolicy.supportsTurnInstructionReferences,
     referencePaths: { docsPath: null, sourcePath: null },
     activeContextEngine: params.contextEngine,
     capabilityToolNames,
@@ -253,7 +259,6 @@ export async function prepareWorkerTurnPrompt(params: {
       model: model.id,
       api: model.api,
       baseUrl: model.baseUrl,
-      inHistorySystemUpdates: transcriptPolicy.inHistorySystemUpdates === true,
       personalProfile: turn.sessionUserProfileId,
       harness: "openclaw",
       surface: params.surface.presentation.codeMode.enabled ? "code-mode" : "direct",
@@ -308,7 +313,6 @@ export async function prepareWorkerTurnPrompt(params: {
     };
   }
   const context = await prepareEmbeddedAttemptPromptContext({
-    ...transcriptPolicy,
     attempt,
     messages: params.history,
     prompt: assembly,
@@ -318,7 +322,7 @@ export async function prepareWorkerTurnPrompt(params: {
     boundaryTimezone: resolveUserTimezone(turn.config?.agents?.defaults?.userTimezone),
     includeBoundaryTimestamp: !isRawModelRun,
     isRawModelRun,
-    preparedUserTurnMessage: turn.userTurnTranscriptRecorder?.message,
+    preparedUserTurnMessage: userTurnMessage,
     replaceSessionMessages: (messages) => {
       params.history = messages;
     },
@@ -335,6 +339,7 @@ export async function prepareWorkerTurnPrompt(params: {
   params.assertCurrent();
   return {
     contextEngineTurn,
+    userTurnTimestamp: userTurnMessage.timestamp,
     systemPromptText,
     systemPromptReport: prompt.systemPromptReport,
     commitSystemPrompt,
@@ -344,7 +349,5 @@ export async function prepareWorkerTurnPrompt(params: {
     history,
     prompt: context.llmBoundaryPromptForPrecheck,
     runtimeContext: isRawModelRun ? undefined : context.runtimeContextFragments,
-    inHistorySystemUpdates: transcriptPolicy.inHistorySystemUpdates,
-    includeEmptySnapshots: transcriptPolicy.appendOnlyRuntimeContext === true,
   };
 }

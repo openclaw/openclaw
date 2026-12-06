@@ -41,29 +41,6 @@ export type ContextEngineRegistration = {
   lifecycle: ContextEngineRegistrationLifecycle;
 };
 
-type CompactionProviderSummarizationInstructions = {
-  identifierPolicy?: "strict" | "off" | "custom";
-  identifierInstructions?: string;
-};
-
-export interface CompactionProvider {
-  id: string;
-  label: string;
-  summarize(params: {
-    messages: unknown[];
-    signal?: AbortSignal;
-    compressionRatio?: number;
-    customInstructions?: string;
-    summarizationInstructions?: CompactionProviderSummarizationInstructions;
-    previousSummary?: string;
-  }): Promise<string>;
-}
-
-export type RegisteredCompactionProvider = {
-  provider: CompactionProvider;
-  ownerPluginId?: string;
-};
-
 export type MemoryEmbeddingProviderCreateOptions = Omit<EmbeddingProviderCreateOptions, "local"> & {
   fallback?: string;
   local?: NonNullable<EmbeddingProviderCreateOptions["local"]> & {
@@ -78,6 +55,11 @@ export type MemoryEmbeddingProviderCreateResult = Omit<EmbeddingProviderCreateRe
 export type MemoryEmbeddingProviderAdapter = Omit<EmbeddingProviderAdapter, "create"> & {
   autoSelectPriority?: number;
   allowExplicitWhenConfiguredAuto?: boolean;
+  /**
+   * @deprecated Use `mediaModalities`. A true answer still means image and audio, for
+   * published ClawHub embedding plugins that predate it. Remove once they declare
+   * `mediaModalities`.
+   */
   supportsMultimodalEmbeddings?: (params: { model: string }) => boolean;
   create: (
     options: MemoryEmbeddingProviderCreateOptions,

@@ -46,6 +46,8 @@ type TelegramPayloadData = {
   linkPreview?: boolean;
   buttons?: TelegramInlineButtons;
   quoteText?: string;
+  quotePosition?: number;
+  quoteEntities?: unknown[];
   messageEffectId?: string;
   reaction?: { emoji?: unknown; replyToId?: unknown; replyToCurrent?: unknown };
 };
@@ -195,10 +197,14 @@ export async function sendTelegramPayloadMessages(params: {
   const payload = canonicalizeTelegramPresentationPayload(params.payload, {
     allowWebAppButtons: parseTelegramTarget(params.to).chatType === "direct",
     richTables: richMessages,
+    htmlText: params.baseOpts.textMode === "html",
   });
   const telegramData = payload.channelData?.telegram as TelegramPayloadData | undefined;
-  const quoteText =
-    typeof telegramData?.quoteText === "string" ? telegramData.quoteText : undefined;
+  const quote = {
+    quoteText: typeof telegramData?.quoteText === "string" ? telegramData.quoteText : undefined,
+    quotePosition: telegramData?.quotePosition,
+    quoteEntities: telegramData?.quoteEntities,
+  };
   const messageEffectId =
     typeof telegramData?.messageEffectId === "string" ? telegramData.messageEffectId : undefined;
   const reactionEmoji =
@@ -226,7 +232,7 @@ export async function sendTelegramPayloadMessages(params: {
   const payloadOpts = {
     ...params.baseOpts,
     ...(telegramData?.linkPreview === false ? { linkPreview: false } : {}),
-    quoteText,
+    ...quote,
     ...(messageEffectId ? { messageEffectId } : {}),
     ...(payload.audioAsVoice === true ? { asVoice: true } : {}),
     ...(payload.videoAsNote === true ? { asVideoNote: true } : {}),
@@ -255,7 +261,7 @@ export async function sendTelegramPayloadMessages(params: {
       ...params.baseOpts,
       ...projectionOptions,
       buttons,
-      quoteText,
+      ...quote,
       ...(messageEffectId ? { messageEffectId } : {}),
     });
   }
@@ -398,6 +404,7 @@ export function createTelegramOutboundAdapter(
             accountId: ctx.accountId,
             htmlTextMode: ctx.formatting?.parseMode === "HTML",
           }),
+          htmlText: ctx.formatting?.parseMode === "HTML",
         },
       ),
     afterDeliverPayload: ({ cfg, target, payload, results }) => {

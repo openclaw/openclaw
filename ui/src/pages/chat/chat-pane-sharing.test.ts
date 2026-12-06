@@ -26,15 +26,21 @@ import type {
 } from "./components/chat-session-sharing-shared.tsx";
 import { handleChatInputHistoryKey } from "./input-history.ts";
 
-const { confirmPublicShare, copyPublicShare } = vi.hoisted(() => ({
+const { confirmPublicShare, copyPublicShare, showSharingToast } = vi.hoisted(() => ({
+  showSharingToast: vi.fn(),
   confirmPublicShare: vi.fn<(...args: unknown[]) => Promise<boolean>>(),
   copyPublicShare: vi.fn<(...args: unknown[]) => Promise<boolean>>(),
 }));
 vi.mock("../../components/confirm-dialog.ts", () => ({ showConfirmDialog: confirmPublicShare }));
 vi.mock("../../lib/clipboard.ts", () => ({ copyToClipboard: copyPublicShare }));
+vi.mock("../../lib/toast.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../lib/toast.ts")>()),
+  showToast: showSharingToast,
+}));
 afterEach(() => {
   confirmPublicShare.mockReset();
   copyPublicShare.mockReset();
+  showSharingToast.mockReset();
 });
 
 type SharingPane = TestChatPane & {
@@ -701,6 +707,39 @@ it("sets invited access through the advertised method and reconciles its result"
   expect(sessions.reconcileMutation).toHaveBeenCalledOnce();
 });
 
+it.each(["stopped", "unconfirmed"] as const)(
+  "reports %s work settlement after access changes",
+  async (workStop) => {
+    const row = sessionRow();
+    const request = vi.fn(async (method: string) => {
+      if (method === "session.members.setAccess") {
+        return { ok: true, workStop };
+      }
+      if (method === "session.members.listEvidence") {
+        return sharingResult(row);
+      }
+      throw new Error(`unexpected request: ${method}`);
+    });
+    const sessions = refreshingSessions();
+    const { pane } = sharingPane(request, sessions);
+    setSharingAuthorization(pane, { methods: [...SHARING_METHODS, "session.members.setAccess"] });
+    expect(await pane.mutateSessionSharing(row, { identityId: "alice", access: "read" })).toEqual({
+      status: "success",
+    });
+    if (workStop === "unconfirmed") {
+      expect(showSharingToast).toHaveBeenCalledWith(
+        expect.objectContaining({
+          severity: "warning",
+          message: expect.stringContaining("may still be running"),
+        }),
+      );
+    } else {
+      expect(showSharingToast).not.toHaveBeenCalled();
+    }
+    expect(sessions.reconcileMutation).toHaveBeenCalledOnce();
+  },
+);
+
 describe("chat pane sharing mutation phase ownership", () => {
   it.each([
     { mutation: mutations[0], phase: "session refresh", rejectRead: false },
@@ -785,12 +824,6 @@ it("retires draft invitation access when live membership evidence arrives", asyn
       key,
       selectionStart: 0,
       selectionEnd: 0,
-      altKey: false,
-      ctrlKey: false,
-      metaKey: false,
-      shiftKey: false,
-      isComposing: false,
-      keyCode: 0,
     });
   pressKey("ArrowUp");
   await pane.loadSessionSharing(row);

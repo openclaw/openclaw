@@ -1,16 +1,23 @@
-import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import {
+  normalizeOptionalLowercaseString,
+  normalizeOptionalString,
+} from "@openclaw/normalization-core/string-coerce";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import { canonicalizeMainSessionAlias } from "../../config/sessions/main-session.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { McpLoopbackRequestContext } from "../../gateway/mcp-grant-store.js";
 import { resolveGatewayMessageChannel } from "../../utils/message-channel.js";
+import { isToolPolicyMessageProvider } from "../agent-tools.message-provider-policy.js";
 import { cloneExecElevatedDefaults } from "../bash-tools.exec-types.js";
 import {
   bindCronManagementToolConstruction,
   captureCronRequesterGrantIssuer,
 } from "../cron-creator-authority-context.js";
 import type { DelegationCapability } from "../delegation-capability.js";
-import { buildHarnessHostRequester } from "../harness/host-requester.js";
+import {
+  buildHarnessHostRequester,
+  readCurrentUserInputProvenance,
+} from "../harness/host-requester.js";
 import { captureRequesterOrigin } from "../requester-origin.js";
 import { SESSION_PERMISSION_BY_EXEC_MODE } from "../session-permission-exec-mode.js";
 import { isSessionProjectMoveEligible } from "../session-project-guidance.js";
@@ -164,12 +171,18 @@ export function buildCliMcpGrantContext(params: {
   const groupChannel = normalizeOptionalString(params.run.groupChannel);
   const groupSpace = normalizeOptionalString(params.run.groupSpace);
   const spawnedBy = normalizeOptionalString(params.run.spawnedBy);
-  const messageProvider = resolveGatewayMessageChannel(
-    params.run.messageChannel ?? params.run.messageProvider,
-  );
+  // A tool-policy surface that is not a delivery channel ("voice") still filters tools, as it
+  // does for an embedded run.
+  const policyProvider = normalizeOptionalLowercaseString(params.run.messageProvider);
+  const messageProvider =
+    resolveGatewayMessageChannel(params.run.messageChannel ?? params.run.messageProvider) ??
+    (isToolPolicyMessageProvider(policyProvider) ? policyProvider : undefined);
   const currentChannelId = normalizeOptionalString(params.run.currentChannelId);
   const grantedToolsAllow = params.run.cliToolAvailability?.openClaw;
   const delegationCapability = readCliMcpDelegationCapability(params.run);
+  const factoryInputProvenance =
+    params.run.inputProvenance ??
+    readCurrentUserInputProvenance(params.run, params.run.promptOrigin === "host");
   // Trusted message-only completions stay restricted even when source routing
   // is missing; the message tool must fail closed instead of widening authority.
   const sourceReplyOnly =
@@ -192,22 +205,29 @@ export function buildCliMcpGrantContext(params: {
     ...(params.run.trustedInternalHandoff
       ? { trustedInternalHandoff: params.run.trustedInternalHandoff }
       : {}),
-    // Loopback requester policy reads only external-user provenance and verified handoffs,
-    // so internal-system facts (an exec wake's starting run) reach plugin tools unchanged.
+    // A direct input recorded by the host is a factory fact, never a requester-policy input.
     ...(params.run.trustedInternalHandoff || params.run.inputProvenance?.kind === "internal_system"
       ? { inputProvenance: params.run.inputProvenance }
-      : {}),
+      : factoryInputProvenance
+        ? { recordedInputProvenance: factoryInputProvenance }
+        : {}),
     runtimePolicySessionKey,
     ...(params.runtimePolicyAgentId ? { runtimePolicyAgentId: params.runtimePolicyAgentId } : {}),
     agentId: params.agentId,
     sessionId: normalizeOptionalString(params.run.sessionId),
-    ...(isSessionProjectMoveEligible(params.config, params.agentId, params.run.sessionEntry)
+    ...(isSessionProjectMoveEligible(
+      params.config,
+      params.agentId,
+      params.run.sessionEntry,
+      params.run.cwd?.trim() || params.run.workspaceDir,
+    )
       ? { sessionProjectMoveEligible: true }
       : {}),
     runId: normalizeOptionalString(params.run.runId),
     workspaceDir: params.run.workspaceDir,
     ...(normalizeOptionalString(params.run.cwd) ? { cwd: params.run.cwd?.trim() } : {}),
     ...(params.run.toolOverrides?.webSearch === false ? { webSearchDisabled: true as const } : {}),
+    ...(params.run.toolBindings ? { toolBindings: structuredClone(params.run.toolBindings) } : {}),
     // Compaction lists the session's tools only so its request prefix matches the turns'.
     ...(params.run.controlOperation ? { toolCallsRefused: true as const } : {}),
     // Same enforcement point for the fallback delegation gate, so an
