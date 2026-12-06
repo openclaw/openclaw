@@ -60,6 +60,7 @@ import { WORKER_PROVIDER_REPLAY_LOCAL_RETRY_MESSAGE } from "./transcript-message
 import { createWorkerGatewayToolProxies } from "./worker-gateway-tools.js";
 import { createWorkerLocalMcpTool, type WorkerLocalMcpCall } from "./worker-local-mcp.js";
 import { createWorkerPlacementTools, WORKER_TOOL_CONFIG } from "./worker-placement-tools.js";
+import { logWorkerStartupPhase } from "./worker-startup-timing.js";
 
 function toWorkerAgentError(value: unknown, fallback: string): Error {
   return value instanceof Error ? value : new Error(fallback, { cause: value });
@@ -75,10 +76,11 @@ type RunWorkerEmbeddedTurnParams = Omit<
   | "toolAuthority"
   | "inference"
 > & {
+  promptRuntime: Awaited<ReturnType<typeof prepareWorkerPromptRuntime>>;
   cwd: string;
   workerContainmentRoot: string;
   stateDir: string;
-  github?: PreparedGitHubToolEnvironment;
+  github?: PreparedGitHubToolEnvironment | Promise<PreparedGitHubToolEnvironment | undefined>;
   nodeExecution?: NodeExecutionContext;
   sessionId: string;
   sessionKey: string;
@@ -100,6 +102,23 @@ type RunWorkerEmbeddedTurnParams = Omit<
   signal?: AbortSignal;
   admitTurn?: (event: Omit<WorkerTurnAdmissionParams, "runEpoch">) => Promise<boolean>;
 };
+
+/** Host facts do not depend on hello's tool surface or private credential preparation. */
+export async function prepareWorkerPromptRuntime(cwd: string) {
+  const [host, shell, repoRoot] = await Promise.all([
+    getMachineDisplayName(),
+    resolveRuntimeShell(),
+    resolveSystemPromptRepoRoot({ workspaceDir: cwd, cwd }),
+  ]);
+  return {
+    host,
+    os: resolveRuntimeOsLabel(),
+    arch: os.arch(),
+    node: process.version,
+    shell,
+    repoRoot,
+  };
+}
 
 export async function runWorkerEmbeddedTurn(params: RunWorkerEmbeddedTurnParams): Promise<void> {
   const resources = params.skillResources
@@ -210,9 +229,11 @@ export async function runWorkerEmbeddedTurn(params: RunWorkerEmbeddedTurnParams)
       }
     }
     const activeToolNames = new Set(toolSurface.tools.map(({ definition }) => definition.name));
+    const github = await params.github;
     const coreTools = projectMemoryFlushTools(
       createWorkerPlacementTools({
         ...params,
+        github,
         policy: toolSurface.policy,
         containmentRoot: params.workerContainmentRoot,
         skillsSnapshot: resources?.snapshot,
@@ -378,17 +399,10 @@ export async function runWorkerEmbeddedTurn(params: RunWorkerEmbeddedTurnParams)
           })
           .promptToolPolicy.apply();
         await resourceLoader.reload();
-        const systemPrompt = completeSystemPromptRuntime(params.systemPrompt ?? "", {
-          host: await getMachineDisplayName(),
-          os: resolveRuntimeOsLabel(),
-          arch: os.arch(),
-          node: process.version,
-          shell: await resolveRuntimeShell(),
-          repoRoot: await resolveSystemPromptRepoRoot({
-            workspaceDir: params.cwd,
-            cwd: params.cwd,
-          }),
-        });
+        const systemPrompt = completeSystemPromptRuntime(
+          params.systemPrompt ?? "",
+          params.promptRuntime,
+        );
         return await createAgentSession({
           systemPrompt: resources?.rewriteReferences(systemPrompt) ?? systemPrompt,
           cwd: params.cwd,
@@ -481,6 +495,7 @@ export async function runWorkerEmbeddedTurn(params: RunWorkerEmbeddedTurnParams)
         fragments,
       );
       params.signal?.throwIfAborted();
+      logWorkerStartupPhase("prompt-tools-ready", { turnId: params.turnId, runId: params.runId });
       let inputAllowed = true;
       if (params.admitTurn) {
         const history = toWorkerInferenceContext({

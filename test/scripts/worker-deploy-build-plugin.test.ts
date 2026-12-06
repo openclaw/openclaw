@@ -291,7 +291,7 @@ console.log("first-turn module loads: " + loads);
       console.log(result.stdout.trim());
     });
 
-    it("persists logs through the file worker in a relocated archive", async () => {
+    it("persists relocated logs without starting another worker", async () => {
       const root = tempDirs.make("openclaw-worker-file-log-");
       const relocated = path.join(root, "bundle");
       fs.mkdirSync(relocated);
@@ -304,7 +304,15 @@ console.log("first-turn module loads: " + loads);
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import { createRequire, syncBuiltinESMExports } from "node:module";
 import { pathToFileURL } from "node:url";
+const threads = createRequire(import.meta.url)("node:worker_threads");
+const Worker = threads.Worker;
+let logWorkers = 0;
+threads.Worker = class extends Worker {
+  constructor(...args) { logWorkers++; super(...args); }
+};
+syncBuiltinESMExports();
 const entry = process.argv[1];
 process.argv = [process.execPath, entry, "--internal-worker-prewarm"];
 const { getLogger, setLoggerOverride, fileLogTransport, drainGlobalSingletonLifecycleState } = await import(pathToFileURL(entry).href);
@@ -314,6 +322,7 @@ try {
   getLogger().info("relocated file log persisted");
   await fileLogTransport.flush();
   assert.match(fs.readFileSync(file, "utf8"), /relocated file log persisted/);
+  assert.equal(logWorkers, 0, "A portable worker must not cold-start another worker for logging");
 } finally {
   await drainGlobalSingletonLifecycleState();
 }

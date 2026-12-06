@@ -72,6 +72,7 @@ import {
   parseNodeWorkerProcessInput,
   type WorkerProcessRequestersResult,
 } from "../worker/worker-process-observation.js";
+import { logWorkerStartupPhase } from "../worker/worker-startup-timing.js";
 import { invokeNodeWorkerDesktopStream } from "./desktop-stream-command.js";
 import { runNodeStreamTransport } from "./node-stream-transport.js";
 import type { NodeWorkerBundleInstallerControl } from "./node-worker-bundle-installer.js";
@@ -327,15 +328,16 @@ export async function invokeNodeWorkerSupervisorCommand(params: {
       supervisor?.observeProcesses(parseNodeWorkerProcessInput(paramsJSON), signal),
     [NODE_WORKER_ENVIRONMENT_STOP_COMMAND]: () =>
       supervisor?.stopEnvironment(parseNodeWorkerEnvironmentStopInput(paramsJSON)).then(() => null),
-    [NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND]: () =>
-      supervisor
-        ?.launch(
-          parseNodeWorkerLaunchInput(paramsJSON),
-          resolveWorkerConnectionEndpoint(params),
-          signal,
-          params.localMcp,
-        )
-        .then(receipt),
+    [NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND]: () => {
+      if (!supervisor) {
+        return undefined;
+      }
+      const input = parseNodeWorkerLaunchInput(paramsJSON);
+      logWorkerStartupPhase("node-launch-rpc-received", { turnId: input.launchId });
+      return supervisor
+        .launch(input, resolveWorkerConnectionEndpoint(params), signal, params.localMcp)
+        .then(receipt);
+    },
     [NODE_WORKER_SUPERVISOR_STATUS_COMMAND]: () => {
       if (!supervisor) {
         return undefined;

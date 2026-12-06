@@ -449,6 +449,23 @@ describe("gateway/node-registry", () => {
     expect(Reflect.ownKeys(Object.getPrototypeOf(registry))).not.toContain("invokeCore");
   });
 
+  it("prepares launch vocabulary from the admitted connection without another pairing read", async () => {
+    const resolveCurrentPairingState = vi.fn(async () => ({
+      identity: "identity-a",
+      generation: "generation-a",
+    }));
+    const { registry, transport } = privateFixture({ resolveCurrentPairingState });
+    publishRunner(registry, { enabled: true, launchToolNames: ["read", "exec"] });
+    resolveCurrentPairingState.mockClear();
+    const node = await transport.getCurrentNode("node-1", { admittedDeclaration: true });
+    expect(node?.workerHost.launchToolNames).toEqual(["read", "exec"]);
+    expect(resolveCurrentPairingState).not.toHaveBeenCalled();
+    registry.unregister("conn-1");
+    await expect(
+      transport.getCurrentNode("node-1", { admittedDeclaration: true }),
+    ).resolves.toBeUndefined();
+  });
+
   it("binds the private dialect to the exact connection generation", async () => {
     const clientId = GATEWAY_CLIENT_IDS.MACOS_APP;
     let currentGeneration = "generation-a";

@@ -33,6 +33,7 @@ import type { WorkerRuntimeResult } from "./worker-process-protocol.js";
 import { WorkerInferenceProxyClient } from "./worker-rpc-inference-client.js";
 import { WorkerLiveEventClient } from "./worker-rpc-live-event-client.js";
 import { WorkerTranscriptCommitClient } from "./worker-rpc-transcript-client.js";
+import { logWorkerStartupPhase } from "./worker-startup-timing.js";
 
 const WORKER_REMOTE_CANCEL_GRACE_MS = 1_000;
 const WORKER_TURN_ADMISSION_TIMEOUT_MS = 10 * 60_000;
@@ -256,8 +257,44 @@ export async function runWorkerDescriptor(
     initialAckedSeq: descriptor.assignment.liveEvents.ackedSeq,
   });
   const inference = new WorkerInferenceProxyClient(connection);
+  const phase = (name: string) =>
+    logWorkerStartupPhase(name, { turnId: descriptor.assignment.turnId });
+  function prepareStartup() {
+    const runtime = loadWorkerTurnRuntime().then(async ([embedded, inferenceRuntime]) => {
+      phase("turn-runtime-imported");
+      const promptRuntime = await embedded.prepareWorkerPromptRuntime(workspaceDir);
+      return [embedded, inferenceRuntime, promptRuntime] as const;
+    });
+    const github = descriptor.assignment.github
+      ? import("./github-binding.runtime.js").then(async ({ prepareWorkerGitHubEnvironment }) => {
+          options.assertWorkspaceCurrent?.();
+          const prepared = await prepareWorkerGitHubEnvironment({
+            binding: descriptor.assignment.github!,
+            stateDir,
+            turnId: descriptor.assignment.turnId,
+            cwd: workspaceDir,
+            signal: abortController.signal,
+          });
+          githubRefresh = prepared;
+          if (prepared) {
+            githubGeneration = 0;
+          }
+          phase("credential-env-ready");
+          return prepared;
+        })
+      : Promise.resolve(undefined);
+    // Observe early failures; every exit joins preparation before releasing state.
+    void runtime.catch(() => {});
+    void github.catch(() => {});
+    return { runtime, github };
+  }
+  let startupPreparation: ReturnType<typeof prepareStartup> | undefined;
   let wasAdmitted = false;
   const unsubscribeState = connection.onStateChange((state) => {
+    // Get hello onto the open socket before module evaluation can occupy the event loop.
+    if (state.kind === "admitting" && !abortController.signal.aborted) {
+      startupPreparation ??= prepareStartup();
+    }
     if (state.kind === "ready") {
       wasAdmitted = true;
     } else if (state.kind === "fenced") {
@@ -280,6 +317,7 @@ export async function runWorkerDescriptor(
     let hello: WorkerHelloOk;
     try {
       hello = await connection.start();
+      phase("hello-accepted");
     } catch (error) {
       const fenced = fencedResult(connection.state);
       if (fenced) {
@@ -306,8 +344,9 @@ export async function runWorkerDescriptor(
     const observeToolAttempts =
       hello.observeToolAttempts === true &&
       hello.protocolFeatures.includes(WORKER_TOOL_ATTEMPTS_PROTOCOL_FEATURE);
-    const [{ runWorkerEmbeddedTurn }, { createWorkerInferenceStreamAdapter }] =
-      await loadWorkerTurnRuntime();
+    const preparation = (startupPreparation ??= prepareStartup());
+    const [{ runWorkerEmbeddedTurn }, { createWorkerInferenceStreamAdapter }, promptRuntime] =
+      await preparation.runtime;
     const computerContextEpoch: ComputerContextEpoch = { value: 0 };
     const stream =
       descriptor.assignment.inference === "runtime-local"
@@ -325,22 +364,6 @@ export async function runWorkerDescriptor(
             onCancelled: (reason) => abortController.abort(reason),
           });
     options.assertWorkspaceCurrent?.();
-    const github = descriptor.assignment.github
-      ? await import("./github-binding.runtime.js").then(({ prepareWorkerGitHubEnvironment }) => {
-          options.assertWorkspaceCurrent?.();
-          return prepareWorkerGitHubEnvironment({
-            binding: descriptor.assignment.github!,
-            stateDir,
-            turnId: descriptor.assignment.turnId,
-            cwd: workspaceDir,
-            signal: abortController.signal,
-          });
-        })
-      : undefined;
-    githubRefresh = github;
-    if (github) {
-      githubGeneration = 0;
-    }
     try {
       turnStarted = true;
       const {
@@ -369,12 +392,13 @@ export async function runWorkerDescriptor(
           () =>
             runWorkerEmbeddedTurn({
               ...assignment,
+              promptRuntime,
               observeToolAttempts,
               nativeInference,
               cwd: workspaceDir,
               workerContainmentRoot,
               stateDir,
-              ...(github ? { github } : {}),
+              github: preparation.github,
               sessionId: descriptor.admission.sessionId,
               sessionKey: `worker:${descriptor.admission.sessionId}`,
               allowedToolNames: toolAuthority.allowedToolNames,
@@ -411,6 +435,7 @@ export async function runWorkerDescriptor(
                   : undefined,
               admitTurn: hello.protocolFeatures.includes(WORKER_TURN_ADMISSION_PROTOCOL_FEATURE)
                 ? async (event) => {
+                    phase("turn-admit-sent");
                     const response = await connection.rpc.request(
                       "turn-admission",
                       { ...event, runEpoch: descriptor.admission.ownerEpoch },
@@ -512,10 +537,12 @@ export async function runWorkerDescriptor(
       transcriptNextSeq: transcript.nextSeq,
     };
   } finally {
+    if (!turnStarted) {
+      abortController.abort();
+    }
     if (forcedStopTimer) {
       clearTimeout(forcedStopTimer);
     }
-    githubRefresh = undefined;
     unsubscribeState();
     options.signal?.removeEventListener("abort", abortFromCaller);
     nativeRuntime?.close();
@@ -524,6 +551,8 @@ export async function runWorkerDescriptor(
     // The environment/command owner removes profiles after admitted background
     // commands settle; stop joins credential writes before handing cleanup back.
     await connection.stop();
+    await Promise.allSettled([startupPreparation?.runtime, startupPreparation?.github]);
+    githubRefresh = undefined;
     await environment?.close();
   }
 }

@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { cp, mkdir, readdir, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { build } from "tsdown";
+import { buildWorkerLaunchProbe } from "../../src/worker/worker-launch-probe.test-support.js";
 import configs from "../../tsdown.config.ts";
 
 const root = process.argv[2];
@@ -33,15 +34,4 @@ await cp(path.join(root, ".build/worker"), root, { recursive: true });
 await rm(path.join(root, ".build"), { recursive: true });
 const entry = path.join(root, "worker.mjs");
 await rename(entry, path.join(root, "worker-measured.mjs"));
-await writeFile(
-  entry,
-  `import { writeFileSync } from "node:fs";
-import { channel } from "node:diagnostics_channel";
-import path from "node:path";
-writeFileSync(path.join(process.env.TMPDIR, "worker-launch-entry"), String(performance.timeOrigin + performance.now()));
-channel("net.client.socket").subscribe(({ socket }) => socket.once("connect", () => {
-  writeFileSync(path.join(process.env.TMPDIR, "worker-launch-connect"), String(performance.timeOrigin + performance.now()));
-}));
-await import("./worker-measured.mjs");
-`,
-);
+await writeFile(entry, buildWorkerLaunchProbe());

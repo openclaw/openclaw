@@ -33,6 +33,7 @@ import {
 } from "../../worker/worker-connection-contract.js";
 import { WorkerNodeLostError } from "../../worker/worker-node-loss.js";
 import { measureWorkerProcessTurnBytes } from "../../worker/worker-process-protocol.js";
+import { logWorkerStartupPhase } from "../../worker/worker-startup-timing.js";
 import { buildNodeInvokeRequest, serializeNodeEvent } from "../node-invoke-request.js";
 import type {
   NodeWorkerSupervisorNodeProof,
@@ -375,7 +376,12 @@ export function createNodeWorkerLaunchAdapter(options: NodeWorkerLaunchAdapterOp
             ? params.payload.launchId
             : undefined,
         isDispatchAuthorized: params.isAuthorized,
-        ...(params.onDispatchReady ? { onDispatchReady: params.onDispatchReady } : {}),
+        onDispatchReady: () => {
+          if (params.command === NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND) {
+            logWorkerStartupPhase("node-launch-rpc-sent", { turnId: params.payload.launchId });
+          }
+          params.onDispatchReady?.();
+        },
       });
       const result = await raceNodeWorkerOperation(operation, signal);
       if (!result.ok) {

@@ -7,6 +7,26 @@ read_when: "A cloud dispatch, move, stop, or publication failed and you need the
 
 Symptoms you may see when dispatching to or running on a cloud worker, and the check that resolves each one.
 
+For a cloud session that is active but slow to start answering, inspect the
+`worker-startup` info lines in the Gateway and device logs. Each line contains a
+JSON record with `phase`, raw Unix `atMs`, `pid`, `ppid`, and available `runId`,
+`turnId`, or `childPid` identifiers. These markers use the existing logging level.
+They include no prompts, tool arguments, or credential values.
+
+Follow `gateway-turn-runtime-ready` (for a turn queued during setup),
+`gateway-turn-preparation`, `launch-capabilities-ready`,
+`gateway-prompt-tools-ready`, `launch-plan-built`, `node-launch-rpc-sent`,
+`node-launch-rpc-received`, `wrapper-spawn`, `relay-spawn-observed`, `worker-entry`,
+`hello-sent`, `hello-accepted`, `turn-runtime-imported`, `credential-env-ready`
+(when a Git identity is assigned), `prompt-tools-ready`, and `turn-admit-sent`.
+Runtime imports and credential preparation overlap hello, so their completion
+markers can appear before `hello-accepted`. Match process ancestry and turn IDs
+before comparing phases. Cross-device timestamp differences include clock skew
+and network transit.
+`relay-spawn-observed` records the parent's receipt of the existing anchor-ready
+message, an upper bound on the second spawn; the thin cleanup relay does not load
+the application logger.
+
 If Linux resume reports `kill EPERM` or a missing `/proc` file, update the Gateway and retry.
 OpenClaw confirms that the saved process is gone before restarting it.
 If OpenClaw cannot verify process ownership, release and reprovision the worker.

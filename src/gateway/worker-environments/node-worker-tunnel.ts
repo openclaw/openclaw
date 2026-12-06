@@ -382,7 +382,9 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
       measureLaunchTurn: (plan, claim) =>
         measureNodeWorkerLaunchBytes(entry.deviceId, buildLaunchInput(plan, claim)),
       readLaunchCapabilities: async () => {
-        const node = await options.getTransport()?.getCurrentNode(entry.deviceId);
+        const node = await options
+          .getTransport()
+          ?.getCurrentNode(entry.deviceId, { admittedDeclaration: true });
         return {
           toolNames: resolveNodeWorkerLaunchToolNames(node?.workerHost),
           localMcp: node?.workerHost.localMcp === true && canInvokeNodeMcpLocally(node.commands),

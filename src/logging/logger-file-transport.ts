@@ -20,6 +20,8 @@ import {
 import { redactSensitiveText } from "./redact.js";
 import { formatTimestamp } from "./timestamps.js";
 
+declare const WORKER_DEPLOY_BUILD: boolean;
+
 export const prepareFileLogWriter = createLazyRuntimeNamedExport(
   () => import("./logger-file-worker.js"),
   "runFileLogIOInWorker",
@@ -28,9 +30,9 @@ export const prepareFileLogWriter = createLazyRuntimeNamedExport(
 async function runFileLogIO<Request extends FileLogIORequest>(
   request: Request,
 ): Promise<FileLogIOResults[Request["type"]]> {
-  // Worker threads write directly: their first flush can follow SIGTERM,
-  // after an update has replaced the old hashed chunks.
-  if (!isMainThread) {
+  // Dedicated portable processes need no second JS worker for bounded log I/O.
+  // Threads also write directly: a post-SIGTERM flush may outlive old hashed chunks.
+  if (!isMainThread || (typeof WORKER_DEPLOY_BUILD === "boolean" && WORKER_DEPLOY_BUILD)) {
     // SAFETY: The filesystem switch returns the result for this request discriminant.
     return (await executeFileLogIO(request)) as FileLogIOResults[Request["type"]];
   }

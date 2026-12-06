@@ -17,7 +17,10 @@ import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-trans
 import { prepareSkillBundle } from "../../skills/library/bundle.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
 import { createCommandResult } from "../../test-utils/npm-spec-install-test-helpers.js";
-import { runWorkerEmbeddedTurn } from "../../worker/embedded-agent.runtime.js";
+import {
+  prepareWorkerPromptRuntime,
+  runWorkerEmbeddedTurn,
+} from "../../worker/embedded-agent.runtime.js";
 import { hashWorkerCredential } from "./credential.js";
 import { createWorkerInferenceStore } from "./inference-store.js";
 import { createWorkerInferenceManager } from "./inference.js";
@@ -203,6 +206,7 @@ describe("worker-side before_agent_run admission", () => {
           ];
           await runWorkerEmbeddedTurn({
             ...plan.assignment,
+            promptRuntime: await prepareWorkerPromptRuntime(root),
             github: undefined,
             computer: undefined,
             systemPrompt:

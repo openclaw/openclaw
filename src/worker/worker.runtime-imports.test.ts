@@ -13,10 +13,10 @@ const runtimeUrl = resolveRuntimeWorkerUrl(workerImportRuntimeEntrypoints.runtim
 
 describe("worker runtime imports during admission", () => {
   it.each([
-    ["rejected", "rejects hello without preparing the turn runtime"],
-    ["cancelled", "cancels hello without preparing the turn runtime"],
+    ["rejected", "joins speculative imports without running a rejected turn"],
+    ["cancelled", "joins speculative imports without running a cancelled turn"],
     ["import-error", "surfaces import failure and joins pending imports and workspace reads"],
-    ["accepted", "prepares runtimes and workspace files after accepted hello before the turn"],
+    ["accepted", "overlaps runtime imports with hello before running the admitted turn"],
   ])("%s: %s", async (mode) => {
     const root = tempDirs.make("worker-runtime-imports-");
     const workspace = path.join(root, "workspace");
@@ -50,6 +50,6 @@ describe("worker runtime imports during admission", () => {
     );
     expect(result.error, result.stderr).toBeUndefined();
     expect(result.status, result.stderr).toBe(0);
-    expect(JSON.parse(result.stdout)).toEqual({ mode, passed: true });
+    expect(JSON.parse(result.stdout.trim().split("\n").at(-1)!)).toEqual({ mode, passed: true });
   });
 });

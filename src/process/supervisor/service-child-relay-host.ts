@@ -5,6 +5,7 @@ import { prepareChildRuntimeFailure } from "../../infra/child-runtime-viability.
 import { toErrorObject } from "../../infra/errors.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { sleep } from "../../utils/sleep.js";
+import { logWorkerStartupPhase } from "../../worker/worker-startup-timing.js";
 import { joinProcessCompletionAndOutput } from "../decoded-output.js";
 import { pipeProcessOutput } from "../pipe-output.js";
 import {
@@ -59,6 +60,9 @@ export async function createServiceChildRelayAdapter(
     ...preparation.spawn,
     onSpawnCleanup: params.onSpawnCleanup,
   });
+  if (params.ownedWorker) {
+    logWorkerStartupPhase("wrapper-spawn", { childPid: child.pid });
+  }
   if (transportReady) {
     await transportReady;
   }
@@ -477,6 +481,9 @@ export async function createServiceChildRelayAdapter(
       }
       commandPid = message.commandPid;
       anchorPid = useLinuxSubreaper && !retainNativeCustody ? child.pid : message.anchorPid;
+      if (params.ownedWorker) {
+        logWorkerStartupPhase("relay-spawn-observed", { childPid: message.anchorPid });
+      }
       state = "active";
       startup.resolve();
     } else if (message.type === "root-result") {

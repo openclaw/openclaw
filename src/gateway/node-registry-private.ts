@@ -58,7 +58,10 @@ type PairingBoundNodeSession = NodeRunnerRegistrySession & { pairingIdentity: st
 type NodeWorkerPrivateCommand = (typeof NODE_WORKER_PRIVATE_COMMANDS)[number];
 
 export type NodeWorkerSupervisorTransport = {
-  getCurrentNode(nodeId: string): Promise<NodeWorkerSupervisorNodeProof | undefined>;
+  getCurrentNode(
+    nodeId: string,
+    options?: { admittedDeclaration: true },
+  ): Promise<NodeWorkerSupervisorNodeProof | undefined>;
   listCurrentNodes(): Promise<readonly NodeWorkerSupervisorNodeProof[]>;
   hasCurrentRunner(nodeId: string): boolean;
   /** Diagnostic connection presence, independent of session-host eligibility. */
@@ -392,9 +395,13 @@ export function registerNodeRegistryPrivateRuntime(
     runnerState,
     generationBoundInvokes: new WeakMap(),
     workerSupervisorTransport: {
-      getCurrentNode: async (nodeId) => {
-        const node = await context.getCurrentConnected(nodeId);
-        return node
+      getCurrentNode: async (nodeId, options) => {
+        // Vocabulary preparation consumes the connection's admitted declaration.
+        // The launch owner still resolves pairing and authorizes the actual dispatch.
+        const node = options?.admittedDeclaration
+          ? context.getNode(nodeId)
+          : await context.getCurrentConnected(nodeId);
+        return node && node.client.invalidated !== true
           ? resolveNodeWorkerSupervisorProof(node, state.runnerInventoryByConn)
           : undefined;
       },

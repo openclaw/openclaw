@@ -15,6 +15,7 @@ import { markDiagnosticRunProgress } from "../../logging/diagnostic-run-activity
 import { getReplyOperationSessionReader } from "../../sessions/session-controller.state.js";
 import { createLazyRuntimeModule } from "../../shared/lazy-runtime.js";
 import { WORKER_ADMISSION_DEADLINE_MS } from "../../worker/worker-connection-contract.js";
+import { logWorkerStartupPhase } from "../../worker/worker-startup-timing.js";
 import { StaleWorkerBuildError } from "./admission.js";
 import { raceNodeWorkerOperation } from "./node-worker-abort.js";
 import { isCurrentPlacementTurnClaim, sameWorkerSessionTurnClaim } from "./placement-record.js";
@@ -221,6 +222,14 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
               }
               reportProvisioning();
               preparedResultPending = undefined;
+              if (routablePlacement.executionMode === "worker-turn") {
+                // Only load code while setup waits; claims, tools, and credentials stay admitted below.
+                void loadWorkerTurnExecution()
+                  .then(() =>
+                    logWorkerStartupPhase("gateway-turn-runtime-ready", { runId: claim.runId }),
+                  )
+                  .catch(() => {});
+              }
               const ready = await waitForInitialWorkerPlacement({
                 placements: options.placements,
                 placement: routablePlacement,

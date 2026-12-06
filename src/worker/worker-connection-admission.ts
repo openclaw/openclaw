@@ -26,6 +26,7 @@ import {
   WorkerConnectionEndpointError,
 } from "./worker-connection-endpoint.js";
 import { closeInvalidWorkerFrame } from "./worker-connection-frames.js";
+import { logWorkerStartupPhase } from "./worker-startup-timing.js";
 
 type WorkerConnectionAttemptOptions = {
   attemptTimeoutMs: number;
@@ -131,7 +132,6 @@ export function connectWorkerConnectionAttempt(
         socket.close();
         return;
       }
-      options.onAdmitting();
       opened = true;
       const frame: WorkerConnectRequestFrame = {
         type: "req",
@@ -143,6 +143,9 @@ export function connectWorkerConnectionAttempt(
           maxProtocol: PROTOCOL_VERSION,
         },
       };
+      logWorkerStartupPhase("hello-sent", {
+        runId: connectionOptions.connectParams.admission.runId ?? undefined,
+      });
       socket.send(JSON.stringify(frame), (error) => {
         if (error) {
           rejectAttempt(
@@ -151,6 +154,9 @@ export function connectWorkerConnectionAttempt(
           socket.terminate();
         }
       });
+      if (admission === "pending") {
+        options.onAdmitting();
+      }
     });
     socket.on("message", (data: RawData) => {
       // Closing sockets can still deliver buffered frames after local stop or invalid input.

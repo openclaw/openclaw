@@ -14,6 +14,7 @@ import {
 } from "./node-supervisor-protocol.js";
 import { hasExactOwnKeys } from "./protocol-record.js";
 import { runWorkerCommand, type WorkerCommandLifetime } from "./worker-command.runtime.js";
+import { logWorkerStartupPhase } from "./worker-startup-timing.js";
 
 const WORKER_START_MESSAGE_TYPE = "openclaw-worker-start-v1";
 
@@ -174,6 +175,7 @@ export async function runWorkerProcess(
   // Stdout belongs to the worker result; diagnostics stay on stderr through process shutdown.
   routeLogsToStderr();
   enableConsoleCapture();
+  logWorkerStartupPhase("worker-entry");
   await runWorkerCommand({
     input: process.stdin,
     output: process.stdout,

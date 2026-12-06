@@ -20,6 +20,7 @@ import { prepareSkillResourceDelivery } from "../../skills/runtime/resources.js"
 import { parseWorkerLaunchPlan } from "../../worker/launch-descriptor.js";
 import { WORKER_PROVIDER_REPLAY_LOCAL_RETRY_MESSAGE } from "../../worker/transcript-message.js";
 import { createWorkerPlacementTools } from "../../worker/worker-placement-tools.js";
+import { logWorkerStartupPhase } from "../../worker/worker-startup-timing.js";
 import { readGitHubPublicationFact } from "../github-publication-discovery.js";
 import { requireCurrentWorkerTurnEnvironment, StaleWorkerBuildError } from "./admission.js";
 import { workerInferencePlacement } from "./inference-placement.js";
@@ -123,6 +124,7 @@ export async function executeWorkerTurn(
     readGitHubPublicationFact(placement);
 
     const startedAt = Date.now();
+    logWorkerStartupPhase("gateway-turn-preparation", { runId: turn.runId });
     await turn.onExecutionStarted?.({ lifecycleGeneration: turn.lifecycleGeneration, backend });
     params.assertRunCurrent();
     turn.abortSignal?.throwIfAborted();
@@ -222,6 +224,7 @@ export async function executeWorkerTurn(
       toolNames: launchToolNames,
       localMcp,
     } = await tunnel.readLaunchCapabilities();
+    logWorkerStartupPhase("launch-capabilities-ready", { runId: turn.runId });
     const localMcpNodeId =
       environment.nodeDeviceId &&
       bootstrapReceipt.protocolFeatures.includes(WORKER_LOCAL_MCP_PROTOCOL_FEATURE) &&
@@ -478,6 +481,7 @@ export async function executeWorkerTurn(
         assertCurrent: assertActive,
       };
       const promptContext = await runPrepared(() => prepareWorkerTurnPrompt(promptPreparation));
+      logWorkerStartupPhase("gateway-prompt-tools-ready", { runId: turn.runId });
       using mcpQuestions = new DisposableStack();
       // Prompt hooks may refuse more tools after construction; launch only what stays callable.
       const launchRuntime = toolRuntime;
@@ -651,6 +655,10 @@ export async function executeWorkerTurn(
       if (!isAuthorized()) {
         throw new Error("Worker turn ended while preparing its launch. Start a new turn.");
       }
+      logWorkerStartupPhase("launch-plan-built", {
+        runId: turn.runId,
+        turnId: launchPlan.plan.assignment.turnId,
+      });
       if (!workerAdmission) {
         recorder?.markSentToProvider?.();
       }

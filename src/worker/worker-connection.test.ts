@@ -172,6 +172,32 @@ function interruptReadyPeer(
   return changed.promise;
 }
 
+it("queues hello before admission observers start turn preparation", async () => {
+  const { server, endpoint } = await listen();
+  const admitted = acceptHello(server);
+  let helloWasQueued = () => false;
+  const observed: boolean[] = [];
+  const connection = makeConnection({
+    endpoint,
+    createSocket: (url, options) => {
+      const socket = new WebSocket(url, options);
+      const send = vi.spyOn(socket, "send");
+      helloWasQueued = () =>
+        send.mock.calls.some(
+          ([frame]) => typeof frame === "string" && JSON.parse(frame).method === "connect",
+        );
+      return socket;
+    },
+  });
+  connection.onStateChange((state) => {
+    if (state.kind === "admitting") {
+      observed.push(helloWasQueued());
+    }
+  });
+  await Promise.all([admitted, connection.start()]);
+  expect(observed).toEqual([true]);
+});
+
 it("bounds unacknowledged observations while normal RPCs continue on the same socket", async () => {
   const { server, endpoint } = await listen();
   const admitted = acceptHello(server);
