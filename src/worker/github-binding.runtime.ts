@@ -20,6 +20,7 @@ import {
   parseWorkerGitHubLaunchBinding,
   type WorkerGitHubLaunchBinding,
 } from "./launch-descriptor.js";
+import { logWorkerStartupPhase } from "./worker-startup-timing.js";
 
 const log = createSubsystemLogger("worker/github");
 
@@ -157,11 +158,13 @@ async function bindWorkerGitHubCheckout(
 }
 
 export async function prepareWorkerGitHubEnvironment(params: {
+  admission: Promise<void>;
   binding: WorkerGitHubLaunchBinding;
   stateDir: string;
   turnId: string;
   cwd: string;
   signal?: AbortSignal;
+  assertWorkspaceCurrent?: () => void;
 }): Promise<
   | (PreparedGitHubToolEnvironment & {
       refresh: (
@@ -172,6 +175,8 @@ export async function prepareWorkerGitHubEnvironment(params: {
   | undefined
 > {
   const { binding, stateDir, turnId, cwd, signal } = params;
+  // Private profile writes overlap hello; observe refusal until checkout awaits it.
+  void params.admission.catch(() => {});
   signal?.throwIfAborted();
   registerSecretValueForRedaction(binding.token);
   const profileDir = path.join(stateDir, "github-profiles", sha256HexPrefixCore(turnId, 16));
@@ -212,6 +217,10 @@ export async function prepareWorkerGitHubEnvironment(params: {
       return undefined;
     }
   }
+  logWorkerStartupPhase("credential-env-ready", { turnId });
+  await params.admission;
+  signal?.throwIfAborted();
+  params.assertWorkspaceCurrent?.();
   await bindWorkerGitHubCheckout(
     cwd,
     binding,

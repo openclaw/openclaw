@@ -23,6 +23,8 @@ Runtime imports and credential preparation overlap hello, so their completion
 markers can appear before `hello-accepted`. Match process ancestry and turn IDs
 before comparing phases. Cross-device timestamp differences include clock skew
 and network transit.
+`credential-env-ready` marks private environment preparation; checkout
+reconciliation waits for accepted hello.
 `relay-spawn-observed` records the parent's receipt of the existing anchor-ready
 message, an upper bound on the second spawn; the thin cleanup relay does not load
 the application logger.

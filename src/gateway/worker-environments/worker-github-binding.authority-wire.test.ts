@@ -264,6 +264,7 @@ it.each(["role changed then grant released", "turn reassigned"] as const)(
       const [raw] = await launch;
       launchSocket.close();
       installed = await prepareWorkerGitHubEnvironment({
+        admission: Promise.resolve(),
         binding: JSON.parse(rawDataToString(raw)),
         stateDir: support.testState.root,
         turnId: claim.claimId,

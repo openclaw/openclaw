@@ -57,7 +57,8 @@ not install packages or execute lifecycle scripts. Runtime chunks are sealed and
 verified with the artifact. Once launched for an admitted assignment, cold workers
 load the turn runtime and prepare host context and private Git credentials while
 connecting to the Gateway. Turn execution waits for the accepted tool surface and
-completed credential preparation. Bootstrap and first-turn code use grouped chunks to reduce module
+completed credential preparation. Git checkout reconciliation waits for accepted
+hello. Bootstrap and first-turn code use grouped chunks to reduce module
 loading, while optional runtimes stay lazy. Installation belongs to the session
 request and receives its cancellation signal.
 

@@ -79,6 +79,7 @@ describe("prepareWorkerGitHubEnvironment", () => {
 
   const prepare = () =>
     prepareWorkerGitHubEnvironment({
+      admission: Promise.resolve(),
       binding,
       stateDir: path.join(root, "state"),
       turnId: "turn",
@@ -107,6 +108,51 @@ describe("prepareWorkerGitHubEnvironment", () => {
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
     await fs.rm(root, { recursive: true, force: true });
+  });
+
+  it("prepares private credentials but preserves checkout after rejected admission", async () => {
+    await publishEarlierTurn();
+    await git(cwd, "switch", "--quiet", "-c", "main");
+    await fs.writeFile(path.join(cwd, filename), "staged-only content\n");
+    await git(cwd, "add", "--", filename);
+    await fs.writeFile(path.join(cwd, filename), "unstaged content\n");
+    const index = await git(cwd, "ls-files", "--stage", "-z");
+    const rejected = new Error("Gateway rejected the assignment");
+    const admission = Promise.reject(rejected);
+    void admission.catch(() => {});
+
+    const error = await prepareWorkerGitHubEnvironment({
+      admission,
+      binding,
+      stateDir: path.join(root, "state"),
+      turnId: "turn",
+      cwd,
+    }).then(
+      () => undefined,
+      (cause: unknown) => cause,
+    );
+
+    expect({
+      error,
+      head: (await git(cwd, "rev-parse", "HEAD")).trim(),
+      branch: (await git(cwd, "symbolic-ref", "HEAD")).trim(),
+      origin: (await git(cwd, "config", "--get", "remote.origin.url")).trim(),
+      index: await git(cwd, "ls-files", "--stage", "-z"),
+      content: await fs.readFile(path.join(cwd, filename), "utf8"),
+    }).toEqual({
+      error: rejected,
+      head: initialHead,
+      branch: "refs/heads/main",
+      origin,
+      index,
+      content: "unstaged content\n",
+    });
+    const profilesRoot = path.join(root, "state", "github-profiles");
+    const profiles = await fs.readdir(profilesRoot);
+    expect(profiles).toHaveLength(1);
+    expect(await fs.readFile(path.join(profilesRoot, profiles[0]!, "hosts.yml"), "utf8")).toContain(
+      binding.token,
+    );
   });
 
   it("fast-forwards an unobstructed checkout with identical reconciled bytes", async () => {
@@ -186,6 +232,7 @@ describe("prepareWorkerGitHubEnvironment", () => {
 
     await expect(
       prepareWorkerGitHubEnvironment({
+        admission: Promise.resolve(),
         binding,
         stateDir: path.join(root, "state"),
         turnId: "turn",
@@ -214,6 +261,7 @@ describe("prepareWorkerGitHubEnvironment", () => {
     });
 
     await prepareWorkerGitHubEnvironment({
+      admission: Promise.resolve(),
       binding,
       stateDir: path.join(root, "state"),
       turnId: "turn",
@@ -262,6 +310,7 @@ describe("prepareWorkerGitHubEnvironment", () => {
     const { remoteUrl: _omitted, ...withoutRemote } = binding;
 
     await prepareWorkerGitHubEnvironment({
+      admission: Promise.resolve(),
       binding: withoutRemote,
       stateDir: path.join(root, "state"),
       turnId: "turn",
@@ -366,6 +415,7 @@ describe("prepareWorkerGitHubEnvironment", () => {
   it("rotates the retained profile and refuses writes after cancellation", async () => {
     const controller = new AbortController();
     const prepared = await prepareWorkerGitHubEnvironment({
+      admission: Promise.resolve(),
       binding,
       stateDir: path.join(root, "state"),
       turnId: "renewed",
@@ -388,6 +438,7 @@ describe("prepareWorkerGitHubEnvironment", () => {
   it("does not remove a newer profile when the previous turn finishes cleanup", async () => {
     const previous = await prepare();
     const current = await prepareWorkerGitHubEnvironment({
+      admission: Promise.resolve(),
       binding,
       stateDir: path.join(root, "state"),
       turnId: "next-turn",

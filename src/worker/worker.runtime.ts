@@ -247,6 +247,8 @@ export async function runWorkerDescriptor(
   if (options.signal?.aborted) {
     abortFromCaller();
   }
+  const checkoutAdmission = connection.waitForReady().then(() => {});
+  void checkoutAdmission.catch(() => {});
   const transcript = new WorkerTranscriptCommitClient(connection, {
     runEpoch: descriptor.admission.ownerEpoch,
     baseLeafId: descriptor.assignment.transcript.baseLeafId,
@@ -267,19 +269,19 @@ export async function runWorkerDescriptor(
     });
     const github = descriptor.assignment.github
       ? import("./github-binding.runtime.js").then(async ({ prepareWorkerGitHubEnvironment }) => {
-          options.assertWorkspaceCurrent?.();
           const prepared = await prepareWorkerGitHubEnvironment({
+            admission: checkoutAdmission,
             binding: descriptor.assignment.github!,
             stateDir,
             turnId: descriptor.assignment.turnId,
             cwd: workspaceDir,
             signal: abortController.signal,
+            assertWorkspaceCurrent: options.assertWorkspaceCurrent,
           });
           githubRefresh = prepared;
           if (prepared) {
             githubGeneration = 0;
           }
-          phase("credential-env-ready");
           return prepared;
         })
       : Promise.resolve(undefined);
