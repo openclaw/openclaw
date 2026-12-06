@@ -85,9 +85,9 @@ public struct OpenClawIDNodeTrustTarget: Sendable {
 }
 
 /// Verified observations survive a refused dialing verdict. Persist observation before using verdict.
-public struct OpenClawIDNodeTrustAssessment: Sendable {
-    public let observation: OpenClawIDNodeTrustState?
-    public let verdict: Result<OpenClawIDNodeTrustTarget, OpenClawIDNodeEnrollmentError>
+struct OpenClawIDNodeTrustAssessment: Sendable {
+    let observation: OpenClawIDNodeTrustState?
+    let verdict: Result<OpenClawIDNodeTrustTarget, OpenClawIDNodeEnrollmentError>
 }
 
 /// Which list of a verified snapshot must name the dialing key.
@@ -96,10 +96,10 @@ public enum OpenClawIDAdmission: Sendable {
 }
 
 /// Strict schema, signature, pin and snapshot verification for the node descriptor response.
-public enum OpenClawIDNodeTrust {
+enum OpenClawIDNodeTrust {
     /// Separates verified nonfuture high-water facts from permission to install a dialable target.
     /// A verified binding remains pinned even when its snapshot is invalid or future-dated.
-    public static func assess(
+    static func assess(
         response: Data,
         link: OpenClawIDNodeEnrollmentLink,
         discoveryOrigin: URL,
@@ -119,7 +119,7 @@ public enum OpenClawIDNodeTrust {
     }
 
     /// A restart refresh is pinned to retained authority, not an invite or stored response.
-    public static func assessRefresh(
+    static func assessRefresh(
         response: Data,
         hostname: String,
         discoveryOrigin: URL,
@@ -140,7 +140,7 @@ public enum OpenClawIDNodeTrust {
 
     /// An owner or member device's own peer key, verified against the pin it got at enrollment
     /// (the root from the sealed handoff or the recovery kit) and the claw's current snapshot.
-    public static func assessDevice(
+    static func assessDevice(
         response: Data,
         hostname: String,
         pin: (clawID: String, rootFingerprint: String),
@@ -318,7 +318,7 @@ public enum OpenClawIDNodeTrust {
     /// is per K_gw: for the same key the newest by seq then issued_at wins (including a refused/stale
     /// observation); a new key's order replaces it only under a newer verified binding (a re-bind).
     /// Binding retirement is an independent high-water fact, never erased by newer membership.
-    public static func mergeObservation(
+    static func mergeObservation(
         _ candidate: OpenClawIDNodeTrustState,
         with current: OpenClawIDNodeTrustState?) throws -> OpenClawIDNodeTrustState
     {
@@ -354,7 +354,7 @@ public enum OpenClawIDNodeTrust {
     }
 
     /// Refuses a stale commit against the current row inside the existing state owner's transaction.
-    public static func validateCommit(
+    static func validateCommit(
         _ candidate: OpenClawIDNodeTrustState,
         replacing current: OpenClawIDNodeTrustState?) throws
     {
@@ -472,7 +472,7 @@ public enum OpenClawIDNodeTrust {
         guard try value.number(minimum: 1) == 1 else { throw OpenClawIDNodeEnrollmentError.unsupportedVersion }
     }
 
-    static func identifier(_ value: OpenClawIDCanonicalJSON) throws -> String {
+    private static func identifier(_ value: OpenClawIDCanonicalJSON) throws -> String {
         let text = try value.text()
         guard OpenClawIDNodeEnrollmentLink.matches(text, "^[0-9a-f]{32}$") else {
             throw OpenClawIDNodeEnrollmentError.malformed
@@ -480,7 +480,7 @@ public enum OpenClawIDNodeTrust {
         return text
     }
 
-    static func key(_ value: OpenClawIDCanonicalJSON, prefix: String) throws -> String {
+    private static func key(_ value: OpenClawIDCanonicalJSON, prefix: String) throws -> String {
         let text = try value.text()
         _ = try OpenClawIDNodeIdentity.unhex(text, prefix: prefix)
         return text
