@@ -1,11 +1,22 @@
+import { getRuntimeConfig } from "../../../config/config.js";
+import { hasSessionRestartResume } from "../../../config/sessions/session-restart-recovery.js";
+import { resolvePhysicalSessionStorePath } from "../../../config/sessions/session-store-path.js";
 import { isTerminalSessionStatus } from "../../../config/sessions/types.js";
 import { persistGatewaySessionLifecycleEvent } from "../../../gateway/session-lifecycle-state.js";
 import { isAgentEventLifecycleGenerationCurrent } from "../../../infra/agent-events.js";
+import { retryAsync } from "../../../infra/retry.js";
+import { isStateDatabaseAdmissionClosedError } from "../../../infra/sqlite-error-diagnostics.js";
+import { sanitizeAgentRunTerminalReply } from "../../agent-run-terminal-reply.js";
 import { loadSessionEntryByKey } from "../announce/subagent-announce-delivery.runtime.js";
-import { resolveSubagentChildAuthority } from "./subagent-child-owner-match.js";
+import { readSubagentRunFinalAnswerEvidence } from "../announce/subagent-announce-output.js";
+import {
+  resolveSubagentChildAgentId,
+  resolveSubagentChildAuthority,
+} from "./subagent-child-owner-match.js";
 import {
   SUBAGENT_ENDED_REASON_COMPLETE,
   SUBAGENT_ENDED_REASON_ERROR,
+  SUBAGENT_ENDED_REASON_GATEWAY_RESTART,
 } from "./subagent-lifecycle-events.js";
 import type { createSubagentRegistryCompletionRuntime } from "./subagent-registry-completion-runtime.js";
 import { subagentRegistryLog } from "./subagent-registry-lifecycle-log.js";
@@ -138,7 +149,26 @@ export async function settleUnreachableYieldedSubagentRun(params: {
 }
 
 const SUBAGENT_RESTART_INTERRUPTED_ERROR =
-  "The Gateway stopped before this subagent finished. Its run did not survive the restart; inspect its saved work before retrying.";
+  "The Gateway restarted without confirming this subagent's result. Remote work may still be running or may have finished. Check the original worker and its saved work before retrying.";
+
+/** A child marked for restart resume stays open: its resumed run takes over or a refusal settles it. */
+export async function hasRestartResumeCustody(entry: SubagentRunRecord): Promise<boolean> {
+  const agentId = resolveSubagentChildAgentId(entry);
+  const sessionId = entry.childSessionIdentity?.sessionId;
+  if (!agentId || !sessionId) {
+    return false;
+  }
+  const sessionKey = entry.childSessionKey;
+  return hasSessionRestartResume(
+    {
+      agentId,
+      sessionKey,
+      sessionId,
+      storePath: resolvePhysicalSessionStorePath({ agentId, sessionKey }, getRuntimeConfig()),
+    },
+    entry.runId,
+  );
+}
 
 /**
  * Settles a running row hydrated from an earlier Gateway process. Restore retires its
@@ -151,10 +181,9 @@ export async function settleRestartInterruptedSubagentRun(params: {
   entry: SubagentRunRecord;
   readScope?: Pick<SweepReadScope, "completionCurrent">;
   complete: CompleteRun;
-  now: number;
   processStartedAt?: number;
 }): Promise<boolean> {
-  const { runId, entry, readScope, complete, now } = params;
+  const { runId, entry, readScope, complete } = params;
   const processStartedAt = params.processStartedAt ?? performance.timeOrigin;
   if (
     hasSubagentRunEnded(entry) ||
@@ -167,25 +196,45 @@ export async function settleRestartInterruptedSubagentRun(params: {
     // Only an earlier process could have owned this execution; this process never did.
     !(entry.createdAt < processStartedAt) ||
     isSubagentRunLive(entry) ||
-    isSubagentRunQueued(entry)
+    isSubagentRunQueued(entry) ||
+    (await hasRestartResumeCustody(entry))
   ) {
     return false;
   }
-  subagentRegistryLog.warn("Settling subagent interrupted by Gateway restart", {
-    runId,
-    requesterSessionKey: entry.requesterSessionKey,
-    createdAt: entry.createdAt,
-  });
+  let answer;
+  if (entry.expectsCompletionMessage === true && !entry.completion?.terminalReply) {
+    try {
+      answer = await retryAsync(() => readSubagentRunFinalAnswerEvidence(entry), { attempts: 2 });
+    } catch (error) {
+      if (isStateDatabaseAdmissionClosedError(error)) {
+        return false;
+      }
+      subagentRegistryLog.warn(
+        "Could not read the saved subagent reply during restart settlement",
+        { runId, error },
+      );
+    }
+  }
+  const saved = answer?.completedAt !== undefined ? answer : undefined;
+  if (!saved) {
+    subagentRegistryLog.warn("Settling subagent interrupted by Gateway restart", {
+      runId,
+      requesterSessionKey: entry.requesterSessionKey,
+      createdAt: entry.createdAt,
+    });
+  }
   await complete(
     {
       runId,
       expectedEntry: entry,
       recoveryCurrent: readScope?.completionCurrent,
-      endedAt: now,
-      outcome: { status: "error", error: SUBAGENT_RESTART_INTERRUPTED_ERROR },
-      // The dead execution cannot publish another reply; the completion owner keeps any saved one.
-      terminalReply: { disposition: "empty" },
-      reason: SUBAGENT_ENDED_REASON_ERROR,
+      endedAt: saved?.completedAt,
+      restartResult: saved ? "confirmed" : "unconfirmed",
+      outcome: saved
+        ? { status: "ok" }
+        : { status: "error", error: SUBAGENT_RESTART_INTERRUPTED_ERROR },
+      terminalReply: saved ? sanitizeAgentRunTerminalReply(saved.text) : { disposition: "empty" },
+      reason: saved ? SUBAGENT_ENDED_REASON_COMPLETE : SUBAGENT_ENDED_REASON_GATEWAY_RESTART,
       sendFarewell: true,
       accountId: entry.requesterOrigin?.accountId,
       triggerCleanup: true,

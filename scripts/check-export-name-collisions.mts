@@ -704,6 +704,7 @@ const workerProtocolModules = new Map<string, ReadonlySet<string>>([
   [
     "createNativeWorkerResource",
     new Set([
+      "src/infra/container-env-file.resource.ts",
       "src/infra/sqlite-readonly-native-resource.ts",
       "src/plugins/plugin-capture-native-resource.ts",
     ]),

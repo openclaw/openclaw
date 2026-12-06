@@ -10,6 +10,22 @@ sidebarTitle: "Attempt runtime"
 
 The helpers a selected harness calls while an attempt is running and as it finalizes: guarded input injection, tool-result middleware, terminal outcome classification, live token usage, and agent-end side effects. Part of the [Agent harness plugins](/plugins/sdk-agent-harness) reference.
 
+## Native thinking intent
+
+`AgentHarnessAttemptParamsV3` and `EmbeddedRunAttemptParamsV3` are available from
+`openclaw/plugin-sdk/agent-harness-runtime`. Only the native-auth branch allows
+omitted `thinkLevel`. Preserve that omission through native start, resume, and
+turn requests so the runtime retains its own settings. A supplied level is
+explicit intent, including `"off"`; validate it against the actual native model.
+A level marked as host-inferred is omitted before the public handoff. Existing
+callers that supply a level without an explicitness flag keep that supplied intent.
+
+The host keeps the captured native thinking decision across retries and transport
+refresh. Host error-message recovery cannot invent a different thinking level
+for that branch. Host-owned routes continue resolving and passing a concrete
+level, and the V1/V2 aliases remain required-level contracts. This version does
+not change admission, cancellation, tool authority, or session lifecycle.
+
 ## Guarded active-run injection
 
 Backends that accept source-bound controls advertise `messageInjectionV2` on
@@ -264,7 +280,9 @@ Official harnesses use the private JavaScript-only
 `runAgentHarnessToolInvocation` owns argument preparation, validation at the
 existing execution boundary, monotonic execution snapshots, middleware, and
 cleanup. Its result and failure callbacks carry those facts to native adapters
-without taking over their receipt or timeout owner.
+without taking over their receipt or timeout owner. It applies the one fresh
+tool-result bound after middleware (head and tail, full output saved to a file);
+a harness that executes tools itself calls `boundAgentHarnessToolResult`.
 Execution argument snapshots are readonly and shared by progress and terminal
 observers. Tool execution and result middleware receive separate mutable inputs;
 terminal formatters retain their own post-execution capture so they can observe

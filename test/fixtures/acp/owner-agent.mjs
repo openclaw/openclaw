@@ -87,9 +87,10 @@ agent()
     agentCapabilities: { loadSession, sessionCapabilities: { close: {} } },
     authMethods: [],
   }))
-  .onRequest(methods.agent.session.new, async ({ params: { mcpServers } }) => {
+  .onRequest(methods.agent.session.new, async ({ params: { cwd, mcpServers } }) => {
     const sessionId = randomUUID();
     const state = {
+      cwd,
       history: [],
       tone: "plain",
       mode: "normal",

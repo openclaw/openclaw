@@ -264,6 +264,7 @@ it("keeps disposable selectors but rejects hostile overrides before child execut
       OPENCLAW_STATE_DIR: state.stateDir,
       OPENCLAW_CONFIG_PATH: state.configPath,
       OPENCLAW_WORKSPACE_DIR: state.workspaceDir,
+      OPENCLAW_SUPERVISOR_MODE: "external",
       PATH: before.PATH,
     };
     const overrides = {

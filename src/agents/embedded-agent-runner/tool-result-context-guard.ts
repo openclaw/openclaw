@@ -1,27 +1,35 @@
+import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type {
   ContextEngine,
+  ContextEngineAssembleBudget,
   ContextEngineRuntimeContext,
   ContextEngineRuntimeSettings,
   ContextEngineSessionTarget,
 } from "../../context-engine/types.js";
+import { formatErrorMessage } from "../../infra/errors.js";
 import { projectRecordedModelPrompt } from "../../sessions/user-turn-transcript.message.js";
 import { mapArrayIfChanged } from "../../shared/map-array-if-changed.js";
 import { resolveEffectiveCompactionReserveTokens } from "../agent-compaction-constants.js";
 import type { Agent, AgentMessage } from "../runtime/index.js";
 import { createFreshLlmBoundaryTokenEstimator } from "../sessions/context-token-pressure.js";
 import { resolveToolResultContextMaxChars } from "../tool-result-limits.js";
-import { formatContextLimitTruncationNotice } from "./context-truncation-notice.js";
+import { log } from "./logger.js";
 import {
   TOOL_IMAGE_CHARS,
   TOOL_RESULT_CHARS_PER_TOKEN_ESTIMATE,
   type MessageCharEstimateCache,
   estimateMessageChars,
+  formatImageOmissionNotice,
   estimateMessageCharsCached,
   getToolResultText,
   isToolResultMessage,
 } from "./tool-result-char-estimator.js";
 import { isToolResultTextBlock } from "./tool-result-text-budget.js";
-import { truncateToolResultMessage, truncateToolResultText } from "./tool-result-truncation.js";
+import {
+  formatOmittedCharsNotice,
+  truncateToolResultMessage,
+  truncateToolResultText,
+} from "./tool-result-truncation.js";
 
 function replaceToolResultContent(
   msg: AgentMessage,
@@ -59,13 +67,6 @@ function truncateToolResultToChars(
     const isText = (block: unknown): block is { type: "text"; text: string } =>
       isToolResultTextBlock(block) && block.type === "text";
     const imageCount = content.filter(isImage).length;
-    const omissionNotice = (retainedImages: number) => {
-      const omittedImages = imageCount - retainedImages;
-      return (
-        `[${omittedImages} image${omittedImages === 1 ? "" : "s"} omitted from context` +
-        `${retainedImages === 0 ? "; no images fit the context limit" : ""}; rerun with fewer images]`
-      );
-    };
     const projectContent = (retainedContent: unknown[], noticeText?: string) => {
       const notice = noticeText ? [{ type: "text", text: noticeText }] : [];
       const reservedChars = estimateMessageChars(msg, [
@@ -96,7 +97,9 @@ function truncateToolResultToChars(
       );
       const { message, compactedText, boundedContent } = projectContent(
         retainedContent,
-        retainedImages < imageCount ? omissionNotice(retainedImages) : undefined,
+        retainedImages < imageCount
+          ? formatImageOmissionNotice(imageCount, retainedImages)
+          : undefined,
       );
       if (
         !compactedText &&
@@ -120,8 +123,8 @@ function truncateToolResultToChars(
     return projectContent(
       content.filter(isText),
       imageCount > 0
-        ? omissionNotice(0)
-        : formatContextLimitTruncationNotice(
+        ? formatImageOmissionNotice(imageCount, 0)
+        : formatOmittedCharsNotice(
             Math.max(1, Math.floor(omittedChars / TOOL_RESULT_CHARS_PER_TOKEN_ESTIMATE)),
           ),
     ).message;
@@ -191,6 +194,10 @@ export function installContextEngineLoopHook(params: {
     messages: AgentMessage[];
     prePromptMessageCount: number;
   }) => ContextEngineRuntimeContext | undefined;
+  /** Prices the pre-assembly request with the host's context-pressure owner. */
+  getAssemblyBudget?: (messages: AgentMessage[]) => ContextEngineAssembleBudget;
+  /** Reports whether the latest mid-turn assembly asked for a compaction. */
+  onCompactionRequest?: (requested: boolean) => void;
   runtimeSettings?: ContextEngineRuntimeSettings;
 }): () => void {
   const { contextEngine, sessionId, sessionKey, sessionFile, tokenBudget, modelId } = params;
@@ -239,6 +246,11 @@ export function installContextEngineLoopHook(params: {
     }
     const preassemblyMessages = providerMessages.slice();
     try {
+      // The tool loop gets the after-turn runtime context: no transcript rewrite capability.
+      const runtimeContext = params.getRuntimeContext?.({
+        messages: transcriptMessages,
+        prePromptMessageCount,
+      });
       if (!params.deferredTurn) {
         if (typeof contextEngine.afterTurn === "function") {
           await contextEngine.afterTurn({
@@ -248,10 +260,7 @@ export function installContextEngineLoopHook(params: {
             messages: transcriptMessages,
             prePromptMessageCount,
             tokenBudget,
-            runtimeContext: params.getRuntimeContext?.({
-              messages: transcriptMessages,
-              prePromptMessageCount,
-            }),
+            runtimeContext,
             runtimeSettings: params.runtimeSettings,
           });
         } else {
@@ -297,6 +306,7 @@ export function installContextEngineLoopHook(params: {
         }
       }
       const pendingMessages = providerMessages.slice(historyLength);
+      const budget = params.getAssemblyBudget?.(providerMessages);
       const assembled = await contextEngine.assemble({
         ...sessionIdentity,
         messages: providerMessages.slice(0, historyLength),
@@ -313,20 +323,28 @@ export function installContextEngineLoopHook(params: {
               }),
         model: modelId,
         runtimeSettings: params.runtimeSettings,
+        runtimeContext,
+        budget,
       });
       signal?.throwIfAborted();
       if (!assembled || !Array.isArray(assembled.messages)) {
         throw new Error("context engine assembly returned invalid messages");
       }
+      params.onCompactionRequest?.(assembled.requestCompaction === true);
       const modelMessages = pendingMessages.length
         ? [...assembled.messages, ...pendingMessages]
         : assembled.messages;
       lastAssembledView = params.repairAssembledMessages?.(modelMessages) ?? modelMessages;
       return lastAssembledView;
-    } catch {
+    } catch (error) {
+      params.onCompactionRequest?.(false);
       // Restore the provider array even when afterTurn mutated it before failing.
       providerMessages.splice(0, providerMessages.length, ...preassemblyMessages);
       signal?.throwIfAborted();
+      log.warn(
+        `[context-engine] context engine ${contextEngine.info.id} mid-turn assembly failed; ` +
+          `sending unassembled history error=${truncateUtf16Safe(formatErrorMessage(error), 300)}`,
+      );
       // Retry from the original fence so failed assembly cannot consume history.
       lastSeenLength = prePromptMessageCount;
       lastAssembledView = null;

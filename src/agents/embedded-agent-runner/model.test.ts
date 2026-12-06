@@ -855,6 +855,20 @@ describe("resolveModel", () => {
     );
   });
 
+  it("prefers the provider's own explanation over generic registration advice", async () => {
+    const cfg = agentModelConfig({ "microsoft-foundry/Kimi-K2.6-1-high": {} });
+    const runtimeHooks = {
+      ...createRuntimeHooks(),
+      buildProviderUnknownModelHintWithPlugin: () => "Use microsoft-foundry/Kimi-K2.6-1.",
+    };
+    const result = await resolveWithoutDiscovery("microsoft-foundry", "Kimi-K2.6-1-high", cfg, {
+      runtimeHooks,
+    });
+    expect(result.error).toBe(
+      "Unknown model: microsoft-foundry/Kimi-K2.6-1-high. Use microsoft-foundry/Kimi-K2.6-1.",
+    );
+  });
+
   it("suggests running doctor for a legacy openai-codex model entry", async () => {
     const cfg = agentModelConfig({ "openai-codex/gpt-5.4": {} });
     const result = await resolveWithoutDiscovery("openai-codex", "gpt-5.4", cfg);

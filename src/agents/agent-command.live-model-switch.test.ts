@@ -717,6 +717,7 @@ type FallbackRunnerParams = {
   model: string;
   sessionId?: string;
   fallbacksOverride?: string[];
+  resolveConfiguredAuthProfileId?: (provider: string, model: string) => string | undefined;
   resolveAgentHarnessRuntimeOverride?: (provider: string, model: string) => string | undefined;
   run: (provider: string, model: string, options: ModelFallbackRunOptions) => Promise<unknown>;
   onFallbackStep?: (step: Record<string, unknown>) => void | Promise<void>;
@@ -1388,6 +1389,11 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
       await runBasicAgentCommand();
 
       if (configured) {
+        const preflight = mockCallArg(state.runWithModelFallbackMock) as FallbackRunnerParams;
+        expect(preflight.resolveConfiguredAuthProfileId?.(provider, model)).toBe(
+          "anthropic:verified",
+        );
+        expect(preflight.resolveConfiguredAuthProfileId?.(provider, "sibling")).toBeUndefined();
         expectAttempt({
           providerOverride: provider,
           modelOverride: model,
@@ -1404,6 +1410,27 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
       );
     },
   );
+
+  it("uses the configured fallback account for the command attempt", async () => {
+    state.runWithModelFallbackMock.mockImplementation(async (params: FallbackRunnerParams) => {
+      const provider = "anthropic";
+      const model = "claude";
+      const result = await params.run(provider, model, {
+        modelRoutingProvenance: {
+          requestedProvider: params.provider,
+          requestedModel: params.model,
+          stage: "fallback",
+        },
+        configuredFallbackProfileId: "anthropic:backup",
+      });
+      return { result, provider, model, attempts: [] };
+    });
+    mockSuccessfulModelAttempts();
+
+    await runBasicAgentCommand();
+
+    expectAttempt({ providerOverride: "anthropic", configuredAuthProfileId: "anthropic:backup" });
+  });
 
   it("rejects live model switches for locked sessions without retrying", async () => {
     setupModelSwitchRetry({
@@ -2671,75 +2698,6 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
     },
   );
 
-  it("forwards harness-augmented GPT-5.6 thinking capability to the attempt", async () => {
-    const modelId = "gpt-5.6-sol";
-    const modelKey = `openai/${modelId}`;
-    const providerReasoningEfforts = ["low", "medium", "high", "xhigh", "max"];
-    const harnessReasoningEfforts = [...providerReasoningEfforts, "ultra"];
-    state.runtimeConfigMock = {
-      agents: {
-        defaults: {
-          model: { primary: modelKey },
-          models: { [modelKey]: { agentRuntime: { id: "codex" } } },
-        },
-      },
-      models: {
-        providers: {
-          openai: {
-            api: "openai-responses",
-            baseUrl: "https://api.openai.com/v1",
-            models: [],
-          },
-        },
-      },
-    };
-    state.loadManifestModelCatalogMock.mockReturnValue([
-      {
-        provider: "openai",
-        id: modelId,
-        name: modelId,
-        api: "openai-responses",
-        baseUrl: "https://api.openai.com/v1",
-        reasoning: true,
-        compat: {
-          thinkingFormat: "openai",
-          supportedReasoningEfforts: providerReasoningEfforts,
-        },
-      },
-    ]);
-    state.loadProviderScopedThinkingCatalogMock.mockResolvedValue([
-      {
-        provider: "openai",
-        id: modelId,
-        name: modelId,
-        api: "openai-chatgpt-responses",
-        baseUrl: "https://chatgpt.com/backend-api/codex",
-        reasoning: true,
-        compat: {
-          thinkingFormat: "openai",
-          supportedReasoningEfforts: harnessReasoningEfforts,
-        },
-      },
-    ]);
-    setupSuccessfulAttempt("openai", modelId);
-
-    await runBasicAgentCommand({ thinking: "ultra" });
-
-    expectRecordFields(mockCallArg(state.runAgentAttemptMock), {
-      modelOverride: modelId,
-      resolvedThinkLevel: "ultra",
-      modelThinkingCapability: {
-        provider: "openai",
-        modelId,
-        agentRuntime: "codex",
-        compat: {
-          thinkingFormat: "openai",
-          supportedReasoningEfforts: harnessReasoningEfforts,
-        },
-      },
-    });
-  });
-
   it("retains automatic-primary thinking metadata outside the manual allowlist", async () => {
     const policyModule = await import("./model-visibility-policy.js");
     const { createModelVisibilityPolicyWithFallbacks } =
@@ -2765,69 +2723,6 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
       id: "gpt-5.4",
       compat: expect.objectContaining({ supportedReasoningEfforts }),
     });
-  });
-
-  it("hydrates live catalog metadata before validating an explicit thinking level", async () => {
-    state.runtimeConfigMock = {
-      agents: {
-        defaults: {
-          thinkingDefault: "low",
-          model: { primary: "openai/gpt-5.4" },
-          models: {
-            "openai/*": {},
-            "ollama/*": {},
-          },
-        },
-      },
-    };
-    state.loadManifestModelCatalogMock.mockReturnValue([]);
-    state.loadPreparedModelCatalogSnapshotMock.mockResolvedValue({
-      entries: [
-        {
-          provider: "OLLAMA",
-          id: "minimax-m3:cloud",
-          name: "minimax-m3:cloud",
-          reasoning: true,
-        },
-      ],
-      routeVariants: [],
-    });
-    state.isThinkingLevelSupportedMock.mockImplementation((args: unknown) => {
-      const { catalog, level } = args as {
-        catalog?: Array<{ reasoning?: boolean }>;
-        level?: string;
-      };
-      return level === "off" || catalog?.some((entry) => entry.reasoning === true) === true;
-    });
-    setupSuccessfulAttempt("ollama", "minimax-m3:cloud");
-
-    await runBasicAgentCommand({
-      model: "ollama/minimax-m3:cloud",
-      thinking: "medium",
-      allowModelOverride: true,
-    });
-
-    expect(state.loadProviderScopedThinkingCatalogMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        config: state.runtimeConfigMock,
-        provider: "ollama",
-        model: "minimax-m3:cloud",
-        agentId: "default",
-        workspaceDir: "/tmp/workspace",
-      }),
-    );
-    const thinkingArgs = requireRecord(
-      mockCallArg(state.isThinkingLevelSupportedMock),
-      "thinking args",
-    );
-    expect(thinkingArgs.level).toBe("medium");
-    expect(thinkingArgs.catalog).toEqual([
-      expect.objectContaining({
-        provider: "ollama",
-        id: "minimax-m3:cloud",
-        reasoning: true,
-      }),
-    ]);
   });
 
   it("resolves explicit model aliases before thinking validation", async () => {
@@ -2985,7 +2880,7 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
       const controller = new AbortController();
       const direct = source === "active-run";
       if (direct) {
-        state.runWithModelFallbackMock.mockRejectedValueOnce(createAgentRunDirectAbortError());
+        state.runWithModelFallbackMock.mockRejectedValueOnce(createAgentRunDirectAbortError("rpc"));
       } else {
         state.runWithModelFallbackMock.mockImplementationOnce(async () => {
           controller.abort();

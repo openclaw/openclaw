@@ -256,6 +256,7 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
   persona?: ResolvedTtsPersona;
   providers: VoiceProviderCandidate[];
   synthesisText: string;
+  isTalk?: boolean;
   providerOverrides?: Record<string, SpeechProviderOverrides>;
   timeoutMs?: number;
   target: SpeechSynthesisTarget;
@@ -394,6 +395,7 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
         cfg,
         providerConfig: resolvedProvider.providerConfig,
         providerOverrides: params.providerOverrides?.[resolvedProvider.provider.id],
+        isTalk: params.isTalk,
         persona: resolvedProvider.synthesisPersona,
         personaProviderConfig: resolvedProvider.personaProviderConfig,
         target: params.target,

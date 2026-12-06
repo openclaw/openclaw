@@ -103,9 +103,9 @@ describe("buildConfiguredAgentSystemPrompt", () => {
         tools: surface === "absent" ? [] : [message],
       });
 
-      expect(
-        prompt.includes("For explicit plugin/skill search/install or missing capability"),
-      ).toBe(surface === "available");
+      expect(prompt.includes("follow the ClawHub skill when available")).toBe(
+        surface === "available",
+      );
       expect(prompt.includes('message(action="send", clawhub={query:"capability"})')).toBe(
         surface === "available",
       );
@@ -158,13 +158,8 @@ describe("buildConfiguredAgentSystemPrompt", () => {
         tools: surface === "absent" ? [] : [sessions],
       });
 
-      expect(prompt.includes('"spin up a new task"')).toBe(surface === "create");
+      // The trigger stays in the prompt; sessions_create's description carries the details.
       expect(prompt.includes("`sessions_create`")).toBe(surface === "create");
-      if (surface === "create") {
-        expect(prompt).toContain("`message` starts work; omit for idle");
-        expect(prompt).toContain("independent persistent visible session, not a supervised child");
-        expect(prompt).toContain("no completion event or yield");
-      }
       expect(prompt).not.toContain("## Delegation");
     },
   );
@@ -223,7 +218,9 @@ describe("buildConfiguredAgentSystemPrompt", () => {
     expect(prompt).not.toContain("Do not poll `subagents list` / `sessions_list` in a loop");
     expect(prompt).toContain("Subagent-only command guidance.");
     expect(prompt).toContain("## Promised Work");
-    expect(prompt).toContain("`running` is not completion.");
+    expect(prompt).toContain(
+      "Arrange follow-up for background or delegated work and report the result.",
+    );
     expect(prompt.match(/## Promised Work/g)).toHaveLength(1);
   });
 

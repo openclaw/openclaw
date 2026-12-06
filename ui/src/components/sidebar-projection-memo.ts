@@ -22,6 +22,7 @@ import type {
 } from "./app-sidebar-session-projection.ts";
 import { projectSidebarSnoozeCatalogs } from "./app-sidebar-session-snooze-visibility.ts";
 import {
+  canWriteSidebarGroups,
   type SidebarSavedPinTime,
   isListedInPinnedSection,
   sidebarPinnedSessionRows,
@@ -37,7 +38,7 @@ import type {
   SidebarSessionRowProjection,
 } from "./sidebar-projection-cache.ts";
 
-export type SidebarProjectionHost = {
+export type SidebarProjectionHost = Parameters<typeof canWriteSidebarGroups>[0] & {
   readonly sessionData: SessionDataOwner;
   readonly gatewayPinTime?: number;
   readonly gatewayTimeForSavedPin: SidebarSavedPinTime;
@@ -62,7 +63,10 @@ export type SidebarProjectionHost = {
   readonly sidebarObserverDigests: ReadonlyMap<string, SessionObserverDigest>;
   readonly collapsedSessionSections: ReadonlySet<string>;
   readonly sessionOwnershipVisibility: { readonly filters: boolean };
-  readonly sessionOrganizer: { readonly draggingSessionKey: string | null };
+  readonly sessionOrganizer: {
+    readonly draggingSession: SidebarRecentSession | null;
+    readonly draggingPinToOther: boolean;
+  };
   readonly hiddenSessionCatalogIds: ReadonlySet<string>;
   readonly sessionOwnerFilterId: string | null;
   readonly sessionOwnerFilterActive: boolean;
@@ -114,6 +118,7 @@ export function sidebarNavigationInputs(
     context?.sessions,
     context?.sessions.revision,
     host.sessionSortMode,
+    host.effectiveSessionsGrouping() === "category",
     host.sessionProjection.createdOrderRevision,
     host.sessionsShowCron,
     host.sessionsShowSystem,
@@ -134,13 +139,15 @@ export function memoizedSidebarSections(
   const context = host.sessionDataContext;
   const roster = host.sidebarAgentsMode === "roster" ? host.rosterSessionSource : null;
   const catalogRows = host.catalogSessionRows();
-  // Empty Other keeps rendering where the sidebar always kept it as a target:
-  // more pages to load, owner filters shown, a non-Active status, or a drag.
+  // Clearing a group chat's category returns it to Groups, not Other. Don't insert
+  // an empty Other under the pointer when that drag starts.
+  const dragged = host.sessionOrganizer.draggingSession;
+  const draggingPinToOther = host.sessionOrganizer.draggingPinToOther;
   const showEmptyOther =
     host.sessionData.sessionsResult?.hasMore === true ||
     host.sessionOwnershipVisibility.filters ||
     host.sessionsStatusFilter !== "active" ||
-    host.sessionOrganizer.draggingSessionKey !== null;
+    (dragged !== null && dragged.kind !== "group" && canWriteSidebarGroups(host));
   return memo.read(
     () => [
       rows,
@@ -151,9 +158,12 @@ export function memoizedSidebarSections(
       host.effectiveSessionsGrouping(),
       host.sessionsEmptyGroupsMode,
       showEmptyOther,
+      draggingPinToOther,
       rosterLimits,
       host.sessionData.visibleSessionLimits,
       host.sidebarEntries,
+      host.sessionOwnerFilterId,
+      host.sessionData.sessionsResult,
       host.gatewayPinTime,
       context?.gateway.snapshot.phase,
       context?.gateway.snapshot.client,
@@ -179,20 +189,19 @@ export function memoizedSidebarSections(
       for (const agentId of roster?.collapsedAgentIds ?? []) {
         collapsedSections.add(`agent:${agentId}:recent`);
       }
+      const personalPins = pinnedKeys.size
+        ? sidebarPinnedSessionRows(
+            host.reconciledSidebarZone(rows),
+            context?.sessions.archiveVisibility,
+            pinTime,
+          )
+        : [];
       return host.sessionProjection.project({
         rows,
         selectedSessionKey: isSessionRouteId(host.activeRouteId) ? host.getRouteSessionKey() : null,
         // An eligible personal pin can own an open branch outside every filtered section.
-        referencedRows: [
-          ...catalogRows.values(),
-          ...(pinnedKeys.size
-            ? sidebarPinnedSessionRows(
-                host.reconciledSidebarZone(rows),
-                context?.sessions.archiveVisibility,
-                pinTime,
-              )
-            : []),
-        ],
+        referencedRows: [...catalogRows.values(), ...personalPins],
+        personalPins,
         sections,
         pinnedKeys,
         pinTime,
@@ -205,11 +214,14 @@ export function memoizedSidebarSections(
         collapsedSections,
         emptyGroupsMode: host.sessionsEmptyGroupsMode,
         showEmptyOther,
+        draggingPinToOther,
         ownerFilter: host.sessionOwnerFilterActive
           ? "owner"
           : host.sessionInvolvingMeFilterActive
             ? "involvingMe"
             : null,
+        roster: host.sessionData.sessionsResult,
+        ownerFilterId: host.sessionOwnerFilterId,
         visibleSessionLimits: roster ? rosterLimits : host.sessionData.visibleSessionLimits,
         sortMode: host.effectiveSessionSortMode(),
         statusFilter: host.sessionsStatusFilter,

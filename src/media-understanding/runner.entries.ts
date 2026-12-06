@@ -63,7 +63,12 @@ import {
 } from "./provider-execution.js";
 import { getMediaUnderstandingProvider, normalizeMediaProviderId } from "./provider-registry.js";
 import type { MediaUnderstandingProvider } from "./provider-types.js";
-import { resolveCliModelEntry, resolveEntryRunOptions } from "./resolve.js";
+import {
+  resolveCliModelEntry,
+  resolveEntryRunOptions,
+  type ResolveImageModelHeaders,
+  resolveImageRequestEndpoint,
+} from "./resolve.js";
 import { isTranscriptArtifactText } from "./transcription-text.js";
 import type { AudioTranscriptionRequest } from "./types.js";
 
@@ -78,32 +83,41 @@ function trimOutput(text: string, maxChars?: number): string {
 type ProviderQuery = Record<string, string | number | boolean | string[]>;
 
 function resolveProviderQuery(
-  params: Pick<Parameters<typeof runProviderEntry>[0], "config" | "entry"> & {
+  params: Pick<Parameters<typeof runProviderEntry>[0], "config" | "entry" | "request"> & {
     providerId: string;
   },
 ): ProviderQuery | undefined {
   const { providerId, config, entry } = params;
   const query: ProviderQuery = {};
-  for (const [key, value] of Object.entries({
-    ...config?.providerOptions?.[providerId],
-    ...entry.providerOptions?.[providerId],
-  })) {
-    if (value !== undefined) {
-      // Preserve assignment semantics for prototype-named query keys.
-      query[key] = value;
+  const layers = [config?.providerOptions?.[providerId], entry.providerOptions?.[providerId]];
+  for (const options of layers) {
+    if (!options) {
+      continue;
     }
-  }
-  if (providerId === "deepgram") {
-    for (const [input, output] of [
-      ["detectLanguage", "detect_language"],
-      ["smartFormat", "smart_format"],
-    ] as const) {
-      const value = query[input];
+    for (const [key, value] of Object.entries(options)) {
       if (value !== undefined) {
-        query[output] = value;
-        delete query[input];
+        // Preserve assignment semantics for prototype-named query keys.
+        query[key] = value;
       }
     }
+    if (providerId === "deepgram") {
+      // Resolve aliases within this layer before applying the next layer's overrides.
+      for (const [input, output] of [
+        ["detectLanguage", "detect_language"],
+        ["smartFormat", "smart_format"],
+      ] as const) {
+        const value = options[input];
+        if (value !== undefined) {
+          query[output] = value;
+          delete query[input];
+        }
+      }
+    }
+  }
+  if (providerId === "deepgram" && params.request?.language?.trim()) {
+    // Deepgram detection overrides language, even when the caller picked a dialect.
+    delete query.detect_language;
+    delete query.language;
   }
   return Object.keys(query).length > 0 ? query : undefined;
 }
@@ -145,6 +159,8 @@ export function buildModelDecision(params: {
 
 export type MediaRequestOverrides = Pick<AudioTranscriptionRequest, "prompt" | "language"> & {
   modelOverride?: ProviderModelRef;
+  timeoutMs?: number;
+  resolveModelHeaders?: ResolveImageModelHeaders;
 };
 
 function assertMinAudioSize(params: { size: number; attachmentIndex: number }): void {
@@ -251,6 +267,11 @@ export async function runProviderEntry(params: {
     }
     const provider = getMediaUnderstandingProvider(requestProviderId, params.providerRegistry);
     const imageInput = {
+      requestEndpoint: await resolveImageRequestEndpoint(
+        params.config,
+        entry,
+        params.request?.resolveModelHeaders,
+      ),
       buffer: optimizedMedia.buffer,
       fileName: optimizedMedia.fileName ?? media.fileName,
       mime: optimizedMedia.mime,

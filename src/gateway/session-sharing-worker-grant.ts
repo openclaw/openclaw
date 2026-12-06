@@ -111,6 +111,7 @@ export async function prepareSessionSharingWorkerGrant(params: {
             sessionKey: expected.sessionKey,
             agentId: durableRoute.agentId,
             allowMissing: true,
+            sessionAccessOnly: params.request.method === "sessions.dispatch",
           });
       if (retained) {
         releases.push(retained);

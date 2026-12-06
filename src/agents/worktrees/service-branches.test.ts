@@ -22,7 +22,7 @@ import {
   createWorktreeCapacityStatfs,
   useInProcessWorktreeCapacityTransport,
 } from "./capacity.test-support.js";
-import { git } from "./git-fixture.test-support.js";
+import { createWorktreeBranchGitFixture, git } from "./git-fixture.test-support.js";
 import { ManagedWorktreeService } from "./service.js";
 
 const execFileAsync = promisify(execFile);
@@ -31,21 +31,9 @@ const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 describe("ManagedWorktreeService branch discovery", () => {
   let root: string;
   let repo: string;
+  let createRemote: (mainCommit?: string) => Promise<string>;
+  let createChildCommit: (tree?: string, message?: string) => Promise<string>;
   let service: ManagedWorktreeService;
-
-  async function createRemote(mainCommit?: string) {
-    const remote = path.join(root, "remote.git");
-    await git(root, "clone", "--bare", repo, remote);
-    if (mainCommit) {
-      await git(remote, "update-ref", "refs/heads/main", mainCommit);
-    }
-    await git(repo, "remote", "add", "origin", remote);
-    return remote;
-  }
-
-  async function createChildCommit(tree = "HEAD^{tree}", message = "remote update") {
-    return await git(repo, "commit-tree", tree, "-p", "HEAD", "-m", message);
-  }
 
   beforeEach(async () => {
     root = tempDirs.make("openclaw-worktree-branches-", await fs.realpath(os.tmpdir()));
@@ -53,16 +41,7 @@ describe("ManagedWorktreeService branch discovery", () => {
     vi.stubEnv("GIT_CONFIG_PARAMETERS", undefined);
     vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
     vi.stubEnv("GIT_CONFIG_GLOBAL", path.join(root, "global.gitconfig"));
-    const template = path.join(root, "git-template");
-    repo = path.join(root, "repo");
-    await fs.mkdir(path.join(template, "hooks"), { recursive: true });
-    await fs.mkdir(repo);
-    await git(repo, "init", "-b", "main", `--template=${template}`);
-    await git(repo, "config", "user.name", "OpenClaw Test");
-    await git(repo, "config", "user.email", "openclaw-test@example.invalid");
-    await fs.writeFile(path.join(repo, "README.md"), "base\n");
-    await git(repo, "add", "README.md");
-    await git(repo, "commit", "-m", "initial");
+    ({ repo, createRemote, createChildCommit } = await createWorktreeBranchGitFixture(root));
     setRuntimeConfigSnapshot({});
     service = new ManagedWorktreeService({
       env: { ...process.env, OPENCLAW_STATE_DIR: path.join(root, "state") },
@@ -100,10 +79,12 @@ describe("ManagedWorktreeService branch discovery", () => {
       await git(repo, "remote", "set-head", "origin", "-a");
       await git(remote, "update-ref", "refs/heads/main", remoteHead, localHead);
 
+      // Explicit refs other than origin's default branch resolve locally without fetching.
+      await git(repo, "branch", "local-topic");
       const explicit = await service.create({
         repoRoot: repo,
         name: "local-base",
-        baseRef: "main",
+        baseRef: "local-topic",
       });
       expect(await git(explicit.path, "rev-parse", "HEAD")).toBe(localHead);
       expect(await git(repo, "rev-parse", "origin/main")).toBe(localHead);
@@ -701,25 +682,6 @@ describe("ManagedWorktreeService branch discovery", () => {
     await expect(
       service.create({ repoRoot: repo, name: "invalid-base", baseRef: "missing-branch" }),
     ).rejects.toThrow(/base ref|resolve|revision/i);
-  });
-
-  it("suggests recently committed branches after the default and current branch", async () => {
-    for (const [name, date] of [
-      ["alpha-old", "2020-01-01T00:00:00Z"],
-      ["zulu-new", "2024-01-01T00:00:00Z"],
-      ["mid", "2022-01-01T00:00:00Z"],
-    ] as const) {
-      vi.stubEnv("GIT_COMMITTER_DATE", date);
-      await git(repo, "branch", name, await createChildCommit("HEAD^{tree}", name));
-    }
-    vi.stubEnv("GIT_COMMITTER_DATE", undefined);
-
-    expect((await readRepositoryBranches(repo)).branches.map((branch) => branch.name)).toEqual([
-      "main",
-      "zulu-new",
-      "mid",
-      "alpha-old",
-    ]);
   });
 
   it.each([

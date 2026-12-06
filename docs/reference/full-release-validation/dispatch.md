@@ -241,6 +241,15 @@ Both selections are frozen in P admission and the execution plan. Resume keeps
 them unchanged even when npm advances. The new parent must pass its own gates;
 selecting a failed historical parent never adopts its aggregate verdict.
 
+Ordinary `reuse_evidence=true` is not an explicit selection of a publication
+artifact source. For a candidate publish request with `rerun_group=all`, the
+helper warns in the preview and at dispatch if no
+`publication_artifact_source_json` was selected. The request can
+still qualify normally, but it will not be eligible for the
+[pinned recovery procedure](/reference/full-release-validation/continuation#pinned-aggregate-recovery).
+If that procedure is needed, select and verify the exact publication source
+before admission; it cannot be added to an existing run.
+
 The helper obtains P admission through `openclaw-release-prepare.yml`, then
 creates immutable `release-ci/*` at Q. Never create it or assemble admission
 manually. `--dry-run` previews the tuple, not hosted admission or success.
@@ -417,4 +426,8 @@ It does not relabel the publication bytes or inherit a prior aggregate verdict.
 Child-workload reuse is a separate decision: authenticate the producer tooling
 lineage, exact candidate and effective inputs, and live attempts, and apply the
 current admitted waiver policy. Set `reuse_evidence=false` to require fresh
-execution instead of selecting a historical publication source.
+execution instead of selecting a historical publication source. When reuse is
+enabled and the waiver policy has any grant for a child role, a reuse miss or
+lookup error fails that child instead of dispatching fresh work: the waiver
+exists to carry prior evidence forward, not to rerun it. To recover a
+failed FRV without rebuilding artifacts or rerunning any validation, use [receipt recovery with a later waiver ledger](/reference/full-release-validation/evidence#recover-with-a-later-waiver-ledger).

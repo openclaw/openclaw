@@ -93,6 +93,7 @@ function context(overrides: Partial<ProviderAuthContext> = {}): ProviderAuthCont
     signal: callbackOwner.signal,
     prompter: {
       note: vi.fn(async () => undefined),
+      text: vi.fn(() => new Promise<string>(() => {})),
       select: vi.fn(async ({ initialValue }: { initialValue: string }) => initialValue),
     },
     existingProfiles: [
@@ -189,6 +190,41 @@ afterEach(async () => {
 });
 
 describe("ChatGPT token-sharing authorization", () => {
+  it("completes local sign-in with a pasted redirect and no loopback request", async () => {
+    const ctx = context({
+      openUrl: async (url) => {
+        authorization = new URL(url);
+      },
+    });
+    ctx.prompter.text = vi.fn(async () => {
+      const callback = new URL(authorization.searchParams.get("redirect_uri")!);
+      callback.searchParams.set("state", authorization.searchParams.get("state")!);
+      callback.searchParams.set("code", "pasted-code");
+      return callback.href;
+    });
+    const result = await loginTokenSharing(ctx);
+    expect(result.profiles).toHaveLength(1);
+    expect(result.profiles[0]?.credential).toMatchObject({
+      access: "opaque-test-access",
+      authFlow: TOKEN_SHARING_AUTH_FLOW,
+    });
+    expect(ctx.prompter.text).toHaveBeenCalledOnce();
+    expect(callbackResponse).toBeUndefined();
+    expect(exchangeForm().get("code")).toBe("pasted-code");
+  });
+
+  it("aborts the open paste prompt when the local listener completes", async () => {
+    const ctx = context();
+    let promptSignal: AbortSignal | undefined;
+    ctx.prompter.text = vi.fn(({ signal }) => {
+      promptSignal = signal;
+      return new Promise<string>(() => {});
+    });
+    await expectConnected(await loginTokenSharing(ctx));
+    expect(ctx.prompter.text).toHaveBeenCalledOnce();
+    expect(promptSignal?.aborted).toBe(true);
+  });
+
   it.each([
     { name: "delayed response", exp: 1_800_003_600, ttl: 3600, expected: 1_800_003_600_000 },
     { name: "shorter relative lifetime", exp: 1_800_003_600, ttl: 60, expected: 1_800_000_720_000 },

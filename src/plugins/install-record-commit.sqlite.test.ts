@@ -13,7 +13,7 @@ import { withEnvAsync } from "../test-utils/env.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { resolvePluginArtifactDeclaredSurface } from "./capability-artifact.js";
 import { resolvePluginCapabilityConsent } from "./capability-consent.js";
-import { computeDeclaredSurfaceHash } from "./capability-summary.js";
+import { computeDeclaredSurfaceHash } from "./declared-surface-hash.js";
 import { enablePluginWithCapabilityConsent } from "./enable.js";
 import { commitConfigWithPendingPluginInstalls } from "./install-record-commit.js";
 import { writePersistedInstalledPluginIndexInstallRecordsWithLease } from "./installed-plugin-index-records.js";
@@ -277,7 +277,8 @@ it.each([false, true])(
       expect([result.path, result.movedInstallRecords]).toEqual([state.configPath, pending]);
       expect(result.nextConfig).toEqual(resolvedSource);
       expect(result.persistedSourceConfig).toEqual(resolvedSource);
-      expect(result.nextConfig.meta?.lastTouchedVersion).toEqual(expect.any(String));
+      // Saving without a primary model leaves an existing unstamped config unstamped.
+      expect(result.nextConfig.meta?.lastTouchedVersion).toBeUndefined();
       expect(result.nextConfig.plugins?.installs).toBeUndefined();
     });
   },

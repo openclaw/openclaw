@@ -4,12 +4,13 @@ import { resolveGatewayStartupTiming } from "../../commands/gateway-startup-timi
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveGatewayServiceProbeHosts } from "../../daemon/gateway-service-probe-hosts.js";
 import type { GatewayService } from "../../daemon/service.js";
+import { createGatewayCredentialPlan } from "../../gateway/credential-planner.js";
 import { createConfiguredGatewayLocalProbe } from "../../gateway/local-http-probe.js";
 import { classifyPortListener } from "../../infra/ports-format.js";
 import { STARTUP_MIGRATION_LEASE_TTL_MS } from "../../infra/startup-migration-checkpoint.js";
 import { ignoreNonCleanupCommandError } from "../../process/exec-result.js";
 import { resolveCommandProcessSignal } from "../../process/exec-spawn.js";
-import { isPidAlive } from "../../shared/pid-alive.js";
+import { isPidAlive, isPidDefinitelyDead } from "../../shared/pid-alive.js";
 import { sleep } from "../../utils.js";
 import {
   GatewayRestartDeadlineError,
@@ -89,12 +90,15 @@ type GatewayRestartWaitOptions = {
   expectedVersion?: string | null;
   expectedBuildId?: string | null;
   requireRunningService?: boolean;
+  requireHealthRpc?: boolean;
   requireChannelHealth?: boolean;
   requireOwnedListener?: boolean;
   allowUnattributedDiagnosticProbe?: boolean;
   /** Diagnostics can report absence immediately; start/restart callers wait for installation. */
   waitForMissingService?: boolean;
   supervisorKeepsAlive?: boolean;
+  /** A start may repair this missing installation once its original Gateway exits. */
+  watchReplacedPid?: number;
   probeHosts?: readonly string[];
   probeContext?: GatewayRestartProbeContext;
   onProgress?: (phase: string) => void;
@@ -176,6 +180,7 @@ export async function waitForGatewayHealthyRestart(
     Math.ceil(stoppedFreeGraceMs / delayMs),
     Math.floor(attempts / 2),
   );
+  let installationReplaced: boolean | undefined;
   let observedRunning = false;
   let observedListener = false;
   let startupPhasePid: number | undefined;
@@ -197,6 +202,9 @@ export async function waitForGatewayHealthyRestart(
     }
     if (snapshot.operatorScopeWarning) {
       return "connected-no-operator-scope";
+    }
+    if (snapshot.authenticationError) {
+      return "auth-rejected";
     }
     // The service manager still owns a running startup; a closed port is not an exit.
     if (snapshot.portUsage.status === "free") {
@@ -224,17 +232,34 @@ export async function waitForGatewayHealthyRestart(
       await read("setup", async () => undefined);
       return withWaitContext(snapshot, "timeout", 0);
     }
-    const probeContext =
-      params.probeContext ??
-      (await read("probe-context", () =>
+    let probeContext = params.probeContext;
+    let awaitingProbeCredential = false;
+    const loadProbeContext = async () => {
+      if (probeContext) {
+        return probeContext;
+      }
+      const context = await read("probe-context", () =>
         resolveGatewayRestartProbeContext(params.env, undefined, signal, params.config).catch(
-          () => ({
-            auth: undefined,
-            config: {},
-          }),
+          () => ({ auth: undefined, config: params.config ?? {} }),
         ),
-      ));
-    const configuredProbe = createConfiguredGatewayLocalProbe(probeContext.config);
+      );
+      if (context.auth?.token || context.auth?.password) {
+        probeContext = context;
+      } else {
+        const plan = createGatewayCredentialPlan({ config: context.config, env: params.env });
+        awaitingProbeCredential =
+          context.auth === undefined ||
+          Boolean(
+            (plan.localTokenCanWin && plan.localToken.refPath) ||
+            (plan.localPasswordCanWin && plan.localPassword.refPath),
+          );
+      }
+      return context;
+    };
+    // Managed lifecycle already captured config. Use it for HTTP startup checks
+    // without reading (and caching a miss from) the secret store during migration.
+    const probeConfig = probeContext?.config ?? params.config ?? (await loadProbeContext()).config;
+    const configuredProbe = createConfiguredGatewayLocalProbe(probeConfig);
     const probeHosts =
       params.probeHosts ??
       (await read("probe-hosts", async () => {
@@ -245,6 +270,7 @@ export async function waitForGatewayHealthyRestart(
       }));
 
     for (let attempt = 0; ; attempt += 1) {
+      awaitingProbeCredential = false;
       snapshot = await inspectGatewayRestart({
         assertCurrent: params.assertCurrent,
         service,
@@ -255,7 +281,7 @@ export async function waitForGatewayHealthyRestart(
         requireChannelHealth: params.requireChannelHealth,
         requireOwnedListener: params.requireOwnedListener,
         allowUnattributedDiagnosticProbe: params.allowUnattributedDiagnosticProbe,
-        probeContext,
+        loadProbeContext,
         configuredProbe,
         probeHosts,
         timeoutMs: inspectionTimeoutMs(),
@@ -280,6 +306,7 @@ export async function waitForGatewayHealthyRestart(
       // report running without exposing a PID, so Windows retains status-only proof.
       const healthy =
         snapshot.healthy &&
+        (!params.requireHealthRpc || snapshot.healthRpcVerified === true) &&
         (!params.requireRunningService ||
           (snapshot.runtime.status === "running" &&
             (process.platform === "win32" || typeof snapshot.runtime.pid === "number")));
@@ -311,6 +338,39 @@ export async function waitForGatewayHealthyRestart(
       if (healthy) {
         return withWaitContext(snapshot, "healthy", elapsedMs);
       }
+      const pid = params.watchReplacedPid;
+      if (pid) {
+        if (
+          snapshot.staleConnection === "installation-replaced" &&
+          snapshot.runtime.pid === pid &&
+          allListenersOwnedByRuntimePid(snapshot.portUsage.listeners, pid)
+        ) {
+          installationReplaced = true;
+        }
+        if (
+          snapshot.runtime.status === "stopped" &&
+          snapshot.portUsage.status === "free" &&
+          isPidDefinitelyDead(pid)
+        ) {
+          // If it exited before the first observation, its own shutdown record can identify it.
+          installationReplaced ??= await read("last-shutdown", async () => {
+            const { didGatewayExitForReplacedInstallation } =
+              await import("../../infra/gateway-boot-lifecycle.js");
+            return (
+              (await didGatewayExitForReplacedInstallation(pid, params.env).catch(
+                ignoreNonCleanupCommandError,
+              )) === true
+            );
+          });
+          if (installationReplaced) {
+            return withWaitContext(
+              { ...snapshot, staleConnection: "installation-replaced" },
+              "stopped-free",
+              elapsedMs,
+            );
+          }
+        }
+      }
       snapshot.healthy = false;
       if (params.requireChannelHealth !== false && snapshot.channelProbeErrors?.length) {
         return withWaitContext(snapshot, "channel-errors", elapsedMs);
@@ -321,7 +381,8 @@ export async function waitForGatewayHealthyRestart(
       if (snapshot.buildIdMismatch) {
         return withWaitContext(snapshot, "build-id-mismatch", elapsedMs);
       }
-      if (snapshot.authenticationError) {
+      // A probe without its configured credential cannot prove that the Gateway rejects it.
+      if (snapshot.authenticationError && !awaitingProbeCredential) {
         return withWaitContext(snapshot, "auth-rejected", elapsedMs);
       }
       if (snapshot.operatorScopeWarning) {

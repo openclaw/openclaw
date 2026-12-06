@@ -14,6 +14,7 @@ import { createClientHarness } from "./app-server/test-support.js";
 import { CODEX_APP_SERVER_VERSION } from "./app-server/version.js";
 import { createCodexSessionCatalogControl } from "./session-catalog-control.js";
 import { createCodexCatalogHomeResolver } from "./session-catalog-homes.js";
+import { memoryCatalogState } from "./session-catalog-index.test-support.js";
 import {
   createCodexSessionCatalogListOperation,
   runCatalogListInline,
@@ -209,6 +210,77 @@ describe("Codex catalog home discovery", () => {
       stat.mockRestore();
     }
   });
+});
+
+it("preserves a discovered home across a roster add but never serves a replaced connection", async () => {
+  const root = tempDirs.make("codex-catalog-roster-");
+  const main = { agentDir: path.join(root, "main") };
+  const other = { agentDir: path.join(root, "other") };
+  let config = ownerConfig({ main });
+  let threadId = "first-thread";
+  const peer = await createWebSocketPeer((request, reply) => {
+    if (request.method === "initialize") {
+      reply({ userAgent: `codex/${CODEX_APP_SERVER_VERSION}` });
+    } else if (request.method === "thread/list") {
+      reply({ data: [{ ...threadStartResult(threadId).thread, source: "cli" }], nextCursor: null });
+    }
+  });
+  let credential = "fixture-one";
+  const states = new Map<string, ReturnType<typeof memoryCatalogState>>();
+  const factory = createCodexSessionCatalogControl({
+    ...catalogOptions(() => config, root),
+    getPluginConfig: () => ({
+      appServer: { transport: "websocket", url: peer.url, authToken: credential },
+    }),
+    openResidentState: (key) => {
+      const stored = states.get(key) ?? memoryCatalogState();
+      states.set(key, stored);
+      return stored.state;
+    },
+  });
+  const discover = async () =>
+    factory.forRequest("main", (await factory.homesForAgent("main"))[0]!);
+  const list = async () => {
+    const homes = await factory.homesForAgent("main");
+    return runCatalogListInline(
+      createCodexSessionCatalogListOperation({
+        agentId: "main",
+        config,
+        bindingStore: createCodexTestBindingStore(),
+        runtime: createPluginRuntimeMock(),
+        control: factory,
+        localHomes: [...homes],
+        query: { hostIds: [homes[0]!.hostId] },
+        sessionEntries: { entriesForAgent: () => [], entriesForCatalog: () => [] },
+      }),
+    );
+  };
+  const listCalls = () => peer.methods.filter((method) => method === "thread/list").length;
+  try {
+    const original = await discover();
+    await original.initialize();
+    expect(listCalls()).toBe(1);
+    config = ownerConfig({ main, other });
+    await expect(original.listPage({})).rejects.toThrow("configuration changed");
+    const retained = await discover();
+    expect(await list()).toMatchObject([{ connected: true, sessions: [{ threadId }] }]);
+    await retained.initialize();
+    expect.soft(listCalls(), "native listings after unrelated roster add").toBe(1);
+
+    credential = "fixture-two";
+    threadId = "replacement-thread";
+    config = structuredClone(config);
+    const replacement = await discover();
+    await expect(retained.listPage({})).rejects.toThrow("configuration changed");
+    expect(await list()).toMatchObject([{ connected: true, sessions: [{ threadId }] }]);
+    config = ownerConfig({ other });
+    expect(await factory.homesForAgent("main")).toEqual([]);
+    await expect(replacement.listPage({})).rejects.toThrow("configuration changed");
+  } finally {
+    await factory.stop();
+    await clearSharedCodexAppServerClientAndWait();
+    await peer.close();
+  }
 });
 
 it("hydrates recorded originators through the protocol and serves excluded rows from memory", async () => {

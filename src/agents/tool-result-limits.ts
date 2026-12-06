@@ -77,21 +77,30 @@ export function toolResultFitsBudget(text: string, budget?: ToolResultBudget): b
   );
 }
 
-// The catalog's value APIs retain the complete result before transcript projection.
-const fullToolResultDelivery = resolveGlobalSingleton(
-  Symbol.for("openclaw.fullToolResultDelivery"),
-  () => new AsyncContext<boolean>(Symbol("fullToolResultDelivery")),
+// Code Mode value calls consume the whole value, so a model budget does not apply to them.
+type ToolResultDelivery = "direct" | "value";
+
+const toolResultDelivery = resolveGlobalSingleton(
+  Symbol.for("openclaw.toolResultDelivery"),
+  () => new AsyncContext<ToolResultDelivery>(Symbol("toolResultDelivery")),
 );
 
 export function runWithToolResultDelivery<T>(
-  fullValue: boolean,
+  delivery: ToolResultDelivery,
   action: () => Promise<T>,
 ): Promise<T> {
-  return fullToolResultDelivery.run(fullValue, action);
+  return toolResultDelivery.run(delivery, action);
+}
+
+export function isToolResultValueDelivery(): boolean {
+  return toolResultDelivery.getStore() === "value";
 }
 
 export function assertCompleteToolResult(text: string, budget?: ToolResultBudget): void {
-  if (!fullToolResultDelivery.getStore() && (!budget || !toolResultFitsBudget(text, budget))) {
+  if (
+    toolResultDelivery.getStore() !== "value" &&
+    (!budget || !toolResultFitsBudget(text, budget))
+  ) {
     throw new Error(
       "The complete tool result cannot fit this caller's direct output budget. Invoke the tool through Code Mode to consume its full value, or split the review into smaller changes.",
     );

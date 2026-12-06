@@ -5,9 +5,22 @@ import Foundation
 // of truth and replace cached rows wholesale.
 
 extension OpenClawChatViewModel {
+    /// True once the open chat has applied a live history response, cached rows or not. Hosts use
+    /// it to tell a chat that is still connecting or loading from one that has loaded.
+    public var hasLoadedLiveHistory: Bool {
+        self.hasAppliedLiveHistory
+    }
+
     /// The presenter must prove the same Gateway/account before calling. The old transport must
     /// already be detached. Only display rows cross the handoff; fresh history owns all live state.
     public func inheritTranscriptPresentation(from previous: OpenClawChatViewModel) {
+        if previous.isTransportDetached, !self.isTransportDetached,
+           let draft = previous.newChatDraft, draft.key == self.sessionKey
+        {
+            // The presenter has already verified the same account and Gateway.
+            // Replacing its agent transport must not turn an unsent draft into a chat.
+            self.newChatDraft = draft
+        }
         guard previous.isTransportDetached, !self.isTransportDetached,
               self.messages.isEmpty, !self.hasAppliedLiveHistory,
               previous.canRetainTranscriptPresentation(
@@ -34,6 +47,7 @@ extension OpenClawChatViewModel {
     var retainedTranscriptPresentation: [OpenClawChatMessage] {
         // Queued rows need their durable outbox status, which the new owner restores itself.
         self.transcriptMessages.filter { self.outboxCommandIDsByMessageID[$0.id] == nil }
+            .map(\.retiringPrivateCommandDisplay)
     }
 
     func canRetainTranscriptPresentation(
@@ -197,7 +211,7 @@ extension OpenClawChatViewModel {
                 await transcriptCache.storeCanonicalTranscript(
                     sessionKey: session.key,
                     agentID: Self.transcriptCacheAgentID(sessionKey: session.key, agentID: session.deliveryAgentID),
-                    messages: messages,
+                    messages: messages.map(\.retiringPrivateCommandDisplay),
                     canonicalMessageIdempotencyKeys: canonicalMessageIdempotencyKeys)
             }
             if let outbox,
@@ -232,8 +246,13 @@ extension OpenClawChatViewModel {
         guard let transcriptCache else { return }
         if sessions.isEmpty, !hasAppliedLiveSessions {
             let rosterRead = self.sidebarData?.beginRead()
+            let loadCachedSessions = self.loadCachedSessions
             Task { [weak self] in
-                let cached = await transcriptCache.loadSessions(agentID: session.deliveryAgentID)
+                let cached: [OpenClawChatSessionEntry] = if let loadCachedSessions {
+                    await loadCachedSessions(session.deliveryAgentID)
+                } else {
+                    await transcriptCache.loadSessions(agentID: session.deliveryAgentID)
+                }
                 guard let self, !cached.isEmpty else { return }
                 // A live sessions response (even an empty one) is authoritative;
                 // a slow cache read must never repaint over it.

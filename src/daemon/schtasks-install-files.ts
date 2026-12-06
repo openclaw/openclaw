@@ -39,6 +39,7 @@ import {
 
 type TaskFile = { path: string; contents: Buffer };
 export type ScheduledTaskFileRecovery = {
+  publishStartupEntry: (entry: TaskFile) => Promise<void>;
   assertPublished: () => Promise<void>;
   restore: () => Promise<boolean>;
 };
@@ -236,6 +237,21 @@ export async function backupScheduledTaskDefinition(env: GatewayServiceEnv, scri
   };
 }
 
+async function captureTaskFile(file: TaskFile): Promise<TaskFileSnapshot> {
+  const before = await readServiceFileState(file.path);
+  const previous = before ? await fs.readFile(file.path) : null;
+  if (previous && sha256Hex(previous) !== before?.sha256) {
+    throw new Error(`Task launcher changed during backup: ${file.path}`);
+  }
+  return {
+    ...file,
+    original: before && previous ? { contents: previous, state: before } : null,
+    after: before,
+    prepared: null,
+    changed: false,
+  };
+}
+
 /** Capture every launcher before replacing any part of the runnable definition. */
 export async function publishScheduledTaskFiles(
   files: TaskFile[],
@@ -257,23 +273,7 @@ export async function publishScheduledTaskFiles(
     return undefined;
   }
   const snapshots = await withGatewayServiceInstallationRecovery(
-    () =>
-      Promise.all(
-        files.map(async (file): Promise<TaskFileSnapshot> => {
-          const before = await readServiceFileState(file.path);
-          const previous = before ? await fs.readFile(file.path) : null;
-          if (previous && sha256Hex(previous) !== before?.sha256) {
-            throw new Error(`Task launcher changed during backup: ${file.path}`);
-          }
-          return {
-            ...file,
-            original: before && previous ? { contents: previous, state: before } : null,
-            after: before,
-            prepared: null,
-            changed: false,
-          };
-        }),
-      ),
+    () => Promise.all(files.map(captureTaskFile)),
     async () => false,
   );
   const assertPublished = async () => {
@@ -331,8 +331,18 @@ export async function publishScheduledTaskFiles(
     await assertPublished();
     return changed.length > 0;
   };
+  const recovery: ScheduledTaskFileRecovery = {
+    assertPublished,
+    restore,
+    publishStartupEntry: async (entry) => {
+      // The fallback is selected after registration fails. Keep its backup out of the Startup folder.
+      const file = await captureTaskFile(entry);
+      snapshots.push(file);
+      await publish(file, file.contents, 0o600);
+    },
+  };
   return withGatewayServiceInstallationRecovery(async () => {
-    await beforePublish?.({ restore, assertPublished });
+    await beforePublish?.(recovery);
     await assertPublished();
     for (const directory of new Set(files.map((file) => path.dirname(file.path)))) {
       assertGatewayServiceUpdateCurrent();
@@ -346,6 +356,6 @@ export async function publishScheduledTaskFiles(
     for (const file of snapshots) {
       await publish(file, file.contents, 0o600);
     }
-    return { restore, assertPublished };
+    return recovery;
   }, restore);
 }

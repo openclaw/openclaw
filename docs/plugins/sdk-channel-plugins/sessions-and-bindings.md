@@ -82,6 +82,13 @@ deprecated compatibility while plugins migrate to async preparation. The
 unreleased synchronous `prepareConversationRouteOwners` hook has been removed; see
 [binding migration](/plugins/sdk-migration/how-to-migrate#await-plugin-state-and-conversation-bindings).
 
+For scheduled Telegram posts, `messaging.captureBoundConversationPermissions`
+records the binding owner's decisions at run admission. At send time,
+`messaging.prepareOutboundConversationPermissionKeys` pins the native
+destination and returns its lookup keys from most specific to least specific.
+The first recorded decision applies. A missing grant leaves that destination
+unavailable on the other agent’s bot.
+
 ## Account-scoped conversation binding support
 
 Set `conversationBindings.supportsCurrentConversationBinding` when the channel

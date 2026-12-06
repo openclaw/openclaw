@@ -70,8 +70,11 @@ a new one.
 ## Undo
 
 When a background run changes a skill, the Control UI chat shows a compact
-**Learned** row; each skill name opens that skill in the Workshop. Channel
-messages are off by default. Set `plugins.entries.skill-workshop.config.autonomous.channelNotices:
+**Learned** row; each skill name opens that skill in the Workshop. If a linked
+skill or draft is no longer available, the Workshop says so rather than opening
+another draft. Select **Back to workshop** to browse what is available.
+
+Channel messages are off by default. Set `plugins.entries.skill-workshop.config.autonomous.channelNotices:
 true` to post the notice to the conversation that triggered the review
 instead; that session's Control UI chat then shows it as plain text:
 
@@ -341,7 +344,9 @@ and why) lives in the state database and keeps the newest 500 entries per agent.
   The Workshop's **History** view lists the latest change per skill. Select a
   change to open the skill's own **History** tab, where you can compare versions,
   restore an earlier version, or undo a change. **Archive** and **Restore**
-  switch a skill between the Active and Archived lists. The **Drafts** list
+  move the skill to the other list immediately. The row says **Archiving…** or
+  **Restoring…** until the Gateway confirms. If the request is refused, the skill
+  returns to its original list and the Workshop shows the error. The **Drafts** list
   appears in `propose` mode or while drafts wait; see [Drafts](#drafts). The page
   header holds the learning mode switch and
   **Learn from history**. If the learning configuration cannot be loaded, the

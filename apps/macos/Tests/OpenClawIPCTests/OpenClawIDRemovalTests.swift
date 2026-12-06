@@ -227,6 +227,10 @@ private struct MissingRemovalTrust: OpenClawIDNodeTrustStore {
         Issue.record("Unexpected observation")
     }
 
+    func prepareEnrollment(_: OpenClawIDEnrollmentTrustRequest) {
+        Issue.record("Unexpected enrollment")
+    }
+
     func commit(_: OpenClawIDNodeTrustTarget) {
         Issue.record("Unexpected commit")
     }

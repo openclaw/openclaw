@@ -12,22 +12,25 @@ import {
 } from "openclaw/plugin-sdk/codex-mcp-projection";
 import { isIncognitoSessionKey } from "openclaw/plugin-sdk/session-key-runtime";
 import { formatStageTimings } from "openclaw/plugin-sdk/time-runtime";
+import { isCodexAppServerStartupError } from "./attempt-timeouts.js";
+import { codexPreparedInferenceAuthKind } from "./auth-types.js";
+import { isCodexAppServerBrokenPipeError } from "./client-diagnostics.js";
 import type { CodexComputerContextEpoch } from "./computer-context.js";
 import { resolveCodexPluginsPolicy, shouldAutoApproveCodexAppServerApprovals } from "./config.js";
 import {
   buildDynamicTools,
   resolveCodexMessageToolProvider,
+  resolveCodexAppServerExecutionCwd,
+  shouldRequireCodexSandboxExecServerEnvironment,
   shouldWarnCodexDynamicToolBuildStageSummary,
 } from "./dynamic-tool-build.js";
 import { resolveGatewayOnlySkillDirs } from "./dynamic-tool-content.js";
-import {
-  filterCodexDynamicTools,
-  resolveCodexDynamicToolsLoadingForRuntime,
-} from "./dynamic-tool-profile.js";
+import { resolveCodexDynamicToolsLoadingForRuntime } from "./dynamic-tool-profile.js";
 import {
   createCodexDynamicToolBridge,
   projectCodexExecutableDynamicTools,
 } from "./dynamic-tools.js";
+import { filterCodexDynamicTools } from "./filter-dynamic-tools.js";
 import { buildCodexHookRequester } from "./hook-requester.js";
 import type { NativePendingChild } from "./native-subagent-monitor-types.js";
 import {
@@ -36,7 +39,11 @@ import {
 } from "./native-tool-catalog.js";
 import { CodexCompactionPlanState } from "./plan-compaction-state.js";
 import { requestPluginApprovalOutcome } from "./plugin-approval-roundtrip.js";
+import { flattenCodexDynamicToolFunctions } from "./protocol.js";
+import { usesCodexDirectToolEndpoint } from "./provider-capabilities.js";
+import type { CodexAppServerScopedRequest } from "./request.js";
 import { isCodexResponsesOAuth } from "./responses-oauth.js";
+import { CodexAppServerScopedRequestRejectedError } from "./rpc-error.js";
 import { emitCodexAppServerEvent, runCodexCleanupStep } from "./run-attempt-lifecycle.js";
 import type { CodexAttemptRuntime } from "./run-attempt-runtime.js";
 import { resolveCodexDynamicToolDirectNames } from "./run-attempt-tools.js";
@@ -46,6 +53,8 @@ import {
   resolveScheduledCodexAppCreatorCaptureDecision,
 } from "./scheduled-app-authority.js";
 import { releaseCodexProbeClient } from "./shared-client.js";
+import { resolveCodexAppServerThreadModelSelection } from "./thread-model-selection.js";
+import { isCodexWebSocketOpenFailure } from "./transport-websocket.js";
 
 export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
   const {
@@ -61,6 +70,7 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
     authenticatedScheduledMode,
     configuredMcpSurface,
     canResolveScheduledConfiguredMcpCreatorAuthority,
+    clientOptions,
   } = runtime;
   const {
     params,
@@ -96,6 +106,7 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
     );
   }
   const toolState: {
+    getToolResultMaxBytes?: () => number | Promise<number>;
     yieldDetected: boolean;
     yieldMessage?: string;
     yieldAcknowledgment?: string;
@@ -206,6 +217,7 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
     // Both catalogs describe one attempt; a later attempt discovers fresh connections.
     nodeExecAvailability: {},
     params: dynamicToolParams,
+    getToolResultMaxBytes: () => toolState.getToolResultMaxBytes?.() ?? 0,
     resolvedWorkspace,
     effectiveWorkspace,
     effectiveCwd,
@@ -425,7 +437,6 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
       cfg: params.config,
       manifestRegistry: bundleManifestRegistry,
       metadata: params.preparedModelRuntime?.metadataSnapshot,
-      isTurnTainted: params.isTurnTainted,
       toolsAllow: params.toolsAllow,
       toolOverrides: codexMcpToolOverrides,
       autoApproveCodexAppServerApprovals: shouldAutoApproveCodexAppServerApprovals(
@@ -532,6 +543,77 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
         ? { turnSourceThreadId: params.currentThreadTs }
         : {}),
     };
+    const endpoints = pluginConfig.appServer?.directToolEndpoints;
+    let directToolEndpoint = false;
+    if (
+      endpoints?.length &&
+      nativeToolSurfaceEnabled &&
+      !connection.appServer.codeModeOnly &&
+      !connection.usesSupervisionConnection &&
+      !isCodexResponsesOAuth(connection.startupPreparedAuth) &&
+      !flattenCodexDynamicToolFunctions(nativeSpecs).some((tool) => tool.deferLoading)
+    ) {
+      const { modelProvider } = await resolveCodexAppServerThreadModelSelection({
+        ...runtimeParams,
+        model: effectiveRuntimeModelId,
+        homeScope: connection.appServer.start.homeScope,
+        binding: mutable.startupBinding,
+      });
+      const client = await connection
+        .attemptClientFactory({
+          ...clientOptions,
+          assertCurrent: connection.assertCurrent,
+          agentId: sessionAgentId,
+        })
+        .catch((error: unknown) => {
+          runAbortController.signal.throwIfAborted();
+          // Only transport unavailability is optional; admission, auth and other failures propagate.
+          if (
+            !(error instanceof CodexAppServerScopedRequestRejectedError) &&
+            (isCodexAppServerStartupError(error, "timed_out") ||
+              isCodexWebSocketOpenFailure(error) ||
+              isCodexAppServerBrokenPipeError(error))
+          ) {
+            return undefined;
+          }
+          throw error;
+        });
+      if (client) {
+        try {
+          const inSandboxEnvironment = shouldRequireCodexSandboxExecServerEnvironment({
+            sandbox,
+            nativeToolSurfaceEnabled,
+            sandboxExecServerEnabled: runtime.sandboxExecServerEnabled,
+            pluginConfig,
+          });
+          const cwd = resolveCodexAppServerExecutionCwd({
+            effectiveCwd,
+            localWorkspaceRoot: effectiveWorkspace,
+            remoteWorkspaceRoot: connection.appServer.remoteWorkspaceRoot,
+            nativeToolSurfaceEnabled,
+            environment:
+              inSandboxEnvironment && sandbox ? { cwd: sandbox.containerWorkdir } : undefined,
+          });
+          directToolEndpoint = await usesCodexDirectToolEndpoint({
+            endpoints,
+            modelProvider,
+            preparedAuthKind: codexPreparedInferenceAuthKind(connection.startupPreparedAuth),
+            cwd,
+            request: <T>({ method, requestParams }: Parameters<CodexAppServerScopedRequest>[0]) =>
+              client.request<T>(method, requestParams, {
+                timeoutMs: Math.min(connection.appServer.requestTimeoutMs, 2500),
+                signal: runAbortController.signal,
+              }),
+          });
+        } finally {
+          await releaseCodexProbeClient(
+            client,
+            connection.attemptClientFactory,
+            connection.callerOwnedAttemptClient,
+          );
+        }
+      }
+    }
     const toolBridge = createCodexDynamicToolBridge({
       assertCurrentAsync: runtime.nativeExecutionPolicy.assertCurrent,
       tools: toolsWithScopedMcp,
@@ -542,12 +624,13 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
       signal: runAbortController.signal,
       computerContextEpoch,
       functionToolsOnly: isCodexResponsesOAuth(connection.startupPreparedAuth),
-      loading: isCodexResponsesOAuth(connection.startupPreparedAuth)
-        ? "direct"
-        : resolveCodexDynamicToolsLoadingForRuntime(pluginConfig, effectiveRuntimeModelId, {
-            connectionClass: connection.appServer.connectionClass,
-            nativeToolSurfaceEnabled,
-          }),
+      loading:
+        directToolEndpoint || isCodexResponsesOAuth(connection.startupPreparedAuth)
+          ? "direct"
+          : resolveCodexDynamicToolsLoadingForRuntime(pluginConfig, effectiveRuntimeModelId, {
+              connectionClass: connection.appServer.connectionClass,
+              nativeToolSurfaceEnabled,
+            }),
       directToolNames: resolveCodexDynamicToolDirectNames(
         params,
         registeredWithScopedMcp,
@@ -671,6 +754,7 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
       computerContextEpoch,
       toolBridge,
       toolState,
+      directToolEndpoint,
       toolOutcomeOrdinals,
       suppressedDynamicToolOutcomeOrdinals,
       allocateCodexToolOutcomeOrdinal,

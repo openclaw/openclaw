@@ -24,6 +24,7 @@ import {
 } from "../memory-workspace-lock.js";
 import type { IndexedMemoryChunk } from "./manager-chunk-writer.js";
 import { prepareMemoryIndexInWorker } from "./manager-cpu-worker-runtime.js";
+import { trackEmbeddingBatch } from "./manager-embedding-batch-progress.js";
 import {
   MemoryManagerEmbeddingCacheOps,
   type MemoryEmbeddingCacheCandidate,
@@ -268,11 +269,7 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
         maxInputsPerRequest: provider.maxInputsPerRequest,
         run: async (batchItems) => {
           const timeoutMs = this.resolveEmbeddingTimeout("batch", provider, generation?.runtime);
-          log.debug(`memory embeddings: ${label} start`, {
-            provider: provider.id,
-            items: batchItems.length,
-            timeoutMs,
-          });
+          const stop = trackEmbeddingBatch({ provider, label, items: batchItems, timeoutMs });
           const result = await runEmbeddingOperationWithTimeout({
             timeoutMs,
             signal,
@@ -284,7 +281,7 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
                 this.settings.inputFormat,
                 { signal: operationSignal },
               ),
-          });
+          }).finally(stop);
           if (!structured) {
             log.debug("memory embeddings: batch completed", {
               provider: provider.id,
@@ -877,4 +874,3 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
     await this.writeChunkGroup([{ prepared, embeddings, vectorReady }], generation);
   }
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
