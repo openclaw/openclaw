@@ -1,5 +1,13 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { afterEach, describe, expect, it, vi } from "vitest";
+
+// mock-isolation: this suite exercises process lifecycle/output; requester admission is covered
+// by cron-stream-source-authority.test.ts and the full Gateway restart proof.
+vi.mock("./cron-stream-source-authority.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./cron-stream-source-authority.js")>()),
+  prepareCronStreamSourceAuthority: async () => ({ isCurrent: () => true, release: () => {} }),
+}));
+
 import { createDeferred } from "../../test/helpers/promise.js";
 import { CRON_AGENT_SELECTION_REQUIRED_MESSAGE } from "../cron/agent-id.js";
 import type { CronJob } from "../cron/types.js";
@@ -524,6 +532,32 @@ describe("cron stream watchers", () => {
       expect(fake.spawn).toHaveBeenCalledTimes(2);
       expect(watchers.activeJobIds()).toEqual(expect.arrayContaining(["stream-a", "stream-b"]));
       await watchers.stopAll("shutdown");
+    });
+
+    it("retains one start when reconciliation repeats during admission", async () => {
+      const { promise: launching, resolve: releaseStarting } = createDeferred();
+      const { promise: starting, resolve: markStarting } = createDeferred();
+      const { fake, watchers } = createCronStreamWatcherFixture();
+      const spawn = fake.spawn.getMockImplementation()!;
+      fake.spawn.mockImplementationOnce(async (input) => {
+        markStarting();
+        await launching;
+        return spawn(input);
+      });
+      const start = watchers.start(job());
+      await starting;
+      const reconcile = watchers.start(job());
+      releaseStarting();
+      try {
+        await Promise.all([start, reconcile]);
+        expect(fake.spawn).toHaveBeenCalledOnce();
+        expect(watchers.inspect("stream-job")).toMatchObject({
+          state: "running",
+          processAlive: true,
+        });
+      } finally {
+        await watchers.stopAll("shutdown");
+      }
     });
 
     it("rechecks the stop fence after a slow starting-state write and persists stopped", async () => {

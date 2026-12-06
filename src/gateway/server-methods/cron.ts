@@ -39,7 +39,6 @@ import {
   withCronManagementGrant,
 } from "../cron-creator-authority-grant.js";
 import { retainCronControlSource } from "../cron-operator-source.js";
-import type { OperatorRunRecoverySnapshot } from "../operator-run-recovery-source.codec.js";
 import { cronAcknowledgeFailureHandler } from "./cron-acknowledge-failure.js";
 import { cronAddHandler } from "./cron-add.js";
 import { cronBindHandler } from "./cron-bind.js";
@@ -273,7 +272,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         })
       | undefined;
     // The native process is authorized by whoever approves it now; the payload keeps its requester.
-    let processSource: OperatorRunRecoverySnapshot | undefined;
+    let processSource: CronStoredJob["streamOperatorSource"];
     let operatorSourceExecutionRevision: string | undefined;
     let streamExecPolicy: ReturnType<typeof resolveCronStreamExecPolicy>;
     const requiresStreamExec = cronUpdateRequiresStreamExecAuthority(patch, currentJob);
@@ -464,6 +463,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         currentJob.streamOperatorSource,
       );
       const captureSource =
+        requiresStreamExec ||
         takingOwnership ||
         (currentJob.requiresOperatorSource
           ? resolveCronScriptCopyEditRevision(currentJob, nextJob) !==
@@ -501,7 +501,7 @@ export const cronHandlers: GatewayRequestHandlers = {
           },
           cfg,
         );
-        processSource = operatorCapture.operatorSource?.snapshot;
+        processSource = operatorCapture.streamOperatorSource;
         if (takingOwnership) {
           if (
             operatorCapture.operatorSource?.kind !== "gateway" ||
@@ -567,14 +567,7 @@ export const cronHandlers: GatewayRequestHandlers = {
     };
     let job: Awaited<ReturnType<typeof context.cron.update>>;
     try {
-      if (
-        requiresStreamExec &&
-        !currentJob.streamSandbox &&
-        !streamExecPolicy?.sandboxContext &&
-        (currentJob.streamOperatorSource ||
-          currentJob.operatorSource?.source.snapshot.openclawIdPrincipal ||
-          processSource?.openclawIdPrincipal)
-      ) {
+      if (requiresStreamExec && !currentJob.streamSandbox && !streamExecPolicy?.sandboxContext) {
         if (!processSource) {
           throw new TypeError(
             "Reauthorize this stream from a current authenticated Gateway operator.",

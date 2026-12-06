@@ -54,6 +54,7 @@ import { operatorScopeSatisfied } from "../../shared/operator-scope-compat.js";
 import { readGatewayDeviceSourceAuthority } from "../device-revocation.js";
 import { operatorRefusalText } from "../operator-refusal.js";
 import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
+import { captureQueuedOperatorRecoverySource } from "../operator-run-recovery-source.js";
 import { resolveOperatorSessionCreation } from "../session-creation-provenance.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "../session-utils-store-worker.js";
 import type { CronCallerScope } from "./cron-caller-scope.js";
@@ -366,12 +367,11 @@ export async function captureCronCreatorSession(
     inheritedAuthority?.openclawIdPrincipal ||
     caller.client?.internal?.openclawIdPrincipal ||
     job.operatorSource?.source.kind === "gateway" ||
-    job.operatorSource?.source.snapshot.openclawIdPrincipal ||
-    job.streamOperatorSource,
+    job.operatorSource?.source.snapshot.openclawIdPrincipal,
   );
   let captured: Awaited<ReturnType<typeof prepareGatewayOperatorRunAuthority>>;
   try {
-    if (!inheritedAuthority && independent) {
+    if (!inheritedAuthority && (independent || job.schedule.kind === "stream")) {
       if (!caller.hasCurrentClientAuthority) {
         throw new TypeError(
           "Current authenticated requester authority is required to reauthorize this automation.",
@@ -454,8 +454,18 @@ export async function captureCronCreatorSession(
     if (operatorAuthority) {
       caller.onOperatorAuthority?.(operatorAuthority);
     }
+    const processSource =
+      job.schedule.kind === "stream"
+        ? captureQueuedOperatorRecoverySource(operatorAuthority)
+        : undefined;
     return {
       ...(operatorSource ? { operatorSource } : {}),
+      ...(processSource
+        ? {
+            streamOperatorSource:
+              processSource.kind === "gateway" ? processSource.snapshot : processSource,
+          }
+        : {}),
       operatorSourceUnavailable: Boolean(
         parentLinked && operatorAuthority && job.payload.kind === "agentTurn" && !operatorSource,
       ),

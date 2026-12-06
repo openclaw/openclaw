@@ -147,6 +147,7 @@ export function admitOperatorTurnModel<Model extends { provider: string; model: 
 type Facts = (
   | Extract<QueuedOperatorRecoverySource, { kind: "gateway" }>
   | Extract<QueuedOperatorRecoverySource, { kind: "channel" }>
+  | Extract<QueuedOperatorRecoverySource, { kind: "local-owner" }>
   | {
       kind: "recorded";
       snapshot: Pick<
@@ -464,6 +465,12 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
     const refuse = () => {
       throw new OperatorRefusalError("sign-in-ended");
     };
+    if (
+      (facts.kind === "local-owner" || live?.localOwner) &&
+      prepared.ingressAuth.mode !== "none"
+    ) {
+      refuse();
+    }
     if (live?.channelOwner && !isChannelOwner(config, live.channelOwner)) {
       throw new OperatorRefusalError("owner-removed");
     }
@@ -663,7 +670,8 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
     }
     const originalModels =
       live?.modelPolicy ??
-      ((facts.kind === "gateway" || facts.kind === "channel") && facts.snapshot.modelPolicy
+      ((facts.kind === "gateway" || facts.kind === "channel" || facts.kind === "local-owner") &&
+      facts.snapshot.modelPolicy
         ? restoreOperatorModelPolicySnapshot(facts.snapshot.modelPolicy)
         : undefined);
     const modelPolicy = intersectOperatorRunModelPolicy(
@@ -695,6 +703,7 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
           ? { reference: facts.snapshot.reference, modelPolicy: originalModels }
           : undefined,
       channelOwner: live?.channelOwner,
+      localOwner: facts.kind === "local-owner" ? true : live?.localOwner,
       grant: decideTurnGrant(scopes),
       originStartGrant: facts.originStartGrant,
       modelPolicy,
