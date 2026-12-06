@@ -20,6 +20,7 @@ import {
 } from "./control-ui-session-entry-path.js";
 import { serveControlUiSessionEntry } from "./control-ui-session-entry.js";
 import { AUTH_TOKEN, createRequest, createResponse } from "./server-http.test-harness.js";
+import { sessionProjectionNotReady } from "./session-projection-work.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
 import { createSessionRowProjectionFixture } from "./session-row-projection.test-support.js";
 
@@ -248,6 +249,15 @@ describe("protected canonical session handoff", () => {
     expect(opened.setHeader).toHaveBeenCalledWith("X-OpenClaw-Session-Entry", "1");
     current.mockReturnValue(false);
     expect(opened.serveApp.mock.calls[0]?.[1]?.()).toBe(false);
+  });
+  it("answers still-loading sessions with a retryable 503, never a denial", async () => {
+    resolveSession.mockRejectedValue(sessionProjectionNotReady());
+    for (const path of [`${entry}&probe=1`, entry]) {
+      const result = await request(path);
+      expect(result.res.statusCode).toBe(503);
+      expect(result.setHeader).toHaveBeenCalledWith("Retry-After", "1");
+      expect(result.serveApp).not.toHaveBeenCalled();
+    }
   });
   it("ends a denied handoff without redirecting into another reader probe", async () => {
     resolveSession.mockResolvedValue(null);
