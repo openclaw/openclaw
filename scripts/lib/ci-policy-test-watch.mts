@@ -372,6 +372,10 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     ],
   })),
   {
+    testFile: "test/scripts/crabbox-staging-build.test.ts",
+    watchGlobs: ["scripts/crabbox-*", "tsdown.config.ts"],
+  },
+  {
     testFile: "test/scripts/crabbox-wrapper.test.ts",
     watchGlobs: [
       "scripts/crabbox-source-capsule.mts",
