@@ -14,20 +14,18 @@ const structuredSummary = (pendingAsk: string, decision = "Keep current flow.") 
   ].join("\n");
 
 describe("compaction summary request matching", () => {
-  it("archives decisions and limits open work while retaining the live user request", () => {
+  it("includes the summary structure and wraps the unresolved user request as data", () => {
     const instructions = buildCompactionStructureInstructions(
       undefined,
       undefined,
       "Finish release preparation.",
     );
+    expect(instructions).toContain("\n## Decisions\n");
+    expect(instructions).toContain("\n## Open TODOs\n");
+    expect(instructions).toContain("\n## Pending user asks\n");
     expect(instructions).toContain(
-      "Record settled user decisions, explicit approvals, and observed outcomes under ## Decisions, updating superseded facts when corrected.",
+      "Latest unresolved user request:\n<prompt-data>\nFinish release preparation.\n</prompt-data>",
     );
-    expect(instructions).toContain(
-      "Limit ## Open TODOs to unfinished user-requested work or unresolved execution failures.",
-    );
-    expect(instructions).toContain("Finish release preparation.");
-    expect(instructions).toContain("Its run owner will resume it after compaction");
   });
 
   it("scopes retained ask checks to the split prefix without matching shared numbers", () => {
