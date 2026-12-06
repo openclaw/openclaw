@@ -64,7 +64,10 @@ suite.define(() => {
         await expectBrowser(toggle).toHaveAttribute("aria-expanded", "false");
         // Let the real observer see the layout change before counting roster reads.
         await page.evaluate(
-          () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+          () =>
+            new Promise((done) => {
+              requestAnimationFrame(() => requestAnimationFrame(done));
+            }),
         );
         expect(await gateway.getRequests("sessions.list", older)).toEqual([]);
         await expectBrowser(more).toHaveCount(0);
