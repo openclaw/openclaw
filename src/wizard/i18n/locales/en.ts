@@ -20,6 +20,7 @@ export const en = {
   },
   wizard: {
     customProvider: {
+      confirmChatBaseUrl: "OpenClaw adds /chat/completions. Use {url} as the base URL?",
       apiBaseUrl: "API Base URL",
       apiKeyPrompt: "API Key (leave blank if not required)",
       changeBaseUrl: "Change base URL",

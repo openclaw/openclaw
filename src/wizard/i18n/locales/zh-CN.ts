@@ -20,6 +20,7 @@ export const zh_CN = {
   },
   wizard: {
     customProvider: {
+      confirmChatBaseUrl: "OpenClaw 会自动添加 /chat/completions。要使用 {url} 作为基础 URL 吗？",
       apiBaseUrl: "API 基础 URL",
       apiKeyPrompt: "API Key（不需要可留空）",
       changeBaseUrl: "修改基础 URL",
