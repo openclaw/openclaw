@@ -366,6 +366,9 @@ export type ChannelThreadingAdapter = {
   resolveReplyTransport?: (params: {
     cfg: OpenClawConfig;
     accountId?: string | null;
+    /** Original destination and session when routing a reply back to its source. */
+    to?: string;
+    sessionKey?: string;
     /** Originating inbound message in this routed channel; not an explicit reply target. */
     currentMessageId?: string;
     threadId?: string | number | null;
