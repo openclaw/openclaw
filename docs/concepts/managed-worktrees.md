@@ -1135,7 +1135,9 @@ and registry recovery ownership while source files remain, even after the normal
 snapshot retention period.
 
 Exact-state retirement requires a full, non-sparse checkout with Git file refs
-and supported Git index extensions. It holds native Git index and ref locks while
+and supported Git index extensions. Index files must be regular files, and a
+split-index dependency must match the checksum in its filename. Invalid metadata
+preserves the checkout. Retirement holds native Git index and ref locks while
 revalidating its index, refs, files, and authority before archival finalization.
 A validation failure moves the complete checkout back when its original path is
 still available. Neither move overwrites a recreated source path.
