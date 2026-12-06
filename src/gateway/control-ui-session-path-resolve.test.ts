@@ -10,7 +10,6 @@ import type { InternalSessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveControlUiSessionPath } from "./control-ui-session-path-resolve.js";
 import type { GatewayClient } from "./server-methods/types.js";
-import { SESSION_PROJECTION_COLD_READ_MS } from "./session-projection-work.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
 import { withSessionRowProjectionState } from "./session-row-projection.test-support.js";
 import { roleClient, rolePolicyConfig } from "./session-sharing.test-utils.js";
@@ -218,7 +217,7 @@ it("refuses allowed readers retryably, never as denied, when cold membership out
       vi.spyOn(projection, "needsMembershipPreparation").mockReturnValue(true);
       vi.spyOn(projection, "prepareMembership").mockImplementation(() => {
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-        queueMicrotask(() => vi.advanceTimersByTime(SESSION_PROJECTION_COLD_READ_MS));
+        queueMicrotask(() => vi.advanceTimersByTime(10_000));
         return new Promise<void>(() => {});
       });
       try {

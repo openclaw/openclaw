@@ -4,7 +4,10 @@ import {
   getSessionActorStorageBinding,
 } from "../config/sessions/session-actor-storage-binding.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
-import { sessionProjectionNotReady } from "./session-projection-work.js";
+import {
+  awaitSessionProjectionPreparation,
+  sessionProjectionNotReady,
+} from "./session-projection-work.js";
 import type { createSessionRowPlacementProjection } from "./session-row-placement-projection.js";
 import {
   SessionRowFactsPending,
@@ -214,6 +217,13 @@ export function createSessionRowAncestorReads(owner: {
   describe: SessionRowReadView["describe"];
   inOwnerContext: ReturnType<typeof AsyncLocalStorage.snapshot>;
   placementFacts: ReturnType<typeof createSessionRowPlacementProjection>;
+  membership: {
+    prepare: () => Promise<void>;
+    needsPreparation: (
+      queries: (config: records.Inputs["cfg"]) => readonly records.Lookup[],
+    ) => boolean;
+    readonly published: boolean;
+  };
   isActive: () => boolean;
   projection: () => SessionRowReadView & {
     isCurrent(row: records.Row): boolean;
@@ -226,7 +236,11 @@ export function createSessionRowAncestorReads(owner: {
         ...owner.state(),
         referenced: owner.referenced,
         prepare: (row) =>
-          records.hasEntry(row) && owner.placementFacts.isPrepared(row.entry.sessionId)
+          records.hasEntry(row) &&
+          owner.placementFacts.isPrepared(row.entry.sessionId) &&
+          !owner.membership.needsPreparation(() => [
+            { ...row, storePath: row.storeTarget.storePath },
+          ])
             ? (read ?? owner).describe({ ...row, storePath: row.storeTarget.storePath }, row)
             : undefined,
       }),
@@ -264,8 +278,9 @@ export function createSessionRowAncestorReads(owner: {
       const archivedRows = options?.metadataOnly ? undefined : owner.retainArchiveRows();
       // Reserve priority before topology can release both this request and a bulk drain.
       const releaseExactPreparation = owner.retainExactPreparation();
-      // Await each row preparation once, then serve what is published; later writes reach the
-      // next request. Access callers read membership at request start, not from this view.
+      // Await each preparation once, then serve what is published; later writes reach the
+      // next request.
+      let membershipPrepared = false;
       const preparedRows = new Map<string, number>();
       const preparedPending = new Set<string>();
       try {
@@ -295,6 +310,13 @@ export function createSessionRowAncestorReads(owner: {
                     return row?.entry?.archivedAt !== undefined ? [records.identity(row)] : [];
                   }),
                 );
+                if (!membershipPrepared && owner.membership.needsPreparation(() => targets)) {
+                  membershipPrepared = true;
+                  return awaitSessionProjectionPreparation(
+                    owner.membership.prepare(),
+                    () => !owner.membership.published,
+                  );
+                }
                 if (options?.metadataOnly) {
                   return owner.prepareSelection({ metadataOnly: true }, () =>
                     selectedRows.flatMap((row) => (row ? [records.identity(row)] : [])),

@@ -136,6 +136,15 @@ export function createSessionRowMembershipReadAccess(params: {
   const needsMembershipPreparation = () =>
     params.isActive() &&
     (params.topologyDirty() || membership.needsPreparation || params.needsRowFactsPreparation());
+  /** Await the current topology and membership reads once; later changes reach the next read. */
+  async function prepareMembershipFacts() {
+    if (params.isActive() && params.topologyDirty()) {
+      await params.runInOwner(params.topology);
+    }
+    if (params.isActive() && !params.topologyDirty()) {
+      await params.runInOwner(() => membership.prepare());
+    }
+  }
   const sharingTarget = (query: records.Lookup) => {
     if (!params.isActive() || params.topologyDirty() || isIncognitoSessionKey(query.key)) {
       return null;
@@ -187,14 +196,9 @@ export function createSessionRowMembershipReadAccess(params: {
         databaseBirthtime: source.birthtime,
       };
     },
-    /** Await the current topology and membership reads once; later changes reach the next read. */
+    prepareMembershipFacts,
     async prepareMembership() {
-      if (params.isActive() && params.topologyDirty()) {
-        await params.runInOwner(params.topology);
-      }
-      if (params.isActive() && !params.topologyDirty()) {
-        await params.runInOwner(() => membership.prepare());
-      }
+      await prepareMembershipFacts();
       if (params.isActive()) {
         await params.runInOwner(params.prepareRowFacts);
       }
@@ -234,6 +238,24 @@ export function createSessionRowMembershipReadAccess(params: {
       ).access,
     hasMembership: (storePath: string, key: string, identity: string) =>
       readSessionMemberProfile(identity, membership.membership(storePath, key)).present,
+    needsExactMembershipPreparation(
+      this: void,
+      queries: (config: OpenClawConfig) => readonly records.Lookup[],
+    ) {
+      if (params.topologyDirty()) {
+        return true;
+      }
+      if (!membership.needsPreparation) {
+        return false;
+      }
+      return queries(params.owner().state.cfg).some((query) => {
+        if (isIncognitoSessionKey(query.key)) {
+          return false;
+        }
+        const row = params.lookup(query);
+        return row !== undefined && !membership.ready(row.storeTarget.storePath, row.key);
+      });
+    },
   };
 }
 
