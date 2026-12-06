@@ -284,6 +284,19 @@ struct DebugSettings: View {
                         self.pathLabel(DiagnosticsFileLog.logFileURL().path)
                     }
                 }
+
+                GridRow {
+                    self.gridLabel("Dashboard hangs")
+                    HStack(spacing: 8) {
+                        Button("Open folder") {
+                            let folder = DashboardHangDiagnostics.directoryURL()
+                            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                            AppActivation.shared.open(folder)
+                        }
+                        .buttonStyle(.bordered)
+                        self.pathLabel(DashboardHangDiagnostics.directoryURL().path)
+                    }
+                }
             }
         }
     }
