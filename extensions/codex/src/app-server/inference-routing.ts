@@ -20,6 +20,7 @@ import {
 } from "./inference-provider-config.js";
 import type { CodexInferenceProxy } from "./inference-proxy.js";
 import type { CodexInferenceThreadQualification } from "./inference-qualification.js";
+import { recordCodexLocalAuthorizationRefusal } from "./local-authorization-refusals.js";
 import { isJsonObject, type CodexConfigReadResponse, type JsonObject } from "./protocol.js";
 import { CODEX_RESPONSES_OAUTH_PROVIDER, type CodexResponsesOAuth } from "./responses-oauth.js";
 import type { CodexBindingAuthority, CodexAppServerThreadBinding } from "./session-binding.js";
@@ -365,6 +366,8 @@ async function prepareCodexInferenceRoute(params: {
             oauth: owner.oauth,
             preserveAzureUrlFeatures,
             preserveCodexBackendRoutes,
+            onAuthorizationRefusal: (refusal) =>
+              recordCodexLocalAuthorizationRefusal(client, refusal),
             bindModelExecution: params.boundedModel
               ? createCodexBoundedInferenceModelBinding({
                   model: params.boundedModel,

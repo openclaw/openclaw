@@ -24,8 +24,7 @@ import {
   createCodexInferenceDispatch,
   isTerminalResponse,
   readProxyBody,
-  type CodexInferenceModelExecution,
-  type CodexInferenceModelRequest,
+  type CodexInferenceAuthorizationHooks,
 } from "./inference-dispatch.js";
 import {
   OVERLOAD_BODY,
@@ -70,13 +69,11 @@ type ResidentTicket = {
 
 /** Private, fixed-destination relay. Upstream credentials are never retained. */
 export async function createCodexInferenceProxy(
-  params: CodexInferenceUpstreamOptions & {
-    configurationIdentity?: string;
-    assertCurrent: () => void;
-    bindModelExecution?: (
-      request: CodexInferenceModelRequest,
-    ) => Promise<CodexInferenceModelExecution> | CodexInferenceModelExecution;
-  },
+  params: CodexInferenceUpstreamOptions &
+    CodexInferenceAuthorizationHooks & {
+      configurationIdentity?: string;
+      assertCurrent: () => void;
+    },
 ) {
   const {
     upstream,
@@ -332,7 +329,7 @@ export async function createCodexInferenceProxy(
         await relayHttpResponse(guarded.response, res, upload.signal);
       } catch (error) {
         // Errors can contain headers, bodies, or the private URL: never log/reflect them.
-        const denied = authorizationFailure(error);
+        const denied = authorizationFailure(error, params.onAuthorizationRefusal, "http");
         const tooLarge = requestTooLargeFailure(error);
         if (!denied && !tooLarge) {
           logInferenceTransportFailure(stage, error, res.headersSent);
@@ -652,7 +649,9 @@ export async function createCodexInferenceProxy(
                     await forward(frame);
                   } catch (error) {
                     prepared?.release();
-                    const refused = authorizationFailure(error) ?? requestTooLargeFailure(error);
+                    const refused =
+                      authorizationFailure(error, params.onAuthorizationRefusal, "websocket") ??
+                      requestTooLargeFailure(error);
                     if (refused && accepted.readyState === WebSocket.OPEN) {
                       accepted.send(refused, { binary: false }, close);
                     } else {
