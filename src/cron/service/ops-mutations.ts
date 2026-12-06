@@ -321,6 +321,18 @@ async function updateLoadedJob(params: {
   if (!nextJob || !previousJob) {
     throw new Error(`unknown cron job id: ${id}`);
   }
+  if (
+    patch.delivery?.to &&
+    previousJob.delivery?.threadId != null &&
+    !("threadId" in patch.delivery)
+  ) {
+    // The storage worker replans without the Gateway's channel plugins. Commit the
+    // prepared topic against the same job revision instead of reinterpreting aliases.
+    mutation.patch = {
+      ...patch,
+      delivery: { ...patch.delivery, threadId: nextJob.delivery?.threadId ?? null },
+    };
+  }
   const captured = consumeRuntimeAuthorityMutationOptions(opts);
   Object.assign(mutation.options, captured);
   if (!previousJob.pluginCommand) {
