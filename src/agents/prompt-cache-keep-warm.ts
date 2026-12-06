@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { resolveCompactionThreshold } from "@openclaw/ai/internal/shared";
 import {
   isOpenAIResponsesApi,
   resolveOpenAIResponsesPromptCacheLifetimeMs,
@@ -18,6 +19,8 @@ import type { AssistantHistoryMessage } from "../llm/types.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { runWithGatewayIndependentRootWorkAdmission } from "../process/gateway-work-admission.js";
 import { resolveAgentDir, resolveAgentWorkspaceDir } from "./agent-scope-config.js";
+import { resolveContextWindowInfo } from "./context-window-guard.js";
+import { DEFAULT_CONTEXT_TOKENS } from "./defaults.js";
 import { resolveExtraParams } from "./embedded-agent-runner/extra-params.js";
 import { parseCacheRetention } from "./embedded-agent-runner/prompt-cache-retention.js";
 import {
@@ -61,6 +64,9 @@ const MAX_PINGS = 24;
 const UNPRICED_PINGS = 3;
 /** A failed ping (often a rate limit) pauses the whole provider. */
 const PROVIDER_BACKOFF_MS = 15 * 60_000;
+/** Repeated consecutive cold misses on one route pause pings on that route. */
+const ROUTE_MISS_STREAK_LIMIT = 5;
+const ROUTE_MISS_BACKOFF_MS = 60 * 60_000;
 /** The request must reach the provider this long before expiry. */
 const EGRESS_MARGIN_MS = 10_000;
 const PING_TIMEOUT_MS = 60_000;
@@ -195,6 +201,12 @@ async function readPlan(
   if (entry.archivedAt !== undefined || entry.pendingFinalDelivery) {
     return "archived or delivering";
   }
+  if (
+    (entry.agentHarnessId !== undefined && entry.agentHarnessId !== "openclaw") ||
+    (entry.agentRuntimeOverride !== undefined && entry.agentRuntimeOverride !== "openclaw")
+  ) {
+    return "non-embedded runtime";
+  }
   const scope = {
     agentId: candidate.agentId,
     sessionId: entry.sessionId,
@@ -243,6 +255,20 @@ async function readPlan(
   );
   if (!resolved.model) {
     return "model unavailable";
+  }
+  const contextWindow = resolveContextWindowInfo({
+    cfg,
+    provider: route.provider,
+    modelId: route.model,
+    modelContextWindow: resolved.model.contextWindow,
+    defaultTokens: DEFAULT_CONTEXT_TOKENS,
+  }).tokens;
+  const maxPromptTokens = resolveCompactionThreshold({
+    contextWindowTokens: contextWindow,
+    reserveTokensFloor: 0,
+  });
+  if (promptTokens >= maxPromptTokens) {
+    return "near context limit";
   }
   const api = resolved.model.api;
   let ttlMs: number | undefined;
@@ -329,7 +355,11 @@ async function processCandidate(
   if (series.pings >= series.maxPings || now - series.interactionAt > MAX_SERIES_MS) {
     return undefined;
   }
-  if ((state.providerBackoffUntil.get(series.route.provider) ?? 0) > now) {
+  const routeKey = `${series.route.provider}/${series.route.model}`;
+  if (
+    (state.providerBackoffUntil.get(series.route.provider) ?? 0) > now ||
+    (state.routeBackoffUntil.get(routeKey) ?? 0) > now
+  ) {
     return undefined;
   }
   if (!source) {
@@ -408,8 +438,19 @@ async function processCandidate(
   // A miss means the cache was already gone or the request no longer matches it: the ping
   // just paid a write, and the next one would too.
   if (read === 0 || written > read || read < series.promptTokens / 2) {
+    const streak = (state.routeMissStreaks.get(routeKey) ?? 0) + 1;
+    if (streak >= ROUTE_MISS_STREAK_LIMIT) {
+      state.routeMissStreaks.delete(routeKey);
+      state.routeBackoffUntil.set(routeKey, Date.now() + ROUTE_MISS_BACKOFF_MS);
+      log.warn(
+        `Prompt cache keep-warm paused for ${routeKey} for 60m after ${streak} consecutive misses.`,
+      );
+    } else {
+      state.routeMissStreaks.set(routeKey, streak);
+    }
     return undefined;
   }
+  state.routeMissStreaks.delete(routeKey);
   const pings = series.pings + 1;
   await applySessionEntryOperation(
     {

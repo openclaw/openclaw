@@ -46,6 +46,7 @@ import {
 } from "./embedded-agent-runner/session-fork-request.js";
 import { parseSystemPromptRouteKey } from "./embedded-agent-runner/session-prompt-state.js";
 import type { EmbeddedAgentRunResult } from "./embedded-agent-runner/types.js";
+import { resolveFastModeState } from "./fast-mode.js";
 import { emitInternalRunUsageDiagnostic } from "./internal-run-usage.js";
 import { resolveSandboxRuntimeStatus } from "./sandbox/runtime-status.js";
 import {
@@ -299,7 +300,18 @@ async function readSessionForkPin(
   }
   // SAFETY: the session prompt owner alone writes the checkpoint's tool definitions.
   const tools = data.tools as SessionForkPin["tools"];
-  return { prefix: data.prefix, tools };
+  const boundaryCount =
+    typeof data.boundaryCount === "number" &&
+    Number.isInteger(data.boundaryCount) &&
+    data.boundaryCount >= 0
+      ? data.boundaryCount
+      : undefined;
+  return {
+    prefix: data.prefix,
+    tools,
+    sessionId: scope.sessionId,
+    ...(boundaryCount !== undefined ? { boundaryCount } : {}),
+  };
 }
 
 /**
@@ -667,8 +679,25 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
       },
       ...(live?.promptCacheKey ? { promptCacheKey: live.promptCacheKey } : {}),
       ...(params.maxTokens !== undefined ? { streamParams: { maxTokens: params.maxTokens } } : {}),
-      // Thinking is part of the cached prefix on Anthropic and OpenAI; follow the session.
+      // Thinking and fast-mode service tier affect prompt-cache routing; follow the session.
       thinkLevel: normalizeThinkLevel(entry?.thinkingLevel),
+      ...(() => {
+        const fastModeState = resolveFastModeState({
+          cfg: config,
+          provider: params.model.provider,
+          model: params.model.model,
+          agentId,
+          sessionEntry: entry,
+        });
+        return {
+          ...(fastModeState.requestMode !== undefined
+            ? { fastMode: fastModeState.requestMode }
+            : {}),
+          ...(fastModeState.fastAutoOnSeconds !== undefined
+            ? { fastModeAutoOnSeconds: fastModeState.fastAutoOnSeconds }
+            : {}),
+        };
+      })(),
       timeoutMs: params.timeoutMs,
       disableTrajectory: true,
       silentExpected: true,
