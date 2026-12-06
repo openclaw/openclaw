@@ -175,6 +175,83 @@ describe("voice consult concrete store ownership", () => {
   );
 });
 
+describe("voice consult session-entry patch conflict recovery", () => {
+  function createConflictTarget() {
+    return {
+      agentId: "main",
+      sessionKey: "agent:main:voice-conflict",
+      storePath: state.statePath("consult", "sessions.sqlite"),
+    };
+  }
+
+  function wrapPrepareWithCompetingWrite(
+    agentRuntime: ReturnType<typeof createConsultFixture>["agentRuntime"],
+    scope: ReturnType<typeof createConflictTarget>,
+    injectLimit: number,
+  ) {
+    const original = agentRuntime.session.prepareSessionEntryPatch;
+    let injected = 0;
+    const prepareSessionEntryPatch = vi.fn((request: Parameters<typeof original>[0]) =>
+      original({
+        ...request,
+        prepare: async (entry, context) => {
+          const patch = await request.prepare(entry, context);
+          if (injected < injectLimit) {
+            injected += 1;
+            // A real competing writer commits after the patch snapshot was captured,
+            // so the data layer's compare-and-swap check fails at commit time.
+            await replaceSessionEntry(scope, { ...entry, updatedAt: (entry.updatedAt ?? 0) + 1 });
+          }
+          return patch;
+        },
+      }),
+    );
+    agentRuntime.session = { ...agentRuntime.session, prepareSessionEntryPatch };
+    return prepareSessionEntryPatch;
+  }
+
+  it("re-reads and retries once when a concurrent writer wins the patch race", async () => {
+    const { agentRuntime, runEmbeddedAgent, consult } = createConsultFixture();
+    const scope = createConflictTarget();
+    await replaceSessionEntry(scope, { sessionId: "voice-session", updatedAt: 1 });
+    const preparePatch = wrapPrepareWithCompetingWrite(agentRuntime, scope, 1);
+    await expect(consult(scope)).resolves.toEqual({ text: "Checked" });
+    expect(preparePatch).toHaveBeenCalledTimes(2);
+    expect(runEmbeddedAgent).toHaveBeenCalledTimes(1);
+    expect(loadSessionEntry(scope)).toMatchObject({ sessionId: "voice-session" });
+  });
+
+  it("fails only after the retry also conflicts", async () => {
+    const { agentRuntime, runEmbeddedAgent, consult } = createConsultFixture();
+    const scope = createConflictTarget();
+    await replaceSessionEntry(scope, { sessionId: "voice-session", updatedAt: 1 });
+    const preparePatch = wrapPrepareWithCompetingWrite(agentRuntime, scope, 2);
+    await expect(consult(scope)).rejects.toThrow(
+      "SQLite session state changed while preparing session-entry.patch",
+    );
+    expect(preparePatch).toHaveBeenCalledTimes(2);
+    expect(runEmbeddedAgent).not.toHaveBeenCalled();
+  });
+
+  it("does not retry non-conflict patch failures", async () => {
+    const { agentRuntime, runEmbeddedAgent, consult } = createConsultFixture();
+    const scope = createConflictTarget();
+    const original = agentRuntime.session.prepareSessionEntryPatch;
+    const prepareSessionEntryPatch = vi.fn((request: Parameters<typeof original>[0]) =>
+      original({
+        ...request,
+        prepare: () => {
+          throw new Error("prepare failed for an unrelated reason");
+        },
+      }),
+    );
+    agentRuntime.session = { ...agentRuntime.session, prepareSessionEntryPatch };
+    await expect(consult(scope)).rejects.toThrow("prepare failed for an unrelated reason");
+    expect(prepareSessionEntryPatch).toHaveBeenCalledTimes(1);
+    expect(runEmbeddedAgent).not.toHaveBeenCalled();
+  });
+});
+
 it.each([
   { chatType: "direct", senderIsOwner: true, contextMode: "fork", audience: "owner-private" },
   // Meeting consults pass no ingress owner bit, so they never inherit owner-private memory.

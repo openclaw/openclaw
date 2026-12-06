@@ -17,8 +17,10 @@ import {
   buildSessionCreationStamp,
   inheritSessionCreationPolicy,
 } from "../config/sessions/session-entry-provenance.js";
+import { SqliteSessionMutationConflictError } from "../config/sessions/session-mutation-conflict-error.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { sleepWithAbort } from "../infra/backoff.js";
 import type { RuntimeLogger, PluginRuntimeCore } from "../plugins/runtime/types-core.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { createNonExitingRuntime } from "../runtime.js";
@@ -569,36 +571,57 @@ async function consultRealtimeVoiceAgentInternal(
           }
         }
 
-        patched ??= await agentRuntime.session.prepareSessionEntryPatch({
-          agentId,
-          storePath,
-          sessionKey,
-          fallbackEntry: {
-            ...creationStamp,
-            sessionId: "",
-            updatedAt: now,
-          },
-          authority: {
-            kind: "host",
-            assertCurrent: () => {
-              lifecycleAbortController.signal.throwIfAborted();
-              if (!sessionWorkAdmission.isActive()) {
-                throw lifecycleInterruption;
-              }
-            },
-          },
-          prepare: (entry) => {
-            if (entry.sessionId?.trim()) {
-              return { ...deliveryFields, updatedAt: now };
+        // A session-entry patch conflict is a transient compare-and-swap loss against a
+        // concurrent session writer, not a terminal consult failure. Retry once: prepare
+        // re-evaluates against the freshest entry, so the retry re-reads state. The wait
+        // happens outside the session-store writer lane so the competing commit can settle.
+        patched ??= await (async () => {
+          const preparePatch = () =>
+            agentRuntime.session.prepareSessionEntryPatch({
+              agentId,
+              storePath,
+              sessionKey,
+              fallbackEntry: {
+                ...creationStamp,
+                sessionId: "",
+                updatedAt: now,
+              },
+              authority: {
+                kind: "host",
+                assertCurrent: () => {
+                  lifecycleAbortController.signal.throwIfAborted();
+                  if (!sessionWorkAdmission.isActive()) {
+                    throw lifecycleInterruption;
+                  }
+                },
+              },
+              prepare: (entry) => {
+                if (entry.sessionId?.trim()) {
+                  return { ...deliveryFields, updatedAt: now };
+                }
+                return {
+                  ...deliveryFields,
+                  sessionId: randomUUID(),
+                  ...spawnLineage,
+                  updatedAt: now,
+                };
+              },
+            });
+          try {
+            return await preparePatch();
+          } catch (error) {
+            // Match the class name too: worker-marshalled errors keep the name even when
+            // instanceof identity is lost.
+            const isPatchConflict =
+              error instanceof SqliteSessionMutationConflictError ||
+              (error instanceof Error && error.name === "SqliteSessionMutationConflictError");
+            if (!isPatchConflict || lifecycleAbortController.signal.aborted) {
+              throw error;
             }
-            return {
-              ...deliveryFields,
-              sessionId: randomUUID(),
-              ...spawnLineage,
-              updatedAt: now,
-            };
-          },
-        });
+            await sleepWithAbort(250, lifecycleAbortController.signal);
+            return await preparePatch();
+          }
+        })();
         if (forkDecisionWarning) {
           logger.warn(`[talk] ${forkDecisionWarning}`);
         }
