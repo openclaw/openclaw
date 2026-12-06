@@ -80,7 +80,7 @@ describeLive("gemini live switch", () => {
         return;
       }
       // Surface the sanitized provider error so a stable-model failure is diagnosable
-      // from the assertion alone (#166580). Credentials are redacted defensively and
+      // from the assertion alone. Credentials are redacted defensively and
       // each field bounded; no request payload or credential material is included.
       const sanitize = (value: string | undefined, fallback: string) =>
         (value ?? fallback).split(GEMINI_KEY).join("[redacted]").slice(0, 500);
