@@ -70,11 +70,7 @@ export function transformTransportMessages(
         ? { ...result, toolCallId: normalizedId }
         : result;
     }
-    if (
-      msg.role === "user" &&
-      model.api !== "anthropic-messages" &&
-      model.api !== "openclaw-anthropic-messages-transport"
-    ) {
+    if (msg.role === "user") {
       return projectLegacyRuntimeContextMessage(msg);
     }
     if (msg.role !== "assistant") {

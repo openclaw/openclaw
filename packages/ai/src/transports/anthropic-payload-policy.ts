@@ -1,7 +1,6 @@
 import type { BetaContextManagementConfig } from "@anthropic-ai/sdk/resources/beta/messages/messages.js";
 import type { TextBlockParam } from "@anthropic-ai/sdk/resources/messages.js";
 import {
-  supportsClaudeInHistorySystemMessages,
   supportsClaudeServerCompaction,
   type Model,
   type PreparedSystemPrompt,
@@ -138,16 +137,6 @@ export function isDirectAnthropicModel(
     (endpointClass === "anthropic-public" ||
       (endpointClass === "default" &&
         (!baseUrl || URL.parse(baseUrl)?.hostname === "api.anthropic.com")))
-  );
-}
-
-/** The caller selects Anthropic wire format; dispatch aliases do not change its capability. */
-export function supportsNativeAnthropicSystemMessages(
-  model: Pick<Model, "id" | "provider" | "baseUrl">,
-  isOAuthToken: boolean,
-): boolean {
-  return (
-    !isOAuthToken && isDirectAnthropicModel(model) && supportsClaudeInHistorySystemMessages(model)
   );
 }
 
@@ -639,15 +628,6 @@ export function resolveAnthropicRequestBetaHeader(
   // Payload-required betas must survive model and per-request header overrides.
   if (payload.fallbacks === ANTHROPIC_SERVER_SIDE_FALLBACKS) {
     betas.add(ANTHROPIC_SERVER_SIDE_FALLBACK_BETA);
-  }
-  if (
-    Array.isArray(payload.messages) &&
-    payload.messages.some(
-      (message) =>
-        isRecord(message) && message.role === "system" && message.clear_at === "next_user_message",
-    )
-  ) {
-    betas.add("mid-conversation-system-clear-at-2026-08-21");
   }
   for (const edit of Array.isArray(edits) ? edits : []) {
     if (!isRecord(edit)) {

@@ -26,7 +26,7 @@ import type {
 const NON_VISION_USER_IMAGE_PLACEHOLDER = "(image omitted: model does not support images)";
 const NON_VISION_TOOL_IMAGE_PLACEHOLDER = "(tool image omitted: model does not support images)";
 
-/** Preserve the shipped user-side encoding of legacy runtime system-update rows. */
+/** Project saved runtime system updates with the common runtime-context framing. */
 export function projectLegacyRuntimeContextMessage(message: UserMessage): UserMessage {
   if (!message.operatorMessage || !isRuntimeContextMessage(message)) {
     return message;
@@ -214,11 +214,7 @@ export function transformMessages<TApi extends Api>(
     if (message.content == null) {
       message = { ...message, content: [] };
     }
-    if (
-      message.role === "user" &&
-      model.api !== "anthropic-messages" &&
-      model.api !== "openclaw-anthropic-messages-transport"
-    ) {
+    if (message.role === "user") {
       message = projectLegacyRuntimeContextMessage(message);
     }
     if (message.role === "assistant") {

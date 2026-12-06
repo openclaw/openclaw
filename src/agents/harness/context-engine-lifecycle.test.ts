@@ -284,55 +284,6 @@ describe("harness context engine lifecycle", () => {
     },
   );
 
-  it.each([true, false])(
-    "bounds saved legacy clear-at bodies with actual native capability (turnScoped=%s)",
-    async (turnScoped) => {
-      const messages: AgentMessage[] = [
-        textMessage("user", "original request", 1),
-        {
-          role: "custom",
-          customType: "openclaw.system-update",
-          content: "legacy runtime fact ".repeat(600),
-          display: false,
-          details: { kind: "runtime-context", turnScoped, replay: "append" },
-          timestamp: 2,
-        },
-        textMessage("user", "next request", 3),
-      ];
-      const saved = JSON.stringify(messages);
-      const lease = await configuredEngineLease(async ({ messages: input }) => ({
-        messages: input,
-        estimatedTokens: 4000,
-      }));
-      const params = {
-        ...sessionParams,
-        contextEngine: lease.engine,
-        messages,
-        modelId: "claude-opus-4-8",
-        tokenBudget: 10_000,
-        clearsTurnScopedSystemUpdates: true,
-      };
-      const assembled = await assembleHarnessContextEngine(params);
-      const prepared = await prepareHarnessContextEnginePrompt({
-        ...params,
-        promptBudget: {
-          contextTokens: 20_000,
-          reserveTokens: 1000,
-          systemPrompt: "Required system instructions",
-          prompt: "Current request",
-        },
-        repairToolUseResultPairing: true,
-        isOpenAIResponsesApi: false,
-        warn: vi.fn(),
-      });
-      const expected = turnScoped ? messages : messages.slice(2);
-      expect(assembled?.messages).toEqual(expected);
-      expect(prepared.messages).toEqual(expected);
-      expect(prepared.systemPrompt).toContain("Required system instructions");
-      expect(JSON.stringify(messages)).toBe(saved);
-    },
-  );
-
   it("bounds oversized assembly without changing stored messages", async () => {
     const messages = [
       textMessage("user", "old history ".repeat(500), 1),

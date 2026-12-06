@@ -195,8 +195,6 @@ type HarnessContextEngineAssemblyParams = Omit<
   agentId?: string;
   messages: AgentMessage[];
   tokenBudget?: number;
-  /** Actual native wire capability, used only to account for saved legacy clear-at bodies. */
-  clearsTurnScopedSystemUpdates?: boolean;
   availableTools?: Set<string>;
   citationsMode?: MemoryCitationsMode;
   sandboxed?: boolean;
@@ -236,8 +234,6 @@ export async function assembleHarnessContextEngine(params: HarnessContextEngineA
         ? undefined
         : resolveContextEngineTranscriptByteLimit(contextEngine),
       tokenBudget,
-      undefined,
-      params.clearsTurnScopedSystemUpdates,
     );
     return { result: bounded, snapshot: assembly.snapshot };
   });
@@ -388,8 +384,6 @@ export async function prepareHarnessContextEnginePrompt(
         },
         resolveContextEngineTranscriptByteLimit(contextEngine),
         tokenBudget,
-        undefined,
-        params.clearsTurnScopedSystemUpdates,
       );
     let bounded: AssembleResult;
     try {

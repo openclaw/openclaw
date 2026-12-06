@@ -142,9 +142,6 @@ export async function runSessionCompactionIfNeeded(
   const readTranscriptSize = async (sessionId: string) =>
     readCompactionTranscriptBytes({
       target: { ...compactionTarget, sessionId },
-      rawBytes: undefined,
-      maxBytes: maxActiveTranscriptBytes,
-      runtime: params.followupRun.run,
       signal: params.abortSignal,
     });
 

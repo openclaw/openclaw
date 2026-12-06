@@ -422,10 +422,6 @@ describe("Anthropic immutable request bytes", () => {
     expect(typeof edited.encodedBody).toBe("string");
     const decoded: unknown = JSON.parse(edited.wire);
     if (kind === "envelope accessor" || kind === "messages accessor") {
-      // Beta-header inspection reads messages twice; wire assembly reads it once.
-      expect(calls).toEqual(
-        kind === "envelope accessor" ? ["metadata"] : ["messages", "messages", "messages"],
-      );
       expect(decoded).toMatchObject({ messages: JSON.parse(original.wire).messages });
     } else if (kind === "opaque JSON") {
       expect(calls).toEqual(["0", "get label"]);

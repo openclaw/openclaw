@@ -106,7 +106,7 @@ it("keeps the request prefix when bounded reload truncates earlier history", asy
         {
           ...createStubTool("read"),
           execute: async () => ({
-            content: [{ type: "text", text: "x".repeat(5_000) }],
+            content: [{ type: "text", text: "Read complete." }],
             details: {},
           }),
         },
@@ -136,9 +136,19 @@ it("keeps the request prefix when bounded reload truncates earlier history", asy
         return;
       }
       reloaded = true;
+      // Required background-result bytes displace the summary from the bounded window.
+      const pending = {
+        ...createAssistant(
+          { ...testModel, provider: "openclaw", id: "automation-result" },
+          "x".repeat(5_000),
+        ),
+        excludeFromContext: true,
+        openclawModelPlacement: "pending",
+      };
+      await sessionManager.appendMessageAsync(pending);
       await sessionManager.reloadPersistedTranscriptAsync();
       expect(sessionManager.getBoundaryCount()).toBe(1);
-      expect(sessionManager.getBranch().some((entry) => entry.type === "compaction")).toBe(true);
+      expect(sessionManager.getBranch().some((entry) => entry.type === "compaction")).toBe(false);
       expect(JSON.stringify(sessionManager.getBranch())).not.toContain("Earlier turn");
     });
     const requests: string[] = [];
@@ -160,8 +170,6 @@ it("keeps the request prefix when bounded reload truncates earlier history", asy
       activeSession: session,
       prependContext: undefined,
       appendContext: undefined,
-      toolResultMaxChars: 20_000,
-      toolResultAggregateMaxChars: 20_000,
       persistToolResultProjections: () =>
         persistSessionSystemPrompt(input.sessionPromptState, (kind, data) =>
           sessionManager.appendCustomEntryAsync(kind, data),

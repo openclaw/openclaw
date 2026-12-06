@@ -65,11 +65,10 @@ function captureMessages(
   });
 }
 
-function system(text: string, turnScoped = false) {
+function system(text: string) {
   return {
     role: "system",
     content: [textBlock(text)],
-    ...(turnScoped ? { clear_at: "next_user_message" } : {}),
   };
 }
 
@@ -129,12 +128,12 @@ describe("Anthropic runtime-context cache lifecycle", () => {
   });
 
   it.each([
-    { route: "native", native: true },
-    { route: "OAuth", native: false, apiKey: "test-sk-ant-oat-fixture" },
-    { route: "proxy", native: false, baseUrl: "https://proxy.example.test/v1" },
+    { route: "native" },
+    { route: "OAuth", apiKey: "test-sk-ant-oat-fixture" },
+    { route: "proxy", baseUrl: "https://proxy.example.test/v1" },
   ])(
-    "preserves saved runtime system-update bytes on $route",
-    async ({ native, apiKey, baseUrl }) => {
+    "replays saved runtime system-update rows with common framing on $route",
+    async ({ apiKey, baseUrl }) => {
       const model = { ...opusModel, ...(baseUrl ? { baseUrl } : {}) };
       const contents = [
         {
@@ -171,9 +170,7 @@ describe("Anthropic runtime-context cache lifecycle", () => {
           ]);
           for (const implementation of ["provider", "transport"] as const) {
             const { payload } = await captureMessages(implementation, model, messages, { apiKey });
-            expect((payload.messages as unknown[])[1]).toEqual(
-              native ? system(raw, true) : wireUser(framed),
-            );
+            expect((payload.messages as unknown[])[1]).toEqual(wireUser(framed));
             expect(JSON.stringify(payload.messages)).toContain('"signature":"saved-signature"');
           }
         }
@@ -228,7 +225,7 @@ describe("Anthropic runtime-context cache lifecycle", () => {
           : []),
         wireUser("."),
         system("Changed instructions"),
-        system("Consult facts", true),
+        system("Consult facts"),
         wireAssistant(toolBlocks),
         wireUser(resultBlocks),
       ];
@@ -266,15 +263,11 @@ describe("Anthropic runtime-context cache lifecycle", () => {
       const { payload, headers } = await captureMessages(implementation, opusModel, messages, {
         headers: { "anthropic-beta": "custom-beta" },
       });
-      const expected = [
-        wireUser("Question"),
-        system("Prompt update"),
-        system("Runtime facts", true),
-      ];
+      const expected = [wireUser("Question"), system("Prompt update"), system("Runtime facts")];
       expect(payload.messages).toEqual(expected);
       const betas = headers.get("anthropic-beta")?.split(",");
       expect(betas).toContain("custom-beta");
-      expect(betas).toContain("mid-conversation-system-clear-at-2026-08-21");
+      expect(betas).not.toContain("mid-conversation-system-clear-at-2026-08-21");
       const replay = await captureMessages(implementation, opusModel, [
         ...messages,
         createFailureMessage(opusModel, new Error("Interrupted"), true),
@@ -286,7 +279,7 @@ describe("Anthropic runtime-context cache lifecycle", () => {
         ...expected,
         wireAssistant([textBlock(STREAM_ERROR_FALLBACK_TEXT)]),
         wireUser("Second question"),
-        system("Second turn facts", true),
+        system("Second turn facts"),
       ]);
     }
   });

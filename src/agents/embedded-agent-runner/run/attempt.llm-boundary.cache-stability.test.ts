@@ -154,7 +154,7 @@ describe("prompt-cache boundary regressions", () => {
   describe("in-history prompt updates", () => {
     registerParityHostLifecycle();
 
-    it("preserves saved native runtime updates before signed thinking", async () => {
+    it("preserves signed thinking with common-framed saved runtime updates", async () => {
       const manager = SessionManager.inMemory();
       const savedUpdate = buildSystemUpdateMessage("Saved runtime facts", "runtime-context", true);
       const savedThinking = makeAgentAssistantMessage({
@@ -188,8 +188,8 @@ describe("prompt-cache boundary regressions", () => {
       expect(payload.messages).toEqual([
         expect.objectContaining({ role: "user" }),
         expect.objectContaining({
-          role: "system",
-          content: [{ type: "text", text: savedUpdate.content }],
+          role: "user",
+          content: "OpenClaw runtime context:\nSaved runtime facts\nEnd OpenClaw runtime context.",
         }),
         expect.objectContaining({
           role: "assistant",
@@ -470,18 +470,15 @@ describe("prompt-cache boundary regressions", () => {
         const before = first[field] as unknown[];
         const after = second[field] as unknown[];
         expect(JSON.stringify(after.slice(0, before.length))).toBe(JSON.stringify(before));
+        const runtimeContent =
+          "OpenClaw runtime context:\nCurrent operator facts\nEnd OpenClaw runtime context.";
         expect(before).toContainEqual(
           expect.objectContaining({
-            role: api === "anthropic-messages" ? "system" : "developer",
-            content: [
-              {
-                type: api === "anthropic-messages" ? "text" : "input_text",
-                text:
-                  api === "anthropic-messages"
-                    ? "Current operator facts"
-                    : "OpenClaw runtime context:\nCurrent operator facts\nEnd OpenClaw runtime context.",
-              },
-            ],
+            role: api === "anthropic-messages" ? "user" : "developer",
+            content:
+              api === "anthropic-messages"
+                ? runtimeContent
+                : [{ type: "input_text", text: runtimeContent }],
           }),
         );
         expect(JSON.stringify(before)).toContain("Staged follow-up");

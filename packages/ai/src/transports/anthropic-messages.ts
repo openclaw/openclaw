@@ -6,7 +6,12 @@ import type {
   TextBlockParam,
   ToolResultBlockParam,
 } from "@anthropic-ai/sdk/resources/messages.js";
-import type { Context, Model, ToolResultMessage } from "@openclaw/llm-core";
+import {
+  supportsClaudeInHistorySystemMessages,
+  type Context,
+  type Model,
+  type ToolResultMessage,
+} from "@openclaw/llm-core";
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import { getAiTransportHost } from "../host.js";
 import {
@@ -61,7 +66,6 @@ import {
   isDirectAnthropicModel,
   resolveAnthropicCacheOptions,
   resolveAnthropicRequestBetaHeader,
-  supportsNativeAnthropicSystemMessages,
 } from "./anthropic-payload-policy.js";
 import { applyAnthropicPayloadHook } from "./anthropic-request-body.js";
 import { resolveAnthropicMessagesMaxTokens } from "./anthropic-transport-options.js";
@@ -83,7 +87,6 @@ type AnthropicWireMessage = {
   role: "user" | "assistant" | "system";
   content: string | AnthropicReplayBlock[];
   reasoning_content?: string;
-  clear_at?: "next_user_message";
 };
 
 type AnthropicMessageProjection = {
@@ -245,7 +248,8 @@ export async function buildAnthropicRequest(
     }
     messages.push(message);
   };
-  const inHistorySystemUpdates = supportsNativeAnthropicSystemMessages(model, isOAuthToken);
+  const inHistorySystemUpdates =
+    !isOAuthToken && isDirectAnthropicModel(model) && supportsClaudeInHistorySystemMessages(model);
   const imageBudget = createAnthropicInlineImageBudget();
   const activeToolTurnAssistantIndex = replayThinkingEnabled
     ? -1
@@ -256,7 +260,7 @@ export async function buildAnthropicRequest(
     end: number,
   ): Promise<AnthropicWireMessage | undefined> => {
     if (msg.role === "user") {
-      const projected = inHistorySystemUpdates ? msg : projectLegacyRuntimeContextMessage(msg);
+      const projected = projectLegacyRuntimeContextMessage(msg);
       const operatorMessage = inHistorySystemUpdates ? projected.operatorMessage : undefined;
       const sourceContent = projected.content;
       let content: AnthropicWireMessage["content"];
@@ -305,7 +309,6 @@ export async function buildAnthropicRequest(
             ? [{ type: "text", text: content }]
             : content.filter((block) => block.type === "text")
           : content,
-        ...(operatorMessage?.turnScoped ? { clear_at: "next_user_message" as const } : {}),
       };
     }
     if (msg.role === "assistant") {
