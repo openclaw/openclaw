@@ -692,6 +692,7 @@ export async function dispatchWithContext(params: {
   retryDispatchErrors?: boolean;
   suppressFailureFallback?: boolean;
   turnAdoptionLifecycle?: Parameters<typeof dispatchTelegramMessage>[0]["turnAdoptionLifecycle"];
+  runtime?: Parameters<typeof dispatchTelegramMessage>[0]["runtime"];
 }) {
   const bot = params.bot ?? createBot();
   telegramDepsForTest = params.moduleMocks ?? defaultTelegramModuleMocks;
@@ -699,7 +700,7 @@ export async function dispatchWithContext(params: {
     context: params.context,
     bot,
     cfg: params.cfg ?? {},
-    runtime: createRuntime(),
+    runtime: params.runtime ?? createRuntime(),
     replyToMode: params.replyToMode ?? "first",
     streamMode: params.streamMode ?? "partial",
     textLimit: 4096,
