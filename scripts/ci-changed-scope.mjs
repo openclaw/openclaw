@@ -143,7 +143,7 @@ const IOS_SCREENSHOT_APP_SCOPE_RE =
 const IOS_SCREENSHOT_SCRIPT_SCOPE_RE =
   /^scripts\/(?:check-swift-tools|format-swift|install-simslim|install-swift-tools|install-xcodegen|lint-swift)\.sh$|^scripts\/(?:ios-(?:configure-signing|screenshots|simulator-prepare|team-id|write-version-xcconfig)\.sh|ios-screenshot-evidence\.(?:mjs|d\.mts)|ios-write-swift-filelist\.m[jt]s|ios-version\.ts)$|^scripts\/lib\/(?:(?:ios-fastlane|swift-toolchain)\.sh|(?:ios|mobile)-version\.ts|ios-test-results\.(?:mjs|d\.mts)|release-version\.mjs|version-script-args\.ts)$/;
 const ANDROID_NATIVE_RE =
-  /^(apps\/android\/|apps\/shared\/|\.github\/actions\/setup-android-toolchain\/)/;
+  /^(?:apps\/android\/|apps\/shared\/(?:OpenClawKit\/Sources\/OpenClawKit\/Resources\/|mermaid\/assets\/)|\.github\/actions\/setup-android-toolchain\/)/u;
 // JVM tests and benchmark-only changes do not enter the store capture graph.
 const ANDROID_SCREENSHOT_APP_SCOPE_RE =
   /^apps\/android\/(?!(?:[^/]+\/src\/(?:test[^/]*|androidTest[^/]*)\/|benchmark\/|fastlane\/metadata\/))/;
@@ -258,9 +258,10 @@ function isNativeProtocolInput(path) {
 
 /**
  * @param {string[]} changedPaths
+ * @param {string} [workflowEventName]
  * @returns {ChangedScope}
  */
-export function detectChangedScope(changedPaths) {
+export function detectChangedScope(changedPaths, workflowEventName = "") {
   if (!Array.isArray(changedPaths) || changedPaths.length === 0) {
     return { ...FULL_SCOPE };
   }
@@ -341,6 +342,7 @@ export function detectChangedScope(changedPaths) {
     if (
       !NATIVE_PROTOCOL_GEN_RE.test(path) &&
       (ANDROID_NATIVE_RE.test(path) ||
+        (workflowEventName !== "pull_request" && path.startsWith("apps/shared/")) ||
         ANDROID_TALK_CONTRACT_FIXTURE_RE.test(path) ||
         MERMAID_ASSET_INPUT_RE.test(path) ||
         hasNativeProtocolInput)
@@ -867,7 +869,7 @@ if (isDirectRunUrl(process.argv[1], import.meta.url)) {
     assertControlUiGeneratedArtifactsIsolated(changedPaths, allowedGeneratedMixBranch);
     assertNativeGeneratedArtifactsIsolated(changedPaths, allowedGeneratedMixBranch);
     writeGitHubOutput(
-      detectChangedScope(changedPaths),
+      detectChangedScope(changedPaths, workflowEventName),
       process.env.GITHUB_OUTPUT,
       detectNodeFastScope(changedPaths),
       shouldRunNativeI18n(changedPaths),

@@ -328,14 +328,15 @@ export async function listMemoryFiles(
   extraPaths?: MemoryExtraPath[],
   multimodal?: MemoryMultimodalSettings,
   onSkippedSymlinkRoot?: (root: string) => void,
-  excludePaths?: readonly string[],
+  // False disables search-only exclusions for maintenance, not filesystem safeguards.
+  excludePaths?: readonly string[] | false,
 ): Promise<string[]> {
   const result: string[] = [];
   const memoryDir = path.join(workspaceDir, "memory");
 
   const shouldSkipWorkspaceMemoryPath = (absPath: string): boolean =>
     shouldSkipRootMemoryAuxiliaryPath({ workspaceDir, absPath }) ||
-    shouldSkipMemorySearchPath({ workspaceDir, absPath, excludePaths });
+    (excludePaths !== false && shouldSkipMemorySearchPath({ workspaceDir, absPath, excludePaths }));
 
   const addMarkdownFile = async (absPath: string) => {
     const stat = await scanMemorySource(absPath, () => statEnumerableMemoryFile(absPath));
