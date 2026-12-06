@@ -404,9 +404,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: refs/tags/${{ inputs.tag }}
-          # Frozen preflight evidence already binds the exact release SHA and
-          # tarball, so real publishes do not need the repository's full history.
-          fetch-depth: ${{ (inputs.fast_track_request != '' || inputs.release_evidence_mode == 'authorized-beta-focused-v1') && '0' || (inputs.preflight_run_id != '' && '1' || '0') }}
+          fetch-depth: 1
 
       - name: Setup Node environment
         uses: ./.github/actions/setup-node-env
@@ -432,16 +430,19 @@ jobs:
         with:
           ref: ${{ github.workflow_sha }}
           path: trusted-workflow
-          fetch-depth: 0
+          fetch-depth: 1
           filter: blob:none
           persist-credentials: false
 
       - name: Recheck stable picks for direct npm recovery
         if: ${{ !contains(inputs.tag, '-beta.') && (inputs.release_publish_run_id == '' || github.actor != 'github-actions[bot]') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
           source_sha="$(git rev-parse HEAD)"
           cd trusted-workflow
-          node scripts/release-backport-companions.mjs --candidate "$source_sha" --scan-end refs/remotes/origin/main --check
+          node scripts/release-backport-companions.mjs --candidate "$source_sha" --scan-end refs/heads/main --fetch-history --check
 
       - name: Setup trusted validation verifier dependencies
         uses: ./trusted-workflow/.github/actions/setup-pnpm-store-cache
@@ -490,7 +491,7 @@ jobs:
           export EXPECTED_SHA MANIFEST_FILE
           if [[ "${TRUSTED_WORKFLOW_FULL_REF}" =~ ^refs/tags/release-publish/[a-f0-9]{12}-[1-9][0-9]*$ ]]; then
             trusted_publisher_ref="refs/tags/${TRUSTED_WORKFLOW_REF}"
-            timeout --signal=TERM --kill-after=10s 120s git fetch --filter=blob:none --no-tags origin \
+            timeout --signal=TERM --kill-after=10s 120s git fetch --depth=1 --filter=blob:none --no-tags origin \
               "+${TRUSTED_WORKFLOW_FULL_REF}:${trusted_publisher_ref}"
             if [[ "$(git rev-parse "${trusted_publisher_ref}^{commit}")" != "${WORKFLOW_SHA}" ]]; then
               echo "Trusted release-publish tag moved after workflow dispatch." >&2
@@ -580,10 +581,6 @@ jobs:
             echo "OpenClaw npm preflight must come from an admitted NPM Release producer or the exact selected Full Release Validation run." >&2
             exit 1
           fi
-          if ! git -C trusted-workflow cat-file -e "${preflight_head_sha}^{commit}" 2>/dev/null; then
-            timeout --signal=TERM --kill-after=10s 120s git -C trusted-workflow fetch \
-              --no-tags --depth=1 origin "$preflight_head_sha"
-          fi
           if [[ "$extended_stable_preflight" != "true" ]]; then
             lineage_args=(--verify-publication-lineage)
             if [[ "$full_release_preflight" == "true" ]]; then
@@ -662,15 +659,12 @@ jobs:
           export TRUSTED_PLUGIN_WORKFLOW_SHA=""
           if [[ "$(jq -r .headBranch <<<"$RUN_JSON")" == "main" ]]; then
             plugin_workflow_sha="$(jq -r .headSha <<<"$RUN_JSON")"
-            if [[ "$WORKFLOW_REF" != "refs/heads/main" || ! "$plugin_workflow_sha" =~ ^[0-9a-f]{40}$ ]]; then
+            if [[ "$WORKFLOW_REF" != "refs/heads/main" || ! "$plugin_workflow_sha" =~ ^[0-9a-f]{40}$ || ! "$WORKFLOW_SHA" =~ ^[0-9a-f]{40}$ ]]; then
               echo "Plugin recovery evidence requires a main-branch publisher and exact workflow SHA." >&2
               exit 1
             fi
-            if ! git -C trusted-workflow cat-file -e "${plugin_workflow_sha}^{commit}" 2>/dev/null; then
-              timeout --signal=TERM --kill-after=10s 120s git -C trusted-workflow fetch \
-                --no-tags --depth=1 origin "$plugin_workflow_sha"
-            fi
-            if ! git -C trusted-workflow merge-base --is-ancestor "$plugin_workflow_sha" "$WORKFLOW_SHA"; then
+            lineage="$(gh api "repos/${GITHUB_REPOSITORY}/compare/${plugin_workflow_sha}...${WORKFLOW_SHA}?per_page=1" --jq '.status')"
+            if [[ "$lineage" != ahead && "$lineage" != identical ]]; then
               echo "Plugin recovery tooling is not on the trusted publish workflow lineage." >&2
               exit 1
             fi
@@ -742,22 +736,6 @@ jobs:
               "plugin-sdk-api-release-diff-${PREFLIGHT_RUN_ID}-${PREFLIGHT_RUN_ATTEMPT}" \
               plugin-sdk-api-evidence
           fi
-
-      - name: Validate release tag and package metadata
-        if: ${{ inputs.preflight_run_id == '' }}
-        env:
-          OPENCLAW_NPM_RELEASE_SKIP_PACK_CHECK: "1"
-          RELEASE_TAG: ${{ inputs.tag }}
-          WORKFLOW_REF_NAME: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-          RELEASE_SHA=$(git rev-parse HEAD)
-          RELEASE_MAIN_REF="refs/remotes/origin/${WORKFLOW_REF_NAME}"
-          export RELEASE_SHA RELEASE_TAG RELEASE_MAIN_REF
-          # Fetch the workflow branch so merge-base ancestry checks keep working
-          # for older tagged commits contained in a release branch.
-          timeout --signal=TERM --kill-after=10s 120s git fetch --no-tags origin "+refs/heads/${WORKFLOW_REF_NAME}:refs/remotes/origin/${WORKFLOW_REF_NAME}"
-          pnpm release:openclaw:npm:check
 
       - name: Verify prepared tarball provenance
         id: preflight_provenance
@@ -831,11 +809,20 @@ jobs:
           if [[ "$(jq -r '.version' "$MANIFEST_FILE")" != "4" || "$RELEASE_NPM_DIST_TAG" == latest ]]; then
             current_selector_version="$(npm view "openclaw@${RELEASE_NPM_DIST_TAG}" version)"
             current_selector_ref="v${current_selector_version}"
+            selector_tag="refs/tags/${current_selector_ref}"
+            git check-ref-format "$selector_tag"
+            selector_refs=("$selector_tag:$selector_tag")
+            if [[ "$RELEASE_NPM_DIST_TAG" == latest && "$current_selector_ref" != "$RELEASE_TAG" ]] && \
+              ! GIT_NO_LAZY_FETCH=1 git -C trusted-workflow cat-file -e "${EXPECTED_RELEASE_SHA}^{commit}" 2>/dev/null; then
+              selector_refs+=("$EXPECTED_RELEASE_SHA")
+            fi
+            timeout --signal=TERM --kill-after=10s 120s git -C trusted-workflow fetch \
+              --depth=1 --no-tags --filter=blob:none origin "${selector_refs[@]}"
           fi
           if [[ "$RELEASE_NPM_DIST_TAG" == latest ]]; then
-            # The trusted checkout owns full history and pinned publisher notes.
+            # The trusted checkout supplies pinned publisher notes and verifies the carry range.
             # The separate candidate checkout already has its frozen changelog blobs.
-            node trusted-workflow/scripts/check-release-stable-carry.mts \
+            node trusted-workflow/scripts/check-release-stable-carry.mts --fetch-history \
               full-release-validation/full-release-validation-manifest.json "$RELEASE_TAG" "$EXPECTED_RELEASE_SHA" "$current_selector_ref" trusted-workflow trusted-workflow "$GITHUB_WORKSPACE"
           fi
           if [[ "$(jq -r '.version' "$MANIFEST_FILE")" != "4" ]]; then

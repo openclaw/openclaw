@@ -6,15 +6,22 @@ import { runCiGitStep } from "./ci-git-owner.test-support.js";
 const posixIt = it.skipIf(process.platform === "win32");
 const sha = "a".repeat(40);
 const workflowSha = "b".repeat(40);
+const mainTip = "c".repeat(40);
+const monthlyTip = "d".repeat(40);
 const releaseTag = "v2026.8.1";
+const releaseTagRef = `refs/tags/${releaseTag}`;
 const alphaBranch = "tideclaw/alpha/2026-08-30-1200Z";
 const packageDir = "extensions/fixture";
 const packageJson = '{"name":"@openclaw/fixture","version":"2026.8.33"}\n';
 const monthlyBranch = "extended-stable/2026.8.33";
-const mainMiss = { "merge-base --is-ancestor HEAD origin/main": { code: 1 } };
+const mainRef = "refs/heads/main";
+const releaseBranchQuery = "ls-remote --heads origin refs/heads/main refs/heads/release/*";
+const mainBranchQuery = "ls-remote --heads origin refs/heads/main";
+const monthlyRef = `refs/heads/${monthlyBranch}`;
+const monthlyBranchQuery = `ls-remote --heads origin ${monthlyRef}`;
 const releaseMiss = {
-  ...mainMiss,
-  "for-each-ref --format=%(refname) refs/remotes/origin/release": { code: 0, output: "" },
+  commandResults: { [releaseBranchQuery]: { code: 0, output: `${mainTip}\t${mainRef}\n` } },
+  pluginComparisons: { [`${sha}...${mainTip}`]: { status: "behind" } },
 };
 const protectedReleaseEnv = {
   RELEASE_PUBLISH_RUN_ATTEMPT: "2",
@@ -60,7 +67,7 @@ const modes = {
   "clawhub-trust": modeConfig("clawhub", "Validate ref is on a trusted publish branch", {
     TRUSTED_PUBLISH_BRANCH: "main",
   }),
-  "npm-resolve": modeConfig("npm", "Resolve checked-out ref"),
+  "npm-resolve": modeConfig("npm", "Resolve checked-out ref", { PUSH_BASE_SHA: "" }),
   "npm-trust": modeConfig("npm", "Validate ref is on a trusted publish branch", {
     RELEASE_CANDIDATE_BRANCH: "",
     NPM_DIST_TAG: "default",
@@ -99,7 +106,11 @@ function pluginRun(signal: AbortSignal, mode: PluginMode, options: RunOptions = 
     workflow: selected.workflow,
     fetchResults: [],
     ...options,
-    env: { ...selected.env, ...options.env },
+    commandResults: {
+      [releaseBranchQuery]: { code: 0, output: `${sha}\t${mainRef}\n` },
+      ...options.commandResults,
+    },
+    env: { GITHUB_REF: mainRef, ...selected.env, ...options.env },
     revisions: { HEAD: sha, ...options.revisions },
   });
 }
@@ -120,6 +131,7 @@ posixIt.for([
     const report = await pluginRun(signal, mode);
     expect(report.code, report.output).toBe(0);
     expect(report.githubOutput).toBe(output);
+    expect(report.fetches).toEqual([]);
   },
 );
 
@@ -161,30 +173,41 @@ posixIt.for(["npm-preflight-read", "npm-publish-read"] as const)(
   },
 );
 
-posixIt.for([1, 125, 143])(
-  "ClawHub resolves origin fallback after safely drained ordinary local probe failure %s",
-  { timeout: 55_000 },
-  async (code, { signal }) => {
-    const report = await pluginRun(signal, "clawhub-resolve", {
-      env: { TARGET_REF: "release/fixture" },
-      commandResults: {
-        "rev-parse --verify --quiet release/fixture^{commit}": { code, output: "" },
-      },
-      revisions: { "origin/release/fixture^{commit}": sha },
-    });
-    expect(report.code, report.output).toBe(0);
-    expect(report.githubOutput).toBe(`sha=${sha}\n`);
-  },
-);
+posixIt("npm resolves HEAD after one bounded fetch of the exact push base", async ({ signal }) => {
+  const report = await pluginRun(signal, "npm-resolve", { env: { PUSH_BASE_SHA: mainTip } });
+  expect(report.code, report.output).toBe(0);
+  expect(report.githubOutput).toBe(`sha=${sha}\n`);
+  expect(report.fetches.map(({ args }) => args)).toEqual([
+    [
+      "fetch",
+      "--no-tags",
+      "--no-recurse-submodules",
+      "--depth=1",
+      "--filter=blob:none",
+      "origin",
+      mainTip,
+    ],
+  ]);
+});
 
 posixIt(
-  "ClawHub release tags retain their second bounded fetch",
+  "ClawHub fetches only the exact release tag at depth one",
   async ({ signal }) => {
     const report = await pluginRun(signal, "clawhub-resolve", {
       env: { RELEASE_TAG: releaseTag },
     });
     expect(report.code, report.output).toBe(0);
-    expect(report.fetches).toHaveLength(2);
+    expect(report.fetches.map(({ args }) => args)).toEqual([
+      [
+        "fetch",
+        "--no-tags",
+        "--no-recurse-submodules",
+        "--depth=1",
+        "--filter=blob:none",
+        "origin",
+        `+${releaseTagRef}:${releaseTagRef}`,
+      ],
+    ]);
   },
   55_000,
 );
@@ -196,8 +219,8 @@ posixIt.for([0, 1, 125])(
     const report = await pluginRun(signal, "clawhub-oidc", {
       env: protectedReleaseEnv,
       ...(code
-        ? { commandResults: { [`rev-parse ${releaseTag}^{commit}`]: { code } } }
-        : { revisions: { [`${releaseTag}^{commit}`]: sha } }),
+        ? { commandResults: { [`rev-parse ${releaseTagRef}^{commit}`]: { code } } }
+        : { revisions: { [`${releaseTagRef}^{commit}`]: sha } }),
     });
     expect(report.code, report.output).toBe(code ? 1 : 0);
     expect(report.output).toContain(
@@ -212,18 +235,21 @@ posixIt.for(["clawhub-trust", "npm-trust"] as const)(
   "%s accepts a release branch only after successful enumeration",
   { timeout: 55_000 },
   async (mode, { signal }) => {
-    const ref = "refs/remotes/origin/release/2026.8.1";
+    const ref = "refs/heads/release/2026.8.1";
     const report = await pluginRun(signal, mode, {
       commandResults: {
-        ...mainMiss,
-        "for-each-ref --format=%(refname) refs/remotes/origin/release": {
+        [releaseBranchQuery]: {
           code: 0,
-          output: `${ref}\n`,
+          output: `${mainTip}\t${mainRef}\n${monthlyTip}\t${ref}\n`,
         },
-        [`merge-base --is-ancestor HEAD ${ref}`]: { code: 0 },
+      },
+      pluginComparisons: {
+        ...releaseMiss.pluginComparisons,
+        [`${sha}...${monthlyTip}`]: { status: "ahead" },
       },
     });
     expect(report.code, report.output).toBe(0);
+    expect(report.fetches).toEqual([]);
   },
 );
 
@@ -237,7 +263,13 @@ posixIt.for([false, true])(
         ...(preflight ? { PREFLIGHT_ONLY: "true", SOURCE_REF: sha } : {}),
       },
       ...(preflight ? { revisions: { [`${sha}^{commit}`]: sha } } : {}),
-      commandResults: releaseMiss,
+      ...releaseMiss,
+      commandResults: {
+        [releaseBranchQuery]: {
+          code: 0,
+          output: `${mainTip}\t${mainRef}\n${sha}\trefs/heads/${alphaBranch}\n`,
+        },
+      },
     });
     expect(report.code, report.output).toBe(1);
     expect(report.output).toContain(
@@ -246,11 +278,9 @@ posixIt.for([false, true])(
         : "Plugin npm publishes must target a commit reachable from main or release/*.",
     );
     if (preflight) {
-      expect(report.fetches).toHaveLength(1);
       expect(report.output).not.toContain("matching Tideclaw alpha branch");
-    } else {
-      expect(report.fetches.some(({ args }) => args.join(" ").includes(alphaBranch))).toBe(false);
     }
+    expect(report.fetches).toEqual([]);
   },
 );
 
@@ -259,14 +289,11 @@ posixIt(
   async ({ signal }) => {
     const report = await pluginRun(signal, "clawhub-trust", {
       env: { TRUSTED_PUBLISH_BRANCH: alphaBranch },
-      commandResults: {
-        ...releaseMiss,
-        [`merge-base --is-ancestor HEAD refs/remotes/origin/${alphaBranch}`]: { code: 0 },
-      },
     });
     expect(report.code, report.output).toBe(1);
     expect(report.output).toContain("Alpha releases are retired;");
     expect(report.fetches).toEqual([]);
+    expect(gitCommands(report)).toEqual([]);
   },
   55_000,
 );
@@ -281,13 +308,11 @@ posixIt.for([
   "npm extended-stable preflight: %s",
   { timeout: 55_000 },
   async ([_name, workflowRef, branchSha, code], { signal }) => {
-    const branch = monthlyBranch;
     const report = await pluginRun(signal, "npm-trust", {
       env: { ...preflightEnv, WORKFLOW_REF: workflowRef },
-      revisions: {
-        [`${sha}^{commit}`]: sha,
-        ...(code === 0 ? { [`refs/heads/${branch}`]: sha } : {}),
-        [`refs/remotes/origin/${branch}`]: branchSha,
+      revisions: { [`${sha}^{commit}`]: sha },
+      commandResults: {
+        [monthlyBranchQuery]: { code: 0, output: `${branchSha}\t${monthlyRef}\n` },
       },
     });
     expect(report.code, report.output).toBe(code);
@@ -301,6 +326,7 @@ const candidateAdmissionCases: Array<{
   name: string;
   env?: RunOptions["env"];
   commands?: RunOptions["commandResults"];
+  comparisons?: RunOptions["pluginComparisons"];
   code?: number;
   message?: string;
 }> = [
@@ -317,19 +343,17 @@ const candidateAdmissionCases: Array<{
   },
   {
     name: "tooling outside main",
-    commands: { [`merge-base --is-ancestor ${workflowSha} origin/main`]: { code: 1 } },
+    comparisons: { [`${workflowSha}...${mainTip}`]: { status: "behind" } },
     message: "workflow revision is not reachable from current main",
   },
   {
     name: "candidate outside monthly branch",
-    commands: {
-      [`merge-base --is-ancestor HEAD refs/remotes/origin/${monthlyBranch}`]: { code: 1 },
-    },
+    comparisons: { [`${sha}...${monthlyTip}`]: { status: "diverged" } },
     message: "target must be reachable from extended-stable/2026.8.33",
   },
   {
     name: "tooling ancestry Git failure",
-    commands: { [`merge-base --is-ancestor ${workflowSha} origin/main`]: { code: 23 } },
+    commands: { [mainBranchQuery]: { code: 23 } },
     code: 23,
   },
   {
@@ -347,7 +371,7 @@ const candidateAdmissionCases: Array<{
 posixIt.for(candidateAdmissionCases)(
   "npm canonical candidate admission: $name",
   { timeout: 55_000 },
-  async ({ env, commands = {}, code = 1, message }, { signal }) => {
+  async ({ env, commands, comparisons, code = 1, message }, { signal }) => {
     const report = await pluginRun(signal, "npm-trust", {
       env: {
         NPM_DIST_TAG: "extended-stable",
@@ -358,7 +382,16 @@ posixIt.for(candidateAdmissionCases)(
         ...env,
       },
       revisions: { [`${sha}^{commit}`]: sha },
-      commandResults: commands,
+      commandResults: {
+        [mainBranchQuery]: { code: 0, output: `${mainTip}\t${mainRef}\n` },
+        [monthlyBranchQuery]: { code: 0, output: `${monthlyTip}\t${monthlyRef}\n` },
+        ...commands,
+      },
+      pluginComparisons: {
+        [`${workflowSha}...${mainTip}`]: { status: "ahead" },
+        [`${sha}...${monthlyTip}`]: { status: "ahead" },
+        ...comparisons,
+      },
     });
     expect(report.code, report.output).toBe(code);
     if (message) {
@@ -367,27 +400,28 @@ posixIt.for(candidateAdmissionCases)(
   },
 );
 
-posixIt.for(
-  (["clawhub-trust", "npm-trust"] as const).flatMap((mode) =>
-    ["merge-base", "for-each-ref"].map((operation) => ({ mode, operation })),
-  ),
-)(
-  "$mode treats $operation failure as terminal",
+posixIt.for(["clawhub-trust", "npm-trust"] as const)(
+  "%s treats remote branch enumeration failure as terminal",
   { timeout: 55_000 },
-  async ({ mode, operation }, { signal }) => {
+  async (mode, { signal }) => {
     const report = await pluginRun(signal, mode, {
-      commandResults:
-        operation === "merge-base"
-          ? { "merge-base --is-ancestor HEAD origin/main": { code: 23 } }
-          : {
-              ...mainMiss,
-              "for-each-ref --format=%(refname) refs/remotes/origin/release": { code: 23 },
-            },
+      commandResults: { [releaseBranchQuery]: { code: 23 } },
     });
     expect(report.code, report.output).toBe(23);
-    expect(gitCommands(report).at(-1)?.[0]).toBe(operation);
+    expect(gitCommands(report).at(-1)?.join(" ")).toBe(releaseBranchQuery);
   },
 );
+
+posixIt("a GitHub compare error cannot admit a ClawHub release", async ({ signal }) => {
+  const report = await pluginRun(signal, "clawhub-trust", {
+    ...releaseMiss,
+    pluginComparisons: { [`${sha}...${mainTip}`]: { error: "HTTP 503" } },
+  });
+  expect(report.code, report.output).toBe(125);
+  expect(report.output).toContain("RuntimeError");
+  expect(report.commands.filter(({ tool }) => tool === "gh")).toHaveLength(1);
+  expect(report.fetches).toEqual([]);
+});
 
 function terminalCase(
   mode: PluginMode,
@@ -400,15 +434,7 @@ function terminalCase(
 // The shared ci-git-owner suite owns unhandled Git/setup failures. These sites
 // catch GitFailure themselves, so prove owner-fatal failures cannot enter recovery.
 const terminalCases = [
-  terminalCase(
-    "clawhub-resolve",
-    "rev-parse",
-    {
-      env: { TARGET_REF: "release/fixture" },
-      revisions: { "origin/release/fixture^{commit}": sha },
-    },
-    "^rev-parse --verify --quiet ",
-  ),
+  terminalCase("clawhub-resolve", "rev-parse"),
   terminalCase("clawhub-oidc", "rev-parse", {
     env: {
       ...protectedReleaseEnv,
@@ -417,8 +443,8 @@ const terminalCases = [
       WORKFLOW_REF: "refs/tags/release-publish/abcdef123456-1",
     },
   }),
-  terminalCase("clawhub-trust", "merge-base"),
-  terminalCase("npm-trust", "merge-base"),
+  terminalCase("clawhub-trust", "ls-remote"),
+  terminalCase("npm-trust", "ls-remote"),
 ];
 
 posixIt.for(

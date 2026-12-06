@@ -261,13 +261,6 @@ jobs:
             Dockerfile
           sparse-checkout-cone-mode: false
           persist-credentials: false
-      - name: Fetch focused release history
-        if: ${{ inputs.focused_release_evidence_run_id != '' }}
-        run: |
-          set -euo pipefail
-          # Historical focused evidence reconstructs candidate trees and ancestry.
-          git -C release-source fetch --no-tags --filter=blob:none --unshallow origin \
-            "refs/tags/${RELEASE_TAG}:refs/tags/${RELEASE_TAG}"
       - name: Checkout trusted Docker tooling
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

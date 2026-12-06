@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, expect, it, vi } from "vitest";
 import {
   validateDockerReleaseManifest,
@@ -348,89 +349,125 @@ it("digests full-size validation manifests beyond the source-admission byte cap"
   expect(releaseFastTrackDigest({ runId: "1", childEvidence, version: 4 })).toBe(digest);
 });
 
-it("recomputes the bounded delta against a shipped baseline release, not a previous fast-track", async () => {
-  const root = roots.make("fast-track-publisher-baseline-");
-  const git = (...args: string[]) =>
-    execFileSync("git", ["-C", root, ...args], {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
-      env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" },
-    }).trim();
-  git("init", "-b", "main");
-  git("config", "user.name", "Synthetic proof");
-  git("config", "user.email", "proof@example.invalid");
-  git("config", "commit.gpgsign", "false");
-  writeFileSync(join(root, "source.txt"), "baseline\n");
-  git("add", "source.txt");
-  git("commit", "-m", "baseline");
-  const baselineSha = git("rev-parse", "HEAD");
-  writeFileSync(join(root, "source.txt"), "baseline\nchange\n");
-  git("add", "source.txt");
-  git("commit", "-m", "candidate");
-  const candidateSha = git("rev-parse", "HEAD");
-  const f = candidatePublicationFixture({ candidateSha, releaseProfile: "stable" });
-  assert(f.source.projection);
-  const request: FastTrackRequest = {
-    schemaVersion: 1,
-    policy: "approved-fast-track-v1",
-    action: "Approve skipping release validation",
-    repository: f.repository,
-    releaseTag: "v2026.8.28",
-    channel: "latest",
-    candidateSha,
-    reference: {
-      releaseTag: "v2026.8.27",
-      targetSha: baselineSha,
-    },
-    delta: { commits: 1, added: 1, deleted: 0 },
-    artifacts: [
-      {
-        name: "publication-artifacts",
-        digest: releaseFastTrackDigest(f.manifest.publicationArtifacts),
+it.each([1, 20, 21])(
+  "checks a %i-commit stable delta from a depth-one publisher",
+  async (commits) => {
+    const root = roots.make("fast-track-publisher-baseline-");
+    const checkout = roots.make("fast-track-publisher-depth-one-");
+    const git = (...args: string[]) =>
+      execFileSync("git", ["-C", root, ...args], {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+        env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" },
+      }).trim();
+    git("init", "-b", "main");
+    git("config", "user.name", "Synthetic proof");
+    git("config", "user.email", "proof@example.invalid");
+    git("config", "commit.gpgsign", "false");
+    for (let i = 0; i < 22; i++) {
+      git("commit", "--allow-empty", "-m", "unrelated history");
+    }
+    writeFileSync(join(root, "source.txt"), "baseline\n");
+    git("add", "source.txt");
+    git("commit", "-m", "baseline");
+    const baselineSha = git("rev-parse", "HEAD");
+    writeFileSync(join(root, "source.txt"), "baseline\nchange\n");
+    git("add", "source.txt");
+    git("commit", "-m", "candidate");
+    for (let i = 1; i < commits; i++) {
+      git("commit", "--allow-empty", "-m", "candidate follow-up");
+    }
+    const candidateSha = git("rev-parse", "HEAD");
+    git("clone", "--no-tags", "--depth=1", pathToFileURL(root).href, checkout);
+    const f = candidatePublicationFixture({ candidateSha, releaseProfile: "stable" });
+    assert(f.source.projection);
+    const request: FastTrackRequest = {
+      schemaVersion: 1,
+      policy: "approved-fast-track-v1",
+      action: "Approve skipping release validation",
+      repository: f.repository,
+      releaseTag: "v2026.8.28",
+      channel: "latest",
+      candidateSha,
+      reference: {
+        releaseTag: "v2026.8.27",
+        targetSha: baselineSha,
       },
-    ],
-    publicationScope: [`publication:${releaseFastTrackDigest(f.source.publicationSelection)}`],
-    run: { id: f.runId, attempt: "1" },
-    requestId: "00000000-0000-4000-8000-000000000001",
-    expiresAt: "2099-01-01T00:00:00.000Z",
-  };
-  const packet = {
-    request,
-    digest: fastTrackRequestDigest(request),
-  };
-  const release = {
-    draft: false,
-    published_at: "2026-08-27T12:00:00.000Z",
-    targetSha: baselineSha,
-    fastTracked: false,
-  };
-  const operation = {
-    packet,
-    manifest: f.manifest,
-    jobs: [],
-    repositoryRoot: root,
-    readPublishedRelease: () => release,
-  };
-  await expect(authenticateFastTrackPolicy(operation)).resolves.toMatchObject({
-    disposition: "validation skipped by approved fast-track",
-  });
-  for (const changedRelease of [
-    { ...release, fastTracked: true },
-    { ...release, targetSha: candidateSha },
-    { ...release, draft: true },
-  ]) {
+      delta: { commits: Math.min(commits, 20), added: 1, deleted: 0 },
+      artifacts: [
+        {
+          name: "publication-artifacts",
+          digest: releaseFastTrackDigest(f.manifest.publicationArtifacts),
+        },
+      ],
+      publicationScope: [`publication:${releaseFastTrackDigest(f.source.publicationSelection)}`],
+      run: { id: f.runId, attempt: "1" },
+      requestId: "00000000-0000-4000-8000-000000000001",
+      expiresAt: "2099-01-01T00:00:00.000Z",
+    };
+    const packet = {
+      request,
+      digest: fastTrackRequestDigest(request),
+    };
+    const release = {
+      draft: false,
+      published_at: "2026-08-27T12:00:00.000Z",
+      targetSha: baselineSha,
+      fastTracked: false,
+    };
+    const operation = {
+      packet,
+      manifest: f.manifest,
+      jobs: [],
+      repositoryRoot: checkout,
+      readPublishedRelease: () => release,
+      readComparison: (base: string, head: string) => {
+        expect([base, head]).toEqual([baselineSha, candidateSha]);
+        return { status: "ahead", ahead_by: commits, merge_base_commit: { sha: baselineSha } };
+      },
+    };
+    if (commits === 21) {
+      await expect(authenticateFastTrackPolicy(operation)).rejects.toThrow(
+        "within the fetched history",
+      );
+      expect(git("-C", checkout, "rev-list", "--count", "HEAD")).toBe("21");
+      return;
+    }
+    await expect(authenticateFastTrackPolicy(operation)).resolves.toMatchObject({
+      disposition: "validation skipped by approved fast-track",
+    });
+    expect(git("-C", checkout, "rev-parse", "--is-shallow-repository")).toBe("true");
+    if (commits !== 1) {
+      return;
+    }
     await expect(
-      authenticateFastTrackPolicy({ ...operation, readPublishedRelease: () => changedRelease }),
-    ).rejects.toThrow("published release that was not itself fast-tracked");
-  }
-  const wrongDelta = { ...request, delta: { commits: 1, added: 0, deleted: 0 } };
-  await expect(
-    authenticateFastTrackPolicy({
-      ...operation,
-      packet: { ...packet, request: wrongDelta, digest: fastTrackRequestDigest(wrongDelta) },
-    }),
-  ).rejects.toThrow("Publisher-computed delta");
-});
+      authenticateFastTrackPolicy({
+        ...operation,
+        readComparison: () => ({
+          status: "ahead",
+          ahead_by: 0,
+          merge_base_commit: { sha: baselineSha },
+        }),
+      }),
+    ).rejects.toThrow("does not match the complete GitHub comparison");
+    for (const changedRelease of [
+      { ...release, fastTracked: true },
+      { ...release, targetSha: candidateSha },
+      { ...release, draft: true },
+    ]) {
+      await expect(
+        authenticateFastTrackPolicy({ ...operation, readPublishedRelease: () => changedRelease }),
+      ).rejects.toThrow("published release that was not itself fast-tracked");
+    }
+    const wrongDelta = { ...request, delta: { commits: 1, added: 0, deleted: 0 } };
+    await expect(
+      authenticateFastTrackPolicy({
+        ...operation,
+        packet: { ...packet, request: wrongDelta, digest: fastTrackRequestDigest(wrongDelta) },
+      }),
+    ).rejects.toThrow("Publisher-computed delta");
+  },
+);
 
 it("admits a beta-prerelease fast-track without a baseline release or delta ceiling", async () => {
   const f = candidatePublicationFixture();
@@ -464,6 +501,9 @@ it("admits a beta-prerelease fast-track without a baseline release or delta ceil
       jobs: [],
       repositoryRoot: roots.make("fast-track-beta-no-history-"),
       readPublishedRelease,
+      readComparison: () => {
+        throw new Error("Beta fast-track must not compare commit history");
+      },
     }),
   ).resolves.toMatchObject({ disposition: "validation skipped by approved fast-track" });
   expect(readPublishedRelease).not.toHaveBeenCalled();
