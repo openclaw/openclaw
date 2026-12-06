@@ -33,7 +33,10 @@ export function findEffectiveJsoncNode(
   return node;
 }
 
-export function parseJsonc(raw: string): JsoncAst & { oversizedInputBytes?: number } {
+export function parseJsonc(
+  raw: string,
+  options: { requireCompleteValue?: boolean } = {},
+): JsoncAst & { oversizedInputBytes?: number } {
   const inputBytes = Buffer.byteLength(raw, "utf8");
   if (inputBytes > MAX_JSONC_INPUT_BYTES) {
     return { kind: "jsonc", raw, root: null, oversizedInputBytes: inputBytes };
@@ -50,6 +53,9 @@ export function parseJsonc(raw: string): JsoncAst & { oversizedInputBytes?: numb
     disallowComments: false,
     allowEmptyContent: true,
   });
+  if (options.requireCompleteValue && errors.length > 0) {
+    return { kind: "jsonc", raw, root: null };
+  }
   const lineForOffset = createLineForOffset(parseSource);
   const treeEnd = tree ? tree.offset + tree.length : 0;
   let root: JsoncValue | null = null;
