@@ -422,7 +422,7 @@ export async function prepareEmbeddedAttemptSessionBoundary(
     }
     const userTranscriptContexts = input.getUserTranscriptContexts();
     return {
-      modelApi: input.modelApi,
+      supportsTurnInstructionReferences: input.supportsTurnInstructionReferences,
       sessionVersion: sessionManager.getHeader()?.version,
       appendOnlyRuntimeContext: input.appendOnlyRuntimeContext,
       inHistorySystemUpdates: input.inHistorySystemUpdates,

@@ -172,7 +172,7 @@ function projectRuntimeContextMessages(
     if (!("role" in projected)) {
       // Other transports can select a checkpoint or request delta *after* this boundary.
       const repeat =
-        options?.modelApi === "openai-completions" &&
+        options?.supportsTurnInstructionReferences &&
         options.appendOnlyRuntimeContext &&
         !options.inHistorySystemUpdates &&
         previous === projected.instructions;
@@ -334,7 +334,7 @@ function normalizeBoundaryMessages(
 }
 
 type CurrentPromptBoundaryInput = {
-  modelApi?: LlmBoundaryOptions["modelApi"];
+  supportsTurnInstructionReferences?: boolean;
   sessionVersion?: number;
   appendOnlyRuntimeContext?: boolean;
   inHistorySystemUpdates?: boolean;
@@ -376,7 +376,7 @@ function buildCurrentPromptBoundaryInput(params: CurrentPromptBoundaryInput): {
     timestamp: params.currentUserTimestamp ?? Date.now(),
   } as AgentMessage;
   const options: LlmBoundaryOptions = {
-    modelApi: params.modelApi,
+    supportsTurnInstructionReferences: params.supportsTurnInstructionReferences,
     sessionVersion: params.sessionVersion,
     appendOnlyRuntimeContext: params.appendOnlyRuntimeContext,
     inHistorySystemUpdates: params.inHistorySystemUpdates,

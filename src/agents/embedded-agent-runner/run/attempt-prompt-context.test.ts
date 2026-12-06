@@ -559,18 +559,21 @@ describe("prepareEmbeddedAttemptPromptContext", () => {
     const render = (
       history: AgentMessage[],
       retain = true,
-      modelApi: EmbeddedRunAttemptParams["model"]["api"] = "openai-completions",
+      supportsTurnInstructionReferences = true,
+      inHistorySystemUpdates = false,
     ) => {
       const result = normalizeMessagesForLlmBoundary(history, {
         ...policy,
-        modelApi,
+        supportsTurnInstructionReferences,
+        inHistorySystemUpdates,
         appendOnlyRuntimeContext: retain,
       }).at(-1);
       return result?.role === "custom" ? result.content : undefined;
     };
     expect(render([first, second])).toContain("For this turn only");
     // Responses may later send a checkpoint and only its suffix; the current block must stand alone.
-    expect(render([first, second], true, "openai-responses")).toContain(firstText);
+    expect(render([first, second], true, false)).toContain(firstText);
+    expect(render([first, second], true, true, true)).toContain(firstText);
     expect(render([first, second])).not.toContain(firstText);
     expect(render([first, second, changed])).toContain(otherText);
     // Both carriers and ordinary input may be serialized as role=user on local routes.
