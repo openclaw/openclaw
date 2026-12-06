@@ -168,6 +168,7 @@ const browser = await chromium.launch({
   executablePath: resolvePlaywrightChromiumExecutablePath(chromium.executablePath()),
 });
 const rows: unknown[] = [];
+const failures: string[] = [];
 try {
   for (let sample = 0; sample < Number(values.samples); sample++) {
     const order =
@@ -274,6 +275,40 @@ try {
             { scenario, phase },
           );
           const wire = requests.slice(begin);
+          const outcomes = Array.isArray(outcome) ? outcome : [outcome];
+          if (
+            outcomes.some((item) =>
+              scenario === "strip"
+                ? !item.error?.includes("on every Gateway route")
+                : item.status !== 404,
+            )
+          ) {
+            failures.push(`${sample}/${ref}/${scenario}/${phase}: unexpected outcome`);
+          }
+          if (
+            ref === "working-tree" &&
+            phase === "warm" &&
+            [
+              "ordinary",
+              "old",
+              "method-basic",
+              "reset-head",
+              "stall-head",
+              "stale-first",
+              "concurrent",
+            ].includes(scenario) &&
+            wire.some((request) => request.method === "HEAD")
+          ) {
+            failures.push(`${sample}/${scenario}: warm qualification repeated`);
+          }
+          if (
+            ref === "working-tree" &&
+            scenario === "concurrent" &&
+            phase === "cold" &&
+            wire.filter((request) => request.method === "HEAD").length !== 1
+          ) {
+            failures.push(`${sample}/${scenario}: cold qualification was not shared`);
+          }
           rows.push({
             sample,
             ref,
@@ -295,10 +330,12 @@ try {
     }
     await writeFile(
       values.out,
-      `${JSON.stringify({ baseline: values.baseline, head: execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim(), rows }, null, 2)}\n`,
+      `${JSON.stringify({ baseline: values.baseline, head: execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim(), rows, failures }, null, 2)}\n`,
     );
     console.log(`Completed interleaved sample ${sample + 1}`);
   }
+  if (failures.length)
+    throw new Error(`${failures.length} benchmark checks failed; see ${values.out}`);
 } finally {
   await browser.close();
   server.closeAllConnections();
