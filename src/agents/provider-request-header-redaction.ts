@@ -14,7 +14,11 @@ export function redactProviderResponseErrorText(
   const values = new Set(credentials);
   if (options?.streamed) {
     for (const credential of credentials) {
-      values.add(Buffer.from(credential).toString("base64"));
+      const base64 = Buffer.from(credential).toString("base64");
+      for (const encoded of [base64, base64.replaceAll("+", "-").replaceAll("/", "_")]) {
+        values.add(encoded);
+        values.add(encoded.replace(/=+$/u, ""));
+      }
       // Keep short, coincidental matches readable in complete diagnostics. For a
       // substantial preview, mask every matching character, not just its first 12.
       const prefix = credential.slice(0, 12);
