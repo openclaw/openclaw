@@ -388,6 +388,25 @@ export function isTimeScheduledJob(job: Pick<CronJob, "schedule">): boolean {
   );
 }
 
+/**
+ * A new or changed trigger on an every schedule is evaluated now, in its scheduled runtime, so a
+ * script that fails at run time fails while its creator is still in the conversation. Cron
+ * schedules and times outside activeHours keep their own slot. A trigger that writes (the
+ * contract says read-only) therefore runs once early; fire:true runs the payload now.
+ */
+export function resolveFirstTriggerCheckAtMs(
+  job: CronJob,
+  nowMs: number,
+  userTimezone?: string,
+): number | undefined {
+  return job.trigger &&
+    job.schedule.kind === "every" &&
+    isJobEnabled(job) &&
+    firstCronActiveTimeInRange(job.activeHours, nowMs, nowMs, userTimezone) !== undefined
+    ? nowMs
+    : undefined;
+}
+
 /** Computes the next run timestamp for enabled jobs across every/at/cron schedules. */
 export function computeJobNextRunAtMs(
   job: CronJob,
