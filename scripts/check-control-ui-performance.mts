@@ -1,8 +1,9 @@
 #!/usr/bin/env node
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 import {
@@ -144,39 +145,47 @@ const controlUiPerformanceBudgets = {
 controlUiPerformanceBudgets.chatBootJsGzipBytes += 2_278;
 export const CONTROL_UI_PERFORMANCE_BUDGETS = Object.freeze(controlUiPerformanceBudgets);
 
-// Experimental: never supply cached values to an enforcing check.
+// Advisory measurements never feed an enforcement decision.
 let advisoryMeasure = measureControlUiBudgetAsset;
+const advisoryMeasurementLimit = 1024;
 
 function readAdvisoryMeasurementCache(file: string) {
-  const identity = createHash("sha256")
-    .update(JSON.stringify([process.platform, process.arch, process.versions]))
-    .update(fs.readFileSync(new URL("../pnpm-lock.yaml", import.meta.url)))
-    .update(
-      fs.readFileSync(new URL("../ui/config/control-ui-asset-compression.ts", import.meta.url)),
-    )
-    .digest("hex");
   const entries = new Map<string, { gzipBytes: number; brotliBytes: number }>();
+  let identity: string;
   try {
-    const stat = fs.lstatSync(file);
-    if (stat.isFile() && stat.size <= 256 * 1024) {
-      const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+    identity = createHash("sha256")
+      .update(JSON.stringify([process.platform, process.arch, process.versions]))
+      .update(fs.readFileSync(new URL("../pnpm-lock.yaml", import.meta.url)))
+      .update(
+        fs.readFileSync(new URL("../ui/config/control-ui-asset-compression.ts", import.meta.url)),
+      )
+      .digest("hex");
+  } catch {
+    return undefined;
+  }
+  try {
+    if (!fs.lstatSync(file).isFile()) {
+      return undefined;
+    }
+    using db = new DatabaseSync(file, { readOnly: true });
+    const rows = db
+      .prepare("SELECT key, gzip, brotli FROM measurements WHERE identity = ? LIMIT ?")
+      .all(identity, advisoryMeasurementLimit);
+    for (const { key, gzip, brotli } of rows) {
       if (
-        parsed?.identity === identity &&
-        Array.isArray(parsed.entries) &&
-        parsed.entries.length <= 1024
+        typeof key === "string" &&
+        typeof gzip === "number" &&
+        typeof brotli === "number" &&
+        Number.isSafeInteger(gzip) &&
+        Number.isSafeInteger(brotli) &&
+        gzip > 0 &&
+        brotli > 0
       ) {
-        for (const row of parsed.entries) {
-          if (!Array.isArray(row) || typeof row[0] !== "string" || !/^[0-9a-f]{64}$/u.test(row[0]))
-            continue;
-          const { gzipBytes, brotliBytes } = row[1] ?? {};
-          if ([gzipBytes, brotliBytes].every((n) => Number.isSafeInteger(n) && n > 0)) {
-            entries.set(row[0], { gzipBytes, brotliBytes });
-          }
-        }
+        entries.set(key, { gzipBytes: gzip, brotliBytes: brotli });
       }
     }
   } catch {
-    /* A missing or unreadable cache is a miss. */
+    // Missing, unreadable, or incompatible cache: recompute.
   }
   const output = new Map<string, { gzipBytes: number; brotliBytes: number }>();
   advisoryMeasure = (source, normalize, served, policy) => {
@@ -188,32 +197,46 @@ function readAdvisoryMeasurementCache(file: string) {
       .update(policy.boot ? "1" : "0")
       .update(normalized)
       .digest("hex");
-    const old = entries.get(key);
+    const old = output.get(key) ?? entries.get(key);
     const size = Buffer.byteLength(normalized);
     const value =
       old && old.gzipBytes <= size && old.brotliBytes <= size
         ? old
         : measureControlUiBudgetAsset(source, () => normalized, served, policy);
-    if (output.size < 1024) output.set(key, value);
+    if (output.size < advisoryMeasurementLimit) {
+      output.set(key, value);
+    }
     return value;
   };
   return () => {
-    const temp = file + "." + randomUUID();
+    advisoryMeasure = measureControlUiBudgetAsset;
     try {
       fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-      fs.writeFileSync(temp, JSON.stringify({ identity, entries: [...output] }), {
-        flag: "wx",
-        mode: 0o600,
-      });
-      fs.renameSync(temp, file);
-    } catch {
-      try {
-        fs.unlinkSync(temp);
-      } catch {
-        /* Best effort. */
+      if (fs.lstatSync(file, { throwIfNoEntry: false })?.isFile() === false) {
+        return;
       }
-    } finally {
-      advisoryMeasure = measureControlUiBudgetAsset;
+      using db = new DatabaseSync(file);
+      db.exec(`CREATE TABLE IF NOT EXISTS measurements (
+        key TEXT PRIMARY KEY, identity TEXT NOT NULL, gzip INTEGER NOT NULL, brotli INTEGER NOT NULL
+      ) STRICT;
+      BEGIN IMMEDIATE;
+      DELETE FROM measurements;`);
+      const insert = db.prepare("INSERT INTO measurements VALUES (?, ?, ?, ?)");
+      for (const [key, value] of output) {
+        insert.run(key, identity, value.gzipBytes, value.brotliBytes);
+      }
+      for (const [key, value] of entries) {
+        if (output.size >= advisoryMeasurementLimit) {
+          break;
+        }
+        if (!output.has(key)) {
+          insert.run(key, identity, value.gzipBytes, value.brotliBytes);
+          output.set(key, value);
+        }
+      }
+      db.exec("COMMIT");
+    } catch {
+      // Closing the database rolls back an incomplete write.
     }
   };
 }
@@ -941,7 +964,7 @@ async function main(argv: string[] = process.argv.slice(2)): Promise<void> {
     );
     return;
   }
-  const cacheFile = process.env.OC_EXPERIMENTAL_UI_AUDIT_CACHE;
+  const cacheFile = process.env.OPENCLAW_UI_AUDIT_CACHE_DB;
   const save =
     cacheFile &&
     process.env.OPENCLAW_BUILD_CACHE !== "0" &&
@@ -951,8 +974,12 @@ async function main(argv: string[] = process.argv.slice(2)): Promise<void> {
     !moduleAttribution
       ? readAdvisoryMeasurementCache(cacheFile)
       : undefined;
-  const result = runControlUiPerformanceCheck(distDir, undefined, undefined, baseDistDir);
-  save?.();
+  let result: ReturnType<typeof runControlUiPerformanceCheck>;
+  try {
+    result = runControlUiPerformanceCheck(distDir, undefined, undefined, baseDistDir);
+  } finally {
+    save?.();
+  }
   let attribution;
   if (moduleAttribution) {
     const { collectControlUiModuleAttribution, formatControlUiModuleAttribution } =

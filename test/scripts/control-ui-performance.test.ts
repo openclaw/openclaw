@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { createServer } from "node:http";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { runInNewContext } from "node:vm";
 import { brotliCompressSync, constants, gzipSync } from "node:zlib";
@@ -605,39 +606,53 @@ describe("Control UI performance budgets", () => {
     fs.writeFileSync(path.join(fixture.rootDir, "pnpm-lock.yaml"), "lockfileVersion: 9");
     const chunk = "lazy-abcdefgh.js";
     fixture.writeAsset(chunk, 40);
+    const asset = path.join(fixture.distDir, "assets/index-a.js");
+    const writeEntry = (prefix: string) =>
+      fs.writeFileSync(asset, prefix + `import("./${chunk}");`.repeat(50));
+    const cache = path.join(fixture.rootDir, "measurements.sqlite");
+    const counter = path.join(fixture.rootDir, "compression-counter.cjs");
     fs.writeFileSync(
-      path.join(fixture.distDir, "assets/index-a.js"),
-      `import("./${chunk}");`.repeat(50),
+      counter,
+      `const zlib = require("node:zlib");
+const original = zlib.brotliCompressSync;
+let count = 0;
+zlib.brotliCompressSync = (...args) => { count++; return original(...args); };
+require("node:module").syncBuiltinESMExports();
+process.on("exit", () => console.error("brotliCalls=" + count));`,
     );
-    const cache = path.join(fixture.rootDir, "measurements.json");
     const env = {
       OPENCLAW_UPDATE_IN_PROGRESS: "1",
-      OC_EXPERIMENTAL_UI_AUDIT_CACHE: cache,
+      OPENCLAW_UI_AUDIT_CACHE_DB: cache,
       OPENCLAW_BUILD_CACHE: "1",
+      NODE_OPTIONS: `--require ${JSON.stringify(counter)}`,
     };
     const advisory = ["--json", "--report-only"];
-    const first = fixture.run(advisory, env);
-    expect(first.status, first.stderr).toBe(0);
-    const seed = JSON.parse(fs.readFileSync(cache, "utf8"));
-    expect(seed.entries).not.toHaveLength(0);
-    const poison = {
-      ...seed,
-      entries: seed.entries.map(([key]: [string, unknown]) => [
-        key,
-        { gzipBytes: 1, brotliBytes: 1 },
-      ]),
+    const audit = (count: number, enabled = "1") => {
+      const result = fixture.run(advisory, { ...env, OPENCLAW_BUILD_CACHE: enabled });
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stderr).toContain(`brotliCalls=${count}\n`);
+      return result.stdout;
     };
-    fs.writeFileSync(cache, JSON.stringify(poison));
+    writeEntry("");
+    const first = audit(1);
+    writeEntry(`const payload = ${JSON.stringify("different content ".repeat(100))};`);
+    const different = audit(1);
+    expect(different).not.toBe(first);
+    expect(audit(1, "0")).toBe(different);
+    writeEntry("");
+    expect(audit(0)).toBe(first);
+    using db = new DatabaseSync(cache);
+    db.exec("UPDATE measurements SET gzip = 1, brotli = 1");
     const enforced = fixture.run(["--json"], env);
     const uncached = fixture.run(["--json"], { ...env, OPENCLAW_BUILD_CACHE: "0" });
     expect(enforced.status, enforced.stderr).toBe(uncached.status);
     expect(enforced.stdout).toBe(uncached.stdout);
-    expect(JSON.parse(fs.readFileSync(cache, "utf8"))).toEqual(poison);
-    fs.writeFileSync(cache, JSON.stringify({ ...poison, identity: "different" }));
-    const recomputed = fixture.run(advisory, env);
-    expect(recomputed.status, recomputed.stderr).toBe(0);
-    expect(recomputed.stdout).toBe(first.stdout);
-    expect(JSON.parse(fs.readFileSync(cache, "utf8"))).toEqual(seed);
+    expect(enforced.stderr).toContain("brotliCalls=1");
+    expect(
+      db.prepare("SELECT count(*) AS count FROM measurements WHERE gzip != 1").get()?.count,
+    ).toBe(0);
+    db.exec("UPDATE measurements SET identity = 'different'");
+    expect(audit(1)).toBe(first);
   });
 
   it.each(["report-only", "over-budget base"])(
@@ -902,6 +917,7 @@ describe("archived Control UI performance", () => {
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { brotliCompressSync } from "node:zlib";
 import { gzip } from "pako";
 const outDir = path.resolve(import.meta.dirname, "../dist/control-ui");
@@ -1068,6 +1084,7 @@ export default {
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { message } from "../packages/styles/native.mjs";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
 if (isDirectRunUrl(process.argv[1], import.meta.url)) {
@@ -1092,6 +1109,7 @@ fs.appendFileSync(process.env.OPENCLAW_TEST_BUILD_IDENTITY_CAPTURE, JSON.stringi
       "scripts/build-plugin-control-ui.mts": `
 import fs from "node:fs";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 const output = path.join(process.argv[3], "dist/extensions/fixture");
 fs.mkdirSync(path.join(output, "dist/control-ui"), { recursive: true });
 fs.writeFileSync(path.join(output, "package.json"), '{"name":"fixture"}');

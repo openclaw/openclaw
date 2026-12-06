@@ -507,10 +507,10 @@ async function buildAndPublishUi(
       if (cache && sharedRoot && !enforceBudgets && env.OPENCLAW_UPDATE_IN_PROGRESS === "1") {
         audit.options.env = {
           ...audit.options.env,
-          OC_EXPERIMENTAL_UI_AUDIT_CACHE: path.resolve(
+          OPENCLAW_UI_AUDIT_CACHE_DB: path.resolve(
             repoRoot,
             sharedRoot,
-            "ui-audit-measurements.json",
+            "ui-audit-measurements.sqlite",
           ),
         };
       }
