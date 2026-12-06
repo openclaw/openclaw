@@ -177,6 +177,20 @@ describe("FaceTime native audio bridge", () => {
     },
   );
 
+  it("says why the native audio bridge exited", () => {
+    const onError = vi.fn(async () => false);
+    const { processes } = createPump({ onError });
+    const reason =
+      "No active Apple-signed FaceTime audio owner was found (looked for: FaceTime). Connect the call before starting the bridge.";
+
+    processes[0]?.stderr.emit("data", `facetime-audio-capture: ${reason}\n`);
+    processes[0]?.emit("exit", 1, null);
+
+    expect(onError).toHaveBeenCalledWith(
+      expect.objectContaining({ message: `native audio bridge exited (1): ${reason}` }),
+    );
+  });
+
   it("reports capture-process death as immediate suppression loss", () => {
     const onSuppressionLost = vi.fn();
     const { pump, processes } = createPump({
