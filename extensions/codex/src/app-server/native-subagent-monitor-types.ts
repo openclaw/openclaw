@@ -15,13 +15,17 @@ import type { CodexInferenceThreadQualification } from "./inference-qualificatio
 import type { NativeSubagentAssignment } from "./native-subagent-assignment.js";
 import type { CodexNativeSubagentDeliveryReceipts } from "./native-subagent-delivery-receipts.js";
 import type { CodexNativeSubagentHistoryOwner } from "./native-subagent-history-owner.js";
-import type { CodexNativeSubagentCompletion } from "./native-subagent-notification.js";
+import type {
+  CodexNativeSubagentCompletion,
+  CodexNativeSubagentNotification,
+} from "./native-subagent-notification.js";
 import type { CodexNativeSubagentAssignmentStore } from "./native-subagent-pending-assignments.js";
 import type {
   CodexNativeSubagentSubmission,
   CodexNativeSubagentSubmissionAcknowledgement,
   CodexNativeSubagentSubmissionStore,
 } from "./native-subagent-submission.js";
+import type { CodexThread, CodexTurn } from "./protocol.js";
 
 type DescendantCancellation = NonNullable<AgentHarness["withDescendantCancellation"]>;
 type NativeRequestCustody = NonNullable<
@@ -88,12 +92,14 @@ export type NativeModelInputRequest = {
 };
 export type NativeModelToolInputRequest = Omit<NativeModelInputRequest, "targetThreadId"> & {
   target: string;
+  returnsSubmissionId?: boolean;
   signal?: AbortSignal;
   readQualification: (threadId: string) => CodexInferenceThreadQualification | undefined;
   assertCurrent: () => void;
 };
 
 export type ParentOwner = {
+  spawnCalls?: WeakMap<ChildState, string>;
   requestCustody?: NativeRequestCustody;
   cancelChildProcesses?: (
     threadId: string,
@@ -135,6 +141,14 @@ export type NativePendingChild = {
 };
 
 export type ParentRegistrationHandle = {
+  holdInitialWait: (turnId: string) =>
+    | (Disposable & {
+        read: (
+          turn: CodexTurn,
+          readChild: (id: string, assertCurrent: () => void) => Promise<CodexThread>,
+        ) => Promise<() => void>;
+      })
+    | undefined;
   ready: Promise<void>;
   observeSubmissionAcknowledgement: (
     receipt: CodexNativeSubagentSubmissionAcknowledgement,
@@ -240,6 +254,7 @@ export type ChildState = NativeSubagentAssignment & {
   readonly historyOwner?: CodexNativeSubagentHistoryOwner;
   nativeTurnState?: NativeTurnState;
   recoverInitialAssignment?: true;
+  expectedSubmissionId?: string;
   activityWait?: { itemId: string; wait: NativeExecutionWait };
   activityObserved?: true;
   recoveryAttempt: number;
@@ -257,7 +272,21 @@ export type ChildState = NativeSubagentAssignment & {
   cancelledModelTurnId?: string;
 };
 
+export type SubmissionCustody = {
+  completionCustody?: AgentHarnessCompletionCustody;
+  receipt: CodexNativeSubagentSubmission;
+  observedEnd?: "completed" | "failed";
+  owner?: ParentOwner;
+  release: () => void;
+  recorded: Promise<void>;
+  phase: "captured" | "detached" | "promoting" | "settled";
+  promotedChild?: ChildState;
+  attempt: number;
+  timer?: ReturnType<typeof setTimeout>;
+};
+
 export type KnownChild = {
+  preInputTurnId?: string | null;
   nativeLoad?: { loaded: boolean };
   configurationQualification?: CodexInferenceThreadQualification;
   parent: ParentState;
@@ -282,6 +311,7 @@ export type RecoveredCompletion = CodexNativeSubagentCompletion & {
 };
 
 export type ThreadRecovery = {
+  waitReceipt?: CodexNativeSubagentNotification["receipts"][number];
   parentThreadId?: string;
   agentPath?: string;
   nativeTurnId?: string;

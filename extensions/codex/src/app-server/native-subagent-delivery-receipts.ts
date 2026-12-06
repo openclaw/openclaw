@@ -1,5 +1,6 @@
 import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { CodexNativeSubagentNotification } from "./native-subagent-notification.js";
+import { isJsonObject, type CodexServerNotification } from "./protocol.js";
 
 type ReceiptParent = Readonly<{
   parentThreadId: string;
@@ -44,7 +45,14 @@ export function registerCodexNativeSubagentReceiptAlias<Parent extends ReceiptPa
   return known.deliveryReceipts.addAlias(childThreadId, agentPath);
 }
 
-type Receipt = { agentPath: string; result?: string; contextual: boolean };
+type WaitOwner = { turnId?: string };
+type WaitChild = {
+  runId: string;
+  nativeTurnId?: string;
+  pendingCompletion?: { result: string };
+  deliveryReceipts: CodexNativeSubagentDeliveryReceipts;
+};
+type Receipt = { agentPath: string; result?: string; contextual: boolean; runId?: string };
 type Outcome = {
   paths: Set<string>;
   result?: string;
@@ -57,14 +65,116 @@ export class CodexNativeSubagentDeliveryReceipts {
   private readonly seen = new Set<string>();
   private readonly pending: Receipt[] = [];
   private readonly outcomes = new Map<string, Outcome>();
+  private readonly waits = new WeakMap<
+    WaitOwner,
+    Map<string, Map<string, { child: WaitChild; turnId: string }>>
+  >();
 
-  observe(receipts: CodexNativeSubagentNotification["receipts"], contextual = false): string[] {
+  observeWait<Owner extends WaitOwner>(
+    notification: CodexServerNotification,
+    resolveOwner: () => Owner | undefined,
+    current: (owner: Owner, threadId: string) => WaitChild | undefined,
+  ): Map<string, WaitChild> | undefined {
+    if (notification.method !== "item/started" && notification.method !== "item/completed") {
+      return undefined;
+    }
+    const params = isJsonObject(notification.params) ? notification.params : undefined;
+    const item = isJsonObject(params?.item) ? params.item : undefined;
+    if (
+      !item ||
+      item.type !== "collabAgentToolCall" ||
+      item.tool !== "wait" ||
+      !item.id ||
+      typeof item.id !== "string" ||
+      item.senderThreadId !== params?.threadId ||
+      !Array.isArray(item.receiverThreadIds)
+    ) {
+      return undefined;
+    }
+    const owner = resolveOwner();
+    if (!owner || owner.turnId !== params?.turnId) {
+      return undefined;
+    }
+    let waits = this.waits.get(owner);
+    if (notification.method === "item/started") {
+      if (item.status !== "inProgress" || waits?.has(item.id)) {
+        return undefined;
+      }
+      // V1 subscribes after emitting the wait start. Only an already finished,
+      // exactly acknowledged submission can disambiguate an identical older result.
+      const children = new Map<string, { child: WaitChild; turnId: string }>();
+      for (const id of item.receiverThreadIds) {
+        if (typeof id !== "string") {
+          continue;
+        }
+        const child = current(owner, id);
+        if (child?.nativeTurnId) {
+          children.set(id, { child, turnId: child.nativeTurnId });
+        }
+      }
+      if (!waits) {
+        waits = new Map();
+        this.waits.set(owner, waits);
+      }
+      waits.set(item.id, children);
+      return undefined;
+    }
+    const children = waits?.get(item.id);
+    waits?.delete(item.id);
+    if (!children || !isJsonObject(item.agentsStates)) {
+      return undefined;
+    }
+    const states = item.agentsStates;
+    // V1 returns the completed receivers even when another receiver makes the wait fail.
+    if (
+      item.status !== "completed" &&
+      !(
+        item.status === "failed" &&
+        item.receiverThreadIds.some((id) => {
+          const state = typeof id === "string" ? states[id] : undefined;
+          return isJsonObject(state) && (state.status === "errored" || state.status === "notFound");
+        })
+      )
+    ) {
+      return undefined;
+    }
+    const matched = new Map<string, WaitChild>();
+    for (const [id, { child, turnId }] of children) {
+      const state = item.agentsStates[id];
+      if (
+        isJsonObject(state) &&
+        state.status === "completed" &&
+        current(owner, id) === child &&
+        child.nativeTurnId === turnId &&
+        typeof state.message === "string" &&
+        receiptResultKey(state.message) === receiptResultKey(child.pendingCompletion?.result)
+      ) {
+        matched.set(id, child);
+      }
+    }
+    return matched;
+  }
+
+  observe(
+    receipts: CodexNativeSubagentNotification["receipts"],
+    contextual = false,
+    waited?: ReadonlyMap<string, WaitChild>,
+  ): string[] {
     for (const { id, agentPath, result } of receipts) {
       if (this.seen.has(id)) {
         continue;
       }
       this.seen.add(id);
-      this.pending.push({ agentPath, contextual, result: receiptResultKey(result) });
+      const child = waited?.get(agentPath);
+      if (child && child.deliveryReceipts !== this) {
+        continue;
+      }
+      this.pending.push({
+        agentPath,
+        contextual,
+        result: receiptResultKey(result),
+        runId: child?.runId,
+      });
     }
     return this.match();
   }
@@ -123,12 +233,22 @@ export class CodexNativeSubagentDeliveryReceipts {
       );
       // Raw native receipts have no child turn ID. Prefer the oldest matching
       // result; a delayed predecessor receipt must never acknowledge its successor.
-      const match = matches.find(
-        ([, outcome]) =>
-          outcome.result === undefined ||
-          outcome.result === receipt.result ||
-          outcome.receiptResults.has(receipt.result),
-      );
+      const waited = receipt.runId && this.outcomes.get(receipt.runId);
+      const exact =
+        receipt.runId &&
+        waited &&
+        waited.paths.has(receipt.agentPath) &&
+        waited.result === receipt.result
+          ? ([receipt.runId, waited] as const)
+          : undefined;
+      const match =
+        exact ||
+        matches.find(
+          ([, outcome]) =>
+            outcome.result === undefined ||
+            outcome.result === receipt.result ||
+            outcome.receiptResults.has(receipt.result),
+        );
       // An unresolved predecessor can still own this receipt unless its exact
       // rendering was already accepted before the successor appeared.
       const ambiguous =
@@ -158,6 +278,7 @@ export function observeCodexNativeSubagentDeliveryReceipts<Parent extends Receip
   state: Parent;
   notification: CodexNativeSubagentNotification;
   knownChildren: Iterable<KnownReceiptChild<Parent>>;
+  waited?: ReadonlyMap<string, WaitChild>;
   applyReceipts: (runIds: readonly string[]) => void;
 }): void {
   const { state, notification, knownChildren, applyReceipts } = params;
@@ -171,7 +292,9 @@ export function observeCodexNativeSubagentDeliveryReceipts<Parent extends Receip
     }
   }
   for (const tracker of trackers) {
-    applyReceipts(tracker.observe(notification.receipts, notification.completions.length > 0));
+    applyReceipts(
+      tracker.observe(notification.receipts, notification.completions.length > 0, params.waited),
+    );
   }
 }
 

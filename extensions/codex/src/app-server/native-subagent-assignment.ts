@@ -8,10 +8,11 @@ export type NativeSubagentAssignment = {
 };
 
 const CODEX_NATIVE_SUBAGENT_RUN_ID_PREFIX = "codex-thread:";
+const TURN_SEPARATOR = ":turn:";
 
 /** Initial assignments use the thread locator; follow-ups belong to a native turn. */
 export function codexNativeSubagentRunId(threadId: string, turnId?: string): string {
-  return `${CODEX_NATIVE_SUBAGENT_RUN_ID_PREFIX}${threadId.trim()}${turnId ? `:turn:${turnId}` : ""}`;
+  return `${CODEX_NATIVE_SUBAGENT_RUN_ID_PREFIX}${threadId.trim()}${turnId ? `${TURN_SEPARATOR}${turnId}` : ""}`;
 }
 
 export function readCodexNativeSubagentRunId(
@@ -20,10 +21,40 @@ export function readCodexNativeSubagentRunId(
   if (!runId?.startsWith(CODEX_NATIVE_SUBAGENT_RUN_ID_PREFIX)) {
     return undefined;
   }
-  const [threadId, turnId] = runId
-    .slice(CODEX_NATIVE_SUBAGENT_RUN_ID_PREFIX.length)
-    .split(":turn:");
-  return threadId?.trim() ? { threadId, ...(turnId ? { turnId } : {}) } : undefined;
+  const value = runId.slice(CODEX_NATIVE_SUBAGENT_RUN_ID_PREFIX.length);
+  const separator = value.indexOf(TURN_SEPARATOR);
+  const threadId = separator < 0 ? value : value.slice(0, separator);
+  if (!threadId.trim()) {
+    return undefined;
+  }
+  return separator < 0
+    ? { threadId }
+    : { threadId, turnId: value.slice(separator + TURN_SEPARATOR.length) };
+}
+
+// The locator names the assignment at admission. Its observed native turn can
+// arrive later or advance on resume without changing which assignment owns it.
+type AssignmentLocator = Pick<NativeSubagentAssignment, "runId" | "childThreadId">;
+
+export function matchesNativeAssignment(
+  assignment: AssignmentLocator,
+  threadId: string,
+  submissionId?: string,
+): boolean {
+  const origin = readCodexNativeSubagentRunId(assignment.runId);
+  return (
+    assignment.childThreadId === threadId &&
+    origin?.threadId === threadId &&
+    origin.turnId === submissionId
+  );
+}
+
+export function sameNativeAssignment(left: AssignmentLocator, right: AssignmentLocator): boolean {
+  const origin = readCodexNativeSubagentRunId(left.runId);
+  return (
+    origin?.threadId === left.childThreadId &&
+    matchesNativeAssignment(right, origin.threadId, origin.turnId)
+  );
 }
 
 export function readNativeSubagentThreadIds(value: unknown): string[] {

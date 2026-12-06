@@ -1,5 +1,6 @@
 import type { AgentHarnessCompletionCustody } from "openclaw/plugin-sdk/agent-harness-completion";
 import { emitAgentEvent } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { matchesNativeAssignment } from "./native-subagent-assignment.js";
 import {
   MAX_PENDING_CHILD_ADMISSION_EVIDENCE,
   admitNativeChildModelExecution,
@@ -151,6 +152,36 @@ export class CodexNativeSubagentAdmissionCustody {
     for (const [turnId, pending] of this.pending) {
       this.replace(turnId, pending.filter(keep));
     }
+  }
+
+  completeSubmission(state: ParentState, child: ChildState): void {
+    const { childThreadId, nativeTurnId } = child;
+    const known = this.dependencies.knownChildren.get(childThreadId);
+    if (
+      !nativeTurnId ||
+      child.pendingCompletion?.status !== "succeeded" ||
+      known?.parent !== state ||
+      (!matchesNativeAssignment(child, childThreadId, nativeTurnId) &&
+        !(
+          known.preInputTurnId !== undefined &&
+          ((this.dependencies.childStates.get(known.assignment.runId) === child &&
+            known.assignment.nativeTurnId === nativeTurnId) ||
+            child.expectedSubmissionId === nativeTurnId)
+        )) ||
+      (known.observedTurns.get(nativeTurnId)?.state !== "completed" &&
+        child.nativeTurnState !== "completed")
+    ) {
+      return;
+    }
+    // The exact completed submission settles its own model input, even if a missing
+    // start paired the legacy interaction with a later turn. Delivery keeps its hold.
+    this.retainOnly(
+      (entry) =>
+        entry.kind !== "interaction" ||
+        entry.parentThreadId !== state.parentThreadId ||
+        entry.childThreadId !== childThreadId ||
+        entry.modelSourceTurnId !== nativeTurnId,
+    );
   }
 
   prune(isRetired: (state: ParentState) => boolean): void {
