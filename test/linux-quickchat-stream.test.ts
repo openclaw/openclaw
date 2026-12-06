@@ -156,6 +156,7 @@ function createQuickChatHarness(
   let nativeReady = !options.initialize;
   let nativeVisible = true;
   let defaultAgent = { id: "work", name: "Work", isDefault: true };
+  let identityUnavailable = false;
   const refreshes: Pending<unknown>[] = [];
   let deferRefresh = false;
   const widgetSyncs: Array<Pending<void> & { args: Record<string, unknown> }> = [];
@@ -262,7 +263,9 @@ function createQuickChatHarness(
             return Promise.resolve([]);
           }
           if (method === "quickchat_identity") {
-            return Promise.resolve(defaultAgent);
+            return identityUnavailable
+              ? Promise.reject(new Error("Gateway is not connected."))
+              : Promise.resolve(defaultAgent);
           }
           return Promise.resolve(true);
         },
@@ -391,6 +394,9 @@ ${options.initialize ? `${quickchatSource.slice(browserBindingsEnd)}\n})()` : ""
     sendCount: () => sends.length,
     setDefaultAgent: (id: string, name: string) => {
       defaultAgent = { id, name, isDefault: true };
+    },
+    setIdentityUnavailable: (unavailable: boolean) => {
+      identityUnavailable = unavailable;
     },
     calls,
     callsFor: (method: string) => calls.filter((call) => call.method === method),
@@ -669,6 +675,36 @@ test("a reconnect cannot confirm a new recipient for a draft", async () => {
   expectState(harness, { draft: "For Work", composerAgentName: "Writer" });
   const confirmed = harness.send(false);
   assert.equal(harness.callsFor("quickchat_send")[1].args.displayedAgentId, "writer");
+  harness.resolveSend({ ...chatTarget("confirmed"), agentId: "writer" });
+  await confirmed;
+});
+
+test("a send lost to a restart keeps the draft's recipient", async () => {
+  const harness = createQuickChatHarness({ initialize: true });
+  await harness.initialized();
+  harness.setGatewayUp();
+  await harness.drain();
+  harness.setMessage("For Work");
+  const lost = harness.send(false);
+  assert.equal(harness.callsFor("quickchat_send")[0].args.displayedAgentId, "work");
+  harness.emitGatewayState({ state: "down" });
+  harness.setIdentityUnavailable(true);
+  harness.rejectSend("Gateway disconnected.");
+  await lost;
+  await harness.drain();
+  harness.setDefaultAgent("writer", "Writer");
+  harness.setIdentityUnavailable(false);
+  harness.setGatewayUp();
+  await harness.drain();
+  expectState(harness, { draft: "For Work", composerAgentName: "Writer" });
+  const first = harness.send(false);
+  assert.equal(harness.callsFor("quickchat_send")[1].args.displayedAgentId, undefined);
+  harness.rejectSend("Check the recipient and send again.");
+  await first;
+  await harness.drain();
+  expectState(harness, { draft: "For Work", composerAgentName: "Writer" });
+  const confirmed = harness.send(false);
+  assert.equal(harness.callsFor("quickchat_send")[2].args.displayedAgentId, "writer");
   harness.resolveSend({ ...chatTarget("confirmed"), agentId: "writer" });
   await confirmed;
 });

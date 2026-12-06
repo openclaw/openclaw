@@ -1013,11 +1013,16 @@ function renderAgentList() {
   }
 }
 
-async function refreshIdentity(owner = gatewayGeneration) {
+async function refreshIdentity(owner = gatewayGeneration, confirmDisconnectSequence) {
   const sequence = ++identityRequestSequence;
   try {
     const identity = await invoke("quickchat_identity");
-    if (gatewayGeneration === owner && sequence === identityRequestSequence) renderIdentity(identity);
+    if (gatewayGeneration !== owner || sequence !== identityRequestSequence) return;
+    // A refusal shows the draft its recipient only while the connection that refused it is still up.
+    if (confirmDisconnectSequence === gatewayDisconnectSequence && gatewayState === "up") {
+      draftAgentId = undefined;
+    }
+    renderIdentity(identity);
   } catch {
     if (gatewayGeneration === owner && sequence === identityRequestSequence) {
       renderIdentity(undefined);
@@ -1025,7 +1030,7 @@ async function refreshIdentity(owner = gatewayGeneration) {
   }
 }
 
-async function refreshAgents() {
+async function refreshAgents(confirmDisconnectSequence) {
   const owner = gatewayGeneration;
   try {
     const next = await invoke("quickchat_agents");
@@ -1035,7 +1040,7 @@ async function refreshAgents() {
     if (gatewayGeneration !== owner) return;
     agents = [];
   }
-  await refreshIdentity(owner);
+  await refreshIdentity(owner, confirmDisconnectSequence);
 }
 
 async function selectAgent(agentId) {
@@ -1386,8 +1391,8 @@ async function send(openDashboard) {
     updateSendButton();
     elements.input.focus();
     // A strict send failure can mean the pinned agent vanished; re-sync the chip.
-    draftAgentId = undefined;
-    void refreshAgents();
+    // A send lost to a restart keeps its recipient for the next passive refresh.
+    void refreshAgents(sendDisconnectSequence);
   }
 }
 
