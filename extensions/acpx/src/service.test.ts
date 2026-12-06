@@ -251,6 +251,7 @@ describe("createAcpxRuntimeService", () => {
     "occupied",
     "mixed",
     "foreign-session",
+    "foreign-only",
     "move-failed",
     "marker-failed",
     "destination-unreadable",
@@ -280,13 +281,9 @@ describe("createAcpxRuntimeService", () => {
           updated_at: "2026-09-01T00:00:00.000Z",
         }),
       );
-      const cursor = path.join(
-        legacy,
-        scenario === "foreign-session" ? "sessions" : "my-job",
-        "cursor.json",
-      );
+      const cursor = path.join(legacy, scenario === "mixed" ? "my-job" : "sessions", "cursor.json");
       const mixed = scenario === "mixed" || scenario === "foreign-session";
-      if (mixed) {
+      if (mixed || scenario === "foreign-only") {
         await fs.mkdir(path.dirname(cursor), { recursive: true });
         await fs.writeFile(cursor, '{"lastProcessed":41}');
       }
@@ -295,6 +292,9 @@ describe("createAcpxRuntimeService", () => {
       }
       const original = await createFileSessionStore({ stateDir: legacy }).load(recordId);
       expect(original?.acpSessionId).toBe("upstream-retained");
+      if (scenario === "foreign-only") {
+        await fs.unlink(recordPath);
+      }
       if (scenario === "occupied") {
         await fs.mkdir(destination, { recursive: true });
         await fs.writeFile(path.join(destination, "existing"), "do not overwrite");
@@ -354,6 +354,11 @@ describe("createAcpxRuntimeService", () => {
         await service.start(ctx);
         const retained = mixed || scenario === "move-failed";
         expect(selected()).toBe(retained ? legacy : destination);
+        if (scenario === "foreign-only") {
+          expect(await fs.readFile(cursor, "utf8")).toBe('{"lastProcessed":41}');
+          expect(selected()).toBe(destination);
+          return;
+        }
         if (scenario === "occupied") {
           expect(await fs.readFile(recordPath, "utf8")).toContain("upstream-retained");
           expect(await fs.readFile(path.join(destination, "existing"), "utf8")).toBe(
@@ -376,11 +381,21 @@ describe("createAcpxRuntimeService", () => {
           );
         }
         if (retained) {
-          expect(ctx.logger.warn).toHaveBeenCalledWith(
-            expect.stringContaining("plugins.entries.acpx.config.stateDir"),
-          );
+          if (mixed) {
+            expect(ctx.logger.info).toHaveBeenCalledWith(
+              expect.stringContaining("Nothing was moved"),
+            );
+          } else {
+            expect(ctx.logger.warn).toHaveBeenCalledWith(
+              expect.stringContaining("plugins.entries.acpx.config.stateDir"),
+            );
+          }
           await service.stop?.(ctx);
           await fs.writeFile(path.join(destination, "adapter-wrapper"), "generated wrapper");
+          if (mixed) {
+            await fs.mkdir(path.join(destination, "sessions"));
+            await fs.writeFile(path.join(destination, "sessions", "other-job.json"), "{}");
+          }
           await service.start(ctx);
           expect(selected()).toBe(legacy);
           if (mixed) {
