@@ -15,14 +15,39 @@ import {
   workspaceResultCheckpointInitArgs,
   readWorkspaceResultRefObjects,
 } from "./workspace-result-git.js";
-import { readStagedWorkerWorkspaceResult } from "./workspace-result-staging.js";
+import {
+  readStagedWorkerWorkspaceResult,
+  workerWorkspaceResultRef,
+} from "./workspace-result-staging.js";
 
-export function preparedRepositoryArtifactPath(environmentId: string) {
-  return path.join(
+const initialCheckpointRef = workerWorkspaceResultRef("prepared-initial");
+
+export function preparedRepositoryArtifactPath(
+  environmentId: string,
+  prepared?: Pick<
+    PreparedRepositoryWorkspace,
+    "baseCommit" | "sourceManifestRef" | "preparedManifestRef"
+  >,
+) {
+  const root = path.join(
     path.dirname(getSessionRepositoryWorkspaceStore().path),
     "prepared-repository-checkpoints",
-    createHash("sha256").update(environmentId).digest("hex") + ".git",
+    createHash("sha256").update(environmentId).digest("hex"),
   );
+  return prepared
+    ? path.join(
+        root,
+        createHash("sha256")
+          .update(
+            JSON.stringify([
+              prepared.baseCommit,
+              prepared.sourceManifestRef,
+              prepared.preparedManifestRef,
+            ]),
+          )
+          .digest("hex") + ".git",
+      )
+    : root;
 }
 
 /** Provisioning owns these bytes until an adopting session has its independent copy. */
@@ -39,7 +64,7 @@ export async function prepareRepositoryCheckpoint(params: {
   signal?: AbortSignal;
 }) {
   const { transfer, environmentId, assertCurrent } = params;
-  const root = preparedRepositoryArtifactPath(environmentId);
+  const root = preparedRepositoryArtifactPath(environmentId, params);
   await transfer.prepareRepository({
     ...params,
     sessionId: null,
@@ -81,6 +106,7 @@ export async function prepareRepositoryCheckpoint(params: {
         const prepared = await stageRepositoryCheckpointArtifacts({
           ...uploaded,
           root,
+          checkpointRef: initialCheckpointRef,
           assertCurrent,
           workspace: {
             baseCommit: params.baseCommit,
@@ -125,8 +151,9 @@ export async function adoptPreparedRepositoryCheckpoint(params: {
   if (!prepared.initialCheckpoint || repository.checkpointRef) {
     return false;
   }
-  const { environmentId, checkpointRef } = prepared.initialCheckpoint;
-  const root = preparedRepositoryArtifactPath(environmentId);
+  const { environmentId } = prepared.initialCheckpoint;
+  const checkpointRef = initialCheckpointRef;
+  const root = preparedRepositoryArtifactPath(environmentId, prepared);
   const refs = [checkpointRef, publicationRef(checkpointRef)];
   // Older, refreshed, or incomplete reserves keep the ordinary capture path.
   let objects: Map<string, string>;

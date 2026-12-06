@@ -278,10 +278,7 @@ export function createPreparedEnvironmentStoreOps(options: {
         db,
         query(db)
           .updateTable("worker_environments")
-          .set({
-            profile_snapshot_json: JSON.stringify(input.profileSnapshot),
-            prepared_repository_checkpoint_ref: null,
-          })
+          .set({ profile_snapshot_json: JSON.stringify(input.profileSnapshot) })
           .where("environment_id", "=", current.environmentId),
       );
       return options.get(db, current.environmentId)!;

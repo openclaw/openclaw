@@ -33,7 +33,6 @@ const Registration = Identity.extend({
 }).strict();
 const Binding = Identity.extend({
   action: z.literal("bind"),
-  initialCheckpoint: z.literal(true).optional(),
   sessionId: Identifier,
   sessionKey: z
     .string()

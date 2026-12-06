@@ -319,8 +319,6 @@ export function createWorkerEnvironmentTransitionOps(db: EngineConnection, now: 
           ? nextGlobalOwnerEpoch(db)
           : current.ownerEpoch;
       updateRow(db, environmentId, from, {
-        prepared_repository_checkpoint_ref:
-          patch.preparedRepositoryCheckpointRef ?? current.preparedRepositoryCheckpointRef ?? null,
         lease_id: leaseId,
         node_device_id: nodeDeviceId,
         shared_host: sharedHost === null ? null : sharedHost ? 1 : 0,

@@ -17,7 +17,6 @@ export type WorkerEnvironmentTransitionPatch = {
   sharedHost?: boolean;
   desktop?: WorkerDesktopEndpoint | null;
   bootstrapReceipt?: WorkerEnvironmentBootstrapReceipt;
-  preparedRepositoryCheckpointRef?: string;
   attachedSessionIds?: readonly string[];
   lastError?: string | null;
   credential?: CredentialInput;

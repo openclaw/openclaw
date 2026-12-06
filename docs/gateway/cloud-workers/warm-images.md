@@ -114,7 +114,7 @@ When the repository integration prepares repository-specific capacity, an author
 
 For an exact-commit ready worker, OpenClaw checks repository access once per dispatch and reuses that result while binding the workspace. A running Gateway also reuses its existing lease confirmation. After a Gateway restart or provider plugin reload, adoption confirms the provider lease before attachment. Workspace verification and initial checkpoint acceptance still run before the session becomes active.
 
-Repository reserves save their initial recovery checkpoint and publication snapshot at the Gateway during preparation. On first claim, OpenClaw verifies that the files still match completed setup and accepts those artifacts before activation. A session keeps its own copy, so immediate cloud device loss or reserve retirement doesn't discard setup output. Missing artifacts and refreshed reserves use the regular checkpoint path. Bind replay preserves session edits and never reuses preparation artifacts.
+Repository reserves save their initial recovery checkpoint and publication snapshot at the Gateway during preparation. On first claim, OpenClaw verifies that the files still match completed setup and accepts matching artifacts before activation. Each session keeps its own copy, so immediate cloud device loss or reserve retirement doesn't discard setup output. Missing or mismatched artifacts take the regular checkpoint path, and bind replay preserves session edits without reusing preparation artifacts.
 
 Empty workspaces share a separate runtime-only reserve per provider and profile, containing no session files or credentials. The first empty session provisions normally; activation can refill its reserve. Browser presence alone does not warm empty workspaces.
 

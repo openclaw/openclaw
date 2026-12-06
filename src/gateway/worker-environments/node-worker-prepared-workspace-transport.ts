@@ -140,9 +140,9 @@ export function createNodeWorkerPreparedWorkspaceTransport(options: {
         record.preparation.consumedAtMs != null
       ) {
         await register();
-        return undefined;
+        return;
       }
-      return await prepareRepositoryCheckpoint({
+      await prepareRepositoryCheckpoint({
         environmentId: record.environmentId,
         ownerEpoch: record.ownerEpoch,
         provisionOperationId: record.provisionOperationId,
@@ -200,7 +200,6 @@ export function createNodeWorkerPreparedWorkspaceTransport(options: {
           action: "bind",
           gatewayNamespace: options.gatewayNamespace,
           ...binding,
-          ...(record?.preparedRepositoryCheckpointRef ? { initialCheckpoint: true } : {}),
         },
       });
     },

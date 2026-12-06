@@ -334,6 +334,22 @@ it("refuses requested setup without fresh authority instead of saving an incompl
   expect((await f.store.get(f.repository.workspaceId))?.checkpointRef).toBeNull();
 });
 
+it("captures the initial checkpoint normally when first-claim artifacts are missing", async () => {
+  const f = await fixture();
+  const synced = await f.start({
+    preparedRepository: {
+      initialCheckpoint: { environmentId: "older-reserve" },
+      baseCommit: f.baseCommit,
+      workspaceDir: f.remote,
+      sourceManifestRef: f.base.manifestRef,
+      preparedManifestRef: f.base.manifestRef,
+    },
+  });
+  expect(f.reconcileWorkspace).toHaveBeenCalledOnce();
+  expect((await f.store.get(f.repository.workspaceId))?.manifestHash).toBe(synced.manifestRef);
+  expect(f.resume).toHaveBeenCalledOnce();
+});
+
 it("adopts completed setup, restores accepted repository edits, and retains the bound workspace on restart", async () => {
   const f = await fixture(true, true);
   await fs.writeFile(path.join(f.remote, "setup.txt"), "already prepared\n");
@@ -411,7 +427,6 @@ it("adopts completed setup, restores accepted repository edits, and retains the 
     sessionId: session.sessionId,
     sessionKey: session.sessionKey,
     ownerEpoch: session.generation,
-    initialCheckpoint: true,
   });
   expect(bound.verifiedInitialState).toBe(true);
   const execute: Parameters<typeof createNodeWorkerWorkspaceActions>[0]["runWorkspaceCommand"] = (
@@ -447,7 +462,6 @@ it("adopts completed setup, restores accepted repository edits, and retains the 
   const preparedRepository = {
     initialCheckpoint: {
       environmentId: identity.environmentId,
-      checkpointRef: initialCheckpointRef,
     },
     baseCommit: f.baseCommit,
     workspaceDir: f.remote,

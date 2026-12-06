@@ -3524,11 +3524,3 @@ one), and the occurrence's admitted owner bit.
   check. Sessions spawned by the older Gateway behave as before this change.
 
 There is no SQL migration, table, column, index, or schema-version change.
-
-## Prepared repository checkpoints
-
-Shared-state schema 43 adds nullable `worker_environments.prepared_repository_checkpoint_ref`. Provisioning writes the reference when its initial checkpoint and publication pair are durable. Existing reserves retain null and use ordinary repository startup. Refresh clears the reference. No session or credential is created for preparation.
-
-The immutable Git artifacts live in `prepared-repository-checkpoints/<environment-hash>.git` beside the shared database. First claim verifies completed setup before adoption. The session copies the artifacts into its existing repository artifact store and accepts the checkpoint before activation. Bind replay cannot reuse the preparation reference. Confirmed environment teardown removes preparation artifacts, including unclaimed reserves and failed preparations. Session copies retain their existing lifetime.
-
-The SQLite migration runs one nullable `ALTER TABLE ... ADD COLUMN` on `worker_environments`, without rewriting rows, backfilling, or adding an index. Its scoped backup contains that table and version markers. Upgrade work depends on the environment inventory, not repository files or transcript size. PostgreSQL adds the same nullable column through its existing migration and exact-predecessor backup owner. Older schema readers refuse v43. Stop writers and restore the verified scoped migration backup before reopening with an older build.

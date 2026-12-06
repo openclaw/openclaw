@@ -29,8 +29,11 @@ const { createNodeWorkspaceTransferService } =
   await import("../../src/gateway/worker-environments/node-workspace-transfer-service.js");
 const { createNodeWorkspaceTransferHttpCallback, handleNodeWorkspaceTransferHttpRequest } =
   await import("../../src/gateway/worker-environments/node-workspace-transfer-http.js");
-const { prepareRepositoryCheckpoint } =
-  await import("../../src/gateway/worker-environments/prepared-repository-checkpoint.js");
+const prepareRepositoryCheckpoint =
+  mode === "prepared"
+    ? (await import("../../src/gateway/worker-environments/prepared-repository-checkpoint.js"))
+        .prepareRepositoryCheckpoint
+    : undefined;
 const { syncSessionRepositoryWorkspace } =
   await import("../../src/gateway/worker-environments/repository-workspace-startup.js");
 const { withSessionRepositoryPublicationCheckpoint } =
@@ -176,7 +179,7 @@ try {
       const initialCheckpointRef = await timed("preparation", () =>
         mode === "full"
           ? runtime.prepare(registration).then(() => undefined)
-          : prepareRepositoryCheckpoint({
+          : prepareRepositoryCheckpoint!({
               ...identity,
               ownerEpoch: 1,
               provisionOperationId: identity.environmentId,
@@ -199,7 +202,6 @@ try {
           sessionId: session.sessionId,
           sessionKey: session.sessionKey,
           ownerEpoch: 1,
-          ...(initialCheckpointRef ? { initialCheckpoint: true as const } : {}),
         }),
       );
       if (initialCheckpointRef) {
@@ -272,7 +274,6 @@ try {
               ? {
                   initialCheckpoint: {
                     environmentId: identity.environmentId,
-                    checkpointRef: initialCheckpointRef,
                   },
                 }
               : {}),

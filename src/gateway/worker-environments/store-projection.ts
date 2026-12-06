@@ -386,7 +386,6 @@ function createWorkerEnvironmentProjection(revocationListeners = new Set<(id: st
       return {
         environment: {
           ownerEpoch: row.ownerEpoch,
-          provisionOperationId: row.provisionOperationId,
           attachedSessionIds: row.attachedSessionIds,
           destroyRequestedAtMs: row.destroyRequestedAtMs,
           state: row.state,

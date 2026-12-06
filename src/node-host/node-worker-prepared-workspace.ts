@@ -263,7 +263,7 @@ export class NodeWorkerPreparedWorkspaceRuntime {
           // Exact bind replay belongs to the session and must preserve its later edits.
           const hashMemo = hashMemos.get(ownerRoot) ?? new Map();
           await verifyPrepared(registeredWorkspace, hashMemo);
-          verifiedInitialState = input.initialCheckpoint === true;
+          verifiedInitialState = true;
           signal?.throwIfAborted();
           hashMemos.set(ownerRoot, hashMemo);
         }

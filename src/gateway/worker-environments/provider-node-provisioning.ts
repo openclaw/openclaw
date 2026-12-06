@@ -287,7 +287,7 @@ export function createWorkerNodeProvisioning(options: WorkerNodeProvisioningOpti
     >,
     beforeProvision?: () => void,
   ): Promise<WorkerEnvironmentRecord> => {
-    const nodePatch: import("./store-write-types.js").WorkerEnvironmentTransitionPatch = {
+    const nodePatch = {
       ...patch,
       nodeDeviceId: lease.node.deviceId,
       sshEndpoint: null,
@@ -352,7 +352,7 @@ export function createWorkerNodeProvisioning(options: WorkerNodeProvisioningOpti
         ) {
           throw new Error("Prepared worker requires its dedicated registered workspace");
         }
-        nodePatch.preparedRepositoryCheckpointRef = await options.registerPreparedWorkspace({
+        await options.registerPreparedWorkspace({
           record: options.store.get(record.environmentId)!,
           deviceId: lease.node.deviceId,
           workspace: preparedWorkspace,

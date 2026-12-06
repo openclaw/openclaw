@@ -116,6 +116,5 @@ export const SCHEMA_MIGRATION_BACKUP_TABLES: Record<
     40: ["worker_environments"],
     41: ["operator_approvals"],
     42: ["worker_session_placements"],
-    43: ["worker_environments"],
   },
 };
