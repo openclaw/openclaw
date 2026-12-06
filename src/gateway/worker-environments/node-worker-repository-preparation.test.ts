@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, assert, expect, it, vi } from "vitest";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { resolveExecutableFromPathEnv } from "../../infra/executable-path.js";
 import * as gitExec from "../../infra/git-exec.js";
@@ -112,7 +113,7 @@ it("reports missing Git from the executable repository helper", async () => {
   });
 });
 
-it("preserves uncertain Git cleanup when repository binding is cancelled", async () => {
+async function residentBindingFixture() {
   const home = tempDirs.make("node-repository-cleanup-");
   const runtime = new NodeWorkerWorkspaceRuntime({
     root: path.join(home, "node"),
@@ -131,29 +132,99 @@ it("preserves uncertain Git cleanup when repository binding is cancelled", async
   });
   await fs.mkdir(workspaceDir, { recursive: true });
   const controller = new AbortController();
+  const command = {
+    ...identity,
+    argv: ["node", "-e", BIND_PREPARED_REPOSITORY_JS],
+    input: JSON.stringify({
+      workspaceDir,
+      origin: ORIGIN,
+      commit: FIXTURE_COMMIT,
+      branch: "openclaw/binding",
+    }),
+  };
+  return {
+    runtime,
+    controller,
+    command,
+    workspaceDir,
+    collect: () =>
+      runtime.applyRetainSnapshot(
+        {
+          version: 1,
+          gatewayNamespace: identity.gatewayNamespace,
+          controllerId: "binding-retention",
+          sequence: 1,
+          retain: [],
+        },
+        async () => [],
+      ),
+    stop: {
+      gatewayNamespace: identity.gatewayNamespace,
+      environmentId: identity.environmentId,
+      sessionId: identity.sessionId,
+      ownerEpoch: identity.generation,
+    },
+  };
+}
+
+it("preserves uncertain Git cleanup when repository binding is cancelled", async () => {
+  const { runtime, controller, command, workspaceDir, collect } = await residentBindingFixture();
   const cleanup = new CommandProcessCleanupError();
   const git = vi.spyOn(gitExec, "executeGitCommandBuffered").mockImplementation(async () => {
     controller.abort(new Error("binding cancelled"));
     throw cleanup;
   });
   try {
-    await expect(
-      runtime.exec(
-        {
-          ...identity,
-          argv: ["node", "-e", BIND_PREPARED_REPOSITORY_JS],
-          input: JSON.stringify({
-            workspaceDir,
-            origin: ORIGIN,
-            commit: FIXTURE_COMMIT,
-            branch: "openclaw/binding",
-          }),
-        },
-        controller.signal,
-      ),
-    ).rejects.toBe(cleanup);
+    await expect(runtime.exec(command, controller.signal)).rejects.toBe(cleanup);
+    expect(runtime.processes.hasActiveWork()).toBe(true);
+    await collect();
+    expect((await fs.stat(workspaceDir)).isDirectory()).toBe(true);
+    await expect(runtime.processes.close()).rejects.toThrow("cleanup");
   } finally {
     git.mockRestore();
+  }
+});
+
+it("stops and joins resident repository binding before releasing the workspace", async () => {
+  const { runtime, controller, command, stop, workspaceDir, collect } =
+    await residentBindingFixture();
+  const entered = createDeferred();
+  const aborted = createDeferred();
+  const release = createDeferred();
+  const git = vi
+    .spyOn(gitExec, "executeGitCommandBuffered")
+    .mockImplementation(async (_cwd, _args, options) => {
+      assert(options?.signal);
+      options.signal.addEventListener("abort", () => aborted.resolve(), { once: true });
+      entered.resolve();
+      await release.promise;
+      throw new Error("binding stopped");
+    });
+  const binding = runtime.exec(command, controller.signal);
+  void binding.catch(() => undefined);
+  let stopping: Promise<void> | undefined;
+  try {
+    await entered.promise;
+    expect(runtime.processes.hasActiveWork()).toBe(true);
+    let stopped = false;
+    stopping = runtime.processes.stopEnvironment(stop).then(() => {
+      stopped = true;
+    });
+    await aborted.promise;
+    expect(stopped).toBe(false);
+    release.resolve();
+    await stopping;
+    await expect(binding).rejects.toThrow();
+    expect(runtime.processes.hasActiveWork()).toBe(false);
+    await collect();
+    await expect(fs.stat(workspaceDir)).rejects.toMatchObject({ code: "ENOENT" });
+  } finally {
+    controller.abort();
+    release.resolve();
+    await binding.catch(() => undefined);
+    await stopping?.catch(() => undefined);
+    git.mockRestore();
+    await runtime.processes.close().catch(() => undefined);
   }
 });
 
