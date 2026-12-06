@@ -361,13 +361,10 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         return;
       }
     }
-    if (
+    sawTerminalResult ||=
       parsed.type === "result" &&
       parsed.openclaw_interim_result !== true &&
-      supportsCliJsonlToolEvents(params)
-    ) {
-      sawTerminalResult = true;
-    }
+      supportsCliJsonlToolEvents(params);
     observeSessionId(parsed);
     // Subagent counters describe a different context window, not the parent turn.
     const nextUsage =
@@ -390,6 +387,11 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       !isClaudeSubagentRecord(parsed)
     ) {
       if (claudeStreamJson) {
+        // The failed result repeats this diagnostic. Keep it out of live and mirrored replies.
+        if (parsed.error === "authentication_failed") {
+          params.onAssistantMessage?.(parsed.message);
+          return;
+        }
         const messageId = typeof parsed.message.id === "string" ? parsed.message.id : undefined;
         if (messageId && currentClaudeMessageId && messageId !== currentClaudeMessageId) {
           beginClaudeMessage(messageId);
@@ -403,9 +405,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         pendingNativeText = "";
       }
       params.onAssistantMessage?.(parsed.message);
-      if (claudeStreamJson && isClaudeSyntheticNoResponse(parsed)) {
-        sawClaudeSyntheticNoResponse = true;
-      }
+      sawClaudeSyntheticNoResponse ||= claudeStreamJson && isClaudeSyntheticNoResponse(parsed);
     }
     const geminiErrorText = isGeminiStreamJsonDialect(params)
       ? readGeminiCliStreamJsonError(parsed)

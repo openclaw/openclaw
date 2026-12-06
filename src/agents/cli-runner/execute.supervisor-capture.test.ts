@@ -690,6 +690,37 @@ it("fails one-shot Claude is_error results even when the process exits successfu
   });
 });
 
+it("classifies a stale Claude sign-in without publishing its diagnostic as a reply", async () => {
+  const diagnostic = "Failed to authenticate: OAuth session expired and could not be refreshed";
+  const snapshot = (id: string, text: string) => ({
+    type: "assistant",
+    uuid: id,
+    session_id: "session-expired-login",
+    message: { id, content: [{ type: "text", text }], stop_reason: null },
+  });
+  const onNativeReply = vi.fn();
+  const events = captureAgentEvents(["assistant"]);
+  mockOutput([
+    jsonl(snapshot("earlier-reply", "Earlier reply")),
+    jsonl({ ...snapshot("login-diagnostic", diagnostic), error: "authentication_failed" }),
+    jsonl({ type: "result", subtype: "success", is_error: true, result: diagnostic }),
+  ]);
+
+  await expect(
+    executePreparedCliRun(claudeJsonlContext(), undefined, { onNativeReply }),
+  ).rejects.toMatchObject({
+    name: "FailoverError",
+    provider: "claude-cli",
+    reason: "auth",
+    status: 401,
+    rawError: diagnostic,
+  });
+  expect(onNativeReply).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ text: "Earlier reply" }),
+  );
+  expect(events.map((event) => event.text)).toEqual(["Earlier reply"]);
+});
+
 it.each([0, 1])(
   "preserves the prepared backend failure code through process exit %i and reply copy",
   async (exitCode) => {

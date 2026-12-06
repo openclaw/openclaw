@@ -5,6 +5,7 @@ import {
 } from "../../agents/auth-profiles/oauth-refresh-failure.js";
 import { isCompactionFailureError } from "../../agents/embedded-agent-helpers/context-overflow-observation.js";
 import { findCliTimeoutError, isFailoverError } from "../../agents/failover-error.js";
+import { isClaudeCliAuthError } from "../../agents/failover/classification-rules.js";
 import { isLikelyContextOverflowError } from "../../agents/failover/context-overflow.js";
 import { isCliPartialOutputRejected } from "../../agents/failover/error.js";
 import { resolveReplyFailoverFacts } from "../../agents/failover/request-error-facts.js";
@@ -21,6 +22,7 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import { GatewayDrainingError } from "../../process/command-queue.js";
 import { defaultRuntime } from "../../runtime.js";
 import { hasReplyOperationExecutionStarted } from "../../sessions/session-controller.state.js";
+import type { RunFailureCause } from "../../shared/run-failure-notice.js";
 import { WorkerNodeLostError } from "../../worker/worker-node-loss.js";
 import { setReplyPayloadMetadata } from "../reply-payload.js";
 import { SILENT_REPLY_TOKEN } from "../tokens.js";
@@ -94,12 +96,18 @@ export async function handleAgentExecutionError(params: {
   const settleFailure = async (
     payload: ReplyPayload & { text: string },
     isGenericRunnerFailure = false,
+    errorObservation?: RunFailureCause,
   ): Promise<Extract<AgentTurnInternalResult, { kind: "final" }>> => {
     // History can persist this terminal before the rendered reply is delivered.
     takePendingLifecycleTerminal().emit(
       "error",
       err,
-      isGenericRunnerFailure ? undefined : { errorNotice: payload.text },
+      isGenericRunnerFailure
+        ? undefined
+        : {
+            errorNotice: payload.text,
+            ...(errorObservation ? { error: payload.text, errorObservation } : {}),
+          },
     );
     turn.replyOperation?.fail("run_failed", err);
     await params.modelPatch.fail(err);
@@ -300,6 +308,20 @@ export async function handleAgentExecutionError(params: {
           ? failureSummary.text
           : providerRequestError.userMessage,
     });
+  }
+  if (
+    params.shouldSurfaceToControlUi &&
+    isFailoverError(err) &&
+    err.reason === "auth" &&
+    !err.attempts?.length &&
+    isClaudeCliAuthError(err.rawError ?? message, err.provider)
+  ) {
+    // The existing Models action routes to the Anthropic provider, not the CLI backend id.
+    return await settleFailure(
+      { text: "Claude needs you to sign in again before it can reply." },
+      false,
+      { provider: "anthropic", failoverReason: "auth" },
+    );
   }
   defaultRuntime.error(`Embedded agent failed before reply: ${message}`);
   const externalRunFailureCandidate =
