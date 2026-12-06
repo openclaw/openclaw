@@ -286,6 +286,7 @@ it("keeps an explicit portal address and its preview together when the Gateway c
   const source = createContext(["portal.list"], async () => ({ portals }));
   const { page } = await mountPage(source.context, undefined, undefined, {
     routePortalId: second.id,
+    expanded: false,
   });
   await waitForTitle(page, second.title);
   const replacement = createDeferred<Protocol.PortalListResult>();
