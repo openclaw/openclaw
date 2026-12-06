@@ -236,6 +236,39 @@ describe("applyNonInteractiveAuthChoice", () => {
   });
 
   const discoveryKey = "fixture-configured-key";
+  it("reuses a suffixed provider's saved credential and authored settings during keyless discovery", async () => {
+    vi.stubEnv("CUSTOM_API_KEY", undefined);
+    const firstId = "custom-models-custom-local";
+    const secondId = `${firstId}-2`;
+    const config = localConfig({ apiKey: "fixture-first-key" }, firstId);
+    const savedProvider = {
+      baseUrl: "https://models.custom.local/v2",
+      apiKey: discoveryKey,
+      headers: { "x-custom-header": "retained" },
+      models: [authoredModel],
+    };
+    config.models!.providers![secondId] = savedProvider;
+    const request = authenticateDiscovery(discoveryKey);
+
+    const result = await applyCustom({ customBaseUrl: savedProvider.baseUrl }, config);
+
+    expectCleanRuntime();
+    expect(request).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        url: "https://models.custom.local/v2/models",
+        init: { headers: { Authorization: `Bearer ${discoveryKey}` } },
+      }),
+    );
+    expect(Object.keys(result?.models?.providers ?? {})).toEqual([firstId, secondId]);
+    expect(provider(result, secondId)).toMatchObject({
+      ...savedProvider,
+      models: [authoredModel, expect.objectContaining({ id: "discovered-chat" })],
+    });
+    expect(resolveAgentModelPrimaryValue(result?.agents?.defaults?.model)).toBe(
+      `${secondId}/discovered-chat`,
+    );
+  });
+
   it.each([
     [discoveryKey, undefined, true],
     ["OPENAI_API_KEY", undefined, true],
