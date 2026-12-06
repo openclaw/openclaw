@@ -150,6 +150,11 @@ describe("tool schema hints", () => {
     { union: "anyOf", constraint: { minLength: 2 } },
     { union: "oneOf", constraint: { pattern: "^ok$" } },
     { union: "anyOf", constraint: { format: "uuid" } },
+    { union: "anyOf", constraint: { anyOf: [{ type: "string", minLength: 2 }] } },
+    { union: "oneOf", constraint: { oneOf: [{ type: "string", pattern: "^ok$" }] } },
+    { union: "anyOf", constraint: { not: { const: "x" } } },
+    // Even a composition that accepts "x" requires describe; hints do not evaluate its branches.
+    { union: "oneOf", constraint: { anyOf: [{ type: "string", minLength: 1 }] } },
   ])("demotes literal input unions with a constrained branch: %j", ({ union, constraint }) => {
     const schema = closedObject({
       mode: {

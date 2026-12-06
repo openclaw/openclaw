@@ -100,6 +100,12 @@ function hasUnrenderedInputConstraints(schema: Record<string, unknown>): boolean
   return UNRENDERED_INPUT_CONSTRAINT_KEYS.some((key) => Object.hasOwn(schema, key));
 }
 
+function hasUnionOrNegation(schema: Record<string, unknown>): boolean {
+  return (
+    Object.hasOwn(schema, "anyOf") || Object.hasOwn(schema, "oneOf") || Object.hasOwn(schema, "not")
+  );
+}
+
 function withUnrenderedInputConstraints(
   schema: Record<string, unknown>,
   hint: SchemaHint,
@@ -222,10 +228,14 @@ function compactSchemaUnion(
   if (literalVariants.every((value) => value !== undefined)) {
     const literalUnion = compactLiteralUnion(literalVariants, limits);
     if (literalUnion) {
-      // Flattening to const values drops constraints on the individual branches.
-      return limits.inputConstraints && variants.some(hasUnrenderedInputConstraints)
-        ? { ...literalUnion, complete: false }
-        : literalUnion;
+      // A member's other constraints must still hold alongside its const.
+      const incompleteInput =
+        limits.inputConstraints &&
+        variants.some(
+          (variant: Record<string, unknown>) =>
+            hasUnrenderedInputConstraints(variant) || hasUnionOrNegation(variant),
+        );
+      return incompleteInput ? { ...literalUnion, complete: false } : literalUnion;
     }
   }
   if (variants.length > (limits.declaration ? 256 : MAX_COMPACT_UNION_TYPES)) {
@@ -678,9 +688,8 @@ export function compactCompleteToolInputHint(schema: unknown): string | undefine
   if (
     !isRecord(schema) ||
     schema.type !== "object" ||
-    ["anyOf", "oneOf", "not", ...UNSUPPORTED_SHAPE_KEYWORDS].some((key) =>
-      Object.hasOwn(schema, key),
-    )
+    hasUnionOrNegation(schema) ||
+    UNSUPPORTED_SHAPE_KEYWORDS.some((key) => Object.hasOwn(schema, key))
   ) {
     return undefined;
   }
