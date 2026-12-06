@@ -49,6 +49,7 @@ import { isDoctorUpdateRepairMode, resolveDoctorRepairMode } from "./doctor-repa
 import {
   assertDoctorServiceSelection,
   isServiceRepairExternallyManaged,
+  resolveServiceRepairPolicy,
   resolveUpdateParentGatewayActivation,
   shouldManageGatewayService,
 } from "./doctor-service-repair-policy.js";
@@ -473,6 +474,17 @@ export async function beginDoctorMaintenance(params: DoctorMaintenanceParams) {
         }
         assertDoctorMaintenanceInspection(inspection, env);
         serviceVerdict = inspection.serviceUpdateVerdict;
+        if (
+          inspection.running &&
+          serviceVerdict?.kind === "owned" &&
+          serviceVerdict.requiresInstallRootRefresh &&
+          resolveServiceRepairPolicy(env) === "update"
+        ) {
+          throw new DoctorMaintenanceRefusalError(
+            `Doctor could not enter maintenance. The running Gateway uses ${serviceVerdict.root}. Run Doctor from that installation; this update cannot change its launcher. The Gateway was left running.`,
+            { kind: "data-at-risk", reason: "gateway-state-unverified" },
+          );
+        }
         if (serviceVerdict?.kind === "unavailable") {
           // State admission may refuse a live owner before a maintenance handle exists.
           warn(serviceVerdict.message);

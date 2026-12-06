@@ -9,6 +9,7 @@ import { WebSocketServer } from "../../packages/gateway-client/src/websocket.tes
 import {
   type WorkerLiveEventParams,
   WORKER_PROTOCOL_FEATURES,
+  WORKER_PUBLIC_INGRESS_PATH,
   WORKER_RPC_SET_VERSION,
 } from "../../packages/gateway-protocol/src/schema/worker-admission.js";
 import type { WorkerInferenceTerminalOutcome } from "../../packages/gateway-protocol/src/schema/worker-inference.js";
@@ -160,6 +161,7 @@ type ProviderPlan =
 export type WorkerClients = Awaited<ReturnType<ComposedGatewayHarness["createClients"]>>;
 
 type WorkerClientOptions = {
+  executeInference?: WorkerInferenceExecutor;
   admissionProof?: string;
   epoch?: number;
   baseLeafId?: string | null;
@@ -203,6 +205,7 @@ export class ComposedGatewayHarness {
   private connectionsPaused = false;
   private unsubscribeLive: (() => void) | undefined;
   private readonly turnSources = new Map<string, TurnSource>();
+  private tcpUrl: string | undefined;
 
   static async create(
     root: string,
@@ -283,8 +286,15 @@ export class ComposedGatewayHarness {
     return expectDefined(this.store.get(ENVIRONMENT_ID), "fault environment missing").ownerEpoch;
   }
 
-  async start(): Promise<void> {
+  async start(transport: "unix" | "tcp" = "unix"): Promise<void> {
     configRuntime.setRuntimeConfigSnapshot(this.cfg);
+    if (transport === "tcp") {
+      const { listenLoopback } = await import("../../test/helpers/gateway-integration-fixtures.js");
+      this.tcpUrl =
+        (await listenLoopback(this.httpServer)).replace(/^http:/u, "ws:") +
+        WORKER_PUBLIC_INGRESS_PATH;
+      return;
+    }
     // ws forwards bind errors first; wait there so failed binds reject setup.
     const listening = once(this.webSocketServer, "listening");
     this.httpServer.listen(this.socketPath);
@@ -341,13 +351,15 @@ export class ComposedGatewayHarness {
         this.placementStore,
         claim,
         this.sessionTarget,
-        this.executeInference,
+        params.executeInference ?? this.executeInference,
         params.modelRef,
       );
       this.turnSources.set(claim.claimId, source);
     }
     const descriptor = createWorkerLaunchDescriptorForTest({
-      connectionEndpoint: { kind: "unix", socketPath: this.socketPath },
+      connectionEndpoint: this.tcpUrl
+        ? { kind: "websocket", url: this.tcpUrl }
+        : { kind: "unix", socketPath: this.socketPath },
       admission: {
         environmentId: ENVIRONMENT_ID,
         credential,

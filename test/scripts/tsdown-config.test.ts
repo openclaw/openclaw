@@ -2044,7 +2044,8 @@ worker.once("message", value => { assert.equal(value, 42); console.log("relocate
       expect.arrayContaining([expect.objectContaining({ name: "openclaw:worker-deploy" })]),
     );
     expect(workerConfig?.outputOptions).toMatchObject({
-      codeSplitting: true,
+      codeSplitting: expect.any(Object),
+      strictExecutionOrder: true,
       chunkFileNames: "worker/worker-chunk-[hash].mjs",
       assetFileNames: "worker/[name][extname]",
     });
