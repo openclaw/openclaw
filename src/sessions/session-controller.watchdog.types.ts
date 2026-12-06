@@ -19,6 +19,11 @@ export type DiagnosticToolAwaiting =
       deadlineSource: "default" | "explicit" | "none";
     }>;
 
+export type TrackedWatchdogTool = SessionWatchdogSnapshot["tools"][number] & {
+  touch(): void;
+  awaiting?: readonly DiagnosticToolAwaiting[];
+};
+
 export type SessionWatchdogWait = {
   close: () => void;
   updateDeadline(deadlineAtMs: number): void;
@@ -58,9 +63,6 @@ export type SessionWatchdogEffect = {
   recoverExecutionDeadline?: () => Promise<boolean>;
 };
 export type SessionWatchdogEffectResult = "settled" | "blocked" | "resumed" | "model_recovery";
-export type SessionWatchdogEffectHandler = (
-  effect: SessionWatchdogEffect,
-) => SessionWatchdogEffectResult | Promise<SessionWatchdogEffectResult>;
 export type SessionControllerWatchdog = {
   start(): void;
   close(): void;

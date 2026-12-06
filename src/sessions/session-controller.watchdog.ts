@@ -18,13 +18,13 @@ import {
   type SessionWatchdogSnapshot,
 } from "./session-controller.watchdog-state.js";
 import type {
-  DiagnosticToolAwaiting,
   SessionControllerWatchdog,
   SessionControllerWatchdogAttempt,
   SessionWatchdogEffect,
-  SessionWatchdogEffectHandler,
+  SessionWatchdogEffectResult,
   SessionWatchdogProgress,
   SessionWatchdogWait,
+  TrackedWatchdogTool,
 } from "./session-controller.watchdog.types.js";
 
 export type {
@@ -53,8 +53,12 @@ export function createSessionControllerWatchdog(params: {
   isCurrent: () => boolean;
   readPhase: () => SessionWatchdogPhase;
   readBackend?: () => WatchdogAssessmentBackend | undefined;
-  requestStop: SessionWatchdogEffectHandler;
-  expireCleanup: SessionWatchdogEffectHandler;
+  requestStop: (
+    effect: SessionWatchdogEffect,
+  ) => SessionWatchdogEffectResult | Promise<SessionWatchdogEffectResult>;
+  expireCleanup: (
+    effect: SessionWatchdogEffect,
+  ) => SessionWatchdogEffectResult | Promise<SessionWatchdogEffectResult>;
   onBlocked?: (decision: SessionWatchdogDecision) => void;
 }): SessionControllerWatchdog {
   const now = Date.now;
@@ -89,12 +93,7 @@ export function createSessionControllerWatchdog(params: {
     | undefined;
   const requests = new Set<{ requestTimeoutMs?: number; deadlineAtMs?: number }>();
   const waits = new Set<OwnedWait>();
-  const tools = new Set<
-    SessionWatchdogSnapshot["tools"][number] & {
-      touch(): void;
-      awaiting?: readonly DiagnosticToolAwaiting[];
-    }
-  >();
+  const tools = new Set<TrackedWatchdogTool>();
   const executions = new Set<OwnedExecution>();
   const maintenance = new Set<OwnedExecution>();
   const finalizationWork = new Set<{ deadlineAtMs: number }>();
