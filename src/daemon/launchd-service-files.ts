@@ -549,11 +549,11 @@ async function repairMissingLaunchAgentPaths(
   command: GatewayServiceCommandConfig,
   env: GatewayServiceEnv,
   label: string,
-) {
+): Promise<(() => void) | undefined> {
   const argv = command.programArguments;
   const [node] = argv;
   if (!node || !path.isAbsolute(node) || !isNodeRuntime(node)) {
-    return;
+    return undefined;
   }
   const isMissing = (file: string) => fs.access(file).then(() => false, isMissingPathError);
   const missingNode = await isMissing(node);
@@ -575,23 +575,27 @@ async function repairMissingLaunchAgentPaths(
     }
   }
   if (!missingNode && missingEntry === undefined) {
-    return;
+    return undefined;
   }
-  const { withDaemonRuntimePinMigration, readDaemonRuntimePin } =
+  const { withDaemonRuntimePinMigration, readDaemonRuntimePin, commitDaemonRuntimePin } =
     await import("./runtime-pin-state.js");
   const { mergeGatewayServiceEnv } = await import("./service-env-merge.js");
-  const pinEnv = { ...mergeGatewayServiceEnv(env, command), OPENCLAW_LAUNCHD_LABEL: label };
-  const { pin } = await withDaemonRuntimePinMigration(pinEnv, () =>
-    readDaemonRuntimePin({ kind: "gateway", env: pinEnv }, command),
+  const scope = {
+    kind: "gateway",
+    env: { ...mergeGatewayServiceEnv(env, command), OPENCLAW_LAUNCHD_LABEL: label },
+  } as const;
+  const expected = await withDaemonRuntimePinMigration(scope.env, () =>
+    readDaemonRuntimePin(scope, command),
   );
-  if (pin) {
-    return;
+  const { pin } = expected;
+  if (pin && missingNode) {
+    return undefined;
   }
 
   const { resolveReplacementServiceNode } = await import("./runtime-paths.js");
   const replacement = missingNode ? await resolveReplacementServiceNode(env) : node;
   if (!replacement) {
-    return;
+    return undefined;
   }
   if (missingEntry !== undefined) {
     const { resolveOpenClawPackageRoot } = await import("../infra/openclaw-root.js");
@@ -600,11 +604,13 @@ async function repairMissingLaunchAgentPaths(
     // Only rebind to the invoking global npm install, never a temporary CLI or the cwd.
     const next = root?.endsWith(`/${npmPackage}`) && (await resolveGatewayInstallEntrypoint(root));
     if (!next) {
-      return;
+      return undefined;
     }
     argv[missingEntry] = next;
   }
   argv[0] = replacement;
+  // The pin includes the saved arguments. Rebind it once the repaired plist is published.
+  return pin ? () => commitDaemonRuntimePin(scope, { expected, pin }, command) : undefined;
 }
 
 export async function rewriteLaunchAgentPlistForRestart({
@@ -630,13 +636,14 @@ export async function rewriteLaunchAgentPlistForRestart({
     return false;
   }
 
-  if (repairMissingNode && !existing.program && !existing.environment?.OPENCLAW_WRAPPER) {
-    await repairMissingLaunchAgentPaths(existing, env, label);
-  }
+  const rebindPin =
+    repairMissingNode && !existing.program && !existing.environment?.OPENCLAW_WRAPPER
+      ? await repairMissingLaunchAgentPaths(existing, env, label)
+      : undefined;
 
   const publication = await captureLaunchAgentInstallFiles(env);
   const definitionTransaction = publication.hooks;
-  return withGatewayServiceInstallationRecovery(async () => {
+  const rewrite = async () => {
     const { logDir, stdoutPath } = resolveGatewaySupervisorLogPaths(env);
     await ensureSecureDirectory(logDir);
 
@@ -672,5 +679,6 @@ export async function rewriteLaunchAgentPlistForRestart({
     }
     await publishLaunchAgentPlist({ label, plistPath, contents: plist, definitionTransaction });
     return true;
-  }, publication.restore);
+  };
+  return withGatewayServiceInstallationRecovery(rewrite, publication.restore, rebindPin);
 }
