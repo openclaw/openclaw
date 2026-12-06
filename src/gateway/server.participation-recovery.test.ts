@@ -4,7 +4,10 @@ import "./server-start.js";
 import { expect, it, vi } from "vitest";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
-import type { SessionEventReceipt } from "../auto-reply/reply/session-event-contract.js";
+import type {
+  SessionEventOutcome,
+  SessionEventReceipt,
+} from "../auto-reply/reply/session-event-contract.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { listSessionPendingInputs } from "../config/sessions/session-pending-input-history.js";
@@ -23,12 +26,16 @@ it("readmits persisted participant work after restart without substituting the c
 }) => {
   const enqueue = sessionEvents.enqueueSessionEventForHost;
   const resumedRoot = createDeferred<SessionEventReceipt>();
+  let failureAlertContextKey: string | undefined;
+  let fallbackSettled = createDeferred<SessionEventOutcome>();
   using eventObserver = vi
     .spyOn(sessionEvents, "enqueueSessionEventForHost")
     .mockImplementation((...args) => {
       const receipt = enqueue(...args);
       if (args[1].source === "restart") {
         resumedRoot.resolve(receipt);
+      } else if (failureAlertContextKey && args[1].contextKey === failureAlertContextKey) {
+        fallbackSettled.resolve(receipt.settled);
       }
       return receipt;
     });
@@ -348,6 +355,16 @@ it("readmits persisted participant work after restart without substituting the c
       expect(providerRequests).toHaveLength(beforeRestart);
       expect((await loadCronJobsStore()).jobs[0]?.operatorSource).toEqual(job.operatorSource);
       const activeSender = fixture.sender;
+      failureAlertContextKey = `cron:${job.id}:failure-alert`;
+      const expectNoticesRefused = async () => {
+        await withinTest(repairSettled.promise, signal);
+        // The plain alert can admit its own turn after the failed repair settles.
+        expect(await withinTest(fallbackSettled.promise, signal)).toMatchObject({
+          status: "failed",
+          executionStarted: false,
+          error: `Error: Session "${key}" was not found.`,
+        });
+      };
       const before = providerRequests.length;
       const receipt = await activeSender.request(
         "cron.run",
@@ -357,7 +374,7 @@ it("readmits persisted participant work after restart without substituting the c
       expect(receipt).toMatchObject({
         run: { status: "error", error: expect.stringContaining("authority") },
       });
-      await withinTest(repairSettled.promise, signal);
+      await expectNoticesRefused();
       expect
         .soft(
           providerRequests.slice(before).map((body) => ({
@@ -381,6 +398,7 @@ it("readmits persisted participant work after restart without substituting the c
           { signal },
         );
         repairSettled = createDeferred();
+        fallbackSettled = createDeferred();
         const beforeDowngrade = providerRequests.length;
         const refused = await activeSender.request(
           "cron.run",
@@ -390,7 +408,7 @@ it("readmits persisted participant work after restart without substituting the c
         expect(refused).toMatchObject({
           run: { status: "error", error: expect.stringContaining("authority") },
         });
-        await withinTest(repairSettled.promise, signal);
+        await expectNoticesRefused();
         expect.soft(providerRequests.length, access).toBe(beforeDowngrade);
       }
       await activeSender.request(
