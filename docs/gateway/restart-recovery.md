@@ -24,6 +24,22 @@ session's owner or another participant cannot replace it. A revoked or unavailab
 source fails recovery rather than falling back to another person. Older markers
 without a captured source record a visible refusal and require a new message.
 
+A Codex turn in a session that receives a marker, running in an app-server that
+the Gateway reaches over a WebSocket or Unix socket rather than one it started,
+is not interrupted: it keeps running, as it does after a crash. The next
+Gateway's recovery input waits up to two minutes for that turn to finish, then
+continues from its result. A final Gateway stop also leaves such a turn
+running until it ends by itself, and no client shows its progress meanwhile;
+its result is used only if a Gateway starts again and resumes the session. To
+end it, stop the turn first, or stop the app-server. When the app-server stops
+together with the Gateway, the turn ends with it, and the next start's recovery
+input can run the stopped command again, as before. A turn in a session without
+a marker, one in a [sandboxed session](/gateway/config-agents/sandbox), one in a
+worker-hosted app-server, or one waiting on the Gateway when the stop begins (an
+approval, a question, or an OpenClaw tool call) is interrupted as before. The
+stopping Gateway first answers that wait (a pending approval is declined), and
+the recovery input can ask for the same approval again.
+
 Scheduled automation retains its cron owner, even when it runs in an ordinary
 conversation. Shutdown does not turn an interrupted occurrence into an operator
 resume request or an operator-authority failure notice. The cron scheduler owns

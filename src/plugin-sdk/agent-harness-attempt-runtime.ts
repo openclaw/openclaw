@@ -564,6 +564,8 @@ export {
   TOOL_TRANSCRIPT_OUTPUT_MAX_CHARS,
   truncateNativeToolTranscriptText,
 } from "../agents/harness/projection-tool-output.js";
+export { isAgentRunResumableRestartAbortReason } from "../agents/run-termination.js";
 export { makeZeroUsageSnapshot } from "../agents/usage.js";
 export { resolveStoredSessionPermissionPolicy } from "../agents/tool-fs-policy.js";
 export { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
+export { isGatewayRestartDraining } from "../process/gateway-work-admission.js";
