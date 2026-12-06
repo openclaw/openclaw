@@ -75,9 +75,9 @@ function captureFollowupRequester(caller: GatewayToolCallerIdentity) {
         group &&
         group.accountId === accountId &&
         entry.delivery?.kind === "external" &&
-        (peer === group.groupId || peer === entry.delivery.origin.nativeChannelId) &&
+        (peer === group.groupId || peer === group.conversationId) &&
         (thread === String(entry.delivery.route.thread?.id ?? "") ||
-          (!thread && peer === entry.delivery.origin.nativeChannelId)),
+          (!thread && peer === group.conversationId)),
       );
     },
   };

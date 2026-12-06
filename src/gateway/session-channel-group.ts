@@ -19,7 +19,7 @@ export type TelegramSessionGroupEntry = Partial<
 export function resolveTelegramSessionGroup(
   sessionKey: string,
   entry: TelegramSessionGroupEntry,
-): { accountId: string; groupId: string } | undefined {
+): { accountId: string; groupId: string; conversationId: string } | undefined {
   if (
     !entry.sessionId?.trim() ||
     !entry.lifecycleRevision?.trim() ||
@@ -52,13 +52,22 @@ export function resolveTelegramSessionGroup(
   }
   const groupId = match[2]!;
   const topic = match[3];
-  const target = topic ? `${groupId}:topic:${topic}` : groupId;
+  const conversationId = topic ? `${groupId}:topic:${topic}` : groupId;
+  const matchesDestination = (to: string | undefined) =>
+    to === `telegram:${conversationId}` || (topic === "1" && to === `telegram:${groupId}`);
+  // Telegram ingress records the group and reply route without a native channel ID.
+  const matchesOrigin =
+    origin.nativeChannelId !== undefined
+      ? origin.nativeChannelId === conversationId
+      : origin.from === `telegram:group:${conversationId}` &&
+        matchesDestination(origin.to) &&
+        String(origin.threadId ?? "") === (topic ?? "");
   if (
-    route.target?.to !== `telegram:${target}` ||
-    origin.nativeChannelId !== target ||
+    !matchesDestination(route.target?.to) ||
+    !matchesOrigin ||
     (topic === undefined ? route.thread !== undefined : String(route.thread?.id) !== topic)
   ) {
     return undefined;
   }
-  return { accountId, groupId };
+  return { accountId, groupId, conversationId };
 }
