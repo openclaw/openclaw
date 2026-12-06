@@ -2,7 +2,15 @@ import DOMPurify from "dompurify";
 import { renderToString } from "katex";
 import { rememberRenderedMarkdownMathSource } from "./markdown-math-element.ts";
 import { markdownMathSanitizer } from "./markdown-math-sanitizer.ts";
-import mathStyles from "katex/dist/katex.min.css?inline";
+import mathStyles from "katex/dist/katex.min.css?raw";
+
+// Keep the fonts in the lazy math chunk so the installed package has one copy
+// of each face and no separate font assets.
+const mathFonts = import.meta.glob<string>("/node_modules/katex/dist/fonts/*.woff2", {
+  eager: true,
+  import: "default",
+  query: "?inline",
+});
 
 const displayMathLayout = `
 openclaw-markdown-math[data-display="true"] {
@@ -44,9 +52,40 @@ let stylesheet: CSSStyleSheet | undefined;
 
 function applyMarkdownMathStyles(root: Node): void {
   if (!stylesheet) {
-    stylesheet = new CSSStyleSheet();
+    const sheet = new CSSStyleSheet();
     // Intrinsic display width keeps both ends reachable; short equations stay centered.
-    stylesheet.replaceSync(mathStyles + displayMathLayout);
+    sheet.replaceSync(mathStyles + displayMathLayout);
+    const faces: FontFace[] = [];
+    for (let index = sheet.cssRules.length - 1; index >= 0; index--) {
+      const rule = sheet.cssRules[index];
+      if (!(rule instanceof CSSFontFaceRule)) {
+        continue;
+      }
+      const fontPath = rule.style
+        .getPropertyValue("src")
+        .match(/url\("?(fonts\/[^")]+\.woff2)"?\)/u)?.[1];
+      const data = mathFonts[`/node_modules/katex/dist/${fontPath}`];
+      if (!data) {
+        throw new Error("Missing bundled KaTeX font");
+      }
+      faces.push(
+        new FontFace(
+          rule.style.getPropertyValue("font-family"),
+          Uint8Array.fromBase64(data.slice(data.indexOf(",") + 1)),
+          {
+            style: rule.style.getPropertyValue("font-style"),
+            weight: rule.style.getPropertyValue("font-weight"),
+            display: "block",
+          },
+        ),
+      );
+      sheet.deleteRule(index);
+    }
+    // Binary font data can be registered under the Gateway's same-origin font policy.
+    for (const face of faces) {
+      document.fonts.add(face);
+    }
+    stylesheet = sheet;
   }
   for (const target of root instanceof ShadowRoot ? [document, root] : [document]) {
     if (!target.adoptedStyleSheets.includes(stylesheet)) {
