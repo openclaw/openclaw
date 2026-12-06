@@ -217,6 +217,7 @@ test.each([
       });
       expect(commands.find((command) => command.name === "manual_review_2")).toMatchObject({
         description: "Bundle review",
+        skillDisplayName: "manual_review_2",
         skillReferenceable: false,
       });
       expect(commands.find((command) => command.name === "bundle_review")).toMatchObject({
