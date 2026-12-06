@@ -445,7 +445,6 @@ export class NewSessionPageOwner {
       },
       dictationPreview: dictation.previewDraft(),
       dictationError: this.dictationError,
-      dictationNotice: dictation.dictationNotice,
 
       context,
       isCatalogTarget,

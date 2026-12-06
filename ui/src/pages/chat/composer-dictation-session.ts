@@ -7,6 +7,7 @@ import { registerChatDictationEnglish } from "../../i18n/locales/en-chat-dictati
 import { bytesToBase64 } from "../../lib/bytes-base64.ts";
 import { formatUiError, formatUiExternalText } from "../../lib/format-error.ts";
 import { registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
+import { showToast } from "../../lib/toast.ts";
 import {
   floatToG711Ulaw,
   measureRealtimeTalkAudioFrame,
@@ -171,6 +172,16 @@ export function describeDictationStartError(error: unknown): [string, "busy" | "
     : [formatDictationError(error), "start"];
 }
 
+export function showDictationUnavailable(ready: false | undefined, openSettings?: () => void) {
+  const setup = ready === false ? openSettings : undefined;
+  showToast({
+    severity: "warning",
+    message: t(ready === false ? "chat.dictation.notSetUp" : "chat.composer.talkCapabilityUnknown"),
+    actionLabel: setup ? t("chat.dictation.setUp") : undefined,
+    onAction: setup,
+  });
+}
+
 function isAbortError(error: unknown): boolean {
   return error instanceof DOMException && error.name === "AbortError";
 }
@@ -302,8 +313,8 @@ export class ComposerDictationSession {
       this.callbacks.onLevel?.(level);
     });
     this.inputMeter.start(media, context);
-    let firstFrame = true;
     const fastFirstFrame = this.options?.fastFirstFrame;
+    let firstFrame = fastFirstFrame;
     this.inputPump.start(
       media,
       context,
@@ -331,6 +342,7 @@ export class ComposerDictationSession {
       },
       fastFirstFrame ? DICTATION_FIRST_FRAME_SAMPLES : undefined,
     );
+    if (!fastFirstFrame) this.callbacks.onReady();
   }
 
   transcriptSnapshot(): string {

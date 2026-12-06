@@ -24,11 +24,11 @@ type ComposerDictationOwnerOptions = {
   draftKey?: string;
   connected: boolean;
   enabled: boolean;
-  readDictationReady?: () => boolean | Promise<boolean>;
+  readDictationReady?: () => boolean | Promise<boolean | undefined>;
   realtimeTalkActive: boolean;
   onCommit: (text: string, late?: true, preservePreview?: true) => void;
   onError: (message: string, failure: ComposerDictationFailure) => void;
-  onDictationUnavailable?: () => void;
+  onOpenDictationSettings?: () => void;
 };
 
 // Session admission must remain synchronous across user and media callbacks.
@@ -184,28 +184,30 @@ export class ComposerDictationOwner extends EventTarget {
     try {
       // Preserve Safari playback activation before the lazy capture module loads.
       this.playback.prepare(client, () => this.cancel());
-      if (!this.options.prepareSession && this.options.readDictationReady) {
-        const ready = await this.options.readDictationReady();
-        if (this.captureStart !== captureStart) {
-          return;
-        }
-        if (!ready) {
-          void this.stop({ commit: false });
-          this.options.onDictationUnavailable?.();
-          return;
-        }
-      }
       const sessionKey = this.options.prepareSession
         ? await this.options.prepareSession()
         : this.options.sessionKey;
-      const { ComposerDictationSession, ComposerDictationCommits, describeDictationStartError } =
-        await import("./composer-dictation-session.ts");
+      const ready =
+        this.options.prepareSession || !this.options.readDictationReady
+          ? true
+          : await this.options.readDictationReady();
+      const {
+        ComposerDictationSession,
+        ComposerDictationCommits,
+        describeDictationStartError,
+        showDictationUnavailable,
+      } = await import("./composer-dictation-session.ts");
       if (
         this.captureStart !== captureStart ||
         this.disposed ||
         !this.connecting ||
         !this.canStart()
       ) {
+        return;
+      }
+      if (!ready) {
+        showDictationUnavailable(ready, this.options.onOpenDictationSettings);
+        await this.stop({ commit: false });
         return;
       }
       describeStartError = describeDictationStartError;

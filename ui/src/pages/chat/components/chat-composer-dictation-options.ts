@@ -69,6 +69,6 @@ export function createComposerDictationOptions(
           : t("chat.composer.dictationStartRecovery");
       setError(`${message} ${recovery}`);
     },
-    onDictationUnavailable: devicePicker.showDictationNotice,
+    onOpenDictationSettings: devicePicker.canConfigure ? props.onOpenDictationSettings : undefined,
   };
 }

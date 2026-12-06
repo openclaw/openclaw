@@ -455,7 +455,6 @@ it("keeps the dictation button stable when tapped and blocks Talk while recordin
 });
 
 it("does not discover microphones or start Talk when dictation is unavailable", async () => {
-  discoverRealtimeTalkInputsMock.mockResolvedValue({ devices: [], issue: "none-found" });
   const onToggleRealtimeTalk = vi.fn();
   const { container, query } = await mountTalk(
     { realtime: { ready: true }, transcription: { ready: false } },

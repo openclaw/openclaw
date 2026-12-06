@@ -46,11 +46,7 @@ import type { ChatComposerProps, ChatComposerState } from "./chat-composer-types
 import { ComposerWidthEdge, prepareComposerWidthEdge } from "./chat-composer-width-ref.tsx";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import { ChatPermissionPicker } from "./chat-permission-picker.tsx";
-import {
-  ChatVoiceStatus,
-  ComposerDictationStatus,
-  DictationSetupNotice,
-} from "./chat-voice-activity.tsx";
+import { ChatVoiceStatus, ComposerDictationStatus } from "./chat-voice-activity.tsx";
 
 type ChatComposerViewContext = ReturnType<typeof createChatComposerContext>;
 
@@ -184,7 +180,6 @@ export function renderChatComposerView(
   const composerAlerts = createMemo(() =>
     showComposerInput() ? (
       <>
-        <DictationSetupNotice notice={context().dictationNotice} />
         <ChatVoiceStatus
           status={props.realtimeTalkCameraError ? "error" : props.realtimeTalkStatus}
           detail={props.realtimeTalkDetail}

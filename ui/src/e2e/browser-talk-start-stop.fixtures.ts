@@ -128,22 +128,17 @@ function installTalkMediaBrowserFixture(profile: TalkMediaFixtureProfile) {
       };
     }
 
-    createScriptProcessor() {
-      const processor: InputProcessor & { connect(): void; disconnect(): void } = {
-        connect() {
-          if (profile === "dictation") {
-            queueMicrotask(() =>
-              processor.onaudioprocess?.({
-                inputBuffer: { getChannelData: () => new Float32Array(4096) },
-              }),
-            );
-          }
-        },
-        disconnect() {},
-        onaudioprocess: null,
-      };
+    createScriptProcessor(bufferSize: number) {
+      const processor: InputProcessor = { onaudioprocess: null };
       state.inputProcessor = processor;
-      return processor;
+      if (profile === "dictation") {
+        queueMicrotask(() =>
+          processor.onaudioprocess?.({
+            inputBuffer: { getChannelData: () => new Float32Array(bufferSize) },
+          }),
+        );
+      }
+      return Object.assign(processor, { connect() {}, disconnect() {} });
     }
 
     createGain() {

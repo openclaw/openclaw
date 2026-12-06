@@ -675,10 +675,10 @@ describe("ComposerDictationOwner", () => {
       captureAudio(frame.fill(i % 2 ? -1 : 1));
     }
     await waitForFast(() => expect(request).toHaveBeenCalledTimes(1));
-    const packet = request.mock.calls[0]?.[1].audioBase64;
-    assert.isString(packet);
     const pair = "\x80".repeat(samplesPerFrame) + "\x00".repeat(samplesPerFrame);
-    expect(atob(packet)).toBe(pair.repeat(4096 / (2 * samplesPerFrame)));
+    expect(request.mock.calls[0]?.[1].audioBase64).toBe(
+      btoa(pair.repeat(4096 / (2 * samplesPerFrame))),
+    );
     request.mockClear();
     captureAudio();
     await vi.advanceTimersByTimeAsync(0);

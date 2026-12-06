@@ -130,10 +130,6 @@ export class DirectDictationControl extends EventTarget {
       : undefined;
   }
 
-  get dictationNotice() {
-    return this.devicePicker.dictationNotice(this.options.onOpenDictationSettings);
-  }
-
   get dictation() {
     return this.session ?? undefined;
   }
@@ -186,7 +182,9 @@ export class DirectDictationControl extends EventTarget {
           this.options.onError(message);
         }
       },
-      onDictationUnavailable: this.devicePicker.showDictationNotice,
+      onOpenDictationSettings: this.devicePicker.canConfigure
+        ? this.options.onOpenDictationSettings
+        : undefined,
     };
     if (!this.session) {
       this.session = new ComposerDictationOwner(dictationOptions);
@@ -218,10 +216,7 @@ export class DirectDictationControl extends EventTarget {
             this.devicePicker.handleClose();
           },
         },
-        onDirectDictationStart: () => {
-          this.devicePicker.dismissDictationNotice();
-          this.options.textarea.captureSelection();
-        },
+        onDirectDictationStart: () => this.options.textarea.captureSelection(),
       },
       onSubmit: () => {
         if (ownsDraft() && this.options.canCommit()) {

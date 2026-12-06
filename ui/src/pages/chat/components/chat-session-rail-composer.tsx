@@ -39,7 +39,7 @@ import { EmojiMenu } from "./chat-composer-emoji.tsx";
 import { ChatComposerPlusMenu } from "./chat-composer-plus-menu.tsx";
 import { ChatModelControls } from "./chat-model-controls.tsx";
 import type { ChatModelControlsProps } from "./chat-model-controls.types.ts";
-import { ComposerDictationStatus, DictationSetupNotice } from "./chat-voice-activity.tsx";
+import { ComposerDictationStatus } from "./chat-voice-activity.tsx";
 import { DirectDictationView } from "./direct-dictation-view.tsx";
 
 registerEnglishCatalog(registerChatSessionOptionalEnglish);
@@ -187,7 +187,6 @@ export function SessionRailComposer(props: {
       }}
       onOpenclaw-composer-dismiss-invocations={() => emojiMenu.dismiss(textarea ?? null)}
     >
-      <DictationSetupNotice notice={dictation.read().dictationNotice} />
       <EmojiMenu args={[emojiMenu, paneId(), textarea ?? null]} />
       <ChatAttachmentInputs
         {...props.attachmentProps}
