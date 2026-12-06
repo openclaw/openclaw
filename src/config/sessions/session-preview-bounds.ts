@@ -1,8 +1,8 @@
 import type { SessionPreviewItem } from "./session-history-read.types.js";
 
 /** Explicit ceilings for one bounded preview scan; items beyond them are reported truncated. */
-export const SESSION_PREVIEW_SCAN_MAX_EVENTS = 2_048;
-export const SESSION_PREVIEW_SCAN_MAX_BYTES = 8 * 1024 * 1024;
+const SESSION_PREVIEW_SCAN_MAX_EVENTS = 2_048;
+const SESSION_PREVIEW_SCAN_MAX_BYTES = 8 * 1024 * 1024;
 
 export type SessionPreviewScanLimits = { maxEvents: number; maxBytes: number };
 
@@ -18,7 +18,7 @@ export type SessionPreviewReadResult = {
   truncated?: true;
 };
 
-export function sessionPreviewScanLimits(maxItems: number): readonly SessionPreviewScanLimits[] {
+function sessionPreviewScanLimits(maxItems: number): readonly SessionPreviewScanLimits[] {
   // Tool-only and suppressed rows need headroom; the recovery page is the explicit ceiling.
   const initialMaxEvents = Math.min(256, Math.max(64, Math.ceil(maxItems) * 4));
   return [
