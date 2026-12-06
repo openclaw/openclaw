@@ -275,13 +275,6 @@ export function createErrorToolResult(
   };
 }
 
-export function createToolHandoffSkipResult(): AgentToolResult<unknown> {
-  return createErrorToolResult("Not executed: a previous tool call handed off this turn.", {
-    status: "skipped",
-    reason: "turn_handoff",
-  });
-}
-
 const STEERING_TOOL_SKIP_MESSAGE = "Skipped to process an incoming message.";
 const TOOL_ADMISSION_FAILURE_MESSAGE = "Tool execution was blocked before launch.";
 const TOOL_ADMISSION_FAILURE_DETAILS = {

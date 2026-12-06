@@ -284,11 +284,7 @@ it.each(["exec", "wait", "idle"] as const)(
         await accepted.promise;
         collectIdle.resolve();
       }
-      expectCompleted(resultDetails(await execution), {
-        ...receipt,
-        completedCalls: [{ id: expect.any(String), name: "accept_handoff" }],
-        cancelledCalls: [{ id: expect.any(String), name: "pending_sibling" }],
-      });
+      expectCompleted(resultDetails(await execution), receipt);
       expect(readToolTurnHandoff(handoffReason)?.toolCallId).toBe(
         delivery === "exec" ? "cell" : "wait-cell",
       );

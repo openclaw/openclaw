@@ -282,7 +282,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
           tools,
           refresh,
         }),
-      // A restored pin that already sends an on-demand tool keeps it direct on this turn.
+      // A restored pin keeps the tools it already sends direct on this turn.
       () =>
         attempt.memoryFlushPin
           ? new Set(attempt.memoryFlushPin.tools.map((t) => t.name))

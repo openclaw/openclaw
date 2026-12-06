@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { markInternalToolHandoffAccepted } from "../../../packages/agent-core/src/internal-hooks.js";
 import { getAgentToolExecutionContext } from "../../../packages/agent-core/src/tool-execution-context.js";
 import { GatewayClientRequestError } from "../../../packages/gateway-client/src/request-error.js";
 import {
@@ -64,6 +63,8 @@ export async function handoffSessionTool(
     fenceSuccessors?: true;
     /** Retained sends may defer without stopping the current response. */
     yield?: "conditional" | "after_turn";
+    /** Accepting this handoff must stop the initiating invocation, including a Code Mode guest. */
+    terminal?: true;
     retainRequester?: true;
     /**
      * The work moved the conversation into another workspace. Resume against the moved
@@ -82,7 +83,11 @@ export async function handoffSessionTool(
     completedToolCall?: (payload: Record<string, unknown>) => InputProvenance["completedToolCall"];
   },
 ) {
-  if (getAgentToolExecutionContext()?.hasUnobservedAsyncToolResults) {
+  if (
+    !params.yield &&
+    !params.terminal &&
+    getAgentToolExecutionContext()?.hasUnobservedAsyncToolResults
+  ) {
     return jsonResult({
       status: "deferred",
       message: `Read earlier async results before handing off ${params.name}.`,
@@ -221,7 +226,7 @@ export async function handoffSessionTool(
     } as const;
     const handoffResult = jsonResult(handoffReceipt);
     const message = buildSessionToolHandoffNotice(params.name);
-    if (isToolResultValueDelivery()) {
+    if (params.terminal || isToolResultValueDelivery()) {
       await params.onYield(message, undefined, undefined, {
         terminal: createToolTurnHandoff(
           getAgentToolExecutionContext()?.toolCall.id,
@@ -233,7 +238,6 @@ export async function handoffSessionTool(
     } else if (params.yield !== "after_turn") {
       await params.onYield(message);
     }
-    markInternalToolHandoffAccepted(getAgentToolExecutionContext()?.assistantMessage);
     const retained = continuation;
     const deferred = runDeferred;
     const enqueue = enqueueDeferred;

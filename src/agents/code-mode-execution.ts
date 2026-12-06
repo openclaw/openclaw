@@ -69,7 +69,6 @@ import type { ToolSearchToolContext } from "./tool-search-types.js";
 import { ToolInputError } from "./tools/common.js";
 
 const handoffRows = new WeakMap<CodeModeRunOwner, { toolCallId: string }>();
-const bridgeRequestNames = new WeakMap<PendingBridgeState, string>();
 
 export async function runCodeModeExec(params: {
   toolCallId: string;
@@ -260,35 +259,14 @@ function dispatchCodeModeRequests(
   if (newPendingRequests.length > 0 && params.budget.deadlineMs <= performance.now()) {
     throw new Error("interrupted");
   }
-  for (const request of newPendingRequests) {
-    params.signal.throwIfAborted();
-    const name =
-      request.method === "callValue" && typeof request.args[0] === "string"
-        ? request.args[0]
-        : request.method === "namespace"
-          ? [request.args[0], ...(Array.isArray(request.args[1]) ? request.args[1] : [])].join(".")
-          : request.method;
-    const acceptedCall = { id: request.id, name };
-    const states = runWithToolTurnHandoffContext(
+  pending.push(
+    ...runWithToolTurnHandoffContext(
       {
         owner: params.owner,
         toolCallId: () => handoffRows.get(params.owner)?.toolCallId ?? params.toolCallId,
-        calls: () => {
-          const completedCalls = [acceptedCall];
-          const cancelledCalls: typeof completedCalls = [];
-          for (const entry of pending) {
-            if (entry.id !== acceptedCall.id) {
-              (entry.settled ? completedCalls : cancelledCalls).push({
-                id: entry.id,
-                name: bridgeRequestNames.get(entry) ?? entry.method,
-              });
-            }
-          }
-          return { completedCalls, cancelledCalls };
-        },
       },
       () =>
-        createPendingBridgeStates([request], {
+        createPendingBridgeStates(newPendingRequests, {
           inbox: params.owner.inbox,
           results: params.owner.results,
           sessionStore: params.owner.sessionStore,
@@ -305,12 +283,8 @@ function dispatchCodeModeRequests(
           onUpdate: params.onUpdate,
           bridgeDispatch: params.bridgeDispatch,
         }),
-    );
-    for (const state of states) {
-      bridgeRequestNames.set(state, name);
-      pending.push(state);
-    }
-  }
+    ),
+  );
 }
 
 function codeModeDiagnosticError(error: unknown): Error {

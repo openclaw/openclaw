@@ -91,7 +91,6 @@ afterEach(() => {
 it.each([
   ["adversarial native", '"generation":2'],
   ["dispatched", '"generation":2'],
-  ["dispatch-batch", '"generation":2'],
   ["code mode", '"generation":2'],
   ["host system", '"generation":2'],
   ["same-ID without run ID", ""],
@@ -166,8 +165,8 @@ it.each([
       expect(endpoint).not.toHaveBeenCalled();
       expect(enqueue).not.toHaveBeenCalled();
     };
-    const settlesSibling = outcome === "adversarial native" || outcome === "dispatched";
-    const adversarial = outcome === "code mode" || outcome === "dispatch-batch" || settlesSibling;
+    const adversarial =
+      outcome === "code mode" || outcome === "adversarial native" || outcome === "dispatched";
     const run = async () => {
       const createTool = () =>
         createPluginsTool({
@@ -221,11 +220,7 @@ it.each([
         }
         const result = await execute();
         expect(result.details).toMatchObject({ status: "started", async: true, yielded: true });
-        expect(order).toEqual(
-          adversarial
-            ? ["yield", ...(settlesSibling ? ["sibling"] : []), "physical-cleanup"]
-            : ["yield"],
-        );
+        expect(order).toEqual(adversarial ? ["yield", "physical-cleanup"] : ["yield"]);
         expectNoHandoff();
         await expect(sourceTool.execute("duplicate", request)).rejects.toThrow(
           outcome === "same-ID prepublication"
@@ -287,7 +282,6 @@ it.each([
       expect((await queued).settled).toBe(true);
       expect(order).toEqual([
         "yield",
-        ...(settlesSibling ? ["sibling"] : []),
         ...(adversarial ? ["physical-cleanup"] : []),
         "cleanup",
         "reload",

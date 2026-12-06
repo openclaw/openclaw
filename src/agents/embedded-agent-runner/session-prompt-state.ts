@@ -320,13 +320,10 @@ export function prepareSessionPublicationToolListing(
           catalogMode: current.catalogMode,
         };
   if (listing !== previous) {
-    const surface: ToolSurface = known ?? {
-      routeKey: params.routeKey,
-      historyId,
-      toolPolicy: params.toolPolicy,
+    params.state.pendingToolSurface = {
+      ...(known ?? { routeKey: params.routeKey, historyId, toolPolicy: params.toolPolicy }),
+      publicationListing: listing,
     };
-    surface.publicationListing = listing;
-    params.state.pendingToolSurface = surface;
   }
   const { scope: _scope, ...pin } = listing;
   if (
@@ -415,19 +412,14 @@ export function prepareSessionToolSurface(
     pinned = params.tools
       .map(describeSessionToolDefinition)
       .toSorted((a, b) => a.name.localeCompare(b.name));
-    // A requester re-pin starts a new provider tool series; discovery keeps the existing identity.
-    const surface: ToolSurface =
-      known && known.requesterMcpListingKey === requesterMcpListingKey
-        ? known
-        : {
-            routeKey: params.routeKey,
-            historyId,
-            toolPolicy: params.toolPolicy,
-            publicationListing: known?.publicationListing,
-            requesterMcpListingKey,
-          };
-    surface.tools = pinned;
-    params.state.pendingToolSurface = surface;
+    params.state.pendingToolSurface = {
+      routeKey: params.routeKey,
+      historyId,
+      toolPolicy: params.toolPolicy,
+      publicationListing: known?.publicationListing,
+      requesterMcpListingKey,
+      tools: pinned,
+    };
   }
   const built = new Map(params.tools.map((tool) => [tool.name, tool]));
   return pinned.map((pin) => {

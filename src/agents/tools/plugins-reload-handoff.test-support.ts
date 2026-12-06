@@ -7,7 +7,6 @@ import { createTestReplyOperation } from "../../auto-reply/reply/reply-run-regis
 import { captureSessionTarget } from "../../sessions/session-controller.target.js";
 import { waitForReplyRunSuccessorAdmission } from "../../sessions/session-controller.wait.js";
 import { toToolDefinitions } from "../agent-tool-definition-adapter.js";
-import { copyAgentToolMetadata } from "../agent-tool-metadata.js";
 import { wrapToolWithAbortSignal } from "../agent-tools.abort.js";
 import { createExecTool } from "../bash-tools.exec-run.js";
 import { SESSIONS_YIELD_ABORT_REASON } from "../embedded-agent-runner/run/attempt-sessions-yield.js";
@@ -54,14 +53,13 @@ export function queueReloadSuccessor(
 export async function runAdversarialReloadHandoff(params: {
   tool: AnyAgentTool;
   runAbort: AbortController;
-  outcome: "code mode" | "adversarial native" | "dispatched" | "dispatch-batch";
+  outcome: "code mode" | "adversarial native" | "dispatched";
   order: string[];
   request: Record<string, unknown>;
   effectPath: string;
 }) {
   const { tool, runAbort, outcome, order, request, effectPath } = params;
-  const dispatched = outcome === "dispatched" || outcome === "dispatch-batch";
-  const settlesSibling = outcome === "adversarial native" || outcome === "dispatched";
+  const dispatched = outcome === "dispatched";
 
   const { createCatalogCodeModeHarness, jsonTool, resetCodeModeTestState } =
     await import("../code-mode.test-support.js");
@@ -156,29 +154,7 @@ export async function runAdversarialReloadHandoff(params: {
       runAbort.abort(SESSIONS_YIELD_ABORT_REASON);
       return jsonResult({ continued: true });
     });
-    const nativeSiblingStarted = createDeferred();
-    const releaseNativeSibling = createDeferred();
-    const nativeSibling = jsonTool("settling_sibling", { settled: true });
-    nativeSibling.execute = vi.fn(async (_id, _args, signal) => {
-      nativeSiblingStarted.resolve();
-      await releaseNativeSibling.promise;
-      signal?.throwIfAborted();
-      order.push("sibling");
-      return jsonResult({ settled: true });
-    });
-    const nativeTarget = copyAgentToolMetadata(tool, {
-      ...tool,
-      execute: async (...args: Parameters<AnyAgentTool["execute"]>) => {
-        if (settlesSibling) {
-          await nativeSiblingStarted.promise;
-        }
-        const result = await tool.execute(...args);
-        expect(runAbort.signal.aborted).toBe(false);
-        releaseNativeSibling.resolve();
-        return result;
-      },
-    });
-    registerHeadlessToolSearchCatalog({ catalogRef, tools: [nativeTarget, afterHandoff] });
+    registerHeadlessToolSearchCatalog({ catalogRef, tools: [tool, afterHandoff] });
     const dispatch = expectDefined(
       createToolSearchTools({ catalogRef }).find(
         (candidate) => candidate.name === "dispatch_action",
@@ -198,15 +174,11 @@ export async function runAdversarialReloadHandoff(params: {
           outcome === "code mode"
             ? harness.tools.map((candidate) => wrapToolWithAbortSignal(candidate, runAbort.signal))
             : toToolDefinitions(
-                [
-                  dispatched ? dispatch : nativeTarget,
-                  beforeHandoff,
-                  afterHandoff,
-                  nativeSibling,
-                ].map((candidate) => wrapToolWithAbortSignal(candidate, runAbort.signal)),
+                [dispatched ? dispatch : tool, beforeHandoff, afterHandoff].map((candidate) =>
+                  wrapToolWithAbortSignal(candidate, runAbort.signal),
+                ),
               ).map((definition) => wrapToolDefinition(definition)),
       },
-      toolExecution: outcome === "dispatch-batch" ? "sequential" : undefined,
       streamFn: async () => {
         if (++modelRequests > 3) {
           throw new Error("old run kept requesting tools");
@@ -228,32 +200,12 @@ export async function runAdversarialReloadHandoff(params: {
                 : modelRequests === 1
                   ? [{ type: "toolCall", id: "append", name: "append_once", arguments: {} }]
                   : [
-                      ...(settlesSibling
-                        ? [
-                            {
-                              type: "toolCall" as const,
-                              id: "sibling",
-                              name: "settling_sibling",
-                              arguments: {},
-                            },
-                          ]
-                        : []),
                       {
                         type: "toolCall",
                         id: "handoff",
                         name: dispatched ? "dispatch_action" : "plugins",
                         arguments: dispatched ? { id: "plugins", args: request } : request,
                       },
-                      ...(outcome === "dispatch-batch"
-                        ? [
-                            {
-                              type: "toolCall" as const,
-                              id: "later",
-                              name: "dispatch_action",
-                              arguments: { id: "after_handoff", args: {} },
-                            },
-                          ]
-                        : []),
                     ],
           ),
         );
@@ -278,9 +230,7 @@ export async function runAdversarialReloadHandoff(params: {
     if (appendFailure) {
       throw appendFailure;
     }
-    expect(order).toEqual(
-      settlesSibling ? ["yield", "sibling", "physical-cleanup"] : ["yield", "physical-cleanup"],
-    );
+    expect(order).toEqual(["yield", "physical-cleanup"]);
     expect(after).not.toHaveBeenCalled();
     expect(physicalResult).toMatchObject({ details: { status: "completed", exitCode: 0 } });
     expect(pendingCanceled).toBe(true);
@@ -300,31 +250,6 @@ export async function runAdversarialReloadHandoff(params: {
       expect(details).toMatchObject({
         status: "completed",
         output: [{ type: "json", value: { appended: true } }],
-      });
-    }
-    if (settlesSibling) {
-      expect(nativeSibling.execute).toHaveBeenCalledOnce();
-      expect(
-        readToolResultDetails(
-          agent.state.messages.find(
-            (toolMessage) =>
-              toolMessage.role === "toolResult" && toolMessage.toolName === "settling_sibling",
-          ),
-        ),
-      ).toEqual({ settled: true });
-    }
-    if (outcome === "dispatch-batch") {
-      expect(
-        agent.state.messages.find(
-          (toolMessage) => toolMessage.role === "toolResult" && toolMessage.toolCallId === "later",
-        ),
-      ).toMatchObject({
-        toolName: "dispatch_action",
-        isError: true,
-        content: [
-          { type: "text", text: "Not executed: a previous tool call handed off this turn." },
-        ],
-        details: { status: "skipped", reason: "turn_handoff" },
       });
     }
     return { details: receipt };

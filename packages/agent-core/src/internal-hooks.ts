@@ -181,27 +181,6 @@ export function getInternalResolvedToolCall(
   return resolvedToolCallContext.get(call);
 }
 
-const toolHandoffScopeByMessage = new WeakMap<object, object>();
-const acceptedToolHandoffScopes = new WeakSet<object>();
-
-/** Streamed fragments of one response share admission state without altering stored messages. */
-export function bindInternalToolHandoffScope(message: object, scope: object): void {
-  toolHandoffScopeByMessage.set(message, scope);
-}
-
-/** Host handoff producers call this only after their yield has been accepted. */
-export function markInternalToolHandoffAccepted(message: object | undefined): void {
-  const scope = message && toolHandoffScopeByMessage.get(message);
-  if (scope) {
-    acceptedToolHandoffScopes.add(scope);
-  }
-}
-
-export function hasInternalToolHandoffAccepted(message: object): boolean {
-  const scope = toolHandoffScopeByMessage.get(message);
-  return scope !== undefined && acceptedToolHandoffScopes.has(scope);
-}
-
 type InternalToolResultAcknowledgement = () => void;
 const toolResultAcknowledgementByValue = new WeakMap<object, InternalToolResultAcknowledgement>();
 const toolResultProvenanceByValue = new WeakMap<object, object>();

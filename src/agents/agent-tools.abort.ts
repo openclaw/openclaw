@@ -22,28 +22,18 @@ type ToolTurnHandoffReceipt = {
   async: true;
   yielded?: true;
   message: string;
-  completedCalls?: ToolTurnHandoffCall[];
-  cancelledCalls?: ToolTurnHandoffCall[];
 };
 const acceptedHandoffs = new WeakMap<
   object,
   { toolCallId: string | undefined; receipt: ToolTurnHandoffReceipt; owner?: object }
 >();
 
-type ToolTurnHandoffCall = { id: string; name: string };
-type ToolTurnHandoffContext = {
-  owner: object;
-  toolCallId: () => string;
-  calls: () => {
-    completedCalls: ToolTurnHandoffCall[];
-    cancelledCalls: ToolTurnHandoffCall[];
-  };
-};
+type ToolTurnHandoffContext = { owner: object; toolCallId: () => string };
 const toolTurnHandoffContext = new AsyncContext<ToolTurnHandoffContext>(
   Symbol.for("openclaw.toolTurnHandoffContext"),
 );
 
-/** The cell owns the carrying row and snapshots sibling outcomes before cancellation. */
+/** A Code Mode cell owns the row that carries a handoff accepted by one of its guest calls. */
 export function runWithToolTurnHandoffContext<T>(context: ToolTurnHandoffContext, run: () => T): T {
   return toolTurnHandoffContext.run(context, run);
 }
@@ -58,7 +48,7 @@ export function createToolTurnHandoff(
   acceptedHandoffs.set(reason, {
     toolCallId: context?.toolCallId() ?? toolCallId,
     owner: context?.owner,
-    receipt: context ? { ...receipt, ...context.calls() } : receipt,
+    receipt,
   });
   return reason;
 }

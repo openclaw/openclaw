@@ -29,13 +29,11 @@ import {
 import { TranscriptNotContinuableError } from "./errors.js";
 import {
   attachInternalResolvedToolCall,
-  bindInternalToolHandoffScope,
   getInternalBeforeRequest,
   getInternalToolTurnInputScope,
   getInternalSteeringQueueObserver,
   getInternalResolvedToolCall,
   getInternalToolCallResolver,
-  hasInternalToolHandoffAccepted,
   type InternalBeforeRequestHook,
 } from "./internal-hooks.js";
 import { isOpenClawSystemUpdateMessage } from "./operator-messages.js";
@@ -55,7 +53,6 @@ import {
   finalizeExecutedToolCall,
   immediateToolCallError,
   immediateToolArgumentValidationError,
-  createToolHandoffSkipResult,
   hidesToolCallFromChannelProgress,
   type ResolvedToolCallOutcome,
   type FinalizedToolCallOutcome,
@@ -486,7 +483,6 @@ async function executeToolCalls(
   hasUnobservedAsyncToolResults = false,
   isLocalError?: AgentCoreStreamRuntimeDeps["isLocalError"],
 ): Promise<ExecutedToolCallBatch> {
-  bindInternalToolHandoffScope(assistantMessage, toolPlan);
   if (config.completesToolTurn) {
     const inputScope = getInternalToolTurnInputScope(config.completesToolTurn);
     for (const toolCall of toolCalls) {
@@ -860,12 +856,6 @@ async function prepareToolCall(
   const validation = await validateToolCall(batch, toolCall);
   if (validation.kind === "immediate") {
     return validation;
-  }
-  if (
-    getInternalResolvedToolCall(validation.toolCall) &&
-    hasInternalToolHandoffAccepted(batch.assistantMessage)
-  ) {
-    return { kind: "immediate", isError: true, result: createToolHandoffSkipResult() };
   }
   const { args: validatedArgs } = validation;
 
