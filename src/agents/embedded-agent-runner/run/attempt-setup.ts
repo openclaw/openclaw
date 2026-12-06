@@ -29,6 +29,7 @@ import {
   ensureGlobalUndiciDispatcherStreamTimeouts,
   ensureGlobalUndiciEnvProxyDispatcher,
 } from "../../../infra/net/undici-global-dispatcher.js";
+import { hasRuntimeContextMarker } from "../../../llm/types.js";
 import { sessionMediaLocalRoots } from "../../../media/session-media-local-roots.js";
 import type { PluginMetadataSnapshot } from "../../../plugins/plugin-metadata-snapshot.types.js";
 import {
@@ -41,7 +42,7 @@ import { readModelPromptProjection } from "../../../sessions/user-turn-transcrip
 import { extractTextFromChatContent } from "../../../shared/chat-content.js";
 import { createStageTimingTracker } from "../../../shared/stage-timing.js";
 import { resolveAdmittedRunActiveAssertion } from "../../admitted-run-context.js";
-import { decideContextPressure } from "../../context-pressure.js";
+import { decideContextPressure, isBoundaryMaintenanceDeclined } from "../../context-pressure.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../../defaults.js";
 import type { EmbeddedContextFile } from "../../embedded-agent-helpers/context-file.js";
 import { resolveImageSanitizationLimits } from "../../image-sanitization.js";
@@ -51,6 +52,7 @@ import type { guardSessionManager } from "../../session-tool-result-guard-wrappe
 import { sanitizeToolUseResultPairingForModel } from "../../session-transcript-repair.js";
 import { agentSessionDeferThresholdCompaction } from "../../sessions/agent-session-types.js";
 import type { AgentSession } from "../../sessions/index.js";
+import { convertToLlm } from "../../sessions/messages.js";
 import { boundSessionToolResult } from "../../sessions/session-tool-result-preparation.js";
 import { invalidateComputerFrameIfMissing } from "../../tools/computer-tool-shared.js";
 import { resolveAttemptWorkspaceSandbox } from "../../workspace-sandbox.js";
@@ -81,7 +83,11 @@ import {
 import { hydratePromptMediaMessages } from "./images.js";
 import type { EmbeddedRunAttemptInternalParams } from "./internal-params.js";
 import { MidTurnPrecheckSignal, type MidTurnPrecheckRequest } from "./midturn-precheck.js";
-import { resolveProjectedRequestPressure } from "./preemptive-compaction.js";
+import {
+  estimateProjectedRequestTokenPressure,
+  resolvePersistedRequestAnchor,
+  resolveProjectedRequestPressure,
+} from "./preemptive-compaction.js";
 import { promptImageSessionKey } from "./prompt-image-decisions.js";
 import type { EmbeddedRunAttemptParams, EmbeddedRunAttemptResult } from "./types.js";
 
@@ -288,6 +294,7 @@ export function installEmbeddedAttemptContextGuards(input: {
   });
   let pendingMidTurnPrecheckRequest: MidTurnPrecheckRequest | null = null;
   let afterTurnCheckpoint: number | null = null;
+  let engineRequestedCompaction = false;
 
   const cacheTtlCompat: ModelCompatConfig | undefined = attempt.model.compat;
   const contextPruning = attempt.config?.agents?.defaults?.contextPruning;
@@ -404,6 +411,31 @@ export function installEmbeddedAttemptContextGuards(input: {
               ),
             }),
         }),
+      getAssemblyBudget: (transcript) => {
+        // Price and anchor the same view: conversion may omit transcript-only messages.
+        const messages = convertToLlm(transcript);
+        const anchor = resolvePersistedRequestAnchor(messages, attempt.model);
+        const pressure = estimateProjectedRequestTokenPressure({
+          context: {
+            systemPrompt: input.getSystemPrompt(),
+            tools: activeSession.agent.state.tools,
+            messages,
+          },
+          previousRequest: anchor,
+          model: attempt.model,
+        });
+        return {
+          contextWindowTokens: contextTokenBudget,
+          reserveTokens: settingsManager.getCompactionReserveTokens(),
+          promptTokens: pressure.estimatedPromptTokens,
+          source: anchor ? "provider_context_usage" : "transcript_estimate",
+          ...(anchor ? { measuredTokens: anchor.contextTokens } : {}),
+          compactionDeclined: isBoundaryMaintenanceDeclined(attempt.runId),
+        };
+      },
+      onCompactionRequest: (requested) => {
+        engineRequestedCompaction = requested;
+      },
       runtimeSettings,
     });
   }
@@ -522,19 +554,34 @@ export function installEmbeddedAttemptContextGuards(input: {
         },
       });
       await publishEmbeddedRequestContext(attempt, decision.estimatedPromptTokens);
+      // A projected view may fold tool results away. Settlement belongs to the
+      // execution transcript, not to messages the engine supplied for the provider.
+      const engineRequest =
+        engineRequestedCompaction &&
+        !activeSession.isCompacting &&
+        !attempt.compactionForbidden &&
+        compaction?.enabled !== false &&
+        attempt.operation !== "settled-tool-finalization" &&
+        attempt.trigger !== "memory" &&
+        activeSession.agent.state.pendingToolCalls.size === 0 &&
+        activeSession.agent.state.messages.findLast((message) => !hasRuntimeContextMarker(message))
+          ?.role === "toolResult";
+      const maintenanceDue = engineRequest || decision.route !== "fits";
       const pressure = decideContextPressure({
         estimatedPromptTokens: decision.estimatedPromptTokens,
         windowTokens: contextTokenBudget,
-        maintenanceDue: decision.route !== "fits",
+        maintenanceDue,
         // Evaluated lazily: only due maintenance needs the tool-batch evidence.
-        boundarySafe: decision.route !== "fits" && (request.boundarySafe?.() ?? false),
+        boundarySafe: maintenanceDue && (request.boundarySafe?.() ?? false),
         runId: attempt.runId,
       });
       if (pressure) {
+        const engineMaintenance = pressure === "maintenance" && engineRequest;
         pendingMidTurnPrecheckRequest = {
           ...decision,
           pressure,
-          route: decision.route === "fits" ? "compact_only" : decision.route,
+          route: engineMaintenance || decision.route === "fits" ? "compact_only" : decision.route,
+          ...(engineMaintenance ? { engineRequestedCompaction: true } : {}),
         };
         throw new MidTurnPrecheckSignal(pendingMidTurnPrecheckRequest);
       }

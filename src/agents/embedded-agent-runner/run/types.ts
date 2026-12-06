@@ -328,6 +328,7 @@ export type EmbeddedRunAttemptResult = {
     /** Only "overflow" may fail the turn; "maintenance" always continues it. */
     pressure: ContextPressure;
     source?: "mid-turn";
+    engineRequestedCompaction?: true;
     estimatedPromptTokens?: number;
     promptBudgetBeforeReserve?: number;
     overflowTokens?: number;

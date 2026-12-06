@@ -31,6 +31,37 @@ export type AssembleResult = {
    * legacy per-turn projection behavior.
    */
   contextProjection?: ContextEngineProjection;
+  /**
+   * Mid-turn tool-loop assembly only, engines that own compaction: ask the host to
+   * call `compact({ force: true })` at the next settled tool
+   * boundary, then continue the same turn. Return it again on later assemblies
+   * until `compact()` runs; ignored in pre-turn assembly and once
+   * `budget.compactionDeclined` is true.
+   */
+  requestCompaction?: boolean;
+};
+
+/**
+ * Host-measured size of the next request, for mid-turn tool-loop assembly. The host
+ * starts no compaction from these numbers for an engine that owns compaction.
+ */
+export type ContextEngineAssembleBudget = {
+  /** Context window the host budgets this run with. */
+  contextWindowTokens: number;
+  /** Compaction reserve from the session settings. */
+  reserveTokens: number;
+  /**
+   * Next request size before assembly: the last request's provider-reported
+   * tokens plus an estimate of messages appended since, or a full estimate.
+   * Assumes the engine keeps the previous request's assembled history.
+   */
+  promptTokens: number;
+  /** Whether `promptTokens` starts from a provider measurement or is a local estimate. */
+  source: "provider_context_usage" | "transcript_estimate";
+  /** Provider-reported context tokens of the last request (input including cached, plus output). */
+  measuredTokens?: number;
+  /** The host declined further soft maintenance in this run; requests are ignored. */
+  compactionDeclined: boolean;
 };
 
 export type ContextEngineProjection = {
@@ -471,6 +502,8 @@ export interface ContextEngine {
     prompt?: string;
     runtimeSettings?: ContextEngineRuntimeSettings;
     runtimeContext?: ContextEngineRuntimeContext;
+    /** Mid-turn tool-loop assembly only: host-measured size of the next request. */
+    budget?: ContextEngineAssembleBudget;
   }): Promise<AssembleResult>;
 
   /**

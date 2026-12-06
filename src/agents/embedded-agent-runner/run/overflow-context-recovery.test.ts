@@ -7,6 +7,7 @@ import { getAgentRunLifecycleGeneration } from "../../../infra/agent-run-registr
 import type { ToolResultMessage } from "../../../llm/types.js";
 import { prepareSystemAgentRunAdmission } from "../../admitted-run-context.js";
 import { MAX_OVERFLOW_COMPACTION_ATTEMPTS } from "../../agent-compaction-constants.js";
+import { clearBoundaryMaintenance, isBoundaryMaintenanceDeclined } from "../../context-pressure.js";
 import { SessionManager } from "../../sessions/session-manager.js";
 import {
   makeAgentAssistantMessage,
@@ -256,4 +257,47 @@ it("rejects a changed active transcript without losing a known compaction", asyn
     },
     "agent:main:session-1",
   );
+});
+
+it("runs an engine's requested budget compaction and continues the settled transcript after a noop", async () => {
+  const runId = "run-engine-requested-compaction";
+  try {
+    await withRecovery(SessionManager.inMemory(), runId, async (input) => {
+      const compact = vi.fn<ContextEngine["compact"]>().mockResolvedValue({
+        ok: true,
+        compacted: false,
+        reason: "nothing to compact",
+      });
+      input.contextEngine.compact = compact;
+      const prepareCurrentTranscriptRetry = vi.fn();
+      const markOwnedTranscriptRetry = vi.fn();
+      const outcome = await recoverEmbeddedRunOverflow({
+        ...input,
+        attempt: makeAttemptResult({
+          promptError: input.promptError,
+          promptErrorSource: "precheck",
+          preflightRecovery: {
+            engineRequestedCompaction: true,
+            pressure: "maintenance",
+            route: "compact_only",
+            source: "mid-turn",
+          },
+        }),
+        prepareCurrentTranscriptRetry,
+        markOwnedTranscriptRetry,
+      });
+      expect(outcome).toEqual({ action: "retry" });
+      expect(compact).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          force: true,
+          runtimeContext: expect.objectContaining({ trigger: "budget" }),
+        }),
+      );
+      expect(markOwnedTranscriptRetry).toHaveBeenCalledOnce();
+      expect(prepareCurrentTranscriptRetry).toHaveBeenCalledOnce();
+      expect(isBoundaryMaintenanceDeclined(runId)).toBe(true);
+    });
+  } finally {
+    clearBoundaryMaintenance(runId);
+  }
 });

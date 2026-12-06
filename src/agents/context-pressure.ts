@@ -86,8 +86,8 @@ export function declineBoundaryMaintenance(runId: string): void {
   declinedRuns.add(runId);
 }
 
-function isBoundaryMaintenanceDeclined(runId: string): boolean {
-  return declinedRuns.has(runId);
+export function isBoundaryMaintenanceDeclined(runId: string | undefined): boolean {
+  return runId !== undefined && declinedRuns.has(runId);
 }
 
 export function clearBoundaryMaintenance(runId: string): void {

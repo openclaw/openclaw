@@ -507,7 +507,11 @@ async function recoverContextPressure(
     }
   }
 
-  if (!parkedWorkBlocksContinuation && !input.state.toolResultTruncationAttempted) {
+  if (
+    !preflightRecovery?.engineRequestedCompaction &&
+    !parkedWorkBlocksContinuation &&
+    !input.state.toolResultTruncationAttempted
+  ) {
     const toolResultMaxChars = resolveLiveToolResultMaxChars({
       contextWindowTokens: input.contextTokenBudget,
     });
