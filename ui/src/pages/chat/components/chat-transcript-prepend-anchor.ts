@@ -1,4 +1,5 @@
 import type { Range, Virtualizer } from "@tanstack/virtual-core";
+import type { SearchTablePans } from "./chat-search-table-pans.ts";
 import { extractTranscriptRange } from "./chat-transcript-range.ts";
 import { captureChatSessionScrollPosition } from "./chat-transcript-scroll-events.ts";
 import type { TranscriptProjectionSource } from "./chat-transcript-session.ts";
@@ -12,8 +13,6 @@ type ChatTranscriptPrependAnchor = {
   fixed?: boolean;
 };
 const searchEnd = true;
-const tableViewports = (bubble: Element) =>
-  bubble.getElementsByClassName("markdown-table__viewport");
 type TranscriptMessageKeys = Pick<ReadonlySet<string>, "keys" | "has">;
 
 /** Own the message anchor across projection capture, measurement, and restoration. */
@@ -23,7 +22,7 @@ export class TranscriptPrependAnchor {
   #committedMessageRows: ReadonlyMap<string, string> = new Map();
   #searchReturn: ChatTranscriptPrependAnchor | string | typeof searchEnd | null = null;
   #searchPlacement: "reader" | "end" | null = null;
-  #tablePans = new Map<string, { before: number; preview: number }[]>();
+  tablePans?: SearchTablePans;
   private firstMessageKey: string | undefined;
   private committedToolVisibility?: boolean;
   #source?: TranscriptProjectionSource;
@@ -59,20 +58,8 @@ export class TranscriptPrependAnchor {
   commitSearchReturn(restoreEnd: () => void): void {
     const end = this.#searchPlacement === "end";
     if (this.#searchPlacement) {
-      for (const bubble of this.messageElements.values()) {
-        const key = bubble.dataset.messageId;
-        const pans = key && this.#tablePans.get(key);
-        if (pans && bubble.isConnected) {
-          const tables = tableViewports(bubble);
-          pans.forEach(({ before, preview }, index) => {
-            const viewport = tables[index];
-            if (viewport?.scrollLeft === preview) {
-              viewport.scrollLeft = before;
-            }
-          });
-        }
-      }
-      this.#tablePans.clear();
+      this.tablePans?.restore(this.messageElements);
+      this.tablePans = undefined;
     }
     this.#searchPlacement = null;
     if (end) {
@@ -107,16 +94,11 @@ export class TranscriptPrependAnchor {
           ? searchEnd
           : this.#capture(element, this.#committedMessageRows, position ?? undefined);
     }
-    if (position && projection?.query) {
-      for (const bubble of this.messageElements.values()) {
-        const key = bubble.dataset.messageId;
-        if (key && !messageKeys.has(key)) {
-          // Filtering recreates these tables at their initial scroll offset.
-          Array.from(tableViewports(bubble)).forEach((table, index) => {
-            this.#rememberPan(key, index, table.scrollLeft, 0);
-          });
-        }
-      }
+    if (position) {
+      this.tablePans?.capture(
+        this.messageElements.values(),
+        projection?.query ? messageKeys : undefined,
+      );
     }
     if (!projection) {
       this.#searchReturn = null;
@@ -215,32 +197,10 @@ export class TranscriptPrependAnchor {
     return true;
   }
 
-  rememberTablePan(viewport: Element, before: number): void {
-    const bubble = viewport.closest<HTMLElement>(".chat-bubble");
-    const key = bubble?.dataset.messageId;
-    if (this.#searchReturn && bubble && key && before !== viewport.scrollLeft) {
-      this.#rememberPan(
-        key,
-        Array.from(tableViewports(bubble)).indexOf(viewport),
-        before,
-        viewport.scrollLeft,
-      );
-    }
-  }
-
-  #rememberPan(key: string, index: number, before: number, preview: number): void {
-    const pans = this.#tablePans.get(key) ?? [];
-    const last = pans[index];
-    if (last || before !== preview) {
-      pans[index] = { before: last?.preview === before ? last.before : before, preview };
-      this.#tablePans.set(key, pans);
-    }
-  }
-
   /** An explicit message jump or Latest replaces the pre-search reader. */
   setSearchReturn(entryId?: string): void {
     if (this.#source?.search) {
-      this.#tablePans.clear();
+      this.tablePans?.clear();
       this.#searchReturn = entryId ?? searchEnd;
     }
   }
@@ -248,7 +208,7 @@ export class TranscriptPrependAnchor {
   /** Carry the viewport target with native reader movement, not layout growth. */
   moveWithReader(delta: number, nativeInput = false): void {
     if (nativeInput && this.#source?.search?.empty === false) {
-      this.#tablePans.clear();
+      this.tablePans?.clear();
       this.#searchReturn = null;
     }
     if (this.#pending && !this.#pending.fixed) {
@@ -265,7 +225,7 @@ export class TranscriptPrependAnchor {
   /** Drop projection identity when the owning session is disposed. */
   reset(): void {
     this.clear();
-    this.#tablePans.clear();
+    this.tablePans = undefined;
     this.#searchReturn = null;
     this.firstMessageKey = undefined;
     this.committedToolVisibility = undefined;
