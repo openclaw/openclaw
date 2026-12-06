@@ -150,7 +150,7 @@ function useAudioTimers() {
 }
 
 describe("GPT-Live werift audio peer", () => {
-  it("retains the newest five seconds through delayed peer adoption and the RTP pump", async () => {
+  it("retains the newest five seconds through peer adoption and drains them at twice real time", async () => {
     vi.useFakeTimers();
     const pending = Promise.withResolvers<OpenAIQuicksilverAudioPeer>();
     const createPeer = vi.fn(
@@ -196,7 +196,10 @@ describe("GPT-Live werift audio peer", () => {
       expect(testBridge.pendingAudio).toHaveLength(0);
       copy.mockRestore();
       testPeer.state.peer.connectionStateChange.execute("connected");
-      await vi.advanceTimersByTimeAsync(4_980);
+      // 230 frames drain two per tick down to the 20-frame jitter allowance, then one per tick.
+      await vi.advanceTimersByTimeAsync(2_660);
+      expect(testPeer.pendingAudio).not.toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(20);
       expect(testPeer.pendingAudio).toHaveLength(0);
       expect(
         frames.mock.results.flatMap((result) =>

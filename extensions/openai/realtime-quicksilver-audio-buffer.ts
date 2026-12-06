@@ -77,11 +77,21 @@ export class OpenAIQuicksilverAudioAdapter {
   }
 }
 
-/** One real-time clock for WebSocket PCM and WebRTC RTP; stalls never drain capture in a burst. */
+// Capture arrives in 100 ms batches with a few hundred ms of jitter; keeping 400 ms queued avoids
+// padding silence into speech. Deeper backlog is latency.
+const INPUT_JITTER_ALLOWANCE_BYTES = OPENAI_QUICKSILVER_RELAY_FRAME_BYTES * 20;
+
+/**
+ * One real-time clock for WebSocket PCM and WebRTC RTP. Stalls advance RTP timestamps instead of
+ * sending a burst; a backlog above the jitter allowance drains at twice real time.
+ */
 export class OpenAIQuicksilverAudioClock {
   private timer: ReturnType<typeof setTimeout> | undefined;
 
-  constructor(private readonly onFrame: (skippedFrames: number) => void) {}
+  constructor(
+    private readonly onFrame: (skippedFrames: number) => void,
+    private readonly backlogBytes: () => number,
+  ) {}
 
   start(): void {
     if (this.timer) {
@@ -97,6 +107,9 @@ export class OpenAIQuicksilverAudioClock {
       // Publish before delivery so synchronous teardown also cancels the first tick's successor.
       this.timer = setTimeout(tick, Math.max(0, nextFrameAt - performance.now())).unref();
       this.onFrame(skippedFrames);
+      if (this.backlogBytes() > INPUT_JITTER_ALLOWANCE_BYTES) {
+        this.onFrame(0);
+      }
     };
     tick();
   }

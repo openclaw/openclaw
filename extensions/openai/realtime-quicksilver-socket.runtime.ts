@@ -30,11 +30,14 @@ export class OpenAIQuicksilverSocketRuntime {
   private readonly paceInputAudio: boolean;
   private readonly pending = new OpenAIQuicksilverPendingAudio();
   private output: ReturnType<typeof createRealtimeVoiceAudioPortSender> | undefined;
-  private readonly clock = new OpenAIQuicksilverAudioClock(() => {
-    const frame = Buffer.alloc(OPENAI_QUICKSILVER_RELAY_FRAME_BYTES);
-    this.pending.readInto(frame);
-    this.sendPcm(frame);
-  });
+  private readonly clock = new OpenAIQuicksilverAudioClock(
+    () => {
+      const frame = Buffer.alloc(OPENAI_QUICKSILVER_RELAY_FRAME_BYTES);
+      this.pending.readInto(frame);
+      this.sendPcm(frame);
+    },
+    () => this.pending.length,
+  );
   private readonly events: QuicksilverSocketEvent[] = [];
   private eventInFlight = false;
   private controlBytes = 0;
