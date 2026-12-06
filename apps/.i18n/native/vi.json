@@ -4959,6 +4959,7 @@
     "native.apple.ccc00528d93d0664": "%@ tổng số token · chưa rõ giá",
     "native.apple.cced3f1dba867c36": " (\\(command) pid \\(pid))",
     "native.apple.ccfa2446b23d96b2": "Tính năng thoại chưa có địa chỉ mạng sẵn sàng.",
+    "native.apple.ccffc84c12c641cc": "Gateway đã cập nhật không thể khởi động, nên OpenClaw đã quay về phiên bản trước. Hãy thoát rồi mở lại OpenClaw để thử lại.",
     "native.apple.cd0a3051d699b98a": "Chuyển giọng nói thành văn bản trực tiếp",
     "native.apple.cd0d41d2c20a48ff": "\\(self.fixture.responsePrefix) Tôi có thể hỗ trợ về \\(subject), tóm tắt bối cảnh dự án hiện tại, chuẩn bị các hành động cho tác nhân và duy trì kết nối giữa quy trình làm việc trên thiết bị di động với gateway.",
     "native.apple.cd0f84f421fa43de": "Quá trình đăng nhập chưa hoàn tất.",
