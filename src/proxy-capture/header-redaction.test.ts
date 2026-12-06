@@ -64,6 +64,8 @@ describe("redactedCaptureHeaders", () => {
     for (const form of [
       value,
       encoded,
+      encodeURIComponent(encoded),
+      encodeURIComponent(value.replace("-", String.raw`\u002d`)),
       value.replace("-", "%2d"),
       value.replace("/", "\\/"),
       "mint",
@@ -110,6 +112,18 @@ describe("redactedCaptureHeaders", () => {
     const { redactHeaderValues } = prepareCaptureRequestHeaders(headers);
     expect(redactCaptureText("blue x=1 mint", redactHeaderValues)).toBe("*** *** ***");
     expect(redactCaptureText("blue x=1 mint")).toBe("blue x=1 mint");
+  });
+
+  it("masks reflected header names without losing values when masked names coincide", () => {
+    const { redactHeaderValues } = prepareCaptureRequestHeaders({
+      Authorization: "Bearer private",
+    });
+    expect(
+      redactedCaptureHeaders(
+        { "x-private": "first", "x-***": "second", via: "proxy" },
+        redactHeaderValues,
+      ),
+    ).toEqual({ "x-***": "first, second", via: "proxy" });
   });
 
   it("flattens node's array-valued headers instead of dropping them", () => {

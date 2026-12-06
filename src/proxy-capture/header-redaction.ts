@@ -39,21 +39,27 @@ function redactHeaderEntries(
   isSensitive: (normalizedName: string) => boolean,
   redactHeaderValues?: CaptureHeaderValueRedactor,
 ) {
-  const redacted: Record<string, string> = {};
+  const redacted = new Map<string, string>();
   let contentType: string | undefined;
   for (const [name, value] of entries) {
     const normalized = name.trim().toLowerCase();
-    redacted[name] = isSensitive(normalized)
+    const capturedName = redactCaptureText(name, redactHeaderValues);
+    const capturedValue = isSensitive(normalized)
       ? REDACTED_CAPTURE_HEADER_VALUE
       : redactCaptureText(
           Array.isArray(value) ? value.join(", ") : (value ?? ""),
           redactHeaderValues,
         );
+    const previous = redacted.get(capturedName);
+    redacted.set(
+      capturedName,
+      previous === undefined ? capturedValue : `${previous}, ${capturedValue}`,
+    );
     if (normalized === "content-type") {
-      contentType = redacted[name];
+      contentType = capturedValue;
     }
   }
-  return { headers: redacted, contentType };
+  return { headers: Object.fromEntries(redacted), contentType };
 }
 
 export function redactedCaptureHeaders(

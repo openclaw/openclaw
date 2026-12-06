@@ -170,12 +170,45 @@ function* exactSpans(
   }
 }
 
+function* mergeSpans(streams: SpanStream[]): SpanStream {
+  // Merge matches in original source order; never decode or replace a marker
+  // emitted by another view. Track offsets for matches, not for every escape.
+  const heads = streams.map((stream) => stream.next());
+  let pending: SourceSpan | undefined;
+  while (true) {
+    let first = -1;
+    let span: SourceSpan | undefined;
+    for (const [index, head] of heads.entries()) {
+      if (!head.done && (!span || head.value[0] < span[0])) {
+        first = index;
+        span = head.value;
+      }
+    }
+    if (!span) {
+      break;
+    }
+    if (pending && span[0] < pending[1]) {
+      pending[1] = Math.max(span[1], pending[1]);
+    } else {
+      if (pending) {
+        yield pending;
+      }
+      pending = span;
+    }
+    heads[first] = streams[first]!.next();
+  }
+  if (pending) {
+    yield pending;
+  }
+}
+
 function* decodedSpans(
   text: string,
   matcher: RegExp,
   values: readonly SecretRepresentation[],
   truncated: boolean,
   form: boolean,
+  allowNested = true,
 ): SpanStream {
   const decoded = decodeForMatching(text, form);
   const escapes = decodedEscapes(text, form);
@@ -192,7 +225,14 @@ function* decodedSpans(
   // complete escape. A second JSON backslash can itself be escaped in the source.
   const partial = truncated ? PARTIAL_SOURCE_ESCAPE.exec(text.slice(-12))?.[0] : undefined;
   const fragment = partial && decodeForMatching(partial, form);
-  for (const [start, end] of exactSpans(decoded, matcher, values, truncated, fragment)) {
+  const direct = exactSpans(decoded, matcher, values, truncated, fragment);
+  // Inspect one additional escape layer. A decoded plus stays literal; only
+  // the original form view interprets a wire '+' as a space.
+  const spans =
+    allowNested && decoded !== text && /[\\%]/u.test(decoded)
+      ? mergeSpans([direct, decodedSpans(decoded, matcher, values, false, false, false)])
+      : direct;
+  for (const [start, end] of spans) {
     yield [sourceOffset(start), sourceOffset(end)];
   }
 }
@@ -219,35 +259,7 @@ function createRedactionSpanMatcher(values: readonly string[]) {
     if (spaces && text.includes("+")) {
       streams.push(decodedSpans(text, literal, literals, truncated, true));
     }
-    // Merge matches in original source order; never decode or replace a marker
-    // emitted by another view. Track offsets for matches, not for every escape.
-    const heads = streams.map((stream) => stream.next());
-    let pending: SourceSpan | undefined;
-    while (true) {
-      let first = -1;
-      let span: SourceSpan | undefined;
-      for (const [index, head] of heads.entries()) {
-        if (!head.done && (!span || head.value[0] < span[0])) {
-          first = index;
-          span = head.value;
-        }
-      }
-      if (!span) {
-        break;
-      }
-      if (pending && span[0] < pending[1]) {
-        pending[1] = Math.max(span[1], pending[1]);
-      } else {
-        if (pending) {
-          yield pending;
-        }
-        pending = span;
-      }
-      heads[first] = streams[first]!.next();
-    }
-    if (pending) {
-      yield pending;
-    }
+    yield* mergeSpans(streams);
   };
 }
 
