@@ -13,6 +13,7 @@ import {
 } from "../../../plugins/runtime/gateway-request-scope.js";
 import { runWithGatewayDetachedWorkContinuation } from "../../../process/gateway-work-admission.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
+import { adoptCliMcpStartup } from "../../cli-runner/completion-mcp-startup.js";
 import { removeInternalSessionEffectsSession } from "../../internal-session-effects.js";
 import type { AgentRunSessionTarget } from "../../run-session-target.types.js";
 import { replaceRequesterCronAuthorityEntry } from "../requester-cron-authority.js";
@@ -643,11 +644,10 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
                 replaceParams.preserveRequesterSettleWake &&
                 isSubagentPausedByYield(value.source)
               ) {
-                adoptGoalContinuationReturn(
-                  value.source,
-                  next,
-                  replaceParams.sessionEntry ?? replaceParams.successor?.childSessionIdentity,
-                );
+                const admitted =
+                  replaceParams.sessionEntry ?? replaceParams.successor?.childSessionIdentity;
+                adoptCliMcpStartup(value.source, next, admitted);
+                adoptGoalContinuationReturn(value.source, next, admitted);
               }
             }
             if (refreshCompletionAuthority && authority) {

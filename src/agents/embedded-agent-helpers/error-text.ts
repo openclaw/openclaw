@@ -423,9 +423,10 @@ export function formatUserFacingAssistantError(
     ? safeFriendlyError.trim()
     : (renderAssistantRequestFailureCopy(facts) ?? GENERIC_ASSISTANT_ERROR_TEXT);
   // The provider rejected an item from earlier history: the same history fails every turn.
+  // Recovery already compacted once to the minimum tail (or could not), so /reset is what remains.
   return {
     text: msg.rejectedEarlierItem
-      ? `${text}\n\nThe provider rejected an earlier message in this conversation. Run /compact to summarize it, or /reset to start fresh.`
+      ? `${text}\n\nThe provider rejected an earlier message in this conversation, so every new message fails the same way. Use /reset to start fresh.`
       : text,
   };
 }

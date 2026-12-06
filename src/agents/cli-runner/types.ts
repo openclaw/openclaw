@@ -249,6 +249,10 @@ export type PreparedCliRunContext = {
   /** Host-minted memory audience for this turn's hooks; its leases release with run cleanup. */
   memoryAudience?: MemoryAudience;
   preparedBackend: CliPreparedBackend;
+  /** Rebuild only process-owned resources for an accepted same-turn recovery. */
+  prepareRecoveryProcess?: () => Promise<
+    Pick<PreparedCliRunContext, "preparedBackend" | "claudeSkillsPlugin">
+  >;
   /** Enforced timeout of this run's managed Claude MCP server, when present. */
   managedMcpToolTimeoutMs?: number;
   executionTarget: CliExecutionTarget;
@@ -286,6 +290,8 @@ export type PreparedCliRunContext = {
   openClawHistoryPrompt?: string;
   /** Quoted updates for the prepared native resume or the stopped turns after its fork checkpoint. */
   resumeContext?: string;
+  /** Only the copied opening's requester images, not the native checkpoint handoff. */
+  freshForkImageContext?: string;
   forkImages?: RunCliAgentParams["images"];
   forkImageSources?: ReadonlyMap<ImageContent, CliForkImageSource>;
   forkReplay?: import("../../config/sessions/cli-session-binding.js").CliForkReplay;

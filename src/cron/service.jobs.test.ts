@@ -1,6 +1,8 @@
 import { MAX_DATE_TIMESTAMP_MS } from "@openclaw/normalization-core/number-coercion";
 import { expect, it } from "vitest";
 import type { CronConfig } from "../config/types.cron.js";
+import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
+import { createSessionConversationTestRegistry } from "../test-utils/session-conversation-registry.js";
 import { clearCronJobActive, markCronJobActive } from "./active-jobs.js";
 import { normalizeCronJobPatch } from "./normalize.js";
 import { DEFAULT_CRON_SCRIPT_TIMEOUT_SECONDS } from "./script-payload.js";
@@ -93,6 +95,17 @@ it("clears a completion webhook explicitly", () => {
   applyJobPatch(current, { delivery: { completionDestination: null } });
   expect(current.delivery?.mode).toBe("announce");
   expect(current.delivery?.completionDestination).toBeUndefined();
+});
+
+it("keeps the explicit topic only for the same Telegram chat", ({ onTestFinished }) => {
+  setActivePluginRegistry(createSessionConversationTestRegistry());
+  onTestFinished(() => resetPluginRuntimeStateForTest());
+  const to = "-100123:topic:77";
+  const current = agentJob({ mode: "announce", to: `telegram:group:${to}`, threadId: 42 });
+  applyJobPatch(current, { delivery: { to } });
+  expect(current.delivery?.threadId).toBe(42);
+  applyJobPatch(current, { delivery: { to: "tg:-100999" } });
+  expect(current.delivery?.threadId).toBeUndefined();
 });
 
 it("normalizes delivery overrides and preserves the account until explicitly cleared", () => {

@@ -1040,30 +1040,6 @@ describe("maybeCompactCodexAppServerSession", () => {
     await expect(readCodexAppServerBinding(sessionFile)).resolves.toBeUndefined();
   });
 
-  it("warns when stale OpenClaw compaction overrides are ignored", async () => {
-    using warn = vi.spyOn(embeddedAgentLog, "warn").mockImplementation(() => undefined);
-    const { sessionFile } = await setupCompaction();
-
-    await startCompaction(sessionFile, {
-      config: {
-        agents: {
-          defaults: {
-            compaction: {
-              model: "openai/gpt-5.4",
-              provider: "custom-summary",
-              thinkingLevel: "ultra",
-            },
-          },
-        },
-      },
-    });
-
-    expect(warn).toHaveBeenCalledWith(
-      expect.stringContaining("ignoring OpenClaw compaction overrides"),
-      expect.anything(),
-    );
-  });
-
   it("fails closed when the persisted binding auth profile disagrees with the runtime request", async () => {
     const { factory, sessionFile } = await setupCompaction(undefined, {
       authProfileId: "openai:binding",

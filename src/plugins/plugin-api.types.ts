@@ -1,6 +1,8 @@
 import type {
   AgentHarness,
   AgentHarnessImplementation,
+  AgentHarnessLegacyImplementation,
+  AgentHarnessV3,
   AgentHarnessRegistrationOptions,
 } from "../agents/harness/types.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
@@ -407,13 +409,13 @@ export type OpenClawPluginApi = {
       | import("../decisions/provider-types.js").DecisionProviderV1
       | import("../decisions/provider-types.js").DecisionProviderV2,
   ) => void;
-  /** Register a compaction provider (pluggable summarization backend). */
-  registerCompactionProvider: (
-    provider: import("./compaction-provider.js").CompactionProvider,
-  ) => void;
   /** Register an agent harness implementation. */
   registerAgentHarness: {
-    (harness: AgentHarness, options?: AgentHarnessRegistrationOptions): void;
+    (
+      harness: AgentHarnessLegacyImplementation<AgentHarness>,
+      options?: AgentHarnessRegistrationOptions,
+    ): void;
+    (harness: AgentHarnessV3, options?: AgentHarnessRegistrationOptions): void;
     (harness: AgentHarnessImplementation, options?: AgentHarnessRegistrationOptions): void;
   };
   /**
