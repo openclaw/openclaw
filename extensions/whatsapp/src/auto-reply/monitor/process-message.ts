@@ -32,9 +32,9 @@ import { whatsappInboundLog } from "../loggers.js";
 import { maybeSendAckReaction } from "./ack-reaction.js";
 import { hasWhatsAppAudioBody, transcribeWhatsAppAudioMessage } from "./audio-preflight.js";
 import {
-  clearGroupHistoryThrough,
   resolveVisibleWhatsAppGroupHistory,
   resolveVisibleWhatsAppReplyContext,
+  snapshotGroupHistory,
   type GroupHistoryEntry,
 } from "./inbound-context.js";
 import {
@@ -102,9 +102,8 @@ export async function processMessage(params: {
   replyResolver: typeof getReplyFromConfig;
   replyLogger: ReturnType<typeof getChildLogger>;
   backgroundTasks: Set<Promise<unknown>>;
-  groupHistory?: GroupHistoryEntry[];
+  groupHistory?: ReturnType<typeof snapshotGroupHistory> | null;
   groupHistoryLimit?: number;
-  onGroupHistoryConsumed?: (lastRead: GroupHistoryEntry) => void;
   ackAlreadySent?: boolean;
   ackReaction?: AckReactionHandle | null;
   statusReactionController?: StatusReactionController | null;
@@ -116,6 +115,8 @@ export async function processMessage(params: {
   preflightAudioTranscript?: string | null;
   buildContext: typeof buildChannelInboundEventContext;
   dispatchReplyFromConfig?: NonNullable<ChannelInboundTurnPlan["dispatchReplyFromConfig"]>;
+  /** Called once the agent has handled a direct message; observed or failed turns never call it. */
+  onDirectDispatch?: () => void;
 }) {
   const admission = params.msg.admission;
   if (admission.ingress.admission !== "dispatch" && admission.ingress.admission !== "observe") {
@@ -204,12 +205,19 @@ export async function processMessage(params: {
     envelope: envelopeOptions,
     fromMe: msgForAgent.platform.fromMe,
   });
-  const pendingHistory = params.groupHistory ?? params.groupHistories.get(params.groupHistoryKey);
-  const lastRead = pendingHistory?.at(-1);
+  using snapshot =
+    conversationKind === "group" && params.groupHistory === undefined
+      ? snapshotGroupHistory(
+          params.groupHistories,
+          params.groupHistoryKey,
+          admission.ingress.admission === "dispatch",
+        )
+      : undefined;
+  const historySnapshot = params.groupHistory ?? snapshot;
   const visibleGroupHistory =
     conversationKind === "group"
       ? resolveVisibleWhatsAppGroupHistory({
-          history: pendingHistory ?? [],
+          history: historySnapshot?.entries ?? [],
           mode: contextVisibilityMode,
           groupPolicy: inboundPolicy.groupPolicy,
           groupAllowFrom: inboundPolicy.groupAllowFrom,
@@ -432,18 +440,13 @@ export async function processMessage(params: {
         // The shared history option also clears during failure cleanup. WhatsApp keeps pending
         // context when dispatch fails so a later message can retry it.
         if (
-          conversationKind === "group" &&
-          lastRead &&
+          historySnapshot &&
           result.dispatched &&
           turnAdmission.kind === "dispatch" &&
           !result.dispatchResult.commandReply &&
           !result.dispatchResult.queueCapRejected
         ) {
-          if (params.onGroupHistoryConsumed) {
-            params.onGroupHistoryConsumed(lastRead);
-          } else {
-            clearGroupHistoryThrough(params.groupHistories, params.groupHistoryKey, lastRead);
-          }
+          historySnapshot.markConsumed();
         }
       },
       resolveTurn: () => {
@@ -494,5 +497,11 @@ export async function processMessage(params: {
       },
     },
   });
-  return turnResult.dispatched ? (finalizeReply?.(turnResult.dispatchResult) ?? false) : false;
+  if (!turnResult.dispatched) {
+    return false;
+  }
+  if (turnResult.admission.kind === "dispatch" && conversationKind === "direct") {
+    params.onDirectDispatch?.();
+  }
+  return finalizeReply?.(turnResult.dispatchResult) ?? false;
 }

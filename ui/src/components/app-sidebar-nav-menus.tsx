@@ -45,7 +45,6 @@ export function renderSidebarNavLink(params: {
   icon: JSX.Element;
   label: string;
   indicator?: string;
-  count?: { value: number; label: string };
   onNavigate: () => void;
 }): JSX.Element {
   return (
@@ -55,9 +54,7 @@ export function renderSidebarNavLink(params: {
       href={params.href}
       class={["nav-item", { "nav-item--active": params.active }]}
       aria-current={params.active ? "page" : undefined}
-      aria-description={
-        [params.indicator, params.count?.label].filter(Boolean).join(" · ") || undefined
-      }
+      aria-description={params.indicator}
       onClick={(event: MouseEvent) => handleNavigationClick(event, () => params.onNavigate())}
     >
       <span class="nav-item__icon" aria-hidden="true">
@@ -70,15 +67,6 @@ export function renderSidebarNavLink(params: {
           style="position:absolute;inset-block-start:5px;inset-inline-end:5px;margin:0"
           aria-hidden="true"
         />
-      </Show>
-      <Show when={params.count}>
-        <span
-          class="sidebar-issues-button__count"
-          style="inset:auto 1px 1px auto;background:var(--muted);color:var(--bg)"
-          aria-hidden="true"
-        >
-          {params.count?.value}
-        </span>
       </Show>
     </a>
   );
