@@ -29,6 +29,7 @@ import type {
   NodeWorkerPreparedWorkspaceInput,
 } from "../worker/node-workspace-prepared-protocol.js";
 import { NODE_WORKSPACE_DRAIN_COMMAND } from "../worker/node-workspace-protocol.js";
+import { buildBundleFixture } from "./node-worker-bundle-installer.test-support.js";
 import { NodeWorkerPreparedWorkspaceStore } from "./node-worker-prepared-workspace-store.js";
 import { waitForNodeWorkerTerminal } from "./node-worker-supervisor.fixture.test-support.js";
 import { createNodeWorkerSupervisor } from "./node-worker-supervisor.js";
@@ -180,7 +181,17 @@ async function serveManifest(raw: string | Buffer, blobs = new Map<string, Buffe
       res.writeHead(200).end(raw);
     } else {
       const blob = blobs.get(req.url?.split("/").at(-1) ?? "");
-      res.writeHead(blob ? 200 : 404).end(blob);
+      res
+        .writeHead(
+          blob ? 200 : 404,
+          blob
+            ? {
+                "content-length": String(blob.length),
+                "x-openclaw-content-sha256": createHash("sha256").update(blob).digest("hex"),
+              }
+            : {},
+        )
+        .end(blob);
     }
   });
   return {
@@ -342,6 +353,7 @@ describe("prepared node workspace ownership", () => {
 
   it.each([
     "idle",
+    "prewarm",
     "supervised",
     "command",
     "stdio",
@@ -355,6 +367,14 @@ describe("prepared node workspace ownership", () => {
     const workspaceUrl = resolveRuntimeWorkerUrl(workspaceProcessTestEntrypoints.nodeWorkspace);
     const stateUrl = resolveRuntimeWorkerUrl(stateNativeProcessEntrypoints.stateDatabase);
     const ownedStdioUrl = resolveRuntimeWorkerUrl(workspaceProcessTestEntrypoints.ownedStdio);
+    const installerUrl = resolveRuntimeWorkerUrl(workspaceProcessTestEntrypoints.bundleInstaller);
+    const bundle =
+      mode === "prewarm"
+        ? await buildBundleFixture(path.join(f.root, "prewarm"), { bundlePrewarm: 1 })
+        : undefined;
+    await using bundleServer = bundle
+      ? await serveManifest("", new Map([[bundle.input.build.bundleHash, bundle.archive]]))
+      : undefined;
     const result = await processExec.runCommandWithTimeout(
       [
         resolveTestNodeExecPath(),
@@ -368,11 +388,15 @@ describe("prepared node workspace ownership", () => {
           import fs from 'node:fs';
           import { NodeWorkerWorkspaceRuntime } from ${JSON.stringify(workspaceUrl.href)};
           import { closeOpenClawStateDatabaseAsync } from ${JSON.stringify(stateUrl.href)};
-          const { registration, binding, mode } = JSON.parse(fs.readFileSync(0, 'utf8'));
+          const { registration, binding, mode, prewarm } = JSON.parse(fs.readFileSync(0, 'utf8'));
           const options = { env: process.env, ephemeral: true };
           let runtime = new NodeWorkerWorkspaceRuntime(options);
           let activeRun;
           try {
+            if (prewarm) {
+              const { NodeWorkerBundleInstaller } = await import(${JSON.stringify(installerUrl.href)});
+              await new NodeWorkerBundleInstaller({ root: registration.homeDir + '/bundles' }).ensure(prewarm);
+            }
             if (mode === 'active') {
               const { getProcessSupervisor } = await import('./src/process/supervisor/index.ts');
               let ready;
@@ -413,7 +437,7 @@ describe("prepared node workspace ownership", () => {
                 const edited = await runCommandWithTimeout(argv, { timeoutMs: 10000 });
                 if (edited.code !== 0) throw new Error(edited.stderr);
               }
-            } else if (mode !== 'idle') {
+            } else if (mode !== 'idle' && mode !== 'prewarm') {
               fs.writeFileSync(registration.workspaceDir + '/source.txt', 'external edit');
               if (mode === 'restart') runtime = new NodeWorkerWorkspaceRuntime(options);
               else if (mode === 'refresh') {
@@ -437,14 +461,21 @@ describe("prepared node workspace ownership", () => {
           OPENCLAW_PREPARED_TEST_WORKSPACE: f.workspaceDir,
           OPENCLAW_PREPARED_TEST_STATS: stats,
         },
-        input: JSON.stringify({ registration: f.registration, binding, mode }),
+        input: JSON.stringify({
+          registration: f.registration,
+          binding,
+          mode,
+          ...(bundle && bundleServer
+            ? { prewarm: { input: bundle.input, gatewayUrl: bundleServer.url } }
+            : {}),
+        }),
         timeoutMs: 30_000,
       },
     );
     expect(result.code, result.stderr).toBe(0);
     const body = JSON.parse(result.stdout.trim());
     const observations = await fsp.readFile(stats, "utf8");
-    if (mode === "idle") {
+    if (mode === "idle" || mode === "prewarm") {
       expect(body).toEqual({ verified: true });
       expect(observations).toBe("");
     } else {

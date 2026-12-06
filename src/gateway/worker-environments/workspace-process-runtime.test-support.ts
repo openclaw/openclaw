@@ -34,4 +34,9 @@ export const workspaceProcessTestEntrypoints = {
     sourceWorkerName: "../../process/owned-stdio",
     distWorkerPath: "process/owned-stdio.js",
   },
+  bundleInstaller: {
+    currentModuleUrl: import.meta.url,
+    sourceWorkerName: "../../node-host/node-worker-bundle-installer",
+    distWorkerPath: "node-host/node-worker-bundle-installer.js",
+  },
 } as const;
