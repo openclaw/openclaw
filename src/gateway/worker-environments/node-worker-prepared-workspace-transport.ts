@@ -101,6 +101,7 @@ export function createNodeWorkerPreparedWorkspaceTransport(options: {
         if (
           !(
             current?.state === "provisioning" ||
+            (current?.state === "idle" && current.preparation?.consumedAtMs === null) ||
             (current?.state === "ready" && current.preparation?.consumedAtMs != null)
           ) ||
           current.ownerEpoch !== record.ownerEpoch ||

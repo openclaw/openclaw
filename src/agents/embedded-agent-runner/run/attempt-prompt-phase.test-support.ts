@@ -272,7 +272,6 @@ export function createFixture({ pendingPrompt = "hello", pendingImageCount = 1 }
           effectiveAgentTransport: "sse",
           effectiveExtraParams: {},
           streamStrategy: "default",
-          compactionReplayEnabled: false,
         },
       },
       systemPrompt: { runtimeInfo: { model: "model-1" } },

@@ -94,7 +94,11 @@ export async function runEmbeddedAttemptPromptPhase(
     state: sessionRuntimeState,
     toolResultPromptProjectionState,
     trajectoryRecorder,
-    transcriptPolicy: { appendOnlyRuntimeContext, inHistorySystemUpdates },
+    transcriptPolicy: {
+      appendOnlyRuntimeContext,
+      inHistorySystemUpdates,
+      supportsTurnInstructionReferences,
+    },
     transport: { effectiveAgentTransport, effectiveExtraParams, streamStrategy },
   } = sessionRuntime;
   const { effectiveFsWorkspaceOnly, effectiveWorkspace, sandbox, sessionAgentId } = input.setup;
@@ -182,6 +186,7 @@ export async function runEmbeddedAttemptPromptPhase(
     transcriptLeafId = promptAssembly.transcriptLeafId;
 
     const promptContext = await prepareEmbeddedAttemptPromptContext({
+      supportsTurnInstructionReferences,
       sessionVersion: sessionManager.getHeader()?.version,
       attempt,
       systemPromptRuntimeContextFragments: prepared.systemPrompt.runtimeContextFragments,
