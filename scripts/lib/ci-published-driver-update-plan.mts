@@ -11,9 +11,12 @@ const PUBLISHED_DRIVER_UPDATE_INPUTS = [
 
 const SHELL_INSTALLER_INPUTS = [
   ".github/workflows/ci-published-driver-update.yml",
+  ".github/workflows/ci.yml",
   ".github/workflows/openclaw-cross-os-release-checks-reusable.yml",
   "scripts/e2e/install-cli-stopped-systemd.sh",
+  "scripts/install-policy.sh",
   "scripts/install.sh",
+  "scripts/lib/standalone-installers.mjs",
   "src/cli/daemon-cli/**",
   "src/commands/doctor-gateway*",
   "src/daemon/**",

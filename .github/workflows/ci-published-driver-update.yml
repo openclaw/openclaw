@@ -277,14 +277,18 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-          sparse-checkout: scripts/e2e/install-cli-stopped-systemd.sh
+          sparse-checkout: |
+            scripts/e2e/install-cli-stopped-systemd.sh
+            scripts/lib/standalone-installers.mjs
           sparse-checkout-cone-mode: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.shell_installer_ref }}
           persist-credentials: false
           path: installer-source
-          sparse-checkout: scripts/install.sh
+          sparse-checkout: |
+            scripts/install.sh
+            scripts/install-policy.sh
           sparse-checkout-cone-mode: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -306,5 +310,10 @@ jobs:
           [[ "$CANDIDATE_FILE_NAME" =~ ^[a-zA-Z0-9._-]+\.tgz$ && "$CANDIDATE_SHA256" =~ ^[0-9a-f]{64}$ ]]
           package="$RUNNER_TEMP/shell-installer-package/$CANDIDATE_FILE_NAME"
           printf '%s  %s\n' "$CANDIDATE_SHA256" "$package" | sha256sum --check
+          installer="$RUNNER_TEMP/shell-installer-package/install.sh"
+          node --input-type=module -e '
+            import { readStandaloneInstaller } from "./scripts/lib/standalone-installers.mjs";
+            process.stdout.write(readStandaloneInstaller("installer-source", "install.sh"));
+          ' > "$installer"
           sudo env -i PATH="$PATH" bash scripts/e2e/install-cli-stopped-systemd.sh \
-            --vm "$package" installer-source/scripts/install.sh
+            --vm "$package" "$installer"
