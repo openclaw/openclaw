@@ -62,19 +62,11 @@ function installation() {
   // Stores whose names are minted at runtime: one managed GitHub identity
   // generation per scope, and the runtime bundle an enrolled Codex worker reads back.
   const profileId = `ghp_${"0123456789abcdef".repeat(2)}`;
-  const profile = resolveManagedGitHubProfileDir({
-    agentId: "main",
-    env,
-    scope: "system",
-    profileId,
-  });
-  const agentProfile = resolveManagedGitHubProfileDir({
-    agentId: "main",
-    env,
-    scope: "agent",
-    profileId,
-  });
-  for (const generation of [profile, agentProfile]) {
+  const profileDir = (scope: "system" | "personal" | "agent") =>
+    resolveManagedGitHubProfileDir({ agentId: "main", env, scope, profileId });
+  const profile = profileDir("system");
+  const profiles = [profile, profileDir("personal"), profileDir("agent")];
+  for (const generation of profiles) {
     fs.mkdirSync(generation, { recursive: true, mode: 0o700 });
     for (const name of ["config.yml", "hosts.yml"]) {
       fs.writeFileSync(path.join(generation, name), `retained ${name}`, { mode: 0o600 });
@@ -82,14 +74,9 @@ function installation() {
   }
   const codexRuntime = path.join(stateDir, "codex-runtime");
   fs.mkdirSync(codexRuntime, { recursive: true, mode: 0o700 });
-  const helper = path.join(codexRuntime, "worker-token.mjs");
-  fs.writeFileSync(helper, "throw new Error('must not execute')", { mode: 0o600 });
-  fs.writeFileSync(path.join(codexRuntime, "version"), "retained version", { mode: 0o600 });
-  fs.writeFileSync(
-    path.join(codexRuntime, "config.toml"),
-    `model_provider = "worker"\n[model_providers.worker]\nwire_api = "responses"\nauth = { command = "node", args = [${JSON.stringify(helper)}] }\n`,
-    { mode: 0o600 },
-  );
+  for (const name of ["version", "config.toml"]) {
+    fs.writeFileSync(path.join(codexRuntime, name), `retained ${name}`, { mode: 0o600 });
+  }
   return {
     env,
     root,
@@ -98,7 +85,7 @@ function installation() {
     runtimePins,
     captures,
     profile,
-    agentProfile,
+    profiles,
     codexRuntime,
   };
 }
@@ -131,16 +118,8 @@ describe.runIf(process.platform !== "win32")("restorePrivateStateStoreModes", ()
   }, 15_000);
 
   it("restores private modes an fsGroup remount broadened and preserves contents", () => {
-    const {
-      env,
-      stateDir,
-      credentials,
-      runtimePins,
-      captures,
-      profile,
-      agentProfile,
-      codexRuntime,
-    } = installation();
+    const { env, stateDir, credentials, runtimePins, captures, profiles, codexRuntime } =
+      installation();
     // A remount re-applies group permissions to every directory and file, and
     // Linux propagates the volume's setgid bit into directories created under it.
     remountBroaden(stateDir);
@@ -153,8 +132,7 @@ describe.runIf(process.platform !== "win32")("restorePrivateStateStoreModes", ()
       path.dirname(credentials),
       path.dirname(runtimePins),
       captures,
-      profile,
-      agentProfile,
+      ...profiles,
       codexRuntime,
     ]) {
       expectPrivateStore(store);
@@ -182,15 +160,15 @@ describe.runIf(process.platform !== "win32")("restorePrivateStateStoreModes", ()
     expect(fs.readFileSync(retained, "utf8")).toBe("retained");
   });
 
-  it("narrows only enrolled files without granting owner permissions or requiring SQLite", () => {
+  it("narrows only host-owned files without granting owner permissions or requiring SQLite", () => {
     const { env, credentials, runtimePins, profile, codexRuntime } = installation();
     for (const store of [credentials, runtimePins]) {
       fs.rmSync(path.dirname(store), { recursive: true });
     }
     const note = path.join(profile, "operator-note");
-    const otherScript = path.join(codexRuntime, "other.mjs");
+    const helper = path.join(codexRuntime, "worker-token.mjs");
     fs.writeFileSync(note, "operator note");
-    fs.writeFileSync(otherScript, "// not the enrolled helper");
+    fs.writeFileSync(helper, "throw new Error('must not execute')");
     remountBroaden(profile);
     remountBroaden(codexRuntime);
     fs.chmodSync(note, 0o440);
@@ -206,8 +184,7 @@ describe.runIf(process.platform !== "win32")("restorePrivateStateStoreModes", ()
     expect(mode(config)).toBe(0o400);
     expect(mode(note)).toBe(0o440);
     expect(mode(codexRuntime)).toBe(0o700);
-    expect(mode(path.join(codexRuntime, "worker-token.mjs"))).toBe(0o600);
-    expect(mode(otherScript)).toBe(0o660);
+    expect(mode(helper)).toBe(0o660);
   });
 
   it("restores the sqlite sidecars a remount broadened alongside their database", () => {
@@ -265,61 +242,31 @@ describe.runIf(process.platform !== "win32")("restorePrivateStateStoreModes", ()
     expect(mode(stateDir)).toBe(0o2770);
   });
 
-  it("refuses a store chain reached through a symlinked credentials directory", () => {
-    const { env, stateDir, credentials, profile, codexRuntime } = installation();
-    const external = path.join(dirs.make("state-store-credential-chain-"), "target");
-    fs.mkdirSync(path.join(external, "github", "system"), { recursive: true });
-    const generation = path.join(external, "github", "system", path.basename(profile));
-    fs.mkdirSync(generation);
-    for (const name of ["config.yml", "hosts.yml"]) {
-      fs.writeFileSync(path.join(generation, name), `outside ${name}`, { mode: 0o600 });
-    }
-    fs.rmSync(path.join(stateDir, "credentials"), { recursive: true });
-    fs.symlinkSync(external, path.join(stateDir, "credentials"));
-    remountBroaden(external);
-    remountBroaden(path.dirname(credentials));
-    remountBroaden(codexRuntime);
-    fs.chmodSync(stateDir, 0o2770);
+  it.each(["credentials", path.join("credentials", "github")])(
+    "refuses a profile reached through a symlinked %s without skipping independent stores",
+    (ancestor) => {
+      const { env, stateDir, credentials, profile, codexRuntime } = installation();
+      const source = path.join(stateDir, ancestor);
+      const external = path.join(dirs.make("state-store-alias-"), "target");
+      fs.renameSync(source, external);
+      fs.symlinkSync(external, source);
+      remountBroaden(external);
+      remountBroaden(path.dirname(credentials));
+      remountBroaden(codexRuntime);
+      fs.chmodSync(stateDir, 0o2770);
 
-    restorePrivateStateStoreModes(env);
+      restorePrivateStateStoreModes(env);
 
-    // Entering credentials/ through an alias would lend the repair to another tree.
-    expect(mode(external)).toBe(0o2770);
-    expect(mode(generation)).toBe(0o2770);
-    expect(mode(path.join(generation, "hosts.yml"))).toBe(0o660);
-    // The stores this installation still names are repaired as before.
-    expect(mode(path.dirname(credentials))).toBe(0o700);
-    expect(mode(credentials)).toBe(0o600);
-    expectPrivateStore(codexRuntime);
-    expect(mode(stateDir)).toBe(0o2770);
-  });
-
-  it("refuses a store chain reached through a symlinked managed-github directory", () => {
-    const { env, stateDir, credentials, profile, codexRuntime } = installation();
-    const external = path.join(dirs.make("state-store-github-chain-"), "target");
-    fs.mkdirSync(path.join(external, "system"), { recursive: true });
-    const generation = path.join(external, "system", path.basename(profile));
-    fs.mkdirSync(generation);
-    for (const name of ["config.yml", "hosts.yml"]) {
-      fs.writeFileSync(path.join(generation, name), `outside ${name}`, { mode: 0o600 });
-    }
-    const managedGitHub = path.join(stateDir, "credentials", "github");
-    fs.rmSync(managedGitHub, { recursive: true });
-    fs.symlinkSync(external, managedGitHub);
-    remountBroaden(external);
-    remountBroaden(path.dirname(credentials));
-    remountBroaden(codexRuntime);
-    fs.chmodSync(stateDir, 0o2770);
-
-    restorePrivateStateStoreModes(env);
-
-    expect(mode(generation)).toBe(0o2770);
-    expect(mode(path.join(generation, "hosts.yml"))).toBe(0o660);
-    expect(mode(path.dirname(credentials))).toBe(0o700);
-    expect(mode(credentials)).toBe(0o600);
-    expectPrivateStore(codexRuntime);
-    expect(mode(stateDir)).toBe(0o2770);
-  });
+      const generation = path.join(external, path.relative(source, profile));
+      expect(mode(external)).toBe(0o2770);
+      expect(mode(generation)).toBe(0o2770);
+      expect(mode(path.join(generation, "hosts.yml"))).toBe(0o660);
+      expect(mode(path.dirname(credentials))).toBe(0o700);
+      expect(mode(credentials)).toBe(0o600);
+      expectPrivateStore(codexRuntime);
+      expect(mode(stateDir)).toBe(0o2770);
+    },
+  );
 
   it("refuses a store file reached through a symlinked store directory", () => {
     const { env, stateDir, credentials } = installation();
@@ -351,6 +298,7 @@ describe.runIf(process.platform !== "win32")("restorePrivateStateStoreModes", ()
     const alias = path.join(outside, "alias.sqlite");
     fs.chmodSync(credentials, 0o660);
     fs.linkSync(credentials, alias);
+    fs.writeFileSync(path.join(codexRuntime, "worker-token.mjs"), "retained helper");
     remountBroaden(codexRuntime);
     fs.linkSync(path.join(codexRuntime, "config.toml"), path.join(outside, "alias.toml"));
 

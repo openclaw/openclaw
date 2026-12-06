@@ -9,12 +9,10 @@ import {
   type Stats,
 } from "node:fs";
 import path from "node:path";
-import { readFileDescriptorBoundedSync } from "@openclaw/fs-safe/advanced";
 import { isManagedGitHubProfileId } from "../config/github-identity-profile-id.js";
 import { resolveStateDir } from "../config/state-dir.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { resolveSqliteDatabaseFilePaths } from "../infra/sqlite-files.js";
-import { resolveCodexWorkerAuthHelper } from "../node-host/codex-worker-auth-helper.js";
 import {
   applyBestEffortPrivateStateMode,
   warnSkippedStatePermissionRestore,
@@ -118,12 +116,8 @@ function restoreAdmittedModeSync(fd: number, target: string, kind: "directory" |
   return true;
 }
 
-type StoreFile =
-  | string
-  | { name: string; sibling: (fd: number, directory: string) => string | undefined };
-
 /** Restore only named files while their admitted directory still occupies this path. */
-function restoreStoreSync(directory: string, files: readonly StoreFile[]): void {
+function restoreStoreSync(directory: string, files: readonly string[]): void {
   const directoryFd = openStorePathSync(directory, true);
   if (directoryFd === undefined) {
     return;
@@ -132,23 +126,17 @@ function restoreStoreSync(directory: string, files: readonly StoreFile[]): void 
     if (!restoreAdmittedModeSync(directoryFd, directory, "directory")) {
       return;
     }
-    const candidates = [...files];
-    for (const file of candidates) {
+    for (const file of files) {
       if (!describesSamePathSync(directoryFd, directory)) {
         return;
       }
-      const target = path.join(directory, typeof file === "string" ? file : file.name);
+      const target = path.join(directory, file);
       const fd = openStorePathSync(target, false);
       if (fd === undefined) {
         continue;
       }
       try {
-        if (restoreAdmittedModeSync(fd, target, "file") && typeof file !== "string") {
-          const sibling = file.sibling(fd, directory);
-          if (sibling) {
-            candidates.push(sibling);
-          }
-        }
+        restoreAdmittedModeSync(fd, target, "file");
       } finally {
         closeSync(fd);
       }
@@ -168,7 +156,7 @@ function readDirectorySync(directory: string): Dirent[] {
     }
     // Reading a store this process cannot enter leaves it exactly as found;
     // permission hardening stays best-effort and must not take the gateway
-    // down (#91919). Unexpected failures still throw so hardening stays loud.
+    // down. Unexpected failures still throw so hardening stays loud.
     if (!hasErrnoCode(error, "EACCES") && !hasErrnoCode(error, "EPERM")) {
       throw error;
     }
@@ -202,21 +190,6 @@ function listMintedStoreDirectoriesSync(
       .map((entry) => entry.name);
   } finally {
     closeSync(containerFd);
-  }
-}
-
-/** Let the enrollment owner identify its helper, without executing it or reopening config.toml. */
-function resolveEnrolledHelperName(configFd: number, directory: string): string | undefined {
-  if ((fstatSync(configFd).mode & 0o477) !== 0o400) {
-    return undefined;
-  }
-  try {
-    const bytes = readFileDescriptorBoundedSync(configFd, 16 * 1024);
-    const config = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-    return path.basename(resolveCodexWorkerAuthHelper(config, directory));
-  } catch {
-    // Without usable config there is no evidence that another file belongs to this store.
-    return undefined;
   }
 }
 
@@ -282,23 +255,11 @@ function restoreMintedGitHubStoresSync(stateDir: string): void {
   }
 }
 
-/**
- * Restores the stores whose names this installation mints at runtime.
- *
- * Keep in step with the owners: resolveManagedGitHubProfileRoot mints one
- * profile generation per managed identity, and both isManagedGitHubProfile and
- * the Codex worker's readWorkerCodexRuntime refuse a store their group can
- * read, so a remount locks the GitHub identity out of git push and leaves
- * codex.app-server unavailable.
- */
-function restoreMintedPrivateStoresSync(stateDir: string): void {
-  restoreMintedGitHubStoresSync(stateDir);
-  // The runtime bundle is a direct child of the state root, so its own open
-  // already refuses an alias and needs no ancestor walk of its own.
-  restoreStoreSync(path.join(stateDir, "codex-runtime"), [
-    "version",
-    { name: "config.toml", sibling: resolveEnrolledHelperName },
-  ]);
+/** Node startup reads the version during plugin registration, before command preparation. */
+export function restoreCodexRuntimeFileModes(stateDir: string): void {
+  if (process.platform !== "win32") {
+    restoreStoreSync(path.join(stateDir, "codex-runtime"), ["version", "config.toml"]);
+  }
 }
 
 /**
@@ -332,5 +293,6 @@ export function restorePrivateStateStoreModes(env: NodeJS.ProcessEnv): void {
   for (const [directory, file] of PRIVATE_STATE_STORES) {
     restoreStoreSync(path.join(stateDir, directory), resolveSqliteDatabaseFilePaths(file));
   }
-  restoreMintedPrivateStoresSync(stateDir);
+  restoreMintedGitHubStoresSync(stateDir);
+  restoreCodexRuntimeFileModes(stateDir);
 }

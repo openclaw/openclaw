@@ -157,9 +157,10 @@ credential store, the daemon runtime pin store, their SQLite sidecars, the
 sibling `<stateDir>.update-captures` directory, and the stores whose names are
 minted at runtime: each managed GitHub identity profile under
 `<stateDir>/credentials/github` (`config.yml` and `hosts.yml`), and the enrolled
-worker’s `<stateDir>/codex-runtime` bundle (`version`, `config.toml`, and the
-auth helper named by that config). If the config cannot safely identify the
-helper, the restore skips it. Other files in these directories keep their modes.
+worker’s `<stateDir>/codex-runtime` directory and its `version` and `config.toml` files.
+Node startup also restores these fixed worker files before loading plugins. Only the
+Codex worker repairs the auth helper named by its config, after checking the enrolled
+version against the config and helper contents. Other files keep their modes.
 The restore removes widened bits without granting owner permissions: for
 example, a read-only `hosts.yml` widened to `0460` returns to `0400`.
 Ordinary state writes harden their own database and sidecars without repeating
