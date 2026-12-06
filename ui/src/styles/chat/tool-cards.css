@@ -18,7 +18,7 @@
 
 .chat-ask-card__header {
   display: grid;
-  grid-template-columns: 36px minmax(0, 1fr) auto;
+  grid-template-columns: auto minmax(0, 1fr) auto;
   column-gap: 10px;
   align-items: center;
   width: 100%;
@@ -37,16 +37,7 @@
   outline-offset: 2px;
 }
 
-.chat-ask-card__layer {
-  position: relative;
-  width: 36px;
-  height: 34px;
-}
-
 .chat-ask-card__mark {
-  position: absolute;
-  top: 0;
-  right: 0;
   width: 30px;
   height: 30px;
 }
@@ -56,16 +47,6 @@
   display: block;
   width: 100%;
   height: 100%;
-}
-
-.chat-ask-card__layer .chat-ask-card__avatar {
-  position: absolute;
-  bottom: 0;
-  left: 0;
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-  box-shadow: 0 0 0 2px var(--chat-ask-surface);
 }
 
 .chat-ask-card__text {
@@ -136,7 +117,7 @@
 .chat-ask-card__body {
   display: grid;
   gap: 10px;
-  margin: 10px 0 2px 46px;
+  margin: 10px 0 2px 40px;
   overflow-wrap: anywhere;
   font-size: calc(13.5px * var(--control-ui-text-scale));
   font-weight: var(--control-ui-font-weight-normal);

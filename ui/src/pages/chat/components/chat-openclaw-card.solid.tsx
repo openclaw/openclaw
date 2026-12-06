@@ -4,13 +4,11 @@ import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { createMemo, Show } from "solid-js";
 import { inferControlUiPublicAssetPath } from "../../../app/public-assets.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
-import { AgentIdentityAvatar } from "../../../components/solid/identity-avatar.tsx";
 import { MarkdownHtml } from "../../../components/solid/markdown-html.tsx";
 import { registerChatMessageMetadataEnglish } from "../../../i18n/locales/en-chat-message-metadata.ts";
 import { registerChatToolLabelsEnglish } from "../../../i18n/locales/en-chat-tool-labels.ts";
 import { resolveToolCardOutcome } from "../../../lib/chat/tool-cards.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
-import { DEFAULT_AGENT_ID } from "../../../lib/sessions/session-key.ts";
 import type { ToolCardProps } from "./chat-tool-card-types.ts";
 
 registerEnglishCatalog(registerChatToolLabelsEnglish);
@@ -52,21 +50,10 @@ export function OpenClawCard(props: ToolCardProps) {
         aria-expanded={props.options.expanded ? "true" : "false"}
         onClick={() => props.options.onToggleExpanded(props.card.id)}
       >
-        <span class="chat-ask-card__layer" aria-hidden="true">
-          <span class="chat-ask-card__mark">
-            <Show when={running()} fallback={<Icon name="lobster" />}>
-              <img src={inferControlUiPublicAssetPath("favicon.svg")} alt="" />
-            </Show>
-          </span>
-          <AgentIdentityAvatar
-            class="chat-ask-card__avatar"
-            cachedOnly={props.options.mediaReadAllowed === false}
-            agent={{
-              id: props.options.agentId ?? DEFAULT_AGENT_ID,
-              avatar: props.options.assistantAvatar,
-              textAvatar: props.options.assistantTextAvatar,
-            }}
-          />
+        <span class="chat-ask-card__mark" aria-hidden="true">
+          <Show when={running()} fallback={<Icon name="lobster" />}>
+            <img src={inferControlUiPublicAssetPath("favicon.svg")} alt="" />
+          </Show>
         </span>
         <span class="chat-ask-card__text">
           <span class={["chat-ask-card__title", { "chat-ask-card__error": failed() }]}>

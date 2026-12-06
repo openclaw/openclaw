@@ -70,6 +70,8 @@ it("keeps an OpenClaw question expanded as its reply arrives", async () => {
   const options = { assistantName: "Workspace helper", runActive: true, onToggleExpanded };
   const container = await mountCard(card, { ...options, expanded: false });
   await waitForSolid(() => expect(container.textContent).toContain("Asking OpenClaw"));
+  expect(query(container, '.chat-ask-card__mark img[src$="favicon.svg"]')).not.toBeNull();
+  expect(query(container, ".chat-ask-card .identity-avatar--agent")).toBeNull();
   query(container, ".chat-ask-card__header")!.click();
   expect(onToggleExpanded).toHaveBeenCalledWith("ask");
   await mountCard(card, { ...options, expanded: true }, container);
