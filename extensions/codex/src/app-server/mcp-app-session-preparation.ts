@@ -49,8 +49,8 @@ type CodexMcpAppThreadEntry = { started: Promise<CodexMcpAppThread>; thread?: Co
  * thread is never the session binding, so the chat keeps its native thread.
  */
 const appThreads = new Map<string, CodexMcpAppThreadEntry>();
-// The session generation is part of the key, so a reset under the same sessionKey starts a new App
-// thread. Accepted edge: the previous generation's App thread stays until idle eviction or its view closes.
+// The sessionId is in the key, so a recreated session starts a new App thread; session retirement forgets
+// it on reset. Accepted edge: the earlier App thread stays until idle eviction or its view closes.
 const appThreadKey = (identity: CodexAppServerBindingIdentity) =>
   identity.kind === "session"
     ? `${bindingStoreKey(identity)}:${identity.sessionId}`
