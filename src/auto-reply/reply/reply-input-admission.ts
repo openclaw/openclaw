@@ -145,9 +145,8 @@ export function createReplyInputAdmission(params: {
           // resolves; on approval, commit the transcript and lifecycle/writer handoff together.
           bindDeferredUserTurnAdmission(recorder, {
             target: admissionTarget,
-            expectedSessionId: entry.sessionId,
             sessionLifecyclePatch,
-            onPersisted: params.setEntry,
+            onPersisted: (entry) => params.setEntry(entry),
           });
         } else {
           const persisted = await recorder.persistApproved({

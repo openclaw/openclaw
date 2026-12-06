@@ -86,8 +86,7 @@ export {
 };
 
 export type DeferredUserTurnAdmission = {
-  target?: NonNullable<Parameters<UserTurnTranscriptRecorder["persistApproved"]>[0]>["target"];
-  expectedSessionId?: string;
+  target: UserTurnTranscriptTarget;
   sessionLifecyclePatch?: NonNullable<
     Parameters<UserTurnTranscriptRecorder["persistApproved"]>[0]
   >["sessionLifecyclePatch"];
@@ -459,7 +458,7 @@ export function createUserTurnTranscriptRecorder(
             sessionTurnMutation: blocked ? undefined : params.sessionTurnMutation,
             expectedSessionId:
               options.expectedSessionId ||
-              activeDeferredAdmission?.expectedSessionId ||
+              activeDeferredAdmission?.target.sessionId ||
               resolvedTarget.expectedSessionId,
             sessionLifecyclePatch:
               options.sessionLifecyclePatch ??
