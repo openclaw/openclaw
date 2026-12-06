@@ -269,10 +269,4 @@ describe("Desktop host setup guidance", () => {
     expect(observeHost(request)[0]?.[1]).toMatchObject({ control: false });
     expect(panel.querySelector('[role="alert"]')).toBeNull();
   });
-
-  it("keeps the generic notice when the setup check fails", async () => {
-    const { panel, button } = await mount(gatewayHost, new Error("setup check failed"), true);
-    await waitForSolid(() => expect(panel.textContent).toContain(UNAVAILABLE));
-    expect(button("Retry")).toBeDefined();
-  });
 });

@@ -29,6 +29,8 @@ const suite = createControlUiE2eSuite({
     `Playwright Chromium is not installed or cannot start at ${executablePath}. Run \`pnpm --dir ui exec playwright install --with-deps chromium\`.`,
 });
 
+const desktopContextOptions = { locale: "en-US", serviceWorkers: "block" } as const;
+
 const button = (root: Page | Locator, name: string) =>
   root.getByRole("button", { name, exact: true });
 const exactText = (root: Page | Locator, name: string) => root.getByText(name, { exact: true });
@@ -185,7 +187,7 @@ async function openDesktopDocument(
 
 suite.define(() => {
   it("paints the session desktop without waiting for global inventory", async () => {
-    await suite.withPage({ serviceWorkers: "block" }, async ({ page }) => {
+    await suite.withPage(desktopContextOptions, async ({ page }) => {
       const sessionKey = "agent:main:targeted-desktop";
       const targetEnvironment = makeEnvironment("worker-targeted");
       const gateway = await installMockGateway(page, {
@@ -253,7 +255,7 @@ suite.define(() => {
   it.each(["active", "starting", "offline"])(
     "opens the %s chat session desktop and follows an explicit pop-out selection",
     async (initialState) => {
-      await suite.withPage({ serviceWorkers: "block" }, async ({ context, page }) => {
+      await suite.withPage(desktopContextOptions, async ({ context, page }) => {
         const sessionKey = "agent:main:cloud-desktop";
         // This test exercises an explicit manual open, not automatic discovery.
         await page.addInitScript(
@@ -464,7 +466,7 @@ suite.define(() => {
   it.each(["source", "session"] as const)(
     "recovers Host Desktop setup in a focused %s document",
     async (selector) => {
-      await suite.withPage({ serviceWorkers: "block" }, async ({ page }) => {
+      await suite.withPage(desktopContextOptions, async ({ page }) => {
         const sessionKey = "agent:main:host-setup";
         const host = { ...gatewayEnvironment, desktop: false, platform: "darwin" };
         const needsServer = selector === "session";
@@ -567,7 +569,7 @@ suite.define(() => {
     { access: "unadvertised", operatorScopes: ["operator.admin"], featureMethods: [] },
     { access: "non-admin", operatorScopes: ["operator.read"], featureMethods: desktopMethods },
   ])("returns from an unavailable focused desktop ($access)", async (scenario) => {
-    await suite.withPage({ serviceWorkers: "block" }, async ({ page }) => {
+    await suite.withPage(desktopContextOptions, async ({ page }) => {
       const gateway = await installMockGateway(page, scenario);
       await page.goto(`${suite.server.baseUrl}dashboards`);
       await page.locator("openclaw-app-shell").waitFor();
@@ -584,7 +586,7 @@ suite.define(() => {
   });
 
   it("identifies a focused Desktop source before connecting on a phone", async () => {
-    await suite.withPage({ serviceWorkers: "block" }, async ({ page }) => {
+    await suite.withPage(desktopContextOptions, async ({ page }) => {
       const prefix = "node:" + "a".repeat(63);
       const devices = ["Mac Studio", "Mac Studio", "Review laptop", undefined].map((label, index) =>
         Object.assign(makeEnvironment(prefix + index), { label }),
@@ -631,7 +633,7 @@ suite.define(() => {
 
   it("reserves the full label in the focused Desktop size control", async () => {
     await suite.withPage(
-      { serviceWorkers: "block", isMobile: true, hasTouch: true },
+      { ...desktopContextOptions, isMobile: true, hasTouch: true },
       async ({ page }) => {
         const { panel } = await openDesktopDocument(page, "focus/desktop/source/gateway");
         const sizing = panel.locator(".desktop-touch-toolbar select");
@@ -658,7 +660,7 @@ suite.define(() => {
   });
 
   it("renders a full-bleed shell-free picker", async () => {
-    await suite.withPage({ serviceWorkers: "block" }, async ({ page }) => {
+    await suite.withPage(desktopContextOptions, async ({ page }) => {
       const { panel } = await openDesktopDocument(page, "focus/desktop");
       const viewer = panel.locator("section.desktop-document");
       await viewer.waitFor();
@@ -676,7 +678,7 @@ suite.define(() => {
   });
 
   it("falls back to the picker with a notice for an unobservable source", async () => {
-    await suite.withPage({ serviceWorkers: "block" }, async ({ page }) => {
+    await suite.withPage(desktopContextOptions, async ({ page }) => {
       const { gateway, panel } = await openDesktopDocument(
         page,
         "focus/desktop/source/missing-machine",
@@ -714,7 +716,7 @@ suite.define(() => {
       source: { kind: "environment", environmentId: "worker-cloud" },
     },
   ])("resolves a $name session to its observable machine and auto-connects", async (scenario) => {
-    await suite.withPage({ serviceWorkers: "block" }, async ({ page }) => {
+    await suite.withPage(desktopContextOptions, async ({ page }) => {
       const sessionKey = "agent:main:mobile-session";
       const { gateway, panel } = await openDesktopDocument(
         page,
@@ -767,7 +769,7 @@ suite.define(() => {
       }),
     },
   ])("falls back to the picker with a notice for a $name session", async ({ session }) => {
-    await suite.withPage({ serviceWorkers: "block" }, async ({ page }) => {
+    await suite.withPage(desktopContextOptions, async ({ page }) => {
       const { gateway, panel } = await openDesktopDocument(
         page,
         "focus/desktop/session/agent%3Amain%3Amissing",
@@ -783,7 +785,7 @@ suite.define(() => {
   it.each([false, true])(
     "retries a preselected desktop after inventory failure (session=%s)",
     async (sessionSelected) => {
-      await suite.withPage({ serviceWorkers: "block" }, async ({ page }) => {
+      await suite.withPage(desktopContextOptions, async ({ page }) => {
         const sessionKey = "agent:main:mobile-session";
         const id = sessionSelected ? "node:workstation" : "gateway";
         const { gateway, panel } = await startDesktopDocument(
@@ -818,7 +820,7 @@ suite.define(() => {
   );
 
   it("keeps all six touch controls reachable at 320px, phone, and desktop widths", async () => {
-    await suite.withPage({ serviceWorkers: "block" }, async ({ page }) => {
+    await suite.withPage(desktopContextOptions, async ({ page }) => {
       const { gateway, panel } = await openDesktopDocument(page, "focus/desktop/source/gateway", {
         desktopObserve: { sequence: [observe("view", false), observe("control", true)] },
       });
@@ -912,7 +914,7 @@ suite.define(() => {
       ["focus/desktop/source/gateway", false],
       ["focus/desktop/control/source/gateway", true],
     ] as const) {
-      await suite.withPage({ serviceWorkers: "block" }, async ({ page }) => {
+      await suite.withPage(desktopContextOptions, async ({ page }) => {
         const { gateway } = await openDesktopDocument(page, route, {
           desktopObserve: observe(`control-${String(expected)}`, expected),
         });
