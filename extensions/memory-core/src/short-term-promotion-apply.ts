@@ -16,10 +16,7 @@ import {
   readMemoryPreimages,
   storeMemoryPreimage,
 } from "./dreaming-consolidation-artifacts.js";
-import {
-  isConsolidationCandidateEligible,
-  isPromotionOriginBlocked,
-} from "./dreaming-consolidation-candidates.js";
+import { isConsolidationCandidateEligible } from "./dreaming-consolidation-candidates.js";
 import { applyMemoryConsolidationPlan, consolidateMemory } from "./dreaming-consolidation.js";
 import { buildBudgetedMemoryAppend } from "./memory-budget-append.js";
 import { DEFAULT_MEMORY_FILE_MAX_CHARS } from "./memory-budget.js";
@@ -54,6 +51,7 @@ import type {
 import {
   formatPromotedSnippetForMemory,
   isContaminatedDreamingSnippet,
+  isPromotionOriginBlocked,
   resolvePromotionThresholds,
 } from "./short-term-promotion-utils.js";
 import { resolveMemoryCoreNowMs, resolveMemoryCoreTimestamp } from "./time.js";

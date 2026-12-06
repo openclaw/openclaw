@@ -12,8 +12,8 @@ import {
 import * as processRuntime from "openclaw/plugin-sdk/process-runtime";
 import { afterAll, afterEach, beforeAll, describe, expect, it as baseIt, vi } from "vitest";
 import { deriveConceptTags } from "./concept-vocabulary.js";
-import { isPromotionOriginBlocked } from "./dreaming-consolidation-candidates.js";
 import { previewRemDreaming } from "./dreaming-phases.js";
+import { isPromotionOriginBlocked } from "./short-term-promotion-utils.js";
 
 vi.mock("openclaw/plugin-sdk/memory-host-events", () => ({
   appendMemoryHostEvent: vi.fn(async () => {}),
