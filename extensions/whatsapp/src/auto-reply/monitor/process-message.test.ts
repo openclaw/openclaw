@@ -57,7 +57,7 @@ vi.mock("./inbound-dispatch.js", async (importOriginal) => {
       const prepared = await actual.prepareWhatsAppInboundContext(params);
       return {
         ...prepared,
-        ctxPayload: buildContextMock(params),
+        ctxPayload: buildContextMock(params, prepared.ctxPayload),
       };
     },
     createWhatsAppReplyPlan: (...args: unknown[]) => {
@@ -102,7 +102,6 @@ vi.mock("./ack-reaction.js", async (importOriginal) => ({
 
 vi.mock("./inbound-context.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./inbound-context.js")>()),
-  resolveVisibleWhatsAppGroupHistory: (params: { history: unknown[] }) => params.history,
   resolveVisibleWhatsAppReplyContext: () => null,
 }));
 
@@ -118,7 +117,6 @@ vi.mock("./runtime-api.js", async (importOriginal) => ({
     responsePrefix: undefined,
   }),
   logVerbose: () => {},
-  resolveChannelContextVisibilityMode: () => "off",
   resolveInboundSessionEnvelopeContextAsync: async () => ({
     storePath: "/tmp",
     envelopeOptions: { includeTimestamp: false },
@@ -339,13 +337,20 @@ describe("processMessage inbound context", () => {
       id: "quiet-msg-1",
       senderJid: "15550002222@s.whatsapp.net",
     };
+    buildContextMock.mockImplementationOnce((_params, actual) => actual);
     const entries = [first];
     const groupHistories = new Map([[historyKey, entries]]);
 
     const later = { ...first, body: "meeting code is TULIP-4729", id: "later" };
     await callProcessMessage({
       groupHistories,
-      dispatchReplyFromConfig: async () => {
+      dispatchReplyFromConfig: async ({ ctx, replyOptions }) => {
+        const entry = ctx.InboundHistory?.[0];
+        expect(entry?.messageId).toBe(first.id);
+        expect(entry && replyOptions?.pendingGroupHistory?.senders.get(entry)).toEqual([
+          "+15550002222",
+          first.senderJid,
+        ]);
         entries.push(later);
         return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
       },

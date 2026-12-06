@@ -273,7 +273,7 @@ export function createWebOnMessageHandler(params: {
     };
 
     if (conversationKind === "group") {
-      const groupSender = getSenderIdentity(msg);
+      const groupSender = getSenderIdentity(msg, account.authDir);
       const metaCtx = {
         From: conversationId,
         To: msg.platform.recipientJid,
@@ -307,7 +307,7 @@ export function createWebOnMessageHandler(params: {
 
       function skipGroupMessageAndStoreHistory(verboseMessage: string, body?: string) {
         logVerbose(verboseMessage);
-        const senderIdentity = getSenderIdentity(msg);
+        const senderIdentity = groupSender;
         const sender =
           senderIdentity.name && senderIdentity.e164
             ? `${senderIdentity.name} (${senderIdentity.e164})`
@@ -324,6 +324,9 @@ export function createWebOnMessageHandler(params: {
             timestamp: msg.event.timestamp,
             id: msg.event.id,
             senderJid: senderIdentity.jid ?? msg.platform.senderJid,
+            ...(senderIdentity.lid && senderIdentity.e164
+              ? { senderE164: senderIdentity.e164 }
+              : {}),
             ...(msg.payload.media
               ? {
                   media: [
