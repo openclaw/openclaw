@@ -983,12 +983,35 @@
     .chat-assistant-attachment-card__header {
       flex-direction: column;
       align-items: stretch;
+      padding: 8px;
+    }
+
+    .chat-attachment-file-icon {
+      display: none;
+    }
+
+    .chat-assistant-attachment-card__details {
+      width: 100%;
     }
 
     .chat-assistant-attachment-card__retry {
       align-self: flex-start;
-      margin-left: 30px;
+      max-width: 100%;
+      height: auto;
+      min-height: var(--chat-attachment-action-size);
+      padding: 4px 8px;
+      white-space: normal;
+
+      > svg {
+        flex-shrink: 0;
+      }
     }
+  }
+
+  /* Only the title shares a row with the menu; errors and recovery use the tile width. */
+  .chat-image-frame--compact-actions .chat-assistant-attachment-card__title {
+    min-height: 32px;
+    padding-right: 36px;
   }
 }
 

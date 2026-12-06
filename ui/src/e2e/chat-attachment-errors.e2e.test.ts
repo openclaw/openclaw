@@ -1,5 +1,8 @@
+import { writeFile } from "node:fs/promises";
+import path from "node:path";
 import type { Locator } from "playwright";
 import { expect, it } from "vitest";
+import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { attachmentImage } from "./chat-attachment-menu.test-support.ts";
 import { expectAttachmentErrorToast } from "./chat-attachment-toast.test-support.ts";
@@ -29,6 +32,111 @@ async function expectToastPosition(toast: Locator, viewport: { width: number; he
 }
 
 suite.define(() => {
+  it.each([
+    { locale: "zh-CN", viewport: desktop },
+    { locale: "en", viewport: mobileViewport },
+    { locale: "ar", viewport: desktop },
+    { locale: "fa", viewport: mobileViewport },
+  ])("keeps failed gallery images readable and retryable in $locale", ({ locale, viewport }) =>
+    suite.withPage({ locale, viewport, colorScheme: "light" }, async ({ page }) => {
+      await page.addInitScript((value) => {
+        localStorage.setItem("openclaw.i18n.locale", value);
+      }, locale);
+      const source = "/api/chat/media/outgoing/agent%3Amain%3Amain/gallery-failure/full";
+      let recover = false;
+      let requests = 0;
+      await page.route("**/api/chat/media/outgoing/**", async (route) => {
+        requests++;
+        await route.fulfill(
+          recover
+            ? { body: attachmentImage("image.png").buffer, contentType: "image/png" }
+            : { status: 404, body: "Not Found" },
+        );
+      });
+      const previews = await page.evaluate(() =>
+        ["CAP", "STICKERS"].map((label, index) => {
+          const canvas = document.createElement("canvas");
+          canvas.width = canvas.height = 256;
+          const context = canvas.getContext("2d")!;
+          context.fillStyle = index ? "#24385b" : "#d3ded1";
+          context.fillRect(0, 0, 256, 256);
+          context.fillStyle = index ? "#ffffff" : "#24352b";
+          context.font = "bold 30px sans-serif";
+          context.textAlign = "center";
+          context.fillText(label, 128, 138);
+          return { type: "image", url: canvas.toDataURL(), alt: label };
+        }),
+      );
+      await installMockGateway(page, {
+        methodResponses: { "config.get": themeConfigResponse("claw", "light") },
+        historyMessages: [
+          {
+            role: "user",
+            content: [
+              ...previews,
+              { type: "image", url: source, fileName: "image.png", mimeType: "image/png" },
+              { type: "text", text: "Use these three images for the next design." },
+            ],
+          },
+          { role: "assistant", content: "The reference images are attached above." },
+        ],
+      });
+      await page.goto(suite.server.baseUrl + "chat");
+      const gallery = page.locator(".chat-group.user .chat-message-images--gallery");
+      const card = gallery.locator(".chat-image-frame--compact");
+      const retry = card.locator(".chat-assistant-attachment-card__retry");
+      await retry.waitFor();
+      await expect.poll(() => page.locator("html").getAttribute("lang")).toBe(locale);
+      const direction = locale === "ar" || locale === "fa" ? "rtl" : "ltr";
+      await expect.poll(() => page.locator("html").getAttribute("dir")).toBe(direction);
+      const reason = card.locator(".chat-assistant-attachment-card__status-reason");
+      const title = card.locator(".chat-assistant-attachment-card__title");
+      const menu = card.locator(".chat-image-actions");
+      const frame = await takeControlUiScreenshotFrame(page, gallery, [retry], {
+        elements: [card, reason, retry, title, menu],
+        animations: "disabled",
+      });
+      await writeFile(path.join(suite.artifactDir, `gallery-failure-${locale}.png`), frame.png);
+      await writeFile(
+        path.join(suite.artifactDir, `gallery-failure-${locale}.json`),
+        JSON.stringify(frame.elements.map(({ bounds }) => bounds)),
+      );
+      const [cardBounds, reasonBounds, retryBounds] = frame.elements.map(({ bounds }) => bounds);
+      const menuBounds = frame.elements[4]!.bounds;
+      // The title content must end before the physical-right menu, including in RTL.
+      const titleRight = await title.evaluate((element) => {
+        const bounds = element.getBoundingClientRect();
+        return bounds.right - Number.parseFloat(getComputedStyle(element).paddingRight);
+      });
+      expect(titleRight).toBeLessThanOrEqual(menuBounds!.x);
+      // The error uses the tile, not the filename's icon/menu gutter.
+      expect(reasonBounds!.width).toBeGreaterThanOrEqual(cardBounds!.width - 28);
+      expect(retryBounds!.x).toBeGreaterThanOrEqual(cardBounds!.x);
+      expect(retryBounds!.x + retryBounds!.width).toBeLessThanOrEqual(
+        cardBounds!.x + cardBounds!.width,
+      );
+      expect(await retry.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(
+        true,
+      );
+      if (direction === "ltr") {
+        const label = retry.locator(".chat-assistant-attachment-card__action-label");
+        expect(
+          await label.evaluate((element) => {
+            const range = document.createRange();
+            range.selectNodeContents(element);
+            return range.getClientRects().length;
+          }),
+        ).toBe(1);
+      }
+      const attempts = requests;
+      recover = true;
+      await retry.click();
+      await expect.poll(() => requests).toBeGreaterThan(attempts);
+      await expect.poll(() => gallery.locator(".chat-image-frame--compact").count()).toBe(0);
+      await expect.poll(() => gallery.locator("img").count()).toBe(3);
+    }),
+  );
+
   it.each([
     ["chat", "desktop", desktop, "claw", "dark"],
     ["chat", "mobile", mobileViewport, "claw", "dark"],
