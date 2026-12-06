@@ -13,11 +13,16 @@ import {
   type Transport,
   type JSONRPCMessage,
 } from "@modelcontextprotocol/client";
+import { isSensitiveUrlQueryParamName } from "@openclaw/net-policy/redact-sensitive-url";
 import { materializeErrorStack } from "../infra/error-graph-internal.js";
 import {
   collectRequestHeaderSecretValues,
   createExactSecretValueRedactor,
 } from "../infra/request-header-secrets.js";
+import {
+  isSecretValueRegisteredForRedaction,
+  MIN_SECRET_VALUE_LENGTH,
+} from "../logging/secret-redaction-registry.js";
 
 const STREAM_RETRY_EXHAUSTED_RE = /^Maximum reconnection attempts \(\d+\) exceeded\.$/;
 const SESSION_TERMINATION_TIMEOUT_MS = 5_000;
@@ -263,24 +268,58 @@ function createSseEndpointObserver(onEndpoint: (data: string) => void) {
   };
 }
 
+// An unlabeled route or field has no secret metadata. Look for opaque token material,
+// not ordinary words, versions, or counters that could also appear in an error.
+function isMcpCredentialValue(value: string): boolean {
+  if (isSecretValueRegisteredForRedaction(value)) {
+    return true;
+  }
+  if (value.length < 16 || /\s/u.test(value) || /^\d+$/u.test(value)) {
+    return false;
+  }
+  return (
+    /[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}|[a-f\d]{24}/iu.test(value) ||
+    (value.match(/[A-Za-z0-9_+/=-]{16,}/gu) ?? []).some(
+      (run) =>
+        /[a-z]/iu.test(run) &&
+        (/[a-z]\d+[a-z]|\d[a-z]+\d/iu.test(run) ||
+          (/[A-Z]{2}/u.test(run) && (run.match(/[a-z][A-Z]/gu)?.length ?? 0) >= 3)),
+    )
+  );
+}
+
+function decodeMcpPath(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
 /** A remote error can quote its own endpoint or credentials outside a recognizable header. */
 export function createMcpHttpErrorRedactor(url: URL, headers?: HeadersInit) {
-  const pathAndQuery = new Set(url.searchParams.values());
-  for (const field of url.search.slice(1).split("&")) {
-    const equals = field.indexOf("=");
-    if (equals >= 0) {
-      pathAndQuery.add(field.slice(equals + 1));
+  const pathAndQuery = new Set<string>();
+  for (const part of url.pathname.split("/")) {
+    const decoded = decodeMcpPath(part);
+    if (isMcpCredentialValue(decoded)) {
+      pathAndQuery.add(decoded);
+      pathAndQuery.add(part);
     }
   }
-  for (const part of [url.pathname, ...url.pathname.split("/")]) {
-    if (!part || part === "/") {
-      continue;
-    }
-    pathAndQuery.add(part);
-    try {
-      pathAndQuery.add(decodeURIComponent(part));
-    } catch {
-      // URL accepts literal percent signs in paths; retain the wire form.
+  if (pathAndQuery.size) {
+    pathAndQuery.add(url.pathname);
+    pathAndQuery.add(decodeMcpPath(url.pathname));
+  }
+  for (const field of url.search.slice(1).split("&")) {
+    const equals = field.indexOf("=");
+    const entry = new URLSearchParams(field).entries().next().value;
+    if (
+      equals >= 0 &&
+      entry &&
+      (isSensitiveUrlQueryParamName(entry[0]) || isMcpCredentialValue(entry[1]))
+    ) {
+      pathAndQuery.add(entry[1]);
+      pathAndQuery.add(field.slice(equals + 1));
     }
   }
   const sentAuthorizations = new Set<string>();
@@ -296,7 +335,16 @@ export function createMcpHttpErrorRedactor(url: URL, headers?: HeadersInit) {
       if (!mask) {
         const values = [
           ...pathAndQuery,
-          ...collectRequestHeaderSecretValues(new Headers(headers)),
+          ...collectRequestHeaderSecretValues(
+            [...new Headers(headers)].filter(
+              ([name, value]) =>
+                isSensitiveUrlQueryParamName(name) ||
+                /(?:^|-)(?:api-?key|password|credential|secret|authorization|cookie)$/u.test(
+                  name,
+                ) ||
+                isMcpCredentialValue(value),
+            ),
+          ),
           ...[...sentAuthorizations].flatMap((authorization) =>
             collectRequestHeaderSecretValues({ authorization }),
           ),
@@ -306,6 +354,7 @@ export function createMcpHttpErrorRedactor(url: URL, headers?: HeadersInit) {
             const bytes = Buffer.from(value);
             return [value, bytes.toString("base64"), bytes.toString("base64url")];
           }),
+          { doublePercentEncoded: true, minSubstringLength: MIN_SECRET_VALUE_LENGTH },
         );
       }
       return mask(message, false);

@@ -300,6 +300,10 @@ it("hears tool changes after the 2026-07-28 change stream drops", async () => {
 it("keeps the server's explicit protocol version rejection without its reflected credentials", async () => {
   const methods: string[] = [];
   const authorization = "Bearer fixture/+value";
+  const routeToken = "a12f76cf0f2140cd985e00de056656f5";
+  const tenantToken = "281cebb77a32403a8d1c9c7deefbf7f4";
+  const headerToken = "d7c251d890c544b3bce02b315ea97a89";
+  const ordinary = "assertion failed: HTTP 401; retry in 10 seconds; mcp sse documents 42";
   const handle: http.RequestListener = (request, response) => {
     void (async () => {
       const { id, method } = JSON.parse(await readRequestText(request)) as {
@@ -308,10 +312,12 @@ it("keeps the server's explicit protocol version rejection without its reflected
       };
       methods.push(method);
       const details = [
-        "fixture-endpoint",
-        "fixture-tenant",
-        "fixture-route",
+        routeToken,
+        tenantToken,
+        headerToken,
+        "1",
         encodeURIComponent(authorization),
+        encodeURIComponent(encodeURIComponent(authorization)),
         Buffer.from(authorization).toString("base64"),
       ];
       respondJson(response, {
@@ -319,19 +325,25 @@ it("keeps the server's explicit protocol version rejection without its reflected
         id,
         error: {
           code: -32022,
-          message: `No mutually supported version: ${details.join("; ")}`,
+          message: `No mutually supported version: ${ordinary}; ${details.join("; ")}`,
           data: { supported: ["2027-01-01"], requested: "2026-07-28" },
         },
       });
     })().catch(() => response.destroy());
   };
-  const runtime = await connect(handle, "/fixture-endpoint?tenant=fixture-tenant", {
-    Authorization: authorization,
-    "X-Route": "  fixture-route  ",
-  });
+  const runtime = await connect(
+    handle,
+    `/mcp/sse/documents/${routeToken}?version=1&tenant=${tenantToken}`,
+    {
+      Authorization: authorization,
+      "X-Route": `  ${headerToken}  `,
+      "X-Count": "42",
+      "X-Api-Key": "1",
+    },
+  );
   const catalog = await runtime.getCatalog();
   expect(catalog.diagnostics?.[0]?.message).toContain(
-    "No mutually supported version: ***; ***; ***; ***; ***",
+    `No mutually supported version: ${ordinary}; ***; ***; ***; ***; ***; ***; ***`,
   );
   expect(methods).toEqual(["server/discover"]);
 });
