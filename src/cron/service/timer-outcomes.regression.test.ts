@@ -581,15 +581,18 @@ it("replaces the retained end when a manual failure schedules a retry", () => {
 });
 
 it.each([
-  { failure: "nonzero exit", argv: [process.execPath, "-e", "process.exit(1)"] },
-  { failure: "missing executable", argv: ["openclaw-command-that-does-not-exist"] },
-])("rearms a source-bound one-shot on Enable after $failure", async ({ argv }) => {
+  { failure: "command exited with code 1", argv: [process.execPath, "-e", "process.exit(1)"] },
+  { failure: "ENOENT", argv: ["openclaw-command-that-does-not-exist"] },
+])("rearms a source-bound one-shot on Enable after $failure", async ({ argv, failure }) => {
   const { job, apply } = outcomeFixture(startedAt, {
     schedule: { kind: "at", at: new Date(startedAt).toISOString() },
     payload: { kind: "command", argv },
     operatorSource: { source: operatorSource, executionRevision: "fixture-revision" },
   });
-  apply(await runCronCommandJob({ job }));
+  const result = await runCronCommandJob({ job });
+  expect(result.error).toContain(failure);
+  expect(result.errorClassification?.kind).toBe("permanent");
+  apply(result);
   expect(job.enabled).toBe(false);
   expect(job.state.nextRunAtMs).toBeUndefined();
   const nextJob = { ...structuredClone(job), enabled: true };
