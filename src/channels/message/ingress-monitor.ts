@@ -4,6 +4,7 @@ import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contrac
 import {
   getGatewayRestartDrainSignal,
   getGatewaySuspendAdmissionPhase,
+  isGatewayIngressStartupPending,
   isGatewayRestartDraining,
   onGatewaySuspendAdmissionChange,
   waitForGatewayRestartFenceSettlement,
@@ -428,6 +429,7 @@ export function createChannelIngressMonitor<TRaw, TBody, TStoredPayload, TMetada
               !running ||
               isAborted() ||
               getGatewaySuspendAdmissionPhase() !== "accepting" ||
+              isGatewayIngressStartupPending() ||
               (options.drain?.startLimit !== undefined &&
                 activeDeliveries.size + activeInspections.size - deferredStartCapacity >=
                   options.drain.startLimit),
@@ -498,6 +500,13 @@ export function createChannelIngressMonitor<TRaw, TBody, TStoredPayload, TMetada
       // Keep the request pending until rollback reopens admission or drain commits.
       requested = true;
       scheduleRestartFenceWake();
+      publishActivity();
+      return;
+    }
+    if (isGatewayIngressStartupPending()) {
+      // Admission still commits and acks. The existing poll will resume claims
+      // without spending attempts, opening a turn, or requiring another message.
+      requested = false;
       publishActivity();
       return;
     }

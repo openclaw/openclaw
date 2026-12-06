@@ -38,7 +38,16 @@ type SlackRelayIngressEvent = {
   message: { channel: string; ts?: string; team?: string };
 };
 
+// A bot-token history read isn't a signed Events API callback or a relay mention.
+// Preserve that distinction through a crash between append and turn adoption.
+type SlackHistoryIngressEvent = {
+  kind: "history";
+  scope: string;
+  message: PluginJsonValue;
+};
+
 type SlackIngressRawEvent =
+  | SlackHistoryIngressEvent
   | {
       kind: "events-api";
       body: PluginJsonValue;
@@ -53,6 +62,7 @@ type SlackIngressRawEvent =
     };
 
 type SlackIngressBody =
+  | (SlackHistoryIngressEvent & { receivedAt: number })
   | {
       receivedAt: number;
       kind: "events-api";
@@ -93,6 +103,13 @@ type SlackDurableIngress = {
   acceptRelayEvent: (event: SlackRelayIngressEvent) => Promise<void>;
   /** Relay-mode dispatcher; claimed relay events retry until one is attached. */
   attachRelayDispatch: (dispatch: SlackRelayIngressDispatch) => void;
+  acceptHistoryEvent: (scope: string, message: PluginJsonValue) => Promise<void>;
+  attachHistoryDispatch: (
+    dispatch: (
+      event: SlackHistoryIngressEvent,
+      lifecycle: SlackIngressTurnLifecycle,
+    ) => Promise<void>,
+  ) => void;
   start: () => void;
   stop: () => Promise<void>;
   waitForIdle: () => Promise<void>;
@@ -139,6 +156,13 @@ function decodeSlackIngressPayload(
   payload: SlackIngressPayload,
   eventId: string,
 ): { version: unknown; body: SlackIngressBody } {
+  if (payload.kind === "history") {
+    const message = parseSlackMessageEvent(payload.message);
+    if (!payload.scope || !message?.ts || eventId !== `history:${payload.scope}:${message.ts}`) {
+      throw new SlackIngressPayloadError("Invalid Slack history record.");
+    }
+    return { version: payload.version, body: payload };
+  }
   if (payload.kind === "relay") {
     if (!parseSlackMessageEvent(payload.message)) {
       throw new SlackIngressPayloadError(`Slack relay ingress payload ${eventId} was invalid.`);
@@ -156,6 +180,14 @@ function decodeSlackIngressPayload(
 }
 
 function inspectSlackIngress(raw: SlackIngressRawEvent): { eventId: string; laneKey: string } {
+  if (raw.kind === "history") {
+    const ts = parseSlackMessageEvent(raw.message)?.ts;
+    if (!raw.scope || !ts) {
+      throw new SlackIngressPayloadError("Missing Slack history identity.");
+    }
+    const eventId = `history:${raw.scope}:${ts}`;
+    return { eventId, laneKey: resolveSlackIngressLane({ event: raw.message }, eventId) };
+  }
   if (raw.kind === "relay") {
     const eventId = resolveSlackRelayIngressEventId({
       deliveryId: raw.deliveryId,
@@ -221,6 +253,7 @@ export function createSlackDurableIngress(
 ): SlackDurableIngress {
   let app: App | undefined;
   let relayDispatch: SlackRelayIngressDispatch | undefined;
+  let historyDispatch: Parameters<SlackDurableIngress["attachHistoryDispatch"]>[0] | undefined;
   const activeSessionTurns = new Map<string, Promise<void>>();
   const activeChannelTurns = new Map<string, Set<Promise<void>>>();
   const monitor = createChannelIngressMonitor<
@@ -238,28 +271,32 @@ export function createSlackDurableIngress(
     payload: {
       version: SLACK_INGRESS_PAYLOAD_VERSION,
       serialize: (raw, { receivedAt }) =>
-        raw.kind === "relay"
-          ? { kind: "relay", receivedAt, message: raw.message }
-          : {
-              kind: "events-api",
-              receivedAt,
-              body: raw.body,
-              ...(raw.retryNum === undefined ? {} : { retryNum: raw.retryNum }),
-              ...(raw.retryReason === undefined ? {} : { retryReason: raw.retryReason }),
-            },
+        raw.kind === "history"
+          ? { ...raw, receivedAt }
+          : raw.kind === "relay"
+            ? { kind: "relay", receivedAt, message: raw.message }
+            : {
+                kind: "events-api",
+                receivedAt,
+                body: raw.body,
+                ...(raw.retryNum === undefined ? {} : { retryNum: raw.retryNum }),
+                ...(raw.retryReason === undefined ? {} : { retryReason: raw.retryReason }),
+              },
       deserialize: (body, { claim }) =>
-        body.kind === "relay"
-          ? {
-              kind: "relay",
-              deliveryId: claim.id.startsWith("relay:") ? claim.id.slice(6) : claim.id,
-              message: body.message,
-            }
-          : {
-              kind: "events-api",
-              body: body.body,
-              ...(body.retryNum === undefined ? {} : { retryNum: body.retryNum }),
-              ...(body.retryReason === undefined ? {} : { retryReason: body.retryReason }),
-            },
+        body.kind === "history"
+          ? { kind: "history", message: body.message, scope: body.scope }
+          : body.kind === "relay"
+            ? {
+                kind: "relay",
+                deliveryId: claim.id.startsWith("relay:") ? claim.id.slice(6) : claim.id,
+                message: body.message,
+              }
+            : {
+                kind: "events-api",
+                body: body.body,
+                ...(body.retryNum === undefined ? {} : { retryNum: body.retryNum }),
+                ...(body.retryReason === undefined ? {} : { retryReason: body.retryReason }),
+              },
       encode: ({ body }) => ({ version: SLACK_INGRESS_PAYLOAD_VERSION, ...body }),
       decode: (payload, { claim }) => decodeSlackIngressPayload(payload, claim.id),
       createClaimError: (_kind, claim) =>
@@ -386,7 +423,12 @@ export function createSlackDurableIngress(
             lifecycle.abortSignal.throwIfAborted();
           }
         }
-        if (raw.kind === "relay") {
+        if (raw.kind === "history") {
+          if (!historyDispatch) {
+            throw new Error("Slack history ingress dispatcher is not attached.");
+          }
+          await historyDispatch(raw, routedLifecycle);
+        } else if (raw.kind === "relay") {
           if (!relayDispatch) {
             // Transient by design: a claim recovered before the relay source
             // reattaches must retry, not dead-letter, or restart recovery loses it.
@@ -429,7 +471,7 @@ export function createSlackDurableIngress(
       deferredLaneOccupancy: "release",
       // Shipped Slack rows did not store lanes, so replay still derives them from payloads.
       deriveLaneKey: (record) =>
-        record.payload.kind === "relay"
+        record.payload.kind !== "events-api"
           ? resolveSlackIngressLane({ event: record.payload.message }, record.id)
           : resolveSlackIngressLane(record.payload.body, record.id),
       ...(options.adoptionStallTimeoutMs === undefined
@@ -489,6 +531,12 @@ export function createSlackDurableIngress(
     acceptRelayEvent,
     attachRelayDispatch: (dispatch) => {
       relayDispatch = dispatch;
+    },
+    acceptHistoryEvent: async (scope, message) => {
+      await monitor.admit({ kind: "history", scope, message });
+    },
+    attachHistoryDispatch: (dispatch) => {
+      historyDispatch = dispatch;
     },
     start: monitor.start,
     stop: monitor.stop,

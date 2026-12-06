@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import {
   GatewayDrainingError,
+  holdGatewayIngressWhilePending,
   isGatewaySubordinateWorkAdmissionClosed,
   markGatewayRestartDraining,
   resetGatewayWorkAdmission,
@@ -31,6 +32,32 @@ import {
 const withQueue = useIngressMonitorQueueFixture();
 
 describe("channel ingress monitor", () => {
+  it("durably accepts during startup and delivers once after preparation without a new event", async () => {
+    await withQueue(async (queue) => {
+      let pending = true;
+      const release = holdGatewayIngressWhilePending(() => pending);
+      const deliver = vi.fn();
+      const enqueue = vi.spyOn(queue, "enqueue");
+      const monitor = createMonitor(queue, deliver);
+      try {
+        monitor.start();
+        await monitor.admit({ id: "during-startup", lane: "a", text: "hello" });
+        await monitor.waitForIdle();
+        expect(enqueue).toHaveBeenCalledOnce();
+        expect(deliver).not.toHaveBeenCalled();
+        pending = false;
+        monitor.requestDrain();
+        await monitor.waitForIdle();
+        monitor.requestDrain();
+        await monitor.waitForIdle();
+        expect(deliver).toHaveBeenCalledOnce();
+      } finally {
+        release();
+        await monitor.stop();
+      }
+    });
+  });
+
   it("creates named plain and reasoned ingress errors", () => {
     const PayloadError = createChannelIngressError("TestIngressPayloadError");
     const PermanentError = createChannelIngressError<"invalid-event">("TestIngressPermanentError", {

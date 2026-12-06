@@ -9,6 +9,7 @@ import {
 import { readSqliteIntegrityFileIdentity } from "../infra/sqlite-file-generation.js";
 import { withSqliteReadOnlyWorkerScope } from "../infra/sqlite-readonly-worker.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { holdGatewayIngressWhilePending } from "../process/gateway-work-admission.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
   createAgentDatabaseInspectionRefusal,
@@ -324,13 +325,27 @@ class AgentDatabaseStartupAdmission {
     return refusals;
   }
 
-  adopt(): { stop: () => Promise<void> } {
+  adopt(agentIds: readonly string[] = []): { stop: () => Promise<void> } {
     this.signal.throwIfAborted();
     if (this.adopted) {
       throw new Error("Agent database startup admission already belongs to a Gateway");
     }
     this.adopted = true;
-    return { stop: () => this.stop() };
+    // A single-agent Gateway has no other route. Consuming a queued event here
+    // would turn a transient inspection into a permanent "unavailable" reply.
+    // Never stall healthy peers on a multi-agent Gateway. The pending map drops
+    // the entry on both success and failure, so real refusals still surface.
+    const soleAgent = agentIds.length === 1 ? agentIds[0] : undefined;
+    const release =
+      soleAgent && this.pending.has(soleAgent)
+        ? holdGatewayIngressWhilePending(() => this.pending.has(soleAgent))
+        : undefined;
+    return {
+      stop: () => {
+        release?.();
+        return this.stop();
+      },
+    };
   }
 
   activate(activation: Activation): void {

@@ -26,6 +26,7 @@ import { createSlackWebClient } from "../client.js";
 import { formatSlackError } from "../errors.js";
 import { normalizeSlackWebhookPath, registerSlackHttpHandler } from "../http/index.js";
 import { registerSlackInstallationState } from "../installation-identity-state.js";
+import { getSlackRuntime } from "../runtime.js";
 import { setSlackDefaultSendIdentity } from "../send.js";
 import {
   formatSlackBotTokenIdentityWarning,
@@ -71,11 +72,13 @@ import {
 } from "./reconnect-policy.js";
 import { resolveSlackMonitorPolicy } from "./runtime-policy.js";
 import { registerSlackMonitorSlashCommands } from "./slash.js";
+import { SLACK_HISTORY_MAX_GAP_MS } from "./socket-history-window.js";
+import { attachSlackHistoryDispatch, startSlackHistoryRecovery } from "./socket-history.js";
 import type { MonitorSlackOpts } from "./types.js";
 
 let slackBoltInterop: SlackBoltResolvedExports | undefined;
 
-function withSlackPresenceLifecycleSignal(
+function withSlackLifecycleSignal(
   fetchImpl: FetchFunction,
   lifecycleSignal: AbortSignal,
 ): FetchFunction {
@@ -517,7 +520,7 @@ export async function monitorSlackProvider(opts: MonitorSlackOpts) {
       { ...clientOptions, timeout: SLACK_PRESENCE_REQUEST_TIMEOUT_MS },
       slackDispatchers.webApi,
     );
-    options.fetch = withSlackPresenceLifecycleSignal(
+    options.fetch = withSlackLifecycleSignal(
       options.fetch ?? globalThis.fetch,
       presenceRequestAbort.signal,
     );
@@ -551,6 +554,47 @@ export async function monitorSlackProvider(opts: MonitorSlackOpts) {
     handleSlackMessage,
     trackEvent,
   });
+  const recoverHistory =
+    slackMode === "socket" &&
+    account.identity === "bot" &&
+    process.env.OPENCLAW_SLACK_SOCKET_RECOVERY === "1";
+  let historyScope: ReturnType<typeof scheduler.scope> | undefined;
+  const stopHistory = async () => {
+    const scope = historyScope;
+    historyScope = undefined;
+    await scope?.stop();
+  };
+  const startHistory = () => {
+    if (!recoverHistory || ctx.installationIdentity.kind === "degraded" || historyScope) {
+      return;
+    }
+    // Do not block the live receiver on history or let a rate-limited API call
+    // keep writing checkpoints after this particular connection has closed.
+    const scope = scheduler.scope();
+    historyScope = scope;
+    const options = resolveSlackLookupClientOptions(
+      { ...clientOptions, timeout: 10_000 },
+      slackDispatchers.webApi,
+    );
+    options.fetch = withSlackLifecycleSignal(options.fetch ?? globalThis.fetch, scope.signal);
+    startSlackHistoryRecovery({
+      scheduler: scope,
+      ctx,
+      checkpoint: getSlackRuntime().state.openKeyedStore<number>({
+        namespace: "socket-history-checkpoints",
+        maxEntries: 512,
+        defaultTtlMs: SLACK_HISTORY_MAX_GAP_MS,
+      }),
+      resolveClient: createSlackWorkspaceClientResolver({
+        appClient: new WebClient(token, options),
+        token,
+        clientOptions: options,
+        installationIdentity: ctx.installationIdentity,
+      }),
+      accept: durableIngress.acceptHistoryEvent,
+      log: (message) => runtime.log?.(message),
+    });
+  };
   const commandRegistration = await registerSlackMonitorSlashCommands({ ctx, account, trackEvent });
   const appHomeSlashCommandName =
     commandRegistration.mode === "single" ? commandRegistration.name : undefined;
@@ -602,6 +646,19 @@ export async function monitorSlackProvider(opts: MonitorSlackOpts) {
   }
 
   async function installSlackRuntimeForIdentity(identity: SlackInstallationIdentity) {
+    if (recoverHistory && identity.kind !== "degraded") {
+      attachSlackHistoryDispatch({
+        ctx,
+        ingress: durableIngress,
+        handle: handleSlackMessage,
+        resolveClient: createSlackWorkspaceClientResolver({
+          appClient: app.client,
+          token,
+          clientOptions,
+          installationIdentity: identity,
+        }),
+      });
+    }
     installSlackApprovalRuntime(identity);
     installSlackPresenceRuntime(identity);
     if (identity.kind === "workspace") {
@@ -700,6 +757,13 @@ export async function monitorSlackProvider(opts: MonitorSlackOpts) {
               reconnectAttempts = 0;
               await recoverSlackIdentity();
               publishSlackConnectedStatus(opts.setStatus, ctx.identityHealth);
+              try {
+                startHistory();
+              } catch {
+                runtime.error?.(
+                  "slack: socket history recovery unavailable; live delivery continues",
+                );
+              }
               if (!hasLoggedSocketConnected) {
                 hasLoggedSocketConnected = true;
                 runtime.log?.(
@@ -710,6 +774,7 @@ export async function monitorSlackProvider(opts: MonitorSlackOpts) {
               }
             },
           });
+          await stopHistory();
           if (!disconnect) {
             break;
           }
@@ -748,6 +813,7 @@ export async function monitorSlackProvider(opts: MonitorSlackOpts) {
             break;
           }
         } catch (err) {
+          await stopHistory();
           if (isNonRecoverableSlackAuthError(err)) {
             publishSlackBlockedStatus(opts.setStatus, err);
             runtime.error?.(
@@ -804,6 +870,7 @@ export async function monitorSlackProvider(opts: MonitorSlackOpts) {
   } finally {
     installationState.release();
     runtimeStarted = false;
+    await stopHistory();
     presenceRequestAbort?.abort();
     await presenceMonitor?.stop();
     if (slackMode === "relay") {
