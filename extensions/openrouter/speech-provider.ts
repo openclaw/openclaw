@@ -28,8 +28,8 @@ export function buildOpenRouterSpeechProvider(): SpeechProviderPlugin {
     // Hosted Kokoro synthesis can exceed the standard 30-second timeout.
     defaultTimeoutMs: 120_000,
     envKey: "OPENROUTER_API_KEY",
-    speedRangeForModel: (model) =>
-      model.startsWith("elevenlabs/") ? { min: 0.7, max: 1.2 } : undefined,
+    normalizeSpeed: (speed, model) =>
+      model.startsWith("elevenlabs/") ? Math.min(1.2, Math.max(0.7, speed)) : speed,
     responseFormats: OPENROUTER_TTS_RESPONSE_FORMATS,
     defaultResponseFormat: "mp3",
     voiceCompatibleResponseFormats: ["mp3"],

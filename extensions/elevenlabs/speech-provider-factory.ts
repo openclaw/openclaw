@@ -17,6 +17,7 @@ import {
 } from "openclaw/plugin-sdk/speech-provider";
 import {
   asBoolean,
+  asFiniteNumber,
   asFiniteNumberInRange,
   asOptionalRecord,
   asSafeIntegerInRange,
@@ -28,7 +29,6 @@ import { resolveElevenLabsApiKeyWithProfileFallback } from "./config-api.js";
 import { isValidElevenLabsVoiceId, normalizeElevenLabsBaseUrl } from "./shared.js";
 const DEFAULT_ELEVENLABS_VOICE_ID = "pMsXgVXv3BLzUgSXRplE";
 const DEFAULT_ELEVENLABS_MODEL_ID = "eleven_multilingual_v2";
-const ELEVENLABS_SPEED_RANGE = { min: 0.7, max: 1.2 };
 const DEFAULT_ELEVENLABS_VOICE_SETTINGS = {
   stability: 0.5,
   similarityBoost: 0.75,
@@ -181,15 +181,20 @@ function definedSettings<T extends Record<string, unknown>>(settings: T): Partia
   return settings;
 }
 
+function clampElevenLabsSpeed(speed: number): number {
+  return Math.min(1.2, Math.max(0.7, speed));
+}
+
 function normalizeVoiceSettings(
   raw: Record<string, unknown> | undefined,
 ): Partial<typeof DEFAULT_ELEVENLABS_VOICE_SETTINGS> {
+  const speed = asFiniteNumber(raw?.speed);
   return definedSettings({
     stability: asFiniteNumberInRange(raw?.stability, { min: 0, max: 1 }),
     similarityBoost: asFiniteNumberInRange(raw?.similarityBoost, { min: 0, max: 1 }),
     style: asFiniteNumberInRange(raw?.style, { min: 0, max: 1 }),
     useSpeakerBoost: asBoolean(raw?.useSpeakerBoost),
-    speed: asFiniteNumberInRange(raw?.speed, ELEVENLABS_SPEED_RANGE),
+    speed: speed === undefined ? undefined : clampElevenLabsSpeed(speed),
   });
 }
 
@@ -306,18 +311,15 @@ export function buildElevenLabsSpeechProvider({
               if (value == null) {
                 return { handled: true, warnings: [`invalid ${setting} value`] };
               }
-              requireInRange(
-                value,
-                setting === "speed" ? ELEVENLABS_SPEED_RANGE.min : 0,
-                setting === "speed" ? ELEVENLABS_SPEED_RANGE.max : 1,
-                setting,
-              );
+              if (setting !== "speed") {
+                requireInRange(value, 0, 1, setting);
+              }
               return {
                 handled: true,
                 overrides: {
                   voiceSettings: {
                     ...asOptionalRecord(ctx.currentOverrides?.voiceSettings),
-                    [setting]: value,
+                    [setting]: setting === "speed" ? clampElevenLabsSpeed(value) : value,
                   },
                 },
               };

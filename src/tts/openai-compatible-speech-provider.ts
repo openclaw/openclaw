@@ -1,7 +1,4 @@
-import {
-  asFiniteNumber,
-  asFiniteNumberInRange,
-} from "@openclaw/normalization-core/number-coercion";
+import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   normalizeOptionalLowercaseString,
@@ -59,7 +56,7 @@ export type OpenAiCompatibleSpeechProviderOptions<
   voiceCompatibleResponseFormats: readonly string[];
   baseUrlPolicy?: OpenAiCompatibleSpeechProviderBaseUrlPolicy;
   normalizeModel?: (value: string | undefined, fallback: string) => string;
-  speedRangeForModel?: (model: string) => { min: number; max: number } | undefined;
+  normalizeSpeed?: (speed: number, model: string) => number;
   configKey?: string;
   extraHeaders?: Record<string, string>;
   readExtraConfig?: (raw: Record<string, unknown> | undefined) => ExtraConfig;
@@ -261,10 +258,7 @@ export function createOpenAiCompatibleSpeechProvider<
         options.defaultModel,
       );
       const voice = trimToUndefined(overrides?.voice ?? overrides?.voiceId);
-      const range = options.speedRangeForModel?.(model) ?? {};
-      const speed =
-        asFiniteNumberInRange(overrides?.speed, range) ??
-        asFiniteNumberInRange(config.speed, range);
+      const speed = asFiniteNumber(overrides?.speed) ?? config.speed;
       const apiKey = resolveApiKey({ cfg: req.cfg, providerConfig: config });
       if (!apiKey) {
         throw new Error(options.missingApiKeyError ?? `${options.label} API key missing`);
@@ -304,7 +298,7 @@ export function createOpenAiCompatibleSpeechProvider<
           input: req.text,
           voice: voice ?? config.voice,
           response_format: responseFormat,
-          ...(speed == null ? {} : { speed }),
+          ...(speed == null ? {} : { speed: options.normalizeSpeed?.(speed, model) ?? speed }),
           ...buildExtraJsonBodyFields(config, options.extraJsonBodyFields),
         },
         timeoutMs: req.timeoutMs,
