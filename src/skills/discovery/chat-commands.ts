@@ -161,7 +161,7 @@ function finalizeSkillCommands(commands: SkillCommandSpec[]): SkillCommandSpec[]
   const seen = new Set<string>();
   return commands
     .filter((cmd) => {
-      const key = normalizeOptionalLowercaseString(cmd.skillName);
+      const key = cmd.sourceFilePath ?? normalizeOptionalLowercaseString(cmd.skillName);
       if (key && seen.has(key)) {
         return false;
       }
