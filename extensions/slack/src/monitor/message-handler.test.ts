@@ -7,7 +7,7 @@ import {
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { draftReplySession } from "../draft-message-boundaries.js";
-import { parseSlackMessageEvent, type SlackMessageEvent } from "../types.js";
+import { requireSlackMessageEvent, type SlackMessageEvent } from "../types.js";
 import { resolveSlackIngressTurnLifecycle } from "./ingress.js";
 import {
   attachBoltIngress,
@@ -189,7 +189,7 @@ function attachDurableDms(queue: SlackIngressQueue) {
   });
   const receiveDm = (id: string, ts: string) => {
     const envelope = createReceiverEvent(id);
-    Object.assign(envelope.body.event, { channel: "D_TEST", ts, text: id });
+    envelope.body.event = makeMessage(ts, id, { channel: "D_TEST", user: "U_TEST" });
     return receive(envelope);
   };
   return { app, ingress, receive, receiveDm, queue, handler };
@@ -267,6 +267,22 @@ describe("createSlackMessageHandler", () => {
           );
           throw new Error("temporary preparation failure");
         };
+        // On the first attempt the migration is claimed but has not entered the Slack
+        // handler yet. On the second it is already waiting inside that handler.
+        const claim = queue.claim.bind(queue);
+        let heldMigration = false;
+        vi.spyOn(queue, "claim").mockImplementation(async (...args) => {
+          const row = await claim(...args);
+          if (row?.id === "third" && !heldMigration) {
+            heldMigration = true;
+            await vi.waitFor(async () =>
+              expect(await queue.listPending()).toEqual(
+                expect.arrayContaining([expect.objectContaining({ id: "first", attempts: 1 })]),
+              ),
+            );
+          }
+          return row;
+        });
         prepareMock
           .mockImplementationOnce(failPreparation)
           .mockImplementationOnce(failPreparation)
@@ -299,10 +315,37 @@ describe("createSlackMessageHandler", () => {
     }
   });
 
+  it("requeues a later same-key flush when the earlier flush fails before routing", async () => {
+    await withDurableDms(async ({ ingress, receiveDm, queue }) => {
+      const preparing = createDeferred<void>();
+      const fail = createDeferred<void>();
+      prepareMock.mockImplementationOnce(async () => {
+        preparing.resolve();
+        await fail.promise;
+        throw new Error("temporary preparation failure");
+      });
+      try {
+        await receiveDm("first", "4.0");
+        await preparing.promise;
+        await receiveDm("second", "4.1");
+        await vi.waitFor(() => expect(resolveThreadTsMock).toHaveBeenCalledTimes(2));
+      } finally {
+        fail.resolve();
+      }
+      await ingress.waitForIdle();
+      expect(prepareMock).toHaveBeenCalledOnce();
+      expect(dispatchMock).not.toHaveBeenCalled();
+      expect(await queue.listPending()).toMatchObject([
+        { id: "first", attempts: 1 },
+        { id: "second", attempts: 0 },
+      ]);
+    });
+  });
+
   it("keeps native and relay DMs independently replayable after deferred turns are abandoned", async () => {
     await withDurableDms(async ({ handler, ingress, receiveDm, queue }) => {
       ingress.attachRelayDispatch(async (raw, turnAdoptionLifecycle) => {
-        const message = parseSlackMessageEvent(raw)!;
+        const message = requireSlackMessageEvent(raw);
         await handler(message, { awaitDispatch: true, turnAdoptionLifecycle });
       });
       for (let i = 0; i < 2; ++i) {

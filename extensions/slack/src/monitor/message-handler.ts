@@ -121,6 +121,17 @@ export function createSlackMessageHandler(params: {
           const retry = entries.find((entry) => entry.retry)?.retry;
           let admittedContext = retry?.runtimeContext;
           try {
+            // Same-key rows may arrive after the previous flush sealed but before it routed.
+            // Only the first row checks: the rest are members, not successors, of this flush.
+            if ((await entries[0]?.opts.turnAdoptionLifecycle?.debouncePredecessor) === false) {
+              await Promise.all(
+                entries.map((entry) => entry.opts.turnAdoptionLifecycle?.onCancelled?.()),
+              );
+              for (const completion of completions) {
+                completion.resolve(false);
+              }
+              return;
+            }
             const runtimeContext = (admittedContext ??= await ctx.readRuntimeContext());
             admissionLifecycle.abortSignal.throwIfAborted();
             const refusedSilently = await (async (): Promise<boolean> => {

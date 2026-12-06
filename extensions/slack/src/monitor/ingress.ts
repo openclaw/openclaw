@@ -225,7 +225,7 @@ export function createSlackDurableIngress(
   let relayDispatch: SlackRelayIngressDispatch | undefined;
   const activeSessionTurns = new Map<string, Promise<void>>();
   const activeChannelTurns = new Map<string, Set<Promise<void>>>();
-  const bufferedDms = new Map<string, { key: string; routed: Promise<boolean> }>();
+  const bufferedDms = new Map<string, { key: string; routed: Promise<boolean>; failed: boolean }>();
   const monitor = createChannelIngressMonitor<
     SlackIngressRawEvent,
     SlackIngressBody,
@@ -277,6 +277,13 @@ export function createSlackDurableIngress(
     },
     deliver: async (raw, lifecycle, claim) => {
       const laneKey = claim.laneKey ?? inspectSlackIngress(raw).laneKey;
+      const predecessor = bufferedDms.get(laneKey);
+      // A drain pass can already be claiming a successor when the buffered head fails.
+      // Return it for fresh lane selection, just like a successor waiting below.
+      if (predecessor?.failed) {
+        bufferedDms.delete(laneKey);
+        return { kind: "pending" };
+      }
       const event = raw.kind === "events-api" ? asOptionalRecord(raw.body)?.event : undefined;
       const message = parseSlackMessageEvent(event);
       const dmKey =
@@ -332,14 +339,17 @@ export function createSlackDurableIngress(
       };
       const routedLifecycle: SlackIngressTurnLifecycle & ChannelIngressMonitorLifecycle = {
         ...lifecycle,
+        debouncePredecessor: predecessor?.routed,
         onDebounceBuffered: dmKey
           ? () => {
               deferBeforeRouting();
               const routed = createDeferred<boolean>();
-              const buffer = { key: dmKey, routed: routed.promise };
+              const buffer = { key: dmKey, routed: routed.promise, failed: false };
               bufferedDms.set(laneKey, buffer);
               releaseBuffer = (ready) => {
-                if (bufferedDms.get(laneKey) === buffer) {
+                releaseBuffer = undefined;
+                buffer.failed = !ready;
+                if (ready && bufferedDms.get(laneKey) === buffer) {
                   bufferedDms.delete(laneKey);
                 }
                 routed.resolve(ready);
@@ -409,11 +419,10 @@ export function createSlackDurableIngress(
           ),
       };
       try {
-        const buffered = bufferedDms.get(laneKey);
-        if (buffered && buffered.key !== dmKey) {
+        if (predecessor && predecessor.key !== dmKey) {
           // Only consecutive messages for the same buffer may pass before its
           // prepared route reserves session order. Migration also waits for adoption below.
-          if (!(await buffered.routed)) {
+          if (!(await predecessor.routed)) {
             // Re-select the durable lane head after failure; this waiter did not attempt delivery.
             return { kind: "pending" };
           }
@@ -463,8 +472,15 @@ export function createSlackDurableIngress(
         }
         throw error;
       }
+      return undefined;
     },
     deferredClaims: "wait-on-stop",
+    onActivityChange: (active) => {
+      if (!active) {
+        // No selection from before a pre-route failure can still enter delivery.
+        bufferedDms.clear();
+      }
+    },
     pollIntervalMs: options.pollIntervalMs ?? SLACK_INGRESS_POLL_INTERVAL_MS,
     retention: "standard",
     appendRetryDelaysMs: [0],
