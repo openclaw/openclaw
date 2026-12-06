@@ -6,6 +6,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { parseGenerationModelRef } from "../../../packages/media-generation-core/src/model-ref.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../../config/config.js";
+import type { ImageGenerationProviderCapabilities } from "../../image-generation/types.js";
+import * as liveModels from "../../media-generation/live-models.js";
 import { resolveCapabilityModelCandidatesAsync } from "../../media-generation/runtime-shared.js";
 import { assertLocalMediaAllowed } from "../../media/local-media-access.js";
 import { getMediaDir } from "../../media/store.js";
@@ -19,6 +21,7 @@ import type {
 import { createSandboxFsBridge } from "../sandbox/fs-bridge.js";
 import { createSandboxTestContext } from "../sandbox/test-fixtures.js";
 import { createHostSandboxFsBridge } from "../test-helpers/host-sandbox-fs-bridge.js";
+import { createImageGenerateListActionResult } from "./image-generate-tool.actions.js";
 import { createMediaGenerateProviderListActionResult } from "./media-generate-tool-actions-shared.js";
 import {
   hasGenerationToolAvailability,
@@ -390,6 +393,40 @@ describe("action=list with a provider live catalog", () => {
       expect.objectContaining({ models: ["example/image"], complete: false }),
     ]);
   });
+});
+
+it("lists live image modes as declared, even when capabilities imply generation", async () => {
+  const row = { kind: "image_generation", provider: "clawrouter", source: "live" } as const;
+  // ClawRouter's edit-only offer still publishes a generate limit.
+  const capabilities: ImageGenerationProviderCapabilities = {
+    generate: { maxCount: 2 },
+    edit: { enabled: true, maxCount: 2 },
+  };
+  using liveCatalog = vi.spyOn(liveModels, "listLiveGenerationModels");
+  liveCatalog.mockResolvedValue([
+    { ...row, model: "openai/gpt-image-2.5-flare", modes: ["edit"], capabilities },
+    { ...row, model: "fixture/no-modes", modes: [], capabilities },
+    { ...row, model: "fixture/modes-only", modes: ["generate"] },
+    { ...row, model: "fixture/reordered", modes: ["edit", "generate"], capabilities },
+  ]);
+
+  const result = await createImageGenerateListActionResult({
+    providers: [
+      {
+        id: "clawrouter",
+        capabilities: { generate: { maxCount: 10 }, edit: { enabled: true, maxCount: 10 } },
+        isConfiguredAsync: async () => true,
+        generateImage: vi.fn(),
+      },
+    ],
+  });
+  const lines = result.content[0]?.text.split("\n") ?? [];
+  expect(lines.find((line) => line.startsWith("  models:"))).toContain("fixture/reordered");
+  expect(lines.filter((line) => line.startsWith("  model "))).toEqual([
+    "  model openai/gpt-image-2.5-flare: modes=edit",
+    "  model fixture/no-modes: modes=none",
+    "  model fixture/modes-only: modes=generate",
+  ]);
 });
 
 describe("action=list with a live video catalog that declares per-model capabilities", () => {
