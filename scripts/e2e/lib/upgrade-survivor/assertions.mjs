@@ -52,6 +52,8 @@ const PERSONA_FILES = new Map([
 const LEGACY_SESSION_MAIN_ID = "upgrade-main-session";
 const LEGACY_SESSION_DIRECT_ID = "upgrade-direct-session";
 const LEGACY_SESSION_GROUP_ID = "upgrade-group-session";
+const RETAINED_ACPX_RECORD_ID = "agent:main:acp:retained";
+const RETAINED_ACPX_RECORD_FILE = `${encodeURIComponent(RETAINED_ACPX_RECORD_ID)}.json`;
 const LEGACY_ACP_META = {
   backend: "acpx",
   agent: "codex",
@@ -372,6 +374,22 @@ async function seedState(packageRoot) {
     agentId: "main",
     title: "Existing user session",
   });
+  if (scenario === "acpx-openclaw-tools-bridge") {
+    writeJson(path.join(workspace, "state/my-job/cursor.json"), { lastProcessed: 41 });
+    writeJson(path.join(workspace, "state/sessions", RETAINED_ACPX_RECORD_FILE), {
+      schema: "acpx.session.v1",
+      acpx_record_id: RETAINED_ACPX_RECORD_ID,
+      acp_session_id: "retained",
+      name: RETAINED_ACPX_RECORD_ID,
+      agent_command: "fixture",
+      cwd: workspace,
+      created_at: "2026-09-01T00:00:00Z",
+      last_used_at: "2026-09-01T00:00:00Z",
+      last_seq: 0,
+      messages: [],
+      updated_at: "2026-09-01T00:00:00Z",
+    });
+  }
   seedLegacySessionMetadata(stateDir);
   sessionSourceFixture.recordLegacySessionSources(stateDir);
   seedLegacyExecApprovalPolicy(stateDir);
@@ -833,6 +851,14 @@ function assertStateSurvived() {
     return;
   }
   assert(fs.existsSync(path.join(workspace, "IDENTITY.md")), "workspace identity file missing");
+  if (scenario === "acpx-openclaw-tools-bridge") {
+    assertStrict.deepEqual(readJson(path.join(workspace, "state/my-job/cursor.json")), {
+      lastProcessed: 41,
+    });
+    const record = readJson(path.join(workspace, "state/sessions", RETAINED_ACPX_RECORD_FILE));
+    assertStrict.equal(record.acpx_record_id, RETAINED_ACPX_RECORD_ID);
+    assertStrict.equal(record.acp_session_id, "retained");
+  }
   if (scenario === "watchos-direct-node" || scenario === "mobile-pairing-reconnect") {
     return;
   }
