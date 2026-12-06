@@ -117,9 +117,18 @@ function ModelPickerPopover(params: ChatModelPickerParams) {
   const search = createChatModelSearch();
   // Retain the panel after first use so expanded model lists survive dismissal.
   const [choicesMounted, mountChoices] = createSignal(false);
+  let editingOrigin: HTMLElement | undefined;
   const pickerOverlay = createChatPickerOverlay((target) => {
     search.setOpen(target.open);
     if (target.open) {
+      const active = target.ownerDocument.activeElement;
+      editingOrigin =
+        params.mobileSheet &&
+        active instanceof HTMLElement &&
+        active.matches("textarea, [contenteditable=true]") &&
+        target.closest(".agent-chat__input")?.contains(active)
+          ? active
+          : undefined;
       mountChoices(true);
     }
     params.onOpenChange?.(target.open);
@@ -133,6 +142,12 @@ function ModelPickerPopover(params: ChatModelPickerParams) {
       search.focusOnOpen();
     }
   }, "top");
+  const dismissSheet = () => {
+    const restore = editingOrigin && pickerOverlay.containsFocus();
+    if (pickerOverlay.close() && restore) {
+      editingOrigin?.focus({ preventScroll: true });
+    }
+  };
   const triggerModel = createMemo(() => {
     const triggerModelValue = params.triggerModelValue;
     return triggerModelValue === ""
@@ -256,6 +271,12 @@ function ModelPickerPopover(params: ChatModelPickerParams) {
           class="oc-overlay chat-picker-overlay"
           data-mobile-model-sheet={params.mobileSheet ? "" : undefined}
           data-anchored-overlay
+          onClick={(event) => {
+            // Only the exposed part of the sheet surface dismisses it.
+            if (params.mobileSheet && event.target === event.currentTarget) {
+              dismissSheet();
+            }
+          }}
           popover="manual"
         >
           <Show when={choicesMounted()}>
@@ -273,7 +294,7 @@ function ModelPickerPopover(params: ChatModelPickerParams) {
               )}
             >
               <Loading>
-                <ChatModelPickerPanel params={params} />
+                <ChatModelPickerPanel params={params} onDismiss={dismissSheet} />
               </Loading>
             </Errored>
           </Show>
