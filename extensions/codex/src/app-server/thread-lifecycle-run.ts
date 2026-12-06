@@ -739,6 +739,9 @@ export async function startOrResumeThread(
   };
   if (input.ephemeral) {
     // Not the session's thread: no binding read, lease or write.
+    if (!input.authority) {
+      throw new Error("An ephemeral Codex thread needs the caller's admitted authority");
+    }
     return await prepare(
       sessionBindingIdentity({
         sessionId: input.params.sessionId,

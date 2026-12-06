@@ -173,7 +173,7 @@ it.each([false, true])(
     const restartBinding = {
       threadId: "chat-thread",
       clientId: "client-before-restart",
-      ...(pendingResume ? { pendingResumeConfiguration: true, rolloutPath } : {}),
+      ...(pendingResume ? { pendingResumeConfiguration: true as const, rolloutPath } : {}),
     };
     await testCodexAppServerBindingStore.mutate(app.identity, {
       kind: "set",
