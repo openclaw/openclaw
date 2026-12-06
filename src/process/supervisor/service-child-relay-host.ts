@@ -395,10 +395,11 @@ export async function createServiceChildRelayAdapter(
     if (!lineage?.readableEnded) {
       // Like expiry, let one I/O poll deliver a queued EOF before giving up.
       const lineageBound = createDeferredCore();
-      const boundTimer = setTimeout(
-        () => setImmediate(() => lineageBound.resolve()),
-        cleanupDeadline.lineageWaitMs,
-      );
+      const lineageWaitMs = cleanupDeadline.lineageWaitMs;
+      const boundTimer =
+        lineageWaitMs === undefined
+          ? undefined
+          : setTimeout(() => setImmediate(() => lineageBound.resolve()), lineageWaitMs);
       await Promise.race([
         lineageEnd.promise,
         cleanup.completion.promise,
