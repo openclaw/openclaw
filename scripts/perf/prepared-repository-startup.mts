@@ -1,0 +1,338 @@
+// node --import ./scripts/tsx.mjs scripts/perf/prepared-repository-startup.mts <new-root> [files] [samples] [prepared|full]
+// Synthetic-only, no provider. Measures real registration/bind and Gateway startup
+// through the node runtime and authenticated loopback workspace-transfer route.
+// Set the node's existing trusted-ancestor policy before launch if the scratch root needs it.
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs/promises";
+import { createServer } from "node:http";
+import os from "node:os";
+import path from "node:path";
+
+assert.ok(process.argv[2], "Supply a new fixture directory");
+const root = path.resolve(process.argv[2]);
+const fileCount = Number(process.argv[3] ?? 64_000);
+const sampleCount = Number(process.argv[4] ?? 5);
+const mode = process.argv[5] ?? "prepared";
+assert.ok(["prepared", "full"].includes(mode));
+assert.ok(Number.isSafeInteger(fileCount) && fileCount > 0);
+assert.ok(Number.isSafeInteger(sampleCount) && sampleCount > 0);
+await fs.mkdir(root, { mode: 0o700 });
+process.env.OPENCLAW_STATE_DIR = path.join(root, "gateway-state");
+process.env.OPENCLAW_CONFIG_PATH = path.join(root, "openclaw.json");
+process.env.GIT_CONFIG_GLOBAL = os.devNull;
+process.env.GIT_CONFIG_NOSYSTEM = "1";
+const { NodeWorkerWorkspaceRuntime } = await import("../../src/node-host/node-worker-workspace.js");
+const { createNodeWorkerWorkspaceActions } =
+  await import("../../src/gateway/worker-environments/node-worker-workspace-actions.js");
+const { createNodeWorkspaceTransferService } =
+  await import("../../src/gateway/worker-environments/node-workspace-transfer-service.js");
+const { createNodeWorkspaceTransferHttpCallback, handleNodeWorkspaceTransferHttpRequest } =
+  await import("../../src/gateway/worker-environments/node-workspace-transfer-http.js");
+const prepareRepositoryCheckpoint =
+  mode === "prepared"
+    ? (await import("../../src/gateway/worker-environments/prepared-repository-checkpoint.js"))
+        .prepareRepositoryCheckpoint
+    : undefined;
+const { syncSessionRepositoryWorkspace } =
+  await import("../../src/gateway/worker-environments/repository-workspace-startup.js");
+const { withSessionRepositoryPublicationCheckpoint } =
+  await import("../../src/gateway/worker-environments/session-repository-checkpoints.js");
+const { getSessionRepositoryWorkspaceStore } =
+  await import("../../src/state/session-repository-workspaces.js");
+const { closeOpenClawStateDatabaseAsync } = await import("../../src/state/openclaw-state-db.js");
+const { captureWorkspaceManifest } =
+  await import("../../src/gateway/worker-environments/workspace-manifest-worker.js");
+const { serializeWorkerWorkspaceManifest } =
+  await import("../../src/gateway/worker-environments/workspace-manifest.js");
+const rows: Array<Record<string, unknown>> = [];
+const gitAuthor = { name: "Synthetic Benchmark", email: "synthetic@example.invalid" };
+const url = "https://github.com/example/synthetic.git";
+const assertCurrent = () => {};
+try {
+  for (let sample = 0; sample < sampleCount; sample++) {
+    const sampleRoot = path.join(root, String(sample));
+    const nodeHome = path.join(sampleRoot, "node");
+    const identity = {
+      gatewayNamespace: "benchmark",
+      environmentId: `synthetic-${sample}`,
+      preparationKey: "a".repeat(64),
+      cacheKey: "c".repeat(64),
+    };
+    const ownerRoot = path.join(
+      nodeHome,
+      ".openclaw-worker",
+      "prepared",
+      identity.gatewayNamespace,
+      identity.cacheKey,
+    );
+    const workspaceDir = path.join(ownerRoot, "workspace");
+    const homeDir = path.join(ownerRoot, "home");
+    const manifests = path.join(homeDir, ".openclaw-worker", "manifests");
+    await fs.mkdir(workspaceDir, { recursive: true, mode: 0o700 });
+    await fs.mkdir(manifests, { recursive: true, mode: 0o700 });
+    const git = (...args: string[]) =>
+      execFileSync("git", ["-C", workspaceDir, ...args], { encoding: "utf8" }).trim();
+    for (let directory = 0; directory < Math.ceil(fileCount / 100); directory++) {
+      const dir = path.join(workspaceDir, `d${directory}`);
+      await fs.mkdir(dir);
+      await Promise.all(
+        Array.from({ length: Math.min(100, fileCount - directory * 100) }, (_, entry) =>
+          fs.writeFile(path.join(dir, `f${entry}.txt`), `synthetic ${directory}/${entry}\n`),
+        ),
+      );
+    }
+    git("init", "--quiet");
+    git("add", ".");
+    git(
+      "-c",
+      `user.name=${gitAuthor.name}`,
+      "-c",
+      `user.email=${gitAuthor.email}`,
+      "-c",
+      "commit.gpgsign=false",
+      "commit",
+      "--quiet",
+      "-m",
+      "synthetic",
+    );
+    git("remote", "add", "origin", url);
+    const baseCommit = git("rev-parse", "HEAD");
+    git("checkout", "--quiet", "--detach", baseCommit);
+    const base = await captureWorkspaceManifest({ root: workspaceDir, baseCommit });
+    await fs.writeFile(
+      path.join(workspaceDir, "setup.txt"),
+      "prepared output must survive recovery\n",
+    );
+    const prepared = await captureWorkspaceManifest({ root: workspaceDir, baseCommit });
+    for (const manifest of [base, prepared]) {
+      await fs.writeFile(
+        path.join(manifests, `${manifest.manifestRef.slice(7)}.json`),
+        serializeWorkerWorkspaceManifest(manifest.manifest),
+      );
+    }
+    const env = {
+      ...process.env,
+      HOME: nodeHome,
+      OPENCLAW_STATE_DIR: path.join(nodeHome, "state"),
+    };
+    const runtime = new NodeWorkerWorkspaceRuntime({ env, ephemeral: true });
+    const phases: Record<string, number> = {};
+    const timed = async <T,>(name: string, operation: () => Promise<T>) => {
+      const start = performance.now();
+      try {
+        return await operation();
+      } finally {
+        phases[name] = performance.now() - start;
+      }
+    };
+    const registration = {
+      action: "register" as const,
+      ...identity,
+      workspaceDir,
+      homeDir,
+      sourceManifestRef: base.manifestRef,
+      preparedManifestRef: prepared.manifestRef,
+    };
+    const session = {
+      sessionId: `session-${sample}`,
+      sessionKey: `agent:main:synthetic-${sample}`,
+      agentId: "main",
+      generation: 1,
+    };
+    let attached = false;
+    const workspaceTransfer = createNodeWorkspaceTransferService({
+      temporaryRoot: path.join(sampleRoot, "transfers"),
+      getOwner: () => ({
+        credential: attached ? { ownerEpoch: 1, sessionId: session.sessionId } : undefined,
+        environment: {
+          ownerEpoch: 1,
+          provisionOperationId: identity.environmentId,
+          attachedSessionIds: attached ? [session.sessionId] : [],
+          destroyRequestedAtMs: null,
+          state: attached ? "attached" : "provisioning",
+        },
+      }),
+    });
+    const callback = createNodeWorkspaceTransferHttpCallback(workspaceTransfer);
+    const server = createServer((req, res) => {
+      void handleNodeWorkspaceTransferHttpRequest({ req, res, clientIp: "127.0.0.1", callback })
+        .then((handled) => {
+          if (!handled) {
+            res.writeHead(404).end();
+          }
+        })
+        .catch((error: unknown) => {
+          res.destroy(error instanceof Error ? error : new Error(String(error)));
+        });
+    });
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", () => {
+        server.off("error", reject);
+        resolve();
+      });
+    });
+    const address = server.address();
+    assert.ok(address && typeof address !== "string");
+    try {
+      const initialCheckpointRef = await timed("preparation", () =>
+        mode === "full"
+          ? runtime.prepare(registration).then(() => undefined)
+          : prepareRepositoryCheckpoint!({
+              ...identity,
+              ownerEpoch: 1,
+              provisionOperationId: identity.environmentId,
+              baseCommit,
+              sourceManifestRef: base.manifestRef,
+              preparedManifestRef: prepared.manifestRef,
+              transfer: workspaceTransfer,
+              assertCurrent,
+              capture: (initialCheckpointCapture) =>
+                runtime.prepare({ ...registration, initialCheckpointCapture }, undefined, {
+                  url: `ws://127.0.0.1:${address.port}`,
+                }),
+            }),
+      );
+      attached = true;
+      const bound = await timed("bind", () =>
+        runtime.prepare({
+          action: "bind",
+          ...identity,
+          sessionId: session.sessionId,
+          sessionKey: session.sessionKey,
+          ownerEpoch: 1,
+        }),
+      );
+      if (initialCheckpointRef) {
+        assert.equal(bound.verifiedInitialState, true);
+      }
+      const actions = createNodeWorkerWorkspaceActions({
+        environmentId: identity.environmentId,
+        ownerEpoch: 1,
+        sessionId: session.sessionId,
+        ownerSignal: new AbortController().signal,
+        isOwnerCurrent: () => true,
+        workspaceTransfer,
+        supportsNativeQuiescence: async () => true,
+        supportsGitResults: async () => true,
+        runWorkspaceCommand: (command) =>
+          runtime.exec(
+            {
+              ...identity,
+              sessionId: session.sessionId,
+              sessionKey: command.sessionKey,
+              generation: 1,
+              argv: [...command.argv],
+              input: command.input,
+              timeoutMs: command.timeoutMs,
+              resetWorkspace: command.resetWorkspace,
+              seed: command.seed,
+              transfer: command.transfer,
+              quiescence: command.quiescence,
+            },
+            command.signal,
+            { url: `ws://127.0.0.1:${address.port}` },
+          ),
+      });
+      const store = getSessionRepositoryWorkspaceStore();
+      const repository = await store.create({
+        ...session,
+        url,
+        runSetupScript: true,
+        assertCurrent,
+      });
+      let phase: string | undefined;
+      let phaseStart = performance.now();
+      const markPhase = (next: string) => {
+        const now = performance.now();
+        if (phase) {
+          phases[phase] = (phases[phase] ?? 0) + now - phaseStart;
+        }
+        phase = next;
+        phaseStart = now;
+      };
+      await timed("repositoryTotal", () =>
+        syncSessionRepositoryWorkspace({
+          ...session,
+          repository,
+          gitAuthor,
+          assertCurrent,
+          markPhase,
+          tunnel: {
+            ...actions,
+            environmentId: identity.environmentId,
+            ownerEpoch: 1,
+            stop: async () => {},
+          },
+          preparedRepository: {
+            baseCommit,
+            workspaceDir,
+            sourceManifestRef: base.manifestRef,
+            preparedManifestRef: prepared.manifestRef,
+            ...(initialCheckpointRef
+              ? {
+                  initialCheckpoint: {
+                    environmentId: identity.environmentId,
+                  },
+                }
+              : {}),
+          },
+        }),
+      );
+      markPhase("done");
+      if (initialCheckpointRef) {
+        for (const retired of [
+          "repositoryQuiesce",
+          "repositoryCheckpointUpload",
+          "repositoryPublicationUpload",
+          "repositoryCheckpointStage",
+          "repositoryVerification",
+          "repositoryLocalVerification",
+        ]) {
+          assert.equal(phases[retired], undefined, `Initial adoption must not repeat ${retired}`);
+        }
+      }
+      const accepted = await store.get(repository.workspaceId);
+      assert.equal(accepted?.manifestHash, prepared.manifestRef);
+      assert.ok(accepted.checkpointRef);
+      await withSessionRepositoryPublicationCheckpoint(
+        { workspaceId: repository.workspaceId },
+        async (checkpoint) => {
+          assert.ok(
+            checkpoint.publicationDigest,
+            "The benchmark must include successful publication capture",
+          );
+          assert.ok(checkpoint.gitHistory, "The benchmark must include Git history");
+          assert.equal(checkpoint.gitHistory.unavailableReason, undefined);
+        },
+      );
+      rows.push({ sample, phasesMs: phases });
+      console.log(JSON.stringify(rows.at(-1)));
+    } finally {
+      await runtime.quiescence.close();
+      server.closeAllConnections();
+      await new Promise<void>((resolve, reject) => {
+        server.close((error) => (error ? reject(error) : resolve()));
+      });
+      await workspaceTransfer.closeAll();
+    }
+  }
+} finally {
+  await closeOpenClawStateDatabaseAsync();
+}
+console.log(
+  JSON.stringify(
+    {
+      fileCount,
+      sampleCount,
+      mode,
+      platform: process.platform,
+      node: process.version,
+      loadAverage: os.loadavg(),
+      rows,
+    },
+    null,
+    2,
+  ),
+);

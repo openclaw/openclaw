@@ -102,7 +102,7 @@ export const MINT_FILES = new Map([
 // gate; a tool reads the admitted grant, never the sender. Forwarding the bit to another
 // factory counts too. `session-portal-target.ts` builds the turn gate's owner-only denylist.
 export const TOOL_OWNER_READ_FILES = new Map([
-  ["src/agents/openclaw-tools.gateway.ts", 2],
+  ["src/agents/openclaw-tools.gateway.ts", 1],
   ["src/agents/openclaw-tools.plugin-context.ts", 1],
   ["src/agents/openclaw-tools.ts", 1],
   ["src/agents/tools/gateway-tool.ts", 1],

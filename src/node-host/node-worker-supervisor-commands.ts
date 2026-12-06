@@ -231,7 +231,17 @@ export async function invokeNodeWorkerSupervisorCommand(params: {
     () => Promise<NodeWorkerSupervisorCommandPayload | undefined> | undefined
   > = {
     [NODE_WORKER_WORKSPACE_PREPARE_COMMAND]: () =>
-      workspace?.prepare(parseNodeWorkerPreparedWorkspaceInput(paramsJSON), signal),
+      workspace?.prepare(
+        parseNodeWorkerPreparedWorkspaceInput(paramsJSON),
+        signal,
+        params.gatewayUrl
+          ? {
+              url: params.gatewayUrl,
+              tlsFingerprint: params.gatewayTlsFingerprint,
+              cloudflareAccess: params.gatewayCloudflareAccess,
+            }
+          : undefined,
+      ),
     [NODE_WORKER_BUNDLE_INSTALL_COMMAND]: () => {
       if (!bundleInstaller) {
         return undefined;
