@@ -910,6 +910,10 @@ describe("cron trigger save checks", () => {
       "calls an absent exec() field optionally or reads it in a branch",
       "const r = await exec({ command: 'printf ok' }); r.stdout?.(); if (r.exitCode !== 0) { JSON.parse(r.stdout); } return { fire: false };",
     ],
+    [
+      "reads an absent exec() field only in a catch handler",
+      "const r = await exec({ command: 'printf ok' }); try { await github__whoami({}); } catch { r.stdout.trim(); await fetch_page({}); } return { fire: false };",
+    ],
   ])("saves a trigger that %s", async (_name, script) => {
     const h = await createHarness();
     const job = await h.cron.add(
@@ -920,6 +924,31 @@ describe("cron trigger save checks", () => {
     );
     expect(h.cron.getJob(job.id)?.trigger?.script).toBe(script);
   });
+
+  // A cap entry means what it means at run time: a plugin id grants that plugin's tools, a glob
+  // may put `*` anywhere, and names match case-insensitively.
+  it.each([
+    ["a plugin id", ["exec", "acme-weather"], "await weather_now({ city: 'Pune' });"],
+    [
+      "a glob with an inner star",
+      ["exec", "*__whoami", "acme_*_read"],
+      "await github__whoami({}); await acme_file_read({});",
+    ],
+    ["a mixed-case entry", ["exec", "GitHub__List_PRs"], "await github__list_prs({});"],
+  ])(
+    "saves a trigger whose tool cap names its tool through %s",
+    async (_name, toolsAllow, call) => {
+      const h = await createHarness();
+      const script = `${call} return { fire: false };`;
+      const job = await h.cron.add(
+        watcher({
+          trigger: { script },
+          payload: { kind: "agentTurn", message: "check", toolsAllow },
+        }),
+      );
+      expect(h.cron.getJob(job.id)?.trigger?.script).toBe(script);
+    },
+  );
 });
 
 describe("cron trigger startup", () => {

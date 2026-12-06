@@ -1,6 +1,10 @@
 import type { Program } from "acorn";
+import { TOOL_NAME_SEPARATOR } from "../agents/agent-bundle-mcp-names.js";
 import { CODE_MODE_RESERVED_GLOBAL_NAMES } from "../agents/code-mode-catalog.js";
 import { CORE_TOOL_DEFINITIONS, CORE_TOOL_GROUPS } from "../agents/core-tool-facts.js";
+import { createRuntimeToolMatcher } from "../agents/tool-policy-match.js";
+import { normalizeToolPolicyName } from "../agents/tool-policy-shared.js";
+import { expandShippedCoreToolPolicyNames } from "../agents/tool-policy.js";
 
 type AnyNode = Record<string, unknown> & { type: string };
 
@@ -70,7 +74,7 @@ function isExecCall(node: unknown): boolean {
 function mayNotRun(parent: AnyNode, child: AnyNode): boolean {
   switch (parent.type) {
     case "TryStatement":
-      return child === parent.block;
+      return child === parent.block || child === parent.handler;
     case "IfStatement":
     case "ConditionalExpression":
       return child !== parent.test;
@@ -92,9 +96,10 @@ function mayNotRun(parent: AnyNode, child: AnyNode): boolean {
 /**
  * Finds a defect that makes a Code Mode automation script fail on every run, when it is
  * visible without running the script. A call resolves when the script declares the name, it is
- * a JavaScript or Code Mode global, a built-in tool, or an entry or `<prefix>*` pattern of the
- * job's tool cap. A cap of `*` or a group outside the built-in groups can reach plugin tools,
- * so unknown names are not checked then.
+ * a JavaScript or Code Mode global, a built-in tool, or the run time's tool-cap matcher accepts
+ * it. Plugin tool names are not known at save time, so unknown names are not checked when a cap
+ * entry could grant plugin tools: `*`, a plugin group, or a plugin id (any entry that is not a
+ * built-in tool, a built-in group, a glob or an MCP `<server>__<tool>` name).
  */
 export function findCronScriptDefect(
   program: Program,
@@ -265,14 +270,27 @@ export function findCronScriptDefect(
   const cap = opts.toolsAllow;
   if (
     !cap ||
-    cap.some(
-      (entry) =>
-        entry === "*" || (entry.startsWith("group:") && !Object.hasOwn(CORE_TOOL_GROUPS, entry)),
-    )
+    cap.some((entry) => {
+      const name = normalizeToolPolicyName(entry);
+      return name.startsWith("group:")
+        ? !Object.hasOwn(CORE_TOOL_GROUPS, name)
+        : name === "*" ||
+            (!name.includes("*") &&
+              !name.includes(TOOL_NAME_SEPARATOR) &&
+              !CORE_TOOL_NAMES.has(name) &&
+              !expandShippedCoreToolPolicyNames([name])?.some((tool) => CORE_TOOL_NAMES.has(tool)));
+    })
   ) {
     return undefined;
   }
-  const prefixes = cap.filter((entry) => entry.endsWith("*")).map((entry) => entry.slice(0, -1));
+  // Code Mode exposes a tool under its name with other characters replaced by `_`, so the cap
+  // also matches in that form.
+  const reachable = createRuntimeToolMatcher(
+    expandShippedCoreToolPolicyNames([
+      ...cap,
+      ...cap.map((entry) => entry.replace(/[^A-Za-z0-9_$*:]/g, "_")),
+    ]),
+  );
   const unknown = calls.find(
     (name) =>
       !declared.has(name) &&
@@ -280,8 +298,7 @@ export function findCronScriptDefect(
       !CODE_MODE_RESERVED_GLOBAL_NAMES.has(name) &&
       !(name in globalThis) &&
       !CORE_TOOL_NAMES.has(name) &&
-      !cap.some((entry) => entry === name || entry.replace(/[^A-Za-z0-9_$]/g, "_") === name) &&
-      !prefixes.some((prefix) => name.startsWith(prefix.replace(/[^A-Za-z0-9_$]/g, "_"))),
+      !reachable(name),
   );
   return unknown
     ? `calls ${unknown}(), which is not a built-in tool or a tool in this job's payload.toolsAllow. Use a tool name from toolsAllow or add the tool to it.`
