@@ -90,6 +90,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
   bundleTools: Awaited<ReturnType<typeof prepareEmbeddedAttemptBundleTools>>;
   prepareSystemPrompt: (
     getUsageRanking: () => ToolUsageRankingSnapshot | undefined,
+    supportsTurnInstructionReferences: boolean | undefined,
   ) => Promise<Awaited<ReturnType<typeof prepareEmbeddedAttemptSystemPrompt>>>;
   sessionLock: Awaited<ReturnType<typeof prepareEmbeddedAttemptTranscriptLifecycle>>;
   runAbortSignal: AbortSignal;
@@ -245,7 +246,10 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     return usageRanking;
   };
   await prepareUsageRanking();
-  const systemPrompt = await input.prepareSystemPrompt(() => usageRanking);
+  const systemPrompt = await input.prepareSystemPrompt(
+    () => usageRanking,
+    transcriptPolicy.supportsTurnInstructionReferences,
+  );
   const { systemPromptReport } = systemPrompt;
   let systemPromptText = systemPrompt.systemPromptText;
   // Retire old overrides before new carriers without checkpointing unadmitted notices.
@@ -484,6 +488,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     () =>
       sessionLock.withOwnedTranscriptWrite(() =>
         prepareEmbeddedAttemptSessionBoundary({
+          supportsTurnInstructionReferences: transcriptPolicy.supportsTurnInstructionReferences,
           abortSignal: runAbortSignal,
           activeSession,
           attempt,

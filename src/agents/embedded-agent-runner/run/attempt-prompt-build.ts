@@ -378,6 +378,7 @@ type PromptAssemblyContext = {
 };
 
 export async function prepareEmbeddedAttemptPromptContext(input: {
+  supportsTurnInstructionReferences?: boolean;
   sessionVersion?: number;
   executionHost?: boolean;
   attempt: PromptContextAttempt;
@@ -534,6 +535,7 @@ export async function prepareEmbeddedAttemptPromptContext(input: {
     ? [...sessionMessages, runtimeContextMessageForCurrentTurn]
     : sessionMessages;
   const boundaryInput = {
+    supportsTurnInstructionReferences: input.supportsTurnInstructionReferences,
     sessionVersion: input.isRawModelRun ? undefined : input.sessionVersion,
     prompt: promptForModel,
     ...(input.boundaryTimezone ? { timezone: input.boundaryTimezone } : {}),

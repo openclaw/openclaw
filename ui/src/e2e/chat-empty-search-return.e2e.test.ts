@@ -306,7 +306,10 @@ suite.define(() => {
         [...headers.slice(1), "**Deployment** prod-us-east-1-canary"],
       ];
       await installMockGateway(page, {
-        historyMessages: [chatMessage("assistant", table.map((row) => row.join(" | ")).join("\n"))],
+        historyMessages: [
+          chatMessage("user", "Compare the regions"),
+          chatMessage("assistant", table.map((row) => row.join(" | ")).join("\n")),
+        ],
       });
       await page.goto(suite.server.baseUrl + "chat");
       const pane = page.locator(".chat-pane-cache__pane--active");
@@ -354,6 +357,12 @@ suite.define(() => {
       await search.waitFor({ state: "hidden" });
       await waitForTranscriptScrollIdle(pane.locator(".chat-thread"));
       expect(await readColumn()).toBe(chosen);
+
+      await composer.press("ControlOrMeta+f");
+      await search.fill("Compare the regions");
+      await tableViewport.waitFor({ state: "detached" });
+      await pane.getByRole("button", { name: "Close search" }).click();
+      await expect.poll(readColumn).toBe(chosen);
     });
   });
 

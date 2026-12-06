@@ -410,6 +410,7 @@ export async function prepareEmbeddedAttemptSessionBoundary(
     }
     const userTranscriptContexts = input.getUserTranscriptContexts();
     return {
+      supportsTurnInstructionReferences: input.supportsTurnInstructionReferences,
       sessionVersion: sessionManager.getHeader()?.version,
       ...(userTranscriptContexts?.length ? { userTranscriptContexts } : {}),
       ...(currentUserTimestampOverride ? { currentUserTimestampOverride } : {}),

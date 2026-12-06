@@ -57,7 +57,7 @@ export type WorkboardProps = {
   onClearAgentScope?: () => void;
   showAgentFilter?: boolean;
   onOpenSession: ControlUiHost["sessions"]["open"];
-  onBoardFilterChange?: (boardFilter: string) => void;
+  onNavigate?: (boardFilter: string, cardId?: string) => void;
   onNewBoard?: () => void;
   onRequestUpdate?: () => void;
 };

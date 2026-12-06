@@ -1,9 +1,11 @@
+import { supportsNativeOpenAIResponsesEndpoint } from "@openclaw/ai/internal/openai-responses-payload-policy";
 import { QUEUED_USER_MESSAGE_MARKER } from "openclaw/plugin-sdk/agent-runtime-test-contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   captureAnthropicRequest,
   registerParityHostLifecycle,
 } from "../../../../packages/ai/src/provider-transport-parity.test-support.js";
+import { buildSourceConversationContext } from "../../../auto-reply/reply/groups.js";
 import { buildInboundUserContext } from "../../../auto-reply/reply/inbound-meta.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -13,12 +15,14 @@ import type { SessionSystemPromptReport } from "../../../config/sessions/types.j
 import { createUserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.js";
 import { addSession, appendOutput, deleteSession } from "../../bash-process-registry.js";
 import { createProcessSessionFixture } from "../../bash-process-registry.test-helpers.js";
+import { buildCurrentTurnInstructions } from "../../internal-runtime-context.js";
 import * as mediaTaskStatus from "../../media-generation-task-status.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import { convertToLlm } from "../../sessions/messages.js";
 import { resetSubagentRegistryForTests } from "../../subagents/registry/subagent-registry.test-helpers.js";
 import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
 import { createStubTool } from "../../test-helpers/agent-tool-stubs.js";
+import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
 import { registerHeadlessToolSearchCatalog } from "../../tool-search-catalog.js";
 import {
   buildRunGrantedToolDirectory,
@@ -26,6 +30,7 @@ import {
   RUN_GRANTED_TOOLS_HEADING,
 } from "../../tool-search-directory.js";
 import type { ToolSearchCatalogRef } from "../../tool-search-types.js";
+import { resolveTranscriptPolicy } from "../../transcript-policy.js";
 import type { ToolResultPromptProjectionState } from "../session-prompt-state.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
@@ -513,6 +518,95 @@ describe("prepareEmbeddedAttemptPromptContext", () => {
     expect(secondContent).not.toContain("## Temporal Context");
     expect(secondContent).not.toContain("## Active Subagents");
     expect(secondContent).not.toContain("Active exec sessions at turn start (snapshot):");
+  });
+
+  it("renews only an identical full turn-instructions block still present in request history", async () => {
+    const { input } = createInput();
+    const sessionCtx = { ChatType: "direct", Provider: "webchat" } as const;
+    const firstText = buildSourceConversationContext({
+      sessionCtx,
+      sourceReplyDeliveryMode: "automatic",
+    });
+    const otherText = buildSourceConversationContext({
+      sessionCtx,
+      sourceReplyDeliveryMode: "message_tool_only",
+    });
+    const prepare = async (text: string, history: AgentMessage[]) =>
+      (
+        await prepareContext({
+          ...input,
+          sessionVersion: 4,
+          messages: history,
+          systemPromptRuntimeContextFragments: [buildCurrentTurnInstructions(text, true)],
+        })
+      ).runtimeContextMessageForCurrentTurn!;
+    const first = await prepare(firstText, messages);
+    const second = await prepare(firstText, [...messages, first]);
+    const changed = await prepare(otherText, [first, second]);
+    const policy = { sessionVersion: 4 };
+    const render = (history: AgentMessage[], supportsTurnInstructionReferences = true) => {
+      const result = normalizeMessagesForLlmBoundary(history, {
+        ...policy,
+        supportsTurnInstructionReferences,
+      }).at(-1);
+      return result?.role === "custom" ? result.content : undefined;
+    };
+    expect(render([first, second])).toContain("For this turn only");
+    // Responses may later send a checkpoint and only its suffix; the current block must stand alone.
+    expect(render([first, second], false)).toContain(firstText);
+    expect(
+      supportsNativeOpenAIResponsesEndpoint({
+        provider: "openai",
+        api: "openai-completions",
+        baseUrl: "https://api.openai.com/v1",
+      }),
+    ).toBe(false);
+    for (const route of [
+      {
+        provider: "openai",
+        modelApi: "openai-responses",
+        modelId: "gpt-5.4",
+        baseUrl: "https://api.openai.com/v1",
+      },
+      {
+        provider: "anthropic",
+        modelApi: "anthropic-messages",
+        modelId: "claude-sonnet-5-5",
+        baseUrl: "https://api.anthropic.com",
+        directApiKey: true,
+      },
+    ]) {
+      const routePolicy = resolveTranscriptPolicy({
+        ...route,
+        model: makeProviderModelFixture({
+          provider: route.provider,
+          api: route.modelApi,
+          id: route.modelId,
+          baseUrl: route.baseUrl,
+        }),
+      });
+      expect(routePolicy.supportsTurnInstructionReferences).toBe(false);
+      const result = normalizeMessagesForLlmBoundary([first, second], {
+        sessionVersion: 4,
+        supportsTurnInstructionReferences: routePolicy.supportsTurnInstructionReferences,
+      }).at(-1);
+      expect(result?.role === "custom" ? result.content : undefined).toContain(firstText);
+    }
+    expect(render([first, second])).not.toContain(firstText);
+    expect(render([first, second, changed])).toContain(otherText);
+    // Both carriers and ordinary input may be serialized as role=user on local routes.
+    const quoted: AgentMessage = { role: "user", content: first.content, timestamp: 1 };
+    expect(render([first, quoted, second])).toContain(firstText);
+    expect(render([first, changed, second])).toContain(firstText);
+    // Compaction or a fork kept this turn but removed its predecessor. Reproject the same
+    // persisted carrier: full instructions, not an orphaned reference to missing history.
+    // Stripped-history guard: a carrier without its predecessor renders full instructions.
+    expect(render([second])).toContain(firstText);
+    expect(render([{ ...first, excludeFromContext: true }, second])).toContain(firstText);
+    expect(second.content).toContain(firstText);
+    expect(render([{ role: "user", content: first.content, timestamp: 1 }, second])).toContain(
+      firstText,
+    );
   });
 
   it("adds no second snapshot copy when an attempt is retried within one turn", async () => {
