@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { replaceFileAtomic } from "@openclaw/fs-safe/atomic";
 import { jsonSchemaValuesEqual } from "@openclaw/normalization-core/json-schema";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { root } from "../infra/fs-safe.js";
 import { formatCwdRelativePathOrAbsolute as formatOutputPath } from "../infra/safe-cwd.js";
@@ -12,7 +13,7 @@ import {
   PLUGIN_MANIFEST_FILENAME,
   resolvePackageExtensionEntries,
 } from "../plugins/manifest.js";
-import { unwrapDefaultModuleExport } from "../plugins/module-export.js";
+import { resolvePluginModuleExport, unwrapDefaultModuleExport } from "../plugins/module-export.js";
 import { controlUiSource } from "../plugins/package-manifest.js";
 import { createPluginCache, withPluginCache } from "../plugins/plugin-cache.js";
 import { getCachedPluginModuleLoader } from "../plugins/plugin-module-loader-cache.js";
@@ -28,6 +29,7 @@ import {
   buildToolPluginManifest,
   buildToolPluginPackageManifest,
   createConfigSchema,
+  validateAuthoredPluginProject,
   validateToolPluginProject,
 } from "./plugins-authoring-metadata.js";
 import { buildPluginControlUi, writePluginBuildManifest } from "./plugins-control-ui-build.js";
@@ -98,8 +100,7 @@ function readPackageManifest(rootDir: string): JsonObject {
   return readJsonFile(packagePath);
 }
 
-export async function loadToolPlugin(params: { rootDir: string; entryPath: string }) {
-  // Tool and feature helpers publish the same static authoring metadata.
+function loadPluginEntryModule(params: { rootDir: string; entryPath: string }): unknown {
   if (!fs.existsSync(params.entryPath)) {
     throwExpectedCliError(
       `plugin entry not found: ${normalizeRelativePath(params.rootDir, params.entryPath)}`,
@@ -111,14 +112,17 @@ export async function loadToolPlugin(params: { rootDir: string; entryPath: strin
     loaderFilename: params.entryPath,
     aliasMap: buildPluginLoaderAliasMap(params.entryPath, process.argv[1], import.meta.url),
   });
-  const loaded = loader(toSafeImportPath(params.entryPath));
-  const mod =
-    loaded && typeof loaded === "object"
-      ? (loaded as { default?: unknown; createEntry?: unknown; entry?: unknown })
-      : undefined;
-  const candidate = unwrapDefaultModuleExport(
-    mod?.default ?? mod?.createEntry ?? mod?.entry ?? loaded,
-  );
+  return loader(toSafeImportPath(params.entryPath));
+}
+
+function resolveToolPluginCandidate(loaded: unknown): unknown {
+  const mod = isRecord(loaded) ? loaded : undefined;
+  return unwrapDefaultModuleExport(mod?.default ?? mod?.createEntry ?? mod?.entry ?? loaded);
+}
+
+export async function loadToolPlugin(params: { rootDir: string; entryPath: string }) {
+  // Tool and feature helpers publish the same static authoring metadata.
+  const candidate = resolveToolPluginCandidate(loadPluginEntryModule(params));
   const entry = await (typeof candidate === "function"
     ? (candidate as () => unknown)()
     : candidate);
@@ -222,13 +226,29 @@ export async function collectPluginsValidationResult(
     return { valid: false, errors: [manifestResult.error] };
   }
   const manifest = readJsonFile(path.join(rootDir, PLUGIN_MANIFEST_FILENAME), true);
-  const { metadata } = await loadToolPlugin({ rootDir, entryPath });
-  const errors = validateToolPluginProject({
-    metadata,
-    manifest,
-    packageManifest,
-    entry: entryRelative,
-  });
+  const loaded = loadPluginEntryModule({ rootDir, entryPath });
+  const metadata = getToolPluginMetadata(resolveToolPluginCandidate(loaded));
+  let pluginId: string;
+  let errors: string[];
+  if (metadata) {
+    pluginId = metadata.id;
+    errors = validateToolPluginProject({
+      metadata,
+      manifest,
+      packageManifest,
+      entry: entryRelative,
+    });
+  } else {
+    const resolved = resolvePluginModuleExport(loaded);
+    pluginId = manifestResult.manifest.id;
+    errors = validateAuthoredPluginProject({
+      manifestId: manifestResult.manifest.id,
+      entryId: resolved.definition?.id,
+      hasRegister: typeof resolved.register === "function",
+      packageManifest,
+      entry: entryRelative,
+    });
+  }
   const browserSource = controlUiSource(packageManifest);
   if (browserSource) {
     const declaration = await buildPluginControlUi({ rootDir, source: browserSource, check: true });
@@ -240,10 +260,10 @@ export async function collectPluginsValidationResult(
     }
   }
   if (errors.length > 0) {
-    return { valid: false, pluginId: metadata.id, errors };
+    return { valid: false, pluginId, errors };
   }
 
-  return { valid: true, pluginId: metadata.id, errors: [] };
+  return { valid: true, pluginId, errors: [] };
 }
 
 export async function runPluginsValidateCommand(opts: PluginsValidateOptions): Promise<void> {

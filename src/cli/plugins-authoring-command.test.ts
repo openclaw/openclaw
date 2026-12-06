@@ -8,11 +8,13 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { publicPluginSdkSubpaths } from "../../scripts/lib/plugin-sdk-entries.mjs";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { defineToolPlugin, getToolPluginMetadata } from "../plugin-sdk/tool-plugin.js";
+import { inlineChannelPluginEntryFactorySource } from "../plugins/loader.test-fixtures.js";
 import { defaultRuntime } from "../runtime.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { VERSION } from "../version.js";
 import { writeFixtureJsonSync } from "./cli-fixtures.test-support.js";
 import {
+  collectPluginsValidationResult,
   loadToolPlugin,
   runPluginsBuildCommand,
   runPluginsInitCommand,
@@ -23,6 +25,7 @@ import {
   buildToolPluginPackageManifest,
   validateToolPluginProject,
 } from "./plugins-authoring-metadata.js";
+import { runPluginsPackCommand } from "./plugins-feature-artifact.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => vi.restoreAllMocks());
@@ -806,5 +809,181 @@ describe("plugin authoring commands", () => {
     expect(workflow).toContain(
       "openclaw/clawhub/.github/workflows/package-publish.yml@9d49df109d4ad3dc8a6ecf05d26b39f46d294721",
     );
+  });
+
+  it.each([
+    {
+      label: "defineChannelPluginEntry",
+      id: "authored-channel",
+      manifestExtra: { channels: ["authored-channel"] },
+      source: (counterKey: string) => `${inlineChannelPluginEntryFactorySource()}
+const entry = defineChannelPluginEntry({
+  id: "authored-channel",
+  name: "Authored Channel",
+  description: "Channel plugin with authored manifest.",
+  plugin: { id: "authored-channel" },
+});
+const originalRegister = entry.register;
+entry.register = (api) => {
+  globalThis[${JSON.stringify(counterKey)}] = (globalThis[${JSON.stringify(counterKey)}] ?? 0) + 1;
+  return originalRegister(api);
+};
+export default entry;
+`,
+    },
+    {
+      label: "runtime register(api) function with WeakSet guard",
+      id: "weakset-memory",
+      manifestExtra: { kind: "memory" },
+      source: (counterKey: string) => `const seen = new WeakSet();
+export default function register(api) {
+  globalThis[${JSON.stringify(counterKey)}] = (globalThis[${JSON.stringify(counterKey)}] ?? 0) + 1;
+  seen.add(api);
+}
+`,
+    },
+    {
+      label: "definePluginEntry with hooks and tool factory",
+      id: "hooks-and-tools",
+      manifestExtra: {},
+      source: (
+        counterKey: string,
+      ) => `import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
+
+export default definePluginEntry({
+  id: "hooks-and-tools",
+  name: "Hooks And Tools",
+  description: "Plugin with hooks and tool factory.",
+  register(api) {
+    globalThis[${JSON.stringify(counterKey)}] = (globalThis[${JSON.stringify(counterKey)}] ?? 0) + 1;
+    api.on("before_agent_start", () => {});
+    api.registerTool(() => null);
+  },
+});
+`,
+    },
+  ])(
+    "validates and packs authored-manifest $label without invoking register",
+    async ({ id, manifestExtra, source }) => {
+      const rootDir = tempDirs.make(`openclaw-authored-${id}-`);
+      const counterKey = `__openclawTestRegisterCalls_${id.replaceAll("-", "_")}`;
+      Reflect.set(globalThis, counterKey, 0);
+      try {
+        fs.mkdirSync(path.join(rootDir, "src"), { recursive: true });
+        writeJsonFile(path.join(rootDir, "package.json"), {
+          name: `openclaw-plugin-${id}`,
+          version: "1.0.0",
+          type: "module",
+          openclaw: { extensions: ["./src/index.ts"] },
+        });
+        writeJsonFile(path.join(rootDir, "openclaw.plugin.json"), {
+          id,
+          name: id,
+          version: "1.0.0",
+          configSchema: { type: "object", additionalProperties: false, properties: {} },
+          ...manifestExtra,
+        });
+        fs.writeFileSync(path.join(rootDir, "src/index.ts"), source(counterKey));
+        fs.mkdirSync(path.join(rootDir, "node_modules"));
+        fs.symlinkSync(
+          path.resolve("node_modules/esbuild"),
+          path.join(rootDir, "node_modules/esbuild"),
+          "dir",
+        );
+
+        expect(await collectPluginsValidationResult({ root: rootDir })).toEqual({
+          valid: true,
+          pluginId: id,
+          errors: [],
+        });
+        expect(Reflect.get(globalThis, counterKey)).toBe(0);
+
+        const outPath = path.join(tempDirs.make(`openclaw-authored-out-${id}-`), `${id}.tgz`);
+        const writeJson = silenceRuntime("writeJson");
+        await runPluginsPackCommand({ root: rootDir, out: outPath, json: true });
+        expect(fs.existsSync(outPath)).toBe(true);
+        expect(writeJson).toHaveBeenCalledWith(
+          expect.objectContaining({ pluginId: id, path: outPath }),
+        );
+        expect(Reflect.get(globalThis, counterKey)).toBe(0);
+      } finally {
+        Reflect.deleteProperty(globalThis, counterKey);
+      }
+    },
+  );
+
+  it("keeps defineToolPlugin stale-manifest validation and rejects invalid authored exports", async () => {
+    const { root: toolRoot } = sourceProject("stale-tool-control");
+    writeJsonFile(path.join(toolRoot, "openclaw.plugin.json"), {
+      id: "stale-tool-control",
+      configSchema: { type: "object", additionalProperties: false, properties: {} },
+      contracts: { tools: [] },
+    });
+    const staleResult = await collectPluginsValidationResult({ root: toolRoot });
+    expect(staleResult.valid).toBe(false);
+    expect(staleResult.errors).toContain(
+      "openclaw.plugin.json generated metadata is stale. Run openclaw plugins build.",
+    );
+
+    const invalidRoot = tempDirs.make("openclaw-authored-invalid-");
+    fs.mkdirSync(path.join(invalidRoot, "src"), { recursive: true });
+    writeJsonFile(path.join(invalidRoot, "package.json"), {
+      name: "openclaw-plugin-invalid",
+      version: "1.0.0",
+      type: "module",
+      openclaw: { extensions: ["./src/index.ts"] },
+    });
+    writeJsonFile(path.join(invalidRoot, "openclaw.plugin.json"), {
+      id: "invalid-export",
+      configSchema: { type: "object", additionalProperties: false, properties: {} },
+    });
+    fs.writeFileSync(
+      path.join(invalidRoot, "src/index.ts"),
+      'export default { hello: "world" };\n',
+    );
+    expect(await collectPluginsValidationResult({ root: invalidRoot })).toEqual({
+      valid: false,
+      pluginId: "invalid-export",
+      errors: [
+        "plugin entry must export a register function or plugin definition with register: ./src/index.ts",
+      ],
+    });
+
+    const mismatchRoot = tempDirs.make("openclaw-authored-mismatch-");
+    fs.mkdirSync(path.join(mismatchRoot, "src"), { recursive: true });
+    writeJsonFile(path.join(mismatchRoot, "package.json"), {
+      name: "openclaw-plugin-mismatch",
+      version: "1.0.0",
+      type: "module",
+      openclaw: { extensions: ["./src/index.ts"] },
+    });
+    writeJsonFile(path.join(mismatchRoot, "openclaw.plugin.json"), {
+      id: "manifest-id",
+      configSchema: { type: "object", additionalProperties: false, properties: {} },
+    });
+    fs.writeFileSync(
+      path.join(mismatchRoot, "src/index.ts"),
+      'import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";\nexport default definePluginEntry({ id: "wrong-id", name: "Wrong", description: "Mismatch", register() {} });\n',
+    );
+    expect(await collectPluginsValidationResult({ root: mismatchRoot })).toEqual({
+      valid: false,
+      pluginId: "manifest-id",
+      errors: ["openclaw.plugin.json id (manifest-id) must match entry id (wrong-id)"],
+    });
+
+    const missingEntryRoot = tempDirs.make("openclaw-authored-missing-entry-");
+    writeJsonFile(path.join(missingEntryRoot, "package.json"), {
+      name: "openclaw-plugin-missing-entry",
+      version: "1.0.0",
+      type: "module",
+      openclaw: { extensions: ["./src/missing.ts"] },
+    });
+    writeJsonFile(path.join(missingEntryRoot, "openclaw.plugin.json"), {
+      id: "missing-entry",
+      configSchema: { type: "object", additionalProperties: false, properties: {} },
+    });
+    await expect(collectPluginsValidationResult({ root: missingEntryRoot })).rejects.toMatchObject({
+      humanOutput: "plugin entry not found: ./src/missing.ts",
+    });
   });
 });
