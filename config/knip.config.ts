@@ -1669,6 +1669,7 @@ const config = {
     ]),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/copilot-proxy`]: bundledPluginWorkspace(),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/crabbox`]: bundledPluginWorkspace([
+      "scripts/capture-runtime-transfer-setup.mjs!",
       // crabbox-apps/SKILL.md has agents run this bundled script by path.
       "skills/crabbox-apps/scripts/direct-portal.mjs!",
     ]),
