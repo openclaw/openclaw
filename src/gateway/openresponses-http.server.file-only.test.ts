@@ -94,7 +94,7 @@ function createInputFile(filename: string) {
 }
 
 describe("OpenResponses file-only input that renders to images", () => {
-  it("keeps extraction truncation visible outside uploaded file content", async () => {
+  it("keeps extraction truncation visible before uploaded file content", async () => {
     extractFileContentFromSourceMock.mockResolvedValueOnce({
       filename: "partial.pdf",
       text: "visible prefix",
@@ -107,9 +107,29 @@ describe("OpenResponses file-only input that renders to images", () => {
     });
     const opts = await postInput([message([createInputFile("partial.pdf")])]);
     expect(opts.extraSystemPrompt).toContain("[Partial document: 3 of 21 pages processed.]");
-    expect(opts.extraSystemPrompt).toMatch(
-      /\[Partial document[^]*<<<EXTERNAL_UNTRUSTED_CONTENT[^]*visible prefix/,
+    expect(opts.extraSystemPrompt).toContain(
+      "[Partial document: 3 of 21 pages processed.]\nvisible prefix",
     );
+  });
+
+  it("frames text downloaded from a URL source but not uploaded bytes", async () => {
+    extractFileContentFromSourceMock
+      .mockResolvedValueOnce({ filename: "page.txt", text: "downloaded text", images: [] })
+      .mockResolvedValueOnce({ filename: "note.txt", text: "uploaded text", images: [] });
+    const opts = await postInput([
+      message([
+        {
+          type: "input_file",
+          source: { type: "url", url: "https://docs.example.com/page.txt" },
+        },
+        createInputFile("note.txt"),
+      ]),
+    ]);
+    const prompt = opts.extraSystemPrompt ?? "";
+    expect(prompt).toMatch(
+      /<<<EXTERNAL_UNTRUSTED_CONTENT id="[a-f0-9]{16}">>>\nSource: Web Fetch\n---\ndownloaded text\n/,
+    );
+    expect(prompt).toContain('<file name="note.txt">\nuploaded text\n</file>');
   });
 
   it("accepts a file-only turn whose file renders to images and forwards them", async () => {

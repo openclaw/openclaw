@@ -3,6 +3,7 @@
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { ModelCatalogEntry, SessionsListResult } from "../../api/types.ts";
 import { createSessionsListResult } from "../../test-helpers/chat-model.ts";
+import { createActiveSessionPlacement } from "../../test-helpers/session-placement.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { makeChatHost, requestCalls } from "./chat-host.test-support.ts";
 import { switchChatModel } from "./chat-session.ts";
@@ -35,7 +36,10 @@ type ModelControlsProps = Parameters<typeof ChatModelControls>[0];
 async function renderControls(
   result: SessionsListResult,
   models: ModelCatalogEntry[],
-  options: Pick<ModelControlsProps, "onModelSelect" | "onModelSetup" | "modelSelectionLocked"> = {},
+  options: Pick<
+    ModelControlsProps,
+    "onModelSelect" | "onModelSetup" | "modelSelectionLocked" | "modelAuthStatusResult"
+  > = {},
   container = document.createElement("div"),
 ) {
   await renderChatModelControls(
@@ -201,7 +205,10 @@ describe("chat model runtime choices", () => {
       result.sessions[0]!.agentRuntime = { id: "codex", source: "session-key" };
       customModel.runtimeChoices = undefined;
       await draw();
-      expect(triggerLabel(container)).toBe("GPT-5.6 Sol");
+      // Beside the OpenAI mark the trigger drops "GPT"; the picker row keeps the full name.
+      expect(triggerLabel(container)).toBe("5.6 Sol");
+      expect(container.querySelector(".chat-controls__trigger-provider-icon")).not.toBeNull();
+      expect(optionName(row(solSelector))).toBe("GPT-5.6 Sol");
       const patchesBeforeReset = patches().length;
       await select(row(solSelector));
       expect(patches()).toHaveLength(patchesBeforeReset);
@@ -360,4 +367,28 @@ it("carries provider presentation from the admitted catalog into trigger and pic
   );
   expect(container.querySelector('[data-chat-model-option="workstation/local"]')).not.toBeNull();
   expect(onModelSelect).not.toHaveBeenCalled();
+});
+
+it("retains model controls when inference credentials belong to the worker", async () => {
+  const result = sessionsFor(model);
+  result.sessions[0]!.modelOverrideSource = null;
+  result.sessions[0]!.placement = createActiveSessionPlacement({
+    environmentId: "worker:test",
+    workspaceBaseManifestRef: "workspace-base",
+    remoteWorkspaceDir: "/worker/workspace",
+    inference: "worker",
+  });
+  const container = await renderControls(
+    result,
+    [{ ...model, available: false, runtimeChoices: [] }],
+    {
+      modelAuthStatusResult: { ts: 1, providers: [] },
+    },
+  );
+  const trigger = container.querySelector("[data-chat-model-select]");
+  expect(triggerLabel(container)).toBe("5.6 Sol");
+  expect(trigger?.querySelector(".chat-controls__trigger-provider-icon")).not.toBeNull();
+  expect(trigger?.getAttribute("aria-label")).toContain("GPT-5.6 Sol");
+  expect(container.querySelector(solSelector)).not.toBeNull();
+  expect(container.querySelector(".chat-controls__effort-picker")).not.toBeNull();
 });

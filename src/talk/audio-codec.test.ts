@@ -45,6 +45,57 @@ function processInFrames(input: Buffer, inputRate: number, outputRate: number) {
   return chunks;
 }
 
+it.each([
+  [239, 439],
+  [240, 441],
+  [241, 442],
+])("resamples %i samples at 24 kHz to %i at 44.1 kHz", (inputSamples, outputSamples) => {
+  const input = Buffer.alloc(inputSamples * 2, 0x2a);
+  const expected = Buffer.alloc(outputSamples * 2, 0x2a);
+  expect(resamplePcm(input, 24_000, 44_100)).toEqual(expected);
+  expect(Buffer.concat(processInFrames(input, 24_000, 44_100))).toEqual(expected);
+});
+
+it("preserves the sample count around exact PCM durations across chunk boundaries", () => {
+  const seed = 0x205237;
+  let state = seed;
+  const nextChunkSamples = () => {
+    state = (Math.imul(state, 1_664_525) + 1_013_904_223) >>> 0;
+    return 160 + Math.floor((state / 2 ** 32) * 320);
+  };
+
+  for (const [inputRate, outputRate] of [
+    [48_000, 44_100],
+    [44_100, 48_000],
+  ] as const) {
+    for (const durationMs of [10, 20, 40]) {
+      for (const delta of [-1, 0, 1]) {
+        const inputSamples = (durationMs * inputRate) / 1_000 + delta;
+        const input = Buffer.alloc(inputSamples * 2);
+        const stream = createStreamingPcmResampler(inputRate, outputRate);
+        let streamedBytes = 0;
+        for (let start = 0; start < input.length;) {
+          const end = start + nextChunkSamples() * 2;
+          streamedBytes += stream.process(input.subarray(start, end)).length;
+          start = end;
+        }
+        streamedBytes += stream.flush().length;
+
+        // Use exact integer arithmetic as the oracle for the declared PCM duration.
+        const expectedSamples = Number(
+          (BigInt(inputSamples) * BigInt(outputRate)) / BigInt(inputRate),
+        );
+        expect
+          .soft(
+            [resamplePcm(input, inputRate, outputRate).length / 2, streamedBytes / 2],
+            `whole and streamed: seed 0x${seed.toString(16)}, ${inputSamples} samples at ${inputRate} → ${outputRate} Hz`,
+          )
+          .toEqual([expectedSamples, expectedSamples]);
+      }
+    }
+  }
+});
+
 describe("createStreamingPcmResampler", () => {
   it("matches whole-buffer resampling across 20 ms chunk boundaries", () => {
     const input = createSine(48_000, 1_000);

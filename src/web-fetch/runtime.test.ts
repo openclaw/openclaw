@@ -1,5 +1,4 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.js";
 import type { PluginWebFetchProviderEntry } from "../plugins/types.js";
 import type { RuntimeWebFetchMetadata } from "../secrets/runtime-web-tools.types.js";
@@ -12,21 +11,13 @@ import {
 
 const firecrawlCredential = { getConfiguredCredentialValue: () => "firecrawl-key" };
 
-const { registryVersion, pluginProviders, runtimeProviders } = vi.hoisted(() => ({
-  registryVersion: vi.fn(() => 1),
+const { pluginProviders } = vi.hoisted(() => ({
   pluginProviders: vi.fn<() => PluginWebFetchProviderEntry[]>(() => []),
-  runtimeProviders: vi.fn<() => PluginWebFetchProviderEntry[]>(() => []),
 }));
-
-vi.mock("../plugins/runtime.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../plugins/runtime.js")>();
-  return { ...actual, getActivePluginRegistryVersion: registryVersion };
-});
 
 vi.mock("../plugins/web-fetch-providers.runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../plugins/web-fetch-providers.runtime.js")>()),
   resolvePluginWebFetchProviders: pluginProviders,
-  resolveRuntimeWebFetchProviders: runtimeProviders,
 }));
 
 function createProvider(
@@ -51,7 +42,6 @@ function selectedProviderConfig(provider: string) {
 function runtimeOptions(config: OpenClawConfig = {}, selectedProvider = "firecrawl") {
   return {
     config,
-    preferRuntimeProviders: true,
     runtimeWebFetch: {
       providerSource: "auto-detect",
       selectedProvider,
@@ -80,9 +70,7 @@ describe("web fetch runtime", () => {
   });
 
   beforeEach(() => {
-    registryVersion.mockReset().mockReturnValue(1);
     pluginProviders.mockReset().mockReturnValue([]);
-    runtimeProviders.mockReset().mockReturnValue([]);
   });
 
   afterEach(clearSecretsRuntimeSnapshot);
@@ -116,7 +104,6 @@ describe("web fetch runtime", () => {
     });
     const provider = createProvider();
     pluginProviders.mockReturnValue([unrelated, provider]);
-    runtimeProviders.mockReturnValue([unrelated, provider]);
 
     expectProvider({ ...runtimeOptions(config), sandboxed: false }, expected);
   });
@@ -147,62 +134,6 @@ describe("web fetch runtime", () => {
     expectProvider({ config });
   });
 
-  it.each(["detached", "published"])(
-    "invalidates provider discovery when the same %s config object changes",
-    (mode) => {
-      const createTool = vi.fn(createProvider().createTool);
-      const firecrawl = createProvider("firecrawl", { ...firecrawlCredential, createTool });
-      const external = createProvider("thirdparty");
-      pluginProviders.mockReturnValueOnce([firecrawl]).mockReturnValueOnce([external]);
-      const config = selectedProviderConfig("firecrawl");
-      const check = (id: string, discoveryCalls: number) => {
-        expectProvider({ config }, id);
-        expectProvider({ config }, id);
-        expect(pluginProviders).toHaveBeenCalledTimes(discoveryCalls);
-      };
-      const publish = () => {
-        if (mode === "published") {
-          setRuntimeConfigSnapshot(config);
-        }
-      };
-
-      publish();
-      check("firecrawl", 1);
-      expect(createTool).toHaveBeenCalledTimes(2);
-
-      config.tools.web.fetch.provider = "thirdparty";
-      publish();
-      check("thirdparty", 2);
-    },
-  );
-
-  it("evicts superseded provider discovery cache entries", () => {
-    const firstFirecrawl = createProvider("firecrawl", firecrawlCredential);
-    const external = createProvider("thirdparty");
-    const secondFirecrawl = createProvider("firecrawl", firecrawlCredential);
-    pluginProviders
-      .mockReturnValueOnce([firstFirecrawl])
-      .mockReturnValueOnce([external])
-      .mockReturnValueOnce([secondFirecrawl]);
-    registryVersion.mockReturnValueOnce(10).mockReturnValueOnce(11).mockReturnValueOnce(10);
-    const config = {};
-
-    expect(resolveWebFetchDefinition({ config })?.provider).toBe(firstFirecrawl);
-    expectProvider({ config }, "thirdparty");
-    expect(resolveWebFetchDefinition({ config })?.provider).toBe(secondFirecrawl);
-  });
-
-  it("reuses runtime provider discovery across runtime-selected providers", () => {
-    runtimeProviders.mockReturnValue([
-      createProvider("firecrawl", firecrawlCredential),
-      createProvider("thirdparty"),
-    ]);
-    const config = {};
-    expectProvider(runtimeOptions(config));
-    expectProvider(runtimeOptions(config, "thirdparty"), "thirdparty");
-    expect(runtimeProviders).toHaveBeenCalledTimes(1);
-  });
-
   it("auto-detects fallback credentials when the primary fetch key is blank", () => {
     useFirecrawl({
       getConfiguredCredentialValue: () => "",
@@ -219,15 +150,13 @@ describe("web fetch runtime", () => {
     expectProvider({ config: selectedProviderConfig("does-not-exist") });
   });
 
-  it("keeps sandboxed web fetch on trusted providers even when runtime providers are preferred", () => {
+  it("keeps sandboxed web fetch on trusted providers", () => {
     useFirecrawl({ getConfiguredCredentialValue: () => "bundled-key" });
-    runtimeProviders.mockReturnValue([createProvider("thirdparty")]);
 
-    expectProvider({ config: {}, sandboxed: true, preferRuntimeProviders: true });
+    expectProvider({ config: {}, sandboxed: true });
     expect(pluginProviders).toHaveBeenCalledWith({
       config: {},
       sandboxed: true,
     });
-    expect(runtimeProviders).not.toHaveBeenCalled();
   });
 });

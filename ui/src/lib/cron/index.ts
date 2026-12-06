@@ -1,12 +1,20 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import type { CronAddResult } from "../../../../packages/gateway-protocol/src/schema/cron.types.js";
+import { buildCronScriptSwitchPayload } from "../../../../src/cron/script-payload.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { CronJob, CronRunResult } from "../../api/types.ts";
 import { t } from "../../i18n/index.ts";
 import { formatUiError } from "../format-error.ts";
 import { toNumber } from "../format.ts";
 import { parseFailureAlertCooldownMs } from "./decimal.ts";
+import { DEFAULT_CRON_FORM } from "./editor-state.ts";
+import {
+  loadCronStatus,
+  retireCronSelectedJobRead,
+  retireCronStatusFeedback,
+  retireCronStatusRequest,
+} from "./editor-status.ts";
 import { hasUnchangedCronSchedule, buildCronSchedule } from "./form-schedule.ts";
 import {
   hasCronFormErrors,
@@ -15,21 +23,15 @@ import {
   normalizeCronFormState,
   validateCronForm,
 } from "./form.ts";
+import { patchCronJobDefinition } from "./job-definition.ts";
 import { loadCronJobsPage } from "./jobs-full.ts";
 import { retireCronJobsRequest } from "./jobs.ts";
 import { buildCronPayload } from "./payload.ts";
 import { cronRunNotStartedMessage, isCronRunNotStartedNotice } from "./run-feedback.ts";
 import { clearCronRunsPage, loadCronRuns, retireCronRunsRequest } from "./runs.ts";
-import {
-  DEFAULT_CRON_FORM,
-  loadCronStatus,
-  retireCronSelectedJobRead,
-  retireCronStatusFeedback,
-  retireCronStatusRequest,
-} from "./state.ts";
 import type { CronFormState, CronState } from "./types.ts";
-
-export { createInitialCronState, loadCronStatus } from "./state.ts";
+export { createInitialCronState } from "./editor-state.ts";
+export { loadCronStatus } from "./editor-status.ts";
 export { loadCronScopeStats } from "./scope.ts";
 export { loadCronJobsPage } from "./jobs-full.ts";
 
@@ -80,13 +82,6 @@ async function withCronBusy(
     }
   }
   return undefined;
-}
-
-function requireCronConfigRevision(revision: string | null | undefined): string {
-  if (revision) {
-    return revision;
-  }
-  throw new Error(t("cron.missingConfigRevision"));
 }
 
 function clearCronEditState(state: CronState) {
@@ -150,6 +145,26 @@ function buildFailureAlert(
 
 type CronSaveResult = { saved: false } | { saved: true; jobId: string };
 
+/** Accept only the displayed definition, signed in as the named recipient. */
+export async function acceptCronHandoff(state: CronState, job: CronJob, receiver: string) {
+  if (
+    !job.pendingOwnerProfileId ||
+    (job.pendingOwnerProfileId !== receiver && job.ownerProfileId !== receiver)
+  ) {
+    return;
+  }
+  await withCronBusy(state, job, async (client, _feedback, isCurrent) => {
+    const saved = await patchCronJobDefinition(client, job, { ownerProfileId: receiver });
+    if (!isCurrent()) {
+      return;
+    }
+    if (state.cronEditingJob?.id === saved.id) {
+      startCronEdit(state, saved);
+    }
+    await reloadCronJobsSnapshot(state);
+  });
+}
+
 export async function addCronJob(state: CronState): Promise<CronSaveResult> {
   let result: CronSaveResult = { saved: false };
   await withCronBusy(state, undefined, async (client, reportFeedback, isCurrent) => {
@@ -157,7 +172,7 @@ export async function addCronJob(state: CronState): Promise<CronSaveResult> {
     if (form !== state.cronForm) {
       state.cronForm = form;
     }
-    const fieldErrors = validateCronForm(form);
+    const fieldErrors = validateCronForm(form, state.cronEditingJob);
     state.cronFieldErrors = fieldErrors;
     if (hasCronFormErrors(fieldErrors)) {
       return;
@@ -229,7 +244,12 @@ export async function addCronJob(state: CronState): Promise<CronSaveResult> {
                       (previousDelivery?.directPolicy ? null : undefined)
                     : undefined,
                 accountId: deliveryAccountId,
-                bestEffort: form.deliveryBestEffort,
+                bestEffort:
+                  !editingJob ||
+                  form.deliveryBestEffort ||
+                  editingJob.delivery?.bestEffort !== undefined
+                    ? form.deliveryBestEffort
+                    : undefined,
               }),
           threadId:
             (!ownerTarget ? form.deliveryThreadId : undefined) ??
@@ -256,11 +276,13 @@ export async function addCronJob(state: CronState): Promise<CronSaveResult> {
     const sessionKeyRaw = form.sessionKey.trim();
     const sessionKey = sessionKeyRaw || (editingJob?.sessionKey ? null : undefined);
     const job: Record<string, unknown> = {
-      name: form.name.trim(),
+      // Without a name, cron.add names a new automation from its prompt and an edit keeps the old one.
+      name: form.name.trim() || undefined,
       description: form.description.trim(),
       agentId: agentId === null ? null : agentId || undefined,
       sessionKey,
       enabled: form.enabled,
+      ...(state.cronCloningJob?.payload.kind === "script" ? { activationPending: true } : {}),
       ...(form.scheduleKind === "at" || form.scheduleKind === "on-exit"
         ? { deleteAfterRun: form.deleteAfterRun }
         : {}),
@@ -350,11 +372,7 @@ async function updateCronJobDefinition(
   const selectedJob = state.cronEditingJob;
   const ownsEditor = () => state.cronEditingJob === job && state.cronForm === form;
   try {
-    const updatedJob = await client.request<CronJob>("cron.update", {
-      id: job.id,
-      expectedConfigRevision: requireCronConfigRevision(job.configRevision),
-      patch,
-    });
+    const updatedJob = await patchCronJobDefinition(client, job, patch);
     if (!isCurrent()) {
       return false;
     }
@@ -388,11 +406,17 @@ async function updateCronJobDefinition(
       const latestJob = await client.request<CronJob>("cron.get", { id: job.id });
       if (isCurrent() && ownsEditor()) {
         startCronEdit(state, latestJob);
-        state.cronError = t("cron.changedOnGateway");
+        state.cronError = t(
+          operation === "save" ? "cron.saveConflictReloaded" : "cron.changedOnGateway",
+        );
       }
     } catch {
       if (isCurrent() && ownsEditor()) {
-        state.cronError = t("cron.changedOnGatewayLoadFailed");
+        state.cronError = t(
+          operation === "save"
+            ? "cron.saveConflictReloadFailed"
+            : "cron.changedOnGatewayLoadFailed",
+        );
       }
     }
     return false;
@@ -422,6 +446,16 @@ export async function toggleCronJob(
     }
   });
   return updated;
+}
+
+/** Replaces the agent turn with the script its history matched; schedule and delivery stay. */
+export async function switchCronJobToScript(state: CronState, job: CronJob, script: string) {
+  await withCronBusy(state, job, async (client, _reportFeedback, isCurrent) => {
+    const patch = { payload: buildCronScriptSwitchPayload(job.payload, script) };
+    if (await updateCronJobDefinition(state, client, job, patch, "save", isCurrent)) {
+      await Promise.all([reloadCronJobsSnapshot(state), loadCronRuns(state)]);
+    }
+  });
 }
 
 export async function runCronJob(state: CronState, jobId: string) {
@@ -498,7 +532,7 @@ function setCronEditState(state: CronState, job: CronJob, form: CronFormState) {
   state.cronCloningJob = null;
   state.cronRunsJobId = job.id;
   state.cronForm = form;
-  state.cronFieldErrors = validateCronForm(form);
+  state.cronFieldErrors = validateCronForm(form, state.cronEditingJob);
 }
 
 export function startCronEdit(state: CronState, job: CronJob) {
@@ -525,7 +559,9 @@ export function startCronClone(state: CronState, job: CronJob) {
   );
   const cloned = jobToForm(job, state.cronForm);
   cloned.name = buildCloneName(job.name, existingNames);
-  if (cloned.payloadLocked) {
+  if (cloned.payloadKind === "script") {
+    cloned.enabled = false;
+  } else if (cloned.payloadKind === "command") {
     cloned.payloadLocked = false;
     cloned.payloadKind = DEFAULT_CRON_FORM.payloadKind;
     cloned.payloadText = "";

@@ -3,7 +3,7 @@ import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
-import * as tar from "tar";
+import * as tar from "tar/raw";
 import { describe, expect, it, vi } from "vitest";
 import * as packageDistImports from "../../../scripts/lib/package-dist-imports.mjs";
 import { collectPackageDistInventory } from "../../infra/package-dist-inventory.js";
@@ -53,16 +53,24 @@ describe("node bootstrap distribution", () => {
     const contents = randomBytes(2 * 1024 * 1024);
     await fs.writeFile(path.join(packageRoot, "dist/runtime.wasm"), contents);
     let largestWrite = 0;
-    // oxlint-disable-next-line typescript/unbound-method -- The spy calls this with the original entry receiver.
-    const writeEntry = tar.ReadEntry.prototype.write;
-    using writes = vi.spyOn(tar.ReadEntry.prototype, "write").mockImplementation(function (
-      this: tar.ReadEntry,
-      chunk,
+    // oxlint-disable-next-line typescript/unbound-method -- The spy calls this with the original pack receiver.
+    const add = tar.Pack.prototype.add;
+    using writes = vi.spyOn(tar.Pack.prototype, "add").mockImplementation(function (
+      this: tar.Pack,
+      item,
     ) {
-      if (this.path === "package/dist/runtime.wasm") {
-        largestWrite = Math.max(largestWrite, chunk.byteLength);
+      if (item instanceof tar.WriteEntry && item.path === "package/dist/runtime.wasm") {
+        const body = item.body;
+        if (body && Symbol.asyncIterator in body) {
+          item.body = (async function* () {
+            for await (const chunk of body) {
+              largestWrite = Math.max(largestWrite, chunk.byteLength);
+              yield chunk;
+            }
+          })();
+        }
       }
-      return writeEntry.call(this, chunk);
+      return add.call(this, item);
     });
     const artifact = await provider.prepare();
     writes.mockRestore();

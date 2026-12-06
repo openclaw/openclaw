@@ -1,16 +1,20 @@
 import { Command } from "commander";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { resolveRemoteEmbeddingBearerClient } from "../../../packages/memory-host-sdk/src/host/embeddings-remote-client.js";
+import { resolveAgentDir } from "../../agents/agent-scope-config.js";
 import { resolveApiKeyForProviderCore } from "../../agents/model-auth.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import * as image from "../../image-generation/runtime.js";
 import * as media from "../../media-understanding/runtime.js";
 import * as memory from "../../plugin-sdk/memory-core-bundled-runtime.js";
+import { defaultRuntime } from "../../runtime.js";
 import { clearSecretsRuntimeSnapshotState } from "../../secrets/runtime-state.js";
 import { setupSecretsRuntimeSnapshotTestHooks } from "../../secrets/runtime.test-support.ts";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import * as video from "../../video-generation/runtime.js";
 import { registerCapabilityCli } from "../capability-cli.js";
+import { runWithLocalStateOwner } from "../local-state-owner.js";
 
 setupSecretsRuntimeSnapshotTestHooks();
 
@@ -33,6 +37,7 @@ function withEgressAuth<T>(result: T) {
 }
 
 beforeEach(() => {
+  vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
   const generated = { provider, model: "test-model", attempts: [], ignoredOverrides: [] };
   vi.spyOn(image, "generateImage").mockImplementation(withEgressAuth({ ...generated, images: [] }));
   vi.spyOn(video, "generateVideo").mockImplementation(withEgressAuth({ ...generated, videos: [] }));
@@ -57,14 +62,47 @@ vi.mock("../cli-utils.js", () => ({
   runCommandWithRuntime: vi.fn(async (_runtime: unknown, run: () => Promise<void>) => await run()),
 }));
 
-vi.mock("./output.js", () => ({
-  emitJsonOrText: vi.fn(),
-  formatEnvelopeForText: vi.fn(),
-  providerSummaryText: vi.fn(),
-}));
-
 const envKey = "OPENCLAW_TEST_CAPABILITY_ACCOUNT_KEY";
 const apiKey = "synthetic-capability-account-key"; // pragma: allowlist secret
+
+it("offline memory embeddings use the saved reference, not the ambient provider key", async () =>
+  withOpenClawTestState(
+    { env: { [envKey]: apiKey, OPENAI_API_KEY: "other-fixture-key" } },
+    async (state) => {
+      await state.writeAuthProfiles({
+        version: 1,
+        profiles: {
+          "openai:saved": {
+            type: "api_key",
+            provider: "openai",
+            keyRef: { source: "env", provider: "default", id: envKey },
+          },
+        },
+      });
+      await runWithLocalStateOwner({
+        method: "memory.cli",
+        params: {},
+        target: "memory stores",
+        runLocal: async () => {
+          const options = {
+            config: {},
+            agentDir: resolveAgentDir({}, "main"),
+            model: "text-embedding-3-small",
+          };
+          const client = () =>
+            resolveRemoteEmbeddingBearerClient({
+              provider: "openai",
+              capability: "embedding",
+              defaultBaseUrl: "https://api.openai.com/v1",
+              options,
+            });
+          expect((await client()).headers.Authorization).toBe(`Bearer ${apiKey}`);
+          delete process.env[envKey];
+          await expect(client()).rejects.toMatchObject({ code: "SECRET_SURFACE_UNAVAILABLE" });
+        },
+      });
+    },
+  ));
 
 async function runLocalCapability(argv: string[], agent = "ops"): Promise<void> {
   const capability = new Command();

@@ -11,6 +11,7 @@ import type { ProviderModelRouteCandidate } from "../plugin-sdk/provider-model-t
 import {
   resolveProviderModelCatalogId,
   resolveProviderModelPolicySurface,
+  resolveProviderModelRoutes,
 } from "../plugins/provider-model-routes.js";
 import {
   PREPARED_THINKING_POLICY,
@@ -19,7 +20,9 @@ import {
 import { mergeConfiguredThinkingLevelMap } from "./model-catalog-metadata.js";
 import type { ModelCatalogEntry } from "./model-catalog.types.js";
 import { splitTrailingAuthProfile } from "./model-ref-profile.js";
+import { effectiveModelServingContextWindow } from "./model-serving-context.js";
 import { openAIModelCatalogRoutePolicy } from "./openai-model-routes.js";
+import { createProviderModelCatalogRoutePolicy } from "./provider-model-route.js";
 
 export type ModelCatalogRouteProjection =
   | { kind: "unmanaged" }
@@ -124,7 +127,9 @@ function applyLogicalOverrides(
     return entry;
   }
   const thinkingLevelMap = mergeConfiguredThinkingLevelMap(entry, overrides);
-  return { ...entry, ...overrides, ...(thinkingLevelMap ? { thinkingLevelMap } : {}) };
+  const merged = { ...entry, ...overrides, ...(thinkingLevelMap ? { thinkingLevelMap } : {}) };
+  const servingWindow = effectiveModelServingContextWindow(merged);
+  return servingWindow === undefined ? merged : { ...merged, contextTokens: servingWindow };
 }
 
 /**
@@ -153,9 +158,14 @@ export function projectModelCatalogEntryForRoute(params: {
     return { entry, runtimeEntry: entry };
   }
 
+  const provider = normalizeProviderId(params.entry.provider);
+  const policy =
+    provider !== "openai" &&
+    resolveProviderModelRoutes({ provider, modelId: params.entry.id })?.kind === "routes"
+      ? createProviderModelCatalogRoutePolicy(provider)
+      : openAIModelCatalogRoutePolicy;
   const id =
-    openAIModelCatalogRoutePolicy.resolveIdentity(params.entry)?.id ??
-    splitTrailingAuthProfile(params.entry.id).model;
+    policy.resolveIdentity(params.entry)?.id ?? splitTrailingAuthProfile(params.entry.id).model;
   if (params.projection.kind === "unresolved") {
     const entry = applyLogicalOverrides(
       logicalIdentity(params.entry, id, params.entry.name),
@@ -165,7 +175,6 @@ export function projectModelCatalogEntryForRoute(params: {
   }
 
   const { route } = params.projection;
-  const policy = openAIModelCatalogRoutePolicy;
   const identity = policy.resolveIdentity(params.entry);
   const donor: (ModelCatalogEntry & ThinkingCatalogPolicyCarrier) | undefined =
     (identity
@@ -192,6 +201,7 @@ export function projectModelCatalogEntryForRoute(params: {
         ? { contextWindow: donor.contextWindow, contextWindowSource: donor.contextWindowSource }
         : {}),
       ...(donor?.contextTokens !== undefined ? { contextTokens: donor.contextTokens } : {}),
+      ...(donor?.servingContextLimit ? { servingContextLimit: donor.servingContextLimit } : {}),
       ...(donor?.parameterCount !== undefined ? { parameterCount: donor.parameterCount } : {}),
       ...(donor?.contextCapacitySource
         ? { contextCapacitySource: donor.contextCapacitySource }

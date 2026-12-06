@@ -39,10 +39,12 @@ export type EmbeddedAgentMeta = {
   runtimeModelSelection?: ProviderModelRef;
   /** Redacted credential source selected for the terminal physical model attempt. */
   credentialSource?: AgentRuntimeCredentialSource;
+  authProfileIdHash?: string;
   fallbackAttempts?: FallbackAttempt[];
   cliSessionBinding?: CliSessionBinding;
   clearCliSessionBinding?: boolean;
   compactionCount?: number;
+  compactionSkipReason?: string;
   /**
    * Token count estimate after the most recent successful auto-compaction.
    * Used as the freshest context snapshot when the follow-up model call omits
@@ -61,7 +63,7 @@ export type EmbeddedAgentMeta = {
   usage?: NormalizedUsage;
   /** Terminal cumulative usage for turn-level diagnostics and persisted CLI transcript accounting. */
   diagnosticUsage?: NormalizedUsage;
-  /** The CLI runner recorded this turn's usage on a hidden transcript row; fallbacks must not repeat it. */
+  /** Whole-turn usage already has a hidden CLI transcript row, independent of the reply. */
   usageRecorded?: true;
   /**
    * Usage from the last individual API call (not accumulated across tool-use
@@ -99,6 +101,7 @@ export type EmbeddedAgentMeta = {
 export type TraceAttempt = {
   provider: string;
   model: string;
+  authProfileIdHash?: string;
   result:
     | "success"
     | "timeout"
@@ -135,11 +138,20 @@ export type EmbeddedRunFailureSignal = {
   fatalForCron: true;
 };
 
-export type EmbeddedRunTerminalToolFailure = {
-  source: "tool";
-  toolName: "exec" | "wait";
-  code: "UNKNOWN_TOOL_ID";
-};
+export type EmbeddedRunTerminalToolFailure =
+  | {
+      source: "tool";
+      toolName: "exec" | "wait";
+      code: "UNKNOWN_TOOL_ID";
+      configuredToolName?: never;
+    }
+  | {
+      source: "tool";
+      toolName: "dispatch_action";
+      code: "UNKNOWN_TOOL_ID";
+      /** A tool the run's own allowlist names; never model-supplied text alone. */
+      configuredToolName: string;
+    };
 
 export type EmbeddedAgentRunMeta = {
   /** Optional content-free facts from the selected failed agent attempt. */

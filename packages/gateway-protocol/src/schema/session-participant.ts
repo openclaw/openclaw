@@ -5,8 +5,7 @@ import { NonEmptyString } from "./primitives.js";
 /** Released v4 wire bound for the compact session-row participant summary. */
 export const SESSION_PARTICIPANT_LIMIT = 4;
 
-/** Storage and expanded-projection bound for one session's retained participant identities. */
-export const SESSION_EXPANDED_PARTICIPANT_LIMIT = 32;
+export { SESSION_EXPANDED_PARTICIPANT_LIMIT } from "../session-limits.js";
 
 /** Product identity, independent of display metadata and authorization. */
 export const SessionParticipantIdentitySchema = Type.Union([

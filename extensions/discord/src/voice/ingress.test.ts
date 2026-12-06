@@ -1,3 +1,4 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { RealtimeVoiceSelectionHandle } from "openclaw/plugin-sdk/realtime-voice";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -6,7 +7,14 @@ type MockIngressInput = {
   message?: string;
   sessionKey?: string;
   runId?: string;
-  senderIsOwner?: boolean;
+  runContext?: {
+    senderId?: string;
+    senderName?: string;
+    senderUsername?: string;
+    groupId?: string;
+    groupSpace?: string;
+    groupChannel?: string;
+  };
 };
 
 const mocks = vi.hoisted(() => ({
@@ -30,6 +38,7 @@ vi.mock("../runtime.js", () => ({
   }),
 }));
 
+import { resolveDiscordGroupToolPolicy } from "../group-policy.js";
 import { resolveDiscordVoiceRealtimeAgentContext, runDiscordVoiceAgentTurn } from "./ingress.js";
 
 describe("Discord realtime agent context", () => {
@@ -70,6 +79,11 @@ describe("Discord voice ingress execution correlation", () => {
     const entry = {
       guildId: "guild-1",
       channelId: "channel-1",
+      agentSessionContext: {
+        groupId: "channel-1",
+        groupSpace: "guild-1",
+        groupChannel: "#lounge",
+      },
       captureOnly: false,
       sessionLifecycle: { status: "active" },
       route: { agentId: "main", sessionKey: "agent:main:discord:channel:channel-1" },
@@ -100,7 +114,8 @@ describe("Discord voice ingress execution correlation", () => {
     mocks.agentCommandFromIngress.mockImplementationOnce(async (input) => {
       expect(bindRun).toHaveBeenCalledWith(expect.objectContaining({ runId: input.runId }));
       expect(input.runId).toEqual(expect.any(String));
-      expect(input.senderIsOwner).toBe(owner);
+      expect(input.runContext?.senderId).toBe(owner ? "owner" : "guest");
+      expect(input).not.toHaveProperty("senderIsOwner");
       expect(release).not.toHaveBeenCalled();
       if (fail) {
         throw new Error("Agent turn failed");
@@ -166,6 +181,50 @@ describe("Discord voice ingress execution correlation", () => {
       expect(input).not.toHaveProperty("runId");
     }
   });
+
+  it.each(["guild", "channel", "id", "name", "username", "allowed"] as const)(
+    "applies the routed conversation's %s tool policy",
+    async (kind) => {
+      const deny = { deny: ["exec"] };
+      const cfg: OpenClawConfig = {
+        channels: {
+          discord: {
+            guilds: {
+              "guild-1": { tools: { allow: ["exec"] } },
+              "guild-2": {
+                ...(kind === "guild" ? { tools: deny } : {}),
+                ...(kind === "channel" ? { channels: { target: { tools: deny } } } : {}),
+                ...(kind === "id" ? { toolsBySender: { "id:guest": deny } } : {}),
+                ...(kind === "name" ? { toolsBySender: { "name:Guest Name": deny } } : {}),
+                ...(kind === "username" ? { toolsBySender: { "username:guest-user": deny } } : {}),
+              },
+            },
+          },
+        },
+      };
+      const { entry, run } = fixture();
+      entry.route.sessionKey = "agent:main:discord:channel:target-id";
+      entry.agentSessionContext = {
+        groupId: "target-id",
+        groupSpace: "guild-2",
+        groupChannel: "#target",
+      };
+      mocks.agentCommandFromIngress.mockImplementationOnce(async (input) => {
+        const policy = resolveDiscordGroupToolPolicy({ cfg, ...input.runContext });
+        return { payloads: [{ text: policy?.deny?.includes("exec") ? "denied" : "allowed" }] };
+      });
+      await expect(
+        run({
+          context: {
+            senderIsOwner: false,
+            speakerLabel: "Source nickname",
+            senderName: "Guest Name",
+            senderUsername: "guest-user",
+          },
+        }),
+      ).resolves.toBe(kind === "allowed" ? "allowed" : "denied");
+    },
+  );
 
   it.each([
     { state: "stopped", captureOnly: false },

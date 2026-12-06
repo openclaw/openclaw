@@ -19,6 +19,7 @@ export function withPreparedEmbeddedGatewayTools<T>(
     | "agentAccountId"
     | "currentThreadTs"
     | "sessionId"
+    | "sandboxSessionKey"
     | "disableTools"
     | "sessionPersistence"
     | "githubPublicationAvailable"
@@ -27,9 +28,9 @@ export function withPreparedEmbeddedGatewayTools<T>(
 ): Promise<T> {
   const callerIdentity = createAdmittedGatewayToolCallerIdentity({
     admittedRunContext: attempt.admittedRunContext,
-    cronAuthorityCheck: attempt.cronCreatorAuthorityCapability?.isCurrent,
     agentId: attempt.agentId,
     sessionKey: attempt.sessionKey,
+    runtimePolicySessionKey: attempt.sandboxSessionKey,
     turnSourceChannel: attempt.messageChannel ?? attempt.messageProvider,
     turnSourceLocal:
       (!attempt.messageChannel &&

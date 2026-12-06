@@ -112,7 +112,12 @@ export async function settleEmbeddedRun(input: {
     forgetPromptBuildDrainCacheForRun(params.runId);
   }
   clearProviderPromptState(params.runId);
-  clearBoundaryMaintenance(params.runId);
+  // A declined maintenance decision belongs to the logical turn. A later fallback
+  // candidate of the same run must not compact again; run-entry clears it when the
+  // fallback chain ends.
+  if (params.isFinalFallbackAttempt !== false) {
+    clearBoundaryMaintenance(params.runId);
+  }
   runtime.stopRuntimeAuthRefreshTimer();
   await ownedContextEngineLease?.dispose();
   if (params.cleanupBundleMcpOnRunEnd === true) {

@@ -1,4 +1,5 @@
 /** Tests that a CLI turn's whole-turn usage reaches the persisted assistant transcript. */
+import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterAll, expect, it, vi } from "vitest";
 import { loadTranscriptEvents } from "../config/sessions/session-accessor.js";
@@ -6,6 +7,9 @@ import { upsertSessionEntry } from "../plugin-sdk/session-store-runtime.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
 import { runPreparedCliAgent } from "./cli-runner.js";
 import { buildPreparedCliRunContext, requireRecord } from "./cli-runner.test-helpers.js";
+import { readClaudeChildUsage } from "./cli-runner/claude-child-usage.js";
+import { buildCliAssistantTranscriptUsage } from "./cli-runner/cli-run-transcript.js";
+import { resolveClaudeCliProjectDirForWorkspace } from "./command/claude-cli-project-dir.js";
 import { persistCliTurnTranscript } from "./command/transcript-persistence.js";
 
 const { executePreparedCliRunMock } = vi.hoisted(() => ({
@@ -19,178 +23,224 @@ vi.mock("./cli-runner/execute.runtime.js", () => ({
 
 const sessionDirs = useSessionStoreTempDirs(afterAll, "openclaw-cli-turn-usage-");
 
-// The Claude stream parser keeps the latest model call apart from the terminal turn total.
-const turnUsageOutput = {
-  sessionId: "native-session",
-  usage: { input: 2, output: 1, cacheRead: 27_376 },
-  diagnosticUsage: { input: 6, output: 77, cacheRead: 54_631 },
-};
-// The whole turn is priced once at the Sonnet API rate ($2/$10/$0.10 per M), via priceAs.
-const turnUsage = {
-  input: 6,
-  output: 77,
-  cacheRead: 54_631,
-  cacheWrite: 0,
-  totalTokens: 54_714,
-  cost: {
-    input: 0.000012,
-    output: 0.00077,
-    cacheRead: 0.0054631,
-    cacheWrite: 0,
-    total: expect.closeTo(0.0062451, 12),
-  },
-  contextUsage: { state: "available", promptTokens: 27_378, totalTokens: 27_379 },
-};
-
-async function runTurn(name: string, output: object, params: object = {}) {
+async function createTurn() {
   const root = sessionDirs.make();
   const sessionTarget = {
     agentId: "main",
-    sessionId: `cli-turn-usage-${name}`,
-    sessionKey: `agent:main:cli-turn-usage-${name}`,
+    sessionId: "cli-turn-usage-session",
+    sessionKey: "agent:main:cli-turn-usage",
     storePath: path.join(root, "agents", "main", "agent", "openclaw-agent.sqlite"),
   };
   await upsertSessionEntry({
     ...sessionTarget,
     entry: { sessionId: sessionTarget.sessionId, updatedAt: Date.now() },
   });
-  executePreparedCliRunMock.mockResolvedValue({ ...turnUsageOutput, ...output });
   const context = buildPreparedCliRunContext({
     sessionTarget,
     workspaceDir: root,
-    runId: `run-claude-turn-usage-${name}`,
+    runId: "run-claude-turn-usage",
   });
   Object.assign(context.params, {
     config: {},
     storePath: sessionTarget.storePath,
     persistAssistantTranscript: true,
-    ...params,
   });
-  const result = await runPreparedCliAgent(context);
+
   const messages = async () =>
     (await loadTranscriptEvents(sessionTarget)).flatMap((event) =>
       typeof event === "object" && event !== null && "message" in event ? [event.message] : [],
     );
-  return { result, root, sessionTarget, messages };
+  return { context, sessionTarget, messages };
 }
 
+// The parser reports the last model call separately from the whole turn.
+const measured = {
+  usage: { input: 2, output: 1, cacheRead: 27_376 },
+  diagnosticUsage: { input: 6, output: 77, cacheRead: 54_631 },
+};
+
 it("persists the terminal Claude turn usage for a multi-call turn", async () => {
-  const { result, messages } = await runTurn("visible", { text: "done", rawText: "done" });
+  const { context, messages: readMessages } = await createTurn();
+  executePreparedCliRunMock.mockResolvedValue({ text: "done", rawText: "done", ...measured });
+  const result = await runPreparedCliAgent(context);
 
   // Live context metadata stays on the latest model call.
   expect(result.meta.agentMeta?.lastCallUsage).toMatchObject({ output: 1, cacheRead: 27_376 });
-  const persisted = await messages();
-  expect(persisted).toHaveLength(1);
+  const messages = await readMessages();
+  expect(messages).toHaveLength(1);
   // Transcript counters account for the whole turn; the context marker keeps the last call.
-  expect(requireRecord(persisted[0], "assistant message").usage).toEqual(turnUsage);
-  expect(result.meta.agentMeta?.costUsd).toBeCloseTo(0.0062451, 12);
-});
-const messageToolParams = {
-  sourceReplyDeliveryMode: "message_tool_only",
-  terminalReplyExpectation: "optional",
-};
-// The message tool mirrors the delivered text into the session.
-const mirroredTurn = {
-  text: "private terminal confirmation",
-  didSendViaMessagingTool: true,
-  didDeliverSourceReplyViaMessageTool: true,
-  messagingToolSourceReplyPayloads: [{ text: "Progress update", sourceReplyFinal: false }],
-};
-// An external send leaves only a receipt; the final text is left for the command fallback.
-const receiptTurn = {
-  text: "Sent.",
-  didSendViaMessagingTool: true,
-  didDeliverSourceReplyViaMessageTool: true,
-};
-
-const usageOnlyRow = (kind: string) =>
-  expect.objectContaining({
-    role: "assistant",
-    content: [],
-    display: false,
-    idempotencyKey: `cli-usage:run-claude-turn-usage-${kind}`,
-    usage: turnUsage,
-  });
-
-it.each([
-  {
-    kind: "empty",
-    output: { text: "", rawText: "" },
-    params: { terminalReplyExpectation: "optional" },
-  },
-  {
-    kind: "room-event",
-    output: { text: "noted", rawText: "noted" },
-    params: { currentInboundEventKind: "room_event" },
-  },
-  { kind: "message-tool", output: mirroredTurn, params: messageToolParams },
-  { kind: "message-receipt", output: receiptTurn, params: messageToolParams },
-  {
-    // A native final answer with a held answer: neither belongs on the usage row.
-    kind: "native-receipt",
-    output: {
-      ...receiptTurn,
-      resumeCheckpointId: "native-final-1",
-      interimNativeReplies: [
-        { text: "Held answer", cliSessionId: "native-session", externalId: "native-held-1" },
-      ],
+  expect(requireRecord(messages[0], "assistant message").usage).toEqual({
+    input: 6,
+    output: 77,
+    cacheRead: 54_631,
+    cacheWrite: 0,
+    totalTokens: 54_714,
+    // The whole turn is priced once at the Sonnet API rate ($2/$10/$0.10 per M), via priceAs.
+    cost: {
+      input: 0.000012,
+      output: 0.00077,
+      cacheRead: 0.0054631,
+      cacheWrite: 0,
+      total: expect.closeTo(0.0062451, 12),
     },
-    params: messageToolParams,
-  },
-])("records $kind turn usage once without a CLI reply row", async ({ kind, output, params }) => {
-  const { result, messages } = await runTurn(kind, output, params);
-
-  const persisted = await messages();
-  expect(persisted).toEqual([usageOnlyRow(kind)]);
-  expect(persisted[0]).not.toHaveProperty("__openclaw.importedFrom");
-  expect(result.meta.agentMeta).toMatchObject({ usageRecorded: true });
+    contextUsage: { state: "available", promptTokens: 27_378, totalTokens: 27_379 },
+  });
   expect(result.meta.agentMeta?.costUsd).toBeCloseTo(0.0062451, 12);
 });
 
-it("writes no usage row for a room event when the caller disables transcript writes", async () => {
-  const { messages } = await runTurn(
-    "room-event-off",
-    { text: "noted", rawText: "noted" },
-    { currentInboundEventKind: "room_event", persistAssistantTranscript: false },
-  );
-
-  expect(await messages()).toEqual([]);
-});
-
-it.each([
-  { kind: "mirror-fallback", output: mirroredTurn, visible: [] },
-  { kind: "receipt-fallback", output: receiptTurn, visible: ["Sent."] },
-])("keeps one usage row when the command fallback persists the $kind turn", async (turn) => {
-  const { result, root, sessionTarget, messages } = await runTurn(
-    turn.kind,
-    turn.output,
-    messageToolParams,
-  );
-
-  await persistCliTurnTranscript({
-    ...sessionTarget,
-    body: "",
-    result,
-    sessionEntry: undefined,
-    sessionAgentId: sessionTarget.agentId,
-    sessionCwd: root,
-    config: {},
-    runId: `run-claude-turn-usage-${turn.kind}`,
-    skipUserTurn: true,
-  });
-  const persisted = (await messages()).map((message) => requireRecord(message, "message"));
-  expect(persisted.filter((message) => message.display === false)).toEqual([
-    usageOnlyRow(turn.kind),
-  ]);
-  // Visible fallback text keeps the context marker but no counters.
-  const visible = persisted.filter((message) => message.display !== false);
-  expect(visible.map((message) => (message.content as Array<{ text: string }>)[0]?.text)).toEqual(
-    turn.visible,
-  );
-  for (const message of visible) {
-    expect(message.usage).toMatchObject({
-      totalTokens: 0,
-      contextUsage: { state: "available", promptTokens: 27_378 },
+it.each(["empty", "room", "room-opt-out", "mirror", "receipt"] as const)(
+  "accounts for a turn without claiming an assistant reply: %s",
+  async (kind) => {
+    const { context, sessionTarget, messages } = await createTurn();
+    const room = kind === "room" || kind === "room-opt-out";
+    const delivered = kind === "receipt" || kind === "mirror";
+    context.params.terminalReplyExpectation = "optional";
+    if (room) {
+      context.params.currentInboundEventKind = "room_event";
+    }
+    context.params.persistAssistantTranscript = kind !== "room-opt-out";
+    if (delivered) {
+      context.params.sourceReplyDeliveryMode = "message_tool_only";
+    }
+    executePreparedCliRunMock.mockResolvedValue({
+      ...measured,
+      text: kind === "empty" ? "" : "final text",
+      sessionId: "native-session",
+      resumeCheckpointId: "native-final",
+      // A child call without a local receipt retains the priced parent subtotal in diagnosticUsage.
+      ...(kind === "receipt" ? { toolSummary: { calls: 1, tools: ["Agent"] } } : {}),
+      ...(delivered
+        ? { didSendViaMessagingTool: true, didDeliverSourceReplyViaMessageTool: true }
+        : {}),
+      ...(kind === "mirror"
+        ? { messagingToolSourceReplyPayloads: [{ text: "delivered", sourceReplyFinal: false }] }
+        : {}),
     });
+    const result = await runPreparedCliAgent(context);
+    if (kind === "room-opt-out") {
+      expect(await messages()).toEqual([]);
+      return;
+    }
+    const [accounting] = await messages();
+    expect(accounting).toMatchObject({
+      role: "assistant",
+      content: [],
+      display: false,
+      idempotencyKey: `cli-usage:${context.params.runId}`,
+      usage: {
+        totalTokens: 54_714,
+        cost: {
+          total: expect.closeTo(0.0062451, 12),
+          ...(kind === "receipt" ? { status: "partial" } : {}),
+        },
+        contextUsage: { state: "available", totalTokens: 27_379 },
+      },
+    });
+    expect(accounting).not.toHaveProperty("__openclaw.externalId");
+    if (kind === "empty") {
+      await runPreparedCliAgent(context);
+    }
+    if (delivered) {
+      await persistCliTurnTranscript({
+        ...sessionTarget,
+        sessionAgentId: "main",
+        sessionEntry: undefined,
+        sessionCwd: context.workspaceDir,
+        config: {},
+        runId: context.params.runId,
+        body: "",
+        result,
+      });
+    }
+    if (kind === "receipt") {
+      expect(await messages()).toEqual([
+        accounting,
+        expect.objectContaining({
+          content: [{ type: "text", text: "final text" }],
+          usage: expect.objectContaining({
+            totalTokens: 0,
+            cost: expect.objectContaining({ total: 0 }),
+            contextUsage: { state: "available", promptTokens: 27_378, totalTokens: 27_379 },
+          }),
+        }),
+      ]);
+    } else {
+      expect(await messages()).toEqual([accounting]);
+    }
+  },
+);
+
+it("prices only the current child invocation and retains the subtotal if another child is missing", async () => {
+  const homeDir = sessionDirs.make();
+  const project = { workspaceDir: homeDir, homeDir };
+  const dir = path.join(resolveClaudeCliProjectDirForWorkspace(project), "native", "subagents");
+  mkdirSync(dir, { recursive: true });
+  const call = (id: string, parentUuid: string) => ({
+    type: "assistant",
+    uuid: id,
+    parentUuid,
+    requestId: id,
+    message: {
+      id,
+      model: "child",
+      stop_reason: "end_turn",
+      usage: { input_tokens: 20, output_tokens: 4 },
+    },
+  });
+  const rows = [
+    { type: "user", uuid: "earlier", promptId: "old" },
+    call("old-call", "earlier"),
+    { type: "user", uuid: "now", promptId: "current" },
+    call("new-call", "now"),
+    call("new-call", "now"),
+    // Even a matching parent UUID, prompt and agent cannot authorize another native transcript.
+    { ...call("foreign-call", "now"), sessionId: "other", promptId: "current" },
+  ];
+  writeFileSync(
+    path.join(dir, "agent-worker.jsonl"),
+    rows
+      .map((row) =>
+        JSON.stringify({ agentId: "worker", sessionId: "native", isSidechain: true, ...row }),
+      )
+      .join("\n"),
+  );
+  const models = ["parent", "child"].map((id, i) => ({
+    id,
+    name: id,
+    input: ["text" as const],
+    reasoning: false,
+    maxTokens: 64,
+    contextWindow: 200000,
+    cost: { input: i + 1, output: 5 * (i + 1), cacheRead: 0, cacheWrite: 0 },
+  }));
+  const runParams = {
+    provider: "claude-cli",
+    config: {
+      models: { providers: { "claude-cli": { baseUrl: "https://unused.invalid", models } } },
+    },
+  };
+  for (const missing of [false, true]) {
+    const childUsage = await readClaudeChildUsage(
+      { nativeSessionId: "native", runs: [["worker", "current"], ...(missing ? [null] : [])] },
+      project,
+    );
+    const { usage, costUsd } = await buildCliAssistantTranscriptUsage({
+      runParams,
+      modelId: "parent",
+      usage: { input: 10, output: 2 },
+      turnUsage: { input: 10, output: 2 },
+      childUsage,
+    });
+    expect(usage).toMatchObject({
+      input: 30,
+      output: 6,
+      contextUsage: { state: "available", promptTokens: 10, totalTokens: 12 },
+      cost: { total: expect.closeTo(0.0001, 12), status: missing ? "partial" : "complete" },
+    });
+    if (missing) {
+      expect(costUsd).toBeUndefined();
+    } else {
+      expect(costUsd).toBeCloseTo(0.0001, 12);
+    }
   }
 });

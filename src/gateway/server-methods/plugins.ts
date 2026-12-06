@@ -115,11 +115,15 @@ export const pluginsHandlers: GatewayRequestHandlers = {
   "plugins.list": defineValidatedGatewayHandler(
     "plugins.list",
     validatePluginsListParams,
-    async ({ respond, context }) => {
+    async ({ params, respond, context }) => {
       const catalog = await listManagedPlugins({
         config: context.getRuntimeConfig(),
         cachedCatalogOnly: true,
       });
+      if (params.projection === "names") {
+        respond(true, { plugins: catalog.plugins.map(({ name }) => ({ name })) }, undefined);
+        return;
+      }
       const registry = getPluginRegistryForContext();
       // The first loaded record owns shadowed IDs; read runtime facts after catalog I/O.
       const records = new Map(registry?.plugins.toReversed().map((record) => [record.id, record]));
