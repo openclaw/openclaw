@@ -353,7 +353,35 @@ suite.define(() => {
       await expect(gateway.waitForRequest("agent.wait")).resolves.toMatchObject({
         params: { runId, timeoutMs: 30_000 },
       });
-      await gateway.resolveDeferred("agent.wait", { endedAt: Date.now(), runId, status: "ok" });
+      if (label === "desktop") {
+        await gateway.resolveDeferred("agent.wait", {
+          endedAt: Date.now(),
+          runId,
+          status: "ok",
+          yielded: true,
+          stopReason: "end_turn",
+        });
+        await gateway.emitGatewayEvent("sessions.changed", { sessionKey, reason: "patch" });
+        expect(
+          await page.locator(".app-toast").getByRole("link", { name: "Open session" }).count(),
+        ).toBe(0);
+        await gateway.waitForRequest("sessions.describe", { match: { key: sessionKey } });
+        await gateway.deferNext("agent.wait", { runId: "continued-run" });
+        await gateway.emitGatewayEvent("sessions.changed", {
+          sessionKey,
+          agentId: "main",
+          phase: "end",
+          runId: "continued-run",
+        });
+        await gateway.waitForRequest("agent.wait", { match: { runId: "continued-run" } });
+        await gateway.resolveDeferred("agent.wait", {
+          runId: "continued-run",
+          status: "ok",
+          endedAt: Date.now(),
+        });
+      } else {
+        await gateway.resolveDeferred("agent.wait", { endedAt: Date.now(), runId, status: "ok" });
+      }
       const toast = page.locator(".app-toast");
       // A finished run shows only the session name and Open session.
       await toast
