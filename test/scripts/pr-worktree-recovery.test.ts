@@ -29,6 +29,8 @@ const bash = process.platform === "darwin" ? "/bin/bash" : "bash";
 const helper = path.resolve("scripts/pr-lib/worktree-recovery.mjs");
 const common = path.resolve("scripts/pr-lib/common.sh");
 const operation = path.resolve("scripts/pr-lib/operation-lock.sh");
+// File-backed helpers preserve Bash 3.2's source stack; anonymous -c helpers
+// can pop their caller's BASH_SOURCE frame when they return.
 const worktreeOwner = path.resolve("scripts/pr-lib/worktree.sh");
 const wrapper = readFileSync("scripts/pr", "utf8");
 const workflow = wrapper.split("<<'EOF_WRAPPER_GIT'\n")[1]?.split("\nEOF_WRAPPER_GIT")[0];
@@ -167,11 +169,11 @@ if (JSON.stringify(args) === JSON.stringify(['api', 'user', '--include'])) {
       "-c",
       [
         "set -eu",
+        'source "$5"',
         'source "$1"',
         'source "$2"',
         'fixture_root="$3"',
-        'repo_root() { printf "%s\\n" "$fixture_root"; }',
-        'pr_git() { command git "$@"; }',
+        'canonical_repo_root="$fixture_root"',
         'cd "$fixture_root"',
         "acquire_pr_operation_lock 42",
         "trap release_pr_operation_lock EXIT",
@@ -192,6 +194,7 @@ if (JSON.stringify(args) === JSON.stringify(['api', 'user', '--include'])) {
       common,
       root,
       JSON.stringify(record),
+      worktreeOwner,
     ],
     ownedShellOptions,
   );
@@ -221,12 +224,11 @@ if (JSON.stringify(args) === JSON.stringify(['api', 'user', '--include'])) {
         "-c",
         [
           "set -eu",
-          ...(throughAdapter ? ['source "${11}"'] : []),
+          'source "${11}"',
           'source "$1"',
           'source "${10}"',
           'fixture_root="$2"',
-          'repo_root() { printf "%s\\n" "$fixture_root"; }',
-          'pr_git() { command git "$@"; }',
+          'canonical_repo_root="$fixture_root"',
           'cd "$fixture_root"',
           "acquire_pr_operation_lock 42",
           "trap release_pr_operation_lock EXIT",
@@ -291,8 +293,7 @@ if (JSON.stringify(args) === JSON.stringify(['api', 'user', '--include'])) {
           'source "$2"',
           'source "$3"',
           'fixture_root="$4"',
-          'repo_root() { printf "%s\\n" "$fixture_root"; }',
-          'pr_git() { command git "$@"; }',
+          'canonical_repo_root="$fixture_root"',
           'cd "$fixture_root"',
           "acquire_pr_operation_lock 42",
           "trap release_pr_operation_lock EXIT",
