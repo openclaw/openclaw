@@ -51,12 +51,14 @@ function continuationPrompt(source: PluginRuntimeRefreshSource | undefined): str
 export function createEmbeddedAgentPluginRuntimeRefresh(
   callbacks: RunEmbeddedAgentParamsWithSessionFile,
 ) {
-  const refresh = createAgentPluginRuntimeRefresh();
   const pendingToolMedia = createPendingToolMediaCarry();
   const successfulToolNames = new Set<string>();
   let delivered: AttemptDeliveryState | undefined;
   let continuation: RunEmbeddedAgentParamsWithSessionFile | undefined;
   let supersededRuntimeRetries = 0;
+  const refresh = createAgentPluginRuntimeRefresh({
+    getSupersededRuntimeRetries: () => supersededRuntimeRetries,
+  });
   const closeGeneration = () => {
     continuation = undefined;
     refresh.close();

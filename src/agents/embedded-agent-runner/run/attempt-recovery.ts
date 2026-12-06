@@ -21,10 +21,6 @@ import { resolveRetryAfterMs } from "../../failover/retry-evidence.js";
 import type { FailoverReason } from "../../failover/signal.js";
 import { LiveSessionModelSwitchError } from "../../live-model-switch-error.js";
 import { shouldSwitchToLiveModel, clearLiveModelSwitchPending } from "../../live-model-switch.js";
-import {
-  isPreparedModelRuntimePublicationSupersededAssistantError,
-  isPreparedModelRuntimePublicationSupersededError,
-} from "../../prepared-model-runtime.errors.js";
 import { observeReplyDelivery } from "../../reply-completion.js";
 import type { normalizeUsage } from "../../usage.js";
 import { log } from "../logger.js";
@@ -50,6 +46,10 @@ import { handleEmbeddedPromptFailure } from "./prompt-failure.js";
 import type { prepareAndDispatchEmbeddedRunAttempt } from "./run-attempt-dispatch.js";
 import type { prepareEmbeddedRunRuntime } from "./runtime.js";
 import type { createEmbeddedRunSessionPromptState } from "./session-prompt-state.js";
+import {
+  canRecoverSupersededPreparedRuntimeAttempt,
+  MAX_PREPARED_RUNTIME_SUPERSEDED_RETRIES,
+} from "./superseded-runtime-recovery.js";
 import { isEmbeddedRunTerminalInterrupted, isEmbeddedRunTimeoutFinal } from "./terminal-outcome.js";
 import {
   MAX_TIMEOUT_COMPACTION_ATTEMPTS,
@@ -62,7 +62,7 @@ type SessionPromptState = Awaited<ReturnType<typeof createEmbeddedRunSessionProm
 type FailoverRetryController = ReturnType<typeof createEmbeddedRunFailoverRetryController>;
 type CompactionRuntime = ReturnType<typeof createEmbeddedRunCompactionRuntime>;
 
-export const MAX_PREPARED_RUNTIME_SUPERSEDED_RETRIES = 2;
+export { MAX_PREPARED_RUNTIME_SUPERSEDED_RETRIES };
 
 export async function recoverEmbeddedRunAttempt(input: {
   runInput: PreparedEmbeddedRunInput;
@@ -616,36 +616,29 @@ export async function recoverEmbeddedRunAttempt(input: {
       lastRetryFailoverReason: outputLimitFailure ? input.lastRetryFailoverReason : failureReason,
     });
   }
-  const supersededPreparedRuntime = promptError
-    ? isPreparedModelRuntimePublicationSupersededError(promptError)
-    : isPreparedModelRuntimePublicationSupersededAssistantError(attemptAssistant);
   const preparedRuntimeSupersededRetries = input.preparedRuntimeSupersededRetries ?? 0;
   // A concurrent plugin/runtime reload can supersede the run's prepared model runtime
   // mid-turn. Release this generation and re-acquire the published one rather than
   // aborting a settled turn as replay-unsafe.
   if (
-    supersededPreparedRuntime &&
-    preparedRuntimeSupersededRetries < MAX_PREPARED_RUNTIME_SUPERSEDED_RETRIES &&
-    !boundaryMaintenance &&
-    !externalAbort &&
-    !terminalState.signalOwnedInterruption &&
-    !terminalInterrupted &&
-    !timedOutByRunBudget &&
-    !timedOutDuringCompaction &&
-    !timedOutDuringToolExecution &&
-    !runtime.pluginHarnessOwnsTransport &&
-    !attempt.yieldDetected &&
-    !attempt.clientToolCalls &&
-    !attempt.codexAppServerFailure &&
-    !findCliTerminalStopError(promptError) &&
-    (!promptError || promptErrorSource === "prompt" || promptErrorSource === "precheck") &&
-    !isTerminalAssistantError(attemptAssistant) &&
-    attempt.itemLifecycle.activeCount === 0 &&
-    toolsAllowContinuation &&
-    (currentAttemptReplaySafe ||
-      (settledEvidence.allToolsProvenSettled &&
-        params.modelRun !== true &&
-        params.promptMode !== "none"))
+    canRecoverSupersededPreparedRuntimeAttempt({
+      terminal: attempt.terminal,
+      terminalInterrupted,
+      signalOwnedInterruption: terminalState.signalOwnedInterruption,
+      attemptAssistant,
+      preflightRecovery: attempt.preflightRecovery,
+      currentAttemptReplaySafe,
+      allToolsProvenSettled: settledEvidence.allToolsProvenSettled,
+      toolsAllowContinuation,
+      activeItemCount: attempt.itemLifecycle.activeCount,
+      pluginHarnessOwnsTransport: runtime.pluginHarnessOwnsTransport,
+      yieldDetected: Boolean(attempt.yieldDetected),
+      hasClientToolCalls: Boolean(attempt.clientToolCalls),
+      hasCodexAppServerFailure: Boolean(attempt.codexAppServerFailure),
+      modelRun: params.modelRun,
+      promptMode: params.promptMode,
+      supersededRetries: preparedRuntimeSupersededRetries,
+    })
   ) {
     runInput.laneController.throwIfAborted();
     log.warn(
