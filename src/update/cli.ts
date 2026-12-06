@@ -601,6 +601,8 @@ function buildReleaseUpdateResult(params: {
     };
   }
   if (record.status === "succeeded") {
+    // Activation finished. Native updates do not run Doctor (#207585);
+    // callers must not treat status ok as a completed Doctor check.
     return {
       ...base,
       status: "ok",

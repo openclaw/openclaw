@@ -345,7 +345,8 @@ it("forwards onResult to the managed Git release owner and hands off Doctor on c
         name: "succeeded",
         result: { status: "ok", mode: "git", root: facts.root, steps: [], durationMs: 10 },
         handled: true,
-        outro: "Update completed (doctor already ran as part of the update).",
+        outro:
+          "OpenClaw updated, and Doctor hasn’t checked this install. Run `openclaw doctor` again.",
       },
       {
         name: "still-starting",
