@@ -404,6 +404,8 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
           entries: sessionManager[sessionManagerReadTranscriptBranch](),
           historyBoundaryCount: sessionManager.getBoundaryCount(),
           tools,
+          requesterMcpListingKey:
+            toolSurface === "direct" ? input.bundleTools.requesterMcpListingKey : undefined,
           admitNewTools: !toolBase.fixedListing,
           sessionId: attempt.sessionId,
         });

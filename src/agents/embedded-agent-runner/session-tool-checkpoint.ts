@@ -23,6 +23,8 @@ export type ToolSurface = {
   /** Absent until the series' first request pins its tools; a listing can precede it. */
   tools?: ToolDefinition[];
   publicationListing?: PublicationListing;
+  /** Last observed personal MCP definition scope for direct listings; never execution authority. */
+  requesterMcpListingKey?: string;
 };
 
 /** The latest checkpointed pin, unless a later model change retired it. */
@@ -38,6 +40,8 @@ export function readToolSurfaceCheckpoint(entries: SessionEntry[]) {
         routeKey: data.routeKey,
         historyId: data.historyId,
         toolPolicy: data.toolPolicy,
+        requesterMcpListingKey:
+          typeof data.requesterMcpListingKey === "string" ? data.requesterMcpListingKey : undefined,
         // SAFETY: the session prompt owner alone writes the tool definitions and publication listing checkpoint.
         tools: data.tools as ToolDefinition[],
         // SAFETY: the session prompt owner alone checkpoints PublicationListing values; older pins omit the field.
