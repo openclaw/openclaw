@@ -3,7 +3,6 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { describeUnavailableCronAgent } from "../agent-availability.js";
-import { prepareCronDeliveryRecipientEdit } from "../delivery-recipient-edit.js";
 import { captureCronMutationCommit } from "../mutation-completion.js";
 import { normalizeCronJobInput } from "../normalize.js";
 import { getInvalidPersistedCronJobReason } from "../persisted-shape.js";
@@ -396,24 +395,8 @@ export async function prepareCronJobMutation(
 ): Promise<CronJobMutationPlan> {
   // Config validation can await a write publication after the operation's initial load.
   await ensureLoaded(state, { deferQuarantinePersist: !state.deps.cronEnabled });
-  const previous = state.store!;
-  if (mutation.kind === "update" && mutation.patch.delivery?.to) {
-    const job = previous.jobs.find((entry) => entry.id === mutation.id);
-    if (job) {
-      const config = snapshot.scheduler?.config;
-      const channels = config?.configuredChannels;
-      mutation.patch = await prepareCronDeliveryRecipientEdit(
-        job,
-        mutation.patch,
-        config?.defaultAgentId,
-        async (scope) =>
-          (await state.deps.resolveRememberedDeliveryChannel?.(scope)) ??
-          (channels?.length === 1 ? channels[0] : undefined),
-      );
-    }
-  }
   source.assertCurrent();
-  const plan = planCronJobMutation(previous, mutation, {
+  const plan = planCronJobMutation(state.store!, mutation, {
     ...snapshot.scheduler?.config,
     nowMs: snapshot.nowMs,
   });

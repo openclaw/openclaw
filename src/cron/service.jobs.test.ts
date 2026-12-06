@@ -95,6 +95,14 @@ it("clears a completion webhook explicitly", () => {
   expect(current.delivery?.completionDestination).toBeUndefined();
 });
 
+it("keeps the topic when a Telegram address loses its prefix, but not when the chat changes", () => {
+  const current = agentJob({ mode: "announce", to: "telegram:group:-100123", threadId: 42 });
+  applyJobPatch(current, { delivery: { to: "-100123" } });
+  expect(current.delivery?.threadId).toBe(42);
+  applyJobPatch(current, { delivery: { to: "tg:-100999" } });
+  expect(current.delivery?.threadId).toBeUndefined();
+});
+
 it("normalizes delivery overrides and preserves the account until explicitly cleared", () => {
   const current = agentJob(
     { ...announce, channel: "signal" },

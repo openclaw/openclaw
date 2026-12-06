@@ -2,12 +2,25 @@ import {
   normalizeOptionalString,
   normalizeOptionalThreadValue,
 } from "@openclaw/normalization-core/string-coerce";
+import { resolveBaseConversationId } from "../../channels/plugins/session-conversation.js";
+import { stripNormalizedTargetProviderPrefixes } from "../../infra/outbound/target-normalization.js";
 import type {
   CronDelivery,
   CronDeliveryPatch,
   CronFailureAlert,
   CronFailureAlertPatch,
 } from "../types.js";
+
+function recipientChatId(to: string, channel?: string): string {
+  const bare = stripNormalizedTargetProviderPrefixes(to, ["telegram", "tg"]);
+  if (bare !== to || channel === "telegram") {
+    return resolveBaseConversationId(
+      "telegram",
+      stripNormalizedTargetProviderPrefixes(bare, ["group"]),
+    );
+  }
+  return channel ? stripNormalizedTargetProviderPrefixes(to, [channel]) : to;
+}
 
 export function mergeCronDelivery(
   existing: CronDelivery | undefined,
@@ -61,6 +74,15 @@ export function mergeCronDelivery(
   }
   if ("threadId" in patch) {
     next.threadId = normalizeOptionalThreadValue(patch.threadId);
+  } else if (
+    next.threadId != null &&
+    existing?.to &&
+    next.to &&
+    next.to !== existing.to &&
+    (next.channel !== existing.channel ||
+      recipientChatId(next.to, next.channel) !== recipientChatId(existing.to, existing.channel))
+  ) {
+    delete next.threadId;
   }
   if ("accountId" in patch) {
     next.accountId = normalizeOptionalString(patch.accountId);

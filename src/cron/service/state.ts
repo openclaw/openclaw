@@ -15,7 +15,6 @@ import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import type { CronAgentAvailability } from "../agent-availability.js";
 import type { CronJobConfigRevisionResult } from "../config-revision.js";
 import type { CronCompletionDeliveryFence } from "../delivery-attempt-fence.js";
-import type { CronEditSessionRoute } from "../delivery-recipient-edit.js";
 import type { resolveCronListSnapshotRows } from "../list-snapshot-revision.js";
 import type { PluginCommandScheduleHost } from "../plugin-command-schedule.types.js";
 import { toPublicCronJob } from "../public-job.js";
@@ -134,7 +133,6 @@ export type CronServiceDeps = {
   resolvePluginCommandScheduleHosts?: () => PluginCommandScheduleHost[];
   /** List enabled, configured channel ids without exposing channel machinery to cron core. */
   listConfiguredChannels?: () => readonly string[] | Promise<readonly string[]>;
-  resolveRememberedDeliveryChannel?: (scope: CronEditSessionRoute) => Promise<string | undefined>;
   /**
    * Admits one occurrence before any trigger or payload work. When unset (local
    * harnesses), every run's context is a `fail` result.
