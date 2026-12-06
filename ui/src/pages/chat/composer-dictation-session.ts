@@ -342,7 +342,9 @@ export class ComposerDictationSession {
       },
       fastFirstFrame ? DICTATION_FIRST_FRAME_SAMPLES : undefined,
     );
-    if (!fastFirstFrame) this.callbacks.onReady();
+    if (!fastFirstFrame) {
+      this.callbacks.onReady();
+    }
   }
 
   transcriptSnapshot(): string {
