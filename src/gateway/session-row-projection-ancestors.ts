@@ -325,13 +325,7 @@ export function createSessionRowAncestorReads(owner: {
               options?.metadataOnly,
             );
           } catch (error) {
-            // Keyed reads may rebind once; list selections never wait for a catalog replacement.
-            if (
-              error instanceof SessionRowCatalogPending &&
-              !consumed &&
-              !reboundCatalog &&
-              !options?.selection
-            ) {
+            if (error instanceof SessionRowCatalogPending && !consumed && !reboundCatalog) {
               reboundCatalog = true;
               const signal = getAsyncWorkSignal();
               await owner.inOwnerContext(() => owner.state().catalog.prepareCurrent(signal));

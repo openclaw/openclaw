@@ -284,7 +284,6 @@ type GatewayKernelContext = {
   readChatMetadata: (params: ChatMetadataReadParams) => Promise<ChatMetadataResult>;
   readPreparedModelsList?: (
     params: import("./models-list-context.js").PreparedModelsListRequest,
-    options?: { retainedOnly?: boolean },
   ) => Promise<
     | import("../../../packages/gateway-protocol/src/schema/model-catalog.js").ModelsListResult
     | undefined

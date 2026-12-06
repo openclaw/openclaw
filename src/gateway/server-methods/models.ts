@@ -109,30 +109,25 @@ export const modelsHandlers: GatewayRequestHandlers = {
         const { ensureGatewayPreparedModelRuntimeReady } =
           await import("../../agents/prepared-model-runtime.js");
         assertCurrent();
-        const recovery = ensureGatewayPreparedModelRuntimeReady({ agentId: resolved.agentId });
-        // Shared and cached responses skip run, so every reader renews in the background here.
-        void recovery
-          .then(() => {
-            if (params.refresh === true) {
-              return;
-            }
-            const owner = getPublishedPreparedModelCatalogOwnerSnapshot({
-              agentId: resolved.agentId,
-              config: cfg,
-            });
-            void owner?.recheckNativeLogin?.();
-            if (!params.preparedOnly && params.view !== "provider-config") {
-              owner?.refreshExpiredModelCatalog?.();
-              void owner
-                ?.loadFullModelCatalog?.({
-                  changedOnly: true,
-                  ...(params.provider ? { providerIds: [params.provider] } : {}),
-                })
-                .catch(() => undefined);
-              void owner?.loadNativeModelCatalog?.().catch(() => undefined);
-            }
-          })
-          .catch(() => undefined);
+        await ensureGatewayPreparedModelRuntimeReady({ agentId: resolved.agentId });
+        assertCurrent();
+        if (params.refresh !== true) {
+          const owner = getPublishedPreparedModelCatalogOwnerSnapshot({
+            agentId: resolved.agentId,
+            config: cfg,
+          });
+          void owner?.recheckNativeLogin?.();
+          if (!params.preparedOnly && params.view !== "provider-config") {
+            owner?.refreshExpiredModelCatalog?.();
+            void owner
+              ?.loadFullModelCatalog?.({
+                changedOnly: true,
+                ...(params.provider ? { providerIds: [params.provider] } : {}),
+              })
+              .catch(() => undefined);
+            void owner?.loadNativeModelCatalog?.().catch(() => undefined);
+          }
+        }
         return {
           assertCurrent,
           release: preparedScope.release,
@@ -148,18 +143,10 @@ export const modelsHandlers: GatewayRequestHandlers = {
               requesterProfileId: preparedScope.requesterProfileId,
               readScope: scope,
             });
-            // A warm picker serves validated rows while the shared recovery continues.
-            let prepared =
+            const prepared =
               params.refresh !== true
-                ? await context.readPreparedModelsList?.(listParams(), { retainedOnly: true })
+                ? await context.readPreparedModelsList?.(listParams())
                 : undefined;
-            if (!prepared) {
-              await recovery;
-              assertCurrent();
-              if (params.refresh !== true) {
-                prepared = await context.readPreparedModelsList?.(listParams());
-              }
-            }
             const result =
               prepared ??
               (await buildModelsListResult({

@@ -1,10 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { registerPreparedModelRuntimePublicationListener } from "../agents/prepared-model-runtime.publication-events.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
-import {
-  readPreparedGatewaySessionRowPolicy,
-  withoutRetiredPluginPolicy,
-} from "./server-model-catalog-view.js";
+import { readPreparedGatewaySessionRowPolicy } from "./server-model-catalog-view.js";
 import type { Inputs } from "./session-row-projection-record.js";
 
 function changedModelAgents(previous: Inputs["modelCatalog"], next: Inputs["modelCatalog"]) {
@@ -52,9 +49,6 @@ export function createSessionRowProjectionCatalog(params: {
   let pending: Promise<void> | undefined;
   let replacement: Promise<void> | undefined;
   let runtimeInvalidated = false;
-  let presented:
-    | { source: object; value: Inputs["modelCatalog"] & Map<unknown, unknown> }
-    | undefined;
   const lifecycle = new AbortController();
   const unsubscribe = registerPreparedModelRuntimePublicationListener((event) => {
     if (event.phase === "catalog-status") {
@@ -87,27 +81,8 @@ export function createSessionRowProjectionCatalog(params: {
     params.onInvalidated();
   });
   const catalog = {
-    /** Reads serve the retained catalog at once, minus retired plugins; publication re-projects. */
     get current() {
-      if (!(modelCatalog instanceof Map)) {
-        return modelCatalog;
-      }
-      const views = new Map(
-        [...modelCatalog].map(([agentId, view]) => [
-          agentId,
-          view && withoutRetiredPluginPolicy(view),
-        ]),
-      );
-      const matches = (other: Map<unknown, unknown>) =>
-        [...views].every(([agentId, view]) => other.get(agentId) === view);
-      if (matches(modelCatalog)) {
-        return modelCatalog;
-      }
-      // Keep one identity per retired set so row and search caches stay warm.
-      if (presented?.source !== modelCatalog || !matches(presented.value)) {
-        presented = { source: modelCatalog, value: views };
-      }
-      return presented.value;
+      return modelCatalog;
     },
     get isRefreshing() {
       return !lifecycle.signal.aborted && pending !== undefined;
@@ -155,10 +130,8 @@ export function createSessionRowProjectionCatalog(params: {
         if (lifecycle.signal.aborted || (replacement && modelCatalog !== undefined)) {
           return;
         }
-        // A concurrent catalog change is adopted by the next publication. Rows presented
-        // without a retired plugin's policy re-project against its replacement.
-        const changed =
-          presented?.source === modelCatalog ? undefined : changedModelAgents(modelCatalog, next);
+        // A concurrent catalog change is adopted by the next publication.
+        const changed = changedModelAgents(modelCatalog, next);
         modelCatalog = next;
         catalogDirty = false;
         runtimeInvalidated = false;

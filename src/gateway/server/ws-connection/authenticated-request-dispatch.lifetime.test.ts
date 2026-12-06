@@ -88,6 +88,28 @@ describe("authenticated request completion", { concurrent: false }, () => {
     }
   });
 
+  it("answers a never-published projection with a startup refusal the client retries", async () => {
+    const { sessionProjectionNotReady } = await import("../../session-projection-work.js");
+    // mock-isolation: The handler fails as a cold session projection read does.
+    vi.doMock("./authenticated-request-dispatch.server-methods.runtime.js", () => ({
+      handleGatewayRequest: async () => {
+        throw sessionProjectionNotReady();
+      },
+    }));
+    const { isRetryableGatewayStartupUnavailableError } =
+      await import("../../../../packages/gateway-protocol/src/startup-unavailable.js");
+    const { createDispatchTestHarness, createOperatorWsClient, requestFrame } =
+      await import("./authenticated-request-dispatch.test-support.js");
+    const harness = createDispatchTestHarness();
+    await harness.dispatcher.dispatch(
+      requestFrame("cold", "sessions.list"),
+      createOperatorWsClient(),
+    );
+    const { error } = await harness.awaitResponseFrame("cold");
+    expect(isRetryableGatewayStartupUnavailableError(error)).toBe(true);
+    expect(error?.details).toMatchObject({ method: "sessions.list" });
+  });
+
   it.for(["lazy import", "start scheduler"] as const)(
     "rejects access revoked during %s before entering the handler",
     async (stage, { signal }) => {

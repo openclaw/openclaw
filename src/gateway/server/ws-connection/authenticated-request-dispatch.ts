@@ -17,6 +17,7 @@ import {
   formatValidationErrors,
   validateRequestFrame,
 } from "../../../../packages/gateway-protocol/src/index.js";
+import { isRetryableGatewayStartupUnavailableError } from "../../../../packages/gateway-protocol/src/startup-unavailable.js";
 import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
 import {
   createChildDiagnosticTraceContext,
@@ -606,7 +607,10 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
                   ? {
                       retryable: err.retryable,
                       retryAfterMs: err.retryAfterMs,
-                      details: err.details,
+                      // Clients retry a startup refusal only when it names their request's method.
+                      details: isRetryableGatewayStartupUnavailableError(err)
+                        ? { ...asOptionalRecord(err.details), method: req.method }
+                        : err.details,
                     }
                   : undefined),
               }),

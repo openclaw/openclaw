@@ -186,66 +186,6 @@ export function createPreparedGatewayModelCatalog(
   return catalog;
 }
 
-type PluginOwner = NonNullable<ReturnType<typeof getPluginValueInstance>>;
-const pluginOwnersByCatalog = new WeakMap<
-  PreparedGatewayModelCatalog,
-  { owners: PluginOwner[]; retired?: string; view?: PreparedGatewayModelCatalog }
->();
-
-/**
- * Retained reads never call a retired plugin: its provider policy drops out until the
- * replacement catalog publishes. Accepted edge case: during a provider replacement that
- * provider's models briefly present without its policy (fallback labels or unavailable).
- */
-export function withoutRetiredPluginPolicy(
-  catalog: PreparedGatewayModelCatalog,
-): PreparedGatewayModelCatalog {
-  type Entry = PreparedGatewayModelCatalog["entries"][number] & ThinkingCatalogPolicyCarrier;
-  const ownerOf = (value: object | undefined) =>
-    value ? getPluginValueInstance(value) : undefined;
-  let memo = pluginOwnersByCatalog.get(catalog);
-  if (!memo) {
-    const entries: readonly Entry[] = [...catalog.entries, ...(catalog.routeVariants ?? [])];
-    const owners = [
-      ...(catalog.pluginRegistry?.providers ?? []).map(({ provider }) => provider),
-      ...entries.map((entry) => entry[PREPARED_THINKING_POLICY]?.resolve),
-    ].flatMap((value) => ownerOf(value) ?? []);
-    memo = { owners: [...new Set(owners)] };
-    pluginOwnersByCatalog.set(catalog, memo);
-  }
-  // Reload rollback resumes an owner, so the exact retired set selects the view.
-  const retired = memo.owners.filter((owner) => !owner.acceptingCalls || owner.owner?.revoked);
-  if (retired.length === 0) {
-    return catalog;
-  }
-  const key = retired.map((owner) => memo.owners.indexOf(owner)).join(",");
-  if (memo.retired !== key || !memo.view) {
-    const live = (value: object | undefined) => {
-      const owner = ownerOf(value);
-      return !owner || !retired.includes(owner);
-    };
-    const entry = (row: Entry): Entry =>
-      live(row[PREPARED_THINKING_POLICY]?.resolve)
-        ? row
-        : { ...row, [PREPARED_THINKING_POLICY]: null };
-    const view: PreparedGatewayModelCatalog = {
-      entries: catalog.entries.map(entry),
-      routeVariants: catalog.routeVariants?.map(entry),
-      pluginRegistry: catalog.pluginRegistry && {
-        ...catalog.pluginRegistry,
-        providers: catalog.pluginRegistry.providers.filter(({ provider }) => live(provider)),
-      },
-    };
-    const facts = factsByCatalog.get(catalog);
-    if (facts) {
-      factsByCatalog.set(view, facts);
-    }
-    memo.retired = key;
-    memo.view = view;
-  }
-  return memo.view;
-}
-
 export function readPreparedGatewaySessionRowPolicy(catalog: PreparedGatewayModelCatalog) {
   return factsByCatalog.get(catalog)?.rowPolicy;
 }

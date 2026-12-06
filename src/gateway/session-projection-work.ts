@@ -1,17 +1,20 @@
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { GatewayClientRequestError } from "../../packages/gateway-client/src/request-error.js";
 import { ErrorCodes } from "../../packages/gateway-protocol/src/gateway-error-codes.js";
+import { gatewayStartupUnavailableDetails } from "../../packages/gateway-protocol/src/startup-unavailable.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 
 /** A foreground read waits at most this long for a store that has never published. */
 export const SESSION_PROJECTION_COLD_READ_MS = 10_000;
 
+/** Uses the startup-unavailable contract; dispatch adds the method so clients retry it. */
 export function sessionProjectionNotReady() {
   return new GatewayClientRequestError({
     code: ErrorCodes.UNAVAILABLE,
     message: "Sessions are still loading; retry shortly",
     retryable: true,
     retryAfterMs: 1_000,
+    details: gatewayStartupUnavailableDetails(),
   });
 }
 
