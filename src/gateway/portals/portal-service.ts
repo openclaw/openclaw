@@ -36,6 +36,11 @@ import {
   handlePortalProxyUpgrade,
   type PortalTarget,
 } from "./portal-http-proxy.js";
+import {
+  closedPermanentPortal,
+  indexPermanentPortals,
+  permanentPortalSummary,
+} from "./portal-permanent.js";
 import { resolvePortalTlsHostname } from "./portal-tls-hostname.js";
 
 type PortalEntry = {
@@ -308,9 +313,7 @@ export function createGatewayPortalService(params: {
 }) {
   const entries = new Map<string, PortalRuntimeEntry>();
   // Config owns permanent metadata by app port; an explicit close holds it shut until restart or reopen.
-  const permanent = new Map(
-    Object.entries(params.permanent ?? {}).map(([name, entry]) => [entry.port, { name, ...entry }]),
-  );
+  const permanent = indexPermanentPortals(params.permanent);
   const closedPermanentPorts = new Set<number>();
   const permanentRetry: {
     timer?: ReturnType<typeof setTimeout>;
@@ -386,7 +389,14 @@ export function createGatewayPortalService(params: {
       ...(portal.path ? { path: portal.path } : {}),
       ...(portal.description ? { description: portal.description } : {}),
       ...(portal.origin ? { origin: portal.origin } : {}),
-      ...(portal.permanent ? { permanent: { name: portal.permanent } } : {}),
+      ...(portal.permanent
+        ? {
+            permanent: permanentPortalSummary(
+              portal.permanent,
+              portal.target.kind === "local" ? permanent.get(portal.target.port) : undefined,
+            ),
+          }
+        : {}),
       createdAtMs: portal.createdAtMs,
     };
   };
@@ -753,19 +763,7 @@ export function createGatewayPortalService(params: {
     list: () => summarizeEntries(entries.values()),
     /** Permanent portals an operator closed; the Control UI offers to reopen them. */
     listClosedPermanent: (): ClosedPermanentPortal[] =>
-      [...closedPermanentPorts].flatMap((port) => {
-        const entry = permanent.get(port);
-        return entry
-          ? [
-              {
-                name: entry.name,
-                title: entry.title ?? `Port ${port}`,
-                port,
-                ...(entry.description ? { description: entry.description } : {}),
-              },
-            ]
-          : [];
-      }),
+      [...closedPermanentPorts].flatMap((port) => closedPermanentPortal(port, permanent.get(port))),
     listWorkerPortals: (environmentId: string, ownerEpoch: number, resourceOwnerKey?: string) =>
       summarizeEntries(
         [...entries.values()].filter(
