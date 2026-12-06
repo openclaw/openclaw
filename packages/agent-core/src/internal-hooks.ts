@@ -1,12 +1,33 @@
 import type {
   AgentLoopConfig,
   AgentMessage,
+  AgentToolCall,
   AgentToolResult,
   AgentToolUpdateCallback,
   ToolResultContentSource,
 } from "./types.js";
 
 export type ObservedToolResultContentSource = ToolResultContentSource | "untrusted-memory";
+
+/** Host-owned argument projection for repeat comparison only; never sent to a provider. */
+export const internalToolRepeatArguments = Symbol("toolRepeatArguments");
+
+type ToolRepeatArguments = (args: AgentToolCall["arguments"]) => AgentToolCall["arguments"];
+
+export function getInternalToolRepeatArguments(tool: object): ToolRepeatArguments | undefined {
+  // SAFETY: only host tool factories and their runtime adapters write this private symbol.
+  return (tool as { [internalToolRepeatArguments]?: ToolRepeatArguments })[
+    internalToolRepeatArguments
+  ];
+}
+
+/** Runtime adapters reconstruct tool objects; keep this slot off data-only projections. */
+export function copyInternalToolRepeatArguments(source: object, target: object): void {
+  const project = getInternalToolRepeatArguments(source);
+  if (project) {
+    Object.assign(target, { [internalToolRepeatArguments]: project });
+  }
+}
 
 type InternalToolRepeatPolicy = {
   enabled: boolean;

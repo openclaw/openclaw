@@ -8,7 +8,7 @@
  */
 import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { prepareDispatchArguments, readDispatchCall } from "./dispatch-call.js";
-import { copyInternalToolResultState } from "./internal-hooks.js";
+import { copyInternalToolResultState, getInternalToolRepeatArguments } from "./internal-hooks.js";
 import type { AgentTool, AgentToolCall, AgentToolResult, ToolRepeatable } from "./types.js";
 
 export const TOOL_REPEAT_LIMIT_CODE = "tool_repeat_limit";
@@ -77,9 +77,10 @@ export function observeToolRepeat(
     resetToolRepeatState(state);
     return undefined;
   }
+  const args = tool && getInternalToolRepeatArguments(tool)?.(toolCall.arguments);
   // An unknown tool has no argument contract, so churned arguments still repeat the name.
   const key = tool
-    ? `${toolCall.name}\0${stableStringify(toolCall.arguments ?? {})}`
+    ? `${toolCall.name}\0${stableStringify(args ?? toolCall.arguments ?? {})}`
     : `${toolCall.name}\0unknown`;
   state.count = state.key === key ? state.count + 1 : 1;
   state.key = key;

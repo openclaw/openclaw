@@ -4,11 +4,16 @@
 // whole capability and hides the deferred member.
 import { Type } from "typebox";
 import { afterEach, expect, it } from "vitest";
-import { captureAgent, makeCall } from "../../packages/agent-core/src/agent-loop.test-support.js";
+import {
+  captureAgent,
+  makeCall,
+  toolResultMessages,
+} from "../../packages/agent-core/src/agent-loop.test-support.js";
 import {
   TOOL_REPEAT_LIMIT_CODE,
   TOOL_REPEAT_STOP_AT,
 } from "../../packages/agent-core/src/tool-repeat-guard.js";
+import { createLazyExecTool } from "./lazy-exec-tool.js";
 import { createReadTool } from "./sessions/tools/read.js";
 import type { ToolSearchCatalogRef } from "./tool-search-types.js";
 import {
@@ -167,4 +172,79 @@ it("still stops a non-repeatable target repeated through dispatch_action at the 
     stopReason: "error",
     errorCode: TOOL_REPEAT_LIMIT_CODE,
   });
+});
+
+const captured = { type: "text" as const, text: "captured" };
+const thirdCallNote = { type: "text", text: expect.stringContaining("same arguments 3 times") };
+
+async function captureDispatchedExec(
+  calls: Array<{ args: { command: string; description?: string }; description?: string }>,
+) {
+  const payloads: unknown[] = [];
+  const exec = createLazyExecTool();
+  // Preserve the factory identity, but replace the effect before the catalog ever sees it.
+  exec.execute = async (_id, args) => {
+    payloads.push(args);
+    return { content: [captured], details: {} };
+  };
+  const catalogRef = createToolSearchCatalogRef();
+  refs.push(catalogRef);
+  const ctx = { config: { tools: { toolSearch: { mode: "tools" as const } } }, catalogRef };
+  const { tools } = applyToolSearchCatalog({
+    ...ctx,
+    tools: [...createToolSearchTools(ctx), exec],
+  });
+  const { agent, events } = captureAgent(tools, {}, [
+    ...calls.map((call, i) => [
+      {
+        ...makeCall("dispatch_action", `dispatch-${i + 1}`),
+        arguments: { id: "openclaw:core:exec", ...call },
+      },
+    ]),
+    answer,
+  ]);
+  await agent.prompt("start");
+  return { payloads, results: toolResultMessages(events), final: agent.state.messages.at(-1) };
+}
+
+it("counts the same dispatched shell operation when only its nested description changes", async () => {
+  const calls = Array.from({ length: 20 }, (_, i) => ({
+    args: { command: "fixture-operation", description: i % 2 ? "Second label" : "First label" },
+  }));
+  const { payloads, results, final } = await captureDispatchedExec(calls);
+
+  expect(payloads).toEqual(calls.slice(0, 19).map(({ args }) => args));
+  expect(results[2]).toMatchObject({
+    toolCallId: "dispatch-3",
+    isError: false,
+    content: [captured, thirdCallNote],
+  });
+  expect(results.at(-1)).toMatchObject({
+    toolCallId: "dispatch-20",
+    isError: true,
+    details: { status: "blocked", deniedReason: TOOL_REPEAT_LIMIT_CODE, count: 20 },
+  });
+  expect(final).toMatchObject({
+    role: "assistant",
+    stopReason: "error",
+    errorCode: TOOL_REPEAT_LIMIT_CODE,
+  });
+});
+
+it("keeps the dispatcher's outer description distinct from the shell's nested description", async () => {
+  const args = { command: "fixture-operation", description: "Unchanged target label" };
+  const calls = ["First", "First", "Second", "Second", "Second"].map((description) => ({
+    args,
+    description,
+  }));
+  const { payloads, results } = await captureDispatchedExec(calls);
+
+  expect(payloads).toEqual(calls.map(() => args));
+  expect(results.map((result) => result.content)).toEqual([
+    [captured],
+    [captured],
+    [captured],
+    [captured],
+    [captured, thirdCallNote],
+  ]);
 });

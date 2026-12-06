@@ -38,6 +38,7 @@ import {
   type CatalogSource,
   type CatalogVisibilityOptions,
 } from "./tool-search-protocol.js";
+import { bindDispatchRepeatArguments } from "./tool-search-repeat-arguments.js";
 import { disposeToolSearchSchedule } from "./tool-search-scheduling.js";
 import {
   createToolSearchSelectionMatcher,
@@ -726,6 +727,7 @@ export function applyToolCatalogCompaction(
   const dispatcher = visible.find((tool) => tool.name === TOOL_CALL_RAW_TOOL_NAME);
   if (dispatcher) {
     dispatcher.repeatable = dispatchRepeatable(catalog);
+    bindDispatchRepeatArguments(dispatcher, catalogRef);
   }
   return {
     tools: visible,
