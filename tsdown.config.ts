@@ -2,6 +2,9 @@
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
+import { generate } from "@babel/generator";
+import { parse } from "@babel/parser";
+import { traverseFast } from "@babel/types";
 import type { DtsOptions, TsdownPlugin, UserConfig } from "tsdown";
 import {
   collectBundledPluginBuildEntries,
@@ -806,6 +809,12 @@ const bundledInventoryEntries = rootBundledPluginBuildEntries.flatMap((plugin) =
 const bundledInventoryEntryNames = new Set(
   Object.keys(listBundledPluginEntrySources(bundledInventoryEntries)),
 );
+const bundledSdkTargets = new Map(
+  productionPluginSdkEntrypoints.map((entry) => [
+    `openclaw/plugin-sdk/${entry}`,
+    `plugin-sdk/${entry}.js`,
+  ]),
+);
 
 function buildUnifiedDistEntries(): Record<string, string> {
   return {
@@ -1035,7 +1044,52 @@ const configs: UserConfig[] = [
         name: TSDOWN_UNIFIED_CONFIG_GROUP,
         // Inventory generations own their lazy chunks; host SDK singletons stay native.
         entry,
-        plugins: [createPluginInventoryModuleRefsPlugin(bundledPluginRoot(plugin.id))],
+        plugins: [
+          createPluginInventoryModuleRefsPlugin(bundledPluginRoot(plugin.id)),
+          {
+            name: "openclaw:bundled-sdk-targets",
+            renderChunk(code, chunk) {
+              if (!code.includes("openclaw/plugin-sdk/")) {
+                return null;
+              }
+              const ast = parse(code, { sourceType: "module", tokens: true });
+              let changed = false;
+              traverseFast(ast, (node) => {
+                if (
+                  node.type !== "ImportDeclaration" &&
+                  node.type !== "ExportNamedDeclaration" &&
+                  node.type !== "ExportAllDeclaration" &&
+                  node.type !== "ImportExpression"
+                ) {
+                  return;
+                }
+                const source = node.source;
+                if (source?.type !== "StringLiteral") {
+                  return;
+                }
+                const target = bundledSdkTargets.get(source.value);
+                if (target) {
+                  source.value = path.posix.relative(path.posix.dirname(chunk.fileName), target);
+                  changed = true;
+                }
+              });
+              if (!changed) {
+                return null;
+              }
+              const { code: output, map } = generate(
+                ast,
+                {
+                  retainLines: true,
+                  experimental_preserveFormat: true,
+                  sourceMaps: OUTPUT_SOURCE_MAPS,
+                  sourceFileName: chunk.fileName,
+                },
+                code,
+              );
+              return { code: output, map: map ? JSON.stringify(map) : null };
+            },
+          },
+        ],
         deps: {
           ...unifiedDeps,
           neverBundle: [...rootDependencyOptions.neverBundle, /^openclaw(?:\/|$)/u],
