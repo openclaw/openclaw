@@ -310,6 +310,43 @@ describe("Telegram progress custody and delivery outcomes through HTTP", () => {
     ).toEqual([]);
   });
 
+  it.each(["drop-connection", "server-500", "result-false"] as const)(
+    "autonomously deletes a progress draft after a transient %s cleanup failure without a second clear",
+    async (failure) => {
+      let progressId: number | undefined;
+      let failedDeleteOnce = false;
+      http.respondToCall = (call) => {
+        if (call.method !== "deleteMessage" || failedDeleteOnce) {
+          return undefined;
+        }
+        failedDeleteOnce = true;
+        if (failure === "server-500") {
+          return reject("Internal Server Error: transient cleanup failure", 500);
+        }
+        return failure;
+      };
+      await dispatch(
+        async (options) => {
+          await startTool(options, "cleanup-retry");
+          progressId = [...visibleMessages.keys()][0];
+        },
+        { finalReply: { text: "Final answer delivered." } },
+      );
+      assert(progressId !== undefined);
+      // First detached delete failed after the final answer landed; draft is still visible
+      // and final delivery was not blocked.
+      expect(deletedIds()).toEqual([progressId]);
+      expect(visibleMessages.has(progressId)).toBe(true);
+      expect(texts()).toContain("Final answer delivered.");
+
+      // Advance past the autonomous retry backoff without any second clear() or follow-up turn.
+      await vi.advanceTimersByTimeAsync(1_500);
+      await eventually(() => visibleMessages.has(progressId!)).toBe(false);
+      expect(deletedIds()).toEqual([progressId, progressId]);
+      expect(texts()).toEqual(["Final answer delivered."]);
+    },
+  );
+
   it.each([
     { accept: true, toolProgress: true },
     { accept: false, toolProgress: true },

@@ -278,6 +278,8 @@ const MESSAGE_NOT_MODIFIED_RE =
 const MESSAGE_HAS_NO_TEXT_RE = /400:\s*Bad Request:\s*there is no text in the message to edit/i;
 const EDIT_TARGET_MISSING_RE =
   /400:\s*Bad Request:\s*message to edit not found|400:\s*Bad Request:\s*message can't be edited|MESSAGE_ID_INVALID/i;
+const MESSAGE_DELETE_NOOP_RE =
+  /message to delete not found|message can't be deleted|MESSAGE_ID_INVALID|MESSAGE_DELETE_FORBIDDEN/i;
 
 /** True when Telegram rejected an edit because the content is unchanged; the message already shows the requested text. */
 export function isTelegramMessageNotModifiedError(err: unknown): boolean {
@@ -292,6 +294,16 @@ export function isTelegramMessageHasNoTextError(err: unknown): boolean {
 /** True when the edit target is gone or locked (deleted message, invalid id); retrying the same edit cannot succeed. */
 export function isTelegramEditTargetMissingError(err: unknown): boolean {
   return EDIT_TARGET_MISSING_RE.test(formatErrorMessage(err));
+}
+
+/** True when Telegram permanently rejects deleting the target message (missing, forbidden, or un-deletable). */
+export function isTelegramMessageDeleteNoopError(err: unknown): boolean {
+  return MESSAGE_DELETE_NOOP_RE.test(formatErrorMessage(err));
+}
+
+// Only absence proves the requested end state; the other no-op refusals leave the message visible.
+export function isTelegramMessageAlreadyDeletedError(err: unknown): boolean {
+  return /message to delete not found/i.test(formatErrorMessage(err));
 }
 
 /** Returns true for HTTP 4xx client errors (Telegram explicitly rejected, not applied). */
