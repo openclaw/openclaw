@@ -307,17 +307,21 @@ describe("checkpoint compaction", () => {
     const cited = checkpointText({ Constraints: "- keep production untouched [m:1]" });
     const first = await run({
       warm: async () => reply(checkpointText({})),
-      messages: [{ ref: 1, origin: "User", text }],
+      messages: [
+        { ref: 1, origin: "User", text },
+        { ref: 2, origin: "User", text: "Keep the amber notebook." },
+        { ref: 3, origin: "User", text: "Use four pages." },
+      ],
     });
     const second = await run({
       warm: async () => reply(cited),
       previousSummary: first.summary,
-      messages: [{ ref: 2, origin: "User", text: "Ship it." }],
+      messages: [{ ref: 4, origin: "User", text: "Ship it." }],
     });
     const third = await run({
       warm: async () => reply(cited),
       previousSummary: second.summary,
-      messages: [{ ref: 3, origin: "User", text: "Done?" }],
+      messages: [{ ref: 5, origin: "User", text: "Done?" }],
     });
 
     const quote = text
@@ -326,6 +330,9 @@ describe("checkpoint compaction", () => {
       .join("\n");
     expect(second.summary).toContain(`[m:1]\n${quote}\n`);
     expect(third.summary).toContain(`[m:1]\n${quote}\n`);
+    expect(third.summary).toContain(
+      "[m:5 User] Done?\n\n[m:4 User] Ship it.\n\n[m:3 User] Use four pages.\n\n[m:2 User] Keep the amber notebook.",
+    );
   });
 
   it("keeps earlier citations when a reopened bounded view restarts branch positions", async () => {
