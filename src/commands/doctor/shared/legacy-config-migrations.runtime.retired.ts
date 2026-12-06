@@ -96,6 +96,25 @@ const RETIRED_COMPACTION_KEYS = [
   "midTurnPrecheck",
 ];
 
+/** Request params of the removed provider server compaction; a leftover blocks native runtimes. */
+const RETIRED_COMPACTION_PARAMS = [
+  "responsesServerCompaction",
+  "responsesCompactThreshold",
+  "responsesCompactEndpoint",
+  "anthropicServerCompaction",
+  "anthropicCompactThreshold",
+];
+
+function hasRetiredCompactionParams(scope: unknown): boolean {
+  const record = getRecord(scope);
+  return [
+    record?.params,
+    ...Object.values(getRecord(record?.models) ?? {}).map((model) => getRecord(model)?.params),
+  ].some((params) =>
+    RETIRED_COMPACTION_PARAMS.some((key) => Object.hasOwn(getRecord(params) ?? {}, key)),
+  );
+}
+
 const LOSSLESS_CONTEXT_ENGINE_ID = "lossless-claw";
 
 /** `compaction.provider: "lossless-claw"` selected Lossless; it now runs as the context engine. */
@@ -172,6 +191,10 @@ function migrateRetiredCompactionKnobs(raw: Record<string, unknown>, changes: st
   const removed: string[] = [];
   visitAgentConfigScopes(raw, (scope, path) => {
     deleteRetiredPath(scope, ["contextLimits", "postCompactionMaxChars"], removed, `${path}.`);
+    for (const key of RETIRED_COMPACTION_PARAMS) {
+      deleteRetiredPath(scope, ["params", key], removed, `${path}.`);
+      deleteRetiredPath(scope, ["models", "*", "params", key], removed, `${path}.`);
+    }
     if (path !== "agents.defaults") {
       deleteRetiredPath(scope, ["compaction"], removed, `${path}.`);
       return;
@@ -656,6 +679,13 @@ export const LEGACY_CONFIG_MIGRATIONS_RUNTIME_RETIRED: LegacyConfigMigrationSpec
           someAgentEntry(value, (agent) =>
             Object.hasOwn(getRecord(agent.contextLimits) ?? {}, "postCompactionMaxChars"),
           ),
+      ),
+      rule(
+        ["agents"],
+        "Model params for provider server compaction (responsesServerCompaction, responsesCompactThreshold, responsesCompactEndpoint, anthropicServerCompaction, anthropicCompactThreshold) were retired with it.",
+        (value) =>
+          hasRetiredCompactionParams(getRecord(value)?.defaults) ||
+          someAgentEntry(value, hasRetiredCompactionParams),
       ),
     ],
     apply: migrateRetiredCompactionKnobs,

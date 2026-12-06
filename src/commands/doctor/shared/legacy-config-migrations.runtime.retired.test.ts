@@ -387,6 +387,30 @@ it.each<[string, Record<string, unknown>, Record<string, unknown>, string?]>([
     },
     "agents",
   ],
+  [
+    "agents",
+    {
+      defaults: {
+        params: { responsesServerCompaction: true, temperature: 0.2 },
+        models: {
+          "openai/gpt-5.5": { alias: "fast", params: { responsesCompactThreshold: 120_000 } },
+        },
+      },
+      entries: {
+        ops: {
+          models: {
+            "openai/gpt-5.5": { params: { responsesServerCompaction: false } },
+            "anthropic/claude-opus-5-5": { params: { anthropicCompactThreshold: 150_000 } },
+          },
+        },
+      },
+    },
+    {
+      defaults: { params: { temperature: 0.2 }, models: { "openai/gpt-5.5": { alias: "fast" } } },
+      entries: { ops: { models: { "openai/gpt-5.5": {}, "anthropic/claude-opus-5-5": {} } } },
+    },
+    "agents",
+  ],
   ["tools", { experimental: { planTool: false } }, { updatePlan: false }],
   ["tools", { updatePlan: true, experimental: { planTool: false } }, { updatePlan: true }],
   ["tools.exec", { mode: "deny", security: "full", ask: "off" }, { mode: "deny" }],
