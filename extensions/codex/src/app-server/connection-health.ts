@@ -1,7 +1,7 @@
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import type {
-  OpenClawPluginService,
-  OpenClawPluginServiceContext,
+  OpenClawPluginServiceContextV2,
+  OpenClawPluginServiceV2,
 } from "openclaw/plugin-sdk/plugin-entry";
 import type { CodexAppServerClient } from "./client.js";
 import type { CodexAppServerRuntimeOptions, CodexPluginConfig } from "./config-contracts.js";
@@ -9,7 +9,6 @@ import type { CodexAppServerRuntimeOptions, CodexPluginConfig } from "./config-c
 const loadConfigRuntime = createLazyRuntimeModule(() => import("./config-runtime.js"));
 const loadConfigParsing = createLazyRuntimeModule(() => import("./config-parsing.js"));
 const loadSharedClient = createLazyRuntimeModule(() => import("./shared-client.js"));
-const loadRuntimeEnv = createLazyRuntimeModule(() => import("openclaw/plugin-sdk/runtime-env"));
 const loadClient = createLazyRuntimeModule(() => import("./client.js"));
 
 const INITIAL_RECONNECT_DELAY_MS = 1_000;
@@ -17,20 +16,24 @@ const MAX_RECONNECT_DELAY_MS = 30_000;
 
 type CodexAppServerConnectionHealthServiceOptions = {
   getPluginConfig: () => unknown;
-  getRuntimeConfig: () => OpenClawPluginServiceContext["config"] | undefined;
+  getRuntimeConfig: () => OpenClawPluginServiceContextV2["config"];
 };
 
 export function createCodexAppServerConnectionHealthService(
   options: CodexAppServerConnectionHealthServiceOptions,
-): OpenClawPluginService {
-  let abortController: AbortController | undefined;
-  let monitor: Promise<void> | undefined;
-  const run = async (ctx: OpenClawPluginServiceContext, signal: AbortSignal) => {
-    const { resolveCodexAppServerRuntimeOptions } = await loadConfigRuntime();
-    const { readCodexPluginConfig } = await loadConfigParsing();
+): OpenClawPluginServiceV2 {
+  const start = (ctx: OpenClawPluginServiceContextV2) => {
+    const { scheduler } = ctx;
+    const { signal } = scheduler;
     let consecutiveFailures = 0;
-
-    while (!signal.aborted) {
+    const schedule = (delayMs: number) =>
+      scheduler.schedule({ id: "connect", delayMs, run: connect });
+    const connect = async () => {
+      const { resolveCodexAppServerRuntimeOptions } = await loadConfigRuntime();
+      const { readCodexPluginConfig } = await loadConfigParsing();
+      if (signal.aborted) {
+        return;
+      }
       let pluginConfig: CodexPluginConfig;
       let runtime: CodexAppServerRuntimeOptions;
       try {
@@ -51,7 +54,6 @@ export function createCodexAppServerConnectionHealthService(
 
       const { getLeasedSharedCodexAppServerClient, releaseLeasedSharedCodexAppServerClient } =
         await loadSharedClient();
-      const { sleepWithAbort } = await loadRuntimeEnv();
       const { isUnsupportedCodexAppServerVersionError } = await loadClient();
       if (signal.aborted) {
         return;
@@ -60,7 +62,7 @@ export function createCodexAppServerConnectionHealthService(
       try {
         leasedClient = await getLeasedSharedCodexAppServerClient({
           pluginConfig,
-          config: options.getRuntimeConfig() ?? ctx.config,
+          config: options.getRuntimeConfig(),
           timeoutMs: runtime.requestTimeoutMs,
           abandonSignal: signal,
         });
@@ -106,26 +108,17 @@ export function createCodexAppServerConnectionHealthService(
           Math.round(exponentialDelayMs * (0.75 + Math.random() * 0.5)),
           MAX_RECONNECT_DELAY_MS,
         );
-        await sleepWithAbort(reconnectDelayMs, signal, { ref: false }).catch(() => undefined);
+        schedule(reconnectDelayMs);
       }
-    }
+    };
+    schedule(0);
   };
 
   return {
+    apiVersion: 2,
     id: "codex-app-server-connection-health",
-    start(ctx) {
-      if (abortController) {
-        return;
-      }
-      abortController = new AbortController();
-      monitor = run(ctx, abortController.signal);
-    },
-    async stop() {
-      abortController?.abort();
-      await monitor;
-      monitor = undefined;
-      abortController = undefined;
-    },
+    start,
+    stop: (ctx) => ctx.scheduler.stop(),
   };
 }
 
