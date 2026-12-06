@@ -3,7 +3,7 @@ import { cronRunEntryMatchesLink } from "../../../../src/cron/run-link.js";
 import type { CronJob, CronRunLogEntry } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { hasOperatorReadAccess, readGatewayOperatorAccess } from "../../app/operator-access.ts";
-import { showConfirmDialog } from "../../components/confirm-dialog.ts";
+import { confirmCronJobRemoval } from "../../components/confirm-cron-job-removal.ts";
 import { registerCronEnglish } from "../../i18n/locales/en-cron.ts";
 import { watchAgentScope } from "../../lib/agents/index.ts";
 import { createChannelCapability } from "../../lib/channels/index.ts";
@@ -39,7 +39,7 @@ import { isGatewayAvailable } from "../../lib/gateway-availability.ts";
 import { createGatewayConnectionLifecycle } from "../../lib/gateway-connection-lifecycle.ts";
 import { formatMissingOperatorReadScopeMessage } from "../../lib/permission-error.ts";
 import { profileDirectory } from "../../lib/profile-directory.ts";
-import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
+import { registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
 import { projectOwner, projectMutableSource } from "../../lib/reactive/projection.ts";
 import { useVisiblePoll } from "../../lib/reactive/visible-poll.ts";
 import { showToast } from "../../lib/toast.ts";
@@ -438,7 +438,13 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
             cron === current &&
             connectionScope !== null &&
             gateway.isCurrent(connectionScope),
-          (job, runId) => selectJob(job, runId, routeData.settings),
+          (job, runId) => {
+            if (routeData.clone && canCreateCron() && canManageJob(job)) {
+              cloneJob(job);
+            } else {
+              selectJob(job, runId, routeData.settings);
+            }
+          },
         ),
       );
     }
@@ -592,14 +598,7 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     }
     const selectedJobId = selectedJob.id;
     const selectedJobRevision = selectedJob.updatedAtMs;
-    const confirmed = await showConfirmDialog({
-      title: t("cron.actions.removeConfirmTitle", {
-        name: selectedJob.displayName ?? selectedJob.name,
-      }),
-      message: t("cron.actions.removeConfirmMessage"),
-      confirmLabel: t("cron.actions.remove"),
-      danger: true,
-    });
+    const confirmed = await confirmCronJobRemoval(selectedJob);
     const currentJob =
       cronState.cronEditingJob?.id === selectedJobId
         ? cronState.cronEditingJob

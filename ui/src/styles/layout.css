@@ -2281,6 +2281,46 @@ div.shell.shell--onboarding {
   align-items: flex-start;
 }
 
+.sidebar-automations__item {
+  position: relative;
+}
+
+.sidebar-automations__item .sidebar-automations__row {
+  padding-inline-end: 30px;
+}
+
+.sidebar-automations__item .sidebar-automations__more {
+  position: absolute;
+  inset-inline-end: 2px;
+  top: 50%;
+  width: 24px;
+  height: 24px;
+  transform: translateY(-50%);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.sidebar-automations__item:is(:hover, :focus-within) .sidebar-automations__more,
+.sidebar-automations__more[aria-expanded="true"] {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+@media (hover: none), (pointer: coarse) {
+  .sidebar-automations__item .sidebar-automations__row {
+    padding-inline-end: 46px;
+    -webkit-touch-callout: none;
+    user-select: none;
+  }
+  .sidebar-automations__item .sidebar-automations__more {
+    width: 44px;
+    height: 100%;
+    max-height: 44px;
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
 .sidebar-portals__copy,
 .sidebar-automations__copy {
   display: flex;
@@ -2950,7 +2990,8 @@ a:is(
 }
 
 .settings-sidebar__item:hover,
-.nav-item:hover {
+.nav-item:hover,
+.sidebar-automations__row--menu-open {
   color: var(--text);
   background: var(--surface-hover);
   border-color: color-mix(in srgb, var(--border) 72%, transparent);
