@@ -1,5 +1,7 @@
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { readByteStreamWithLimit } from "@openclaw/media-core/read-byte-stream-with-limit";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderSolidColorPngBase64 } from "../../test/helpers/live-image-probe.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { resolveAgentDir } from "../agents/agent-scope.js";
@@ -11,6 +13,7 @@ import {
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { loadUndiciRuntimeDeps } from "../infra/net/undici-runtime.js";
 import { createImageProcessor } from "../media/image-processor.js";
 import {
   clearPluginRegistryLoadCache,
@@ -24,6 +27,59 @@ import type { DecisionOutcome, DecisionOutcomeV2 } from "./host-outcomes.js";
 import { prepareDecisionProviderReload } from "./provider-reload.js";
 import type { DecisionBatchV2 } from "./types-v2.js";
 import type { DecisionBatch } from "./types.js";
+
+function observeGoogleDecisionHttp() {
+  const undici = loadUndiciRuntimeDeps();
+  const fetch = undici.fetch;
+  return vi.spyOn(undici, "fetch").mockImplementation(async (...args) => {
+    const response = await fetch(...args);
+    if (response.url !== "https://generativelanguage.googleapis.com/v1beta/decisions") {
+      return response;
+    }
+    let reason = response.ok ? "OK" : "UNKNOWN";
+    const body = !response.ok && response.clone().body;
+    if (body) {
+      try {
+        const bytes = await readByteStreamWithLimit(body.values({ preventCancel: true }), {
+          maxBytes: 16_384,
+        });
+        const payload: unknown = JSON.parse(bytes.toString("utf8"));
+        const error = isRecord(payload) && isRecord(payload.error) ? payload.error : undefined;
+        const details = Array.isArray(error?.details) ? error.details : [];
+        const reasons = details.filter(isRecord).map((entry) => entry.reason);
+        // Emit literals only. Google messages, metadata and unknown codes can reflect inputs.
+        reason =
+          [
+            "API_KEY_INVALID",
+            "API_KEY_EXPIRED",
+            "API_KEY_SERVICE_BLOCKED",
+            "API_KEY_IP_ADDRESS_BLOCKED",
+            "API_KEY_HTTP_REFERRER_BLOCKED",
+            "SERVICE_DISABLED",
+            "BILLING_DISABLED",
+            "RATE_LIMIT_EXCEEDED",
+            "QUOTA_EXCEEDED",
+            "ACCESS_TOKEN_SCOPE_INSUFFICIENT",
+            "UNAUTHENTICATED",
+            "PERMISSION_DENIED",
+            "RESOURCE_EXHAUSTED",
+            "FAILED_PRECONDITION",
+            "INVALID_ARGUMENT",
+            "NOT_FOUND",
+            "UNAVAILABLE",
+            "INTERNAL",
+            "DEADLINE_EXCEEDED",
+          ].find((code) => reasons.includes(code) || error?.status === code) ?? "UNKNOWN";
+      } catch {
+        // A missing, oversized or non-JSON error must not change the result of the live request.
+      } finally {
+        void body.cancel().catch(() => {});
+      }
+    }
+    process.stderr.write(`[google-decision-http] status=${response.status} reason=${reason}\n`);
+    return response;
+  });
+}
 
 const routes = [
   {
@@ -76,6 +132,7 @@ describe.skipIf(routes.length === 0)("registered Decision live flow", () => {
         https_proxy: undefined,
         all_proxy: undefined,
       };
+      const httpObserver = plugin === "google" ? observeGoogleDecisionHttp() : undefined;
       try {
         await withEnvAsync(env, async () => {
           setRuntimeConfigSnapshot(config);
@@ -158,7 +215,6 @@ describe.skipIf(routes.length === 0)("registered Decision live flow", () => {
               };
               const reply = await tool.execute("live-decision", batch);
               const outcome = reply.details as DecisionOutcome;
-              expect(outcome.status).toBe("ok");
               if (outcome.status !== "ok") {
                 throw new Error("Decision unavailable: " + outcome.reason);
               }
@@ -207,7 +263,6 @@ describe.skipIf(routes.length === 0)("registered Decision live flow", () => {
                 ...batch,
               });
               const outcome = reply.details as DecisionOutcomeV2;
-              expect(outcome.status).toBe("ok");
               if (outcome.status !== "ok") {
                 throw new Error("Image Decision unavailable: " + outcome.reason);
               }
@@ -235,6 +290,7 @@ describe.skipIf(routes.length === 0)("registered Decision live flow", () => {
           }
         });
       } finally {
+        httpObserver?.mockRestore();
         clearRuntimeConfigSnapshot();
         resetPluginRuntimeStateForTest();
         clearPluginRegistryLoadCache();
