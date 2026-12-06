@@ -467,13 +467,13 @@ are unchanged. See [send-only configuration](/gateway/config-tools/sessions-and-
 
 The current send policy is checked again before target input is accepted, including
 when configuration changes during session resolution or dispatch preparation.
-Withdrawing access does not cancel input the target already accepted or remove
-its obligation to deliver the corresponding result.
+Withdrawing access does not cancel input the target already accepted.
 
-A send-only caller can receive the authorized sent turn's reply, inline or through
-normal delayed delivery. This is the run-owned result, not permission to retrieve
-arbitrary target history. The target can still disclose data or act on the
-request; send-only access is not isolation from a privileged target's behavior.
+A send-only caller receives the authorized sent turn's reply only inline, within the
+reply wait. A later reply is not delivered, and send-only access grants no history to
+read it, so set `timeoutSeconds` long enough for the answer. The target can still
+disclose data or act on the request; send-only access is not isolation from a
+privileged target's behavior.
 
 During healthy worker provisioning or workspace preparation, accepted input stays queued until the intended worker is ready. It starts once after OpenClaw rechecks the session and placement. Cancellation, failed setup, or a replaced destination does not silently run that input locally or on another worker. Check the retained input and setup error before submitting another message.
 
