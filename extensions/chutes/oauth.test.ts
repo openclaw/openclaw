@@ -1,7 +1,9 @@
 import { once } from "node:events";
+import { createServer } from "node:net";
 import type { OAuthCredential } from "openclaw/plugin-sdk/provider-auth";
+import { waitForOAuthRedirect } from "openclaw/plugin-sdk/provider-auth-runtime";
 import { jsonResponse, requestUrl } from "openclaw/plugin-sdk/test-env";
-import { afterAll, afterEach, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, expect, it, vi } from "vitest";
 import { loginChutes, refreshChutesOAuthCredential as refreshChutes } from "./oauth.js";
 
 const CHUTES_TOKEN_ENDPOINT = "https://api.chutes.ai/idp/token";
@@ -9,6 +11,7 @@ const CHUTES_USERINFO_ENDPOINT = "https://api.chutes.ai/idp/userinfo";
 const REDIRECT_URI = "http://127.0.0.1:1456/oauth-callback";
 const access = "at_123";
 const refresh = "rt_123";
+const realFetch = globalThis.fetch;
 const waitForLocalOAuthCallbackMock = vi.hoisted(() => vi.fn());
 vi.mock("openclaw/plugin-sdk/provider-auth-runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/provider-auth-runtime")>()),
@@ -65,7 +68,6 @@ function login(overrides: Partial<Parameters<typeof loginChutes>[0]> = {}) {
   let state = "";
   return loginChutes({
     app: { clientId: "cid_test", redirectUri: REDIRECT_URI, scopes: ["openid"] },
-    manual: true,
     onAuth: async ({ url }) => {
       state = new URL(url).searchParams.get("state") ?? "";
     },
@@ -84,6 +86,21 @@ const stored: OAuthCredential = {
   email: "fred@example.com",
 };
 
+beforeEach(() => {
+  waitForLocalOAuthCallbackMock.mockImplementation(async (params) => {
+    const result = await waitForOAuthRedirect({
+      server: {
+        waitForCallback: () => Promise.withResolvers<never>().promise,
+      },
+      paste: params.paste,
+      expectedState: params.expectedState,
+    });
+    if (result.type !== "authorization_code") {
+      throw new Error("Expected authorization code");
+    }
+    return { code: result.code, state: result.state };
+  });
+});
 afterEach(() => {
   waitForLocalOAuthCallbackMock.mockReset();
   vi.restoreAllMocks();
@@ -103,7 +120,6 @@ it("uses an IPv6 loopback callback without changing the OAuth redirect URI", asy
   await expect(
     login({
       app: { clientId: "cid_test", redirectUri, scopes: ["openid"] },
-      manual: false,
       onPrompt: async () => {
         throw new Error("IPv6 callback must not require manual fallback");
       },
@@ -116,24 +132,83 @@ it("uses an IPv6 loopback callback without changing the OAuth redirect URI", asy
   expect((tokenRequest as URLSearchParams).get("redirect_uri")).toBe(redirectUri);
 });
 
-it.each([
-  [true, REDIRECT_URI, "not a URL", "Paste the full redirect URL (must include code + state)."],
-  [true, REDIRECT_URI, `${REDIRECT_URI}?code=code_test`, "Missing 'state' parameter."],
-  [true, REDIRECT_URI, `${REDIRECT_URI}?code=code_test&state=wrong`, "OAuth state mismatch"],
-  [false, "https://127.0.0.1:1456/oauth-callback", "", "redirect URI must be http://"],
-  [false, "http://example.com/oauth-callback", "", "redirect hostname must be loopback"],
-] as const)("rejects invalid callback: %s %s %s", async (manual, redirectUri, input, message) => {
-  const fetchFn = vi.fn<typeof fetch>();
-  vi.stubGlobal("fetch", fetchFn);
+it("keeps listening after a browser refusal and exchanges the code that follows", async () => {
+  const actual = await vi.importActual<typeof import("openclaw/plugin-sdk/provider-auth-runtime")>(
+    "openclaw/plugin-sdk/provider-auth-runtime",
+  );
+  waitForLocalOAuthCallbackMock.mockImplementation(actual.waitForLocalOAuthCallback);
+  const probe = createServer().listen(0, "127.0.0.1");
+  await once(probe, "listening");
+  const { port } = probe.address() as { port: number };
+  await new Promise<void>((resolve) => {
+    probe.close(() => resolve());
+  });
+  const redirectUri = `http://127.0.0.1:${port}/oauth-callback`;
+  const fetchFn = mockFetch();
+  const progress: string[] = [];
+  let state = "";
+  let browser: Promise<number[]> | undefined;
+  const result = loginChutes({
+    app: { clientId: "cid_test", redirectUri, scopes: ["openid"] },
+    onAuth: async ({ url }) => {
+      state = new URL(url).searchParams.get("state") ?? "";
+    },
+    onPrompt: async (_prompt, signal) => {
+      const { promise, reject } = Promise.withResolvers<string>();
+      signal?.addEventListener("abort", () => reject(new Error("prompt aborted")), { once: true });
+      return promise;
+    },
+    onProgress: (message) => {
+      progress.push(message);
+      if (message.startsWith("Waiting for OAuth callback")) {
+        browser = (async () => {
+          const statuses = [];
+          for (const query of [
+            `error=access_denied&state=${state}`,
+            `code=code_test&state=${state}`,
+          ]) {
+            const response = await realFetch(`${redirectUri}?${query}`);
+            await response.text();
+            statuses.push(response.status);
+          }
+          return statuses;
+        })();
+      }
+    },
+  });
+  await expect(result).resolves.toMatchObject({ access, refresh });
+  expect(await browser).toEqual([400, 200]);
+  expect(progress).toContain(
+    "Sign-in was not allowed. Go back to the sign-in page and allow access.",
+  );
+  const tokenRequest = fetchFn.mock.calls[0]?.[1]?.body as URLSearchParams;
+  expect(tokenRequest.get("code")).toBe("code_test");
+});
+
+it("completes local sign-in from a pasted redirect without a loopback request", async () => {
+  mockFetch();
+  let state = "";
+  const onPrompt = vi.fn<Parameters<typeof loginChutes>[0]["onPrompt"]>(
+    async () => `${REDIRECT_URI}?code=code_test&state=${state}`,
+  );
+  const onAuth = vi.fn(async ({ url }: { url: string }) => {
+    state = new URL(url).searchParams.get("state") ?? "";
+  });
+  await expect(login({ onAuth, onPrompt })).resolves.toMatchObject({ access, refresh });
+  // The listener starts before the browser opens, so a fast browser return is not refused.
+  expect(waitForLocalOAuthCallbackMock.mock.invocationCallOrder[0]).toBeLessThan(
+    onAuth.mock.invocationCallOrder[0]!,
+  );
+  expect(onPrompt).toHaveBeenCalledOnce();
+  expect(onPrompt.mock.calls[0]?.[1]).toBeInstanceOf(AbortSignal);
+});
+
+it("rejects a pasted redirect for a different sign-in before exchanging tokens", async () => {
+  const fetchFn = mockFetch();
   await expect(
-    login({
-      app: { clientId: "cid_test", redirectUri, scopes: ["openid"] },
-      manual,
-      onPrompt: async () => input,
-    }),
-  ).rejects.toThrow(message);
+    login({ onPrompt: async () => `${REDIRECT_URI}?code=wrong&state=other` }),
+  ).rejects.toThrow("different sign-in attempt");
   expect(fetchFn).not.toHaveBeenCalled();
-  expect(waitForLocalOAuthCallbackMock).not.toHaveBeenCalled();
 });
 
 it.each([
@@ -223,8 +298,8 @@ it.each([
 });
 
 it.each<[Partial<OAuthCredential>, string]>([
-  [{ refresh: "" }, "Chutes OAuth credential is missing refresh token"],
-  [{ clientId: undefined }, "Missing CHUTES_CLIENT_ID"],
+  [{ refresh: "" }, "This Chutes sign-in has no refresh token."],
+  [{ clientId: undefined }, "This Chutes sign-in does not record its OAuth client id."],
 ])("rejects invalid refresh credentials: %j", async (overrides, message) => {
   vi.stubEnv("CHUTES_CLIENT_ID", "");
   await expect(refreshChutes({ ...stored, ...overrides })).rejects.toThrow(message);

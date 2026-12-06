@@ -7,7 +7,7 @@ import { expect, it } from "vitest";
 import { contract } from "./contract.js";
 import plugin from "./index.js";
 import { memoryFixture } from "./memory-provider.test-support.js";
-import { deriveMemoryFlushRequestId } from "./service.js";
+import { deriveMemoryFlushRequestId } from "./publication-request-id.js";
 import {
   hostApi,
   sessionActions,
@@ -56,9 +56,20 @@ it("entry retains native tools, denies untrusted provider callers and prompt hon
   const tools = ["knowledge_grep", "knowledge_remember", "knowledge_record", "knowledge_save_page"];
   const prompt = (t: string[]) =>
     capability!.promptBuilder({ availableTools: new Set(t) }).join("\n");
-  const stateRule = /alters what an existing page's State says, also rewrite that State/;
-  expect(prompt(tools.slice(0, 2))).not.toMatch(stateRule);
-  expect(prompt([...tools, "knowledge_status", "knowledge_ontology"])).toMatch(stateRule);
+  expect(prompt(tools.slice(0, 2))).not.toContain("knowledge-capture");
+  expect(prompt([...tools, "knowledge_status", "knowledge_ontology"])).toContain(
+    "knowledge-capture",
+  );
+  // The capture rule applies to page edits even without knowledge_remember.
+  const pageOnly = prompt([
+    "knowledge_grep",
+    "knowledge_record",
+    "knowledge_save_page",
+    "knowledge_status",
+    "knowledge_ontology",
+  ]);
+  expect(pageOnly).toContain("knowledge-capture");
+  expect(pageOnly).not.toMatch(/knowledge_remember/);
   // Writes are on by default, so the provider owns the pre-compaction flush.
   expect(capability!.providerFlushPlanResolver({}).persistenceToolNames).toStrictEqual([
     "knowledge_remember",

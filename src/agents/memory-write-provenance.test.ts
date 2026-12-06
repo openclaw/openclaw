@@ -1,4 +1,6 @@
+import syncFs from "node:fs";
 import fs from "node:fs/promises";
+import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { readMemoryArtifactProvenance } from "../memory/memory-artifact-provenance.js";
 import { resetPluginStateStoreForTests } from "../plugin-state/plugin-state-store.js";
@@ -10,6 +12,25 @@ import {
 import { withGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 
 afterEach(() => resetPluginStateStoreForTests());
+
+it("classifies a memory directory alias without synchronous host lookups", async () => {
+  await withStateDirEnv("openclaw-memory-provenance-alias-", async ({ tempRoot }) => {
+    const memoryDir = path.join(tempRoot, "memory");
+    const alias = path.join(tempRoot, "notes");
+    await fs.mkdir(memoryDir);
+    await fs.symlink(memoryDir, alias, process.platform === "win32" ? "junction" : "dir");
+    const observer = createMemoryWriteProvenanceObserver({
+      mutationRoot: tempRoot,
+      workspaceDir: tempRoot,
+      resolveOriginClass: () => "agent",
+    });
+    using lookup = vi.spyOn(syncFs, "lstatSync");
+    expect(await observer.classifies(path.join(alias, "note.md"))).toBe(true);
+    expect(lookup.mock.calls.some(([target]) => target === tempRoot || target === alias)).toBe(
+      false,
+    );
+  });
+});
 
 function wrappedReadFailure(code: string, message: string) {
   const writeFile = vi.fn(async (_absolutePath: string, _content: string) => {});
@@ -31,54 +52,35 @@ function wrappedReadFailure(code: string, message: string) {
   return { writeFile, write, run };
 }
 
-it.each([
-  ["write-classification", false],
-  ["write-classification", true],
-  ["write-observer", true],
-  ["remove-classification", false],
-  ["remove-classification", true],
-] as const)("keeps authority across %s (revoke=%s)", async (phase, revoke) => {
-  await withStateDirEnv("openclaw-memory-source-authority-", async ({ tempRoot }) => {
-    const target = `${tempRoot}/MEMORY.md`;
-    await fs.writeFile(target, "before");
-    let active = true;
-    const operations = withMemoryWriteProvenance(
-      { readFile: fs.readFile, writeFile: fs.writeFile, remove: fs.rm },
-      {
-        classifies: async () => {
-          active &&= phase === "write-observer" || !revoke;
-          return true;
+it.each(["write", "remove"] as const)(
+  "commits a %s through its provenance observer",
+  async (operation) => {
+    await withStateDirEnv("openclaw-memory-provenance-", async ({ tempRoot }) => {
+      const target = `${tempRoot}/MEMORY.md`;
+      await fs.writeFile(target, "before");
+      const operations = withMemoryWriteProvenance(
+        {
+          readFile: (file, signal?: AbortSignal) => fs.readFile(file, { signal }),
+          writeFile: (file, content, signal?: AbortSignal) =>
+            fs.writeFile(file, content, { signal }),
+          remove: fs.rm,
         },
-        write: async ({ commit }) => {
-          active &&= phase !== "write-observer" || !revoke;
-          await commit();
+        {
+          classifies: async () => true,
+          write: async ({ commit }) => commit(),
+          clearAfterDelete: async () => {},
         },
-        clearAfterDelete: async () => {},
-      },
-    );
-    const pending = withGatewayToolCallerIdentity(
-      {
-        agentId: "main",
-        sessionKey: "agent:main:memory-authority",
-        receiptAuthority: () => active,
-      },
-      () =>
-        phase === "remove-classification"
-          ? operations.remove(target)
-          : operations.writeFile(target, "after"),
-    );
-    if (revoke) {
-      await expect(pending).rejects.toThrow("authority is no longer active");
-    } else {
-      await pending;
-    }
-    if (!revoke && phase === "remove-classification") {
-      await expect(fs.stat(target)).rejects.toMatchObject({ code: "ENOENT" });
-    } else {
-      expect(await fs.readFile(target, "utf8")).toBe(revoke ? "before" : "after");
-    }
-  });
-});
+      );
+      if (operation === "remove") {
+        await operations.remove(target);
+        await expect(fs.stat(target)).rejects.toMatchObject({ code: "ENOENT" });
+      } else {
+        await operations.writeFile(target, "after");
+        expect(await fs.readFile(target, "utf8")).toBe("after");
+      }
+    });
+  },
+);
 
 it("rolls provenance back when the filesystem write fails", async () => {
   await withStateDirEnv("openclaw-memory-provenance-", async ({ tempRoot }) => {

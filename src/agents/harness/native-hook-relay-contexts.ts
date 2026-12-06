@@ -161,6 +161,8 @@ export type NativeHookRelayBridgeRegistration = {
   cancelStartup: () => void;
   closing?: Promise<void>;
   remoteEnabled?: boolean;
+  /** Remote tool callbacks already accepted, keyed by event and tool use id. */
+  remoteToolUses: Set<string>;
 };
 
 export type NativeHookRelaySharedState = {
@@ -209,6 +211,8 @@ export type NativeHookRelayOwnerOptions = {
       assertCurrent: () => void,
     ) => void | Promise<void>;
   }>;
+  /** Native hook tool name -> OpenClaw tool id; unmapped names keep their policy name. */
+  nativeToolNames?: ReadonlyMap<string, string>;
 };
 
 export type OwnedNativeHookRelayParams = RegisterNativeHookRelayParams &
@@ -225,6 +229,7 @@ export type RelayLifetime = {
   retention?: NativeHookRelayRetention;
   executionAdmission?: NativeHookRelayExecutionAdmission;
   postToolUse?: NativeHookRelayOwnerOptions["postToolUse"];
+  nativeToolNames?: NativeHookRelayOwnerOptions["nativeToolNames"];
   postToolUseWork: Set<Promise<void>>;
   removeAbortListener?: () => void;
   expiryTimer?: ReturnType<typeof setTimeout>;

@@ -1,3 +1,4 @@
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import type { ConfiguredBindingRouteResult } from "openclaw/plugin-sdk/conversation-binding-runtime";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -193,6 +194,7 @@ function createHandler(group = false) {
   return {
     groupHistories: context.groupHistories,
     handler: createWebOnMessageHandler({
+      buildContext: buildChannelInboundEventContext,
       ...context,
       cfg: cfg as never,
       groupHistoryLimit: 20,

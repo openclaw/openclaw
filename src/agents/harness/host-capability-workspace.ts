@@ -1,5 +1,6 @@
 import { isPathInsideWithRealpath } from "@openclaw/fs-safe/path";
 import type { OpenClawConfig } from "../../config/config.js";
+import { createRuntimeConfigReader } from "../../config/runtime-snapshot.js";
 import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
 import { getAgentToolActionDescriptor } from "../agent-tool-metadata.js";
 import type { OpenClawCodingToolsOptions } from "../agent-tools.options.js";
@@ -8,10 +9,15 @@ import {
   isCodeModeControlTool,
 } from "../code-mode-control-tools.js";
 import type { EmbeddedRunAttemptParams } from "../embedded-agent-runner/run/types.js";
+import { getPreparedModelRuntimePolicyConfigReader } from "../prepared-model-runtime-auth.js";
 import { normalizeToolPolicyName } from "../tool-policy-shared.js";
 import type { AnyAgentTool } from "../tools/common.js";
 import { captureAgentWorkspaceReadiness } from "../workspace-readiness.js";
-import type { AgentHarnessHostCapabilities } from "./host-capability-types.js";
+import type { AgentHarnessHostAttempt } from "./host-capability-internal.types.js";
+import type {
+  AgentHarnessHostCapabilities,
+  HostToolSurfaceOptions,
+} from "./host-capability-types.js";
 import { cloneHostSnapshot as cloneSnapshot } from "./host-snapshot.js";
 
 const WORKSPACE_TOOL_NAMES = Object.freeze([
@@ -28,14 +34,6 @@ const WORKSPACE_TOOL_NAMES = Object.freeze([
   "pdf",
 ]);
 const workspaceToolNames = new Set(WORKSPACE_TOOL_NAMES);
-const nativeWorkspaceToolNames: Readonly<Record<string, string>> = {
-  exec_command: "exec",
-  write_stdin: "process",
-  read_file: "read",
-  list_dir: "ls",
-  grep_files: "grep",
-  glob: "find",
-};
 
 /** Preserve omission and fence retained local-workspace preparation at both boundaries. */
 export function bindHostContinuationRetryCount(
@@ -53,11 +51,6 @@ export function bindHostContinuationRetryCount(
     : {};
 }
 
-function isWorkspaceToolName(name: string): boolean {
-  const normalized = normalizeToolPolicyName(name);
-  return workspaceToolNames.has(nativeWorkspaceToolNames[normalized] ?? normalized);
-}
-
 export function isWorkspaceTool(tool: AnyAgentTool): boolean {
   if (isCodeModeControlTool(tool)) {
     return false;
@@ -67,7 +60,11 @@ export function isWorkspaceTool(tool: AnyAgentTool): boolean {
     return plugin.workspaceAccess !== false;
   }
   const operation = getAgentToolActionDescriptor(tool)?.operation;
-  return operation === "filesystem" || operation === "process" || isWorkspaceToolName(tool.name);
+  return (
+    operation === "filesystem" ||
+    operation === "process" ||
+    workspaceToolNames.has(normalizeToolPolicyName(tool.name))
+  );
 }
 
 /** Bind one captured workspace owner to native admission and the host tool surface. */
@@ -100,7 +97,7 @@ export function prepareHostWorkspaceReadiness(
               toolKind: request.toolKind,
               params: request.params,
             }) &&
-            isWorkspaceToolName(request.toolName)
+            workspaceToolNames.has(normalizeToolPolicyName(request.toolName))
           ) {
             await wait(assertCurrent);
           }
@@ -184,4 +181,19 @@ export function captureRequiredWorkspaceToolFloor(
     };
   };
   return { root, apply };
+}
+
+/** Capture admission policy before a plugin can replace the tool surface config. */
+export function captureHostToolPolicyConfigReader(attempt: AgentHarnessHostAttempt) {
+  const policyConfig = attempt.config;
+  const requiredWorkspace = attempt.requireWorkspaceOnly === true;
+  const admittedPolicyReader = getPreparedModelRuntimePolicyConfigReader(
+    attempt.preparedModelRuntime,
+  );
+  const readPolicyConfig =
+    admittedPolicyReader ?? (policyConfig ? createRuntimeConfigReader(policyConfig) : undefined);
+  return (options: HostToolSurfaceOptions) =>
+    admittedPolicyReader || requiredWorkspace || !options.config || options.config === policyConfig
+      ? readPolicyConfig
+      : createRuntimeConfigReader(options.config);
 }

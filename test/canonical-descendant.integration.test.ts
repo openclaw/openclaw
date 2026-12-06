@@ -221,6 +221,7 @@ async function withFixture(
   ) => Promise<void>,
   options: {
     loading?: "searchable" | "direct";
+    directToolEndpoint?: string;
     codexPlugins?: Parameters<typeof createCanonicalForkFixtureForTest>[0]["codexPlugins"];
     desktopGenerationFingerprint?: string;
     senderIsOwner?: boolean;
@@ -356,7 +357,11 @@ async function withFixture(
                 sessionKey,
                 operationalRunInstance: admittedRunContext.operationalRunInstance,
                 workerTurnClaim: capturedWorkerClaim,
-                receiptAuthority: () => placements.validateTurnClaim(capturedWorkerClaim),
+                receiptAuthority: () => {
+                  if (!placements.validateTurnClaim(capturedWorkerClaim)) {
+                    throw new Error("agent tool caller authority is no longer active");
+                  }
+                },
               }
             : undefined,
           () =>
@@ -1299,6 +1304,7 @@ describe("canonical descendant lifecycle through real owners", () => {
             firstForkCalls.find((call) => call.method === "thread/fork"),
             "canonical fork request",
           );
+          expect(forked.params).not.toHaveProperty("dynamicTools");
           expect(forked.params.config).not.toHaveProperty(
             "include_collaboration_mode_instructions",
           );
@@ -1395,7 +1401,12 @@ describe("canonical descendant lifecycle through real owners", () => {
                       }
                     : {}),
                 };
+          // Canonical creation has no inference turn; its first and subsequent turns are supervised.
+          // Keep the same native mode at fork and cold resume, even for an opted-in endpoint.
           for (const request of [forked, resumed]) {
+            const feature =
+              isRecord(request.params.config) && request.params.config["features.code_mode"];
+            expect(isRecord(feature) ? feature.enabled : feature).toBe(true);
             if (expectedApps) {
               expect(request.params.config).toHaveProperty("apps", expectedApps);
             } else {
@@ -1486,6 +1497,7 @@ describe("canonical descendant lifecycle through real owners", () => {
         },
         {
           ...(loading === "direct" ? { loading } : {}),
+          directToolEndpoint: "https://inference.example.test/v1",
           senderIsOwner: true,
           ...(runtime === "managed desktop"
             ? { desktopGenerationFingerprint: "synthetic-desktop-generation" }

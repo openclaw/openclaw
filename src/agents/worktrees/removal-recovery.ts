@@ -4,7 +4,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { normalizeGitPathForFilesystem } from "../../infra/git-exec.js";
 import { withGitProcessOperation } from "../../process/spawn-diagnostics.js";
-import { withWorktreeAllocationLease, type WorktreeAllocationGuard } from "./allocation.js";
+import { withWorktreeMutationLease, type WorktreeAllocationGuard } from "./allocation.js";
 import { withWorktreeGitConfig } from "./checkout-git-config.js";
 import { lockState } from "./git-lock.js";
 import { rawPathStat, splitNullBuffer } from "./git-path-inventory.js";
@@ -28,7 +28,7 @@ import {
   withExactStateGitLocks,
 } from "./removal-git.js";
 import { createRemovalRecoveryInventory } from "./removal-recovery-inventory.js";
-import { resolveRepository } from "./repository-paths.js";
+import { resolveRegisteredRepository } from "./repository-paths.js";
 import { captureWorktreeRunEndContext } from "./run-end-lifecycle.js";
 import { abortWorktreeRemoval, claimWorktreeRemoval } from "./run-lease.js";
 import { worktreeSnapshotBase } from "./snapshot-ref.js";
@@ -46,7 +46,7 @@ export async function recoverManagedWorktreeRemoval(
   context: { env: NodeJS.ProcessEnv },
 ) {
   return await withGitProcessOperation("worktree.recovery", () =>
-    withWorktreeAllocationLease({ ...params, env: context.env }, async (guard) =>
+    withWorktreeMutationLease({ ...params, env: context.env }, async (guard) =>
       recoverRemovalWithAllocation({ ...params, ...guard, ...context }),
     ),
   );
@@ -78,7 +78,7 @@ async function recoverRemovalWithAllocation(params: {
   ) {
     throw preserved("Recovery requires an ordinary removal snapshot");
   }
-  const repository = await resolveRepository(record.repoRoot);
+  const repository = await resolveRegisteredRepository(record.repoRoot);
   if (
     repository.fingerprint !== record.repoFingerprint ||
     repository.repoRoot !== record.repoRoot

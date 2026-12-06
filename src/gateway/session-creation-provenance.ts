@@ -1,4 +1,5 @@
 import { ErrorCodes, errorShape } from "../../packages/gateway-protocol/src/index.js";
+import type { SessionRow } from "../../packages/gateway-protocol/src/schema/sessions-row.js";
 import { requesterCreatorProfileId, type RequesterOrigin } from "../agents/requester-origin.js";
 import { attributeDelegatedSessionCreator } from "../config/sessions/session-entry-provenance.js";
 import type {
@@ -12,7 +13,7 @@ import type { OpenClawIdTunnelPrincipal } from "./openclaw-id/tunnel-principal.j
 export type TrustedSessionCreation = Partial<AgentRuntimeSessionSpawnContext> & {
   skillLibrarySelections?: import("../../packages/gateway-protocol/src/schema/skill-library.js").SkillLibrarySelection[];
   via: SessionCreatedVia;
-  surface?: "plugin-dock";
+  surface?: SessionRow["createdSurface"];
   actor?: SessionCreatedActor;
   /** Creator-owned isolation requirement resolved only by the trusted Gateway boundary. */
   sandbox?: "required";
@@ -20,6 +21,8 @@ export type TrustedSessionCreation = Partial<AgentRuntimeSessionSpawnContext> & 
   openclawIdPrincipal?: OpenClawIdTunnelPrincipal;
   /** Exact spawning session retained separately from the stable actor identity. */
   requesterSessionKey?: string;
+  /** Spawn label titles the child task and is stored without the agent-wide unique claim. */
+  unclaimedLabel?: true;
   /** Live host-only ingress intent; never accepted from wire arguments. */
   childSessionPublication?: import("../channels/message-access/child-session-publication.js").ChildSessionPublication;
 };
@@ -62,6 +65,7 @@ export function resolveOperatorSessionCreation(
       requesterProfileId,
       gitContributorProfileId,
       completionOwnerSessionKey,
+      createdIndependently,
       requesterSenderIsOwner,
       inheritedToolPolicy,
       inheritedPermissionMode,
@@ -76,6 +80,7 @@ export function resolveOperatorSessionCreation(
       ...(requesterProfileId ? { requesterProfileId } : {}),
       ...(gitContributorProfileId ? { gitContributorProfileId } : {}),
       ...(completionOwnerSessionKey ? { completionOwnerSessionKey } : {}),
+      ...(createdIndependently ? { createdIndependently } : {}),
       requesterSenderIsOwner,
       inheritedToolPolicy,
       ...(inheritedPermissionMode ? { inheritedPermissionMode } : {}),

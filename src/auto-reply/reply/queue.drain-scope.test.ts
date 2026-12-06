@@ -71,7 +71,7 @@ it.each([
     ]);
   } finally {
     operation.complete();
-    clearFollowupQueue(key);
+    clearFollowupQueue(key, "reset");
   }
 });
 
@@ -98,7 +98,7 @@ it.each([
       expect(source.admissionSessionId).toBeUndefined();
       await source.controllerInput?.claim?.settlement.promise;
     } finally {
-      clearFollowupQueue(key);
+      clearFollowupQueue(key, "reset");
     }
   },
 );
@@ -155,7 +155,7 @@ it("drained followup turn keeps tracked work accepted after the triggering scope
   } finally {
     scopeClosed.resolve();
     requestRoot.release();
-    clearFollowupQueue(key);
+    clearFollowupQueue(key, "reset");
     resetGatewayWorkAdmission();
   }
 });
@@ -202,6 +202,6 @@ it("admits a queued successor without borrowing the retiring turn that wakes its
     await expect(outcome.promise).resolves.toBe("successor completed");
   } finally {
     previous.complete();
-    clearFollowupQueue(key);
+    clearFollowupQueue(key, "reset");
   }
 });

@@ -28,16 +28,16 @@ import {
   settleSqliteWorkerJob,
   dispatchSqliteWorkerJob,
   failSqliteWorkerSlot,
-  type CompletedSqliteWorkerOutcome,
-  type SqliteWorkerReplyOwner,
 } from "./sqlite-worker-broker-reply.js";
 import type {
   Actor,
+  CompletedSqliteWorkerOutcome,
   EnqueueOptions,
   Job,
   PreparedSqliteWorkerOpen,
   RequestBody,
   Slot,
+  SqliteWorkerReplyOwner,
   SqliteWorkerStoreOptions,
   StoreClient,
   SqliteWorkerClientBinding,
@@ -339,11 +339,15 @@ export class SqliteWorkerBroker {
         },
       ).then(async () => {
         opening.initialized = true;
-        const physical = await resolveOpenedSqliteWorkerIdentity(databasePath, identity, (id) => {
-          const existing = this.actors.get(id);
-          return existing !== undefined && existing !== opening;
-        });
-        opening.identity = physical;
+        const physical = await resolveOpenedSqliteWorkerIdentity(
+          databasePath,
+          opening.createdIdentity ?? identity,
+          (id) => {
+            const existing = this.actors.get(id);
+            return existing !== undefined && existing !== opening;
+          },
+        );
+        opening.identity = opening.createdIdentity ?? physical;
         if (physical.key !== key) {
           this.actors.delete(key);
           opening.key = physical.key;
@@ -441,7 +445,9 @@ export class SqliteWorkerBroker {
     return this.lifecycle.retireActor(identity);
   }
 
-  getActorIdentity(store: object): Readonly<Pick<Actor, "key" | "databasePath" | "identity">> {
+  getActorIdentity(
+    store: object,
+  ): Readonly<Pick<Actor, "key" | "databasePath" | "identity" | "createdIdentity">> {
     const client = this.stores.get(store);
     // Retained facts remain readable after worker failure; dispatch owns liveness.
     if (!client || client.sealed || !client.actor.stateContext) {
@@ -707,24 +713,25 @@ export class SqliteWorkerBroker {
       openOutcome,
       completed,
       waiters: this.waiters.get(slot),
-      retire: () => this.lifecycle.retire(slot),
+      retire: () => this.lifecycle.retireFailedSlot(slot),
       finish: (job, failure, value, settlement) =>
         this.finish(slot, job, failure, value, settlement),
     });
   }
 
   close(beforeSharedStateClose?: () => Promise<void>): Promise<void> {
+    if (beforeSharedStateClose) {
+      this.lifecycle.sealClients(this.waiters.values(), true);
+      // Lease finalizers open cleanup workers before host admission can close.
+      return beforeSharedStateClose().then(() => this.close());
+    }
     this.draining ??= this.lifecycle
       .closeHost({
         inputAdmission: this.inputAdmission,
         operations: this.operations,
         waiters: this.waiters.values(),
-        beforeSharedStateClose,
       })
-      .then(() => {
-        this.clients.clear();
-        this.stores.clear();
-      })
+      .then(() => this.clients.clear())
       .finally(() => {
         this.draining = undefined;
       });

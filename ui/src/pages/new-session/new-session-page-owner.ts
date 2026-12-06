@@ -15,6 +15,7 @@ import { buildAgentMainSessionKey } from "../../lib/sessions/session-key.ts";
 import type { SolidBridgeElement } from "../../lib/solid-bridge.ts";
 import type { SidebarContent } from "../chat/components/chat-sidebar-content-types.ts";
 import { DirectDictationControl } from "../chat/composer-direct-dictation.ts";
+import { navigateToModelProvider } from "../model-providers/navigation.ts";
 import { showBackgroundSessionCreated } from "./background-session-notice.ts";
 import * as catalog from "./catalog-target.ts";
 import type { NewSessionComposerOptions } from "./composer-options.ts";
@@ -223,13 +224,15 @@ export class NewSessionPageOwner {
       },
       onSubmit: () => void this.submit(),
     });
-    // Dictation receipts reconcile draft availability before the page projection reads it.
-    // A new start clears the previous error. A failed start reports its error and
-    // stops in the same turn, so no change is published after it while connecting.
+    // Clear stale errors only on entry to a new capture. Older stopped recordings
+    // can still report a failure while the newer microphone is opening.
+    let wasConnecting = false;
     this.dictation.subscribe(() => {
-      if (this.dictation.dictation?.connecting) {
+      const connecting = this.dictation.dictation?.connecting === true;
+      if (connecting && !wasConnecting) {
         this.dictationError = null;
       }
+      wasConnecting = connecting;
       this.changed();
     });
   }
@@ -478,30 +481,32 @@ export class NewSessionPageOwner {
     };
   }
 
-  welcomeHint(): string {
-    return t(
-      catalog.isTarget(this.data)
-        ? "newSession.nativeTerminalHint"
-        : this.place.requiredPlacement
-          ? "newSession.requiredWorkerHint"
-          : "newSession.hint",
-    );
+  welcomeHint(): string | undefined {
+    if (catalog.isTarget(this.data)) {
+      return t("newSession.nativeTerminalHint");
+    }
+    if (this.place.requiredPlacement) {
+      return t("newSession.requiredWorkerHint");
+    }
+    return undefined;
   }
 
   welcomeOptions(): DraftWelcomeOptions {
     const agent = this.place.selectedAgent();
+    const welcomeAgent = catalog.isTarget(this.data) ? undefined : agent;
     const identity = this.context?.agentIdentity.get(this.place.agentId);
     const gateway = this.context?.gateway.snapshot;
     return {
       currentAgentId: this.place.agentId,
+      description: welcomeAgent?.description,
+      recommendedPrompts: welcomeAgent?.recommendedPrompts,
       assistantName: agent ? normalizeAgentTargetLabel(agent, identity) : "",
       assistantAvatar: resolveAgentTextAvatar(agent ?? {}, identity),
       assistantAvatarUrl: resolveAgentAvatarUrl(agent ?? {}, identity),
-      hint: this.welcomeHint(),
       hideSecondaryContent: this.submission.visibility === "incognito",
       fadeSecondaryContent: this.submission.message.trim().length > 0,
       modelSetupRequired: this.submission.requiresModelSetup(),
-      onModelSetup: () => this.context?.navigate("model-setup"),
+      onModelSetup: () => navigateToModelProvider(this.context, this.place.agentId),
       sessionKey: buildAgentMainSessionKey({
         agentId: this.place.agentId || "main",
         mainKey: this.context?.agents.state.agentsList?.mainKey,

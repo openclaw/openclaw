@@ -11,8 +11,6 @@ export type ModelAwareToolContext = {
   preparedModelRuntime?: PreparedModelRuntimeSnapshot;
   /** Auth profiles already loaded for prompt-time tool availability. */
   authProfileStore?: AuthProfileStore;
-  /** Source detection prepared without loading credentials during tool selection. */
-  authProfileStoreSource?: boolean;
   /** Whether the active model accepts image content natively; this does not load arbitrary files. */
   modelHasVision?: boolean;
   /** Active provider/model pair used for tool gating. */
@@ -24,6 +22,8 @@ export type ModelAwareToolContext = {
   webSearchModelSelection?: WebSearchProviderToolExecutionContext["modelSelection"];
   /** Effective context ceiling for selected-model model-visible projections. */
   modelContextWindowTokens?: number;
+  /** A native reader may have a smaller UTF-8 output budget than the model context. */
+  getToolResultMaxBytes?: () => number | Promise<number>;
   /** Explicit agent ID override for cron and hook sessions. */
   requesterAgentIdOverride?: string;
 };

@@ -31,6 +31,7 @@ const ACTION_KEYS = {
     "times",
     "retryAfter",
     "reset",
+    "description",
   ]),
   telegramApiWaitHeld: new Set(["type", "atMs", "method", "timeoutMs"]),
   telegramApiRelease: new Set(["type", "atMs"]),
@@ -40,8 +41,8 @@ const ACTION_KEYS = {
 };
 
 function resetMode(action, label) {
-  if (action.reset !== "before-forward" && action.reset !== "after-forward") {
-    throw new Error(`${label}.reset must be "before-forward" or "after-forward".`);
+  if (!["before-forward", "after-forward", "hang"].includes(action.reset)) {
+    throw new Error(`${label}.reset must be "before-forward", "after-forward", or "hang".`);
   }
   if (action.retryAfter !== undefined) {
     throw new Error(`${label} cannot combine reset and retryAfter.`);
@@ -215,6 +216,9 @@ export function parseScenario(value) {
         skip: nonNegativeInteger(action.skip, `${label}.skip`, 0),
         ...(action.type === "telegramApiReject" && action.bodyIncludes !== undefined
           ? { bodyIncludes: nonEmptyString(action.bodyIncludes, `${label}.bodyIncludes`) }
+          : {}),
+        ...(action.type === "telegramApiReject" && action.description !== undefined
+          ? { description: nonEmptyString(action.description, `${label}.description`) }
           : {}),
         ...(action.type === "telegramApiReject"
           ? {

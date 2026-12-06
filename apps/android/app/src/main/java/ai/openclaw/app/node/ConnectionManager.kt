@@ -2,6 +2,7 @@ package ai.openclaw.app.node
 
 import ai.openclaw.app.BuildConfig
 import ai.openclaw.app.SecurePrefs
+import ai.openclaw.app.chat.PERSONAL_SESSION_PINS_CAPABILITY
 import ai.openclaw.app.gateway.GatewayClientInfo
 import ai.openclaw.app.gateway.GatewayConnectOptions
 import ai.openclaw.app.gateway.GatewayEndpoint
@@ -151,6 +152,8 @@ class ConnectionManager internal constructor(
           // Android does not consume presence rosters; accept deltas to avoid unused full snapshots.
           add("presence-deltas")
           add("health-summary")
+          add("question-form-message")
+          add(PERSONAL_SESSION_PINS_CAPABILITY)
         },
       commands = emptyList(),
       permissions = emptyMap(),
@@ -160,6 +163,11 @@ class ConnectionManager internal constructor(
 
   fun resolveTlsParams(endpoint: GatewayEndpoint): GatewayTlsParams? {
     val stored = prefs.loadGatewayTlsFingerprint(endpoint.stableId)
-    return resolveTlsParamsForEndpoint(endpoint, storedFingerprint = stored, manualTlsEnabled = manualTls(endpoint))
+    val tls = resolveTlsParamsForEndpoint(endpoint, storedFingerprint = stored, manualTlsEnabled = manualTls(endpoint))
+    return if (prefs.hasGatewayProxyCredentials(endpoint.stableId)) {
+      GatewayTlsParams(expectedFingerprint = stored, requireSystemTrust = true)
+    } else {
+      tls
+    }
   }
 }

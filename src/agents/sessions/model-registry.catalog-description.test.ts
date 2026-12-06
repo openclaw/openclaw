@@ -1,0 +1,268 @@
+import { describe, expect, it, vi } from "vitest";
+import type { ModelDefinitionConfig } from "../../config/types.models.js";
+import { resolveRemoteCatalogUrl } from "../../model-catalog/remote-config.js";
+import { withRemoteModelCatalogSnapshot } from "../../model-catalog/remote-overlay.js";
+import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
+import {
+  captureProfileDefaultSources,
+  prepareProviderManifestModelDefaults,
+} from "../../plugins/provider-manifest-defaults.js";
+import { PLUGIN_MODEL_CATALOG_GENERATED_BY } from "../plugin-model-catalog.js";
+import { AuthStorage } from "./auth-storage.js";
+import { ModelRegistry } from "./model-registry.js";
+
+vi.mock("../../plugins/provider-manifest-defaults.generated.js", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("../../plugins/provider-manifest-defaults.generated.js")
+  >()),
+  PROVIDER_MANIFEST_MODEL_DEFAULTS: [
+    {
+      profileId: "fixture/listed",
+      pluginId: "listing-owner",
+      providerCatalogEntry: "catalog.ts",
+      provider: "listing-example",
+      model: "profile-listed",
+      defaultThinkingLevel: "high",
+    },
+  ],
+}));
+
+describe("ModelRegistry generated catalog description", () => {
+  const provider = "listing-example";
+  const pluginId = "listing-owner";
+  const baseUrl = "https://listing.example.test/v1";
+  // Live discovery's defaults for an ID the plugin's own rows do not describe.
+  const discovered = (id: string) => ({
+    id,
+    name: id,
+    reasoning: false,
+    input: ["text"],
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    contextWindow: 128_000,
+    maxTokens: 32_768,
+    inference: { chat: true, chatEvidence: "unlikely" },
+  });
+  const hostedRow = (id: string) => ({
+    id,
+    name: `Hosted ${id}`,
+    reasoning: true,
+    input: ["text" as const, "image" as const],
+    cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 0 },
+    contextWindow: 1_048_576,
+    contextTokens: 983_040,
+    maxTokens: 65_536,
+    compat: { supportsReasoningEffort: true, supportedReasoningEfforts: ["low", "medium", "high"] },
+  });
+
+  it.each([
+    { efforts: undefined, authored: false, retainsSource: true },
+    { efforts: [], authored: false, retainsSource: false },
+    { efforts: ["high"], authored: false, retainsSource: false },
+    { efforts: undefined, authored: true, retainsSource: false },
+  ])(
+    "preserves default provenance through parse, fork and scope expansion: %j",
+    ({ efforts, authored, retainsSource }) => {
+      const model = {
+        id: "profile-listed",
+        name: "Profile listed",
+        reasoning: true,
+        input: ["text"],
+        contextWindow: 32768,
+        maxTokens: 8192,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      } satisfies ModelDefinitionConfig;
+      const prepared = prepareProviderManifestModelDefaults({
+        pluginId,
+        origin: "bundled",
+        providerCatalogEntry: "catalog.ts",
+        providerDiscoverySource: "/plugins/listing-owner/catalog.ts",
+        modelCatalog: {
+          providers: { [provider]: { api: "openai-completions", baseUrl, models: [model] } },
+        },
+      });
+      const source = captureProfileDefaultSources([
+        prepared.defaults![provider]!.models[0]!.compat,
+      ]);
+      const registry = ModelRegistry.fromCapturedSources(
+        AuthStorage.inMemory({ [provider]: { type: "api_key", key: "fixture-key" } }),
+        "/unused/models.json",
+        {
+          modelsJsonContents: null,
+          config: authored
+            ? {
+                models: {
+                  providers: {
+                    [provider]: {
+                      api: "openai-completions",
+                      baseUrl,
+                      models: [{ ...model, compat: { defaultThinkingLevel: "high" } }],
+                    },
+                  },
+                },
+              }
+            : undefined,
+          pluginMetadataSnapshot: createPluginMetadataSnapshotFixture({
+            plugins: [
+              {
+                id: pluginId,
+                providers: [provider],
+                modelCatalog: prepared.modelCatalog,
+                manifestModelDefaults: prepared.defaults,
+              },
+            ],
+          }),
+          pluginCatalogs: [
+            {
+              pluginId,
+              contents: JSON.stringify({
+                generatedBy: PLUGIN_MODEL_CATALOG_GENERATED_BY,
+                providers: {
+                  [provider]: {
+                    api: "openai-completions",
+                    baseUrl,
+                    models: [
+                      {
+                        ...model,
+                        ...(efforts !== undefined
+                          ? { compat: { supportedReasoningEfforts: efforts } }
+                          : {}),
+                      },
+                      { ...model, id: "unknown-listed" },
+                    ],
+                  },
+                },
+              }),
+            },
+          ],
+        },
+      );
+      const expectedSource = retainsSource ? source : [];
+      const selected = registry.find(provider, model.id)!;
+      expect(selected.compat).toHaveProperty("defaultThinkingLevel", "high");
+      if (efforts !== undefined) {
+        expect(selected.compat).toHaveProperty("supportedReasoningEfforts", efforts);
+      }
+      expect(captureProfileDefaultSources([selected.compat])).toEqual(expectedSource);
+      expect(
+        captureProfileDefaultSources([registry.find(provider, "unknown-listed")?.compat]),
+      ).toEqual([]);
+      expect(captureProfileDefaultSources(registry.getAll().map((entry) => entry.compat))).toEqual(
+        expectedSource,
+      );
+      const fork = registry.fork(AuthStorage.inMemory(), undefined, {
+        provider,
+        modelId: model.id,
+      });
+      expect(fork.find(provider, model.id)).not.toBe(selected);
+      expect(captureProfileDefaultSources([fork.find(provider, model.id)?.compat])).toEqual(
+        expectedSource,
+      );
+      expect(fork.getAll()).toHaveLength(2);
+      expect(captureProfileDefaultSources(fork.getAll().map((entry) => entry.compat))).toEqual(
+        expectedSource,
+      );
+    },
+  );
+
+  it.each([
+    { efforts: undefined, catalogCompat: true },
+    { efforts: ["medium"], catalogCompat: true },
+    { efforts: [], catalogCompat: true },
+    { efforts: ["medium"], catalogCompat: false },
+  ])(
+    "describes listed IDs while preserving reported efforts $efforts (catalog compat: $catalogCompat)",
+    ({ efforts, catalogCompat }) => {
+      const pluginMetadataSnapshot = createPluginMetadataSnapshotFixture({
+        plugins: [
+          {
+            id: pluginId,
+            providers: [provider],
+            modelCatalog: {
+              providers: { [provider]: { baseUrl, api: "openai-completions", models: [] } },
+              discovery: { [provider]: "refreshable" },
+            },
+          },
+        ],
+      });
+      const registry = withRemoteModelCatalogSnapshot(
+        {
+          sourceUrl: resolveRemoteCatalogUrl({}),
+          generatedAt: 1,
+          revision: "fixture",
+          recommendations: {},
+          providers: {
+            [provider]: {
+              baseUrl,
+              api: "openai-completions",
+              models: [
+                { ...hostedRow("hosted-listed"), ...(!catalogCompat ? { compat: undefined } : {}) },
+                hostedRow("hosted-unlisted"),
+              ],
+            },
+          },
+          pricing: {},
+          upstreamPricing: {},
+        },
+        () =>
+          ModelRegistry.fromCapturedSources(
+            AuthStorage.inMemory({ [provider]: { type: "api_key", key: "fixture-key" } }),
+            "/unused/models.json",
+            {
+              modelsJsonContents: null,
+              pluginCatalogs: [
+                {
+                  pluginId,
+                  contents: JSON.stringify({
+                    generatedBy: PLUGIN_MODEL_CATALOG_GENERATED_BY,
+                    providers: {
+                      [provider]: {
+                        baseUrl,
+                        api: "openai-completions",
+                        models: [
+                          {
+                            ...discovered("hosted-listed"),
+                            ...(efforts === undefined
+                              ? {}
+                              : {
+                                  compat: {
+                                    supportedReasoningEfforts: efforts,
+                                    supportsTemperature: false,
+                                  },
+                                }),
+                          },
+                          discovered("unknown-listed"),
+                        ],
+                      },
+                    },
+                  }),
+                },
+              ],
+              pluginMetadataSnapshot,
+            },
+          ),
+      );
+
+      expect(registry.find(provider, "hosted-listed")).toMatchObject({
+        name: "Hosted hosted-listed",
+        input: ["text", "image"],
+        cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 0 },
+        contextWindow: 1_048_576,
+        contextTokens: 983_040,
+        maxTokens: 65_536,
+        compat: {
+          ...(catalogCompat ? { supportsReasoningEffort: true } : { supportsTemperature: false }),
+          supportedReasoningEfforts: efforts ?? ["low", "medium", "high"],
+        },
+        baseUrl,
+      });
+      expect(registry.find(provider, "hosted-listed")).not.toHaveProperty("inference.chatEvidence");
+      expect(registry.find(provider, "hosted-unlisted")).toBeUndefined();
+      expect(registry.find(provider, "unknown-listed")).toMatchObject({
+        contextWindow: 128_000,
+        maxTokens: 32_768,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        inference: { chat: true, chatEvidence: "unlikely" },
+      });
+    },
+  );
+});

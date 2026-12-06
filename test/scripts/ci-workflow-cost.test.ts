@@ -636,7 +636,6 @@ describe("pull request node contract owners", () => {
       files: [
         { filename: "test/vitest/vitest.ui-paths.mjs", status: "modified" },
         { filename: "ui/src/pages/model-providers/view.tsx", status: "modified" },
-        { filename: "config/test-lines-allocations/ui-coverage.txt", status: "added" },
       ],
       expected: [true, false],
     },
@@ -809,6 +808,22 @@ describe("node runtime event scope", () => {
 });
 
 describe("workflow cost admission", () => {
+  it("excludes the synthetic iOS gateway without suppressing mixed build inputs", () => {
+    const workflow = readWorkflow(".github/workflows/ci-build-artifacts-testbox.yml");
+    const paths = workflow.on.pull_request.paths;
+    const fixture = "scripts/test-ios-shell-gateway.mjs";
+    expect(acceptsWorkflowPaths(paths, [fixture])).toBe(false);
+    for (const input of [
+      "scripts/build-all.mts",
+      "pnpm-lock.yaml",
+      ".github/actions/setup-node-env/action.yml",
+      ".github/workflows/ci-build-artifacts-testbox.yml",
+    ]) {
+      expect(acceptsWorkflowPaths(paths, [fixture, input]), input).toBe(true);
+    }
+    expect(workflow.on.workflow_dispatch).toBeDefined();
+  });
+
   it.each(["ci-check-testbox", "ci-check-arm-testbox", "ci-build-artifacts-testbox"])(
     "keeps %s scoped to its hydration inputs",
     (name) => {

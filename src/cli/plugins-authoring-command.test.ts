@@ -158,6 +158,31 @@ describe("plugin authoring commands", () => {
     ).toEqual([]);
   });
 
+  it("keeps the authored contracts.tools order and appends new tools", () => {
+    const demo = createDemoMetadata();
+    const metadata = {
+      ...demo,
+      tools: ["a_tool", "b_tool", "c_tool"].map((name) =>
+        Object.assign({}, demo.tools[0], { name }),
+      ),
+    };
+    const manifest = buildToolPluginManifest({
+      metadata,
+      packageManifest: { version: "1.2.3" },
+      existingManifest: { contracts: { tools: ["c_tool", "stale_tool", "a_tool"] } },
+    });
+
+    expect(manifest.contracts).toEqual({ tools: ["c_tool", "a_tool", "b_tool"] });
+    expect(
+      validateToolPluginProject({
+        metadata,
+        entry: "./src/index.ts",
+        manifest,
+        packageManifest: { version: "1.2.3", openclaw: { extensions: ["./src/index.ts"] } },
+      }),
+    ).toEqual([]);
+  });
+
   it("builds and installs selected entries without changing sibling runtime pairs", async () => {
     const { root: tmpDir, entry: sourceEntry } = sourceProject("entry-pairs");
     const packagePath = path.join(tmpDir, "package.json");
@@ -283,7 +308,9 @@ describe("plugin authoring commands", () => {
       controlUi: {
         entry: "dist/control-ui/authored/index.js",
         activation: "settings-only",
-        settingsViews: [{ section: "channels", panel: "detail", channelId: "custom" }],
+        settingsViews: [
+          { section: "channels", panel: "detail", channelId: "custom", settings: {} },
+        ],
       },
     });
     await runPluginsBuildCommand({ root: rootDir, entry: entryPath });
