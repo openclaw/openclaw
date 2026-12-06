@@ -115,14 +115,11 @@ it.for([
         await withinTest(pending, signal);
         expect(respond).toHaveBeenCalledOnce();
         if (retired) {
-          expect(respond.mock.calls[0]).toMatchObject([
-            false,
-            undefined,
-            {
-              code: "UNAVAILABLE",
-              message: expect.stringContaining("Session model catalog is unavailable"),
-            },
-          ]);
+          // Presentation never waits for the reload: the unavailable provider shows base levels.
+          expect(respond.mock.calls[0]?.[0]).toBe(true);
+          expect(respond.mock.calls[0]?.[1]).toMatchObject({
+            session: { sessionId: "reload", thinkingDefault: "off" },
+          });
           expect(JSON.stringify(respond.mock.calls)).not.toContain("current tools");
         } else {
           expect(respond.mock.calls[0]?.[0]).toBe(true);
