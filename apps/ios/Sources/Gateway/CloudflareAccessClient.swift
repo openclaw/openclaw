@@ -1,4 +1,5 @@
 import Foundation
+import OpenClawKit
 
 struct CloudflareAccessClient: Sendable {
     typealias Request = @Sendable (URLRequest, Int) async throws -> (Data, HTTPURLResponse)
@@ -33,6 +34,9 @@ struct CloudflareAccessClient: Sendable {
             probe.setValue(token, forHTTPHeaderField: "Cf-Access-Token")
         }
         let (_, response) = try await self.request(probe, 0)
+        let hasBasicLogin = probe.value(forHTTPHeaderField: "Authorization")
+            .flatMap(GatewayBasicProxyLogin.decodeHeader) != nil
+        if let error = GatewayProxyLoginError.rejection(response, hasLogin: hasBasicLogin) { throw error }
         guard Self.isChallenge(response, origin: origin) else { return nil }
 
         var metadataRequest = URLRequest(url: url)

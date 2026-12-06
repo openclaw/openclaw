@@ -178,6 +178,25 @@ delaying selection; configured names keep precedence and the Gateway's default
 identity is **Assistant**. The catalog refreshes when the picker opens and stays
 bound to the selected Gateway.
 
+## HTTP Basic proxy login
+
+For a Gateway behind an HTTPS reverse proxy that requires HTTP Basic login,
+open **Proxy login** during manual setup or setup-code review. Confirm the
+displayed HTTPS address, enter the proxy username and password, and save. For
+a saved Gateway, open its connection details to edit the proxy login.
+
+The login is stored in the Keychain separately from Gateway credentials and
+is limited to the confirmed HTTPS authority and mount. iOS must trust the
+certificate and hostname; an existing certificate pin must also match.
+Changing the password preserves device pairing. To change the proxy username,
+forget the Gateway and add it again.
+
+Existing custom headers keep working. If you already use an
+`Authorization: Basic …` header, **Convert existing Basic header** moves it
+into the dedicated login after you confirm the destination. The old header is
+removed only when the save succeeds. Other Authorization headers must be
+removed before configuring a dedicated login.
+
 ## Cloudflare Access sign-in
 
 When a Gateway URL or setup code reaches a Cloudflare Access sign-in challenge,

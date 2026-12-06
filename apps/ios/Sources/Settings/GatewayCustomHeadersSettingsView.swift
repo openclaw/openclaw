@@ -11,6 +11,7 @@ struct GatewayCustomHeadersSettingsView: View {
     @State private var newName = ""
     @State private var newValue = ""
     @State private var loaded = false
+    @State private var saveFailed = false
 
     private struct HeaderEntry: Identifiable, Equatable {
         let id = UUID()
@@ -20,6 +21,13 @@ struct GatewayCustomHeadersSettingsView: View {
 
     var body: some View {
         Form {
+            if self.saveFailed {
+                Section {
+                    Text("Couldn’t save custom headers. Check for a conflicting proxy login, then try again.")
+                        .font(OpenClawType.footnote)
+                        .foregroundStyle(OpenClawBrand.danger)
+                }
+            }
             if !self.entries.isEmpty {
                 Section {
                     ForEach(self.$entries) { $entry in
@@ -111,15 +119,24 @@ struct GatewayCustomHeadersSettingsView: View {
         return !name.isEmpty && !GatewayCustomHeaders.isValidName(name)
     }
 
+    private var newNameConflictsWithProxyLogin: Bool {
+        self.trimmedNewName.caseInsensitiveCompare("Authorization") == .orderedSame &&
+            GatewaySettingsStore.loadGatewayBasicProxyLogin(gatewayStableID: self.gatewayStableID) != nil
+    }
+
     private var canAddEntry: Bool {
         !self.trimmedNewName.isEmpty
             && !self.newNameIsReserved
             && !self.newNameIsDuplicate
             && !self.newNameIsCredential
             && !self.newNameIsInvalidToken
+            && !self.newNameConflictsWithProxyLogin
     }
 
     private var addFooterText: String {
+        if self.newNameConflictsWithProxyLogin {
+            return String(localized: "Authorization is managed by this Gateway’s proxy login.")
+        }
         if self.newNameIsReserved {
             return String(localized: "This header is managed by the connection and can’t be changed.")
         }
@@ -175,6 +192,7 @@ struct GatewayCustomHeadersSettingsView: View {
             guard !name.isEmpty else { continue }
             headers[name] = entry.value
         }
-        GatewaySettingsStore.saveGatewayCustomHeaders(headers, gatewayStableID: self.gatewayStableID)
+        self.saveFailed = !GatewaySettingsStore.saveGatewayCustomHeaders(
+            headers, gatewayStableID: self.gatewayStableID)
     }
 }

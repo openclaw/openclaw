@@ -71,6 +71,7 @@ public struct ShareGatewayRelayConfig: Codable, Sendable, Equatable {
     public let requiresForegroundSignIn: Bool?
     public let tlsFingerprintSHA256: String?
     public let customHeaders: [String: String]?
+    public let basicProxyLogin: GatewayBasicProxyLogin?
 
     public init(
         gatewayURLString: String,
@@ -83,7 +84,8 @@ public struct ShareGatewayRelayConfig: Codable, Sendable, Equatable {
         deliveryTo: String? = nil,
         requiresForegroundSignIn: Bool? = nil,
         tlsFingerprintSHA256: String? = nil,
-        customHeaders: [String: String]? = nil)
+        customHeaders: [String: String]? = nil,
+        basicProxyLogin: GatewayBasicProxyLogin? = nil)
     {
         self.gatewayURLString = gatewayURLString
         self.gatewayStableID = gatewayStableID
@@ -96,17 +98,21 @@ public struct ShareGatewayRelayConfig: Codable, Sendable, Equatable {
         self.requiresForegroundSignIn = requiresForegroundSignIn
         self.tlsFingerprintSHA256 = tlsFingerprintSHA256
         self.customHeaders = customHeaders
+        self.basicProxyLogin = basicProxyLogin
     }
 }
 
 public enum ShareGatewayRelaySettings {
-    public static func webSocketSessionBox(tlsFingerprintSHA256: String?) -> WebSocketSessionBox {
+    public static func webSocketSessionBox(
+        tlsFingerprintSHA256: String?, requiresSystemTrust: Bool = false) -> WebSocketSessionBox
+    {
         WebSocketSessionBox(session: GatewayTLSPinningSession(
             params: GatewayTLSParams(
                 required: true,
                 expectedFingerprint: tlsFingerprintSHA256,
                 allowTOFU: false,
-                storeKey: nil),
+                storeKey: nil,
+                requiresSystemTrust: requiresSystemTrust),
             allowsRedirects: false,
             allowsStoredCredentials: false))
     }
@@ -130,7 +136,9 @@ public enum ShareGatewayRelaySettings {
     public static func loadConfig() -> ShareGatewayRelayConfig? {
         guard let data = self.defaults.data(forKey: self.relayConfigKey) else { return nil }
         guard let config = try? JSONDecoder().decode(ShareGatewayRelayConfig.self, from: data) else { return nil }
-        if config.token != nil || config.password != nil || config.customHeaders != nil {
+        if config.token != nil || config.password != nil || config.customHeaders != nil || config
+            .basicProxyLogin != nil
+        {
             return self.resolveLegacyConfig(
                 config,
                 isAppExtension: self.isAppExtension,
@@ -159,7 +167,8 @@ public enum ShareGatewayRelaySettings {
             deliveryTo: config.deliveryTo,
             requiresForegroundSignIn: config.requiresForegroundSignIn,
             tlsFingerprintSHA256: credentials?.tlsFingerprintSHA256,
-            customHeaders: credentials?.customHeaders)
+            customHeaders: credentials?.customHeaders,
+            basicProxyLogin: credentials?.basicProxyLogin)
     }
 
     /// Re-read the host-owned bundle at every upgrade. A switched, forgotten, or
@@ -170,9 +179,13 @@ public enum ShareGatewayRelaySettings {
               self.credentials(current, match: expected),
               current.tlsFingerprintSHA256 == expected.tlsFingerprintSHA256,
               current.token == expected.token,
-              current.password == expected.password
+              current.password == expected.password,
+              current.basicProxyLogin == expected.basicProxyLogin
         else { throw CancellationError() }
-        return current.customHeaders ?? [:]
+        let headers = current.customHeaders ?? [:]
+        guard let login = current.basicProxyLogin else { return headers }
+        guard let url = URL(string: current.gatewayURLString) else { throw CancellationError() }
+        return try login.headers(for: url, customHeaders: headers)
     }
 
     /// An endpoint is not a gateway identity. If the extension launches before the
@@ -296,7 +309,8 @@ public enum ShareGatewayRelaySettings {
 
     private static func saveCredentials(_ config: ShareGatewayRelayConfig) -> Bool {
         guard config.token != nil || config.password != nil ||
-            config.tlsFingerprintSHA256 != nil || config.customHeaders?.isEmpty == false
+            config.tlsFingerprintSHA256 != nil || config.customHeaders?.isEmpty == false || config
+            .basicProxyLogin != nil
         else {
             return self.deleteCredentials()
         }

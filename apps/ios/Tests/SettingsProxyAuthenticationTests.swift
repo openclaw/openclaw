@@ -9,7 +9,65 @@ import WebKit
 @testable import OpenClaw
 
 @MainActor
+@Suite(.serialized)
 struct SettingsProxyAuthenticationTests {
+    @Test(.timeLimit(.minutes(1)))
+    func `dedicated Basic WebKit login cannot request outside its confirmed mount`() async throws {
+        let identity = try Self.fixtureIdentity()
+        let authorization = "Basic " + Data("fixture:synthetic-password".utf8).base64EncodedString()
+        var observed: Set<String> = []
+        let server = try await DashboardHTTPFixture.start(
+            tlsIdentity: identity.network,
+            rawResponseHandler: { request in
+                let target = request.split(separator: " ").dropFirst().first.map(String.init) ?? ""
+                observed.insert(target)
+                guard request.localizedCaseInsensitiveContains("Authorization: " + authorization) else {
+                    return Self.response(
+                        status: "401 Unauthorized", headers: "WWW-Authenticate: Basic realm=\"fixture\"\r\n")
+                }
+                if target == "/claw/inside" { return Self.response(body: "inside") }
+                return Self.response(body: "<html><body>Mounted Settings</body></html>")
+            })
+        defer { server.stop() }
+        let view = AuthenticatedControlUIWebView(
+            url: server.url("/claw/settings"), authScript: nil, tls: identity.pin,
+            basicProxyCredentialProvider: {
+                URLCredential(user: "fixture", password: "synthetic-password", persistence: .none)
+            },
+            basicProxyDestination: server.url("/claw"),
+            accessAdmissionIsCurrent: { true })
+        let controller = UIHostingController(rootView: view)
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previousKeyWindow = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 393, height: 852)
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            previousKeyWindow?.makeKeyAndVisible()
+        }
+        controller.view.layoutIfNeeded()
+        var mounted: WKWebView?
+        try await TestWait.state("mounted proxy WebView") {
+            mounted = Self.findWebView(in: controller.view)
+            return mounted?.url == server.url("/claw/settings") && mounted?.isLoading == false
+        }
+        let webView = try #require(mounted)
+        defer { webView.stopLoading() }
+        #expect(try await webView.callAsyncJavaScript(
+            "return await fetch('/claw/inside').then(r => r.status);",
+            arguments: [:], in: nil, contentWorld: .page) as? Int == 200)
+        for path in ["/outside", "/CLAW/outside", "/claw/%252e%252e/outside"] {
+            #expect(try await webView.callAsyncJavaScript(
+                "return await fetch(path).then(() => false).catch(() => true);",
+                arguments: ["path": path], in: nil, contentWorld: .page) as? Bool == true)
+            #expect(!observed.contains(path))
+        }
+        #expect(try await Self.probeWebSocket(in: webView, path: "/outside-socket") == "error")
+        #expect(!observed.contains("/outside") && !observed.contains("/outside-socket"))
+    }
+
     @Test(.timeLimit(.minutes(1)))
     func `embedded Settings authenticates its document resources and WebSocket using stored Basic credentials`() async throws {
         let identity = try Self.fixtureIdentity()

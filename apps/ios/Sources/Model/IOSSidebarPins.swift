@@ -134,7 +134,7 @@ extension NodeAppModel {
                   fallbackAllowed: true),
               let input = try? JSONEncoder().encode([
                   "ios-sidebar-pairing-v1", gatewayID, auth.deviceID, credentials.token, credentials.password,
-                  ingress?.principal.fingerprint,
+                  ingress?.principal?.fingerprint,
               ]) else { return nil }
         // Use the issued device token as the HMAC key; the cache does not contain a password verifier.
         let key = SymmetricKey(data: Data(auth.entry.token.utf8))
