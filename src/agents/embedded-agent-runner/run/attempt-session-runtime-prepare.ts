@@ -39,7 +39,6 @@ import {
   prepareSessionToolSurface,
   prepareSessionPublicationToolListing,
   readSessionPinnedToolNames,
-  rebuildSessionPromptSeriesForRequesterMcpListing,
   retireSessionSystemPrompt,
 } from "../session-prompt-state.js";
 import { retireUserRowPromptUpdates } from "../session-prompt-update.js";
@@ -190,28 +189,6 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     harness: attempt.agentHarnessRuntimeOverride ?? attempt.agentHarnessId ?? "openclaw",
     surface: offersProjectMove ? `${toolSurface}:project-move` : toolSurface,
   });
-  // A session fork sends its source's pinned prompt and tool list unchanged.
-  const forkPin = attempt.memoryFlushPin ?? attempt.sessionForkRequest?.pin;
-  const toolPolicyDigest = resolveSessionToolPolicyDigest(
-    attempt.config,
-    sessionAgentId,
-    readRunOperatorAuthority(attempt)?.participationCeiling,
-    attempt.toolBindings,
-  );
-  if (usesSystemPromptSeries) {
-    beginSessionSystemPrompt(sessionPromptState);
-    if (!forkPin) {
-      // Prompt preparation may precede pinTools, and publication restoration precedes both.
-      rebuildSessionPromptSeriesForRequesterMcpListing({
-        state: sessionPromptState,
-        routeKey: promptRouteKey,
-        toolPolicy: toolPolicyDigest,
-        entries: sessionManager[sessionManagerReadTranscriptBranch](),
-        historyBoundaryCount: sessionManager.getBoundaryCount(),
-        requesterMcpListingKey: input.bundleTools.requesterMcpListingKey,
-      });
-    }
-  }
   const rankingEnabled =
     usesSystemPromptSeries &&
     attempt.config?.agents?.defaults?.experimental?.usageRankedToolIndex === true;
@@ -286,6 +263,15 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
       }),
     );
   if (usesSystemPromptSeries) {
+    beginSessionSystemPrompt(sessionPromptState);
+  }
+  const toolPolicyDigest = resolveSessionToolPolicyDigest(
+    attempt.config,
+    sessionAgentId,
+    readRunOperatorAuthority(attempt)?.participationCeiling,
+    attempt.toolBindings,
+  );
+  if (usesSystemPromptSeries) {
     const changed = await input.toolCatalog.installToolListingPin(
       (tools, refresh) =>
         prepareSessionPublicationToolListing({
@@ -323,6 +309,8 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
   let projectedSystemPrompt: string | undefined;
   // Assigned once the session exists; earlier prompt preparations keep their ranking.
   const sessionTools: { refresh?: () => void } = {};
+  // A session fork sends its source's pinned prompt and tool list unchanged.
+  const forkPin = attempt.memoryFlushPin ?? attempt.sessionForkRequest?.pin;
   const prepareSystemPromptUpdate: SystemPromptUpdatePreparation | undefined =
     usesSystemPromptSeries
       ? async (nextPrompt: string, freshlyRendered = false) => {
@@ -416,6 +404,8 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
           entries: sessionManager[sessionManagerReadTranscriptBranch](),
           historyBoundaryCount: sessionManager.getBoundaryCount(),
           tools,
+          requesterMcpListingKey:
+            toolSurface === "direct" ? input.bundleTools.requesterMcpListingKey : undefined,
           sessionId: attempt.sessionId,
         });
         if (sessionPromptState.pendingToolSurface !== pending) {

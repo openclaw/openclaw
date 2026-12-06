@@ -649,6 +649,40 @@ describe("session tool surface", () => {
     },
   );
 
+  it.each([false, true])(
+    "re-pins changed requester definitions without mutating the prior series (restored=%s)",
+    async (restored) => {
+      const entries: SessionEntry[] = [];
+      const alice = tool("whoami", "Alice's account");
+      const bob = tool("whoami", "Bob's account");
+      const listing = (requesterMcpListingKey: string | undefined, tools: AnyAgentTool[]) =>
+        prepareSessionToolSurface({
+          state: fixture.state,
+          routeKey,
+          toolPolicy: "policy-a",
+          entries,
+          tools,
+          requesterMcpListingKey,
+        });
+      listing("alice", [alice]);
+      await persist(entries);
+      if (restored) {
+        fixture.reload();
+      }
+      listing(undefined, [alice]);
+      const previous = fixture.state.toolSurface!;
+      const changed = listing("bob", [bob]);
+      expect(definitions(changed)).toEqual(definitions([bob]));
+      expect(changed[0]!.execute).toBe(bob.execute);
+      expect(fixture.state.pendingToolSurface).not.toBe(previous);
+      expect(previous.tools).toEqual(definitions([alice]));
+      expect(fixture.prepare("Base.", entries).restart).toBe(false);
+      await persist(entries);
+      fixture.reload();
+      expect(definitions(listing(undefined, [bob]))).toEqual(definitions([bob]));
+    },
+  );
+
   it("shares published descriptors across sessions without sharing changed or mutable definitions", () => {
     const parameters = publishRuntimeToolInputSchema({ type: "object", properties: {} }).schema;
     const pin = (name: string, description: string, schema = parameters) => {

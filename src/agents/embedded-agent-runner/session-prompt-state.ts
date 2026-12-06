@@ -53,7 +53,6 @@ type EmbeddedSessionPromptState = {
   systemPrompt?: SystemPromptSeries;
   pendingSystemPrompt?: SystemPromptSeries;
   systemPromptRouteKey?: string;
-  systemPromptRebuildReason?: "requester-mcp-listing";
   historyBoundary?: { count: number; id: string | null };
   toolSurface?: ToolSurface;
   pendingToolSurface?: ToolSurface;
@@ -87,7 +86,6 @@ type SystemPromptRestartReason =
   | "new"
   | "history"
   | "model-change"
-  | "requester-mcp-listing"
   | `route:${SystemPromptRoutePart}`;
 export type SystemPromptSeriesStatus = "pinned" | `restarted:${SystemPromptRestartReason}`;
 
@@ -258,42 +256,6 @@ function resolveSessionToolSurface(params: ToolSurfaceInput) {
   return { known, historyId };
 }
 
-/** A requester observation rebuilds both projections before either can restore a prior pin. */
-export function rebuildSessionPromptSeriesForRequesterMcpListing(
-  params: Omit<ToolSurfaceInput, "tools"> & { requesterMcpListingKey?: string },
-): void {
-  const { requesterMcpListingKey, state } = params;
-  // Internal continuations retain declarations, but never borrow the requester's executors.
-  if (requesterMcpListingKey === undefined) {
-    return;
-  }
-  const previous =
-    state.pendingToolSurface ?? state.toolSurface ?? readToolSurfaceCheckpoint(params.entries);
-  const { known, historyId } = resolveSessionToolSurface({ ...params, tools: [] });
-  if (known?.requesterMcpListingKey === requesterMcpListingKey) {
-    return;
-  }
-  if (
-    previous?.tools !== undefined &&
-    previous.routeKey === params.routeKey &&
-    previous.historyId === historyId &&
-    previous.requesterMcpListingKey !== requesterMcpListingKey
-  ) {
-    state.systemPrompt = undefined;
-    state.pendingSystemPrompt = undefined;
-    state.systemPromptRebuildReason = "requester-mcp-listing";
-    log.info("[prompt-cache] session series rebuilt: reason=requester-mcp-listing");
-  }
-  state.toolSurface = undefined;
-  // The provider prefix assertion follows this identity; ordinary discovery keeps it unchanged.
-  state.pendingToolSurface = {
-    routeKey: params.routeKey,
-    historyId,
-    toolPolicy: params.toolPolicy,
-    requesterMcpListingKey,
-  };
-}
-
 /** Tool names the series' current pin sends, or undefined before the series' first request. */
 export function readSessionPinnedToolNames(
   params: Omit<ToolSurfaceInput, "tools">,
@@ -393,10 +355,12 @@ function describeToolDefinitionDrift(pin: ToolDefinition, tool: AnyAgentTool): s
  * A turn that builds a pinned tool differently is served the pinned bytes on every listing.
  */
 export function prepareSessionToolSurface(
-  params: ToolSurfaceInput & { sessionId?: string },
+  params: ToolSurfaceInput & { sessionId?: string; requesterMcpListingKey?: string },
 ): AnyAgentTool[] {
   const { known, historyId } = resolveSessionToolSurface(params);
-  let pinned = known?.tools;
+  // A turn without a requester has no new account observation. Keep declarations, not executors.
+  const requesterMcpListingKey = params.requesterMcpListingKey ?? known?.requesterMcpListingKey;
+  let pinned = requesterMcpListingKey === known?.requesterMcpListingKey ? known?.tools : undefined;
   const previous = new Map(pinned?.map((pin) => [pin.name, pin]));
   const reported = params.sessionId
     ? (reportedToolDefinitionDrift.get(params.sessionId) ?? new Set<string>())
@@ -424,11 +388,17 @@ export function prepareSessionToolSurface(
     pinned = params.tools
       .map(describeSessionToolDefinition)
       .toSorted((a, b) => a.name.localeCompare(b.name));
-    const surface: ToolSurface = known ?? {
-      routeKey: params.routeKey,
-      historyId,
-      toolPolicy: params.toolPolicy,
-    };
+    // A requester re-pin starts a new provider tool series; discovery keeps the existing identity.
+    const surface: ToolSurface =
+      known && known.requesterMcpListingKey === requesterMcpListingKey
+        ? known
+        : {
+            routeKey: params.routeKey,
+            historyId,
+            toolPolicy: params.toolPolicy,
+            publicationListing: known?.publicationListing,
+            requesterMcpListingKey,
+          };
     surface.tools = pinned;
     params.state.pendingToolSurface = surface;
   }
@@ -468,7 +438,6 @@ export function beginSessionSystemPrompt(state: EmbeddedSessionPromptState): voi
  * - `model-change` and `route:*`: a model or provider switch, including its API, base
  *   URL, system-message capability, harness or tool surface, or a change of the
  *   session's selected person.
- * - `requester-mcp-listing`: an admitted requester's identity or signed-in MCP servers change.
  * The operator refresh is one of these: `/compact`, `/new` or a model switch.
  */
 export function prepareSessionSystemPrompt(params: {
@@ -486,7 +455,6 @@ export function prepareSessionSystemPrompt(params: {
   const afterCheckpoint = params.entries.slice(markerIndex + 1);
   const checkpoint = params.entries[markerIndex];
   const data = checkpoint?.type === "custom" ? checkpoint.data : undefined;
-  const rebuildReason = params.state.systemPromptRebuildReason;
   const orphanedUpdate =
     !params.state.pendingSystemPrompt &&
     afterCheckpoint.some((entry) => getOpenClawSystemUpdateKind(entry) === "prompt-update");
@@ -497,7 +465,6 @@ export function prepareSessionSystemPrompt(params: {
   let series = params.state.pendingSystemPrompt ?? params.state.systemPrompt;
   const previous = series ?? (isRecord(data) && typeof data.prefix === "string" ? data : undefined);
   if (
-    !rebuildReason &&
     !series &&
     !orphanedUpdate &&
     (!params.state.systemPromptRouteKey || params.state.systemPromptRouteKey === params.routeKey)
@@ -531,22 +498,16 @@ export function prepareSessionSystemPrompt(params: {
     series?.renderedPrefix === systemPrompt
       ? series.renderedPrefix
       : shareSystemPromptPrefix(systemPrompt);
-  const restart =
-    rebuildReason !== undefined ||
-    !series ||
-    series.routeKey !== params.routeKey ||
-    series.historyId !== historyId;
+  const restart = !series || series.routeKey !== params.routeKey || series.historyId !== historyId;
   const seriesStatus: SystemPromptSeriesStatus = !restart
     ? "pinned"
-    : rebuildReason
-      ? `restarted:${rebuildReason}`
-      : !previous
-        ? "restarted:new"
-        : previous.historyId !== historyId
-          ? "restarted:history"
-          : afterCheckpoint.some((later) => later.type === "model_change")
-            ? "restarted:model-change"
-            : `restarted:${changedPromptRoutePart(previous.routeKey, params.routeKey)}`;
+    : !previous
+      ? "restarted:new"
+      : previous.historyId !== historyId
+        ? "restarted:history"
+        : afterCheckpoint.some((later) => later.type === "model_change")
+          ? "restarted:model-change"
+          : `restarted:${changedPromptRoutePart(previous.routeKey, params.routeKey)}`;
   const sections =
     !restart && series && series.renderedPrefix !== renderedPrefix
       ? promptDelta(
@@ -601,7 +562,6 @@ export function prepareSessionSystemPrompt(params: {
       // An early restart marker already retired old overrides; keep this turn's new operators.
       state.pendingSystemPrompt = restartRecorded ? { ...next, restart: false } : next;
       state.systemPromptRouteKey = routeKey;
-      state.systemPromptRebuildReason = undefined;
     },
   };
 }

@@ -103,11 +103,12 @@ They list only the tools allowed for that run. A memory flush reuses matching
 session prompts and tools without widening what it can execute; overflow recovery
 and flushes without a usable pin keep their smaller request.
 
-When the requester or their signed-in MCP servers change, the session starts a
-new series. After sign-in, the account tools replace the sign-in action; in a
-shared chat, each person sees their own account's tool descriptions. Token
-refreshes and ordinary tool discovery do not start a new series. Internal
-continuations keep the same definitions but cannot use a person's account.
+With Tool Search and Code Mode off, the direct-tool list refreshes when the requester
+or their set of signed-in MCP servers changes. After sign-in, the account tools
+replace the sign-in action; in a shared chat, each person sees their own account's
+tool descriptions. Token refreshes and ordinary tool discovery do not restart the
+list. Internal continuations keep the same definitions but cannot use a person's
+account.
 
 A tool already in the pinned list keeps its pinned definition. A turn that builds
 it with a different description or schema
@@ -115,8 +116,7 @@ it with a different description or schema
 definition, its calls are validated against that definition, and the Gateway
 logs `tool definition differs from the session pin` once per session and tool,
 naming the tool and the differing fields. The new definition applies after
-compaction, `/new` or `/reset`, a model or route change, a tool policy change, or
-a requester MCP listing change.
+compaction, `/new` or `/reset`, a model or route change, or a tool policy change.
 
 Within an embedded run, bounded transcript reloads retain the admitted history
 boundary even when its compaction summary falls outside the loaded window.
