@@ -406,7 +406,7 @@ export async function withSystemdDefinitionMutation<T>(
           .toSorted();
         if (changed.length > 0) {
           throw new Error(
-            `Managed service artifacts changed during publication: ${changed.join(", ")}.`,
+            `Service files changed during installation: ${changed.join(", ")}. Wait for other service-file changes to finish, then retry installation.`,
           );
         }
       }

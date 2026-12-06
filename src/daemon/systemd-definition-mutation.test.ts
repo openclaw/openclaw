@@ -62,7 +62,7 @@ describe.skipIf(process.platform === "win32")("systemd definition mutation owner
   const publish = (file: string, contents: string, mode = 0o600) =>
     mutate((mutation) => mutation.publish(file, contents, mode));
   const changed = (operation: Promise<unknown>) =>
-    expect(operation).rejects.toThrow("changed during publication");
+    expect(operation).rejects.toThrow("Service files changed during installation");
   const exists = (file = unitPath) =>
     fs.access(file).then(
       () => true,
@@ -337,7 +337,7 @@ describe.skipIf(process.platform === "win32")("systemd definition mutation owner
     if (scenario === "retargeted alias") {
       await expect(stage()).rejects.toThrow();
     } else {
-      await expect(stage()).rejects.toThrow("changed during publication");
+      await expect(stage()).rejects.toThrow("Service files changed during installation");
     }
     await expectEmpty(target, replacement, stateDir);
   });
@@ -366,7 +366,9 @@ describe.skipIf(process.platform === "win32")("systemd definition mutation owner
     expect(await readCapability()).toEqual({ kind: "writable" });
     const originalUnit = await read(unitPath);
     afterRename(unitPath, () => writeFixtureFile(shared, policy(60)));
-    await expect(stage()).rejects.toThrow(`changed during publication: ${shared}`);
+    await expect(stage()).rejects.toThrow(
+      `Service files changed during installation: ${shared}. Wait for other service-file changes to finish, then retry installation.`,
+    );
     await expectFiles({ [unitPath]: originalUnit, [environmentPath]: "OPERATOR=unchanged\n" });
     expect(await read(shared)).toContain("60s");
   });
