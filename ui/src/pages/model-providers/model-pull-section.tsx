@@ -44,6 +44,7 @@ function PullProgress(props: { run: ModelPullRun; onCancel: () => void }) {
   const percent = () => modelPullPercent(props.run);
   return (
     <SettingsRow
+      info
       role="status"
       title={props.run.status || t("modelProviders.pull.preparing")}
       description={
@@ -153,6 +154,7 @@ export function ModelPullSection(props: {
         }
       >
         <SettingsRow
+          info
           title={t("modelProviders.pull.provider")}
           control={
             <SettingsSegmented
@@ -168,6 +170,7 @@ export function ModelPullSection(props: {
           }
         />
         <SettingsRow
+          info
           stacked
           title={t("modelProviders.pull.model")}
           control={
