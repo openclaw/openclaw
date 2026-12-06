@@ -10,11 +10,17 @@ it("reports only the checkpoint outcomes observed during this Memory import", ()
   const initial = createEmbeddedRunTerminalRetryState(true).completionCheck!.memoryScribe!;
   initial.observe({ files, completed: [] });
   initial.observe({ completed: [files[0]!.path] }, { ...files[0]!, sha256: "c" });
-  expect(initial.report()).toMatch(/done.*Could not verify import progress for 2 files/);
+  expect(initial.report()).toMatch(
+    /^Scribe status: needs attention.*Could not verify import progress for 2 files.*Start the import again/,
+  );
   for (const file of files) {
     initial.observe({ completed: [file.path] }, file);
   }
   expect(initial.report()).toMatch(/done.*Processed 2 files/);
+  initial.observe({ files: [{ path: "DREAMS.md" }], completed: [] });
+  expect(initial.report()).toMatch(
+    /^Scribe status: done.*Could not verify import progress for 1 file/,
+  );
 
   const rerun = createEmbeddedRunTerminalRetryState(true).completionCheck!.memoryScribe!;
   const stale = "I saved seven claims.\n\n_Scribe status : done — 5 files read, 4 items saved_";

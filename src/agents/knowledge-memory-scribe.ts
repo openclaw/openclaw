@@ -69,6 +69,9 @@ export class MemoryScribeWork {
     ]
       .filter(Boolean)
       .join(" ");
-    return `Scribe status: done — ${summary}`;
+    const needsRetry = states.some(({ state, sha256 }) => state === "unverified" && sha256);
+    return needsRetry
+      ? `Scribe status: needs attention — ${summary} Start the import again.`
+      : `Scribe status: done — ${summary}`;
   }
 }
