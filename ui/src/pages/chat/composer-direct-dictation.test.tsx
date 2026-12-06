@@ -75,24 +75,17 @@ vi.mock("./composer-dictation.ts", async (importOriginal) => ({
   ComposerDictationOwner: dictationHarness.Controller,
 }));
 
-vi.mock("./composer-microphone-picker.ts", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./composer-microphone-picker.ts")>()),
-  ComposerMicrophoneOwner: class {
-    devices = [];
-    loading = false;
-    open = false;
-    issue = null;
-    realtimeStatus = "ready";
-    dictationStatus = "ready";
-    subscribe() {
-      return () => {};
-    }
-    syncCatalog() {}
-    handleOpen() {}
-    handleClose() {}
-    dispose() {}
-  },
-}));
+vi.mock("./composer-microphone-picker.ts", async (importOriginal) => {
+  const original = await importOriginal<typeof import("./composer-microphone-picker.ts")>();
+  return {
+    ...original,
+    ComposerMicrophoneOwner: class extends original.ComposerMicrophoneOwner {
+      override realtimeStatus = "ready" as const;
+      override dictationStatus = "ready" as const;
+      override syncCatalog() {}
+    },
+  };
+});
 
 import {
   createDirectDictationTextarea,

@@ -297,14 +297,18 @@ export class ComposerDictationSession {
       this.callbacks.onLevel?.(level);
     });
     this.inputMeter.start(media, context);
+    let firstFrame = true;
     this.inputPump.start(media, context, (samples) => {
-      if (this.stopped) {
+      if (this.stopped || !samples.length) {
         return;
       }
       this.queueAudio(samples);
+      if (firstFrame) {
+        firstFrame = false;
+        this.callbacks.onReady();
+      }
       this.detectSilence(samples);
     });
-    this.callbacks.onReady();
   }
 
   transcriptSnapshot(): string {

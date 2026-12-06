@@ -65,6 +65,7 @@ import {
   prepareComposerWidthEdge,
 } from "../chat/components/chat-composer-width-ref.tsx";
 import { ChatLazyBoundary } from "../chat/components/chat-lazy-boundary.tsx";
+import { DictationSetupNotice } from "../chat/components/chat-voice-activity.tsx";
 import { NewSessionPlusMenu, StartControl } from "./composer-capability-controls.tsx";
 import type { NewSessionComposerOptions } from "./composer-options.ts";
 import { createComposerPlaceholder } from "./composer-placeholder.ts";
@@ -531,6 +532,7 @@ export function NewSessionComposer(props: {
       onDragLeave={(event) => frame().attachmentDropHandlers.onDragleave(event)}
       onDragOver={(event) => frame().attachmentDropHandlers.onDragover(event)}
     >
+      <DictationSetupNotice notice={options().dictationNotice} />
       <Show when={options().dictationError}>
         {(error) => (
           <InlineAlert tone="danger" class="new-session-page__error new-session-page__alert">

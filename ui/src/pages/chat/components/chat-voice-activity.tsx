@@ -4,6 +4,7 @@ import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-compo
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { createMediaQuerySource } from "../../../lib/reactive/platform.ts";
 import type { ComposerDictationOwner } from "../composer-dictation.ts";
+import type { ComposerMicrophoneOwner } from "../composer-microphone-picker.ts";
 import { isRealtimeTalkMicrophoneIssueMessage } from "../talk/input.ts";
 import type { RealtimeTalkLevelSignal } from "../talk/level.ts";
 import { createMicrophoneMeter, type MicrophoneMeterStatus } from "../talk/microphone-meter.ts";
@@ -112,6 +113,40 @@ export function MicrophoneActivity(props: {
         }}
       </Show>
     </openclaw-microphone-activity>
+  );
+}
+
+export function DictationSetupNotice(props: {
+  notice: ReturnType<ComposerMicrophoneOwner["dictationNotice"]>;
+}) {
+  return (
+    <Show when={props.notice}>
+      {(notice) => (
+        <InlineAlert
+          tone="info"
+          onDismiss={() => notice().onDismiss()}
+          action={
+            <Show when={notice().status === "unavailable" && notice().onSetup}>
+              {(setup) => (
+                <button type="button" class="btn btn--sm" onClick={() => setup()()}>
+                  {t("chat.composer.setUpDictation")}
+                </button>
+              )}
+            </Show>
+          }
+        >
+          {t(
+            notice().status === "unavailable"
+              ? "chat.composer.dictationNotSetUp"
+              : notice().status === "ready"
+                ? "chat.composer.dictationReadyToStart"
+                : notice().status === "checking"
+                  ? "chat.composer.talkCapabilityChecking"
+                  : "chat.composer.talkCapabilityUnknown",
+          )}
+        </InlineAlert>
+      )}
+    </Show>
   );
 }
 

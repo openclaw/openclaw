@@ -540,6 +540,7 @@ export function createChatComposerContext(
   );
   const dictation = props.gatewayClient || props.onToggleRealtimeTalk ? voice.dictation : undefined;
   const handleDictationStart = () => {
+    devicePicker.dismissDictationNotice();
     interaction.setError(null);
     const target = state.composerTextarea;
     state.dictationSelection = {
@@ -642,6 +643,7 @@ export function createChatComposerContext(
     handleBlur,
     dictation,
     dictationOptions,
+    dictationNotice: devicePicker.dictationNotice(props.onOpenDictationSettings),
     runControlsProps,
     menus,
     mentionMenuHost,

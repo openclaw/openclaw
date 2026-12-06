@@ -609,6 +609,9 @@ describe("ComposerDictationOwner", () => {
 
       if (answer === "allow") {
         permission.resolve(microphone());
+        await waitForFast(() => expect(processors).toHaveLength(1));
+        expect(controller.connecting).toBe(true);
+        captureAudio();
         await waitForFast(() =>
           expect(controller).toMatchObject({ active: true, connecting: false }),
         );
@@ -649,8 +652,8 @@ describe("ComposerDictationOwner", () => {
     await waitForFast(() =>
       expect(order.slice(0, 2)).toEqual(["talk.session.create", "microphone"]),
     );
-    await waitForFast(() => expect(controller).toMatchObject({ active: true, connecting: false }));
     captureAudio();
+    await waitForFast(() => expect(controller).toMatchObject({ active: true, connecting: false }));
     await waitForFast(() => expectAppended());
     emit({ type: "partial", text: "hello wor" });
     expect(controller.transcript).toBe("hello wor");
@@ -776,9 +779,10 @@ describe("ComposerDictationOwner", () => {
     expect(controller.connecting).toBe(true);
 
     created.resolve(sessionResult());
-    await waitForFast(() => expect(controller).toMatchObject({ active: true, connecting: false }));
+    await waitForFast(() => expect(processors).toHaveLength(1));
     expect(getUserMedia).toHaveBeenCalledOnce();
     captureAudio();
+    expect(controller.connecting).toBe(false);
     await waitForFast(() => expectAppended());
   });
 

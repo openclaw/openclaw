@@ -184,12 +184,11 @@ function harness(provider?: string) {
   state.client = client;
   state.connected = true;
   states.push(state);
+  const feed = (value: number) =>
+    processors.at(-1)!.onaudioprocess?.({
+      inputBuffer: { getChannelData: () => new Float32Array(800).fill(value) },
+    });
   const utterance = () => {
-    const processor = processors.at(-1)!;
-    const feed = (value: number) =>
-      processor.onaudioprocess?.({
-        inputBuffer: { getChannelData: () => new Float32Array(800).fill(value) },
-      });
     feed(0.2);
     feed(0);
   };
@@ -216,6 +215,7 @@ function harness(provider?: string) {
     called,
     state,
     request,
+    feed,
     utterance,
     emit,
     sent,
@@ -271,6 +271,7 @@ it.each([
     const h = harness(provider);
     h.state.chatDisplayedLeafEntryId = leaf;
     await h.state.toggleRealtimeTalk();
+    h.feed(0);
     expect(h.state.realtimeTalk.snapshot.realtimeTalkStatus).toBe("listening");
     expect(h.request).toHaveBeenCalledWith("talk.session.create", {
       sessionKey,
@@ -764,6 +765,7 @@ it("keeps split Talk listening after a successfully completed empty utterance", 
   await h.state.toggleRealtimeTalk();
   h.utterance();
   await vi.advanceTimersByTimeAsync(0);
+  h.feed(0);
   expect(h.state.realtimeTalk.snapshot.realtimeTalkStatus).toBe("listening");
   expect(tracks).toHaveLength(2);
   expect(h.called("chat.send")).toBe(false);

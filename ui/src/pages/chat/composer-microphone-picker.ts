@@ -70,6 +70,7 @@ export class ComposerMicrophoneOwner extends EventTarget {
   private catalogConnected = false;
   private catalogSessionKey: string | undefined;
   private catalogRequest = 0;
+  private dictationNoticeRequested = false;
   private stopFocus: (() => void) | undefined;
   canConfigure = true;
   realtimeStatus: ComposerTalkCapabilityStatus = "unknown";
@@ -108,6 +109,7 @@ export class ComposerMicrophoneOwner extends EventTarget {
     this.catalogConnected = catalogConnected;
     this.catalogSessionKey = sessionKey;
     this.catalogRequest++;
+    this.dictationNoticeRequested = false;
     this.realtimeStatus = canRead ? "unknown" : "unavailable";
     this.dictationStatus = canRead || canDictate ? "unknown" : "unavailable";
     this.apiKeyProviders = {};
@@ -117,6 +119,31 @@ export class ComposerMicrophoneOwner extends EventTarget {
     }
     this.stopFocus = listen(window, "focus", this.refreshOnFocus);
     void this.loadCatalog();
+  }
+
+  readonly showDictationNotice = (): void => {
+    this.dictationNoticeRequested = true;
+    this.dispatchEvent(new Event("change"));
+    if (this.dictationStatus !== "checking") {
+      void this.loadCatalog();
+    }
+  };
+
+  readonly dismissDictationNotice = (): void => {
+    if (this.dictationNoticeRequested) {
+      this.dictationNoticeRequested = false;
+      this.dispatchEvent(new Event("change"));
+    }
+  };
+
+  dictationNotice(openSettings?: () => void) {
+    return this.dictationNoticeRequested
+      ? {
+          status: this.dictationStatus,
+          onSetup: this.canConfigure ? openSettings : undefined,
+          onDismiss: this.dismissDictationNotice,
+        }
+      : undefined;
   }
 
   readonly handleOpen = (): void => {

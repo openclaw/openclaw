@@ -25,7 +25,7 @@ export async function dispatchOpenAiTalkEvent(page: Page, event: unknown) {
   }, event);
 }
 
-type TalkMediaFixtureProfile = "talk" | "video-native" | "video-blocked";
+type TalkMediaFixtureProfile = "talk" | "dictation" | "video-native" | "video-blocked";
 
 function installTalkMediaBrowserFixture(profile: TalkMediaFixtureProfile) {
   type InputProcessor = {
@@ -93,7 +93,7 @@ function installTalkMediaBrowserFixture(profile: TalkMediaFixtureProfile) {
       return nativeGetUserMedia(constraints);
     },
   });
-  if (profile === "talk") {
+  if (profile === "talk" || profile === "dictation") {
     Object.defineProperty(navigator.mediaDevices, "enumerateDevices", {
       configurable: true,
       value: async () => [
@@ -129,7 +129,19 @@ function installTalkMediaBrowserFixture(profile: TalkMediaFixtureProfile) {
     }
 
     createScriptProcessor() {
-      const processor = { connect() {}, disconnect() {}, onaudioprocess: null };
+      const processor: InputProcessor & { connect(): void; disconnect(): void } = {
+        connect() {
+          if (profile === "dictation") {
+            queueMicrotask(() =>
+              processor.onaudioprocess?.({
+                inputBuffer: { getChannelData: () => new Float32Array(4096) },
+              }),
+            );
+          }
+        },
+        disconnect() {},
+        onaudioprocess: null,
+      };
       state.inputProcessor = processor;
       return processor;
     }
@@ -369,8 +381,11 @@ export function videoTalkCatalog(activeProvider: "google" | "openai") {
   };
 }
 
-export async function installTalkBrowserFixtures(page: Page) {
-  await page.addInitScript<TalkMediaFixtureProfile>(installTalkMediaBrowserFixture, "talk");
+export async function installTalkBrowserFixtures(
+  page: Page,
+  profile: "talk" | "dictation" = "talk",
+) {
+  await page.addInitScript<TalkMediaFixtureProfile>(installTalkMediaBrowserFixture, profile);
 }
 
 async function installWebRtcSdpResponseFixture(page: Page, fixture: WebRtcSdpResponseFixture) {
