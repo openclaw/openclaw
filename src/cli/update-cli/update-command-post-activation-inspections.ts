@@ -53,7 +53,7 @@ export async function runPostActivationInspections(params: {
   const incomplete = (reason: string): UpdateRunResult => {
     step.advisory = {
       kind: "recoverable-maintenance",
-      message: `Deferred Doctor inspections did not complete after restart (${reason}). Run \`openclaw doctor --lint --all --severity-min info\` to inspect them.`,
+      message: `Deferred Doctor inspections did not complete after restart (${reason}). Run \`openclaw doctor --lint --all --severity-min info\` to inspect them; on large state the full run can take several minutes.`,
     };
     defaultRuntime.error(step.advisory.message);
     return { ...params.result, steps: [...params.result.steps, step] };
