@@ -1,5 +1,8 @@
 import { Type } from "typebox";
-import { copyInternalToolResultState } from "../../packages/agent-core/src/internal-hooks.js";
+import {
+  copyInternalToolResultState,
+  getInternalToolResultProvenance,
+} from "../../packages/agent-core/src/internal-hooks.js";
 import { getAgentToolAssistantTurnId } from "../../packages/agent-core/src/tool-execution-context.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
@@ -48,6 +51,7 @@ import type {
   ToolSearchCatalogRef,
   ToolSearchToolContext,
 } from "./tool-search-types.js";
+import { buildToolStartKey, toolStartData } from "./tool-start-data.js";
 import {
   hasToolUsageRanking,
   selectUsageRankedToolRows,
@@ -311,7 +315,14 @@ export function createCodeModeTools(ctx: CodeModeToolContext): AnyAgentTool[] {
       ctx.abortSignal?.throwIfAborted();
       const input = readCode(args);
       let runtime: ToolSearchRuntime | undefined;
+      const start = ctx.runId
+        ? toolStartData.get(buildToolStartKey(ctx.runId, toolCallId))
+        : undefined;
+      let catalogCalls = 0;
       const result = await runCodeModeExec({
+        onCatalogOnlyCompletion: (count) => {
+          catalogCalls = count;
+        },
         toolCallId,
         ctx,
         config,
@@ -325,7 +336,11 @@ export function createCodeModeTools(ctx: CodeModeToolContext): AnyAgentTool[] {
           runtime = value;
         },
       });
-      return formatResult(result, runtime, signal);
+      const formatted = formatResult(result, runtime, signal);
+      if (start && catalogCalls > 0 && runtime?.completedReadCalls === catalogCalls) {
+        start.codeModeReadResult = getInternalToolResultProvenance(formatted);
+      }
+      return formatted;
     },
   } as AnyAgentTool);
   const waitTool = markCodeModeControlTool({

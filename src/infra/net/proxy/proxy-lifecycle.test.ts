@@ -170,9 +170,8 @@ describe("startProxy", () => {
     process.env["NO_PROXY"] = "127.0.0.1,localhost,corp.example.com";
     process.env["no_proxy"] = "localhost";
     await startProxy();
-    expect(process.env["NO_PROXY"]).toContain("127.0.0.1,localhost");
-    expect(process.env["NO_PROXY"]).toContain("::1");
-    expect(process.env["NO_PROXY"]).not.toContain("corp.example.com");
+    // Bracketed IPv6 entries make Python httpx children fail to build a client.
+    expect(process.env["NO_PROXY"]).toBe("127.0.0.1,localhost,localhost.,::1,127.0.0.0/8");
     expect(process.env["no_proxy"]).toBe(process.env["NO_PROXY"]);
   });
 

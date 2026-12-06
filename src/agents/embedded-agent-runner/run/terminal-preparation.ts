@@ -43,7 +43,7 @@ import type {
   EmbeddedAgentRunResult,
   EmbeddedRunFailureSignal,
 } from "../types.js";
-import type { UsageAccumulator } from "../usage-accumulator.js";
+import { buildRunToolSummary, type UsageAccumulator } from "../usage-accumulator.js";
 import type { EmbeddedRunAttemptWithReceiptEvidence } from "./attempt-result.js";
 import type { EmbeddedRunContextRecoveryState } from "./context-recovery-state.js";
 import {
@@ -339,6 +339,7 @@ export function prepareEmbeddedRunTerminal(input: {
             // Preserve harness provenance through terminal delivery. Without it,
             // message-tool-only routes silently drop native runtime artifacts.
             hostOwnedToolMediaUrls: attempt.hostOwnedToolMediaUrls,
+            inspectedImageUrls: attempt.inspectedImageUrls,
             toolAutoDeliveryMediaUrls: getCoreTtsAttemptResultMediaUrls(
               attempt,
               attempt.toolMediaUrls,
@@ -420,6 +421,7 @@ export function prepareEmbeddedRunTerminal(input: {
     trigger: runParams.trigger,
     codeModeEngaged: attempt.codeModeEngaged,
     lastToolError: attempt.lastToolError,
+    toolsAllow: runParams.toolsAllow,
   });
   return {
     agentMeta,
@@ -438,6 +440,7 @@ export function prepareEmbeddedRunTerminal(input: {
     hasSuccessfulFinalAssistantAfterPromptTimeout,
     hasPartialAssistantTextAfterPromptTimeout,
     attemptToolSummary,
+    runToolSummary: buildRunToolSummary(input.usageAccumulator, attemptToolSummary),
     failureSignal,
     terminalToolFailure,
   };

@@ -66,6 +66,30 @@ describe("Browser panel streaming", () => {
   }
   type LiveStream = Awaited<ReturnType<typeof live>>;
 
+  it("consumes a remote click or Escape while a native passkey request blocks the tab", async () => {
+    const { controller, socket, calls } = await live();
+    await receive(
+      socket,
+      JSON.stringify({ type: "meta", url: PAGE_URL, title: "Page", passkeyPending: true }),
+    );
+    expect(controller.passkeyPending).toBe(true);
+    controller.input.handleStageClick(new MouseEvent("click"));
+    await flush();
+    controller.input.handleViewportKeydown(new KeyboardEvent("keydown", { key: "Escape" }));
+    await flush();
+    expect(calls("/operator/input").map(([, request]) => request)).toEqual([
+      expect.objectContaining({
+        body: { targetId: "tab-a", inputs: [{ kind: "dismissPasskey" }] },
+      }),
+      expect.objectContaining({
+        body: { targetId: "tab-a", inputs: [{ kind: "dismissPasskey" }] },
+      }),
+    ]);
+    await receive(socket, JSON.stringify({ type: "meta", url: PAGE_URL, title: "Page" }));
+    expect(controller.passkeyPending).toBe(false);
+    expect(calls("/navigate")).toHaveLength(0);
+  });
+
   it.each(["frames", "disconnect"])("pins inspection through %s until exit", async (activity) => {
     const { controller, socket, calls } = await live();
     controller.setMode("inspect");

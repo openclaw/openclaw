@@ -121,9 +121,7 @@ export function hasPathAncestor(paths: ReadonlySet<string>, entryPath: string): 
 export function changedPaths(
   base: WorkerWorkspaceManifest,
   current: WorkerWorkspaceManifest,
-  signal?: AbortSignal,
 ): Set<string> {
-  signal?.throwIfAborted();
   return diffNodePaths(manifestNodes(base), manifestNodes(current));
 }
 
@@ -147,22 +145,12 @@ export function diffNodePaths(baseNodes: ManifestNodes, currentNodes: ManifestNo
 export function prepareWorkspaceReconciliation(
   base: WorkerWorkspaceManifest,
   current: WorkerWorkspaceManifest,
-  { baseNodes, currentNodes }: ComparisonNodes = {
-    baseNodes: manifestNodes(base),
-    currentNodes: manifestNodes(current),
-  },
+  nodes?: ComparisonNodes,
 ) {
-  const changed = diffNodePaths(baseNodes, currentNodes);
-  const inspected = new Set(changed);
-  for (const entryPath of changed) {
-    for (const ancestor of workspacePathAncestors(entryPath)) {
-      inspected.add(ancestor);
-    }
-  }
   const preflight: WorkspacePreflightInput = {
     baseNodes: [],
     currentNodes: [],
-    changedPaths: [...changed],
+    changedPaths: [],
     buildCacheInputs:
       base.buildCacheInputs === undefined && current.buildCacheInputs === undefined
         ? undefined
@@ -173,6 +161,24 @@ export function prepareWorkspaceReconciliation(
             ]),
           ],
   };
+  if (!nodes && base === current) {
+    return {
+      preflight,
+      includePaths: current.baseCommit ? new Set(manifestNodes(current).keys()) : undefined,
+    };
+  }
+  const { baseNodes, currentNodes } = nodes ?? {
+    baseNodes: manifestNodes(base),
+    currentNodes: manifestNodes(current),
+  };
+  const changed = diffNodePaths(baseNodes, currentNodes);
+  preflight.changedPaths = [...changed];
+  const inspected = new Set(changed);
+  for (const entryPath of changed) {
+    for (const ancestor of workspacePathAncestors(entryPath)) {
+      inspected.add(ancestor);
+    }
+  }
   for (const entryPath of inspected) {
     const previous = baseNodes.get(entryPath);
     const next = currentNodes.get(entryPath);
@@ -195,11 +201,15 @@ export function parseChangedWorkspaceResult(
   base: WorkerWorkspaceManifest,
   current: WorkerWorkspaceManifest,
   enforceChangeLimit = true,
-  { baseNodes, currentNodes }: ComparisonNodes = {
+  nodes?: ComparisonNodes,
+): { changed: boolean; entries: WorkerWorkspaceManifestEntry[] } {
+  if (!nodes && base === current) {
+    return { changed: false, entries: [] };
+  }
+  const { baseNodes, currentNodes } = nodes ?? {
     baseNodes: manifestNodes(base),
     currentNodes: manifestNodes(current),
-  },
-): { changed: boolean; entries: WorkerWorkspaceManifestEntry[] } {
+  };
   let changedPathCount = 0;
   const entries: WorkerWorkspaceManifestEntry[] = [];
   const newFiles: Array<Extract<WorkerWorkspaceManifestEntry, { type: "file" }>> = [];

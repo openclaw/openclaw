@@ -25,7 +25,7 @@ or live-provider Docker proof.
   paths read-only.
 - Fake servers should log boundary requests as JSONL and clients should assert
   the real dependency payload, not just process success.
-- Add the package script and `scripts/lib/docker-e2e-scenarios.mjs` lane in the
+- Add the package script and `scripts/lib/docker-e2e-scenarios.mts` lane in the
   same change.
 - If a lane installs a plugin from npm, default the spec via env so published
   and local override paths are both testable.
@@ -57,7 +57,7 @@ pnpm exec oxfmt --write <changed files>
 node --check <new .mjs files>
 bash -n <new .sh files>
 node scripts/run-vitest.mjs test/scripts/docker-e2e-plan.test.ts
-OPENCLAW_SKIP_DOCKER_BUILD=1 pnpm test:docker:<lane>
+pnpm test:docker:<lane>
 ```
 
 For real-provider lanes, run the matching live Docker script after deterministic

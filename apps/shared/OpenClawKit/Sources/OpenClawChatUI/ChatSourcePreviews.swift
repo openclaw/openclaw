@@ -259,7 +259,8 @@ struct ChatSourcePreviewProjector {
         let payload: [String: AnyCodable]? = if let details {
             details.dictionaryValue
         } else if let text, text.utf16.count <= 100_000 {
-            (try? JSONDecoder().decode(AnyCodable.self, from: Data(text.utf8)))?.dictionaryValue
+            // A result framed as a whole carries its JSON inside the frame.
+            Self.jsonObject(text) ?? Self.frameBody(text).flatMap { Self.jsonObject(String($0)) }
         } else {
             nil
         }
@@ -271,6 +272,10 @@ struct ChatSourcePreviewProjector {
             callID: ChatPayloadDecoding.trimmedNonEmptyString(callID),
             name: ChatPayloadDecoding.trimmedNonEmptyString(name),
             candidates: []) }
+        // A spilled result's unframed text can be only the producer's spill notice.
+        let prose: (String?) -> String? = { value in
+            payload["spill"] == nil || value.flatMap(Self.frameBody) != nil ? value : nil
+        }
         var candidates: [Candidate] = []
         if source == "web_search" {
             let isResults = payload["kind"]?.stringValue == "results"
@@ -282,8 +287,8 @@ struct ChatSourcePreviewProjector {
                     url: url,
                     keys: [Self.key(url)],
                     name: source,
-                    title: row["title"]?.stringValue,
-                    excerpt: isResults ? row["snippet"]?.stringValue : nil)
+                    title: prose(row["title"]?.stringValue),
+                    excerpt: isResults ? prose(row["snippet"]?.stringValue) : nil)
             }
         } else if source == "web_fetch", let status = payload["status"]?.doubleValue,
                   status >= 200, status < 300,
@@ -294,8 +299,8 @@ struct ChatSourcePreviewProjector {
                 url: final,
                 keys: [Self.key(requested), Self.key(final)],
                 name: source,
-                title: payload["title"]?.stringValue,
-                excerpt: payload["text"]?.stringValue)]
+                title: prose(payload["title"]?.stringValue),
+                excerpt: prose(payload["text"]?.stringValue))]
         }
         return Result(
             callID: ChatPayloadDecoding.trimmedNonEmptyString(callID),
@@ -314,16 +319,38 @@ struct ChatSourcePreviewProjector {
             #"Source: ([^\r\n]+)\r?\n---\r?\n([\s\S]*?)\r?\n"# +
             #"<<<END_EXTERNAL_UNTRUSTED_CONTENT id="\1">>>"#)
 
-    private static func prose(_ value: String?, source: String) -> String? {
-        guard let value, value.utf16.count <= 100_000 else { return nil }
-        // Only the provenance-owned frame is removed; quoted markers remain source prose.
-        guard let regex = Self.externalContentFrame,
+    private static func jsonObject(_ text: String) -> [String: AnyCodable]? {
+        (try? JSONDecoder().decode(AnyCodable.self, from: Data(text.utf8)))?.dictionaryValue
+    }
+
+    private static func frameBody(_ value: String) -> Substring? {
+        guard let regex = externalContentFrame,
               let match = regex.firstMatch(in: value, range: NSRange(value.startIndex..., in: value)),
-              let nameRange = Range(match.range(at: 2), in: value),
-              value[nameRange] == (source == "web_search" ? "Web Search" : "Web Fetch"),
               let bodyRange = Range(match.range(at: 3), in: value)
         else { return nil }
-        return String(value[bodyRange].trimmingCharacters(in: .whitespacesAndNewlines).prefix(30000))
+        return value[bodyRange]
+    }
+
+    private static func prose(_ value: String?, source: String) -> String? {
+        guard let value, value.utf16.count <= 100_000 else { return nil }
+        // A framed field keeps its source check and loses only the provenance-owned frame (quoted
+        // markers remain source prose); an unframed field is the text itself.
+        let text: Substring
+        if let regex = Self.externalContentFrame,
+           let match = regex.firstMatch(in: value, range: NSRange(value.startIndex..., in: value))
+        {
+            guard let nameRange = Range(match.range(at: 2), in: value),
+                  value[nameRange] == (source == "web_search" ? "Web Search" : "Web Fetch"),
+                  let bodyRange = Range(match.range(at: 3), in: value)
+            else { return nil }
+            text = value[bodyRange]
+        } else if value.contains("<<<EXTERNAL_UNTRUSTED_CONTENT") {
+            // An opening marker without its frame is a clipped envelope, not prose.
+            return nil
+        } else {
+            text = value[...]
+        }
+        return String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(30000))
     }
 
     private static func inlineText(_ markup: any Markup) -> String {
@@ -380,23 +407,7 @@ struct ChatSourcePreviewProjector {
 
     private static func hasDedicatedCard(_ url: URL, context: OpenClawChatSourceContext?) -> Bool {
         if self.isGitHubItem(url) { return true }
-        guard let context, [context.gatewayURL, context.publicOrigin].compactMap(\.self).contains(where: {
-            $0.scheme?.lowercased() == url.scheme?.lowercased() && $0.host?.lowercased() == url.host?.lowercased() &&
-                ($0.port ?? ($0.scheme == "https" ? 443 : 80)) == (url.port ?? (url.scheme == "https" ? 443 : 80))
-        }) else { return false }
-        let base = context.basePath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        let prefix = base.isEmpty ? "" : "/" + base
-        let path = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedPath ?? ""
-        for namespace in ["chat", "dashboard"] {
-            let route = prefix + "/" + namespace + "/"
-            guard path.hasPrefix(route) else { continue }
-            var suffix = String(path.dropFirst(route.count))
-            if suffix.hasSuffix("/") { suffix.removeLast() }
-            let segments = suffix.components(separatedBy: "/")
-            guard segments.allSatisfy({ !($0.removingPercentEncoding ?? "").isEmpty }) else { return false }
-            return segments.count < 2 || segments[1] != "~key" || segments.count > 2
-        }
-        return false
+        return OpenClawChatSessionLink.parse(url, context: context) != nil
     }
 
     private static func isGitHubItem(_ url: URL) -> Bool {

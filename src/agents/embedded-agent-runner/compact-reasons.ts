@@ -16,7 +16,10 @@ const COMPACTION_PROVIDER_5XX = new Set([500, 502, 503, 504]);
 const COMPACTION_TEXT_REASONS: ReadonlyArray<
   readonly [reason: string, fragments: readonly string[], match?: "all"]
 > = [
-  ["unshrinkable_request", ["estimated foreground request budget still exceeds"]],
+  [
+    "unshrinkable_request",
+    ["estimated foreground request budget still exceeds", "no complete recent message fits beside"],
+  ],
   ["no_compactable_entries", ["nothing to compact", "no real conversation messages"]],
   // Both backends' phrases mean the transcript is already small enough.
   ["below_threshold", ["below threshold", "already under target"]],
@@ -24,7 +27,7 @@ const COMPACTION_TEXT_REASONS: ReadonlyArray<
   ["deferred_background", ["deferred to background"]],
   ["live_context_still_exceeds_target", ["still exceeds target"]],
   ["transcript_persistence_failed", ["session transcript", "not persisted"], "all"],
-  ["guard_blocked", ["guard"]],
+  ["guard_blocked", ["compaction safeguard"]],
   ["summary_failed", ["summary"]],
   ["timeout", ["timed out", "timeout"]],
 ];
@@ -122,7 +125,8 @@ export function isSummaryTimeoutFailure(params: {
   return status === 408 || status === 504;
 }
 
-export function classifyCompactionReason(reason?: string): string {
+/** `status` is the provider HTTP status kept on the failure; the safeguard's text only wraps it. */
+export function classifyCompactionReason(reason?: string, status?: number): string {
   const text = normalizeLowercaseStringOrEmpty(reason);
   if (!text) {
     return "unknown";
@@ -133,20 +137,24 @@ export function classifyCompactionReason(reason?: string): string {
   ) {
     return "auth_failed";
   }
+  const providerStatus =
+    status ?? extractFailoverHttpStatus(reason, { includeLabeledStatus: true });
+  let providerClass: string | undefined;
+  if (providerStatus !== undefined && COMPACTION_PROVIDER_4XX.has(providerStatus)) {
+    providerClass = "provider_error_4xx";
+  } else if (providerStatus !== undefined && COMPACTION_PROVIDER_5XX.has(providerStatus)) {
+    providerClass = "provider_error_5xx";
+  }
   for (const [classification, fragments, match] of COMPACTION_TEXT_REASONS) {
     const includes = (fragment: string) => text.includes(fragment);
     if (match === "all" ? fragments.every(includes) : fragments.some(includes)) {
-      return classification;
+      // A summarizer provider failure reaches here wrapped in safeguard text.
+      return classification === "guard_blocked"
+        ? (providerClass ?? classification)
+        : classification;
     }
   }
-  const status = extractFailoverHttpStatus(reason, { includeLabeledStatus: true });
-  if (status !== undefined && COMPACTION_PROVIDER_4XX.has(status)) {
-    return "provider_error_4xx";
-  }
-  if (status !== undefined && COMPACTION_PROVIDER_5XX.has(status)) {
-    return "provider_error_5xx";
-  }
-  return "unknown";
+  return providerClass ?? "unknown";
 }
 
 export function isBenignCompactionSkipReason(reason?: string): boolean {

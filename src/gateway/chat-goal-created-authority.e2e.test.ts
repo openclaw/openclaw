@@ -5,7 +5,10 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import "../agents/prepared-model-runtime.js";
 import "./server-start.js";
 import { expect, it } from "vitest";
-import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
+import {
+  isCompletionCheckRequest,
+  writeOpenAiResponsesText,
+} from "../../test/helpers/openai-responses-sse.js";
 import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
 import { TEST_TLS_CERT_PEM, TEST_TLS_KEY_PEM } from "../../test/helpers/tls-fixture.js";
 import { subscribeSubagentRunChanges } from "../agents/subagents/registry/subagent-registry-publication.js";
@@ -159,6 +162,11 @@ it(
           scenario.childStarted.resolve();
           await wait(scenario.releaseChild.promise);
           reply(scenario.childResult);
+          return;
+        }
+        // A completion check after a final reply is not a script step; nothing advances.
+        if (isCompletionCheckRequest(text)) {
+          reply("NO_REPLY");
           return;
         }
         scenario.parentCalls++;

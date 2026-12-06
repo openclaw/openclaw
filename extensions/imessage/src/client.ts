@@ -218,7 +218,7 @@ export class IMessageRpcClient {
 
     // Every process/stdio error is terminal for this RPC transport. Settle the
     // client once and terminate a helper whose pipe failed; otherwise the
-    // monitor can wait forever on an unusable child. #75438 covered stdin only.
+    // monitor can wait forever on an unusable child.
     const failFromProcessError = (err: unknown) => this.failTransport(err, child);
     child.on("error", failFromProcessError);
     for (const stream of [child.stdin, child.stdout, child.stderr]) {
@@ -316,7 +316,7 @@ export class IMessageRpcClient {
         : pendingResponse;
 
     // Reject the specific pending request on write error (e.g. EPIPE)
-    // instead of letting it hang until timeout. (#75438)
+    // instead of letting it hang until timeout.
     try {
       this.child.stdin.write(line, (err) => {
         if (err) {

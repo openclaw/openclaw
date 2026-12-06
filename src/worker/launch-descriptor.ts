@@ -48,6 +48,7 @@ import {
   parseWorkerConnectionEndpoint,
   type WorkerConnectionEndpoint,
 } from "./worker-connection-endpoint.js";
+import { WorkerProcessRequesterSchema } from "./worker-process-observation.js";
 
 const LAUNCH_VERSION = 4;
 
@@ -218,6 +219,7 @@ export function parseWorkerGitHubLaunchBinding(
 }
 
 const AssignmentSchema = workerProtocolObject({
+  requester: WorkerProcessRequesterSchema.optional(),
   // Relay published 2026.9.8 assignments unchanged until the next supervisor dialect.
   skillAuthoring: workerProtocolObject({ multipleProfiles: z.boolean() }).optional(),
   skillResources: z

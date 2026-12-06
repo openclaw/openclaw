@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Type, type Static } from "typebox";
 import {
@@ -7,16 +6,7 @@ import {
   type SessionGitHubActionParams,
 } from "../../packages/gateway-protocol/src/schema/session-github-publication.js";
 import { resolveConfiguredGitHubHost } from "../agents/github-host.js";
-import type { PreparedGitHubPublicationIdentity } from "../agents/github-tool-identity.types.js";
 import { getGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
-import {
-  sanitizeExecApprovalDisplayText,
-  sanitizeExecApprovalWarningTextWithStatus,
-} from "../infra/exec-approval-text-sanitize.js";
-import {
-  truncatePluginApprovalDetail,
-  type PluginApprovalRequestPayload,
-} from "../infra/plugin-approvals.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { parseProjectGitUrl } from "../projects/project-git-url.js";
 import { selectStoredProjectRegistry } from "../projects/project-registry.js";
@@ -37,8 +27,6 @@ import {
 } from "./github-publication-requester.js";
 import { SESSION_WRITE_SCOPE } from "./operator-scopes.js";
 import { canRequesterUseProject, projectRequesterForProfile } from "./project-access.js";
-import { handlePendingApprovalRequestWithDelivery } from "./server-methods/approval-request-delivery.js";
-import { bindApprovalRequesterMetadata } from "./server-methods/approval-shared.js";
 import type { GatewayRequestHandlerOptions } from "./server-methods/types.js";
 
 type HandlerOptions = Omit<GatewayRequestHandlerOptions, "params">;
@@ -80,7 +68,14 @@ export async function postSessionGitHubProjectItem(
   using selected = await prepareGitHubPublicationSession(params.sessionKey, {
     agentId: caller?.agentId ?? params.agentId,
     cfg: getConfig(),
-    fields: ["sessionId", "lifecycleRevision", "archivedAt", "projectId"],
+    fields: [
+      "sessionId",
+      "lifecycleRevision",
+      "archivedAt",
+      "projectId",
+      "worktree",
+      "repositoryWorkspaceId",
+    ],
     assertCurrent: () => options.sessionMutationAuthorization?.assertCurrent(),
   });
   const { entry, agentId, canonicalKey } = selected.readCurrent();
@@ -139,23 +134,33 @@ export async function postSessionGitHubProjectItem(
       );
     }
   };
-  const recordComment = isComment
-    ? await requestGitHubCommentApproval(
-        options,
-        {
-          ...params,
-          host,
-          repository,
-          account: identity.account,
-          agentId,
-          sessionKey: canonicalKey,
-        },
-        assertPublisherCurrent,
-      )
-    : undefined;
+  function recordComment(
+    outcome: "not-posted" | "posted" | "rejected" | "unconfirmed",
+    url?: string,
+  ) {
+    if (!isComment) {
+      return;
+    }
+    try {
+      createSubsystemLogger("gateway/github-publication").info("GitHub comment", {
+        outcome,
+        approvalId: null,
+        approver: null,
+        account: identity.account.login,
+        accountId: identity.account.accountId,
+        agentId,
+        sessionKey: canonicalKey,
+        repository,
+        issueNumber: params.issueNumber,
+        ...(url ? { url } : {}),
+      });
+    } catch {
+      // A diagnostic sink cannot change the comment outcome.
+    }
+  }
   // No browser/native fallback and no retry: a lost POST response may hide a created item.
   const unconfirmed = () => {
-    recordComment?.("unconfirmed");
+    recordComment("unconfirmed");
     return new Error(
       isComment
         ? `The GitHub comment is unconfirmed; it may already have been posted. Read https://${host}/${repository}/issues/${params.issueNumber} before posting again.`
@@ -218,13 +223,13 @@ export async function postSessionGitHubProjectItem(
       if (dispatched) {
         throw unconfirmed();
       }
-      recordComment?.("not-posted");
+      recordComment("not-posted");
       throw error;
     });
   if (result.code !== 0 || result.error) {
     const status = /\(HTTP (4\d{2})\)/u.exec(result.stderr.toString("utf8"))?.[1];
     if (status && status !== "408" && status !== "499") {
-      recordComment?.("rejected");
+      recordComment("rejected");
       throw new Error(
         isComment
           ? `GitHub rejected the comment (HTTP ${status}). Check that #${params.issueNumber} exists in ${repository} and the selected account can comment there.`
@@ -261,7 +266,7 @@ export async function postSessionGitHubProjectItem(
     if (url !== `${root}issues${suffix}` && url !== `${root}pull${suffix}`) {
       throw unconfirmed();
     }
-    recordComment?.("posted", posted.url);
+    recordComment("posted", posted.url);
     return { status: "posted" as const, url: posted.url };
   }
   if (
@@ -273,103 +278,4 @@ export async function postSessionGitHubProjectItem(
     throw unconfirmed();
   }
   return { status: "created" as const, url: posted.url };
-}
-
-/** The approver sees the exact repository, number, account and text that the Gateway posts. */
-async function requestGitHubCommentApproval(
-  options: HandlerOptions,
-  target: Omit<GitHubToolCommentParams, "action"> & {
-    host: string;
-    repository: string;
-    account: PreparedGitHubPublicationIdentity["account"];
-  },
-  assertCurrent: () => void,
-) {
-  const manager = options.context.pluginApprovalManager;
-  if (!manager) {
-    throw new Error("GitHub comment approval is unavailable. Nothing was posted.");
-  }
-  const repositoryLabel = `${target.host}/${target.repository}`;
-  const shown = sanitizeExecApprovalWarningTextWithStatus(target.body);
-  const detail = [
-    `Repository: ${repositoryLabel}`,
-    `Issue or PR: #${target.issueNumber}`,
-    `Account: @${target.account.login}`,
-    "",
-    "Comment body:",
-    `| ${shown.text.replaceAll("\n", "\n| ")}`,
-  ].join("\n");
-  if (shown.truncated || shown.oversized || truncatePluginApprovalDetail(detail) !== detail) {
-    throw new Error(
-      "The comment cannot be shown in full for approval. Shorten it; nothing was posted.",
-    );
-  }
-  const timeoutMs = 5 * 60 * 1000;
-  const toolCallId = randomUUID();
-  const payload: PluginApprovalRequestPayload = {
-    pluginId: "github",
-    title: "Post GitHub comment?",
-    description: sanitizeExecApprovalDisplayText(
-      `Post this comment on ${repositoryLabel}#${target.issueNumber} as @${target.account.login}?`,
-    ).slice(0, 512),
-    detail,
-    severity: "warning",
-    toolName: "github_publish",
-    toolCallId,
-    agentId: target.agentId,
-    sessionKey: target.sessionKey,
-    allowedDecisions: ["allow-once", "deny"],
-  };
-  assertCurrent();
-  const record = manager.create(payload, timeoutMs, `plugin:${toolCallId}`);
-  record.approvalAuthority = () => {
-    assertCurrent();
-    return true;
-  };
-  record.approvalSignals = options.signal ? [options.signal] : [];
-  bindApprovalRequesterMetadata({ record, client: options.client });
-  const { decision } = await manager.register(record, timeoutMs);
-  await handlePendingApprovalRequestWithDelivery({
-    approvalKind: "plugin",
-    manager,
-    record,
-    respond: () => {},
-    context: options.context,
-    twoPhase: false,
-    forwardRequest: options.context.forwardPluginApprovalRequest,
-    getIosPushDelivery: () => options.context.pluginApprovalIosPushDelivery,
-  });
-  const approved = manager.projectDecisionIfActive(record.id, await decision);
-  const recordOutcome = (
-    outcome: "denied" | "not-posted" | "posted" | "rejected" | "unconfirmed",
-    url?: string,
-  ) => {
-    try {
-      createSubsystemLogger("gateway/github-publication").info("GitHub comment", {
-        outcome,
-        approvalId: record.id,
-        approver: record.resolvedBy ?? null,
-        account: target.account.login,
-        accountId: target.account.accountId,
-        agentId: target.agentId,
-        sessionKey: target.sessionKey,
-        repository: target.repository,
-        issueNumber: target.issueNumber,
-        ...(url ? { url } : {}),
-      });
-    } catch {
-      // A diagnostic sink cannot change the comment outcome.
-    }
-  };
-  if (approved !== "allow-once") {
-    recordOutcome("denied");
-    throw new Error(
-      "The comment was not approved (denied, cancelled, or expired). Nothing was posted.",
-    );
-  }
-  assertCurrent();
-  if (!(await manager.consumeAllowOnce(record.id, "github.comment:" + toolCallId))) {
-    throw new Error("The comment approval is no longer available. Nothing was posted.");
-  }
-  return recordOutcome;
 }

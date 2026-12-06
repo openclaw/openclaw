@@ -324,6 +324,8 @@ export type ProviderOAuthProfileIdRepair = {
 
 export type ProviderModelSelectedContext = {
   config: OpenClawConfig;
+  /** IDs already configured for this provider before onboarding offered new model rows. */
+  modelIdsBeforeSetup?: readonly string[];
   model: string;
   prompter: WizardPrompter;
   agentDir?: string;
@@ -347,6 +349,13 @@ export type ProviderSystemPromptContributionContext = {
   runtimeChannel?: string;
   runtimeCapabilities?: string[];
   agentId?: string;
+  /** Present for an authoritative profile, including fields explicitly cleared with null. */
+  profilePromptOrigins?: Readonly<{
+    instructions?: string;
+    sectionReplacements?: Readonly<
+      Partial<Record<"interaction_style" | "tool_call_style" | "execution_bias", string>>
+    >;
+  }>;
   trigger?: "cron" | "event" | "heartbeat" | "manual" | "memory" | "overflow" | "user";
 };
 

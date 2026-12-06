@@ -14,13 +14,19 @@ const PROCESS_TREE_EXIT_POLL_MS = 25;
 
 export type ManagedLocalServiceProcess = {
   child: ChildProcess;
+  issuedLeases: number;
   closed: boolean;
   windowsRootGone?: boolean;
   pendingSignals: Map<"SIGTERM" | "SIGKILL", Promise<void>>;
 };
 
 export function trackLocalServiceProcess(child: ChildProcess): ManagedLocalServiceProcess {
-  const owned: ManagedLocalServiceProcess = { child, closed: false, pendingSignals: new Map() };
+  const owned: ManagedLocalServiceProcess = {
+    child,
+    issuedLeases: 0,
+    closed: false,
+    pendingSignals: new Map(),
+  };
   child.once("close", () => {
     owned.closed = true;
   });

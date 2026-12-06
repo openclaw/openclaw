@@ -347,7 +347,7 @@ describe("offline device placement abandonment", () => {
   it("keeps ordinary device destruction waiting for its remote stop", async () => {
     const { active, environments, provider } = await deviceTeardown(false);
     await expect(environments.destroy(active.environmentId)).rejects.toThrow(
-      "not connected with the supervisor dialect",
+      "The device supervisor is unavailable",
     );
     expect(environments.get(active.environmentId)).toMatchObject({
       state: "attached",

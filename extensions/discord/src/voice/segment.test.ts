@@ -175,6 +175,23 @@ defineDiscordVoiceTests((h) => {
     },
   );
 
+  it("prepares queued speech before the current reply finishes", async () => {
+    const { manager, entry, player } = await createBatchFixture();
+    const idle = createDeferred<void>();
+    entry.playbackQueue = idle.promise;
+    h.agentCommandMock.mockResolvedValueOnce({ payloads: [{ text: "Next reply" }] });
+    try {
+      await h.receiveRecordedSpeech(manager, undefined, entry, "333");
+      expect(h.textToSpeechMock).toHaveBeenCalledOnce();
+      expect(h.textToSpeechStreamMock).not.toHaveBeenCalled();
+      expect(player.play).not.toHaveBeenCalled();
+    } finally {
+      idle.resolve();
+      await entry.playbackQueue;
+    }
+    expect(player.play).toHaveBeenCalledOnce();
+  });
+
   it.each(["complete", "empty", "buffering", "playing"] as const)(
     "releases streaming TTS at the correct playback boundary (%s)",
     async (mode) => {

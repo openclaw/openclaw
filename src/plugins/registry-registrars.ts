@@ -27,6 +27,7 @@ import { registerPluginInteractiveHandlerInRegistry } from "./interactive-regist
 import { recordPluginLoadDiagnostic } from "./load-diagnostics.js";
 import type { PluginDiagnostic } from "./manifest-types.js";
 import { getPluginInstance } from "./plugin-instance-scope.js";
+import { hasHostDistributedToolEntry } from "./plugin-runtime-artifact-binding.js";
 import { createHostRegistrars } from "./registry-registrars-host.js";
 import { createMemoryRegistrars } from "./registry-registrars-memory.js";
 import { createNetworkRegistrars } from "./registry-registrars-network.js";
@@ -437,9 +438,13 @@ export function createPluginRegistrars(state: PluginRegistryState) {
       return result;
     };
     getPluginInstance(record)?.admitFactory(inspectedFactory, "tool");
+    const verifyRead = opts?.verifyRead;
     registry.tools.push({
       ...createRegistration(record, {
         factory: inspectedFactory,
+        ...(typeof verifyRead === "function" && hasHostDistributedToolEntry(record)
+          ? { verifyRead }
+          : {}),
         ...(versioned ? { contextVersion: 2 as const } : {}),
         names: normalized,
         optional,
