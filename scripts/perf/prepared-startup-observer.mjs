@@ -57,13 +57,15 @@ function sql(database, text, run) {
     }
   }
 }
+// oxlint-disable-next-line typescript/unbound-method -- Reflect.apply restores each database receiver below.
 const prepare = DatabaseSync.prototype.prepare;
 DatabaseSync.prototype.prepare = function (text, ...args) {
   const statement = Reflect.apply(prepare, this, [text, ...args]);
-  const run = statement.run;
-  statement.run = (...values) => sql(this, text, () => Reflect.apply(run, statement, values));
+  const run = statement.run.bind(statement);
+  statement.run = (...values) => sql(this, text, () => run(...values));
   return statement;
 };
+// oxlint-disable-next-line typescript/unbound-method -- Reflect.apply restores each database receiver below.
 const exec = DatabaseSync.prototype.exec;
 DatabaseSync.prototype.exec = function (text) {
   return sql(this, text, () => Reflect.apply(exec, this, [text]));
