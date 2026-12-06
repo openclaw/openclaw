@@ -5,10 +5,7 @@ const REDACTED_SECRET = "***";
 
 type SecretRepresentation = [candidate: string, percentEscapesCaseInsensitive: boolean];
 
-function collectSecretRepresentations(
-  values: readonly string[],
-  doublePercentEncoded = false,
-): SecretRepresentation[] {
+function collectSecretRepresentations(values: readonly string[]): SecretRepresentation[] {
   const representations = new Map<string, boolean>();
   const add = (candidate: string, percentEscapesCaseInsensitive = false) => {
     if (!candidate) {
@@ -28,15 +25,8 @@ function collectSecretRepresentations(
     }
     add(value);
     try {
-      for (const encoded of [
-        encodeURIComponent(value),
-        new URLSearchParams([["value", value]]).toString().slice("value=".length),
-      ]) {
-        add(encoded, true);
-        if (doublePercentEncoded && encoded !== value) {
-          add(encodeURIComponent(encoded), true);
-        }
-      }
+      add(encodeURIComponent(value), true);
+      add(new URLSearchParams([["value", value]]).toString().slice("value=".length), true);
     } catch {
       // Lone UTF-16 surrogates still retain raw and JSON exact-value coverage.
     }
@@ -45,23 +35,18 @@ function collectSecretRepresentations(
   return [...representations];
 }
 
-function secretRepresentationPattern(
-  [candidate, percentCaseInsensitive]: SecretRepresentation,
-  nested = false,
-) {
+function secretRepresentationPattern([candidate, percentCaseInsensitive]: SecretRepresentation) {
   const source = escapeRegExp(candidate);
   if (!percentCaseInsensitive) {
     return source;
   }
-  return source.replace(nested ? /%(?:25)?[0-9A-F]{2}/giu : /%[0-9A-F]{2}/giu, (escape) =>
+  return source.replace(/%[0-9A-F]{2}/giu, (escape) =>
     escape.replace(/[A-F]/giu, (hex) => `[${hex.toUpperCase()}${hex.toLowerCase()}]`),
   );
 }
 
-function normalizePercentEscapeHexCase(value: string, nested = false): string {
-  return value.replace(nested ? /%(?:25)?[0-9A-F]{1,2}/giu : /%[0-9A-F]{1,2}/giu, (escape) =>
-    escape.toUpperCase(),
-  );
+function normalizePercentEscapeHexCase(value: string): string {
+  return value.replace(/%[0-9A-F]{1,2}/giu, (escape) => escape.toUpperCase());
 }
 
 /** Match only active values, without diagnostic patterns or replacement-string ambiguity. */
@@ -72,35 +57,20 @@ export function createExactSecretValueMatcher(
   if (representations.length === 0) {
     return () => false;
   }
-  const pattern = new RegExp(
-    representations.map((entry) => secretRepresentationPattern(entry)).join("|"),
-    "u",
-  );
+  const pattern = new RegExp(representations.map(secretRepresentationPattern).join("|"), "u");
   return (text) => pattern.test(text);
 }
 
 export function createExactSecretValueRedactor(
   values: readonly string[],
-  options?: { doublePercentEncoded?: boolean; minSubstringLength?: number },
 ): (text: string, sourceTruncated: boolean) => string {
-  const nested = options?.doublePercentEncoded;
-  const representations = collectSecretRepresentations(values, nested).toSorted(
+  const representations = collectSecretRepresentations(values).toSorted(
     (left, right) => right[0].length - left[0].length,
   );
   if (representations.length === 0) {
     return (text) => text;
   }
-  const matcher = new RegExp(
-    representations
-      .map((entry) => {
-        const pattern = secretRepresentationPattern(entry, nested);
-        return entry[0].length < (options?.minSubstringLength ?? 0)
-          ? `(?<![\\p{L}\\p{N}_])${pattern}(?![\\p{L}\\p{N}_])`
-          : pattern;
-      })
-      .join("|"),
-    "gu",
-  );
+  const matcher = new RegExp(representations.map(secretRepresentationPattern).join("|"), "gu");
   return (text, sourceTruncated) => {
     const redacted = text.replace(matcher, REDACTED_SECRET);
     if (!sourceTruncated) {
@@ -111,10 +81,10 @@ export function createExactSecretValueRedactor(
     let normalizedRedacted: string | undefined;
     for (const [candidate, percentCaseInsensitive] of representations) {
       const comparableText = percentCaseInsensitive
-        ? (normalizedRedacted ??= normalizePercentEscapeHexCase(redacted, nested))
+        ? (normalizedRedacted ??= normalizePercentEscapeHexCase(redacted))
         : redacted;
       const comparableCandidate = percentCaseInsensitive
-        ? normalizePercentEscapeHexCase(candidate, nested)
+        ? normalizePercentEscapeHexCase(candidate)
         : candidate;
       let prefixLength = Math.min(comparableCandidate.length - 1, comparableText.length);
       while (
