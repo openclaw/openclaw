@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { Show, createSignal, createUniqueId, lazy } from "solid-js";
+import { Show, createSignal, createUniqueId, lazy, onSettled } from "solid-js";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { Kbd, KeyboardShortcut, ShortcutHint } from "../../../components/solid/kbd.tsx";
 import { Menu, type MenuEntry, type MenuHandle } from "../../../components/solid/menu.tsx";
@@ -109,7 +109,7 @@ type ComposerVoiceButtonProps = {
   disabled?: boolean;
   readDictation?: () => ComposerDictationOwner;
   microphonePicker?: JSX.Element;
-  showMicrophonePicker?: boolean;
+  onOpenMicrophoneOptions?: () => void;
   /** Dictation-only surfaces must not promise Talk. */
   idleLabel?: string;
   onDirectDictationStart?: () => void;
@@ -123,13 +123,19 @@ export function renderComposerVoiceButtonSolid(props: ComposerVoiceButtonProps) 
     active()
       ? t("chat.composer.dictationStopAndKeep")
       : (props.idleLabel ?? t("chat.composer.dictationCapability"));
+  let press: { x: number; y: number; timer: ReturnType<typeof setTimeout> } | undefined;
+  let consumedPress = false;
+  const cancelPress = () => {
+    clearTimeout(press?.timer);
+    press = undefined;
+  };
+  onSettled(() => cancelPress);
   return (
     <span
       class={[
         "chat-talk-control",
         {
-          "chat-talk-control--holding": holding() || props.showMicrophonePicker,
-          "chat-talk-control--run-active": props.showMicrophonePicker,
+          "chat-talk-control--holding": holding(),
         },
       ]}
       style={microphoneHoverStyle}
@@ -138,8 +144,52 @@ export function renderComposerVoiceButtonSolid(props: ComposerVoiceButtonProps) 
         <button
           class={["chat-send-btn", active() ? "chat-send-btn--dictating" : "chat-send-btn--voice"]}
           type="button"
+          data-microphone-hold={props.onOpenMicrophoneOptions ? "" : undefined}
+          onPointerDown={(event) => {
+            if (!event.isPrimary) {
+              return;
+            }
+            cancelPress();
+            consumedPress = false;
+            if (event.pointerType !== "touch" || active() || !props.onOpenMicrophoneOptions) {
+              return;
+            }
+            press = {
+              x: event.clientX,
+              y: event.clientY,
+              timer: setTimeout(() => {
+                if (!active() && props.onOpenMicrophoneOptions) {
+                  consumedPress = true;
+                  props.onOpenMicrophoneOptions();
+                }
+              }, 500),
+            };
+          }}
+          onPointerMove={(event) => {
+            if (press && Math.hypot(event.clientX - press.x, event.clientY - press.y) > 10) {
+              cancelPress();
+            }
+          }}
+          onPointerUp={cancelPress}
+          onMouseDown={(event) => {
+            // A touch release can otherwise move focus outside the newly opened menu.
+            if (consumedPress) {
+              event.preventDefault();
+            }
+          }}
+          onPointerCancel={cancelPress}
+          onContextMenu={(event) => {
+            if (press || consumedPress) {
+              event.preventDefault();
+            }
+          }}
           onClick={(event: MouseEvent) => {
             event.preventDefault();
+            if (consumedPress && event.detail > 0) {
+              consumedPress = false;
+              event.stopPropagation();
+              return;
+            }
             if (active()) {
               if (!finalizing()) {
                 void props.readDictation?.()?.finishActive();
@@ -235,7 +285,30 @@ export function renderChatAbortActionSolid(
   );
 }
 
-export function renderChatPrimaryActionsSolid(props: ChatRunControlsProps) {
+export function microphonePickerWithTalk(props: ChatRunControlsProps) {
+  if (!props.microphonePicker) {
+    return undefined;
+  }
+  return {
+    ...props.microphonePicker,
+    onStartTalk:
+      props.canAbort && !props.voiceActive && canStartTalk(props) ? props.onToggleVoice : undefined,
+  };
+}
+
+function canStartTalk(props: ChatRunControlsProps) {
+  return (
+    props.talkReady &&
+    props.connected &&
+    !props.sending &&
+    !props.submitDisabledReason &&
+    !props.readDictation?.()?.locksComposer
+  );
+}
+
+export function renderChatPrimaryActionsSolid(
+  props: ChatRunControlsProps & { onOpenMicrophoneOptions?: () => void },
+) {
   const MicrophonePicker = renderMicrophonePickerSolid;
   const hasComposedContent = () => Boolean(props.draft.trim() || props.hasAttachments);
   const labels = () =>
@@ -322,15 +395,9 @@ export function renderChatPrimaryActionsSolid(props: ChatRunControlsProps) {
   );
   const talkLabel = () =>
     t(props.voiceActive ? "chat.composer.stopVoiceInput" : "chat.composer.realtimeTalkCapability");
-  const canStartTalk = () =>
-    props.talkReady &&
-    props.connected &&
-    !props.sending &&
-    !props.submitDisabledReason &&
-    !props.readDictation?.()?.locksComposer;
   const showIdleTalk = () =>
     props.onToggleVoice &&
-    canStartTalk() &&
+    canStartTalk(props) &&
     !props.isBusy &&
     !props.canAbort &&
     !props.submissionLabel &&
@@ -338,15 +405,8 @@ export function renderChatPrimaryActionsSolid(props: ChatRunControlsProps) {
     !props.draft &&
     !props.hasAttachments;
   const microphonePicker = (
-    <Show when={props.microphonePicker}>
-      {(picker) => (
-        <MicrophonePicker
-          {...picker()}
-          onStartTalk={
-            props.canAbort && !props.voiceActive && canStartTalk() ? props.onToggleVoice : undefined
-          }
-        />
-      )}
+    <Show when={!props.mobileComposer && microphonePickerWithTalk(props)}>
+      {(picker) => <MicrophonePicker {...picker()} />}
     </Show>
   );
   const AbortAction = renderChatAbortActionSolid;
@@ -408,7 +468,7 @@ export function renderChatPrimaryActionsSolid(props: ChatRunControlsProps) {
     <>
       <Show when={props.readDictation || props.microphonePicker}>
         <VoiceButton
-          showMicrophonePicker={emptyMobileRun()}
+          onOpenMicrophoneOptions={props.onOpenMicrophoneOptions}
           connected={props.connected}
           readDictation={props.readDictation}
           onDirectDictationStart={props.onDirectDictationStart}

@@ -161,17 +161,32 @@ async function exercisePhoneRecording(
     expect(
       await surface.locator(".agent-chat__composer-actions .chat-send-btn:visible").count(),
     ).toBe(2);
-    const menuBox = (await picker.boundingBox())!;
-    expect(menuBox.x + menuBox.width).toBeLessThanOrEqual(active.mic!.left);
+    expect(await picker.count()).toBe(0);
     expect(active.mic!.edge).toBeLessThanOrEqual(active.abort!.left);
-    // macOS WebKit uses Option-Tab to visit every control.
-    const engine = page.context().browser()?.browserType().name() ?? "webkit";
-    const tab = engine === "webkit" && process.platform === "darwin" ? "Alt+Tab" : "Tab";
-    await mic.focus();
-    await page.keyboard.press(tab);
-    expect(await isFocused(picker)).toBe(true);
-    await page.keyboard.press("Enter");
+    const plus = surface.getByRole("button", { name: "Add attachment", exact: true });
+    const options = page.getByRole("menuitem", { name: "Microphone options", exact: true });
+    const systemDefault = page.getByRole("menuitemradio", { name: "System default", exact: true });
     const startTalk = page.getByRole("menuitem", { name: "Tap to talk", exact: true });
+    if (page.context().browser()?.browserType().name() === "chromium") {
+      const touch = await page.context().newCDPSession(page);
+      const box = (await mic.boundingBox())!;
+      await touch.send("Input.dispatchTouchEvent", {
+        type: "touchStart",
+        touchPoints: [{ x: box.x + box.width / 2, y: box.y + box.height / 2 }],
+      });
+      await systemDefault.waitFor();
+      await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      await touch.detach();
+      await systemDefault.waitFor();
+      expect(await stop.count()).toBe(0);
+      expect(await gateway.getRequests("chat.abort")).toHaveLength(0);
+      expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+      await page.keyboard.press("Escape");
+      await systemDefault.waitFor({ state: "hidden" });
+    }
+    await plus.tap();
+    await options.tap();
+    await systemDefault.waitFor();
     if (talkReady) {
       await startTalk.waitFor();
       await page.screenshot({
@@ -182,18 +197,23 @@ async function exercisePhoneRecording(
       expect(await startTalk.count()).toBe(0);
     }
     await page.keyboard.press("Escape");
-    expect(await isFocused(picker)).toBe(true);
-    await page.keyboard.press(tab);
-    expect(await isFocused(abort)).toBe(true);
+    await systemDefault.waitFor({ state: "hidden" });
+    expect(await isFocused(plus)).toBe(true);
+    await mic.tap();
+    await admit();
+    await stop.waitFor();
+    await stop.tap();
+    await close();
+    await mic.waitFor();
     await gateway.deferNext("chat.abort");
-    await page.keyboard.press("Enter");
+    await abort.tap();
     await gateway.waitForRequest("chat.abort");
     expect(await gateway.getRequests("chat.abort")).toHaveLength(1);
     expect(await gateway.getRequests("talk.session.create")).toHaveLength(0);
     expect(await gateway.getRequests("talk.client.create")).toHaveLength(0);
     expect(await gateway.getRequests("chat.send")).toHaveLength(0);
-    await picker.focus();
-    const pickerNode = (await picker.elementHandle())!;
+    await mic.focus();
+    const micNode = (await mic.elementHandle())!;
     await gateway.resolveDeferred("chat.abort");
     await gateway.emitGatewayEvent("chat", {
       runId: "review-run",
@@ -202,12 +222,10 @@ async function exercisePhoneRecording(
     });
     await mic.waitFor();
     expect(
-      await pickerNode.evaluate((node) => node.isConnected && node === document.activeElement),
+      await micNode.evaluate((node) => node.isConnected && node === document.activeElement),
     ).toBe(true);
     if (talkReady) {
-      await page.keyboard.press(tab);
-      expect(await isFocused(talk)).toBe(true);
-      await page.keyboard.press("Enter");
+      await talk.tap();
       await gateway.waitForRequest("talk.client.create");
     }
     return;

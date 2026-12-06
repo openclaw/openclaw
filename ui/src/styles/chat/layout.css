@@ -2826,14 +2826,9 @@ openclaw-chat-ci-details {
   }
 }
 
-/* Give the picker its own target on the leading side of Mic, clear of Stop. */
-.agent-chat__input--chat .chat-talk-control--run-active {
-  --chat-microphone-picker-width: 28px;
-}
-
-.agent-chat__input--chat .chat-talk-control--run-active .chat-talk-input-picker {
-  position: static;
-  display: inline-flex;
+.chat-send-btn[data-microphone-hold] {
+  -webkit-touch-callout: none;
+  user-select: none;
 }
 
 .agent-chat__input--chat .chat-talk-control .chat-talk-input-picker:focus-within {
