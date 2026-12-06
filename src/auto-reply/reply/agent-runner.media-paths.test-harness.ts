@@ -164,8 +164,6 @@ vi.mock("./agent-runner-memory.js", () => ({
     sessionEntry,
     outcome: "skipped",
   }),
-  runSessionCompactionIfNeeded: async ({ sessionEntry }: { sessionEntry?: unknown }) =>
-    sessionEntry,
 }));
 
 vi.mock("./queue.js", async (importOriginal) => {

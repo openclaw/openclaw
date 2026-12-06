@@ -368,9 +368,9 @@ describe("session input lifecycle", () => {
         error: CONTEXT_OVERFLOW_ERROR_MESSAGE,
       });
       expect(session.chatStates(run.runId).filter((state) => state === "error")).toHaveLength(1);
-      // One compaction: the cold checkpoint request and its one regeneration. The turn is
-      // never sent or retried.
-      expect(gateway.model.summaryRequests - summaryRequests).toBe(2);
+      // One compaction: two cold checkpoint attempts, each with its one regeneration. The
+      // turn is never sent or retried.
+      expect(gateway.model.summaryRequests - summaryRequests).toBe(4);
       expect(session.requests()).toHaveLength(agentRequests);
       expect(session.compaction(run.runId)).toEqual([
         expect.objectContaining({ phase: "start" }),
