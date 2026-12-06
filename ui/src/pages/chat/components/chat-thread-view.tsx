@@ -132,14 +132,12 @@ type ChatThreadInput = {
 };
 
 export function ChatThread(input: ChatThreadInput) {
-  // Use the existing warm-frame hold to split pane and transcript construction.
-  // Cached route handoffs still render immediately.
+  // The warm document survives its visibility deadline and early live metadata.
+  // Cached route handoffs still render immediately after the marker is retired.
   const initialRestoring = Boolean(input.props.restoring);
-  const heldWarmBoot =
-    initialRestoring &&
-    document.documentElement.getAttribute("data-openclaw-warm-frame") === "holding";
+  const warmDocument = document.documentElement.hasAttribute("data-openclaw-warm-frame");
   const initialReady =
-    (initialRestoring && !heldWarmBoot) || Boolean(input.props.initialSubmission);
+    (initialRestoring && !warmDocument) || Boolean(input.props.initialSubmission);
   const [ready, setReady] = createSignal(initialReady);
   const needsAutomation = createMemo(
     () =>
@@ -163,7 +161,7 @@ export function ChatThread(input: ChatThreadInput) {
         {(_presented) => {
           onSettled(() => {
             let active = true;
-            if (heldWarmBoot) {
+            if (warmDocument) {
               void yieldChatTask().then(() => {
                 if (active && isPresented()) {
                   setReady(true);
@@ -200,7 +198,10 @@ export function ChatThread(input: ChatThreadInput) {
                   ]}
                   ref={[elementRef(input.bindViewport)]}
                 >
-                  {!heldWarmBoot && input.props.selectedSession?.hasMessages === true && (
+                  {/* The document hides this during its hold; expiry must reveal it
+                      even when cached history precedes the session descriptor. */}
+                  {(input.props.selectedSession?.hasMessages === true ||
+                    (warmDocument && input.props.messages.length > 0)) && (
                     <div class="chat-thread-content">
                       <div class="chat-thread-inner">
                         <ChatConversationLoading route />
