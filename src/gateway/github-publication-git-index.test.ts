@@ -10,10 +10,15 @@ import {
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
 import {
+  GitHubPublicationUnsupportedGitError,
+  resolveGitHubPublicationFailure,
+} from "./github-publication-failure.js";
+import {
   assertGitHubPublicationRefCasCompleted,
   recoverGitHubPublicationBranchAndIndex,
   updateGitHubPublicationBranchAndIndex,
 } from "./github-publication-git-index.js";
+import { assertGitHubPublicationIndexHasNoFilters } from "./github-publication-git-metadata.js";
 import {
   assertSafeGitPublicationWorkspace,
   captureGitHubPublicationWorkspaceSnapshot,
@@ -449,6 +454,44 @@ describe("GitHub publication index update", () => {
     await fs.writeFile(globalAttributes, "*.secret filter=redact\n");
 
     await rejects(f.snapshot(), "unsupported Git clean filter");
+  });
+
+  it("reports unsupported Git instead of a workspace change when Git lacks the attribute variables", async () => {
+    // Git before 2.42 answers `git var GIT_ATTR_*` with usage and exit 129
+    // (observed on Debian 12's Git 2.39.5); every other probe still runs real Git.
+    const runUnsupportedGitVar = async (
+      argv: string[],
+      options: { cwd: string; env?: NodeJS.ProcessEnv; maxOutputBytes?: number },
+    ) => {
+      if (
+        argv[0] === "git" &&
+        argv[1] === "var" &&
+        (argv[2] === "GIT_ATTR_GLOBAL" || argv[2] === "GIT_ATTR_SYSTEM")
+      ) {
+        return {
+          code: 129,
+          stdout: Buffer.alloc(0),
+          stderr: Buffer.from("usage: git var (-l | <variable>)\n"),
+          termination: "exit" as const,
+          error: undefined,
+        };
+      }
+      return await runPublicationCommand(argv, options);
+    };
+    const error: unknown = await assertGitHubPublicationIndexHasNoFilters(
+      f.cwd,
+      path.join(f.cwd, ".git", "index"),
+      runUnsupportedGitVar,
+      64 * 1024,
+    ).then(
+      () => undefined,
+      (caught: unknown) => caught,
+    );
+    expect(error).toBeInstanceOf(GitHubPublicationUnsupportedGitError);
+    expect(resolveGitHubPublicationFailure(error)).toEqual({
+      code: "unavailable",
+      nextAction: expect.stringContaining("2.42"),
+    });
   });
 
   it("settles the accepted branch and index after publication authority ends", async () => {
