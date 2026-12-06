@@ -491,9 +491,12 @@ export function createSessionRowProjectionFixture(params: {
     selectEntries,
     withExactEntrySelection(consume) {
       const scope = projection.state.scope({});
-      return consume((key) =>
-        selectUniqueSessionRow(cfg, scope, selectEntries({ key, sortBy: null })),
-      );
+      return consume((key, agentQualified) => {
+        const matches = selectEntries({ key, sortBy: null });
+        return agentQualified && matches[0]?.selection.parsedKey === null
+          ? undefined
+          : selectUniqueSessionRow(cfg, scope, matches);
+      });
     },
     async projectRecentCandidates(profileIds) {
       const selection = createSessionRowSelection(

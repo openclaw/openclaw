@@ -1,5 +1,6 @@
 import { throwIfSettledRejected } from "../../infra/error-graph-internal.js";
 import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
+import { withPendingGoalIntent, type SessionTurnGoalIntent } from "./goals-operation-policy.js";
 import type { SessionPendingInputEndCause } from "./session-pending-input-end-cause.types.js";
 import type { SessionPendingInputOwner } from "./session-pending-input-owner.types.js";
 import type { SessionPendingInputReceipt } from "./session-pending-input-receipt.types.js";
@@ -75,8 +76,15 @@ export function copySessionPendingInputWorkerFacts(
 export function publishConsumedSessionPendingInputSources(
   owner: SessionPendingInputOwner | undefined,
   sources: readonly SessionPendingInputOwner[],
+  intent?: SessionTurnGoalIntent,
   consumedInputIds?: ReadonlySet<string>,
 ): void {
+  if (owner && intent) {
+    // Mirror only the committed goal identity. Never replace the approved input with storage bytes.
+    owner.messageJson = JSON.stringify(
+      withPendingGoalIntent(parseSessionPendingInputMessage(owner.messageJson), intent),
+    );
+  }
   for (const source of sources) {
     if (consumedInputIds && !consumedInputIds.has(source.inputId)) {
       continue;
@@ -91,11 +99,13 @@ export function publishConsumedSessionPendingInputSources(
 export function publishSessionPendingInputWorkerReceipt(
   owner: SessionPendingInputOwner,
   receipt: SessionPendingInputWorkerReceipt,
+  intent?: SessionTurnGoalIntent,
 ): void {
   owner.transcriptInputId = receipt.transcriptInputId;
   publishConsumedSessionPendingInputSources(
     owner,
     owner.sources ?? [owner],
+    intent,
     new Set(receipt.consumedInputIds),
   );
 }

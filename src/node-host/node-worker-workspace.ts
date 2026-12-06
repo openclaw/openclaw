@@ -179,8 +179,9 @@ export class NodeWorkerWorkspaceRuntime {
   async prepare(
     input: NodeWorkerPreparedWorkspaceInput,
     signal?: AbortSignal,
+    gateway?: NodeWorkerTransferGateway,
   ): Promise<NodeWorkerPreparedWorkspaceResult> {
-    return await this.prepared.prepare(input, signal);
+    return await this.prepared.prepare(input, signal, gateway);
   }
 
   async acquirePreparedWorkspace(

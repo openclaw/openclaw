@@ -339,6 +339,7 @@ export function prepareEmbeddedRunTerminal(input: {
             // Preserve harness provenance through terminal delivery. Without it,
             // message-tool-only routes silently drop native runtime artifacts.
             hostOwnedToolMediaUrls: attempt.hostOwnedToolMediaUrls,
+            inspectedImageUrls: attempt.inspectedImageUrls,
             toolAutoDeliveryMediaUrls: getCoreTtsAttemptResultMediaUrls(
               attempt,
               attempt.toolMediaUrls,

@@ -3349,11 +3349,11 @@ verify_installation() {
     if [[ "$verify_gateway" != "true" ]]; then
         ui_info "Setup not complete; skipping gateway service check"
     elif gateway_service_should_restart "$claw"; then
-        run_quiet_step "Checking gateway service" "$claw" gateway status --deep || {
+        run_quiet_step "Checking gateway service" "$claw" gateway status --deep --require-rpc || {
             local user_claw
             user_claw="$(openclaw_command_for_user "$claw")"
             ui_error "Install verify failed: gateway service unhealthy"
-            ui_info "Run: ${user_claw} gateway status --deep"
+            ui_info "Run: ${user_claw} gateway status --deep --require-rpc"
             return 1
         }
     else

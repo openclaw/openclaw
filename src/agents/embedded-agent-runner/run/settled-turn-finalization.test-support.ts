@@ -118,7 +118,7 @@ export function createSettledFinalizationTestInput(
       resolvedToolResultFormat: "markdown",
     },
     finalization: {
-      preparedAttempt: { ...runParams },
+      preparedAttempt: { ...runParams, thinkLevel: "off" },
       harness: {
         id: "test-harness",
         label: "Test harness",

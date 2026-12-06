@@ -34,6 +34,7 @@ import type {
   CronEvent,
   CronJob,
   CronNextCheckProposal,
+  CronScriptEvidence,
   CronJobCreate,
   CronJobPatch,
   CronRunDeliveryResult,
@@ -259,6 +260,7 @@ export type CronServiceDeps = {
         /** Last non-empty agent text output (not truncated). */
         outputText?: string;
         nextCheck?: CronNextCheckProposal;
+        scriptEvidence?: CronScriptEvidence;
       }
   >;
   /** Shared-conversation work settles through the session controller's ordinary turn owner. */
