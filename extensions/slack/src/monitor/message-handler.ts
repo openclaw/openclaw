@@ -249,6 +249,10 @@ export function createSlackMessageHandler(params: {
               const syntheticMessage = {
                 ...last.message,
                 text: combinedText,
+                attachments:
+                  surviving.length === 1
+                    ? last.message.attachments
+                    : surviving.flatMap(({ message }) => message.attachments ?? []),
                 [draftReplySession]: last.replyRootSessionKey,
               };
               const sourceMessageIds = surviving.flatMap((entry) =>

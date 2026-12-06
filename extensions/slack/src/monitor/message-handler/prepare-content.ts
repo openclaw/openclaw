@@ -109,9 +109,10 @@ export async function resolveSlackMessageContent(params: {
   const mediaPlaceholder = effectiveDirectMedia?.map((item) => item.placeholder).join(" ");
 
   let botAttachmentText: string | undefined;
-  if (params.isBotMessage && !attachmentContent?.text) {
+  if (params.isBotMessage) {
     botAttachmentText =
       (params.message.attachments ?? [])
+        .filter((attachment) => attachment.is_share !== true)
         .map(
           (attachment) =>
             normalizeOptionalString(attachment.text) ??
