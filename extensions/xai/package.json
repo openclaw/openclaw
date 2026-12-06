@@ -6,7 +6,7 @@
   "type": "module",
   "dependencies": {
     "typebox": "1.4.5",
-    "ws": "8.23.0"
+    "ws": "8.23.1"
   },
   "devDependencies": {
     "@openclaw/plugin-sdk": "workspace:*"
