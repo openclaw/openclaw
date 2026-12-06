@@ -644,6 +644,7 @@ data class ChatHistory(
   val thinkingLevel: String?,
   val messages: List<ChatMessage>,
   val sessionInfo: ChatSessionEntry? = null,
+  internal val stoppedInputIds: Set<String> = emptySet(),
   val inFlightRun: ChatInFlightRun? = null,
   val defaultModelRef: String? = null,
   val deltaCursor: String? = null,
