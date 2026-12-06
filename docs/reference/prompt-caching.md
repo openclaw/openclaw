@@ -812,6 +812,53 @@ OpenClaw also checks that each converted request history extends the previous re
 - For OpenAI, expect `cacheRead` on cache hits; `cacheWrite` is populated only on Responses API payloads that include it (see [OpenAI](#openai-direct-api) above).
 - OpenAI also returns tracing and rate-limit headers such as `x-request-id`, `openai-processing-ms`, and `x-ratelimit-*`; use those for request tracing, but cache-hit accounting should still come from the usage payload, not from headers.
 
+## Compare two local Ollama runs offline
+
+Use one row per foreground provider request, not one per chat turn. A turn can make several requests. A session's last cache-read count describes one request; summing cache reads counts reused token positions across requests, not unique tokens or time saved. You can make this comparison locally without enabling tracing or uploading a transcript.
+
+1. **Select evidence.** Use [transcript entries](/reference/session-management-compaction/schema) for ordered assistant usage and committed `compaction` markers. A failed `openclaw.compaction-attempt` is evidence of an attempt, not a commit. Use an existing cache observation to fill a request field only when you can match the same request; it is not another request. A session snapshot, sampled chart, or commit marker alone cannot tell you how many requests or failed attempts are missing.
+2. **Make a private worksheet.** For each selected session, preserve the original event sequence across all parts. Match by session **and** sequence, collapse identical overlaps, then sort numerically within each session. Don't use the line number within each part. If records conflict, the order is missing, or sources have no reliable join, mark the affected result unknown. Don't align records by timestamp alone.
+3. **Separate counts from estimates.** On native Ollama, `prompt_eval_count` includes `prompt_eval_cached_count`. When both are reported, fresh = prompt − cached. In normalized assistant usage, use measured `contextUsage.promptTokens` for prompt size and `cacheRead` for cached tokens only when cache telemetry is available. Don't use `totalTokens` (includes output), fallback token estimates, or zero-filled unavailable counters. Convert a recorded `prompt_eval_duration` from nanoseconds to milliseconds; combined processing time is not prompt-evaluation time.
+4. **Build a new report, not a redacted export.** Use fixed run labels A and B, request ordinals, event kinds, numeric measurements, and controlled outcome words. Include only a public model/backend family and a verified effective context window; use **unknown** rather than a custom model alias, endpoint, or configured maximum. A prompt budget is not the full window. Omit original keys, sequence numbers, timestamps, paths, prompts, tool arguments, fingerprints, and operator metadata. Never copy free text or whole source rows into the report.
+
+### Worked comparison
+
+These CSV fragments are synthetic worksheet rows, **not** an OpenClaw export format. Empty cells mean unknown. Each attempt in this example has one terminal record: an unsuccessful attempt or a commit. If your source also logs an attempt starting, don't count its terminal record as a second attempt.
+
+Part 1:
+
+```csv
+run,seq,event,prompt,cached,before_estimate,after_estimate
+A,87,request,,43142,,
+A,88,unsuccessful,,,,
+A,89,commit,,,44649,45654
+B,87,request,2000,0,,
+```
+
+Part 2:
+
+```csv
+run,seq,event,prompt,cached,before_estimate,after_estimate
+A,89,commit,,,44649,45654
+A,90,request,33386,21692,,
+B,88,request,8000,6000,,
+```
+
+Reading the parts in either order gives this shareable timeline. Both runs used Ollama; the public model family and effective windows are unknown. Run A had a reported prompt budget of 49,152 tokens. Prompt-evaluation time is unknown for every request.
+
+| Run | Event               | Prompt tokens | Fresh tokens | Cached tokens |
+| --- | ------------------- | ------------: | -----------: | ------------: |
+| A   | Request 1           |       unknown |      unknown |        43,142 |
+| A   | Attempt: no summary |             — |            — |             — |
+| A   | Attempt: committed  |             — |            — |             — |
+| A   | Request 2 (last)    |        33,386 |       11,694 |        21,692 |
+| B   | Request 1           |         2,000 |        2,000 |             0 |
+| B   | Request 2 (last)    |         8,000 |        2,000 |         6,000 |
+
+**Run A:** two attempts, one commit. The first measured post-commit prompt was 33,386 tokens. The 44,649 before and 45,654 after estimates cover different inputs. The earlier 43,142 measures only cached tokens. **Change in provider prompt size: unknown.** The provider request completed and the task continued; its terminal outcome is unknown.
+
+**Compare weighted shares:** divide the sum of cached tokens by the sum of prompt tokens **over the same requests with both measurements**. For A, coverage is 1 of 2 requests: 21,692 / 33,386 = **65.0%** (rounded), not a rate for the unmeasured request. For B, coverage is 2 of 2: 6,000 / 10,000 = **60%**, although the last request alone reused **75%**. A reported zero counts; a missing measurement does not. If the measured denominator is zero or no request qualifies, report unknown. Provider completion alone does not establish whether the task succeeded or failed.
+
 ## Session prefix stability
 
 Every embedded Gateway session pins its system prompt and tool definitions when
