@@ -9,6 +9,7 @@ import {
   releaseCodexAppServerLiveThread,
 } from "./client-runtime.js";
 import { acquireCodexMcpAppRuntime } from "./effective-mcp-catalog.js";
+import { seedRunSessionOwnerForTest } from "./run-attempt-session-owners.test-support.js";
 import {
   createTestParams,
   runCodexAppServerAttempt,
