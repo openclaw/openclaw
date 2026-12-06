@@ -167,6 +167,39 @@ it("reads remote sandbox bytes instead of a stale Gateway sandbox", async () => 
   expect(readWorkspaceFile).toHaveBeenCalledOnce();
 });
 
+it("classifies reply media under the run's sandbox key when a direct chat shares the main session", async () => {
+  const config = {
+    agents: {
+      defaults: {
+        sandbox: {
+          mode: "non-main" as const,
+          scope: "session" as const,
+          workspaceAccess: "none" as const,
+          workspaceRoot: state.path("sandboxes"),
+        },
+      },
+    },
+  };
+  // The conversation key is the unsandboxed main session; the run's policy key is not.
+  const caps = await mediaHost({
+    config,
+    sessionKey: "agent:main:main",
+    sandboxSessionKey: "agent:main:telegram:default:direct:900",
+  });
+  fs.writeFileSync(path.join(state.workspaceDir, "notes.txt"), "host workspace bytes");
+  const readWorkspaceFile = vi.fn(async () => Buffer.from("host workspace bytes"));
+  const result = await caps.prepareReplyMedia!({
+    kind: "payload",
+    payload: { text: "MEDIA:./notes.txt" },
+    workspaceRoot: "/remote-workspace",
+    readWorkspaceFile,
+  });
+  assert(result.kind === "payload");
+  expect(result.payload.mediaUrls ?? []).toEqual([]);
+  expect(readWorkspaceFile).not.toHaveBeenCalled();
+  expect(getReplyPayloadMetadata(result.payload)?.assistantMediaFailures).toHaveLength(1);
+});
+
 it("discards staged media if its host closes during MIME detection", async () => {
   const caps = await mediaHost();
   const mediaDir = state.statePath("media", "outbound");
