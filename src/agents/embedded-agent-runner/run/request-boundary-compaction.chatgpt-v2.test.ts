@@ -1,7 +1,11 @@
 import { zstdDecompressSync } from "node:zlib";
 import { createApiRegistry } from "@openclaw/ai";
 import { resolveCompactionThreshold } from "@openclaw/ai/internal/shared";
-import { createOpenAIResponsesTransportStreamFn } from "@openclaw/ai/transports";
+import {
+  applyOpenAIResponsesPayloadPolicy,
+  createOpenAIResponsesTransportStreamFn,
+  resolveOpenAIResponsesPayloadPolicy,
+} from "@openclaw/ai/transports";
 import type { Context, Model, StreamFn } from "@openclaw/llm-core";
 import { Type } from "typebox";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -26,6 +30,7 @@ import { createToolResultPromptProjectionState } from "../session-prompt-state.j
 import { normalizeMessagesForLlmBoundary } from "./attempt-llm-boundary.js";
 import { submitEmbeddedAttemptPrompt } from "./attempt-prompt-submit.js";
 import { MidTurnPrecheckSignal } from "./midturn-precheck.js";
+import { contextPressureSignal, resolveProjectedRequestPressure } from "./preemptive-compaction.js";
 import {
   createRequestBoundaryCompaction,
   resolveRequestBoundaryCompaction,
@@ -617,6 +622,32 @@ describe("ChatGPT V2 at the embedded normal request boundary", () => {
     expect(f.onFallback).not.toHaveBeenCalled();
   });
 
+  it("admits the V2 request on the triggering request's measured history", async () => {
+    const f = await fixture();
+    // The first two history messages cost more than the 8k budget when estimated from scratch.
+    f.onModelRequest
+      .mockReturnValueOnce({ requestIndex: 1, messageCount: 2, contextTokens: 7_000 })
+      .mockImplementationOnce((_model, context, _signal, fixedTokenPressure, previousRequest) => {
+        const decision = resolveProjectedRequestPressure({
+          context,
+          previousRequest,
+          fixedTokenPressure,
+          contextTokenBudget: f.boundaryParams.contextTokenBudget,
+          reserveTokens: 0,
+        });
+        if (decision.route !== "fits") {
+          throw contextPressureSignal("overflow");
+        }
+        return previousRequest;
+      });
+
+    await f.submit();
+    expect(requests.map((request) => request.input.at(-1)?.type)).toEqual([
+      "compaction_trigger",
+      "compaction",
+    ]);
+  });
+
   it("compacts through a provider stream that dispatches after returning", async () => {
     const f = await fixture(SessionManager.inMemory(), true, { asyncProvider: true });
     await f.submit();
@@ -831,5 +862,42 @@ describe("ChatGPT V2 at the embedded normal request boundary", () => {
     ]) {
       expect(resolveRequestBoundaryCompaction({ ...eligible, ...override })).toBeUndefined();
     }
+  });
+
+  it("leaves the threshold to explicitly configured OpenAI server compaction", () => {
+    const apiKeyRoute = {
+      model: { api: "openai-responses", provider: "openai", baseUrl: "https://api.openai.com/v1" },
+      compactionEnabled: true,
+      compactionReplayEnabled: true,
+    };
+    const configured = { responsesServerCompaction: true, responsesCompactThreshold: 700_000 };
+    // The provider compacts at its own threshold, so the client boundary does not run first.
+    expect(
+      resolveRequestBoundaryCompaction({ ...apiKeyRoute, extraParams: configured }),
+    ).toBeUndefined();
+    const payload: Record<string, unknown> = {};
+    applyOpenAIResponsesPayloadPolicy(
+      payload,
+      resolveOpenAIResponsesPayloadPolicy(apiKeyRoute.model, {
+        extraParams: configured,
+        enableServerCompaction: true,
+      }),
+    );
+    expect(payload.context_management).toEqual([
+      { type: "compaction", compact_threshold: 700_000 },
+    ]);
+    // Unset keeps the warm client boundary on every route, and a route that cannot store
+    // server compaction keeps its boundary even when the option is set.
+    expect(resolveRequestBoundaryCompaction({ ...apiKeyRoute, extraParams: {} })).toBe("text");
+    expect(
+      resolveRequestBoundaryCompaction({
+        ...apiKeyRoute,
+        model: { ...apiKeyRoute.model, baseUrl: "https://proxy.invalid/v1" },
+        extraParams: configured,
+      }),
+    ).toBe("text");
+    expect(
+      resolveRequestBoundaryCompaction({ ...apiKeyRoute, model, extraParams: configured }),
+    ).toBe("native-checkpoint");
   });
 });

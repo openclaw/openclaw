@@ -102,7 +102,11 @@ export async function runEmbeddedAttemptPromptPhase(
     state: sessionRuntimeState,
     toolResultPromptProjectionState,
     trajectoryRecorder,
-    transcriptPolicy: { appendOnlyRuntimeContext, inHistorySystemUpdates },
+    transcriptPolicy: {
+      appendOnlyRuntimeContext,
+      inHistorySystemUpdates,
+      supportsTurnInstructionReferences,
+    },
     transport: {
       effectiveAgentTransport,
       effectiveExtraParams,
@@ -139,9 +143,11 @@ export async function runEmbeddedAttemptPromptPhase(
     operation: attempt.operation,
     trigger: attempt.trigger,
   });
+  // The request boundary is our own client compaction. When it does not own this route,
+  // a provider-owned threshold (Anthropic, OpenAI server compaction) defers client
+  // maintenance, never the hard window guard.
   const providerCompactionAtRequestBoundary = requestBoundaryCompaction !== undefined;
   const previousThresholdDeferral = activeSession[agentSessionDeferThresholdCompaction];
-  // Provider-owned thresholds defer client maintenance, never the hard window guard.
   if (
     providerCompactionAtRequestBoundary ||
     (compactionReplayEnabled &&
@@ -228,6 +234,7 @@ export async function runEmbeddedAttemptPromptPhase(
     transcriptLeafId = promptAssembly.transcriptLeafId;
 
     const promptContext = await prepareEmbeddedAttemptPromptContext({
+      supportsTurnInstructionReferences,
       sessionVersion: sessionManager.getHeader()?.version,
       attempt,
       systemPromptRuntimeContextFragments: prepared.systemPrompt.runtimeContextFragments,

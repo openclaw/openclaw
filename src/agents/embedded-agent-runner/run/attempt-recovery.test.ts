@@ -17,6 +17,7 @@ import { sleepWithAbort } from "../../../infra/backoff.js";
 import { flushDiagnosticsTimeline } from "../../../infra/diagnostics-timeline.js";
 import { withEnvAsync } from "../../../test-utils/env.js";
 import { forceFullGc } from "../../../test-utils/retention.js";
+import type { PreparedProviderFailoverOwner } from "../../failover/provider-patterns.js";
 import {
   buildEmbeddedRunnerAssistant,
   createMockUsage,
@@ -72,6 +73,63 @@ it.each(["ECONNREFUSED"])(
     expect(sleepWithAbort).toHaveBeenCalledOnce();
   },
 );
+
+// Same rule as the Ollama plugin: a refused local socket with no HTTP status is a dead route.
+const localProviderOwner = {
+  id: "ollama",
+  classifyFailoverReason: (error) =>
+    error.errorType === "local_daemon_connection_refused" &&
+    error.status === undefined &&
+    error.code === "ECONNREFUSED"
+      ? "route_unavailable"
+      : undefined,
+} satisfies PreparedProviderFailoverOwner;
+
+async function countRequests(scenario: TransportDropScenario) {
+  const fixture = await recoverAfterTransportDrop(scenario);
+  let { recovery } = fixture;
+  let requests = 1;
+  while (recovery.action === "retry" && requests < 20) {
+    requests += 1;
+    recovery = await fixture.recover();
+  }
+  return { fixture, requests };
+}
+
+it.each([true, false])(
+  "sends one request to a refused local provider route (fallback configured: %s)",
+  async (fallbackConfigured) => {
+    const { fixture, requests } = await countRequests({
+      errorMessage: "Connection error.",
+      errorCode: "ECONNREFUSED",
+      errorType: "local_daemon_connection_refused",
+      diagnostics: [],
+      noTools: true,
+      replaySafe: true,
+      content: [],
+      providerOwner: localProviderOwner,
+      fallbackConfigured,
+    });
+    expect(requests).toBe(1);
+    expect(fixture.recovery).toEqual({ action: "proceed" });
+    expect(sleepWithAbort).not.toHaveBeenCalled();
+    expect(fixture.failoverRetryController.advanceAuthProfile).not.toHaveBeenCalled();
+  },
+);
+
+it("keeps retrying a local server that answers 503 while it loads the model", async () => {
+  const { requests } = await countRequests({
+    errorMessage: '503 {"error":{"message":"Loading model","type":"unavailable_error","code":503}}',
+    diagnostics: [],
+    noTools: true,
+    replaySafe: true,
+    content: [],
+    providerOwner: localProviderOwner,
+    fallbackConfigured: true,
+  });
+  expect(requests).toBeGreaterThan(1);
+  expect(sleepWithAbort).toHaveBeenCalled();
+});
 
 const unsettledBatches: Array<[string, TransportDropScenario]> = [
   ["a tool result is missing", { missingToolResult: true }],
@@ -398,6 +456,32 @@ describe("recoverEmbeddedRunAttempt", () => {
     ).rejects.toThrow("overflow compaction requested");
   });
 
+  describe("a provider rejection of earlier history", () => {
+    const rejection = (rejectedEarlierItem?: string) =>
+      buildEmbeddedRunnerAssistant({
+        stopReason: "error",
+        errorMessage:
+          '400 {"type":"error","error":{"type":"invalid_request_error","message":"messages.1.content.0.tool_result: all content must be type `text` if `is_error` is true"}}',
+        errorType: "invalid_request_error",
+        errorCode: "400",
+        content: [],
+        ...(rejectedEarlierItem ? { rejectedEarlierItem } : {}),
+      });
+    const scenario = { noTools: true, replaySafe: true, compactionEnabled: true } as const;
+
+    it("compacts when the transport names an earlier history item", async () => {
+      await expect(
+        recoverAfterTransportDrop({ ...scenario, assistant: rejection("messages.1") }),
+      ).rejects.toThrow("overflow compaction requested");
+    });
+
+    it("leaves an unattributed rejection terminal without compaction", async () => {
+      // The fixture throws if any recovery compaction starts.
+      const fixture = await recoverAfterTransportDrop({ ...scenario, assistant: rejection() });
+      expect(fixture.recovery).toEqual({ action: "proceed" });
+    });
+  });
+
   it.each([
     { eventType: "response.incomplete", incompleteReason: "unknown" },
     { eventType: "response.incomplete", incompleteReason: "content_filter" },
@@ -607,7 +691,7 @@ describe("recoverEmbeddedRunAttempt", () => {
     expect(fixture.failoverRetryController.advanceAuthProfile).not.toHaveBeenCalled();
     const [payload] = buildEmbeddedRunPayloads({ ...fixture.attempt, sessionKey: "cap-test" });
     expect(payload?.isError).toBe(true);
-    expect(payload?.text).toContain("openai/mock-1 is rate-limited.");
+    expect(payload?.text).toContain("OpenAI (mock-1) is rate-limited.");
     expect(payload?.text).toContain("retry in 3 hours");
     expect(payload?.text).toContain("model picker");
   });

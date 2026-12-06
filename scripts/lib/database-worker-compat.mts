@@ -1070,6 +1070,8 @@ export function inspectDatabaseWorkerBoundaries(
         !declarationNames.has(node) &&
         !handledImportBindings.has(node) &&
         !declarations.has(node.parent) &&
+        // A property key names a member; its initializer and computed keys still read values.
+        !(ts.isPropertyAssignment(node.parent) && node.parent.name === node) &&
         !(
           ts.isBindingElement(node.parent) &&
           node.parent.name === node &&

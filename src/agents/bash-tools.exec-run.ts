@@ -17,7 +17,7 @@ import {
   rejectUnsafeExecControlShellCommand,
   rejectUnsafeExecLiveStateSqliteShellCommand,
 } from "../infra/exec-control-command-guard.js";
-import { captureExecRequestOwners, readExecRequestOwners } from "../infra/exec-request-context.js";
+import { captureExecRequestProcessOwnership } from "../infra/exec-request-context.js";
 import { resolveExecSafeBinRuntimePolicy } from "../infra/exec-safe-bin-runtime-policy.js";
 import { logInfo } from "../logger.js";
 import { parseAgentSessionKey, resolveAgentIdFromSessionKey } from "../routing/session-key.js";
@@ -68,12 +68,15 @@ import { createExecSchema, execSchema } from "./bash-tools.schemas.js";
 import { clampWithDefault, readEnvInt } from "./bash-tools.shared.js";
 import {
   createExecToolExecutionTimeoutResolver,
+  resolveExecLifetime,
   resolveExecTimeoutDefaults,
 } from "./exec-tool-timeout.js";
+import { isAgentRunRestartAbortReason } from "./run-termination.js";
 import { bindShellProcess, markShellCallResult } from "./shell-call-receipt.js";
 import { resolveStoredSubagentCapabilities } from "./subagents/spawn/subagent-capabilities.js";
 import { withPreparedSessionCapabilityRead } from "./subagents/spawn/subagent-session-store.js";
 import { EXEC_TOOL_DISPLAY_SUMMARY } from "./tool-description-presets.js";
+import { resolveExecTitle } from "./tool-display-exec.js";
 import type { AgentToolWithMeta } from "./tools/common.js";
 import { withoutGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 
@@ -82,12 +85,7 @@ type GatewayApprovalResult = Awaited<ReturnType<typeof processGatewayAllowlist>>
 export function createExecTool(defaults?: ExecToolDefaults) {
   const secretEgressEnabled = isSecretEgressProxyActive();
   const cleanupMs = defaults?.cleanupMs;
-  const requestOwners =
-    (defaults && readExecRequestOwners(defaults)) ??
-    captureExecRequestOwners({
-      runId: defaults?.runId,
-      sessionId: defaults?.sessionId,
-    });
+  const processOwnership = captureExecRequestProcessOwnership(defaults);
   const preparedRunEnvironment = resolveExecPreparedRunEnvironment(defaults);
   let subagentExecutionPromise: Promise<boolean> | undefined;
   const resolveSubagentExecution = () =>
@@ -124,8 +122,8 @@ export function createExecTool(defaults?: ExecToolDefaults) {
     MAX_EXEC_YIELD_MS,
   );
   // An owner that has no later turn to collect a handle turns continuation off for good.
-  const backgroundAvailable =
-    defaults?.allowBackground !== false && (defaults?.processToolAvailabilityRef?.value ?? true);
+  const processToolAvailable = defaults?.processToolAvailabilityRef?.value ?? true;
+  const backgroundAvailable = defaults?.allowBackground !== false && processToolAvailable;
   const [defaultTimeoutSec, serviceTimeoutSec] = resolveExecTimeoutDefaults(defaults);
   const defaultPathPrepend = normalizePathPrepend(defaults?.pathPrepend);
   let safeBinPolicy: ReturnType<typeof resolveExecSafeBinRuntimePolicy> | undefined;
@@ -210,9 +208,16 @@ export function createExecTool(defaults?: ExecToolDefaults) {
         return reviewCommand(transcript ? { ...input, transcript } : input);
       };
       let params = requestPreparation.normalizeParams(args);
+      const host = resolveExecHost(params, defaults);
       // A required command remains an owned tool call until its terminal result is collected.
-      // Explicit detached services retain their existing independent process lifetime.
+      // Continuation (yield, approval and timeout guidance) follows this owner: one with no
+      // later turn gets none. An explicit background: true still launches a detached process
+      // on gateway and sandbox that survives that owner's abort, when the process tool can
+      // poll or stop it. host=node stays synchronous.
       const allowBackground = backgroundAvailable && params.awaitResults !== true;
+      const explicitDetachedBackground =
+        params.background === true && host !== "node" && processToolAvailable;
+      const launchesBackground = allowBackground || explicitDetachedBackground;
       const resolveExecEnvPrepared = requestPreparation.isResolveExecEnvPrepared(
         args as ExecToolArgs,
       );
@@ -229,7 +234,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
       let execCommandOverride: string | undefined;
       let gatewayApproval: GatewayApprovalResult | undefined;
       let approvalReview: ExecToolApprovalReview | undefined;
-      const yieldWindow = allowBackground
+      const yieldWindow = launchesBackground
         ? params.background === true
           ? 0
           : clampWithDefault(
@@ -271,14 +276,13 @@ export function createExecTool(defaults?: ExecToolDefaults) {
             .join("\n"),
         );
       }
-      const host = resolveExecHost(params, defaults);
       assertDurableExecAvailable(params, host, allowBackground);
       // host=node ignores background and runs synchronously: it keeps ordinary timeouts.
-      const startsService = allowBackground && params.background === true && host !== "node";
+      const startsService = launchesBackground && params.background === true && host !== "node";
       // Hold a service slot through approval and startup; a running session then counts itself.
       using _ = reserveServiceSlot(defaults?.scopeKey, startsService);
       const foregroundFallbackWarning =
-        (host === "node" || !backgroundAvailable) &&
+        (host === "node" || (!backgroundAvailable && !explicitDetachedBackground)) &&
         (params.background === true || typeof params.yieldMs === "number")
           ? host === "node"
             ? "Warning: continuation options are unavailable for host=node; running synchronously via remote system.run without a process session."
@@ -405,6 +409,8 @@ export function createExecTool(defaults?: ExecToolDefaults) {
         session?: ExecProcessHandle["session"],
       ) => markShellCallResult(attachExecApprovalReview(result, approvalReview), receipt, session);
       let run: ExecProcessHandle;
+      // A model timeout below the default returns a handle then; the command keeps running.
+      let returnAfterMs: number | undefined;
       let settled = false;
       try {
         if (elevatedRequested) {
@@ -431,7 +437,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
         if (useSecretEgress && !defaults?.operationalRunInstance) {
           throw new Error("Secret egress proxy requires an admitted agent run instance");
         }
-        const { env, requestedEnv, legacyScratchRequestedEnv, executionContext } =
+        const { env, requestedEnv, hostAddedEnvKeys, legacyScratchRequestedEnv, executionContext } =
           resolvePreparedExecEnvironment({
             execParams: params,
             host,
@@ -452,7 +458,9 @@ export function createExecTool(defaults?: ExecToolDefaults) {
           spillOwner: defaults?.spillOwner,
           approvalTransport,
           command: params.command,
+          runId: defaults?.runId,
           toolCallId,
+          onApprovalReview: (review: ExecToolApprovalReview) => (approvalReview = review),
           env,
           requestedEnv,
           sessionKey: defaults?.sessionKey,
@@ -489,6 +497,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
           return finish(
             await executeNodeHostCommand({
               ...hostApprovalParams(),
+              pty: params.pty,
               workdir,
               executionContext,
               requestedNode: params.node?.trim(),
@@ -512,10 +521,18 @@ export function createExecTool(defaults?: ExecToolDefaults) {
 
         const subagentSession =
           notifyOnExit && allowBackground ? await resolveSubagentSession() : false;
-        const timeoutSec =
-          params.timeoutSeconds ??
-          (startsService ? serviceTimeoutSec(subagentSession) : defaultTimeoutSec);
-        const deadlineSource = params.timeoutSeconds === undefined ? "default" : "explicit";
+        // A service returns at once, so its timeout can only be its lifetime.
+        const lifetime = resolveExecLifetime(
+          params.timeoutSeconds,
+          startsService ? serviceTimeoutSec(subagentSession) : defaultTimeoutSec,
+          allowBackground && params.background !== true,
+        );
+        const timeoutSec = lifetime.killAfterSec;
+        returnAfterMs = lifetime.returnAfterMs;
+        const deadlineSource =
+          params.timeoutSeconds === undefined || returnAfterMs !== undefined
+            ? "default"
+            : "explicit";
         captureDiagnosticToolExecutionAwaiting()(() => [
           {
             kind: "exec",
@@ -524,10 +541,13 @@ export function createExecTool(defaults?: ExecToolDefaults) {
           },
         ]);
 
+        const title = resolveExecTitle(params);
         if (host === "gateway" && !bypassApprovals) {
           gatewayApproval = await processGatewayAllowlist({
             ...hostApprovalParams(),
+            title,
             legacyScratchRequestedEnv,
+            hostAddedEnvKeys,
             workdir,
             secretEgressBindings,
             durable: params.durable ? durableNotifications : undefined,
@@ -536,8 +556,6 @@ export function createExecTool(defaults?: ExecToolDefaults) {
             pty: params.pty === true && !sandbox,
             safeBins,
             safeBinProfiles,
-            runId: defaults?.runId,
-            onApprovalReview: (review) => (approvalReview = review),
             scopeKey: defaults?.scopeKey,
             approvalFollowupText: defaults?.approvalFollowupText,
             approvalFollowup: defaults?.approvalFollowup,
@@ -573,6 +591,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
         await admitShellDispatch?.();
         run = await runExecProcess({
           command: params.command,
+          title,
           spillOwner: defaults?.spillOwner,
           execCommand: execCommandOverride,
           workdir,
@@ -594,10 +613,14 @@ export function createExecTool(defaults?: ExecToolDefaults) {
           subagentSession,
           sessionsYieldAvailable: defaults?.sessionsYieldAvailabilityRef?.value === true,
           notifyOnExitEmptySuccess,
-          requestOwners: params.background === true ? undefined : requestOwners,
-          independentService: params.background === true,
+          ...processOwnership(params.background === true),
           scopeKey: defaults?.scopeKey,
           sessionKey: notifySessionKey,
+          // The producing turn's policy key applies only when the notice returns to its own session.
+          runtimePolicySessionKey:
+            notifySessionKey === (defaults?.runSessionKey ?? defaults?.sessionKey)
+              ? defaults?.sessionKey
+              : undefined,
           agentId,
           eventRouting: defaults?.eventRouting,
           notifyDeliveryContext,
@@ -628,19 +651,36 @@ export function createExecTool(defaults?: ExecToolDefaults) {
       let yieldTimer: NodeJS.Timeout | null = null;
       let registeredAbortSignal: AbortSignal | null = null;
       let toolAborted = false;
+      // Neither the race nor its losing process promise may retain this turn's
+      // caller context after a background result has returned.
+      const backgrounded = withoutGatewayToolCallerIdentity(() =>
+        createDeferredCore<{ status: "backgrounded" }>(),
+      );
+      const result = withoutGatewayToolCallerIdentity(() =>
+        Promise.race([
+          run.promise.then((outcome) => ({ status: "settled" as const, outcome })),
+          backgrounded.promise,
+        ]),
+      );
 
       // Invocation disposal stops foreground work. The request owner separately
       // retains cancellation of ordinary commands after this invocation yields.
       const onAbortSignal = () => {
         // Immediately suppress onUpdate calls so that any late stdout/stderr
         // from the still-running process cannot push a rejected Promise into
-        // agent runtime's updateEvents after the agent run has ended (#62520).
+        // agent runtime's updateEvents after the agent run has ended.
         // Intentionally placed *before* the yielded/backgrounded guard: the
         // agent run is ending regardless, so no consumer exists for further
         // tool_execution_update events even for backgrounded sessions (which
         // retrieve output via process poll/log instead of onUpdate callbacks).
         run.disableUpdates();
         if (yielded || run.session.backgrounded) {
+          return;
+        }
+        const reason: unknown = signal?.reason;
+        if (params.durable && isAgentRunRestartAbortReason(reason)) {
+          // The launch already has a saved owner. End the invocation even before it yields.
+          backgrounded.reject(reason);
           return;
         }
         // Cancellation must win over foreground-to-background promotion while
@@ -672,17 +712,6 @@ export function createExecTool(defaults?: ExecToolDefaults) {
         registeredAbortSignal = signal;
       }
 
-      // Neither the race nor its losing process promise may retain this turn's
-      // caller context after a background result has returned.
-      const backgrounded = withoutGatewayToolCallerIdentity(() =>
-        createDeferredCore<{ status: "backgrounded" }>(),
-      );
-      const result = withoutGatewayToolCallerIdentity(() =>
-        Promise.race([
-          run.promise.then((outcome) => ({ status: "settled" as const, outcome })),
-          backgrounded.promise,
-        ]),
-      );
       const onYieldNow = () => {
         if (yielded || toolAborted || run.session.finalizing || settled) {
           return;
@@ -694,11 +723,14 @@ export function createExecTool(defaults?: ExecToolDefaults) {
       };
 
       try {
-        if (!toolAborted && allowBackground && yieldWindow !== null) {
+        if (!toolAborted && launchesBackground && yieldWindow !== null) {
           if (yieldWindow === 0) {
             onYieldNow();
           } else {
-            yieldTimer = setTimeout(onYieldNow, yieldWindow);
+            yieldTimer = setTimeout(
+              onYieldNow,
+              Math.min(yieldWindow, returnAfterMs ?? yieldWindow),
+            );
           }
         }
         const completed = await result;

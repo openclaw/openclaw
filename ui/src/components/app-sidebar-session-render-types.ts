@@ -43,7 +43,7 @@ export interface SessionListHost {
     pathname: string,
     profileRelation?: SessionCatalogProfileRelation,
   ): void;
-  loadMoreSidebarSessions(): Promise<void>;
+  loadMoreSidebarSessions(section?: RenderableSessionSection): Promise<void>;
   readonly presencePeople?: Map<string, HTMLElement>;
   readonly sidebarSnapshot?: import("./sidebar-snapshot-model.ts").SidebarSnapshotModel | null;
   readonly sidebarAgentsMode?: "chip" | "roster";
@@ -107,6 +107,7 @@ export interface SessionListHost {
     | "archiveSessionWithUndo"
     | "patchSession"
     | "isPersonalSessionPin"
+    | "setPersonalSessionPin"
     | "sectionHeaders"
   >;
   readonly sidebarMenus: Pick<
@@ -146,7 +147,6 @@ export interface SessionListHost {
   sidebarSessionHref(session: SidebarRecentSession): string;
   handleSessionRowClick(event: MouseEvent, session: SidebarRecentSession): void;
   toggleSessionChildren(session: SidebarRecentSession): void;
-  toggleSessionPin(session: SidebarRecentSession): void;
   toggleSessionMenu(session: SidebarRecentSession, trigger: HTMLElement): void;
   showMoreChildren(sessionKey: string): void;
   toggleSection(sectionId: string): void;

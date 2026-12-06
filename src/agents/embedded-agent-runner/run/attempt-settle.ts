@@ -8,6 +8,7 @@ import {
   withSessionTranscriptWriteAssertion,
 } from "../../../config/sessions/transcript-write-context.js";
 import { isIncognitoSessionKey } from "../../../routing/session-key.js";
+import { markReplyRunStep } from "../../../sessions/session-controller.watchdog-step.js";
 import {
   mergeAgentRunAttemptTerminal,
   projectAgentRunAttemptTerminal,
@@ -127,6 +128,7 @@ export async function runEmbeddedAttemptSettledPhase(
           );
         },
       });
+    markReplyRunStep(attempt.replyOperation, "drain-events");
     if (!runBudgetTimeoutTerminal) {
       await drainPendingEventsBounded(false);
     }
@@ -143,6 +145,7 @@ export async function runEmbeddedAttemptSettledPhase(
     const beforeAgentFinalizeRevisionEntryId = getBeforeAgentFinalizeRevisionEntryId();
     let rewoundBeforeAgentFinalizeRevision = false;
     if (beforeAgentFinalizeRevisionReason && beforeAgentFinalizeRevisionEntryId) {
+      markReplyRunStep(attempt.replyOperation, "finalize-rewind");
       await input.sessionLock.withOwnedTranscriptWrite(() =>
         withSessionManagerAppend(sessionManager, async () => {
           const rejectedEntry = sessionManager.getEntry(beforeAgentFinalizeRevisionEntryId);
@@ -177,6 +180,9 @@ export async function runEmbeddedAttemptSettledPhase(
         promptErrorSource: settleTerminal.promptErrorSource,
         yieldAborted: promptState.yieldAborted,
       };
+      // Its bounded flush and compaction waits log their own timeouts; a long stall here
+      // without one is the transcript capture.
+      markReplyRunStep(attempt.replyOperation, "stream-settle");
       try {
         settledStream = await settleEmbeddedAttemptStream({
           attempt,
@@ -231,6 +237,7 @@ export async function runEmbeddedAttemptSettledPhase(
     sessionIdUsed = settledStream.sessionIdUsed;
     sessionRuntimeState.promptCache = settledStream.promptCache;
 
+    markReplyRunStep(attempt.replyOperation, "after-turn");
     await completeEmbeddedAttemptAfterTurn(input, settledStream, {
       yieldAborted: promptState.yieldAborted,
       transcriptLeafId,
@@ -279,6 +286,7 @@ export async function runEmbeddedAttemptSettledPhase(
       };
       let committedMessageId: string | undefined;
       try {
+        markReplyRunStep(attempt.replyOperation, "image-failure-note");
         await input.sessionLock.withOwnedTranscriptWrite(async () => {
           assertBinding();
           if (target) {

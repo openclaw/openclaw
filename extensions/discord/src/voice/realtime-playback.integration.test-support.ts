@@ -66,6 +66,7 @@ export function createRealtimePlaybackFixture(
     guildId: "guild",
     channelId: "voice",
     voiceSessionKey: "agent:main:discord:voice",
+    agentSessionContext: {},
     route: {
       agentId: "main",
       channel: "discord",
@@ -76,7 +77,6 @@ export function createRealtimePlaybackFixture(
       matchedBy: "default",
     },
     audio,
-    playbackQueue: Promise.resolve(),
     processingQueue: Promise.resolve(),
     conversations: new DiscordVoiceConversationQueue(),
     readAudioInputBudget: () => ({ enabled: false }),

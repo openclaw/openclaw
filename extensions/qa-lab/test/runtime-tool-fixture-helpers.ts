@@ -242,7 +242,7 @@ async function runMockRuntimeToolFixture(params: {
   const toolName = params.toolName ?? "read";
   const env = params.env ?? (await makeEnv({ mock: { baseUrl: MOCK_BASE_URL } }));
   if (params.forceCodex) {
-    env.gateway.runtimeEnv.OPENCLAW_QA_FORCE_RUNTIME = "codex";
+    env.runtimeId = "codex";
   }
   return runRuntimeToolFixtureWithDeps(
     env,

@@ -1,7 +1,7 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type {
   CompactionAccountingFact,
-  RunEmbeddedAgentInternalParams,
+  SourceReplyRunParams,
 } from "../../agents/embedded-agent-runner/run/internal-params.js";
 import { runEmbeddedAgent } from "../../agents/embedded-agent.js";
 import { resolveAgentHarnessPolicy } from "../../agents/harness/policy.js";
@@ -29,6 +29,7 @@ import type { AgentFallbackCandidateCommonParams } from "./agent-runner-fallback
 import { runMemoryFlushIfNeeded } from "./agent-runner-memory.js";
 import { buildFallbackCandidateTurnParams } from "./agent-runner-run-params.js";
 import { buildEmbeddedRunExecutionParams } from "./agent-runner-utils.js";
+import { shouldBridgePreambleEvents } from "./get-reply.types.js";
 import type { DirectBlockDelivery } from "./reply-delivery.js";
 import { resolveReplyOperationTerminationFields } from "./reply-operation-abort.js";
 import {
@@ -39,6 +40,7 @@ import {
 export async function runEmbeddedFallbackCandidate(
   params: AgentFallbackCandidateCommonParams & {
     candidateAgentRuntime: string;
+    candidateThinkingExplicit?: boolean;
     effectiveRun: AgentFallbackCandidateCommonParams["candidateRun"];
     directBlockDeliveries: DirectBlockDelivery[];
     getLifecycleGeneration: () => string;
@@ -57,7 +59,7 @@ export async function runEmbeddedFallbackCandidate(
 }> {
   const turn = params.turn;
   const resolveReplyDeliveryFacts: NonNullable<
-    RunEmbeddedAgentInternalParams["resolveReplyDeliveryFacts"]
+    SourceReplyRunParams["resolveReplyDeliveryFacts"]
   > = async (minimumAssistantMessageIndex) => {
     let source: ReplyDeliveryState = "pending";
     const terminal = await resolveTerminalReplyDelivery({
@@ -83,6 +85,7 @@ export async function runEmbeddedFallbackCandidate(
     ...params.candidateRun,
     ...params.candidateFastMode,
     thinkLevel: params.candidateThinkLevel,
+    thinkingExplicit: params.candidateThinkingExplicit,
   };
   const runBaseParams = await buildEmbeddedRunExecutionParams({
     run: candidateRun,
@@ -131,7 +134,7 @@ export async function runEmbeddedFallbackCandidate(
     let eventHandler: ReturnType<typeof createAgentRunEventHandler> | undefined;
     const result = await params.timing.measure("embedded_run", () => {
       let toolResultChain: Promise<void> = Promise.resolve();
-      const embeddedRunParams: RunEmbeddedAgentInternalParams = {
+      const embeddedRunParams: SourceReplyRunParams = {
         ...runBaseParams,
         beforeRecoveryCompaction: async (recovery) => {
           if (turn.recoveryMemoryFlushAttempted) {
@@ -169,7 +172,6 @@ export async function runEmbeddedFallbackCandidate(
           });
           return flushed.outcome;
         },
-        ...params.scheduledInference?.runParams(params.provider),
         lifecycleGeneration: params.getLifecycleGeneration(),
         allowGatewaySubagentBinding: true,
         cronCreatorAuthorityCapability: turn.opts?.cronCreatorAuthorityCapability,
@@ -276,6 +278,20 @@ export async function runEmbeddedFallbackCandidate(
             turn.opts?.onAssistantMessageStart?.(),
           );
         },
+        // Block streaming already delivers this text as a durable block.
+        onCommentaryText:
+          turn.opts?.onItemEvent &&
+          shouldBridgePreambleEvents(turn.opts) &&
+          !turn.blockStreamingEnabled
+            ? async ({ itemId, text }) => {
+                await turn.opts?.onItemEvent?.({
+                  itemId,
+                  kind: "preamble",
+                  phase: "end",
+                  progressText: text,
+                });
+              }
+            : undefined,
         onReasoningStream:
           turn.typingSignals.shouldStartOnReasoning || turn.opts?.onReasoningStream
             ? async (payload) => {
@@ -326,6 +342,10 @@ export async function runEmbeddedFallbackCandidate(
         resolveReplyDelivery: async (minimumAssistantMessageIndex) =>
           (await resolveReplyDeliveryFacts(minimumAssistantMessageIndex)).terminal,
         resolveReplyDeliveryFacts,
+        confirmSourceProgress:
+          !turn.opts?.resolveReplyDelivery && !turn.opts?.resolveReplyDeliveryFacts
+            ? true
+            : undefined,
         onBlockReplyFlush:
           turn.blockStreamingEnabled && turn.blockReplyPipeline
             ? async () => {
@@ -361,10 +381,6 @@ export async function runEmbeddedFallbackCandidate(
           : undefined,
       };
       embeddedRunParams.onSuccessfulAuthProfile = (profileId) => {
-        const scheduled = params.scheduledInference?.runParams(params.provider);
-        if (scheduled && "onSuccessfulAuthProfile" in scheduled) {
-          scheduled.onSuccessfulAuthProfile?.(profileId);
-        }
         maintenanceAuthProfile = {
           authProfileId: profileId,
           authProfileIdSource: profileId
@@ -374,7 +390,6 @@ export async function runEmbeddedFallbackCandidate(
             : undefined,
         };
       };
-      params.scheduledInference?.assertCandidate(params.provider, false);
       return runEmbeddedAgent(embeddedRunParams);
     });
     const resultCompactionCount = Math.max(0, result.meta?.agentMeta?.compactionCount ?? 0);

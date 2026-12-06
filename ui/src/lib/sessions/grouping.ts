@@ -115,17 +115,27 @@ type SidebarGroupableRow = {
   acpSession?: boolean;
 };
 
-/** Clearing the category or removing a personal pin reveals the built-in Groups destination. */
-export function canReturnToSidebarGroups(
+function automaticSidebarSection(row: SidebarGroupableRow): "groups" | "work" | "ungrouped" {
+  if (row.kind === "group") {
+    return "groups";
+  }
+  return row.workSession || row.acpSession ? "work" : "ungrouped";
+}
+
+/** Built-in drop destination revealed by clearing a group chat's category or removing a personal pin. */
+export function sidebarReturnSection(
   row: SidebarGroupableRow,
   grouping: SidebarSessionsGrouping,
   fromPersonalPin = false,
-): boolean {
-  return (
-    grouping === "category" &&
-    row.kind === "group" &&
-    (row.category?.trim() ? row.pinned !== true : fromPersonalPin)
-  );
+): "groups" | "ungrouped" | null {
+  if (grouping !== "category") {
+    return null;
+  }
+  const section = automaticSidebarSection(row);
+  if (row.category?.trim()) {
+    return section === "groups" && !row.pinned ? section : null;
+  }
+  return fromPersonalPin && section !== "work" ? section : null;
 }
 
 /**
@@ -158,6 +168,7 @@ export function groupSidebarSessionRows<Row extends SidebarGroupableRow>(
   const threads: Row[] = [];
   const groups: Row[] = [];
   const coding: Row[] = [];
+  const automaticSections = { groups, work: coding, ungrouped: threads };
   const grouped = new Map<string, SidebarSessionSection<Row>>();
   const knownGroups =
     grouping === "category" ? normalizeUniqueTrimmedStringList(options.knownGroups) : [];
@@ -179,15 +190,7 @@ export function groupSidebarSessionRows<Row extends SidebarGroupableRow>(
       grouped.set(group.id, group);
       continue;
     }
-    if (row.kind === "group") {
-      groups.push(row);
-      continue;
-    }
-    if (row.workSession === true || row.acpSession === true) {
-      coding.push(row);
-      continue;
-    }
-    threads.push(row);
+    automaticSections[automaticSidebarSection(row)].push(row);
   }
 
   const sections: SidebarSessionSection<Row>[] = [];
@@ -234,8 +237,8 @@ export function groupSidebarSessionRows<Row extends SidebarGroupableRow>(
   }
   orderedSections.push({ id: "ungrouped", rows: threads });
   const hasGroupsReturnTarget =
-    rows.some((row) => canReturnToSidebarGroups(row, grouping)) ||
-    options.personalPins?.some((row) => canReturnToSidebarGroups(row, grouping, true));
+    rows.some((row) => sidebarReturnSection(row, grouping) === "groups") ||
+    options.personalPins?.some((row) => sidebarReturnSection(row, grouping, true) === "groups");
   if (groups.length > 0 || hasGroupsReturnTarget) {
     orderedSections.push({ id: "groups", groups: true, rows: groups });
   }

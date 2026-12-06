@@ -278,13 +278,15 @@ describe("prepared node workspace ownership", () => {
     ).toBe("available");
     await fsp.writeFile(path.join(f.workspaceDir, "source.txt"), "setup changed source\n");
     const bound = await f.runtime.prepare(binding);
+    expect(bound).toMatchObject({ verifiedInitialState: true });
     expect(bound).toMatchObject({
       sourceManifestRef: f.registration.sourceManifestRef,
       preparedManifestRef: f.registration.preparedManifestRef,
     });
     await fsp.writeFile(path.join(f.workspaceDir, "source.txt"), "session changes\n");
     const restarted = new NodeWorkerWorkspaceRuntime(f.options);
-    await expect(restarted.prepare(binding)).resolves.toEqual(bound);
+    const { verifiedInitialState: _verified, ...replayed } = bound;
+    await expect(restarted.prepare(binding)).resolves.toEqual(replayed);
     expect(await fsp.readFile(path.join(f.workspaceDir, "source.txt"), "utf8")).toBe(
       "session changes\n",
     );
@@ -525,7 +527,7 @@ describe("prepared node workspace ownership", () => {
       "does not match",
     );
     await expect(f.runtime.acquireManagedWorkspaceAsync(f.request)).rejects.toThrow("does not own");
-    const bound = await f.runtime.prepare(binding);
+    const { verifiedInitialState: _verified, ...bound } = await f.runtime.prepare(binding);
     await expect(f.runtime.prepare(binding)).resolves.toEqual(bound);
     const restarted = new NodeWorkerWorkspaceRuntime(f.options);
     expect(

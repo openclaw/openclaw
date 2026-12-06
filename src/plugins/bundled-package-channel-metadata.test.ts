@@ -108,7 +108,7 @@ it("keeps bundled channel schemas single-sourced from the generated metadata", (
       continue;
     }
     for (const channelId of channelIds) {
-      // Manifest copies override generated schemas and reject valid keys (#131292).
+      // Manifest copies override generated schemas and reject valid keys.
       expect(
         manifest.channelConfigs?.[channelId]?.schema,
         `${file}: ${channelId} schema must use generated metadata`,

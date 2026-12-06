@@ -108,7 +108,7 @@ describe("resolveSessionDisplayName", () => {
       }),
     ).toBe("Quarterly launch plan");
     expect(resolveSessionDisplayName("agent:main:dashboard:uuid", { worktree })).toBe(
-      "openclaw ⎇ warm-krill-066e9a",
+      "openclaw · warm-krill-066e9a",
     );
   });
 
@@ -163,7 +163,7 @@ describe("resolveSessionWorkSubtitle", () => {
         worktree: { branch: "feature/x", repoRoot: "/repo/clawdbot" },
         execNode: "macbook",
       }),
-    ).toBe("clawdbot ⎇ feature/x · macbook");
+    ).toBe("clawdbot · feature/x · macbook");
     expect(resolveSessionWorkSubtitle({ execNode: "macbook" })).toBe("macbook");
     expect(resolveSessionWorkSubtitle({})).toBeUndefined();
   });
@@ -270,7 +270,7 @@ describe("resolveChannelSessionInfo", () => {
       channel: "slack",
       channelSession: true,
     });
-    // Shipped pre-#11881 keys spell direct chats `dm`; they are still channel sessions.
+    // Legacy keys spell direct chats `dm`; they are still channel sessions.
     expect(resolveChannelSessionInfo("agent:main:telegram:cards:dm:42")).toEqual({
       channel: "telegram",
       channelSession: true,

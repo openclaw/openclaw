@@ -6,6 +6,7 @@ import { maxBytesForKind, mediaKindFromMime } from "@openclaw/media-core/constan
 import { mimeTypeFromFilePath } from "@openclaw/media-core/mime";
 import { hasHttpUrlPrefix } from "@openclaw/net-policy/url-protocol";
 import { extractErrorCode } from "@openclaw/normalization-core/error-coercion";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { asNonNegativeFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ReplyMediaFailureCode } from "../auto-reply/reply-payload.js";
@@ -383,6 +384,7 @@ export async function cleanupManagedOutgoingMediaRecords(params?: {
     }
   }
 
+  const assertCallerCurrent = captureChannelReadScope()?.assertCurrent ?? (() => {});
   for (const { sessionKey, agentId, messageIds, records } of history.values()) {
     const matches = await withManagedImageSessionRead<Set<string> | false>(
       {
@@ -390,7 +392,7 @@ export async function cleanupManagedOutgoingMediaRecords(params?: {
         agentId,
         sessionKey,
         stateDir,
-        assertCurrent: captureChannelReadScope()?.assertCurrent ?? (() => {}),
+        assertCurrent: assertCallerCurrent,
         unavailable: false,
       },
       async (scope, assertCurrent) => {
@@ -896,6 +898,7 @@ export async function createManagedOutgoingMediaBlocks(params: {
         context,
       );
     const saveSource = createManagedMediaSourceLoader(params);
+    let explicitImages: Map<string, readonly ManagedMediaBlock[]> | undefined;
     for (const [index, item] of items.entries()) {
       const groupStart = blocks.length;
       const mediaUrl = item.url;
@@ -917,6 +920,7 @@ export async function createManagedOutgoingMediaBlocks(params: {
 
       let savedOriginalPath: string | null = null;
       let insertedRecord: ManagedImageRecord | undefined;
+      let explicitDigest: string | undefined;
       let failureCode: ReplyMediaFailureCode = "delivery-failed";
       try {
         params.assertCurrent?.();
@@ -981,6 +985,18 @@ export async function createManagedOutgoingMediaBlocks(params: {
             ? parsedDataUrl.buffer
             : (await readLocalFileSafely({ filePath: savedOriginal.path })).buffer;
           assertManagedMediaByteLimit(originalBuffer.byteLength, "image", label, limits.maxBytes);
+          if (item.imageOrigin === "explicit") {
+            explicitDigest = sha256Hex(originalBuffer);
+          } else if (item.imageOrigin === "inspection" && explicitImages?.size) {
+            // The merge appends inspection copies after explicit attachments. Compare
+            // authorized originals, not filenames, resized pixels, or failed sends.
+            const original = explicitImages.get(sha256Hex(originalBuffer));
+            if (original) {
+              await unlinkIfExists(savedOriginal.path);
+              params.onPrepared?.(item, original);
+              continue;
+            }
+          }
           const metadata = await getImageMetadata(originalBuffer);
           originalStats = {
             width: metadata?.width ?? null,
@@ -1129,6 +1145,9 @@ export async function createManagedOutgoingMediaBlocks(params: {
         }
         await discardBlocks();
         throw sanitizedError;
+      }
+      if (explicitDigest) {
+        (explicitImages ??= new Map()).set(explicitDigest, blocks.slice(groupStart));
       }
       params.onPrepared?.(item, blocks.slice(groupStart));
     }
@@ -1430,4 +1449,3 @@ export async function handleManagedOutgoingMediaHttpRequest(
   }
   return true;
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

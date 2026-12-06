@@ -53,6 +53,7 @@ type GatewayTalkAgentConsultRunner = (
 ) => ReturnType<RealtimeVoiceAgentConsultRunner>;
 
 export type GatewayControlOwner = {
+  readonly brain: "none" | "agent-consult";
   readonly signal: AbortSignal;
   adoptProvider: (closeProvider: () => Promise<void>) => Promise<void>;
   activate: () => void;
@@ -78,7 +79,7 @@ export type TalkClientGatewayControlOptions = {
   voiceSessionId: string;
   providerId?: string;
   supportsToolCalls?: boolean;
-  controlSource?: "delegation" | "transcript";
+  controlSource?: "none" | "delegation" | "transcript";
   sessionTarget: PreparedTalkSessionTarget;
   connId: string;
   context: Pick<GatewayRequestContext, "broadcastToConnIds" | "logGateway"> & TalkRunCancelContext;

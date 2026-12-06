@@ -45,7 +45,7 @@ type SessionVisibilityScope = "self" | "tree" | "agent" | "all";
 
 // Single source for model-facing session-visibility scope wording; every tool
 // description or warning that explains visibility renders through this so the
-// prose cannot drift from the session-visibility checker (openclaw#114797).
+// prose cannot drift from the session-visibility checker.
 const SESSION_VISIBILITY_SCOPE_COPY = {
   self: "current session only",
   tree: "current session + own spawn subtree; the main session sees all sessions of its agent",
@@ -94,7 +94,7 @@ export function describeSessionsListTool(
 export function describeSessionsHistoryTool(options?: SessionLinkDescriptionOptions): string {
   return [
     "Read visible history; messageId anchors, limit sets page size.",
-    "includeTools adds results; conversationOnly hides tool activity.",
+    "includeTools adds results; conversationOnly hides tool activity. Instead use view=exec for recorded shell commands, known status and exitCode; failuresOnly filters known failures, includeTools adds matched output. An orphan shell result supplies only a reference. Reread around messageId with a larger limit to join split rows. matchLimit seeks older whole pages in either view; use scan.resultAnchors for unresolved failure rereads. view=files shows named file operations and paths without bodies; attempted means no confirmed outcome, returned does not prove a change.",
     "Use sessions_search's sessionKey, messageId and sessionId, or a known key/transcript ID and small limit. Search line numbers are not history offsets; never read raw transcript files.",
     "80 KiB: inspect truncation. Page with cursor=olderCursor/newerCursor, else offset=nextOffset. Oversized rows stay incomplete.",
     "pendingInputs: accepted outside model history. Use pendingBefore=nextBefore; lower limit for richer previews. Cancelled inputs never replay; interrupted stay saved, not retrying. Eligible durable peer sends may requeue at startup.",
@@ -206,6 +206,7 @@ export function describeAskUserTool(): string {
   return [
     "Ask the human user 1-3 structured questions and wait for their answer; `multiSelect` allows picking several options and `timeoutSeconds` bounds the wait.",
     "For questions, ask only about decisions genuinely theirs that cannot be resolved from the request, code, or sensible defaults; never ask whether to proceed or confirm a plan.",
+    'Put only the actual question or human-action request in the question arguments; Markdown is supported. Send preamble, progress, context, commands, and explanatory prose in a regular assistant message BEFORE calling this tool. For requiredAction, keep reason to the brief observed blocker and instructions to the actual action request. Never turn a blocked-status notice into a question with an "I did that" option; explain it in chat when no supported human action can resolve it.',
     describeRequiredHumanActionTool("ask_user"),
     "Ask exactly one question per call unless several answers must be submitted together; one single-select question uses native controls on supported messaging channels.",
     "Put every selectable choice in `options`, never only in the question text. Put the recommended option first and suffix its label with ` (Recommended)`.",

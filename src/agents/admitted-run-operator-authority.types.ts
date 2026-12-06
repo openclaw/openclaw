@@ -89,6 +89,8 @@ export type AdmittedRunInvocationAuthority = Readonly<{
   participationAuthority?: AdmittedRunOperatorAuthority;
   participationCeiling?: import("./participation-ceiling.js").BoundParticipationCeiling;
   assertCurrent: () => void;
+  /** Fence only (target, store, lifecycle); never roles, scopes, policy or membership. */
+  assertFenceCurrent?: () => void;
   signal?: AbortSignal;
   release?: () => void;
 }>;

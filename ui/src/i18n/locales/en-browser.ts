@@ -17,6 +17,7 @@ const enBrowser = {
     controlInvalidReply: "The browser returned an invalid control reply.",
     profile: "Browser profile: {profile}",
     title: "Browser",
+    chooseOption: "Choose an option",
     moreActions: "More actions",
     copyUrl: "Copy URL",
     toggle: "Toggle browser panel",

@@ -1,4 +1,5 @@
 /** Captured mailbox batch cleanup and summary bookkeeping. */
+import type { ChatAbortDiagnosticReason } from "../agents/run-termination.js";
 import type { FollowupRun } from "../auto-reply/reply/queue/types.js";
 import { defaultRuntime } from "../runtime.js";
 import { isCurrentSessionControllerTurnInput } from "./session-controller.context.js";
@@ -8,6 +9,7 @@ import type {
 } from "./session-controller.contracts.js";
 import {
   abortSessionControllerInput,
+  markSessionControllerInputRetiring,
   retireSessionControllerInput,
 } from "./session-controller.mailbox-source.js";
 
@@ -37,10 +39,11 @@ export function detachSessionControllerSummarySources(
 export function clearSessionControllerMailbox(
   mailbox: SessionControllerMailbox,
   settleSource: (source: FollowupRun) => void,
+  cause: ChatAbortDiagnosticReason,
   capturedInputs?: readonly SessionControllerInput[],
   assertCurrent: () => void = () => {},
-  reason: unknown = new Error("Session mailbox cleared"),
 ): number {
+  const reason = Object.assign(new Error("Session mailbox cleared"), { abortCause: cause });
   const inputs = capturedInputs
     ? capturedInputs.filter(
         (input) =>
@@ -113,7 +116,7 @@ export function clearSessionControllerMailbox(
       if (mailbox.priority === input) {
         mailbox.priority = undefined;
       }
-      input.retirementRequested = true;
+      markSessionControllerInputRetiring(input);
       try {
         if (!input.withdrawalHolds) {
           abortSessionControllerInput(input, reason, assertCurrent);

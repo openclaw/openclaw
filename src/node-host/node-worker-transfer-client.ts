@@ -599,7 +599,7 @@ async function uploadWorkspace(params: WorkspaceTransferOperation<"upload">): Pr
         },
         async (response) => {
           params.setStage("acknowledgement");
-          await requireOk(response);
+          await requireOk(response, contentLength);
           const payload = JSON.parse(
             (await readResponseBody(response, TRANSFER_RESULT_MAX_BYTES)).toString("utf8"),
           ) as { manifestRef?: unknown };

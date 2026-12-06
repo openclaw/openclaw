@@ -8,7 +8,7 @@ type PluginManifest = {
 };
 
 // Bundling the runtime closure packs only the optional variants installed on the
-// release host, so every other platform loses its native binding (#203211).
+// release host, so every other platform loses its native binding.
 it("leaves direct optional dependencies to npm for published plugin packages", () => {
   const bundled = readdirSync("extensions").filter((id) => {
     const manifestPath = join("extensions", id, "package.json");

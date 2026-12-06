@@ -4,13 +4,24 @@ import UIKit
 
 /// The phone model picker: a system sheet with a list of Favorites, Recent and the providers. A provider
 /// pushes its models; with one provider its models sit at the root. Search covers every provider. Provider
-/// accounts, the last row, pushes the sign-in pages; the composer opens the sheet on them directly.
+/// accounts, the last row, pushes the sign-in pages; the composer can open the sheet with them already pushed.
 struct ChatModelPickerSheet: View {
     let viewModel: OpenClawChatViewModel
-    /// The sheet opens on Provider accounts instead of the models.
-    let opensAccounts: Bool
     let onPick: () -> Void
     let onClose: () -> Void
+
+    /// `opensAccounts` pushes Provider accounts over the models, so Back still reaches them.
+    init(
+        viewModel: OpenClawChatViewModel,
+        opensAccounts: Bool,
+        onPick: @escaping () -> Void,
+        onClose: @escaping () -> Void)
+    {
+        self.viewModel = viewModel
+        self.onPick = onPick
+        self.onClose = onClose
+        self._path = State(initialValue: opensAccounts ? [.accounts] : [])
+    }
 
     @State private var detent: PresentationDetent?
     /// The root's height, taken from its content once per presentation, so everything on it, Model sign-in
@@ -30,76 +41,72 @@ struct ChatModelPickerSheet: View {
     @State private var isSearching = false
     /// Recent's order when the sheet opened, so it does not reshuffle while it is open.
     @State private var recentOrder: [String]?
-    @State private var path: [ChatModelPickerRoute] = []
+    @State private var path: [ChatModelPickerRoute]
     /// The sign-in flow, shared by the accounts page and each provider's page for as long as the sheet is up.
     @State private var accounts = ChatModelAccountsOwner()
 
     var body: some View {
         let catalog = self.viewModel.modelPickerCatalog(recentOrder: self.recentOrder)
         NavigationStack(path: self.$path) {
-            Group {
-                if self.opensAccounts {
-                    ChatModelAccountsPage(owner: self.accounts, viewModel: self.viewModel)
-                } else {
-                    self.modelsRoot(catalog)
-                }
-            }
-            .toolbar {
-                OpenClawSheetCloseItem(identifier: "chat-model-picker-close", action: self.onClose)
-                if self.viewModel.composerOffersEffortChoices {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        NavigationLink(value: ChatModelPickerRoute.effort) {
-                            HStack(spacing: 3) {
-                                Text("Effort")
-                                Image(systemName: "chevron.right")
-                                    .font(.footnote.weight(.semibold))
-                                    .accessibilityHidden(true)
+            self.modelsRoot(catalog)
+                .toolbar {
+                    OpenClawSheetCloseItem(identifier: "chat-model-picker-close", action: self.onClose)
+                    if self.viewModel.composerOffersEffortChoices {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            NavigationLink(value: ChatModelPickerRoute.effort) {
+                                HStack(spacing: 3) {
+                                    Text("Effort")
+                                    Image(systemName: "chevron.right")
+                                        .font(.footnote.weight(.semibold))
+                                        .accessibilityHidden(true)
+                                }
                             }
-                        }
-                        .accessibilityIdentifier("chat-model-picker-effort")
-                    }
-                }
-            }
-            .navigationDestination(for: ChatModelPickerRoute.self) { route in
-                switch route {
-                case let .provider(providerID):
-                    ChatModelPickerProviderPage(
-                        viewModel: self.viewModel,
-                        catalog: catalog,
-                        providerID: providerID,
-                        onPick: self.onPick)
-                case .accounts:
-                    ChatModelAccountsPage(owner: self.accounts, viewModel: self.viewModel)
-                case .effort:
-                    List {
-                        if self.viewModel.showsThinkingPicker || self.viewModel.composerPhoneEffortLockReason != nil {
-                            Section {
-                                ChatEffortBar(viewModel: self.viewModel, isSheetPage: true)
-                            }
-                        }
-                        if self.viewModel.selectedModelSupportsFastMode {
-                            Section {
-                                ChatEffortSpeedPicker(viewModel: self.viewModel, showsMenuIcons: true)
-                                    .pickerStyle(.menu)
-                                    .font(OpenClawChatTypography.settingsBody)
-                                    .tint(Color(uiColor: .secondaryLabel))
-                            }
+                            .accessibilityIdentifier("chat-model-picker-effort")
                         }
                     }
-                    .listStyle(.insetGrouped)
-                    .listSectionSpacing(.compact)
-                    .contentMargins(.top, Self.listTopMargin, for: .scrollContent)
-                    .contentMargins(.bottom, 0, for: .scrollContent)
-                    .navigationTitle(Text("Effort"))
-                    .navigationBarTitleDisplayMode(.inline)
-                case let .account(accountID):
-                    ChatModelAccountPage(
-                        owner: self.accounts,
-                        viewModel: self.viewModel,
-                        accountID: accountID,
-                        onNeedsRoom: { self.detent = .large })
                 }
-            }
+                .navigationDestination(for: ChatModelPickerRoute.self) { route in
+                    switch route {
+                    case let .provider(providerID):
+                        ChatModelPickerProviderPage(
+                            viewModel: self.viewModel,
+                            catalog: catalog,
+                            providerID: providerID,
+                            onPick: self.onPick)
+                    case .accounts:
+                        ChatModelAccountsPage(owner: self.accounts, viewModel: self.viewModel)
+                    case .effort:
+                        List {
+                            if self.viewModel.showsThinkingPicker ||
+                                self.viewModel.composerPhoneEffortLockReason != nil
+                            {
+                                Section {
+                                    ChatEffortBar(viewModel: self.viewModel, isSheetPage: true)
+                                }
+                            }
+                            if self.viewModel.selectedModelSupportsFastMode {
+                                Section {
+                                    ChatEffortSpeedPicker(viewModel: self.viewModel, showsMenuIcons: true)
+                                        .pickerStyle(.menu)
+                                        .font(OpenClawChatTypography.settingsBody)
+                                        .tint(Color(uiColor: .secondaryLabel))
+                                }
+                            }
+                        }
+                        .listStyle(.insetGrouped)
+                        .listSectionSpacing(.compact)
+                        .contentMargins(.top, Self.listTopMargin, for: .scrollContent)
+                        .contentMargins(.bottom, 0, for: .scrollContent)
+                        .navigationTitle(Text("Effort"))
+                        .navigationBarTitleDisplayMode(.inline)
+                    case let .account(accountID):
+                        ChatModelAccountPage(
+                            owner: self.accounts,
+                            viewModel: self.viewModel,
+                            accountID: accountID,
+                            onNeedsRoom: { self.detent = .large })
+                    }
+                }
         }
         .tint(.primary)
         .accessibilityIdentifier("chat-model-picker")
@@ -204,7 +211,8 @@ struct ChatModelPickerSheet: View {
                 if let message = self.viewModel.modelCatalogMessage {
                     Text(message).font(OpenClawChatTypography.settingsBody).foregroundStyle(.secondary)
                         .accessibilityIdentifier("chat-model-picker-message")
-                    // As on the accounts page: the failure and the way to try again in one card.
+                }
+                if self.viewModel.modelCatalogIssue != nil {
                     ChatModelSignInButtonRow(
                         title: ChatModelAccountsCopy.tryAgain,
                         isBusy: false,
@@ -376,7 +384,10 @@ private struct ChatModelPickerModelRow: View {
             self.onPick()
         } label: {
             HStack(spacing: 12) {
-                ChatProviderMark(providerID: self.providerID)
+                // A routed model shows its maker, like the composer chip; the provider row keeps the router's.
+                ChatProviderMark(providerID: ChatProviderMarks.markProviderID(
+                    provider: self.providerID,
+                    modelID: self.model.modelID) ?? self.providerID)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(verbatim: name).font(OpenClawChatTypography.settingsBody).foregroundStyle(Color.primary)
                     if !detail.isEmpty {

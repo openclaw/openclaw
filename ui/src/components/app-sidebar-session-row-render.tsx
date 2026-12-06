@@ -17,7 +17,11 @@ import { handleContextMenuEvent } from "../lib/keyboard-shortcuts.ts";
 import { shouldHandleNavigationClick } from "../lib/navigation-click.ts";
 import { t } from "../lib/reactive/i18n.ts";
 import { writeSessionDragData } from "../lib/sessions/drag.ts";
-import { canArchiveSessionRow, resolveUiConfiguredMainKey } from "../lib/sessions/session-key.ts";
+import {
+  canArchiveSessionRow,
+  canToggleSessionPin,
+  resolveUiConfiguredMainKey,
+} from "../lib/sessions/session-key.ts";
 import { renderHoverMarquee } from "../lib/solid/hover-marquee.tsx";
 import type {
   CatalogBackingSessionDisplay,
@@ -155,9 +159,6 @@ function renderRecentSessionRow(params: RecentSessionParams) {
       host().sessionOrganizer.sectionDrag(event, "pinned", undefined, false, session().key);
     }
   };
-  const pinLabel = createMemo(() => {
-    return t(personallyPinned() ? "sessionsView.unpinSession" : "sessionsView.pinSession");
-  });
   const archiveLabel = createMemo(() => {
     const sessionValue = session();
     return t(sessionValue.archived ? "sessionsView.restoreSession" : "sessionsView.archiveSession");
@@ -173,9 +174,8 @@ function renderRecentSessionRow(params: RecentSessionParams) {
       ? (row.snapshot?.childCount ?? row.childSessionKeys.length)
       : 0;
   });
-  const canWriteGroups = createMemo(() => canWriteSidebarGroups(host()));
   // Personal pins and rail shortcuts do not mutate shared session groups.
-  const rowDraggable = createMemo(() => pinnable() || canWriteGroups());
+  const rowDraggable = createMemo(() => pinnable() || canWriteSidebarGroups(host()));
   const marqueeLabelTemplate = () =>
     renderHoverMarquee(
       <>
@@ -253,7 +253,7 @@ function renderRecentSessionRow(params: RecentSessionParams) {
           return;
         }
         if (event.dataTransfer) {
-          writeSessionDragData(event.dataTransfer, session().key);
+          writeSessionDragData(event.dataTransfer, session().key, label());
           host().sessionOrganizer.startSessionDrag(actionSession(), params.pinReorder);
         }
       }}
@@ -381,9 +381,11 @@ function renderRecentSessionRow(params: RecentSessionParams) {
               ref={(element) => (controls.pin = element)}
               data-sidebar-session-pin="true"
               type="button"
-              aria-label={pinLabel()}
-              disabled={!pinnable()}
-              onClick={() => host().toggleSessionPin(actionSession())}
+              aria-label={t(
+                personallyPinned() ? "sessionsView.unpinSession" : "sessionsView.pinSession",
+              )}
+              disabled={!canToggleSessionPin(session())}
+              onClick={() => host().sessionOrganizer.setPersonalSessionPin(actionSession().key)}
             >
               <Icon name="pin" />
             </button>
@@ -532,14 +534,13 @@ export function renderSessionTree(params: {
               class="sidebar-session-tree__show-more"
               type="button"
               data-show-more-children={session().key}
-              aria-label={t("sessionsView.showMoreChildren", {
+              aria-label={t("chat.selectors.loadMoreSessions")}
+              aria-description={t("sessionsView.showMoreChildren", {
                 count: String(hiddenChildCount()),
               })}
               onClick={() => host().showMoreChildren(session().key)}
             >
-              {t("sessionsView.showMoreChildren", {
-                count: String(hiddenChildCount()),
-              })}
+              {t("chat.selectors.loadMoreSessions")}
             </button>
           ) : undefined}
           <For each={session().childLoadParentKeys ?? [session().key]}>

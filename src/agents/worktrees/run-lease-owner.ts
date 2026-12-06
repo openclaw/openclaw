@@ -3,6 +3,7 @@ import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import { isLockOwnerDefinitelyStale } from "../../infra/stale-lock-file.js";
 import type { DB } from "../../state/openclaw-state-db.generated.js";
+import type { WorkerOperationHandlers } from "../../state/worker-operation-registry.js";
 import { WorktreeRemovalContentionError } from "./errors.js";
 import { worktreeRegistryPublication } from "./registry-publication.js";
 
@@ -121,6 +122,13 @@ export function readWorktreeRunLeaseStateInDatabase(db: EngineConnection) {
   }
   return { liveScopes: [...liveScopes], staleScopes: [...staleScopes] };
 }
+
+export const worktreeRunLeaseReadOperations = {
+  "worktrees.liveRunLeaseScopes": (_input: undefined, db) => ({
+    type: "worktrees.liveRunLeaseScopes" as const,
+    value: readWorktreeRunLeaseStateInDatabase(db).liveScopes,
+  }),
+} satisfies WorkerOperationHandlers<EngineConnection>;
 
 export function reapWorktreeRunLeasesInDatabase(db: EngineConnection, scopes: string[]): void {
   const k = getNodeSqliteKysely<WorktreeLeaseDatabase>(db);

@@ -154,7 +154,7 @@ class GatewayTlsTest {
   }
 
   @Test
-  fun buildGatewayTlsConfig_exposesNormalizedExpectedRouteFingerprint() {
+  fun buildGatewayTlsConfig_exposesNormalizedConfiguredRouteTrust() {
     val expected = "ab".repeat(32)
     val config: GatewayTlsConfig =
       buildGatewayTlsConfig(
@@ -165,7 +165,7 @@ class GatewayTlsTest {
         defaultTrust = RecordingExtendedTrustManager(),
       )
 
-    assertEquals(expected, config.effectiveFingerprintSha256)
+    assertEquals(GatewayTlsParams(expected), config.params)
   }
 
   @Test
@@ -208,10 +208,11 @@ class GatewayTlsTest {
         defaultTrust = defaultTrust,
       )
 
+    val forwardedConfig = buildGatewayTlsConfig(config.params, defaultTrust)
     val failure =
       runCatching {
         Socket().use { socket ->
-          (config.trustManager as X509ExtendedTrustManager).checkServerTrusted(
+          (forwardedConfig.trustManager as X509ExtendedTrustManager).checkServerTrusted(
             emptyArray(),
             "RSA",
             socket,
