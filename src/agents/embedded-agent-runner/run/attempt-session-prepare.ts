@@ -62,6 +62,7 @@ import {
   preparePersistedCurrentUserTurn,
   reconcilePrePersistedCurrentUserTurn,
 } from "./pre-persisted-user-turn.js";
+import { queueSharedReplyInstructions } from "./runtime-context-prompt.js";
 import { resolveSessionBoundaryPromptCacheKey } from "./session-boundary-prompt-cache-key.js";
 import { resolveEmbeddedSessionContextLimits } from "./session-context-limits.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
@@ -390,8 +391,13 @@ export async function prepareEmbeddedAttemptSessionBoundary(
 
   const baseConvertToLlm = activeSession.agent.convertToLlm.bind(activeSession.agent);
   const replayCompletedMoves = !preserveExactPrompt && input.replayCompletedMoves;
+  const visibleMessages = (messages: AgentMessage[]) =>
+    foreignInputs?.omitInput(messages) ?? messages;
+  if (!preserveExactPrompt) {
+    queueSharedReplyInstructions(activeSession, input.getUserTranscriptContexts, visibleMessages);
+  }
   activeSession.agent.convertToLlm = async (messages) => {
-    const source = foreignInputs?.omitInput(messages) ?? messages;
+    const source = visibleMessages(messages);
     if (
       currentUserTimestampOverride &&
       currentUserTimestampOverride.runtimeTimestamp === undefined
