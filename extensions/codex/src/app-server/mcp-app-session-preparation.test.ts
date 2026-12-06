@@ -69,6 +69,7 @@ vi.mock("./session-binding.js", async (importOriginal) => ({
     release: vi.fn(),
   }),
 }));
+// mock-isolation: Subscription retention is observed without a live app-server runtime.
 vi.mock("./thread-ownership.js", () => ({
   retainCodexAppServerBindingSubscription: mocks.retain,
   rollbackCodexAppServerBindingSubscription: mocks.rollback,
