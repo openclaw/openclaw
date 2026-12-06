@@ -40,7 +40,7 @@ function dedicatedAuthorization(init: RequestInit): RequestInit {
   return { ...init, headers };
 }
 
-function acceptedDedicatedAuthorization(response: Response): boolean {
+export function acceptedGatewayHttpAuthorization(response: Response): boolean {
   return (
     response.headers.get(GATEWAY_HTTP_AUTHORIZATION_ACCEPTED_HEADER) ===
     GATEWAY_HTTP_AUTHORIZATION_ACCEPTED_VALUE
@@ -98,7 +98,7 @@ async function fetchWithGatewayHttpAuthorization(
         signal: probeSignal(),
         headers: { [GATEWAY_HTTP_AUTHORIZATION_HEADER]: `Bearer ${token}` },
       });
-      if (response.ok && acceptedDedicatedAuthorization(response)) {
+      if (response.ok && acceptedGatewayHttpAuthorization(response)) {
         dedicated = true;
         break;
       }
@@ -134,7 +134,7 @@ async function fetchWithGatewayHttpAuthorization(
     dedicated &&
     !credentialRejected &&
     response.status === 401 &&
-    !acceptedDedicatedAuthorization(response)
+    !acceptedGatewayHttpAuthorization(response)
   ) {
     void response.body?.cancel().catch(() => undefined);
     throw new Error(t("connection.browserSignIn.gatewayAuthorizationRejected"));

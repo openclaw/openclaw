@@ -194,7 +194,7 @@ describe("browser sign-in recovery", () => {
   it.each([true, false])(
     "does not replay a rejected write after transport negotiation (accepted=%s)",
     async (accepted) => {
-      getAuth = () => ({ settings: { token: "secret" } });
+      getAuth = () => ({ settings: { token: "secret" }, password: "backup" });
       let writes = 0;
       vi.stubGlobal("fetch", async (_url: string | URL, init: RequestInit) => {
         if (init.method === "HEAD") {
@@ -208,11 +208,12 @@ describe("browser sign-in recovery", () => {
           headers: accepted ? { "X-OpenClaw-Gateway-Authorization-Accepted": "v1" } : {},
         });
       });
-      const request = fetchControlUiResource("/api/channels/example/default/settings", {
-        method: "PUT",
-        body: "bytes",
-        headers: { Authorization: "Bearer secret" },
-      });
+      const request = fetchWithControlUiAuth(
+        "/api/channels/example/default/settings",
+        { method: "PUT", body: "bytes", signal: new AbortController().signal },
+        ["secret", "backup"],
+        () => true,
+      );
       if (accepted) {
         expect((await request).status).toBe(401);
       } else {

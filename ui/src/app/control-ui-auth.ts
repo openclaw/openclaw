@@ -1,7 +1,7 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeUniqueTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
 import { formatUiExternalText } from "../lib/format-error.ts";
-import { fetchControlUiResource } from "./browser-http.ts";
+import { acceptedGatewayHttpAuthorization, fetchControlUiResource } from "./browser-http.ts";
 
 /** Decode a Gateway JSON response once, preserving validation details and HTTP status. */
 export async function readControlUiJsonResponse(response: Response, signal: AbortSignal) {
@@ -79,9 +79,10 @@ export async function fetchWithControlUiAuth(
       ...(token ? { headers: { ...init.headers, Authorization: `Bearer ${token}` } } : {}),
     });
     init.signal.throwIfAborted();
-    // A mutation's 403 is a scope/origin rejection, not a rejected credential.
+    // A mutation's 403 or accepted credential is not a rejected credential.
     if (
       index === candidates.length - 1 ||
+      (!readOnly && acceptedGatewayHttpAuthorization(response)) ||
       (response.status !== 401 && !(readOnly && response.status === 403))
     ) {
       return response;
