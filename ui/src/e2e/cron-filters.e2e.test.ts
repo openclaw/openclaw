@@ -498,8 +498,46 @@ suite.define(() => {
       await page.locator(".cron-overview-empty").getByText("No automations yet").waitFor();
       await page.locator(".shell--nav-page-hidden").waitFor({ state: "attached" });
       expect(await page.locator(".sidebar-automations").isVisible()).toBe(false);
+      expect(await button(page, "Filters").isVisible()).toBe(false);
       await page.getByRole("link", { name: "All runs", exact: true }).click();
       await page.locator('.cron-page[data-panel-mode="activity"]').waitFor();
+    });
+  });
+
+  it("lets users find an automation when the selected agent has none", async () => {
+    const job = {
+      ...cronJob("backup-job", "Backup inventory", { kind: "every", everyMs: 60_000 }),
+      agentId: "backup",
+    };
+    await suite.withPage(contextOptions, async ({ page }) => {
+      const gateway = await installCronGateway(page, {
+        "agents.list": {
+          agents: [
+            { id: "main", name: "Main" },
+            { id: "backup", name: "Backup" },
+          ],
+          defaultId: "main",
+          selectionRequired: false,
+          mainKey: "main",
+          scope: "per-sender",
+        },
+        "cron.list": cronListResponseFixture([
+          { match: { agentId: "main" }, response: cronListResponse([]) },
+          { response: cronListResponse([job]) },
+        ]),
+        "cron.get": job,
+        "cron.status": { enabled: true, jobs: 1, nextWakeAtMs: null },
+      });
+
+      await page.goto(`${suite.server.baseUrl}cron`);
+      await page.locator(".cron-overview-empty").waitFor();
+      await gateway.waitForRequest("cron.list", { match: { compact: true, limit: 200 } });
+      const row = page.locator(`.sidebar-automations a[href*="?job=${job.id}"]`);
+      expect(await row.isVisible()).toBe(false);
+      await button(page, "Filters").click();
+      await page.locator("#sidebar-automations-agent").click();
+      await page.getByRole("option", { name: "All agents", exact: true }).click();
+      await openAutomation(page, job.id);
     });
   });
 });
