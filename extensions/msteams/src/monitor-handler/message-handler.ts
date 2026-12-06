@@ -1,5 +1,7 @@
 import { resolveAllowlistMatchSimple } from "openclaw/plugin-sdk/allow-from";
 import {
+  joinChannelCommandSources,
+  projectChannelCommandText,
   createChannelInboundEnvelopeBuilderAsync,
   formatMediaPlaceholderText,
   resolveInboundMentionDecision,
@@ -9,6 +11,7 @@ import {
 import { fanInChannelIngressLifecycles } from "openclaw/plugin-sdk/channel-ingress-runtime";
 import { resolveBotThreadMentionPolicy } from "openclaw/plugin-sdk/channel-mention-gating";
 import { bindIngressLifecycleToReplyOptions } from "openclaw/plugin-sdk/channel-outbound";
+import { normalizeCommandBody } from "openclaw/plugin-sdk/command-surface";
 import { resolveChannelContextVisibilityMode } from "openclaw/plugin-sdk/context-visibility-runtime";
 import { resolvePromptHistoryLimit } from "openclaw/plugin-sdk/number-runtime";
 import { createChannelHistoryWindow, type HistoryEntry } from "openclaw/plugin-sdk/reply-history";
@@ -88,6 +91,7 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
       context,
       activity,
       text,
+      commandSource,
       advertisedMedia,
       rawBody,
       quoteInfo,
@@ -148,7 +152,7 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
       cfg: currentCfg,
       accountId,
       activity,
-      text,
+      text: projectChannelCommandText(commandSource),
       conversationId,
       conversationRef,
       isChannel,
@@ -395,7 +399,9 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
             limit: historyLimit,
           })
         : undefined;
-    const commandBody = text.trim();
+    const commandBody = normalizeCommandBody(projectChannelCommandText(commandSource), {
+      preserveArguments: true,
+    });
     const quoteSenderAllowed =
       quoteInfo && quoteInfo.sender
         ? resolveInboundSupplementalSenderAllowed({
@@ -508,6 +514,7 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
         rawBody,
         commandBody,
       },
+      channelContext: { chat: { commandSource, commandInvocationText: text } },
       sessionTranscript: { historyLimit: isRoomish ? historyLimit : 0 },
       access: {
         mentions: {
@@ -637,7 +644,10 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
       if (entry.attachments.length > 0) {
         return false;
       }
-      return !core.channel.commands.isControlCommandMessage(entry.text, cfg);
+      return !core.channel.commands.isControlCommandMessage(
+        projectChannelCommandText(entry.commandSource),
+        cfg,
+      );
     },
     onFlush: (entries, createFlush) => {
       const last = entries.at(-1);
@@ -654,10 +664,11 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
             if (entries.length === 1) {
               await handleTeamsMessageNow({ ...last, turnAdoptionLifecycle: admissionLifecycle });
             } else {
-              const combinedText = entries
-                .map((entry) => entry.text)
-                .filter(Boolean)
-                .join("\n");
+              const combinedCommandSource = joinChannelCommandSources(
+                entries.map((entry) => entry.commandSource).filter((source) => source.text),
+                "\n",
+              );
+              const combinedText = combinedCommandSource.text;
               if (combinedText.trim()) {
                 const combinedRawText = entries
                   .map((entry) => entry.rawText)
@@ -669,6 +680,7 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
                   context: last.context,
                   rawText: combinedRawText,
                   text: combinedText,
+                  commandSource: combinedCommandSource,
                   attachments: [],
                   wasMentioned,
                   implicitMentionKinds,

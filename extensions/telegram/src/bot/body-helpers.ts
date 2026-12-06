@@ -1,5 +1,10 @@
 import type { Chat, Message, RichBlock, RichBlockCaption, RichText } from "grammy/types";
 import {
+  createChannelCommandSource,
+  joinChannelCommandSources,
+  replaceChannelCommandSource,
+  trimChannelCommandSource,
+  type ChannelCommandSource,
   type ChannelInboundMediaInput,
   formatLocationText,
   type NormalizedLocation,
@@ -80,49 +85,57 @@ type TelegramTextMessage = Pick<
   "text" | "caption" | "entities" | "caption_entities" | "poll" | "contact"
 > & { rich_message?: Message.RichMessageMessage["rich_message"] };
 
-function compactRichText(value: string): string {
-  return value
-    .split("\n")
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .join("\n");
+function compactRichText(value: ChannelCommandSource): ChannelCommandSource {
+  const trimmedLines = replaceChannelCommandSource(value, /^[^\S\n]+|[^\S\n]+$/gm, () => "");
+  return trimChannelCommandSource(replaceChannelCommandSource(trimmedLines, /\n+/g, () => "\n"));
 }
 
-function joinRichText(parts: string[]): string {
-  return parts.map(compactRichText).filter(Boolean).join("\n");
+function joinRichText(parts: Array<ChannelCommandSource | string>): ChannelCommandSource {
+  return joinChannelCommandSources(
+    parts
+      .map((part) =>
+        compactRichText(typeof part === "string" ? createChannelCommandSource(part) : part),
+      )
+      .filter((part) => part.text),
+    "\n",
+  );
 }
 
-function renderRichInlineText(value: RichText | undefined): string {
+function renderRichInlineText(value: RichText | undefined): ChannelCommandSource {
   if (value === undefined) {
-    return "";
+    return createChannelCommandSource("");
   }
   if (typeof value === "string") {
-    return value;
+    return createChannelCommandSource(value);
   }
   if (Array.isArray(value)) {
-    return value.map(renderRichInlineText).filter(Boolean).join("");
+    return joinChannelCommandSources(value.map(renderRichInlineText));
   }
   switch (value.type) {
     case "anchor":
-      return "";
+      return createChannelCommandSource("");
     case "button":
       return renderRichInlineText(value.button.text);
+    case "text_mention": {
+      const source = renderRichInlineText(value.text);
+      return createChannelCommandSource(source.text, [{ start: 0, end: source.text.length }]);
+    }
     case "custom_emoji":
-      return value.alternative_text;
+      return createChannelCommandSource(value.alternative_text);
     case "mathematical_expression":
-      return value.expression;
+      return createChannelCommandSource(value.expression);
     default:
       return renderRichInlineText(value.text);
   }
 }
 
-function renderRichCaption(caption: RichBlockCaption | undefined): string {
+function renderRichCaption(caption: RichBlockCaption | undefined): ChannelCommandSource {
   return caption
     ? joinRichText([renderRichInlineText(caption.text), renderRichInlineText(caption.credit)])
-    : "";
+    : createChannelCommandSource("");
 }
 
-function renderRichBlock(block: RichBlock): string {
+function renderRichBlock(block: RichBlock): ChannelCommandSource {
   switch (block.type) {
     case "paragraph":
     case "heading":
@@ -134,7 +147,7 @@ function renderRichBlock(block: RichBlock): string {
     case "pullquote":
       return renderRichCaption(block);
     case "mathematical_expression":
-      return block.expression;
+      return createChannelCommandSource(block.expression);
     case "blockquote":
       return joinRichText([renderRichInlineText(block.credit), renderRichBlocks(block.blocks)]);
     case "collage":
@@ -163,13 +176,13 @@ function renderRichBlock(block: RichBlock): string {
       return joinRichText(block.buttons.map((button) => renderRichInlineText(button.text)));
     case "anchor":
     case "divider":
-      return "";
+      return createChannelCommandSource("");
   }
   block satisfies never;
-  return "";
+  return createChannelCommandSource("");
 }
 
-function renderRichBlocks(blocks: readonly RichBlock[]): string {
+function renderRichBlocks(blocks: readonly RichBlock[]): ChannelCommandSource {
   return joinRichText(blocks.map(renderRichBlock));
 }
 
@@ -223,6 +236,7 @@ function formatTelegramPollText(poll: NonNullable<Message["poll"]>): string {
 export function getTelegramTextParts(msg: TelegramTextMessage): {
   text: string;
   entities: TelegramTextEntity[];
+  commandSource?: ChannelCommandSource;
 } {
   const text = resolveTelegramTextContent(msg.text, msg.caption);
   if (text) {
@@ -245,7 +259,10 @@ export function getTelegramTextParts(msg: TelegramTextMessage): {
   // A rich message has no text/caption; its rendered blocks are its text for the
   // prompt, debounce, history and reply context alike. A rich message without
   // text blocks stays empty, and callers fall back to the rich placeholder.
-  return { text: msg.rich_message ? renderRichBlocks(msg.rich_message.blocks) : "", entities: [] };
+  const commandSource = msg.rich_message
+    ? renderRichBlocks(msg.rich_message.blocks)
+    : createChannelCommandSource("");
+  return { text: commandSource.text, entities: [], commandSource };
 }
 
 export function joinTelegramTextParts(
