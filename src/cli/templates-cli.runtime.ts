@@ -137,6 +137,7 @@ export async function runTemplatesInspectCommand(
       schemaVersion: TEMPLATE_INSPECT_RESULT_SCHEMA_VERSION,
       stability: TEMPLATE_OUTPUT_STABILITY,
       valid: false,
+      ok: false,
       diagnostics: result.diagnostics,
     });
     return;
@@ -149,6 +150,7 @@ export async function runTemplatesInspectCommand(
     schemaVersion: TEMPLATE_INSPECT_RESULT_SCHEMA_VERSION,
     stability: TEMPLATE_OUTPUT_STABILITY,
     valid,
+    ok: valid,
     source: result.source,
     manifest: result.manifest,
     inventory,
@@ -272,6 +274,7 @@ async function runTemplatesAddFromSource(
       schemaVersion: TEMPLATE_ADD_PLAN_SCHEMA_VERSION,
       stability: TEMPLATE_OUTPUT_STABILITY,
       valid: false,
+      ok: false,
       diagnostics: result.diagnostics,
     });
     return;
@@ -313,6 +316,7 @@ async function runTemplatesAddFromSource(
   });
 
   const preview = {
+    ok: plan.blockers.length === 0,
     ...plan,
     ...(trust
       ? {

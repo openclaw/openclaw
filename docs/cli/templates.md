@@ -712,8 +712,11 @@ Gateway is running.
 | `templates add <source>`             | Create a new agent and install its requirements.  |
 | `templates release <agent-id>`       | Make an earlier Template-managed agent ordinary.  |
 
-Use `--json` for experimental machine-readable output. Validation errors,
-blocked requirements, and failed additions exit `1`.
+Use `--json` for experimental machine-readable output. `templates inspect` reports
+`valid` and adds a matching `ok` alongside `schemaVersion` and `stability`;
+`templates add` reports `ok` on its local plan/preview result and keeps `valid` on
+a source-read failure. `templates dev` and `templates build` keep their current
+result shapes. Validation errors, blocked requirements, and failed additions exit `1`.
 Gateway-owned Add reports the native `agentId`, `status`, and `readiness` result.
 A partial result exits `1`. A lost Gateway reply reports an unknown outcome;
 inspect the agent and its automations before retrying, since no local fallback
