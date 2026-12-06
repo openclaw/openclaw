@@ -576,7 +576,9 @@ export async function executeMutableUpdate(
           assertExecutionCurrent();
         }
       } catch (cause) {
-        if (!stoppedNode || hasCommandProcessCleanupError(cause)) throw cause;
+        if (!stoppedNode || hasCommandProcessCleanupError(cause)) {
+          throw cause;
+        }
         // The native stop took effect, but no package or database change has started.
         throw new UpdatePreMutationError("managed-service-stop-failed", String(cause), { cause });
       }

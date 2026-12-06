@@ -54,11 +54,17 @@ async function ownsNode(
     command.sourcePath !== stop.sourcePath ||
     command.foreignServiceAccount ||
     command.environment?.OPENCLAW_WRAPPER
-  )
+  ) {
     return false;
+  }
   const index = resolveServiceEntrypointIndex(command.programArguments);
-  if (index === undefined) return false;
+  if (index === undefined) {
+    return false;
+  }
   const entry = command.programArguments[index];
+  if (!entry) {
+    return false;
+  }
   const [noun, action] = getRootOptionAwareCommandPath(
     ["node", ...command.programArguments.slice(index)],
     2,
@@ -67,7 +73,6 @@ async function ownsNode(
   return (
     noun === "node" &&
     action === "run" &&
-    !!entry &&
     isPathStrictlyInside(stop.packageRoot, entry) &&
     (await gatewayServiceCommandMatchesRoot(stop.packageRoot, command)) === true
   );
@@ -191,7 +196,9 @@ export async function restoreUpdateNode(
     }
   };
   const fence = run?.executorFence;
-  if (!fence) throw new Error("Restoring the node requires the original package update executor.");
+  if (!fence) {
+    throw new Error("Restoring the node requires the original package update executor.");
+  }
   assertCurrent();
   await withUpdateCommandExecutorChild(fence, root, async (_grant, bind) => {
     const gate = prepareUpdateCommandNativeGate(randomUUID(), [
@@ -218,19 +225,22 @@ export async function restoreUpdateNode(
         requireProcessTreeExtinction: true,
       },
     );
-    if (result.cleanup === "uncertain" || result.cleanup === "forced")
+    if (result.cleanup === "uncertain" || result.cleanup === "forced") {
       throw new CommandProcessCleanupError();
+    }
     if (
       result.code !== 0 ||
       result.termination !== "exit" ||
       result.outputErrorStream ||
       result.outputLimitExceeded
-    )
+    ) {
       throw new Error(
         "The installed CLI could not start the node service. Check openclaw node status.",
       );
+    }
   });
   assertCurrent();
-  if ((await service.readRuntime(env, { timeoutMs })).status !== "running")
+  if ((await service.readRuntime(env, { timeoutMs })).status !== "running") {
     throw new Error("The service manager did not confirm that the node restarted.");
+  }
 }
