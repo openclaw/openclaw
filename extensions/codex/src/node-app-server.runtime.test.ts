@@ -23,6 +23,49 @@ afterEach(() => {
 });
 
 describe("Codex worker model process", () => {
+  it.skipIf(process.platform === "win32")(
+    "repairs only the enrolled helper during preparation",
+    async () => {
+      await withTempWorkspace(
+        { rootDir: resolvePreferredOpenClawTmpDir(), prefix: "codex-worker-remount-" },
+        async ({ dir }) => {
+          const state = await fs.realpath(dir);
+          const directory = path.join(state, "codex-runtime");
+          const helper = path.join(directory, "worker-auth.mjs");
+          const bystander = path.join(directory, "unrelated.mjs");
+          const config = [
+            'model_provider = "worker"',
+            "[model_providers.worker]",
+            'wire_api = "responses"',
+            'auth = { command = "node", args = [' + JSON.stringify(helper) + "] }",
+          ].join("\n");
+          const script = "// inert fixture";
+          const version = deriveCodexWorkerConfigurationVersion(config, helper, script);
+          await fs.mkdir(directory, { mode: 0o700 });
+          await fs.writeFile(path.join(directory, "config.toml"), config, { mode: 0o600 });
+          await fs.writeFile(path.join(directory, "version"), version, { mode: 0o400 });
+          await fs.writeFile(helper, script);
+          await fs.writeFile(bystander, "unrelated");
+          await fs.chmod(helper, 0o460);
+          await fs.chmod(bystander, 0o660);
+          vi.stubEnv("OPENCLAW_STATE_DIR", state);
+          const command = createCodexNodeAppServerCommand();
+          const context = { config: {}, env: process.env };
+          await expect(command.prepare?.(context)).resolves.toBeUndefined();
+          expect((await fs.stat(helper)).mode & 0o777).toBe(0o400);
+          expect((await fs.stat(bystander)).mode & 0o777).toBe(0o660);
+          expect(await fs.readFile(helper, "utf8")).toBe(script);
+
+          await fs.chmod(helper, 0o600);
+          await fs.writeFile(helper, "// different inert fixture");
+          await fs.chmod(helper, 0o460);
+          await expect(command.prepare?.(context)).rejects.toThrow("configuration version");
+          expect((await fs.stat(helper)).mode & 0o777).toBe(0o460);
+        },
+      );
+    },
+  );
+
   it("gates native resource readiness, resumes exact state, and retains failed-cleanup custody", async ({
     signal,
     onTestFinished,
