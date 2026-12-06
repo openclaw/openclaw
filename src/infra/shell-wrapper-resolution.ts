@@ -526,6 +526,7 @@ export function isBlockedShellWrapperCommand(argv: string[], rawCommand?: string
     if (
       (baseExecutable === "fish" &&
         (hasFishInitCommandOption(candidate.argv) ||
+          hasFishAttachedCommandOption(candidate.argv) ||
           hasFishMultipleCommandOptions(candidate.argv))) ||
       (baseExecutable === "nu" && hasNushellStartupOptionBeforeInlineCommand(candidate.argv))
     ) {

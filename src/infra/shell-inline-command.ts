@@ -440,15 +440,8 @@ function scanFishOptions(argv: readonly string[]): {
   let commandCount = 0;
 
   for (let i = 1; i < argv.length; ) {
-    const token = argv[i]?.trim();
-    if (!token) {
-      i += 1;
-      continue;
-    }
-    if (token === "--") {
-      break;
-    }
-    if (!token.startsWith("-") || token === "-") {
+    const token = argv[i];
+    if (!token || token === "--" || !token.startsWith("-") || token === "-") {
       break;
     }
     if (token.startsWith("--")) {
