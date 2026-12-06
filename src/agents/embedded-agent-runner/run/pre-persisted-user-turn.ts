@@ -36,13 +36,11 @@ import {
   isOpenClawDeliveryMirrorAssistantMessage,
   PLUGIN_NOTICE_KIND,
 } from "../../../shared/transcript-only-openclaw-assistant.js";
-import { sanitizeCompactionReplayMessages } from "../../compaction-replay.js";
 import {
   AGENT_RUN_RESTART_ABORT_ERROR,
   AGENT_RUN_RESTART_ABORT_ERROR_CODE,
 } from "../../run-termination.js";
 import type { AgentSession } from "../../sessions/index.js";
-import { getLatestCompactionEntry } from "../../sessions/session-manager-codec.js";
 import { sessionManagerReloadTranscriptCohort } from "../../sessions/session-manager-core.js";
 import {
   sessionManagerPrepareCurrentTurnReplay,
@@ -559,74 +557,6 @@ export function reconcilePrePersistedCurrentUserTurn(params: {
     durableTurnMatches ||
     params.currentUserTurnMessage?.excludeFromContext === true
   );
-}
-
-const compactedTurnReplayKeyPrefix = (turnKey: string) => `${turnKey}:replay:`;
-
-/**
- * Compaction can summarize the keyed turn away. When no progress of the turn survives, the
- * retry resends it after the summary, so that copy is written there too: the next turn's
- * history keeps the question and the request this retry sends. The turn key stays on the
- * summarized original row (it is unique per session); the copy is keyed per compaction, so
- * repeated retries write it once. Submission replays the copy in place through
- * {@link resolveCurrentUserTurnContextKey}.
- *
- * A turn split mid-way keeps its latest tool calls, results or steering after the summary,
- * which quotes the request. A copy after them would read as a new request and restart the
- * task, so that turn continues from its transcript instead.
- */
-export async function persistCompactedCurrentUserTurnReplay(params: {
-  activeSession: { agent: { state: { messages: AgentMessage[] } } };
-  sessionManager: Pick<SessionManager, "appendMessageAsync" | "buildSessionContext" | "getBranch">;
-  currentUserTurnMessage: PersistedUserTurnMessage | undefined;
-}): Promise<void> {
-  const { activeSession, sessionManager, currentUserTurnMessage } = params;
-  const turnKey = currentUserTurnMessage?.idempotencyKey;
-  const compaction = turnKey ? getLatestCompactionEntry(sessionManager.getBranch()) : null;
-  if (!turnKey || !compaction) {
-    return;
-  }
-  // The turn row, its earlier copy, or anything newer than the summary means nothing to write.
-  const context = sessionManager.buildSessionContext().messages;
-  if (
-    context.some(
-      (message) =>
-        message.role === "user" || message.role === "assistant" || message.role === "toolResult",
-    )
-  ) {
-    return;
-  }
-  const replayKey = `${compactedTurnReplayKeyPrefix(turnKey)}${compaction.id}`;
-  const replayed: PersistedUserTurnMessage = {
-    ...currentUserTurnMessage,
-    idempotencyKey: replayKey,
-    display: false,
-  };
-  await sessionManager.appendMessageAsync(replayed);
-  activeSession.agent.state.messages = sanitizeCompactionReplayMessages(
-    sessionManager.buildSessionContext().messages,
-  );
-}
-
-/** The key under which the current turn sits in live context: its own row or its replay copy. */
-export function resolveCurrentUserTurnContextKey(
-  messages: readonly AgentMessage[],
-  turnKey: string | undefined,
-): string | undefined {
-  if (!turnKey) {
-    return undefined;
-  }
-  const prefix = compactedTurnReplayKeyPrefix(turnKey);
-  const match = messages.findLast(
-    (message) =>
-      message.role === "user" &&
-      "idempotencyKey" in message &&
-      typeof message.idempotencyKey === "string" &&
-      (message.idempotencyKey === turnKey || message.idempotencyKey.startsWith(prefix)),
-  );
-  return match && "idempotencyKey" in match && typeof match.idempotencyKey === "string"
-    ? match.idempotencyKey
-    : turnKey;
 }
 
 type ForeignPendingUserTurns = {
