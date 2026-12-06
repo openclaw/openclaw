@@ -159,7 +159,13 @@ export class NodeWorkerPreparedWorkspaceRuntime {
           }
           // Content-addressed node manifests are immutable. A new registration
           // gets a fresh memo; refresh, retirement and process exit end this fact.
-          admission = { ...workspace, baseCommit: source.baseCommit };
+          admission = {
+            workspaceDir: workspace.workspaceDir,
+            homeDir: workspace.homeDir,
+            sourceManifestRef: workspace.sourceManifestRef,
+            preparedManifestRef: workspace.preparedManifestRef,
+            baseCommit: source.baseCommit,
+          };
           this.manifestAdmissions.set(hashMemo, admission);
         }
         if (
