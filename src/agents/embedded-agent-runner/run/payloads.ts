@@ -117,6 +117,7 @@ export function buildEmbeddedRunPayloads(params: {
   preparedTerminalReply?: PreparedAgentRunTerminalReply;
   answerSegments?: EmbeddedAgentSubscribeState["answerSegments"];
   keptAnswer?: EmbeddedAgentSubscribeState["keptAnswer"];
+  assistantStreamId?: string;
   assistantMessageIndex?: number;
   assistantTranscriptOwned?: boolean;
   assistantTranscriptIdempotencyKey?: string;
@@ -447,8 +448,13 @@ export function buildEmbeddedRunPayloads(params: {
           mediaUrls?.length || mediaFailures?.length
             ? readAgentAssistantSource(assistantForPayload)
             : undefined;
+        const assistantMessageKey =
+          params.assistantStreamId && assistantMessageIndex !== undefined
+            ? `${params.assistantStreamId}:${assistantMessageIndex}`
+            : undefined;
         setReplyPayloadMetadata(replyPayload, {
           ...(assistantMessageIndex !== undefined ? { assistantMessageIndex } : {}),
+          ...(assistantMessageKey ? { assistantMessageKey } : {}),
           ...(assistantTranscriptSource ? { assistantTranscriptSource } : {}),
         });
         replyItems.push(
@@ -529,6 +535,11 @@ export function buildEmbeddedRunPayloads(params: {
     .map((item) => {
       const assistantMessageIndex =
         getReplyPayloadMetadata(item)?.assistantMessageIndex ?? params.assistantMessageIndex;
+      const assistantMessageKey =
+        getReplyPayloadMetadata(item)?.assistantMessageKey ??
+        (params.assistantStreamId && assistantMessageIndex !== undefined
+          ? `${params.assistantStreamId}:${assistantMessageIndex}`
+          : undefined);
       const payload: ReplyPayload = copyReplyPayloadMetadata(item, {
         ...item,
         text: trimTextPreservingCode(item.text ?? "") || undefined,
@@ -547,6 +558,7 @@ export function buildEmbeddedRunPayloads(params: {
       ) {
         setReplyPayloadMetadata(payload, {
           ...(assistantMessageIndex !== undefined ? { assistantMessageIndex } : {}),
+          ...(assistantMessageKey ? { assistantMessageKey } : {}),
           ...(item.mediaUrls?.length ? { assistantTranscriptMediaUrls: [...item.mediaUrls] } : {}),
           ...(params.assistantTranscriptOwned === true ? { assistantTranscriptOwned: true } : {}),
           ...(params.assistantTranscriptIdempotencyKey

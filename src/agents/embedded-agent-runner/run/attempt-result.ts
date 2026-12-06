@@ -341,6 +341,7 @@ export function completeEmbeddedAttemptResult(
     answerSegments: subscription.answerSegments,
     latestMcpAppChannelView: subscription.getLatestMcpAppChannelView(),
     latestMcpConnectAction: subscription.getLatestMcpConnectAction(),
+    ...(subscription.getStreamId ? { assistantStreamId: subscription.getStreamId() } : {}),
     lastAssistantTextMessageIndex: subscription.getLastAssistantTextMessageIndex(),
     cloudCodeAssistFormatError: Boolean(
       state.lastAssistant?.errorMessage &&

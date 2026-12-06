@@ -266,8 +266,7 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
   let modelWaitLine = "";
   let snapshotBaseText = "";
   let pendingSnapshotBoundary = false;
-  let assistantMessageGeneration = 0;
-  let lastVisibleSnapshotMessageGeneration: number | undefined;
+  let lastVisibleSnapshotMessageKey: string | undefined;
   // Partial previews are replaceable; only committed final text may precede an error notice.
   let hasStreamingFinalText = false;
   const deliveredFinalTexts = new Set<string>();
@@ -329,7 +328,11 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
     });
   };
 
-  const queueStreamingUpdate = (nextText: string, mode: "snapshot" | "delta") => {
+  const queueStreamingUpdate = (
+    nextText: string,
+    mode: "snapshot" | "delta",
+    assistantMessageKey?: string,
+  ) => {
     if (!nextText) {
       return;
     }
@@ -356,7 +359,7 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
         pendingSnapshotBoundary = false;
       }
       previewText = nextText;
-      lastVisibleSnapshotMessageGeneration = assistantMessageGeneration;
+      lastVisibleSnapshotMessageKey = assistantMessageKey;
       streamText = `${snapshotBaseText}${nextText}`;
     }
     lastPartial = nextText;
@@ -434,8 +437,7 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
     modelWaitLine = "";
     snapshotBaseText = "";
     pendingSnapshotBoundary = false;
-    assistantMessageGeneration = 0;
-    lastVisibleSnapshotMessageGeneration = undefined;
+    lastVisibleSnapshotMessageKey = undefined;
     hasStreamingFinalText = false;
   };
 
@@ -1112,18 +1114,16 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
       ) {
         if (pendingSnapshotBoundary) {
           const isRetainedPreviousAnswer =
-            info.assistantMessageIndex !== undefined &&
-            lastVisibleSnapshotMessageGeneration !== undefined &&
-            info.assistantMessageIndex < assistantMessageGeneration &&
-            info.assistantMessageIndex === lastVisibleSnapshotMessageGeneration;
+            info.assistantMessageKey !== undefined &&
+            lastVisibleSnapshotMessageKey !== undefined &&
+            info.assistantMessageKey === lastVisibleSnapshotMessageKey;
           if (!isRetainedPreviousAnswer) {
             snapshotBaseText = streamText ? `${streamText}\n\n` : "";
             finalSnapshotBaseText = snapshotBaseText;
           }
           pendingSnapshotBoundary = false;
         }
-        lastVisibleSnapshotMessageGeneration =
-          info.assistantMessageIndex ?? assistantMessageGeneration;
+        lastVisibleSnapshotMessageKey = info.assistantMessageKey;
       }
       const text =
         info?.kind === "final" && !hasIndependentPresentation
@@ -1363,7 +1363,7 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
       disableBlockStreaming: !coreBlockStreamingEnabled,
       preserveProgressCallbackStartOrder: previewStreamingEnabled ? true : undefined,
       onPartialReply: previewStreamingEnabled
-        ? (payload: ReplyPayload) => {
+        ? (payload: Parameters<NonNullable<GetReplyOptions["onPartialReply"]>>[0]) => {
             if (!payload.text) {
               return false;
             }
@@ -1375,7 +1375,7 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
               return false;
             }
             startStreaming();
-            queueStreamingUpdate(cleaned, "snapshot");
+            queueStreamingUpdate(cleaned, "snapshot", payload.assistantMessageKey);
             return false;
           }
         : undefined,
@@ -1430,7 +1430,6 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
             // Snapshots cover one assistant message. Defer freezing earlier prose until
             // this message emits visible text or a non-retained final so silent continuations
             // (e.g. NO_REPLY) keep a retained answer's original prefix.
-            assistantMessageGeneration += 1;
             pendingSnapshotBoundary = streamText.length > 0;
             lastPartial = "";
             previewText = "";

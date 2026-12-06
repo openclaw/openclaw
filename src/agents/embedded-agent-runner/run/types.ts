@@ -435,6 +435,7 @@ export type EmbeddedRunAttemptResult = {
   preparedReplyMedia?: import("../../../auto-reply/reply/reply-media-paths.js").PreparedReplyMedia;
   latestMcpAppChannelView?: McpAppChannelView;
   latestMcpConnectAction?: McpConnectAction;
+  assistantStreamId?: string;
   lastAssistantTextMessageIndex?: number;
   toolMetas: Array<{
     toolName: string;

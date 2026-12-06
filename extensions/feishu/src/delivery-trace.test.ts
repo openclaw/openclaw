@@ -544,7 +544,10 @@ describe("feishu delivery trace goldens", () => {
           return async () => {
             await created.dispatcherOptions.onReplyStart?.();
             created.replyOptions.onAssistantMessageStart?.();
-            created.replyOptions.onPartialReply?.({ text: "I will check." });
+            created.replyOptions.onPartialReply?.({
+              text: "I will check.",
+              assistantMessageKey: "attempt-1:1",
+            });
             await created.replyOptions.onItemEvent?.({
               itemId: "tool:lookup",
               kind: "tool",
@@ -554,14 +557,17 @@ describe("feishu delivery trace goldens", () => {
             });
             created.replyOptions.onAssistantMessageStart?.();
             for (const partial of answerPartials) {
-              created.replyOptions.onPartialReply?.({ text: partial });
+              created.replyOptions.onPartialReply?.({
+                text: partial,
+                assistantMessageKey: "attempt-1:2",
+              });
             }
             // Silent continuation (e.g. completion check ending in NO_REPLY): emits a new
             // assistant boundary with no visible text, then core delivers the retained answer.
             created.replyOptions.onAssistantMessageStart?.();
             await created.delivery.deliver(
               { text: "Found the answer." },
-              { kind: "final", assistantMessageIndex: 2 },
+              { kind: "final", assistantMessageIndex: 2, assistantMessageKey: "attempt-1:2" },
             );
             await created.dispatcherOptions.onIdle?.();
             created.dispatcherOptions.onCleanup?.();
@@ -597,10 +603,14 @@ describe("feishu delivery trace goldens", () => {
 
   it.each([
     {
-      name: "with assistantMessageIndex",
-      finalInfo: { kind: "final" as const, assistantMessageIndex: 2 },
+      name: "with assistantMessageKey",
+      finalInfo: {
+        kind: "final" as const,
+        assistantMessageIndex: 2,
+        assistantMessageKey: "attempt-1:2",
+      },
     },
-    { name: "without assistantMessageIndex", finalInfo: { kind: "final" as const } },
+    { name: "without assistantMessageKey", finalInfo: { kind: "final" as const } },
   ])(
     "preserves earlier prose when a new final-only message shares the previous preview prefix ($name)",
     async ({ finalInfo }) => {
@@ -613,7 +623,10 @@ describe("feishu delivery trace goldens", () => {
           return async () => {
             await created.dispatcherOptions.onReplyStart?.();
             created.replyOptions.onAssistantMessageStart?.();
-            created.replyOptions.onPartialReply?.({ text: "Checking status." });
+            created.replyOptions.onPartialReply?.({
+              text: "Checking status.",
+              assistantMessageKey: "attempt-1:1",
+            });
             await created.replyOptions.onItemEvent?.({
               itemId: "tool:status",
               kind: "tool",
@@ -657,6 +670,50 @@ describe("feishu delivery trace goldens", () => {
       expect(events.filter((event) => event.kind === "im.message.create")).toHaveLength(1);
     },
   );
+
+  it("preserves earlier visible prose across a fallback candidate before a fresh final-only message", async () => {
+    const expected = "Attempt A\n\nChecking status.\n\nAll checks passed.";
+    const events = await runDeliveryTraceScenario({
+      scenario: { name: "feishu-fallback-fresh-final-only", steps: [{ kind: "final" }] },
+      setup: (recorder) => {
+        setupFeishuTrace(recorder, "final-only");
+        const created = createTraceDispatcher(undefined, { log: () => {}, error: () => {} });
+        return async () => {
+          await created.dispatcherOptions.onReplyStart?.();
+          // Candidate A emits partial output before a fallback-safe failure.
+          created.replyOptions.onAssistantMessageStart?.();
+          created.replyOptions.onPartialReply?.({
+            text: "Attempt A",
+            assistantMessageKey: "attempt-a:1",
+          });
+          // Candidate B starts a fresh subscription whose assistantMessageIndex restarts at 1.
+          created.replyOptions.onAssistantMessageStart?.();
+          created.replyOptions.onPartialReply?.({
+            text: "Checking status.",
+            assistantMessageKey: "attempt-b:1",
+          });
+          created.replyOptions.onAssistantMessageStart?.();
+          await created.delivery.deliver(
+            { text: "All checks passed." },
+            { kind: "final", assistantMessageIndex: 2, assistantMessageKey: "attempt-b:2" },
+          );
+          await created.dispatcherOptions.onIdle?.();
+          created.dispatcherOptions.onCleanup?.();
+        };
+      },
+    });
+    const lastWrite = events.findLast((event) =>
+      /\/elements\/content(?:\/content)?$/.test(event.kind),
+    );
+    expect(lastWrite).toMatchObject({
+      data: {
+        payload: lastWrite?.kind.endsWith("/content/content")
+          ? { content: expected }
+          : { element: { content: expected } },
+      },
+    });
+    expect(events.filter((event) => event.kind === "im.message.create")).toHaveLength(1);
+  });
 
   it("preserves intentionally repeated text across two visible assistant messages", async () => {
     const expected = "Done.\n\nDone.";

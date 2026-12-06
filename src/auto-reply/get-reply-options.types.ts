@@ -189,6 +189,8 @@ export type PartialReplyPayload = {
   mediaUrls?: ReplyPayload["mediaUrls"];
   delta?: string;
   replace?: true;
+  /** Producer-owned attempt-scoped identity for the assistant message emitting this partial. */
+  assistantMessageKey?: string;
 };
 
 export type ReasoningStreamPayload = Pick<

@@ -116,8 +116,9 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
         drainPartialReply(scope);
       }
     };
+    const assistantMessageKey = `${streamId}:${scope.delivery.blockIndex}`;
     runBestEffortCallback({
-      callback: () => params.onPartialReply?.(data),
+      callback: () => params.onPartialReply?.({ ...data, assistantMessageKey }),
       label: "assistant partial reply",
       log,
       pending: pendingPartialReplyTasks,
@@ -654,6 +655,7 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
   };
 
   return {
+    streamId,
     assistantTexts,
     clearAssistantStream,
     clearDeferredBlockReplies,

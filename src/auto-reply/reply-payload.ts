@@ -252,6 +252,8 @@ export type ReplyPayloadMetadata = {
   /** The model failed after a committed recovery compaction in the same turn. */
   postCompactionModelFailure?: true;
   assistantMessageIndex?: number;
+  /** Producer-owned attempt-scoped identity matching partials and finals from the same assistant message. */
+  assistantMessageKey?: string;
   /** Shares the occurrence receipt so deferred delivery observes its eventual commit. */
   assistantTranscriptSource?: Readonly<AgentAssistantSourceReceipt>;
   /** First index of this block's physical assistant message; each content item advances the index. */

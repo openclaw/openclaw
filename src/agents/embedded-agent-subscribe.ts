@@ -420,6 +420,7 @@ export function subscribeEmbeddedAgentSession(input: SubscribeEmbeddedAgentSessi
   };
 
   return {
+    getStreamId: () => replyDelivery.streamId,
     assistantTexts,
     answerSegments: state.answerSegments,
     getCurrentAttemptAssistant,

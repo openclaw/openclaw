@@ -143,7 +143,7 @@ export function createAgentTurnPresentation(params: {
   let partialTypingLength = 0;
   let partialTypingCharacter: string | undefined;
   const presentPartialReply = async (
-    payload: ReplyPayload & Pick<PartialReplyPayload, "delta" | "replace">,
+    payload: ReplyPayload & Pick<PartialReplyPayload, "delta" | "replace" | "assistantMessageKey">,
     runtime: "cli" | "embedded",
   ) => {
     const delta = payload.delta;
@@ -188,6 +188,9 @@ export function createAgentTurnPresentation(params: {
               return materializeText();
             },
             mediaUrls: payload.mediaUrls,
+            ...(payload.assistantMessageKey
+              ? { assistantMessageKey: payload.assistantMessageKey }
+              : {}),
           };
     const onPartialReply = params.turn.opts?.onPartialReply;
     return await presentWithTyping(params.turn.typingSignals.signalTextDelta(textForTyping), () =>

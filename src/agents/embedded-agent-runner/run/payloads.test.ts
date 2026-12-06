@@ -150,6 +150,7 @@ describe("buildEmbeddedRunPayloads tool-error warnings", () => {
         stopReason: "stop",
         content: [],
       }),
+      assistantStreamId: "stream-a",
       keptAnswer: {
         assistant: makeAgentAssistantMessage({
           content: [{ type: "text", text: "Completed answer." }],
@@ -158,6 +159,7 @@ describe("buildEmbeddedRunPayloads tool-error warnings", () => {
       },
     });
     expect(payloads.map((payload) => payload.text)).toEqual(["Completed answer."]);
+    expect(getReplyPayloadMetadata(payloads[0])?.assistantMessageKey).toBe("stream-a:1");
   });
 
   it("selects each sealed and open segment's answer around NO_REPLY", () => {
