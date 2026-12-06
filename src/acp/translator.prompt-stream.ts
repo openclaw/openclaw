@@ -163,7 +163,7 @@ export class AcpTranslatorPromptStream {
               const { phase, toolCallId, isError, result } = event.data;
               if (
                 event.stream === "tool" &&
-                event.runId === run.runId &&
+                this.getPendingPrompt(pending.sessionId, event.runId) === pending &&
                 phase === "result" &&
                 typeof toolCallId === "string" &&
                 openCalls.has(toolCallId) &&
