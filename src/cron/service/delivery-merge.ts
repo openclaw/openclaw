@@ -3,7 +3,7 @@ import {
   normalizeOptionalThreadValue,
 } from "@openclaw/normalization-core/string-coerce";
 import { resolveBaseConversationId } from "../../channels/plugins/session-conversation.js";
-import { stripNormalizedTargetProviderPrefixes } from "../../infra/outbound/target-normalization.js";
+import { stripNormalizedTargetProviderPrefixes as stripPrefixes } from "../../infra/outbound/target-normalization.js";
 import type {
   CronDelivery,
   CronDeliveryPatch,
@@ -11,15 +11,18 @@ import type {
   CronFailureAlertPatch,
 } from "../types.js";
 
-function recipientChatId(to: string, channel?: string): string {
-  const bare = stripNormalizedTargetProviderPrefixes(to, ["telegram", "tg"]);
-  if (bare !== to || channel === "telegram") {
-    return resolveBaseConversationId(
-      "telegram",
-      stripNormalizedTargetProviderPrefixes(bare, ["group"]),
-    );
+function isSameRecipientChat(before: string, after: string, channel?: string): boolean {
+  const prefixes = ["telegram", "tg"];
+  const from = stripPrefixes(before, prefixes);
+  const to = stripPrefixes(after, prefixes);
+  if (channel === "telegram" || from !== before || to !== after) {
+    const chat = (raw: string) =>
+      resolveBaseConversationId("telegram", stripPrefixes(raw, ["group"]));
+    return chat(from) === chat(to);
   }
-  return channel ? stripNormalizedTargetProviderPrefixes(to, [channel]) : to;
+  return channel
+    ? stripPrefixes(before, [channel]) === stripPrefixes(after, [channel])
+    : before === after;
 }
 
 export function mergeCronDelivery(
@@ -79,8 +82,7 @@ export function mergeCronDelivery(
     existing?.to &&
     next.to &&
     next.to !== existing.to &&
-    (next.channel !== existing.channel ||
-      recipientChatId(next.to, next.channel) !== recipientChatId(existing.to, existing.channel))
+    (next.channel !== existing.channel || !isSameRecipientChat(existing.to, next.to, next.channel))
   ) {
     delete next.threadId;
   }
