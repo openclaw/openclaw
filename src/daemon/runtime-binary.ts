@@ -1,6 +1,6 @@
 const NODE_VERSIONED_PATTERN = /^node(?:-\d+|\d+)(?:\.\d+)*(?:\.exe)?$/;
 
-function normalizeRuntimeBasename(execPath: string): string {
+function executableBasename(execPath: string): string {
   const trimmed = execPath.trim().replace(/^["']|["']$/g, "");
   const lastSlash = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
   const basename = lastSlash === -1 ? trimmed : trimmed.slice(lastSlash + 1);
@@ -8,12 +8,12 @@ function normalizeRuntimeBasename(execPath: string): string {
 }
 
 export function isNodeRuntime(execPath: string): boolean {
-  const base = normalizeRuntimeBasename(execPath);
+  const base = executableBasename(execPath);
   return /^node(?:js)?(?:\.exe)?$/.test(base) || NODE_VERSIONED_PATTERN.test(base);
 }
 
 export function isBunRuntime(execPath: string): boolean {
-  const base = normalizeRuntimeBasename(execPath);
+  const base = executableBasename(execPath);
   return base === "bun" || base === "bun.exe";
 }
 
@@ -58,6 +58,68 @@ const RUNTIME_BOOLEAN_OPTIONS = new Set([
   "--bun",
 ]);
 
+// Shell inline-command flags carry script *source*, not a host path. Mirrors the
+// POSIX/nushell flag sets in src/infra/shell-inline-command.ts. The workspace
+// argv guard must not realpath() that source: a long no-op such as `bash -lc
+// ": <260 chars>/y"` otherwise fails with ENAMETOOLONG before the shell starts.
+const SHELL_INLINE_COMMAND_FLAGS = new Set([
+  "-c",
+  "-lc",
+  "--command",
+  "--commands",
+  "--cmdline",
+]);
+const NUSHELL_INLINE_COMMAND_FLAGS = new Set(["-e", "--execute"]);
+
+/** Basenames whose `-c`/`-lc` operands are inline source rather than script paths. */
+function isInlineCapableShell(execPath: string): "posix" | "nushell" | null {
+  const base = executableBasename(execPath);
+  if (base === "nu" || base === "nu.exe") {
+    return "nushell";
+  }
+  // bash/sh/zsh/dash/ksh/mksh/yash/fish all accept inline command strings.
+  // Keep the set explicit so unrelated binaries never gain a source exemption.
+  if (/^(?:bash|sh|zsh|dash|ksh|mksh|yash|fish)(?:\.exe)?$/.test(base)) {
+    return "posix";
+  }
+  return null;
+}
+
+/**
+ * Locate a shell's inline-command source operand. Returns the argv index of the
+ * script text, or null when argv is not an inline shell invocation. Only the
+ * exact source token is exempted; script-file and positional path operands
+ * stay subject to workspace confinement.
+ */
+function resolveShellInlineSourceIndex(args: readonly string[]): number | null {
+  const shell = isInlineCapableShell(args[0] ?? "");
+  if (!shell) {
+    return null;
+  }
+  const flags = shell === "nushell" ? NUSHELL_INLINE_COMMAND_FLAGS : SHELL_INLINE_COMMAND_FLAGS;
+  for (let index = 1; index < args.length; index++) {
+    const arg = args[index]!;
+    if (arg === "--") {
+      return null;
+    }
+    if (flags.has(arg)) {
+      // Inline source is the next token (may be absent for a no-arg probe).
+      return index + 1 < args.length ? index + 1 : null;
+    }
+    // Combined short flags, e.g. `bash -lc "<script>"` or `bash -xc "<script>"`:
+    // the trailing `c` consumes the following token as inline source.
+    if (arg.startsWith("-") && !arg.startsWith("--") && /^[A-Za-z]*c$/.test(arg.slice(1))) {
+      return index + 1 < args.length ? index + 1 : null;
+    }
+    // A non-option token before any inline flag is a script file; stop scanning
+    // so later positional path operands are never mistaken for source.
+    if (!arg.startsWith("-")) {
+      return null;
+    }
+  }
+  return null;
+}
+
 /** One runtime walk locates the script, eval source, and possible artifact operands. */
 export function resolveRuntimeScriptPosition(args: readonly string[]): {
   position: number | { kind: "not-runtime" | "other" } | { kind: "unclassified"; reason: string };
@@ -73,6 +135,12 @@ export function resolveRuntimeScriptPosition(args: readonly string[]): {
   let unresolved: { kind: "unclassified"; reason: string } | undefined;
   const sourceIndices: number[] = [];
   if (!isNodeRuntime(executable) && !bun && !tsx) {
+    // Inline shell source is argv text, not a path. Exempt only the exact source
+    // token so `assertWorkspaceArgv` still confines script files and path args.
+    const shellSourceIndex = resolveShellInlineSourceIndex(args);
+    if (shellSourceIndex !== null) {
+      sourceIndices.push(shellSourceIndex);
+    }
     return { position: { kind: "not-runtime" }, operands, sourceIndices };
   }
   for (let index = 1; index < args.length; index++) {
