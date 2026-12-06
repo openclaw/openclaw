@@ -201,8 +201,13 @@ export function createCrabboxWorkerProvider(
       throw new WorkerProviderError("Crabbox resource minimums require a new AWS Linux lease");
     }
     // Checkpoint forks cannot enforce the warmup resource minimums.
-    const parsed = hasCapacityRequirements
-      ? { ...selected, warmImage: false, minMemoryMiB, minVCPUs }
+    const parsed: typeof selected = hasCapacityRequirements
+      ? {
+          ...selected,
+          warmImage: false,
+          ...(minMemoryMiB === undefined ? {} : { minMemoryMiB }),
+          ...(minVCPUs === undefined ? {} : { minVCPUs }),
+        }
       : selected;
     const retention = options?.retention && prepareCrabboxRetention(parsed, options.retention);
     const receiptRequired = parsed.provider === "azure-sandbox";
