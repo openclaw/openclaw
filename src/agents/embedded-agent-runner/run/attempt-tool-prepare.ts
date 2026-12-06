@@ -192,9 +192,11 @@ export async function prepareEmbeddedAttemptToolBase(params: {
     toolSearchControlsEnabled: toolSearchControlsEnabledForRun,
     toolSearchRuntimeConfig,
   } = toolSurfaceRuntime.plan;
-  // A run's allowlist refuses what it does not name instead of narrowing a fixed listing.
-  // A memory flush keeps its own narrow list; every other session turn lists the session's set.
-  const fixedListing = attempt.trigger !== "memory" && listsFixedToolSet(attempt.sessionKey);
+  // Memory flushes and bounded auxiliary runs need only their own tools, not the parent session's set.
+  const fixedListing =
+    attempt.trigger !== "memory" &&
+    !attempt.disableToolSearch &&
+    listsFixedToolSet(attempt.sessionKey);
   const toolsAllowGated = attempt.toolsAllow !== undefined && fixedListing;
   const toolConstructionPlan = resolveEmbeddedAttemptToolConstructionPlan({
     disableTools: attempt.disableTools,

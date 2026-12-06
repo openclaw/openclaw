@@ -4959,6 +4959,7 @@
     "native.apple.ccc00528d93d0664": "%@ der Tokens · Preise unbekannt",
     "native.apple.cced3f1dba867c36": " (\\(command) pid \\(pid))",
     "native.apple.ccfa2446b23d96b2": "Für die Sprachfunktion ist keine Netzwerkadresse verfügbar.",
+    "native.apple.ccffc84c12c641cc": "Das aktualisierte Gateway konnte nicht gestartet werden. Daher ist OpenClaw zur vorherigen Version zurückgekehrt. Beenden Sie OpenClaw und öffnen Sie es erneut, um es noch einmal zu versuchen.",
     "native.apple.cd0a3051d699b98a": "Live-Transkription",
     "native.apple.cd0d41d2c20a48ff": "\\(self.fixture.responsePrefix) Ich kann bei \\(subject) helfen, den aktuellen Projektkontext zusammenfassen, Agentenaktionen vorbereiten und den mobilen Workflow mit dem Gateway verbunden halten.",
     "native.apple.cd0f84f421fa43de": "Die Anmeldung wurde nicht abgeschlossen.",

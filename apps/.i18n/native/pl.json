@@ -4959,6 +4959,7 @@
     "native.apple.ccc00528d93d0664": "%@ tokenów · nieznane ceny",
     "native.apple.cced3f1dba867c36": " (\\(command) pid \\(pid))",
     "native.apple.ccfa2446b23d96b2": "Brak gotowego adresu sieciowego dla połączenia głosowego.",
+    "native.apple.ccffc84c12c641cc": "Nie udało się uruchomić zaktualizowanej usługi Gateway, więc OpenClaw przywrócił poprzednią wersję. Zamknij i ponownie otwórz OpenClaw, aby spróbować jeszcze raz.",
     "native.apple.cd0a3051d699b98a": "Transkrypcja na żywo",
     "native.apple.cd0d41d2c20a48ff": "\\(self.fixture.responsePrefix) Mogę pomóc w sprawie \\(subject), podsumować bieżący kontekst projektu, przygotować działania agenta i utrzymać połączenie mobilnego przepływu pracy z Gateway.",
     "native.apple.cd0f84f421fa43de": "Logowanie nie zostało ukończone.",
