@@ -126,7 +126,7 @@ async function setup(config = gate(), script: Script = {}) {
     memoryAudience: f.context.authority.audience,
     assertMemoryAudienceCurrent: f.context.assertCurrent,
   };
-  const [indexHook, gateHook] = f.hookList.before_prompt_build!;
+  const [indexHook, gateHook] = f.hookList.before_prompt_build!.slice(-2);
   const run = (prompt: string) => gateHook({ prompt, messages: [] }, ctx);
   const logged = () =>
     info.mock.calls.map((call) => JSON.parse(String(call[0]).replace(/^[^{]*/u, "")));

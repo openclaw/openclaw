@@ -598,8 +598,9 @@ export function createPluginRegistrars(state: PluginRegistryState) {
       ...(timeoutMs !== undefined ? { timeoutMs } : {}),
       ...(eligibleTriggers ? { eligibleTriggers } : {}),
       ...(eligibleDispatchKinds ? { eligibleDispatchKinds } : {}),
-      ...(hookName === "before_prompt_build" && opts?.requiresToolAuthority === true
-        ? { requiresToolAuthority: true }
+      ...(hookName === "before_prompt_build" &&
+      (opts?.requiresToolAuthority === true || opts?.requiresToolAuthority === "after-prefilter")
+        ? { requiresToolAuthority: opts.requiresToolAuthority }
         : {}),
       ...(hookName === "session_end" && conversationAccessAllowed
         ? { conversationAccessAllowed: true }

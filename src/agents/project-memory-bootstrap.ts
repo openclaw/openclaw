@@ -13,6 +13,7 @@ import {
   isAutomaticMemoryEntryEligible,
   type MemorySearchResult,
 } from "../memory-host-sdk/host/types.js";
+import { resolveCanonicalRootMemoryPath } from "../memory/root-memory-files.js";
 import { normalizePluginsConfig } from "../plugins/config-state.js";
 import type {
   MemorySearchHit,
@@ -22,6 +23,26 @@ import type { MemoryCallerContext } from "../plugins/memory-provider-types.js";
 import { getMemoryRuntime, resolveLoadedMemoryProviderKind } from "../plugins/memory-state.js";
 import type { MemoryPluginRuntime } from "../plugins/registry-contribution-types.js";
 import type { EmbeddedContextFile } from "./embedded-agent-helpers/context-file.js";
+import type { WorkspaceBootstrapFile } from "./workspace-bootstrap-policy.js";
+
+/** Select the source note from the admitted bootstrap layer, before prompt paths are remapped. */
+export function admittedWorkspaceMemoryPath(
+  bootstrapWorkspaceDir: string,
+  files: readonly WorkspaceBootstrapFile[],
+  injected: readonly EmbeddedContextFile[],
+  activeProjectKeys?: readonly string[],
+): string | undefined {
+  const path = resolveCanonicalRootMemoryPath(bootstrapWorkspaceDir);
+  const note = files.find((file) => file.path === path && !file.missing);
+  if (!note?.content || !injected.some((file) => file.path === path && file.content.trim())) {
+    return undefined;
+  }
+  const [scoped] = filterProjectScopedCuratedContextFiles({
+    contextFiles: [{ path, content: note.content }],
+    activeProjectKeys,
+  });
+  return scoped?.content === note.content ? path : undefined;
+}
 
 const PROJECT_MEMORY_BOOTSTRAP_MAX_CHARS = 2_000;
 const PROJECT_MEMORY_ENTRY_MAX_CHARS = 600;

@@ -6,6 +6,7 @@ import type {
   MemorySearchHit,
 } from "../plugins/memory-provider-runtime-types.js";
 import {
+  admittedWorkspaceMemoryPath,
   filterProjectScopedCuratedContextFiles,
   prepareProjectMemoryBootstrap,
 } from "./project-memory-bootstrap.js";
@@ -163,6 +164,21 @@ it.each(["legacy", "native"])("filters project recall and its budget via %s", as
           ),
         ]);
   expectProjectSelection(lines);
+});
+
+it("uses only the admitted agent note, including when its prompt text was clipped", () => {
+  const note = {
+    name: "MEMORY.md" as const,
+    path: "/agent/MEMORY.md",
+    content: "Agent fact",
+    missing: false,
+  };
+  const other = { ...note, path: "/work/MEMORY.md", content: "Different fact" };
+  const clipped = [{ path: note.path, content: "Age…" }];
+  expect(admittedWorkspaceMemoryPath("/agent", [other, note], clipped)).toBe(note.path);
+  expect(admittedWorkspaceMemoryPath("/agent", [other, note], [other])).toBeUndefined();
+  const scoped = { ...note, content: "Fact <!-- project: github.com/example/private -->" };
+  expect(admittedWorkspaceMemoryPath("/agent", [scoped], clipped)).toBeUndefined();
 });
 
 describe("project memory bootstrap", () => {

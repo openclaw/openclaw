@@ -1,6 +1,12 @@
+import { lstat } from "node:fs/promises";
+import path from "node:path";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
+import { Check } from "typebox/value";
 import { memoryPrincipal } from "./access.js";
+import { safeRoot } from "./files.js";
 import type { MemoryCallerContext } from "./memory-provider-types.js";
+import { SearchInput, type FullHit } from "./retrieval-contract.js";
+import { digest } from "./scan-primitives.js";
 import type { Stores } from "./stores.js";
 
 type SessionAuthority = Extract<MemoryCallerContext["authority"], { kind: "session" }>;
@@ -136,9 +142,137 @@ export async function readMemoryIndex(
   return result.text;
 }
 
+/** Compare retained source bytes, so a genuine correction back to an old value can still qualify. */
+async function workspaceCopy(hits: FullHit[], workspaceDir: string, mtimeMs: number) {
+  if (hits.length !== 2 || hits.some((hit) => !hit.evidence.length || hit.evidenceTruncated)) {
+    return undefined;
+  }
+  const note = await safeRoot(workspaceDir)
+    .then((dir) => dir.read("MEMORY.md"))
+    .catch(() => undefined);
+  if (!note || note.stat.mtimeMs !== mtimeMs) {
+    return undefined;
+  }
+  const text = note.buffer.toString("utf8");
+  const hashes = new Set([digest(text)]);
+  for (const raw of text.split(/\r?\n/u)) {
+    const line = raw.replace(/^\s*(?:[-*+]|\d+[.)])\s+/u, "").trim();
+    if (line) {
+      hashes.add(digest(line));
+    }
+  }
+  const copies = hits.filter((hit) =>
+    hit.evidence.every((citation) => hashes.has(citation.sha256)),
+  );
+  return copies.length === 1 ? copies[0] : undefined;
+}
+
 /** Appends the standing Knowledge index to private-partition sessions' system prompt.
  * Failures omit the index; they never block the turn. */
 export function registerMemoryIndexHook(api: OpenClawPluginApi, stores: Stores): void {
+  api.on(
+    "before_prompt_build",
+    async (event, ctx) => {
+      const authority = ctx.toolAuthority;
+      const query = (event.currentUserMessage ?? event.prompt).trim();
+      if (
+        event.continuity?.state !== "fresh" ||
+        ctx.trigger !== "user" ||
+        ctx.memoryAudience?.kind !== "owner-private" ||
+        ctx.sandboxed ||
+        !ctx.workspaceMemoryPath ||
+        !Check(SearchInput.properties.query, query) ||
+        !authority?.routeForPluginTool?.("knowledge", "knowledge_grep")
+      ) {
+        return undefined;
+      }
+      const route = authority.routeForPluginTool("knowledge", "knowledge_record");
+      if (!route) {
+        return undefined;
+      }
+      const file = await lstat(ctx.workspaceMemoryPath).catch(() => undefined);
+      if (!file?.isFile()) {
+        return undefined;
+      }
+      const opened = await openPrivatePartition(stores, ctx);
+      if (!opened) {
+        return undefined;
+      }
+      const { runtime, access } = opened;
+      const found = await runtime.enqueue(access.assertCurrent, () =>
+        runtime.client.call("search", access, {
+          query,
+          kind: "claim",
+          mode: "any",
+          timeField: "recorded_at",
+          since: file.mtime.toISOString(),
+          limit: 2,
+        }),
+      );
+      // A verbatim cited passage is supplied material, wherever the user places it in the request.
+      const passages = query.match(/"[^"]+"|“[^”]+”|«[^»]+»|‘[^’]+’|'[^']+'/gu) ?? [];
+      const supplied = new Set(passages.map((passage) => digest(passage.slice(1, -1).trim())));
+      const quoted = found.hits.filter((hit) =>
+        hit.evidence.some((source) => supplied.has(source.sha256)),
+      );
+      const canReadWorkspace = authority.allows("read");
+      const copy =
+        !quoted.length && canReadWorkspace
+          ? await workspaceCopy(found.hits, path.dirname(ctx.workspaceMemoryPath), file.mtimeMs)
+          : undefined;
+      authority.assertActive();
+      const candidates = quoted.length ? quoted : found.hits.filter((hit) => hit !== copy);
+      const ids = candidates.map(({ record }) => record.id);
+      if (!ids.length) {
+        return undefined;
+      }
+      const deferred = route === "dispatch";
+      const tool = deferred
+        ? "dispatch_action"
+        : typeof route === "object"
+          ? "exec"
+          : "knowledge_record";
+      const inputs = ids.map((id) => {
+        const args = { id, includeEvidence: true };
+        return JSON.stringify(
+          deferred
+            ? { id: "openclaw:knowledge:knowledge_record", args }
+            : typeof route === "object"
+              ? { code: `return await ${route.callableName}(${JSON.stringify(args)})` }
+              : args,
+        );
+      });
+      if (quoted.length) {
+        const reads = inputs.map((input) => `${tool} ${input}`).join(" and ");
+        return {
+          prependContext: `The quoted passage is supplied task material. Translate or rewrite it directly if requested. If the user asks for its source, read the matching evidence with ${reads} and report its attribution. Leave memory and workspace files alone unless the user separately asks for a change.`,
+        };
+      }
+      const intro =
+        "Knowledge found a saved claim related to this request. For factual recall, inspect";
+      if (found.hits.length === 1 && canReadWorkspace) {
+        const workspaceArgs = JSON.stringify({ path: ctx.workspaceMemoryPath });
+        const workspaceRead =
+          typeof route === "object"
+            ? `exec ${JSON.stringify({ code: `return await read(${workspaceArgs})` })}`
+            : `read ${workspaceArgs}`;
+        return {
+          appendContext: `${intro} record ${ids[0]} alongside the workspace entry before answering. Check the sources in this tool step: ${tool} ${inputs[0]} and ${workspaceRead}. Compare the passages about this fact. When the owner corrects the same fact, answer with the corrected value alone unless the owner says both values apply. A later change in either source overrides an earlier account even if the earlier account was filed more recently. Keep unrelated facts separate and leave the records alone.`,
+        };
+      }
+      const read = inputs
+        .map((input) => `${deferred ? "If deferred, call" : "Call"} ${tool} with ${input}.`)
+        .join(" ");
+      const compare =
+        ids.length > 1
+          ? " Read both cited passages. If one repeats the workspace value and the other corrects the same fact, use the correction. Honor an explicit later reversal in the source."
+          : "";
+      return {
+        appendContext: `${intro} ${ids.length > 1 ? "both records" : "record"} ${ids.join(" and ")} before answering. ${read}${compare} Compare the dates and changes described in the original sources. Use the saved correction when it updates the same fact in MEMORY.md. Use the workspace fact when the record concerns another subject or describes an earlier state the note explicitly replaces. Read existing claims without saving them again.`,
+      };
+    },
+    { requiresToolAuthority: "after-prefilter" },
+  );
   api.on("before_prompt_build", async (event, ctx) => {
     try {
       const text = await readMemoryIndex(
