@@ -10,7 +10,7 @@ import {
   type ChromeMcpStructuredPage,
   type ChromeMcpTargetOperation,
 } from "./chrome-mcp-contracts.js";
-import { extractJsonMessage } from "./chrome-mcp-result.js";
+import { extractJsonMessage, extractSnapshot } from "./chrome-mcp-result.js";
 import {
   callTargetTool,
   getChromeMcpRoutingState,
@@ -175,7 +175,12 @@ export async function takeChromeMcpSnapshot(
   return await withChromeMcpTarget(params, async (target) => {
     getChromeMcpRoutingState(target.session).snapshotsByTarget.delete(params.targetId);
     const result = await target.callTool("take_snapshot", { pageId: target.pageId });
-    const { root } = registerChromeMcpSnapshot(target.session, params.targetId, result);
+    const { root, documentUid } = registerChromeMcpSnapshot(
+      target.session,
+      params.targetId,
+      result,
+    );
+    await target.assertDocumentAllowed?.(documentUid);
     await redactChromeMcpSensitiveFieldValues(target, params.targetId, root);
     return root;
   });
@@ -234,6 +239,19 @@ export async function takeChromeMcpScreenshotOnTarget(
     { prefix: "openclaw-chrome-mcp", fileName: "screenshot" },
     async (filePath) => {
       const format = params.format ?? "png";
+      // The dependency's snapshot UID binds a committed renderer document.
+      // Keep the screenshot quarantined until that same document is admitted.
+      const documentUid = target.assertDocumentAllowed
+        ? extractSnapshot(
+            await target.callTool("take_snapshot", { pageId: target.pageId, verbose: true }),
+          ).id
+        : undefined;
+      if (target.assertDocumentAllowed && !documentUid) {
+        throw new ChromeMcpDocumentUnavailableError(
+          "Could not identify the screenshot page. Take a new snapshot and try again.",
+        );
+      }
+      await target.assertDocumentAllowed?.(documentUid);
       await target.callTool(
         "take_screenshot",
         {
@@ -249,6 +267,7 @@ export async function takeChromeMcpScreenshotOnTarget(
         },
         params,
       );
+      await target.assertDocumentAllowed?.(documentUid);
       return await fs.readFile(`${filePath}.${format}`);
     },
   );
@@ -376,15 +395,29 @@ export async function resizeChromeMcpPage(
 export async function evaluateChromeMcpScript(
   params: ChromeMcpTargetOperation & { fn: string; args?: string[] },
 ): Promise<unknown> {
-  const result = await callTargetTool(params, "evaluate_script", (session) => ({
-    function: params.fn,
-    ...(params.args?.length
-      ? {
-          args: params.args.map(
-            (ref) => resolveChromeMcpSnapshotRef(session, params.targetId, ref).uid,
-          ),
-        }
-      : {}),
-  }));
-  return extractJsonMessage(result);
+  return await withChromeMcpTarget(params, async (target) => {
+    const args = params.args?.map(
+      (ref) => resolveChromeMcpSnapshotRef(target.session, params.targetId, ref).uid,
+    );
+    const url = await target.assertDocumentAllowed?.(args?.[0]);
+    // The renderer performs the final comparison in the same invocation as
+    // caller code. A navigation during MCP dispatch must not run that code in
+    // a replacement document. UID arguments retain their native frame binding.
+    const fn =
+      url === undefined
+        ? params.fn
+        : `(...args) => {
+            if (location.href !== ${JSON.stringify(url)}) {
+              throw new Error("Document changed during URL policy check. Try again.");
+            }
+            return (${params.fn})(...args);
+          }`;
+    return extractJsonMessage(
+      await target.callTool("evaluate_script", {
+        pageId: target.pageId,
+        function: fn,
+        ...(args?.length ? { args } : {}),
+      }),
+    );
+  });
 }
