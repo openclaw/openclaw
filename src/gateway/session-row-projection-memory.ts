@@ -148,6 +148,12 @@ export async function withMemorySessionRows<T>(
                 await readRegistryWorktree(captureWorktreeRunEndContext(env), entry.worktree.id),
                 env,
                 assertCurrent,
+                {
+                  sessionKey: query.key,
+                  binding: entry.worktree,
+                  createdAt: entry.createdAt,
+                  updatedAt: entry.updatedAt,
+                },
               )
             : null,
           repositoryWorkspace:
