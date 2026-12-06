@@ -12,6 +12,7 @@ import { resolveMatrixStoredSessionMeta } from "./matrix/session-store-metadata.
 import {
   isMatrixQualifiedUserId,
   isMatrixRoomId,
+  normalizeMatrixEventId,
   resolveMatrixTargetIdentity,
 } from "./matrix/target-ids.js";
 
@@ -91,8 +92,9 @@ export async function resolveMatrixOutboundSessionRoute(params: ChannelOutboundS
   });
   return buildThreadAwareOutboundSessionRoute({
     route: baseRoute,
-    replyToId: params.replyToId,
-    threadId: params.threadId,
+    // Only a Matrix event can root a thread; other ids must not open a thread session.
+    replyToId: normalizeMatrixEventId(params.replyToId),
+    threadId: normalizeMatrixEventId(params.threadId),
     currentSessionKey: params.currentSessionKey,
     // Matrix m.thread identifies the session; m.in_reply_to may name a different child event.
     precedence: ["threadId", "replyToId", "currentSession"],
