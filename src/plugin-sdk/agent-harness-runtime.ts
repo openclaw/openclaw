@@ -76,6 +76,8 @@ export {
 } from "../agents/agent-activity-presentation.js";
 export { projectAgentToolActivity } from "../infra/agent-activity-events.js";
 export { prepareAgentRunTerminalReply } from "../agents/agent-run-terminal-reply.js";
+export { parseReplyDirectives } from "../auto-reply/reply/reply-directives.js";
+export type { ReplyDirectiveParseResult } from "../auto-reply/reply/reply-directives.js";
 export { createStreamingDirectiveAccumulator } from "../auto-reply/reply/streaming-directives.js";
 export type { StreamingDirectiveAccumulator } from "../auto-reply/reply/streaming-directives.js";
 

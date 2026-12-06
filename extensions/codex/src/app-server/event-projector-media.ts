@@ -431,6 +431,9 @@ export class CodexGeneratedMediaProjection {
     confirmedMediaDeliveries?: Readonly<
       AgentHarnessToolResultTelemetry["confirmedMediaDeliveries"]
     >;
+    /** Media the reply text attaches explicitly; a projected copy of the same
+     * image would duplicate the explicit attachment in the delivered reply. */
+    explicitReplyMediaUrls?: readonly string[];
   }) {
     const pendingMedia = new Map<string, boolean>();
     const projectedUrlBySource = new Map<string, string>();
@@ -445,6 +448,17 @@ export class CodexGeneratedMediaProjection {
       }
     }
     const sentMediaUrls = new Set(params.messagingToolSentMediaUrls);
+    for (const reference of params.explicitReplyMediaUrls ?? []) {
+      const projectedUrl = projectedUrlBySource.get(
+        normalizeMediaReferenceForComparison(reference),
+      );
+      // The reply already attaches this image by its original reference, so the
+      // projected inspection copy would deliver the same image twice. Only a
+      // proven identity (the projector's own saved-path alias) suppresses it.
+      if (projectedUrl && pendingMedia.get(projectedUrl) === false) {
+        pendingMedia.delete(projectedUrl);
+      }
+    }
     const projectedUrlsByTarget = new Map<MessagingToolSend, Set<string>>();
     for (const delivery of params.confirmedMediaDeliveries ?? []) {
       for (const sourceUrl of delivery.sourceUrls) {

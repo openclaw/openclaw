@@ -375,6 +375,86 @@ describe("CodexAppServerEventProjector media projection", () => {
     },
   );
 
+  it.each([
+    {
+      name: "MEDIA directive",
+      render: (target: string) => `Here is the image I inspected:\n\nMEDIA: ${target}`,
+    },
+    { name: "file link", render: (target: string) => `[the photo](file://${target})` },
+  ])(
+    "suppresses the inspection copy when the reply explicitly attaches the same image ($name)",
+    async ({ render }) => {
+      const params = await createParams();
+      const { projector, events } = await createProjection(params);
+      const inspected = path.join(params.workspaceDir, "inspection.png");
+      await events.completed({ type: "imageView", id: "inspect-output", path: inspected });
+      await events.raw({
+        type: "function_call_output",
+        id: "inspect-output",
+        call_id: "inspect-output",
+        output: [{ type: "input_image", image_url: `data:image/png;base64,${tinyPngBase64}` }],
+      });
+      await projector.handleNotification(assistantEvent("final", render(inspected)));
+      await events.complete();
+
+      const result = events.result();
+      expect(result.toolMediaUrls).toBeUndefined();
+      expect(result.hostOwnedToolMediaUrls).toBeUndefined();
+    },
+  );
+
+  it("keeps the inspection copy when the reply does not attach the inspected image", async () => {
+    const params = await createParams();
+    const { events } = await createProjection(params);
+    await events.completed({
+      type: "imageView",
+      id: "inspect-output",
+      path: path.join(params.workspaceDir, "inspection.png"),
+    });
+    await events.raw({
+      type: "function_call_output",
+      id: "inspect-output",
+      call_id: "inspect-output",
+      output: [{ type: "input_image", image_url: `data:image/png;base64,${tinyPngBase64}` }],
+    });
+    await events.complete();
+
+    const result = events.result();
+    expect(result.toolMediaUrls).toHaveLength(1);
+    await expect(fs.readFile(result.toolMediaUrls?.[0] ?? "")).resolves.toEqual(
+      Buffer.from(tinyPngBase64, "base64"),
+    );
+  });
+
+  it("keeps the inspection copy when the reply explicitly attaches a different image", async () => {
+    const params = await createParams();
+    const { projector, events } = await createProjection(params);
+    await events.completed({
+      type: "imageView",
+      id: "inspect-output",
+      path: path.join(params.workspaceDir, "inspection.png"),
+    });
+    await events.raw({
+      type: "function_call_output",
+      id: "inspect-output",
+      call_id: "inspect-output",
+      output: [{ type: "input_image", image_url: `data:image/png;base64,${tinyPngBase64}` }],
+    });
+    await projector.handleNotification(
+      assistantEvent(
+        "final",
+        `Here is a different image MEDIA: ${path.join(params.workspaceDir, "other.png")}`,
+      ),
+    );
+    await events.complete();
+
+    const result = events.result();
+    expect(result.toolMediaUrls).toHaveLength(1);
+    await expect(fs.readFile(result.toolMediaUrls?.[0] ?? "")).resolves.toEqual(
+      Buffer.from(tinyPngBase64, "base64"),
+    );
+  });
+
   it("keeps correct local image delivery evidence for a partial saved-path send", async () => {
     const params = await createParams();
     const { events } = await createProjection(params);

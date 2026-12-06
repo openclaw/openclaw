@@ -3,6 +3,7 @@ import {
   AgentHarnessModelRequestPolicyError,
   AgentHarnessRuntimeUpdateRequiredError,
   classifyAgentHarnessTerminalOutcome,
+  parseReplyDirectives,
   prepareAgentRunTerminalReply,
   type AgentMessage,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
@@ -409,6 +410,7 @@ export abstract class CodexTurnProjection {
     const mediaDelivery = this.generatedMediaProjection.projectDelivery({
       ...toolTelemetry,
       silentReply: preparedTerminalReply.terminalReply.disposition === "silent",
+      explicitReplyMediaUrls: collectExplicitReplyMediaUrls(rawAssistantTexts),
     });
     const sentMediaUrls = new Set(
       mediaDelivery.messagingToolSentMediaUrls.map((url) => url.trim()),
@@ -543,4 +545,23 @@ export abstract class CodexTurnProjection {
       emitCodexAgentEvent(this.params, event);
     }
   }
+}
+
+/**
+ * Media references the reply text attaches explicitly (markdown images, file
+ * links, MEDIA directives), parsed with the same directive parser the reply
+ * lane uses so suppression matches exactly what the delivered reply attaches.
+ */
+function collectExplicitReplyMediaUrls(rawAssistantTexts: readonly string[]): string[] | undefined {
+  const references = new Set<string>();
+  for (const rawText of rawAssistantTexts) {
+    for (const mediaUrl of parseReplyDirectives(rawText, { extractMarkdownImages: true })
+      .mediaUrls ?? []) {
+      const reference = mediaUrl.trim();
+      if (reference) {
+        references.add(reference);
+      }
+    }
+  }
+  return references.size > 0 ? [...references] : undefined;
 }
