@@ -54,6 +54,7 @@ it(
           lastItemTokens: number;
         }> = [];
         let publishedBeforeSummary = 0;
+        let lastToolTokens = 0;
         let lastAnswerTokens = 0;
         let listRow: ((key: string) => Promise<GatewaySessionRow | undefined>) | undefined;
         const providerWork: Promise<void>[] = [];
@@ -97,7 +98,8 @@ it(
                 }
                 if (longTurn && summaryRequests === 0) {
                   const row = await expectDefined(listRow, "connected list reader")(longKey);
-                  publishedBeforeSummary = Math.max(publishedBeforeSummary, row?.totalTokens ?? 0);
+                  publishedBeforeSummary = row?.totalTokens ?? 0;
+                  expect.soft(publishedBeforeSummary).toBeGreaterThanOrEqual(lastToolTokens);
                 }
                 const summary = isCompactionSummaryRequest(body);
                 if (longTurn) {
@@ -125,6 +127,7 @@ it(
                   total_tokens: (longTurn ? tokens : 3_000) + 5,
                 };
                 if (longTurn && summaryRequests === 0 && toolRounds < 64) {
+                  lastToolTokens = usage.total_tokens;
                   toolRounds += 1;
                   writeOpenAiResponsesItem(
                     response,
@@ -315,6 +318,9 @@ it(
             contextWindowTokens: 1_000_000,
             reserveTokensFloor: 0,
           });
+          const deferredRequests = beforeSummary.filter((request) => request.tokens >= trigger);
+          expect(deferredRequests.length).toBeLessThanOrEqual(1);
+          expect(longTurnRequests[summaryAt]!.tokens).toBeGreaterThanOrEqual(trigger);
           expect(largestPrompt).toBeLessThan(
             Math.min(
               1_000_000,

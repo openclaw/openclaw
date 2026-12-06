@@ -3,17 +3,20 @@
 // through the node runtime and authenticated loopback workspace-transfer route.
 // Set the node's existing trusted-ancestor policy before launch if the scratch root needs it.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, fork } from "node:child_process";
 import fs from "node:fs/promises";
 import { createServer } from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { createPreparedStartupTrace } from "./prepared-startup-trace.mjs";
 
 assert.ok(process.argv[2], "Supply a new fixture directory");
 const root = path.resolve(process.argv[2]);
 const fileCount = Number(process.argv[3] ?? 64_000);
 const sampleCount = Number(process.argv[4] ?? 5);
 const mode = process.argv[5] ?? "prepared";
+const trustedAncestors = process.env.OPENCLAW_NODE_TRUSTED_WRITABLE_ANCESTORS;
 assert.ok(["prepared", "snapshot", "full", "refreshed", "refresh-full"].includes(mode));
 const refresh = mode === "refreshed" || mode === "refresh-full";
 const prepareArtifacts = mode === "prepared" || mode === "snapshot" || mode === "refreshed";
@@ -24,6 +27,12 @@ process.env.OPENCLAW_STATE_DIR = path.join(root, "gateway-state");
 process.env.OPENCLAW_CONFIG_PATH = path.join(root, "openclaw.json");
 process.env.GIT_CONFIG_GLOBAL = os.devNull;
 process.env.GIT_CONFIG_NOSYSTEM = "1";
+process.env.OPENCLAW_PREPARED_STARTUP_TRACE = path.join(root, "steps.jsonl");
+const observer = new URL("./prepared-startup-observer.mjs", import.meta.url);
+process.env.NODE_OPTIONS =
+  `${process.env.NODE_OPTIONS ?? ""} --import=${fileURLToPath(observer)}`.trim();
+await import(observer.href);
+const trace = createPreparedStartupTrace();
 const { createProjectSetupScript } =
   await import("../../src/gateway/worker-environments/project-setup-script.js");
 const { NodeWorkerWorkspaceRuntime } = await import("../../src/node-host/node-worker-workspace.js");
@@ -49,11 +58,67 @@ const { captureWorkspaceManifest } =
 const { serializeWorkerWorkspaceManifest } =
   await import("../../src/gateway/worker-environments/workspace-manifest.js");
 const rows: Array<Record<string, unknown>> = [];
+const { NodeWorkerPreparedWorkspaceStore } =
+  await import("../../src/node-host/node-worker-prepared-workspace-store.js");
+for (const method of ["find", "register", "bind"] as const) {
+  trace.wrap(NodeWorkerPreparedWorkspaceStore.prototype, method, `node DB ${method}`);
+}
 const gitAuthor = { name: "Synthetic Benchmark", email: "synthetic@example.invalid" };
 const url = "https://github.com/example/synthetic.git";
 const assertCurrent = () => {};
+function createFreshNode(env: NodeJS.ProcessEnv) {
+  type Runtime = InstanceType<typeof NodeWorkerWorkspaceRuntime>;
+  const child = fork(fileURLToPath(new URL("./prepared-repository-node.mts", import.meta.url)), {
+    env,
+    stdio: ["ignore", "inherit", "inherit", "ipc"],
+  });
+  let sequence = 0;
+  const pending = new Map<
+    number,
+    { resolve: (value: unknown) => void; reject: (error: Error) => void }
+  >();
+  child.on("message", (reply: { id: number; value?: unknown; error?: string }) => {
+    const operation = pending.get(reply.id)!;
+    pending.delete(reply.id);
+    if (reply.error) {
+      operation.reject(new Error(reply.error));
+    } else {
+      operation.resolve(reply.value);
+    }
+  });
+  child.on("exit", (code) => {
+    for (const operation of pending.values()) {
+      operation.reject(new Error(`Node exited: ${code}`));
+    }
+    pending.clear();
+  });
+  const call = <T,>(method: string, args: unknown[]) =>
+    new Promise<unknown>((resolve, reject) => {
+      const id = ++sequence;
+      pending.set(id, { resolve, reject });
+      child.send({ id, method, args });
+    }) as Promise<T>; // The task-owned IPC endpoint dispatches only these typed runtime methods.
+  return {
+    prepare: (...args: Parameters<Runtime["prepare"]>) =>
+      call<Awaited<ReturnType<Runtime["prepare"]>>>("prepare", args),
+    exec: (...args: Parameters<Runtime["exec"]>) =>
+      call<Awaited<ReturnType<Runtime["exec"]>>>("exec", args),
+    quiescence: {
+      close: async () => {
+        const exited = new Promise<void>((resolve) => {
+          child.once("exit", () => resolve());
+        });
+        await call("close", []);
+        await exited;
+      },
+    },
+    processes: { close: async () => {} },
+  };
+}
 try {
   for (let sample = 0; sample < sampleCount; sample++) {
+    trace.reset();
+    const sampleStartedAt = performance.timeOrigin + performance.now();
     const sampleRoot = path.join(root, String(sample));
     const nodeHome = path.join(sampleRoot, "node");
     const snapshot =
@@ -120,15 +185,21 @@ try {
     }
     const env = {
       ...process.env,
+      ...(trustedAncestors ? { OPENCLAW_NODE_TRUSTED_WRITABLE_ANCESTORS: trustedAncestors } : {}),
       HOME: nodeHome,
       OPENCLAW_STATE_DIR: path.join(nodeHome, "state"),
     };
-    let runtime = new NodeWorkerWorkspaceRuntime({ env, ephemeral: true });
+    const runtimeOptions = {
+      env,
+      ephemeral: true,
+      filesystemIsolation: process.platform === "linux",
+    };
+    let runtime = snapshot ? createFreshNode(env) : new NodeWorkerWorkspaceRuntime(runtimeOptions);
     const phases: Record<string, number> = {};
     const timed = async <T,>(name: string, operation: () => Promise<T>) => {
       const start = performance.now();
       try {
-        return await operation();
+        return await trace.measure(name, operation);
       } finally {
         phases[name] = performance.now() - start;
       }
@@ -273,9 +344,11 @@ try {
         await runtime.quiescence.close();
         identity.environmentId = `fork-${sample}`;
         registration.environmentId = identity.environmentId;
-        runtime = new NodeWorkerWorkspaceRuntime({
-          env: { ...env, OPENCLAW_STATE_DIR: path.join(nodeHome, "fork-state") },
-          ephemeral: true,
+        // Preparation has exited. The restored reserve registers on its serving
+        // node with a fresh process-global computation pool, then reports READY.
+        runtime = createFreshNode({
+          ...env,
+          OPENCLAW_STATE_DIR: path.join(nodeHome, "fork-state"),
         });
         await timed("forkRegistration", () => runtime.prepare(registration));
       }
@@ -302,22 +375,25 @@ try {
         supportsNativeQuiescence: async () => true,
         supportsGitResults: async () => true,
         runWorkspaceCommand: (command) =>
-          runtime.exec(
-            {
-              ...identity,
-              sessionId: session.sessionId,
-              sessionKey: command.sessionKey,
-              generation: 1,
-              argv: [...command.argv],
-              input: command.input,
-              timeoutMs: command.timeoutMs,
-              resetWorkspace: command.resetWorkspace,
-              seed: command.seed,
-              transfer: command.transfer,
-              quiescence: command.quiescence,
-            },
-            command.signal,
-            { url: `ws://127.0.0.1:${address.port}` },
+          trace.measure("node RPC workspace.exec", () =>
+            runtime.exec(
+              {
+                ...identity,
+                sessionId: session.sessionId,
+                sessionKey: command.sessionKey,
+                generation: 1,
+                nativeProcessOwner: true,
+                argv: [...command.argv],
+                input: command.input,
+                timeoutMs: command.timeoutMs,
+                resetWorkspace: command.resetWorkspace,
+                seed: command.seed,
+                transfer: command.transfer,
+                quiescence: command.quiescence,
+              },
+              command.signal,
+              { url: `ws://127.0.0.1:${address.port}` },
+            ),
           ),
       });
       const store = getSessionRepositoryWorkspaceStore();
@@ -393,10 +469,19 @@ try {
           assert.equal(checkpoint.gitHistory.unavailableReason, undefined);
         },
       );
-      rows.push({ sample, phasesMs: phases });
+      const receiptRaw = await fs.readFile(process.env.OPENCLAW_PREPARED_STARTUP_TRACE, "utf8");
+      const receipts: Array<{ name: string; startMs: number; elapsedMs: number }> = receiptRaw
+        .trim()
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line));
+      trace.includeReceipts(receipts.filter((receipt) => receipt.startMs >= sampleStartedAt));
+      rows.push({ sample, phasesMs: phases, timingTree: trace.snapshot() });
+      trace.print();
       console.log(JSON.stringify(rows.at(-1)));
     } finally {
       await runtime.quiescence.close();
+      await runtime.processes.close();
       server.closeAllConnections();
       await new Promise<void>((resolve, reject) => {
         server.close((error) => (error ? reject(error) : resolve()));
@@ -406,6 +491,7 @@ try {
   }
 } finally {
   await closeOpenClawStateDatabaseAsync();
+  trace.close();
 }
 console.log(
   JSON.stringify(
@@ -413,6 +499,15 @@ console.log(
       fileCount,
       sampleCount,
       mode,
+      scope:
+        "Node bind and repository startup bodies, with authenticated loopback artifact transfer",
+      omitted: [
+        "Dispatch admission/source HTTP, placement attachment and credential writes",
+        "Node RPC transport latency",
+        ...(process.platform === "linux" ? [] : ["Linux filesystem isolation"]),
+        "AWS lazy storage reads and production repository content sizes",
+        "Cold page cache: fixture creation warms pages; snapshot mode isolates Node/pool memory only",
+      ],
       platform: process.platform,
       node: process.version,
       loadAverage: os.loadavg(),

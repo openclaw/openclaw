@@ -141,7 +141,6 @@ function createCheckpointWriter(entries: SessionEntry[], prefix: string) {
 
 function createHistoryFixture(messages?: ReturnType<typeof buildSystemUpdateMessage>[]) {
   const fixture = createFixture();
-  fixture.transcriptPolicy.inHistorySystemUpdates = true;
   const entries: SessionEntry[] = [];
   const appendCustomEntryAsync = createCheckpointWriter(entries, "marker");
   Object.assign(fixture.sessionManager, {
@@ -194,7 +193,7 @@ function createFixture() {
     buildAbortSettlePromise: vi.fn(() => null),
     contextGuards: { remove: vi.fn() },
     trajectoryRecorder: { kind: "trajectory", recordEvent: vi.fn() },
-    transcriptPolicy: { repairToolUseResultPairing: true, inHistorySystemUpdates: false },
+    transcriptPolicy: { repairToolUseResultPairing: true },
     getUserTranscriptContexts: vi.fn(() => []),
     onSessionYieldReady: vi.fn(() => order.push("own-yield")),
     externalAbortController: {
@@ -658,13 +657,11 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
       const model = makeProviderModelFixture({ provider, id, api, baseUrl });
       const policy = resolveTranscriptPolicy({
         config: {},
-        directApiKey: true,
         provider: model.provider,
         modelApi: model.api,
         modelId: model.id,
         model,
       });
-      expect(policy.inHistorySystemUpdates).toBeFalsy();
       Object.assign(fixture.transcriptPolicy, policy);
       const userTurn = await prepareEmbeddedAttemptSessionRuntime(fixture.input);
       const admitted = await userTurn.prepareSystemPromptUpdate!(
@@ -851,11 +848,7 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
   );
 
   it("keeps permission admission retryable and restores a fresh rendering of the pinned policy", async () => {
-    const runtimeContext = buildRuntimeContextCustomMessage(
-      "Retained turn facts",
-      undefined,
-      true,
-    )!;
+    const runtimeContext = buildRuntimeContextCustomMessage("Retained turn facts")!;
     const fixture = createHistoryFixture([
       runtimeContext,
       buildSystemUpdateMessage("Retired override", "prompt-update", false),

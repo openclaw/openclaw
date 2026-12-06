@@ -76,12 +76,12 @@ const SYSTEM_PROMPT_ROUTE_PARTS = [
   "model",
   "api",
   "baseUrl",
-  "inHistorySystemUpdates",
+  null, // Reserved legacy runtime-policy slot in stored positional keys.
   "personalProfile",
   "harness",
   "surface",
 ] as const;
-type SystemPromptRoutePart = (typeof SYSTEM_PROMPT_ROUTE_PARTS)[number];
+type SystemPromptRoutePart = Exclude<(typeof SYSTEM_PROMPT_ROUTE_PARTS)[number], null>;
 type SystemPromptRestartReason =
   | "new"
   | "history"
@@ -93,7 +93,9 @@ export type SystemPromptSeriesStatus = "pinned" | `restarted:${SystemPromptResta
 export function buildSystemPromptRouteKey(
   route: Partial<Record<SystemPromptRoutePart, string | boolean | undefined>>,
 ): string {
-  return JSON.stringify(SYSTEM_PROMPT_ROUTE_PARTS.map((part) => route[part]));
+  return JSON.stringify(
+    SYSTEM_PROMPT_ROUTE_PARTS.map((part) => (part === null ? false : route[part])),
+  );
 }
 
 export function parseSystemPromptRouteKey(
@@ -113,9 +115,24 @@ export function parseSystemPromptRouteKey(
   }
   const route: Partial<Record<SystemPromptRoutePart, unknown>> = {};
   SYSTEM_PROMPT_ROUTE_PARTS.forEach((part, index) => {
-    route[part] = parts[index];
+    if (part !== null) {
+      route[part] = parts[index];
+    }
   });
   return route;
+}
+
+function sameSystemPromptRoute(previous: unknown, current: string): boolean {
+  if (previous === current) {
+    return true;
+  }
+  const before = parseSystemPromptRouteKey(previous);
+  const after = before && parseSystemPromptRouteKey(current);
+  return Boolean(
+    before &&
+    after &&
+    SYSTEM_PROMPT_ROUTE_PARTS.every((part) => part === null || before[part] === after[part]),
+  );
 }
 
 function changedPromptRoutePart(previous: unknown, current: string): SystemPromptRestartReason {
@@ -123,7 +140,7 @@ function changedPromptRoutePart(previous: unknown, current: string): SystemPromp
   const after = parseSystemPromptRouteKey(current);
   const part =
     before && after
-      ? SYSTEM_PROMPT_ROUTE_PARTS.find((name) => before[name] !== after[name])
+      ? SYSTEM_PROMPT_ROUTE_PARTS.find((name) => name !== null && before[name] !== after[name])
       : undefined;
   return part ? `route:${part}` : "new";
 }
@@ -172,7 +189,9 @@ export async function prepareSessionToolUsageRanking(params: {
   }
   const sameBoundary = previous
     ? previous.routeKey === params.routeKey && previous.historyId === historyId
-    : data?.routeKey === params.routeKey && data.historyId === historyId && !afterModelChange;
+    : sameSystemPromptRoute(data?.routeKey, params.routeKey) &&
+      data?.historyId === historyId &&
+      !afterModelChange;
   let snapshot = sameBoundary
     ? previous
       ? previous.snapshot
@@ -231,7 +250,8 @@ function resolveSessionToolSurface(params: ToolSurfaceInput) {
   const historyId = resolvePromptHistoryId(params);
   const restored = (): ToolSurface | undefined => {
     const pin = readToolSurfaceCheckpoint(params.entries);
-    return pin?.routeKey === params.routeKey &&
+    return pin &&
+      sameSystemPromptRoute(pin.routeKey, params.routeKey) &&
       pin.historyId === historyId &&
       pin.toolPolicy === params.toolPolicy
       ? {
@@ -508,7 +528,7 @@ export function prepareSessionSystemPrompt(params: {
       typeof data.prefix === "string" &&
       data.hash === sha256Hex(data.prefix) &&
       typeof data.renderedPrefix === "string" &&
-      data.routeKey === params.routeKey &&
+      sameSystemPromptRoute(data.routeKey, params.routeKey) &&
       data.historyId === historyId &&
       !afterCheckpoint.some((later) => later.type === "model_change")
     ) {

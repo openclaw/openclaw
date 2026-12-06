@@ -540,8 +540,9 @@ describe("unstarted scheduled admission", () => {
           payload: { kind: "agentTurn", message: "Do not replay started work" },
         }),
       );
-      await cron.start();
+      // A trigger's first occurrence is due at the save, so read it before startup can run it.
       const dueAt = cron.getJob(job.id)!.state.nextRunAtMs!;
+      await cron.start();
       await tick(dueAt);
       const settled = cron.getJob(job.id)!;
       expect(settled.state.lastRunStatus).toBe("skipped");
