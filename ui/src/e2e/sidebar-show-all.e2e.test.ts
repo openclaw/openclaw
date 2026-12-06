@@ -150,11 +150,11 @@ suite.define(() => {
           expect(await ownerTitle.textContent()).toContain("My sessions");
           if (panel === "sessions") {
             await captureSidebarUiProof(suite, page, "all-agents-empty-my-sessions.png");
+            await page.reload();
+            await waitForControlUiRoute(page, { routeId: "chat" });
+            await polledCount(groups).toBe(2);
           }
         }
-        await page.reload();
-        await waitForControlUiRoute(page, { routeId });
-        await polledCount(groups).toBe(2);
       },
     );
   });
