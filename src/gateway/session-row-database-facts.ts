@@ -31,7 +31,7 @@ export async function withSessionRowDatabaseFacts(
   owner: {
     rows: ReadonlyMap<string, Row>;
     stores: ReadonlyMap<string, SessionRowStore>;
-    dirty: ReadonlySet<string>;
+    dirty: Set<string>;
     isActive: () => boolean;
     prepareRegistryFacts: () => Promise<void> | undefined;
     cfg: OpenClawConfig;
@@ -210,6 +210,7 @@ export async function withSessionRowDatabaseFacts(
         sharedRead?.assertCurrent();
         if (owner.isActive()) {
           const currentIds: string[] = [];
+          const republished: string[] = [];
           for (const row of rows) {
             const id = identity(row);
             const live = owner.rows.get(id);
@@ -225,10 +226,11 @@ export async function withSessionRowDatabaseFacts(
               continue;
             }
             if (live.databaseFactsRevision !== rowRevisions.get(id)) {
-              // A publication during the read wins with its committed entry. This read still
-              // publishes the facets it derived for the same session and runtime owner, as the
-              // publication would have carried them. Without a published entry (uncertain
-              // facts), the row stays dirty for the next read.
+              // A publication during the read wins with its committed entry. This request still
+              // serves the facets the read derived for the same session and runtime owner, but
+              // they are not retained: facets such as the transcript preview may have changed
+              // meanwhile, so the next request reads again. Without a published entry
+              // (uncertain facts), the row stays dirty for the next read.
               const read = preparedFacts.get(id);
               const entry = live.storedEntry;
               if (
@@ -242,10 +244,18 @@ export async function withSessionRowDatabaseFacts(
                 continue;
               }
               preparedFacts.set(id, { ...read, entry });
+              republished.push(id);
             }
             currentIds.push(id);
           }
           consume.accept(currentIds, preparedFacts);
+          for (const id of republished) {
+            const live = owner.rows.get(id);
+            if (live && !live.pendingDatabaseFacts) {
+              live.retainedDatabaseFacts = undefined;
+              owner.dirty.add(id);
+            }
+          }
         }
       },
       sessionStoreLane,
