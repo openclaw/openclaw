@@ -102,8 +102,8 @@ An isolated cron run and a Side chat question each start their own request serie
 They list only the tools allowed for that run. On-demand promotion can add a tool
 found through the catalog after the first request.
 
-With Tool Search and Code Mode off, the direct-tool list refreshes when the requester
-or their set of signed-in MCP servers changes. After sign-in, the account tools
+A change to a requester's MCP listing starts a new series on every tool surface.
+After sign-in, the account tools
 replace the sign-in action; in a shared chat, each person sees their own account's
 tool descriptions. Token refreshes and ordinary tool discovery do not restart the
 list. Internal continuations keep the same definitions but cannot use a person's

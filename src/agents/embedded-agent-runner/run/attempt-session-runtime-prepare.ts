@@ -293,6 +293,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
               toolPolicy: toolPolicyDigest,
               entries: sessionManager[sessionManagerReadTranscriptBranch](),
               historyBoundaryCount: sessionManager.getBoundaryCount(),
+              requesterMcpListingKey: input.bundleTools.requesterMcpListingKey,
             }),
     );
     if (changed) {
@@ -349,6 +350,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
             systemPrompt: freshSystemPrompt,
             entries,
             historyBoundaryCount: sessionManager.getBoundaryCount(),
+            requesterMcpListingKey: input.bundleTools.requesterMcpListingKey,
           });
           // Keep an attempt's restart visible through subsequent continuation preparations.
           if (prepared.restart || state.systemPromptSeries === undefined) {
@@ -404,8 +406,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
           entries: sessionManager[sessionManagerReadTranscriptBranch](),
           historyBoundaryCount: sessionManager.getBoundaryCount(),
           tools,
-          requesterMcpListingKey:
-            toolSurface === "direct" ? input.bundleTools.requesterMcpListingKey : undefined,
+          requesterMcpListingKey: input.bundleTools.requesterMcpListingKey,
           admitNewTools: !toolBase.fixedListing,
           sessionId: attempt.sessionId,
         });
