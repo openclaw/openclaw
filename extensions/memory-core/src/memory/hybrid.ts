@@ -10,7 +10,11 @@ import {
   prepareActiveProjectKeys,
   projectScoreMultiplier,
 } from "./project-ranking.js";
-import { applyTemporalDecayToHybridResults, type TemporalDecayConfig } from "./temporal-decay.js";
+import {
+  applyTemporalDecayToHybridResults,
+  type TemporalDecayConfig,
+  type TemporalQueryIntent,
+} from "./temporal-decay.js";
 
 type HybridSource = string;
 
@@ -91,12 +95,15 @@ export async function mergeHybridResults<TSource extends HybridSource>(params: {
   mmr: MMRConfig;
   /** Temporal decay configuration for recency-aware scoring */
   temporalDecay: TemporalDecayConfig;
+  temporalQueryIntent?: TemporalQueryIntent;
   extraPaths?: MemoryExtraPath[];
   activeProjectKeys?: readonly string[];
   /** Test hook for deterministic time-dependent behavior */
   nowMs?: number;
 }): Promise<RankedHybridResult<TSource>[]> {
   const { mmr: mmrConfig, temporalDecay: temporalDecayConfig } = params;
+  const appliesTemporalDecay =
+    temporalDecayConfig.enabled && params.temporalQueryIntent !== "historical";
   const createCandidate = (r: HybridCandidate<TSource>) => ({
     ...r,
     vectorScore: 0,
@@ -170,7 +177,7 @@ export async function mergeHybridResults<TSource extends HybridSource>(params: {
     // a stale cap-selected content hit. Otherwise retain the established score.
     const rankingScore =
       entry.exactPathSpecificity > 0
-        ? temporalDecayConfig.enabled
+        ? appliesTemporalDecay
           ? scoreExactPathTieForTemporalDecay(contentScore)
           : contentScore > 0
             ? contentScore
@@ -214,6 +221,7 @@ export async function mergeHybridResults<TSource extends HybridSource>(params: {
   const decayed = await applyTemporalDecayToHybridResults({
     results: weighted,
     temporalDecay: temporalDecayConfig,
+    temporalQueryIntent: params.temporalQueryIntent,
     workspaceDir: params.workspaceDir,
     extraPaths: params.extraPaths,
     sessionSourceMtimes: params.sessionSourceMtimes,
@@ -264,7 +272,7 @@ export async function mergeHybridResults<TSource extends HybridSource>(params: {
       .filter((entry) => entry.exactPathSpecificity === specificity)
       // oxlint-disable-next-line unicorn/no-array-sort -- The filtered tier is privately owned.
       .sort(compareRankingScores);
-    if (temporalDecayConfig.enabled) {
+    if (appliesTemporalDecay) {
       return rerankExactGroup(tier);
     }
     const contentBacked = tier.filter((entry) => entry.contentScore > 0 || entry.lexicalRank > 0);

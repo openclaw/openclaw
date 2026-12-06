@@ -13,12 +13,20 @@ export async function searchKeywordWithFallback(params: {
       .then((rows) => ({ rows, error: undefined }))
       .catch((error: unknown) => ({ rows: [], error: formatErrorMessage(error) }));
   let body = await runBody();
+  let usedFallback = false;
   const path = await searchPathKeyword({ ...params.path, db: params.db })
     .then((rows) => ({ rows, error: undefined }))
     .catch((error: unknown) => ({ rows: [], error: formatErrorMessage(error) }));
   // A filename hit also preserves AND precision. Expand only an empty result.
-  if (body.rows.length === 0 && path.rows.length === 0 && !body.error && !path.error) {
+  if (
+    params.body.fallback !== "disabled" &&
+    body.rows.length === 0 &&
+    path.rows.length === 0 &&
+    !body.error &&
+    !path.error
+  ) {
     body = await runBody(true);
+    usedFallback = true;
   }
-  return { body, path };
+  return { body: usedFallback ? { ...body, usedFallback: true } : body, path };
 }
