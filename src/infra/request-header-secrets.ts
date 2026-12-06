@@ -1,10 +1,10 @@
-import { MIN_SECRET_VALUE_LENGTH } from "../logging/secret-redaction-registry.js";
 import { decodeHtmlEntities } from "../shared/html-entities.js";
 import { escapeRegExp } from "../shared/regexp.js";
 
 const AUTHORIZATION_SECRET_HEADERS = new Set(["authorization", "proxy-authorization"]);
 const REDACTED_SECRET = "***";
 const MAX_DECODE_PASSES = 8;
+const MIN_EMBEDDED_MATCH_LENGTH = 6;
 
 const PERCENT_ESCAPE = /%[0-9A-F]{2}/giu;
 const DOUBLE_PERCENT_ESCAPE = /%25[0-9A-F]{2}/giu;
@@ -400,7 +400,7 @@ export function createNormalizedSecretRedactor(
     if (!value) {
       continue;
     }
-    const short = value.length < MIN_SECRET_VALUE_LENGTH;
+    const short = value.length < MIN_EMBEDDED_MATCH_LENGTH;
     const add = (v: string) => literals.set(v, short && literals.get(v) !== false);
     add(value);
     const bytes = Buffer.from(value);
@@ -420,7 +420,7 @@ export function createNormalizedSecretRedactor(
     [...literals]
       .filter(([, short]) => !short)
       .map(([v]) => v.replace(gaps, ""))
-      .filter((v) => v.length >= MIN_SECRET_VALUE_LENGTH),
+      .filter((v) => v.length >= MIN_EMBEDDED_MATCH_LENGTH),
   );
   function* matchingSpans(text: string): SpanStream {
     const streams = [...literals].map(([v, short]) => literalSpans(text, v, short));
