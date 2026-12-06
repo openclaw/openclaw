@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { fetchClawHubJson } from "../infra/clawhub-client.js";
+import { ClawHubRequestError, fetchClawHubJson } from "../infra/clawhub-client.js";
 import { searchInstallablePluginPackages } from "./catalog-search.js";
 
 vi.mock(import("../infra/clawhub-client.js"), async (importOriginal) => ({
@@ -24,6 +24,32 @@ it("keeps ClawHub's mixed-family ranking and the best copy of duplicate names", 
     search: { q: "calendar", limit: "3" },
     signal,
   });
+});
+
+it("falls back on a missing plugin route to the best-scored legacy package matches", async () => {
+  const code = { score: 8, package: { name: "code", family: "code-plugin" } };
+  const bundle = { score: 9, package: { name: "shared", family: "bundle-plugin" } };
+  vi.mocked(fetchClawHubJson)
+    .mockRejectedValueOnce(
+      new ClawHubRequestError({ path: "/api/v1/plugins/search", status: 404, body: "Not Found" }),
+    )
+    .mockResolvedValueOnce({
+      results: [{ score: 1, package: { name: "shared", family: "code-plugin" } }, code],
+    })
+    .mockResolvedValueOnce({ results: [bundle] });
+  const signal = new AbortController().signal;
+  await expect(
+    searchInstallablePluginPackages({ query: "calendar", limit: 2, signal }),
+  ).resolves.toEqual([bundle, code]);
+  for (const family of ["code-plugin", "bundle-plugin"]) {
+    expect(fetchClawHubJson).toHaveBeenCalledWith(
+      expect.objectContaining({
+        path: "/api/v1/packages/search",
+        search: expect.objectContaining({ q: "calendar", limit: "2", family }),
+        signal,
+      }),
+    );
+  }
 });
 
 it("uses the default limit for invalid programmatic values", async () => {
