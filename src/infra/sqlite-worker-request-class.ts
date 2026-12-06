@@ -352,6 +352,9 @@ export function classifyWorkerRequest(commandType: unknown, commandInput?: unkno
   if (commandType === "auth-profile-rows") {
     return "auth_profiles";
   }
+  if (commandType === "backup-engine" || commandType === "backup-engine-preserving") {
+    return "backup";
+  }
   if (commandType === "database.domain.execute" || commandType === "database.domain.publish") {
     const publication = isRecord(commandInput) ? commandInput : undefined;
     const inner = publication && isRecord(publication.command) ? publication.command : undefined;

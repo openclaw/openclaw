@@ -167,13 +167,13 @@ export function createAgentSchemaInspectionWorker(options?: { preloadStateSchema
           if (!existsSync(snapshotPath ?? input.pathname)) {
             return null;
           }
-          const [{ readBackupEngine }, { readBackupEngineImage }] = await Promise.all([
+          const [{ readBackupEngineAsync }, { readBackupEngineImage }] = await Promise.all([
             import("../infra/database-engine/physical-store.js"),
             import("../infra/database-engine/physical-store-inspection.js"),
           ]);
           const physical = snapshotPath
             ? readBackupEngineImage(snapshotPath, input.pathname)
-            : readBackupEngine(input.pathname);
+            : await readBackupEngineAsync(input.pathname, signal);
           signal?.throwIfAborted();
           if (physical.engine === "sqlite") {
             if (postgresAgent && !snapshotPath) {

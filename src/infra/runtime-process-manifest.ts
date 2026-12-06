@@ -164,6 +164,7 @@ export function createRuntimeProcessEntrypoints(currentModuleUrl: string) {
     githubExec: runtimeProcessEntrypoint("agents/github-exec-launcher"),
     shellSnapshotEnvironment: runtimeProcessEntrypoint("agents/shell-snapshot-env.worker"),
     sqliteReadOnly: runtimeProcessEntrypoint("infra/sqlite-readonly-location.worker"),
+    sqliteReadOnlySyncRelay: loaderFreeEntrypoint("infra/sqlite-readonly-sync-relay.worker"),
     sqliteSnapshotStaging: runtimeProcessEntrypoint("infra/sqlite-snapshot-staging.worker"),
     sqliteReadOnlyNativeResource: runtimeProcessEntrypoint("infra/sqlite-readonly-native-resource"),
     sqliteSourceRevision: runtimeProcessEntrypoint("infra/sqlite-source-revision.worker"),

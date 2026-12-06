@@ -1,6 +1,6 @@
 import { isArtifactPreservingStateRead } from "../../state/artifact-preserving-state-reads.js";
 import { resolvePathViaExistingAncestorSync } from "../boundary-path.js";
-import { runSqliteReadOnlyWorkerSync } from "../sqlite-readonly-worker.js";
+import { runSqliteReadOnlyWorker, runSqliteReadOnlyWorkerSync } from "../sqlite-readonly-worker.js";
 import type { BackupEngine } from "./types.js";
 
 export type { BackupEngine } from "./types.js";
@@ -14,6 +14,19 @@ export function readBackupEngine(sourcePath: string): BackupEngine {
       ? "backup-engine-preserving"
       : "backup-engine",
   );
+}
+
+/** Async sibling for pooled child inspection without blocking the caller's event loop. */
+export function readBackupEngineAsync(
+  sourcePath: string,
+  signal?: AbortSignal,
+): Promise<BackupEngine> {
+  return runSqliteReadOnlyWorker(sourcePath, {
+    mode: isArtifactPreservingStateRead("shared", sourcePath)
+      ? "backup-engine-preserving"
+      : "backup-engine",
+    signal,
+  });
 }
 
 /** Keys use the canonical spelling a backup worker compares against its inventory. */

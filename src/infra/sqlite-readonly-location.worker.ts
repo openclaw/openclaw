@@ -276,6 +276,8 @@ function runSession(): void {
       !isStringArray(message.args) ||
       (message.args[0] !== "sync" &&
         message.args[0] !== "private-fork" &&
+        message.args[0] !== "backup-engine" &&
+        message.args[0] !== "backup-engine-preserving" &&
         !isSqliteSnapshotStagingMode(message.args[0]))
     ) {
       stop(true);

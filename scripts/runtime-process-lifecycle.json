@@ -293,6 +293,14 @@
       "memory": { "scope": "process-rss", "expectedMiB": null }
     }
   },
+  "sqliteReadOnlySyncRelay": {
+    "syncBackupEngine": {
+      "owner": "src/infra/sqlite-readonly-sync-bridge.ts",
+      "start": "lazy",
+      "retire": "Retire the relay worker and its read-only child after one idle minute, sooner under memory pressure, on snapshot cleanup, runtime generation settlement, or process exit. Launch changes, timeouts, or non-ok inspections retire the child before reuse.",
+      "memory": { "scope": "worker-heap", "expectedMiB": 16 }
+    }
+  },
   "sqliteSnapshotStaging": {
     "retainedSnapshots": {
       "owner": "src/infra/sqlite-snapshot-staging-owner.ts",
