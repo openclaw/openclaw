@@ -39,6 +39,7 @@ import {
 } from "../../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath as statePathFor } from "../../state/openclaw-state-db.paths.js";
 import { claimOpenClawStateOwnership } from "../../state/openclaw-state-ownership-operations.js";
+import * as packageWriteAccess from "../../update/package-write-access.js";
 import { VERSION } from "../../version.js";
 import * as restartHealthProbe from "../daemon-cli/restart-health-probe.js";
 import * as shared from "./shared.js";
@@ -124,12 +125,28 @@ async function jsonStatus() {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.spyOn(packageWriteAccess, "canWriteUpdatePackage").mockResolvedValue(true);
   callGateway.mockReset().mockRejectedValue(new Error("Gateway unavailable"));
   service.readCommand.mockResolvedValue(null);
   service.audit.mockResolvedValue({ ok: true, issues: [] });
   const stateDir = tempDirs.make("openclaw-update-status-");
   vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
   vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(stateDir, "openclaw.json"));
+});
+
+it("names the service-account write refusal and the selected root update command", async () => {
+  vi.spyOn(configModule, "readSourceConfigBestEffort").mockResolvedValue({
+    update: { channel: "beta", auto: { enabled: true } },
+  });
+  vi.mocked(packageWriteAccess.canWriteUpdatePackage).mockResolvedValue(false);
+
+  await textStatus();
+
+  expectOutput(
+    "Automatic core updates cannot apply",
+    "package is not writable by the service account",
+    "sudo openclaw update --yes --tag beta",
+  );
 });
 
 it.each([

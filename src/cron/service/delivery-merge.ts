@@ -156,12 +156,9 @@ export function mergeCronFailureAlert(
   if (patch === undefined) {
     return existing;
   }
-  const base = existing === false || existing === undefined ? {} : existing;
+  const base: CronFailureAlert = existing || {};
   const next: CronFailureAlert = { ...base };
 
-  if ("threadId" in patch) {
-    next.threadId = normalizeOptionalThreadValue(patch.threadId);
-  }
   if ("after" in patch) {
     const after = typeof patch.after === "number" && Number.isFinite(patch.after) ? patch.after : 0;
     next.after = after > 0 ? Math.floor(after) : undefined;
@@ -171,6 +168,11 @@ export function mergeCronFailureAlert(
   }
   if ("to" in patch) {
     next.to = normalizeOptionalString(patch.to);
+  }
+  if ("threadId" in patch) {
+    next.threadId = normalizeOptionalThreadValue(patch.threadId);
+  } else if (next.to !== base.to) {
+    delete next.threadId;
   }
   if ("cooldownMs" in patch) {
     const cooldownMs =

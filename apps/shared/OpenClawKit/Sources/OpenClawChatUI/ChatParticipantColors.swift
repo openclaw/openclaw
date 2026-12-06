@@ -151,7 +151,7 @@ public struct OpenClawChatPersonInitials: View {
 
     public var body: some View {
         Text(verbatim: OpenClawChatParticipantColors.initials(for: self.name))
-            .font(.system(size: self.size * 0.4, weight: .semibold))
+            .font(OpenClawChatTypography.avatarMark(diameter: self.size))
             .foregroundStyle(.white)
             .minimumScaleFactor(0.6)
             .frame(width: self.size, height: self.size)

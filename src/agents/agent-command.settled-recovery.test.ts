@@ -254,7 +254,7 @@ it.each(["single model", "all fallbacks"] as const)(
       );
     expect(terminals).toHaveLength(1);
     expect(terminals[0].data.errorNotice).toMatch(
-      /^⚠️ openai\/gpt-5\.5 is rate-limited\. The provider says to retry in 6 days \([^)]*HST\)/,
+      /^⚠️ OpenAI \(gpt-5\.5\) is rate-limited\. The provider says to retry in 6 days \([^)]*HST\)/,
     );
   },
 );

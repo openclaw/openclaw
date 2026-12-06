@@ -97,7 +97,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   const toolTracker = createToolUseTracker();
   const outputLimits = CLI_STREAM_JSON_OUTPUT_LIMITS;
   // Classification is keyed on consumer presence so reclassified pre-tool text
-  // always has a destination; a separate enable flag let it be dropped (#92092).
+  // always has a destination; a separate enable flag let it be dropped.
   const classifyClaudeCommentary =
     Boolean(params.onCommentaryText) && supportsCliJsonlToolEvents(params);
   const thinkingTracker: ThinkingTracker = {
@@ -357,7 +357,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       !isClaudeSubagentRecord(parsed)
     ) {
       try {
-        params.onNativeTools?.(parsed.tools);
+        params.onNativeTools?.(parsed.tools, pickCliSessionId(parsed, params.backend));
       } catch (error) {
         parseErrorText = truncateUtf16Safe(formatErrorMessage(error), 500);
         return;
@@ -371,7 +371,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       sawTerminalResult = true;
     }
     observeSessionId(parsed);
-    ({ usage, diagnosticUsage } = observeUsage(parsed, usage, diagnosticUsage));
+    ({ usage, diagnosticUsage } = observeUsage(parsed, usage));
     if (
       parsed.type === "assistant" &&
       isRecord(parsed.message) &&

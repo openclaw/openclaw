@@ -358,6 +358,7 @@ export type ChannelThreadingAdapter = {
     toolContext?: ChannelThreadingToolContext;
     replyToId?: string | null;
   }) => string | undefined;
+  /** Effective conversation for an outbound target with attached thread metadata. */
   resolveCurrentChannelId?: (params: {
     to: string;
     threadId?: string | number | null;
@@ -658,6 +659,7 @@ export type ChannelMessagingAdapter = {
   };
   formatTargetDisplay?: (params: {
     target: string;
+    threadId?: string | number;
     display?: string;
     kind?: ChannelDirectoryEntryKind;
   }) => string;

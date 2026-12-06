@@ -4,8 +4,8 @@ import {
   getChatSessionScrollPosition,
   saveChatSessionScrollPosition,
   type ChatScrollToEndOptions,
-  type ChatSessionScrollPosition,
 } from "../scroll.ts";
+import type { ChatSessionScrollPosition } from "./chat-transcript-scroll-events.ts";
 import type {
   ChatTranscriptSession,
   TranscriptCallbacks,
@@ -82,6 +82,9 @@ export function createChatTranscript(
       onSettled?: (position: ChatSessionScrollPosition) => void,
     ): void {
       sessionVirtualizer?.restoreScrollOffset(offset, onSettled);
+    },
+    rememberTablePan(viewport: Element, before: number): void {
+      sessionVirtualizer?.prependAnchor.rememberTablePan(viewport, before);
     },
     revealMessage(target: TranscriptMessageTarget): boolean {
       return sessionVirtualizer?.revealMessage(target) ?? false;

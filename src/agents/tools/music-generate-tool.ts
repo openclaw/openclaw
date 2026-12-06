@@ -1,5 +1,6 @@
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { Type } from "typebox";
+import { readOperatorToolRunAuthority } from "../../gateway/operator-invocation-authority.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { parseMusicGenerationModelRef } from "../../media-generation/model-ref.js";
 import { listMusicGenerationProviders } from "../../media-generation/registry.js";
@@ -27,7 +28,10 @@ import {
   buildMediaGenerationDurationDetails,
   buildSavedMediaAttachment,
 } from "./media-generate-result-shared.js";
-import { createMediaGenerateExecute } from "./media-generate-tool-actions-shared.js";
+import {
+  createMediaGenerateExecute,
+  MEDIA_GENERATE_MODEL_CHOICE_GUIDANCE,
+} from "./media-generate-tool-actions-shared.js";
 import { acquireMediaGenerationToolProviders } from "./media-generation-tool-providers.js";
 import {
   buildMediaReferenceDetails,
@@ -127,7 +131,9 @@ export function createMusicGenerateTool(
     name: "music_generate",
     displaySummary: "Generate music",
     description:
-      "Create song/jingle/beat/loop/soundtrack/anthem/instrumental. Make/generate music => call; lyrics-only request => text only. prompt: style/genre/mood/tempo/instruments/purpose; lyrics: exact sung words; image/images condition on reference image(s). action=list discovers providers/models. Session chat background: call once/request; result returns as a later turn that sends the media. This turn: short ack at most, then end; no poll/yield. status checks active task.",
+      "Create song/jingle/beat/loop/soundtrack/anthem/instrumental. Make/generate music => call; lyrics-only request => text only. prompt: style/genre/mood/tempo/instruments/purpose; lyrics: exact sung words; image/images condition on reference image(s). " +
+      MEDIA_GENERATE_MODEL_CHOICE_GUIDANCE +
+      " Session chat background: call once/request; result returns as a later turn that sends the media. This turn: short ack at most, then end; no poll/yield. status checks active task.",
     parameters: MusicGenerateToolSchema,
     execute: createMediaGenerateExecute({
       options,
@@ -135,6 +141,8 @@ export function createMusicGenerateTool(
       status: createMusicGenerateStatusActionResult,
       generate: (args, signal) => {
         const model = readToolStringParam(args, "model");
+        // Generation may finish in a background task; carry the turn's admitted authority to it.
+        const operatorAuthority = readOperatorToolRunAuthority();
         return prepareMediaGenerationTask({
           generationLabel: "music",
           cfg,
@@ -306,7 +314,7 @@ export function createMusicGenerateTool(
                   });
                   const result = await generateMusic(
                     request,
-                    createCapabilityProviderRuntimeDeps(providers),
+                    createCapabilityProviderRuntimeDeps(providers, operatorAuthority),
                   );
                   musicGenerationTaskLifecycle.recordTaskProgress({
                     handle: taskHandle,

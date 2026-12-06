@@ -213,8 +213,13 @@ final class RootSidebarModel {
         didSet {
             self.resolvedSessionKeys = [:]
             self.updateSnoozeWakeDeadline()
+            // The share sheet offers this roster's conversations; the app coalesces the writes.
+            self.shareDestinationsOwner?.scheduleShareDestinationsPublish(self.sessions)
         }
     }
+
+    /// The app model that publishes this roster to the share sheet.
+    @ObservationIgnored private weak var shareDestinationsOwner: NodeAppModel?
 
     /// The drawer asks for the selected and main keys once per row, and each answer scans the roster.
     @ObservationIgnored private var resolvedSessionKeys: [[String?]: String] = [:]
@@ -419,6 +424,7 @@ final class RootSidebarModel {
                 appModel.cachedSidebarCredentialBinding = cached.binding
                 appModel.personalSidebarPins = cached.pins
                 self.liveDrawerOwner = cached.owner
+                appModel.confirmedSidebarDrawer = self
                 self.applyRoster(cached.snapshot, activeAgentID: cached.owner.agentID)
             }
         }
@@ -449,18 +455,17 @@ final class RootSidebarModel {
                 appModel.chatViewModelIdentityID == sessionIdentity && appModel.sidebarOwner == owner
         }
         let retainingRows = self.liveDrawerOwner != nil && self.liveDrawerOwner == owner
+        let previousPins = appModel.personalSidebarPins
         async let pins = readPins(appModel)
         async let cronJobs = self.loadCronJobs(appModel: appModel)
         let loadedRoster = await self.loadRoster(appModel: appModel)
         // First display needs the pin order; a retained drawer can settle as soon as the roster answers.
         let startupPins = retainingRows ? nil : await pins
         guard isCurrentDrawer() else { return }
-        var acceptsPins = false
         if rosterGeneration == self.rosterGeneration {
             switch loadedRoster {
             case let .success(loadedRoster):
-                acceptsPins = self.applyLoadedRoster(loadedRoster, appModel: appModel, pinsPrepared: true)
-                if acceptsPins, let startupPins { appModel.personalSidebarPins = startupPins }
+                _ = self.applyLoadedRoster(loadedRoster, appModel: appModel, pinsPrepared: true)
             case let .failure(message):
                 self.sessionErrorText = self.pendingRosterOwner(appModel: appModel) == nil ? message : nil
             case .cancelled:
@@ -473,14 +478,24 @@ final class RootSidebarModel {
 
         let loadedPins = retainingRows ? await pins : startupPins
         guard isCurrentDrawer() else { return }
-        if retainingRows && acceptsPins || rosterGeneration != self.rosterGeneration, let loadedPins {
-            appModel.personalSidebarPins = loadedPins
-        }
         self.loadedDrawerPinsAuthority = authority
-        if acceptsPins, let owner, let loadedPins, rosterGeneration == self.rosterGeneration,
-           case let .success(roster) = loadedRoster, !roster.isCached, roster.isComplete
-        {
-            await appModel.storeConfirmedSidebar(roster.sessions, pins: loadedPins, owner: owner)
+        if let loadedPins {
+            // A pin change made while the roster was loading takes precedence over the earlier read.
+            let pins = appModel.personalSidebarPins == previousPins ? loadedPins : appModel.personalSidebarPins
+            appModel.personalSidebarPins = pins
+            if let owner {
+                var replacement: [OpenClawChatSessionEntry]?
+                if rosterGeneration == self.rosterGeneration,
+                   case let .success(roster) = loadedRoster, !roster.isCached
+                {
+                    if roster.isComplete {
+                        replacement = roster.sessions
+                    } else {
+                        self.appendMissingPinnedRows(from: roster, pins: pins, owner: owner)
+                    }
+                }
+                await appModel.storeConfirmedSidebar(replacement, pins: pins, owner: owner)
+            }
         }
 
         let loadedCronJobs = await cronJobs
@@ -491,6 +506,7 @@ final class RootSidebarModel {
     }
 
     func refreshSessions(appModel: NodeAppModel) async {
+        self.shareDestinationsOwner = appModel
         await appModel.sessionGroups.refresh(appModel: appModel)
         let authority = appModel.operatorAuthorityGeneration
         let owner = appModel.sidebarOwner
@@ -523,10 +539,14 @@ final class RootSidebarModel {
                         roster.sessions,
                         pins: appModel.personalSidebarPins,
                         owner: owner)
-                    guard authority == appModel.operatorAuthorityGeneration,
-                          rosterGeneration == self.rosterGeneration else { return }
                 }
+            } else if let owner, appModel.personalPinsOwner == owner, !roster.isCached,
+                      self.appendMissingPinnedRows(from: roster, pins: appModel.personalSidebarPins, owner: owner)
+            {
+                await appModel.storeConfirmedSidebar(pins: appModel.personalSidebarPins, owner: owner)
             }
+            guard authority == appModel.operatorAuthorityGeneration,
+                  rosterGeneration == self.rosterGeneration else { return }
         case let .failure(message):
             self.sessionErrorText = self.pendingRosterOwner(appModel: appModel) == nil ? message : nil
         case .cancelled:
@@ -550,7 +570,21 @@ final class RootSidebarModel {
         return true
     }
 
-    func pinnedRows(for owner: IOSSidebarOwner, missing keys: Set<String>) -> [OpenClawChatSessionEntry] {
+    @discardableResult
+    private func appendMissingPinnedRows(
+        from roster: ChatSessionRosterSnapshot, pins: IOSSidebarPins, owner: IOSSidebarOwner) -> Bool
+    {
+        guard self.liveDrawerOwner == owner else { return false }
+        let missing = Set(pins.positions.keys).subtracting(self.sessions.map(\.key))
+        guard !missing.isEmpty else { return false }
+        // A partial list can supply a missing pin, but cannot replace or reorder retained rows.
+        let added = CommandCenterTab.listedSessions(roster.sessions).filter { missing.contains($0.key) }
+        guard !added.isEmpty else { return false }
+        self.sessions.append(contentsOf: added)
+        return true
+    }
+
+    func pinnedRows(for owner: IOSSidebarOwner, matching keys: Set<String>) -> [OpenClawChatSessionEntry] {
         guard self.liveDrawerOwner == owner, !keys.isEmpty else { return [] }
         return self.sessions.filter { keys.contains($0.key) }
     }
@@ -578,6 +612,7 @@ final class RootSidebarModel {
     }
 
     func observeSessionEvents(appModel: NodeAppModel) async {
+        self.shareDestinationsOwner = appModel
         var subscription: GatewayServerEventSubscription?
         defer {
             subscription?.cancel()

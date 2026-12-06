@@ -6,6 +6,7 @@ import {
   createTestGatewayScheduler,
 } from "../test-utils/gateway-scheduler-clock.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { createTestCronOperatorSource } from "./execution-context.test-support.js";
 import {
   readCronRunRecordsForTests,
   readCronRunHistoryPageForTests,
@@ -20,6 +21,7 @@ import type { CronServiceDeps } from "./service/state.js";
 import { MIN_REFIRE_GAP_MS } from "./service/timer-constants.js";
 import { onTimer } from "./service/timer.test-support.js";
 import { loadCronStore } from "./store.js";
+import { decodeStoredCronJobConfig, stripJobRuntimeFields } from "./store/job-config-codec.js";
 import { cronStoreKey } from "./store/key.js";
 import { inspectActiveCronRunReceipt } from "./store/run-receipt-store.test-support.js";
 import type { CronJobCreate, CronJobExecutionResult, CronRunOutcome } from "./types.js";
@@ -85,6 +87,49 @@ const schedule = (kind: "at" | "every" | "cron", at: number): CronJobCreate["sch
       : { kind, expr: "* * * * *", tz: "UTC", staggerMs: 0 };
 
 describe("ordinary session agent turns", () => {
+  it("keeps the original due time without an offer when the receiver already authorized this job", async () => {
+    const profiles = await createOpenClawTestState({
+      scenario: "minimal",
+      prepareProfileCatalog: true,
+    });
+    cleanups.push(() => profiles.cleanup());
+    const alice = ensureProfileForEmail("transfer-owner@example.test").id;
+    const bob = ensureProfileForEmail("transfer-recipient@example.test").id;
+    const { cron, storePath } = await service();
+    await cron.start();
+    const { snapshot } = createTestCronOperatorSource("agent:main:main").source;
+    // The receiver, not the outgoing manager, is the already-recorded execution principal.
+    const job = await cron.add(jobInput({ enabled: true, sessionTarget: "isolated" }), {
+      createdActor: { type: "human", source: "profile", id: alice },
+      operatorSource: {
+        version: 1,
+        kind: "gateway",
+        agentId: "main",
+        sourceRunId: "recipient-issued",
+        snapshot: { ...snapshot, profileId: bob },
+      },
+    });
+    expect(job.operatorSource?.source.snapshot.profileId).toBe(bob);
+    await cron.update(job.id, { ownerProfileId: bob });
+    const saved = (await loadCronStore(storePath)).jobs.find((j) => j.id === job.id);
+    expect(saved).toMatchObject({
+      ownerProfileId: bob,
+      enabled: true,
+      schedule: job.schedule,
+      state: { nextRunAtMs: job.state.nextRunAtMs },
+    });
+    expect(saved?.pendingOwnerProfileId).toBeUndefined();
+    expect(saved?.operatorSource).toEqual(job.operatorSource);
+    expect(saved?.ownerTransferPending).toBeUndefined();
+    // Old transfer-aware readers see a hold instead of using a former owner’s session account.
+    const oldWire = stripJobRuntimeFields({ ...job, useTransferredOwnerAccount: true });
+    expect(oldWire.ownerTransferPending).toBe(true);
+    expect(decodeStoredCronJobConfig(oldWire).ownerTransferPending).toBeUndefined();
+    expect(
+      decodeStoredCronJobConfig({ ...oldWire, useTransferredOwnerAccount: undefined })
+        .ownerTransferPending,
+    ).toBe(true);
+  });
   it.each(["isolated", "main", "session:agent:main:project:inbox"] as const)(
     "requires fresh authority after a human transfer on %s, including a transfer back",
     async (sessionTarget) => {
@@ -113,22 +158,26 @@ describe("ordinary session agent turns", () => {
           enabled: false,
         });
       }
+      // An ordinary edit carries no operator source and keeps the hold.
       await cron.update(job.id, { name: "Still awaiting reauthorization" });
       await cron.run(job.id, "force");
       expect(run).not.toHaveBeenCalled();
+      expect(
+        (await loadCronStore(storePath)).jobs.find((entry) => entry.id === job.id),
+      ).toMatchObject({ ownerTransferPending: true });
+      // A kept or retained source (a timing edit that is not a fresh capture) keeps the hold.
+      const { source } = createTestCronOperatorSource("agent:main:main");
+      await cron.update(job.id, { description: "Timing-only edit" }, { operatorSource: source });
+      await cron.run(job.id, "force");
+      expect(run).not.toHaveBeenCalled();
+      expect(
+        (await loadCronStore(storePath)).jobs.find((entry) => entry.id === job.id),
+      ).toMatchObject({ ownerTransferPending: true });
+      // The reauthorizing enable captures a fresh operator source and releases the job.
       await cron.update(
         job.id,
-        {},
-        {
-          inferenceBinding: {
-            version: 1,
-            provider: "openai",
-            profileId: "synthetic-owner-account",
-            authorizationId: "a".repeat(64),
-            authRequirement: "api-key",
-            source: "user",
-          },
-        },
+        { enabled: true },
+        { operatorSource: source, operatorSourceCaptured: true },
       );
       await cron.run(job.id, "force");
       expect(run).toHaveBeenCalledOnce();

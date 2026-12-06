@@ -6,8 +6,7 @@ import {
 } from "./core-descriptor-options.js";
 import type { CoreGatewayMethodSpecRow } from "./core-descriptor-types.js";
 
-// New core method rows go here: core-descriptors.ts reached its line cap. Its table
-// spreads these at the end, so the combined table stays append-only.
+// Append new rows here to preserve the order of existing core method descriptors.
 export const CORE_GATEWAY_METHOD_SPECS_APPENDED = [
   ["openclawId.status", "openclaw-id", "operator.read", "2026.11"],
   ["openclawId.people", "openclaw-id", "operator.admin", "2026.11"],
@@ -44,4 +43,6 @@ export const CORE_GATEWAY_METHOD_SPECS_APPENDED = [
   ],
   ["templates.add.status", "templates-add", "operator.admin", "2026.11", OBSERVATION],
   ["mcp.authStatus", "mcp-auth-status", "operator.read", "2026.11"],
+  ["worktrees.sessionOwners", "worktrees", "operator.write", "2026.12"],
+  ["chat.videoUpload", "chat", "operator.write", "2026.12", OWN_SESSION_WRITE],
 ] as const satisfies readonly CoreGatewayMethodSpecRow[];

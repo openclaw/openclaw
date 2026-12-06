@@ -110,7 +110,7 @@ export function buildDirectoryInstallResult(params: {
   version?: string;
   extensions: string[];
   setup?: import("./manifest.js").PluginManifestSetup;
-}): InstallPluginResult {
+}): Extract<InstallPluginResult, { ok: true }> {
   return {
     ok: true,
     pluginId: params.pluginId,
@@ -307,7 +307,6 @@ export async function installPluginDirectoryIntoExtensions(params: {
   hasDeps: boolean;
   sourceHardlinks?: "package-manager" | "reject";
   depsLogMessage: string;
-  afterCopy?: (installedDir: string) => Promise<void>;
   afterInstall?: (
     installedDir: string,
   ) => Promise<Extract<InstallPluginResult, { ok: false }> | null>;
@@ -370,22 +369,18 @@ export async function installPluginDirectoryIntoExtensions(params: {
     omitOpenClawHostDependency: true,
     sourceHardlinks: params.sourceHardlinks ?? "reject",
     depsLogMessage: params.depsLogMessage,
-    afterCopy: params.afterCopy,
     beforePersistentApply: params.beforePersistentApply,
-    afterInstall: async (installedDir: string) => {
-      const postInstallResult = await params.afterInstall?.(installedDir);
-      if (postInstallResult) {
-        return postInstallResult;
-      }
+    // Review the inert staged copy before npm prepares its dependencies.
+    afterCopy: async (stagedDir: string) => {
       try {
-        // Consent must bind to the final staged bytes, never their mutable source tree.
+        // Consent must bind to the staged bytes, never their mutable source tree.
         const inspect = params.prepareOnly
           ? params.onPluginArtifactInspect
           : params.onBeforePluginArtifactCommit;
         await inspect?.({
           pluginId: params.pluginId,
           ...(params.mode === "update" ? { currentArtifactDir: targetDir } : {}),
-          stagedArtifactDir: installedDir,
+          stagedArtifactDir: stagedDir,
           mode: params.mode,
         });
       } catch (error) {
@@ -393,8 +388,9 @@ export async function installPluginDirectoryIntoExtensions(params: {
         artifactConsentFailure = { error };
         throw error;
       }
-      return { ok: true as const };
     },
+    afterInstall: async (installedDir: string) =>
+      (await params.afterInstall?.(installedDir)) ?? { ok: true as const },
   };
   const transactionRequest = resolvePluginInstallTransactionRequest(params);
   const installRes = await runtime.installPackageDir(

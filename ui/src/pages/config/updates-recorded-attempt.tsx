@@ -81,7 +81,12 @@ export function RecordedAttempt(
           }
         >
           <div class="settings-row settings-row--stacked" data-settings-info>
-            <UpdateRunView run={run()} connected={props.connected} serving={serving()} />
+            <UpdateRunView
+              run={run()}
+              connected={props.connected}
+              serving={serving()}
+              nowMs={props.nowMs}
+            />
           </div>
         </Show>
         <Show when={failed() || props.update.updateStatusBanner?.source === "read"}>

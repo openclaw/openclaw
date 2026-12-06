@@ -72,12 +72,13 @@ export function createTalkClientGatewayControlOwner(
   >();
   const warn = (message: string) => params.context.logGateway.warn(message);
   const talkPayload = () => ({ voiceSessionId: params.voiceSessionId });
+  const brain = params.controlSource === "none" ? "none" : "agent-consult";
   const harness = createRealtimeVoiceSessionHarness({
     talk: {
       sessionId: params.voiceSessionId,
       mode: "realtime",
       transport: "webrtc",
-      brain: "agent-consult",
+      brain,
       provider: params.providerId,
     },
     talkPayloads: {
@@ -319,7 +320,7 @@ export function createTalkClientGatewayControlOwner(
   );
 
   const handleToolCall = (event: RealtimeVoiceToolCallEvent): void => {
-    if (signal.aborted) {
+    if (brain === "none" || signal.aborted) {
       return;
     }
     if (event.name === REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME) {
@@ -419,6 +420,7 @@ export function createTalkClientGatewayControlOwner(
   };
 
   const owner: GatewayControlOwner = {
+    brain,
     signal,
     connId: params.connId,
     sessionTarget: params.sessionTarget,
@@ -630,6 +632,13 @@ export function createTalkClientGatewayControlOwner(
     await Promise.all(pendingCloses);
   });
   return owner;
+}
+
+/** A legacy client may submit a tool even though this voice call advertised none. */
+export function assertTalkClientVoiceConsultSupported(voiceSessionId: string): void {
+  if (owners.get(voiceSessionId)?.brain === "none") {
+    throw new Error("This operation requires an agent-backed Talk session");
+  }
 }
 
 export function sendTalkClientGatewayControlSpeech(params: {
