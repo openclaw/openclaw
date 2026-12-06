@@ -185,8 +185,6 @@ export type EmbeddedRunAttemptParams = EmbeddedRunAttemptBase & {
   requestedModelId?: string | null;
   /** True when this attempt is running after a model fallback decision. */
   fallbackActive?: boolean;
-  /** A before_model_resolve hook replaced the session's selected model for this attempt. */
-  modelSelectionChangedByHook?: boolean;
   /** Concrete fallback reason that selected this attempt, when known. */
   fallbackReason?: string | null;
   /** Whether this attempt may start or redirect work to another agent/task. */

@@ -1,8 +1,7 @@
 import { timestampMsToIsoString } from "@openclaw/normalization-core/number-coercion";
-import { parseCompactionDetails } from "../../../packages/agent-core/src/harness/compaction/compaction-details.js";
 import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
 
-/** Hard ceiling for every handoff: fresh native thread, fresh CLI session, model switch. */
+/** Hard ceiling for every handoff: fresh native thread or fresh CLI session. */
 const HANDOFF_CEILING_BYTES = 256_000;
 /** Share of the target window a handoff may fill, at 4 bytes per token. */
 const HANDOFF_WINDOW_SHARE = 0.08;
@@ -20,19 +19,6 @@ export function handoffMaxBytes(contextTokens: number, maxActiveTranscriptBytes?
     Math.floor(Math.max(0, contextTokens) * 4 * HANDOFF_WINDOW_SHARE),
   );
   return maxActiveTranscriptBytes === undefined ? cap : Math.min(cap, maxActiveTranscriptBytes);
-}
-
-/**
- * Target model of a model-switch handoff boundary, or undefined for any other entry.
- * Compaction preparation reads the same marker and summarizes past such a boundary.
- */
-export function readModelSwitchHandoffTarget(entry: {
-  type: string;
-  details?: unknown;
-}): string | undefined {
-  return entry.type === "compaction"
-    ? parseCompactionDetails(entry.details)?.modelSwitchHandoff?.to
-    : undefined;
 }
 
 export type HandoffItem<T> = { value: T; role: string; bytes: number; id?: string };
@@ -122,7 +108,7 @@ export function stubHandoffToolResult<M extends { role: string; content?: unknow
   return { ...message, content: [{ type: "text", text: stub }] };
 }
 
-/** Plain-text form of one history message, for CLI envelopes and switch summaries. */
+/** Plain-text form of one history message, for CLI envelopes. */
 export function renderHandoffText(message: {
   role: string;
   content?: unknown;

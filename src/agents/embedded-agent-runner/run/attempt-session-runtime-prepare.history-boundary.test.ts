@@ -86,11 +86,7 @@ async function openSession(sessionId: string) {
         codeModeControlsEnabledForRun: false,
         toolSearchConfig: resolveToolSearchConfig({ tools: { toolSearch: false } }),
       },
-      toolCatalog: {
-        installToolListingPin: async () => false,
-        effectiveTools: [],
-        toolSearchRunPlan: { capabilityToolNames: new Set<string>() },
-      },
+      toolCatalog: { installToolListingPin: async () => false, effectiveTools: [] },
       bundleTools: { clientTools: [], uncompactedEffectiveTools: [] },
       prepareSystemPrompt: async () => ({ systemPromptText: "initial prompt" }),
       sessionLock: {

@@ -1,9 +1,4 @@
 import { expect, it, vi } from "vitest";
-import {
-  collectCompactionPreparationEntryFact,
-  prepareCompactionEntries,
-  prepareCompactionEntryFacts,
-} from "../../../packages/agent-core/src/harness/compaction/compaction-preparation.js";
 import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
@@ -18,17 +13,12 @@ import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-f
 import {
   handoffMaxBytes,
   handoffMessageBytes,
-  readModelSwitchHandoffTarget,
   renderHandoffText,
   selectHandoff,
   stubHandoffToolResult,
   type HandoffItem,
 } from "./context-handoff.js";
-import {
-  bindHandoff,
-  decideModelSwitchHandoff,
-  persistModelSwitchHandoff,
-} from "./host-handoff.js";
+import { bindHandoff } from "./host-handoff.js";
 
 const item = (id: string, role: string, text: string): HandoffItem<string> => ({
   id,
@@ -438,264 +428,12 @@ it("gives a resumed thread only the turns after its coverage watermark", async (
   });
 });
 
-const OPUS = { provider: "cliproxy", modelId: "claude-opus-5-5" };
-const GPT = { provider: "openai", modelId: "gpt-5.5" };
-type SwitchModel = typeof OPUS;
-type SwitchAttempt = Parameters<typeof decideModelSwitchHandoff>[0]["attempt"];
-const switchAttempt = (target: SwitchModel, extra: Partial<SwitchAttempt> = {}) =>
-  ({
-    ...target,
-    model: { api: "anthropic-messages" },
-    sessionKey: "agent:main:switch",
-    contextTokenBudget: 200_000,
-    ...extra,
-  }) as SwitchAttempt;
-const reply = (target: SwitchModel, text: string) =>
-  makeAssistantMessageFixture({
-    provider: target.provider,
-    model: target.modelId,
-    stopReason: "stop",
-    content: [{ type: "text", text }],
-  });
-
-/** A session that ran on Opus: the goal, then `turns` long replies and short user turns. */
-function opusSession(turns: number, header: Record<string, unknown> = {}) {
-  let parentId = "snap";
-  const entries: unknown[] = [
-    { type: "session", version: 3, id: "switch", cwd: "/synthetic", ...header },
-    {
-      type: "custom",
-      id: "snap",
-      parentId: null,
-      customType: "model-snapshot",
-      data: {
-        timestamp: 1,
-        provider: OPUS.provider,
-        modelApi: "anthropic-messages",
-        modelId: OPUS.modelId,
-      },
-    },
-  ];
-  const push = (id: string, message: AgentMessage) => {
-    entries.push({ type: "message", id, parentId, message });
-    parentId = id;
-  };
-  push("u0", makeUserMessage("GOAL_TOKEN aurora-7", 1));
-  for (let i = 0; i < turns; i += 1) {
-    push(`a${i}`, reply(OPUS, `step ${i} ${"r".repeat(3_000)}`));
-    push(`u${i + 1}`, makeUserMessage(`next ${i}`, 2 + i));
-  }
-  return SessionManager.fromEntries(entries as Parameters<typeof SessionManager.fromEntries>[0]);
-}
-
-/** What the runtime records after a model answers: its snapshot, then its reply. */
-async function answerOn(manager: SessionManager, target: SwitchModel, text: string) {
-  await manager.appendCustomEntryAsync("model-snapshot", {
-    timestamp: Date.now(),
-    provider: target.provider,
-    modelApi: "anthropic-messages",
-    modelId: target.modelId,
-  });
-  await manager.appendMessageAsync(reply(target, text));
-}
-
-async function switchTo(manager: SessionManager, target: SwitchModel) {
-  const decision = decideModelSwitchHandoff({
-    sessionManager: manager,
-    attempt: switchAttempt(target),
-    historyToolAvailable: true,
-  });
-  expect(decision).toEqual({ maxBytes: 64_000 });
-  const observed = vi.fn();
-  await persistModelSwitchHandoff({
-    sessionManager: manager,
-    sessionKey: "agent:main:switch",
-    model: `${target.provider}/${target.modelId}`,
-    maxBytes: decision!.maxBytes,
-    observer: { onAgentEvent: observed },
-  });
-  expect(observed).toHaveBeenCalledWith({
-    stream: "compaction",
-    data: { phase: "context_bounded", message: BOUNDED_CONTEXT_NOTICE },
-  });
-}
-
 it("scales the handoff cap with the target window, narrowed by the configured limit", () => {
   expect(handoffMaxBytes(200_000)).toBe(64_000);
   expect(handoffMaxBytes(1_000_000)).toBe(256_000);
   expect(handoffMaxBytes(2_000_000)).toBe(256_000);
   expect(handoffMaxBytes(32_000)).toBe(10_240);
   expect(handoffMaxBytes(200_000, 5_000)).toBe(5_000);
-});
-
-it("hands off a user switch once as a marked boundary that keeps the current turn whole", async () => {
-  const manager = opusSession(30);
-  // The previous model stopped mid tool loop on the current turn; the switch retries that
-  // turn, so its loop must stay intact after the boundary.
-  await manager.appendMessageAsync(
-    makeAssistantMessageFixture({
-      provider: OPUS.provider,
-      model: OPUS.modelId,
-      content: [{ type: "toolCall", id: "call-live", name: "exec", arguments: {} }],
-      stopReason: "toolUse",
-    }),
-  );
-  await manager.appendMessageAsync({
-    role: "toolResult",
-    toolCallId: "call-live",
-    toolName: "exec",
-    content: [{ type: "text", text: "live ".repeat(20_000) }],
-    isError: false,
-    timestamp: 99,
-  });
-  const before = manager.buildSessionContext().messages;
-  const boundaries = manager.getBoundaryCount();
-  await switchTo(manager, GPT);
-
-  const boundary = manager.getBranch().findLast((entry) => entry.type === "compaction")!;
-  expect(readModelSwitchHandoffTarget(boundary)).toBe("openai/gpt-5.5");
-  const after = manager.buildSessionContext().messages;
-  const summary = Reflect.get(after[0]!, "summary") as string;
-  expect(summary).toMatch(
-    /^\[OpenClaw context handoff\] Previous: cliproxy\/claude-opus-5-5\. Session agent:main:switch\. Included \d+ of 60 turns; \d+ earlier omitted\./,
-  );
-  expect(summary).toContain("GOAL_TOKEN aurora-7");
-  expect(Buffer.byteLength(summary)).toBeLessThanOrEqual(64_000);
-  expect(after.slice(1)).toEqual(before.slice(-3));
-  // A retry of the switch turn (no reply written yet) keeps the one boundary the
-  // switch turn's prompt-cache key already counted.
-  expect(manager.getBoundaryCount()).toBe(boundaries + 1);
-  expect(
-    decideModelSwitchHandoff({
-      sessionManager: manager,
-      attempt: switchAttempt(GPT),
-      historyToolAvailable: true,
-    }),
-  ).toBeUndefined();
-});
-
-it.each<[string, () => Promise<SessionManager> | SessionManager, Partial<SwitchAttempt>, boolean?]>(
-  [
-    ["an automatic or sticky fallback candidate", () => opusSession(30), { fallbackActive: true }],
-    ["a hook reroute", () => opusSession(30), { modelSelectionChangedByHook: true }],
-    ["a detached helper", () => opusSession(30), { sessionPersistence: "detached" }],
-    [
-      "settled tool finalization",
-      () => opusSession(30),
-      { operation: "settled-tool-finalization" },
-    ],
-    ["a run without a session key", () => opusSession(30), { sessionKey: undefined }],
-    ["a run without sessions_history", () => opusSession(30), {}, false],
-    ["a copied fork", () => opusSession(30, { inheritedThrough: ["u0"] }), {}],
-    ["a small chat that fits whole", () => opusSession(2), {}],
-    ["a first turn with no earlier history", () => opusSession(0), {}],
-    [
-      "the return to the selected model after a fallback answered",
-      async () => {
-        const manager = opusSession(30);
-        await answerOn(manager, GPT, "fallback answer");
-        await manager.appendMessageAsync(makeUserMessage("back on the primary", 90));
-        return manager;
-      },
-      OPUS,
-    ],
-  ],
-)("replays in full, with no boundary, for %s", async (_name, open, extra, historyTool = true) => {
-  const manager = await open();
-  const decide = (attempt: Partial<SwitchAttempt>, contextEngineId?: string) =>
-    decideModelSwitchHandoff({
-      sessionManager: manager,
-      attempt: switchAttempt("provider" in attempt ? OPUS : GPT, attempt),
-      contextEngineId,
-      historyToolAvailable: historyTool,
-    });
-  expect(decide(extra)).toBeUndefined();
-  expect(decide({}, "lossless")).toBeUndefined();
-});
-
-it("re-selects from raw entries on every switch and never nests a handoff summary", async () => {
-  const manager = opusSession(30);
-  await switchTo(manager, GPT);
-  await answerOn(manager, GPT, `MIDFACT zeta-41 ${"g".repeat(3_000)}`);
-  for (let i = 0; i < 6; i += 1) {
-    await manager.appendMessageAsync(makeUserMessage(`gpt ${i}`, 100 + i));
-    await manager.appendMessageAsync(reply(GPT, `gpt step ${i} ${"g".repeat(3_000)}`));
-  }
-  await manager.appendMessageAsync(makeUserMessage("back to opus", 200));
-  await switchTo(manager, OPUS);
-  await answerOn(manager, OPUS, `opus again ${"o".repeat(3_000)}`);
-  await manager.appendMessageAsync(makeUserMessage("and gpt again", 300));
-  await switchTo(manager, GPT);
-
-  const branch = manager.getBranch();
-  expect(branch.filter((entry) => readModelSwitchHandoffTarget(entry))).toHaveLength(3);
-  const summary = Reflect.get(manager.buildSessionContext().messages[0]!, "summary") as string;
-  expect(summary.match(/\[OpenClaw context handoff\]/g)).toHaveLength(1);
-  expect(summary).toContain("GOAL_TOKEN aurora-7");
-  expect(summary).toContain("Previous: cliproxy/claude-opus-5-5");
-  const ids = /Newest omitted messageIds: ([^.]+)\./.exec(summary)![1]!.split(", ");
-  const messageIds = new Set(branch.flatMap((entry) => (entry.type === "message" ? entry.id : [])));
-  expect(ids.length).toBeGreaterThan(0);
-  expect(ids.every((id) => messageIds.has(id))).toBe(true);
-});
-
-it("lets a later compaction summarize past a handoff boundary instead of updating it", async () => {
-  const manager = opusSession(30);
-  await switchTo(manager, GPT);
-  for (let i = 0; i < 4; i += 1) {
-    await answerOn(manager, GPT, `gpt step ${i} ${"g".repeat(3_000)}`);
-    await manager.appendMessageAsync(makeUserMessage(`gpt ${i}`, 100 + i));
-  }
-  const branch = manager.getBranch();
-  const settings = { enabled: true, reserveTokens: 0, keepRecentTokens: 1_000 };
-  const goalId = branch.find((entry) => entry.type === "message")!.id;
-  const entries = prepareCompactionEntries(branch, settings);
-  const facts = prepareCompactionEntryFacts(
-    branch.map((entry, index) => collectCompactionPreparationEntryFact(entry, index)),
-    settings,
-  );
-  if (!entries.ok || !entries.value || !facts.ok || !facts.value) {
-    throw new Error("expected a compaction preparation");
-  }
-  // No earlier checkpoint: summarize the raw history from the start, not the handoff text.
-  expect(entries.value.previousSummary).toBeUndefined();
-  expect(JSON.stringify(entries.value.messagesToSummarize[0])).toContain("GOAL_TOKEN aurora-7");
-  expect(facts.value.previousSummary).toBeUndefined();
-  expect(branch[facts.value.historyEntryIndexes[0]!]!.id).toBe(goalId);
-});
-
-it("keeps the handoff as the summary when the session is hydrated from it", async () => {
-  const full = opusSession(30);
-  await switchTo(full, GPT);
-  await answerOn(full, GPT, "on gpt now");
-  await full.appendMessageAsync(makeUserMessage("next on gpt", 90));
-  const entries = full.getBranch();
-  const handoff = entries.findLast((entry) => readModelSwitchHandoffTarget(entry))!;
-  const kept = entries.findIndex(
-    (entry) => handoff.type === "compaction" && entry.id === handoff.firstKeptEntryId,
-  );
-  // What a reopened session loads: the window from the handoff's kept turn on.
-  const [first, ...rest] = entries.slice(kept);
-  const window = [{ ...first!, parentId: null }, ...rest];
-  const compaction = prepareCompactionEntries(window, {
-    enabled: true,
-    reserveTokens: 0,
-    keepRecentTokens: 0,
-  });
-  expect(compaction.ok && compaction.value?.previousSummary).toContain("GOAL_TOKEN aurora-7");
-
-  const bounded = SessionManager.fromEntries([
-    { type: "session", version: 3, id: "switch", cwd: "/synthetic" },
-    ...window,
-  ] as Parameters<typeof SessionManager.fromEntries>[0]);
-  for (let i = 0; i < 8; i += 1) {
-    await answerOn(bounded, GPT, `gpt step ${i} ${"g".repeat(3_000)}`);
-    await bounded.appendMessageAsync(makeUserMessage(`gpt ${i}`, 100 + i));
-  }
-  await switchTo(bounded, OPUS);
-  const summary = Reflect.get(bounded.buildSessionContext().messages[0]!, "summary") as string;
-  expect(summary).toMatch(/^\[OpenClaw context handoff\] Previous: openai\/gpt-5\.5\./);
-  expect(summary).toContain("GOAL_TOKEN aurora-7");
 });
 
 it("refuses once at start when the run authority is gone", async () => {

@@ -22,7 +22,6 @@ import {
 import { sanitizeCompactionReplayMessages } from "../../compaction-replay.js";
 import { resolveUserTimezone } from "../../date-time.js";
 import { bootstrapHarnessContextEngine } from "../../harness/context-engine-lifecycle.js";
-import { decideModelSwitchHandoff } from "../../harness/host-handoff.js";
 import { relocateCurrentRuntimeContextCarrierToTail } from "../../internal-runtime-context.js";
 import { isLocalBaseUrl } from "../../model-catalog-route.js";
 import type { AgentMessage } from "../../runtime/index.js";
@@ -655,18 +654,9 @@ export async function prepareEmbeddedAttemptSessionManager(
       attempt.userTurnTranscriptRecorder?.markBlocked();
     },
   });
-  // The one switch decision for this attempt: history preparation writes the boundary
-  // when it is set. Key this request to it, since the transport captures the key first
-  // and the next turn reads it.
-  const modelSwitchHandoff = decideModelSwitchHandoff({
-    sessionManager,
-    attempt,
-    contextEngineId: input.activeContextEngine?.info.id,
-    historyToolAvailable: input.historyToolAvailable,
-  });
   attempt.promptCacheKey = resolveSessionBoundaryPromptCacheKey({
     api: attempt.model.api,
-    boundaryCount: sessionManager.getBoundaryCount() + (modelSwitchHandoff ? 1 : 0),
+    boundaryCount: sessionManager.getBoundaryCount(),
     promptCacheKey: attempt.promptCacheKey,
     // A detached helper routes under its private identity but reads the caller's prompt bytes.
     sessionId:
@@ -750,7 +740,6 @@ export async function prepareEmbeddedAttemptSessionManager(
       preparedUserTurnMessage,
     },
     isOpenAIResponsesApi: responsesApi,
-    modelSwitchHandoff,
     preparedUserTurnMessage,
     sessionManager,
     transcriptPolicy,

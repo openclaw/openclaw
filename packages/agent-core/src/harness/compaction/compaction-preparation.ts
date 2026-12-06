@@ -382,26 +382,9 @@ function prepareCompactionSource<
     return ok(undefined);
   }
 
-  const isBoundary = (entry: T | undefined) =>
-    entry?.type === "compaction" || entry?.type === "reset";
-  // A model-switch handoff is a bounded selection, not a checkpoint: summarize past it from
-  // the previous checkpoint, or from the start when the path holds the history before the
-  // handoff's kept turn. A bounded path that starts at that turn falls back to the handoff.
-  const checkpointIndex = pathEntries.findLastIndex(
-    (entry) =>
-      isBoundary(entry) &&
-      !(entry.type === "compaction" && source.previous(entry).details?.modelSwitchHandoff),
+  const prevBoundaryIndex = pathEntries.findLastIndex(
+    (entry) => entry?.type === "compaction" || entry?.type === "reset",
   );
-  const lastBoundaryIndex = pathEntries.findLastIndex(isBoundary);
-  const lastKeptId = pathEntries[lastBoundaryIndex]?.firstKeptEntryId;
-  const lastKeptIndex = pathEntries.findIndex((entry) => entry.id === lastKeptId);
-  const prevBoundaryIndex =
-    checkpointIndex >= 0 ||
-    pathEntries
-      .slice(0, lastKeptIndex >= 0 ? lastKeptIndex : lastBoundaryIndex)
-      .some((entry) => source.message(entry))
-      ? checkpointIndex
-      : lastBoundaryIndex;
 
   let previousSummary: string | undefined;
   let previousSummaryDetails: CompactionDetails | undefined;
