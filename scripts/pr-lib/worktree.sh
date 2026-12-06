@@ -13,9 +13,11 @@ unset PR_REPOSITORY_URL PR_REPOSITORY_SELECTOR PR_REPOSITORY_HOST
 repo_root() {
   # The entrypoint freezes this identity before a linked wrapper can delete
   # its source directory. Post-removal checks must use the same owner.
+  # Bash 5.1/5.2 reuse the pre-trap status for bare return inside EXIT traps.
+  # Preserve the actual lookup/output status so lock teardown can finish.
   if [ -n "${canonical_repo_root:-}" ]; then
     printf '%s\n' "$canonical_repo_root"
-    return
+    return "$?"
   fi
   # Resolve canonical repository root from git common-dir so wrappers work
   # the same from main checkout or any linked worktree.
@@ -25,7 +27,7 @@ repo_root() {
 
   if common_git_dir=$(pr_git -C "$base_dir" rev-parse --path-format=absolute --git-common-dir 2>/dev/null); then
     (cd "$(dirname "$common_git_dir")" && pwd)
-    return
+    return "$?"
   fi
 
   # Fallback for environments where git common-dir is unavailable.

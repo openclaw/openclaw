@@ -4,6 +4,7 @@ import {
   spawnSync,
   type ChildProcess,
   type SpawnOptions,
+  type SpawnSyncOptionsWithStringEncoding,
 } from "node:child_process";
 import { once } from "node:events";
 import {
@@ -25,6 +26,7 @@ import { delimiter, dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { withNodeRuntimePath } from "../../node-runtime-env.mjs";
 import { createVitestResourceOwner } from "../../scripts/lib/vitest-resource-ownership.mts";
 import {
   collectUnusedDependencyCaches,
@@ -837,6 +839,91 @@ describe("scripts/pr process-group platform guard", () => {
 
 const describePosix = process.platform === "win32" ? describe.skip : describe;
 describePosix("scripts/pr per-PR operation lock", () => {
+  it.each([
+    { lookup: "canonical", status: 0 },
+    { lookup: "canonical", status: 1 },
+    { lookup: "git-common", status: 0 },
+    { lookup: "git-common", status: 1 },
+  ])(
+    "releases the real owner after $lookup lookup in an EXIT trap with status $status",
+    ({ lookup, status }) => {
+      const repoDir = createRepo();
+      // Bash 5.1/5.2 bare return inside EXIT uses the pre-trap status, even
+      // in a nested root lookup. Use the real helpers rather than bashSource's override.
+      const result = spawnSync(
+        fixtureBash,
+        [
+          "-c",
+          [
+            "set -eu",
+            'source "$1"',
+            'source "$2"',
+            'source "$3"',
+            "unset canonical_repo_root",
+            'script_parent_dir="$4"',
+            'if [ "$5" = canonical ]; then canonical_repo_root="$4"; fi',
+            "acquire_pr_operation_lock 42",
+            'trap \'operation_status=$?; actual_root=$(repo_root); actual_common=$(common_repo_root); printf "%s\\n%s\\n" "$actual_root" "$actual_common"; release_pr_operation_lock; exit "$operation_status"\' EXIT',
+            'exit "$6"',
+          ].join("\n"),
+          "root-exit-fixture",
+          worktreeScript,
+          lockScript,
+          commonScript,
+          repoDir,
+          lookup,
+          String(status),
+        ],
+        {
+          cwd: repoDir,
+          env: withNodeRuntimePath(createIndependentPrFixtureEnv(), resolveTestNodeExecPath()),
+          detached: true,
+          encoding: "utf8",
+        } satisfies SpawnOptions & SpawnSyncOptionsWithStringEncoding,
+      );
+      expect(result.status, result.stdout + result.stderr).toBe(status);
+      expect(result.signal).toBeNull();
+      expect(result.stderr).toBe("");
+      expect(result.stdout).toBe(`${repoDir}\n${repoDir}\n`);
+      expect(refExists(repoDir)).toBe(false);
+    },
+  );
+
+  it.each(["repo_root", "common_repo_root"])(
+    "preserves %s output errors inside an EXIT trap",
+    (lookup) => {
+      const repoDir = createRepo();
+      const result = spawnSync(
+        fixtureBash,
+        [
+          "-c",
+          [
+            "set -eu",
+            'source "$1"',
+            'source "$2"',
+            'canonical_repo_root="$3"',
+            "trap 'if \"$4\" >&-; then exit 97; fi' EXIT",
+            "exit 0",
+          ].join("\n"),
+          "root-output-fixture",
+          worktreeScript,
+          commonScript,
+          repoDir,
+          lookup,
+        ],
+        {
+          cwd: repoDir,
+          env: createIndependentPrFixtureEnv(),
+          encoding: "utf8",
+        },
+      );
+      expect(result.status, result.stdout + result.stderr).toBe(0);
+      expect(result.signal).toBeNull();
+      expect(result.stdout).toBe("");
+      expect(result.stderr).not.toBe("");
+    },
+  );
+
   it("isolates independent fixtures from inherited maintainer bindings", () => {
     const repoDir = createRepo();
     const result = runLockShell(
