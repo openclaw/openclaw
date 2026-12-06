@@ -498,7 +498,10 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
               body,
               transcriptBody,
               preserveCliSessionBinding: params.preserveUserFacingSessionModelState,
-              resolvedThinkLevel: candidateThinkLevel,
+              resolvedThinkLevel:
+                changedCandidate && !thinkingModel && candidateRuntime === "openclaw"
+                  ? (candidateConfiguredThinkLevel ?? candidateThinkLevel)
+                  : candidateThinkLevel,
               thinkingExplicit: candidateConfiguredThinkLevel !== undefined,
               fastMode,
               fastModeStartedAtMs,

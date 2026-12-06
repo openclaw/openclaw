@@ -642,6 +642,7 @@ export function projectChatTranscript(
         kind: "notice",
         item,
         modelCatalog: props.modelCatalog,
+        presented,
         onPermissionRetry: actions.onPermissionRetry,
         recovery: props,
       };

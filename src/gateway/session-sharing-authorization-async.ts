@@ -22,8 +22,13 @@ import { observeDiagnosticsTimelinePhases } from "../infra/diagnostics-timeline.
 import { readDatabasePathIdentitySync } from "../infra/sqlite-worker-identity.js";
 import { resolveMissingOperatorScope } from "../shared/operator-scope-compat.js";
 import { waitForAgentInputAdmission } from "../state/agent-database-preparation-context.js";
-import { prepareUserProfileIdentity } from "../state/user-profile-list.js";
+import {
+  isUserProfileCatalogReady,
+  prepareUserProfileCatalog,
+  prepareUserProfileIdentity,
+} from "../state/user-profile-list.js";
 import type { PreparedUserProfileIdentity } from "../state/user-profiles.types.js";
+import { isBrowserOperatorUiClient, isWebchatClient } from "../utils/message-channel.js";
 import { sanitizeChatSendMessageInput } from "./chat-input-sanitize.js";
 import { errorShapeFromError } from "./error-shape.js";
 import { decideOperatorAdmission, prepareOperatorAdmission } from "./operator-admission.js";
@@ -33,6 +38,7 @@ import {
   restoreGatewayQueuedOperatorRecovery,
   type RestoredGatewayOperatorAuthority,
 } from "./operator-run-recovery.js";
+import { hasInvitedSessionWriter } from "./server-methods/sessions-sharing-permissions.js";
 import type { GatewayClient, GatewayRequestContext } from "./server-methods/shared-types.js";
 import {
   prepareSessionDelegatedOperatorAuthority,
@@ -430,6 +436,7 @@ export async function resolveSessionMutationAuthorizationAsync(
     >[number] & {
       storageTarget: import("./session-sharing-read.js").PreparedMutationSharing["storageTarget"];
     })[] = [];
+    let invitedSessionWriter = false;
     for (const target of uniqueTargets) {
       const input = resolveRequestedSessionAgentId(
         cfg,
@@ -461,6 +468,25 @@ export async function resolveSessionMutationAuthorizationAsync(
       });
       reads.push(retained);
       const initialFacts = retained.readCurrent(cfg);
+      if (
+        params.method === "chat.send" &&
+        !stopCommand &&
+        initialFacts.membership.size > 0 &&
+        (isBrowserOperatorUiClient(params.client?.connect?.client) ||
+          isWebchatClient(params.client?.connect?.client))
+      ) {
+        // Standalone admission prepares the requester, but has no Gateway projection retaining
+        // the other members' profiles. Borrow that catalog only for the sharing decision.
+        const catalog = isUserProfileCatalogReady() ? undefined : await prepareUserProfileCatalog();
+        try {
+          invitedSessionWriter = hasInvitedSessionWriter(
+            cfg,
+            catalog ? retained.readCurrent(cfg) : initialFacts,
+          );
+        } finally {
+          catalog?.release();
+        }
+      }
       if (!initialFacts.target && startsSessionRun) {
         const { getSubagentRunsForChildSession } =
           await import("../agents/subagents/registry/subagent-registry-memory.js");
@@ -600,6 +626,7 @@ export async function resolveSessionMutationAuthorizationAsync(
       ...result,
       authorization: {
         ...authorization,
+        ...(invitedSessionWriter ? { hasInvitedSessionWriter: true as const } : {}),
         followRegistration: (_target, change) => {
           // The parent's retained discovery also follows its own child-store registration.
           for (const prepared of preparedTargets) {
