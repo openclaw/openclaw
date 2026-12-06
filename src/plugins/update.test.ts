@@ -86,6 +86,7 @@ vi.mock("./capability-consent.js", async (importOriginal) => {
 vi.mock("./update-capability-consent.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./update-capability-consent.js")>();
   return {
+    ...actual,
     preparePluginUpdateCapabilityConsent: (
       params: Parameters<typeof actual.preparePluginUpdateCapabilityConsent>[0],
     ) => {
