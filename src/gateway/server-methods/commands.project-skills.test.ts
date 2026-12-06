@@ -199,6 +199,7 @@ test.each([
       await fs.mkdir(path.join(bundle, "actions"));
       await fs.writeFile(path.join(bundle, "actions", "triage.md"), "Triage $ARGUMENTS");
       await fs.writeFile(path.join(commandsDir, "bundle-review.md"), "Review $ARGUMENTS");
+      await fs.writeFile(path.join(commandsDir, "manual-review.md"), "Bundle review");
       const cfg = agentConfig(workspace);
       cfg.plugins = {
         allow: ["review-bundle"],
@@ -213,6 +214,11 @@ test.each([
         source: "skill",
         skillModelVisible: false,
         skillReferenceable: true,
+      });
+      expect(commands.find((command) => command.name === "manual_review_2")).toMatchObject({
+        description: "Bundle review",
+        skillDisplayName: "/manual_review_2",
+        skillReferenceable: false,
       });
       expect(commands.find((command) => command.name === "bundle_review")).toMatchObject({
         source: "skill",

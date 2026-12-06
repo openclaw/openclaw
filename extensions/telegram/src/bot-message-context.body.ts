@@ -1,5 +1,7 @@
 import {
   buildMentionRegexes,
+  projectChannelCommandText,
+  trimChannelCommandSource,
   classifyChannelInboundEvent,
   formatMediaPlaceholderText,
   implicitMentionKindWhen,
@@ -52,7 +54,7 @@ import {
   buildTelegramInboundOriginTarget,
   type TelegramThreadSpec,
 } from "./bot/helpers.js";
-import { renderTelegramTextEntities } from "./bot/inbound-text-entities.js";
+import { renderTelegramCommandSource } from "./bot/inbound-text-entities.js";
 import type { TelegramContext } from "./bot/types.js";
 import { resolveTelegramDirectPeerId } from "./dm-session-key.js";
 import {
@@ -132,6 +134,13 @@ export async function resolveTelegramInboundBody(params: {
     providerPolicy: providerMentionPatterns,
   });
   const messageTextParts = getTelegramTextParts(msg);
+  const executableSource = trimChannelCommandSource(
+    renderTelegramCommandSource(
+      messageTextParts.text,
+      messageTextParts.entities,
+      (options?.preparedCommandSource ?? messageTextParts.commandSource)?.ranges,
+    ),
+  );
   if (botUsername && hasLeadingBotCommandAddressedToOtherBot(msg, botUsername)) {
     logInboundDrop({
       log: logVerbose,
@@ -142,9 +151,13 @@ export async function resolveTelegramInboundBody(params: {
     return null;
   }
   const allowForCommands = isGroup ? effectiveGroupAllow : effectiveDmAllow;
-  const hasControlCommandInMessage = hasControlCommand(messageTextParts.text, cfg, {
-    botUsername,
-  });
+  const hasControlCommandInMessage = hasControlCommand(
+    projectChannelCommandText(executableSource),
+    cfg,
+    {
+      botUsername,
+    },
+  );
   const commandGate = await resolveTelegramCommandIngressAuthorization({
     accountId: accountId ?? "default",
     cfg,
@@ -194,10 +207,7 @@ export async function resolveTelegramInboundBody(params: {
   }
 
   const nonTextBody = resolveTelegramNonTextBody(msg);
-  const rawText = renderTelegramTextEntities(
-    messageTextParts.text,
-    messageTextParts.entities,
-  ).trim();
+  const rawText = executableSource.text;
   // Only text and locations participate in the audio transcription preflight.
   const hasUserText = Boolean(rawText || nonTextBody?.kind === "location");
   let rawBody = [rawText, nonTextBody?.text].filter(Boolean).join("\n").trim();
@@ -439,6 +449,7 @@ export async function resolveTelegramInboundBody(params: {
     shouldBypassMention: mentionDecision.shouldBypassMention,
     commandSource,
     nativeCommandBody,
+    executableSource,
     ...(audioTranscribedMediaIndex !== undefined ? { audioTranscribedMediaIndex } : {}),
     stickerCacheHit,
     locationData: nonTextBody?.kind === "location" ? nonTextBody.location : undefined,
