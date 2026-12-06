@@ -66,6 +66,8 @@ export type RunEmbeddedAgentInternalParams = RunEmbeddedAgentParams & {
   disableCompactionRecovery?: true;
   /** Reports content deltas from a detached memory flush without exposing them to its parent. */
   onMemoryFlushModelProgress?: () => void;
+  /** Hold the waiting reply alive during a private flush's bounded timeout recovery. */
+  onRecoveryCompactionWindow?: (timeoutMs: number) => () => void;
   /** Original admitted settings, retained by the host across private runtime selection. */
   joinObservation?: ReplyMessageJoinObservation;
   /** The logical run already invoked model routing before preparing its candidate chain. */

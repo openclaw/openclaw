@@ -468,7 +468,10 @@ async function scanSessionEntryLines(
     }
     // Lines arrive in order; candidates stop at the first line after the cap.
     state.scannedEndIndex = index + 1;
-    const snippet = normalizeSessionCorpusSnippet(page.lines[offset] ?? "");
+    const receiptSnippet = normalizeSessionCorpusSnippet(page.lines[offset] ?? "");
+    const projected = page.corpusLines?.[offset];
+    const snippet =
+      projected === undefined ? receiptSnippet : normalizeSessionCorpusSnippet(projected);
     if (snippet.length < SESSION_INGESTION_MIN_SNIPPET_CHARS) {
       return;
     }
@@ -495,7 +498,7 @@ async function scanSessionEntryLines(
       params.source.scope,
       timestampMs,
       lineNumber,
-      snippet,
+      receiptSnippet,
     );
     const identity =
       entryId && params.source.sessionOrigin
@@ -505,7 +508,12 @@ async function scanSessionEntryLines(
       .update(JSON.stringify([...identity, state.segment, timestampMs, page.lines[offset]]))
       .digest("base64url");
     const legacyHash = params.source.legacyScope
-      ? releasedSessionMessageHash(params.source.legacyScope, timestampMs, lineNumber, snippet)
+      ? releasedSessionMessageHash(
+          params.source.legacyScope,
+          timestampMs,
+          lineNumber,
+          receiptSnippet,
+        )
       : undefined;
     const alreadySeen = recent.has(hash) || legacySeen?.has(hash);
     if (state.seen.has(hash) || (alreadySeen && !params.includePreviouslySeen)) {
@@ -547,19 +555,23 @@ async function scanSessionEntryLines(
     });
     state.seen.add(hash);
   };
-  const summary = await streamSessionEntry(params.source.absolutePath, params.source.buildOptions, {
-    ...(previous ? { prefixLineCount: previous.lineCount } : {}),
-    onPage(page) {
-      for (let offset = 0; offset < page.lines.length; offset++) {
-        scanLine(page.startLine + offset, page, offset);
-      }
+  const summary = await streamSessionEntry(
+    params.source.absolutePath,
+    { ...params.source.buildOptions, forIngestion: true },
+    {
+      ...(previous ? { prefixLineCount: previous.lineCount } : {}),
+      onPage(page) {
+        for (let offset = 0; offset < page.lines.length; offset++) {
+          scanLine(page.startLine + offset, page, offset);
+        }
+      },
+      onReset() {
+        state = start();
+        ids = createHash("sha256");
+        previousEntryIdsHash = undefined;
+      },
     },
-    onReset() {
-      state = start();
-      ids = createHash("sha256");
-      previousEntryIdsHash = undefined;
-    },
-  });
+  );
   if (!summary) {
     return null;
   }
