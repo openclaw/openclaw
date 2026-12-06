@@ -7,7 +7,10 @@ import { SessionRunStatusSchema } from "../../../packages/gateway-protocol/src/s
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { deriveSessionTitle, prepareSessionTitleRead } from "../../gateway/session-utils-core.js";
-import { resolveSessionChannelScope } from "../../plugin-sdk/session-visibility-internal.js";
+import {
+  renderCreatorReadAudienceRefusal,
+  resolveSessionChannelScope,
+} from "../../plugin-sdk/session-visibility-internal.js";
 import { classifySessionKeyShape, isIncognitoSessionKey } from "../../routing/session-key.js";
 import { getSessionStateVersions } from "../../sessions/session-state-events.js";
 import { largestFittingValue } from "../../shared/largest-fitting-value.js";
@@ -45,7 +48,7 @@ import {
   deriveChannel,
   resolveDisplaySessionKey,
   resolveInternalSessionKey,
-  resolveSessionToolContext,
+  resolveSessionReadToolContext,
   SESSION_LIST_KINDS,
   SessionListRowSchema,
   type GatewaySessionListRow,
@@ -171,7 +174,11 @@ export function createSessionsListTool(opts?: {
         restrictToSpawned,
         sessionVisibility: visibility,
         a2aPolicy,
-      } = resolveSessionToolContext(opts);
+        creatorReads,
+      } = await resolveSessionReadToolContext(
+        opts,
+        opts?.callGateway ?? callAgentToolGatewayRequest,
+      );
       const requesterAgentId = resolveSessionAgentIds({
         config: cfg,
         sessionKey: effectiveRequesterKey,
@@ -240,7 +247,9 @@ export function createSessionsListTool(opts?: {
         sessionReadAgentOnly: opts?.sessionReadAgentOnly,
         a2aPolicy,
         callGateway: gatewayCall,
+        creatorReads,
       });
+      let creatorReadRefused = false;
       const sessions: Array<{ entry: GatewaySessionListRow; agentId: string; offset: number }> = [];
       const seenSessions = new Set<string>();
       const outputLimit = Math.min(limit ?? 100, 200);
@@ -341,7 +350,11 @@ export function createSessionsListTool(opts?: {
             spawnedBy: readStringValue(entry.spawnedBy),
             parentSessionKey: readStringValue(entry.parentSessionKey),
             childOwnerSessionKeys: entry.childOwnerSessionKeys,
+            requesterCreated: entry.sharingRole === "owner",
+            chatType: entry.chatType,
           });
+          creatorReadRefused ||=
+            !access.allowed && access.reasonCode === "creator_read_shared_audience";
           const kind = classifySessionListKind(entry);
           if (
             access.allowed &&
@@ -650,7 +663,7 @@ export function createSessionsListTool(opts?: {
           : {
               mode: visibility,
               restricted: true,
-              warning: `Session visibility is restricted (effective tools.sessions.visibility=${visibility}: ${describeSessionVisibilityScope(visibility, { spawnRestricted: restrictToSpawned })}). Sessions outside that scope are omitted from results and count.`,
+              warning: `Session visibility is restricted (effective tools.sessions.visibility=${visibility}: ${describeSessionVisibilityScope(visibility, { spawnRestricted: restrictToSpawned })}). Sessions outside that scope are omitted from results and count.${creatorReadRefused ? ` ${renderCreatorReadAudienceRefusal("list")}` : ""}`,
             };
 
       const finalize = (visible: readonly boolean[]) => {

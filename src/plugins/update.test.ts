@@ -2163,6 +2163,14 @@ describe("updateNpmInstalledPlugins", () => {
       dryRun: true,
     },
     {
+      name: "beta at the pin with a newer latest release",
+      selector: "2026.9.1",
+      tag: "beta",
+      updateChannel: "beta" as const,
+      warns: true,
+      dryRun: true,
+    },
+    {
       name: "matching leading-v version tag",
       selector: "v2026.9.1",
       tag: "v2026.9.1",
@@ -2207,6 +2215,7 @@ describe("updateNpmInstalledPlugins", () => {
       const result = await updateNpmInstalledPlugins({
         config: await reloadPersistedPluginConfig(config),
         dryRun,
+        updateChannel: scenario.updateChannel,
         syncOfficialPluginInstalls: true,
       });
 

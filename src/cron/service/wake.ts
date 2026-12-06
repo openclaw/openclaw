@@ -2,7 +2,11 @@
 import { formatErrorMessage } from "../../infra/errors.js";
 import { isSubagentSessionKey, normalizeOptionalAgentId } from "../../routing/session-key.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
-import { canCronScheduleReachActiveHours } from "../active-hours.js";
+import {
+  canCronScheduleReachActiveHours,
+  firstCronActiveTimeInRange,
+  isCronWithinActiveHours,
+} from "../active-hours.js";
 import { isCronJobActive } from "../active-jobs.js";
 import { CronAgentSelectionRequiredError } from "../agent-id.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
@@ -198,7 +202,15 @@ export async function wake(
   }
   const nowMs = state.deps.nowMs();
   const userTimezone = state.deps.resolveUserTimezone?.();
-  let receiver: { job: CronJob; runAtMs: number } | undefined;
+  type Receiver = { job: CronJob; runAtMs: number };
+  const earlierThan = (a: Receiver, b: Receiver | undefined) =>
+    !b || a.runAtMs < b.runAtMs || (a.runAtMs === b.runAtMs && a.job.id < b.job.id);
+  let receiver: Receiver | undefined;
+  let inWindow: Receiver | undefined;
+  const waiting = new Map<string, Receiver>();
+  let confirmed: Receiver | undefined;
+  let confirmedAtMs = Infinity;
+  let nextChanceMs = Infinity;
   for (const candidate of state.store?.jobs ?? []) {
     const runAtMs = resolveDeferredReceiverRunAt(candidate, nowMs, userTimezone);
     if (
@@ -217,14 +229,74 @@ export async function wake(
         ? candidate.sessionTarget.slice(8)
         : undefined,
     });
+    if (jobTarget?.agentId !== target.agentId || jobTarget.sessionKey !== target.sessionKey) {
+      continue;
+    }
+    const slot = { job: candidate, runAtMs };
+    if (earlierThan(slot, receiver)) {
+      receiver = slot;
+    }
+    const pendingMs = Math.max(nowMs, runAtMs);
+    const active = candidate.activeHours;
+    let opportunity = runAtMs;
+    if (!active || isCronWithinActiveHours(active, pendingMs, userTimezone)) {
+      if (earlierThan(slot, inWindow)) {
+        inWindow = slot;
+      }
+    } else if (candidate.schedule.kind === "at") {
+      const key = `${active.timezone ?? "user"}/${active.start}/${active.end}`;
+      if (earlierThan(slot, waiting.get(key))) {
+        waiting.set(key, slot);
+      }
+      nextChanceMs = Math.min(nextChanceMs, runAtMs);
+      continue;
+    } else {
+      if (candidate.schedule.kind !== "cron") {
+        // An interval's next run depends on when its pending slot settles.
+        nextChanceMs = Math.min(nextChanceMs, runAtMs);
+        continue;
+      }
+      const next = computeJobNextRunAtMs(candidate, pendingMs);
+      nextChanceMs = Math.min(nextChanceMs, next ?? Infinity);
+      if (
+        next === undefined ||
+        next > confirmedAtMs ||
+        !isCronWithinActiveHours(active, next, userTimezone)
+      ) {
+        continue;
+      }
+      opportunity = next;
+    }
     if (
-      jobTarget?.agentId === target.agentId &&
-      jobTarget.sessionKey === target.sessionKey &&
-      (!receiver ||
-        runAtMs < receiver.runAtMs ||
-        (runAtMs === receiver.runAtMs && candidate.id < receiver.job.id))
+      opportunity < confirmedAtMs ||
+      (opportunity === confirmedAtMs && earlierThan(slot, confirmed))
     ) {
-      receiver = { job: candidate, runAtMs };
+      confirmed = slot;
+      confirmedAtMs = opportunity;
+    }
+  }
+  if (inWindow && inWindow.runAtMs < nextChanceMs) {
+    receiver = inWindow;
+  } else if (
+    inWindow &&
+    confirmed &&
+    receiver?.job.schedule.kind === "at" &&
+    receiver !== inWindow
+  ) {
+    // Replace a waiting one-shot only with a known earlier delivery opportunity.
+    receiver = confirmed;
+    // The earliest pending one-shot in each identical window opens first or ties.
+    for (const slot of waiting.values()) {
+      const opening = firstCronActiveTimeInRange(
+        slot.job.activeHours,
+        Math.max(nowMs, slot.runAtMs),
+        confirmedAtMs,
+        userTimezone,
+      );
+      if (opening !== undefined && (opening < confirmedAtMs || earlierThan(slot, receiver))) {
+        receiver = slot;
+        confirmedAtMs = opening;
+      }
     }
   }
   if (!state.deps.cronEnabled || state.stopped || !receiver || !state.deps.deferSessionEvent) {

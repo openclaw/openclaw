@@ -43,6 +43,14 @@ export type RuntimeContextFragment = {
   text: string;
 };
 
+/** Instructions for the current turn only, carried beside it instead of in the system prompt. */
+export function buildCurrentTurnInstructions(text: string): RuntimeContextFragment {
+  return {
+    kind: "runtime-instruction",
+    text: `Current turn instructions (apply only to this turn):\n\n${text}`,
+  };
+}
+
 /** Move only the exact section annotated by its producer; later policy additions survive. */
 export function splitExtraSystemPrompt(params: {
   extraSystemPrompt?: string;

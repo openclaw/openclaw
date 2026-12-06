@@ -62,7 +62,7 @@ import {
   isSessionToolMainAlias,
   resolveSessionReference,
   resolveSessionToolAccess,
-  resolveSessionToolContext,
+  resolveSessionReadToolContext,
   resolveVisibleSessionReference,
   shouldResolveSessionIdInput,
 } from "./sessions-helpers.js";
@@ -580,7 +580,8 @@ export function createSessionsHistoryTool(opts?: {
         restrictToSpawned,
         sessionVisibility: visibility,
         a2aPolicy,
-      } = resolveSessionToolContext(opts);
+        creatorReads,
+      } = await resolveSessionReadToolContext(opts, gatewayCall);
       const requesterAgentId = resolveSessionAgentIds({
         config: cfg,
         sessionKey: effectiveRequesterKey,
@@ -677,6 +678,7 @@ export function createSessionsHistoryTool(opts?: {
         requesterOwned: visibleSession.requesterOwned,
         visibility,
         a2aPolicy,
+        creatorReads,
         callGateway: gatewayCall,
       });
       if (!access.allowed) {

@@ -424,8 +424,10 @@ elevated commands from sandboxed sessions, still require owned process-tree clea
 
 When a host command requires process-tree cleanup, a `pty` request falls back to
 the child-process path before starting a native PTY and reports a warning. Commands
-that require a terminal may fail under that fallback. Cleanup failures remain
-uncertain rather than being reported as a clean shutdown.
+that require a terminal may fail under that fallback. OpenClaw cloud workers always
+take this fallback, because their portable runtime does not ship the native PTY
+module. Cleanup failures remain uncertain rather than being reported as a clean
+shutdown.
 
 ## process tool
 
@@ -511,6 +513,14 @@ Send stdin:
 
 ```json
 { "tool": "process", "action": "write", "sessionId": "<id>", "data": "y\n" }
+```
+
+To finish input, set `eof: true` on a `write` action. On macOS and Linux,
+canonical PTY commands such as `cat` and `wc` receive the final partial line
+and EOF without an added newline:
+
+```json
+{ "tool": "process", "action": "write", "sessionId": "<id>", "data": "abc", "eof": true }
 ```
 
 Send PTY keys:

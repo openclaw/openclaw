@@ -1,5 +1,9 @@
 import pMap from "p-map";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import {
+  createSessionVisibilityDecisionChecker,
+  type SessionCreatorReads,
+} from "../../plugin-sdk/session-visibility-internal.js";
 import type { AgentToAgentPolicy } from "../../plugin-sdk/session-visibility.js";
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
 import type { AgentToolGatewayRequestCaller } from "./in-process-gateway.js";
@@ -12,7 +16,6 @@ import {
   withCurrentSessionChannelReadAccess,
 } from "./sessions-channel-read-result.js";
 import {
-  createSessionVisibilityRowChecker,
   resolveDisplaySessionKey,
   resolveSessionToolAccess,
   resolveSessionToolChannelScope,
@@ -30,6 +33,7 @@ export async function createSessionsListVisibleReference(params: {
   mainKey: string;
   a2aPolicy: AgentToAgentPolicy;
   callGateway: AgentToolGatewayRequestCaller;
+  creatorReads?: SessionCreatorReads;
 }) {
   const requesterChannelScope = await resolveSessionToolChannelScope({
     visibility: params.visibility,
@@ -37,7 +41,7 @@ export async function createSessionsListVisibleReference(params: {
     agentId: params.requesterAgentId,
     callGateway: params.callGateway,
   });
-  const visibilityGuard = createSessionVisibilityRowChecker({
+  const visibilityGuard = createSessionVisibilityDecisionChecker({
     requesterChannelScope,
     action: "list",
     defaultAgentId: params.requesterAgentId,
@@ -46,6 +50,7 @@ export async function createSessionsListVisibleReference(params: {
     sessionReadAgentOnly: params.sessionReadAgentOnly,
     visibility: params.visibility,
     a2aPolicy: params.a2aPolicy,
+    creatorReads: params.creatorReads,
   });
   const visibleReference = (key: string, parentSessionKey?: string): string | undefined => {
     if (isIncognitoSessionKey(key)) {

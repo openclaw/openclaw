@@ -59,6 +59,12 @@ for (const [name, exportName, sourcePath] of [
     "../extensions/qwen/model-profiles/qwen-3-8-flash.yml",
   ],
   [
+    "qwen-3-8-max",
+    "QWEN_38_MAX_MODEL_PROFILE",
+    "../extensions/qwen/model-profiles/qwen-3-8-max.yml",
+  ],
+  ["qwen-4-max", "QWEN_4_MAX_MODEL_PROFILE", "../extensions/qwen/model-profiles/qwen-4-max.yml"],
+  [
     "meta-muse-spark-1-3",
     "META_MUSE_SPARK_1_3_MODEL_PROFILE",
     "../extensions/meta/model-profiles/muse-spark-1.3.yml",

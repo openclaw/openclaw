@@ -1,7 +1,7 @@
 // Focused public test helpers for plugin runtime, registry, and setup fixtures.
 
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
-import type { AgentHarness } from "../agents/harness/types.js";
+import type { AgentHarnessImplementation } from "../agents/harness/types.js";
 import type {
   IsolatedCompletionBoundaryFixture,
   IsolatedCompletionBoundaryFixtureParams,
@@ -256,6 +256,10 @@ type HarnessToolAuthorityTestAttempt = HarnessToolAuthorityBoundary[1] & {
   sessionPersistence?: HarnessToolAuthorityBoundary[0]["sessionPersistence"];
 };
 
+type PreparedHarnessToolAuthorityTestAttempt<Attempt> = {
+  [Key in keyof Attempt as Key extends "replyOperation" ? never : Key]: Attempt[Key];
+} & { toolAuthorityFingerprint?: string };
+
 /** Uses the host boundary to derive tool authority and native liveness for a fixture. */
 export async function runInHarnessToolAuthorityForTest<
   T,
@@ -263,10 +267,8 @@ export async function runInHarnessToolAuthorityForTest<
 >(
   attempt: Attempt,
   pluginId: string,
-  run: (
-    attempt: Omit<Attempt, "replyOperation"> & { toolAuthorityFingerprint?: string },
-  ) => Promise<T>,
-  options?: { registeredHarness: AgentHarness },
+  run: (attempt: PreparedHarnessToolAuthorityTestAttempt<Attempt>) => Promise<T>,
+  options?: { registeredHarness: AgentHarnessImplementation },
 ): Promise<T> {
   if (attempt.toolAuthorityFingerprint) {
     throw new Error("The tool-authority boundary derives its own fingerprint");
@@ -291,7 +293,9 @@ export async function runInHarnessToolAuthorityForTest<
     attempt.hostCapabilities && harnessHostAdmissionsForTest.get(attempt.hostCapabilities);
   const admission = hostAdmission ?? (await admitPluginHarnessRunForTest({ attempt, pluginId }));
   try {
-    const { replyOperation, ...pluginAttempt } = attempt;
+    const pluginAttempt = { ...attempt, agentId };
+    const replyOperation = pluginAttempt.replyOperation;
+    delete pluginAttempt.replyOperation;
     return await withPreparedEmbeddedRunToolAuthority(
       {
         admittedRunContext: admission.admittedRunContext,
@@ -300,7 +304,7 @@ export async function runInHarnessToolAuthorityForTest<
         sessionPersistence: attempt.sessionPersistence,
         queueInputAdapter,
       },
-      { ...pluginAttempt, agentId },
+      pluginAttempt,
       undefined,
       async (prepared) => {
         attempt.toolAuthorityFingerprint = prepared.toolAuthorityFingerprint;

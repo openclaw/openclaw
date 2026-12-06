@@ -72,7 +72,7 @@ function listRequest(projects: ProjectRecord[] = [SITE, DOCS, WORKSPACE]) {
 }
 
 function createProjectsPage(
-  request: Request,
+  request: Request | null,
   options: { scopes?: string[]; readOnly?: boolean; roles?: object | null } = {},
 ) {
   const snapshot: ApplicationGatewaySnapshot = createApplicationGatewaySnapshot({
@@ -86,7 +86,7 @@ function createProjectsPage(
       features: { methods: METHODS },
     } as ApplicationGatewaySnapshot["hello"],
   });
-  const { gateway } = createApplicationGateway(snapshot);
+  const { gateway } = createApplicationGateway(request ? snapshot : undefined);
   const sourceConfig =
     options.roles === null ? {} : { gateway: { roles: { definitions: options.roles ?? ROLES } } };
   const state = {
@@ -190,6 +190,15 @@ afterEach(() => {
 });
 
 describe("ProjectsPage", () => {
+  it("shows a reconnect message before the first project list is available offline", async () => {
+    const page = createProjectsPage(null);
+    await waitForSolid(() =>
+      expect(page.element.querySelector(".settings-empty")?.textContent).toBe(
+        "Projects will load when the Gateway reconnects.",
+      ),
+    );
+  });
+
   it("lists projects with their type, location and roles that can use them", async () => {
     const page = createProjectsPage(listRequest());
     await page.ready();
