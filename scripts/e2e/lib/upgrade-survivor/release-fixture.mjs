@@ -116,6 +116,16 @@ patch(
   `export const OPENCLAW_AGENT_SCHEMA_VERSION = ${agentSchema};`,
 );
 patch(
+  "src/infra/database-engine/agent-port-descriptor.ts",
+  `OPENCLAW_AGENT_SCHEMA_VERSION !== ${previous.agentSchema}`,
+  `OPENCLAW_AGENT_SCHEMA_VERSION !== ${agentSchema}`,
+);
+patch(
+  "src/infra/database-engine/agent-port-descriptor.ts",
+  `, ${previous.agentSchema - 1}].includes(`,
+  `, ${previous.agentSchema - 1}, ${previous.agentSchema}].includes(`,
+);
+patch(
   "src/state/openclaw-agent-db-session-migrations.ts",
   "    migrateSessionArchiveUndoMarker(db);\n  }\n}",
   `    migrateSessionArchiveUndoMarker(db);
