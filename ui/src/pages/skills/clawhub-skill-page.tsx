@@ -2,6 +2,7 @@ import { createMemo, Errored, For, Loading, Show } from "solid-js";
 import { Icon } from "../../components/solid/icon.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { MiddleTruncated } from "../../components/solid/middle-truncated.tsx";
+import { RefreshButton } from "../../components/solid/refresh-button.tsx";
 import { formatUiError, formatUiExternalText } from "../../lib/format-error.ts";
 import { formatDateMs } from "../../lib/format.ts";
 import { resolveSafeExternalUrl } from "../../lib/open-external-url.ts";
@@ -67,6 +68,7 @@ export function ClawHubSkillPage(props: { view: SkillsProps; installLocked: bool
     () => installSucceeded() || Boolean(workspaceReport()?.skills.some(matchesListing)),
   );
   const inventoryUnknown = () => props.view.showInventory !== false && !workspaceReport();
+  const refreshingInventory = () => props.view.state.skillOperation?.kind === "refresh";
   // Only a fresh install keeps the existing switch and its optimistic row.
   const addedSkill = createMemo(() =>
     installSucceeded() ? props.view.mutationSkills.find(matchesListing) : undefined,
@@ -161,52 +163,70 @@ export function ClawHubSkillPage(props: { view: SkillsProps; installLocked: bool
                 </Show>
               }
               actions={
-                <Show
-                  when={addedSkill()}
-                  fallback={
-                    <button
-                      class={[
-                        "btn oc-action skill-page__cta",
-                        { primary: !installed() && !inventoryUnknown() },
-                      ]}
-                      disabled={props.installLocked || installed() || inventoryUnknown()}
-                      aria-label={
-                        props.view.showInventory === false ||
-                        adding() ||
-                        installed() ||
-                        inventoryUnknown()
-                          ? undefined
-                          : t("skillsPage.addNamed", { name: skill().displayName })
-                      }
-                      onClick={() => {
-                        const ref = reference();
-                        if (ref) {
-                          props.view.onClawHubInstall(ref);
+                <>
+                  <Show
+                    when={addedSkill()}
+                    fallback={
+                      <button
+                        class={[
+                          "btn oc-action skill-page__cta",
+                          { primary: !installed() && !inventoryUnknown() },
+                        ]}
+                        disabled={props.installLocked || installed() || inventoryUnknown()}
+                        aria-label={
+                          props.view.showInventory === false ||
+                          adding() ||
+                          installed() ||
+                          inventoryUnknown()
+                            ? undefined
+                            : t("skillsPage.addNamed", { name: skill().displayName })
                         }
-                      }}
-                    >
-                      <Show when={installed()}>
-                        <Icon name="check" />
-                      </Show>
-                      {adding()
-                        ? t("skillsPage.adding")
-                        : installed()
-                          ? t("skillsPage.installed")
-                          : props.view.showInventory === false
-                            ? t("skillLibrary.import")
-                            : inventoryUnknown()
-                              ? t(
-                                  props.view.state.skillsLoading ||
-                                    props.view.workspaceInventoryVisibilityPending
-                                    ? "common.loading"
-                                    : "skillsPage.installStatusUnavailable",
-                                )
-                              : t("skillsPage.add")}
-                    </button>
-                  }
-                >
-                  {(added) => <SkillEnabledSwitch skill={added()} view={props.view} />}
-                </Show>
+                        onClick={() => {
+                          const ref = reference();
+                          if (ref) {
+                            props.view.onClawHubInstall(ref);
+                          }
+                        }}
+                      >
+                        <Show when={installed()}>
+                          <Icon name="check" />
+                        </Show>
+                        {adding()
+                          ? t("skillsPage.adding")
+                          : installed()
+                            ? t("skillsPage.installed")
+                            : props.view.showInventory === false
+                              ? t("skillLibrary.import")
+                              : inventoryUnknown()
+                                ? t(
+                                    !refreshingInventory() &&
+                                      (props.view.state.skillsLoading ||
+                                        props.view.workspaceInventoryVisibilityPending)
+                                      ? "common.loading"
+                                      : "skillsPage.installStatusUnavailable",
+                                  )
+                                : t("skillsPage.add")}
+                      </button>
+                    }
+                  >
+                    {(added) => <SkillEnabledSwitch skill={added()} view={props.view} />}
+                  </Show>
+                  <Show
+                    when={
+                      showWorkspaceStatus() &&
+                      !installed() &&
+                      (props.view.state.skillsError || refreshingInventory())
+                    }
+                  >
+                    <RefreshButton
+                      label={t("common.retry")}
+                      tooltip={t("common.retry")}
+                      busy={props.view.loading || props.view.state.skillOperation !== null}
+                      disabled={!props.view.state.connected}
+                      onClick={() => props.view.onRefresh()}
+                    />
+                  </Show>
+                </>
               }
               notices={
                 <>

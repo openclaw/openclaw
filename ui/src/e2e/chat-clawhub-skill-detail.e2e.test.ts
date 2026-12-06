@@ -108,22 +108,50 @@ suite.define(() => {
         expect(await gateway.getRequests("skills.update")).toHaveLength(0);
         const actions = page.locator(".skill-page .plugin-catalog-detail__actions");
         const loading = actions.getByRole("button", { name: "Loading…", exact: true });
+        const retry = actions.getByRole("button", { name: "Retry", exact: true });
         await loading.waitFor();
         expect(await loading.isDisabled()).toBe(true);
-        await gateway.resolveDeferred("skills.status", createReport([workspaceSkill]));
+        expect(await retry.isVisible()).toBe(false);
         await gateway.waitForRequest("skills.library.list");
-        expect(await loading.isVisible()).toBe(true);
+        await gateway.rejectDeferred("skills.status", {
+          message: "Inventory temporarily unavailable",
+        });
         await gateway.resolveDeferred("skills.library.list");
+        const unavailable = actions.getByRole("button", {
+          name: "Installation status unavailable",
+        });
+        await unavailable.waitFor();
+        expect(await unavailable.isDisabled()).toBe(true);
+        expect(await retry.isVisible()).toBe(true);
+        const retryBox = await retry.boundingBox();
+        const retryReads = (await gateway.getRequests("skills.status")).length;
+        await gateway.deferNext("skills.status");
+        await retry.click();
+        expect(
+          (await gateway.waitForRequest("skills.status", { after: retryReads })).params,
+        ).toEqual({
+          agentId,
+        });
+        expect(await retry.getAttribute("aria-busy")).toBe("true");
+        expect(await retry.boundingBox()).toEqual(retryBox);
+        expect(await unavailable.isDisabled()).toBe(true);
+        await gateway.resolveDeferred("skills.status", createReport([workspaceSkill]));
         const installed = actions.getByRole("button", { name: "Installed", exact: true });
         await installed.waitFor();
         expect(await installed.isDisabled()).toBe(true);
+        expect(await retry.isVisible()).toBe(false);
         expect(await actions.getByRole("switch").count()).toBe(0);
 
         // The same recommendation in another agent's chat uses that agent's inventory.
         await page.goto(controlUiSessionUrl(suite.server.baseUrl, "agent:main:main"));
         await card.getByRole("button", { name: "Install", exact: true }).waitFor();
+        await gateway.deferNext("skills.library.list");
         await card.getByRole("button", { name: /Field Notebook/ }).click();
         expect(new URL(page.url()).searchParams.get("agent")).toBe("main");
+        await gateway.waitForRequest("skills.library.list");
+        await loading.waitFor();
+        expect(await loading.isDisabled()).toBe(true);
+        await gateway.resolveDeferred("skills.library.list");
         const add = actions.getByRole("button", { name: "Add Field Notebook", exact: true });
         await add.waitFor();
         await expect.poll(() => add.isEnabled()).toBe(true);
