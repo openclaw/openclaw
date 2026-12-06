@@ -1,4 +1,5 @@
 import { Portal, render } from "@solidjs/web";
+import { selectedRenderedMathParts } from "../../../components/markdown-math-element.ts";
 import { t } from "../../../i18n/index.ts";
 import { registerChatMessageMetadataEnglish } from "../../../i18n/locales/en-chat-message-metadata.ts";
 import { escapeChatSelectionText } from "../../../lib/chat/chat-selection-quote.ts";
@@ -8,7 +9,6 @@ import {
   matchesShortcutCombo,
 } from "../../../lib/keyboard-shortcut-contract.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
-import { selectedMathParts } from "./chat-comment-anchor.ts";
 import {
   type ChatSelectionPopupActions,
   registerChatSelectionPopup,
@@ -50,11 +50,7 @@ export function showChatSelectionToolbar(
     prefix.selectNodeContents(bubble);
     prefix.setEnd(current.startContainer, current.startOffset);
     const start = prefix.toString().length;
-    const parts = selectedMathParts(bubble, current, (part) => {
-      selection.removeAllRanges();
-      selection.addRange(part);
-      return selection.toString();
-    });
+    const parts = selectedRenderedMathParts(selection);
     const source = {
       text: parts?.join("") ?? text,
       ...(parts && {
