@@ -625,11 +625,11 @@ function requireCompatibleWorkflow(c, planned) {
   }
   c.git(["merge-base", "--is-ancestor", planned, c.workflow]);
   const inputs = (revision) => {
-    const inventory = c
+    const componentInventory = c
       .text(["show", `${revision}:scripts/pr-lib/wrapper-components.txt`])
       .split("\n");
     assert(
-      inventory.every(
+      componentInventory.every(
         (name) =>
           name &&
           !name.startsWith("/") &&
@@ -646,7 +646,7 @@ function requireCompatibleWorkflow(c, planned) {
       "--",
       "scripts/pr",
       "scripts/pr-lib",
-      ...inventory,
+      ...componentInventory,
     ]);
     const rows = decoder
       .decode(c.git(["ls-tree", "-r", "-z", "--full-tree", revision, "--"]))
