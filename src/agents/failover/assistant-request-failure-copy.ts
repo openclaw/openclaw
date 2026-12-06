@@ -9,6 +9,7 @@ import { redactSensitiveText } from "../../logging/redact.js";
 import {
   CONTEXT_OVERFLOW_ERROR_MESSAGE,
   extractErrorHttpStatus,
+  formatGatewayCredentialError,
   formatTransportErrorCopy,
   parseApiErrorInfo,
 } from "../../shared/assistant-error-format.js";
@@ -126,6 +127,10 @@ export function renderAssistantRequestFailureCopy(
 ): string | undefined {
   if (facts.storageFailure) {
     return `⚠️ ${STORAGE_FAILURE_COPY[facts.storageFailure]} ${ERROR_DETAILS_HINT}`;
+  }
+  const credentialCopy = formatGatewayCredentialError(undefined, facts.code);
+  if (credentialCopy) {
+    return credentialCopy;
   }
   if (facts.code === API_KEY_EXPIRED_ERROR_CODE) {
     return `⚠️ ${API_KEY_EXPIRED_USER_TEXT}`;
@@ -348,6 +353,15 @@ export function renderRecordedAssistantFailureCopy(
     details: extractFailoverSignalDetails(message.errorBody),
   });
   const storageFailure = classifyGatewayStorageFailure(message);
+  const credentialCopy =
+    formatGatewayCredentialError(raw, code) ??
+    formatGatewayCredentialError(
+      typeof message.errorBody === "string" ? message.errorBody : undefined,
+      message.errorType,
+    );
+  if (!storageFailure && credentialCopy) {
+    return credentialCopy;
+  }
   const modelLoadCopy = renderModelLoadFailureCopy(
     message,
     !storageFailure && classification?.kind === "reason" ? classification.reason : undefined,
