@@ -1369,9 +1369,7 @@ extension MacNodeModeCoordinator {
         self.openClawIDSelectionStore?.save(target)
         self.openClawIDSelection = .success(target)
         let invalidation = self.enqueueRouteInvalidation(mode: .reconnectRefresh)
-        if let previous, let target, previous.hostname == target.hostname,
-           previous.enrollmentID != target.enrollmentID
-        {
+        if let previous, previous.enrollmentID != target?.enrollmentID {
             Task {
                 await invalidation.value
                 await self.forgetRetiredOpenClawIDTarget(previous)
