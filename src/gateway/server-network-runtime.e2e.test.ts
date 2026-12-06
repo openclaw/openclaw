@@ -58,7 +58,7 @@ describe("gateway network runtime", () => {
     return { configPath, raw };
   }
 
-  async function start(options: Parameters<typeof startGatewayServer>[1] = {}) {
+  async function start(options: Parameters<typeof startGatewayServer>[1]) {
     const claim = await acquireGatewayE2ePortBlock();
     server = await startClaimedGateway(claim, () =>
       startGatewayServer(claim.port, { controlUiEnabled: false, ...options }),
