@@ -3321,16 +3321,27 @@ esac
     { initiallyRunning: false, manual: false },
     { initiallyRunning: false, manual: true },
     { initiallyRunning: true, manual: true },
+    { initiallyRunning: true, manual: true, launcherDir: "npm-bin" },
+    { initiallyRunning: true, manual: true, launcherDir: "npm-bin", staleShim: true },
+    { initiallyRunning: true, manual: true, launcherDir: ".local/bin", method: "git" },
   ])(
     "preserves the Gateway state across package replacement: %j",
-    ({ initiallyRunning, manual }) => {
+    ({ initiallyRunning, manual, launcherDir = "", staleShim, method = "npm" }) => {
       const home = tempDirs.make("install-gateway-state-");
+      const bin = join(home, launcherDir);
+      mkdirSync(bin, { recursive: true });
+      const brokenShim = "#!/bin/sh\nexit 127\n";
+      writeFileSync(join(home, "node"), brokenShim, { mode: 0o755 });
+      if (staleShim) {
+        writeFileSync(join(home, "openclaw"), brokenShim, { mode: 0o755 });
+      }
       const actions = join(home, "actions");
       const command = manual ? { manualLaunchAgent: true } : {};
       writeFileSync(actions, "");
       writeFileSync(
-        join(home, "openclaw"),
+        join(bin, "openclaw"),
         `#!/bin/sh
+${method === "git" ? '"$FIXTURE_NODE"' : "node"} --version >/dev/null || exit 127
 case "$*" in
   'daemon status --no-probe --json')
     if [ -f "$HOME/replaced" ]; then
@@ -3347,19 +3358,21 @@ esac\n`,
       );
       const result = runInstallShell(
         `source "${SCRIPT_PATH}"
-      export PATH="$HOME:$PATH"
-      INSTALL_METHOD=npm; NO_ONBOARD=1; NO_PROMPT=1
+      export PATH="$HOME/.local/bin:$HOME:/usr/bin:/bin"
+      INSTALL_METHOD=${method}; NO_ONBOARD=1; NO_PROMPT=1
       detect_os_or_die() { OS=macos; }
       detect_openclaw_checkout() { return 1; }
-      for name in bootstrap_gum_temp ensure_node check_git fix_npm_permissions prepare_git_wrapper_backup_for_npm retire_git_wrapper_after_npm_install warn_duplicate_openclaw_global_installs; do
+      ensure_node() { ln -sf "$FIXTURE_NODE" "$HOME/node"; }
+      for name in bootstrap_gum_temp check_git fix_npm_permissions prepare_git_wrapper_backup_for_npm retire_git_wrapper_after_npm_install warn_duplicate_openclaw_global_installs; do
         eval "$name() { :; }"
       done
       has_openclaw_config() { return 0; }
       install_openclaw() { touch "$HOME/replaced"; }
-      resolve_installed_openclaw_bin() { echo "$HOME/openclaw"; }
-      npm_global_bin_dir() { echo "$HOME"; }
+      install_openclaw_from_git() { ensure_node; install_openclaw; }
+      npm() { return 1; }
+      npm_global_bin_dir() { echo "$FIXTURE_BIN"; }
       main`,
-        { HOME: home },
+        { HOME: home, FIXTURE_BIN: bin, FIXTURE_NODE: nodeExecutable },
       );
       expect(readFileSync(actions, "utf8").trim().split("\n").filter(Boolean)).toEqual([
         ...(manual ? ["gateway install --force"] : []),

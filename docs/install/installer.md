@@ -153,7 +153,7 @@ checks also default to five minutes.
 On macOS, a stopped Gateway configured for manual startup stays stopped when
 the selected OpenClaw version can identify an idle service. If the Gateway was
 running when the install began, the installer resumes it even if it exits
-during the upgrade and checks that it responds before reporting success. If
+during the upgrade. The installer exits with an error if the Gateway fails its health check. If
 refreshing an already stopped service would start it, the installer leaves its
 service files in place. Pinning an older OpenClaw version can still start a
 stopped Gateway during Doctor repairs or the final restart.

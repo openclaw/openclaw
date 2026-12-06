@@ -3390,10 +3390,8 @@ gateway_service_status_json() {
     bounded_probe_output "openclaw daemon status --no-probe --json" "$1" daemon status --no-probe --json || true
 }
 
-macos_gateway_runtime_before_install() {
-    [[ "${OS:-}" == macos && -n "$1" ]] || return 0
-    OPENCLAW_BIN="$1" has_openclaw_config || return 0
-    gateway_service_status_json "$1" | "${2:-node}" -e '
+gateway_runtime_from_status_json() {
+    "${1:-node}" -e '
 try {
   const { service } = JSON.parse(require("fs").readFileSync(0, "utf8"));
   if (service?.loaded === true) console.log(service.runtime?.status ?? "unknown");
@@ -4222,12 +4220,11 @@ main() {
     fi
 
     # Check for existing installation
-    local is_upgrade=false gateway_before_install=""
+    local is_upgrade=false old_claw="" previous_status_file=""
     if check_existing_openclaw; then
         is_upgrade=true
         VERIFY_INSTALL=1
-        # Package replacement can stop the current Gateway before finalization inspects it.
-        gateway_before_install="$(macos_gateway_runtime_before_install "$(type -P openclaw || true)")"
+        old_claw="$(type -P openclaw || true)"
     fi
     configure_install_stage_total
     local should_open_dashboard=false
@@ -4236,6 +4233,19 @@ main() {
 
     if [[ "$INSTALL_METHOD" == npm ]]; then
         ensure_node || return $?
+    fi
+    if [[ "$OS" == macos ]] && { [[ -n "$old_claw" || -n "${OPENCLAW_PROFILE:-}" ]] || has_openclaw_config; }; then
+        # Read from the installation being replaced, even if PATH shadows its launcher.
+        local installed_claw
+        installed_claw="$(resolve_installed_openclaw_bin || true)"
+        old_claw="${installed_claw:-$old_claw}"
+        if [[ -x "$old_claw" ]] && OPENCLAW_BIN="$old_claw" has_openclaw_config; then
+            is_upgrade=true
+            VERIFY_INSTALL=1
+            INSTALL_STAGE_TOTAL=4
+            mktempfile previous_status_file
+            gateway_service_status_json "$old_claw" > "$previous_status_file"
+        fi
     fi
 
     ui_stage "Installing OpenClaw"
@@ -4282,6 +4292,11 @@ main() {
     OPENCLAW_BIN="$(resolve_installed_openclaw_bin || true)"
     warn_duplicate_openclaw_global_installs || true
 
+    # A Git launcher can run with its own Node before the shell has one to parse its JSON.
+    local gateway_before_install=""
+    if [[ -s "$previous_status_file" ]]; then
+        gateway_before_install="$(gateway_runtime_from_status_json < "$previous_status_file")"
+    fi
     local config_present=false defer_success=false
     if has_openclaw_config; then
         config_present=true
