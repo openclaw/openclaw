@@ -64,7 +64,7 @@ suite.define(() => {
       const chip = composer.locator(".chat-attachment-thumb", { hasText: card.title });
       await chip.waitFor();
       expect(await dock.getByText("Working on:").count()).toBe(0);
-      expect(await chip.locator(".chat-attachment-file__icon").count()).toBe(0);
+      expect(await chip.locator(".chat-attachment-preview-icon svg").count()).toBe(1);
       const frame = await takeControlUiScreenshotFrame(page, composer, [chip], {
         elements: [chip],
         animations: "disabled",

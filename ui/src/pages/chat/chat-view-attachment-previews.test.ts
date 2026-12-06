@@ -114,15 +114,14 @@ it.each([true, false])(
   },
 );
 
-it("shows plugin page context as a plain chip even when its title looks like pasted text", async () => {
+it("shows plugin page context as a chip even when its title looks like pasted text", async () => {
   const attachment = createChatWorkContextAttachment({ page: "board", title: "pasted-text-1.txt" });
   onTestFinished(() => releaseChatAttachmentPayloads([attachment]));
   const container = renderChatView({ attachments: [attachment] });
   await waitForSolid(() =>
-    expect(container.querySelector(".chat-attachment-file__name")?.textContent).toBe(
+    expect(container.querySelector(".chat-selection-annotations__label")?.textContent).toBe(
       "pasted-text-1.txt",
     ),
   );
   expect(container.querySelector(".chat-attachment-text-action")).toBeNull();
-  expect(container.querySelector(".chat-attachment-file__icon")).toBeNull();
 });

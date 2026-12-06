@@ -115,7 +115,7 @@ export function CompactAttachmentFile(props: {
         }
       }}
     >
-      {props.attachment.workContext ? undefined : icon().family === "video" ? (
+      {icon().family === "video" ? (
         <AttachmentVideoPreview
           attachment={props.attachment}
           preparation={props.videoPreparation}
@@ -139,15 +139,14 @@ export function CompactAttachmentFile(props: {
         ) : (
           <span class="chat-attachment-file__name">{name()}</span>
         )}
-        {props.metadata ??
-          (props.attachment.workContext ? undefined : (
-            <span class="chat-attachment-file__type">
-              {icon().extensionLabel}
-              {icon().family === "video" && props.attachment.sizeBytes !== undefined
-                ? ` · ${formatBytes(props.attachment.sizeBytes)}`
-                : ""}
-            </span>
-          ))}
+        {props.metadata ?? (
+          <span class="chat-attachment-file__type">
+            {icon().extensionLabel}
+            {icon().family === "video" && props.attachment.sizeBytes !== undefined
+              ? ` · ${formatBytes(props.attachment.sizeBytes)}`
+              : ""}
+          </span>
+        )}
       </span>
     </div>
   );
