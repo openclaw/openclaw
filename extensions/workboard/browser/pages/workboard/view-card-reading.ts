@@ -9,6 +9,7 @@ const slot = "card-reading-position";
 export function cardReadingPosition(
   getStorage: (() => ControlUiHost["recoveryStorage"]) | undefined,
   scope: string,
+  state: WorkboardUiState,
 ) {
   let storage: ControlUiHost["recoveryStorage"];
   let saved: Record<string, unknown> | undefined;
@@ -23,12 +24,19 @@ export function cardReadingPosition(
   } catch {
     // Browser storage is optional and a retired view cannot read a new account's bookmark.
   }
-  const savedTab = typeof saved?.tab === "string" ? saved.tab : undefined;
+  const savedTab = saved?.tab;
+  if (
+    savedTab === "overview" ||
+    savedTab === "activity" ||
+    savedTab === "details" ||
+    savedTab === "session"
+  ) {
+    state.detailTab = savedTab;
+  }
   let top = typeof saved?.top === "number" ? saved.top : undefined;
   let clamped: number | undefined;
   let writeFailed = false;
   return {
-    tab: savedTab,
     update(body: HTMLElement, row: HTMLElement | undefined, tab: ReadingTab, status: string) {
       if (!storage || !body.isConnected || !body.clientHeight) {
         return;
