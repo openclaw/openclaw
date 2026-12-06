@@ -5,10 +5,16 @@ import type {
 } from "acpx/runtime";
 import { consumeAcpTurnStream } from "openclaw/plugin-sdk/acp-runtime";
 import {
+  awaitAgentEndSideEffects,
+  buildAgentHookContextChannelFields,
+  buildEmbeddedForegroundPromptContext,
   clearActiveEmbeddedRun,
   emitAgentEvent,
+  formatErrorMessage,
   resolveBootstrapContextForRun,
+  resolveAgentDir,
   resolveAgentHarnessBeforePromptBuildResult,
+  runAgentEndSideEffectsAsync,
   setActiveEmbeddedRun,
   type AgentHarnessAttemptParamsV2,
   type EmbeddedRunAttemptResult,
@@ -38,6 +44,24 @@ export async function runAcpHarnessAttempt(params: {
   }
   const agentId = input.agentId;
   const sessionKey = input.sessionKey;
+  const startedAtMs = Date.now();
+  const hookContext = {
+    runId: input.runId,
+    config: input.config,
+    agentId,
+    sessionKey,
+    sessionId: input.sessionId,
+    workspaceDir: input.workspaceDir,
+    modelProviderId: input.provider,
+    modelId: input.modelId,
+    trigger: input.trigger,
+    inputProvenance: input.inputProvenance,
+    ...buildAgentHookContextChannelFields(input),
+    channelContext: input.channelContext,
+    contextTokenBudget: input.contextWindowInfo?.tokens ?? input.contextTokenBudget,
+    contextWindowSource: input.contextWindowInfo?.source,
+    contextWindowReferenceTokens: input.contextWindowInfo?.referenceTokens,
+  };
   const controller = new AbortController();
   const signal = AbortSignal.any([
     controller.signal,
@@ -408,7 +432,7 @@ export async function runAcpHarnessAttempt(params: {
       );
     }
   }
-  return {
+  const result: EmbeddedRunAttemptResult = {
     terminal: timedOut
       ? { kind: "timeout", phase: "prompt", source: "runtime", aborted: true }
       : signal.aborted || cancelled
@@ -444,4 +468,35 @@ export async function runAcpHarnessAttempt(params: {
       activeCount: 0,
     },
   };
+  // Every terminal outcome of an admitted turn owes plugins one agent_end event.
+  const terminal = result.terminal;
+  const agentEnd = {
+    event: {
+      runId: input.runId,
+      messages: result.messagesSnapshot,
+      success: terminal.kind === "ok",
+      error:
+        terminal.kind === "failed"
+          ? formatErrorMessage(terminal.error)
+          : terminal.kind === "timeout"
+            ? "ACP turn timed out."
+            : undefined,
+      durationMs: Date.now() - startedAtMs,
+    },
+    ctx: {
+      ...hookContext,
+      foregroundPromptContext: buildEmbeddedForegroundPromptContext(
+        { ...input, agentId },
+        input.agentDir ?? resolveAgentDir(input.config ?? {}, agentId),
+      ),
+      compacted: false,
+    },
+    ...(terminalAnchor ? { completedTurnSource: terminalAnchor } : {}),
+  };
+  if (!input.messageChannel && !input.messageProvider) {
+    await awaitAgentEndSideEffects(agentEnd);
+  } else {
+    await runAgentEndSideEffectsAsync(agentEnd);
+  }
+  return result;
 }
