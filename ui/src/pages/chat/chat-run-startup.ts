@@ -135,6 +135,22 @@ export function chatStartupStatusLabel(
     if (startStatus.phase === "saving") {
       return t("chat.startupStatus.savingSnapshot");
     }
+    switch (startStatus.startupPhase) {
+      case "allocating":
+        return t("chat.startupStatus.allocatingCloudDevice");
+      case "booting":
+        return t("chat.startupStatus.bootingCloudDevice");
+      case "preparing-repository":
+        return t("chat.startupStatus.preparingRepository");
+      case "enrolling":
+        return t("chat.startupStatus.enrollingCloudDevice");
+      case "starting":
+        return t("newSession.starting");
+      case "saving":
+        return t("chat.startupStatus.savingSnapshot");
+      case undefined:
+        break;
+    }
     if (startStatus.mode === "snapshot") {
       return t("chat.startupStatus.startingFromSnapshot");
     }
