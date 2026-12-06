@@ -48,10 +48,10 @@ vi.mock("../../../infra/backoff.js", async (importOriginal) => ({
   sleepWithAbort: vi.fn(async () => {}),
 }));
 
-const PREPARED_MODEL_RUNTIME_PUBLICATION_SUPERSEDED_CODE =
-  "PREPARED_MODEL_RUNTIME_PUBLICATION_SUPERSEDED";
 const tempDirs = createTempDirTracker();
 const requireRecord = createRequireRecord("record", "expected-label-object-capitalized");
+const PREPARED_MODEL_RUNTIME_PUBLICATION_SUPERSEDED_CODE =
+  new PreparedModelRuntimePublicationSupersededError().code;
 beforeEach(() => vi.mocked(sleepWithAbort).mockClear());
 afterEach(() => tempDirs.cleanup());
 

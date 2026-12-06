@@ -16,6 +16,9 @@ After a failed interactive update or repair, OpenClaw finishes cleanup and offer
 **Diagnose update failure**, **Report update failure**, or **Exit**. Reporting
 previews the sanitized issue body and requires separate confirmation.
 
+If a Git update reports `fetch-failed` with `outputLimitExceeded: true` at
+`git-update-history`, see the [affected releases and one-time Git recovery procedure](/install/updating/update-methods#git-update-fails-at-git-update-history).
+
 Unexpected exceptions retain the known update mode, resolved target, failed step,
 and any recorded recovery outcome. Reports include a bounded, redacted error code
 or name and first message line through the same diagnostics as failed commands;
