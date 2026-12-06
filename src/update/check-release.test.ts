@@ -31,9 +31,28 @@ afterEach(async () => {
   await fs.rm(root, { recursive: true, force: true });
 });
 
-it.each(["DELETE", "WAL"])(
-  "checks old-schema state without migrating or writing artifacts (%s)",
-  async (journalMode) => {
+it.each([
+  ["DELETE", false],
+  ["WAL", false],
+  ["WAL", true],
+] as const)(
+  "checks old-schema state without migrating or writing artifacts (%s, legacy config: %s)",
+  async (journalMode, legacyConfig) => {
+    if (legacyConfig) {
+      const heartbeat = { every: "4h" };
+      await fs.writeFile(
+        configPath,
+        JSON.stringify({
+          agents: {
+            defaults: {
+              heartbeat,
+              compaction: { memoryFlush: { enabled: true, model: "example/model" } },
+            },
+            entries: { main: { heartbeat } },
+          },
+        }),
+      );
+    }
     const file = path.join(root, "state", "openclaw.sqlite");
     const db = openNodeSqliteDatabase(file);
     // An older store need not have any current tables for metadata discovery.
