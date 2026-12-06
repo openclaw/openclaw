@@ -199,10 +199,10 @@ function matchesFor(content: BlockText, pattern: RegExp, reveal?: Range): NodeMa
     }
     if (reveal && matched.size) {
       const occurrence = [...matched.values()];
-      const first = occurrence[0]!;
-      const last = occurrence.at(-1)!;
-      reveal.setStart(first.node, first.matches[0]!.from);
-      reveal.setEnd(last.node, last.matches[0]!.to);
+      const firstPart = occurrence[0]!;
+      const lastPart = occurrence.at(-1)!;
+      reveal.setStart(firstPart.node, firstPart.matches[0]!.from);
+      reveal.setEnd(lastPart.node, lastPart.matches[0]!.to);
       if (reveal.getBoundingClientRect().height) {
         return occurrence;
       }
