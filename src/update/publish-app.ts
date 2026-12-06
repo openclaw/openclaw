@@ -6,6 +6,7 @@ import { summarizeGatewayServiceLayout } from "../daemon/service-layout.js";
 import { resolveGatewayService } from "../daemon/service.js";
 import { readInstallOwner } from "../infra/install-owner.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
+import { packageReleaseLinkTarget } from "../infra/package-release-slot.js";
 import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
 import { VERSION } from "../version.js";
 import { attachLauncher } from "./attach-launcher.js";
@@ -61,6 +62,14 @@ export async function publishAppRelease(
       const staging = await allocateStaging({ kind: "package", id: buildId }, prefix);
       const mode = fsConstants.COPYFILE_FICLONE;
       await fs.cp(root, staging.releaseRoot, { recursive: true, mode, verbatimSymlinks: true });
+      // Keep the seed's package lookup for imports from nested plugin packages.
+      const lookup = path.join("node_modules", "openclaw");
+      await fs.mkdir(path.join(staging.path, "node_modules"));
+      await fs.symlink(
+        packageReleaseLinkTarget(path.join(path.dirname(release), lookup), release),
+        path.join(staging.path, lookup),
+        "junction",
+      );
       release = await publishStaging(staging);
     }
     const verdict = await runCheckRelease(release, process.execPath, env, PREPARE_DEADLINE_MS);
