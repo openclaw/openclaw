@@ -1,3 +1,9 @@
+import {
+  NUSHELL_INLINE_COMMAND_FLAGS,
+  POSIX_INLINE_COMMAND_FLAGS,
+  resolveInlineCommandMatch,
+} from "../infra/shell-inline-command.js";
+
 const NODE_VERSIONED_PATTERN = /^node(?:-\d+|\d+)(?:\.\d+)*(?:\.exe)?$/;
 
 function executableBasename(execPath: string): string {
@@ -58,19 +64,6 @@ const RUNTIME_BOOLEAN_OPTIONS = new Set([
   "--bun",
 ]);
 
-// Shell inline-command flags carry script *source*, not a host path. Mirrors the
-// POSIX/nushell flag sets in src/infra/shell-inline-command.ts. The workspace
-// argv guard must not realpath() that source: a long no-op such as `bash -lc
-// ": <260 chars>/y"` otherwise fails with ENAMETOOLONG before the shell starts.
-const SHELL_INLINE_COMMAND_FLAGS = new Set([
-  "-c",
-  "-lc",
-  "--command",
-  "--commands",
-  "--cmdline",
-]);
-const NUSHELL_INLINE_COMMAND_FLAGS = new Set(["-e", "--execute"]);
-
 /** Basenames whose `-c`/`-lc` operands are inline source rather than script paths. */
 function isInlineCapableShell(execPath: string): "posix" | "nushell" | null {
   const base = executableBasename(execPath);
@@ -90,34 +83,19 @@ function isInlineCapableShell(execPath: string): "posix" | "nushell" | null {
  * script text, or null when argv is not an inline shell invocation. Only the
  * exact source token is exempted; script-file and positional path operands
  * stay subject to workspace confinement.
+ *
+ * Design intent: shell option grammar is owned by src/infra/shell-inline-command.ts.
+ * We reuse that parser so a startup option such as `bash -norc /outside/script.sh`
+ * is never mistaken for a combined `-c` flag and exempted from path confinement.
+ * Keeping a second local regex here was the source of that regression.
  */
 function resolveShellInlineSourceIndex(args: readonly string[]): number | null {
-  const shell = isInlineCapableShell(args[0] ?? "");
-  if (!shell) {
+  if (!isInlineCapableShell(args[0] ?? "")) {
     return null;
   }
-  const flags = shell === "nushell" ? NUSHELL_INLINE_COMMAND_FLAGS : SHELL_INLINE_COMMAND_FLAGS;
-  for (let index = 1; index < args.length; index++) {
-    const arg = args[index]!;
-    if (arg === "--") {
-      return null;
-    }
-    if (flags.has(arg)) {
-      // Inline source is the next token (may be absent for a no-arg probe).
-      return index + 1 < args.length ? index + 1 : null;
-    }
-    // Combined short flags, e.g. `bash -lc "<script>"` or `bash -xc "<script>"`:
-    // the trailing `c` consumes the following token as inline source.
-    if (arg.startsWith("-") && !arg.startsWith("--") && /^[A-Za-z]*c$/.test(arg.slice(1))) {
-      return index + 1 < args.length ? index + 1 : null;
-    }
-    // A non-option token before any inline flag is a script file; stop scanning
-    // so later positional path operands are never mistaken for source.
-    if (!arg.startsWith("-")) {
-      return null;
-    }
-  }
-  return null;
+  const nu = executableBasename(args[0] ?? "") === "nu" || executableBasename(args[0] ?? "") === "nu.exe";
+  const flags = nu ? NUSHELL_INLINE_COMMAND_FLAGS : POSIX_INLINE_COMMAND_FLAGS;
+  return resolveInlineCommandMatch(args, flags, { allowCombinedC: true }).valueTokenIndex;
 }
 
 /** One runtime walk locates the script, eval source, and possible artifact operands. */

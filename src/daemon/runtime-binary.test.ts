@@ -40,6 +40,24 @@ describe("resolveRuntimeScriptPosition (shell inline source)", () => {
     expect(resolveRuntimeScriptPosition(["bash", "--", "-c", longNoop]).sourceIndices).toEqual([]);
   });
 
+  it("keeps bash startup-option script operands confined (shared parser)", () => {
+    // `-norc`/`-rcfile` are startup options; their operand is a script file, not
+    // inline source. A local trailing-`-c` regex used to exempt it.
+    expect(
+      resolveRuntimeScriptPosition(["bash", "-norc", "/outside/script.sh"]).sourceIndices,
+    ).toEqual([]);
+    expect(
+      resolveRuntimeScriptPosition(["bash", "-norc", "script.sh", "true"]).sourceIndices,
+    ).toEqual([]);
+    expect(
+      resolveRuntimeScriptPosition(["bash", "-rcfile", "/outside/rc", "script.sh"]).sourceIndices,
+    ).toEqual([]);
+    // A real combined inline flag still resolves its source operand.
+    expect(
+      resolveRuntimeScriptPosition(["bash", "-norc", "-ec", longNoop]).sourceIndices,
+    ).toEqual([3]);
+  });
+
   it("does not mark source when no inline command operand is present", () => {
     expect(resolveRuntimeScriptPosition(["bash", "-lc"]).sourceIndices).toEqual([]);
     expect(resolveRuntimeScriptPosition(["echo", "-c", longNoop]).sourceIndices).toEqual([]);
