@@ -4,6 +4,7 @@ import type {
 } from "@openclaw/model-catalog-core/model-catalog-types";
 import { ownsThinkingProfile } from "@openclaw/model-catalog-core/model-catalog-types";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
+import { projectModelProfileDefaultValue } from "./provider-manifest-defaults-values.js";
 import { PROVIDER_MANIFEST_MODEL_DEFAULTS } from "./provider-manifest-defaults.generated.js";
 import type {
   PluginManifestModelDefaults,
@@ -16,6 +17,14 @@ const profileDefaultOrigin = Symbol("profileDefaultOrigin");
 const manifestDefaults = Symbol("manifestDefaults");
 type DefaultOrigin = { [profileDefaultOrigin]?: ProfileDefaultSource };
 type DefaultsCarrier = { [manifestDefaults]?: PluginManifestModelDefaults };
+
+/** Whether the current compat object retains its admitted profile-default source. */
+export function hasProfileDefaultOrigin(
+  compat: { defaultThinkingLevel?: string } | null | undefined,
+): boolean {
+  // SAFETY: Read only the optional private symbol issued or restored by this module.
+  return Boolean((compat as DefaultOrigin | null | undefined)?.[profileDefaultOrigin]);
+}
 
 /** Preserve only the winning scalar's origin, including when another source deletes it. */
 export function copyProfileDefaultOrigin<T extends ModelCatalogCompatConfig | undefined>(
@@ -84,9 +93,15 @@ export function prepareProviderManifestModelDefaults(params: {
       ...catalog,
       models: catalog.models.map((model) => {
         const owned = models.find((entry) => entry.id === model.id);
-        return owned
-          ? Object.assign({}, model, { compat: Object.assign({}, model.compat, owned.compat) })
-          : model;
+        if (!owned) {
+          return model;
+        }
+        const projected = projectModelProfileDefaultValue(model, owned.compat.defaultThinkingLevel);
+        // The projection owns both copies, so attaching provenance cannot mutate the manifest.
+        Object.assign(projected.compat!, {
+          [profileDefaultOrigin]: owned.compat[profileDefaultOrigin],
+        });
+        return projected;
       }),
     };
   }

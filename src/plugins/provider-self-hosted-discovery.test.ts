@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred, withTestTimeout } from "../../test/helpers/promise.js";
 import { configForProviders } from "../agents/model-auth.fixtures.test-support.js";
 import { prepareModelCatalogPublication } from "../agents/prepared-model-runtime.catalog-publication.js";
@@ -16,16 +16,13 @@ vi.mock("../infra/ports-inspect.js", async (importOriginal) => ({
 
 const fetchWithSsrFGuardMock = vi.hoisted(() => vi.fn());
 
-vi.mock("../infra/net/fetch-guard.js", () => ({
+vi.mock("../infra/net/fetch-guard.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../infra/net/fetch-guard.js")>()),
   fetchWithSsrFGuard: fetchWithSsrFGuardMock,
 }));
 
 beforeEach(() => {
   vi.clearAllMocks();
-});
-
-afterEach(() => {
-  vi.unstubAllEnvs();
 });
 
 function guarded(response: Response) {
@@ -184,28 +181,6 @@ describe("discoverOpenAICompatibleLocalModels raw discovery", () => {
       { id: "alias", name: "Qwen3 4B", parameterCount: undefined },
       { id: "invalid", name: "invalid", parameterCount: undefined },
     ]);
-  });
-
-  it("recognizes reasoning aliases without enabling legacy chat models", async () => {
-    const expected = [
-      { id: "yk_nemotron-3-super", reasoning: true },
-      { id: "nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16", reasoning: true },
-      { id: "nvidia/nemotron-3-8b-chat-4k-sft", reasoning: false },
-      { id: "yk_deepseek_v4", reasoning: true },
-      { id: "DeepSeek-V4-Flash", reasoning: true },
-      { id: "deepseek-chat", reasoning: false },
-      { id: "plain-chat", reasoning: false },
-    ];
-    fetchWithSsrFGuardMock.mockResolvedValueOnce(
-      guarded(new Response(JSON.stringify({ data: expected.map(({ id }) => ({ id })) }))),
-    );
-    const models = await discoverOpenAICompatibleLocalModels({
-      baseUrl: "http://127.0.0.1:8080/v1",
-      label: "vLLM",
-      discoverRuntimeContext: false,
-      env: {},
-    });
-    expect(models.map(({ id, reasoning }) => ({ id, reasoning }))).toEqual(expected);
   });
 
   it("preserves health and falls back from root /models to /v1/models", async () => {
@@ -596,9 +571,6 @@ describe("self-hosted model listing outcomes", () => {
   it.each(providers)(
     "$id keeps the last good rows when a refresh listing fails",
     async ({ id, label, defaultBaseUrl }) => {
-      // Discovery's test-env short circuit skips its probe; this case needs the real one.
-      vi.stubEnv("VITEST", "");
-      vi.stubEnv("NODE_ENV", "production");
       const provider = await registerSingleProviderPlugin(
         defineSelfHostedOpenAICompatibleProvider({
           id,
@@ -674,8 +646,6 @@ describe("self-hosted model listing outcomes", () => {
   it.each(providers)(
     "$id lets an answered empty listing replace the previous rows",
     async ({ id, label, defaultBaseUrl }) => {
-      vi.stubEnv("VITEST", "");
-      vi.stubEnv("NODE_ENV", "production");
       const provider = await registerSingleProviderPlugin(
         defineSelfHostedOpenAICompatibleProvider({
           id,

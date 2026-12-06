@@ -324,6 +324,7 @@ export async function runCronSessionTurn(
           ? (candidate) =>
               finalizeCronPromptForResolvedTools({
                 ...candidate,
+                execution: "conversation",
                 deliveryRequested: delivery.deliveryRequested,
                 resolvedDelivery: delivery.resolvedDelivery,
                 sourceDelivery: delivery.sourceDelivery,

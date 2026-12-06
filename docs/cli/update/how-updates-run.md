@@ -121,7 +121,10 @@ onto the release launcher without starting or restarting the Gateway. Linux relo
 systemd's unit metadata without restarting the unit; macOS reloads the staged plist
 on the next OpenClaw restart or login; Windows runs the updated task script on its
 next start. If staging fails, update history records the service-definition refresh
-as owed.
+as owed. A package service that keeps the old package's `openclaw.mjs` (a system-level
+unit, or one that was not staged) starts the release launcher through the package's
+`.openclaw-launcher` marker. The Gateway, `openclaw gateway status` and Doctor treat it
+as running the release the launcher selects, not the old package version.
 
 Stopping another Gateway that shares this installation protects its running
 code; it does not migrate that Gateway's separate state. If its older state
@@ -1729,8 +1732,8 @@ installation attempt, avoiding a second lookup before download. Compatibility,
 integrity, install-policy, and capability-consent checks still apply to the
 selected package. A fallback to another target resolves that target separately.
 
-ClawHub plugins on the beta channel try their own `@beta` tag. If that release
-is unavailable, OpenClaw falls back to the default/latest spec and reports a
+ClawHub plugins on the beta channel take the newer of their `beta` and `latest`
+releases, as npm plugins do. If a chosen `@beta` release is unavailable, OpenClaw falls back to the default/latest spec and reports a
 warning naming the requested and used targets.
 Integrity, compatibility, trust, install-policy, and capability-consent failures
 do not trigger fallback. Availability fallback warnings do not fail the core

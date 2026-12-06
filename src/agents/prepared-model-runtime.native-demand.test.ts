@@ -340,6 +340,18 @@ it.each(["discovery failure", "superseded owner"])(
     const owner = await prepareOwner(config);
     expect(loadNative).not.toHaveBeenCalled();
     const pick = createPicker(config);
+    if (outcome === "discovery failure") {
+      const providerCatalog = await owner.loadFullModelCatalog!({
+        providerIds: [saved.provider],
+        refresh: true,
+        wait: true,
+        includeNative: false,
+      });
+      expect(providerCatalog.providerOutcomes).toContainEqual({
+        provider: saved.provider,
+        status: "ready",
+      });
+    }
     const respond = await pick();
     expect(loadNative).toHaveBeenCalledOnce();
     if (outcome !== "discovery failure") {

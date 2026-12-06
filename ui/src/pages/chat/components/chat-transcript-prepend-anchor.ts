@@ -21,6 +21,7 @@ export class TranscriptPrependAnchor {
   #committedMessageRows: ReadonlyMap<string, string> = new Map();
   #searchReturn: ChatTranscriptPrependAnchor | string | typeof searchEnd | null = null;
   #searchPlacement: "reader" | "end" | null = null;
+  #tablePans = new Map<Element, { before: number; preview: number }>();
   private firstMessageKey: string | undefined;
   private committedToolVisibility?: boolean;
   #source?: TranscriptProjectionSource;
@@ -55,6 +56,14 @@ export class TranscriptPrependAnchor {
 
   commitSearchReturn(restoreEnd: () => void): void {
     const end = this.#searchPlacement === "end";
+    if (this.#searchPlacement) {
+      for (const [viewport, { before, preview }] of this.#tablePans) {
+        if (viewport.isConnected && viewport.scrollLeft === preview) {
+          viewport.scrollLeft = before;
+        }
+      }
+      this.#tablePans.clear();
+    }
     this.#searchPlacement = null;
     if (end) {
       restoreEnd();
@@ -185,9 +194,21 @@ export class TranscriptPrependAnchor {
     return true;
   }
 
+  rememberTablePan(viewport: Element, before: number): void {
+    const preview = viewport.scrollLeft;
+    if (this.#searchReturn && before !== preview) {
+      const last = this.#tablePans.get(viewport);
+      this.#tablePans.set(viewport, {
+        before: last?.preview === before ? last.before : before,
+        preview,
+      });
+    }
+  }
+
   /** An explicit message jump or Latest replaces the pre-search reader. */
   setSearchReturn(entryId?: string): void {
     if (this.#source?.search) {
+      this.#tablePans.clear();
       this.#searchReturn = entryId ?? searchEnd;
     }
   }
@@ -195,6 +216,7 @@ export class TranscriptPrependAnchor {
   /** Carry the viewport target with native reader movement, not layout growth. */
   moveWithReader(delta: number, nativeInput = false): void {
     if (nativeInput && this.#source?.search?.empty === false) {
+      this.#tablePans.clear();
       this.#searchReturn = null;
     }
     if (this.#pending && !this.#pending.fixed) {
@@ -211,6 +233,7 @@ export class TranscriptPrependAnchor {
   /** Drop projection identity when the owning session is disposed. */
   reset(): void {
     this.clear();
+    this.#tablePans.clear();
     this.#searchReturn = null;
     this.firstMessageKey = undefined;
     this.committedToolVisibility = undefined;
@@ -292,7 +315,12 @@ export class TranscriptPrependAnchor {
     if (!target) {
       return false;
     }
-    const delta = target.getBoundingClientRect().top - element.getBoundingClientRect().top - top;
+    const rect = target.getBoundingClientRect();
+    // A collapsed preview can keep its bubble but lose the visible part of its height.
+    if (anchor.fixed && top + rect.height <= 0) {
+      top = 0;
+    }
+    const delta = rect.top - element.getBoundingClientRect().top - top;
     if (Math.abs(delta) <= 1) {
       return false;
     }

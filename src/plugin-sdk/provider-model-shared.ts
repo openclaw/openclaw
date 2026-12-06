@@ -143,6 +143,15 @@ export function defineSelfHostedOpenAICompatibleProvider(
                 const models = await discovery.discoverOpenAICompatibleLocalModels({
                   baseUrl,
                   apiKey: params?.apiKey,
+                  configuredProvider: params.configuredEntry
+                    ? {
+                        config: ctx.config,
+                        id: params.configuredEntry.providerKey,
+                        catalogDeclaration: params.configuredEntry.providerConfig,
+                      }
+                    : undefined,
+                  env: ctx.env,
+                  signal: ctx.signal,
                   label: options.label,
                   discoverRuntimeContext: false,
                   // An unreachable or erroring server also projects to no models; report it so

@@ -345,6 +345,7 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       undefined,
       undefined,
       expect.any(Function),
+      false,
     );
   }
 
@@ -1196,6 +1197,18 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         command: ["/usr/bin/env", "SHELLOPTS=xtrace", "PS4=$(id)", "bash", "-lc", "echo ok"],
         message: "SYSTEM_RUN_DENIED: command env assignment rejected",
         details: ["SHELLOPTS", "PS4"],
+      },
+      {
+        label: "blocked argv assignment behind a bare dash separator",
+        command: ["/usr/bin/env", "-", "LD_PRELOAD=/tmp/evil.so", "bash", "-c", "echo ok"],
+        message: "SYSTEM_RUN_DENIED: command env assignment rejected",
+        details: ["LD_PRELOAD"],
+      },
+      {
+        label: "blocked argv assignment behind a dashdash separator",
+        command: ["/usr/bin/env", "--", "LD_PRELOAD=/tmp/evil.so", "bash", "-c", "echo ok"],
+        message: "SYSTEM_RUN_DENIED: command env assignment rejected",
+        details: ["LD_PRELOAD"],
       },
       {
         label: "invalid override key",

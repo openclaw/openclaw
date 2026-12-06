@@ -34,6 +34,7 @@ import type {
   CronEvent,
   CronJob,
   CronNextCheckProposal,
+  CronScriptEvidence,
   CronJobCreate,
   CronJobPatch,
   CronRunDeliveryResult,
@@ -115,11 +116,6 @@ export type CronServiceDeps = {
   cronEnabled: boolean;
   /** CronConfig for session retention settings. */
   cronConfig?: CronConfig;
-  /** Best-effort host diagnostics after inventory publication, outside cron readiness and operations. */
-  describeJobLoadWarning?: (
-    job: CronStoredJob,
-    signal: AbortSignal,
-  ) => string | undefined | Promise<string | undefined>;
   /** Disallow automation jobs that run commands or scripts on the host. */
   hostExecutionDisabled?: boolean;
   resolveUserTimezone?: () => string | undefined;
@@ -244,6 +240,7 @@ export type CronServiceDeps = {
     sessionKey?: string;
   };
   runIsolatedAgentJob: (params: {
+    manualRun?: boolean;
     occurrence: ScheduledOccurrence;
     waitForIdle?: CronIdleAdmissionWait;
     deliveryAttemptFence: CronCompletionDeliveryFence | null;
@@ -263,6 +260,7 @@ export type CronServiceDeps = {
         /** Last non-empty agent text output (not truncated). */
         outputText?: string;
         nextCheck?: CronNextCheckProposal;
+        scriptEvidence?: CronScriptEvidence;
       }
   >;
   /** Shared-conversation work settles through the session controller's ordinary turn owner. */
@@ -383,7 +381,7 @@ type CronServiceDepsInternal = Omit<CronServiceDeps, "env" | "nowMs"> & {
 /** Dependencies consumed by job policy before its mutation is committed. */
 export type CronJobPolicyContext = {
   deps: Pick<CronServiceDepsInternal, "cronConfig" | "nowMs" | "log" | "defaultAgentId"> &
-    Partial<Pick<CronServiceDepsInternal, "resolveDefaultAgentId">>;
+    Partial<Pick<CronServiceDepsInternal, "resolveDefaultAgentId" | "resolveUserTimezone">>;
   /** Resolved by the host for this exact job while its recovery transaction holds the row. */
   preparedFailureAlert?: { jobId: string; value: ResolvedFailureAlert | null };
 };
@@ -708,6 +706,15 @@ export type CronUpdateOptions = Pick<
   | "streamOperatorSource"
   | "sessionEntryCurrent"
 > & {
+  /** Offer a handoff without changing the job executing on its current owner’s account. */
+  offerOwnerProfileId?: string | null;
+  expectedOfferedOwner?: string;
+  /** A creator edited work now owned by another human; do not execute it on their behalf. */
+  requireOwnerReauthorization?: true;
+  /** The operator source was captured by this request, not kept or retained from the job. */
+  operatorSourceCaptured?: true;
+  /** Narrow a personally managed operator or unbound job to the editing conversation’s cap. */
+  adoptPersonalOwner?: CronStoredJob["owner"];
   /** The watcher observed its command exit while the Gateway was draining. */
   watchedCommandExited?: true;
   /** Parent incarnation recorded by `automations bind`; only fills an absent link. */

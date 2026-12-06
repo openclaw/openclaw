@@ -1,5 +1,8 @@
 /** Builds the static and plugin-derived registry of secret migration targets. */
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { normalizePluginsConfig } from "../plugins/config-state.js";
+import { createInstalledPluginEnabledPredicate } from "../plugins/installed-plugin-index.js";
+import { isManifestOwnerTrustedForInspection } from "../plugins/manifest-owner-policy.js";
 import type { PluginManifestRecord } from "../plugins/manifest-registry.js";
 import { resolvePluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 import { formatConcreteConfigPath } from "../shared/dot-path.js";
@@ -203,14 +206,17 @@ function loadSecretTargetRegistryFromPluginMetadata(params: {
   pluginConfig?: PluginConfigTargetScope;
   configuredOnly?: boolean;
 }): SecretTargetRegistryEntry[] {
-  const plugins = resolvePluginMetadataSnapshot({
+  const snapshot = resolvePluginMetadataSnapshot({
     ...(params.config !== undefined ? { config: params.config } : {}),
     env: params.env,
     allowWorkspaceScopedCurrent: true,
     ...(params.pluginConfig?.pluginIds ? { pluginIds: params.pluginConfig.pluginIds } : {}),
-  }).plugins;
-  return buildSecretTargetRegistryFromPlugins(plugins, {
+  });
+  return buildSecretTargetRegistryFromPlugins(snapshot.plugins, {
     pluginConfig: params.pluginConfig,
+    isInstalledPluginEnabled: snapshot.plugins.some((plugin) => plugin.origin === "workspace")
+      ? createInstalledPluginEnabledPredicate(snapshot.index.plugins, params.config, params.env)
+      : undefined,
     ...(params.configuredOnly ? { config: params.config ?? {} } : {}),
   });
 }
@@ -224,6 +230,8 @@ export function buildSecretTargetRegistryFromPlugins(
     pluginConfig?: PluginConfigTargetScope;
     /** Restrict discovery to subtrees present in this config, including disabled owners. */
     config?: OpenClawConfig;
+    /** Activation captured by the metadata owner, including configless registry reads. */
+    isInstalledPluginEnabled?: (pluginId: string) => boolean;
   },
 ): SecretTargetRegistryEntry[] {
   const pluginConfigIds = options?.pluginConfig?.pluginIds
@@ -235,6 +243,7 @@ export function buildSecretTargetRegistryFromPlugins(
     ? plugins.filter((record) => pluginConfigIds.has(record.id))
     : plugins;
   const channelIds = options?.config ? new Set(Object.keys(options.config.channels ?? {})) : null;
+  const normalizedConfig = normalizePluginsConfig(options?.config?.plugins);
   const channelPlugins = (
     options?.pluginConfig
       ? options.pluginConfig.includeChannelContracts
@@ -243,6 +252,14 @@ export function buildSecretTargetRegistryFromPlugins(
       : plugins
   ).filter(
     (record) =>
+      (record.origin !== "workspace" ||
+        (options?.isInstalledPluginEnabled
+          ? options.isInstalledPluginEnabled(record.id)
+          : isManifestOwnerTrustedForInspection({
+              plugin: record,
+              normalizedConfig,
+              rootConfig: options?.config,
+            }))) &&
       (!channelIds ||
         // Shipped channel contracts may also declare their own plugin config secrets.
         pluginConfigIds?.has(record.id) ||

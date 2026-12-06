@@ -11,7 +11,7 @@ import { t } from "../../i18n/index.ts";
 import { isAssistantHeartbeatAckForDisplay } from "../../lib/chat/heartbeat-display.ts";
 import { extractText } from "../../lib/chat/message-extract.ts";
 import { isHiddenAssistantStreamText } from "../../lib/chat/message-visibility.ts";
-import { readPairingQrContent } from "../../lib/chat/pairing-qr.ts";
+import { hasPrivateChatDisplay } from "../../lib/chat/private-command-display.ts";
 import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
 import { isUiGlobalSessionKey, resolveUiDefaultAgentId } from "../../lib/sessions/session-key.ts";
 import { materializeVisibleAssistantStreamMessages } from "./chat-history-stream.ts";
@@ -151,7 +151,7 @@ export function handleChatGatewayEvent(
           __openclaw: { ...asRecord(incomingFinalMessage["__openclaw"]), id: injectedMessageId },
         }
       : incomingFinalMessage;
-  const hasPairingQr = readPairingQrContent(normalizedFinalMessage).length > 0;
+  const hasPrivateDisplay = hasPrivateChatDisplay(normalizedFinalMessage);
   const terminalAfterSequence = (
     messages: unknown[],
     runId: string | null | undefined,
@@ -354,7 +354,8 @@ export function handleChatGatewayEvent(
       (payload.state === "final" &&
         (!incomingFinal ||
           isAssistantHeartbeatAckForDisplay(incomingFinal) ||
-          (!hasPairingQr && hasSessionProjectionAcceptedFinal(previousTerminalRun, incomingFinal))))
+          (!hasPrivateDisplay &&
+            hasSessionProjectionAcceptedFinal(previousTerminalRun, incomingFinal))))
     ) {
       reconcileOwnedTerminalRun();
       return payload.state;
@@ -486,7 +487,7 @@ export function handleChatGatewayEvent(
     }
   } else if (payload.state === "final") {
     const finalMessage = normalizedFinalMessage;
-    if (authoritativeTerminalMatches && !hasPairingQr) {
+    if (authoritativeTerminalMatches && !hasPrivateDisplay) {
       // History already owns this run's terminal message. Discard the live
       // projection; terminal cleanup below clears its remaining stream.
     } else if (finalMessage && !isAssistantHeartbeatAckForDisplay(finalMessage)) {

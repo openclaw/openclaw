@@ -59,9 +59,6 @@ import {
 } from "./placement-turn-claim-events.js";
 import { projectWorkerInferenceError } from "./worker-error.js";
 
-type WorkerInferenceStreamEvent = WorkerInferenceEventParams["event"];
-export type WorkerInferenceExecutionParams = Parameters<WorkerInferenceExecutor>[0];
-
 function buildContext(context: WorkerInferenceContext): Context | undefined {
   const tools: Tool[] = [];
   for (const tool of context.tools ?? []) {
@@ -84,7 +81,7 @@ function buildContext(context: WorkerInferenceContext): Context | undefined {
 function toWorkerStreamEvent(
   event: AssistantMessageEvent,
   modelIdentity: WorkerInferenceModelIdentity,
-): WorkerInferenceStreamEvent | undefined {
+): WorkerInferenceEventParams["event"] | undefined {
   switch (event.type) {
     case "start":
       return {
@@ -127,7 +124,7 @@ function toWorkerStreamEvent(
 
 export const executePreparedWorkerInference = async (
   approved: PreparedWorkerInference,
-  params: WorkerInferenceExecutionParams,
+  params: Parameters<WorkerInferenceExecutor>[0],
 ): ReturnType<WorkerInferenceExecutor> => {
   const { identity, request, signal } = params;
   const { config, agentDir } = approved.runtimeSnapshot;
@@ -221,10 +218,10 @@ export const executePreparedWorkerInference = async (
       runContext?.lifecycleStartedAt ??
       runContext?.registeredAt ??
       Date.now();
-    const admittedWebSearch =
-      (await getWorkerTurnToolSurface(identity)?.getSurface(identity))?.tools.some(
-        ({ definition }) => definition.name === "web_search",
-      ) === true;
+    // Hosted search follows the turn's allowance, not whether web_search is listed.
+    const toolSurface = getWorkerTurnToolSurface(identity);
+    await toolSurface?.getSurface(identity);
+    const admittedWebSearch = toolSurface?.isToolCallable("web_search") === true;
     // Capability preparation only catches the synchronous policy read.
     // An async callback lets SessionCapabilityReadRequired escape before the store is loaded.
     await withPreparedSessionCapabilityRead(() =>

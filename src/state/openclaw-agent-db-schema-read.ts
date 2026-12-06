@@ -47,7 +47,7 @@ export function assertSupportedAgentSchemaVersion(
     const metadata = readExistingAgentSchemaMeta(db);
     minReader =
       (isPostgresSqlConnection(db) ? getPostgresPhysicalFacts(db)?.minReader : undefined) ??
-      metadata?.minReader ??
+      (metadata?.schemaVersion === userVersion ? metadata.minReader : undefined) ??
       Math.max(metadata?.schemaVersion ?? 0, userVersion);
   } catch {
     // A newer unreadable catalog cannot prove a lower reader floor.

@@ -16,7 +16,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { readAttemptTerminal } from "./attempt-terminal.test-helper.js";
 import { nativeHookRelayUnregisterQueue } from "./native-hook-relay-state.js";
 import { createCodexNativeHookRelay } from "./native-hook-relay.js";
-import { resolveCodexNativeModelInputTools } from "./native-model-input-tools.js";
+import {
+  buildCodexNativeToolNames,
+  resolveCodexNativeModelInputTools,
+} from "./native-model-input-tools.js";
 import { codexNativeSubagentMonitorRuntime } from "./native-subagent-monitor.js";
 import {
   createClient,
@@ -135,6 +138,7 @@ function createRelay(
     signal,
     hostCapabilities,
     onPreToolUseFailure: () => {},
+    nativeToolNames: buildCodexNativeToolNames(),
     ...admission,
   });
   if (!relay) {

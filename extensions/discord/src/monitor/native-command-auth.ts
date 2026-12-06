@@ -274,7 +274,7 @@ export async function resolveDiscordNativeAutocompleteAuthorized(params: {
   skipCommandOwnerAllowFrom?: boolean;
   sessionPrefix?: string;
   threadBindings?: ThreadBindingManager;
-  buildContext?: DiscordBuildInboundContext;
+  buildContext: DiscordBuildInboundContext;
 }): Promise<boolean> {
   const { interaction, cfg, discordConfig, accountId } = params;
   const user = interaction.user;

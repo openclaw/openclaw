@@ -107,7 +107,7 @@ export async function findSubagentHandoffReply(
         // The child completion message frames the result separately from the task.
         // This scenario has one child; another result in the wake is ambiguous.
         const [result, another] = extractGatewayMessageText(message).matchAll(
-          /^status: ([^\n]+)\n(Child result [^\n]*\n<prompt-data>\n[\s\S]*?\n<\/prompt-data>)$/gm,
+          /^status: ([^\n]+)\n(Child result:\n<prompt-data>\n[\s\S]*?\n<\/prompt-data>)$/gm,
         );
         if (!another && result?.[1] === "ok" && result[2] === resultBlock) {
           delivered = true;
