@@ -282,11 +282,12 @@ selects public archived threads in the parent specified by `--channel-id`, which
 is required for this mode. It does not combine active threads with public or
 private archives.
 
-In JSON output, `source` and `query` identify the selected listing.
-`complete: true` means that listing is exhausted, not that all thread history or
-private archives have been searched. When `hasMore` is true, pass the actual
-returned `nextBefore` value to `--before` for the next page. This cursor is an
-ISO 8601 archive timestamp, not a thread or message id.
+With `--json`, `payload.source` and `payload.query` identify the selected listing.
+A true `payload.complete` means there are no more pages in that listing, not
+that all thread history has been searched.
+For the next archived page, pass `payload.nextBefore` to `--before`. It is an
+ISO 8601 archive timestamp, not a thread or message id. If `payload.hasMore`
+is true but `payload.nextBefore` is missing, the response has no usable cursor.
 
 ```bash
 openclaw message thread list --channel discord --guild-id 123 \
