@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { getSessionRepositoryWorkspaceStore } from "../../state/session-repository-workspaces.js";
 import type { SessionRepositoryWorkspaceRecord } from "../../state/session-repository-workspaces.types.js";
 import { NODE_WORKSPACE_EMPTY_MANIFEST_REF } from "../../worker/node-workspace-transfer-protocol.js";
@@ -20,6 +21,7 @@ import {
   workerWorkspaceResultRef,
 } from "./workspace-result-staging.js";
 
+const workspaceLog = createSubsystemLogger("gateway/worker-workspace");
 const initialCheckpointRef = workerWorkspaceResultRef("prepared-initial");
 
 export function preparedRepositoryArtifactPath(
@@ -59,22 +61,36 @@ export async function prepareRepositoryCheckpoint(params: {
   sourceManifestRef: string;
   preparedManifestRef: string;
   transfer: NodeWorkspaceTransferService;
-  capture: (tokens: { checkpointToken: string; publicationToken: string }) => Promise<unknown>;
+  capture: (tokens?: { checkpointToken: string; publicationToken: string }) => Promise<unknown>;
   assertCurrent: () => void;
   signal?: AbortSignal;
-}) {
+}): Promise<string | undefined> {
+  try {
+    return await capturePreparedRepositoryCheckpoint(params);
+  } catch (error) {
+    workspaceLog.warn(
+      `Prepared repository checkpoint failed, continuing without preparation artifacts. Session startup will capture the checkpoint: ${String(error)}`,
+    );
+    await params.capture();
+    return undefined;
+  }
+}
+
+async function capturePreparedRepositoryCheckpoint(
+  params: Parameters<typeof prepareRepositoryCheckpoint>[0],
+) {
   const { transfer, environmentId, assertCurrent } = params;
   const root = preparedRepositoryArtifactPath(environmentId, params);
-  await transfer.prepareRepository({
-    ...params,
-    sessionId: null,
-    baseManifestRef: params.sourceManifestRef,
-    isAuthorized: () => {
-      assertCurrent();
-      return true;
-    },
-  });
   try {
+    await transfer.prepareRepository({
+      ...params,
+      sessionId: null,
+      baseManifestRef: params.sourceManifestRef,
+      isAuthorized: () => {
+        assertCurrent();
+        return true;
+      },
+    });
     const checkpointToken = transfer.prepareUpload(
       environmentId,
       params.sourceManifestRef,
