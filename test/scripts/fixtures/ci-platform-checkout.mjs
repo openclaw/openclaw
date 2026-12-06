@@ -404,7 +404,7 @@ async function waitForReady(predicate, child, stopped = () => !fs.existsSync(lea
       child.off("error", fail);
       child.off("message", published);
       if (error) {
-        reject(error);
+        reject(error instanceof Error ? error : new Error(String(error)));
       } else {
         resolve(ready);
       }
@@ -1283,6 +1283,7 @@ async function supervise() {
   const output = fs.openSync(path.join(root, "workflow.log"), "w");
   let sentinel;
   let shell;
+  /** @type {Promise<void> | undefined} */
   let stopping;
   let censusFailed = false;
   const pendingChildren = new Map();
@@ -1441,7 +1442,8 @@ async function supervise() {
       }
       if (cleanupError) {
         // Only the completed report releases the namespace; exit alone does not.
-        const detail = cleanupError instanceof Error ? cleanupError.message : String(cleanupError);
+        const detail =
+          cleanupError instanceof Error ? cleanupError.message : JSON.stringify(cleanupError);
         console.error(`Fixture cleanup unverified; retaining ${root}: ${detail}`);
         if (censusFailed) {
           console.error(census.diagnostics());
