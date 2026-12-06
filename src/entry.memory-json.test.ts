@@ -637,6 +637,10 @@ async function prepareReleasedIndex(
     return result;
   };
   const assertRetained = (phase?: string) => expect(retainedRows(), phase).toEqual(before);
+  // Each case owns a fresh copy of the released database. Read-only memory commands do not migrate it.
+  await state.writeConfig(config);
+  await cli("doctor", "--fix", "--non-interactive", "--no-workspace-suggestions");
+  assertRetained("Doctor migration");
   return {
     instance,
     dbPath,
@@ -662,8 +666,6 @@ it(
     const { command, args } = config.models.providers["llama-cpp"].localService;
     const eg2 = "hf:ggml-org/embeddinggemma-2-GGUF/embeddinggemma-2-Q8_0.gguf";
     const query = "savannasignal";
-    await state.writeConfig(config);
-    await cli("doctor", "--fix", "--non-interactive", "--no-workspace-suggestions");
     const saved = await fs.readFile(instance.configPath, "utf8");
     const repaired: OpenClawConfig = JSON.parse(saved);
     expect(repaired).toMatchObject({
@@ -672,7 +674,6 @@ it(
       models: { providers: { "llama-cpp": { localService: { command, args } } } },
     });
     expect(selectedModelPath(preset, slot)).toBe(modelPath);
-    assertRetained();
     const hit = JSON.parse(
       (await cli("memory", "search", "--agent", "main", query, "--json")).stdout,
     );
@@ -754,6 +755,14 @@ it(
     const receipts: Array<{ phase: string; localGets: number; embeddings: WireEvent[] }> = [];
     const { config, instance, dbPath, modelPath, preset, assertRetained, tableDigests, cli } =
       await prepareReleasedIndex(context, (event) => wire.push({ side: "local", ...event }));
+    // Account for Doctor separately: inspecting the local service is OK; embedding documents is not.
+    for (const event of wire.splice(0)) {
+      expect(event, "Doctor migration").toMatchObject({
+        side: "local",
+        method: "GET",
+        status: 200,
+      });
+    }
     const primary = "text-embedding-3-small";
     const apiKey = "loopback-fixture-only";
     const server = embeddingEndpoint(primary, { apiKey }, (event) =>
