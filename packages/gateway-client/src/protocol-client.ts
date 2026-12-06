@@ -42,6 +42,8 @@ export type {
   GatewayProtocolTiming,
 } from "./protocol-client-contract.js";
 
+const RECONNECT_STABLE_MS = 10_000;
+
 const DEFAULT_CONNECT_FAILURE: Readonly<
   ReturnType<NonNullable<GatewayProtocolClientOptions<unknown>["onConnectPlanError"]>>
 > = Object.freeze({ closeCode: 1008, closeReason: "connect failed" });
@@ -68,6 +70,7 @@ export class GatewayProtocolClient<TPlan> {
   private reconnectSignal: AbortSignal | null = null;
   private socketOpened = false;
   private helloReceived = false;
+  private helloAcceptedAtMs: number | null = null;
   private readyForRequests = false;
   private connectFailure: GatewayProtocolCloseContext["connectFailure"];
   private connectTiming: ConnectTimingState | null = null;
@@ -213,6 +216,7 @@ export class GatewayProtocolClient<TPlan> {
     this.connectSent = this.connectRequestSent = false;
     this.socketOpened = false;
     this.helloReceived = false;
+    this.helloAcceptedAtMs = null;
     this.readyForRequests = false;
     this.connectFailure = undefined;
     let socket: GatewayProtocolSocket;
@@ -262,6 +266,15 @@ export class GatewayProtocolClient<TPlan> {
             }
             return;
           }
+          // A successful handshake alone does not end a run of short connections.
+          // Measure admitted uptime, not time spent waiting for the handshake.
+          if (
+            this.helloAcceptedAtMs !== null &&
+            performance.now() - this.helloAcceptedAtMs >= RECONNECT_STABLE_MS
+          ) {
+            this.reconnectSupervisor.reset();
+          }
+          this.helloAcceptedAtMs = null;
           this.socket = null;
           this.connectionAbort?.abort();
           this.clearHandshakeTimer();
@@ -417,7 +430,7 @@ export class GatewayProtocolClient<TPlan> {
       })
       .then((hello) => {
         // Closing transports remain current until their close callback runs;
-        // a late response must not publish readiness or reset reconnect backoff.
+        // a late response must not publish readiness or establish reconnect stability.
         if (!this.isConnectCurrent(socket, generation)) {
           return;
         }
@@ -426,12 +439,12 @@ export class GatewayProtocolClient<TPlan> {
         this.requests.setSuspensionPhase(hello.snapshot?.suspension?.phase);
         this.clearHandshakeTimer();
         this.connectFailure = undefined;
-        this.reconnectSupervisor.reset();
         this.recordTiming("hello", generation, plan);
         const publishHello = () => {
           if (!this.isConnectCurrent(socket, generation)) {
             return;
           }
+          this.helloAcceptedAtMs = performance.now();
           this.invoke("hello", () => this.opts.onHello?.(hello));
           if (!this.isConnectCurrent(socket, generation)) {
             return;

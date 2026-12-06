@@ -170,8 +170,12 @@ transport timeouts return `false`. Both entries use the same implementation.
 
 The Node client starts with a 30 second request timeout, a 30 second
 connect-challenge timeout, and exponential reconnect backoff from 1 second to 30
-seconds with a multiplier of 2. Reconnects use randomized delays: the first waits
-1–1.2 seconds, and sustained failures spread retries across 25–30 seconds.
+seconds with a multiplier of 2. A connection must stay up for at least ten seconds
+after its accepted hello before a later disconnect resets that backoff. Short
+successful connections retain the retry streak, as do failed handshakes. Explicit
+stop and backoff-reset controls still reset it immediately. Reconnects use
+randomized delays: the first waits 1–1.2 seconds, and sustained failures spread
+retries across 25–30 seconds.
 Retryable server hints remain minimum waits and can extend beyond the normal cap,
 with up to 20% additional spread. Adapter-owned startup retry hints retain their
 exact next delay without advancing normal backoff.
