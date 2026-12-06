@@ -19,7 +19,12 @@ import type { ChannelSetupPlugin } from "../../channels/plugins/setup-wizard-typ
 import { formatUnknownChannelMessage } from "../../cli/error-format.js";
 import { readConfigFileSnapshotForWrite, type OpenClawConfig } from "../../config/config.js";
 import { readCurrentConfigForPolicyCheckAsync } from "../../config/io.runtime.js";
+import {
+  attachRuntimeConfigWriteApplication,
+  createRuntimeConfigWriteApplication,
+} from "../../config/runtime-write-application.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { captureGatewayRootWorkAdmissionContinuationScope } from "../../process/gateway-work-admission.js";
 import { DEFAULT_ACCOUNT_ID, normalizeAccountId } from "../../routing/session-key.js";
 import type { RuntimeEnv } from "../../runtime.js";
 import { UserChannelIdentityConflictError } from "../../state/user-channel-identities.js";
@@ -174,7 +179,12 @@ export async function runChannelsAddWizardFlow(params: ChannelsAddWizardFlowPara
   const { operatorProfile } = params;
   const accountIds: Partial<Record<ChannelChoice, string>> = {};
   const resolvedPlugins = new Map<ChannelChoice, ChannelSetupPlugin>();
-  await prompter.intro("Channel setup");
+  // Gateway clients draw their own title and completion state; as wizard notes these
+  // would each become a screen that only asks for Continue.
+  const clientHosted = params.deferDeviceLinkToClient === true;
+  if (!clientHosted) {
+    await prompter.intro("Channel setup");
+  }
   let nextConfig = await onboardChannels.setupChannels(cfg, runtime, prompter, {
     ...(params.workspaceDir ? { workspaceDir: params.workspaceDir } : {}),
     ...(params.initialChannel
@@ -215,6 +225,13 @@ export async function runChannelsAddWizardFlow(params: ChannelsAddWizardFlowPara
       : {}),
   });
   const commitWizardConfig = async (config: OpenClawConfig) => {
+    // The hosted client requests a QR as soon as setup completes. Its account must already be active.
+    const application =
+      clientHosted && selection.includes("whatsapp")
+        ? createRuntimeConfigWriteApplication(
+            captureGatewayRootWorkAdmissionContinuationScope()?.run,
+          )
+        : undefined;
     const committed = await persistChannelPluginConfig({
       cfg: config,
       setup: {
@@ -226,19 +243,28 @@ export async function runChannelsAddWizardFlow(params: ChannelsAddWizardFlowPara
         },
       },
       pluginInstalled: false,
-      writeOptions: writeSnapshot.writeOptions,
+      writeOptions: attachRuntimeConfigWriteApplication(writeSnapshot.writeOptions, application),
       baseHash,
       runtime,
     });
     await channelSetup.runPostWriteHooks(committed.path);
+    if (application?.claimed && (await application.result) !== "applied") {
+      throw new Error(
+        "Your WhatsApp settings were saved but aren’t active. Restart the Gateway, then try again.",
+      );
+    }
   };
   if (selection.length === 0) {
     if (nextConfig !== cfg) {
       await commitWizardConfig(nextConfig);
-      await prompter.outro("Channels updated.");
+      if (!clientHosted) {
+        await prompter.outro("Channels updated.");
+      }
       return;
     }
-    await prompter.outro("No channel changes made.");
+    if (!clientHosted) {
+      await prompter.outro("No channel changes made.");
+    }
     return;
   }
 
@@ -307,15 +333,20 @@ export async function runChannelsAddWizardFlow(params: ChannelsAddWizardFlowPara
       const owner = tryResolveAgentOperationAgentId(nextConfig);
       const defaultAgentId =
         owner === undefined ? undefined : resolveConfiguredAgentId(nextConfig, owner);
+      // A client opens setup from one agent's context, so that agent receives the channel.
+      const clientTargetAgentId =
+        clientHosted && usesTargetedDefaults ? (params.agentId ?? defaultAgentId) : undefined;
       for (const target of bindTargets) {
-        const targetAgentId = await prompter.select({
-          message: `Send ${target.channel}/${target.accountId} messages to agent`,
-          options: agentSummaries.map((agent) => ({
-            value: agent.id,
-            label: agent.isDefault ? `${agent.id} (default)` : agent.id,
-          })),
-          initialValue: params.agentId ?? defaultAgentId,
-        });
+        const targetAgentId =
+          clientTargetAgentId ??
+          (await prompter.select({
+            message: `Send ${target.channel}/${target.accountId} messages to agent`,
+            options: agentSummaries.map((agent) => ({
+              value: agent.id,
+              label: agent.isDefault ? `${agent.id} (default)` : agent.id,
+            })),
+            initialValue: params.agentId ?? defaultAgentId,
+          }));
         const bindingResult = applyAgentBindings(nextConfig, [
           {
             agentId: targetAgentId,
@@ -323,7 +354,10 @@ export async function runChannelsAddWizardFlow(params: ChannelsAddWizardFlowPara
           },
         ]);
         nextConfig = bindingResult.config;
-        if (bindingResult.added.length > 0 || bindingResult.updated.length > 0) {
+        if (
+          clientTargetAgentId === undefined &&
+          (bindingResult.added.length > 0 || bindingResult.updated.length > 0)
+        ) {
           await prompter.note(
             [
               ...bindingResult.added.map((binding) => `Added: ${describeBinding(binding)}`),
@@ -358,7 +392,9 @@ export async function runChannelsAddWizardFlow(params: ChannelsAddWizardFlowPara
       accountId: accountIds[channel] ?? DEFAULT_ACCOUNT_ID,
     })),
   );
-  await prompter.outro("Channels updated.");
+  if (!clientHosted) {
+    await prompter.outro("Channels updated.");
+  }
 }
 
 /**

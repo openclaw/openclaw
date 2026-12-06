@@ -537,6 +537,38 @@ describe("processMessage inbound context", () => {
     expect(runParams.raw).not.toHaveProperty("admission");
   });
 
+  // WhatsApp setup completes on this report, so group traffic and failed turns must not make it.
+  it.each([
+    { name: "a direct message the agent handled", group: false, fails: false, reported: 1 },
+    { name: "a group message the agent handled", group: true, fails: false, reported: 0 },
+    { name: "a direct message whose dispatch failed", group: false, fails: true, reported: 0 },
+  ])("reports agent handling only for $name", async ({ group, fails, reported }) => {
+    buildContextMock.mockImplementation(() => ({
+      Body: "hi",
+      RawBody: "hi",
+      CommandBody: "hi",
+      SessionKey: baseRoute.sessionKey,
+      Provider: "whatsapp",
+      Surface: "whatsapp",
+    }));
+    const dispatchReplyFromConfig = vi.fn(async () => {
+      if (fails) {
+        throw new Error("agent unavailable");
+      }
+      return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
+    });
+    const onDirectDispatch = vi.fn();
+
+    await callProcessMessage({
+      msg: group ? makeBaseMsg() : createTestWebInboundMessage(),
+      dispatchReplyFromConfig,
+      onDirectDispatch,
+    }).catch(() => false);
+
+    expect(dispatchReplyFromConfig).toHaveBeenCalledOnce();
+    expect(onDirectDispatch).toHaveBeenCalledTimes(reported);
+  });
+
   it("drops blocked admission before session record and reply dispatch", async () => {
     const result = await callProcessMessage({
       msg: createTestWebInboundMessage({

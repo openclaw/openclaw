@@ -139,6 +139,8 @@ export type ChannelAccountSnapshot = SchemaContract<
     | null;
   lastMessageAt?: number | null;
   lastEventAt?: number | null;
+  /** WhatsApp: the last direct message the agent finished handling. */
+  lastDirectDispatchAt?: number | null;
   stateReason?: string;
   /**
    * Legacy channel-authored health label; channel plugins should publish `lifecycle` instead.
