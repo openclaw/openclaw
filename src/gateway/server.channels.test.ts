@@ -85,29 +85,27 @@ test("channels.status returns snapshot without probe", async () => {
   }
 });
 
-test("channels.status reports the configured DM allowlist without probe", async () => {
+test("channels.status reports the inspected DM allowlist without probe", async () => {
+  // Operational accessors may read credential files or stores; ordinary status must not call them.
+  const resolveAllowFrom = vi.fn(() => ["operational"]);
   setRegistry(
     createRegistry(
       [
         createStubChannelPlugin({
           id: "whatsapp",
           label: "WhatsApp",
-          config: { resolveAllowFrom: () => ["+15550100042", 42] },
+          inspection: { config: { allowFrom: ["+15550100042", 42] } },
+          config: { resolveAllowFrom },
         }),
         createStubChannelPlugin({
           id: "telegram",
           label: "Telegram",
-          config: {
-            resolveAllowFrom: () => {
-              throw new Error("broken accessor");
-            },
-          },
+          config: { resolveAllowFrom },
         }),
         createStubChannelPlugin({
           id: "signal",
           label: "Signal",
-          inspection: { allowFrom: ["inspected"] },
-          config: { resolveAllowFrom: () => ["resolved"] },
+          inspection: { allowFrom: ["inspected"], config: { allowFrom: ["nested"] } },
         }),
       ].map((plugin) => ({ pluginId: plugin.id, source: "test", plugin })),
     ),
@@ -122,6 +120,7 @@ test("channels.status reports the configured DM allowlist without probe", async 
     expect(allowFrom("whatsapp")).toEqual([["+15550100042", "42"]]);
     expect(allowFrom("telegram")).toEqual([undefined]);
     expect(allowFrom("signal")).toEqual([["inspected"]]);
+    expect(resolveAllowFrom).not.toHaveBeenCalled();
   } finally {
     setRegistry(defaultRegistry);
   }

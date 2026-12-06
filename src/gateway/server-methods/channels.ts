@@ -1,3 +1,4 @@
+import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   type ChannelsStartParams,
   ErrorCodes,
@@ -7,10 +8,7 @@ import {
   validateChannelsStatusParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { raceWithTimeout } from "../../../packages/retry/src/index.js";
-import {
-  resolveChannelAccount,
-  resolveChannelAllowFrom,
-} from "../../channels/account-resolution.js";
+import { resolveChannelAccount } from "../../channels/account-resolution.js";
 import {
   projectSafeChannelAccountSnapshotFields,
   redactChannelStatusSummaryBaseUrl,
@@ -300,21 +298,16 @@ export const channelsHandlers: GatewayRequestHandlers = {
         return { accountId, snapshot: diagnosticSnapshot };
       }
       if (!remainingBudget) {
+        const inspected = plugin.config.inspectAccount?.(cfg, accountId);
         const snapshot = buildChannelAccountSnapshotFromInspection({
-          account: plugin.config.inspectAccount?.(cfg, accountId),
+          account: inspected,
           accountId,
           runtime: runtimeSnapshot,
         });
-        // Inspectors omit the DM allowlist; read it from config so it does not need a probe.
-        if (!snapshot.allowFrom) {
-          const allowFrom = await resolveChannelAllowFrom({ plugin, cfg, accountId }).catch(
-            () => undefined,
-          );
-          const projected = projectSafeChannelAccountSnapshotFields({ allowFrom }).allowFrom;
-          if (projected) {
-            snapshot.allowFrom = projected;
-          }
-        }
+        // Inspected accounts keep the DM allowlist in their merged config, not at the top level.
+        snapshot.allowFrom ??= projectSafeChannelAccountSnapshotFields({
+          allowFrom: asNullableRecord(asNullableRecord(inspected)?.config)?.allowFrom,
+        }).allowFrom;
         return { accountId, snapshot };
       }
       remainingBudget();
