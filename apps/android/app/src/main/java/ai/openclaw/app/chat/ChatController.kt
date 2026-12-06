@@ -4725,8 +4725,9 @@ class ChatController internal constructor(
         val history: ChatHistory
         val publicationBeforeRead = synchronized(gatewayScopeApplyLock) { latestAppliedHistoryRequest }
         var appliedHistoryEntry: ChatSessionEntry? = null
-        suspend fun reconcileDurableSends(snapshot: ChatHistory): Boolean =
-          requestCacheScope != null && reconcileDurableSendsAgainstHistory(requestCacheScope.gatewayId, snapshot, requestAgentId)
+
+        suspend fun reconcileDurableSends(snapshot: ChatHistory): Boolean = requestCacheScope != null && reconcileDurableSendsAgainstHistory(requestCacheScope.gatewayId, snapshot, requestAgentId)
+
         var outboxChangedDuringPublication: Boolean? = null
         val applied =
           try {

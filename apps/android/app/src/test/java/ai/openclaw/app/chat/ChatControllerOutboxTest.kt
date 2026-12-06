@@ -1027,7 +1027,11 @@ class ChatControllerOutboxTest {
       val chat = controller()
       chat.load("main")
       advanceUntilIdle()
-      assertTrue(chat.outboxItems.value.single().parkedWasAccepted)
+      assertTrue(
+        chat.outboxItems.value
+          .single()
+          .parkedWasAccepted,
+      )
 
       seed("not-in-history", "not-in-history", System.currentTimeMillis(), status = ChatOutboxStatus.Failed, lastError = OUTBOX_DELIVERY_UNCONFIRMED_ERROR)
       val writingStop = CompletableDeferred<Unit>()
