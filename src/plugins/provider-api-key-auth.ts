@@ -6,6 +6,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { SecretInput } from "../config/types.secrets.js";
 import { normalizeOptionalSecretInput } from "../utils/normalize-secret-input.js";
 import type { ProviderNonInteractiveApiKeyCredentialParams } from "./provider-auth-types.js";
+import { hasUsablePrimaryModelAccount } from "./provider-model-primary.js";
 import type {
   ProviderAuthContext,
   ProviderAuthMethod,
@@ -252,11 +253,18 @@ export function createProviderApiKeyAuthMethod(
       if (params.applyConfig) {
         next = params.applyConfig(next);
       }
-      return defaultModel &&
-        !(
-          params.preserveExistingPrimary === true &&
-          resolveAgentModelPrimaryValue(next.agents?.defaults?.model) !== undefined
-        )
+      const existingPrimary = resolveAgentModelPrimaryValue(next.agents?.defaults?.model);
+      // The stored primary survives only while an account can still authenticate it.
+      const preserveExistingPrimary =
+        params.preserveExistingPrimary === true &&
+        existingPrimary !== undefined &&
+        (await hasUsablePrimaryModelAccount({
+          cfg: next,
+          primary: existingPrimary,
+          agentDir: ctx.agentDir,
+          workspaceDir: ctx.workspaceDir,
+        }));
+      return defaultModel && !preserveExistingPrimary
         ? applyPrimaryModel(next, defaultModel)
         : next;
     },
