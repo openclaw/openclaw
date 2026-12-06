@@ -15,6 +15,7 @@ import { cronScriptFailureMetadata } from "../script-failure.js";
 import { loadCronStore, saveCronStore } from "../store.js";
 import { cronStoreKey } from "../store/key.js";
 import type { CronStoredJob } from "../types.js";
+import { finalizeUpdatedJob } from "./jobs-mutation.js";
 import {
   computeJobNextRunAtMs,
   needsCronTimerMaintenance,
@@ -576,6 +577,31 @@ it("replaces the retained end when a manual failure schedules a retry", () => {
   apply({ status: "error", error: "429 rate limit exceeded" }, { scheduleMode: "preserve" });
   expect(job.state.nextRunAtMs).toBeGreaterThan(startedAt);
   expect(job.state.oneShotEnded).toBeUndefined();
+});
+
+it("keeps a failed source-bound command paused with a fresh one-shot attempt for Enable", () => {
+  const { job, apply } = outcomeFixture(startedAt, {
+    schedule: { kind: "at", at: new Date(startedAt).toISOString() },
+    payload: { kind: "command", argv: ["false"] },
+    operatorSource: { source: operatorSource, executionRevision: "fixture-revision" },
+  });
+  apply({
+    status: "error",
+    errorClassification: { kind: "permanent" },
+    failureNotificationDetail: { kind: "command-exit", exitCode: 1 },
+  });
+  expect(job.enabled).toBe(false);
+  expect(job.state.nextRunAtMs).toBeUndefined();
+  const nextJob = { ...structuredClone(job), enabled: true };
+  const now = startedAt + 60_000;
+  finalizeUpdatedJob({
+    job,
+    nextJob,
+    now,
+    schedulingInputsRequested: true,
+    scheduleChanged: false,
+  });
+  expect(nextJob.state.nextRunAtMs).toBe(now);
 });
 
 it("keeps a future occurrence out of History when an early manual run is permanently refused", () => {

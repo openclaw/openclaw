@@ -26,18 +26,12 @@ import {
   isImmutableGitCommitRef,
   parseGitPluginSpec,
 } from "./git-source-spec.js";
-import {
-  scanAndLinkInstalledPackage,
-  validatePackagePluginInstallSource,
-} from "./install-installed-package.js";
 import { resolveDefaultPluginGitDir, resolvePluginGitRepoDir } from "./install-paths.js";
 import {
   preflightPluginGitInstallPolicy,
   type InstallSafetyOverrides,
 } from "./install-security-scan.js";
 import {
-  buildDirectoryInstallResult,
-  defaultLogger,
   ensureInstallTargetAvailableForMode,
   loadPluginInstallRuntime,
   reportBlockedPluginInstall,
@@ -47,7 +41,7 @@ import {
   resolvePluginInstallTransactionRequest,
 } from "./install-transaction.js";
 import type { PluginInstallArtifactConsentHandler, PluginInstallLogger } from "./install-types.js";
-import type { InstallPluginResult } from "./install.js";
+import { installPluginFromInstalledPackageDir, type InstallPluginResult } from "./install.js";
 import { emitPluginInstallSecurityEvent } from "./security-events.js";
 
 const DEFAULT_GIT_TIMEOUT_MS = 120_000;
@@ -166,32 +160,8 @@ export async function installPluginFromGitSpec(
       });
     }
 
-    const runtime = await loadPluginInstallRuntime();
-    const logger = params.logger ?? defaultLogger;
-    const validated = await validatePackagePluginInstallSource({
-      runtime,
-      packageDir: repoDir,
-      expectedPluginId: params.expectedPluginId,
-      onInstallPolicyWarning: params.onInstallPolicyWarning,
-      config: params.config,
-      installPolicyRequest,
-      logger,
-      mode: effectiveMode,
-    });
-    if (!validated.ok) {
-      return validated;
-    }
-    const { plugin } = validated;
-
-    // npm follows links and config committed in the clone, so it runs only after acceptance.
     if (!params.dryRun) {
-      await params.onBeforePluginArtifactCommit?.({
-        pluginId: plugin.pluginId,
-        ...(effectiveMode === "update" ? { currentArtifactDir: persistentRepoDir } : {}),
-        stagedArtifactDir: repoDir,
-        mode: effectiveMode,
-      });
-      logger.info?.("Installing plugin dependencies with npm…");
+      params.logger?.info?.("Installing plugin dependencies with npm…");
       const install = await runCommandWithTimeout(
         resolveNpmCommand(
           createSafeNpmInstallArgs({
@@ -220,23 +190,27 @@ export async function installPluginFromGitSpec(
       }
     }
 
-    const dependencyError = await scanAndLinkInstalledPackage({
-      runtime,
-      installedDir: repoDir,
-      pluginId: plugin.pluginId,
-      peerDependencies: plugin.peerDependencies,
+    const result = await installPluginFromInstalledPackageDir({
       onInstallPolicyWarning: params.onInstallPolicyWarning,
       config: params.config,
+      packageDir: repoDir,
+      dryRun: params.dryRun,
+      expectedPluginId: params.expectedPluginId,
+      logger: params.logger,
       mode: effectiveMode,
-      requestKind: installPolicyRequest.kind,
-      requestedSpecifier: installPolicyRequest.requestedSpecifier,
-      source: installPolicyRequest.source,
-      logger,
+      installPolicyRequest,
     });
-    if (dependencyError) {
-      return dependencyError;
+    if (!result.ok) {
+      return result;
     }
-    const result = buildDirectoryInstallResult({ ...plugin, targetDir: repoDir });
+    if (!params.dryRun) {
+      await params.onBeforePluginArtifactCommit?.({
+        pluginId: result.pluginId,
+        ...(effectiveMode === "update" ? { currentArtifactDir: persistentRepoDir } : {}),
+        stagedArtifactDir: repoDir,
+        mode: effectiveMode,
+      });
+    }
     return {
       ...result,
       git: {

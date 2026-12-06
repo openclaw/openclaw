@@ -186,16 +186,25 @@ describe("qwen provider plugin", () => {
     });
   });
 
-  it("keeps Qwen4 Max outside the Qwen 3.8 profile defaults", () => {
-    const resolve = getProvider().resolveThinkingProfile;
-    assert(resolve, "Missing Qwen thinking policy");
-    expect(
-      resolve({ provider: "qwen", modelId: "qwen4-max", modelProfileDefaultThinkingLevel: "low" }),
-    ).toEqual({
-      levels: ["off", "minimal", "low", "medium", "high", "xhigh", "max"].map((id) => ({ id })),
-      defaultLevel: "high",
-    });
-  });
+  it.each([
+    { owner: "qwen", modelId: "qwen4-max", level: "high", requested: "high" },
+    { owner: "qwen", modelId: " QWEN4-MAX ", level: "low", requested: "low" },
+    { owner: "qwen", modelId: "qwen4-max", level: undefined, requested: undefined },
+    { owner: TOKEN_PLAN, modelId: "qwen4-max", level: "low", requested: undefined },
+  ] as const)(
+    "keeps $owner/$modelId Qwen4 default ownership",
+    ({ owner, modelId, level, requested }) => {
+      const resolve = getProvider(owner).resolveThinkingProfile;
+      assert(resolve, "Missing Qwen thinking policy");
+      expect(
+        resolve({ provider: owner, modelId, modelProfileDefaultThinkingLevel: level }),
+      ).toEqual({
+        levels: ["off", "minimal", "low", "medium", "high", "xhigh", "max"].map((id) => ({ id })),
+        defaultLevel: "high",
+        ...(requested === undefined ? {} : { requestedDefaultLevel: requested }),
+      });
+    },
+  );
 
   it("switches Token Plan regions without replacing custom catalog rows", async () => {
     const global = await applySetup({ models: { mode: "replace" } }, TOKEN_PLAN, "api-key");

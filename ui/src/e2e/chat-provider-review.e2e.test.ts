@@ -48,9 +48,7 @@ suite.define(() => {
     expect(await failure.locator(".app-toast__message").textContent()).toBe(errorMessage);
     expect(
       await failure
-        .locator(
-          ".app-toast__description, details, [aria-expanded], .lazy-view-error__detail, .report-issue-link",
-        )
+        .locator(".app-toast__description, details, [aria-expanded], .lazy-view-error__detail")
         .count(),
     ).toBe(0);
 

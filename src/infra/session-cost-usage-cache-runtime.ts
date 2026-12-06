@@ -447,8 +447,9 @@ export async function loadSessionUsageOverviewFromCache(params: {
 
 /**
  * The unfiltered overview of one agent summed in SQL, or why its sessions need per-session
- * rows: private stores, retained transcript files, pending refreshes, and the other
- * refusals of `readUsageOverviewSqlInDatabase`.
+ * rows: private stores, retained transcript files, and the other refusals of
+ * `readUsageOverviewSqlInDatabase`. Pending and stale sessions refresh in the background;
+ * their stored rows already count.
  */
 export async function loadUsageOverviewSqlFromCache(params: {
   config?: OpenClawConfig;
@@ -477,6 +478,17 @@ export async function loadUsageOverviewSqlFromCache(params: {
   });
   if (result.kind !== "overview-sql") {
     throw new Error("Usage worker returned an invalid overview");
+  }
+  if ("report" in result && result.staleSessionFiles.length > 0) {
+    requestCostUsageCacheRefresh({
+      config: params.config,
+      agentId: params.agentId,
+      storePath: prepared.location.storePath,
+      databasePath: prepared.location.databasePath,
+      env: prepared.location.env,
+      sessionFiles: result.staleSessionFiles,
+      rebuildRows: [],
+    });
   }
   return result;
 }

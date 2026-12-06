@@ -485,6 +485,39 @@ describe("createOllamaStreamFn thinking events", () => {
     );
   });
 
+  it("redacts reflected request headers from streamed Ollama errors", async () => {
+    const bearer = "review-test-value";
+    const custom = "custom-test-value";
+    await withNativeServer(
+      (req, res) => {
+        const proxyAuth = req.headers["x-proxy-auth"];
+        if (req.headers.authorization !== `Bearer ${bearer}` || proxyAuth !== custom) {
+          res.writeHead(401).end();
+          return;
+        }
+        res.writeHead(200, { "content-type": "application/x-ndjson" });
+        const error = `stream echoed ${req.headers.authorization} ${proxyAuth}`;
+        res.end(`${JSON.stringify({ error })}\n`);
+      },
+      async (streamFn) => {
+        const events = await requestEvents(streamFn, { apiKey: bearer });
+        expect(events).toMatchObject([
+          {
+            type: "error",
+            error: {
+              errorMessage: expect.stringContaining("stream echoed"),
+              errorBody: expect.stringContaining("stream echoed"),
+            },
+          },
+        ]);
+        const surfaced = JSON.stringify(events);
+        expect(surfaced.includes(bearer)).toBe(false);
+        expect(surfaced.includes(custom)).toBe(false);
+      },
+      { "X-Proxy-Auth": custom },
+    );
+  });
+
   it("rejects incomplete UTF-8 after a real terminal Ollama response", async () => {
     let corrupted = true;
     await withNativeServer(

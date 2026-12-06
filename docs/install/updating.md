@@ -406,11 +406,17 @@ it (see [Rollback and recovery](/install/updating/rollback-and-recovery)).
 
 ## Local packaged-code overrides
 
-Prepared-release updates currently refuse `--reapply-local-overrides` instead of
-silently discarding trusted local `dist` edits or using a second activation path.
-Save your edits outside the installation, run `openclaw update` without the flag,
-then reapply the overrides by hand to the selected release. Keep the saved edits
-until you have verified the updated Gateway; automatic rollback restores the
+On the first forward switch from a global package to dev, pass
+`--reapply-local-overrides` to save trusted local `dist` edits in a recovery bundle
+and replay them on the built Git worktree before it is checked and selected.
+If an edit conflicts with the build, no edits are replayed. The update reports
+the recovery bundle and leaves your original package intact. A package without
+a content inventory can be saved but its edits cannot be safely replayed.
+
+Other prepared-release updates refuse the flag. Save your edits outside the
+installation, update without the flag, then reapply them by hand to the selected
+release. Keep the saved edits until you have verified the updated Gateway;
+automatic rollback restores the
 previous release, not manual edits made to the new one.
 
 ## Update implementation contract
@@ -1946,7 +1952,10 @@ still applies to that operation.
 package installs and existing Git checkouts. Package
 installs reject the `--tag main` shorthand because the workspace checkout is
 not a self-contained package artifact. Use `openclaw update --channel dev` to
-switch to the supported checkout and build flow. Other explicit package specs
+switch to the supported checkout and build flow. On the first switch to a newer
+dev build, OpenClaw starts the Git worktree it already built as a trial. If that
+build fails to start after migrating state, the launcher restores the previous
+npm installation and only the data backed up for the trial. Other explicit package specs
 keep their package-manager behavior. Dev target inspection fetches only the selected
 upstream source, respecting the repository's ref mappings and exclusions. It does
 not download unrelated branches or change the repository's shallow boundary.

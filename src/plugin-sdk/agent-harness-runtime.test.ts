@@ -26,6 +26,7 @@ import {
   retireSessionControllerInput,
 } from "../sessions/session-controller.mailbox.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import * as attemptRuntime from "./agent-harness-attempt-runtime.js";
 import {
   abortAgentHarnessRun as abortRun,
@@ -56,6 +57,10 @@ import {
   type HarnessContextEngine,
 } from "./agent-harness-runtime.js";
 import type { OpenClawPluginApi } from "./plugin-entry.js";
+import {
+  runInHarnessToolAuthorityForTest,
+  withAdmittedSessionTurnForTest,
+} from "./plugin-test-runtime.js";
 
 type Handle = Parameters<typeof register>[1];
 type Cleanup = ReturnType<typeof register>;
@@ -252,6 +257,59 @@ describe("agent harness runtime SDK facade", () => {
     >().toEqualTypeOf<AttemptV3>();
     expectTypeOf<RequiresHost<AttemptV3>>().toEqualTypeOf<true>();
     expectTypeOf(rejectMarkedLegacyRegistration).returns.toEqualTypeOf<void>();
+  });
+
+  it("preserves native payload and caller operation through admitted test authority", async () => {
+    await withOpenClawTestState({ label: "sdk-harness-authority" }, async (state) => {
+      const identity = {
+        sessionId: "sdk-native-authority",
+        sessionKey: "agent:main:sdk-native-authority",
+        agentId: "main",
+      };
+      const storePath = state.path("sessions.json");
+      await withAdmittedSessionTurnForTest({ ...identity, storePath }, async (operation) => {
+        const nativeOwnership = {
+          model: "native",
+          auth: "native",
+        } satisfies NonNullable<AttemptV3["expectedSessionRuntimeOwnership"]>;
+        const input = {
+          ...identity,
+          runId: "sdk-native-authority-run",
+          sessionFile: state.path("session.jsonl"),
+          workspaceDir: state.workspaceDir,
+          provider: "openai",
+          modelId: "gpt-5.4",
+          config: { session: { store: storePath } },
+          expectedSessionRuntimeOwnership: nativeOwnership,
+          replyOperation: operation,
+        };
+        expect(Object.hasOwn(input, "replyOperation")).toBe(true);
+        expect(input.replyOperation).toBe(operation);
+        expect(input).not.toHaveProperty("toolAuthorityFingerprint");
+        let invoked = false;
+        await runInHarnessToolAuthorityForTest(input, "sdk-native-fixture", async (prepared) => {
+          invoked = true;
+          expect(prepared).not.toBe(input);
+          expectTypeOf(prepared.expectedSessionRuntimeOwnership).toEqualTypeOf<
+            typeof nativeOwnership
+          >();
+          expect(prepared.expectedSessionRuntimeOwnership).toBe(nativeOwnership);
+          expect(prepared).not.toHaveProperty("thinkLevel");
+          expect(prepared).toHaveProperty("replyOperation", operation);
+          const fingerprint = expectDefined(
+            prepared.toolAuthorityFingerprint,
+            "admitted native fixture fingerprint",
+          );
+          expect(fingerprint).not.toBe("");
+          expect(input).toHaveProperty("toolAuthorityFingerprint", fingerprint);
+          expect(input.replyOperation).toBe(operation);
+        });
+        expect(invoked).toBe(true);
+        expect(Object.hasOwn(input, "replyOperation")).toBe(true);
+        expect(input.replyOperation).toBe(operation);
+        expect(input).not.toHaveProperty("toolAuthorityFingerprint");
+      });
+    });
   });
 
   it("contextually types inline V3 callbacks at canonical registration", () => {
