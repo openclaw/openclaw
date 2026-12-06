@@ -4959,6 +4959,7 @@
     "native.apple.ccc00528d93d0664": "%@ dari total token · harga tidak diketahui",
     "native.apple.cced3f1dba867c36": " (\\(command) pid \\(pid))",
     "native.apple.ccfa2446b23d96b2": "Suara tidak memiliki alamat jaringan yang siap digunakan.",
+    "native.apple.ccffc84c12c641cc": "Gateway yang diperbarui tidak dapat dijalankan, jadi OpenClaw kembali ke versi sebelumnya. Tutup lalu buka kembali OpenClaw untuk mencoba lagi.",
     "native.apple.cd0a3051d699b98a": "Transkripsi langsung",
     "native.apple.cd0d41d2c20a48ff": "\\(self.fixture.responsePrefix) Saya dapat membantu terkait \\(subject), merangkum konteks proyek saat ini, menyiapkan tindakan agen, dan menjaga alur kerja seluler tetap terhubung ke gateway.",
     "native.apple.cd0f84f421fa43de": "Proses masuk tidak selesai.",

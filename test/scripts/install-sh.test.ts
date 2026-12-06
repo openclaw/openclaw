@@ -1927,10 +1927,10 @@ EOF
       expected: "/tmp/openclaw-npm/bin",
     },
     {
-      name: "openclaw daemon status --json",
+      name: "openclaw daemon status --no-probe --json",
       executable: "openclaw",
       timeout: "0.01",
-      fixture: 'if [[ "$1 $2 $3" == "daemon status --json" ]]; then sleep 2; exit 0; fi\nexit 1',
+      fixture: "exec sleep 2",
       invoke: 'gateway_service_refresh_plan "$FIXTURE_COMMAND"',
       expected: "unknown",
     },
@@ -2918,7 +2918,7 @@ EOF
           "  --version) printf '%s\\n' '2026.11.5' ;;",
           "  doctor*) printf '%s\\n' 'doctor-fixture-complete' ;;",
           "  'onboard --help') printf '%s\\n' 'onboard-fixture-help' ;;",
-          "  'daemon status --json') printf '%s\\n' '{\"service\":{\"loaded\":false}}' ;;",
+          "  'daemon status --no-probe --json') printf '%s\\n' '{\"service\":{\"loaded\":false}}' ;;",
           "  'plugins update'*) exit 0 ;;",
           "  'dashboard --help') exit 1 ;;",
           "  *) exit 64 ;;",
@@ -3091,7 +3091,13 @@ EOF
     const openclawBin = join(currentBin, "openclaw");
     writeFileSync(
       openclawBin,
-      '#!/bin/sh\nfor arg do [ "$arg" != --require-rpc ] || exit 1; done\n',
+      `#!/bin/sh
+case "$*" in
+  'daemon status --no-probe --json') echo '{"service":{"loaded":true,"runtime":{"state":"active"}}}' ;;
+  'daemon status --json') exec sleep 10 ;;
+  'gateway status --deep --require-rpc') exit 1 ;;
+esac
+`,
     );
     writeFileSync(join(staleBin, "openclaw"), "#!/bin/sh\nexit 0\n");
     chmodSync(openclawBin, 0o755);
@@ -3103,7 +3109,7 @@ EOF
       OPENCLAW_BIN=${JSON.stringify(openclawBin)}
       ORIGINAL_PATH=${JSON.stringify(`${staleBin}:${currentBin}:/usr/bin:/bin`)}
       VERIFY_INSTALL=1
-      gateway_service_refresh_plan() { echo restart; }
+      OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS=1
       refresh_gateway_service_if_loaded
       verify_installation true
     `);
@@ -3122,7 +3128,7 @@ EOF
       OPENCLAW_BIN=fixture_claw
       fixture_claw() {
         case "$*" in
-          'daemon status --json') echo '{"service":{"loaded":true,"runtime":{"state":"inactive"}},"gateway":{"port":28789,"portSource":"service args"}}' ;;
+          'daemon status --no-probe --json') echo '{"service":{"loaded":true,"runtime":{"state":"inactive"}},"gateway":{"port":28789,"portSource":"service args"}}' ;;
           'gateway install --stage-only --update-executor check') return ${canStage ? 0 : 1} ;;
           'gateway install --force --stage-only --port 28789') ${canStage ? 'touch "$HOME/refreshed"' : "return 1"} ;;
           'gateway install '*) touch "$HOME/started" ;;
@@ -3147,7 +3153,7 @@ EOF
         [
           "#!/bin/sh",
           'printf "%s\\n" "$*" >> "$COMMAND_LOG"',
-          `if [ "$*" = "daemon status --json" ]; then echo '{"service":{"loaded":true,"runtime":{"state":"active"}},"gateway":{"port":28789,"portSource":"service args"}}'; fi`,
+          `if [ "$*" = "daemon status --no-probe --json" ]; then echo '{"service":{"loaded":true,"runtime":{"state":"active"}},"gateway":{"port":28789,"portSource":"service args"}}'; fi`,
           'if [ "$1 $2" = "gateway install" ]; then',
           '  printf "%s\\n" "incidental-output-canary"',
           '  if [ "$REPLACED" = unsupported ]; then printf "%s\\n" "Replacing unsupported Gateway service Node 22.23.1 (/old/node) with /new/node; refreshing the install."; fi',
@@ -3180,7 +3186,7 @@ EOF
       expect(result.stdout + result.stderr).not.toContain("/old/node");
       expect(result.stdout + result.stderr).not.toContain("/new/node");
       expect(readFileSync(commandLog, "utf8").trim().split("\n")).toEqual([
-        "daemon status --json",
+        "daemon status --no-probe --json",
         "gateway install --force --port 28789",
         "gateway status --deep",
       ]);

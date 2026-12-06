@@ -1816,7 +1816,7 @@ src/infra/git-commit.ts	1
 src/infra/install-package-dir.ts	2
 src/infra/json-utf8-bytes.ts	4
 src/infra/kysely-sync.ts	7
-src/infra/net/fetch-guard.ts	2
+src/infra/net/fetch-guard.ts	1
 src/infra/net/form-data.ts	2
 src/infra/net/proxy-fetch.ts	2
 src/infra/net/proxy/proxy-validation.ts	1
