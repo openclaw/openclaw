@@ -139,6 +139,8 @@ const subagentLifecycleController = new SubagentLifecycleController({
   getLatestRunForChildSession: getLatestLiveSubagentRunByChildSessionKey,
   emitSubagentProgressEndedForRun: emitSubagentProgressEndedHook,
   retireSupersededRun: retireSupersededSubagentRun,
+  adoptDescendantReview: (...args): Promise<void> =>
+    subagentRunManager.adoptDescendantReview(...args),
   resumeSubagentRun,
   confirmProvisionalKill: confirmProvisionalSubagentKill,
   callGateway: callSubagentRegistryGateway,

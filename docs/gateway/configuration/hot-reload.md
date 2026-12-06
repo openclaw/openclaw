@@ -460,7 +460,7 @@ TLS certificate renewal watches the files at the running Gateway's accepted
 certificate, key, and CA paths. Valid replacement material updates existing and
 future HTTPS listeners, discovery, and pairing fingerprints without interrupting
 connections. Incomplete or invalid replacements keep the previous material serving.
-This includes an expired certificate anywhere in the served chain or a leaf whose
+This includes any certificate in the served chain that has expired or whose
 extended key usage does not permit TLS server authentication.
 If the server certificate or an intermediate is not valid yet, the Gateway keeps
 serving the current chain and rechecks the files when the entire replacement chain becomes valid.

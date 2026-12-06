@@ -182,12 +182,18 @@ export function createGatewayNodeWorkerBundleInstaller(options: {
           ...(params.reason === "prefetch" ? { prefetch: 1 } : {}),
           isAuthorized,
           signal: params.signal,
-          onProgress: (servedBytes) => {
+          onProgress: (servedBytes, { representation, totalBytes }) => {
+            if (representation === "manifest") {
+              return;
+            }
             const updatedAtMs = Date.now();
             if (serve?.interrupted) {
               serve = undefined;
             } else if (serve && currentEntry.serve !== serve) {
               return;
+            }
+            if (totalBytes !== currentEntry.observation.totalBytes) {
+              serve = undefined;
             }
             serve ??= { startedAtMs: updatedAtMs, interrupted: false };
             const serveChanged = currentEntry.serve !== serve;
@@ -199,17 +205,22 @@ export function createGatewayNodeWorkerBundleInstaller(options: {
               currentEntry.lastProgressLogAtMs = updatedAtMs;
             }
             const observation = currentEntry.observation;
-            const transferredBytes = Math.min(observation.totalBytes, servedBytes);
+            const transferredBytes = Math.min(totalBytes, servedBytes);
             // A retry or queued invoke can serve a fresh archive after its predecessor fails.
             // Progress belongs to that serve, not the maximum of all attempts.
             if (!serveChanged && transferredBytes <= observation.transferredBytes) {
               return;
             }
             const transferSeconds = Math.max(0, (updatedAtMs - serve.startedAtMs) / 1_000);
-            const phase =
-              transferredBytes === observation.totalBytes ? "installing" : "transferring";
+            const phase = transferredBytes === totalBytes ? "installing" : "transferring";
             const phaseChanged = phase !== observation.phase;
-            currentEntry.observation = { ...observation, transferredBytes, updatedAtMs, phase };
+            currentEntry.observation = {
+              ...observation,
+              totalBytes,
+              transferredBytes,
+              updatedAtMs,
+              phase,
+            };
             version++;
             if (phase === "installing" && (phaseChanged || serveChanged)) {
               options.log.info(
@@ -223,7 +234,7 @@ export function createGatewayNodeWorkerBundleInstaller(options: {
                   ? `${megabytes(bytesPerSecond)} MB/s`
                   : `${(bytesPerSecond / 1_000).toFixed(1)} KB/s`;
               options.log.info(
-                `${prefix} ${megabytes(transferredBytes)}/${megabytes(observation.totalBytes)} MB (${Math.round((transferredBytes / observation.totalBytes) * 100)}%) ${rate}`,
+                `${prefix} ${megabytes(transferredBytes)}/${megabytes(totalBytes)} MB (${Math.round((transferredBytes / totalBytes) * 100)}%) ${rate}`,
               );
             }
             if (
@@ -234,7 +245,10 @@ export function createGatewayNodeWorkerBundleInstaller(options: {
               publish(currentEntry);
             }
           },
-          onInterrupted: (servedBytes, reason) => {
+          onInterrupted: (servedBytes, reason, { representation, totalBytes }) => {
+            if (representation === "manifest") {
+              return;
+            }
             if (serve?.interrupted) {
               return;
             }
@@ -242,7 +256,7 @@ export function createGatewayNodeWorkerBundleInstaller(options: {
             serve.interrupted = true;
             currentEntry.serve ??= serve;
             options.log.warn(
-              `${prefix} transfer interrupted at ${megabytes(Math.min(artifact.tarballBytes, servedBytes))}/${megabytes(artifact.tarballBytes)} MB: ${reason}`,
+              `${prefix} transfer interrupted at ${megabytes(Math.min(totalBytes, servedBytes))}/${megabytes(totalBytes)} MB: ${reason}`,
             );
           },
         });
