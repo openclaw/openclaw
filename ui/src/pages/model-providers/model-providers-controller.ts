@@ -38,6 +38,7 @@ import { createInstalledAgents } from "./installed-agents.tsx";
 import { EMPTY_MODEL_PROVIDERS_DATA } from "./load.ts";
 import { createModelProviderLogin } from "./login-controller.ts";
 import { connectAction, pendingModelConnection } from "./login-providers.ts";
+import { createModelPullSection } from "./model-pull-section.tsx";
 import type { ModelProvidersState } from "./page-state.ts";
 import { createModelProviderProfileActions } from "./profile-actions-controller.ts";
 import { updateRecordEntry } from "./record-state.ts";
@@ -721,7 +722,7 @@ export function createModelProviders(
     };
   }
   return {
-    gateway: context.gateway,
+    ModelPullSection: createModelPullSection(context.gateway),
     viewProps,
     installedAgents,
     discovery,

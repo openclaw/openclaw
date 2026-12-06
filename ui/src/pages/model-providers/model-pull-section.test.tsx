@@ -10,7 +10,7 @@ import {
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { createApplicationGateway } from "../../test-helpers/solid-application-context.tsx";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
-import { ModelPullSection } from "./model-pull-section.tsx";
+import { createModelPullSection } from "./model-pull-section.tsx";
 
 const PROGRESS = "plugin.ollama.pull.progress";
 
@@ -35,9 +35,10 @@ function connect(
 
 function mountOn(application: ReturnType<typeof connect>) {
   const onPulled = vi.fn();
-  const mounted = mountSolid(() => (
-    <ModelPullSection gateway={application.gateway} onPulled={onPulled} />
-  ));
+  const mounted = mountSolid(() => {
+    const ModelPullSection = createModelPullSection(application.gateway);
+    return <ModelPullSection onPulled={onPulled} />;
+  });
   const progress = (payload: Record<string, unknown>) =>
     application.publishEvent({ type: "event", event: PROGRESS, payload });
   return { ...mounted, onPulled, progress };

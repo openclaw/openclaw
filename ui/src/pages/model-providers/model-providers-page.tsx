@@ -7,7 +7,6 @@ import { modelCatalogRef } from "./data.ts";
 import { buildLoginProviders } from "./login-providers.ts";
 import { ModelProviderAccountRecovery, ModelProviderLoginView } from "./login-view.tsx";
 import { createModelProviders, type ModelProvidersOwner } from "./model-providers-controller.ts";
-import { ModelPullSection } from "./model-pull-section.tsx";
 import type { ModelProvidersRouteData } from "./route.ts";
 import {
   ModelProviders,
@@ -51,10 +50,7 @@ export function ModelProvidersContent(props: {
   const Discovery = () => props.controller.discovery.render(discoveryData);
   const installedAgents = <InstalledAgents />;
   const modelPull = (
-    <ModelPullSection
-      gateway={props.controller.gateway}
-      onPulled={() => current().props.onRefresh()}
-    />
+    <props.controller.ModelPullSection onPulled={() => current().props.onRefresh()} />
   );
   // First-run setup owns local discovery, so its activations keep their recovery receipt.
   const [firstRunDiscovery, setFirstRunDiscovery] = createSignal(false);
