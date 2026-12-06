@@ -143,6 +143,7 @@ function scriptFixture(mode: "now" | "next-heartbeat", cronEnabled = true) {
   });
   const job = makeCronJob({
     agentId: "finn",
+    scheduledToolPolicy: { version: 1, mode: "trusted" },
     wakeMode: "now",
     payload: { kind: "script", script: "return { wake: 'now' }" },
   });
@@ -196,6 +197,17 @@ it("attaches deferred script follow-up only to an enabled ordinary scheduled ses
     error: expect.stringContaining("No enabled ordinary scheduled session job"),
   });
   expect(state.deps.deferSessionEvent).toHaveBeenCalledTimes(1);
+});
+
+it("refuses executable script follow-ups without saved requester custody", async () => {
+  const { state, job, execute } = scriptFixture("now");
+  delete job.scheduledToolPolicy;
+  expect(await execute()).toMatchObject({
+    status: "error",
+    error: expect.stringContaining("no saved sign-in for a follow-up"),
+  });
+  expect(state.deps.enqueueSessionEvent).not.toHaveBeenCalled();
+  expect(state.deps.deferSessionEvent).not.toHaveBeenCalled();
 });
 
 it("records a visible script error when the original destination cannot be captured", async () => {

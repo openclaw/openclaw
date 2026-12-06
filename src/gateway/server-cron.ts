@@ -13,7 +13,6 @@ import { listConfiguredSessionStoreAgentIds } from "../config/sessions/targets.j
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
 import { redactCronCommandSummaryForExternalDelivery } from "../cron/command-output-summary.js";
-import { resolveScheduledRequester } from "../cron/execution-context.js";
 import { isCronExecutionIdle } from "../cron/execution-idle.js";
 import { cronScriptFailureMetadata } from "../cron/script-failure.js";
 import { CronService } from "../cron/service.js";
@@ -346,12 +345,6 @@ export function buildGatewayCronService(params: {
         sessionKey: resolveCronSessionTargetSessionKey(job.sessionTarget) ?? job.sessionKey,
       });
       const context = scheduledGatewayContextResolver?.();
-      if (
-        resolveScheduledRequester(job).kind === "unknown" &&
-        job.scheduledToolPolicy?.mode !== "trusted"
-      ) {
-        return undefined;
-      }
       return agentId && sessionKey && context
         ? await captureCronJobTurnTarget({ job, agentId, sessionKey, context })
         : undefined;

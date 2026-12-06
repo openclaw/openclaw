@@ -1,4 +1,5 @@
 import { isCronActiveJobMarkerCurrent } from "../active-jobs.js";
+import { resolveScheduledRequester } from "../execution-context.js";
 import { cronOperatorSourceRefusal } from "../operator-source-error.js";
 import type { ScheduledOccurrence } from "../scheduled-occurrence.js";
 import { cronScriptFailureMetadata } from "../script-failure.js";
@@ -114,6 +115,16 @@ export async function executeScriptCronJob(
       await state.deps.postScriptNotice(notify, expectedTarget, assertCurrent);
     }
     if (result.wake) {
+      if (
+        resolveScheduledRequester(job).kind === "unknown" &&
+        job.scheduledToolPolicy?.mode !== "trusted"
+      ) {
+        return {
+          status: "error" as const,
+          error:
+            "This automation has no saved sign-in for a follow-up. Recreate it from an authenticated request.",
+        };
+      }
       const wakeResult = await wake(state, {
         mode: result.wake,
         text: notify ?? `script job ${job.name} completed`,

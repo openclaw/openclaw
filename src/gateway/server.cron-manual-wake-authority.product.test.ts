@@ -5,8 +5,16 @@ import { expect, it } from "vitest";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { TEST_TLS_CERT_PEM, TEST_TLS_KEY_PEM } from "../../test/helpers/tls-fixture.js";
+import { loadSessionEntryReadOnly } from "../config/sessions/session-accessor.js";
 import type { GatewayAuthConfig } from "../config/types.gateway.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { resolveScheduledRequester } from "../cron/execution-context.js";
+import { cronTestJob } from "../cron/service.fixture-builders.test-support.js";
+import {
+  loadCronJobsStore,
+  resolveCronJobsStorePathAsync,
+  saveCronJobsStore,
+} from "../cron/store.js";
 import { loadOrCreateDeviceIdentity } from "../infra/device-identity.js";
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
@@ -65,7 +73,7 @@ it(
     const finished = new Map(markers.map((marker) => [marker, createDeferred()]));
     const passiveInputs: string[] = [];
     const provider = productProvider(errors, (raw, response) => {
-      if (raw.includes("WAKE_PASSIVE")) {
+      if (raw.includes("WAKE_PASSIVE") || raw.includes("HISTORICAL_PASSIVE")) {
         passiveInputs.push(raw);
       }
       const body = JSON.parse(raw) as {
@@ -162,6 +170,22 @@ it(
       "x-forwarded-proto": "https",
       "x-forwarded-for": "203.0.113.50",
     });
+    // A stored pre-custody script is a supported display-only producer.
+    const historicalScript = cronTestJob({
+      id: "historical-passive-script",
+      agentId: "main",
+      schedule: { kind: "every", everyMs: 3_600_000 },
+      sessionTarget: "main",
+      payload: {
+        kind: "script",
+        script: 'return { notify: "HISTORICAL_PASSIVE" };',
+        toolsAllow: [],
+      },
+      delivery: { mode: "none" },
+    });
+    expect(resolveScheduledRequester(historicalScript)).toEqual({ kind: "unknown" });
+    const cronStore = await resolveCronJobsStorePathAsync();
+    await saveCronJobsStore(cronStore, { version: 1, jobs: [historicalScript] });
     let gateway = await startGatewayWithClient({
       ...connection,
       cfg,
@@ -177,6 +201,35 @@ it(
     });
     await gateway.server.startupSettled;
     let admin = gateway.client;
+    expect(
+      loadSessionEntryReadOnly({ agentId: "main", sessionKey: "agent:main:main" }),
+    ).toBeUndefined();
+    expect(
+      resolveScheduledRequester(
+        (await loadCronJobsStore(cronStore)).jobs.find((job) => job.id === historicalScript.id)!,
+      ),
+    ).toEqual({ kind: "unknown" });
+    expect(
+      await admin.request(
+        "cron.run",
+        { id: historicalScript.id, mode: "force", waitTimeoutMs: 30_000 },
+        { timeoutMs: 35_000 },
+      ),
+    ).toMatchObject({ ok: true });
+    expect(
+      JSON.stringify(await admin.request("chat.history", { sessionKey: "main", limit: 100 })),
+    ).toContain("HISTORICAL_PASSIVE");
+
+    const siblingKey = "agent:main:script-notice-creation";
+    const sibling = await admin.request<{ key: string; sessionId: string }>("sessions.create", {
+      key: siblingKey,
+      agentId: "main",
+      label: "Script notice creation control",
+    });
+    expect(sibling.key).toBe(siblingKey);
+    expect(
+      await admin.request("chat.history", { sessionKey: siblingKey, limit: 10 }),
+    ).toMatchObject({ sessionId: sibling.sessionId });
     let writer = await connectGatewayClient({
       ...connection,
       url: `wss://127.0.0.1:${gateway.port}`,

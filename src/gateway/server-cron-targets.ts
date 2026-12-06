@@ -755,15 +755,57 @@ export function createGatewayCronTargetResolver(
     resolveCronTarget,
     deferSessionEvent,
     async postScriptNotice(text: string, target: SessionEventTarget, assertCurrent: () => void) {
-      const { agentId, sessionKey, storePath, sessionId, lifecycleRevision } = target;
-      if (!agentId || !sessionKey || !storePath || !sessionId) {
+      const { agentId, sessionKey, storePath } = target;
+      if (!agentId || !sessionKey || !storePath) {
         throw new Error(
           "Script notification has no original conversation; inspect its run result.",
         );
       }
+      const assertNoticeCurrent = () => {
+        assertCurrent();
+        assertSessionEventTargetCurrent(target);
+      };
+      if (!target.sessionId) {
+        const [{ prepareChatLease }, { chatRef }, { createGatewaySession }] = await Promise.all([
+          import("../config/sessions/session-delivery-generation.js"),
+          import("../sessions/chat-ref.js"),
+          import("./session-create-service.js"),
+        ]);
+        assertNoticeCurrent();
+        const lease = await prepareChatLease(chatRef({ agentId, sessionKey, storePath }), {
+          env,
+          absent: true,
+        });
+        let assertCreationCurrent = lease.assertCurrent;
+        try {
+          const created = await createGatewaySession({
+            cfg: getRuntimeConfig(),
+            getCurrentConfig: getRuntimeConfig,
+            key: sessionKey,
+            agentId,
+            commandSource: "cron",
+            operatorRoleActor: { kind: "system" },
+            creation: { via: "cron" },
+            commitGuard: () => {
+              assertNoticeCurrent();
+              assertCreationCurrent();
+            },
+            bindSharingCreation: (operation) => {
+              assertCreationCurrent = lease.bindCreation(operation);
+            },
+          });
+          if (!created.ok) {
+            throw new Error(created.error.message);
+          }
+          target.sessionId = created.entry.sessionId;
+          target.lifecycleRevision = created.entry.lifecycleRevision;
+        } finally {
+          lease.release();
+        }
+      }
+      const { sessionId, lifecycleRevision } = target;
       const { postSessionNotice } = await import("../sessions/session-notice.js");
-      assertCurrent();
-      assertSessionEventTargetCurrent(target);
+      assertNoticeCurrent();
       const result = await postSessionNotice({
         config: getRuntimeConfig(),
         pluginId: "cron",
