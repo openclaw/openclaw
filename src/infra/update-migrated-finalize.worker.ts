@@ -156,6 +156,7 @@ async function finalizeMigratedUpdate(): Promise<void> {
         doctorRetirementOnly: true,
         pluginCohortSettlement: true,
         gatewayRestartCompletion: true,
+        nodeServiceRestoration: true,
         state: OPENCLAW_STATE_SCHEMA_VERSION,
         agent: OPENCLAW_AGENT_SCHEMA_VERSION,
       }),

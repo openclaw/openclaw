@@ -230,6 +230,7 @@ export function formatUpdateFinalizationError(error: unknown): string {
 }
 
 export type MutableUpdateExecutionResult = {
+  stoppedNode?: import("./update-command-node-service.js").StoppedUpdateNode;
   mutationStarted: boolean;
   /** A candidate Doctor or boot check may have written live state; only then can its schema have moved. */
   candidateOpenedState: boolean;

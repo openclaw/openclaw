@@ -2,6 +2,7 @@
 import "./update-command-execution.test-support.js";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { mockSystemAccountHome } from "../../daemon/service.test-helpers.js";
@@ -13,6 +14,7 @@ import type { OpenClawDatabaseSchemaPreflight } from "../../state/openclaw-datab
 import { withTestDir } from "../../test-helpers/temp-dir.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
+import * as nodeInstallation from "../../update/installation-identity.js";
 import { writeFixtureJson } from "../cli-fixtures.test-support.js";
 import { UpdatePreMutationError, type UpdateCommandOptions } from "./shared.js";
 import { registerExecutionFailureTests } from "./update-command-execution-failures.test-support.js";
@@ -22,6 +24,7 @@ import { executeMutableUpdate } from "./update-command-execution.js";
 import { withUpdateCommandExecutor } from "./update-command-executor.js";
 import type { updateGitInstall } from "./update-command-git.js";
 import { updateStep } from "./update-command-maintenance-fixtures.test-support.js";
+import { restoreUpdateNode } from "./update-command-node-service.js";
 import type { PackageInstallUpdateParams } from "./update-command-package.js";
 import * as readiness from "./update-command-readiness.js";
 import { registerServiceCollectionTests } from "./update-command-service-collection.test-support.js";
@@ -306,6 +309,83 @@ describe("mutable update execution", () => {
         expect(read).toHaveBeenCalledWith(
           expect.objectContaining({ includeRetainedAgentPaths: true }),
         );
+      });
+    },
+  );
+
+  it.each(["selected", "foreign"] as const)(
+    "keeps Doctor exclusive and restores only the %s node package",
+    async (installation) => {
+      await withTestDir({ prefix: "update-live-node-" }, async (root) => {
+        vi.stubEnv("OPENCLAW_STATE_DIR", root);
+        vi.spyOn(nodeInstallation, "isNodeOnlyUpdateInstallation").mockResolvedValue(true);
+        const params = await runParams(root, "package");
+        mocks.maybeStopService.mockResolvedValue({
+          stopped: false,
+          inspected: true,
+          runtimeInspected: true,
+          running: false,
+          serviceUpdateVerdict: { kind: "absent" },
+        });
+        if (params.updateInstallKind !== "package") {
+          throw new Error("expected a package fixture");
+        }
+        params.packageInstallTarget = { ...params.packageInstallTarget, packageRoot: root };
+        const serviceRoot = installation === "selected" ? root : path.join(root, "foreign");
+        await fs.mkdir(serviceRoot, { recursive: true });
+        await writeFixtureJson(path.join(serviceRoot, "package.json"), {
+          name: "openclaw",
+          version: "1.0.0",
+        });
+        const entry = path.join(serviceRoot, "openclaw.mjs");
+        await fs.writeFile(entry, "");
+        mocks.nodeServiceCommand.mockResolvedValue({
+          programArguments: [process.execPath, entry, "node", "run"],
+          sourcePath: path.join(root, "node.service"),
+          environment: { OPENCLAW_SERVICE_KIND: "node", OPENCLAW_STATE_DIR: root },
+        });
+        const db = path.join(root, "live.sqlite");
+        let node: DatabaseSync | undefined = new DatabaseSync(db);
+        node.exec("CREATE TABLE work (v); BEGIN; SELECT * FROM work;");
+        mocks.nodeServiceRuntime.mockImplementation(async () =>
+          node ? { status: "running", pid: 5151 } : { status: "stopped" },
+        );
+        mocks.nodeServiceStop.mockImplementation(async () => {
+          node?.close();
+          node = undefined;
+        });
+        mocks.nodeServiceStart.mockImplementation(async ({ beforeMutation }) => {
+          await beforeMutation();
+          node = new DatabaseSync(db);
+        });
+        mocks.checkCandidate.mockResolvedValue({
+          ...readyCandidate([]),
+          candidateSchemaVersions: { state: 42, agent: 47 },
+        });
+        mocks.runPackageUpdate.mockImplementation(async (options: PackageInstallUpdateParams) => {
+          await options.validateCandidate(root);
+          await options.beforeActivate();
+          using doctor = new DatabaseSync(db);
+          doctor.exec("BEGIN EXCLUSIVE; INSERT INTO work VALUES (42); COMMIT;");
+          return successfulUpdate;
+        });
+        try {
+          const execution = await execute(params);
+          if (installation === "foreign") {
+            expect(execution?.result.reason).toBe("database-migration-owner-live");
+            expect(mocks.nodeServiceStop).not.toHaveBeenCalled();
+          } else {
+            expect(execution?.result.status).toBe("ok");
+            expect(node).toBeUndefined();
+            if (!execution?.stoppedNode) {
+              throw new Error("Missing node stop receipt");
+            }
+            await restoreUpdateNode(execution.stoppedNode, root, process.env, () => {}, 1_000);
+            expect(node?.prepare("SELECT v FROM work").get()).toEqual({ v: 42 });
+          }
+        } finally {
+          node?.close();
+        }
       });
     },
   );

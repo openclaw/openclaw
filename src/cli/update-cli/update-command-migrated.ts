@@ -274,6 +274,11 @@ export async function continueMigratedUpdateInFreshProcess(
           "Update runtime does not support live executor delegation; recovery remains pending.",
         );
       }
+      if (params.stoppedNode && contract.nodeServiceRestoration !== true) {
+        throw new UpdateCommandRecoveryPendingError(
+          "The target cannot restore the stopped node after state migration. Run openclaw update repair, then openclaw node start.",
+        );
+      }
       if (run.completionOwner === "gateway-restart" && contract.gatewayRestartCompletion !== true) {
         throw new UpdateCommandRecoveryPendingError(
           "Candidate runtime cannot defer foreground update completion to Gateway restart; recovery remains pending.",

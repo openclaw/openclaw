@@ -21,6 +21,7 @@ import { renderUpdateRunNotice } from "../../infra/update-run-notice.js";
 import type { UpdateRunResult } from "../../infra/update-runner-types.js";
 import { defaultRuntime } from "../../runtime.js";
 import { useStateDatabaseTempDirs } from "../../test-utils/state-database-temp-dirs.js";
+import * as nodeService from "./update-command-node-service.js";
 
 const mocks = vi.hoisted(() => ({
   verifyGateway: vi.fn<typeof import("./update-command-verification.js").verifyUpdatedGateway>(
@@ -588,6 +589,28 @@ describe("failed update recovery restart", () => {
 });
 
 describe("failed package update recovery safety", () => {
+  it.each([true, false])(
+    "restores a stopped node only after restart-safe recovery (%s)",
+    async (safe) => {
+      const start = vi.spyOn(nodeService, "restoreUpdateNode").mockResolvedValue(undefined);
+      const result = failedResult(
+        safe
+          ? { serviceRestartSafe: true, version: "1.0.0" }
+          : {
+              serviceRestartSafe: false,
+              reason: "state-migration-started",
+              dataAtRisk: "unverified database",
+            },
+      );
+      result.mode = "npm";
+      const failure = await finishFailedUpdate(result, {
+        stopped: false,
+        stoppedNode: { packageRoot: "/repo", sourcePath: "/node.service" },
+      });
+      expect(failure.result.status).toBe("error");
+      expect(start).toHaveBeenCalledTimes(safe ? 1 : 0);
+    },
+  );
   beforeEach(resetRuntimeMocks);
 
   registerDoctorRestorationRollbackTests(mocks, (prefix) => tempDirs.make(prefix));
