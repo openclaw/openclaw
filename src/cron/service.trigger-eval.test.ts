@@ -861,13 +861,16 @@ describe("cron trigger save checks", () => {
     expect((await loadCronStore(h.storePath)).jobs).toEqual([]);
   });
 
-  it("saves a trigger whose calls resolve to its own functions, globals, builtins and tool cap", async () => {
+  it("saves a trigger whose calls and reads resolve to its own bindings, globals, builtins and tool cap", async () => {
     const h = await createHarness();
     const script = [
       "async function check() { const r = await exec({ command: 'ls' }); return r.aggregated; }",
+      // `r` here is the helper's own parameter, not the exec() result bound below.
+      "function label(r) { return r.text; }",
+      "const r = await exec({ command: 'printf ok' });",
       "const prs = await github__list_prs({ state: 'open' });",
       "const count = parseInt(String(prs.length), 10);",
-      "return { fire: (await check()).length > count, state: { count } };",
+      "return { fire: (await check()).length > count && !!label({ text: r.aggregated }), state: { count } };",
     ].join("\n");
     const job = await h.cron.add(
       watcher({

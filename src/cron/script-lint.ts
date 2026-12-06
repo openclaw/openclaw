@@ -22,7 +22,7 @@ function children(node: AnyNode): AnyNode[] {
   );
 }
 
-function patternNames(pattern: unknown, names: Set<string>) {
+function patternNames(pattern: unknown, names: { add(name: string): unknown }) {
   if (!isNode(pattern)) {
     return;
   }
@@ -71,6 +71,16 @@ export function findCronScriptDefect(
   opts: { trigger: boolean; toolsAllow?: readonly string[] },
 ): string | undefined {
   const declared = new Set<string>();
+  // A name bound more than once may be shadowed, so its reads are not attributed to exec().
+  const redeclared = new Set<string>();
+  const declare = {
+    add: (name: string) => {
+      if (declared.has(name)) {
+        redeclared.add(name);
+      }
+      declared.add(name);
+    },
+  };
   const execResults = new Set<string>();
   const calls: string[] = [];
   const returns: AnyNode[] = [];
@@ -79,7 +89,7 @@ export function findCronScriptDefect(
   const visit = (node: AnyNode, scriptScope: boolean) => {
     switch (node.type) {
       case "VariableDeclarator":
-        patternNames(node.id, declared);
+        patternNames(node.id, declare);
         if (isNode(node.id) && node.id.type === "Identifier" && isExecCall(node.init)) {
           execResults.add(node.id.name as string);
         }
@@ -87,17 +97,17 @@ export function findCronScriptDefect(
       case "FunctionDeclaration":
       case "FunctionExpression":
       case "ArrowFunctionExpression":
-        patternNames(node.id, declared);
+        patternNames(node.id, declare);
         for (const param of node.params as AnyNode[]) {
-          patternNames(param, declared);
+          patternNames(param, declare);
         }
         break;
       case "ClassDeclaration":
       case "ClassExpression":
-        patternNames(node.id, declared);
+        patternNames(node.id, declare);
         break;
       case "CatchClause":
-        patternNames(node.param, declared);
+        patternNames(node.param, declare);
         break;
       case "CallExpression":
         if (isNode(node.callee) && node.callee.type === "Identifier") {
@@ -130,9 +140,9 @@ export function findCronScriptDefect(
   }
 
   for (const { object, field } of memberReads) {
+    const name = object.type === "Identifier" ? (object.name as string) : undefined;
     const fromExec =
-      (object.type === "Identifier" && execResults.has(object.name as string)) ||
-      isExecCall(object);
+      (name !== undefined && execResults.has(name) && !redeclared.has(name)) || isExecCall(object);
     if (fromExec && Object.hasOwn(WRONG_EXEC_FIELDS, field)) {
       return `reads .${field} from an exec() result, which has no such field. exec({command}) resolves to {status, exitCode, aggregated, durationMs, warningText?, message?}; aggregated holds stdout and stderr together.`;
     }
