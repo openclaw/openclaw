@@ -196,4 +196,172 @@ suite.define(() => {
       ).toBe(1);
     });
   });
+
+  it("names failed SVG preview retries and recovers only the keyboard-selected image", async (test) => {
+    const key = "agent:main:svg-retry-names";
+    const names = ["map.svg", "chart.svg"] as const;
+    const [selected, other] = names;
+    const mediaDir = instance.state.statePath("media", "svg-retry-fixture");
+    await mkdir(mediaDir, { recursive: true });
+    const bySource = new Map<string, string>();
+    const attachments = await Promise.all(
+      names.map(async (label, index) => {
+        const url = path.join(mediaDir, label);
+        const color = index === 0 ? "navy" : "green";
+        const bytes = Buffer.from(
+          '<svg xmlns="http://www.w3.org/2000/svg" width="160" height="80"><rect width="160" height="80" fill="' +
+            color +
+            '"/></svg>',
+        );
+        await writeFile(url, bytes);
+        bySource.set(url, label);
+        return { bytes, url };
+      }),
+    );
+    const gateway = await connectChatGateway(instance, test.signal);
+    await runQaGatewayFixture(
+      async () => {
+        const session = await gateway.request("sessions.create", {
+          key,
+          agentId: "main",
+          label: "SVG Retry proof",
+          permissionMode: "full",
+        });
+        expect(session.ok).toBe(true);
+        await appendTranscriptMessage(
+          {
+            agentId: "main",
+            sessionKey: key,
+            sessionId: String(session.sessionId),
+            env: instance.env,
+          },
+          {
+            message: {
+              role: "assistant",
+              content: [
+                {
+                  type: "text",
+                  text: ["SVG attachments", ...attachments.map(({ url }) => "MEDIA:" + url)].join(
+                    "\n\n",
+                  ),
+                },
+              ],
+              timestamp: Date.now(),
+            },
+          },
+        );
+      },
+      () => gateway.stopAndWait(),
+    );
+
+    await suite.withPage(createDarkDesktopControlUiContextOptions(), async ({ page }) => {
+      const origin = new URL(suite.server.baseUrl).origin;
+      const attachmentName = (url: URL) =>
+        url.origin === origin && url.pathname === "/__openclaw__/assistant-media"
+          ? bySource.get(url.searchParams.get("source") ?? "")
+          : undefined;
+      let recoverSelected = false;
+      // Only the preview metadata for these two owned passive SVGs fails. Successful
+      // metadata, bytes, session data, and WebSocket traffic come from the real Gateway.
+      await page.route(
+        (url) => Boolean(attachmentName(url) && url.searchParams.get("meta") === "1"),
+        async (route) => {
+          const name = attachmentName(new URL(route.request().url()));
+          if (recoverSelected && name === selected) {
+            await route.continue();
+          } else {
+            await route.fulfill({ status: 503, body: "Preview temporarily unavailable" });
+          }
+        },
+      );
+      const reads: { name: string; variant: string; status: number }[] = [];
+      page.on("response", (response) => {
+        const url = new URL(response.url());
+        const name = attachmentName(url);
+        if (name) {
+          reads.push({
+            name,
+            variant: url.searchParams.get("meta") === "1" ? "metadata" : "original",
+            status: response.status(),
+          });
+        }
+      });
+      await pairControlUiPage(page, async (args) => {
+        const result = await instance.cli(args);
+        if (result.code !== 0) {
+          throw new Error("Could not pair Chromium with the isolated Gateway");
+        }
+        return result.stdout;
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, key));
+      await waitForControlUiGatewayReady(page);
+      await page.getByText("SVG attachments", { exact: true }).waitFor();
+
+      const cards = page.locator(".chat-assistant-attachment-card--recoverable");
+      const card = (name: string) => cards.filter({ has: page.getByText(name, { exact: true }) });
+      const retry = (name: string) =>
+        card(name).locator("button.chat-assistant-attachment-card__retry");
+      const failed = (name: string) => ({ name, variant: "metadata", status: 503 });
+      await expect
+        .poll(() => reads.toSorted((left, right) => left.name.localeCompare(right.name)), {
+          timeout: 15_000,
+        })
+        .toEqual([failed(other), failed(other), failed(selected), failed(selected)]);
+      await retry(selected).waitFor();
+      await retry(other).waitFor();
+      const snapshots = await Promise.all(names.map((name) => retry(name).ariaSnapshot()));
+      const namedButtons = await Promise.all(
+        names.map((name) =>
+          card(name)
+            .getByRole("button", { name: `Retry ${name}`, exact: true })
+            .count(),
+        ),
+      );
+      const retryOffset = reads.length;
+      await retry(selected).focus();
+      recoverSelected = true;
+      await page.keyboard.press("Enter");
+      const open = page.getByRole("button", { name: `Open image ${selected}`, exact: true });
+      await open.waitFor();
+      await expect
+        .poll(() =>
+          open
+            .locator("img")
+            .evaluate((image) =>
+              image instanceof HTMLImageElement && image.complete ? image.naturalWidth : 0,
+            ),
+        )
+        .toBe(160);
+      expect(await retry(other).isVisible()).toBe(true);
+      await open.click();
+      const lightbox = page.locator("openclaw-image-lightbox");
+      await lightbox.getByRole("dialog").waitFor();
+      const downloadReady = page.waitForEvent("download");
+      await lightbox.getByRole("button", { name: "Download image", exact: true }).click();
+      const download = await downloadReady;
+      expect(download.suggestedFilename()).toBe(selected);
+      expect(await readControlUiE2eDownload(download)).toEqual(attachments[0]?.bytes);
+      const retryReads = reads.slice(retryOffset);
+      expect(retryReads).toEqual([
+        { name: selected, variant: "metadata", status: 200 },
+        { name: selected, variant: "original", status: 200 },
+      ]);
+      console.info(
+        "[svg-retry-proof]",
+        JSON.stringify({
+          chromium: suite.browser.version(),
+          snapshots,
+          namedButtons,
+          initialReads: reads.slice(0, retryOffset),
+          keyboard: "Enter",
+          retryReads,
+          otherStillFailed: true,
+          previewWidth: 160,
+          downloadName: download.suggestedFilename(),
+          downloadBytes: attachments[0]?.bytes.length,
+        }),
+      );
+      expect(namedButtons).toEqual([1, 1]);
+    });
+  });
 });
