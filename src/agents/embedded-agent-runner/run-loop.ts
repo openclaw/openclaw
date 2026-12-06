@@ -291,10 +291,7 @@ export async function runPreparedEmbeddedLoop(
         runLoopIterations: runRetryBudget.attemptsCounted,
         maxRunLoopIterations: runRetryBudget.maxAttempts,
       });
-      const accounting = contextRecoveryState.beginAttempt(
-        abortSignal,
-        params.onCompactionRequestBudget,
-      );
+      const accounting = contextRecoveryState.beginAttempt(abortSignal);
       const attemptRunInput: PreparedEmbeddedRunInput = {
         ...admittedRunInput,
         runParams: {
@@ -440,10 +437,6 @@ export async function runPreparedEmbeddedLoop(
           normalizedAttempt.bootstrapPromptWarningSignaturesSeen;
         lastRunPromptUsage = normalizedAttempt.lastRunPromptUsage;
         accumulatedReplayState = normalizedAttempt.replayState;
-        if (normalizedAttempt.action === "retry") {
-          recordRunRetry(runRetryBudget, normalizedAttempt.retryKind);
-          continue;
-        }
         if (refusal?.category !== "misalignment" && permissionChanges.prepareRestart()) {
           input.laneController.throwIfAborted();
           // The operator aborted this attempt mid-flight; its tail can hold partial output.
@@ -656,9 +649,6 @@ export async function runPreparedEmbeddedLoop(
       }
     }
   } finally {
-    // Successful registration already cleared the marker; every earlier exit
-    // must restore terminal suppression before asynchronous settlement begins.
-    contextRecoveryState.restoreTimeoutRecoveryAbandonment();
     permissionChanges.close();
     await settleEmbeddedRun({
       runInput: admittedRunInput,

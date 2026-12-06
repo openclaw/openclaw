@@ -50,7 +50,6 @@ import {
 import { runReplyQuestionInput } from "./agent-runner-question-input.js";
 import { touchQueuedReplySessionActivity } from "./agent-runner-session-activity.js";
 import { runActiveReplySteer } from "./agent-runner-steer-adoption.js";
-import type { CompactionNoticePhase } from "./compaction-notice.js";
 import { createFollowupRunner, createFollowupTyping } from "./followup-runner.js";
 import { REPLY_RUN_STILL_SHUTTING_DOWN_TEXT } from "./get-reply-run-queue.js";
 import { resolveActiveRunQueueAction } from "./queue-policy.js";
@@ -398,9 +397,6 @@ export async function runReplyAgent(
         });
     let callerOwnedReplyOperation = providedReplyOperation;
     const pendingCompactionNotices: ReplyPayload[] = [];
-    let directCompactionNotice:
-      | ((phase: CompactionNoticePhase, text?: string) => Promise<void>)
-      | undefined;
     const preparation = await prepareReplyAgentTurn({
       queued: followupRun,
       defaults: {
@@ -447,19 +443,11 @@ export async function runReplyAgent(
         return Boolean(providedReplyOperation);
       },
       configure: (cfg) => {
-        const presentation = prepareReplyRunPresentation(
-          params,
-          cfg,
-          pendingCompactionNotices,
-          blockReplyTimeoutMs,
-        );
+        const presentation = prepareReplyRunPresentation(params, cfg, blockReplyTimeoutMs);
         preparationResources.stopBlockReply = presentation.blockReplyPipeline?.stop;
-        directCompactionNotice = presentation.sendDirectCompactionNotice;
         return presentation;
       },
       signalRunStart: typingSignals.signalRunStart,
-      trace: traceAgentPhase,
-      onCompactionNotice: async (phase, text) => await directCompactionNotice?.(phase, text),
     });
     if (preparation.kind === "skipped") {
       if (preparation.operation && preparation.operation !== callerOwnedReplyOperation) {
@@ -593,7 +581,6 @@ export async function runReplyAgent(
           returnWithQueuedFollowupDrain,
           runFollowupTurn,
           preflightCompactionApplied: turn.preflightCompactionApplied,
-          recoveryMemoryFlushAttempted: turn.memoryFlushAttempted,
           setRunFollowupTurn: (runner) => {
             runFollowupTurn = runner;
           },

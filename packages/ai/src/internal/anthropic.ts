@@ -10,5 +10,4 @@ export { applyAnthropicThinkingOptions } from "../transports/anthropic-transport
 export {
   buildAnthropicSystemBlocks,
   isDirectAnthropicModel,
-  resolveAnthropicServerCompactionPlan,
 } from "../transports/anthropic-payload-policy.js";

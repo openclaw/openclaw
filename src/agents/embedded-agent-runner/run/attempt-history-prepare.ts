@@ -1,4 +1,3 @@
-import { preserveCompactionReplayWindow } from "@openclaw/ai/transports";
 import { filterHeartbeatTranscriptArtifacts } from "../../../auto-reply/heartbeat-filter.js";
 import { resolveSessionStorePathCore } from "../../../config/sessions/paths.js";
 import { patchSessionEntryCore } from "../../../config/sessions/session-accessor.js";
@@ -81,7 +80,6 @@ export async function prepareEmbeddedAttemptHistory(
     isOpenAIResponsesApi,
     sessionManager,
     transcriptPolicy,
-    transport: { compactionReplayEnabled },
   } = input.prepared.sessionRuntime;
   const { capabilityToolNames, replayAllowedToolNames } =
     input.prepared.toolCatalog.toolSearchRunPlan;
@@ -243,30 +241,22 @@ export async function prepareEmbeddedAttemptHistory(
     let limited = validated;
     if (!isSettledTurnFinalization) {
       const heartbeatFiltered = filterHeartbeatTranscriptArtifacts(validated);
-      limited = preserveCompactionReplayWindow(
+      limited = limitHistoryTurns(
         heartbeatFiltered,
-        limitHistoryTurns(
-          heartbeatFiltered,
-          // A fork runs under its own key but keeps its source conversation's history window.
-          getHistoryLimitFromSessionKey(
-            attempt.sandboxSessionKey ?? attempt.sessionKey,
-            attempt.config,
-            {
-              accountId: attempt.agentAccountId,
-              peerId: attempt.conversationRoutePeerId,
-              chatType: attempt.chatType,
-            },
-          ),
+        // A fork runs under its own key but keeps its source conversation's history window.
+        getHistoryLimitFromSessionKey(
+          attempt.sandboxSessionKey ?? attempt.sessionKey,
+          attempt.config,
           {
-            groupConsecutiveUserTurns:
-              transcriptPolicy.validateAnthropicTurns &&
-              shouldMergeConsecutiveTurns(transcriptPolicy, attempt.model.api),
+            accountId: attempt.agentAccountId,
+            peerId: attempt.conversationRoutePeerId,
+            chatType: attempt.chatType,
           },
         ),
-        attempt.model,
         {
-          sessionId: attempt.sessionId,
-          enabled: compactionReplayEnabled,
+          groupConsecutiveUserTurns:
+            transcriptPolicy.validateAnthropicTurns &&
+            shouldMergeConsecutiveTurns(transcriptPolicy, attempt.model.api),
         },
       );
     }

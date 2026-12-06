@@ -38,12 +38,6 @@ import {
   type ToolArgumentPreviewSchedule,
 } from "../utils/json-parse.js";
 import { notifyLlmRequestActivity } from "../utils/llm-request-activity.js";
-import {
-  createCompactionCapture,
-  isAnthropicReplayRejection,
-  suppressAnthropicCompaction,
-  type AnthropicCompactionBlock,
-} from "./anthropic-compaction-replay.js";
 import { buildAnthropicRequest, prepareAnthropicRequest } from "./anthropic-messages.js";
 import { isDirectAnthropicModel, logAnthropicContextEdits } from "./anthropic-payload-policy.js";
 import { anthropicMessageEvents, assertAnthropicPrewarmable } from "./anthropic-prewarm.js";
@@ -116,7 +110,6 @@ export async function runAnthropicStreamLifecycle(params: {
   const refusalBuffer = usesClaudeStreamingRefusalContract(model)
     ? createDeferredEventBuffer<AssistantMessageEvent>(stream)
     : undefined;
-  let replayedCompaction: AnthropicCompactionBlock | undefined;
   let sentMessages = 0;
   try {
     const send = async (retry: {
@@ -133,7 +126,6 @@ export async function runAnthropicStreamLifecycle(params: {
         prepared.serverSideFallback,
         prepared.claudeCodeVersion,
       );
-      replayedCompaction = built.replayedCompaction;
       const {
         params: body,
         headers,
@@ -224,7 +216,6 @@ export async function runAnthropicStreamLifecycle(params: {
           block: Extract<AnthropicStreamBlock, { type: "toolCall" }>;
           contentIndex: number;
         }> = [];
-        const compactionCapture = createCompactionCapture(output, model, reducerOptions);
         // Signature deltas are opaque and only complete at content_block_stop.
         // Keep partial bytes out of output so interrupted streams cannot poison replay.
         const pendingThinkingSignatures = new Map<number, string>();
@@ -353,12 +344,6 @@ export async function runAnthropicStreamLifecycle(params: {
           if (event.type === "content_block_start") {
             const contentBlock = asOptionalObjectRecord(event.content_block);
             const index = typeof event.index === "number" ? event.index : -1;
-            if (
-              reducerOptions.anthropicServerCompaction === true &&
-              compactionCapture.begin(index, contentBlock, output.content.length)
-            ) {
-              continue;
-            }
             const fallbackBoundary = refusalBuffer
               ? readAnthropicFallbackBoundary(contentBlock)
               : null;
@@ -377,9 +362,7 @@ export async function runAnthropicStreamLifecycle(params: {
                 boundary: fallbackBoundary,
                 provider: model.provider,
               });
-              // Fallback-only iteration partials stay outside the serving-model
-              // estimate. Compaction responses are the exception: usage policy
-              // aggregates their complete billed iteration list.
+              // Fallback-only iteration partials stay outside the serving-model estimate.
               applyServingModelCost(fallbackBoundary.toModel);
               eventSink.push({ type: "start", partial: output });
               for (const [i, block] of blocks.entries()) {
@@ -461,9 +444,6 @@ export async function runAnthropicStreamLifecycle(params: {
           if (event.type === "content_block_delta") {
             const delta = asOptionalObjectRecord(event.delta);
             const eventIndex = typeof event.index === "number" ? event.index : undefined;
-            if (eventIndex !== undefined && compactionCapture.delta(eventIndex, delta)) {
-              continue;
-            }
             let index = eventIndex === undefined ? undefined : blockIndexes.get(eventIndex);
             let block = index === undefined ? undefined : blocks[index];
             if (allowReasoningContentReplay) {
@@ -574,9 +554,6 @@ export async function runAnthropicStreamLifecycle(params: {
           }
           if (event.type === "content_block_stop") {
             const eventIndex = typeof event.index === "number" ? event.index : undefined;
-            if (eventIndex !== undefined && compactionCapture.complete(eventIndex)) {
-              continue;
-            }
             const pendingSignature =
               eventIndex === undefined ? undefined : pendingThinkingSignatures.get(eventIndex);
             if (eventIndex !== undefined) {
@@ -716,12 +693,6 @@ export async function runAnthropicStreamLifecycle(params: {
         output.content = refusalBuffer
           ? []
           : output.content.filter((block) => block.type !== "toolCall");
-        if (
-          replayedCompaction &&
-          isAnthropicReplayRejection(profile === "provider" ? error : output)
-        ) {
-          suppressAnthropicCompaction(output, model, options, replayedCompaction);
-        }
         const rejectedEarlierItem =
           output.stopReason === "error"
             ? readRejectedEarlierMessage(output.errorMessage, sentMessages)

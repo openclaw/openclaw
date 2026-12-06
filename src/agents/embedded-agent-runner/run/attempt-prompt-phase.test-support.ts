@@ -19,14 +19,13 @@ const mocks = vi.hoisted(() => ({
   applyPromptToolsAllow: vi.fn(),
   beforeAgentRun: vi.fn(),
   handlePromptError: vi.fn(),
-  handleMidTurnPrecheck: vi.fn(),
   observePrompt: vi.fn(),
   prepareGooglePromptCache: vi.fn(),
   preparePromptAssembly: vi.fn<typeof prepareEmbeddedAttemptPromptAssembly>(),
   preparePromptContext: vi.fn(),
   preparePromptExecution: vi.fn(),
   preparePromptPreflight: vi.fn(),
-  removeTrailingPrecheckError: vi.fn(),
+  removeTrailingCompactedMessage: vi.fn(),
   resolveApiKey: vi.fn(),
   submitPrompt: vi.fn(),
   isEnabled: vi.fn<SubsystemLogger["isEnabled"]>(),
@@ -56,16 +55,17 @@ vi.mock("./attempt-prompt-submit.js", () => ({
 vi.mock("./prompt-image-preparation.js", () => ({
   prepareEmbeddedAttemptPromptExecution: mocks.preparePromptExecution,
 }));
-vi.mock("./attempt-prompt-preflight.js", () => ({
-  handleEmbeddedAttemptMidTurnPrecheck: mocks.handleMidTurnPrecheck,
+vi.mock("./attempt-prompt-preflight.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./attempt-prompt-preflight.js")>()),
   prepareEmbeddedAttemptPromptPreflight: mocks.preparePromptPreflight,
 }));
 vi.mock("./attempt-prompt-support.js", () => ({
   applyPromptBuildToolsAllow: mocks.applyPromptToolsAllow,
   observeEmbeddedAttemptPrompt: mocks.observePrompt,
 }));
-vi.mock("./attempt-transcript-helpers.js", () => ({
-  removeTrailingMidTurnPrecheckAssistantError: mocks.removeTrailingPrecheckError,
+vi.mock("./attempt-transcript-helpers.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./attempt-transcript-helpers.js")>()),
+  removeTrailingRequestBoundaryCompactedMessage: mocks.removeTrailingCompactedMessage,
 }));
 
 export { mocks };
@@ -105,7 +105,6 @@ export function createFixture({ pendingPrompt = "hello", pendingImageCount = 1 }
   const order: string[] = [];
   const promptState: EmbeddedAttemptPromptState = {
     contextBudgetStatus: undefined,
-    preflightRecovery: undefined,
     yieldAborted: false,
   };
   const executionState: PromptPhaseInput["state"] = {
@@ -257,8 +256,7 @@ export function createFixture({ pendingPrompt = "hello", pendingImageCount = 1 }
         },
         cacheTrace: null,
         contextGuards: {
-          checkMidTurnPrecheck: vi.fn(),
-          takePendingMidTurnPrecheckRequest: () => undefined,
+          observeRequestPressure: vi.fn(async () => 0),
         },
         preparedUserTurnMessage: {
           ...makeUserMessage("hello", 100),

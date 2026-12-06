@@ -155,9 +155,6 @@ it.skipIf(typeof connection !== "string")(
             /* kysely-allow-raw: Frozen legacy model-byte expression is the independent oracle. */ sql<number>`octet_length(${legacyModelContextEventSql(postgres, event, sql.lit(0))})`.as(
               "model_bytes",
             ),
-            /* kysely-allow-raw: Frozen legacy retained-byte expression is the independent oracle. */ sql<number>`octet_length(${legacyModelContextEventSql(postgres, event, sql.lit(1))})`.as(
-              "retained_bytes",
-            ),
           ]),
         );
         const native = () =>
@@ -179,7 +176,7 @@ it.skipIf(typeof connection !== "string")(
           JSON.stringify({
             model: JSON.parse(legacy[0]!.navigation_json),
             modelBytes: legacy[0]!.model_bytes,
-            modelWithoutCheckpointBytes: legacy[0]!.retained_bytes,
+            modelWithoutCheckpointBytes: legacy[0]!.model_bytes,
           }),
           "{ unavailable",
         );

@@ -268,10 +268,8 @@ it("keeps new-plugin, core, and manifest changes within the complete PR matrix c
 it.each([
   "src/agents/embedded-agent-runner/run/request-boundary-compaction.ts",
   "src/agents/embedded-agent-runner/run/attempt-prompt-submit.ts",
-  "src/agents/compaction.ts",
   "src/agents/sessions/agent-session-compaction.ts",
   "src/auto-reply/reply/agent-runner-memory.ts",
-  "packages/agent-core/src/harness/compaction/summarization-completion.ts",
   "packages/ai/src/transports/anthropic-messages.ts",
 ])("selects the declared behavior tests and same-directory importers when %s changes", (source) => {
   // PR CI excludes PR-exempt files; the declared set opts its matches in regardless.
@@ -284,7 +282,6 @@ it.each([
   );
   for (const test of [
     "src/agents/embedded-agent-runner.prompt-cache.test.ts",
-    "src/auto-reply/reply/agent-runner-required-maintenance.pending-input.test.ts",
     "src/auto-reply/reply/agent-runner-compaction-fallback.test.ts",
     "src/cron/session-context-accounting.gateway.integration.test.ts",
     "src/agents/command/cli-compaction.test.ts",

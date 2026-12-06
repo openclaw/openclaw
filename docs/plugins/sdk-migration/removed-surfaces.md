@@ -271,6 +271,16 @@ availability is unknown, so the helper returns only the private handoff line.
 Replace strings with `{ controlToolsAvailable }`. The helper itself is not
 deprecated.
 
+### Agent-core compaction summarizer
+
+`compact` and `generateSummary` from `openclaw/plugin-sdk/agent-core` ran the
+sampling compaction summarizer, which OpenClaw replaced with one checkpoint
+written by the session model. Both names remain importable so existing plugins
+still load, but a call throws `PluginCapabilityRemovedError` with code
+`PLUGIN_CAPABILITY_REMOVED`. Compact a session through the Gateway
+`sessions.compact` method, or own compaction in a context engine plugin.
+`shouldCompact` keeps working. The `CompactionSummaryPrompt` type was removed.
+
 ## Migration reference
 
 These mappings cover both removed July 2026 surfaces and later-window active

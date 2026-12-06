@@ -47,7 +47,7 @@ export function readToolSurfaceCheckpoint(entries: SessionEntry[]) {
 }
 
 /** Array and scalar readers retire a pin on every newer checkpoint or model change. */
-export function selectToolSurfaceCheckpoint<T extends { type: string }>(
+function selectToolSurfaceCheckpoint<T extends { type: string }>(
   entries: readonly T[],
   isCheckpoint: (entry: T) => boolean,
 ): T | undefined {

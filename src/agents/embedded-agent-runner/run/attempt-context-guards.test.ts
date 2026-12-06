@@ -13,14 +13,12 @@ import { forceFullGc } from "../../../test-utils/retention.js";
 import { createCoreCodingTools } from "../../core-coding-tools.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import { guardSessionManager } from "../../session-tool-result-guard-wrapper.js";
-import { agentSessionDeferThresholdCompaction } from "../../sessions/agent-session-types.js";
 import { SessionManager, type AgentSession } from "../../sessions/index.js";
 import { boundSessionToolResult } from "../../sessions/session-tool-result-preparation.js";
 import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
 import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
 import { createToolResultPromptProjectionState } from "../session-prompt-state.js";
 import { wrapStreamFnWithDiagnosticModelCallEvents } from "./attempt.model-diagnostic-events.js";
-import { MidTurnPrecheckSignal } from "./midturn-precheck.js";
 
 const hoisted = vi.hoisted(() => ({
   installContextEngineLoopHook: vi.fn(),
@@ -57,9 +55,7 @@ function createInput(overrides: Record<string, unknown> = {}) {
   return {
     activeSession,
     attempt: {
-      config: {
-        agents: { defaults: { compaction: { midTurnPrecheck: { enabled: true } } } },
-      },
+      config: {},
       contextTokenBudget: 1_024,
       model: { api: "anthropic-messages", contextWindow: 2_048 },
       modelId: "model-1",
@@ -69,7 +65,6 @@ function createInput(overrides: Record<string, unknown> = {}) {
     computerContextEpoch: { value: 3 },
     dropThinkingBlocksForEstimate: false,
     effectiveWorkspace: "/tmp/workspace",
-    getCompactionReplayEnabled: () => false,
     getServerToolClearingEnabled: () => false,
     toolResultPromptProjectionState: createToolResultPromptProjectionState(),
     repairToolUseResultPairing: false,
@@ -144,46 +139,6 @@ describe("installEmbeddedAttemptContextGuards", () => {
     for (const { callback } of completed) {
       callback(1);
     }
-  });
-
-  it("tracks mid-turn requests and restores attempt-local transforms", async () => {
-    const input = createInput();
-    const originalTransform = input.activeSession.agent.transformContext;
-    const guards = installEmbeddedAttemptContextGuards(input as never);
-    const request = {
-      context: { messages: [{ role: "user" as const, content: "x".repeat(8_000), timestamp: 1 }] },
-    };
-    input.activeSession[agentSessionDeferThresholdCompaction] = true;
-    await expect(
-      guards.checkMidTurnPrecheck({
-        context: { messages: [{ role: "user", content: "x".repeat(3_200), timestamp: 1 }] },
-      }),
-    ).resolves.toBeLessThan(1_024);
-    expect(guards.takePendingMidTurnPrecheckRequest()).toBeNull();
-    await expect(guards.checkMidTurnPrecheck(request)).rejects.toThrow(MidTurnPrecheckSignal);
-    expect(guards.takePendingMidTurnPrecheckRequest()?.promptBudgetBeforeReserve).toBe(1_024);
-    input.activeSession[agentSessionDeferThresholdCompaction] = false;
-    await expect(guards.checkMidTurnPrecheck(request)).rejects.toThrow(MidTurnPrecheckSignal);
-    expect(guards.takePendingMidTurnPrecheckRequest()).toMatchObject({
-      route: "compact_only",
-      promptBudgetBeforeReserve: 960,
-    });
-    expect(guards.takePendingMidTurnPrecheckRequest()).toBeNull();
-
-    const messages: AgentMessage[] = [
-      { role: "user", content: [{ type: "text", text: "hello" }], timestamp: 1 },
-    ];
-    await input.activeSession.agent.transformContext?.(messages, new AbortController().signal);
-    expect(hoisted.invalidateComputerFrameIfMissing).toHaveBeenCalledWith({
-      contextEpoch: input.computerContextEpoch,
-      imagesBlocked: false,
-      messages,
-    });
-
-    const removeToolResultGuard = hoisted.installToolResultContextGuard.mock.results[0]?.value;
-    guards.remove();
-    expect(input.activeSession.agent.transformContext).toBe(originalTransform);
-    expect(removeToolResultGuard).toHaveBeenCalledOnce();
   });
 
   it("hydrates current images and their failure notice before context transforms", async () => {
