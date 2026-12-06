@@ -10,6 +10,10 @@ import {
   openSqliteReadOnlyDatabase,
   prepareArtifactPreservingSqliteRead,
 } from "../../infra/sqlite-snapshot-source.js";
+import {
+  readJsonPredicateScalar,
+  scanJsonObjectFields,
+} from "../../state/json-predicate-fields.js";
 import type { ExistingAgentSchemaMeta } from "../../state/openclaw-agent-db-metadata.js";
 import {
   assertCurrentAgentSchemaMetadata,
@@ -24,8 +28,6 @@ import type { OpenClawConfig } from "../types.openclaw.js";
 import { resolveSqliteScope } from "./session-accessor.sqlite-read-scope.js";
 import { toDatabaseOptions } from "./session-accessor.sqlite-scope-helpers.js";
 import { resolveSqliteTargetFromSessionStorePath } from "./session-sqlite-target.js";
-
-type PolicyRow = { session_key: string; sandbox: unknown; sandbox_mode: unknown };
 
 export type WorkspaceMigrationSessionScope = {
   storePath: string;
@@ -55,9 +57,32 @@ export async function inspectWorkspaceMigrationSessions(
   await prepareArtifactPreservingSqliteRead(pathname);
   using db = openSqliteReadOnlyDatabase(pathname);
   const anchor = readEngineAnchorIdentity(db, pathname);
-  let rows;
+  const sessions: PersistedSandboxSession[] = [];
+  const append = (row: Record<string, unknown>) => {
+    if (
+      typeof row.session_key !== "string" ||
+      (row.entry_json !== null && typeof row.entry_json !== "string")
+    ) {
+      throw new Error("Invalid stored sandbox session row");
+    }
+    const fields = scanJsonObjectFields(row.entry_json ?? "{}", ["sandbox", "sandboxMode"]);
+    if (!fields.valid) {
+      throw new Error("Invalid stored sandbox session policy");
+    }
+    sessions.push({
+      sessionKey: row.session_key,
+      entry: {
+        ...(readJsonPredicateScalar(fields.last.get("sandbox")) === "required"
+          ? { sandbox: "required" }
+          : {}),
+        ...(readJsonPredicateScalar(fields.last.get("sandboxMode")) === "off"
+          ? { sandboxMode: "off" }
+          : {}),
+      },
+    });
+  };
   if (anchor.engine === "postgres") {
-    rows = await withDatabasePortConnection(
+    await withDatabasePortConnection(
       scope.cfg,
       async (client) => {
         // Anchor identity, agent ownership and session policy must describe one image.
@@ -73,11 +98,19 @@ export async function inspectWorkspaceMigrationSessions(
           pathname,
           metadata.version,
         );
-        const { rows: policyRows } = await client.query<PolicyRow>(
-          `SELECT session_key, entry_json::json ->> 'sandbox' AS sandbox, entry_json::json ->> 'sandboxMode' AS sandbox_mode FROM ${ns}.session_nodes ORDER BY session_key`,
+        await client.query(
+          `DECLARE workspace_sessions NO SCROLL CURSOR FOR SELECT session_key, entry_json FROM ${ns}.session_nodes ORDER BY session_key`,
         );
+        for (;;) {
+          const { rows } = await client.query<Record<string, unknown>>(
+            "FETCH FORWARD 128 FROM workspace_sessions",
+          );
+          rows.forEach(append);
+          if (rows.length < 128) {
+            break;
+          }
+        }
         await client.query("COMMIT");
-        return policyRows;
       },
       scope.env,
     );
@@ -103,17 +136,14 @@ export async function inspectWorkspaceMigrationSessions(
         UNION SELECT session_key FROM sessions
       ) AS keys LEFT JOIN session_entries AS entries USING (session_key)
     )`;
-    rows = db // sqlite-allow-raw -- Historical source projection before current-schema admission.
+    const rows = db // sqlite-allow-raw -- Historical source projection before current-schema admission.
       .prepare(
-        `SELECT session_key, entry_json ->> 'sandbox' AS sandbox, entry_json ->> 'sandboxMode' AS sandbox_mode FROM ${source} ORDER BY session_key`,
+        `SELECT session_key, CAST(entry_json AS TEXT) AS entry_json FROM ${source} ORDER BY session_key`,
       )
-      .all();
+      .iterate();
+    for (const row of rows) {
+      append(row);
+    }
   }
-  return rows.map((row) => ({
-    sessionKey: String(row.session_key),
-    entry: {
-      ...(row.sandbox === "required" ? { sandbox: "required" as const } : {}),
-      ...(row.sandbox_mode === "off" ? { sandboxMode: "off" as const } : {}),
-    },
-  }));
+  return sessions;
 }
