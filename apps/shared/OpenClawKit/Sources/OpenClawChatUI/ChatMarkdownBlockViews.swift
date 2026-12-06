@@ -35,9 +35,11 @@ struct ChatCodeBlockView: View {
                 // hover-only reveal would leave an empty strip. Keep the header caption-height; the
                 // control's larger hit target overflows into the block padding.
                 ChatCopyButton(text: self.block.code, label: "Copy code")
+                    #if os(iOS)
                     // The symbol reads at the label's scale instead of the inherited body size.
                         .font(OpenClawChatTypography.footnote)
-                        .frame(height: 20)
+                    #endif
+                    .frame(height: 20)
             }
             .foregroundStyle(.secondary)
             if self.wrapsCodeLines {
@@ -187,8 +189,12 @@ struct ChatMarkdownTableView: View {
     let typography: ChatMarkdownRenderer.Typography
     let alwaysScrolls: Bool
 
-    /// Padding the card adds on both sides of the grid.
+    // Padding the card adds on both sides of the grid.
+    #if os(iOS)
     static let cardPadding = OpenClawChatTypography.Reading.cardPadding
+    #else
+    static let cardPadding: CGFloat = 10
+    #endif
     /// Space the grid leaves between two columns.
     static let columnSpacing: CGFloat = 14
     /// Narrowest column that still reads as a column. A table that cannot keep every column this
@@ -284,10 +290,12 @@ struct ChatMarkdownTableView: View {
             }
             Divider()
             ForEach(self.table.rows.indices, id: \.self) { rowIndex in
+                #if os(iOS)
                 // A hairline tells a new row from a cell that wrapped.
                 if rowIndex > 0 {
                     Divider().opacity(0.5)
                 }
+                #endif
                 GridRow {
                     ForEach(self.table.rows[rowIndex].indices, id: \.self) { column in
                         self.cell(self.table.rows[rowIndex][column], isHeader: false, column: column)
@@ -308,7 +316,9 @@ struct ChatMarkdownTableView: View {
             inlineFonts: self.typography.inlineFonts())
             .font(self.typography.tableCellFont(isHeader: isHeader))
             .foregroundStyle(OpenClawChatTheme.assistantText)
+            #if os(iOS)
             .lineSpacing(2 * self.typography.bodyScale)
+            #endif
             .textSelection(.enabled)
             // Grid cells otherwise accept compressed row proposals and ellipsize wrapped text.
             .fixedSize(horizontal: false, vertical: true)
@@ -375,7 +385,11 @@ struct ChatMarkdownListView: View {
             if let text = marker.text {
                 Text(verbatim: text)
                     .font(self.typography.proseFont)
+                    #if os(iOS)
                     .foregroundStyle(self.textColor.opacity(OpenClawChatTypography.Reading.listMarkerOpacity))
+                    #else
+                    .foregroundStyle(self.textColor)
+                    #endif
                     .monospacedDigit()
                     .accessibilityLabel(self.markerAccessibilityLabel(at: index))
             }
