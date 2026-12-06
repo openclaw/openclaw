@@ -40,13 +40,13 @@
   overflow: hidden;
 }
 
-.chat-message-disclosure--forwarded:not(.is-expanded) > .chat-message-disclosure__content {
-  max-height: calc(var(--chat-text-size) * 1.6 * 2.5);
-}
-
-.chat-message-disclosure--forwarded:has(> .chat-message-disclosure__toggle[hidden])
-  > .chat-message-disclosure__content {
+.chat-message-disclosure--forwarded:not(.is-expanded) > .chat-message-disclosure__content,
+.chat-message-disclosure--description:not(.is-expanded) > .chat-message-disclosure__content {
+  display: -webkit-box;
   max-height: none;
+  overflow: clip;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
 }
 
 .chat-message-disclosure:not(.is-expanded):not(.chat-message-disclosure--description):has(
