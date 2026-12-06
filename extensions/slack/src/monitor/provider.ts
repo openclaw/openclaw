@@ -72,11 +72,8 @@ import {
 } from "./reconnect-policy.js";
 import { resolveSlackMonitorPolicy } from "./runtime-policy.js";
 import { registerSlackMonitorSlashCommands } from "./slash.js";
-import {
-  attachSlackHistoryDispatch,
-  SLACK_HISTORY_MAX_GAP_MS,
-  startSlackHistoryRecovery,
-} from "./socket-history.js";
+import { SLACK_HISTORY_MAX_GAP_MS } from "./socket-history-window.js";
+import { attachSlackHistoryDispatch, startSlackHistoryRecovery } from "./socket-history.js";
 import type { MonitorSlackOpts } from "./types.js";
 
 let slackBoltInterop: SlackBoltResolvedExports | undefined;
@@ -576,12 +573,7 @@ export async function monitorSlackProvider(opts: MonitorSlackOpts) {
     const scope = scheduler.scope();
     historyScope = scope;
     const options = resolveSlackLookupClientOptions(
-      {
-        ...clientOptions,
-        timeout: 10_000,
-        retryConfig: { retries: 0 },
-        rejectRateLimitedCalls: true,
-      },
+      { ...clientOptions, timeout: 10_000 },
       slackDispatchers.webApi,
     );
     options.fetch = withSlackLifecycleSignal(options.fetch ?? globalThis.fetch, scope.signal);

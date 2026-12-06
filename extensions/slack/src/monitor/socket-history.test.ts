@@ -5,8 +5,8 @@ import {
   SLACK_HISTORY_MAX_GAP_MS,
   recoverSlackHistoryWindow,
   slackHistoryTargets,
-  startSlackHistoryRecovery,
-} from "./socket-history.js";
+} from "./socket-history-window.js";
+import { startSlackHistoryRecovery } from "./socket-history.js";
 
 const room = "C22222222";
 const team = "T11111111";
@@ -121,6 +121,36 @@ describe("Socket Mode history recovery", () => {
       target?.scope,
       expect.objectContaining({ files: [{ id: "F999" }] }),
     );
+  });
+
+  it("requires the exact workspace and organization for Grid-shared channels", async () => {
+    const { scan, info, history, accept } = fixture();
+    const enterprise = "E55555555";
+    const [shared] = slackHistoryTargets({
+      ...ctx,
+      installationIdentity: { ...ctx.installationIdentity, enterpriseId: enterprise },
+    });
+    const channel = {
+      id: room,
+      is_member: true,
+      context_team_id: enterprise,
+      is_org_shared: true,
+      shared_team_ids: [team, "T22222222"],
+    };
+    for (const invalid of [
+      { shared_team_ids: ["T22222222"] },
+      { context_team_id: "E22222222" },
+      { is_org_shared: false },
+      { is_ext_shared: true },
+      { is_pending_ext_shared: true },
+    ]) {
+      info.mockResolvedValueOnce({ channel: { ...channel, ...invalid } });
+      expect(await scan({ target: shared! })).toBe(0);
+    }
+    expect(history).not.toHaveBeenCalled();
+    info.mockResolvedValueOnce({ channel });
+    expect(await scan({ target: shared! })).toBe(1);
+    expect(accept).toHaveBeenCalledWith(shared?.scope, expect.objectContaining({ team }));
   });
 
   it("keeps mention gating and never scans old, unjoined or incomplete history", async () => {
