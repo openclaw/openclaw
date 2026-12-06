@@ -296,7 +296,7 @@ async function resolveOptionalImageAuth(req: ImageGenerationRequest, apiKeyOnly 
 // working installs keep their route; configured OpenAI models are the recovery order
 // when the account rejects the model that hosts the image_generation tool.
 async function resolveCodexImageRetryModels({
-  cfg = {},
+  cfg,
   agent,
 }: ImageGenerationRequest): Promise<string[]> {
   const { buildModelAliasIndex, resolveModelRefFromString } =
