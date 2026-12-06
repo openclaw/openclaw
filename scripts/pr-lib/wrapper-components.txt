@@ -333,10 +333,14 @@ src/agents/glob-pattern.ts
 src/agents/github-host-runtime.ts
 src/agents/github-host.ts
 src/agents/internal-runtime-context.ts
+src/agents/mcp-config-shared.ts
 src/agents/mcp-connect-action.ts
+src/agents/mcp-http.ts
 src/agents/mcp-oauth-identity.ts
 src/agents/mcp-oauth-store-error.ts
 src/agents/mcp-startup-backoff.ts
+src/agents/mcp-stdio.ts
+src/agents/mcp-transport-config.ts
 src/agents/model-auth-policy.ts
 src/agents/model-catalog-entry.ts
 src/agents/model-catalog-lookup.ts
@@ -1672,7 +1676,9 @@ src/plugin-state/plugin-state-error.ts
 src/plugin-state/plugin-state-worker-contract.ts
 src/plugins/activation-planner.ts
 src/plugins/activation-source-config.ts
+src/plugins/bundle-config-shared.ts
 src/plugins/bundle-manifest.ts
+src/plugins/bundle-mcp.ts
 src/plugins/bundled-channel-runtime.ts
 src/plugins/bundled-compat.ts
 src/plugins/bundled-dir.ts
@@ -1725,6 +1731,7 @@ src/plugins/control-ui-assets.ts
 src/plugins/control-ui-build-manifest.ts
 src/plugins/current-plugin-metadata-snapshot.ts
 src/plugins/current-plugin-metadata-state.ts
+src/plugins/declared-surface-hash.ts
 src/plugins/default-enablement.ts
 src/plugins/dev-source-root.ts
 src/plugins/discovery-availability.ts

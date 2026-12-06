@@ -252,7 +252,7 @@ describe("createAgentHarnessToolSurfaceRuntime", () => {
         expect(policy.toolSchemaDirectoryPrompt).toContain(
           mode === "directory" && supportsDeferredToolCalls
             ? "Call a unique name directly"
-            : "not directly callable: call dispatch_action",
+            : "Call dispatch_action",
         );
       }
       expect(config.tools?.toolSearch).toEqual(configuredSearch);
