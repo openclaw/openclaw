@@ -22,7 +22,7 @@ public enum OpenClawIDNodeStateSchema {
 
     private static let tableSQL = legacyTableSQL.replacingOccurrences(
         of: "snapshot_gateway_key TEXT,",
-        with: "snapshot_gateway_key TEXT,\n  binding_gateway_key TEXT,")
+        with: "snapshot_gateway_key TEXT, binding_gateway_key TEXT,")
 
     private static let enrollmentTableSQL = """
     CREATE TABLE openclaw_id_node_enrollments (
@@ -52,13 +52,10 @@ public enum OpenClawIDNodeStateSchema {
                 try database.execute("PRAGMA user_version = 2")
             case 1:
                 try Self.validate(database, definitions: [Self.enrollmentTableSQL, Self.legacyTableSQL])
-                try database.execute("ALTER TABLE openclaw_id_node_targets RENAME TO openclaw_id_node_targets_v1")
-                try database.execute(Self.tableSQL)
+                try database.execute("ALTER TABLE openclaw_id_node_targets ADD COLUMN binding_gateway_key TEXT")
                 try database.execute("""
-                INSERT INTO openclaw_id_node_targets SELECT *,
-                  CASE WHEN snapshot_binding_sequence = binding_sequence THEN snapshot_gateway_key END
-                  FROM openclaw_id_node_targets_v1;
-                DROP TABLE openclaw_id_node_targets_v1;
+                UPDATE openclaw_id_node_targets SET binding_gateway_key = snapshot_gateway_key
+                  WHERE snapshot_binding_sequence = binding_sequence AND snapshot_gateway_key IS NOT NULL;
                 PRAGMA user_version = 2;
                 """)
             case Self.version:
