@@ -73,11 +73,11 @@ export async function inspectWorkspaceMigrationSessions(
           pathname,
           metadata.version,
         );
-        const { rows } = await client.query<PolicyRow>(
+        const { rows: policyRows } = await client.query<PolicyRow>(
           `SELECT session_key, entry_json::json ->> 'sandbox' AS sandbox, entry_json::json ->> 'sandboxMode' AS sandbox_mode FROM ${ns}.session_nodes ORDER BY session_key`,
         );
         await client.query("COMMIT");
-        return rows;
+        return policyRows;
       },
       scope.env,
     );
