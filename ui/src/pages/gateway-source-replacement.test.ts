@@ -239,6 +239,7 @@ function mountSkillsPage(
     gateway: context.gateway,
     gatewaySnapshot,
     agents: context.agents,
+    requestedAgentId: null,
     selectedAgentId: context.settingsAgentSelection.state.selectedId,
     selectionIntentRevision: context.settingsAgentSelection.intentRevision,
     error: null,
