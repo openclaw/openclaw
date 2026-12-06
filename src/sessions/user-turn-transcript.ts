@@ -371,6 +371,7 @@ export function createUserTurnTranscriptRecorder(
     options: NonNullable<Parameters<UserTurnTranscriptRecorder["persistApproved"]>[0]> & {
       waitForRuntime: boolean;
       skipWhenBlocked: boolean;
+      excludeFromContext?: true;
       message?: PersistedUserTurnMessage;
     },
   ): Promise<UserTurnTranscriptPersistResult | undefined> => {
@@ -415,10 +416,13 @@ export function createUserTurnTranscriptRecorder(
         }
         return result;
       }
-      const resolvedMessage = options.message ?? (await resolveMessageForPersistence());
-      if (!resolvedMessage) {
+      const messageToPersist = options.message ?? (await resolveMessageForPersistence());
+      if (!messageToPersist) {
         return undefined;
       }
+      const resolvedMessage = options.excludeFromContext
+        ? { ...messageToPersist, excludeFromContext: true as const }
+        : messageToPersist;
       const activeDeferredAdmission = deferredAdmission;
       const target = await resolveUserTurnTranscriptTarget(
         options.target ?? activeDeferredAdmission?.target ?? params.target,
@@ -735,6 +739,14 @@ export function createUserTurnTranscriptRecorder(
         waitForRuntime: false,
         skipWhenBlocked: true,
       }),
+    persistHandledReply: async () =>
+      deferredAdmission && !recorder.hasPersisted()
+        ? await persistPrepared({
+            waitForRuntime: false,
+            skipWhenBlocked: true,
+            excludeFromContext: true,
+          })
+        : undefined,
     persistBlocked: async (blockedMessage, options) => {
       blocked = true;
       return await persistPrepared({
