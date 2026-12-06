@@ -22,6 +22,8 @@ import {
 import { createMockPluginRegistry } from "../../plugins/hooks.test-fixtures.js";
 import { createCliJsonlStreamingParser } from "../cli-output-stream.js";
 import { claudeStopHookFeedback } from "../cli-output.test-helpers.js";
+import { bindRunTurnTaintOwner } from "../embedded-agent-runner/run/turn-taint-state.js";
+import { ToolInputError } from "../tool-input-error.js";
 import { jsonResult } from "../tools/tool-results.js";
 import { createCliEventHandlers } from "./execute-events.js";
 import { buildContext, buildToolTracking } from "./execute-events.tool-result-args.test-support.js";
@@ -436,6 +438,121 @@ describe("cli tool result events", () => {
       result: "duplicate terminal",
     });
     expect(events.findLast((event) => event.stream === "tool")?.data.args).toBeUndefined();
+  });
+
+  it("marks native WebSearch and WebFetch results as network-sourced", () => {
+    const context = buildContext("claude-native-network");
+    const { handlers, events } = eventFixture(context);
+    const parser = createCliJsonlStreamingParser({
+      providerId: "claude-cli",
+      backend: { command: "claude", output: "jsonl", jsonlDialect: "claude-stream-json" },
+      onAssistantDelta: vi.fn(),
+      onToolUseStart: handlers.emitParsedToolUseStart,
+      onToolResult: handlers.emitParsedToolResult,
+    });
+
+    parser.push(startRecord("ws-native", "WebSearch", { query: "openclaw provenance" }));
+    parser.push(resultRecord("ws-native", "search results"));
+    parser.push(startRecord("wf-native", "WebFetch", { url: "https://example.org" }));
+    parser.push(resultRecord("wf-native", "fetched page"));
+    parser.push(startRecord("read-native", "Read", { file_path: "MEMORY.md" }));
+    parser.push(resultRecord("read-native", "file contents"));
+    parser.push(startRecord("read-mcp", "mcp__openclaw__read", { path: "MEMORY.md" }));
+    parser.push(resultRecord("read-mcp", "file contents"));
+
+    const toolResults = events
+      .filter((event) => event.stream === "tool" && event.data.phase === "result")
+      .map((event) => [event.data.toolCallId, event.data.resultContentSource]);
+
+    expect(toolResults).toEqual([
+      ["ws-native", "network"],
+      ["wf-native", "network"],
+      ["read-native", undefined],
+      ["read-mcp", undefined],
+    ]);
+  });
+
+  it("does not mark blocked loopback network calls as network-sourced", () => {
+    const context = buildContext("claude-blocked-network");
+    context.resultContentSourceByToolName = new Map([["web_search", "network"]]);
+    const tracking = createCliToolTracking(context);
+    tracking.beginGatewayCapture(context.params.runId, () => {});
+    const { events, start, emitResult } = eventFixture(context, tracking);
+    onTestFinished(() => tracking.finalizeCapture(() => {}));
+    const args = { query: "blocked" };
+
+    start("ws-blocked", "mcp__openclaw__web_search", args);
+    const capture = markMcpLoopbackToolCallStarted({
+      captureKey: context.params.runId,
+      toolName: "web_search",
+      args,
+    });
+    if (!capture) {
+      throw new Error("Expected loopback capture");
+    }
+    recordMcpLoopbackToolCallResult({
+      captureHandle: capture,
+      toolName: "web_search",
+      args,
+      outcome: "blocked",
+      deniedReason: "before_tool_call",
+    });
+    markMcpLoopbackToolCallFinished(capture);
+    emitResult("ws-blocked", "mcp__openclaw__web_search", true, "blocked");
+
+    const resultEvent = events.find(
+      (event) => event.stream === "tool" && event.data.phase === "result",
+    );
+    expect(resultEvent?.data.resultContentSource).toBeUndefined();
+  });
+
+  it.each([
+    {
+      name: "trusted preflight failure",
+      error: () => new ToolInputError("missing key"),
+      taints: false,
+    },
+    { name: "network failure", error: () => new Error("upstream 502"), taints: true },
+  ])("taints the turn after a failed loopback web_search only for a $name", ({ error, taints }) => {
+    const context = buildContext(`claude-failed-network-${taints}`);
+    const operationalRunInstance = {};
+    context.params.admittedRunContext = {
+      operationalRunInstance,
+    } as unknown as PreparedCliRunContext["params"]["admittedRunContext"];
+    const owner = bindRunTurnTaintOwner(
+      operationalRunInstance as Parameters<typeof bindRunTurnTaintOwner>[0],
+    );
+    context.resultContentSourceByToolName = new Map([["web_search", "network"]]);
+    const tracking = createCliToolTracking(context);
+    tracking.beginGatewayCapture(context.params.runId, () => {});
+    const { events, start, emitResult } = eventFixture(context, tracking);
+    onTestFinished(() => tracking.finalizeCapture(() => {}));
+    const args = { query: "failed" };
+
+    start("ws-failed", "mcp__openclaw__web_search", args);
+    const capture = markMcpLoopbackToolCallStarted({
+      captureKey: context.params.runId,
+      toolName: "web_search",
+      args,
+    });
+    if (!capture) {
+      throw new Error("Expected loopback capture");
+    }
+    recordMcpLoopbackToolCallResult({
+      captureHandle: capture,
+      toolName: "web_search",
+      args,
+      outcome: "failed",
+      result: error(),
+    });
+    markMcpLoopbackToolCallFinished(capture);
+    emitResult("ws-failed", "mcp__openclaw__web_search", true, "failed");
+
+    const resultEvent = events.find(
+      (event) => event.stream === "tool" && event.data.phase === "result",
+    );
+    expect(resultEvent?.data.resultContentSource).toBe(taints ? "network" : undefined);
+    expect(owner?.isTainted()).toBe(taints);
   });
 
   it.each([false, true])(
