@@ -137,6 +137,23 @@ describe("permanent portals", () => {
     expect(service.listClosedPermanent()).toEqual([]);
   });
 
+  it("carries the config icon on open summaries and closed entries", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const icon = "data:image/svg+xml;base64,PHN2Zy8+";
+    const { service } = makeService({
+      permanent: { app: { port: target.port, title: "App", icon } },
+    });
+    startPermanent(service);
+    await vi.waitFor(() => expect(service.list()).toHaveLength(1));
+    // On every summary, so portal.list and portal.changed agree.
+    expect(service.list()[0]?.permanent).toEqual({ name: "app", icon });
+    await service.close(`p${target.port}`);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(service.listClosedPermanent()).toEqual([
+      { name: "app", title: "App", port: target.port, icon },
+    ]);
+  });
+
   it("does not mark agent-opened portals on other ports", async () => {
     const other = await closedPort();
     const { service } = makeService({ permanent: { app: { port: target.port } } });

@@ -75,10 +75,14 @@ the tool from the list:
   listed and refuse each call they do not allow with a visible message, including
   calls made through `dispatch_action`. They refuse the same calls as when they
   removed those tools from the list, so every sender in a group chat sends one list.
-  Configured MCP servers are included: the first narrowed turn in a session, such
-  as a read-only Talk consult, waits for those servers to start and list their
-  tools (about 0.35 s for a small local stdio server, longer for `npx` or `uvx`
-  servers), and later turns reuse that list.
+  Configured MCP servers are included: a group or sender deny of an MCP tool
+  (`bundle-mcp`, `group:plugins`, `<server>__*` or the exact tool name) keeps the
+  server connected and its tools listed, and refuses the denied sender's calls.
+  The first narrowed turn in a session, such as a read-only Talk consult, waits
+  for those servers to start and list their tools (about 0.35 s for a small local
+  stdio server, longer for `npx` or `uvx` servers), and later turns reuse that
+  list. CLI backends and the Codex harness still connect only the servers the
+  current turn allows.
 - Tools that need a client capability, such as `screen` and plugin tools with
   `requiredClientCaps`, are listed on every turn. A turn whose client lacks the
   capability refuses the call and names it. `ask_user` is listed on every turn
@@ -211,6 +215,18 @@ Unmarked spawn-profile and attachment additions keep their existing system place
 Configured instructions outside the marked conversation section remain in the
 system prompt. Skill, tool, memory, and configuration refreshes retain their
 existing update behavior.
+
+Embedded sessions keep these instructions in full in the transcript. A full-history
+Chat Completions request with structured runtime-context carriers can explicitly renew
+an identical turn-instruction block instead of repeating it. Only that block
+applies again, not adjacent grants, delivery notes, or user text. If a fork,
+compaction, or retry omits the preceding block, the request sends the full
+instructions from its retained turn. It also sends the full block after intervening
+messages with quoted instruction delimiters or opaque content such as media or tool
+calls: a local template can render runtime and human content under the same role.
+Other transports, including Responses with
+server-side compaction checkpoints, do not use these references. Changed instructions
+are always sent in full.
 
 Returned `sessions_send` results carry their success, truncation, and failure
 guidance beside the receiving turn, including recovered deliveries, on embedded

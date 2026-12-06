@@ -75,7 +75,7 @@ async function openDictation(
     ...options,
     methodResponses: { ...createDictationMethodResponses(), ...options.methodResponses },
   });
-  await installTalkBrowserFixtures(page);
+  await installTalkBrowserFixtures(page, "dictation");
   await page.goto(`${baseUrl}${route}`);
   return {
     gateway,
@@ -1000,6 +1000,20 @@ suite.define(() => {
       },
     ));
 
+  it("records on the first tap when transcription becomes ready before Talk settings load", () =>
+    suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {
+      const { gateway, admit } = await openDictation(page, {
+        heldMethods: ["talk.catalog", "talk.config"],
+      });
+      await gateway.waitForRequest("talk.catalog");
+      await button(page, "Dictation", true).click();
+      await gateway.resolveDeferred("talk.catalog");
+      await admit();
+      await gateway.waitForRequest("talk.session.appendAudio");
+      await gateway.resolveDeferred("talk.config");
+      expect(await gateway.getRequests("talk.session.create")).toHaveLength(1);
+    }));
+
   it("gates unavailable voice capabilities in the microphone picker", () =>
     suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {
       const gateway = await installMockGateway(page, {
@@ -1013,11 +1027,13 @@ suite.define(() => {
 
       await gateway.waitForRequest("chat.startup");
       await gateway.waitForRequest("talk.catalog");
-      await gateway.resolveDeferred("talk.catalog");
       await gateway.resolveDeferred("chat.startup");
       await page.getByText(TALK_READY_HISTORY_MESSAGE.content, { exact: true }).waitFor();
       await button(page, "Dictation", true).click();
+      await gateway.resolveDeferred("talk.catalog");
+      await button(page, "Set up dictation", true).waitFor();
       expect(await gateway.getRequests("talk.session.create")).toHaveLength(0);
+      await button(page, "Microphone input", true).click();
       expect(await button(page, "Tap to talk", true).count()).toBe(0);
       const unavailable = page.locator('[data-status="unavailable"]');
       await expect.poll(() => unavailable.count()).toBe(2);

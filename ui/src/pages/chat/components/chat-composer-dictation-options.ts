@@ -17,7 +17,7 @@ export function createComposerDictationOptions(
     draftKey: composerDraftKey(props),
     connected: props.connected,
     enabled: true,
-    dictationAvailable: devicePicker.dictationStatus === "ready",
+    readDictationReady: devicePicker.readDictationReady,
     realtimeTalkActive: props.realtimeTalkActive === true,
     onCommit: (transcript: string, late?: true, preservePreview?: true) => {
       const target = state.composerTextarea;
@@ -69,6 +69,6 @@ export function createComposerDictationOptions(
           : t("chat.composer.dictationStartRecovery");
       setError(`${message} ${recovery}`);
     },
-    onDictationUnavailable: devicePicker.handleOpen,
+    onOpenDictationSettings: devicePicker.canConfigure ? props.onOpenDictationSettings : undefined,
   };
 }

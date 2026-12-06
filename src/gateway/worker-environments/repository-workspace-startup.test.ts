@@ -15,11 +15,16 @@ import {
 import { createNodeWorkerWorkspaceActions } from "./node-worker-workspace-actions.js";
 import { createNodeWorkspaceTransferService } from "./node-workspace-transfer-service.js";
 import { startNodeWorkspaceTransferTestServer } from "./node-workspace-transfer.test-support.js";
+import {
+  prepareRepositoryCheckpoint,
+  preparedRepositoryArtifactPath,
+} from "./prepared-repository-checkpoint.js";
 import { prepareRepositoryGitHubIdentity } from "./repository-github-identity.js";
 import { syncSessionRepositoryWorkspace } from "./repository-workspace-startup.js";
 import {
   stageSessionRepositoryCheckpoint,
   withSessionRepositoryCheckpoint,
+  withSessionRepositoryPublicationCheckpoint,
 } from "./session-repository-checkpoints.js";
 import type {
   WorkerTunnelHandle,
@@ -329,6 +334,22 @@ it("refuses requested setup without fresh authority instead of saving an incompl
   expect((await f.store.get(f.repository.workspaceId))?.checkpointRef).toBeNull();
 });
 
+it("captures the initial checkpoint normally when first-claim artifacts are missing", async () => {
+  const f = await fixture();
+  const synced = await f.start({
+    preparedRepository: {
+      initialCheckpoint: { environmentId: "older-reserve" },
+      baseCommit: f.baseCommit,
+      workspaceDir: f.remote,
+      sourceManifestRef: f.base.manifestRef,
+      preparedManifestRef: f.base.manifestRef,
+    },
+  });
+  expect(f.reconcileWorkspace).toHaveBeenCalledOnce();
+  expect((await f.store.get(f.repository.workspaceId))?.manifestHash).toBe(synced.manifestRef);
+  expect(f.resume).toHaveBeenCalledOnce();
+});
+
 it("adopts completed setup, restores accepted repository edits, and retains the bound workspace on restart", async () => {
   const f = await fixture(true, true);
   await fs.writeFile(path.join(f.remote, "setup.txt"), "already prepared\n");
@@ -360,34 +381,54 @@ it("adopts completed setup, restores accepted repository edits, and retains the 
     preparationKey: "a".repeat(64),
     cacheKey: "c".repeat(64),
   };
-  await runtime.prepare({
-    action: "register",
+  const registration = {
+    action: "register" as const,
     ...identity,
     workspaceDir: f.remote,
     homeDir,
     sourceManifestRef: f.base.manifestRef,
     preparedManifestRef: completed.manifestRef,
+  };
+  let attached = false;
+  const workspaceTransfer = createNodeWorkspaceTransferService({
+    temporaryRoot: path.join(f.nodeHome, "transfers"),
+    getOwner: () => ({
+      credential: attached
+        ? { ownerEpoch: session.generation, sessionId: session.sessionId }
+        : undefined,
+      environment: {
+        ownerEpoch: session.generation,
+        provisionOperationId: "preparation",
+        attachedSessionIds: attached ? [session.sessionId] : [],
+        destroyRequestedAtMs: null,
+        state: attached ? "attached" : "provisioning",
+      },
+    }),
   });
-  await runtime.prepare({
+  const server = await startNodeWorkspaceTransferTestServer(workspaceTransfer);
+  const initialCheckpointRef = await prepareRepositoryCheckpoint({
+    environmentId: identity.environmentId,
+    ownerEpoch: session.generation,
+    provisionOperationId: "preparation",
+    baseCommit: f.baseCommit,
+    sourceManifestRef: f.base.manifestRef,
+    preparedManifestRef: completed.manifestRef,
+    transfer: workspaceTransfer,
+    assertCurrent: () => {},
+    capture: (initialCheckpointCapture) =>
+      runtime.prepare({ ...registration, initialCheckpointCapture }, undefined, {
+        url: server.gatewayUrl,
+      }),
+  });
+  attached = true;
+  const bound = await runtime.prepare({
     action: "bind",
     ...identity,
     sessionId: session.sessionId,
     sessionKey: session.sessionKey,
     ownerEpoch: session.generation,
   });
-  const workspaceTransfer = createNodeWorkspaceTransferService({
-    temporaryRoot: path.join(f.nodeHome, "transfers"),
-    getOwner: () => ({
-      credential: { ownerEpoch: session.generation, sessionId: session.sessionId },
-      environment: {
-        ownerEpoch: session.generation,
-        attachedSessionIds: [session.sessionId],
-        destroyRequestedAtMs: null,
-        state: "attached",
-      },
-    }),
-  });
-  const server = await startNodeWorkspaceTransferTestServer(workspaceTransfer);
+  expect(bound.verifiedInitialState).toBe(true);
   const execute: Parameters<typeof createNodeWorkerWorkspaceActions>[0]["runWorkspaceCommand"] = (
     command,
   ) =>
@@ -419,12 +460,17 @@ it("adopts completed setup, restores accepted repository edits, and retains the 
   const actions = createNodeWorkerWorkspaceActions(actionOptions);
   f.syncWorkspace.mockImplementation(actions.syncWorkspace);
   const preparedRepository = {
+    initialCheckpoint: {
+      environmentId: identity.environmentId,
+    },
     baseCommit: f.baseCommit,
     workspaceDir: f.remote,
     sourceManifestRef: f.base.manifestRef,
     preparedManifestRef: completed.manifestRef,
   };
   try {
+    // A cancelled binding can create the branch before switching HEAD.
+    await requireWorkspaceResultGit(f.remote, ["branch", f.repository.branch, f.baseCommit]);
     const initial = await f.start({ preparedRepository });
     expect(initial.manifestRef).toBe(completed.manifestRef);
     expect(await requireWorkspaceResultGit(f.remote, ["config", "--local", "user.name"])).toBe(
@@ -433,7 +479,16 @@ it("adopts completed setup, restores accepted repository edits, and retains the 
     expect(await requireWorkspaceResultGit(f.remote, ["config", "--local", "user.email"])).toBe(
       gitAuthor.email,
     );
+    expect(f.reconcileWorkspace).not.toHaveBeenCalled();
     const initialCheckpoint = (await f.store.get(f.repository.workspaceId))!;
+    expect(initialCheckpoint.checkpointRef).toBe(initialCheckpointRef);
+    await fs.rm(preparedRepositoryArtifactPath(identity.environmentId), { recursive: true });
+    await withSessionRepositoryPublicationCheckpoint(
+      { workspaceId: f.repository.workspaceId },
+      async (checkpoint) => {
+        expect(checkpoint.publicationDigest).toMatch(/^sha256:/u);
+      },
+    );
     await fs.writeFile(path.join(f.remote, "tracked.txt"), "accepted session edit\n");
     const edited = await captureWorkspaceManifest({ root: f.remote, baseCommit: f.baseCommit });
     const checkpoint = await stageSessionRepositoryCheckpoint({

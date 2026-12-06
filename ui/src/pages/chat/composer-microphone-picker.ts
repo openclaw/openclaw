@@ -70,6 +70,14 @@ export class ComposerMicrophoneOwner extends EventTarget {
   private catalogConnected = false;
   private catalogSessionKey: string | undefined;
   private catalogRequest = 0;
+  private catalogRead?: Promise<TalkCatalogResult>;
+
+  readonly readDictationReady = async () => {
+    if (this.dictationStatus === "unavailable" || this.dictationStatus === "unknown") {
+      void this.loadCatalog();
+    }
+    return (await this.catalogRead)?.transcription?.ready;
+  };
   private stopFocus: (() => void) | undefined;
   canConfigure = true;
   realtimeStatus: ComposerTalkCapabilityStatus = "unknown";
@@ -108,6 +116,7 @@ export class ComposerMicrophoneOwner extends EventTarget {
     this.catalogConnected = catalogConnected;
     this.catalogSessionKey = sessionKey;
     this.catalogRequest++;
+    this.catalogRead = undefined;
     this.realtimeStatus = canRead ? "unknown" : "unavailable";
     this.dictationStatus = canRead || canDictate ? "unknown" : "unavailable";
     this.apiKeyProviders = {};
@@ -188,11 +197,12 @@ export class ComposerMicrophoneOwner extends EventTarget {
     this.setCatalogChecking(true);
     this.dispatchEvent(new Event("change"));
     try {
+      this.catalogRead = client.request<TalkCatalogResult>(
+        "talk.catalog",
+        this.catalogSessionKey === undefined ? {} : { sessionKey: this.catalogSessionKey },
+      );
       const [catalog, config] = await Promise.all([
-        client.request<TalkCatalogResult>(
-          "talk.catalog",
-          this.catalogSessionKey === undefined ? {} : { sessionKey: this.catalogSessionKey },
-        ),
+        this.catalogRead,
         this.canConfigure
           ? client.request<TalkConfigResult>("talk.config", {})
           : Promise.resolve(null),

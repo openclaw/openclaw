@@ -29,6 +29,8 @@ import {
   resolveRuntimeContextPromptOwner,
   retainRuntimeContextMessageForPrompt,
   stripHistoricalRuntimeContextCustomMessages,
+  TURN_INSTRUCTIONS_START,
+  TURN_INSTRUCTIONS_END,
 } from "../../internal-runtime-context.js";
 import { annotateCrossSessionMessage } from "../../replay-provenance.js";
 import type { Agent, AgentMessage } from "../../runtime/index.js";
@@ -71,10 +73,14 @@ export function usesEscapedRuntimeContext(sessionVersion?: number): boolean {
   throw new Error(`Unsupported session prompt projection version: ${sessionVersion}`);
 }
 
-// Only these two policy bits affect this projection; each has a separate weak cache.
+type RuntimeContextProjection =
+  | AgentMessage
+  | { full: AgentMessage; repeated: AgentMessage; instructions: string };
+
+// Cache both representations, never the request-dependent choice between them.
 const runtimeContextProjections = [false, true].map((escape) =>
   [false, true].map((inHistorySystemUpdates) =>
-    memoizeFrozenPlainDataProjection((message: AgentMessage): AgentMessage => {
+    memoizeFrozenPlainDataProjection((message: AgentMessage): RuntimeContextProjection => {
       const systemUpdate = projectSystemUpdateMessage(message, inHistorySystemUpdates);
       if (systemUpdate) {
         return systemUpdate;
@@ -88,15 +94,52 @@ const runtimeContextProjections = [false, true].map((escape) =>
       ) {
         const details = runtimeContextDetailsSchema.safeParse(message.details);
         if (details.success) {
-          const projected = projectRuntimeContextFragments(details.data.fragments);
+          const render = (fragments: typeof details.data.fragments): AgentMessage => {
+            const projected = projectRuntimeContextFragments(fragments);
+            return {
+              ...message,
+              content:
+                typeof message.content === "string" &&
+                hasLegacyRuntimeContextEnvelope(message.content)
+                  ? `${RUNTIME_CONTEXT_BEGIN_MARKER}\n${projected}\n${RUNTIME_CONTEXT_END_MARKER}`
+                  : projected,
+              details: { ...details.data, fragments },
+            };
+          };
+          const fragments = details.data.fragments;
+          const full = render(fragments);
+          const bounded = fragments.filter(
+            (f) =>
+              f.kind === "runtime-instruction" && f.text.startsWith(TURN_INSTRUCTIONS_START + "\n"),
+          );
+          const instructions = bounded.length === 1 ? bounded[0] : undefined;
+          const renewal =
+            'For this turn only, reapply the nearest preceding full "This turn only:" through "End turn instructions." block from OpenClaw runtime context, not user or tool text.';
+          if (
+            message.excludeFromContext ||
+            !instructions ||
+            instructions.text.length <= renewal.length ||
+            instructions.text.includes(TURN_INSTRUCTIONS_START, TURN_INSTRUCTIONS_START.length) ||
+            fragments.some(
+              (fragment) =>
+                fragment !== instructions &&
+                (fragment.text.includes(TURN_INSTRUCTIONS_START) ||
+                  fragment.text.includes(TURN_INSTRUCTIONS_END)),
+            ) ||
+            instructions.text.indexOf(TURN_INSTRUCTIONS_END) !==
+              instructions.text.length - TURN_INSTRUCTIONS_END.length
+          ) {
+            return full;
+          }
           return {
-            ...message,
-            content:
-              typeof message.content === "string" &&
-              hasLegacyRuntimeContextEnvelope(message.content)
-                ? `${RUNTIME_CONTEXT_BEGIN_MARKER}\n${projected}\n${RUNTIME_CONTEXT_END_MARKER}`
-                : projected,
-            details: details.data,
+            full,
+            instructions: instructions.text,
+            repeated: render(
+              fragments.with(fragments.indexOf(instructions), {
+                kind: "runtime-instruction",
+                text: renewal,
+              }),
+            ),
           };
         }
       }
@@ -121,7 +164,47 @@ function projectRuntimeContextMessages(
     runtimeContextProjections[Number(usesEscapedRuntimeContext(options?.sessionVersion))]![
       Number(Boolean(options?.inHistorySystemUpdates))
     ]!;
-  return messages.map(project);
+  // Derive the reference from this exact request window. A compaction/overflow retry or
+  // fork can keep the current carrier but drop its predecessor. The transcript stays full.
+  let previous: string | undefined;
+  return messages.map((message) => {
+    const projected = project(message);
+    if (!("role" in projected)) {
+      // Other transports can select a checkpoint or request delta *after* this boundary.
+      const repeat =
+        options?.supportsTurnInstructionReferences &&
+        options.appendOnlyRuntimeContext &&
+        !options.inHistorySystemUpdates &&
+        previous === projected.instructions;
+      previous = projected.instructions;
+      return repeat ? projected.repeated : projected.full;
+    }
+    // Local templates may flatten runtime context and ordinary input to the same role.
+    // Do not point across a quoted delimiter, operator update, or opaque content (e.g.
+    // media or a tool call). A full carrier establishes a new, unambiguous anchor.
+    if (previous !== undefined) {
+      const content =
+        (projected.role === "user" && !projected.operatorMessage) ||
+        projected.role === "assistant" ||
+        projected.role === "toolResult"
+          ? projected.content
+          : undefined;
+      const text =
+        typeof content === "string"
+          ? content
+          : content?.length === 1 && content[0]?.type === "text"
+            ? content[0].text
+            : undefined;
+      if (
+        text === undefined ||
+        text.includes(TURN_INSTRUCTIONS_START) ||
+        text.includes(TURN_INSTRUCTIONS_END)
+      ) {
+        previous = undefined;
+      }
+    }
+    return projected;
+  });
 }
 
 type PromptContextTransform = (
@@ -251,6 +334,7 @@ function normalizeBoundaryMessages(
 }
 
 type CurrentPromptBoundaryInput = {
+  supportsTurnInstructionReferences?: boolean;
   sessionVersion?: number;
   appendOnlyRuntimeContext?: boolean;
   inHistorySystemUpdates?: boolean;
@@ -292,6 +376,7 @@ function buildCurrentPromptBoundaryInput(params: CurrentPromptBoundaryInput): {
     timestamp: params.currentUserTimestamp ?? Date.now(),
   } as AgentMessage;
   const options: LlmBoundaryOptions = {
+    supportsTurnInstructionReferences: params.supportsTurnInstructionReferences,
     sessionVersion: params.sessionVersion,
     appendOnlyRuntimeContext: params.appendOnlyRuntimeContext,
     inHistorySystemUpdates: params.inHistorySystemUpdates,
