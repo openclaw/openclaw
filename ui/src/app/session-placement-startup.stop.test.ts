@@ -45,10 +45,14 @@ describe("placement startup Stop", () => {
     const reclaim = createDeferred<{ ok: true }>();
     let nextDispatch = 0;
     const request = startupRequest({
-      "sessions.describe": () =>
-        Promise.resolve({
-          session: { placement: createStartupPlacement("reclaimed", 2) },
-        }),
+      "sessions.describe": async () => ({
+        session: {
+          placement:
+            nextDispatch === 1
+              ? (await dispatch.promise).placement
+              : createStartupPlacement("reclaimed", 2),
+        },
+      }),
       "sessions.dispatch": () =>
         nextDispatch++ === 0
           ? dispatch.promise
@@ -383,7 +387,7 @@ describe("placement startup Retry", () => {
       }
     });
 
-    it("reuses a worker that becomes active after recovery times out and sends only once", async () => {
+    it("queues on the existing provisioning worker and sends only once as it becomes active", async () => {
       vi.useFakeTimers();
       let placement = createStartupPlacement("provisioning", 1);
       const request = startupRequest({
@@ -408,18 +412,9 @@ describe("placement startup Retry", () => {
       const { sessionKey, gatewayUrl, recoveryScope, messageId } = input.recovery;
       startup.resumeRecovery();
       await vi.runAllTimersAsync();
-      expect(startup.get(sessionKey)).toMatchObject({
-        phase: "failed",
-        action: "retry",
-        error:
-          "Device setup is still in progress. Retry to check the existing device. Your message hasn’t been sent.",
-        initialTurn: { text: input.recovery.message, sendRunId: messageId },
-      });
-      expect(readSessionPlacementRecovery(gatewayUrl, recoveryScope, sessionKey)).toMatchObject({
-        phase: "paused",
-        reason: "not-sent",
-        messageId,
-      });
+      expect(startup.get(sessionKey)).toBeNull();
+      expect(readSessionPlacementRecovery(gatewayUrl, recoveryScope, sessionKey)).toBeNull();
+      expect(startupCalls(request, "chat.send")).toHaveLength(1);
       expect(request.mock.calls.some(([method]) => method === "sessions.reclaim")).toBe(false);
 
       placement = createStartupPlacement("active", 2);
@@ -495,7 +490,9 @@ describe("placement startup Retry", () => {
         });
         expect(startupMethods(request)).toEqual([
           "sessions.describe",
-          ...(state === "missing" ? [] : ["sessions.dispatch", ...(released ? ["chat.send"] : [])]),
+          ...(state === "missing"
+            ? []
+            : ["sessions.dispatch", "sessions.describe", ...(released ? ["chat.send"] : [])]),
         ]);
         if (state === "missing") {
           expect(sessionStorage.length).toBe(0);
