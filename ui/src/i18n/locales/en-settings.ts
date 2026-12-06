@@ -1207,7 +1207,8 @@ const enSettings = {
       progressLabel: "Download progress for {model}",
       bytes: "{completed} of {total}",
       succeeded: "{model} was pulled to {provider}. The model lists on this page are refreshed.",
-      failed: "Could not pull {model}: {reason}",
+      failed:
+        "Could not pull {model} ({reason}). Check that the {provider} server is running, reachable and has free disk space, then press Pull again.",
       cancelled: "Pull of {model} was cancelled.",
       detached:
         "Stopped watching {model}. {provider} may still be downloading it; check the {provider} server.",

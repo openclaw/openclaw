@@ -130,6 +130,7 @@ export function createModelPullSection(gateway: ApplicationGateway) {
                     <InlineAlert tone="danger" onDismiss={() => owner.dismiss()}>
                       {t("modelProviders.pull.failed", {
                         model: current().model,
+                        provider: providerLabel(current().provider),
                         reason: current().message,
                       })}
                     </InlineAlert>

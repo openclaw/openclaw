@@ -184,7 +184,7 @@ it("reports a server failure visibly and does not refresh models", async () => {
 
   await waitForSolid(() =>
     expect(view.getByRole("alert").textContent).toContain(
-      "Could not pull qwen3.8: Download failed: disk full",
+      "Could not pull qwen3.8 (Download failed: disk full). Check that the llmman server is running",
     ),
   );
   expect(view.onPulled).not.toHaveBeenCalled();
@@ -200,7 +200,9 @@ it("reports a request that fails before any outcome", async () => {
   fireEvent.click(pullButton(view));
 
   await waitForSolid(() =>
-    expect(view.getByRole("alert").textContent).toContain("Could not pull qwen3.8: socket closed"),
+    expect(view.getByRole("alert").textContent).toContain(
+      "Could not pull qwen3.8 (socket closed). Check that the llmman server is running",
+    ),
   );
   expect(view.onPulled).not.toHaveBeenCalled();
 });
