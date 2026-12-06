@@ -94,6 +94,7 @@ type MemoryDeepDreamingConfig = {
   recencyHalfLifeDays: number;
   maxAgeDays?: number;
   maxPromotedSnippetTokens?: number;
+  maxConsolidationTimeoutMs?: number;
   maxPriorEntryLossFraction: number;
   sources: MemoryDeepDreamingSource[];
   recovery: MemoryDeepDreamingRecoveryConfig;
@@ -270,6 +271,7 @@ export function resolveMemoryDreamingConfig(params: {
   const deepRecovery = asNullableRecord(deep?.recovery);
   const maxAgeDays = parseStrictPositiveInteger(deep?.maxAgeDays);
   const maxPromotedSnippetTokens = parseStrictPositiveInteger(deep?.maxPromotedSnippetTokens);
+  const maxConsolidationTimeoutMs = parseStrictPositiveInteger(deep?.maxConsolidationTimeoutMs);
   const phaseExecution = (
     value: unknown,
     speed: MemoryDreamingSpeed,
@@ -316,6 +318,7 @@ export function resolveMemoryDreamingConfig(params: {
         maxAgeDays: maxAgeDays ?? 30,
         maxPromotedSnippetTokens:
           maxPromotedSnippetTokens ?? DEFAULT_MEMORY_DEEP_DREAMING_MAX_PROMOTED_SNIPPET_TOKENS,
+        ...(maxConsolidationTimeoutMs !== undefined ? { maxConsolidationTimeoutMs } : {}),
         maxPriorEntryLossFraction: normalizeScore(
           deep?.maxPriorEntryLossFraction,
           DEFAULT_MEMORY_DEEP_DREAMING_MAX_PRIOR_ENTRY_LOSS_FRACTION,

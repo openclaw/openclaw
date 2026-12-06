@@ -34,6 +34,17 @@ const memoryPlugin = (slot: string, id: string, dreaming: Record<string, unknown
   plugins: { slots: { memory: slot }, entries: { [id]: { config: { dreaming } } } },
 });
 
+it("keeps an explicit deep-dreaming consolidation timeout and leaves it unset otherwise", () => {
+  const explicit = resolveConfig({
+    enabled: true,
+    phases: { deep: { maxConsolidationTimeoutMs: 300_000 } },
+  });
+  expect(explicit.phases.deep.maxConsolidationTimeoutMs).toBe(300_000);
+
+  const unset = resolveConfig({ enabled: true, phases: { deep: {} } });
+  expect(unset.phases.deep.maxConsolidationTimeoutMs).toBeUndefined();
+});
+
 it("normalizes string settings from the dreaming config", () => {
   const deep = deepSettings(1);
   const resolved = resolveConfig({
