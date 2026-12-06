@@ -202,7 +202,7 @@ export async function restoreUpdateNode(
     throw new Error("Restoring the node requires the original package update executor.");
   }
   assertCurrent();
-  await withUpdateCommandExecutorChild(fence, root, async (_grant, bind) => {
+  const started = await withUpdateCommandExecutorChild(fence, root, async (_grant, bind) => {
     const gate = prepareUpdateCommandNativeGate(randomUUID(), [
       stripGatewayServiceMarkerEnv(resolveUpdatedInstallCommandEnv({ processEnv: env })),
     ]);
@@ -230,18 +230,20 @@ export async function restoreUpdateNode(
     if (result.cleanup === "uncertain" || result.cleanup === "forced") {
       throw new CommandProcessCleanupError();
     }
-    if (
-      result.code !== 0 ||
-      result.termination !== "exit" ||
-      result.outputErrorStream ||
-      result.outputLimitExceeded
-    ) {
-      throw new Error(
-        "The installed CLI could not start the node service. Check openclaw node status.",
-      );
-    }
+    return (
+      result.code === 0 &&
+      result.termination === "exit" &&
+      !result.outputErrorStream &&
+      !result.outputLimitExceeded
+    );
   });
   assertCurrent();
+  // A refused start is an operation result, not a failure to settle the child executor.
+  if (!started) {
+    throw new Error(
+      "The installed CLI could not start the node service. Check openclaw node status.",
+    );
+  }
   if ((await service.readRuntime(env, { timeoutMs })).status !== "running") {
     throw new Error("The service manager did not confirm that the node restarted.");
   }
