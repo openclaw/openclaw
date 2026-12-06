@@ -135,6 +135,19 @@ describe("plugins cli list", () => {
     expect(verboseOutput).toContain("error: missing plugin module");
   });
 
+  it("keeps the installed total in the list header when filtering to enabled plugins", async () => {
+    mockRegistry({
+      plugins: [
+        createPluginRecord({ id: "on" }),
+        createPluginRecord({ id: "off", enabled: false, status: "disabled" }),
+      ],
+    });
+
+    await plugins("list", "--enabled");
+
+    expect(logs.join("\n")).toContain("Plugins (1/2 enabled)");
+  });
+
   it.each([
     { label: "default", args: [], visibleError: true },
     { label: "enabled-only", args: ["--enabled"], visibleError: false },

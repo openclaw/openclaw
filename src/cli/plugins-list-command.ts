@@ -21,7 +21,8 @@ export async function runPluginsListCommand(
     config: cfg,
     ...(opts.json ? { logger: quietPluginJsonLogger } : {}),
   });
-  const list = opts.enabled ? report.plugins.filter((p) => p.enabled) : report.plugins;
+  const installed = report.plugins;
+  const list = opts.enabled ? installed.filter((p) => p.enabled) : installed;
 
   if (opts.json) {
     const payload = {
@@ -84,8 +85,10 @@ export async function runPluginsListCommand(
     return;
   }
 
-  const enabled = list.reduce((count, plugin) => count + (plugin.enabled ? 1 : 0), 0);
-  runtime.log(`${theme.heading("Plugins")} ${theme.muted(`(${enabled}/${list.length} enabled)`)}`);
+  const enabled = installed.reduce((count, plugin) => count + (plugin.enabled ? 1 : 0), 0);
+  runtime.log(
+    `${theme.heading("Plugins")} ${theme.muted(`(${enabled}/${installed.length} enabled)`)}`,
+  );
   runtime.log(theme.muted("Trust is provenance, not a code-safety guarantee."));
 
   if (!opts.verbose) {
