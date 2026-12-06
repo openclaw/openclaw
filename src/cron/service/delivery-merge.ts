@@ -5,6 +5,7 @@ import {
 import { deliveryRoutesShareConversation } from "../../channels/conversation-resolution.js";
 import { resolveBaseConversationId } from "../../channels/plugins/session-conversation.js";
 import { normalizeTargetForProvider } from "../../infra/outbound/target-normalization.js";
+import { resolveAnnounceChannel } from "../delivery-plan.js";
 import type {
   CronDelivery,
   CronDeliveryPatch,
@@ -12,17 +13,20 @@ import type {
   CronFailureAlertPatch,
 } from "../types.js";
 
-function sameDeliveryRecipient(
-  channel: string | undefined,
-  before: string,
-  after: string,
-): boolean {
-  const left = resolveBaseConversationId(channel, before);
-  const right = resolveBaseConversationId(channel, after);
-  if (left === right || !channel) {
-    return left === right;
+function movesDeliveryToAnotherChat(before: CronDelivery, after: CronDelivery): boolean {
+  if (!before.to || !after.to || before.to === after.to) {
+    return false;
   }
-  return (
+  const channel = resolveAnnounceChannel(after);
+  if (channel !== resolveAnnounceChannel(before)) {
+    return true;
+  }
+  const left = resolveBaseConversationId(channel, before.to);
+  const right = resolveBaseConversationId(channel, after.to);
+  if (left === right) {
+    return false;
+  }
+  return !(
     deliveryRoutesShareConversation({ channel, left: { to: left }, right: { to: right } }) ??
     normalizeTargetForProvider(channel, left) === normalizeTargetForProvider(channel, right)
   );
@@ -80,14 +84,7 @@ export function mergeCronDelivery(
   }
   if ("threadId" in patch) {
     next.threadId = normalizeOptionalThreadValue(patch.threadId);
-  } else if (
-    next.threadId != null &&
-    existing?.to &&
-    next.to &&
-    next.to !== existing.to &&
-    (next.channel !== existing.channel ||
-      !sameDeliveryRecipient(next.channel, existing.to, next.to))
-  ) {
+  } else if (next.threadId != null && existing && movesDeliveryToAnotherChat(existing, next)) {
     delete next.threadId;
   }
   if ("accountId" in patch) {

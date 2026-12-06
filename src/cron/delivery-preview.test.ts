@@ -149,6 +149,11 @@ it("previews the outgoing Telegram topic when an automation keeps a separate thr
       applyJobPatch(job, { delivery: { to } });
       expect(await preview()).toEqual(externalPreview(expected));
     }
+    for (const channel of [undefined, "last"]) {
+      job.delivery = { mode: "announce", channel, to: "telegram:-100123", threadId: 111 };
+      applyJobPatch(job, { delivery: { to: "tg:-100123" } });
+      expect(await preview()).toEqual(externalPreview("-100123:topic:111"));
+    }
   }));
 
 it("prefers the persistent target over the creator's route", () =>
