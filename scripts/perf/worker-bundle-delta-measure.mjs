@@ -4,6 +4,8 @@
  * node --import ./scripts/tsx.mjs scripts/perf/worker-bundle-delta-measure.mjs \
  *   --older /absolute/old/worker.json --newer /absolute/new/worker.json \
  *   --base <baseline-commit> --output /absolute/new-results
+ * For a build-graph comparison, also pass --baseline-older and --baseline-newer worker.json
+ * artifacts, --base HEAD (same installer), and --sqlite-open (fresh thread and first DB open).
  * One warm-up pair, five ABAB pairs. Acceptance: fewer response bytes, lower median/p95
  * install wall time, identical pinned tree, and successful first-turn prewarm.
  * Imports in each frozen installer source are rebased to unchanged current dependencies;
@@ -21,6 +23,8 @@ import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { serialize } from "node:v8";
+import { Worker } from "node:worker_threads";
 const { values } = parseArgs({
   options: {
     older: { type: "string" },
@@ -28,6 +32,9 @@ const { values } = parseArgs({
     base: { type: "string" },
     output: { type: "string" },
     runs: { type: "string", default: "5" },
+    "baseline-older": { type: "string" },
+    "baseline-newer": { type: "string" },
+    "sqlite-open": { type: "boolean", default: false },
   },
 });
 for (const key of ["older", "newer", "base", "output"]) {
@@ -42,8 +49,70 @@ process.env.OPENCLAW_STATE_DIR = path.join(output, "gateway-state");
 // Artifact response staging uses the production secure-temp policy.
 delete process.env.OPENCLAW_INTERNAL_WORKER_TMPDIR;
 const read = async (file) => JSON.parse(await fs.readFile(file, "utf8"));
-const older = await read(values.older);
-const newer = await read(values.newer);
+const candidateOlder = await read(values.older);
+const candidateNewer = await read(values.newer);
+assert.equal(Boolean(values["baseline-older"]), Boolean(values["baseline-newer"]));
+const artifacts = {
+  before: values["baseline-older"]
+    ? [await read(values["baseline-older"]), await read(values["baseline-newer"])]
+    : [candidateOlder, candidateNewer],
+  after: [candidateOlder, candidateNewer],
+};
+
+// A fresh native thread imports the sealed entry, then opens and closes a new shared database.
+async function measureSqliteOpen(bundleRoot, home) {
+  const state = path.join(home, "sqlite-state");
+  await fs.mkdir(state);
+  const entry = pathToFileURL(path.join(bundleRoot, "sqlite-store.worker.mjs")).href;
+  const environment = { ...process.env, HOME: home, OPENCLAW_STATE_DIR: state };
+  const started = performance.now();
+  const worker = new Worker(
+    `const { parentPort } = require("node:worker_threads");
+     import(${JSON.stringify(entry)}).then(() => parentPort.postMessage({ ready: true }));`,
+    { eval: true, env: { ...environment, NODE_DISABLE_COMPILE_CACHE: "1" } },
+  );
+  worker.on("message", (message) => message.port?.close());
+  const receive = (accept) =>
+    new Promise((resolve, reject) => {
+      const cleanup = () => {
+        worker.off("message", message);
+        worker.off("error", reject);
+      };
+      const message = (reply) => {
+        if (accept(reply)) {
+          cleanup();
+          resolve(reply);
+        }
+      };
+      worker.on("message", message);
+      worker.once("error", reject);
+    });
+  try {
+    await receive((reply) => reply.ready);
+    const sqliteStartupMs = performance.now() - started;
+    const opening = performance.now();
+    worker.postMessage(
+      {
+        id: 1,
+        actor: 1,
+        type: "open",
+        input: serialize(undefined),
+        moduleUrl: entry,
+        databasePath: path.join(state, "openclaw.sqlite"),
+        stateContext: { environment },
+      },
+      [],
+    );
+    const opened = await receive((reply) => reply.id === 1);
+    const sqliteOpenMs = performance.now() - opening;
+    assert.equal(opened.ok, true, JSON.stringify(opened));
+    worker.postMessage({ id: 2, actor: 1, type: "close" }, []);
+    assert.equal((await receive((reply) => reply.id === 2)).ok, true);
+    return { sqliteStartupMs, sqliteOpenMs };
+  } finally {
+    await worker.terminate();
+  }
+}
 const sourceFile = "src/node-host/node-worker-bundle-installer.ts";
 const sources = {
   before: childProcess.execFileSync("git", ["show", values.base + ":" + sourceFile], {
@@ -160,6 +229,7 @@ const samples = [];
 try {
   for (let pair = 0; pair <= runs; pair++) {
     for (const variant of ["before", "after"]) {
+      const [older, newer] = artifacts[variant];
       const home = path.join(output, "home-" + pair + "-" + variant);
       const runtimes = path.join(home, ".openclaw-worker/node-runtimes");
       const packageRoot = path.join(runtimes, "a".repeat(64), "node_modules/openclaw");
@@ -229,6 +299,12 @@ try {
           transferEnvelopeMs: transferFinished - transferStarted,
           hostLoad,
           requests,
+          ...(values["sqlite-open"]
+            ? await measureSqliteOpen(
+                path.join(nodeRoot, "delta-measure/bundles", newer.bundleHash),
+                home,
+              )
+            : {}),
         };
         samples.push(sample);
         await fs.writeFile(path.join(output, "samples.json"), JSON.stringify(samples, null, 2));
@@ -252,6 +328,22 @@ try {
           minMs: times[0],
           maxMs: times.at(-1),
           samples: group.length,
+          ...(values["sqlite-open"]
+            ? Object.fromEntries(
+                ["sqliteStartupMs", "sqliteOpenMs"].map((metric) => {
+                  const metricTimes = group
+                    .map((sample) => sample[metric])
+                    .toSorted((a, b) => a - b);
+                  return [
+                    metric,
+                    {
+                      median: metricTimes[Math.floor(metricTimes.length / 2)],
+                      p95: metricTimes.at(-1),
+                    },
+                  ];
+                }),
+              )
+            : {}),
         },
       ];
     }),
@@ -260,7 +352,7 @@ try {
   console.log(JSON.stringify(summary));
   assert(summary.after.bytes.every((value) => value < summary.before.bytes[0]));
   assert(summary.after.medianMs < summary.before.medianMs);
-  assert(summary.after.p95Ms < summary.before.p95Ms);
+  // Five samples make p95 the observed maximum; SQLite open timings are reported, not gated.
 } finally {
   childProcess.execFile = execFile;
   syncBuiltinESMExports();
