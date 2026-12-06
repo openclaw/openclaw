@@ -1,6 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, onTestFinished, vi, type Mock } from "vitest";
 import type { EventFrame } from "../../packages/gateway-protocol/src/index.js";
+import { GatewayClientRequestError } from "../gateway/client.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import type { AcpGatewayAgent } from "./translator.js";
 import { createPromptScenario, expectSingleCall } from "./translator.scenario.test-support.js";
@@ -46,6 +47,7 @@ async function createHarness(
   params: {
     sessions?: string[];
     pendingApprovals?: Array<{ id: string; request: { sessionKey: string; runId?: string } }>;
+    lookupErrors?: ReadonlyMap<unknown, Error>;
     allowedDecisions?: string[];
     requestPermission?: Mock;
     resolveApproval?: (params?: Record<string, unknown>) => unknown;
@@ -64,6 +66,10 @@ async function createHarness(
         return params.pendingApprovals ?? [];
       }
       if (method === "exec.approval.get") {
+        const error = params.lookupErrors?.get(requestParams?.id);
+        if (error) {
+          throw error;
+        }
         return {
           commandText: "echo hydrated",
           allowedDecisions: params.allowedDecisions ?? ["allow-once", "allow-always", "deny"],
@@ -223,6 +229,30 @@ it("recovers only the waiting run's missed permission request after reconnect", 
   request.runId = h.runId;
   h.agent.handleGatewayReconnect();
   await h.expectResolution("missed");
+});
+
+it("does not ask the editor about settled approvals from a stale reconnect list", async () => {
+  const request = { sessionKey: SESSION_KEY, runId: "" };
+  const lookupErrors = new Map([
+    [
+      "answered",
+      new GatewayClientRequestError({
+        code: "INVALID_REQUEST",
+        message: "unknown or expired approval id",
+        details: { reason: "APPROVAL_NOT_FOUND" },
+      }),
+    ],
+    ["expired", new Error("unknown or expired approval id")],
+    ["pending", new Error("gateway unavailable")],
+  ]);
+  const h = await createHarness({
+    pendingApprovals: [...lookupErrors.keys()].map((id) => ({ id, request })),
+    lookupErrors,
+  });
+  h.agent.handleGatewayDisconnect("1006: connection lost");
+  request.runId = h.runId;
+  h.agent.handleGatewayReconnect();
+  await h.expectResolution("pending");
 });
 
 it.each(["duplicate event", "gateway reconnect"])(

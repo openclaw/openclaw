@@ -4,6 +4,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { mergeChatStreamMessage } from "../../packages/gateway-client/src/chat-stream-message.js";
 import type { EventFrame } from "../../packages/gateway-protocol/src/index.js";
 import type { GatewayClient } from "../gateway/client.js";
+import { isApprovalStaleError } from "../infra/approval-errors.js";
 import type { ExecApprovalRequest } from "../infra/exec-approvals-core.js";
 import {
   extractToolCallContent,
@@ -305,7 +306,19 @@ export class AcpTranslatorAgentEvents {
     let resolved = false;
     let decision: GatewayExecApprovalDecision | undefined;
     try {
-      const details = await this.getGatewayApprovalDetails(relay.approvalId);
+      let details: GatewayExecApprovalDetails | undefined;
+      try {
+        details = await this.gateway.request<GatewayExecApprovalDetails>("exec.approval.get", {
+          id: relay.approvalId,
+        });
+      } catch (err) {
+        if (isApprovalStaleError(err)) {
+          // The request settled after delivery. Do not ask the editor or send another decision.
+          resolved = true;
+          return;
+        }
+        this.log(`approval relay hydrate failed for ${relay.approvalId}: ${String(err)}`);
+      }
       if (!this.isApprovalRelayActive(relay)) {
         resolved = await this.resolveGatewayApproval(relay.approvalId, "deny");
         return;
@@ -377,19 +390,6 @@ export class AcpTranslatorAgentEvents {
       }
     } catch (err) {
       this.log(`approval recovery failed: ${String(err)}`);
-    }
-  }
-
-  private async getGatewayApprovalDetails(
-    approvalId: string,
-  ): Promise<GatewayExecApprovalDetails | null> {
-    try {
-      return await this.gateway.request<GatewayExecApprovalDetails>("exec.approval.get", {
-        id: approvalId,
-      });
-    } catch (err) {
-      this.log(`approval relay hydrate failed for ${approvalId}: ${String(err)}`);
-      return null;
     }
   }
 
