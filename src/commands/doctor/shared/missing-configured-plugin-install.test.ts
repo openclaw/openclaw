@@ -16,7 +16,7 @@ import {
 import { normalizeComparablePath } from "../../../infra/install-package-dir.test-support.js";
 import { resolvePluginArtifactDeclaredSurface } from "../../../plugins/capability-artifact.js";
 import type { PluginCapabilityConsentHandler } from "../../../plugins/capability-consent.js";
-import { computeDeclaredSurfaceHash } from "../../../plugins/capability-summary.js";
+import { computeDeclaredSurfaceHash } from "../../../plugins/declared-surface-hash.js";
 import {
   attachPluginInstallTransaction,
   requestDeferredPluginInstall,
@@ -801,7 +801,7 @@ describe("repairMissingConfiguredPluginInstalls", () => {
     });
 
     const clawHubCall = expectRecordFields(mockCallArg(installClawHub), {
-      spec: expectedClawHubInstallSpec("clawhub:@openclaw/plugin-matrix@stable"),
+      spec: await expectedClawHubInstallSpec("clawhub:@openclaw/plugin-matrix@stable"),
       expectedPluginId: "matrix",
       config: cfg,
     });

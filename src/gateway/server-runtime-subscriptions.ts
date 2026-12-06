@@ -30,6 +30,7 @@ import {
 import { captureAgentRunTerminalPersistence } from "../infra/agent-run-terminal-writes.js";
 import { onTrustedToolExecutionEvent } from "../infra/diagnostic-events.js";
 import { heartbeatNotifications } from "../infra/heartbeat-events.js";
+import { runWithMainThreadTask } from "../infra/main-thread-stall.js";
 import {
   onGatewaySuspendAdmissionChange,
   retainGatewayRootWorkAdmissionContinuation,
@@ -39,6 +40,7 @@ import {
   getRpcSourceForGateway,
   getRpcSourceIdentity,
   getRpcSourceLifecycleGeneration,
+  setRpcSourceTerminalProjection,
   type RpcSourceRef,
 } from "../sessions/session-controller.rpc-sources.js";
 import {
@@ -90,6 +92,20 @@ import { captureRuntimeSessionTarget } from "./session-runtime-scope.js";
 export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionParams) {
   const getScopedRpcSource = (runId: string) =>
     getRpcSourceForGateway(runId, params.resolveGatewayContext);
+  const sessionEventPublication = {
+    sessionEventSubscribers: params.sessionEventSubscribers,
+    sessionMessageSubscribers: params.sessionMessageSubscribers,
+    getSessionRowProjection: params.getSessionRowProjection,
+    resolveGatewayContext: params.resolveGatewayContext,
+    broadcast: (...args: Parameters<typeof params.broadcast>) =>
+      runWithMainThreadTask("gateway:session-event", () => params.broadcast(...args), "publish"),
+    broadcastToConnIds: (...args: Parameters<typeof params.broadcastToConnIds>) =>
+      runWithMainThreadTask(
+        "gateway:session-event",
+        () => params.broadcastToConnIds(...args),
+        "publish",
+      ),
+  };
   // Collection changes gate new work; the writer retains accepted work and maintenance.
   const auditRecorder = createAuditEventRecorder({
     getConfig: getRuntimeConfig,
@@ -131,7 +147,9 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
       // Accepted notifications outlive their producer's scope. agentUnsub joins
       // them before clients and the row projection close.
       const publication = runWithRetainedGatewayRootWork(() =>
-        runOutsideAsyncWorkScope(() => broadcastSessionActivitySummary(target, params)),
+        runOutsideAsyncWorkScope(() =>
+          broadcastSessionActivitySummary(target, sessionEventPublication),
+        ),
       ).catch((error: unknown) =>
         params.log.warn("Activity summary publication failed", { error }),
       );
@@ -316,14 +334,16 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
   const transcriptPublications = new Map<Promise<false | void>, Promise<boolean>>();
   const getTranscriptUpdateHandler = createLazyRuntimeSurface(
     getSessionEvents,
-    ({ createTranscriptUpdateBroadcastHandler }) => createTranscriptUpdateBroadcastHandler(params),
+    ({ createTranscriptUpdateBroadcastHandler }) =>
+      createTranscriptUpdateBroadcastHandler(sessionEventPublication),
   );
   const getLifecycleEvents = createLazyRuntimeModule(
     () => import("./server-session-lifecycle-events.js"),
   );
   const getLifecycleEventHandler = createLazyRuntimeSurface(
     getLifecycleEvents,
-    ({ createLifecycleEventBroadcastHandler }) => createLifecycleEventBroadcastHandler(params),
+    ({ createLifecycleEventBroadcastHandler }) =>
+      createLifecycleEventBroadcastHandler(sessionEventPublication),
   );
 
   const isNonLifecycleDeliveryCurrent = () => true;
@@ -390,7 +410,7 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
             !lifecycleGeneration ||
             lifecycleGeneration === eventLifecycleGeneration)
         ) {
-          entry.adapter.projectSessionTerminalPending = terminal;
+          setRpcSourceTerminalProjection(entry, terminal);
           entry.adapter.projectSessionTerminalObservedAt = observedAt;
           if (
             definitiveTerminal &&

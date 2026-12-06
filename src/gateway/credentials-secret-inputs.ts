@@ -9,6 +9,7 @@ import {
   withDatabaseEngineSelection,
 } from "../infra/database-engine/context.js";
 import { resolveDatabaseFamilyEngines } from "../infra/database-engine/registry.js";
+import { findStartupMaintenanceRequiredError } from "../infra/startup-maintenance-required.js";
 import { isSecretResolutionError } from "../secrets/resolve-errors.js";
 import { materializeSecretInput } from "../secrets/resolve-secret-input-string.js";
 import {
@@ -55,6 +56,11 @@ async function resolveConfiguredGatewaySecretInput(params: {
       onResolveRefError: (error) => {
         if (isSecretResolutionError(error) && error.code === "SECRET_REF_REDACTED_VALUE") {
           throw error;
+        }
+        // Credentials cannot fix a state database that needs maintenance or a newer build.
+        const maintenanceError = findStartupMaintenanceRequiredError(error);
+        if (maintenanceError) {
+          throw maintenanceError;
         }
         throw new GatewaySecretRefUnavailableError(params.path);
       },

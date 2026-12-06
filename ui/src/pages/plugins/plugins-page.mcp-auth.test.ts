@@ -104,7 +104,7 @@ it("starts the server's existing OAuth flow and waits for authoritative status a
   expect(accountButton(page)?.textContent?.trim()).toBe("Sign in");
   heroSignIn(page)!.click();
   await waitForCall("mcp.authLogin");
-  expect(calls("mcp.authLogin")[0]?.[1]).toEqual({
+  expect(calls("mcp.authLogin")[0]?.[1]).toStrictEqual({
     serverName: "workboard-mcp",
     sessionId: expect.any(String),
   });

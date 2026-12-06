@@ -664,7 +664,11 @@ export class SidebarSessionProjection {
         );
       }
       const visible = collapsed ? [] : section.rows;
-      needsListButton &&= collapsed || (!canReadRoster && visible.length === totalRowCount);
+      const flatOther = !input.sections && grouping === "none" && section.id === "ungrouped";
+      // Closing the flat list must not bring its older-page button into view.
+      needsListButton &&= collapsed
+        ? !flatOther || input.sortMode === "people"
+        : !canReadRoster && visible.length === totalRowCount;
       visibleRows.push(...visible);
       this.#stickySections.set(section.id, new Set(visible.map((row) => row.key)));
       return Object.assign(section, {
@@ -676,7 +680,7 @@ export class SidebarSessionProjection {
         canReadRoster,
         reading: scan?.pending ? scan.readers.has(section.id) : undefined,
         revealOnOpen,
-        continuesOnScroll: !input.sections && grouping === "none" && section.id === "ungrouped",
+        continuesOnScroll: flatOther,
       });
     });
     return {

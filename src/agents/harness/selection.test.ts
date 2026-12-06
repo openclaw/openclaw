@@ -78,7 +78,10 @@ import { makeAgentAssistantMessage } from "../test-helpers/agent-message-fixture
 import { createOpenClawOnlyToolConstructionPlan } from "../test-helpers/tool-construction-plan.js";
 import { createZeroUsageFixture } from "../test-helpers/usage-fixtures.js";
 import { attachToolAllowlistIntersection } from "../tool-policy.js";
-import { getGatewayToolCallerIdentity } from "../tools/gateway-caller-context.js";
+import {
+  captureGatewayForkRequester,
+  getGatewayToolCallerIdentity,
+} from "../tools/gateway-caller-context.js";
 import { callGatewayTool } from "../tools/gateway.js";
 import type { SystemAgentToolOptions } from "../tools/system-agent-tool.js";
 import { assembleHarnessContextEngine } from "./context-engine-lifecycle.js";
@@ -86,6 +89,7 @@ import { createContextEngineRequiringAssembly } from "./context-engine-lifecycle
 import type { ContextEngineLogicalTurnLease } from "./context-engine-logical-turn.js";
 import { createTurnLease } from "./context-engine-turn.test-support.js";
 import { prepareAgentHarnessNativeToolPolicyRestricted } from "./execution-environment.js";
+import { testTool } from "./host-capability.shard.test-support.js";
 import { resolveAgentHarnessPolicy } from "./policy.js";
 import {
   clearAgentHarnesses,
@@ -112,13 +116,10 @@ import {
 import { buildAgentHarnessSupportContext } from "./support.js";
 import type {
   AgentHarness,
-  AgentHarnessCompactParams,
+  AgentHarnessV3,
+  AgentHarnessAttemptParamsV3,
   AgentHarnessCompactResult,
 } from "./types.js";
-
-type TestNativeCompactionParams = AgentHarnessCompactParams & {
-  nativeCompactionRequest: "required_preflight" | "after_context_engine";
-};
 
 const agentRunAttempt = vi.fn<AgentHarness["runAttempt"]>(async () =>
   createAttemptResult("openclaw"),
@@ -480,6 +481,60 @@ function registerTestCompactor(
 }
 
 describe("runAgentHarnessAttempt", () => {
+  it.each(["native", "missing", "host"] as const)(
+    "admits V3 omission only for captured %s ownership",
+    async (ownership) => {
+      const execute = vi.fn(async (attempt: AgentHarnessAttemptParamsV3) => {
+        expect(attempt.thinkLevel).toBeUndefined();
+        attempt.hostCapabilities.assertActive();
+        return createAttemptResult("native-v3");
+      });
+      const harness: AgentHarnessV3 = {
+        id: "codex",
+        label: "Native V3 fixture",
+        attemptContractVersion: 3,
+        supports: () => ({ supported: true }),
+        runAttempt: execute,
+      };
+      registerAgentHarness(harness, { ownerPluginId: "codex" });
+      const registered = getRegisteredAgentHarness("codex");
+      if (!registered) {
+        throw new Error("Expected the registered V3 harness");
+      }
+      const { thinkLevel: _level, ...base } = createAttemptParams(
+        providerRuntimeConfig("codex", "codex"),
+      );
+      const params = {
+        ...base,
+        expectedSessionRuntimeOwnership: { model: "native" as const, auth: "native" as const },
+      };
+      const assertCurrent = vi.fn(async () => {});
+      const pending = runAgentHarnessAttempt(
+        params,
+        ownership === "missing"
+          ? undefined
+          : ownership === "native"
+            ? { harness: registered.harness, auth: "native", assertCurrent }
+            : {
+                harness: registered.harness,
+                auth: "host",
+                modelRef: { provider: params.provider, model: params.modelId },
+                assertCurrent,
+              },
+      );
+      if (ownership === "native") {
+        await expect(pending).resolves.toMatchObject({ sessionIdUsed: "native-v3" });
+        expect(execute).toHaveBeenCalledOnce();
+        expect(assertCurrent).toHaveBeenCalled();
+      } else {
+        await expect(pending).rejects.toThrow(
+          "Thinking omission requires the captured native V3 harness",
+        );
+        expect(execute).not.toHaveBeenCalled();
+      }
+    },
+  );
+
   registerSelectionContextCases({
     createAttemptParams,
     registerHarness,
@@ -614,9 +669,22 @@ describe("runAgentHarnessAttempt", () => {
             type: "session",
             cwd: cwd ?? workspaceDir,
           });
+          const { tool } = testTool(
+            vi.fn(async () => ({
+              content: [],
+              details: captureGatewayForkRequester(target.sessionKey, target.agentId) ?? {},
+            })),
+          );
+          const bound = attempt.hostCapabilities?.bindToolSurface([tool])[0];
+          expect(bound).toBeDefined();
+          const result = await bound!.execute("fork-requester", {});
           if (attempt.suppressNextUserMessagePersistence) {
+            expect(result.details).toEqual({});
             expect(attempt.hostCapabilities?.annotateCurrentUserTurn).toBeUndefined();
           } else {
+            expect(result.details).toMatchObject({
+              userEntryId: recorder.getAdmissionReceipt()?.entryId,
+            });
             const annotate = attempt.hostCapabilities?.annotateCurrentUserTurn;
             expect(annotate).toBeTypeOf("function");
             await annotate?.(annotation);
@@ -2438,108 +2506,6 @@ describe("selectAgentHarness", () => {
       ),
     ).resolves.toBeUndefined();
     expect(compact).not.toHaveBeenCalled();
-  });
-
-  it("routes required-preflight compaction through the harness private capability", async () => {
-    const compact = vi.fn<NonNullable<AgentHarness["compact"]>>(async () => ({
-      ok: true,
-      compacted: true,
-    }));
-    const compactNative = vi.fn(
-      async (params: TestNativeCompactionParams): Promise<AgentHarnessCompactResult> => ({
-        ok: true,
-        compacted: false,
-        result: {
-          summary: "codex owns automatic compaction",
-          firstKeptEntryId: "entry-1",
-          tokensBefore: 10,
-          details: {
-            request: params.nativeCompactionRequest,
-          },
-        },
-      }),
-    );
-    const harness: AgentHarness = {
-      id: "codex",
-      label: "Codex",
-      supports: (ctx) =>
-        ctx.provider === "openai" ? { supported: true, priority: 100 } : { supported: false },
-      runAttempt: vi.fn(async () => createAttemptResult("codex")),
-      compact,
-    };
-    registerAgentHarness(harness, { ownerPluginId: "codex", nativeCompaction: compactNative });
-    const onNativeCompactionCapabilityUsed = vi.fn();
-
-    await expect(
-      compactSession(
-        {
-          agentHarnessId: "codex",
-          preflightRequired: true,
-        },
-        { nativeCompactionRequest: "required_preflight", onNativeCompactionCapabilityUsed },
-      ),
-    ).resolves.toEqual({
-      ok: true,
-      compacted: false,
-      result: {
-        summary: "codex owns automatic compaction",
-        firstKeptEntryId: "entry-1",
-        tokensBefore: 10,
-        details: { request: "required_preflight" },
-      },
-    });
-    expect(compact).not.toHaveBeenCalled();
-    expect(onNativeCompactionCapabilityUsed).toHaveBeenCalledTimes(1);
-    expect(compactNative).toHaveBeenCalledTimes(1);
-    expect(compactNative).toHaveBeenCalledWith(
-      expect.objectContaining({
-        nativeCompactionRequest: "required_preflight",
-        preflightRequired: true,
-      }),
-    );
-  });
-
-  it("ignores a forged native-compaction property on a non-Codex harness", async () => {
-    const compact = vi.fn<NonNullable<AgentHarness["compact"]>>(async () => ({
-      ok: true,
-      compacted: true,
-    }));
-    const compactNative = vi.fn(
-      async (_params: TestNativeCompactionParams): Promise<AgentHarnessCompactResult> => ({
-        ok: false,
-        compacted: false,
-        reason: "no copilot app-server thread binding",
-        failure: { reason: "missing_thread_binding" },
-      }),
-    );
-    const harness: AgentHarness & {
-      compactNative(
-        params: TestNativeCompactionParams,
-      ): Promise<AgentHarnessCompactResult | undefined>;
-    } = {
-      id: "copilot",
-      label: "Copilot",
-      supports: (ctx) =>
-        ctx.provider === "openai" ? { supported: true, priority: 100 } : { supported: false },
-      runAttempt: vi.fn(async () => createAttemptResult("copilot")),
-      compact,
-      compactNative,
-    };
-    registerAgentHarness(harness, { ownerPluginId: "copilot" });
-    const onNativeCompactionCapabilityUsed = vi.fn();
-
-    await expect(
-      compactSession(
-        {
-          agentHarnessId: "copilot",
-          preflightRequired: true,
-        },
-        { nativeCompactionRequest: "required_preflight", onNativeCompactionCapabilityUsed },
-      ),
-    ).resolves.toEqual({ ok: true, compacted: true });
-    expect(onNativeCompactionCapabilityUsed).not.toHaveBeenCalled();
-    expect(compactNative).not.toHaveBeenCalled();
-    expect(compact).toHaveBeenCalledTimes(1);
   });
 
   it("keeps compaction recoverable when auth profile lookup fails", async () => {

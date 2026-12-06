@@ -2,13 +2,8 @@
  * Combines provider plugin replay hooks with core transport fallbacks so chat
  * history sanitization, tool IDs, thinking blocks, and turn validation align.
  */
-import { isDirectAnthropicModel } from "@openclaw/ai/internal/anthropic";
 import { requiresReasoningContentReplay } from "@openclaw/ai/internal/openai-completions-compat";
-import {
-  isOpenAIResponsesApi,
-  supportsNativeOpenAIResponsesEndpoint,
-} from "@openclaw/ai/internal/openai-responses-payload-policy";
-import { supportsClaudeInHistorySystemMessages } from "@openclaw/llm-core";
+import { isOpenAIResponsesApi } from "@openclaw/ai/internal/openai-responses-payload-policy";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -29,10 +24,6 @@ const DEFAULT_TRANSCRIPT_POLICY: TranscriptPolicy = {
   preserveNativeAnthropicToolUseIds: false,
   repairToolUseResultPairing: true,
   preserveSignatures: false,
-  // Earlier runtime-context carriers stay in history on every route, so each request extends
-  // the previous one byte for byte. An owning provider plugin may opt out explicitly.
-  appendOnlyRuntimeContext: true,
-  inHistorySystemUpdates: false,
   sanitizeThoughtSignatures: undefined,
   dropThinkingBlocks: false,
   dropReasoningFromHistory: false,
@@ -54,24 +45,21 @@ function modelDisablesReasoningEffort(model?: ProviderRuntimeModel): boolean {
  * This exists to preserve generic custom-provider behavior. Bundled providers
  * should express replay ownership through `buildReplayPolicy` instead.
  */
-function buildUnownedProviderTransportReplayFallback(params: {
-  modelApi?: string | null;
-  modelId?: string | null;
-  model?: ProviderRuntimeModel;
-  inHistorySystemUpdates: boolean;
-}): ProviderReplayPolicy | undefined {
+function buildUnownedProviderTransportReplayFallback(
+  params: {
+    modelApi?: string | null;
+    modelId?: string | null;
+    model?: ProviderRuntimeModel;
+  },
+  isStrictOpenAiCompatible: boolean,
+): ProviderReplayPolicy | undefined {
   const isGoogle = isGoogleModelApi(params.modelApi);
   if (isAnthropicApi(params.modelApi)) {
     return {
-      ...buildAnthropicReplayPolicyForModel(
-        params.modelId ?? undefined,
-        params.model,
-        params.inHistorySystemUpdates,
-      ),
+      ...buildAnthropicReplayPolicyForModel(params.modelId ?? undefined, params.model),
       ...(modelDisablesReasoningEffort(params.model) ? { dropThinkingBlocks: true } : {}),
     };
   }
-  const isStrictOpenAiCompatible = params.modelApi === "openai-completions";
   const isOpenAiResponses = isOpenAIResponsesApi(params.modelApi);
   const requiresOpenAiCompatibleToolIdSanitization = isStrictOpenAiCompatible || isOpenAiResponses;
 
@@ -112,7 +100,6 @@ export function resolveTranscriptPolicy(params: {
   env?: NodeJS.ProcessEnv;
   model?: ProviderRuntimeModel;
   runtimeHandle?: ProviderRuntimePluginHandle;
-  directApiKey?: boolean;
 }): TranscriptPolicy {
   const provider = normalizeProviderId(params.provider ?? "");
   const runtimePlugin =
@@ -134,45 +121,23 @@ export function resolveTranscriptPolicy(params: {
     modelId: params.modelId ?? "",
     modelApi: params.modelApi,
     model: params.model,
-    inHistorySystemUpdates:
-      supportsNativeOpenAIResponsesEndpoint({
-        provider,
-        api: params.modelApi ?? "",
-        baseUrl: params.model?.baseUrl,
-      }) ||
-      (params.directApiKey === true &&
-        params.modelApi === "anthropic-messages" &&
-        isDirectAnthropicModel({ provider, baseUrl: params.model?.baseUrl }, params.env) &&
-        supportsClaudeInHistorySystemMessages({
-          id: params.modelId ?? undefined,
-          params: params.model?.params,
-        })),
   };
 
-  // Provider hooks replace the fallback and can override the shared retention default.
+  // Provider hooks replace the transport fallback, not the core history invariant.
   const buildReplayPolicy = runtimePlugin?.buildReplayPolicy;
+  const isChatCompletions = params.modelApi === "openai-completions";
   const replayPolicy = buildReplayPolicy
     ? (buildReplayPolicy(context) ?? undefined)
-    : buildUnownedProviderTransportReplayFallback(context);
+    : buildUnownedProviderTransportReplayFallback(context, isChatCompletions);
   const policy = { ...DEFAULT_TRANSCRIPT_POLICY };
   for (const [key, value] of Object.entries(replayPolicy ?? {})) {
-    if (value != null) {
+    if (value != null && key !== "appendOnlyRuntimeContext" && key !== "inHistorySystemUpdates") {
       Object.assign(policy, {
         [key === "applyAssistantFirstOrderingFix" ? "applyGoogleTurnOrdering" : key]: value,
       });
     }
   }
-  if (policy.inHistorySystemUpdates) {
-    policy.inHistorySystemUpdates = context.inHistorySystemUpdates;
-    policy.appendOnlyRuntimeContext ||= context.inHistorySystemUpdates;
-  }
+  // Chat Completions opts into references. Other transports may later select a checkpoint or delta.
+  policy.supportsTurnInstructionReferences = isChatCompletions;
   return policy;
-}
-
-/** The Anthropic transport sends turn-scoped system updates with `clear_at: "next_user_message"`. */
-export function clearsTurnScopedSystemUpdates(
-  policy: Pick<TranscriptPolicy, "inHistorySystemUpdates">,
-  modelApi: string | undefined,
-): boolean {
-  return policy.inHistorySystemUpdates === true && modelApi === "anthropic-messages";
 }

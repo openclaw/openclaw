@@ -73,6 +73,18 @@ or choose an explicit primary before connecting Apple.
 Explicit utility-model configuration can also be set per agent
 with `agents.entries.<id>.utilityModel`.
 
+To connect Apple Foundation Models after onboarding, run this in an interactive
+terminal on the Gateway's Mac:
+
+```bash
+openclaw models auth login --provider apple-fm
+```
+
+This prepares the same native helper and saves Apple as the utility model if no
+utility model is configured. An existing utility selection is kept, and your
+primary model is unchanged. `--set-default` is ignored with a notice for this
+utility-only provider; it does not make Apple the regular chat model.
+
 Later discovery reuses the prepared helper and checks the current model again.
 To select Apple explicitly from a script:
 

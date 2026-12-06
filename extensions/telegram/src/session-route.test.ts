@@ -431,6 +431,19 @@ describe("telegramPlugin reply threading", () => {
         telegramPlugin.threading?.resolveAutoThreadId?.({ cfg, to, toolContext }),
       ),
     ).toEqual(["77", undefined]);
+    // Implicit reply targets must be native positive-integer ids; internal ids
+    // (e.g. cron turn UUIDs) project an explicit undefined that suppresses the
+    // shared generic message-id fallback without consuming the first-reply slot.
+    expect(Object.hasOwn(toolContext ?? {}, "currentMessageId")).toBe(true);
+    expect(toolContext?.currentMessageId).toBeUndefined();
+    for (const currentMessageId of ["3f2b8c1e-9d4a-4f6b-8e2d-cronturn", "0", "-1", "", "456"]) {
+      const projected = telegramPlugin.threading?.buildToolContext?.({
+        cfg,
+        accountId: "default",
+        context: { To: "telegram:-1001:topic:77", CurrentMessageId: currentMessageId },
+      });
+      expect(projected?.currentMessageId).toBe(currentMessageId === "456" ? "456" : undefined);
+    }
   });
 
   it.each([

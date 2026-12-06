@@ -70,6 +70,7 @@ import {
   fileDiffersFromTemplate,
   isGeneratedTemplateContent,
   loadWorkspaceTemplate,
+  readWorkspaceBootstrapEvidence,
 } from "./workspace-template-load.js";
 export {
   DEFAULT_AGENTS_FILENAME,
@@ -221,7 +222,7 @@ async function workspaceRequiredBootstrapLooksCustomized(
   const generatedHashes = opts?.generatedHashes;
   if (generatedHashes && generatedHashes.size > 0) {
     try {
-      const content = await fs.readFile(path.join(dir, DEFAULT_AGENTS_FILENAME), "utf-8");
+      const content = await readWorkspaceBootstrapEvidence(path.join(dir, DEFAULT_AGENTS_FILENAME));
       return (
         sha256Hex(content) !== generatedHashes.get(DEFAULT_AGENTS_FILENAME) &&
         !(await isGeneratedTemplateContent(DEFAULT_AGENTS_FILENAME, content))
@@ -248,7 +249,7 @@ async function workspaceAttestedGeneratedFilesIntact(
       continue;
     }
     try {
-      const content = await fs.readFile(path.join(dir, fileName), "utf-8");
+      const content = await readWorkspaceBootstrapEvidence(path.join(dir, fileName));
       if (sha256Hex(content) !== generatedHash) {
         return false;
       }
@@ -335,7 +336,7 @@ async function collectGeneratedBootstrapHashes(
   }
   for (const fileName of GENERATED_WORKSPACE_BOOTSTRAP_FILENAMES) {
     try {
-      const content = await fs.readFile(path.join(dir, fileName), "utf-8");
+      const content = await readWorkspaceBootstrapEvidence(path.join(dir, fileName));
       const contentHash = sha256Hex(content);
       if (
         contentHash === previousHashes?.get(fileName) ||

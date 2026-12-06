@@ -3,7 +3,6 @@ import { prepareAgentRunTerminalReply } from "../agents/agent-run-terminal-reply
 import { listAgentIds, tryResolveAmbientOwnerAgentId } from "../agents/agent-scope-config.js";
 import * as embeddedRuns from "../agents/embedded-agent-runner/runs.js";
 import { loadPreparedInboundPluginRegistry } from "../agents/prepared-model-runtime.inbound-registry.js";
-import { captureSessionEventTargetForHost } from "../auto-reply/reply/session-event-handoff.js";
 import type { CliDeps } from "../cli/deps.types.js";
 import { DEFAULT_CRON_ENABLED } from "../config/cron-limits.js";
 import { getRuntimeConfig } from "../config/io.js";
@@ -51,6 +50,7 @@ import {
   type CronExitWatcherHandlers,
   type CronExitWatchers,
 } from "./cron-exit-watchers.js";
+import { captureCronJobTurnTarget } from "./cron-job-turn-target.js";
 import { createCronStreamWatchers, resolveStreamStopReason } from "./cron-stream-watchers.js";
 import {
   createScheduledGatewayRunner,
@@ -75,7 +75,6 @@ import {
   runGatewayCronSessionEvent,
 } from "./server-cron-event-dispatch.js";
 import { createGatewayCronHeartbeatSummary } from "./server-cron-heartbeat-summary.js";
-import { createCronInferenceMigrationDiagnostic } from "./server-cron-inference.js";
 import {
   dispatchGatewayCronFinishedNotifications,
   sendGatewayCronWebhook,
@@ -240,7 +239,7 @@ export function buildGatewayCronService(params: {
       if (streamWatchersStopped || revision !== streamWatcherMutationRevision) {
         return;
       }
-      await watchers.reconcile(jobs, cronEnabled && cronTriggersEnabled, cronTriggersEnabled);
+      await watchers.reconcile(jobs, cronEnabled, cronTriggersEnabled);
     } catch (err) {
       cronLogger.warn({ err: String(err) }, "cron-stream: reconcile failed");
     } finally {
@@ -265,23 +264,12 @@ export function buildGatewayCronService(params: {
         await watchers.stop(jobId, "removed");
         return;
       }
-      if (
-        job.schedule.kind === "stream" &&
-        job.enabled &&
-        !job.state.streamRestartExhausted &&
-        cronEnabled &&
-        cronTriggersEnabled
-      ) {
+      const reason = resolveStreamStopReason(job, cronEnabled, cronTriggersEnabled);
+      if (reason) {
+        await watchers.stop(jobId, reason, job);
+      } else {
         await watchers.start(job);
-        return;
       }
-      const reason = resolveStreamStopReason({
-        triggersEnabled: cronTriggersEnabled,
-        cronEnabled,
-        restartExhausted: job.state.streamRestartExhausted === true,
-        isStream: job.schedule.kind === "stream",
-      });
-      await watchers.stop(jobId, reason, job);
     } finally {
       streamWatcherReconciliations -= 1;
     }
@@ -344,7 +332,6 @@ export function buildGatewayCronService(params: {
     storePath,
     cronEnabled,
     cronConfig: params.cfg.cron,
-    describeJobLoadWarning: createCronInferenceMigrationDiagnostic(getRuntimeConfig),
     hostExecutionDisabled,
     listConfiguredChannels: () => listConfiguredMessageChannels(getRuntimeConfig()),
     admitScheduledOccurrence: ({ job }) => admitGatewayCronOccurrence(job, resolveCronAgent),
@@ -357,8 +344,9 @@ export function buildGatewayCronService(params: {
         agentId: job.agentId,
         sessionKey: resolveCronSessionTargetSessionKey(job.sessionTarget) ?? job.sessionKey,
       });
-      return agentId && sessionKey
-        ? await captureSessionEventTargetForHost(agentId, sessionKey, { env })
+      const context = scheduledGatewayContextResolver?.();
+      return agentId && sessionKey && context
+        ? await captureCronJobTurnTarget({ job, agentId, sessionKey, context })
         : undefined;
     },
     resolveSessionStoreAgentIds: async () => {
@@ -452,6 +440,7 @@ export function buildGatewayCronService(params: {
       const base = {
         status: "ok" as const,
         notify,
+        result: execution.result,
         wake: execution.wake,
         stateChanged: execution.stateChanged,
         ...(execution.stateChanged ? { state: execution.state } : {}),
@@ -461,6 +450,7 @@ export function buildGatewayCronService(params: {
         deliveryAttemptFence,
         job,
         text: job.sessionTarget === "main" ? undefined : notify,
+        runSessionKey: execution.sessionKey,
         suppressionReason:
           preparedNotify.terminalReply.disposition === "silent" ? "silent" : undefined,
         runStartedAtMs: job.state.runningAtMs,

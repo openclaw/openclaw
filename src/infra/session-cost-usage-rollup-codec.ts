@@ -4,9 +4,16 @@ import type { SessionUsageRollupData } from "./session-cost-usage-rollup.js";
 import type { UsageCostTranscriptFile } from "./session-cost-usage.types.js";
 import { resolveZstdCodec } from "./zstd-codec.js";
 
-// Cache data is rebuildable. Semantic changes get a new version; old rows are
-// ignored and rebuilt instead of normalized through a runtime compatibility path.
-export const USAGE_COST_ROLLUP_VERSION = 14;
+// Cache data is rebuildable. A version bump hides every stored row until a rescan rebuilds
+// it, which takes days on a large store, so bump only when cost or token semantics change.
+// Rows of another version are rebuilt, never read through a compatibility path.
+// 14 is read as current: some development builds wrote it with identical cost semantics;
+// the next bump goes to 15.
+export const USAGE_COST_ROLLUP_VERSION = 13;
+const USAGE_COST_ROLLUP_READ_VERSIONS: ReadonlySet<unknown> = new Set([
+  USAGE_COST_ROLLUP_VERSION,
+  14,
+]);
 const USAGE_COST_ROLLUP_FORMAT_VERSION = 1;
 export const USAGE_COST_ROLLUP_SCOPE = "session-cost-usage-rollup-v3";
 /**
@@ -73,8 +80,19 @@ export type UsageCostRollupFacts = Pick<
   "pricingFingerprint" | "checkpoint" | "scannedAt" | "includesTimedUsage"
 >;
 
+/**
+ * Starts of the facts text written under a current rollup version and format. SQL readers
+ * compare them before trusting the fact columns: facts of an older version describe usage
+ * counted by older rules, which readers rebuild instead of reporting. All have one length.
+ */
+export const USAGE_COST_ROLLUP_FACTS_PREFIXES = [
+  `{"version":${USAGE_COST_ROLLUP_VERSION},"format":${USAGE_COST_ROLLUP_FORMAT_VERSION},`,
+  `{"version":14,"format":${USAGE_COST_ROLLUP_FORMAT_VERSION},`,
+] as const;
+
 /** Facts of one rollup update; `updatedAt` binds them to the rollup row they describe. */
 export function encodeUsageCostRollupFacts(entry: UsageCostRollupEntry, updatedAt: number): string {
+  // Version and format lead the text (`USAGE_COST_ROLLUP_FACTS_PREFIXES`).
   return JSON.stringify({
     version: USAGE_COST_ROLLUP_VERSION,
     format: USAGE_COST_ROLLUP_FORMAT_VERSION,
@@ -106,7 +124,7 @@ export function decodeUsageCostRollupFacts(
 /**
  * Column values of the facts written with rollup update `updatedAt`, for SQL validity and
  * freshness checks; `undefined` when the facts do not describe that update. Only SQLite
- * checkpoints carry a mutation time and generation; JSONL sources leave them `null`.
+ * checkpoints carry a mutation time, generation and applied `seq`; JSONL sources leave them `null`.
  */
 export function usageCostRollupFactColumns(
   text: string | null,
@@ -115,6 +133,7 @@ export function usageCostRollupFactColumns(
   | {
       checkpointMtimeMs: number | null;
       checkpointGeneration: string | null;
+      appliedSeq: number | null;
       timed: number;
       scannedAt: number;
     }
@@ -127,6 +146,7 @@ export function usageCostRollupFactColumns(
   return {
     checkpointMtimeMs: checkpoint.kind === "sqlite" ? checkpoint.mtimeMs : null,
     checkpointGeneration: checkpoint.kind === "sqlite" ? (checkpoint.generation ?? null) : null,
+    appliedSeq: checkpoint.kind === "sqlite" ? checkpoint.maxSeq : null,
     timed: facts.includesTimedUsage ? 1 : 0,
     scannedAt: facts.scannedAt,
   };
@@ -143,7 +163,7 @@ function parseUsageCostRollupFacts(
     const record: unknown = JSON.parse(text);
     if (
       !isRecord(record) ||
-      record.version !== USAGE_COST_ROLLUP_VERSION ||
+      !USAGE_COST_ROLLUP_READ_VERSIONS.has(record.version) ||
       record.format !== USAGE_COST_ROLLUP_FORMAT_VERSION ||
       record.updatedAt !== updatedAt ||
       typeof record.pricingFingerprint !== "string" ||
@@ -252,7 +272,7 @@ export function decodeUsageCostRollupEnvelope(
       return undefined;
     }
     if (
-      record.version !== USAGE_COST_ROLLUP_VERSION ||
+      !USAGE_COST_ROLLUP_READ_VERSIONS.has(record.version) ||
       record.format !== USAGE_COST_ROLLUP_FORMAT_VERSION ||
       typeof record.pricingFingerprint !== "string" ||
       (pricingFingerprint !== undefined &&

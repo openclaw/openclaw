@@ -7,7 +7,11 @@ import type { ResolvedAgentRoute } from "openclaw/plugin-sdk/routing";
 import { resolveDiscordConversationIdentity } from "../conversation-identity.js";
 import type { BaseComponentInteraction, CommandInteraction } from "../internal/discord.js";
 import { getDiscordRuntime } from "../runtime.js";
-import type { DiscordChannelConfigResolved, DiscordGuildEntryResolved } from "./allow-list.js";
+import {
+  normalizeDiscordDisplaySlug,
+  type DiscordChannelConfigResolved,
+  type DiscordGuildEntryResolved,
+} from "./allow-list.js";
 import { resolveDiscordChannelTopicSafe } from "./channel-access.js";
 import { buildDiscordInboundAccessContext } from "./inbound-context.js";
 import { discordIngressIdentity } from "./ingress-identity.js";
@@ -61,6 +65,12 @@ export async function buildDiscordNativeInteractionContext(params: {
   const isDirectMessage = channelContext.isDirectMessage;
   const isGroupDm = channelContext.isGroupDm;
   const isThreadChannel = channelContext.isThreadChannel;
+  // Thread titles cannot select channel policy; their admitted parent policy travels separately.
+  const displayChannelSlug =
+    isGuild && !isThreadChannel && channelContext.channelName
+      ? normalizeDiscordDisplaySlug(channelContext.channelName)
+      : "";
+  const groupChannel = displayChannelSlug ? `#${displayChannelSlug}` : undefined;
   const conversationLabel = isDirectMessage
     ? (context.user.globalName ?? context.user.username)
     : channelId;
@@ -179,6 +189,7 @@ export async function buildDiscordNativeInteractionContext(params: {
       CommandTargetSessionKey: targets.commandTargetSessionKey,
       CommandSource: "native",
       GroupSubject: isGuild ? guildName : undefined,
+      GroupChannel: groupChannel,
       ChannelStructuredContext: channelStructuredContext,
       OwnerAllowFrom: ownerAllowFrom,
     },

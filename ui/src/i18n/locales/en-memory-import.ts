@@ -11,6 +11,8 @@ const enMemoryImport = {
     alreadyImported: "Conflicts: {count}",
     ready: "Ready",
     existing: "Conflict",
+    destinationExists: "An item with this name already exists at the destination.",
+    destinationNotFile: "Something else with this name is already there and can't be replaced.",
     importComplete: "Import complete",
     importIncomplete: "Import incomplete",
     importedCount: "{count} files imported",
@@ -79,7 +81,7 @@ const enMemoryImport = {
       complete: "Added to short-term memory: {count}",
       rollbackConfirmTitle: "Rollback session backfill?",
       rollbackConfirmDescription:
-        "Remove diary entries and staged memories created by session backfill for this agent.",
+        "Remove diary entries that session or REM backfill added to DREAMS.md in this workspace. Also remove memories staged only by these backfills.",
       rollbackWarning:
         "Session backfill cursors are rewound, so the same candidates can be staged again.",
       rollbackComplete: "Session backfill rolled back",
