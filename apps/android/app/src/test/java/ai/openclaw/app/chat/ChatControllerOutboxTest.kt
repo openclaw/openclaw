@@ -245,6 +245,7 @@ class ChatControllerOutboxTest {
       return GatewaySession.RequestLease(
         endpointStableId = gatewayScope?.gatewayId.orEmpty(),
         isCurrentImpl = { online },
+        connectionEpoch = gatewayScope?.connectionGeneration ?: 0L,
       ) { method, paramsJson, _, withEnqueue ->
         if (!online) throw GatewayRequestNotEnqueued("offline")
         withEnqueue {}
@@ -1854,18 +1855,16 @@ class ChatControllerOutboxTest {
   @Test
   fun gatedCommandRowsParkAcrossReconnectAndSendOnlyOnExplicitRetry() =
     outboxTest {
-      var generation = 1L
-      val chat = controller(cacheScope = { ChatCacheScope(gatewayId = "gateway-test", connectionGeneration = generation) })
+      val chat = controller()
       chat.load("main")
       advanceUntilIdle()
 
-      // A slash command captured offline is connection-gated to the epoch that captured it.
+      // An offline command has no socket to authorize automatic dispatch.
       chat.sendMessageAwaitAcceptance(message = "/clear", thinkingLevel = "off", attachments = emptyList())
       val row = outbox.rows().values.single()
-      assertEquals(1L, row.gatedEpoch)
+      assertEquals(OUTBOX_GATED_EPOCH_NEVER, row.gatedEpoch)
 
-      // Reconnecting bumps the connection epoch, so the command parks instead of replaying.
-      generation = 2L
+      // Health recovery alone must not authorize delivery.
       gateway.online = true
       chat.handleGatewayEvent("health", null)
       advanceUntilIdle()

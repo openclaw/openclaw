@@ -3396,7 +3396,6 @@ class ChatController internal constructor(
     canAdmit: () -> Boolean = { true },
   ): Boolean {
     val sendCacheScope = currentCacheScope()
-    val sendGatewayId = sendCacheScope?.gatewayId
     val sendSelectionGeneration = chatSelectionGeneration.value
     val trimmed = message.trim()
     if (trimmed.isEmpty() && attachments.isEmpty()) return false
@@ -3415,6 +3414,7 @@ class ChatController internal constructor(
         ?: return false
     if (expectedOwner != null && expectedOwner != routingOwner) return false
     val capturedOwner = expectedOwner ?: routingOwner
+    val gatedEpoch = if (trimmed.startsWith("/")) captureRequestLease(sendCacheScope)?.connectionEpoch ?: OUTBOX_GATED_EPOCH_NEVER else null
     val tracksDefaultAgent = activeSessionTracksDefaultAgent(effectiveSessionKey)
     val sendDefaultAgentRevision = currentDefaultAgentRevision()
 
@@ -3446,6 +3446,7 @@ class ChatController internal constructor(
     val journaled =
       enqueueDurableSend(
         outboxScope = sendCacheScope,
+        gatedEpoch = gatedEpoch,
         sessionKey = normalizeRequestedSessionKey(sessionKey),
         text = text,
         thinkingLevel = thinking,
@@ -3503,12 +3504,6 @@ class ChatController internal constructor(
       return true
     }
     if (claimed == 0) return true
-    if (journaled.gatedEpoch != null && journaled.gatedEpoch != currentCacheScope()?.connectionGeneration) {
-      // A reconnect landed between admission and this claim; command-shaped input never
-      // auto-replays across connection epochs, so the claimed row parks for explicit retry.
-      persistJournaledSendState(journaled.copy(status = ChatOutboxStatus.Sending), ChatOutboxStatus.Failed, OUTBOX_CONNECTION_CHANGED_ERROR)
-      return true
-    }
 
     val runId = journaled.id
     val projection =
@@ -3528,7 +3523,7 @@ class ChatController internal constructor(
       .async {
         dispatchClaimedSend(
           item = journaled.copy(status = ChatOutboxStatus.Sending),
-          gatewayId = sendGatewayId,
+          gatewayScope = sendCacheScope,
           ownerAgentId = capturedOwner.agentId,
           attachments = attachments,
           direct = DirectSendContext(projection, sendCacheScope),
@@ -5817,6 +5812,7 @@ class ChatController internal constructor(
    */
   private suspend fun enqueueDurableSend(
     outboxScope: ChatCacheScope?,
+    gatedEpoch: Long?,
     sessionKey: String,
     text: String,
     thinkingLevel: String,
@@ -5845,9 +5841,6 @@ class ChatController internal constructor(
         if (canPublishUi()) updateLocalizedErrorText(nativeText("Could not stage an attachment for sending."))
         return null
       }
-    // Slash commands are connection-gated: they may auto-send only inside the connection epoch
-    // that captured them, so a reconnect never silently replays a command-shaped input.
-    val gatedEpoch = if (text.startsWith("/")) outboxScope.connectionGeneration else null
     val result =
       runCatchingCancellable {
         historyPublicationMutex.withLock {
@@ -5898,12 +5891,11 @@ class ChatController internal constructor(
 
   /** Re-queues a failed outbox item and flushes immediately when the gateway is healthy. */
   fun retryOutboxCommand(id: String) {
+    val outboxScope = currentCacheScope() ?: return
+    val row = _outboxItems.value.firstOrNull { it.id == id } ?: return
+    // Bind Retry to the socket at the tap, not a replacement that connects before the coroutine runs.
+    val gatedEpoch = row.gatedEpoch?.let { captureRequestLease(outboxScope)?.connectionEpoch ?: OUTBOX_GATED_EPOCH_NEVER }
     scope.launch {
-      val outboxScope = currentCacheScope() ?: return@launch
-      val row = _outboxItems.value.firstOrNull { it.id == id } ?: return@launch
-      // A gated command row is re-armed for the current connection epoch only; retrying it
-      // while disconnected parks it again at the next reconnect instead of silently replaying.
-      val gatedEpoch = row.gatedEpoch?.let { outboxScope.connectionGeneration }
       val retryOwnerAgentId =
         row.ownerAgentId ?: resolveAgentIdFromMainSessionKey(row.sessionKey)
       if (retryOwnerAgentId == null) return@launch
@@ -6209,7 +6201,7 @@ class ChatController internal constructor(
       val stale =
         row.status == ChatOutboxStatus.Queued &&
           row.gatedEpoch != null &&
-          row.gatedEpoch != flushScope.connectionGeneration
+          row.gatedEpoch != captureRequestLease(flushScope)?.connectionEpoch
       if (!stale) continue
       // A park that cannot be persisted must fail closed: reporting it as parked would make
       // the flush loop reload the same queued row and spin while health stays OK.
@@ -6437,7 +6429,7 @@ class ChatController internal constructor(
           OutboxSendOutcome.Continue
         }
       }
-    return dispatchClaimedSend(item, flushScope.gatewayId, ownerAgentId, attachments)
+    return dispatchClaimedSend(item, flushScope, ownerAgentId, attachments)
   }
 
   private suspend fun loadOutboxAttachmentsForSend(
@@ -6523,17 +6515,20 @@ class ChatController internal constructor(
       val error: String,
     ) : OutboxSendResult
 
-    data object OwnerChanged : OutboxSendResult
+    data class Parked(
+      val error: String,
+    ) : OutboxSendResult
   }
 
   /** One network and durable-settlement owner after either lane claims a command. */
   private suspend fun dispatchClaimedSend(
     item: ChatOutboxItem,
-    gatewayId: String?,
+    gatewayScope: ChatCacheScope?,
     ownerAgentId: String,
     attachments: List<OutgoingAttachment>,
     direct: DirectSendContext? = null,
   ): OutboxSendOutcome {
+    val gatewayId = gatewayScope?.gatewayId
     fun ownsDirectUi(): Boolean = direct?.projection?.owner?.matches(currentCacheScope(), _sessionKey.value) == true
 
     suspend fun persist(
@@ -6545,7 +6540,7 @@ class ChatController internal constructor(
       val sessionKey = if (direct == null) normalizeRequestedSessionKey(item.sessionKey) else item.sessionKey
       if (direct == null) {
         val canonicalAgentId = resolveAgentIdFromMainSessionKey(sessionKey)
-        if (canonicalAgentId != null && canonicalAgentId != ownerAgentId) return OutboxSendResult.OwnerChanged
+        if (canonicalAgentId != null && canonicalAgentId != ownerAgentId) return OutboxSendResult.Parked(OUTBOX_OWNER_CHANGED_ERROR)
         if (sessionKey != item.sessionKey) {
           // A pre-hello alias resolves once; a failed durable pin must prevent dispatch.
           runCatchingCancellable {
@@ -6559,13 +6554,22 @@ class ChatController internal constructor(
       val thinking =
         if (direct == null && sessionKey == _sessionKey.value && !shouldSendThinkingLevel()) "off" else item.thinkingLevel
       val params = buildChatSendParams(sessionKey, ownerAgentId, item.text, thinking, item.id, attachments)
-      return OutboxSendResult.Acknowledged(parseChatSendAck(json, requestGatewayBound(gatewayId, "chat.send", params)))
+      val response =
+        if (item.gatedEpoch == null) {
+          requestGatewayBound(gatewayId, "chat.send", params)
+        } else {
+          val lease = captureRequestLease(gatewayScope)
+          if (lease == null || lease.connectionEpoch != item.gatedEpoch) return OutboxSendResult.Parked(OUTBOX_CONNECTION_CHANGED_ERROR)
+          lease.request("chat.send", params, timeoutMs = null)
+        }
+      return OutboxSendResult.Acknowledged(parseChatSendAck(json, response))
     }
 
     suspend fun settle(result: OutboxSendResult): OutboxSendOutcome {
       when (result) {
-        OutboxSendResult.OwnerChanged -> {
-          if (persist(ChatOutboxStatus.Failed, OUTBOX_OWNER_CHANGED_ERROR) != null) return OutboxSendOutcome.Continue
+        is OutboxSendResult.Parked -> {
+          direct?.let { settleDirectSendRun(it, item.id) }
+          if (persist(ChatOutboxStatus.Failed, result.error) != null) return OutboxSendOutcome.Continue
           _healthOk.value = false
           return OutboxSendOutcome.Stop
         }
