@@ -50,12 +50,6 @@ import {
 /** A current permission decision rejected delivery, rather than an unavailable dependency. */
 class SessionCommunicationDeniedError extends Error {}
 
-/** A host-held return route minted only after the original request was accepted. */
-export type SessionSendReplyAdmission = (
-  source: CommunicationEndpoint,
-  target: CommunicationEndpoint,
-) => void;
-
 /** One prepared peer operation; identity bounds never choose its completion route. */
 export async function prepareSessionsSendCommunication(params: {
   config: OpenClawConfig;
@@ -82,10 +76,6 @@ export async function prepareSessionsSendCommunication(params: {
   allowApproval?: boolean;
   assertSourceCurrent?: () => void;
   assertAccessCurrent?: () => void;
-  /** An accepted request's result is not a fresh reverse-direction send. */
-  acceptedReply?: SessionSendReplyAdmission;
-  /** Keep host-authored failure notices in the model transcript, out of visible chat/queue. */
-  hideInput?: boolean;
   callGateway: AgentToolGatewayRequestCaller;
 }) {
   const message = params.message;
@@ -123,7 +113,6 @@ export async function prepareSessionsSendCommunication(params: {
     visibility: resolveEffectiveSessionToolsVisibility({ cfg: policyConfig, sandboxed }),
     a2aPolicy: createAgentToAgentPolicy(policyConfig, { sandboxed }),
   }));
-  let acceptedRunId: string | undefined;
   let closed = false;
   let dirty = false;
   // Only the compaction owner can clear a matching committed binding change.
@@ -147,14 +136,12 @@ export async function prepareSessionsSendCommunication(params: {
         "Child is controlled by another active session; wait for that work to finish before continuing it.",
       );
     }
-    params.acceptedReply?.(params.source, currentTarget);
     if (currentPolicyConfig() !== currentConfig) {
       throw new Error("Communication policy changed; send the message again for a new decision.");
     }
     // The tool preflight may have captured an older opt-in. Admission owns the
     // current destination policy, including fallbacks and the final commit guard.
     if (
-      !params.acceptedReply &&
       targetsThread &&
       policyConfigs.some(
         (policyConfig) => policyConfig.tools?.sessions?.allowThreadTargets !== true,
@@ -302,9 +289,6 @@ export async function prepareSessionsSendCommunication(params: {
     let bindings = endpoints.map(communicationEndpointBinding);
     const assertAccess = async () => {
       assertSource();
-      if (params.acceptedReply) {
-        return;
-      }
       for (const { scope, visibility, a2aPolicy } of accessPolicies) {
         const decision = await resolveSessionToolAccess({
           action: "send",
@@ -366,9 +350,6 @@ export async function prepareSessionsSendCommunication(params: {
       }
     };
     const plan = () => {
-      if (params.acceptedReply) {
-        return { approvals: [] };
-      }
       const approvals = new Map<string, CommunicationApproval>();
       for (const policyConfig of policyConfigs) {
         const result = planSessionCommunication({
@@ -566,8 +547,8 @@ export async function prepareSessionsSendCommunication(params: {
           throw new Error("Approved communication input changed before admission.");
         }
       };
-      const dispatch = async () => {
-        const result = await params.callGateway<T>(
+      const dispatch = () =>
+        params.callGateway<T>(
           bindInProcessSubagentResume(
             {
               ...request,
@@ -585,15 +566,6 @@ export async function prepareSessionsSendCommunication(params: {
             resume,
           ),
         );
-        if (
-          isRecord(result) &&
-          typeof result.runId === "string" &&
-          result.admissionPending !== true
-        ) {
-          acceptedRunId = result.runId;
-        }
-        return result;
-      };
       const sender = source[0]!;
       // Task continuations keep their existing task owner. Ordinary peer input
       // transfers to the Gateway pending-input owner, independent of the sender turn.
@@ -628,16 +600,6 @@ export async function prepareSessionsSendCommunication(params: {
               },
               sandboxed,
               message: dispatchMessage,
-              ...(request.replyExpectation === "optional" && params.acceptedReply
-                ? {
-                    returnedResult: {
-                      ...(typeof input.extraSystemPrompt === "string" && {
-                        extraSystemPrompt: input.extraSystemPrompt,
-                      }),
-                      ...(params.hideInput ? { hideInput: true } : {}),
-                    },
-                  }
-                : {}),
             },
           },
           dispatch,
@@ -652,39 +614,6 @@ export async function prepareSessionsSendCommunication(params: {
       callGateway,
       ownedTask,
       sourceSandboxed: sandboxed,
-      captureReplyAdmission: (runId: string): SessionSendReplyAdmission => {
-        if (acceptedRunId !== runId) {
-          throw new Error("Requested reply has no accepted source request.");
-        }
-        const identity = (endpoint: CommunicationEndpoint) =>
-          JSON.stringify([
-            endpoint.agentId,
-            endpoint.sessionKey,
-            endpoint.storePath,
-            endpoint.entry?.sessionId,
-            endpoint.entry?.lifecycleRevision,
-          ]);
-        const requester = identity(source[0]!);
-        const peer = identity(target[0]!);
-        // This route outlives the sender tool; the continuation separately checks
-        // live operator authority. It grants no unrelated peer send or history access.
-        return (replySource, replyTarget) => {
-          if (
-            identity(replySource) !== peer ||
-            identity(replyTarget) !== requester ||
-            replySource.entry?.archivedAt !== undefined ||
-            replyTarget.entry?.archivedAt !== undefined
-          ) {
-            throw new Error("Requested reply no longer names its accepted session incarnations.");
-          }
-        };
-      },
-      targetSession: target[0]!.entry
-        ? {
-            sessionId: target[0]!.entry.sessionId,
-            lifecycleRevision: target[0]!.entry.lifecycleRevision,
-          }
-        : undefined,
       close,
     };
   } catch (error) {

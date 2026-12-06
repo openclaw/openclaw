@@ -7,6 +7,30 @@ describe("resolveQueueSettingsCore", () => {
   it.each([
     { name: "inbound defaults", params: { cfg: {} }, mode: "steer" },
     {
+      name: "Slack direct messages default to a separate turn",
+      params: { cfg: {}, channel: "slack", chatType: "direct" },
+      mode: "followup",
+    },
+    {
+      name: "Slack channels keep implicit steering",
+      params: { cfg: {}, channel: "slack", chatType: "channel" },
+      mode: "steer",
+    },
+    {
+      name: "explicit global steering applies to Slack DMs",
+      params: {
+        cfg: { messages: { queue: { mode: "steer" } } },
+        channel: "slack",
+        chatType: "direct",
+      },
+      mode: "steer",
+    },
+    {
+      name: "an explicit per-message mode applies to Slack DMs",
+      params: { cfg: {}, channel: "slack", chatType: "direct", inlineMode: "steer" },
+      mode: "steer",
+    },
+    {
       name: "global collect",
       params: { cfg: { messages: { queue: { mode: "collect" } } } },
       mode: "collect",

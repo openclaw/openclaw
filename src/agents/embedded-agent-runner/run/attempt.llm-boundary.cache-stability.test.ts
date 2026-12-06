@@ -43,8 +43,6 @@ import {
 import type { AgentMessage } from "../../runtime/index.js";
 import {
   createAssistant,
-  createAssistantResultStream,
-  createTestSession,
   testModel,
 } from "../../sessions/agent-session-loop-correctness.test-support.js";
 import { convertToLlm } from "../../sessions/messages.js";
@@ -68,7 +66,6 @@ import {
   attachSteeringRuntimeContext,
   buildSystemUpdateMessage,
 } from "./runtime-context-prompt.js";
-import { queueSharedReplyInstructions } from "./shared-reply-instructions.js";
 
 const sessionDirs = useSessionStoreTempDirs(afterAll, "openclaw-99495-boundary-");
 const TS = 1717570800000;
@@ -784,69 +781,6 @@ describe("prompt-cache boundary regressions", () => {
 const steeringUser = (): UserMessage => ({ role: "user", content: "steering", timestamp: 1 });
 
 describe("queued steering context", () => {
-  it("keeps the shared-reply note through a tool and persisted replay", async () => {
-    const { session, sessionManager } = await createTestSession();
-    const earlier = user("Summarize the meeting");
-    const later = user("Also check the deadline", TS + 1);
-    const contexts = [earlier, later].map((message) => ({
-      runtimeMessage: message,
-      transcriptMessage: message,
-    }));
-    session.agent.state.tools = [
-      {
-        ...createStubTool("lookup"),
-        execute: async () => ({ content: [{ type: "text", text: "Friday" }], details: null }),
-      },
-    ];
-    const requests: ReturnType<typeof convertToLlm>[] = [];
-    session.agent.convertToLlm = (messages) =>
-      convertToLlm(normalizeMessagesForLlmBoundary(messages, options));
-    session.agent.streamFn = (activeModel, context) => {
-      requests.push(context.messages);
-      return createAssistantResultStream(
-        requests.length === 1
-          ? createAssistant(
-              activeModel,
-              [{ type: "toolCall", id: "call_lookup", name: "lookup", arguments: {} }],
-              "toolUse",
-            )
-          : createAssistant(activeModel, "The meeting is summarized. The deadline is Friday."),
-      );
-    };
-    queueSharedReplyInstructions(
-      session,
-      () => contexts,
-      (messages) => messages,
-    );
-    session.subscribe((event) => {
-      if (event.type === "message_end" && event.message === earlier) {
-        session.agent.steer(later);
-      }
-    });
-
-    try {
-      await session.agent.prompt(earlier);
-      expect(requests).toHaveLength(2);
-      const first = expectDefined(requests[0], "first provider request");
-      expect(first).toHaveLength(3);
-      expect(JSON.stringify(first[0])).toContain("Summarize the meeting");
-      expect(JSON.stringify(first[1])).toContain("Also check the deadline");
-      expect(JSON.stringify(first[2])).toContain("answer to every independent request above");
-      expect(requests[1]?.slice(0, first.length)).toEqual(first);
-
-      const restored = await sessionManager[sessionManagerReadInitialContext]();
-      const replay = convertToLlm(
-        normalizeMessagesForLlmBoundary([...restored.messages, user("Thanks", TS + 2)], options),
-      );
-      expect(replay.slice(0, first.length)).toEqual(first);
-      expect(
-        JSON.stringify(replay).match(/answer to every independent request above/g),
-      ).toHaveLength(1);
-    } finally {
-      session.dispose();
-    }
-  });
-
   it("keeps every admitted steering context through tool use and later settled turns", () => {
     const first = steeringUser();
     attachSteeringRuntimeContext(first, { text: "first quoted context" });

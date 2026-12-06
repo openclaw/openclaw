@@ -40,6 +40,7 @@ import { resolveSlackAccount, type ResolvedSlackAccount } from "../accounts.js";
 import { buildSlackCompleteBlocksFallbackText } from "../blocks-fallback.js";
 import { SLACK_MAX_BLOCKS } from "../blocks-input.js";
 import { requireSlackPostMessageTimestamp } from "../client-delivery.js";
+import { normalizeSlackRouteBindingConfig } from "../conversation-binding-route.js";
 import { formatSlackError } from "../errors.js";
 import { truncateSlackText } from "../truncate.js";
 import { resolveSlackCommandIngress, resolveSlackEffectiveAllowFrom } from "./auth.js";
@@ -506,7 +507,7 @@ export function createSlackCommandHandler(params: {
         }
         const { resolveAgentRoute } = await loadSlashDispatchRuntime();
         return resolveAgentRoute({
-          cfg,
+          cfg: normalizeSlackRouteBindingConfig(cfg),
           channel: "slack",
           accountId: account.accountId,
           teamId: routingTeamId,
