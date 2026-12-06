@@ -57,6 +57,8 @@ const { captureWorkspaceManifest } =
   await import("../../src/gateway/worker-environments/workspace-manifest-worker.js");
 const { serializeWorkerWorkspaceManifest } =
   await import("../../src/gateway/worker-environments/workspace-manifest.js");
+const { prepareRepositoryWorkerProjectSource } =
+  await import("../../src/gateway/worker-environments/repository-project-admission.js");
 const rows: Array<Record<string, unknown>> = [];
 const { NodeWorkerPreparedWorkspaceStore } =
   await import("../../src/node-host/node-worker-prepared-workspace-store.js");
@@ -352,6 +354,64 @@ try {
         });
         await timed("forkRegistration", () => runtime.prepare(registration));
       }
+      const store = getSessionRepositoryWorkspaceStore();
+      const repository = await store.create({
+        ...session,
+        url,
+        runSetupScript: true,
+        assertCurrent,
+      });
+      // Only source HTTP is substituted. The source/agent admission owners run
+      // normally, without reading this host's native GitHub credentials.
+      const originalFetch = globalThis.fetch;
+      const sourceRequests: string[] = [];
+      const tree = git("rev-parse", "HEAD^{tree}");
+      globalThis.fetch = async (input) => {
+        const pathname = new URL(new Request(input).url).pathname;
+        sourceRequests.push(pathname);
+        return trace.measure(`source HTTP ${pathname}`, async () => {
+          let value: unknown;
+          if (pathname === "/repos/example/synthetic") {
+            value = {
+              node_id: "R_synthetic",
+              clone_url: url,
+              private: false,
+              default_branch: "main",
+            };
+          } else if (pathname.startsWith("/repos/example/synthetic/commits/")) {
+            value = { sha: baseCommit, commit: { tree: { sha: tree } } };
+          } else if (pathname === `/repos/example/synthetic/git/trees/${tree}`) {
+            value = { sha: tree, truncated: false, tree: [] };
+          } else {
+            throw new Error(`Unexpected synthetic source request: ${pathname}`);
+          }
+          return new Response(JSON.stringify(value));
+        });
+      };
+      try {
+        const sourceInput = {
+          namespace: identity.gatewayNamespace,
+          repository: { agentId: session.agentId, url },
+          getConfig: () => ({ agents: { entries: { main: { workspace: sampleRoot } } } }),
+          assertCurrent,
+          readNativeCredential: async () => undefined,
+        };
+        const admitted = await prepareRepositoryWorkerProjectSource(sourceInput);
+        sourceRequests.length = 0;
+        await timed("workspacePreparation", async () => {
+          await trace.measure("Gateway repository owner", async () => {
+            await store.prepare(repository.workspaceId);
+          });
+          await trace.measure("Gateway source admission", () =>
+            prepareRepositoryWorkerProjectSource({
+              ...sourceInput,
+              knownRecipe: () => ({ setupRecipe: admitted.setupRecipe, recipe: admitted.recipe }),
+            }),
+          );
+        });
+      } finally {
+        globalThis.fetch = originalFetch;
+      }
       attached = true;
       const bound = await timed("bind", () =>
         runtime.prepare({
@@ -395,13 +455,6 @@ try {
               { url: `ws://127.0.0.1:${address.port}` },
             ),
           ),
-      });
-      const store = getSessionRepositoryWorkspaceStore();
-      const repository = await store.create({
-        ...session,
-        url,
-        runSetupScript: true,
-        assertCurrent,
       });
       let phase: string | undefined;
       let phaseStart = performance.now();
@@ -476,7 +529,7 @@ try {
         .filter(Boolean)
         .map((line) => JSON.parse(line));
       trace.includeReceipts(receipts.filter((receipt) => receipt.startMs >= sampleStartedAt));
-      rows.push({ sample, phasesMs: phases, timingTree: trace.snapshot() });
+      rows.push({ sample, phasesMs: phases, sourceRequests, timingTree: trace.snapshot() });
       trace.print();
       console.log(JSON.stringify(rows.at(-1)));
     } finally {
@@ -500,9 +553,11 @@ console.log(
       sampleCount,
       mode,
       scope:
-        "Node bind and repository startup bodies, with authenticated loopback artifact transfer",
+        "Gateway source preparation, Node bind and repository startup bodies, with authenticated loopback artifact transfer",
       omitted: [
-        "Dispatch admission/source HTTP, placement attachment and credential writes",
+        "Dispatch admission, placement attachment and credential writes",
+        "Source HTTP latency and credential probing: fixed anonymous source responses",
+        "Runtime artifact qualification: existing deployment artifact producers are outside this fixture",
         "Node RPC transport latency",
         ...(process.platform === "linux" ? [] : ["Linux filesystem isolation"]),
         "AWS lazy storage reads and production repository content sizes",
