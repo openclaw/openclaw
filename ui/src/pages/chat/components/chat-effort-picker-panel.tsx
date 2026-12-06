@@ -99,12 +99,14 @@ function ChatPreferenceSegments<T extends string>(props: {
 type ChatEffortPickerPanelProps = Pick<
   ChatEffortPickerParams,
   | "accessProgram"
+  | "compactKeyboard"
   | "fastMode"
   | "sessionKey"
   | "thinkingDisabled"
   | "onFastModeSelect"
   | "onThinkingSelect"
 > & {
+  speedOnly?: boolean;
   view: {
     sliderStops: ChatEffortPickerParams["thinking"]["options"];
     showReasoning: boolean;
@@ -295,11 +297,15 @@ export function ChatEffortPickerPanel(props: ChatEffortPickerPanelProps) {
     <div
       class="chat-controls__inline-select-menu chat-controls__effort-menu"
       aria-label={t(
-        view().showReasoning ? "chat.modelControls.effort" : "chat.modelControls.fastMode",
+        view().showReasoning && !props.speedOnly
+          ? "chat.modelControls.effort"
+          : "chat.modelControls.fastMode",
       )}
     >
-      {props.accessProgram && <ChatAccessProgramControl {...props.accessProgram} />}
-      {view().showReasoning && (
+      {!props.speedOnly && props.accessProgram && (
+        <ChatAccessProgramControl {...props.accessProgram} />
+      )}
+      {!props.speedOnly && view().showReasoning && (
         <div class="chat-controls__reasoning-panel">
           <MenuHeading
             label={t("chat.modelControls.effort")}
@@ -386,7 +392,7 @@ export function ChatEffortPickerPanel(props: ChatEffortPickerPanelProps) {
                 type="range"
                 min="0"
                 max={view().sliderStops.length - 1}
-                step="any"
+                step={props.compactKeyboard ? "1" : "any"}
                 ref={liveValue(committedSliderValue)}
                 data-chat-thinking-slider="true"
                 data-chat-thinking-values={view()
@@ -491,7 +497,7 @@ export function ChatEffortPickerPanel(props: ChatEffortPickerPanelProps) {
           ) : undefined}
         </div>
       )}
-      {props.fastMode.supported && (
+      {props.fastMode.supported && (!props.compactKeyboard || props.speedOnly) && (
         <div class="chat-controls__speed-panel chat-controls__speed-panel--inline">
           <span class="oc-menu-heading__label">{t("chat.modelControls.speed")}</span>
           <ChatPreferenceSegments

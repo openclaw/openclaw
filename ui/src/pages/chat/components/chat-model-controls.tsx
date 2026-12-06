@@ -60,6 +60,7 @@ function resolveCatalogTriggerStatus(
 
 type ModelControlsViewProps = ChatModelControlsProps & {
   showEffort?: boolean;
+  compactKeyboard?: boolean;
   initialDefaultsPending?: boolean;
 };
 
@@ -687,7 +688,7 @@ export function ChatModelControls(props: ModelControlsViewProps) {
     >
       <ChatModelPicker {...controls().model} />
       {props.showEffort !== false && controls().showEffort ? (
-        <ChatEffortPicker {...controls().effort} />
+        <ChatEffortPicker {...controls().effort} compactKeyboard={props.compactKeyboard} />
       ) : undefined}
     </div>
   );

@@ -1,6 +1,7 @@
 import { dynamic } from "@solidjs/web";
 import { createMemo, createSignal, lazy, onSettled, Show } from "solid-js";
 import { createFooterControlRef } from "../../../app/shell-layout-traits-solid.tsx";
+import { shellViewport } from "../../../app/shell-viewport.ts";
 import { createMemberWelcomeSlot } from "../../../components/openclaw-id/member-welcome-slot.tsx";
 import { createBackgroundLayoutRef } from "../../../components/session-background-layout-context.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
@@ -87,6 +88,14 @@ export function renderChatComposerView(
   state: ChatComposerState,
 ) {
   const footerControl = createFooterControlRef();
+  const [keyboardVisible, setKeyboardVisible] = createSignal(false);
+  onSettled(() => {
+    const update = () => setKeyboardVisible(shellViewport.snapshot?.keyboardVisible === true);
+    update();
+    return shellViewport.subscribe(update);
+  });
+  const compactKeyboard = () =>
+    props.mobileComposer === true && Boolean(props.composerControls) && keyboardVisible();
   let restoreFocusFor: string | undefined;
   const ComposerTextarea = (view: ComposerTextareaProps) =>
     renderComposerTextarea(context, props, state, view);
@@ -401,6 +410,7 @@ export function renderChatComposerView(
             ]}
             aria-busy={props.disabledReasonBusy ? "true" : "false"}
             data-composer-layout={mobileResting() ? "single-line" : undefined}
+            data-composer-keyboard-settings={compactKeyboard() || undefined}
             data-incognito={props.incognito ? "true" : undefined}
             onOpenclaw-composer-dismiss-invocations={() => {
               context().state.slashMenu.reset();
@@ -670,7 +680,10 @@ export function renderChatComposerView(
                       <>
                         <div class="agent-chat__composer-controls">
                           <ComposerContent>
-                            <Controls model={controls().model} />
+                            <Controls
+                              model={controls().model}
+                              compactKeyboard={compactKeyboard()}
+                            />
                           </ComposerContent>
                         </div>
                       </>

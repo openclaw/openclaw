@@ -31,6 +31,71 @@ const modelFixture = (extra: Partial<Model> = {}): Model => ({
 });
 
 suite.define(() => {
+  it("keeps phone keyboard focus while saving speed and a supported effort step", async () => {
+    await suite.withPage(
+      { viewport: { width: 320, height: 874 }, hasTouch: true, isMobile: true },
+      async ({ page }) => {
+        const gateway = await installMockGateway(page, {
+          models: [
+            modelFixture({
+              thinkingLevels: [
+                { id: "off", label: "Off" },
+                { id: "low", label: "Low" },
+                { id: "high", label: "High" },
+              ],
+              thinkingDefault: "low",
+            }),
+          ],
+        });
+        await page.goto(suite.server.baseUrl + "chat");
+        const composer = page.locator(".agent-chat__input--chat");
+        const editor = composer.locator("textarea");
+        const speed = composer.locator(".chat-controls__keyboard-speed summary");
+        const effort = composer.locator("[data-chat-thinking-select]");
+        await effort.waitFor({ state: "attached" });
+        await expect(speed).toBeHidden();
+        await editor.tap();
+        await page.evaluate(() => {
+          const viewport = window.visualViewport!;
+          Object.defineProperty(viewport, "height", { configurable: true, value: 634 });
+          viewport.dispatchEvent(new Event("resize"));
+        });
+        await expect(speed).toBeVisible();
+        await expect(editor).toBeFocused();
+        const tapWithinKeyboardViewport = async (control: typeof effort, fraction = 0.5) => {
+          await control.waitFor();
+          const box = await layoutBox(control);
+          expect(box.x).toBeGreaterThanOrEqual(0);
+          expect(right(box)).toBeLessThanOrEqual(320);
+          expect(bottom(box)).toBeLessThanOrEqual(634);
+          await page.touchscreen.tap(box.x + box.width * fraction, box.y + box.height / 2);
+        };
+        await tapWithinKeyboardViewport(speed);
+        const fast = composer.locator('[data-chat-speed-option="on"]');
+        await tapWithinKeyboardViewport(fast);
+        await expect.poll(() => speed.getAttribute("data-chat-fast-mode")).toBe("true");
+        await expect(editor).toBeFocused();
+        await tapWithinKeyboardViewport(speed);
+        await expect(fast).toBeHidden();
+        await tapWithinKeyboardViewport(effort);
+        const slider = composer.getByRole("slider");
+        await expect(slider).toHaveAttribute("step", "1");
+        await expect(slider).toHaveAttribute("data-chat-thinking-values", "off,low,high");
+        await tapWithinKeyboardViewport(slider, 0.98);
+        await expect.poll(() => effort.getAttribute("data-chat-thinking-value")).toBe("high");
+        await expect(editor).toBeFocused();
+        expect(
+          (await gateway.getRequests("sessions.patch")).map((request) => request.params),
+        ).toEqual([
+          expect.objectContaining({ fastMode: true }),
+          expect.objectContaining({ thinkingLevel: "high" }),
+        ]);
+        expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+        expect(await gateway.getRequests("chat.abort")).toHaveLength(0);
+      },
+    );
+  });
+
   it.each([
     {
       reason: "auth-failed",
