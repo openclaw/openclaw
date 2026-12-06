@@ -4,7 +4,10 @@
  * strict provider tool-result gaps when supported.
  */
 import type { AiTransformTransportMessages } from "@openclaw/ai";
-import { prepareModelBoundThinkingReplay } from "@openclaw/ai/internal/anthropic";
+import {
+  prepareModelBoundThinkingReplay,
+  withoutAnthropicProgressUpdateSignature,
+} from "@openclaw/ai/internal/anthropic";
 import { OPENAI_RESPONSES_APIS } from "@openclaw/ai/internal/openai-responses-payload-policy";
 import {
   boundToolCallArgumentsForReplay,
@@ -107,7 +110,15 @@ export function transformTransportMessages(
         continue;
       }
       if (block.type === "text") {
-        content.push(isSameModel ? block : { type: "text", text: block.text });
+        if (isSameModel) {
+          content.push(
+            modelBoundThinkingReplayMode === "drop"
+              ? withoutAnthropicProgressUpdateSignature(block)
+              : block,
+          );
+        } else {
+          content.push({ type: "text", text: block.text });
+        }
         continue;
       }
       if (block.type !== "toolCall") {

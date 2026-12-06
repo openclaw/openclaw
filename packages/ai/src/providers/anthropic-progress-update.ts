@@ -92,6 +92,15 @@ export function toAnthropicProgressUpdateText(block: {
     : undefined;
 }
 
+/** Keep the public note when its original thinking signature cannot be replayed. */
+export function withoutAnthropicProgressUpdateSignature(block: TextContent): TextContent {
+  if (!readAnthropicProgressUpdateSignature(block.textSignature)) {
+    return block;
+  }
+  const { textSignature: _signature, ...unsigned } = block;
+  return unsigned;
+}
+
 /** Reads the signature a progress-update text block must be replayed with. */
 export function readAnthropicProgressUpdateSignature(textSignature: unknown): string | undefined {
   if (typeof textSignature !== "string" || !textSignature.startsWith("{")) {

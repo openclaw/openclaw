@@ -1,5 +1,5 @@
 /** Effect-free replay transforms shared by the host and transcript preparation worker. */
-import { readAnthropicProgressUpdateSignature } from "@openclaw/ai/internal/anthropic";
+import { withoutAnthropicProgressUpdateSignature } from "@openclaw/ai/internal/anthropic";
 import { parseDateFirstTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AgentMessage } from "../runtime/index.js";
@@ -132,13 +132,8 @@ const thinkingArrayAdapter: ThinkingReplayAdapter<AgentMessage, AssistantContent
   thinking: isThinkingLikeBlock,
   signature: hasReplayableThinkingSignature,
   toolCall: isToolCallBlock,
-  withoutThinkingSignature: (block) => {
-    if (block.type !== "text" || !readAnthropicProgressUpdateSignature(block.textSignature)) {
-      return block;
-    }
-    const { textSignature: _signature, ...text } = block;
-    return text;
-  },
+  withoutThinkingSignature: (block) =>
+    block.type === "text" ? withoutAnthropicProgressUpdateSignature(block) : block,
   replace: (message, content, placeholder) =>
     message.role === "assistant"
       ? {
