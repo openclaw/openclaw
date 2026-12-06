@@ -227,6 +227,26 @@ describe("splitMediaFromOutput", () => {
   });
 
   it.each([
+    // Unprefixed workspace-relative paths (no "./", "/", "~" or drive root) still carry
+    // directory whitespace; each fragment with a slash is a valid local path on its own, so
+    // the join must use the same "looks like a local path" notion as validation (#209571).
+    ["MEDIA:reports/Sample Folder/Sample Report.pdf", ["reports/Sample Folder/Sample Report.pdf"]],
+    [
+      "MEDIA:media/First Album/one.png media/Second Album/two.png",
+      ["media/First Album/one.png", "media/Second Album/two.png"],
+    ],
+    [
+      "MEDIA:reports/One Folder/report.pdf media/Second Folder/two.pdf",
+      ["reports/One Folder/report.pdf", "media/Second Folder/two.pdf"],
+    ],
+  ] as const)(
+    "joins spaced unprefixed relative paths, keeps siblings separate: %s",
+    (input, urls) => {
+      expectOrderedMediaOutputCase(input, urls);
+    },
+  );
+
+  it.each([
     // A backtick wrapper does not turn a whitespace-separated list into one filename.
     ["MEDIA:`/tmp/a.png /tmp/b.png`", ["/tmp/a.png", "/tmp/b.png"]],
     [
