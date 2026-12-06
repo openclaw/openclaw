@@ -66,16 +66,28 @@ function describeToolExecutionError(err: unknown): {
   return { message: String(err) };
 }
 
+function readErrorCode(err: unknown): string | undefined {
+  if (!err || typeof err !== "object") {
+    return undefined;
+  }
+  const code = (err as { code?: unknown }).code;
+  return typeof code === "string" && code.trim() ? code.trim() : undefined;
+}
+
 function buildToolExecutionErrorResult(params: {
   toolName: string;
   message: string;
   cause?: unknown;
 }): AgentToolResult<unknown> {
   const permissionMissing = readNodePermissionError(params.cause);
+  // Thrown immediate policy denials carry a structured code; keep it so the
+  // downstream failure classifier can see it instead of parsing prose.
+  const code = readErrorCode(params.cause);
   return jsonResult({
     status: "error",
     tool: params.toolName,
     error: readOperatorRefusalToolText(params.cause, params.toolName) ?? params.message,
+    ...(code ? { code } : {}),
     ...(permissionMissing ? { permissionMissing } : {}),
   });
 }

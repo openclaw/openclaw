@@ -163,6 +163,7 @@ export function formatNodeInvokeFailureToolResult(params: {
       exitCode: null,
       failureKind: params.failure.reason,
       reason: params.failure.reason,
+      ...(params.failure.code ? { code: params.failure.code } : {}),
       ...(params.failure.reason === "permission-missing"
         ? { permissionMissing: params.failure.permissionMissing }
         : {}),
