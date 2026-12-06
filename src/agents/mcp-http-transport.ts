@@ -15,8 +15,10 @@ import {
 } from "@modelcontextprotocol/client";
 import { isSensitiveUrlQueryParamName } from "@openclaw/net-policy/redact-sensitive-url";
 import { materializeErrorStack } from "../infra/error-graph-internal.js";
-import { createNormalizedSecretRedactor } from "../infra/normalized-secret-redaction.js";
-import { collectRequestHeaderSecretValues } from "../infra/request-header-secrets.js";
+import {
+  collectRequestHeaderSecretValues,
+  createNormalizedSecretRedactor,
+} from "../infra/request-header-secrets.js";
 import { isSecretValueRegisteredForRedaction } from "../logging/secret-redaction-registry.js";
 
 const STREAM_RETRY_EXHAUSTED_RE = /^Maximum reconnection attempts \(\d+\) exceeded\.$/;
@@ -304,7 +306,10 @@ export function createMcpHttpErrorRedactor(url: URL, headers?: HeadersInit) {
             name === "cookie" ||
             isSecretValueRegisteredForRedaction(value)
           ) {
-            for (const secret of collectRequestHeaderSecretValues({ [name]: value })) {
+            for (const secret of collectRequestHeaderSecretValues(
+              { [name]: value },
+              { includeCookieComponents: true },
+            )) {
               values.add(secret);
             }
           }

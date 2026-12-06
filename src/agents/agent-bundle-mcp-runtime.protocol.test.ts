@@ -304,6 +304,7 @@ it.each([false, true])(
   async (registered) => {
     const methods: string[] = [];
     const authorization = "Bearer fixture/+value";
+    const cookie = randomUUID();
     const [routeValue, tenantValue, headerValue] = [randomUUID(), randomUUID(), randomUUID()];
     if (registered) {
       for (const value of [routeValue, tenantValue, headerValue]) {
@@ -326,6 +327,7 @@ it.each([false, true])(
           encodeURIComponent(authorization),
           encodeURIComponent(encodeURIComponent(authorization)),
           Buffer.from(authorization).toString("base64"),
+          cookie,
         ];
         respondJson(response, {
           jsonrpc: "2.0",
@@ -343,6 +345,7 @@ it.each([false, true])(
       `/mcp/sse/documents/${routeValue}?version=1&tenant=${tenantValue}`,
       {
         Authorization: authorization,
+        Cookie: `first=ordinary-cookie; session="${cookie}"`,
         "X-Route": `  ${headerValue}  `,
         "X-Count": "42",
         "X-Api-Key": "1",
@@ -351,7 +354,7 @@ it.each([false, true])(
     const catalog = await runtime.getCatalog();
     const identifiers = registered ? ["***", "***", "***"] : [routeValue, tenantValue, headerValue];
     expect(catalog.diagnostics?.[0]?.message).toContain(
-      `No mutually supported version: ${ordinary}; ${identifiers.join("; ")}; ***; ***; ***; ***`,
+      `No mutually supported version: ${ordinary}; ${identifiers.join("; ")}; ***; ***; ***; ***; ***`,
     );
     expect(methods).toEqual(["server/discover"]);
   },
