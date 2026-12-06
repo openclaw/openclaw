@@ -486,6 +486,31 @@ describe("agent stream approval through the automation tool", () => {
     );
   });
 
+  it("refuses host-stream mutations when the requester cannot be saved for restart", async () => {
+    let savedId = "";
+    await withStreamApprovalFixture(
+      async ({ add, read }) => {
+        await add();
+        savedId = expectDefined((await read())[0], "authorized stream").id;
+      },
+      { ask: "off" },
+    );
+    await withStreamApprovalFixture(
+      async ({ add, updateJob, read, deliveries }) => {
+        const before = await read();
+        await expect(add()).rejects.toThrow(/original requester|sign-in.*saved/i);
+        await expect(
+          updateJob(savedId, {
+            schedule: { ...approvedStreamJob().schedule, command: [process.execPath, "--version"] },
+          }),
+        ).rejects.toThrow(/original requester|sign-in.*saved/i);
+        expect(await read()).toEqual(before);
+        expect(deliveries).toEqual([]);
+      },
+      { ask: "off", recoverableRequester: false },
+    );
+  });
+
   it("requires a delivered question even when the host fallback permits execution", async () => {
     await withStreamApprovalFixture(
       async ({ add, read, deliveries }) => {

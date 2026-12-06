@@ -196,6 +196,8 @@ export const cronAddHandler: GatewayRequestHandler = async ({
         context,
         signal,
         hasCurrentClientAuthority,
+        captureNativeStreamSource:
+          jobCreate.schedule.kind === "stream" && !execPolicy?.sandboxContext ? true : undefined,
         onOperatorAuthority: (authority) => {
           namingAuthority = authority;
         },

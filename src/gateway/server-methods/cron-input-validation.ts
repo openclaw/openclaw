@@ -309,6 +309,8 @@ export async function captureCronCreatorSession(
     "client" | "context" | "signal" | "hasCurrentClientAuthority"
   > & {
     captureIndependentOperatorSource?: true;
+    /** Capture custody only when this mutation authorizes a native host process. */
+    captureNativeStreamSource?: true;
     onOperatorAuthority?: (authority: AdmittedRunOperatorAuthority) => void;
     /** Keep the saved job parent when its human edits from another conversation. */
     executionParent?: CronStoredJob["owner"];
@@ -371,7 +373,7 @@ export async function captureCronCreatorSession(
   );
   let captured: Awaited<ReturnType<typeof prepareGatewayOperatorRunAuthority>>;
   try {
-    if (!inheritedAuthority && (independent || job.schedule.kind === "stream")) {
+    if (!inheritedAuthority && (independent || caller.captureNativeStreamSource)) {
       if (!caller.hasCurrentClientAuthority) {
         throw new TypeError(
           "Current authenticated requester authority is required to reauthorize this automation.",
@@ -454,10 +456,17 @@ export async function captureCronCreatorSession(
     if (operatorAuthority) {
       caller.onOperatorAuthority?.(operatorAuthority);
     }
-    const processSource =
-      job.schedule.kind === "stream"
-        ? captureQueuedOperatorRecoverySource(operatorAuthority)
-        : undefined;
+    const processSource = caller.captureNativeStreamSource
+      ? captureQueuedOperatorRecoverySource(operatorAuthority)
+      : undefined;
+    if (
+      caller.captureNativeStreamSource &&
+      (!processSource || processSource.kind === "unavailable")
+    ) {
+      throw new TypeError(
+        operatorRefusalText("requester-source-unavailable", "authorize this stream"),
+      );
+    }
     return {
       ...(operatorSource ? { operatorSource } : {}),
       ...(processSource

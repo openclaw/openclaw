@@ -114,7 +114,7 @@ it("requires fresh custody for historical host streams and preserves configured 
       const options = await captureCronCreatorSession(
         old,
         undefined,
-        { client, context, hasCurrentClientAuthority: () => true },
+        { client, context, hasCurrentClientAuthority: () => true, captureNativeStreamSource: true },
         cfg,
       );
       const renewed = await cron.update(old.id, { enabled: true }, options);
@@ -232,7 +232,7 @@ it("recovers a channel-created native stream under its original linked sender", 
       const options = await captureCronCreatorSession(
         job(),
         undefined,
-        { client, context: gateway },
+        { client, context: gateway, captureNativeStreamSource: true },
         cfg,
       );
       const created = await cron.add(job(), options);

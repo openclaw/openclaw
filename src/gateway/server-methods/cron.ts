@@ -488,6 +488,10 @@ export const cronHandlers: GatewayRequestHandlers = {
             context,
             signal,
             hasCurrentClientAuthority,
+            captureNativeStreamSource:
+              requiresStreamExec && !currentJob.streamSandbox && !streamExecPolicy?.sandboxContext
+                ? true
+                : undefined,
             executionParent: personalEdit ? (currentJob.owner ?? adoptPersonalOwner) : undefined,
             // A legacy dashboard job need not borrow the editor’s conversation to retain
             // the verified human’s own bounded Gateway source.
