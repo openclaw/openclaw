@@ -79,6 +79,7 @@ async function fetchWithGatewayHttpAuthorization(
   };
   const readOnly = !init.method || /^(GET|HEAD)$/i.test(init.method);
   let dedicated = false;
+  let credentialRejected = false;
   if (!readOnly) {
     // Prefer the verified Gateway transport for every write method. A proxy may
     // allow HEAD while requiring Basic for PUT or POST. The legacy target probe
@@ -101,6 +102,15 @@ async function fetchWithGatewayHttpAuthorization(
         dedicated = true;
         break;
       }
+      if (
+        token === credential.slice(7) &&
+        response.status === 401 &&
+        !requiresBasicAuthorization(response)
+      ) {
+        // Preserve the existing credential owner's 401 fallback when this
+        // credential was already rejected by the safe Gateway probe.
+        credentialRejected = true;
+      }
     }
     if (!dedicated) {
       const frontDoor = await fetch(url, {
@@ -120,7 +130,12 @@ async function fetchWithGatewayHttpAuthorization(
     throw new DOMException("Gateway request is no longer current", "AbortError");
   }
   const response = await fetch(url, dedicated ? dedicatedAuthorization(init) : init);
-  if (dedicated && response.status === 401 && !acceptedDedicatedAuthorization(response)) {
+  if (
+    dedicated &&
+    !credentialRejected &&
+    response.status === 401 &&
+    !acceptedDedicatedAuthorization(response)
+  ) {
     void response.body?.cancel().catch(() => undefined);
     throw new Error(t("connection.browserSignIn.gatewayAuthorizationRejected"));
   }

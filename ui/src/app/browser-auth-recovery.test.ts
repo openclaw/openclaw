@@ -7,6 +7,7 @@ import { getRenderedModalDialog, installDialogPolyfill } from "../test-helpers/m
 import { flush, waitForSolid } from "../test-helpers/solid-settle.ts";
 import { startBrowserAuthRecovery } from "./browser-auth-recovery.tsx";
 import { fetchControlUiResource, subscribeBrowserAuthRestored } from "./browser-http.ts";
+import { fetchWithControlUiAuth } from "./control-ui-auth.ts";
 import { dispatchPreloadError } from "./stale-chunk-reload.test-support.ts";
 import { installStaleChunkReloadListener, scheduleStaleChunkReload } from "./stale-chunk-reload.ts";
 
@@ -220,6 +221,35 @@ describe("browser sign-in recovery", () => {
       expect(writes).toBe(1);
     },
   );
+
+  it("preserves saved-credential recovery after the current write credential is rejected", async () => {
+    getAuth = () => ({
+      hello: { auth: { deviceToken: "expired" } },
+      settings: { token: "secret" },
+    });
+    const writes: Array<string | null> = [];
+    vi.stubGlobal("fetch", async (_url: string | URL, init: RequestInit) => {
+      const credential = new Headers(init.headers).get("X-OpenClaw-Gateway-Authorization");
+      if (init.method !== "HEAD") {
+        writes.push(credential);
+      }
+      return new Response(null, {
+        status: credential === "Bearer secret" ? 204 : 401,
+        headers:
+          credential === "Bearer secret"
+            ? { "X-OpenClaw-Gateway-Authorization-Accepted": "v1" }
+            : {},
+      });
+    });
+    const response = await fetchWithControlUiAuth(
+      "/api/channels/example/default/settings",
+      { method: "PUT", body: "bytes", signal: new AbortController().signal },
+      ["expired", "secret"],
+      () => true,
+    );
+    expect(response.status).toBe(204);
+    expect(writes).toEqual(["Bearer expired", "Bearer secret"]);
+  });
 
   it.each(["browser", "native"])(
     "recovers failed reads through %s sign-in without navigating the chat",
