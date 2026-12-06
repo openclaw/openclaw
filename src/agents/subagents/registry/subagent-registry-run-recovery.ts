@@ -350,6 +350,10 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
     const parent = instance && this.options.runs.get(instance.runId);
     const receipt = child.delivery?.requesterDelivery;
     const requester = subagentRuns.getRequesterCompletion(child);
+    const admitted = {
+      sessionId: review.sessionId,
+      lifecycleRevision: review.lifecycleRevision ?? undefined,
+    };
     if (
       !parent ||
       !instance ||
@@ -358,10 +362,7 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
       parent.completionTarget !== "parent" ||
       review.sessionKey !== child.requesterSessionKey ||
       !matchesSubagentChildSessionOwner(parent, review.sessionKey, child.requesterAgentId) ||
-      resolveSubagentChildAuthority(parent, {
-        sessionId: review.sessionId,
-        lifecycleRevision: review.lifecycleRevision ?? undefined,
-      }).status !== "verified" ||
+      resolveSubagentChildAuthority(parent, admitted).status !== "verified" ||
       receipt?.state !== "consumed" ||
       !receipt.runId ||
       !matchesPersistedClientRunId(receipt.runId, review.runId)
@@ -399,6 +400,7 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
       previousRunId: parent.runId,
       nextRunId: review.runId,
       expected: parent,
+      onPublished: (next) => adoptCliMcpStartup(parent, next, admitted),
       allowEndedSource: true,
       preserveRequesterSettleWake: true,
       lifecycleGeneration:
