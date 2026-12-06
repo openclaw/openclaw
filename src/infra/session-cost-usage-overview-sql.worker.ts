@@ -391,7 +391,7 @@ function readUsageOverviewSqlInDatabase(
         facts.created_actor_id !== null &&
         viewerIds.has(facts.created_actor_id)
       ) &&
-      !(params.viewer!.shared && facts.private !== 1)
+      !(params.viewer!.shared && facts.private === 0)
     ) {
       return null;
     }

@@ -114,7 +114,7 @@ or the `usage.cost` summary; it leaves the session table and the channel groups,
 because the channel is not stored. An archived transcript of a session never
 counts its spend a second time. A deleted session's spend is visible to the
 operator who started it and to roles that see every shared session, unless it was
-a draft; invited viewers do not see it, because a deleted session has no members.
+a draft or its visibility was never recorded; invited viewers do not see it, because a deleted session has no members.
 Roles that see every shared session do not see other operators' draft sessions in
 Usage.
 

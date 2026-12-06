@@ -802,12 +802,18 @@ it("sums an operator's view in SQL by the session filter's rule, deleted session
             });
           }
           await refresh();
+          // A session deleted before its facts were stored has no creator or visibility.
+          openOpenClawAgentDatabase({ agentId }).db.exec(`
+            UPDATE session_usage_sources
+              SET created_actor_type = NULL, created_actor_id = NULL, private = NULL
+              WHERE session_id = 'ada-gone';`);
           // Deleted sessions have no membership: the creator sees them, a role that sees every
-          // shared session sees them unless they were drafts, an invited viewer does not.
+          // shared session sees them unless they were drafts or their visibility is unknown, an
+          // invited viewer does not.
           const totals = {
-            "ada invited": 10 + 20 + 5 + 3 + 40 + 13,
+            "ada invited": 10 + 20 + 3 + 40 + 13,
             "bob invited": 40 + 80 + 7 + 9,
-            "bob view": 10 + 20 + 5 + 40 + 80 + 7 + 9 + 13,
+            "bob view": 10 + 20 + 40 + 80 + 7 + 9 + 13,
             admin: 10 + 20 + 5 + 3 + 40 + 80 + 7 + 9 + 13,
           };
           for (const boundary of boundaries) {
