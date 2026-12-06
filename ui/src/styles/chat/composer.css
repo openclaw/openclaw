@@ -3013,11 +3013,99 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   padding: 11px 12px;
 }
 
-/* Access keeps its existing section boundary; Effort and Speed form one group. */
-.chat-controls__model-preferences {
-  flex: 0 0 auto;
+.agent-chat__input .chat-controls__model-menu.chat-controls__model-preferences {
+  gap: 4px;
+  padding: 10px 14px 14px;
+}
+
+.chat-controls__model-preferences::before {
+  display: none;
+}
+
+.chat-controls__model-summary-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.chat-controls__model-speed-toggle,
+.chat-controls__model-summary-link,
+.chat-controls__model-screen-back {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+}
+
+.chat-controls__model-speed-toggle {
+  flex: 0 0 44px;
+  justify-content: center;
+  background: var(--bg);
+  color: var(--muted);
+}
+
+.chat-controls__model-speed-toggle[aria-pressed="true"] {
+  color: var(--accent);
+}
+
+.chat-controls__model-speed-toggle:disabled {
+  opacity: 0.5;
+}
+
+.chat-controls__model-summary-link {
+  flex: 1;
   min-width: 0;
-  border-top: 1px solid var(--border);
+  padding: 0 4px;
+}
+
+.chat-controls__model-summary-link strong {
+  flex: 1;
+  overflow: hidden;
+  text-align: start;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-controls__model-summary-link span,
+.chat-controls__model-summary-link svg,
+.chat-controls__model-screen-back {
+  color: var(--muted);
+}
+
+.chat-controls__model-summary-row svg,
+.chat-controls__model-screen-back svg {
+  flex: 0 0 16px;
+  width: 16px;
+  height: 16px;
+}
+
+.chat-controls__model-screen-back {
+  align-self: flex-start;
+  padding: 0 8px;
+}
+
+.chat-controls__model-preferences .chat-controls__reasoning-panel {
+  padding: 0;
+}
+
+.chat-controls__model-preferences .chat-controls__reasoning-slider {
+  --reasoning-ramp-start: color-mix(in oklab, var(--info) 80%, white);
+  --reasoning-ramp-end: var(--info);
+}
+
+.chat-controls__model-preferences .chat-controls__reasoning-slider,
+.chat-controls__model-preferences .chat-controls__reasoning-range {
+  height: 44px;
+}
+
+.chat-controls__model-preferences .chat-controls__reasoning-track {
+  inset-block: 5px;
+  background: color-mix(in srgb, var(--info) 23%, var(--card));
 }
 
 .chat-controls__effort-menu > .chat-controls__reasoning-panel:not(:first-child) {

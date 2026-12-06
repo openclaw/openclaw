@@ -32,7 +32,7 @@ const modelFixture = (extra: Partial<Model> = {}): Model => ({
 });
 
 suite.define(() => {
-  it("changes model, effort and speed in one keyboard-open mobile picker", async () => {
+  it("navigates keyboard-open mobile settings and model selection in two taps", async () => {
     await suite.withPage(
       { ...devices["iPhone 16 Pro"], viewport: { width: 320, height: 874 }, deviceScaleFactor: 1 },
       async ({ page }) => {
@@ -84,17 +84,39 @@ suite.define(() => {
           await page.touchscreen.tap(box.x + box.width * fraction, box.y + box.height / 2);
         };
         await tap(model);
-        const menu = composer.locator(".chat-controls__model-menu");
-        const slider = menu.getByRole("slider");
+        const settings = composer.locator(".chat-controls__model-preferences");
+        const summary = settings.locator(".chat-controls__model-summary-link");
+        const slider = settings.getByRole("slider");
+        const list = composer.locator(
+          ".chat-controls__model-menu:not(.chat-controls__model-preferences)",
+        );
+        const search = list.locator("[data-chat-model-search]");
+        const option = list.locator('[data-chat-model-option="openai/gpt-5.4"]').first();
         await polledAttribute(slider, "data-chat-thinking-values").toBe("off,low");
-        await tap(menu.locator('[data-chat-model-option="openai/gpt-5.4"]').first());
+        await polledCount(search).toBe(0);
+        await polledCount(composer.locator("[data-chat-model-option]")).toBe(0);
+        await tap(summary);
+        await polledVisible(search).toBe(true);
+        await polledCount(settings).toBe(0);
+        await polledCount(list.getByRole("slider")).toBe(0);
+        await polledCount(list.locator("[data-chat-speed-state], [data-chat-speed-option]")).toBe(
+          0,
+        );
+        await tap(list.getByRole("button", { name: "Back", exact: true }));
+        await polledVisible(summary).toBe(true);
+        await polledCount(list).toBe(0);
+        await tap(summary);
+        await tap(option);
         await polledAttribute(model, "data-chat-select-value").toBe("openai/gpt-5.4");
         await polledAttribute(slider, "data-chat-thinking-values").toBe("off,medium,high");
+        await polledText(summary).toContain("GPT-5.4");
+        await polledCount(list).toBe(0);
         await tap(slider, 0.98);
         await polledAttribute(slider, "aria-valuetext").toBe("High");
-        const fast = menu.locator('[data-chat-speed-option="on"]');
+        const fast = settings.getByRole("button", { name: /^Speed:/ });
         await tap(fast);
-        await polledAttribute(fast, "aria-checked").toBe("true");
+        await polledAttribute(fast, "aria-pressed").toBe("true");
+        await polledAttribute(fast, "data-chat-speed-state").toBe("on");
         await polledFocus(editor).toBe(true);
         const patches = (await gateway.getRequests("sessions.patch")).map(
           (request) => request.params,
@@ -317,8 +339,18 @@ suite.define(() => {
       await polledFocus(effort).toBe(true);
 
       await page.setViewportSize({ width: 390, height: 900 });
+      const editor = composer.locator("textarea");
+      await editor.click();
+      await page.evaluate(() => {
+        Object.defineProperty(window.visualViewport!, "height", { configurable: true, value: 380 });
+        window.visualViewport!.dispatchEvent(new Event("resize"));
+      });
+      await polledCount(effort).toBe(0);
       await composer.locator('[data-chat-model-select="true"]').click();
-      const modelMenu = composer.locator(".chat-controls__model-menu");
+      await composer.locator(".chat-controls__model-summary-link").click();
+      const modelMenu = composer.locator(
+        ".chat-controls__model-menu:not(.chat-controls__model-preferences)",
+      );
       const search = modelMenu.locator("[data-chat-model-search]");
       const result = modelMenu.locator('[data-chat-model-option="openai/gpt-5.5"]').first();
       // A mobile keyboard reduces and may pan the visual viewport without resizing layout.
@@ -330,7 +362,6 @@ suite.define(() => {
           window.visualViewport!.dispatchEvent(new Event("resize"));
           window.visualViewport!.dispatchEvent(new Event("scroll"));
         }, offsetTop);
-        await search.fill("gpt-5.5");
         await waitForControlUiProofSurface(modelMenu, [search, result]);
         await expect
           .poll(async () => {
@@ -342,8 +373,8 @@ suite.define(() => {
           .toBe(true);
       }
       await result.click();
-      // The reduced viewport keeps settings in this picker after model selection.
-      await polledVisible(modelMenu).toBe(true);
+      // When the viewport shrinks, model selection returns to the settings level.
+      await polledVisible(composer.locator(".chat-controls__model-preferences")).toBe(true);
     });
   });
 
