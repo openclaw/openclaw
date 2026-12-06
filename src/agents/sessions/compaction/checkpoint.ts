@@ -195,8 +195,8 @@ function formatIndexLine(message: CheckpointMessage): string {
 }
 
 /**
- * Index lines within `budgetTokens`: every ref the previous checkpoint cites (bounded by its
- * own budget), then the newest messages. One line counts the older messages left out.
+ * Index lines within `budgetTokens`: the refs the previous checkpoint cites, then the other
+ * messages, each newest first. One line counts the messages left out.
  */
 function renderIndex(
   index: readonly CheckpointMessage[],
@@ -204,19 +204,12 @@ function renderIndex(
   budgetTokens: number,
 ): string {
   const lines = new Map<number, string>();
+  const newestFirst = index.toReversed();
   let tokens = 0;
-  for (const message of index) {
-    if (cited.has(message.ref)) {
-      const line = formatIndexLine(message);
-      tokens += estimateTokens(`${line}\n`);
-      lines.set(message.ref, line);
-    }
-  }
-  for (let position = index.length - 1; position >= 0; position -= 1) {
-    const message = index[position]!;
-    if (lines.has(message.ref)) {
-      continue;
-    }
+  for (const message of [
+    ...newestFirst.filter((entry) => cited.has(entry.ref)),
+    ...newestFirst.filter((entry) => !cited.has(entry.ref)),
+  ]) {
     const line = formatIndexLine(message);
     const cost = estimateTokens(`${line}\n`);
     if (tokens + cost > budgetTokens) {

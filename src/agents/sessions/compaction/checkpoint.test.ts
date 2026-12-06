@@ -335,6 +335,37 @@ describe("checkpoint compaction", () => {
     expect(index.length).toBeLessThan(2_000 * 4);
   });
 
+  it("keeps the index within a smaller budget when the previous checkpoint cites many messages", async () => {
+    const cited = Array.from({ length: 400 }, (_, index) => ({
+      ref: index + 1,
+      origin: "User",
+      text: `Rule ${index}: ${"keep this constraint ".repeat(8)}`,
+    }));
+    const previous = checkpointText({
+      Constraints: cited.map((message) => `- rule [m:${message.ref}]`).join("\n"),
+    });
+    const first = await run({ warm: async () => reply(previous), messages: cited });
+    // On the smaller model the checkpoint itself shrinks; the carried-over index must too.
+    const warm = vi.fn<CheckpointRequest>(async () =>
+      reply(checkpointText({ Constraints: "- rule [m:1]" })),
+    );
+
+    const result = await run({
+      warm,
+      previousSummary: first.summary,
+      messages: [{ ref: 1, origin: "User", text: "Ship it." }],
+      summaryTokenBudget: 2_000,
+    });
+
+    const instruction = warm.mock.calls[0]![0];
+    const index = instruction.slice(instruction.indexOf("Message index"));
+    expect(index).toMatch(/^\[m:\d+ User\] Rule \d+:/m);
+    expect(index).not.toContain("[m:1 User] Rule 0:");
+    expect(index).toMatch(/^\(\d+ older messages not listed\.\)$/m);
+    expect(index.length).toBeLessThan(2_000 * 4);
+    expect(result.summary).toContain("- rule [m:1]");
+  });
+
   it("asks to rewrite a legacy summary once into the fixed layout", async () => {
     const warm = vi.fn<CheckpointRequest>(async () => reply(checkpointText()));
 
