@@ -43,6 +43,34 @@ const feishuIngressIdentity = defineStableChannelIngressIdentity({
   isWildcardEntry: (entry) => normalizeFeishuAllowEntry(entry) === "*",
   resolveEntryId: ({ entryIndex }) => `feishu-entry-${entryIndex + 1}`,
 });
+// Sender-scoped declaration. Feishu supplies the sender open_id on events it
+// delivers over the app-secret authenticated WebSocket or the signature-verified
+// webhook, so the primary field is a verified stable id. The conversation-scoped
+// declaration above keeps its weaker claim because its subject is a chat id.
+const feishuSenderIngressIdentity = defineStableChannelIngressIdentity({
+  key: "feishu-id",
+  authentication: "verified",
+  normalize: normalizeFeishuAllowEntry,
+  sensitivity: "pii",
+  aliases: [
+    {
+      // Same ambiguous open_id/user_id entry handling as the shared declaration.
+      key: "feishu-alt-id",
+      kind: FEISHU_ID_KIND,
+      normalizeEntry: normalizeFeishuAllowEntry,
+      normalizeSubject: normalizeFeishuAllowEntry,
+      sensitivity: "pii",
+    },
+  ],
+  isWildcardEntry: (entry) => normalizeFeishuAllowEntry(entry) === "*",
+  resolveEntryId: ({ entryIndex }) => `feishu-entry-${entryIndex + 1}`,
+});
+const FEISHU_ASSERTED_SENDER_AUTHENTICATION = {
+  "feishu-id": "asserted",
+  "feishu-alt-id": "asserted",
+} as const;
+
+type FeishuSenderAuthentication = "verified" | "asserted";
 
 export function normalizeFeishuAllowEntry(raw: string): string {
   const trimmed = raw.trim();
@@ -101,15 +129,42 @@ function createFeishuIngressSubject(params: {
   };
 }
 
-function createFeishuIngressResolver(params: {
-  cfg?: OpenClawConfig;
-  accountId?: string | null;
-  readAllowFromStore?: ResolveChannelMessageIngressParams["readStoreAllowFrom"];
-}) {
+function createFeishuSenderIngressSubject(params: {
+  senderOpenId: string;
+  senderUserId?: string | null;
+  senderAuthentication?: FeishuSenderAuthentication;
+}): ChannelIngressIdentitySubjectInput {
+  const subject = createFeishuIngressSubject({
+    primaryId: params.senderOpenId,
+    alternateIds: [params.senderUserId],
+  });
+  // Callers fall back to user_id when an event carries no open_id. Only a real
+  // open_id in the primary slot keeps the verified claim, so a tenant-assigned
+  // user_id can never stand in for a linked open_id.
+  const openId = params.senderOpenId?.trim();
+  if (
+    params.senderAuthentication !== "asserted" &&
+    openId &&
+    openId !== params.senderUserId?.trim() &&
+    detectIdType(openId) === "open_id"
+  ) {
+    return subject;
+  }
+  return { ...subject, authentication: FEISHU_ASSERTED_SENDER_AUTHENTICATION };
+}
+
+function createFeishuIngressResolver(
+  params: {
+    cfg?: OpenClawConfig;
+    accountId?: string | null;
+    readAllowFromStore?: ResolveChannelMessageIngressParams["readStoreAllowFrom"];
+  },
+  identity: typeof feishuIngressIdentity = feishuIngressIdentity,
+) {
   return getFeishuRuntime().channel.inbound.ingress.createResolver({
     channelId: "feishu",
     accountId: normalizeAccountId(params.accountId) ?? "default",
-    identity: feishuIngressIdentity,
+    identity,
     cfg: params.cfg,
     ...(params.readAllowFromStore ? { readStoreAllowFrom: params.readAllowFromStore } : {}),
   });
@@ -128,11 +183,8 @@ export async function resolveFeishuDmIngressAccess(params: {
   command?: { hasControlCommand: boolean };
   contextBinding?: ChannelIngressContextBinding;
 }) {
-  return await createFeishuIngressResolver(params).message({
-    subject: createFeishuIngressSubject({
-      primaryId: params.senderOpenId,
-      alternateIds: [params.senderUserId],
-    }),
+  return await createFeishuIngressResolver(params, feishuSenderIngressIdentity).message({
+    subject: createFeishuSenderIngressSubject(params),
     conversation: {
       kind: "direct",
       id: params.conversationId,
@@ -187,13 +239,12 @@ export async function resolveFeishuGroupSenderActivationIngressAccess(params: {
   command?: { hasControlCommand: boolean };
   contextBinding?: ChannelIngressContextBinding;
   threadId?: string;
+  /** Pass "asserted" when the sender id was not taken from the live event. */
+  senderAuthentication?: FeishuSenderAuthentication;
 }) {
   const groupAllowFrom = params.allowFrom ?? [];
-  return await createFeishuIngressResolver(params).message({
-    subject: createFeishuIngressSubject({
-      primaryId: params.senderOpenId,
-      alternateIds: [params.senderUserId],
-    }),
+  return await createFeishuIngressResolver(params, feishuSenderIngressIdentity).message({
+    subject: createFeishuSenderIngressSubject(params),
     conversation: {
       kind: "group",
       id: params.chatId,
@@ -312,6 +363,9 @@ export async function shouldIncludeFetchedGroupContextMessage(params: {
       allowFrom: params.allowFrom,
       senderOpenId: senderId,
       senderUserId: senderId,
+      // Fetched quote, thread, and history senders come from an API response,
+      // not from the event being admitted.
+      senderAuthentication: "asserted",
       requireMention: false,
       mentionedBot: true,
     });

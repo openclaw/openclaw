@@ -4,6 +4,8 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { FeishuConfigSchema } from "./config-schema.js";
 import {
   hasExplicitFeishuGroupConfig,
+  resolveFeishuDmIngressAccess,
+  resolveFeishuGroupConversationIngressAccess,
   resolveFeishuGroupSenderActivationIngressAccess,
   resolveFeishuGroupToolPolicy,
   resolveFeishuReplyPolicy,
@@ -16,6 +18,15 @@ beforeEach(() => {
 
 function createCfg(feishu: Record<string, unknown>): OpenClawConfig {
   return { channels: { feishu } } as OpenClawConfig;
+}
+
+type FeishuIngressResult = Awaited<ReturnType<typeof resolveFeishuDmIngressAccess>>;
+
+function matchedSenderClaims(result: FeishuIngressResult, list: "dm" | "group") {
+  return (result.state.allowlists[list].match.matchedPairs ?? []).map((pair) => [
+    pair.opaqueSubjectId,
+    pair.subjectAuthentication,
+  ]);
 }
 
 describe("Feishu policy", () => {
@@ -73,4 +84,107 @@ describe("Feishu policy", () => {
       ).toBe(decision);
     },
   );
+
+  it("claims a verified stable id for the open_id on a direct message event", async () => {
+    const result = await resolveFeishuDmIngressAccess({
+      cfg: createCfg({}),
+      accountId: "default",
+      dmPolicy: "allowlist",
+      allowFrom: ["ou_sender"],
+      senderOpenId: "ou_sender",
+      senderUserId: "u_sender",
+      conversationId: "ou_sender",
+      mayPair: false,
+    });
+
+    expect(result.senderAccess.decision).toBe("allow");
+    expect(matchedSenderClaims(result, "dm")).toEqual([["feishu-id", "verified"]]);
+    expect(result.state.allowlists.dm.match.matchedEntryIds).toEqual(["feishu-entry-1"]);
+  });
+  it.each([
+    ["an event without open_id falls back to user_id", "u_sender", "u_sender", "u_sender"],
+    ["a user_id shaped like an open_id fills the primary slot", "ou_spoof", "ou_spoof", "ou_spoof"],
+    ["the primary id is not an open_id", "u_sender", undefined, "u_sender"],
+  ] as const)(
+    "keeps the asserted claim when %s",
+    async (_name, senderOpenId, senderUserId, allowed) => {
+      const result = await resolveFeishuDmIngressAccess({
+        cfg: createCfg({}),
+        accountId: "default",
+        dmPolicy: "allowlist",
+        allowFrom: [allowed],
+        senderOpenId,
+        senderUserId,
+        conversationId: senderOpenId,
+        mayPair: false,
+      });
+
+      expect(result.senderAccess.decision).toBe("allow");
+      expect(matchedSenderClaims(result, "dm").map(([, claim]) => claim)).toEqual(
+        expect.arrayContaining(["asserted"]),
+      );
+      expect(matchedSenderClaims(result, "dm").map(([, claim]) => claim)).not.toContain("verified");
+    },
+  );
+  it("keeps the user_id alias asserted next to a verified open_id", async () => {
+    const result = await resolveFeishuDmIngressAccess({
+      cfg: createCfg({}),
+      accountId: "default",
+      dmPolicy: "allowlist",
+      allowFrom: ["u_sender"],
+      senderOpenId: "ou_sender",
+      senderUserId: "u_sender",
+      conversationId: "ou_sender",
+      mayPair: false,
+    });
+
+    expect(result.senderAccess.decision).toBe("allow");
+    expect(matchedSenderClaims(result, "dm")).toEqual([["feishu-alt-id", "asserted"]]);
+  });
+  it("still blocks a direct sender outside the allowlist", async () => {
+    const result = await resolveFeishuDmIngressAccess({
+      cfg: createCfg({}),
+      accountId: "default",
+      dmPolicy: "allowlist",
+      allowFrom: ["ou_owner"],
+      senderOpenId: "ou_stranger",
+      senderUserId: "u_stranger",
+      conversationId: "ou_stranger",
+      mayPair: false,
+    });
+
+    expect(result.senderAccess.decision).toBe("block");
+    expect(matchedSenderClaims(result, "dm")).toEqual([]);
+  });
+  it.each([
+    ["a live event sender", undefined, "verified"],
+    ["a fetched message sender", "asserted", "asserted"],
+  ] as const)("claims %s in a group as %s", async (_name, senderAuthentication, claim) => {
+    const result = await resolveFeishuGroupSenderActivationIngressAccess({
+      cfg: createCfg({}),
+      accountId: "default",
+      chatId: "oc_group",
+      allowFrom: ["ou_sender"],
+      senderOpenId: "ou_sender",
+      senderUserId: "u_sender",
+      requireMention: false,
+      mentionedBot: true,
+      ...(senderAuthentication ? { senderAuthentication } : {}),
+    });
+
+    expect(result.senderAccess.decision).toBe("allow");
+    expect(matchedSenderClaims(result, "group")).toEqual([["feishu-id", claim]]);
+  });
+  it("does not claim a verified sender for the group conversation subject", async () => {
+    const result = await resolveFeishuGroupConversationIngressAccess({
+      cfg: createCfg({}),
+      accountId: "default",
+      chatId: "oc_group",
+      groupPolicy: "allowlist",
+      groupAllowFrom: ["oc_group"],
+    });
+
+    expect(result.ingress.admission).toBe("dispatch");
+    expect(matchedSenderClaims(result, "group")).toEqual([["feishu-id", "asserted"]]);
+  });
 });
