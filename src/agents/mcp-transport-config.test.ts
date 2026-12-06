@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { logWarn } from "../logger.js";
 import { resolveMcpTransportConfig } from "./mcp-transport-config.js";
@@ -86,9 +87,12 @@ describe("resolveMcpTransportConfig", () => {
     );
   });
 
+  const endpointWithUserinfo = new URL("https://example.com/fixture-route");
+  endpointWithUserinfo.username = `fixture-${randomUUID()}`;
+  endpointWithUserinfo.password = `fixture-${randomUUID()}`;
   it.each([
     ["https://invalid host/fixture-route?tenant=fixture-account", "valid HTTP or HTTPS URL"],
-    ["https://fixture-user:fixture-pass@example.com/fixture-route", "authorization header"],
+    [endpointWithUserinfo.href, "authorization header"],
   ])("explains why an endpoint is rejected without quoting it", (url, reason) => {
     expect(resolveMcpTransportConfig("probe", { url })).toBeNull();
     expect(logWarn).not.toHaveBeenCalledWith(expect.stringContaining("fixture-"));
