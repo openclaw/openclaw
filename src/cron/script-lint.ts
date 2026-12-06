@@ -96,8 +96,11 @@ export function findCronScriptDefect(
   // Reads whose value is dereferenced, called or parsed: on a missing field these throw. A read
   // with a fallback (`r.stdout ?? r.aggregated`) or a comparison runs, so it is left alone.
   const dereferenced = new Set<AnyNode>();
+  // Names the script tests with `typeof` before calling them; such calls may be skipped.
+  const typeofNames = new Set<string>();
   // The parse source wraps the script in one async arrow; its own returns are the script's result.
-  const visit = (node: AnyNode, scriptScope: boolean) => {
+  // Calls and reads inside a try block may be caught, so they are not judged.
+  const visit = (node: AnyNode, scriptScope: boolean, caught: boolean) => {
     switch (node.type) {
       case "VariableDeclarator": {
         patternNames(node.id, declare);
@@ -122,9 +125,16 @@ export function findCronScriptDefect(
       case "CatchClause":
         patternNames(node.param, declare);
         break;
+      case "UnaryExpression": {
+        const name = node.operator === "typeof" ? identifierName(node.argument) : undefined;
+        if (name !== undefined) {
+          typeofNames.add(name);
+        }
+        break;
+      }
       case "CallExpression": {
         const name = identifierName(node.callee);
-        if (name !== undefined) {
+        if (name !== undefined && !caught) {
           calls.push(name);
         }
         if (isNode(node.callee) && node.callee.type === "MemberExpression") {
@@ -145,7 +155,7 @@ export function findCronScriptDefect(
           dereferenced.add(node.object);
         }
         const field = node.computed ? undefined : identifierName(node.property);
-        if (field !== undefined && isNode(node.object)) {
+        if (field !== undefined && isNode(node.object) && !caught) {
           memberReads.push({ node, object: node.object, field });
         }
         break;
@@ -161,13 +171,17 @@ export function findCronScriptDefect(
       node.type === "FunctionExpression" ||
       node.type === "ArrowFunctionExpression";
     for (const child of children(node)) {
-      visit(child, scriptScope && !nested);
+      visit(
+        child,
+        scriptScope && !nested,
+        caught || (node.type === "TryStatement" && child === node.block),
+      );
     }
   };
   const [wrapper] = nodesOf(program.body);
   const script = isNode(wrapper?.expression) ? wrapper.expression : undefined;
   for (const child of script ? children(script) : []) {
-    visit(child, true);
+    visit(child, true, false);
   }
 
   // A field that is also read without a dereference (a test or fallback such as
@@ -179,7 +193,8 @@ export function findCronScriptDefect(
       guarded.add(`${name}.${field}`);
     }
   }
-  for (const { node, object, field } of memberReads) {
+  // A script that binds its own `exec` is not calling the tool.
+  for (const { node, object, field } of declared.has("exec") ? [] : memberReads) {
     const name = identifierName(object);
     const fromExec =
       (name !== undefined &&
@@ -232,6 +247,7 @@ export function findCronScriptDefect(
   const unknown = calls.find(
     (name) =>
       !declared.has(name) &&
+      !typeofNames.has(name) &&
       !CODE_MODE_RESERVED_GLOBAL_NAMES.has(name) &&
       !(name in globalThis) &&
       !CORE_TOOL_NAMES.has(name) &&

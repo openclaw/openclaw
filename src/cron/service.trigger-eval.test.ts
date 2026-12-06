@@ -888,6 +888,30 @@ describe("cron trigger save checks", () => {
     );
     expect(h.cron.getJob(job.id)?.trigger?.script).toBe(script);
   });
+
+  it.each([
+    [
+      "tests a tool with typeof before calling it",
+      "if (typeof fetch_page === 'function') { await fetch_page({ url: 'https://example.com' }); } return { fire: false };",
+    ],
+    [
+      "calls and parses inside a try block",
+      "const r = await exec({ command: 'cat s.json' }); try { JSON.parse(r.stdout); await fetch_page({}); } catch {} return { fire: false };",
+    ],
+    [
+      "binds its own exec",
+      "const exec = async () => ({ stdout: 'ok' }); const r = await exec(); return { fire: r.stdout.trim() === 'ok' };",
+    ],
+  ])("saves a trigger that %s", async (_name, script) => {
+    const h = await createHarness();
+    const job = await h.cron.add(
+      watcher({
+        trigger: { script },
+        payload: { kind: "agentTurn", message: "check", toolsAllow: ["exec"] },
+      }),
+    );
+    expect(h.cron.getJob(job.id)?.trigger?.script).toBe(script);
+  });
 });
 
 describe("cron trigger startup", () => {
