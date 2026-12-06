@@ -34,7 +34,7 @@ import { persistProviderAuthProfileBatch } from "./provider-auth-persistence.js"
 import type { ProviderAuthOptionBag } from "./provider-auth-types.js";
 import type { ProviderAuthContext } from "./provider-authentication.types.js";
 import { resolveProviderInstallCatalogEntry } from "./provider-install-catalog.js";
-import { applyPrimaryModel } from "./provider-model-primary.js";
+import { applyPrimaryModel, hasUsablePrimaryModelAccount } from "./provider-model-primary.js";
 import { buildProviderPluginMethodChoice } from "./provider-plugin-choice.js";
 import type { ProviderAuthMethod, ProviderAuthResult, ProviderPlugin } from "./types.js";
 
@@ -477,16 +477,26 @@ export async function prepareAuthChoiceLoadedPluginProvider<T>(
         : selectedModel;
       if (params.setDefaultModel) {
         const previousPrimary = resolveAgentModelPrimaryValue(entryConfig.agents?.defaults?.model);
-        const preservesDifferentPrimary =
+        // The prior primary survives only while an account can still authenticate it; this
+        // sign-in's own credentials count before the wizard persists them.
+        const preserveExistingPrimary =
           params.preserveExistingDefaultModel === true &&
           previousPrimary !== undefined &&
-          previousPrimary !== selectedModel;
-        const defaultModelConfig =
-          params.preserveExistingDefaultModel === true
-            ? restoreConfiguredPrimaryModel(nextConfig, entryConfig)
-            : nextConfig;
+          (await hasUsablePrimaryModelAccount({
+            cfg: entryConfig,
+            primary: previousPrimary,
+            agentDir: params.agentDir ?? resolveAgentDir(entryConfig, agentId),
+            workspaceDir,
+            env: params.env,
+            pendingProfiles: applied.authProfiles,
+          }));
+        const preservesDifferentPrimary =
+          preserveExistingPrimary && previousPrimary !== selectedModel;
+        const defaultModelConfig = preserveExistingPrimary
+          ? restoreConfiguredPrimaryModel(nextConfig, entryConfig)
+          : nextConfig;
         nextConfig = applyPrimaryModel(defaultModelConfig, selectedModel, {
-          preserveExistingPrimary: params.preserveExistingDefaultModel === true,
+          preserveExistingPrimary,
         });
         if (!preservesDifferentPrimary) {
           const runtimePlugins = await import("../commands/runtime-plugin-install.js");

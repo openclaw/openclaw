@@ -109,4 +109,40 @@ describe("createProviderApiKeyAuthMethod", () => {
     expect(resolveDefaultModel).toHaveBeenCalledWith({ apiKey: "test-token", config: {} });
     expect(result.defaultModel).toBe("example/enabled-model");
   });
+
+  it.each([
+    {
+      name: "applies the recommended default when the preserved primary has no usable account",
+      storedProfiles: {},
+      expected: { primary: "example/static-model" },
+    },
+    {
+      name: "keeps a preserved primary that still has a usable account",
+      storedProfiles: {
+        "other:default": { type: "api_key", provider: "other", key: "other-key" },
+      },
+      expected: { primary: "other/kept-model" },
+    },
+  ])("$name", async ({ storedProfiles, expected }) => {
+    await withOpenClawTestState({ label: "provider-api-key-auth-preserve" }, async (state) => {
+      state.applyEnv();
+      await state.writeAuthProfiles({ version: 1, profiles: storedProfiles });
+      const config = await method({
+        defaultModel: "example/static-model",
+        preserveExistingPrimary: true,
+      }).runNonInteractive?.(
+        context({
+          agentDir: state.agentDir(),
+          config: { agents: { defaults: { model: { primary: "other/kept-model" } } } },
+          resolveApiKey: vi.fn(async () => ({ key: "test-token", source: "flag" as const })),
+          toApiKeyCredential: () => ({
+            type: "api_key",
+            provider: "example",
+            key: "test-token",
+          }),
+        }),
+      );
+      expect(config?.agents?.defaults?.model).toEqual(expected);
+    });
+  });
 });

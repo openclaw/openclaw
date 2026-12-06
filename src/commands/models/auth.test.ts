@@ -32,6 +32,7 @@ const mocks = vi.hoisted(() => ({
   persistProviderAuthProfilesAfterLogin: vi.fn(),
   removeProviderAuthProfilesWithLock: vi.fn(),
   loadAuthProfileStoreWithoutExternalProfiles: vi.fn(),
+  resolveScopedAuthProfileStore: vi.fn(),
   resolvePluginProvidersCore: vi.fn(),
   createClackPrompter: vi.fn(),
   loadValidConfigSnapshotOrThrow: vi.fn(),
@@ -67,6 +68,12 @@ vi.mock("../../agents/auth-profiles/store-runtime.js", async (importOriginal) =>
   ...(await importOriginal<typeof import("../../agents/auth-profiles/store-runtime.js")>()),
   loadAuthProfileStoreWithoutExternalProfilesAsync: async (agentDir?: string) =>
     mocks.loadAuthProfileStoreWithoutExternalProfiles(agentDir),
+}));
+
+// mock-isolation: Login scenarios decide which accounts the stored primary can still use.
+vi.mock("../../agents/model-auth-provider.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../agents/model-auth-provider.js")>()),
+  resolveScopedAuthProfileStoreAsync: async () => mocks.resolveScopedAuthProfileStore(),
 }));
 
 vi.mock("../../plugins/provider-auth-persistence.js", () => ({
@@ -307,6 +314,10 @@ beforeEach(() => {
     .mockReset()
     .mockResolvedValue({ version: 1, profiles: {} });
   mocks.loadAuthProfileStoreWithoutExternalProfiles.mockReset().mockReturnValue({
+    version: 1,
+    profiles: {},
+  });
+  mocks.resolveScopedAuthProfileStore.mockReset().mockReturnValue({
     version: 1,
     profiles: {},
   });
@@ -858,6 +869,12 @@ it("preserves model selection and other providers' allowlist entries on OAuth lo
     fallbacks: ["moonshot/kimi-k2.5"],
   };
   currentConfig = structuredClone({ agents: { defaults: { model, models: existingModels } } });
+  mocks.resolveScopedAuthProfileStore.mockReturnValue({
+    version: 1,
+    profiles: {
+      "anthropic:default": { type: "api_key", provider: "anthropic", key: "anthropic-key" },
+    },
+  });
   runProviderAuth.mockResolvedValue({
     profiles: [oauthProfile(undefined, { access: "a", refresh: "r" })],
     configPatch: {
@@ -872,6 +889,20 @@ it("preserves model selection and other providers' allowlist entries on OAuth lo
 
   expect(currentConfig.agents?.defaults?.models).toEqual(existingModels);
   expect(currentConfig.agents?.defaults?.model).toEqual(model);
+});
+
+it("applies the login default when the stored primary has no usable account", async () => {
+  currentConfig = {
+    agents: { defaults: { model: { primary: "unusable-provider/kept-model" } } },
+  };
+  runProviderAuth.mockResolvedValue({
+    profiles: [oauthProfile()],
+    defaultModel: "openai/gpt-5.5",
+  });
+
+  await loginCommand();
+
+  expect(currentConfig.agents?.defaults?.model).toEqual({ primary: "openai/gpt-5.5" });
 });
 
 it("--force refreshes after the purge when replacement login fails", async () => {

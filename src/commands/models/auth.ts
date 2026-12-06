@@ -10,7 +10,10 @@ import { isCliProvider } from "../../agents/model-selection-cli.js";
 import { formatCliCommand } from "../../cli/command-format.js";
 import { parseDurationMs } from "../../cli/parse-duration.js";
 import { logConfigUpdated } from "../../config/logging.js";
-import { normalizeAgentModelRefForConfig } from "../../config/model-input.js";
+import {
+  normalizeAgentModelRefForConfig,
+  resolveAgentModelPrimaryValue,
+} from "../../config/model-input.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   applyProviderAuthConfigPatchWithNormalization,
@@ -27,7 +30,10 @@ import { applyAuthProfileConfig } from "../../plugins/provider-auth-helpers.js";
 import { runProviderPluginAuthMethodUnpersisted } from "../../plugins/provider-auth-method.js";
 import { persistProviderAuthProfilesAfterLogin } from "../../plugins/provider-auth-persistence.js";
 import { sortProvidersForLogin } from "../../plugins/provider-login-options.js";
-import { applyPrimaryModel } from "../../plugins/provider-model-primary.js";
+import {
+  applyPrimaryModel,
+  hasUsablePrimaryModelAccount,
+} from "../../plugins/provider-model-primary.js";
 import type {
   ProviderAuthMethod,
   ProviderAuthResult,
@@ -213,6 +219,20 @@ async function runProviderAuthMethod(
   const persistedProfiles: ProviderAuthResult["profiles"] = [];
   // Match source and runtime rows using the config owner's canonical model identities.
   const loginConfig = applyProviderAuthConfigPatchWithNormalization(login.config, {});
+  // The prior primary survives only while an account can still authenticate it; this
+  // sign-in's own credentials count before they persist.
+  const priorPrimary = resolveAgentModelPrimaryValue(loginConfig.agents?.defaults?.model);
+  const applyLoginModel =
+    login.setDefault === true ||
+    (priorPrimary !== undefined &&
+      !(await hasUsablePrimaryModelAccount({
+        cfg: loginConfig,
+        primary: priorPrimary,
+        agentDir: login.agentDir,
+        workspaceDir: login.workspaceDir,
+        env: login.env,
+        pendingProfiles: profiles,
+      })));
   const configPatch = login.result.configPatch
     ? createProviderAuthConfigPatch(
         loginConfig,
@@ -227,13 +247,13 @@ async function runProviderAuthMethod(
             },
           ),
           priorAgentsDefaultsModel: loginConfig.agents?.defaults?.model,
-          setDefault: login.setDefault,
+          setDefault: applyLoginModel,
         }),
       )
     : undefined;
   const shouldUpdateConfig =
     (isRecord(configPatch) && Object.keys(configPatch).length > 0) ||
-    Boolean(login.setDefault && defaultModel) ||
+    Boolean(applyLoginModel && defaultModel) ||
     hasShadowedSignIn(loginConfig, profiles);
   if (profiles.length > 0 || shouldUpdateConfig) {
     await login.beforePersistentEffect?.();
@@ -268,9 +288,9 @@ async function runProviderAuthMethod(
           const next = restorePriorAgentsDefaultsModelUnlessOptIn({
             cfg: listShadowedSignIns(replayed, persistedProfiles),
             priorAgentsDefaultsModel: cfg.agents?.defaults?.model,
-            setDefault: login.setDefault,
+            setDefault: applyLoginModel,
           });
-          if (login.setDefault && defaultModel) {
+          if (applyLoginModel && defaultModel) {
             return profiles.length > 0
               ? applyProviderLoginDefaultModel(next, defaultModel)
               : applyPrimaryModel(next, defaultModel);
@@ -299,7 +319,7 @@ async function runProviderAuthMethod(
     }
     if (defaultModel) {
       login.runtime.log(
-        login.setDefault
+        applyLoginModel
           ? `Default model set to ${defaultModel}`
           : `Default model available: ${defaultModel} (current default unchanged; run ${formatCliCommand(`openclaw models set ${defaultModel}`)} to apply)`,
       );
