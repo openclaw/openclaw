@@ -1089,6 +1089,10 @@ if (entry === ${JSON.stringify(implementationPath)}) {
       git("commit", "-qm", "fixture");
       git("remote", "add", "origin", producer);
       git("update-ref", "refs/remotes/origin/main", "HEAD");
+      if (interruptedWriter) {
+        git("checkout", "--quiet", "--detach");
+        git("commit", "--allow-empty", "-qm", "unreferenced staging fixture");
+      }
       const sourceIndex = git("ls-files", "--stage", "-z");
       const args = retainedLease
         ? [
