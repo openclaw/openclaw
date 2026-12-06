@@ -485,6 +485,29 @@ describe("createOllamaStreamFn thinking events", () => {
     );
   });
 
+  it("keeps request credentials out of streamed error messages and bodies", async () => {
+    const credential = "fixture-credential-tail";
+    await withNativeServer(
+      (req, res) => {
+        const token = req.headers.authorization?.slice("Bearer ".length) ?? "";
+        const error = `request abc123: ${Buffer.from(token).toString("base64")} (${token.slice(0, 18)}...)`;
+        res.end(JSON.stringify({ error, status: 503 }));
+      },
+      async (streamFn) => {
+        const error = "request abc123: *** (***...)";
+        expect(await requestEvents(streamFn, { apiKey: credential })).toMatchObject([
+          {
+            type: "error",
+            error: {
+              errorMessage: `503: ${error}`,
+              errorBody: JSON.stringify({ error, status: 503 }),
+            },
+          },
+        ]);
+      },
+    );
+  });
+
   it("rejects incomplete UTF-8 after a real terminal Ollama response", async () => {
     let corrupted = true;
     await withNativeServer(

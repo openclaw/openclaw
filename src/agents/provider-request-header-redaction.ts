@@ -8,9 +8,31 @@ import { redactToolPayloadText } from "../logging/redact.js";
 export function redactProviderResponseErrorText(
   text: string,
   headers: HeadersInit,
-  options?: { sourceTruncated?: boolean },
+  options?: { sourceTruncated?: boolean; streamed?: boolean },
 ): string {
-  const exactRedacted = createExactSecretValueRedactor(collectRequestHeaderSecretValues(headers))(
+  const credentials = collectRequestHeaderSecretValues(headers);
+  const values = new Set(credentials);
+  if (options?.streamed) {
+    for (const credential of credentials) {
+      values.add(Buffer.from(credential).toString("base64"));
+      // Keep short, coincidental matches readable in complete diagnostics. For a
+      // substantial preview, mask every matching character, not just its first 12.
+      const prefix = credential.slice(0, 12);
+      if (prefix.length < 12) {
+        continue;
+      }
+      let start = text.indexOf(prefix);
+      while (start !== -1) {
+        let length = prefix.length;
+        while (length < credential.length && text[start + length] === credential[length]) {
+          length++;
+        }
+        values.add(credential.slice(0, length));
+        start = text.indexOf(prefix, start + length);
+      }
+    }
+  }
+  const exactRedacted = createExactSecretValueRedactor([...values])(
     text,
     options?.sourceTruncated === true,
   );
