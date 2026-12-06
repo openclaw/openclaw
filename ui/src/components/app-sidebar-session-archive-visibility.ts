@@ -110,7 +110,7 @@ function projectSidebarArchiveVisibility(input: {
     const known = row ?? knownRows.get(childKey);
     if (
       known
-        ? isSessionHidden(known)
+        ? isSessionHidden(known) || (input.statusFilter === "active" && known.archived === true)
         : input.statusFilter === "snoozed" ||
           isLifecycleHidden(childKey) ||
           // Child windows omit publication custody rows, so their reserved key is the only evidence.

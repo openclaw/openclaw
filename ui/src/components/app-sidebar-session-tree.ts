@@ -105,10 +105,6 @@ export function projectSessionTree(params: {
   } = params;
   const childKeysByParent =
     params.childKeysByParent ?? collectSidebarSessionChildKeys(rowsByKey, mainSessionKeys);
-  const hasRootCategory = (row: GatewaySessionRow | undefined) =>
-    typeof row?.category === "string" &&
-    row.category.trim().length > 0 &&
-    !isSubagentSessionKey(row.key);
 
   const nestedKeys = new Set<string>();
   const sourceRows = new WeakMap<SidebarRecentSession, GatewaySessionRow>();
@@ -121,9 +117,7 @@ export function projectSessionTree(params: {
       row.archived === true
         ? []
         : (childKeysByParent.get(normalizeDefaultMainSessionAliasForUi(row.key)) ?? []).filter(
-            (key) =>
-              !hasRootCategory(rowsByKey.get(key)) &&
-              (params.isChildSessionVisible?.(row.key, key, rowsByKey.get(key)) ?? true),
+            (key) => params.isChildSessionVisible?.(row.key, key, rowsByKey.get(key)) ?? true,
           );
     const ownsAncestor = !ancestors.has(row.key);
     ancestors.add(row.key);
@@ -226,15 +220,16 @@ export function projectSessionTree(params: {
       if (isSubagentSessionKey(row.key)) {
         return false;
       }
-      if (hasRootCategory(row)) {
-        return true;
-      }
       const parentKey = resolveSidebarSessionParentKey(row, mainSessionKeys);
-      if (parentKey && isSubagentSessionKey(parentKey)) {
-        reattachedRoots.add(row.key);
-        return true;
+      if (parentKey && rootKeys.has(parentKey) && !isSubagentSessionKey(parentKey)) {
+        return false;
       }
-      return !parentKey || !rootKeys.has(parentKey);
+      // A category admits a fallback root, not an independent branch. A cached
+      // parent or folded run can still attach it under a projected ancestor.
+      if (row.category?.trim() || (parentKey && isSubagentSessionKey(parentKey))) {
+        reattachedRoots.add(row.key);
+      }
+      return true;
     })
     .map((row) => build(row, false, new Set()));
   // A missing or archived ancestor cannot reattach a row; keep its existing root fallback.

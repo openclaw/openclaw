@@ -39,7 +39,7 @@ it("shows a categorized Discord-spawned dashboard session on a cold sidebar with
   expect(sidebar.querySelector(`[data-session-key="${parentKey}"]`)).toBeNull();
 });
 
-it("promotes a categorized child loaded through the expanded-parent cache", async () => {
+it("nests a categorized child loaded through the expanded-parent cache", async () => {
   const parentKey = "agent:main:parent";
   const categorizedKey = "agent:main:cached-categorized-child";
   const ordinaryKey = "agent:main:dashboard:cached-child";
@@ -84,10 +84,9 @@ it("promotes a categorized child loaded through the expanded-parent cache", asyn
 
   const researchSelector = '[data-session-section="category:Research"]';
   await waitForFast(() =>
-    expect(
-      find(researchSelector)?.querySelectorAll(`[data-session-key="${categorizedKey}"]`),
-    ).toHaveLength(1),
+    expect(find(`${tree} [data-session-key="${categorizedKey}"]`)).not.toBeNull(),
   );
+  expect(sidebar.querySelectorAll(`[data-session-key="${categorizedKey}"]`)).toHaveLength(1);
   expect(ordinaryChild()).not.toBeNull();
   expect(find(`[data-session-key="${archivedKey}"]`)).toBeNull();
 
