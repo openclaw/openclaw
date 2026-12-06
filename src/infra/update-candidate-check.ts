@@ -19,7 +19,6 @@ export type UpdateCandidateCheckResult = {
   /** Database versions the candidate's recovery writer supports. */
   candidateSchemaVersions?: OpenClawSchemaVersions;
   gatewayRestartCompletion?: boolean;
-  nodeServiceRestoration?: boolean;
   doctorConfigWrites?: boolean;
 };
 
@@ -137,7 +136,6 @@ export async function checkUpdateCandidate(params: {
     steps: [step({})],
     candidateSchemaVersions,
     gatewayRestartCompletion: contract?.gatewayRestartCompletion === true,
-    ...(contract?.nodeServiceRestoration === true ? { nodeServiceRestoration: true } : {}),
     doctorConfigWrites: contract?.doctorConfigWrites === "pid-start-v1",
   };
 }

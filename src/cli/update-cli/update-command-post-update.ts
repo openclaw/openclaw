@@ -94,7 +94,7 @@ async function finishSettledUpdate(
   {
     candidateRuntime = false,
     adoptedFinalization,
-    onGatewayStartAttempted: observeServiceStartAttempted,
+    onGatewayStartAttempted: observeGatewayStartAttempted,
   }: FinishUpdateOptions,
   captured: ReturnType<typeof terminal.captureUpdateFinalization>,
   progressFailure?: { cause: unknown },
@@ -104,7 +104,7 @@ async function finishSettledUpdate(
   let gatewayStartAttempted: "install" | "restart" | undefined;
   const onGatewayStartAttempted = (action: "install" | "restart" = "restart") => {
     gatewayStartAttempted = gatewayStartAttempted === "restart" ? gatewayStartAttempted : action;
-    observeServiceStartAttempted?.();
+    observeGatewayStartAttempted?.();
   };
   const definitionRecovery: UpdateServiceDefinitionRecovery = {};
   const parkForegroundOrigin = () => parkForegroundUpdateForActivation(params, assertCurrent);
@@ -416,14 +416,13 @@ async function finishSettledUpdate(
       };
       const started = Date.now();
       try {
-        // A fresh finalizer must not let its parent restore databases after any candidate starts.
-        observeServiceStartAttempted?.();
         await restoreUpdateNode(
           params.stoppedNode,
           finalResult.root ?? params.root,
-          params.opts.run?.env ?? process.env,
+          params.opts.run,
           assertCurrent,
           params.updateStepTimeoutMs,
+          params.packageUpdateNodeRunner,
         );
         finalResult.steps.push({ ...step, durationMs: Date.now() - started, exitCode: 0 });
       } catch (cause) {

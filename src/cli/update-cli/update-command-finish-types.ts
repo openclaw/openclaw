@@ -47,7 +47,6 @@ export type FinishUpdateOptions = {
   candidateRuntime?: boolean;
   /** Set by the candidate after it adopts restart and terminal reporting. */
   adoptedFinalization?: true;
-  /** Includes a node-only service start: the migrated parent must not overwrite a live writer. */
   onGatewayStartAttempted?: () => void;
   beforeFinalization?: () => Promise<void>;
 };

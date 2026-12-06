@@ -43,6 +43,7 @@ import type {
   MigratedUpdateFinalizationInput,
   MigratedUpdateFinalizationResult,
 } from "./update-command-migrated-types.js";
+import { restoreUpdateNode } from "./update-command-node-service.js";
 import { UpdateCommandRecoveryPendingError } from "./update-command-recovery-error.js";
 import { createUpdateCommandFinalizationFence } from "./update-command-recovery.js";
 import { UpdateCommandFailure } from "./update-command-result.js";
@@ -274,11 +275,6 @@ export async function continueMigratedUpdateInFreshProcess(
           "Update runtime does not support live executor delegation; recovery remains pending.",
         );
       }
-      if (params.stoppedNode && contract.nodeServiceRestoration !== true) {
-        throw new UpdateCommandRecoveryPendingError(
-          "The target cannot restore the stopped node after state migration. Run openclaw update repair, then openclaw node start.",
-        );
-      }
       if (run.completionOwner === "gateway-restart" && contract.gatewayRestartCompletion !== true) {
         throw new UpdateCommandRecoveryPendingError(
           "Candidate runtime cannot defer foreground update completion to Gateway restart; recovery remains pending.",
@@ -297,6 +293,8 @@ export async function continueMigratedUpdateInFreshProcess(
       );
     }
     const {
+      // The parent retains the node just like the package transaction. Frozen targets need no new protocol.
+      stoppedNode,
       packageTransaction: _transaction,
       databaseBackup: _databaseBackup,
       preManagedServiceStop,
@@ -420,6 +418,21 @@ export async function continueMigratedUpdateInFreshProcess(
       // The waiting driver still owns the package transaction and stopped
       // lifecycle. Its database restoration and rollback publish the final result.
       return { ...finalization, databaseRollbackAvailable: true };
+    }
+    if (
+      stoppedNode &&
+      response.exitCode === 0 &&
+      response.result.status === "ok" &&
+      response.result.recovery?.serviceRestartSafe !== false
+    ) {
+      await restoreUpdateNode(
+        stoppedNode,
+        root,
+        run,
+        assertCurrent,
+        params.updateStepTimeoutMs,
+        params.packageUpdateNodeRunner,
+      );
     }
     const preparedFailure = deferMigratedUpdateCommandTerminalResult(
       run,

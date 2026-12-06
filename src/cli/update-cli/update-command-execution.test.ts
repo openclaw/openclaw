@@ -1,5 +1,6 @@
 // Install the fixture mocks before loading the execution owner and its dependencies.
 import "./update-command-execution.test-support.js";
+import { existsSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -338,25 +339,31 @@ describe("mutable update execution", () => {
           version: "1.0.0",
         });
         const entry = path.join(serviceRoot, "openclaw.mjs");
-        await fs.writeFile(entry, "");
+        const started = path.join(root, "started");
+        const db = path.join(root, "live.sqlite");
+        await fs.writeFile(
+          entry,
+          [
+            'import fs from "node:fs"; import { DatabaseSync } from "node:sqlite";',
+            'if (JSON.stringify(process.argv.slice(2)) !== JSON.stringify(["node", "start", "--json"])) process.exit(2);',
+            `const db = new DatabaseSync(${JSON.stringify(db)}); fs.writeFileSync(${JSON.stringify(started)}, String(db.prepare("SELECT v FROM work").get().v)); db.close();`,
+          ].join("\n"),
+        );
+        // A retained runtime selector does not make the service definition foreign.
+        await fs.mkdir(path.join(root, "node-runtime", "current"), { recursive: true });
         mocks.nodeServiceCommand.mockResolvedValue({
           programArguments: [process.execPath, entry, "node", "run"],
           sourcePath: path.join(root, "node.service"),
           environment: { OPENCLAW_SERVICE_KIND: "node", OPENCLAW_STATE_DIR: root },
         });
-        const db = path.join(root, "live.sqlite");
         let node: DatabaseSync | undefined = new DatabaseSync(db);
         node.exec("CREATE TABLE work (v); BEGIN; SELECT * FROM work;");
         mocks.nodeServiceRuntime.mockImplementation(async () =>
-          node ? { status: "running", pid: 5151 } : { status: "stopped" },
+          node || existsSync(started) ? { status: "running", pid: 5151 } : { status: "stopped" },
         );
         mocks.nodeServiceStop.mockImplementation(async () => {
           node?.close();
           node = undefined;
-        });
-        mocks.nodeServiceStart.mockImplementation(async ({ beforeMutation }) => {
-          await beforeMutation();
-          node = new DatabaseSync(db);
         });
         mocks.checkCandidate.mockResolvedValue({
           ...readyCandidate([]),
@@ -370,19 +377,29 @@ describe("mutable update execution", () => {
           return successfulUpdate;
         });
         try {
-          const execution = await execute(params);
-          if (installation === "foreign") {
-            expect(execution?.result.reason).toBe("database-migration-owner-live");
-            expect(mocks.nodeServiceStop).not.toHaveBeenCalled();
-          } else {
-            expect(execution?.result.status).toBe("ok");
-            expect(node).toBeUndefined();
-            if (!execution?.stoppedNode) {
-              throw new Error("Missing node stop receipt");
+          await withUpdateCommandExecutor(params.opts.run.runId, async (executor) => {
+            params.opts.run.executorFence = await executor.enter(root, { preflight: true });
+            const execution = await execute(params);
+            if (installation === "foreign") {
+              expect(execution?.result.reason).toBe("database-migration-owner-live");
+              expect(mocks.nodeServiceStop).not.toHaveBeenCalled();
+            } else {
+              expect(execution?.result.status).toBe("ok");
+              expect(node).toBeUndefined();
+              if (!execution?.stoppedNode) {
+                throw new Error("Missing node stop receipt");
+              }
+              await restoreUpdateNode(
+                execution.stoppedNode,
+                root,
+                params.opts.run,
+                () => {},
+                10_000,
+                process.execPath,
+              );
+              expect(await fs.readFile(started, "utf8")).toBe("42");
             }
-            await restoreUpdateNode(execution.stoppedNode, root, process.env, () => {}, 1_000);
-            expect(node?.prepare("SELECT v FROM work").get()).toEqual({ v: 42 });
-          }
+          });
         } finally {
           node?.close();
         }

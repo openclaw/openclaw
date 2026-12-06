@@ -159,7 +159,6 @@ export async function executeMutableUpdate(
   let schemaVersions: UpdateStateSchemaVersion[] | undefined;
   let candidateSchemaVersions: OpenClawSchemaVersions | undefined;
   let gatewayRestartCompletion = false;
-  let nodeServiceRestoration = false;
   let stoppedNode: StoppedUpdateNode | undefined;
   let previousSchemaVersions: OpenClawSchemaVersions | undefined;
   let previousVerified = false;
@@ -397,7 +396,6 @@ export async function executeMutableUpdate(
         validatedConfigSnapshot = snapshot;
         candidateSchemaVersions = validation.candidateSchemaVersions;
         gatewayRestartCompletion = validation.gatewayRestartCompletion === true;
-        nodeServiceRestoration = validation.nodeServiceRestoration === true;
         doctorConfigWrites = validation.doctorConfigWrites === true;
       }
       candidateFailureReason =
@@ -455,9 +453,6 @@ export async function executeMutableUpdate(
         !params.managedServiceRootRedirect
           ? (params.packageInstallTarget.packageRoot ?? undefined)
           : undefined,
-      canFinalize:
-        nodeServiceRestoration ||
-        (candidateSchemaVersions !== undefined && activationSchemas.pendingMigrations.length === 0),
       onStopped: (receipt) => {
         stoppedNode = receipt;
       },

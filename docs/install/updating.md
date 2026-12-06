@@ -682,8 +682,7 @@ a private rehearsal or an in-place package swap.
 On a node-only package installation, finish active node work before running an
 update. The updater temporarily stops a running node service that starts from
 the package being updated and uses the same state directory. It starts that
-service again after success or safe recovery. If the database schema changes,
-the target updater must also support restoring the node. It never starts a node that was
+service again after success or safe recovery. It never starts a node that was
 already stopped. If recovery cannot verify the installed code and data, the node
 stays stopped until recovery finishes.
 

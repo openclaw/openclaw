@@ -1,4 +1,4 @@
-import fs from "node:fs/promises";
+import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { resolveStateDir } from "../../config/paths.js";
 import {
@@ -7,30 +7,38 @@ import {
 } from "../../daemon/constants.js";
 import { resolveNodeService } from "../../daemon/node-service.js";
 import { mergeGatewayServiceEnv } from "../../daemon/service-env-merge.js";
-import { resolveServiceEntrypoint } from "../../daemon/service-layout.js";
+import {
+  gatewayServiceCommandMatchesRoot,
+  resolveServiceEntrypointIndex,
+} from "../../daemon/service-layout.js";
 import { withGatewayServiceOperationLock } from "../../daemon/service-operation-lock.js";
 import type { GatewayServiceCommandConfig } from "../../daemon/service-types.js";
-import { ignoreMissingPath } from "../../infra/errno.js";
-import { classifyOpenClawArgv } from "../../infra/gateway-process-argv.js";
+import { getRootOptionAwareCommandPath } from "../../infra/cli-root-options.js";
 import { resolveGatewayPlatformSupervisor } from "../../infra/gateway-supervision.js";
 import { isPathStrictlyInside } from "../../infra/path-guards.js";
 import { inspectSelfAndAncestorPidsSync } from "../../infra/restart-stale-pids.js";
 import { resolveUpdateSqlitePath } from "../../infra/update-database-path.js";
 import { updateInstallRootsMatch } from "../../infra/update-install-root.js";
+import { CommandProcessCleanupError } from "../../process/exec-result.js";
+import { runCommandWithTimeout } from "../../process/exec.js";
 import { createNullWriter } from "../../shared/null-writer.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { isNodeOnlyUpdateInstallation } from "../../update/installation-identity.js";
 import { formatCliCommand } from "../command-format.js";
-import { UpdatePreMutationError } from "./shared.js";
+import { resolveNodeRunner, type UpdateCommandOptions, UpdatePreMutationError } from "./shared.js";
+import { withUpdateCommandExecutorChild } from "./update-command-executor.js";
+import { prepareUpdateCommandNativeGate } from "./update-command-native-gate.js";
+import {
+  stripGatewayServiceMarkerEnv,
+  resolveUpdatedInstallCommandEnv,
+} from "./update-command-service-env.js";
 
-export type StoppedUpdateNode = { packageRoot: string; sourcePath: string; startupEntry?: true };
+export type StoppedUpdateNode = { packageRoot: string; sourcePath: string };
 
 function sharesState(env: NodeJS.ProcessEnv, command: GatewayServiceCommandConfig | null) {
-  const serviceEnv = mergeGatewayServiceEnv(env, command);
   return (
-    command &&
-    serviceEnv.OPENCLAW_SERVICE_KIND === NODE_SERVICE_KIND &&
-    resolveUpdateSqlitePath(resolveStateDir(serviceEnv)) ===
+    command?.environment?.OPENCLAW_SERVICE_KIND === NODE_SERVICE_KIND &&
+    resolveUpdateSqlitePath(resolveStateDir(mergeGatewayServiceEnv(env, command))) ===
       resolveUpdateSqlitePath(resolveStateDir(env))
   );
 }
@@ -42,27 +50,26 @@ async function ownsNode(
 ) {
   if (
     !command ||
-    command.foreignServiceAccount ||
-    command.sourcePath !== stop.sourcePath ||
     !sharesState(env, command) ||
+    command.sourcePath !== stop.sourcePath ||
+    command.foreignServiceAccount ||
     command.environment?.OPENCLAW_WRAPPER
-  ) {
+  )
     return false;
-  }
-  const entry = resolveServiceEntrypoint(command);
-  const identity = classifyOpenClawArgv(command.programArguments, {
-    command: "node",
-    requirePackageIdentity: true,
-  });
-  // A definition pinned to an immutable release would restart old code after the package slot moved.
+  const index = resolveServiceEntrypointIndex(command.programArguments);
+  if (index === undefined) return false;
+  const entry = command.programArguments[index];
+  const [noun, action] = getRootOptionAwareCommandPath(
+    ["node", ...command.programArguments.slice(index)],
+    2,
+  );
+  // Physical equality alone would also admit a service pinned to the previous immutable release.
   return (
+    noun === "node" &&
+    action === "run" &&
     !!entry &&
     isPathStrictlyInside(stop.packageRoot, entry) &&
-    identity.kind === "openclaw" &&
-    identity.packageIdentity?.root === (await fs.realpath(stop.packageRoot)) &&
-    !(await fs
-      .lstat(path.join(resolveStateDir(env), "node-runtime", "current"))
-      .catch(ignoreMissingPath))
+    (await gatewayServiceCommandMatchesRoot(stop.packageRoot, command)) === true
   );
 }
 
@@ -71,7 +78,6 @@ export async function prepareUpdateNodeStop(params: {
   env: NodeJS.ProcessEnv;
   timeoutMs: number;
   packageRoot?: string;
-  canFinalize: boolean;
   assertCurrent: () => void;
   onStopped: (stop: StoppedUpdateNode) => void;
 }) {
@@ -89,12 +95,10 @@ export async function prepareUpdateNodeStop(params: {
       ? {
           packageRoot,
           sourcePath: command.sourcePath,
-          ...(command.startupEntryPaths?.length ? { startupEntry: true as const } : {}),
         }
       : undefined;
   if (
     !stop ||
-    !params.canFinalize ||
     resolveGatewayPlatformSupervisor(env) ||
     !(await ownsNode(env, command, stop)) ||
     !(await isNodeOnlyUpdateInstallation(env))
@@ -122,12 +126,27 @@ export async function prepareUpdateNodeStop(params: {
         if (state.status !== "running" || state.pid !== runtime.pid) {
           throw new Error("The node service changed before the update; it was not stopped.");
         }
+        const ancestry = inspectSelfAndAncestorPidsSync(timeoutMs, { requireVerifiedParent: true });
         if (
-          env.OPENCLAW_SERVICE_KIND === NODE_SERVICE_KIND ||
-          (state.pid && inspectSelfAndAncestorPidsSync(timeoutMs).pids.has(state.pid))
+          !state.pid ||
+          !ancestry.complete ||
+          ancestry.pids.has(state.pid) ||
+          env.OPENCLAW_SERVICE_KIND === NODE_SERVICE_KIND
         ) {
           throw new Error(
             "Run this update from outside the node service so it can stop and restart.",
+          );
+        }
+        if (
+          process.platform !== "linux" &&
+          !current?.startupEntryPaths?.length &&
+          !(await service.isEnabled?.({
+            env: { ...env, ...resolveNodeServiceIdentityEnvironment(env) },
+            timeoutMs,
+          }))
+        ) {
+          throw new Error(
+            "The node service is disabled; the update will not stop it and change its startup policy.",
           );
         }
         assertCurrent();
@@ -142,40 +161,76 @@ export async function prepareUpdateNodeStop(params: {
     );
 }
 
-/** Run in the finalizer that owns this database generation, never in an old migrated parent. */
+/** Use the installed CLI's native node start. Only it may open the newly migrated config/state. */
 export async function restoreUpdateNode(
   stop: StoppedUpdateNode,
   root: string,
-  env: NodeJS.ProcessEnv,
+  run: UpdateCommandOptions["run"],
   assertCurrent: () => void,
   timeoutMs: number,
+  nodeRunner = resolveNodeRunner(),
 ) {
-  if (!updateInstallRootsMatch(root, stop.packageRoot)) {
-    throw new Error("The active package changed; the node was not started.");
-  }
+  const env = run?.env ?? process.env;
   const service = resolveNodeService();
   const verify = async () => {
-    if (
-      !(await ownsNode(
-        env,
-        await service.readCommand(env, { requireEffective: true, timeoutMs }),
-        stop,
-      ))
-    ) {
+    const command = await service.readCommand(env, { requireEffective: true, timeoutMs });
+    if (!updateInstallRootsMatch(root, stop.packageRoot) || !(await ownsNode(env, command, stop))) {
       throw new Error(
         "The node service no longer belongs to the updated package; it was not started.",
       );
     }
-    assertCurrent();
+    if (
+      process.platform !== "linux" &&
+      !command?.startupEntryPaths?.length &&
+      !(await service.isEnabled?.({
+        env: { ...env, ...resolveNodeServiceIdentityEnvironment(env) },
+        timeoutMs,
+      }))
+    ) {
+      throw new Error("The node service was disabled during the update; it was not started.");
+    }
   };
-  await service.start({
-    env,
-    stdout: createNullWriter(),
-    beforeMutation: verify,
-    assertCurrent,
-    preserveAutoStart: !stop.startupEntry,
+  const fence = run?.executorFence;
+  if (!fence) throw new Error("Restoring the node requires the original package update executor.");
+  assertCurrent();
+  await withUpdateCommandExecutorChild(fence, root, async (_grant, bind) => {
+    const gate = prepareUpdateCommandNativeGate(randomUUID(), [
+      stripGatewayServiceMarkerEnv(resolveUpdatedInstallCommandEnv({ processEnv: env })),
+    ]);
+    const result = await runCommandWithTimeout(
+      [
+        ...gate.argv,
+        nodeRunner,
+        path.join(stop.packageRoot, "openclaw.mjs"),
+        "node",
+        "start",
+        "--json",
+      ],
+      {
+        baseEnv: {},
+        env: gate.env,
+        cwd: root,
+        input: gate.input,
+        prepareInput: verify,
+        beforeInput: bind,
+        timeoutMs,
+        killProcessTree: true,
+        requireProcessTreeExtinction: true,
+      },
+    );
+    if (result.cleanup === "uncertain" || result.cleanup === "forced")
+      throw new CommandProcessCleanupError();
+    if (
+      result.code !== 0 ||
+      result.termination !== "exit" ||
+      result.outputErrorStream ||
+      result.outputLimitExceeded
+    )
+      throw new Error(
+        "The installed CLI could not start the node service. Check openclaw node status.",
+      );
   });
-  if ((await service.readRuntime(env, { timeoutMs })).status !== "running") {
-    throw new Error("The node service manager did not report a running node after start.");
-  }
+  assertCurrent();
+  if ((await service.readRuntime(env, { timeoutMs })).status !== "running")
+    throw new Error("The service manager did not confirm that the node restarted.");
 }
