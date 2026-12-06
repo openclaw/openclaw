@@ -855,7 +855,7 @@ it("uses the registered Qwen owner for the selected profile defaults", async () 
               : cfg,
           provider,
           model: modelId,
-          catalog: [row],
+          catalogResolver: () => row,
           agentRuntime: runtime,
           providerPolicySource: registry,
           preparedModelProfile,
