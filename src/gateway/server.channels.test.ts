@@ -16,6 +16,7 @@ const createStubChannelPlugin = (params: {
   id: ChannelPlugin["id"];
   label: string;
   inspection?: Record<string, unknown>;
+  config?: Partial<ChannelPlugin["config"]>;
 }): ChannelPlugin => ({
   ...createChannelTestPluginBase({
     id: params.id,
@@ -28,6 +29,7 @@ const createStubChannelPlugin = (params: {
         ...params.inspection,
       }),
       isConfigured: async () => false,
+      ...params.config,
     },
   }),
   status: {
@@ -80,6 +82,48 @@ test("channels.status returns snapshot without probe", async () => {
       undefined,
       null,
     ]);
+  }
+});
+
+test("channels.status reports the configured DM allowlist without probe", async () => {
+  setRegistry(
+    createRegistry(
+      [
+        createStubChannelPlugin({
+          id: "whatsapp",
+          label: "WhatsApp",
+          config: { resolveAllowFrom: () => ["+15550100042", 42] },
+        }),
+        createStubChannelPlugin({
+          id: "telegram",
+          label: "Telegram",
+          config: {
+            resolveAllowFrom: () => {
+              throw new Error("broken accessor");
+            },
+          },
+        }),
+        createStubChannelPlugin({
+          id: "signal",
+          label: "Signal",
+          inspection: { allowFrom: ["inspected"] },
+          config: { resolveAllowFrom: () => ["resolved"] },
+        }),
+      ].map((plugin) => ({ pluginId: plugin.id, source: "test", plugin })),
+    ),
+  );
+  try {
+    const res = await rpcReq<{
+      channelAccounts?: Record<string, ChannelAccountSnapshot[]>;
+    }>(ws, "channels.status", {});
+    expect(res.ok).toBe(true);
+    const allowFrom = (channel: string) =>
+      res.payload?.channelAccounts?.[channel]?.map((account) => account.allowFrom);
+    expect(allowFrom("whatsapp")).toEqual([["+15550100042", "42"]]);
+    expect(allowFrom("telegram")).toEqual([undefined]);
+    expect(allowFrom("signal")).toEqual([["inspected"]]);
+  } finally {
+    setRegistry(defaultRegistry);
   }
 });
 

@@ -7,8 +7,14 @@ import {
   validateChannelsStatusParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { raceWithTimeout } from "../../../packages/retry/src/index.js";
-import { resolveChannelAccount } from "../../channels/account-resolution.js";
-import { redactChannelStatusSummaryBaseUrl } from "../../channels/account-snapshot-fields.js";
+import {
+  resolveChannelAccount,
+  resolveChannelAllowFrom,
+} from "../../channels/account-resolution.js";
+import {
+  projectSafeChannelAccountSnapshotFields,
+  redactChannelStatusSummaryBaseUrl,
+} from "../../channels/account-snapshot-fields.js";
 import {
   buildChannelAccountSnapshotFromInspection,
   buildChannelAccountSnapshotFromRuntime,
@@ -294,14 +300,22 @@ export const channelsHandlers: GatewayRequestHandlers = {
         return { accountId, snapshot: diagnosticSnapshot };
       }
       if (!remainingBudget) {
-        return {
+        const snapshot = buildChannelAccountSnapshotFromInspection({
+          account: plugin.config.inspectAccount?.(cfg, accountId),
           accountId,
-          snapshot: buildChannelAccountSnapshotFromInspection({
-            account: plugin.config.inspectAccount?.(cfg, accountId),
-            accountId,
-            runtime: runtimeSnapshot,
-          }),
-        };
+          runtime: runtimeSnapshot,
+        });
+        // Inspectors omit the DM allowlist; read it from config so it does not need a probe.
+        if (!snapshot.allowFrom) {
+          const allowFrom = await resolveChannelAllowFrom({ plugin, cfg, accountId }).catch(
+            () => undefined,
+          );
+          const projected = projectSafeChannelAccountSnapshotFields({ allowFrom }).allowFrom;
+          if (projected) {
+            snapshot.allowFrom = projected;
+          }
+        }
+        return { accountId, snapshot };
       }
       remainingBudget();
       const account = await resolveChannelAccount({ plugin, cfg, accountId });
