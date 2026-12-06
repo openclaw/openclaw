@@ -10,6 +10,7 @@ import {
 import { isValidAgentHarnessSessionStoreEntry } from "openclaw/plugin-sdk/session-store-runtime";
 import {
   normalizeLowercaseStringOrEmpty,
+  normalizeOptionalString,
   normalizeStringEntries,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { safeParseJson, truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
@@ -407,6 +408,10 @@ export async function generateVoiceResponse(params: VoiceResponseParams) {
           provider,
           model,
           modelSelectionLocked,
+          permissionMode: sessionEntry.permissionMode,
+          sessionRoot: normalizeOptionalString(sessionEntry.sessionRoot),
+          toolOverrides: sessionEntry.toolOverrides,
+          execSession: sessionEntry,
           agentHarnessId: pinnedHarnessId,
           agentHarnessRuntimeOverride: pinnedHarnessId,
           thinkLevel,
