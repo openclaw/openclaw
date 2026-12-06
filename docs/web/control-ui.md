@@ -135,6 +135,8 @@ sessions remain available. Export the transcript to inspect it.
 The command palette has **Search** and **Compose** modes, switched from the bar
 along its bottom edge or with **Tab** from its main input, without losing text.
 Search finds commands and sessions; Compose prepares a new background session.
+If the palette can’t load skills or plugins, it identifies the affected source
+and keeps the results it already has. Change your search to retry that source.
 While you are in Search, text of 60 characters or more, a second line, or a file
 moves the palette to Compose; emptying that draft returns it to Search. Choosing
 Search again keeps it for the current draft. An empty palette reopens in the
