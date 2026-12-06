@@ -1,6 +1,7 @@
 // Onboard custom tests cover custom provider prompts and API-key credential handling.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createWizardPrompter } from "../../test/helpers/wizard-prompter.js";
+import { resolveAgentModelPrimaryValue } from "../config/model-input.js";
 import { promptCustomApiConfig } from "./onboard-custom.js";
 import { createTestModelDefinition, createTestRuntime } from "./test-runtime-config-helpers.js";
 
@@ -100,6 +101,68 @@ describe("promptCustomApiConfig", () => {
     vi.unstubAllGlobals();
     vi.unstubAllEnvs();
     vi.useRealTimers();
+  });
+
+  it.each(["accept suggestion", "enter unused ID"] as const)(
+    "preserves the wizard provider choice when only a saved suffix remains: %s",
+    async (choice) => {
+      const baseUrl = "http://localhost:1234/v1";
+      const rootId = "custom-localhost-1234";
+      const savedId = `${rootId}-3`;
+      const modelId = "gpt-4o";
+      const saved = {
+        baseUrl,
+        headers: { "x-owner": "saved" },
+        models: [createTestModelDefinition(modelId, { input: ["text"] })],
+      };
+      const prompter = createTestPrompter({ text: [baseUrl, "", modelId] });
+      prompter.text.mockImplementationOnce(({ initialValue }: { initialValue?: string }) =>
+        Promise.resolve(choice === "accept suggestion" ? initialValue : rootId),
+      );
+      prompter.text.mockResolvedValueOnce("");
+      const result = await runPromptCustomApi(prompter, {
+        verification: "deferred",
+        config: { models: { providers: { [savedId]: saved } } },
+      });
+      const accepting = choice === "accept suggestion";
+      const selected = accepting ? savedId : rootId;
+      const providers = result.config.models?.providers;
+      expect(result.providerId).toBe(selected);
+      expect(Object.keys(providers ?? {}).toSorted()).toEqual(
+        accepting ? [savedId] : [rootId, savedId],
+      );
+      expect(resolveAgentModelPrimaryValue(result.config.agents?.defaults?.model)).toBe(
+        `${selected}/${modelId}`,
+      );
+      if (accepting) {
+        expect(providers?.[savedId]).toMatchObject(saved);
+      } else {
+        expect(providers?.[savedId]).toEqual(saved);
+        expect(providers?.[rootId]?.headers).toBeUndefined();
+      }
+    },
+  );
+
+  it("keeps the wizard collision notice when the suggested ID is occupied", async () => {
+    const baseUrl = "http://localhost:1234/v2";
+    const rootId = "custom-localhost-1234";
+    const other = { baseUrl: "http://localhost:1234/v1", models: [] };
+    const prompter = createTestPrompter({ text: [baseUrl, "", "gpt-4o"] });
+    prompter.text.mockImplementationOnce(({ initialValue }: { initialValue?: string }) =>
+      Promise.resolve(initialValue),
+    );
+    prompter.text.mockResolvedValueOnce("");
+    const result = await runPromptCustomApi(prompter, {
+      verification: "deferred",
+      config: { models: { providers: { [rootId]: other } } },
+    });
+    expect(result.providerId).toBe(`${rootId}-2`);
+    expect(result.providerIdRenamedFrom).toBe(rootId);
+    expect(result.config.models?.providers?.[rootId]).toEqual(other);
+    expect(prompter.note).toHaveBeenCalledWith(
+      expect.stringContaining(`${rootId}-2`),
+      expect.any(String),
+    );
   });
 
   it.each([

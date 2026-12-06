@@ -322,10 +322,11 @@ export async function promptCustomApiConfig(params: {
     }
   }
 
-  const suggestedId = buildEndpointIdFromUrl(baseUrl);
+  const suggested = resolveCustomProviderId({ config, baseUrl });
   const providerIdInput = await prompter.text({
     message: t("wizard.customProvider.endpointId"),
-    initialValue: suggestedId,
+    // Keep the requested ID visible when an occupied ID needs the existing rename notice.
+    initialValue: suggested.providerIdRenamedFrom ?? suggested.providerId,
     placeholder: "custom",
     validate: (value) => {
       const normalized = normalizeEndpointId(value);
