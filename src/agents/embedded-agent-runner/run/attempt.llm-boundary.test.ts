@@ -42,6 +42,34 @@ function contentOf(message: AgentMessage | undefined) {
 }
 
 describe("normalizeMessagesForLlmBoundary", () => {
+  it("marks multiple current inputs as needing one answer without changing their content", () => {
+    const earlier = user("Summarize the meeting");
+    const later = user("Also check the deadline", timestamp + 2);
+    const boundary = {
+      userTranscriptContexts: [earlier, later].map((message) => ({
+        runtimeMessage: message,
+        transcriptMessage: message,
+      })),
+    };
+    const projected = normalizeMessagesForLlmBoundary([earlier, later], boundary);
+    expect(projected).toEqual([
+      earlier,
+      later,
+      expect.objectContaining({
+        role: "custom",
+        display: false,
+        content: expect.stringContaining("answer to every independent request above"),
+      }),
+    ]);
+    const answered = [earlier, timestampedTextAssistant("Meeting summary", timestamp + 1), later];
+    expect(normalizeMessagesForLlmBoundary(answered, boundary)).toEqual(answered);
+    expect(
+      normalizeMessagesForLlmBoundary([earlier, later], {
+        userTranscriptContexts: boundary.userTranscriptContexts.slice(1),
+      }),
+    ).toEqual([earlier, later]);
+  });
+
   it.each(["text", "blocks"] as const)(
     "preserves completion provenance after context-engine reconstruction (%s)",
     (shape) => {

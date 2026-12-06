@@ -22,6 +22,7 @@ import { memoizeFrozenPlainDataProjection } from "../../../shared/immutable-data
 import { isTextContentBlock } from "../../content-blocks.js";
 import { readSenderArrival } from "../../date-time.js";
 import {
+  buildCurrentTurnInstructions,
   escapeInternalRuntimeContextDelimiters,
   OPENCLAW_RUNTIME_CONTEXT_CUSTOM_TYPE,
   projectRuntimeContextFragments,
@@ -42,6 +43,7 @@ import {
 } from "./attempt-history.js";
 import type { LlmBoundaryOptions, UserTranscriptContext } from "./attempt-llm-boundary.types.js";
 import {
+  buildRuntimeContextCustomMessage,
   materializeSteeringRuntimeContext,
   projectSystemUpdateMessage,
   type RuntimeContextCustomMessage,
@@ -293,6 +295,27 @@ function normalizeBoundaryMessages(
       userTranscriptMessages?.get(index),
     );
   });
+  if (userTranscriptMessages && userTranscriptMessages.size > 1) {
+    const lastAssistant = rendered.findLastIndex((message) => message.role === "assistant");
+    const unanswered = [...userTranscriptMessages.keys()].filter((index) => index > lastAssistant);
+    if (unanswered.length > 1) {
+      const instruction = buildCurrentTurnInstructions(
+        "Multiple new user messages are awaiting this reply. In your next reply, give a separate " +
+          "answer to every independent request above, in the order received. Do not answer only " +
+          "the last message. If a later message clearly corrects or replaces an earlier request, " +
+          "answer the corrected request instead.",
+        true,
+      );
+      const runtimeContext = buildRuntimeContextCustomMessage(instruction.text, [instruction]);
+      const lastInput = Math.max(...unanswered);
+      if (runtimeContext) {
+        rendered.splice(lastInput + 1, 0, {
+          ...runtimeContext,
+          timestamp: rendered[lastInput]!.timestamp,
+        });
+      }
+    }
+  }
   return projectRuntimeContextMessages(rendered, options);
 }
 
