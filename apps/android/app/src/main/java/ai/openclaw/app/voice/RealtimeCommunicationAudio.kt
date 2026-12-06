@@ -9,7 +9,7 @@ import android.media.MediaRecorder
 import android.os.Handler
 import android.os.Looper
 import kotlinx.coroutines.CancellationException
-import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.atomic.AtomicInteger
 
 /** One capture's request for Android's process-wide communication mode and audio focus. */
 internal class RealtimeCommunicationAudio private constructor(
@@ -52,9 +52,7 @@ internal class RealtimeCommunicationAudio private constructor(
 
   @Volatile private var closed = false
 
-  private enum class Focus { Requesting, Granted, Lost }
-
-  private val focus = AtomicReference(Focus.Requesting)
+  private val focus = AtomicInteger(AudioManager.AUDIOFOCUS_NONE)
 
   @Volatile private var mode = AudioManager.MODE_NORMAL
   private var listenersRegistered = false
@@ -91,7 +89,7 @@ internal class RealtimeCommunicationAudio private constructor(
       .setWillPauseWhenDucked(true)
       .setOnAudioFocusChangeListener({ change ->
         if (!closed) {
-          focus.set(if (change == AudioManager.AUDIOFOCUS_GAIN) Focus.Granted else Focus.Lost)
+          focus.set(change)
           // Navigation prompts and notification sounds take transient focus; Talk only stays
           // [interrupted] until focus returns. Calls take transient focus too and end Talk.
           if (change == AudioManager.AUDIOFOCUS_LOSS) reportFocusLost() else endIfCalled()
@@ -102,7 +100,7 @@ internal class RealtimeCommunicationAudio private constructor(
   // A call can show up before or after it takes focus: as the telephony mode, a ringtone, or
   // another app's voice-communication capture (VoIP), so every one of those changes checks again.
   private fun endIfCalled() {
-    if (focus.get() != Focus.Lost) return
+    if (!interrupted) return
     val call =
       mode in telephonyModes ||
         audioManager.activePlaybackConfigurations.any { it.audioAttributes.usage == AudioAttributes.USAGE_NOTIFICATION_RINGTONE } ||
@@ -124,11 +122,18 @@ internal class RealtimeCommunicationAudio private constructor(
 
   // Mode is the effective platform value, not proof that this app owns every hardware route.
   val eligible: Boolean
-    get() = !closed && focus.get() == Focus.Granted && mode == AudioManager.MODE_IN_COMMUNICATION
+    get() = !closed && focus.get() == AudioManager.AUDIOFOCUS_GAIN && mode == AudioManager.MODE_IN_COMMUNICATION
 
-  /** Another app holds transient focus: Talk stays up, stops sending microphone audio and ducks its speech. */
+  val playbackGain: Float
+    get() =
+      when (focus.get()) {
+        AudioManager.AUDIOFOCUS_GAIN -> 1f
+        AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> 0.2f
+        else -> 0f
+      }
+
   val interrupted: Boolean
-    get() = !closed && focus.get() == Focus.Lost
+    get() = !closed && focus.get() < AudioManager.AUDIOFOCUS_NONE
 
   private fun start() {
     // Set first: close() unregisters each listener independently if a later registration throws.
@@ -138,8 +143,8 @@ internal class RealtimeCommunicationAudio private constructor(
     audioManager.registerAudioRecordingCallback(recordingCallback, handler)
     val granted = audioManager.requestAudioFocus(focusRequest) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
     // A loss callback delivered during acquisition must not be overwritten by its return value.
-    focus.compareAndSet(Focus.Requesting, if (granted) Focus.Granted else Focus.Lost)
-    check(granted && focus.get() == Focus.Granted) { "audio focus unavailable" }
+    focus.compareAndSet(AudioManager.AUDIOFOCUS_NONE, if (granted) AudioManager.AUDIOFOCUS_GAIN else AudioManager.AUDIOFOCUS_LOSS)
+    check(granted && focus.get() == AudioManager.AUDIOFOCUS_GAIN) { "audio focus unavailable" }
     modeRequested = true
     audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
     mode = audioManager.mode
@@ -149,7 +154,7 @@ internal class RealtimeCommunicationAudio private constructor(
     synchronized(ownershipLock) {
       if (closed) return
       closed = true
-      focus.set(Focus.Lost)
+      focus.set(AudioManager.AUDIOFOCUS_LOSS)
       if (listenersRegistered) {
         runCatching { audioManager.removeOnModeChangedListener(modeListener) }
         runCatching { audioManager.unregisterAudioPlaybackCallback(playbackCallback) }

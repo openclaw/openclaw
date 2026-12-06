@@ -125,14 +125,16 @@ class RealtimeCommunicationAudioTest {
     var losses = 0
     val session = RealtimeCommunicationAudio.open(manager, onFocusLost = { losses++ }).also { sessions += it }
     val listener = shadowOf(manager).lastAudioFocusRequest.listener
-    for (change in listOf(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK, AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)) {
+    for ((change, gain) in listOf(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK to 0.2f, AudioManager.AUDIOFOCUS_LOSS_TRANSIENT to 0f)) {
       listener.onAudioFocusChange(change)
       shadowOf(Looper.getMainLooper()).idle()
       assertTrue(session.interrupted)
+      assertEquals(gain, session.playbackGain, 0f)
       assertFalse(session.eligible)
       assertEquals(0, losses)
       listener.onAudioFocusChange(AudioManager.AUDIOFOCUS_GAIN)
       assertFalse(session.interrupted)
+      assertEquals(1f, session.playbackGain, 0f)
       assertTrue(session.eligible)
     }
   }

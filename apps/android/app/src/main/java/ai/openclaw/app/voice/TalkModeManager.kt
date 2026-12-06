@@ -390,7 +390,7 @@ class TalkModeManager internal constructor(
   @Volatile private var realtimePlayoutSession: RealtimePlayout.Session? = null
   private val realtimePlayoutDelegate =
     lazy {
-      RealtimePlayout(scope, realtimePlaybackDispatcher, realtimeSampleRateHz) { realtimeAudioInput?.focusInterrupted == true }
+      RealtimePlayout(scope, realtimePlaybackDispatcher, realtimeSampleRateHz) { realtimeAudioInput?.playbackGain ?: 1f }
     }
   private val realtimePlayout by realtimePlayoutDelegate
 

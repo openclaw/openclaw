@@ -33,13 +33,13 @@ class RealtimePlayoutTest {
   private val acknowledgements = mutableListOf<String>()
   private val failures = mutableListOf<String>()
   private val statusOwner = Any()
-  private var ducked = false
+  private var playbackGain = 1f
   private val playout =
     RealtimePlayout(
       scope = CoroutineScope(job + StandardTestDispatcher(scheduler)),
       dispatcher = StandardTestDispatcher(scheduler),
       sampleRate = 24_000,
-      ducked = { ducked },
+      playbackGain = { playbackGain },
     )
 
   private fun session(id: String) =
@@ -231,18 +231,16 @@ class RealtimePlayoutTest {
   }
 
   @Test
-  fun bufferedSpeechIsDuckedWhileAnotherAppHoldsFocusWithoutNewWrites() {
+  fun bufferedSpeechFollowsFocusGainWithoutNewWrites() {
     playout.audio(session, ByteArray(48_000), statusOwner)
     scheduler.runCurrent()
     assertNull(PlayoutAudioTrack.volume)
-    ducked = true
-    scheduler.advanceTimeBy(20)
-    scheduler.runCurrent()
-    assertEquals(RealtimePlayout.DUCKED_GAIN, PlayoutAudioTrack.volume)
-    ducked = false
-    scheduler.advanceTimeBy(20)
-    scheduler.runCurrent()
-    assertEquals(1f, PlayoutAudioTrack.volume)
+    for (gain in listOf(0.2f, 0f, 1f)) {
+      playbackGain = gain
+      scheduler.advanceTimeBy(20)
+      scheduler.runCurrent()
+      assertEquals(gain, PlayoutAudioTrack.volume)
+    }
     assertTrue(playout.isPlaying)
     assertTrue(failures.isEmpty())
   }

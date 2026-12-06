@@ -25,8 +25,7 @@ internal class RealtimePlayout(
   scope: CoroutineScope,
   dispatcher: CoroutineDispatcher,
   private val sampleRate: Int,
-  // Speech is never auto-ducked, so the owner lowers it itself while another app holds focus.
-  private val ducked: () -> Boolean = { false },
+  private val playbackGain: () -> Float = { 1f },
 ) {
   class Session(
     val onState: (Boolean, Any?) -> Unit,
@@ -104,7 +103,6 @@ internal class RealtimePlayout(
     private const val MAX_QUEUED_REFRESHES = 32
     private const val RELAY_FRAME_BYTES = 24_000 * 2 * 20 / 1000
     const val MAX_QUEUED_MEDIA = ((MAX_QUEUED_BYTES + RELAY_FRAME_BYTES - 1) / RELAY_FRAME_BYTES * 2).toInt()
-    const val DUCKED_GAIN = 0.2f
   }
 
   init {
@@ -299,9 +297,9 @@ internal class RealtimePlayout(
     command.session.onState(true, statusOwner)
   }
 
-  // Writes and periodic polls both apply it, so buffered speech is ducked even when no new audio arrives.
+  // Update on polls as well as writes so buffered speech also follows focus changes.
   private fun applyGain(output: AudioTrack) {
-    val next = if (ducked()) DUCKED_GAIN else 1f
+    val next = playbackGain()
     if (next != gain) {
       output.setVolume(next)
       gain = next

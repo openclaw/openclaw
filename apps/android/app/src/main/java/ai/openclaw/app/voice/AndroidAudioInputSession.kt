@@ -139,6 +139,9 @@ internal class AndroidAudioInputSession private constructor(
   val canCaptureDuringPlayback: Boolean
     get() = echoCancellationEnabled && communicationAudio?.eligible == true
 
+  val playbackGain: Float
+    get() = communicationAudio?.playbackGain ?: 1f
+
   val focusInterrupted: Boolean
     get() = communicationAudio?.interrupted == true
 
