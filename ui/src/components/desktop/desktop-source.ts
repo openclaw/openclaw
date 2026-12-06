@@ -98,13 +98,28 @@ export async function loadDesktopEnvironments(
   ) {
     throw new Error(selectedEnvironment.worker?.error ?? t("desktop.sourceUnavailable"));
   }
+  let setupInventory: EnvironmentSummary[] | undefined;
+  if (
+    selectedTarget === "gateway" &&
+    selectedEnvironment?.status === "available" &&
+    selectedEnvironment.desktop !== true
+  ) {
+    // Focused recovery can use the same list for setup and alternative desktops.
+    const listed = await client
+      .request<EnvironmentsListResult>("environments.list", { includeDesktopSetup: true })
+      .catch(() => undefined);
+    if (!options.isCurrent()) {
+      return undefined;
+    }
+    setupInventory = listed?.environments;
+  }
   if (
     options.recoverToPicker &&
     selectedTarget !== undefined &&
     !environments.some((environment) => environment.id === selectedTarget && environment.desktop)
   ) {
     // Only a proven unavailable target enters the document's existing picker recovery.
-    environments = await requestDesktopEnvironments(client, undefined);
+    environments = setupInventory ?? (await requestDesktopEnvironments(client, undefined));
     if (!options.isCurrent()) {
       return undefined;
     }
@@ -115,24 +130,12 @@ export async function loadDesktopEnvironments(
       environment.status === "available" &&
       environment.desktop === true,
   )?.id;
-  let hostSetup: EnvironmentSummary | undefined;
-  if (
-    !options.recoverToPicker &&
-    selectedTarget === "gateway" &&
-    selectedSource === undefined &&
-    selectedEnvironment?.status === "available"
-  ) {
-    // Host Desktop is off: ask what setup the host needs; a failed check keeps the generic notice.
-    const listed = await client
-      .request<EnvironmentsListResult>("environments.list", { includeDesktopSetup: true })
-      .catch(() => undefined);
-    if (!options.isCurrent()) {
-      return undefined;
-    }
-    hostSetup = listed?.environments.find(
-      (environment) => environment.id === "gateway" && environment.desktopSetup,
-    );
-  }
+  const hostSetup =
+    selectedSource === undefined
+      ? setupInventory?.find(
+          (environment) => environment.id === "gateway" && environment.desktopSetup,
+        )
+      : undefined;
   return {
     selectedSource,
     environments: environments.filter((environment) => environment.desktop === true),

@@ -458,6 +458,85 @@ suite.define(() => {
     },
   );
 
+  it.each(["source", "session"] as const)(
+    "recovers Host Desktop setup in a focused %s document",
+    async (selector) => {
+      await suite.withPage({ locale: "en-US", serviceWorkers: "block" }, async ({ page }) => {
+        const sessionKey = "agent:main:host-setup";
+        const host = { ...gatewayEnvironment, desktop: false, platform: "darwin" };
+        const needsServer = selector === "session";
+        const config = { desktop: { host: { enabled: false } } };
+        const gateway = await installMockGateway(page, {
+          sessionKey,
+          operatorScopes: ["operator.admin"],
+          deferredMethods: ["config.patch"],
+          featureMethods: [...desktopMethods, "config.get", "config.patch"],
+          methodResponses: {
+            "sessions.describe": { session: sessionRow(sessionKey, {}) },
+            "environments.status": host,
+            "environments.list": {
+              environments: [
+                { ...host, desktopSetup: { state: needsServer ? "needs-server" : "ready" } },
+                ...(needsServer ? [makeEnvironment("node:workstation")] : []),
+              ],
+            },
+            "config.get": { config, raw: JSON.stringify(config), hash: "host-off", valid: true },
+            "desktop.observe": {
+              __mockError: {
+                code: "INVALID_REQUEST",
+                message: "macOS account credentials are required to observe Screen Sharing",
+                details: { code: "DESKTOP_CREDENTIALS_REQUIRED", auth: "ard-account" },
+              },
+            },
+          },
+        });
+        await page.goto(suite.server.baseUrl + "dashboards");
+        await page.locator("openclaw-app-shell").waitFor();
+        const route =
+          selector === "source"
+            ? "focus/desktop/source/gateway"
+            : "focus/desktop/session/" + encodeURIComponent(sessionKey);
+        await page.goto(suite.server.baseUrl + route);
+        const panel = page.locator("openclaw-desktop-panel");
+        await exactText(
+          panel,
+          needsServer ? "Turn on Screen Sharing" : "Screen Sharing is available",
+        ).waitFor();
+        expect(await panel.textContent()).not.toContain(unavailable);
+        await expectRequests(gateway, { "config.patch": 0, "desktop.observe": 0 });
+        expect(
+          (await gateway.getRequests("environments.list")).map((request) => request.params),
+        ).toContainEqual({ includeDesktopSetup: true });
+        const enable = button(panel, "Enable desktop access in OpenClaw");
+        await button(panel, "Back").waitFor();
+        if (needsServer) {
+          expect(await enable.count()).toBe(0);
+          await button(panel, "Connect").waitFor();
+          await gateway.setMethodResponse("environments.status", { ...host, desktop: true });
+          await button(panel, "Check again").click();
+        } else {
+          await enable.click();
+          const patch = await gateway.waitForRequest("config.patch");
+          expect(patch.params).toMatchObject({
+            baseHash: "host-off",
+            raw: '{"desktop":{"host":{"enabled":true}}}',
+          });
+          await gateway.setMethodResponse("environments.status", { ...host, desktop: true });
+          await gateway.resolveDeferred("config.patch", {
+            ok: true,
+            config: { desktop: { host: { enabled: true } } },
+            hash: "host-on",
+          });
+        }
+        await panel.getByLabel("macOS username", { exact: true }).waitFor();
+        await expectObserve(gateway, "gateway");
+        await expectRequests(gateway, { "config.patch": needsServer ? 0 : 1 });
+        await button(panel, "Back").click();
+        await page.waitForURL(suite.server.baseUrl + "dashboards");
+      });
+    },
+  );
+
   it("returns from an unavailable focused desktop", async () => {
     await suite.withPage({ serviceWorkers: "block" }, async ({ page }) => {
       await installMockGateway(page);

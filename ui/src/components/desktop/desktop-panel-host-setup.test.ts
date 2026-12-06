@@ -98,14 +98,13 @@ describe("Desktop host setup guidance", () => {
       true,
     );
     await waitForSolid(() => expect(panel.textContent).toContain("Screen Sharing is available"));
-    expect(panel.textContent).toContain("Desktop access isn’t enabled on this computer.");
-    expect(panel.textContent).toContain("shares this computer’s screen");
+    expect(panel.textContent).toContain("This will share the Gateway host's screen.");
     expect(panel.textContent).toContain(
-      "Enable desktop access to view and control this computer in OpenClaw.",
+      "Enable it to view and control the screen of the machine running your Gateway.",
     );
-    expect(panel.textContent).toContain("macOS account on this computer");
+    expect(panel.textContent).toContain("macOS account on the Gateway host");
     expect(panel.textContent).toContain("Applies without restarting the Gateway.");
-    expect(panel.textContent).toContain("reachable from other devices on your network");
+    expect(panel.textContent).toContain("accessible to other devices on your network");
     expect(panel.textContent).not.toContain(UNAVAILABLE);
     expect(request).toHaveBeenCalledWith("environments.list", { includeDesktopSetup: true });
     expect(connect).not.toHaveBeenCalled();
@@ -126,10 +125,11 @@ describe("Desktop host setup guidance", () => {
       false,
     );
     await waitForSolid(() => expect(panel.textContent).toContain("Turn on Screen Sharing"));
-    expect(panel.textContent).toContain("On this Mac, open System Settings");
-    expect(panel.textContent).toContain("allow this computer’s account to Observe and Control");
-
-    expect(panel.textContent).toContain("reachable from other devices on your network");
+    expect(panel.textContent).toContain("On the Gateway Mac, open System Settings");
+    expect(panel.textContent).toContain(
+      "allow the macOS account you’ll sign in with to Observe and Control",
+    );
+    expect(panel.textContent).toContain("accessible to other devices on your network");
     expect(panel.textContent).not.toContain(UNAVAILABLE);
     expect(button(ENABLE)).toBeUndefined();
     expect(connect).not.toHaveBeenCalled();
@@ -144,9 +144,9 @@ describe("Desktop host setup guidance", () => {
     const linuxHost = { ...gatewayHost, platform: "linux" };
     const { panel, button } = await mount(linuxHost, { state: "ready" }, false);
     await waitForSolid(() => expect(panel.textContent).toContain("A desktop is available"));
-    expect(panel.textContent).toContain("desktop server on this computer uses its own password");
+    expect(panel.textContent).toContain("The desktop server uses its own password.");
     expect(panel.textContent).toContain(
-      "The desktop server may be reachable from other devices on your network.",
+      "The desktop server may also be accessible to other devices on your network.",
     );
     expect(panel.textContent).toContain(
       "Only admins can enable desktop access. Ask an admin for access.",
