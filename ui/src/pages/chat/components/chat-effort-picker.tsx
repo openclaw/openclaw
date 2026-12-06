@@ -38,9 +38,9 @@ export function formatEffortLabel(label: string): string {
   return label.replace(/^Inherited:\s*/u, "");
 }
 
-export function ChatEffortPicker(props: ChatEffortPickerParams) {
-  const gradientId = `chat-effort-gradient-${createUniqueId()}`;
-  const view = createMemo(() => {
+export function createChatEffortPickerView(readProps: () => ChatEffortPickerParams) {
+  return createMemo(() => {
+    const props = readProps();
     const sliderStops = props.thinking.options;
     const showReasoning = sliderStops.length > 0;
     const selection = props.thinking.selection;
@@ -131,6 +131,11 @@ export function ChatEffortPicker(props: ChatEffortPickerParams) {
       onlyStopSelected: selection.kind === "anchored" && selection.index === 0,
     };
   });
+}
+
+export function ChatEffortPicker(props: ChatEffortPickerParams) {
+  const gradientId = `chat-effort-gradient-${createUniqueId()}`;
+  const view = createChatEffortPickerView(() => props);
   const visible = () =>
     props.reserved ||
     view().showReasoning ||

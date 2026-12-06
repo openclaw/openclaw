@@ -40,9 +40,7 @@ OpenClaw assembles its own system prompt on every run. It includes:
     daily memory for that first turn, controlled by
     `agents.defaults.startupContext`. Bare chat `/new` and `/reset` are
     acknowledged without invoking the model.
-  - Post-compaction `AGENTS.md` excerpts require explicit
-    `agents.defaults.compaction.postCompactionSections` opt-in; plugins can add
-    other context through `before_prompt_build`.
+  - Plugins can add context after compaction through `before_prompt_build`.
 - Time (UTC + user timezone)
 - Reply tags + heartbeat behavior
 - Runtime metadata (host/OS/model/thinking)
@@ -68,10 +66,9 @@ Runtime-heavy surfaces have their own explicit caps under
 `agents.defaults.contextLimits` (per-agent overrides under
 `agents.entries.*.contextLimits`):
 
-| Key                      | Purpose                                                                  |
-| ------------------------ | ------------------------------------------------------------------------ |
-| `memoryGetMaxChars`      | Max characters `memory_get` returns before truncation.                   |
-| `postCompactionMaxChars` | Max characters retained from `AGENTS.md` during post-compaction refresh. |
+| Key                 | Purpose                                                |
+| ------------------- | ------------------------------------------------------ |
+| `memoryGetMaxChars` | Max characters `memory_get` returns before truncation. |
 
 These are bounded runtime excerpts and injected runtime-owned blocks,
 separate from bootstrap limits, startup-context limits, and skills prompt

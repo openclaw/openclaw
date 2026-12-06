@@ -645,6 +645,21 @@ or filter to the old common `le` values before aggregation. Wait for a full
 query rate window after every target has upgraded before comparing quantiles
 using the new boundaries; do not mix old and new layouts in recording rules.
 
+### Model-call errors
+
+`openclaw_model_call_total{observation_unit="request",outcome="error"}` counts
+unsuccessful model requests, including requests interrupted by Stop. It is not
+a provider failure count: a stopped request and a rejected request can both have
+`error_category="Error"`. The same labels apply to
+`openclaw_model_call_duration_seconds`.
+
+To count classified aborts in OpenTelemetry, filter the
+[`openclaw.model_call.duration_ms` histogram](/gateway/opentelemetry/model-calls-and-metrics#model-usage)
+by `openclaw.model_call.observation_unit="request"` and
+`openclaw.failureKind="aborted"` and use its sample count. The direct Prometheus
+exporter does not expose the failure kind. An abort identifies how the request
+ended, not who stopped it.
+
 ### HTTP cancellations
 
 `openclaw_gateway_http_cancelled_total` counts HTTP requests cancelled before

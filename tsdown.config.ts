@@ -1,4 +1,5 @@
 // tsdown config defines package build entrypoints and output options.
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -1166,7 +1167,30 @@ const configs: UserConfig[] = [
               },
             ],
           }
-        : entry.split,
+        : name === "worker"
+          ? {
+              // Keep optional imports lazy without resolving thousands of small chunks per turn.
+              groups: [
+                {
+                  // Preserve every dynamic target before grouping its static callers.
+                  debugName: "worker-lazy",
+                  name: (id, context) =>
+                    context.getModuleInfo(id)?.dynamicImporters.length
+                      ? `worker-lazy-${createHash("sha256").update(id).digest("hex")}`
+                      : null,
+                  includeDependenciesRecursively: false,
+                },
+                {
+                  name: "worker-bootstrap",
+                  test: /(?:^|[\\/])src[\\/]worker[\\/]worker-deploy-entry\.ts$/u,
+                },
+                {
+                  name: "worker-turn",
+                  test: /(?:^|[\\/])src[\\/]worker[\\/](?:embedded-agent|inference-stream)\.runtime\.ts$/u,
+                },
+              ],
+            }
+          : entry.split,
     ),
   ),
   ...createManagedHandoffBuildConfigs().map((config) =>

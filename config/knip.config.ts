@@ -39,10 +39,12 @@ const repositoryScriptEntries = [
   "scripts/perf/ci-adaptive-scoring-measure.mjs!",
   "scripts/perf/cron-run-history-sort-measure.mjs!",
   "scripts/perf/ui-e2e-worker-affinity-measure.mts",
+  "scripts/perf/worker-launch-build.ts!",
   "scripts/perf/isolated-completion-registry-measure.ts!",
   "scripts/perf/audit-retention-fixture.mjs!",
   "scripts/perf/file-log-main-thread-measure.mjs!",
   "scripts/perf/session-history-page-reads-measure.ts!",
+  "scripts/perf/session-archive-retention-measure.ts!",
   "scripts/diagnostics/windows-link-service.mjs!",
   "scripts/boat-release-runner.mjs!",
   "scripts/build-iroh.mjs!",
@@ -287,6 +289,8 @@ const repositoryScriptEntries = [
   "scripts/perf/plugin-invocation-scope-measure.ts!",
   "scripts/perf/prepared-plugin-lease-measure.mjs!",
   "scripts/perf/plugin-state-polling.mts!",
+  "scripts/perf/prepared-repository-startup.mts!",
+  "scripts/perf/prepared-repository-node.mts!",
   "scripts/bench-codex-validators.mts!",
   "scripts/bench-control-ui-navigation.ts!",
   // Per-method delay census and cross-engine readiness comparison.
@@ -419,6 +423,7 @@ const repositoryScriptEntries = [
   // Installed-package authority proof runs by path and injects its worker preload via NODE_OPTIONS.
   "scripts/e2e/lib/paired-node-skills-authority/scenario.mjs!",
   "scripts/e2e/lib/paired-node-skills-authority/pause-worker.mjs!",
+  "scripts/e2e/lib/npm-onboard-channel-agent/memory-fingerprint.mjs!",
   "scripts/e2e/lib/npm-telegram-live/prepare-package.mts!",
   "scripts/e2e/lib/onboard/assert-config.mjs!",
   "scripts/e2e/lib/onboard/write-config.mjs!",
@@ -1281,9 +1286,9 @@ const config = {
     // Direct release-checkout and global-package boundary tests consume these helpers;
     // the full-tree scan still audits their exports against those consumers.
     "src/cli/update-cli/update-command-git.ts": ["exports"],
-    // These in-module helpers are direct seams in compaction-floor.test.ts and
+    // These in-module helpers are direct seams in checkpoint.test.ts and
     // package-release-retention.test.ts. The full-tree scan verifies those consumers.
-    "packages/agent-core/src/harness/compaction/compaction-floor.ts": ["exports"],
+    "src/agents/sessions/compaction/checkpoint.ts": ["exports"],
     "src/infra/package-release-retention.ts": ["exports"],
     "src/infra/package-release-slot.ts": ["exports"],
     // P3-6c.1 stages manifest write/archive and typed replacement outcomes for P3-6c.2.
@@ -1666,6 +1671,7 @@ const config = {
     ]),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/copilot-proxy`]: bundledPluginWorkspace(),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/crabbox`]: bundledPluginWorkspace([
+      "scripts/capture-runtime-transfer-setup.mjs!",
       // crabbox-apps/SKILL.md has agents run this bundled script by path.
       "skills/crabbox-apps/scripts/direct-portal.mjs!",
     ]),

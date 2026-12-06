@@ -332,9 +332,7 @@ describe("promptCustomApiConfig", () => {
     expect(loadManifestMetadataSnapshot).toHaveBeenCalledWith(
       expect.objectContaining({ workspaceDir: target.workspaceDir }),
     );
-    const aliasPrompt = prompter.text.mock.calls.find(
-      ([options]) => options.message === "Model alias (optional)",
-    );
+    const aliasPrompt = prompter.text.mock.calls.at(-1);
     expect(aliasPrompt?.[0].validate("Operations")).toBe(
       "Alias Operations already points to openai/ops.",
     );

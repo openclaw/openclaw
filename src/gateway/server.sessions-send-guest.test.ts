@@ -57,7 +57,10 @@ installGatewayTestHooks({
 
 async function withFollowup(
   run: (fixture: {
-    send: (sessionKey?: string) => Promise<unknown>;
+    send: (
+      sessionKey?: string,
+      args?: { timeoutSeconds?: number; watch?: boolean },
+    ) => Promise<unknown>;
     revoke: () => void;
     profileId: string;
     child: string;
@@ -164,12 +167,13 @@ async function withFollowup(
               idempotencyKey: runId,
             });
             return await run({
-              send: (sessionKey = sameSession ? parent : child) =>
+              send: (sessionKey = sameSession ? parent : child, args = {}) =>
                 tool.execute("followup-child", {
                   sessionKey,
                   mode: "followup",
                   message: MESSAGE,
                   timeoutSeconds: 0,
+                  ...args,
                 }),
               revoke: () => source.abort(new Error("followup source revoked")),
               profileId,
@@ -369,6 +373,63 @@ it("rejects an unrelated target without persisting or executing input", async ()
     await expect(send(foreign)).resolves.toMatchObject({ details: { status: "forbidden" } });
     expect(await readInput(foreign)).toEqual(before);
     expect(agentCommandMock).not.toHaveBeenCalled();
+  });
+});
+
+it("returns a delivered send as accepted when the guest may not wait for its reply", async ({
+  signal,
+}) => {
+  await withFollowup(async ({ send, runId, waitForCompletion }) => {
+    const finish = createDeferred();
+    agentCommandMock.mockImplementation(async (input) => {
+      const command = input as IngressCommand;
+      await expectDefined(
+        command.userTurnTranscriptRecorder,
+        "real input recorder",
+      ).persistApproved();
+      await finish.promise;
+      return { payloads: [], meta: { durationMs: 1 } };
+    });
+    try {
+      // agent.wait needs operator.write, which this guest lacks; the input is already accepted.
+      const sent = (await send(undefined, { timeoutSeconds: 30, watch: true })) as {
+        details: Record<string, unknown>;
+      };
+      expect(sent.details).toMatchObject({
+        status: "accepted",
+        runId,
+        targetDisposition: "queued",
+        delivery: { status: "skipped" },
+        replyWait: {
+          status: "unavailable",
+          reason: expect.stringContaining("sessions_history"),
+        },
+      });
+      expect(sent.details).not.toHaveProperty("sentBeforeError");
+      expect(JSON.stringify(sent.details)).not.toContain("operator.write");
+    } finally {
+      finish.resolve();
+    }
+    await waitForCompletion(signal);
+  });
+});
+
+it("delivers a guest send with a reply wait exactly once", async ({ signal }) => {
+  await withFollowup(async ({ send, runId, readInput, waitForCompletion }) => {
+    agentCommandMock.mockImplementation(async (input) => {
+      const command = input as IngressCommand;
+      await expectDefined(
+        command.userTurnTranscriptRecorder,
+        "real input recorder",
+      ).persistApproved();
+      return { payloads: [], meta: { durationMs: 1 } };
+    });
+    await expect(send(undefined, { timeoutSeconds: 30, watch: true })).resolves.toMatchObject({
+      details: { runId },
+    });
+    await waitForCompletion(signal);
+    expect(agentCommandMock).toHaveBeenCalledOnce();
+    expect(JSON.stringify((await readInput()).transcript).split(MESSAGE)).toHaveLength(2);
   });
 });
 

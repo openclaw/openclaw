@@ -43,8 +43,6 @@ const { configureAiTransportHost, createAiTransportHost, runWithAiTransportHost 
   await import("../../packages/ai/src/host.js");
 const { createOpenAIResponsesTransportStreamFn } =
   await import("../../packages/ai/src/transports/openai-responses-client.js");
-const { captureOpenAIResponsesCompaction, buildOpenAIResponsesReasoningReplayMetadata } =
-  await import("../../packages/ai/src/transports/openai-responses-compaction-replay.js");
 const { cleanupSessionResources } = await import("../../packages/ai/src/session-resources.js");
 const { AssistantMessageEventStream } = await import("../../packages/ai/src/utils/event-stream.js");
 const { freezeJsonSnapshot, isDeeplyFrozenPlainData } =
@@ -102,15 +100,7 @@ const assistant = (content: AssistantMessage["content"]): AssistantMessage => ({
   timestamp: 0,
 });
 function fixture() {
-  const checkpoint = assistant([]);
-  captureOpenAIResponsesCompaction(
-    checkpoint,
-    { type: "compaction", id: "cmp_synthetic", encrypted_content: "synthetic checkpoint" },
-    0,
-    model,
-    buildOpenAIResponsesReasoningReplayMetadata(model, { sessionId }),
-  );
-  const messages: Context["messages"] = [freezeJsonSnapshot(checkpoint)];
+  const messages: Context["messages"] = [];
   for (let i = 0; i < entries; i++) {
     messages.push(
       freezeJsonSnapshot({ role: "user" as const, content: `question ${i}`, timestamp: i }),
@@ -234,7 +224,7 @@ async function prepare(side: string) {
   assert.equal(typeof session.agent.onPayload, "function");
   session.agent.streamFn = policy.createOpenAITextVerbosityWrapper(
     policy.createOpenAIFastModeWrapper(
-      policy.createOpenAIResponsesContextManagementWrapper(session.agent.streamFn, {}),
+      policy.createOpenAIResponsesContextManagementWrapper(session.agent.streamFn),
     ),
     "low",
   );

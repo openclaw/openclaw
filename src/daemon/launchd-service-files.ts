@@ -27,7 +27,7 @@ import { assertNoSystemLaunchDaemonOwnership } from "./launchd-system.js";
 import { formatLine, normalizeWindowsPathSeparators } from "./output.js";
 import { resolveDaemonHomeDir, resolveGatewayStateDir } from "./paths.js";
 import { resolveGatewaySupervisorLogPaths } from "./restart-logs.js";
-import { isNodeRuntime } from "./runtime-binary.js";
+import { isNodeRuntime, resolveRuntimeScriptPosition } from "./runtime-binary.js";
 import {
   publishServiceFile,
   matchesServiceFilePublication,
@@ -35,7 +35,11 @@ import {
   readServiceFileState,
   type GatewayServiceDefinitionTransactionHooks,
 } from "./service-stage.js";
-import type { GatewayServiceEnv, GatewayServiceInstallArgs } from "./service-types.js";
+import type {
+  GatewayServiceCommandConfig,
+  GatewayServiceEnv,
+  GatewayServiceInstallArgs,
+} from "./service-types.js";
 import {
   assertGatewayServiceUpdateCurrent,
   withGatewayServiceInstallationRecovery,
@@ -540,6 +544,69 @@ export async function writeLaunchAgentPlist(
   await publishLaunchAgentPlist({ label, plistPath, contents: plist, definitionTransaction });
   return { plistPath, stdoutPath };
 }
+
+async function repairMissingLaunchAgentPaths(
+  command: GatewayServiceCommandConfig,
+  env: GatewayServiceEnv,
+  label: string,
+) {
+  const argv = command.programArguments;
+  const [node] = argv;
+  if (!node || !path.isAbsolute(node) || !isNodeRuntime(node)) {
+    return;
+  }
+  const isMissing = (file: string) => fs.access(file).then(() => false, isMissingPathError);
+  const missingNode = await isMissing(node);
+  const { position } = resolveRuntimeScriptPosition(argv);
+  const npmPackage = "lib/node_modules/openclaw";
+  let missingEntry: number | undefined;
+  if (typeof position === "number") {
+    const entry = argv[position]!;
+    if (path.isAbsolute(entry) && (await isMissing(entry))) {
+      // nvm's npm prefix can differ from the prefix of the Node saved by launchd.
+      const nvmRoot = entry.match(
+        /^(.+\/versions\/node\/v[^/]+\/lib\/node_modules\/openclaw)\//u,
+      )?.[1];
+      const oldRoot = nvmRoot ?? path.resolve(path.dirname(node), "..", npmPackage);
+      const { buildGatewayInstallEntrypointCandidates } = await import("./gateway-entrypoint.js");
+      if (buildGatewayInstallEntrypointCandidates(oldRoot).includes(entry)) {
+        missingEntry = position;
+      }
+    }
+  }
+  if (!missingNode && missingEntry === undefined) {
+    return;
+  }
+  const { withDaemonRuntimePinMigration, readDaemonRuntimePin } =
+    await import("./runtime-pin-state.js");
+  const { mergeGatewayServiceEnv } = await import("./service-env-merge.js");
+  const pinEnv = { ...mergeGatewayServiceEnv(env, command), OPENCLAW_LAUNCHD_LABEL: label };
+  const { pin } = await withDaemonRuntimePinMigration(pinEnv, () =>
+    readDaemonRuntimePin({ kind: "gateway", env: pinEnv }, command),
+  );
+  if (pin) {
+    return;
+  }
+
+  const { resolveReplacementServiceNode } = await import("./runtime-paths.js");
+  const replacement = missingNode ? await resolveReplacementServiceNode(env) : node;
+  if (!replacement) {
+    return;
+  }
+  if (missingEntry !== undefined) {
+    const { resolveOpenClawPackageRoot } = await import("../infra/openclaw-root.js");
+    const { resolveGatewayInstallEntrypoint } = await import("./gateway-entrypoint.js");
+    const root = await resolveOpenClawPackageRoot({ argv1: process.argv[1] });
+    // Only rebind to the invoking global npm install, never a temporary CLI or the cwd.
+    const next = root?.endsWith(`/${npmPackage}`) && (await resolveGatewayInstallEntrypoint(root));
+    if (!next) {
+      return;
+    }
+    argv[missingEntry] = next;
+  }
+  argv[0] = replacement;
+}
+
 export async function rewriteLaunchAgentPlistForRestart({
   repairMissingNode,
   env,
@@ -563,27 +630,8 @@ export async function rewriteLaunchAgentPlistForRestart({
     return false;
   }
 
-  const [node] = existing.programArguments;
-  if (
-    repairMissingNode &&
-    !existing.program &&
-    !existing.environment?.OPENCLAW_WRAPPER &&
-    node &&
-    path.isAbsolute(node) &&
-    isNodeRuntime(node) &&
-    (await fs.access(node).then(() => false, isMissingPathError))
-  ) {
-    const { withDaemonRuntimePinMigration, readDaemonRuntimePin } =
-      await import("./runtime-pin-state.js");
-    const { mergeGatewayServiceEnv } = await import("./service-env-merge.js");
-    const pinEnv = { ...mergeGatewayServiceEnv(env, existing), OPENCLAW_LAUNCHD_LABEL: label };
-    const { pin } = await withDaemonRuntimePinMigration(pinEnv, () =>
-      readDaemonRuntimePin({ kind: "gateway", env: pinEnv }, existing),
-    );
-    if (!pin) {
-      const { resolveReplacementServiceNode } = await import("./runtime-paths.js");
-      existing.programArguments[0] = (await resolveReplacementServiceNode(env)) ?? node;
-    }
+  if (repairMissingNode && !existing.program && !existing.environment?.OPENCLAW_WRAPPER) {
+    await repairMissingLaunchAgentPaths(existing, env, label);
   }
 
   const publication = await captureLaunchAgentInstallFiles(env);

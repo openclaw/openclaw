@@ -54,7 +54,7 @@ function resolvePreparedChildEnv(
         })
       : undefined;
   try {
-    return resolveCliChildEnv(preparedBackend, params).env;
+    return resolveCliChildEnv(preparedBackend).env;
   } finally {
     restoreSkillEnv?.();
   }

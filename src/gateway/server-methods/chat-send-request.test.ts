@@ -357,6 +357,27 @@ it("accepts an attachment-only request after attachment normalization", async ()
   });
 });
 
+it("accepts only an explicit Scribe start from the operator UI, without general binding authority", async () => {
+  const start = { toolBindings: { knowledge_scribe: "memory" } };
+  const plain = {
+    message: "Scribe · Learn from Memory: use knowledge_memory_import_progress.",
+    idempotencyKey: "knowledge:scribe:memory:agent:main:main:attempt",
+  };
+  const ordinary = await normalizeValue(plain);
+  expect(ordinary.toolBindings).toBeUndefined();
+  const run = await normalizeValue({ ...plain, ...start });
+  expect(run.toolBindings).toEqual(start.toolBindings);
+  expect(run.requestIdentity).not.toBe(ordinary.requestIdentity);
+  expect(applyChatSendParticipation(run)).toMatchObject({ ok: false });
+  await expectRejected({ toolBindings: { ...start.toolBindings, browser: {} } });
+  await expectRejected({ toolBindings: { knowledge_scribe: "other" } });
+  await expectRejected(start, { ...humanClient(), internal: { syntheticClient: true } });
+  await expectRejected(
+    { toolBindings: { ...toolBindings, ...start.toolBindings } },
+    copilotClient(["run-tool-bindings"]),
+  );
+});
+
 const missingBinding = "browser copilot runs require an explicit browser tool binding";
 const missingCapability = "run tool bindings require client capability";
 const unpairedIdentity = "run tool bindings require a paired browser copilot";

@@ -21,6 +21,7 @@ import { resolveCodexAppServerForModelProvider } from "./app-server-policy.js";
 import { handleCodexAppServerApprovalRequest } from "./approval-bridge.js";
 import { retireUnsafeCodexTurnClientBestEffort } from "./attempt-client-cleanup.js";
 import { resolveCodexAppServerPreparedAuthHandoff } from "./auth-bridge.js";
+import { codexPreparedInferenceAuthKind } from "./auth-types.js";
 import {
   assertCodexSessionRuntimeOwnership,
   resolveCodexBindingAppServerConnection,
@@ -71,10 +72,7 @@ import {
   resolveCodexNativeModelInputTools,
 } from "./native-model-input-tools.js";
 import { createCodexNativePreToolUseFailureBuffer } from "./native-pre-tool-use-failures.js";
-import {
-  mergeCodexThreadConfigs,
-  refreshCodexPluginAppApprovalPolicy,
-} from "./plugin-thread-config.js";
+import { refreshCodexPluginAppApprovalPolicy } from "./plugin-thread-config.js";
 import {
   assertCodexThreadForkResponse,
   assertCodexTurnStartResponse,
@@ -88,6 +86,7 @@ import {
   readCodexSupportedReasoningEfforts,
   resolveCodexAppServerReasoningEffort,
 } from "./reasoning-effort.js";
+import type { CodexAppServerScopedRequest } from "./request.js";
 import { runCodexCleanupStep } from "./run-attempt-lifecycle.js";
 import type { CodexRunAttemptOptions } from "./run-attempt-types.js";
 import {
@@ -110,6 +109,7 @@ import {
   type CodexAppServerClientOptions,
 } from "./shared-client.js";
 import { cleanupCodexSideQuestion } from "./side-question-cleanup.js";
+import { buildCodexSideForkThreadConfig } from "./side-question-fork-config.js";
 import {
   acquireCodexSideQuestionClient,
   CodexSideQuestionFork,
@@ -135,7 +135,6 @@ import {
   CodexThreadPolicyHandoffError,
   refreshCodexThreadPolicy,
 } from "./thread-policy.js";
-import { buildCodexRuntimeThreadConfig } from "./thread-requests.js";
 import { resolveCodexToolAbortTerminalReason } from "./tool-abort-terminal-reason.js";
 import { buildCodexTemporalAdditionalContext } from "./turn-params.js";
 import type { CodexAppServerServerRequest, CodexThreadRouteScope } from "./turn-router.js";
@@ -705,10 +704,6 @@ export async function runCodexAppServerSideQuestion(
         options: options.nativeHookRelay,
         assertCurrent,
       });
-      const runtimeThreadConfig = buildCodexRuntimeThreadConfig(webSearchPlan.threadConfig, {
-        nativeCodeModeEnabled: nativeToolSurfaceEnabled,
-        nativeCodeModeOnlyEnabled: appServer.codeModeOnly,
-      });
       const sideThreadId = await withCodexAppServerClientRequestScope({
         lease: clientLease,
         options: clientOptions,
@@ -770,15 +765,6 @@ export async function runCodexAppServerSideQuestion(
                 }
               }
               assertCurrentBinding();
-              // Fork reloads native config; refresh ask overrides before replaying the
-              // bound app policy, including when /btw is the first run after restart.
-              const threadConfig =
-                mergeCodexThreadConfigs(
-                  nativeHookRelayConfig,
-                  runtimeThreadConfig,
-                  pluginAppsConfigPatch,
-                  appServer.networkProxy?.configPatch,
-                ) ?? runtimeThreadConfig;
               const response = assertCodexThreadForkResponse(
                 await forkCodexSideThread(
                   forkClient,
@@ -798,7 +784,26 @@ export async function runCodexAppServerSideQuestion(
                         approvalsReviewer: appServer.approvalsReviewer,
                         ...(sandboxEnvironment || appServer.networkProxy ? {} : { sandbox }),
                         ...(serviceTier ? { serviceTier } : {}),
-                        config: threadConfig,
+                        config: await buildCodexSideForkThreadConfig({
+                          webSearchThreadConfig: webSearchPlan.threadConfig,
+                          nativeToolSurfaceEnabled,
+                          parentHasDeferredTools: binding.dynamicToolsContainDeferred,
+                          appServer,
+                          directToolEndpoints: usesSupervisionConnection
+                            ? undefined
+                            : pluginConfig.appServer?.directToolEndpoints,
+                          modelProvider: modelSelection.modelProvider,
+                          preparedAuthKind: codexPreparedInferenceAuthKind(startupPreparedAuth),
+                          cwd: executionCwd,
+                          request: <T>(req: Parameters<CodexAppServerScopedRequest>[0]) =>
+                            forkClient.request<T>(
+                              req.method,
+                              req.requestParams,
+                              currentRequestOptions(),
+                            ),
+                          nativeHookRelayConfig,
+                          pluginAppsConfigPatch,
+                        }).finally(assertCurrentBinding),
                         developerInstructions: SIDE_DEVELOPER_INSTRUCTIONS,
                         ephemeral: true,
                         excludeTurns: true,

@@ -172,7 +172,7 @@ describe("renderChatComposer controls", () => {
 
     expect(stop.disabled).toBe(false);
     expect(stop.getAttribute("aria-label")).toBe(t("chat.runControls.stop"));
-    expect(query(container, ".chat-mobile-primary-action > openclaw-tooltip > button")).toBe(stop);
+    expect(container.querySelectorAll(".chat-desktop-primary-action")).toHaveLength(1);
     expect(container.querySelectorAll(".chat-send-btn--stop")).toHaveLength(1);
     stop.click();
     expect(onAbort).toHaveBeenCalledOnce();

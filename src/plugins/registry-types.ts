@@ -1,4 +1,7 @@
-import type { AgentHarness, AgentHarnessNativeCompaction } from "../agents/harness/types.js";
+import type {
+  AgentHarnessImplementation,
+  AgentHarnessNativeCompaction,
+} from "../agents/harness/types.js";
 import type { GatewayMethodDescriptor } from "../gateway/methods/descriptor.js";
 import type { GatewayRequestHandlers } from "../gateway/server-methods/types.js";
 import type { InternalHookHandler } from "../hooks/internal-hook-types.js";
@@ -53,7 +56,6 @@ import type {
   MemoryPluginCapabilityRegistration,
   MemoryPromptPreparationRegistration,
   MemoryPromptSupplementRegistration,
-  RegisteredCompactionProvider,
   ResolvedPluginRuntimeArtifact,
   SessionDiscussionProvider,
 } from "./registry-contribution-types.js";
@@ -336,11 +338,10 @@ export type PluginRegistry = {
   >[];
   agentToolResultMiddlewares: PluginAgentToolResultMiddlewareRegistration[];
   agentHarnesses: (PluginRegistrationOwner & {
-    harness: AgentHarness;
+    harness: AgentHarnessImplementation;
     nativeCompaction?: AgentHarnessNativeCompaction;
   })[];
   pluginRuntimeArtifacts: Map<string, ResolvedPluginRuntimeArtifact>;
-  compactionProviders: RegisteredCompactionProvider[];
   decisionProviders: Array<{
     pluginId: string;
     host: import("../decisions/provider-host.js").DecisionProviderHost;

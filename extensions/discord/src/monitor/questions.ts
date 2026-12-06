@@ -47,13 +47,20 @@ export function createDiscordQuestionButton(params: {
           cfg: params.cfg,
           questionId: callback.questionId,
           optionIndex: callback.optionIndex,
-          senderId: interaction.userId,
+          version: 2,
+          caller: {
+            channelId: "discord",
+            accountId: params.accountId,
+            senderId: interaction.userId,
+          },
           clientDisplayName: `Discord question (${params.accountId})`,
         });
         content =
           result.status === "answered"
             ? "Answer submitted."
-            : "This question was already answered.";
+            : result.status === "denied"
+              ? "Only the person who started this turn can answer this question."
+              : "This question was already answered.";
       } catch {
         content = "Could not submit this answer.";
       }

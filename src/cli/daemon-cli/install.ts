@@ -13,6 +13,7 @@ import { resolveFutureConfigActionBlock } from "../../config/future-version-guar
 import { readConfigFileSnapshotForWrite } from "../../config/io.js";
 import { replaceConfigFile } from "../../config/mutate.js";
 import { resolveGatewayPort } from "../../config/paths.js";
+import type { ConfigFileSnapshot } from "../../config/types.js";
 import {
   installDurableServiceCli,
   isDisposableEntrypoint,
@@ -189,13 +190,26 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
     env: process.env,
     existingServiceEnv,
   });
+  const readForInstall = async <T extends object>(
+    read: () => Promise<T>,
+    snapshotOf?: (value: T) => ConfigFileSnapshot,
+  ) => {
+    if (!loaded || !opts.force || opts.stageOnly) {
+      return await read();
+    }
+    const { readServiceStartupState } = await import("./service-start-maintenance.js");
+    return await readServiceStartupState(read, "repair", snapshotOf);
+  };
   let pinSnapshot;
   try {
-    pinSnapshot = await withDaemonRuntimePinMigration(installEnv, () =>
-      readDaemonRuntimePinForInstall(
-        { kind: "gateway", env: installEnv },
-        existingServiceCommand,
-        opts.runtime !== undefined || opts.runtimePath !== undefined,
+    // A legacy source refusal precedes the pin copy. Release native custody before waiting.
+    pinSnapshot = await readForInstall(() =>
+      withDaemonRuntimePinMigration(installEnv, () =>
+        readDaemonRuntimePinForInstall(
+          { kind: "gateway", env: installEnv },
+          existingServiceCommand,
+          opts.runtime !== undefined || opts.runtimePath !== undefined,
+        ),
       ),
     );
   } catch (error) {
@@ -253,8 +267,9 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
     return;
   }
 
-  let { snapshot: configSnapshot, writeOptions: configWriteOptions } =
-    await readConfigFileSnapshotForWrite();
+  const readInstallConfig = () =>
+    readForInstall(readConfigFileSnapshotForWrite, (result) => result.snapshot);
+  let { snapshot: configSnapshot, writeOptions: configWriteOptions } = await readInstallConfig();
   const futureBlock = resolveFutureConfigActionBlock({
     action: "install or rewrite the gateway service",
     snapshot: configSnapshot,
@@ -561,7 +576,7 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
       },
       afterWrite: { mode: "auto" },
     });
-    const refreshed = await readConfigFileSnapshotForWrite();
+    const refreshed = await readInstallConfig();
     configSnapshot = refreshed.snapshot;
     configWriteOptions = refreshed.writeOptions;
     cfg = configSnapshot.valid ? configSnapshot.sourceConfig : configSnapshot.config;
