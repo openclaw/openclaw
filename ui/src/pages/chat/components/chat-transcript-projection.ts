@@ -5,7 +5,7 @@ import { channelSenderAvatarMemoKey } from "../../../lib/chat/channel-sender-ava
 import type { MessageGroup, ToolCard } from "../../../lib/chat/chat-types.ts";
 import { localParticipantIdentityKey } from "../../../lib/chat/sender-label.ts";
 import { extractToolCardsCached } from "../../../lib/chat/tool-cards.ts";
-import { parseAgentSessionKey } from "../../../lib/sessions/session-key.ts";
+import { isSubagentSessionKey, parseAgentSessionKey } from "../../../lib/sessions/session-key.ts";
 import { chatItemGroups } from "../chat-agent-run-grouping.ts";
 import { assistantGroupCanOwnActiveRunStatus } from "../chat-assistant-reply.ts";
 import type { AutomationProjection } from "../chat-automation-projection-loader.ts";
@@ -638,11 +638,21 @@ export function projectChatTranscript(
       return { kind: "divider", item };
     }
     if (item.kind === "notice") {
+      const childKey = item.stalledSubagent?.sessionKey;
+      const openChild =
+        childKey && isSubagentSessionKey(childKey)
+          ? (actions.onOpenSubagent ?? subagentActions.onOpenSession)
+          : subagentActions.onOpenSession;
       return {
         kind: "notice",
         item,
         modelCatalog: props.modelCatalog,
         presented,
+        onViewSubagents: !item.stalledSubagent
+          ? undefined
+          : childKey
+            ? openChild && (() => openChild(childKey))
+            : actions.onOpenSubagents && (() => actions.onOpenSubagents?.(true)),
         onPermissionRetry: actions.onPermissionRetry,
         recovery: props,
       };

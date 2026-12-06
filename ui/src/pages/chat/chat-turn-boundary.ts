@@ -71,6 +71,28 @@ export function isInterSessionMessage(message: unknown): boolean {
   return provenance?.kind === "inter_session";
 }
 
+export function readSubagentStall(message: unknown) {
+  const raw = asRecord(message);
+  const provenance = asRecord(raw?.provenance);
+  if (
+    raw?.role !== "user" ||
+    provenance?.kind !== "inter_session" ||
+    provenance.sourceTool !== "subagent_stall"
+  ) {
+    return undefined;
+  }
+  const summary =
+    typeof provenance.sourceSummary === "string" ? provenance.sourceSummary.trim() : undefined;
+  // Earlier notices name only the first child in a possible batch; open the list for those.
+  return {
+    summary,
+    sessionKey:
+      summary && typeof provenance.sourceSessionKey === "string"
+        ? provenance.sourceSessionKey
+        : undefined,
+  };
+}
+
 export function readInterSessionSummary(message: unknown): string | undefined {
   const provenance = asRecord(asRecord(message)?.provenance);
   return provenance?.kind === "inter_session" && typeof provenance.sourceSummary === "string"

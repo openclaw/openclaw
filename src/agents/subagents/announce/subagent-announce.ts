@@ -580,7 +580,8 @@ export async function deliverSubagentStallNotice(params: {
   requesterSessionKey: string;
   requesterAgentId?: string;
   requesterOrigin?: DeliveryContext;
-  sourceSessionKey: string;
+  sourceSessionKey?: string;
+  summary: string;
   noticeId: string;
   text: string;
   resolveGatewayContext: NonNullable<SubagentAnnounceFlowParams["resolveGatewayContext"]>;
@@ -607,6 +608,7 @@ export async function deliverSubagentStallNotice(params: {
           ),
       sourceSessionKey: params.sourceSessionKey,
       sourceTool: "subagent_stall",
+      sourceSummary: params.summary,
       requesterIsSubagent,
       expectsCompletionMessage: false,
       directIdempotencyKey: params.noticeId,

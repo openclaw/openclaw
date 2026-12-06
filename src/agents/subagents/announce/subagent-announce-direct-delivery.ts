@@ -375,6 +375,7 @@ async function sendSubagentAnnounceDirectlyBound(
         sourceSessionKey: params.sourceSessionKey,
         sourceChannel: INTERNAL_PROVENANCE_SOURCE_CHANNEL,
         sourceTool: params.sourceTool ?? "subagent_announce",
+        ...(params.sourceSummary ? { sourceSummary: params.sourceSummary } : {}),
       },
       ...(completionSourceReplyDeliveryMode
         ? { sourceReplyDeliveryMode: completionSourceReplyDeliveryMode }

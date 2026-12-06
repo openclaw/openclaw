@@ -1,6 +1,6 @@
+import { truncateWithMarker } from "@openclaw/normalization-core/utf16-slice";
 import { isAgentRunWaitingForCapacity } from "../../../infra/agent-run-capacity-wait.js";
 import { getAgentRunContext } from "../../../infra/agent-run-registry.js";
-import { formatDurationCompact } from "../../../infra/format-time/format-duration.js";
 import { getGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
 import { loadSubagentAnnounceModule } from "./subagent-registry-deps.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
@@ -15,9 +15,11 @@ const QUIET_NOTICE_MS = 15 * 60_000;
 /** One notice per child run; in memory only, so a restart can repeat it once. */
 const noticed = new WeakSet<object>();
 
-function describeRun(entry: SubagentRunRecord): string {
-  const name = (entry.label || entry.taskName || entry.task).replace(/\s+/g, " ").trim();
-  return `${name.length > 140 ? `${name.slice(0, 139)}…` : name} (run ${entry.runId})`;
+function childName(entry: SubagentRunRecord): string {
+  const label = entry.label?.replace(/\s+/g, " ").trim();
+  return label
+    ? `“${truncateWithMarker(label, 140, { marker: "…", reserve: 1, trimEnd: true })}”`
+    : "A subagent";
 }
 
 /** Waiting for its first admission; a started run that re-queues for capacity is not "queued". */
@@ -85,36 +87,29 @@ export async function noticeStalledSubagentRuns(params: {
             batch.forEach((entry) => noticed.add(getSubagentRunRuntimeKey(entry)));
             return;
           }
-          const lines: string[] = [];
-          const stalled: SubagentRunRecord[] = [];
+          const stalled = new Map<SubagentRunRecord, string>();
           for (const entry of batch) {
             if (isQueuedNotStarted(entry)) {
-              lines.push(
-                `- ${describeRun(entry)}: queued and not started for ${formatDurationCompact(now - entry.createdAt)}.`,
-              );
-              stalled.push(entry);
+              stalled.set(entry, `${childName(entry)} is still waiting to start.`);
               continue;
             }
             const startedAt = entry.execution.startedAt ?? entry.createdAt;
             const session = await loadSubagentSessionEntry(entry);
             const quietMs = now - Math.max(startedAt, session?.updatedAt ?? 0);
             if (quietMs >= QUIET_NOTICE_MS) {
-              lines.push(
-                `- ${describeRun(entry)}: no session activity for ${formatDurationCompact(quietMs)}, running ${formatDurationCompact(now - startedAt)}.`,
+              stalled.set(
+                entry,
+                `${childName(entry)} hasn’t reported progress in ${Math.floor(quietMs / 60_000)} minutes.`,
               );
-              stalled.push(entry);
             }
           }
-          const [first] = stalled;
+          const [first] = stalled.keys();
           if (!first) {
             return;
           }
-          stalled.forEach((entry) => noticed.add(getSubagentRunRuntimeKey(entry)));
-          const text = [
-            `${stalled.length === 1 ? "A subagent run may be" : `${stalled.length} subagent runs may be`} stalled. Nothing was stopped.`,
-            ...lines,
-            "Inspect: subagents list. Stop: subagents cancel <runId>. This notice is sent once per run.",
-          ].join("\n");
+          for (const entry of stalled.keys()) {
+            noticed.add(getSubagentRunRuntimeKey(entry));
+          }
           const deliver = async () => {
             const delivery = await (
               await loadSubagentAnnounceModule()
@@ -122,9 +117,12 @@ export async function noticeStalledSubagentRuns(params: {
               requesterSessionKey: first.requesterSessionKey,
               requesterAgentId: first.requesterAgentId,
               requesterOrigin: first.requesterOrigin,
-              sourceSessionKey: first.childSessionKey,
+              sourceSessionKey: stalled.size === 1 ? first.childSessionKey : undefined,
               noticeId: `subagent-stall:${first.runId}`,
-              text,
+              summary: [...stalled.values()].join(" "),
+              text: [...stalled]
+                .map(([entry, summary]) => `${summary} (run ${entry.runId})`)
+                .join("\n"),
               resolveGatewayContext,
             });
             if (!delivery.delivered && delivery.path !== "queued") {

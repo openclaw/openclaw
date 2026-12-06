@@ -13,7 +13,7 @@ import type { SubagentRunRecord } from "./subagent-registry.types.js";
 const mocks = vi.hoisted(() => ({
   waitingForCapacity: new Set<string>(),
   updatedAt: new Map<string, number>(),
-  deliver: vi.fn(async (_params: { text: string; noticeId: string }) => ({
+  deliver: vi.fn(async (_params: { text: string; summary: string; noticeId: string }) => ({
     delivered: true,
     path: "direct" as const,
   })),
@@ -103,12 +103,9 @@ describe("noticeStalledSubagentRuns", () => {
     expect(mocks.deliver.mock.calls[0]?.[0]).toMatchObject({
       requesterSessionKey: "agent:main:main",
       noticeId: "subagent-stall:queued-long",
-      text: [
-        "2 subagent runs may be stalled. Nothing was stopped.",
-        "- queued-long (run queued-long): queued and not started for 5m.",
-        "- quiet (run quiet): no session activity for 16m, running 22m.",
-        "Inspect: subagents list. Stop: subagents cancel <runId>. This notice is sent once per run.",
-      ].join("\n"),
+      sourceSessionKey: undefined,
+      summary:
+        "“queued-long” is still waiting to start. “quiet” hasn’t reported progress in 16 minutes.",
     });
 
     await tick(runs);
@@ -118,9 +115,10 @@ describe("noticeStalledSubagentRuns", () => {
     mocks.updatedAt.set("agent:main:subagent:active", now - 15 * MINUTE);
     await tick(runs);
     expect(mocks.deliver).toHaveBeenCalledTimes(2);
-    expect(mocks.deliver.mock.calls[1]?.[0].text).toContain(
-      "A subagent run may be stalled. Nothing was stopped.\n- active (run active): no session activity for 15m",
-    );
+    expect(mocks.deliver.mock.calls[1]?.[0]).toMatchObject({
+      sourceSessionKey: "agent:main:subagent:active",
+      summary: "“active” hasn’t reported progress in 15 minutes.",
+    });
   });
 
   it("treats a started child that waits for capacity again by its session activity", async () => {
@@ -135,8 +133,8 @@ describe("noticeStalledSubagentRuns", () => {
 
     mocks.updatedAt.set("agent:main:subagent:requeued", now - 15 * MINUTE);
     await tick(runs);
-    expect(mocks.deliver.mock.calls[0]?.[0].text).toContain(
-      "- requeued (run requeued): no session activity for 15m, running 30m.",
+    expect(mocks.deliver.mock.calls[0]?.[0].summary).toContain(
+      "hasn’t reported progress in 15 minutes",
     );
   });
 

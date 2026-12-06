@@ -15,7 +15,7 @@ import {
 import { extractTextCached } from "../../lib/chat/message-extract.ts";
 import { normalizeRoleForGrouping } from "../../lib/chat/message-normalizer.ts";
 import { optionalBoundaryIdentity } from "./chat-thread-run-identity.ts";
-import { safeNormalizeMessage } from "./chat-turn-boundary.ts";
+import { readSubagentStall, safeNormalizeMessage } from "./chat-turn-boundary.ts";
 import {
   resolveSystemNoticeKind,
   projectSystemNoticeSummary,
@@ -205,6 +205,24 @@ export function projectChatSystemNotice(
           },
         ]
       : [];
+  const stall = readSubagentStall(raw);
+  if (stall) {
+    return [
+      {
+        kind: "notice",
+        key: item.key,
+        timestamp: (normalized ?? safeNormalizeMessage(item.message))?.timestamp ?? 0,
+        icon: "clock",
+        label: stall.summary || t("chat.systemNotice.subagentDelay"),
+        sentenceCase: true,
+        text: "",
+        startsTurn: true,
+        ...optionalBoundaryIdentity(userTurnRunId(item.message)),
+        stalledSubagent: { sessionKey: stall.sessionKey },
+      },
+      ...pendingItems,
+    ];
+  }
   const skillChanges = readSkillWorkshopChangeNotice(item.message);
   const runError = readRunFailureNotice(item.message, { audience: "desktop" });
   if (runError) {

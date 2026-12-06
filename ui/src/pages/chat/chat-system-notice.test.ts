@@ -89,6 +89,31 @@ it.each([undefined, "future-cause", "toString"])(
   },
 );
 
+it("shows the same stall notice before and after the parent receives it, not a user's message", () => {
+  const sourceSessionKey = "agent:main:subagent:review";
+  const sourceSummary = "The review hasn’t reported progress in 15 minutes.";
+  const message = {
+    ...baseMessage,
+    provenance: {
+      kind: "inter_session",
+      sourceTool: "subagent_stall",
+      sourceSessionKey,
+      sourceSummary,
+    },
+  };
+  for (const items of [render([message], []), render([], pending(message))]) {
+    expect(items).toContainEqual(
+      expect.objectContaining({
+        kind: "notice",
+        label: sourceSummary,
+        text: "",
+        stalledSubagent: { sessionKey: sourceSessionKey },
+      }),
+    );
+    expect(items.some((item) => item.kind === "group" && item.role === "user")).toBe(false);
+  }
+});
+
 afterEach(() => resetChatThreadState());
 
 describe("system notices through pending-to-history promotion", () => {

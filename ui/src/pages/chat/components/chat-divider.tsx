@@ -25,6 +25,7 @@ registerEnglishCatalog(registerChatMessageMetadataEnglish);
 export type ChatNoticeProps = {
   item: Extract<ChatItem, { kind: "notice" }>;
   onPermissionRetry?: (message: string) => void;
+  onViewSubagents?: () => void;
   modelCatalog?: ModelCatalogEntry[];
   presented?: boolean;
   recovery?: Partial<Pick<ChatThreadProps, "sessionKey">> &
@@ -244,6 +245,17 @@ function OrdinaryNotice(props: ChatNoticeProps) {
       <Show when={props.item.text}>
         <NoticeBody text={props.item.text} />
       </Show>
+      <Show when={props.onViewSubagents}>
+        <div class="chat-notice__actions">
+          <button class="btn btn--sm" type="button" onClick={() => props.onViewSubagents?.()}>
+            {t(
+              props.item.stalledSubagent?.sessionKey
+                ? "chat.systemNotice.viewSubagent"
+                : "chat.systemNotice.viewSubagents",
+            )}
+          </button>
+        </div>
+      </Show>
       <Show when={props.item.retiredPendingInput}>
         {(retired) => (
           <Show when={props.recovery?.onDismissPendingInput}>
@@ -275,6 +287,7 @@ export function ChatNoticeDetails(props: ChatNoticeProps) {
         <OrdinaryNotice
           item={props.item}
           recovery={props.recovery}
+          onViewSubagents={props.onViewSubagents}
           modelCatalog={props.modelCatalog}
         />
       }

@@ -10,6 +10,7 @@ import { prepareChatMessageRender } from "../../lib/chat/message-display.ts";
 import { extractText } from "../../lib/chat/message-extract.ts";
 import { normalizeMessage } from "../../lib/chat/message-normalizer.ts";
 import { buildMessageItems } from "./chat-thread-item-identity.ts";
+import { readSubagentStall } from "./chat-turn-boundary.ts";
 import type { PendingInputStatus } from "./system-notice-kinds.ts";
 
 type PendingInputPreparation = {
@@ -22,6 +23,10 @@ function describePendingInputMessage(
   message: unknown,
   preparation: PendingInputPreparation,
 ): string {
+  const stall = readSubagentStall(message);
+  if (stall) {
+    return stall.summary || preparation.t("chat.systemNotice.subagentDelay");
+  }
   const text = extractText(message);
   if (text?.trim()) {
     return text;
@@ -60,7 +65,8 @@ export function preparePendingInputQueueItems(
           (input.state === "cancelled" && input.endCause === "revoked")) &&
         input.runId &&
         asNullableRecord(input.message)?.display !== false &&
-        !isSubagentCompletionMessage(input.message),
+        !isSubagentCompletionMessage(input.message) &&
+        !readSubagentStall(input.message),
     )
     .toSorted((left, right) => left.acceptedAt - right.acceptedAt)
     .map<ChatQueueDisplayItem>((input) => {

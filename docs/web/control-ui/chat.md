@@ -146,6 +146,10 @@ finish. Selecting the count opens the **Subagents** panel on its list. Starting
 or discovering subagents does not open the panel automatically or change your
 selected panel. Child sessions that are not subagents are not part of that count.
 
+If a subagent has waited five minutes to start or has gone 15 minutes without an update,
+chat shows a system notice. Select **View subagent** to check its work, or **View subagents**
+when several are delayed. You can stop a running subagent there. The notice itself does not stop it.
+
 Under the reply, each unfinished subagent has its own row
 showing its name and current activity headline. Rows stay in launch order as
 activity changes and disappear when the subagent finishes. Until a current-run

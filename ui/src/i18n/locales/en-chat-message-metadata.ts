@@ -90,6 +90,9 @@ const enChatMessageMetadata = {
       contextFor: "Message context for {timestamp}",
     },
     systemNotice: {
+      subagentDelay: "Delegated work is taking longer than usual.",
+      viewSubagent: "View subagent",
+      viewSubagents: "View subagents",
       modelChanged: "Model changed from {from} to {to}.",
       movedToProject: "Moved to the {project} project",
       event: "{count} system event",
