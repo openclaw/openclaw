@@ -245,15 +245,17 @@ const CREDENTIAL_PATTERNS = [
  */
 export function extractCompactionMessageText(message: AgentMessage): string {
   const content = Reflect.get(message, "content");
+  // `trim()` is only a blankness test. Quoted text is persisted verbatim, so leading and
+  // trailing whitespace must survive; only whitespace-only blocks are skipped.
   const text =
     typeof content === "string"
-      ? content.trim()
+      ? content
       : Array.isArray(content)
         ? content
             .flatMap((block) => {
               const value =
                 block && typeof block === "object" ? Reflect.get(block, "text") : undefined;
-              return typeof value === "string" && value.trim() ? [value.trim()] : [];
+              return typeof value === "string" && value.trim() ? [value] : [];
             })
             .join("\n")
         : "";

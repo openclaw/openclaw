@@ -16,6 +16,7 @@ import {
   computeFileLists,
   createFileOps,
   extractFileOpsFromMessages,
+  extractCompactionMessageText,
   extractFileOpsFromFacts,
   formatFileOperations,
   mergeSummaryFileOperations,
@@ -270,4 +271,11 @@ it("caps ratcheting file lists with an overflow line instead of growing unbounde
 
   expect(section.length).toBeLessThanOrEqual(2_000);
   expect(section).toContain("more");
+});
+
+it("keeps significant whitespace when projecting verbatim compaction text", () => {
+  const text = "  lead\t\r\nbody\u2028tail  ";
+
+  expect(extractCompactionMessageText(user(text))).toBe(text);
+  expect(extractCompactionMessageText(user([{ type: "text", text }]))).toBe(text);
 });

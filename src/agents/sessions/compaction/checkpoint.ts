@@ -67,8 +67,10 @@ const QUOTE_HEAD_CHARS = 300;
 const CITABLE_ORIGINS: Record<string, true> = { User: true, "Inter-session input": true };
 const ORIGIN_PATTERN = "User|Inter-session input";
 const REF_PATTERN = /\[m:(\d+)\]/g;
-const QUOTE_START = new RegExp(`^${QUOTE_PREFIX}\\[m:(\\d+) (${ORIGIN_PATTERN})\\] ?(.*)$`);
-const RECENT_START = new RegExp(`^\\[m:(\\d+) (${ORIGIN_PATTERN})\\] ?(.*)$`);
+// Dot must also cover CR, U+2028 and U+2029: each is a JS line terminator and may appear
+// inside a rendered line, where a non-dotAll expression would silently drop the remainder.
+const QUOTE_START = new RegExp(`^${QUOTE_PREFIX}\\[m:(\\d+) (${ORIGIN_PATTERN})\\] ?(.*)$`, "s");
+const RECENT_START = new RegExp(`^\\[m:(\\d+) (${ORIGIN_PATTERN})\\] ?(.*)$`, "s");
 
 /**
  * One citable message: `ref` is its 1-based position in the loaded session branch, shifted past
@@ -170,9 +172,8 @@ function readPreviousCheckpoint(summary: string): PreviousCheckpoint {
         recent.text += `\n${line.slice(CONTINUATION.length)}`;
       }
     }
-    for (const message of messages) {
-      message.text = message.text.trimEnd();
-    }
+    // Quotes and recent lines are code-rendered from the stored bytes. Trimming here would
+    // discard significant trailing whitespace on every replay, so keep the text as rendered.
   }
   const checkpoint = kept.join("\n").trim();
   return { checkpoint, legacy: findMissingSections(checkpoint).length > 0, messages };

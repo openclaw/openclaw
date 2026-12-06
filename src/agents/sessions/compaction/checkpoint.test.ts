@@ -335,6 +335,39 @@ describe("checkpoint compaction", () => {
     );
   });
 
+  it("keeps CRLF, Unicode line separators and surrounding whitespace verbatim across checkpoints", async () => {
+    // The quote reader splits on LF only, so CR and U+2028/U+2029 stay inside a rendered line.
+    const text = [
+      "  lead\u2028ing\u2029  ",
+      "carriage\r",
+      "\tindented\t",
+      "trailing   ",
+      "",
+    ].join("\n");
+    const cited = checkpointText({ Constraints: "- keep text exact [m:1]" });
+    const first = await run({
+      warm: async () => reply(checkpointText({})),
+      messages: [{ ref: 1, origin: "User", text }],
+    });
+    const second = await run({
+      warm: async () => reply(cited),
+      previousSummary: first.summary,
+      messages: [{ ref: 2, origin: "User", text: "Ship it." }],
+    });
+    const third = await run({
+      warm: async () => reply(cited),
+      previousSummary: second.summary,
+      messages: [{ ref: 3, origin: "User", text: "Done?" }],
+    });
+
+    const quote = text
+      .split("\n")
+      .map((line, index) => (index === 0 ? `  > [m:1 User] ${line}` : `  >   ${line}`))
+      .join("\n");
+    expect(second.summary).toContain(`[m:1]\n${quote}\n`);
+    expect(third.summary).toContain(`[m:1]\n${quote}\n`);
+  });
+
   it("keeps earlier citations when a reopened bounded view restarts branch positions", async () => {
     const previous = checkpointText({ Constraints: "- no prod [m:1]" });
     const first = await run({ warm: async () => reply(previous) });
