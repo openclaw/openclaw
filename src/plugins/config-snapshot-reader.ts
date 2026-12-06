@@ -70,7 +70,7 @@ export function createPluginConfigReader<T>(parser: (value: unknown) => T) {
   }, getPublishedPluginConfigRevision);
   return {
     parse: (value: unknown) => read(value),
-    entry(config: OpenClawConfig | undefined): T | undefined {
+    entry(this: void, config: OpenClawConfig | undefined): T | undefined {
       const authority = captureCurrentPluginInstanceAuthority();
       if (!config || !authority) {
         return undefined;
