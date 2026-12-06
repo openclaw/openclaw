@@ -52,6 +52,9 @@ function assertCiRunIdentity(current, expected) {
   if (
     current.id !== expected.id ||
     current.run_number !== expected.run_number ||
+    current.run_attempt < expected.run_attempt ||
+    (current.run_attempt === expected.run_attempt &&
+      current.check_suite_id !== expected.check_suite_id) ||
     current.head_sha !== expected.head_sha ||
     current.head_branch !== expected.head_branch ||
     current.path !== expected.path ||
@@ -61,6 +64,54 @@ function assertCiRunIdentity(current, expected) {
   ) {
     throw new Error("The CI run identity changed during security review.");
   }
+}
+
+async function ciGatePassed(api, root, run) {
+  if (!Number.isSafeInteger(run.check_suite_id) || run.check_suite_id <= 0) {
+    throw new Error("CI returned an invalid check suite identity.");
+  }
+  const name = "openclaw/ci-gate";
+  const result = await api.request(
+    `${root}/check-suites/${run.check_suite_id}/check-runs?check_name=${encodeURIComponent(name)}&filter=all&per_page=100`,
+  );
+  if (
+    !Array.isArray(result.check_runs) ||
+    result.check_runs.length !== result.total_count ||
+    new Set(result.check_runs.map((check) => check.id)).size !== result.total_count
+  ) {
+    throw new Error("CI did not return the complete gate check list.");
+  }
+  // A suite can contain checks from earlier attempts. The check locates the
+  // native Actions job; only that job establishes its attempt and verdict.
+  const gates = [];
+  for (const check of result.check_runs) {
+    if (
+      !Number.isSafeInteger(check.id) ||
+      check.id <= 0 ||
+      check.check_suite?.id !== run.check_suite_id ||
+      check.head_sha !== run.head_sha ||
+      check.name !== name
+    ) {
+      throw new Error("CI returned an unrelated gate check.");
+    }
+    const job = await api.request(`${root}/actions/jobs/${check.id}`);
+    if (
+      job.id !== check.id ||
+      job.check_run_url !== `https://api.github.com${root}/check-runs/${check.id}` ||
+      job.run_id !== run.id ||
+      job.head_sha !== run.head_sha ||
+      job.name !== name ||
+      !Number.isSafeInteger(job.run_attempt) ||
+      job.run_attempt <= 0 ||
+      job.run_attempt > run.run_attempt
+    ) {
+      throw new Error("CI returned an unrelated gate job.");
+    }
+    if (job.run_attempt === run.run_attempt) {
+      gates.push(job);
+    }
+  }
+  return gates.length === 1 && gates[0].status === "completed" && gates[0].conclusion === "success";
 }
 
 async function ciState(review) {
@@ -96,11 +147,16 @@ async function ciState(review) {
       );
     }
   }
-  const root = `/repos/${owner}/${repo}/actions`;
+  const root = `/repos/${owner}/${repo}`;
   const response = await api.request(
-    `${root}/workflows/ci.yml/runs?head_sha=${pullRequest.head.sha}&per_page=100`,
+    `${root}/actions/workflows/ci.yml/runs?head_sha=${pullRequest.head.sha}&per_page=100`,
   );
-  if (!Array.isArray(response.workflow_runs) || response.total_count > 100) {
+  if (
+    !Array.isArray(response.workflow_runs) ||
+    response.workflow_runs.length !== response.total_count ||
+    response.total_count > 100 ||
+    new Set(response.workflow_runs.map((candidate) => candidate.id)).size !== response.total_count
+  ) {
     throw new Error("Cannot identify the current CI run.");
   }
   // A same-named status alone must never stand in for absent or unfinished CI.
@@ -133,7 +189,7 @@ async function ciState(review) {
     }
     // Completion events can precede the run-list projection. Refresh the exact
     // run before waiting; skipped entries can also already have a new attempt.
-    const current = await api.request(`${root}/runs/${candidate.id}`);
+    const current = await api.request(`${root}/actions/runs/${candidate.id}`);
     const currentState = ciRunState(current);
     assertCiRunIdentity(current, candidate);
     if (
@@ -149,39 +205,8 @@ async function ciState(review) {
   if (!run || run.status !== "completed") {
     return "pending";
   }
-  const jobs = [];
-  // GitHub can persistently fail a large job page while smaller pages of the same
-  // range succeed. Larger sizes skip server-error retries, which would spend the
-  // request deadline, and request that range again at half size. The smallest
-  // size keeps the normal retry and recovery path.
-  for (let perPage = 100, page = 1; ; page += 1) {
-    let result;
-    try {
-      result = await api.request(
-        `${root}/runs/${run.id}/attempts/${run.run_attempt}/jobs?per_page=${perPage}&page=${page}`,
-        { retryServerErrors: perPage === 25 },
-      );
-    } catch (error) {
-      if (perPage === 25 || !(error?.status >= 500)) {
-        throw error;
-      }
-      perPage /= 2;
-      // Page `page` starts at the same offset as page `2 * page - 1` at half size.
-      page = 2 * page - 2;
-      continue;
-    }
-    if (!Array.isArray(result.jobs) || !Number.isSafeInteger(result.total_count)) {
-      throw new Error("CI returned an invalid job list.");
-    }
-    jobs.push(...result.jobs);
-    if (jobs.length >= result.total_count) {
-      break;
-    }
-    if (result.jobs.length === 0 || page >= 100) {
-      throw new Error("CI did not return the complete job list.");
-    }
-  }
-  const current = await api.request(`${root}/runs/${run.id}`);
+  const passed = await ciGatePassed(api, root, run);
+  const current = await api.request(`${root}/actions/runs/${run.id}`);
   const currentState = ciRunState(current);
   assertCiRunIdentity(current, run);
   assertCompletedRunObserved(current);
@@ -191,10 +216,7 @@ async function ciState(review) {
   if (current.run_attempt !== run.run_attempt) {
     throw new Error("The completed CI attempt changed during security review; rerun this review.");
   }
-  const gates = jobs.filter((job) => job.name === "openclaw/ci-gate");
-  return gates.length === 1 && gates[0].status === "completed" && gates[0].conclusion === "success"
-    ? "success"
-    : "failure";
+  return passed ? "success" : "failure";
 }
 
 let recoveryReview;
