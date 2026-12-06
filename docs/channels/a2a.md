@@ -176,6 +176,7 @@ Peer names must begin with a lowercase letter or number and can also contain per
 Each authenticated peer and A2A `contextId` pair gets its own agent session. A2A pins the most
 isolated direct-message scope rather than inheriting `session.dmScope`, so remote peer content never
 joins the operator's main session and one peer cannot read another peer's conversation history.
+New sessions are titled `<peer>: <contextId>` unless renamed.
 
 For agent bindings, use the configured peer name as the direct-peer ID, such as
 `hermes`. A context-specific `hermes:<contextId>` binding takes precedence over that stable peer
