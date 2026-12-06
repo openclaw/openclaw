@@ -4,26 +4,36 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vites
 import { testing as cliBackendsTesting } from "../../agents/cli-backends.test-support.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { SESSION_TOTAL_TOKENS_VERSION, type SessionEntry } from "../../config/sessions.js";
-import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
+import {
+  upsertSessionEntryCore,
+  waitForSessionTranscriptProjection,
+} from "../../config/sessions/session-accessor.js";
+import { replaceTranscriptEvents } from "../../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import {
   clearMemoryPluginState,
   registerMemoryCapability,
 } from "../../plugins/memory-state.test-fixtures.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
-import { runSessionCompactionIfNeeded as runSessionCompactionIfNeededRaw } from "./agent-runner-memory.js";
+import {
+  runMemoryFlushIfNeeded,
+  runSessionCompactionIfNeeded as runSessionCompactionIfNeededRaw,
+} from "./agent-runner-memory.js";
+import { usageEvent } from "./agent-runner-memory.test-support.js";
 import {
   createTestFollowupRun,
   withTestModelContextTokens,
   writeTestSessionStore,
 } from "./agent-runner.test-fixtures.js";
 
-const { compactEmbeddedAgentSessionMock, incrementCompactionCountMock } = vi.hoisted(() => ({
-  compactEmbeddedAgentSessionMock: vi.fn(),
-  incrementCompactionCountMock: vi.fn(),
-}));
+const { compactEmbeddedAgentSessionMock, incrementCompactionCountMock, runEmbeddedAgentEntryMock } =
+  vi.hoisted(() => ({
+    compactEmbeddedAgentSessionMock: vi.fn(),
+    incrementCompactionCountMock: vi.fn(),
+    runEmbeddedAgentEntryMock: vi.fn(),
+  }));
 
 vi.mock("../../agents/embedded-agent-runner/run-entry.js", () => ({
-  runEmbeddedAgentEntry: vi.fn(),
+  runEmbeddedAgentEntry: runEmbeddedAgentEntryMock,
 }));
 vi.mock("../../agents/embedded-agent.js", () => ({
   compactEmbeddedAgentSession: compactEmbeddedAgentSessionMock,
@@ -77,6 +87,7 @@ describe("runSessionCompactionIfNeeded stale totalTokens gating", () => {
       result: { tokensAfter: 42 },
     });
     incrementCompactionCountMock.mockReset().mockResolvedValue(1);
+    runEmbeddedAgentEntryMock.mockReset();
   });
 
   afterEach(() => {
@@ -197,6 +208,54 @@ describe("runSessionCompactionIfNeeded stale totalTokens gating", () => {
       }
     },
   );
+
+  it("defers unknown engine pressure instead of flushing or compacting raw searchable history", async () => {
+    const storePath = path.join(rootDir, "sessions.json");
+    const sessionKey = "agent:main:main";
+    const sessionEntry: SessionEntry = {
+      sessionId: "session",
+      updatedAt: Date.now(),
+      totalTokensFresh: false,
+    };
+    const scope = { agentId: "main", sessionId: "session", sessionKey, storePath };
+    await upsertSessionEntryCore(scope, sessionEntry);
+    await replaceTranscriptEvents(scope, [
+      {
+        type: "message",
+        message: { role: "user", content: "raw searchable history ".repeat(100_000) },
+      },
+      usageEvent("provider error", {
+        input: 0,
+        output: 0,
+        totalTokens: 0,
+        contextUsage: { state: "unavailable" },
+      }),
+    ]);
+    await waitForSessionTranscriptProjection(scope);
+    const followupRun = createTestFollowupRun({ sessionId: "session", sessionKey });
+    const params = {
+      cfg: withTestModelContextTokens({
+        cfg: {
+          agents: { defaults: { compaction: { memoryFlush: {} } } },
+          plugins: { slots: { contextEngine: "lossless-claw" } },
+        },
+        followupRun,
+        defaultModel: "anthropic/claude-opus-4-6",
+        contextTokens: 100_000,
+      }),
+      followupRun,
+      defaultModel: "anthropic/claude-opus-4-6",
+      sessionEntry,
+      sessionStore: { [sessionKey]: sessionEntry },
+      sessionKey,
+      storePath,
+    };
+    await runSessionCompactionIfNeededRaw(params);
+    expect(compactEmbeddedAgentSessionMock).not.toHaveBeenCalled();
+    const result = await runMemoryFlushIfNeeded({ ...params, resolvedVerboseLevel: "off" });
+    expect(result.outcome).toBe("skipped");
+    expect(runEmbeddedAgentEntryMock).not.toHaveBeenCalled();
+  });
 
   it("excludes superseded oversized history from the active context budget", async () => {
     const storePath = path.join(rootDir, "sessions.json");

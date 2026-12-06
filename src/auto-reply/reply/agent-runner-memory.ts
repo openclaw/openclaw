@@ -175,7 +175,6 @@ export async function runSessionCompactionIfNeeded(
     minimumThresholdTokens: responsesServerCompactionThreshold,
   });
   const maxActiveTranscriptBytes = resolveMaxActiveTranscriptBytes(params.cfg);
-  const shouldCheckActiveTranscriptBytes = maxActiveTranscriptBytes !== undefined;
   const transcriptUsageTokens = shouldEstimatePreflightTranscript(
     entry,
     compactionSessionKey,
@@ -187,11 +186,11 @@ export async function runSessionCompactionIfNeeded(
         abortSignal: params.abortSignal,
         sessionId: entry.sessionId,
         contextWindowTokens,
+        contextEngineId: params.cfg.plugins?.slots?.contextEngine,
       })
     : undefined;
-  const activeTranscriptBytes = shouldCheckActiveTranscriptBytes
-    ? await readTranscriptSize(entry.sessionId)
-    : undefined;
+  const activeTranscriptBytes =
+    maxActiveTranscriptBytes !== undefined ? await readTranscriptSize(entry.sessionId) : undefined;
   assertActive();
   const exceedsTranscriptByteThreshold =
     activeTranscriptBytes !== undefined &&
@@ -580,9 +579,9 @@ export async function runMemoryFlushIfNeeded(
     abortSignal,
   });
   assertMemoryFlushCurrent();
-  const transcriptByteSize = sessionLogSnapshot.byteSize;
   const shouldForceFlushByTranscriptSize =
-    transcriptByteSize !== undefined && transcriptByteSize >= forceFlushTranscriptBytes;
+    sessionLogSnapshot.byteSize !== undefined &&
+    sessionLogSnapshot.byteSize >= forceFlushTranscriptBytes;
 
   const transcriptUsageTokens = shouldReadTranscript
     ? await estimateContextTokensFromSessionTranscript(
@@ -594,6 +593,7 @@ export async function runMemoryFlushIfNeeded(
           sessionKey: params.sessionKey ?? params.followupRun.run.sessionKey,
           storePath: params.storePath,
           contextWindowTokens,
+          contextEngineId: params.cfg.plugins?.slots?.contextEngine,
           abortSignal,
         },
         sessionLogSnapshot,
