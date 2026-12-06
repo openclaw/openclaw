@@ -53,11 +53,13 @@ function api(repository, path, runGh = runReleaseToolingGh) {
   try {
     response = runGh(args);
   } catch (error) {
-    if (!isRecord(error) || String(error.stderr).trim() !== "unexpected end of JSON input") {
+    const stderr = isRecord(error) ? String(error.stderr).trim() : "";
+    if (stderr !== "unexpected end of JSON input" && !/\(HTTP 5\d\d\)$/u.test(stderr)) {
       throw error;
     }
-    // Replay this GET once when gh could not decode its response; a successful
-    // command's invalid JSON and all producer identity failures remain fatal.
+    // Replay this GET once when gh could not decode its response or GitHub returned a
+    // server error; a second failure, a successful command's invalid JSON and all
+    // producer identity failures remain fatal.
     response = runGh(args);
   }
   return JSON.parse(response);

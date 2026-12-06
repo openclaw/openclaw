@@ -1318,6 +1318,18 @@ describe.skipIf(process.platform === "win32")("immutable release artifact CLI", 
       "unexpected end of JSON input",
       2,
     ],
+    [
+      "one GitHub server error",
+      { fixtureErrorOnce: "gh: Server Error (HTTP 502)" },
+      "Fixture reached another artifact poll",
+      2,
+    ],
+    [
+      "persistent GitHub server errors",
+      { fixtureError: "gh: Server Error (HTTP 502)" },
+      "HTTP 502",
+      2,
+    ],
     ["authorization failure", { fixtureError: "gh: Forbidden (HTTP 403)" }, "HTTP 403", 1],
     ["malformed successful response", { fixtureOutput: "{" }, "JSON", 1],
   ] as const)("handles a queued producer's jobs read with %s", (_name, response, error, reads) => {
