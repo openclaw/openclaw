@@ -159,7 +159,10 @@ async function fixture(runSetupScript = false, preparedNode = false) {
   });
   const assertActive = vi.fn(async () => {});
   const resume = vi.fn(async () => {});
-  const quiesceWorkspace = vi.fn(async () => ({ assertActive, resume }));
+  const quiesceWorkspace = vi.fn<WorkerTunnelHandle["quiesceWorkspace"]>(async () => ({
+    assertActive,
+    resume,
+  }));
   const verifyStable = vi.fn(async () => {});
   type RepositorySource = Extract<
     WorkerWorkspaceReconcileRequest["source"],
