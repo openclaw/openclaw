@@ -4,6 +4,7 @@ import { runSubagentStateWorkerOperation as runWorker, useSubagentControlFixture
 import path from "node:path";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { assert, beforeEach, expect, it, vi } from "vitest";
+import { appendTranscriptMessage } from "../../../config/sessions/session-accessor.js";
 import { createDeferredCore as createDeferred } from "../../../shared/deferred.js";
 import { closeOpenClawStateDatabaseAsync } from "../../../state/openclaw-state-db-cache.js";
 import { openOpenClawStateDatabase } from "../../../state/openclaw-state-db.js";
@@ -230,82 +231,108 @@ it("defers registered parent delivery until its descendant settles", async () =>
   });
 });
 
-it("delivers the private parent's conclusion from the turn that consumed its child", async () => {
-  await withEnvAsync({ OPENCLAW_TEST_READ_SUBAGENT_RUNS_FROM_SQLITE: "1" }, async () => {
-    const parent = await registerCompletion("private-reviewer");
-    await updateRun(parent.runId, (row) => {
-      row.completionTarget = "parent";
-      row.completionRequesterSessionId = "synthetic-requester-session";
-      row.completionRequesterLifecycleRevision = "original-requester";
-    });
-    const child = await registerCompletion("reviewed-child", {
-      requesterSessionKey: parent.childSessionKey,
-    });
-    const instance = createOperationalRunInstanceRef(parent.runId);
-    mergeAcceptedSessionSpawnsForRun(instance, [{ ...child, expectsCompletionMessage: true }]);
-    const run = <T>(work: () => T) => work();
-    subagentRuns.bindCompletionAuthority(
-      currentRun(child.runId)!,
-      {
-        operatorAuthority: undefined,
-        scopes: [],
-        requesterOrigin: undefined,
-        signal: new AbortController().signal,
-        assertCurrent() {},
-        release() {},
-        run,
-        runWithRequester: run,
-      },
-      instance,
-    );
-    const conclusion = "The middle reviewed the result and recommends shipping.";
-    let reviewRunId: string | undefined;
-    turns.start.mockImplementation(async ({ preflight, controllerInput, io }) => {
-      const runId = preflight.request.idempotencyKey;
-      await controllerInput?.onTranscriptCommitted?.(runId);
-      if (preflight.request.sessionKey === parent.childSessionKey) {
-        reviewRunId = runId;
+it.each([false, true])(
+  "delivers the private parent's conclusion from its child review (private leaf: %s)",
+  async (privateLeaf) => {
+    await withEnvAsync({ OPENCLAW_TEST_READ_SUBAGENT_RUNS_FROM_SQLITE: "1" }, async () => {
+      const parent = await registerCompletion("private-reviewer");
+      await updateRun(parent.runId, (row) => {
+        row.completionTarget = "parent";
+        row.completionRequesterSessionId = "synthetic-requester-session";
+        row.completionRequesterLifecycleRevision = "original-requester";
+      });
+      const child = await registerCompletion("reviewed-child", {
+        requesterSessionKey: parent.childSessionKey,
+      });
+      if (privateLeaf) {
+        await updateRun(child.runId, (row) => {
+          row.completionTarget = "parent";
+          row.completionRequesterSessionId = `${parent.runId}-session`;
+          row.completionRequesterLifecycleRevision = "original-child";
+        });
       }
-      io.emitAcceptance([
-        true,
+      const instance = createOperationalRunInstanceRef(parent.runId);
+      mergeAcceptedSessionSpawnsForRun(instance, [{ ...child, expectsCompletionMessage: true }]);
+      const run = <T>(work: () => T) => work();
+      subagentRuns.bindCompletionAuthority(
+        currentRun(child.runId)!,
         {
-          runId,
-          status: "ok",
-          inputProcessingCompleted: true,
-          result: { payloads: [{ text: conclusion }] },
+          operatorAuthority: undefined,
+          scopes: [],
+          requesterOrigin: undefined,
+          signal: new AbortController().signal,
+          assertCurrent() {},
+          release() {},
+          run,
+          runWithRequester: run,
         },
-        undefined,
-      ]);
+        instance,
+      );
+      const conclusion = "The middle reviewed the result and recommends shipping.";
+      let reviewRunId: string | undefined;
+      turns.start.mockImplementation(async ({ preflight, controllerInput, io }) => {
+        const runId = preflight.request.idempotencyKey;
+        await controllerInput?.onTranscriptCommitted?.(runId);
+        if (preflight.request.sessionKey === parent.childSessionKey) {
+          reviewRunId = runId;
+          await appendTranscriptMessage(
+            {
+              agentId: "main",
+              storePath: path.join(fixture.stateDir, "agents", "main", "sessions", "sessions.json"),
+              sessionKey: parent.childSessionKey,
+              sessionId: `${parent.runId}-session`,
+            },
+            {
+              message: {
+                role: "assistant",
+                content: conclusion,
+                stopReason: "stop",
+                __openclaw: { runId },
+              },
+            },
+          );
+        }
+        io.emitAcceptance([
+          true,
+          {
+            runId,
+            status: "ok",
+            inputProcessingCompleted: true,
+            result: { payloads: [{ text: conclusion }] },
+          },
+          undefined,
+        ]);
+      });
+      const otherGatewayRequest = fixture.gateway.getMockImplementation()!;
+      fixture.gateway.mockImplementation(async (request) => {
+        if (
+          request.method === "agent.wait" &&
+          reviewRunId &&
+          asOptionalRecord(request.params)?.runId === reviewRunId
+        ) {
+          return {
+            status: "ok",
+            endedAt: Date.now(),
+            terminalReply: { disposition: "visible", text: conclusion },
+          };
+        }
+        return otherGatewayRequest(request);
+      });
+      fixture.announce.mockImplementation(nativeAnnounce.runSubagentAnnounceFlow);
+      completeRegistered(parent, "Waiting for my child.");
+      await fixture.settle();
+      expect(storedAnnouncement(parent.runId)?.wakeOnDescendantSettle).toBe(true);
+      completeRegistered(child, "Leaf data only.");
+      await fixture.settle();
+      const rootInputs = turns.start.mock.calls
+        .map(([turn]) => turn.preflight.request)
+        .filter((request) => request.sessionKey === "agent:main:main");
+      expect(rootInputs.flatMap((request) => request.internalEvents ?? [])).toContainEqual(
+        expect.objectContaining({ childSessionKey: parent.childSessionKey, result: conclusion }),
+      );
     });
-    const otherGatewayRequest = fixture.gateway.getMockImplementation()!;
-    fixture.gateway.mockImplementation(async (request) => {
-      if (
-        request.method === "agent.wait" &&
-        reviewRunId &&
-        asOptionalRecord(request.params)?.runId === reviewRunId
-      ) {
-        return {
-          status: "ok",
-          endedAt: Date.now(),
-          terminalReply: { disposition: "visible", text: conclusion },
-        };
-      }
-      return otherGatewayRequest(request);
-    });
-    fixture.announce.mockImplementation(nativeAnnounce.runSubagentAnnounceFlow);
-    completeRegistered(parent, "Waiting for my child.");
-    await fixture.settle();
-    expect(storedAnnouncement(parent.runId)?.wakeOnDescendantSettle).toBe(true);
-    completeRegistered(child, "Leaf data only.");
-    await fixture.settle();
-    const rootInputs = turns.start.mock.calls
-      .map(([turn]) => turn.preflight.request)
-      .filter((request) => request.sessionKey === "agent:main:main");
-    expect(rootInputs.flatMap((request) => request.internalEvents ?? [])).toContainEqual(
-      expect.objectContaining({ childSessionKey: parent.childSessionKey, result: conclusion }),
-    );
-  });
-});
+  },
+);
 
 it("keeps a delivered announcement fenced when its committed native receipt is unreadable", async () => {
   const run = await registerCompletion("uncertain-announcement-receipt", {

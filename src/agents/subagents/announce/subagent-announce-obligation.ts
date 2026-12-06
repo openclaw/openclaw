@@ -95,10 +95,17 @@ export function resolveDirectAnnounceResponse(
   }
 
   if (parentOnly) {
-    return resolvePrivateCompletionDeliveryResult(
+    const delivery = resolvePrivateCompletionDeliveryResult(
       asOptionalRecord(directAnnounceResponse),
       params.requesterIsSubagent ? undefined : effectiveDirectOrigin,
     );
+    if (delivery.delivered && context.boundReview) {
+      delivery.requesterReview = readAnnounceResponseFacts(
+        context,
+        directAnnounceResponse,
+      ).requesterReview;
+    }
+    return delivery;
   }
   const facts = readAnnounceResponseFacts(context, directAnnounceResponse);
   const {
@@ -549,6 +556,12 @@ function readAnnounceResponseFacts(
     hasVisibleNonSilentGatewayPayload,
     requesterCompletedSuccessfully,
     requesterFinished,
+    requesterReview:
+      requesterFinished &&
+      hasVisibleNonSilentGatewayPayload &&
+      context.boundReview?.runId === directAnnounceRecord?.runId
+        ? context.boundReview
+        : undefined,
     automaticEvidence,
     hasCompletionSideEffect,
     missingVisibleReplyResult,
@@ -648,14 +661,8 @@ function resolveVisibleAnnounceResponse(
     requesterVisibleFinalCommitted,
     directAnnounceResult?.meta?.finalAssistantVisibleText,
   );
-  if (
-    context.boundReview &&
-    facts.requesterFinished &&
-    hasVisibleCompletionReply &&
-    hasVisibleNonSilentGatewayPayload &&
-    context.boundReview.runId === directAnnounceRecord?.runId
-  ) {
-    delivered.requesterReview = context.boundReview;
+  if (hasVisibleCompletionReply && facts.requesterReview) {
+    delivered.requesterReview = facts.requesterReview;
   }
   return delivered;
 }
