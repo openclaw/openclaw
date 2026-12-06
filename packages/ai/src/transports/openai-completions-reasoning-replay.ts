@@ -3,6 +3,9 @@
 const REASONING_CONTENT_REPLAY_MODEL_IDS = new Set([
   "deepseek-v4-flash",
   "deepseek-v4-pro",
+  "deepseek-v4.1-flash-1017-oq3e",
+  "deepseek-v4.1-flash-1017-oq3e-mtp",
+  "deepseek-v4.1-flash-1017-oq3e-ngram-mtp",
   "kimi-for-coding",
   "kimi-k2.5",
   "kimi-k2.6",
