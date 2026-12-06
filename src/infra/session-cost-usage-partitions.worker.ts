@@ -207,18 +207,19 @@ export function writeSessionUsageRowsInDatabase(
       db,
       kysely
         .selectFrom("session_usage_sources")
-        .select(["applied_seq", "checkpoint_generation", "pricing_fingerprint"])
+        .select(["applied_seq", "checkpoint_generation", "pricing_fingerprint", "rollup_facts"])
         .where("rollup_key", "=", write.rollupId),
     ).rows[0];
     // Transcript appends keep these rows current past this refresh's checkpoint
     // (`applyTranscriptEventUsageInTransaction`); the scanner replaces them only once that
-    // chain breaks: a rewrite, an older build's append, or a change of prices.
+    // chain breaks: a rewrite, an older build's append, a change of prices or of counting rules.
     const ownedAppliedSeq =
       stored?.applied_seq != null &&
       factColumns.applied_seq !== null &&
       stored.applied_seq >= factColumns.applied_seq &&
       stored.checkpoint_generation === factColumns.checkpoint_generation &&
-      stored.pricing_fingerprint === write.pricingFingerprint
+      stored.pricing_fingerprint === write.pricingFingerprint &&
+      USAGE_COST_ROLLUP_FACTS_PREFIXES.some((prefix) => stored.rollup_facts?.startsWith(prefix))
         ? stored.applied_seq
         : undefined;
     if (ownedAppliedSeq !== undefined) {
@@ -538,18 +539,6 @@ export function readSessionUsageGroupedRowsInDatabase(
         .groupBy(["quarter_time", "tool"]),
     ).rows,
   };
-}
-
-/** Every source id that has report rows. */
-export function readSessionUsageSourceIdsInDatabase(db: EngineConnection): number[] {
-  return hasSessionUsageTables(db)
-    ? executeSqliteQuerySync(
-        db,
-        getNodeSqliteKysely<UsageTablesDatabase>(db)
-          .selectFrom("session_usage_sources")
-          .select("source_id"),
-      ).rows.map((row) => row.source_id)
-    : [];
 }
 
 /**
@@ -894,7 +883,11 @@ export function pruneSessionCostUsagePartitionsInDatabase(
           .where("key", ">=", usageCostPartitionKey(row.key, ""))
           .where("key", "<=", usageCostPartitionKey(row.key, "\uffff")),
       );
-      deleteSessionUsageSourcesInDatabase(db, [row.key]);
+      // A SQLite transcript's report rows outlive it: a deleted session keeps its spend and
+      // facts in the totals. Rows of transcript files go with their rescan cache.
+      if (!parseSqliteSessionFileMarker(row.key)) {
+        deleteSessionUsageSourcesInDatabase(db, [row.key]);
+      }
     }
   }
 }

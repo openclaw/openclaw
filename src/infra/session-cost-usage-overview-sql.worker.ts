@@ -21,7 +21,6 @@ import {
 import {
   hasSessionUsageTables,
   readSessionUsageGroupedRowsInDatabase,
-  readSessionUsageSourceIdsInDatabase,
   type UsageTablesDatabase,
 } from "./session-cost-usage-partitions.worker.js";
 import { createUsageOverviewFold } from "./session-cost-usage-quarters-fold.js";
@@ -32,7 +31,6 @@ import {
 } from "./session-cost-usage-quarters.js";
 import {
   USAGE_COST_ROLLUP_FACTS_PREFIXES,
-  USAGE_COST_ROLLUP_SCOPE,
   USAGE_COST_UNPRICED_FINGERPRINT,
 } from "./session-cost-usage-rollup-codec.js";
 import { TOTAL_COLUMNS, type UsageTotalsColumns } from "./session-cost-usage-rows.js";
@@ -56,9 +54,9 @@ type UsageOverviewSqlReport = {
   population: number;
   /** Transcripts the rows fold. */
   instances: number;
-  /** Sessions without usage rows for their current transcript (refresh or backfill pending). */
+  /** Sessions without usage rows of this build's counting rules yet (refresh pending). */
   pending: number;
-  /** Sessions whose transcript changed after their usage rows (their counted prefix stays). */
+  /** Sessions whose usage rows lag their transcript; their stored rows count. */
   stale: number;
   refreshedAt: number;
   /** Cached sessions with timed activity in the range or any message. */
@@ -104,6 +102,8 @@ type UsageOverviewSqlReport = {
    * to none: the page selection sees only page keys and cannot decide that itself.
    */
   pageHistoryElsewhere: Array<{ sessionKey: string; sessionId: string }>;
+  /** Sessions in `pending` or `stale`, for the usage refresh. */
+  refresh: string[];
 };
 
 /** Why a store keeps the per-session overview path. */
@@ -113,9 +113,7 @@ type UsageOverviewSqlRefusal =
   | "foreign-keys"
   | "shared-session-ids"
   | "file-sources"
-  | "older-rows"
   | "split-quarters"
-  | "summarizing"
   | "busy"
   | "private-sessions"
   | "unreadable-entries";
@@ -160,15 +158,14 @@ function readUsageOverviewSqlInDatabase(
     endMs: number;
     /** Ascending start of each report day; a quarter belongs to the last day starting at or before it. */
     dayStarts: readonly number[];
-    pricingFingerprint: string;
     grouping: "instance" | "family";
+    pricingFingerprint: string;
     page: UsageOverviewSqlPageOrder;
   },
-): { report: UsageOverviewSqlReport; members: string[] } | UsageOverviewSqlRefusal {
-  if (
-    !hasSessionUsageTables(db) ||
-    !tableHasColumn(db, "session_usage_sources", "facts_updated_at")
-  ) {
+): { report: UsageOverviewSqlReport; excluded: number[] } | UsageOverviewSqlRefusal {
+  // `applied_seq` arrived with the last source fact columns; stores written before them get the
+  // columns on their next usage write.
+  if (!hasSessionUsageTables(db) || !tableHasColumn(db, "session_usage_sources", "applied_seq")) {
     return "no-fact-columns";
   }
   const run = <T>(query: RawBuilder<T>) =>
@@ -186,6 +183,8 @@ function readUsageOverviewSqlInDatabase(
   const one = (query: RawBuilder<{ count: number }>) => run(query)[0]?.count ?? 0;
   const internal = internalKey();
   const windows = sql`session_windows w WHERE w.transcript_updated_at >= ${params.startMs} AND NOT ${internal}`;
+  // Rows a build with other counting rules wrote are rebuilt by the refresh, never summed.
+  const currentVersion = sql`coalesce(substr(rollup_facts, 1, ${USAGE_COST_ROLLUP_FACTS_PREFIXES[0].length}) IN (${sql.join(USAGE_COST_ROLLUP_FACTS_PREFIXES)}), 0)`;
   const agentPrefix = `agent:${params.agentId}:`;
   /* kysely-allow-raw: eligibility counts over the usage discovery population. */
   const refusals: Array<[UsageOverviewSqlRefusal, RawBuilder<{ count: number }>]> = [
@@ -200,10 +199,6 @@ function readUsageOverviewSqlInDatabase(
     [
       "file-sources",
       sql`SELECT count(*) AS count FROM session_usage_sources WHERE session_id IS NULL`,
-    ],
-    [
-      "older-rows",
-      sql`SELECT count(*) AS count FROM session_usage_sources WHERE facts_updated_at IS NOT rollup_updated_at`,
     ],
   ];
   for (const [refusal, query] of refusals) {
@@ -387,25 +382,26 @@ filt AS MATERIALIZED (
 -- session_usage_sources has no session_id index; the member set is estimated small, so a
 -- direct join scans every source per window. A materialized copy gets an automatic index.
 srcs AS MATERIALIZED (
-  SELECT session_id, source_id, rollup_key, rollup_updated_at, checkpoint_mtime_ms,
-    pricing_fingerprint, checkpoint_generation, timed, scanned_at,
-    coalesce(substr(rollup_facts, 1, ${USAGE_COST_ROLLUP_FACTS_PREFIXES[0].length}) IN (${sql.join(USAGE_COST_ROLLUP_FACTS_PREFIXES)}), 0) AS current_version
+  SELECT session_id, source_id, checkpoint_generation, applied_seq, timed, scanned_at,
+    facts_updated_at IS rollup_updated_at AS stamped, ${currentVersion} AS current_version,
+    pricing_fingerprint IN (${params.pricingFingerprint}, ${USAGE_COST_UNPRICED_FINGERPRINT}) AS current_prices
   FROM session_usage_sources WHERE session_id IS NOT NULL
 ),
 -- The member set drives the join: its estimated size is small, so SQLite indexes the windows.
+-- State 0: the rows hold every event of the current transcript generation at current prices;
+-- 1: they lag it or were priced from another catalog, count as stored and are refreshed;
+-- 2: no rows of this build's counting rules, nothing to count.
 pop AS MATERIALIZED (
   SELECT a.row_id, w.session_id, w.transcript_updated_at AS mtime_ms, s.source_id,
-    CASE WHEN rollup.key IS NULL OR s.checkpoint_mtime_ms IS NULL
-        OR s.pricing_fingerprint NOT IN (${params.pricingFingerprint}, ${USAGE_COST_UNPRICED_FINGERPRINT})
-        OR s.checkpoint_generation IS NOT rw.generation
-        OR NOT s.current_version THEN 2
-      WHEN s.timed = 1 AND s.checkpoint_mtime_ms >= coalesce(w.transcript_updated_at, 0) THEN 0
+    CASE WHEN s.source_id IS NULL OR NOT s.current_version THEN 2
+      WHEN s.stamped AND s.timed = 1 AND s.current_prices
+        AND s.checkpoint_generation IS rw.generation
+        AND s.applied_seq IS (SELECT max(e.seq) FROM transcript_events e WHERE e.session_id = w.session_id)
+        THEN 0
       ELSE 1 END AS state,
     coalesce(s.scanned_at, 0) AS scanned_at
   FROM attr a CROSS JOIN session_windows w ON w.session_id = a.session_id
   LEFT JOIN srcs s ON s.session_id = w.session_id
-  LEFT JOIN cache_entries rollup ON rollup.scope = ${USAGE_COST_ROLLUP_SCOPE}
-    AND rollup.key = s.rollup_key AND rollup.updated_at = s.rollup_updated_at
   LEFT JOIN transcript_rewrite_watermarks rw ON rw.session_id = w.session_id
 ),
 rdays AS MATERIALIZED (
@@ -543,7 +539,9 @@ UNION ALL SELECT ${columns({
     WHERE bound.metric IS NULL OR ${pageMetric} ${pageBeyond} bound.metric
       OR (${pageMetric} = bound.metric AND ps.updated_at ${pageThrough} bound.updated_at)
       OR ps.row_id IN ${sqliteStringSet(selectedRows)}
-  ) pg ON pg.row_id = pop.row_id GROUP BY pop.session_id`;
+  ) pg ON pg.row_id = pop.row_id GROUP BY pop.session_id
+UNION ALL SELECT ${columns({ kind: "refresh", k1: sql`pop.session_id` })}
+  FROM pop WHERE pop.state > 0 GROUP BY pop.session_id`;
   const rows = run(statement);
   const totalsOf = (row: ReportRow): UsageTotalsColumns => {
     // SAFETY: every TOTAL_COLUMNS key is assigned below before the record is read.
@@ -624,6 +622,7 @@ UNION ALL SELECT ${columns({
       mtimeMs: Number(row.num),
     })),
     pageHistoryElsewhere: [],
+    refresh: of("refresh").map((row) => row.k1!),
   };
   if (params.grouping === "family") {
     for (const sessionKey of new Set(report.page.map((row) => row.sessionKey))) {
@@ -634,7 +633,13 @@ UNION ALL SELECT ${columns({
       }
     }
   }
-  return { report, members };
+  // The sums cover every stored source but internal effect sessions and rows of other counting
+  // rules. Sources of deleted sessions keep their rows (and count); file sources refused above.
+  const excluded = run<{ source_id: number }>(
+    sql`SELECT source_id FROM session_usage_sources WHERE NOT ${currentVersion}
+      OR session_id IN (SELECT w.session_id FROM session_windows w WHERE ${internal})`,
+  ).map((row) => row.source_id);
+  return { report, excluded };
 }
 
 /** `isInternalSessionEffectsKey` over `w.session_key`: the segment right after `agent:<id>:`. */
@@ -692,13 +697,14 @@ function wholeQuarterDayStarts(range: UsageQuarterRange, startMs: number, endMs:
 /** The unfiltered overview of one agent database, summed in SQL. */
 export type UsageOverviewSqlOperation = {
   kind: "overview-sql";
-  pricingFingerprint: string;
   startMs: number;
   endMs: number;
   dayBucket: UsageDailyBucket;
   /** One row per current session, or per session family with its recorded history. */
   grouping: "instance" | "family";
   page: UsageOverviewSqlPageOrder;
+  /** Sources priced from another catalog keep counting and are refreshed. */
+  pricingFingerprint: string;
 };
 
 export type UsageOverviewSqlResult =
@@ -710,11 +716,13 @@ export type UsageOverviewSqlResult =
       aggregate?: UsageOverviewBatch;
       /** Report day dates by day index. */
       dates: string[];
+      /** Transcripts of pending and stale sessions, for the usage refresh. */
+      staleSessionFiles: string[];
     };
 
 /**
  * The unfiltered overview of the worker's agent database in one read snapshot: the SQL
- * report, the usage of every summed session folded into one packed row, and the newest
+ * report, the usage of every summed source folded into one packed row, and the newest
  * sessions for the table page. Refuses whatever needs per-session rows.
  */
 export async function readUsageOverviewSqlInWorker(params: {
@@ -722,6 +730,8 @@ export async function readUsageOverviewSqlInWorker(params: {
   agentId: string;
   /** Whether retained transcript files exist beside the database since `startMs`. */
   hasFileSources: () => Promise<boolean>;
+  /** The transcript marker of a session in this database. */
+  sessionFileOf: (sessionId: string) => string;
   readCache: <T>(read: (db: EngineConnection) => T, empty: () => T) => Promise<T>;
 }): Promise<UsageOverviewSqlResult> {
   const { operation } = params;
@@ -746,39 +756,19 @@ export async function readUsageOverviewSqlInWorker(params: {
           startMs: operation.startMs,
           endMs: operation.endMs,
           dayStarts,
-          pricingFingerprint: operation.pricingFingerprint,
           grouping: operation.grouping,
+          pricingFingerprint: operation.pricingFingerprint,
           page: operation.page,
         });
         if (typeof overview === "string") {
           return overview;
         }
-        const { report } = overview;
-        // Refresh and backfill schedule from the per-session path.
-        if (report.pending > 0 || report.stale > 0) {
-          return "summarizing" as const;
-        }
-        const summed = new Set(
-          executeSqliteQuerySync(
-            db,
-            getNodeSqliteKysely<OverviewDatabase>(db)
-              .selectFrom("session_usage_sources")
-              .select("source_id")
-              .where("session_id", "in", sqliteStringSet(overview.members)),
-          ).rows.map((row) => row.source_id),
-        );
-        // Name whichever side of the summed set is smaller.
-        const others = readSessionUsageSourceIdsInDatabase(db).filter((id) => !summed.has(id));
-        const grouped =
-          summed.size > 0
-            ? readSessionUsageGroupedRowsInDatabase(db, {
-                sources:
-                  others.length < summed.size ? { exclude: others } : { include: [...summed] },
-                startMs: operation.startMs,
-                endMs: operation.endMs,
-              })
-            : undefined;
-        return { report, grouped };
+        const grouped = readSessionUsageGroupedRowsInDatabase(db, {
+          sources: { exclude: overview.excluded },
+          startMs: operation.startMs,
+          endMs: operation.endMs,
+        });
+        return { report: overview.report, grouped };
       }),
     () => "busy" as const,
   );
@@ -786,7 +776,7 @@ export async function readUsageOverviewSqlInWorker(params: {
     return { kind: "overview-sql", refusal: read };
   }
   let aggregate: UsageOverviewBatch | undefined;
-  if (read.grouped) {
+  if (read.grouped.quarters.length > 0) {
     const fold = createUsageOverviewFold(range);
     fold.addInstance({ computedAt: read.report.refreshedAt });
     const rows: Parameters<typeof fold.addSourceRows>[0] = {
@@ -808,5 +798,6 @@ export async function readUsageOverviewSqlInWorker(params: {
     report: read.report,
     ...(aggregate ? { aggregate } : {}),
     dates: dayStarts.map((start) => calendar.at(start).date),
+    staleSessionFiles: read.report.refresh.map(params.sessionFileOf),
   };
 }

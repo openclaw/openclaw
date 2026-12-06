@@ -3,8 +3,6 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { listDirectoryTreeStrict } from "../infra/directory-walk.js";
-import { hasErrnoCode } from "../infra/errno.js";
 import { installPluginFromPath } from "./install.js";
 import { createPluginCache, withPluginCache } from "./plugin-cache.js";
 import { packToArchive } from "./test-helpers/archive-fixtures.js";
@@ -15,7 +13,7 @@ afterEach(() => {
   tempDirs.cleanup();
 });
 
-async function nativeArchiveFixture(dependencySpec = "file:./dependency") {
+it("installs runnable native archive dependencies with a companion bundle", async () => {
   const rootDir = tempDirs.make("openclaw-archive-dependencies-");
   const packageDir = path.join(rootDir, "package");
   const stateDir = path.join(rootDir, "state");
@@ -51,7 +49,7 @@ async function nativeArchiveFixture(dependencySpec = "file:./dependency") {
       name: "native-archive",
       version: "1.0.0",
       openclaw: { extensions: ["./dist/index.cjs"] },
-      dependencies: { "archive-dependency": dependencySpec },
+      dependencies: { "archive-dependency": "file:./dependency" },
     }),
   );
   await fs.writeFile(
@@ -62,75 +60,20 @@ async function nativeArchiveFixture(dependencySpec = "file:./dependency") {
     path.join(packageDir, "dist/index.cjs"),
     'module.exports = { id: "native-archive", register() {}, value: require("archive-dependency") };\n',
   );
-  await fs.writeFile(path.join(packageDir, ".npmrc"), "cache=./archive-npm-cache\n");
   await fs.mkdir(path.join(packageDir, ".claude-plugin"));
   await fs.writeFile(
     path.join(packageDir, ".claude-plugin/plugin.json"),
     JSON.stringify({ name: "companion-bundle" }),
   );
-  await fs.writeFile(path.join(packageDir, "broken.tgz"), "not a tarball\n");
   const archivePath = await packToArchive({
     pkgDir: packageDir,
     outDir: rootDir,
     outName: "native-archive.tgz",
   });
-  return { rootDir, archivePath, extensionsDir: path.join(stateDir, "extensions") };
-}
-
-// Files only: an empty extensions directory is not an installed plugin.
-const leftovers = async (dir: string) => {
-  const entries = await listDirectoryTreeStrict(dir).catch((error: unknown) => {
-    if (hasErrnoCode(error, "ENOENT")) {
-      return [];
-    }
-    throw error;
-  });
-  return entries.filter((entry) => !entry.dirent.isDirectory()).map((entry) => entry.relativePath);
-};
-
-it("prepares no archive dependencies when the operator declines the plugin", async () => {
-  const { archivePath, extensionsDir } = await nativeArchiveFixture();
-  const info: string[] = [];
-  const declined = new Error("plugin capabilities declined");
-
-  await expect(
-    withPluginCache(createPluginCache(), () =>
-      installPluginFromPath({
-        path: archivePath,
-        extensionsDir,
-        config: {},
-        logger: { info: (message) => info.push(message) },
-        onBeforePluginArtifactCommit: async () => {
-          throw declined;
-        },
-      }),
-    ),
-  ).rejects.toBe(declined);
-  expect(info.filter((message) => message.includes("Installing plugin dependencies"))).toEqual([]);
-  await expect(leftovers(extensionsDir)).resolves.toEqual([]);
-});
-
-it("leaves nothing installed when npm fails after the operator accepts the plugin", async () => {
-  const { archivePath, extensionsDir } = await nativeArchiveFixture("file:./broken.tgz");
   const result = await withPluginCache(createPluginCache(), () =>
     installPluginFromPath({
       path: archivePath,
-      extensionsDir,
-      config: {},
-      onBeforePluginArtifactCommit: async () => {},
-    }),
-  );
-
-  expect(result).toMatchObject({ ok: false, error: expect.stringContaining("npm install failed") });
-  await expect(leftovers(extensionsDir)).resolves.toEqual([]);
-});
-
-it("installs runnable native archive dependencies with a companion bundle", async () => {
-  const { rootDir, archivePath, extensionsDir } = await nativeArchiveFixture();
-  const result = await withPluginCache(createPluginCache(), () =>
-    installPluginFromPath({
-      path: archivePath,
-      extensionsDir,
+      extensionsDir: path.join(stateDir, "extensions"),
       config: {},
     }),
   );

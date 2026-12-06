@@ -250,6 +250,13 @@ export function registerQrCli(program: Command) {
             },
           },
         };
+        if (!wantsRemote && !explicitUrl) {
+          const { readActiveGatewayLockPort } = await import("../infra/gateway-lock.js");
+          const listenerPort = await readActiveGatewayLockPort();
+          if (listenerPort !== undefined) {
+            cfg.gateway.port = listenerPort;
+          }
+        }
         const toStderr = opts.json === true || opts.setupCodeOnly === true;
         for (const entry of remoteDiagnostics) {
           const message = theme.warn(`[secrets] ${entry}`);
