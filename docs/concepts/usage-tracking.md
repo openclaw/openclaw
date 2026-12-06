@@ -123,8 +123,12 @@ When the range has 10,000 or fewer timed turns, it is exact. A session selection
 it to the selected sessions; other filters do not. With more than one agent, the report
 shows the highest per-agent p95. Each session row's p95 is exact for its turns in the range.
 Turns of deleted or cold-stored sessions have no transcript to read and are outside p95;
-the count, average, minimum and maximum still include them. Daily latency entries no
-longer carry `p95Ms`. Agent databases on PostgreSQL keep the stored per-quarter value.
+the count, average, minimum and maximum still include them. When none of a range's (or
+a session row's) timed turns has a transcript, the p95 is the largest stored
+per-quarter p95, as before. Turns recorded as each turn is saved store no p95, so a
+range whose timed turns are all cold-stored and were recorded that way reports 0.
+Daily latency entries no longer carry `p95Ms`. Agent databases on PostgreSQL keep the
+stored per-quarter value.
 
 A recorded zero-dollar cost is valid cost data. If the selected usage has no
 known price, the cost total and the cost per minute under **Throughput** show

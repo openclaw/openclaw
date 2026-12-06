@@ -253,7 +253,7 @@ export function readUsageOverviewBatch(
       minMs: values[offset + 2]!,
       maxMs: values[offset + 3]!,
     });
-    // Stored quarter p95s (PostgreSQL); SQLite readers replace it with the transcript p95.
+    // Largest stored quarter p95; SQLite readers replace it when the transcript has timed turns.
     const latency = (offset: number) => ({ ...dayLatency(offset), p95Ms: values[offset + 4]! });
     const dayCount = values[base + DAY_COUNT]!;
     const modelCount = values[base + MODEL_COUNT]!;

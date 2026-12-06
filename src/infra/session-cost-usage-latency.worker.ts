@@ -2,7 +2,7 @@ import { sql } from "kysely";
 import { transcriptEventJsonSql } from "../config/sessions/transcript-payload.js";
 import type { DB } from "../state/openclaw-agent-db.generated.js";
 import { engineGreatest } from "./database-engine/scalar.js";
-import { getNodeSqliteKysely, iterateSqliteQuerySync } from "./kysely-sync.js";
+import { getNodeSqliteKysely, iterateSqliteQuerySync, sqliteStringSet } from "./kysely-sync.js";
 import { internalKey } from "./session-cost-usage-overview-sql.worker.js";
 import { MAX_LATENCY_MS } from "./session-cost-usage-rollup.js";
 import { isPostgresSqlConnection, type EngineConnection } from "./sql-connection.js";
@@ -79,7 +79,18 @@ function timedTurns(
     query = query.where("event.created_at", "<=", params.endMs);
   }
   if (params.sessionIds) {
-    query = query.where("w.session_id", "in", params.sessionIds);
+    // One JSON bind for any population size. On the sampled range read, the unary `+` keeps
+    // the walk in window `updated_at` order instead of a session_id lookup of every member.
+    const sessionIds = params.sessionIds;
+    query = query.where((eb) =>
+      eb(
+        params.sample === undefined
+          ? eb.ref("w.session_id")
+          : /* kysely-allow-raw: a unary plus only steers the SQLite planner. */ sql<string>`+${eb.ref("w.session_id")}`,
+        "in",
+        sqliteStringSet(sessionIds),
+      ),
+    );
   }
   if (params.sample !== undefined) {
     // Newest session activity first, then newest turn; the walk stops at `sample` turns.
@@ -111,7 +122,8 @@ function p95(samples: number[]): number | undefined {
 /**
  * p95 of 10,000 timed turns from the most recently active sessions in the range (all of
  * them when the range has fewer), and the exact p95 of each row's sessions. Deleted and
- * cold-stored sessions have no transcript events and fall outside both.
+ * cold-stored sessions have no transcript events and fall outside both; a range or row
+ * without any timed transcript turn returns no value, so the caller keeps the stored p95.
  */
 export function readUsageLatencyInDatabase(
   db: EngineConnection,

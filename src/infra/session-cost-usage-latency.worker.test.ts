@@ -80,6 +80,16 @@ it("samples the range p95 from the most recently active sessions; rows stay exac
     // 12,000 timed turns: the sample is all 6,000 fast ones and the 4,000 newest slow ones
     // (22,000..25,999 ms). Its p95 is 25,499 ms; the exact p95 of the range is 25,399 ms.
     expect(result).toEqual({ kind: "latency", range: 25_499, rows: [1_000, 25_699] });
+    // A population naming every session of the range samples the same 10,000 turns.
+    expect(
+      readUsageLatencyInDatabase(db, {
+        kind: "latency",
+        startMs: START,
+        endMs: END,
+        population: ["cold", "fast", "slow"],
+        rows: [],
+      }),
+    ).toEqual({ kind: "latency", range: 25_499, rows: [] });
     // A range of 10,000 or fewer timed turns is exact.
     expect(
       readUsageLatencyInDatabase(db, {

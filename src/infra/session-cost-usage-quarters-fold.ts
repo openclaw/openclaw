@@ -47,9 +47,6 @@ import {
   type SessionUsageToolRow as UsageToolRow,
 } from "./session-cost-usage-rows.js";
 
-// Report table p95s are not read: p95 comes from the transcript at read time.
-type FoldQuarterRow = Omit<UsageQuarterRow, "latency_p95">;
-
 /**
  * Folds quarter rows into packed overview rows: matrices indexed by report day,
  * call-wide model id and call-wide tool id, reset per family.
@@ -442,8 +439,8 @@ export function createUsageOverviewFold(range: UsageQuarterRange) {
      * Models and tools follow their quarter; the untimestamped row adds to row totals only.
      */
     addSourceRows(source: {
-      quarters: ReadonlyArray<{ row: FoldQuarterRow; slot: number }>;
-      untimestamped?: FoldQuarterRow;
+      quarters: ReadonlyArray<{ row: UsageQuarterRow; slot: number }>;
+      untimestamped?: UsageQuarterRow;
       models: readonly UsageModelRow[];
       tools: readonly UsageToolRow[];
     }): void {
@@ -474,6 +471,7 @@ export function createUsageOverviewFold(range: UsageQuarterRange) {
         if (row.latency_count > 0) {
           days[latency + 2] = Math.min(days[latency + 2]!, row.latency_min);
           days[latency + 3] = Math.max(days[latency + 3]!, row.latency_max);
+          days[latency + 4] = Math.max(days[latency + 4]!, row.latency_p95);
           days[latency + 5] = days[latency + 5]! + row.timed_ms;
           days[latency + 6] = days[latency + 6]! + row.timed_tokens;
           days[latency + 7] = days[latency + 7]! + row.timed_cost;

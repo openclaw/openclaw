@@ -708,7 +708,8 @@ export const usageHandlers: GatewayRequestHandlers = {
       // p95 comes from the transcript at read time: the range from its most recently active
       // sessions' timed turns, each row from all of its own. A session selection narrows the
       // range to the selected sessions, and a restricted viewer's range to its visible
-      // sessions; other filters do not.
+      // sessions; other filters do not. A range or row without any timed transcript turn
+      // (all cold-stored or deleted) keeps the largest stored quarter p95 the fold carries.
       const selection = p.selectedSessions?.length ? new Set(p.selectedSessions) : undefined;
       const explicit =
         specificKey !== null || selection !== undefined || visibilityFilter !== undefined;
