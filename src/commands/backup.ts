@@ -1,8 +1,13 @@
+import { formatByteSize } from "@openclaw/normalization-core";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { throwExpectedCliError } from "../cli/expected-cli-error.js";
 import { registerSignalExitGate } from "../cli/signal-exit-barrier.js";
-import { createBackupArchive, type BackupCreateOptions } from "../infra/backup-create.js";
-import { createBackupProgressLogger } from "../infra/backup-progress.js";
+import {
+  createBackupArchive,
+  OPAQUE_SQLITE_ARCHIVED_WARNING_PREFIX,
+  type BackupCreateOptions,
+} from "../infra/backup-create.js";
+import { createBackupProgressLogger, type ReportBackupProgress } from "../infra/backup-progress.js";
 import { resolveBackupNamespace, type BackupRetentionOptions } from "../infra/backup-retention.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { beginLifecycleWriteCustody } from "../infra/lifecycle-write-custody.js";
@@ -44,7 +49,21 @@ export async function backupCreateCommand(
   const progressLogger = createBackupProgressLogger((message) =>
     opts.json ? runtime.error(message) : runtime.log(message),
   );
-  const onProgress = opts.onProgress ?? progressLogger;
+  const reportProgress = opts.onProgress ?? progressLogger;
+  let archiveBytes: number | undefined;
+  let checkedSqliteImages = 0;
+  const onProgress: ReportBackupProgress = opts.json
+    ? reportProgress
+    : (event) => {
+        if (event.phase === "done") {
+          if (event.stage === "archive-write") {
+            archiveBytes = event.outputBytes;
+          } else if (event.stage === "verify-sqlite-integrity") {
+            checkedSqliteImages += 1;
+          }
+        }
+        reportProgress(event);
+      };
   try {
     if (opts.to !== undefined) {
       namespace = resolveBackupNamespace(opts.namespace);
@@ -89,6 +108,7 @@ export async function backupCreateCommand(
     if (opts.json) {
       writeRuntimeJson(runtime, result);
     } else {
+      progressLogger.finish();
       const lines = [terminalText`Backup archive: ${result.archivePath}`];
       lines.push(
         terminalText`Included ${result.assets.length} path${result.assets.length === 1 ? "" : "s"}:`,
@@ -117,6 +137,16 @@ export async function backupCreateCommand(
         lines.push("Dry run only; archive was not written.");
       } else {
         lines.push(terminalText`Created ${result.archivePath}`);
+        const archiveSizeBytes = result.location?.plaintextBytes ?? archiveBytes;
+        if (archiveSizeBytes !== undefined) {
+          const archiveSize = formatByteSize(archiveSizeBytes, {
+            style: "iec",
+            maxUnit: "tera",
+            separator: " ",
+            fractionDigits: (_value, unit) => (unit === "byte" ? null : 2),
+          });
+          lines.push(`Archive size: ${archiveSize}`);
+        }
         if (result.skippedVolatileCount > 0) {
           lines.push(
             terminalText`Skipped ${result.skippedVolatileCount} volatile file${
@@ -126,9 +156,31 @@ export async function backupCreateCommand(
         }
         if (result.verified) {
           lines.push("Archive verification: passed");
+          if (checkedSqliteImages > 0) {
+            const imageLabel = checkedSqliteImages === 1 ? "image" : "images";
+            lines.push(
+              `SQLite snapshot integrity checks: passed (${checkedSqliteImages} ${imageLabel} checked)`,
+            );
+          }
+        } else {
+          lines.push("Archive verification: skipped (use --verify)");
         }
       }
-      lines.push(...(result.warnings ?? []).map((warning) => terminalText`${warning}`));
+      let opaqueSqliteFileCount = 0;
+      for (const warning of result.warnings ?? []) {
+        if (warning.startsWith(OPAQUE_SQLITE_ARCHIVED_WARNING_PREFIX)) {
+          opaqueSqliteFileCount += 1;
+        } else {
+          lines.push(terminalText`${warning}`);
+        }
+      }
+      if (opaqueSqliteFileCount > 0) {
+        const entryLabel = opaqueSqliteFileCount === 1 ? "entry" : "entries";
+        lines.push(
+          `Archived ${opaqueSqliteFileCount} SQLite-related file ${entryLabel} without database consistency checks.`,
+          "Use --json when creating the backup to see individual paths. Use the owning application's backup procedure if you need consistent copies.",
+        );
+      }
       runtime.log(lines.join("\n"));
       if (result.location) {
         runtime.log(
