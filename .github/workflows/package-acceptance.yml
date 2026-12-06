@@ -1390,6 +1390,11 @@ jobs:
           fs.renameSync(temporary, output);
           NODE
 
+      - name: Check headless cron script background child
+        run: |
+          node test/e2e/qa-lab/runtime/cron-script-child-outlives-job.mts \
+            --cli "$RUNNER_TEMP/openclaw-npm12-prefix/bin/openclaw"
+
       - name: Check installed package tree budget
         shell: bash
         run: |
