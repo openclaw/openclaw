@@ -161,6 +161,10 @@ div.chat-thread:where(.chat-thread--annotations) {
   overflow: hidden;
 }
 
+:root[data-theme-mode="dark"] .chat-main__conversation:has([data-composer-keyboard-settings]) {
+  background: color-mix(in srgb, var(--bg-content) 12%, black);
+}
+
 @media (max-width: 932px) and (max-height: 500px) and (orientation: landscape) {
   .chat-main__conversation {
     /* Inline menus keep their original space without shifting the transcript. */

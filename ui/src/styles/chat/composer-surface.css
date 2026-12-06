@@ -642,6 +642,207 @@
   stroke-width: var(--chat-composer-icon-stroke);
 }
 
+/* The keyboard row has its own width budget; the action row keeps + and Stop. */
+.agent-chat__input[data-composer-keyboard-settings] .agent-chat__composer-footer {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  column-gap: var(--chat-composer-control-gap);
+  row-gap: 0;
+}
+
+.agent-chat__input[data-composer-keyboard-settings] .agent-chat__composer-trail {
+  display: contents;
+}
+
+.agent-chat__input[data-composer-keyboard-settings] .agent-chat__composer-lead {
+  grid-area: 1 / 1;
+}
+
+.agent-chat__input[data-composer-keyboard-settings] .agent-chat__composer-context {
+  grid-area: 1 / 2;
+  justify-self: end;
+}
+
+.agent-chat__input[data-composer-keyboard-settings] .agent-chat__composer-actions {
+  grid-area: 1 / 3;
+  justify-self: end;
+}
+
+.agent-chat__input[data-composer-keyboard-settings] .agent-chat__composer-controls {
+  grid-area: 2 / 1 / auto / -1;
+  width: 100%;
+  justify-self: stretch;
+  margin: 0;
+  justify-content: center;
+}
+
+.agent-chat__input[data-composer-keyboard-settings] .chat-composer-model-control {
+  position: relative;
+  width: 100%;
+  min-width: 0;
+}
+
+.agent-chat__input[data-composer-keyboard-settings] .chat-controls__model-settings {
+  --keyboard-settings-side: clamp(42px, 13cqi, 54px);
+  display: grid;
+  grid-template-columns: minmax(var(--keyboard-settings-side), 1fr) minmax(
+      0,
+      max-content
+    ) max-content minmax(var(--keyboard-settings-side), 1fr);
+  align-items: center;
+  gap: 0;
+  min-width: 0;
+  padding-block: 3px 6px;
+}
+
+.agent-chat__input[data-composer-keyboard-settings] .chat-controls__keyboard-speed {
+  grid-area: 1 / 1;
+  justify-self: start;
+  margin-inline-start: clamp(6px, 3cqi, 14px);
+}
+
+.agent-chat__input[data-composer-keyboard-settings] .chat-controls__keyboard-speed summary {
+  min-height: 48px;
+  justify-content: center;
+  color: var(--text);
+}
+
+.agent-chat__input[data-composer-keyboard-settings] .chat-controls__keyboard-speed svg {
+  width: 23px;
+  height: 23px;
+}
+
+.agent-chat__input[data-composer-keyboard-settings]
+  .chat-controls__keyboard-speed
+  summary[data-chat-fast-mode="true"] {
+  color: var(--info);
+}
+
+.agent-chat__input[data-composer-keyboard-settings] .chat-controls__model-picker {
+  grid-area: 1 / 2;
+}
+
+.agent-chat__input[data-composer-keyboard-settings] .chat-controls__model-trigger,
+.agent-chat__input[data-composer-keyboard-settings] .chat-controls__keyboard-effort {
+  min-height: 48px;
+  font-size: clamp(17px, 5.5cqi, 22px);
+  line-height: 1.1;
+}
+
+.agent-chat__input[data-composer-keyboard-settings]
+  .chat-controls__model-trigger
+  > .chat-controls__inline-select-label {
+  color: var(--text-strong);
+  font-weight: var(--control-ui-font-weight-semibold);
+}
+
+.agent-chat__input[data-composer-keyboard-settings] .chat-controls__keyboard-effort {
+  grid-area: 1 / 3;
+  width: auto;
+  gap: 7px;
+  padding-inline: 5px;
+  color: var(--muted);
+  font-weight: var(--control-ui-font-weight-normal);
+}
+
+.agent-chat__input[data-composer-keyboard-settings] .chat-controls__keyboard-effort::before,
+.agent-chat__input[data-composer-keyboard-settings]
+  .chat-controls__model-trigger
+  > .chat-controls__inline-select-chevron,
+.agent-chat__input[data-composer-keyboard-settings] .chat-controls__trigger-provider-icon {
+  display: none;
+}
+
+.agent-chat__input[data-composer-keyboard-settings]
+  .chat-controls__keyboard-effort
+  > .chat-controls__inline-select-label {
+  display: inline;
+}
+
+.agent-chat__input[data-composer-keyboard-settings]
+  .chat-controls__keyboard-effort
+  > .chat-controls__inline-select-chevron {
+  display: inline-flex;
+  width: 16px;
+  height: 16px;
+}
+
+.chat-controls__keyboard-effort[aria-expanded="true"] > .chat-controls__inline-select-chevron {
+  transform: rotate(0deg);
+}
+
+.chat-controls__keyboard-effort-panel {
+  grid-column: 1 / -1;
+  min-width: 0;
+  margin-inline: clamp(8px, 3.5cqi, 16px);
+}
+
+.agent-chat__input[data-composer-keyboard-settings]
+  .chat-controls__keyboard-effort-panel
+  > .chat-controls__effort-menu {
+  width: 100%;
+  max-height: none;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.chat-controls__keyboard-effort-panel .chat-controls__reasoning-panel {
+  padding: 0;
+}
+
+.chat-controls__keyboard-effort-panel .chat-controls__reasoning-slider {
+  --reasoning-ramp-start: var(--info);
+  --reasoning-ramp-end: var(--info);
+  height: clamp(50px, 16cqi, 64px);
+}
+
+.chat-controls__keyboard-effort-panel .chat-controls__reasoning-track {
+  inset: 0;
+  background: color-mix(in srgb, var(--card) 65%, black);
+}
+
+:root[data-theme-mode="light"]
+  .chat-controls__keyboard-effort-panel
+  .chat-controls__reasoning-track {
+  background: var(--bg-muted);
+}
+
+.chat-controls__keyboard-effort-panel .chat-controls__reasoning-fill {
+  clip-path: inset(0 calc(23px + (100% - 46px) * (1 - var(--reasoning-fill, 0))) 0 0);
+}
+
+.chat-controls__keyboard-effort-panel .chat-controls__reasoning-dots {
+  inset-inline: 20px;
+}
+
+.chat-controls__keyboard-effort-panel .chat-controls__reasoning-dot {
+  width: 6px;
+  height: 6px;
+  background: color-mix(in srgb, var(--text) 50%, transparent);
+}
+
+.chat-controls__keyboard-effort-panel .chat-controls__reasoning-dot[data-filled] {
+  background: rgb(255 255 255 / 75%);
+}
+
+.chat-controls__keyboard-effort-panel .chat-controls__reasoning-range {
+  height: 100%;
+}
+
+.chat-controls__keyboard-effort-panel .chat-controls__reasoning-range::-webkit-slider-thumb {
+  width: 46px;
+  height: 46px;
+  margin-top: -13px;
+  border: 0;
+}
+
+.chat-controls__keyboard-effort-panel .chat-controls__reasoning-range::-moz-range-thumb {
+  width: 46px;
+  height: 46px;
+  border: 0;
+}
+
 /* Flex roots avoid an inline trigger's descender space shifting its center. */
 .agent-chat__attach-control,
 .agent-chat__composer-footer .chat-controls__permission-picker {
