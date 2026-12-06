@@ -288,7 +288,7 @@ it.for(["success", "failure", "cancelled"] as const)(
         return async () => {
           await waitForCompletion(signal);
           expect((await waitForGatewayActiveWork(10_000)).drained).toBe(true);
-          expect(agentCommandMock).toHaveBeenCalledTimes(outcome === "success" ? 1 : 2);
+          expect(agentCommandMock).toHaveBeenCalledOnce();
           expect(agentCommandMock.mock.calls[0]?.[0]).toMatchObject({ sessionKey: parent, runId });
           const accepted = await readInput();
           expect(JSON.stringify(accepted.transcript)).toContain(MESSAGE);
@@ -303,10 +303,6 @@ it.for(["success", "failure", "cancelled"] as const)(
             expect(await observe()).toMatchObject({
               status: "error",
               error: "The saved review could not be read.",
-            });
-            expect(agentCommandMock.mock.calls[1]?.[0]).toMatchObject({
-              sessionKey: parent,
-              message: expect.stringContaining("The saved review could not be read."),
             });
           } else {
             expect(await observe()).toMatchObject({ status: "error", stopReason: "rpc" });

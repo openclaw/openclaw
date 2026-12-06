@@ -186,8 +186,9 @@ function matchesFor(content: BlockText, pattern: RegExp, reveal?: Range): NodeMa
           node,
           matches: [],
           clip:
-            node.parentElement?.closest(".code-block-viewport, .markdown-table__viewport") ??
-            (node instanceof HTMLElement && node.dataset.display === "true" ? node : null),
+            node.parentElement?.closest(
+              ".code-block-viewport, .code-block-json-tree, .markdown-table__viewport",
+            ) ?? (node instanceof HTMLElement && node.dataset.display === "true" ? node : null),
         };
         matched.set(node, entry);
       }
