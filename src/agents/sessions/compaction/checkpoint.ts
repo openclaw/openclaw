@@ -504,7 +504,7 @@ function withoutImages(message: AgentMessage, id: string): AgentMessage {
         ? { type: "text" as const, text: `[image omitted, message ${id}]` }
         : block,
     ),
-  } as AgentMessage;
+  };
 }
 
 /**
