@@ -234,7 +234,7 @@ export class ComposerDictationOwner extends EventTarget {
             }
           },
         },
-        { sessionKey },
+        { sessionKey, fastFirstFrame: true },
       );
       this.session = session;
       await session.start();

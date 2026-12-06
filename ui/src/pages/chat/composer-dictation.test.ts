@@ -107,11 +107,11 @@ function expectClosed(sessionId = "dictation-1", discard = false) {
   );
 }
 
-function captureAudio() {
+function captureAudio(samples = new Float32Array([0, 1, -1])) {
   const processor = processors.at(-1);
   assert.isDefined(processor);
   processor.onaudioprocess?.({
-    inputBuffer: { getChannelData: () => new Float32Array([0, 1, -1]) },
+    inputBuffer: { getChannelData: () => samples },
   });
 }
 
@@ -633,6 +633,8 @@ describe("ComposerDictationOwner", () => {
 
   it("keeps dictation capturing in the background until Stop", async () => {
     const order = recordRequests();
+    const processor = vi.spyOn(MockAudioContext.prototype, "createScriptProcessor");
+    const samplesPerFrame = 256;
     const stopTrack = vi.fn();
     getUserMedia.mockImplementation(async () => {
       order.push("microphone");
@@ -643,6 +645,7 @@ describe("ComposerDictationOwner", () => {
     });
 
     await startDirect(controller);
+    expect(processor.mock.calls).toEqual([[samplesPerFrame, 1, 1]]);
     expect(request).toHaveBeenCalledWith("talk.session.create", {
       sessionKey: "agent:researcher:conversation",
       mode: "transcription",
@@ -666,9 +669,20 @@ describe("ComposerDictationOwner", () => {
     expect(stopTrack).not.toHaveBeenCalled();
     expect(onCommit).not.toHaveBeenCalled();
     request.mockClear();
+    // Even if the browser reuses the input buffer, the relay receives one packet in capture order.
+    const frame = new Float32Array(samplesPerFrame);
+    for (let i = 0; i < 4096 / samplesPerFrame; i++) {
+      captureAudio(frame.fill(i % 2 ? -1 : 1));
+    }
+    await waitForFast(() => expect(request).toHaveBeenCalledTimes(1));
+    const packet = request.mock.calls[0]?.[1].audioBase64;
+    assert.isString(packet);
+    const pair = "\x80".repeat(samplesPerFrame) + "\x00".repeat(samplesPerFrame);
+    expect(atob(packet)).toBe(pair.repeat(4096 / (2 * samplesPerFrame)));
+    request.mockClear();
     captureAudio();
-    await waitForFast(() => expectAppended());
-    expect(request.mock.calls.map(([method]) => method)).not.toContain("talk.session.close");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(request).not.toHaveBeenCalled();
 
     click(target);
     // Further focus/visibility events must not discard or duplicate the stopped result.
@@ -680,10 +694,12 @@ describe("ComposerDictationOwner", () => {
     transcript("next words");
     emit({ type: "close", reason: "completed" });
     await waitForFast(() => expectClosed());
+    expectAppended();
+    expect(request.mock.calls.map(([method]) => method)).toEqual([
+      "talk.session.appendAudio",
+      "talk.session.close",
+    ]);
     expect(onCommit).toHaveBeenCalledExactlyOnceWith("hello world next words", true);
-    expect(order.indexOf("talk.session.appendAudio")).toBeLessThan(
-      order.indexOf("talk.session.close"),
-    );
   });
 
   it("publishes pending transcription without locking the composer", async () => {

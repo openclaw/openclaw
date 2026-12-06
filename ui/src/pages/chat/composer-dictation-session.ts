@@ -21,6 +21,8 @@ registerEnglishCatalog(registerChatDictationEnglish);
 const FINAL_TRANSCRIPT_MAX_WAIT_MS = 10_000;
 const DICTATION_ENCODING = "g711_ulaw";
 const DICTATION_SAMPLE_RATE_HZ = 8000;
+const DICTATION_FIRST_FRAME_SAMPLES = 256;
+const DICTATION_RELAY_PACKET_SAMPLES = 4096;
 
 type DictationSessionResult = {
   sessionId: string;
@@ -197,6 +199,8 @@ export class ComposerDictationSession {
   private resumeFinalDrain: (() => void) | null = null;
   private heardSpeech = false;
   private silentSamples = 0;
+  private pendingAudio?: Float32Array;
+  private pendingSamples = 0;
 
   constructor(
     private readonly client: GatewayBrowserClient,
@@ -205,6 +209,7 @@ export class ComposerDictationSession {
       sessionKey?: string;
       inputDeviceId?: string;
       silenceTimeoutMs?: number;
+      fastFirstFrame?: boolean;
     },
   ) {}
 
@@ -298,17 +303,34 @@ export class ComposerDictationSession {
     });
     this.inputMeter.start(media, context);
     let firstFrame = true;
-    this.inputPump.start(media, context, (samples) => {
-      if (this.stopped || !samples.length) {
-        return;
-      }
-      this.queueAudio(samples);
-      if (firstFrame) {
-        firstFrame = false;
-        this.callbacks.onReady();
-      }
-      this.detectSilence(samples);
-    });
+    const fastFirstFrame = this.options?.fastFirstFrame;
+    this.inputPump.start(
+      media,
+      context,
+      (samples) => {
+        if (this.stopped || !samples.length) {
+          return;
+        }
+        if (firstFrame || !fastFirstFrame) {
+          this.queueAudio(samples);
+        } else {
+          // The browser reuses callback buffers. Copy now, but keep normal-sized relay packets.
+          this.pendingAudio ??= new Float32Array(DICTATION_RELAY_PACKET_SAMPLES);
+          this.pendingAudio.set(samples, this.pendingSamples);
+          this.pendingSamples += samples.length;
+          if (this.pendingSamples === this.pendingAudio.length) {
+            this.queueAudio(this.pendingAudio);
+            this.pendingSamples = 0;
+          }
+        }
+        if (firstFrame) {
+          firstFrame = false;
+          this.callbacks.onReady();
+        }
+        this.detectSilence(samples);
+      },
+      fastFirstFrame ? DICTATION_FIRST_FRAME_SAMPLES : undefined,
+    );
   }
 
   transcriptSnapshot(): string {
@@ -415,6 +437,11 @@ export class ComposerDictationSession {
       return;
     }
     this.stopped = true;
+    if (!this.discarded && this.pendingAudio && this.pendingSamples > 0) {
+      this.queueAudio(this.pendingAudio.subarray(0, this.pendingSamples));
+    }
+    this.pendingAudio = undefined;
+    this.pendingSamples = 0;
     this.input.stop();
     this.inputPump.stop();
     this.unsubscribe?.();
