@@ -150,7 +150,10 @@ describe("ChannelWizard", () => {
       accounts: [],
     } as const;
     const view = renderWizard(done, { whatsappBusy: true });
-    expect(view.container.querySelector('[role="status"]')?.textContent).toBe("Getting a QR code");
+    const status = view.container.querySelector('[role="status"]');
+    expect(status?.textContent).toBe("Getting a QR code");
+    expect(status?.getAttribute("aria-live")).toBe("polite");
+    expect(button(view.container, "Cancel").disabled).toBe(false);
 
     view.update({ whatsappQrDataUrl: "data:image/png,qr" });
     expect(view.container.querySelector<HTMLImageElement>("img")?.alt).toBe("WhatsApp QR");

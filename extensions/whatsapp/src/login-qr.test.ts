@@ -37,7 +37,8 @@ const configWrites = vi.hoisted(() => ({
   written: [] as OpenClawConfig[],
 }));
 
-vi.mock("openclaw/plugin-sdk/config-mutation", () => ({
+vi.mock("openclaw/plugin-sdk/config-mutation", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/config-mutation")>()),
   mutateConfigFile: async (params: { mutate: (draft: OpenClawConfig) => unknown }) => {
     const draft = structuredClone(configWrites.current);
     await params.mutate(draft);

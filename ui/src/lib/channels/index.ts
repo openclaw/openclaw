@@ -5,7 +5,7 @@ import type {
 } from "../../../../packages/gateway-protocol/src/schema/channel-pairing.js";
 import { registerListener } from "../../../../src/shared/listeners.js";
 import { roleScopesAllow } from "../../../../src/shared/operator-scope-compat.ts";
-import type { GatewayBrowserClient, GatewayEventListener } from "../../api/gateway.ts";
+import type { GatewayEventListener } from "../../api/gateway.ts";
 import type {
   ChannelAccountSnapshot,
   ChannelsPairingApproveResult,
@@ -21,9 +21,21 @@ import {
   isMissingOperatorReadScopeError,
 } from "../gateway-errors.ts";
 import { listen } from "../reactive/listener.ts";
+import type {
+  ChannelConfigBase,
+  ChannelConfigEdit,
+  ChannelGatewayClient,
+  ChannelsState,
+} from "./state.ts";
 import { createWhatsAppLogin } from "./whatsapp-login.ts";
 
-export type ChannelGatewayClient = Pick<GatewayBrowserClient, "request">;
+export type {
+  ChannelConfigBase,
+  ChannelConfigEdit,
+  ChannelGatewayClient,
+  ChannelsState,
+  ChannelRead,
+} from "./state.ts";
 
 type ChannelGatewaySnapshot = {
   client: ChannelGatewayClient | null;
@@ -31,48 +43,6 @@ type ChannelGatewaySnapshot = {
   hello?: {
     auth?: { role?: string; scopes?: readonly string[] } | null;
   } | null;
-};
-
-/** One admitted read; retirement settles even when the transport never responds. */
-export type ChannelRead = {
-  readonly completion: Promise<string | null>;
-};
-
-export type ChannelConfigEdit = { path: Array<string | number>; value: unknown };
-/** The saved value at an edited path when the edit was made; Save compares it with the file. */
-export type ChannelConfigBase = { path: Array<string | number>; value: unknown };
-
-export type ChannelsState = {
-  /** Unsaved form edits per channel. They stay out of the shared config draft, so
-      nothing can autosave them and another page's write cannot carry them along. */
-  configEdits: SettingsDrafts<readonly ChannelConfigEdit[]>["edits"];
-  /** What each edited path held when first edited, per channel. */
-  configEditBases: SettingsDrafts<readonly ChannelConfigBase[]>["bases"];
-  /** The Gateway those edits were made against. */
-  configEditsScope: number | null;
-  client: ChannelGatewayClient | null;
-  connected: boolean;
-  channelsLoading: boolean;
-  channelsLoadingProbe?: boolean | null;
-  channelsRefreshSeq?: number;
-  channelsSnapshot: ChannelsStatusSnapshot | null;
-  channelsRead: ChannelRead | null;
-  channelsError: string | null;
-  channelsLastSuccess: number | null;
-  pairingLoading: boolean;
-  pairingRefreshSeq: number;
-  pairingSnapshot: ChannelsPairingListResult | null;
-  pairingRead: ChannelRead | null;
-  /** Admitted mutation failure; read failures belong to their completion receipt. */
-  pairingError: string | null;
-  pairingLastSuccess: number | null;
-  pairingBusy: { requestId: string; action: "approve" | "dismiss" } | null;
-  whatsappLoginMessage: string | null;
-  whatsappLoginExpired: boolean;
-  whatsappLoginQrDataUrl: string | null;
-  whatsappLoginSessionKey: string | null;
-  whatsappLoginConnected: boolean | null;
-  whatsappBusy: boolean;
 };
 
 export type ChannelCapability = ReturnType<typeof createChannelCapability>;

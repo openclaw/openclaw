@@ -163,8 +163,10 @@ suite.define(() => {
         await button(page, "Set up WhatsApp").waitFor();
         await gateway.setMethodResponse("channels.status", {
           ...before,
-          channelAccounts: { whatsapp: [{ accountId, lastConnectedAt: 100, lastInboundAt: 200 }] },
-          channels: { whatsapp: { ...linked, lastConnectedAt: 100, lastMessageAt: 200 } },
+          channelAccounts: {
+            whatsapp: [{ accountId, lastConnectedAt: 100, lastDirectDispatchAt: 200 }],
+          },
+          channels: { whatsapp: linked },
         });
         await button(page, "Set up WhatsApp").click();
         await button(page.locator(".channels-wizard"), "Open chat").click();

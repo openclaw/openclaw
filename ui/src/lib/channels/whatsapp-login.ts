@@ -2,7 +2,7 @@ import { retryAsync, sleepWithAbort } from "@openclaw/retry";
 import { t } from "../../i18n/index.ts";
 import { formatUiError } from "../format-error.ts";
 import { isSetupAdmissionBusyError } from "../gateway-errors.ts";
-import type { ChannelGatewayClient, ChannelsState } from "./index.ts";
+import type { ChannelGatewayClient, ChannelsState } from "./state.ts";
 
 // A QR login lives three minutes, so one wait covers it unless the code rotates.
 const WHATSAPP_QR_LOGIN_LIFETIME_MS = 180_000;

@@ -16,7 +16,8 @@ const hoisted = vi.hoisted(() => ({
   ],
 }));
 
-vi.mock("../../flows/channel-setup.js", () => ({
+vi.mock("../../flows/channel-setup.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../flows/channel-setup.js")>()),
   createChannelSetupHooks: () => ({ onPostWriteHook: vi.fn(), runPostWriteHooks: vi.fn() }),
   setupChannels: vi.fn(
     async (
@@ -34,10 +35,12 @@ vi.mock("../../flows/channel-setup.js", () => ({
     },
   ),
 }));
-vi.mock("../agents.config.js", () => ({
+vi.mock("../agents.config.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../agents.config.js")>()),
   buildAgentSummaries: vi.fn(async () => hoisted.agents),
 }));
-vi.mock("./plugin-config-persistence.js", () => ({
+vi.mock("./plugin-config-persistence.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./plugin-config-persistence.js")>()),
   persistChannelPluginConfig: vi.fn(
     async ({ cfg, writeOptions }: { cfg: OpenClawConfig; writeOptions?: object }) => {
       hoisted.observeWrite(writeOptions);
