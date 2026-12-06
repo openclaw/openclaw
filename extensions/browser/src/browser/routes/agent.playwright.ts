@@ -75,6 +75,7 @@ export function createPlaywrightRouteRegistrar(
           tab,
           signal,
           assertCurrent,
+          assertCurrentUrlAllowed,
           resolveTabUrl,
         }) => {
           const result = await run(
@@ -84,6 +85,9 @@ export function createPlaywrightRouteRegistrar(
               cdpUrl,
               cdpPolicy,
               targetId: tab.targetId,
+              ...(mode === "inspection" || method === "get"
+                ? { signal, ...(assertCurrentUrlAllowed ? { assertCurrentUrlAllowed } : {}) }
+                : {}),
               ...(mode === "inspection"
                 ? browserNavigationPolicyForProfile(ctx, operationProfile)
                 : {}),

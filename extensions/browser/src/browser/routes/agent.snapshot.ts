@@ -5,7 +5,7 @@ import {
   saveMediaBuffer,
 } from "openclaw/plugin-sdk/media-runtime";
 import { resolveBrowserNavigationTimeoutMs } from "../act-policy.js";
-import type { CdpDocumentIdentities } from "../cdp-page-session.js";
+import { assertCdpDocumentAllowed, type CdpDocumentIdentities } from "../cdp-page-session.js";
 import { resolveCdpControlPolicy } from "../cdp-reachability-policy.js";
 import {
   captureScreenshot,
@@ -50,6 +50,7 @@ import { appendSnapshotUrls } from "../snapshot-urls.js";
 import { normalizeBrowserTimerDelayMs } from "../timer-delay.js";
 import {
   browserNavigationPolicyForProfile,
+  assertRouteCurrentDocumentAllowed,
   handleRouteError,
   readBody,
   requirePwAi,
@@ -209,11 +210,13 @@ export function registerBrowserAgentSnapshotRoutes(
       targetId,
       feature: "pdf",
       enforceCurrentUrlAllowed: true,
-      run: async ({ cdpUrl, cdpPolicy, tab, pw }) => {
+      run: async ({ cdpUrl, cdpPolicy, tab, pw, signal, assertCurrentUrlAllowed }) => {
         const pdf = await pw.pdfViaPlaywright({
           cdpUrl,
           cdpPolicy,
           targetId: tab.targetId,
+          signal,
+          assertCurrentUrlAllowed,
         });
         const pdfPath = await saveBrowserMedia(
           pdf.buffer,
@@ -341,6 +344,7 @@ export function registerBrowserAgentSnapshotRoutes(
             type,
             timeoutMs,
             signal,
+            assertCurrentUrlAllowed,
             headless: await resolveProfileHeadless(ctx.state(), profileCtx.profile),
           };
           capture = labels
@@ -355,6 +359,8 @@ export function registerBrowserAgentSnapshotRoutes(
               format: type,
               quality: type === "jpeg" ? 85 : undefined,
               timeoutMs,
+              signal,
+              assertCurrentUrlAllowed,
               headless: await resolveProfileHeadless(ctx.state(), profileCtx.profile),
             }),
           };
@@ -408,6 +414,14 @@ export function registerBrowserAgentSnapshotRoutes(
                   })
               : undefined;
           await assertCurrentUrlAllowed?.(tab.url);
+          await assertRouteCurrentDocumentAllowed({
+            profileCtx,
+            tab,
+            signal,
+            assertCurrentUrlAllowed,
+            cdpPolicy: resolveCdpControlPolicy(profileCtx.profile, ctx.state().resolved.ssrfPolicy),
+            timeoutMs: plan.timeoutMs ?? ctx.state().resolved.actionTimeoutMs,
+          });
           await req.assertCurrent?.(profileCtx.profile);
           await snapshotTarget.assertTabNotCrashed(ctx, profileCtx.profile.name, tab, signal);
           const jsonSnapshot = (snapshot: Record<string, unknown>) => {
@@ -528,6 +542,7 @@ export function registerBrowserAgentSnapshotRoutes(
               ? await readPlaywrightDocumentIdentities({
                   ...playwrightTarget,
                   timeoutMs: plan.timeoutMs,
+                  signal,
                 }).catch(() => undefined)
               : undefined;
             if (playwrightIdentities?.mainFrame || !tab.wsUrl) {
@@ -537,9 +552,11 @@ export function registerBrowserAgentSnapshotRoutes(
               wsUrl: tab.wsUrl,
               ...(tab.wsLookup ? { lookup: tab.wsLookup } : {}),
               timeoutMs: plan.timeoutMs,
+              signal,
             }).catch(() => ({}));
           };
           const initialIdentities = await readDocumentIdentities();
+          await assertCdpDocumentAllowed(initialIdentities, { assertCurrentUrlAllowed, signal });
           const initialDocumentIdentity = initialIdentities.mainFrame;
           const snapshotSpansFrames =
             plan.format === "ai" &&
