@@ -19,6 +19,7 @@ import {
   resolveManagedUpdateLeaseDatabasePath,
 } from "../infra/update-managed-service-handoff-lease.js";
 import { resolveLegacyGatewayManagedUpdateLeaseDatabasePath } from "../infra/update-managed-service-handoff-legacy-store.js";
+import { readPackageForwardingLauncher } from "../infra/update-npm-frontend.js";
 import { ignoreNonCleanupCommandError } from "../process/exec-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { resolvePrefix } from "./store.js";
@@ -55,13 +56,6 @@ export class UnverifiedForegroundUpdateOwnerError extends Error {
       `Cannot verify which installation the live foreground Gateway (PID ${pid}) uses. Run the update from that Gateway in Control UI or with operator access (\`openclaw update\`), or stop the Gateway through its owner and rerun this command.`,
     );
   }
-}
-
-export function readPackageForwardingLauncher(root: string) {
-  return fs
-    .readFile(path.join(root, ".openclaw-launcher"), "utf8")
-    .then((marker) => fs.realpath(path.resolve(marker.trim())))
-    .catch(ignoreMissingPath);
 }
 
 /** Git releases are linked worktrees; their common directory, not their root, is stable. */

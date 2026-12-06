@@ -143,6 +143,7 @@ For the full key index and the other top-level config domains, see [Configuratio
   into the Control UI also use this origin. It supplies the browser-origin
   allowlist when `gateway.controlUi.allowedOrigins` is omitted. Set `gateway.controlUi.basePath`
   separately when the Control UI is served below a reverse-proxy path prefix.
+- `portals.ingress`: optional private wildcard HTTPS ingress for portals; `portals.permanent`: apps on the Gateway host that the Gateway keeps open as portals across restarts, keyed by stable name (`port`, optional `title`, `description`, `path`). Both restart the Gateway when changed. See [Portals](/gateway/portals#permanent-portals).
 - `bind`: `auto`, `loopback` (default on regular hosts), `lan` (`0.0.0.0`), `tailnet` (Tailscale IPv4 when available, otherwise loopback), or `custom` (one IPv4 address). With `gateway.bind` unset, a detected container defaults to `auto`, which resolves to `0.0.0.0`; Tailscale Serve/Funnel still forces loopback. A resolved `tailnet` address and any `custom` address other than `127.0.0.1` or `0.0.0.0` require `127.0.0.1` on the same port for same-host clients; startup fails if either listener cannot bind. Non-loopback exposure remains limited to the selected interface.
 - **Legacy bind aliases**: use bind mode values in `gateway.bind` (`auto`, `loopback`, `lan`, `tailnet`, `custom`), not host aliases (`0.0.0.0`, `127.0.0.1`, `localhost`, `::`, `::1`).
 - **Docker note**: with Tailscale off, the standalone image leaves `gateway.bind` unset, so detected-container startup uses `auto` and listens on `0.0.0.0`; Tailscale Serve/Funnel instead forces loopback. Non-loopback startup still requires configured auth. The image defines no host port publication; actual reachability depends on the runtime and network topology. Peers on the same container network and hosts with a route to the container address can reach the wildcard listener. Set `bind: "loopback"` explicitly for a loopback-only listener; host networking changes what that interface represents.
@@ -344,7 +345,11 @@ With automatic reload enabled, the Gateway watches the certificate, key, and CA
 files at their accepted paths. Replacing their contents renews all Gateway HTTPS
 listeners without disconnecting existing connections. The complete material is
 validated first; a missing, unreadable, or mismatched pair keeps the previous
-certificate serving and logs the failure. Renewal never generates missing files.
+certificate serving and logs the failure. If the renewed certificate chain is not
+yet valid, the Gateway keeps serving the current certificate. `openclaw doctor`
+and `openclaw health` show the local time when the new certificate takes effect
+and how long remains. The Gateway retries automatically at that time. Renewal
+never generates missing files.
 Background observation follows atomic symlink and projected-directory replacements too.
 Changing TLS configuration or file paths still requires a Gateway restart.
 

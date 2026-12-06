@@ -2,15 +2,6 @@ import { collectTextContentBlocks } from "../content-blocks.js";
 import type { AgentMessage } from "../runtime/index.js";
 import { estimateTokens } from "../runtime/index.js";
 
-export function unwrapCoreResult<T>(
-  result: { ok: true; value: T } | { ok: false; error: Error },
-): T {
-  if (result.ok) {
-    return result.value;
-  }
-  throw result.error;
-}
-
 export function hasPersistedAssistantContent(content: unknown): boolean {
   return (typeof content === "string" || Array.isArray(content)) && content.length > 0;
 }

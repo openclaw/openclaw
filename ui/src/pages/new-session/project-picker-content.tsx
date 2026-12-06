@@ -25,7 +25,6 @@ import { handleNavigationClick } from "../../lib/navigation-click.ts";
 import { pathDisplayName } from "../../lib/path-display.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { createIntersectionObserver } from "../../lib/reactive/observers.ts";
-import { readSessionMethodAccess } from "../../lib/session-method-access.ts";
 import { SessionMenuItem } from "./cloud-target-view.tsx";
 import { findBrowsableDeviceFolderHost } from "./device-placement.ts";
 import type { BrowserProjectRegistration } from "./draft-place-browser.ts";
@@ -165,13 +164,13 @@ export function ProjectPickerContent(props: ProjectChipProps) {
       );
     const projectAddAvailable =
       !props.nativeTerminal &&
-      // Remote and pasted repositories open through projectGitUrl; the Gateway
-      // keeps that write-scoped so restricted roles cannot use its GitHub identity.
-      readSessionMethodAccess(props.params.context?.gateway.snapshot, {
-        method: "sessions.create",
-        params: { projectGitUrl: "" },
-        sessionScope: true,
-      }).allowed;
+      // Pasted repositories clone through projectGitUrl with the Gateway's GitHub
+      // identity; restricted roles open only registered projects, listed above.
+      canCallGatewayMethod(
+        props.params.context?.gateway.snapshot,
+        "sessions.create",
+        "operator.write",
+      );
     return {
       folder,
       workspace,

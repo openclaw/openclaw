@@ -11,7 +11,6 @@ import {
   type ProviderStateScope,
   type SessionResourceOwner,
 } from "../session-resources.js";
-import { getResponsesCompactionInputIdentity } from "./openai-responses-compaction-window.js";
 import type { OpenAIResponsesRequestParams } from "./openai-responses-contracts.js";
 import {
   hasSameResponsesInputPrefix,
@@ -384,12 +383,9 @@ export function responsesContinuationPrefixFingerprint(
     if (!item || typeof item !== "object") {
       break;
     }
-    const compactionIdentity = getResponsesCompactionInputIdentity(item);
-    const identity = compactionIdentity ?? item;
-    let next = prefixCheckpoints.get(identity);
+    let next = prefixCheckpoints.get(item);
     if (
       !next &&
-      !compactionIdentity &&
       !isSanitizedFrozenResponsesInput(item) &&
       !immutable?.isDeeplyFrozenPlainData(item)
     ) {
@@ -397,7 +393,7 @@ export function responsesContinuationPrefixFingerprint(
     }
     if (next?.previous !== prefix) {
       next = { previous: prefix };
-      prefixCheckpoints.set(identity, next);
+      prefixCheckpoints.set(item, next);
     }
     prefix = next;
     length++;

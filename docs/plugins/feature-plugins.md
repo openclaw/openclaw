@@ -506,6 +506,54 @@ plugin activation closes a dock that activation still owns. Use
 changes. See the [dock contract](/plugins/sdk-subpaths#control-ui-conversation-dock)
 for replacement, visibility, access, and context limits.
 
+## Disclosures from transcript notices
+
+A plugin can make its own transcript-only receipt expandable in Control UI
+without running a tool or model. Include `"inline"` in the manifest's
+`uiCapabilities` and use the same backend descriptor as a tool view. Set its ID to your notice
+type and choose an exact interface version (an integer from 1 to 65535):
+
+```typescript
+api.session.controls.registerControlUiDescriptor({
+  id: "checkpoint-saved",
+  surface: "inline",
+  label: "Checkpoint saved",
+  requiredScopes: ["operator.read"],
+  version: 1,
+});
+
+await api.runtime.system.postSessionNotice({
+  generation,
+  idempotencyKey: `checkpoint:${recordId}`,
+  notice: {
+    type: "checkpoint-saved",
+    text: "Checkpoint saved.",
+    viewVersion: 1,
+    data: { recordId },
+  },
+});
+```
+
+In your browser entry's `activate(host)`, call
+`host.ui.registerNoticeView?.({ id: "checkpoint-saved", version: 1, mount })`.
+The host matches the installed plugin's own notice type and version. It calls
+`mount(element, context)` only after the viewer expands that row. Use
+`context.props` for the host-selected `agentId`, `sessionKey`, transcript
+`messageId`, `noticeType`, and the notice's `data`. Fetch only that record
+through `context.host.request`. On the server, authorize the current viewer
+against the target session and record and check that the reference belongs to
+the receipt. A record or message ID is not a grant. Render responses as data,
+honor `context.signal`, and dispose subscriptions and DOM on teardown. Do not
+prefetch during activation or retain the body after close.
+
+Both the Gateway and Control UI need a build with notice views. With no matching
+admitted renderer, including older hosts and clients, only the text receipt is
+shown. Previously saved notices that did not record `viewVersion` remain text
+receipts. History reload starts closed. Keep `text` and `data` safe for every
+transcript reader: store only non-secret references in `data`, never details,
+credentials, or file access grants. Omit both `deliver` and `systemEvent` to keep
+the receipt in the transcript only.
+
 ## Inline views from tools
 
 A native plugin can register a predefined inline component and return **data** for

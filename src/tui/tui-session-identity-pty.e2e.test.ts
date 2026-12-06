@@ -123,11 +123,17 @@ it("previews and restores the exact remembered session behind six newer prefix a
   );
   await withFixture(fixture, async () => {
     await expectPendingPreview(fixture, signal);
+    const draft = "exact restore proof";
+    await fixture.write(`${draft}\r`);
+    await fixture.containing("local runtime not ready", draft);
     await fixture.releaseStartup();
-    const rows = await fixture.containing("local ready");
+    const rows = await fixture.containing("local ready", draft);
     expect(rows.join("\n")).toContain("session picker-target");
     expect(rows.join("\n")).not.toContain("session main");
-    await sendTo(fixture, signal, "exact restore proof", REMEMBERED_SESSION_KEY);
+    await fixture.write("\r");
+    expect((await fixture.call("sendChat", signal, "message", draft)).payload).toMatchObject({
+      sessionKey: REMEMBERED_SESSION_KEY,
+    });
   });
 }, 65_000);
 it("hides a stale approval when startup restores the remembered session", async ({ signal }) => {
@@ -319,15 +325,21 @@ it("clears the provisional label after a remembered lookup error and retries on 
   );
   await withFixture(fixture, async () => {
     await expectPendingPreview(fixture, signal);
+    const previewDraft = "draft typed for picker-target";
+    await fixture.write(previewDraft);
+    await fixture.containing("session picker-target", previewDraft);
     await fixture.releaseStartup();
     // After fallback the header/footer must agree with the send target, not
     // retain the stale provisional label.
     const rows = await fixture.containing("local ready");
     expect(rows.join("\n")).toContain("session main");
     expect(rows.join("\n")).not.toContain("session picker-target");
+    expect(rows.join("\n")).not.toContain(previewDraft);
     await sendTo(fixture, signal, marker, "main");
     expect(markerSends(await readFixtureLog(fixture.logPath), marker)).toHaveLength(1);
     await fixture.output(`PTY_RESPONSE: ${marker}`);
+    await fixture.write("/btw picker focus proof\r");
+    await fixture.containing("PTY_SIDE_OK");
     // Another TUI can replace the scoped pointer after fallback. A transient
     // validation error must leave the next connection eligible to restore it.
     await seedRememberedSession(stateDir);
@@ -337,16 +349,13 @@ it("clears the provisional label after a remembered lookup error and retries on 
     await fixture.write(draft);
     await fixture.containing("session main", draft);
     await fixture.releaseReconnect();
-    const restored = await fixture.containing("local ready", "session picker-target");
-    await fixture.write("\r");
+    const restored = await fixture.containing("local ready", "session picker-target", previewDraft);
     expect(restored.join("\n")).not.toContain(draft);
-    const retryMarker = "restore lookup retry proof";
-    await fixture.write(retryMarker);
-    await fixture.containing(retryMarker);
+    expect(restored.join("\n")).not.toContain("PTY_SIDE_OK");
     await fixture.write("\r");
-    await fixture.output(`PTY_RESPONSE: ${retryMarker}`);
+    await fixture.output(`PTY_RESPONSE: ${previewDraft}`);
     const entries = await readFixtureLog(fixture.logPath);
-    expect(markerSends(entries, retryMarker)).toMatchObject([
+    expect(markerSends(entries, previewDraft)).toMatchObject([
       { payload: { sessionKey: REMEMBERED_SESSION_KEY } },
     ]);
     expect(markerSends(entries, draft)).toEqual([]);

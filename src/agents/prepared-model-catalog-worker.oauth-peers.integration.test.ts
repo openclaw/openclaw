@@ -174,6 +174,7 @@ it("rotates expiring local OAuth on a warm descriptor-only catalog worker", asyn
     expect(result).toMatchObject({
       status: "ok",
       kind: "catalog",
+      ...(modelId === "rotated-oauth-model" ? { oauthRefreshProviders: [PROVIDER_ID] } : {}),
       ...(modelId
         ? { snapshot: { entries: expect.arrayContaining([catalogEntry(modelId)]) } }
         : {}),

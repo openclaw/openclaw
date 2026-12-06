@@ -274,4 +274,36 @@ describe("executeActViaPlaywright batches", () => {
     expect(locator.hover).not.toHaveBeenCalled();
     expect(page.keyboard.press).not.toHaveBeenCalled();
   });
+
+  it("filters retained dialog details from an interrupted action", async () => {
+    const permitted = {
+      id: "d1",
+      type: "alert",
+      message: "allowed dialog",
+      openedAt: "1",
+      observationSource: ["https://93.184.215.14"],
+    };
+    const blocked = {
+      id: "d2",
+      type: "alert",
+      message: "denied dialog",
+      openedAt: "2",
+      observationSource: ["http://127.0.0.1:8080"],
+    };
+    locator.fill.mockRejectedValueOnce(
+      new BrowserObservedDialogBlockedError({
+        dialogs: { pending: [blocked], recent: [permitted] },
+      }),
+    );
+    expect(await batch([type], { ssrfPolicy: {} })).toEqual({
+      targetId: "tab-1",
+      blockedByDialog: true,
+      browserState: {
+        dialogs: {
+          pending: [],
+          recent: [{ id: "d1", type: "alert", message: "allowed dialog", openedAt: "1" }],
+        },
+      },
+    });
+  });
 });

@@ -31,6 +31,7 @@ import { activateGatewayAgentDatabaseStartup } from "./server-agent-database-sta
 import type { GatewayKernelRuntime } from "./server-kernel-request-runtime.js";
 import { clearGatewayMaintenanceHandles } from "./server-maintenance-lifecycle.js";
 import { refreshConnectedNodeSurfaceCaches } from "./server-methods/nodes.read.js";
+import { broadcastPortalChange } from "./server-methods/portals.session.js";
 import { assertGatewayRuntimeSecurityConfig } from "./server-runtime-config.js";
 import { logGatewayReady } from "./server-startup-readiness.js";
 import { startGatewayTlsRenewal } from "./server-tls-renewal.js";
@@ -182,6 +183,11 @@ export async function finishGatewayStartup(params: {
   );
   await startupTrace.measure("http.listen", () => runtime.startListening());
   startupTrace.mark("http.bound");
+  if (!opts.updateCanary) {
+    runtime.startPermanentPortals(() =>
+      broadcastPortalChange({ broadcast }, runtime.portalService),
+    );
+  }
   // Join independent preparation before channels start or failure cleanup retires its owners.
   const requestRuntimeReady = runtime.ensureRequestRuntimeReady().then(() => {
     // Readiness is also the performance collector's evidence boundary. Flush the
@@ -464,6 +470,7 @@ export async function finishGatewayStartup(params: {
     log: log.child("tls"),
   });
   if (tlsRenewal) {
+    gatewayRequestContext.getTlsRenewalValidFrom = tlsRenewal.getPendingValidFrom;
     registerGatewayLifetimeSidecars(tlsRenewal);
   }
   let appliedCustomPluginUiEnabled = isCustomPluginUiEnabled(gatewayPluginConfigAtStart);
@@ -676,6 +683,24 @@ export async function finishGatewayStartup(params: {
         startupTrace.detail("memory.post-ready", collectGatewayProcessMemoryUsageMb());
       },
     });
+    if (opts.pruneRecoveryImages) {
+      registerGatewayLifetimeSidecars(
+        gatewayRuntimeServices.scheduleGatewayIdleTask({
+          id: "maintenance:recovery-images",
+          scheduler: runtime.scheduler,
+          delayMs: POST_READY_MAINTENANCE_DELAY_MS,
+          retryDelayMs: POST_READY_MAINTENANCE_DELAY_MS,
+          isClosing: () => lifecycle.closePreludeStarted,
+          waitForReady: params.waitForPostReadyWork,
+          isBusy: () =>
+            !getReadiness().coreReady ||
+            getActiveGatewayRootWorkCount({ excludeCurrent: true }) > 0,
+          run: opts.pruneRecoveryImages,
+          log,
+          errorMessage: "Recovery image cleanup failed",
+        }),
+      );
+    }
     // This Gateway may still import boot-generation code after an install retires
     // it. Capture those paths before the idle delay; cleanup also protects the new ledger.
     const startupInstallPaths = [

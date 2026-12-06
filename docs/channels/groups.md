@@ -559,7 +559,7 @@ Some channel configs support restricting which tools are available **inside a sp
 - `tools`: allow/deny tools for the whole group (`allow`, `alsoAllow`, `deny`; deny wins).
 - `toolsBySender`: per-sender overrides within the group. Use explicit key prefixes: `channel:<channelId>:<senderId>`, `id:<senderId>`, `e164:<phone>`, `username:<handle>`, `name:<displayName>`, and `"*"` wildcard. Use the primary OpenClaw channel ids; aliases such as `teams` normalize to `msteams`. Run `openclaw doctor --fix` to migrate retired unprefixed keys to `id:` entries before starting the Gateway. Because `username:` and `name:` match mutable sender attributes (handles and display names that members can change), prefer `id:` keys for entries that grant extra tools or override group `deny` rules.
 
-In a shared group session, a per-sender `deny` refuses the tool when that sender calls it; the tool's definition stays visible to the model. To hide a tool's existence from some senders, give them a separate agent.
+In a shared group session, a group-wide `tools` deny and a per-sender `deny` both refuse the tool when it is called; the tool's definition stays visible to the model. MCP server tools follow the same rule: a deny of `bundle-mcp`, `group:plugins`, `<server>__*` or one MCP tool name keeps those tools listed and refuses the call (CLI backends and the Codex harness still drop the denied server for that turn). A group-wide deny does not hide the tool, because a `toolsBySender` entry can give a sender the tool back (see the example below). To hide a tool's existence from some senders, give them a separate agent.
 
 When a sender or group policy restricts the turn's tools, that requester can
 create only hidden helpers of the same agent. Visible and cross-agent sessions
