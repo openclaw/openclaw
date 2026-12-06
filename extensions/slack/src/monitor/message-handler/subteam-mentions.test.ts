@@ -1,4 +1,4 @@
-import type { WebClient } from "@slack/web-api";
+import { WebAPIRateLimitedError, type WebClient } from "@slack/web-api";
 import { describe, expect, it, vi } from "vitest";
 import { isSlackSubteamMentionForBot } from "./subteam-mentions.js";
 
@@ -48,6 +48,36 @@ describe("Slack subteam mentions", () => {
     expect(log).toHaveBeenCalledWith(
       "slack: failed to resolve user-group mention S123: missing_scope",
     );
+  });
+
+  it("honors workspace-specific Retry-After and resumes the legitimate lookup", async () => {
+    const { mention, list } = createLookup(["U_BOT"]);
+    const now = vi.spyOn(Date, "now").mockReturnValue(1000);
+    list.mockRejectedValueOnce(new WebAPIRateLimitedError(60));
+    try {
+      await expect(mention({ teamId: "T1" })).rejects.toBeInstanceOf(WebAPIRateLimitedError);
+      await expect(mention({ teamId: "T2" })).resolves.toBe(true);
+      await expect(mention({ teamId: "T1" })).rejects.toBeInstanceOf(WebAPIRateLimitedError);
+      expect(list).toHaveBeenCalledTimes(2);
+      now.mockReturnValue(61_000);
+      await expect(mention({ teamId: "T1" })).resolves.toBe(true);
+      expect(list).toHaveBeenCalledTimes(3);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it("stops expansion when the owning ingress attempt is aborted", async () => {
+    const { mention, list } = createLookup([]);
+    const controller = new AbortController();
+    list.mockImplementationOnce(async () => {
+      controller.abort(new Error("ingress attempt stopped"));
+      return { ok: true, users: [] };
+    });
+    await expect(
+      mention({ text: "<!subteam^S1> <!subteam^S2>", signal: controller.signal }),
+    ).rejects.toThrow("ingress attempt stopped");
+    expect(list).toHaveBeenCalledTimes(1);
   });
 
   it.each(["nonmember", "rejected", "not-ok"] as const)(
