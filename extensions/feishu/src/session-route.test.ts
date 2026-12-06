@@ -4,12 +4,14 @@ import { captureFeishuSendAuthority, withFeishuRequestContext } from "./send-con
 const getChatInfoMock = vi.fn();
 const getChatMembersMock = vi.fn();
 
-vi.mock("./chat.js", () => ({
+vi.mock("./chat.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./chat.js")>()),
   getChatInfo: (...args: unknown[]) => getChatInfoMock(...args),
   getChatMembers: (...args: unknown[]) => getChatMembersMock(...args),
 }));
 
-vi.mock("./client.js", () => ({
+vi.mock("./client.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./client.js")>()),
   createFeishuClient: () => ({}),
 }));
 
