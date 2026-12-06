@@ -497,7 +497,7 @@ export async function rewindSessionBackfillIngestionState(params: {
         expectedHash: hashMemoryContent(raw),
         expectedContent: raw,
         allowInPlaceFallback: true,
-        conflictMessage: "Session backfill corpus changed before rollback could commit",
+        conflictMessage: "Session backfill corpus no longer matches the rollback input",
         content: content.trim() ? content : null,
       });
     }

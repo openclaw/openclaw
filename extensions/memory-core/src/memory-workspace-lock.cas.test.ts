@@ -7,6 +7,7 @@ import type { ShortTermLockEntry } from "./legacy-memory-state-types.js";
 import { deleteShortTermLockEntryIfCurrent } from "./memory-workspace-lock.js";
 
 const state = vi.hoisted(() => ({ open: vi.fn() }));
+// mock-isolation: Exercise lock CAS against the in-memory store, not process-wide persisted state.
 vi.mock("./memory-core-state.js", () => ({
   SHORT_TERM_LOCK_MAX_ENTRIES: 4_096,
   SHORT_TERM_LOCK_NAMESPACE: "short-term-locks",

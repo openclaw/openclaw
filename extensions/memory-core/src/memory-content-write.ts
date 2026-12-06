@@ -34,7 +34,7 @@ export function extractPromotionKeys(content: string): string[] {
 }
 
 export class MemoryWriteConflictError extends Error {
-  constructor(message = "MEMORY.md changed before the memory write could commit") {
+  constructor(message = "MEMORY.md content no longer matches the write input") {
     super(message);
     this.name = "MemoryWriteConflictError";
   }
@@ -147,7 +147,7 @@ function decodeMemoryContent(bytes: Buffer, filePath: string): string {
 }
 
 export function isAtomicReplacePermissionError(error: unknown): boolean {
-  const code = (error as NodeJS.ErrnoException).code;
+  const code = extractErrorCode(error);
   return code === "EACCES" || code === "EPERM" || code === "EEXIST" || code === "EROFS";
 }
 

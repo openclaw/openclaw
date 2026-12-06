@@ -3,9 +3,6 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { makeCronJob } from "../cron/delivery.test-helpers.js";
-import { saveCronStore } from "../cron/store.js";
-import { appendMemoryHostEvent } from "../memory-host-sdk/events.js";
 import { clearPluginRegistryLoadCache } from "../plugins/loader.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db-cache.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
@@ -72,12 +69,6 @@ beforeAll(() => {
       JSON.stringify({ id, kind: "memory", configSchema: { type: "object" } }),
     );
     write("index.js", `require("node:fs").writeFileSync(${JSON.stringify(imported)}, "imported");`);
-    if (id === "memory-core") {
-      write(
-        "dreaming-status-api.js",
-        `module.exports = require(${JSON.stringify(path.resolve("extensions/memory-core/dreaming-status-api.ts"))});`,
-      );
-    }
   }
 });
 
@@ -100,99 +91,14 @@ afterEach(async () => {
 });
 afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
 
-it.each<[string, OpenClawConfig["plugins"], boolean]>([
-  ["default plugin", {}, true],
-  ["dreaming off", { entries: { "memory-core": plugin(false) } }, false],
-  ["plugins off", { enabled: false }, false],
-  ["memory plugin off", { entries: { "memory-core": plugin(true, false) } }, false],
-  ["memory denied", { deny: ["memory-core"] }, false],
-  ["memory slot off", { slots: { memory: "none" } }, false],
-  [
-    "provider sidecar with allowlist",
-    {
-      allow: ["memory-provider"],
-      slots: { memory: "memory-provider" },
-      entries: {
-        "memory-core": plugin(false, true, "0 */12 * * *"),
-        "memory-provider": plugin(true, true),
-      },
-    },
-    true,
-  ],
-  [
-    "selected provider off",
-    {
-      slots: { memory: "memory-provider" },
-      entries: { "memory-provider": plugin(true, false) },
-    },
-    false,
-  ],
-])(
-  "reports effective dreaming for %s without loading plugins",
-  async (_label, plugins, enabled) => {
-    await run(memoryConfig("/missing-doctor-memory-workspace", plugins));
+it.each<[string, OpenClawConfig["plugins"]]>([
+  ["legacy Dreaming enabled", {}],
+  ["no memory slot", { slots: { memory: "none" } }],
+  ["a selected provider", { slots: { memory: "memory-provider" } }],
+])("reports memory search for %s without initializing memory", async (_label, plugins) => {
+  await run(memoryConfig("/missing-doctor-memory-workspace", plugins));
 
-    expectNote("Memory search is explicitly disabled (enabled: false).");
-    expectNote(
-      `Dreaming: ${enabled ? "enabled" : "disabled"} (cadence 0 */4 * * *).
-Last recorded dreaming run: none recorded.
-Next scheduled run: ${enabled ? "none scheduled" : "dreaming disabled"}.`,
-    );
-    expect(note).toHaveBeenCalledTimes(2);
-    expect(fs.existsSync(resolveOpenClawStateSqlitePath())).toBe(false);
-  },
-);
-
-it("reads workspace phase history and the owned schedule without initializing memory", async () => {
-  const workspace = path.join(root, "workspace");
-  const cfg = memoryConfig(workspace, {
-    entries: { "memory-core": plugin(true, undefined, "15 4 * * *") },
-  });
-  await appendMemoryHostEvent(workspace, {
-    type: "memory.dream.completed",
-    timestamp: "2026-10-07T04:15:00.000Z",
-    phase: "deep",
-    outcome: "failed",
-    lineCount: 0,
-    storageMode: "separate",
-  });
-  await appendMemoryHostEvent(path.join(root, "other-workspace"), {
-    type: "memory.dream.completed",
-    timestamp: "2026-10-08T04:15:00.000Z",
-    phase: "rem",
-    lineCount: 0,
-    storageMode: "separate",
-  });
-  await appendMemoryHostEvent(workspace, {
-    type: "memory.promotion.applied",
-    timestamp: "2026-10-09T04:15:00.000Z",
-    memoryPath: "MEMORY.md",
-    applied: 0,
-    candidates: [],
-  });
-  const job = makeCronJob({
-    id: "managed",
-    declarationKey: "memory-core:memory-dreaming-promotion",
-    schedule: { kind: "cron", expr: "15 4 * * *" },
-    state: { nextRunAtMs: Date.parse("2026-10-10T04:15:00.000Z") },
-  });
-  // An authored lookalike and a disabled duplicate must not move the next run.
-  await saveCronStore(path.join(root, "state", "cron", "jobs.json"), {
-    version: 1,
-    jobs: [
-      job,
-      { ...job, id: "authored", declarationKey: undefined, state: { nextRunAtMs: 1 } },
-      { ...job, id: "paused", enabled: false, state: { nextRunAtMs: 2 } },
-    ],
-  });
-
-  for (const cronEnabled of [true, false]) {
-    note.mockClear();
-    await run({ ...cfg, cron: { enabled: cronEnabled } });
-    expectNote(
-      `Dreaming: enabled (cadence 15 4 * * *).
-Last recorded dreaming run: 2026-10-07T04:15:00.000Z (deep, failed).
-Next scheduled run: ${cronEnabled ? "2026-10-10T04:15:00.000Z" : "cron disabled"}.`,
-    );
-  }
+  expectNote("Memory search is explicitly disabled (enabled: false).");
+  expect(note).toHaveBeenCalledTimes(1);
+  expect(fs.existsSync(resolveOpenClawStateSqlitePath())).toBe(false);
 });

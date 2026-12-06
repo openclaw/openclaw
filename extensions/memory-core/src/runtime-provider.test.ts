@@ -29,6 +29,7 @@ vi.mock("./session-search-visibility.js", () => ({
   filterMemorySearchHitsBySessionVisibility: filterMemorySearchHitsBySessionVisibilityMock,
 }));
 
+// mock-isolation: Observe provider registration without configuring process-wide memory state.
 vi.mock("./memory-core-state.js", () => ({
   configureMemoryCoreState: configureMemoryCoreStateMock,
 }));

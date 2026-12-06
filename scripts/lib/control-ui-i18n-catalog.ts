@@ -194,6 +194,7 @@ const sourceFiles = [
   "en-cron.ts",
   "en-cron-schedule.ts",
   "en-debug.ts",
+  "en-dreaming.ts",
   "en-desktop.ts",
   "en-devices.ts",
   "en-device-pair-secure-access.ts",

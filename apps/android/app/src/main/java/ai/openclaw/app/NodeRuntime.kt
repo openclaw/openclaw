@@ -2832,7 +2832,6 @@ class NodeRuntime internal constructor(
 
   fun refreshChannels() = launchGatewayRefresh { refreshChannelsFromGateway() }
 
-
   fun refreshHealthLogs() = launchGatewayRefresh { refreshHealthLogsFromGateway() }
 
   val cameraEnabled: StateFlow<Boolean> = prefs.cameraEnabled
@@ -8668,8 +8667,6 @@ class NodeRuntime internal constructor(
       )
     }
 
-
-
   private suspend fun refreshHealthLogsFromGateway() =
     refreshGatewaySummary(
       summary = healthLogsSummary,
@@ -8867,8 +8864,6 @@ class NodeRuntime internal constructor(
           ?.let { key to it }
       }?.toMap()
       .orEmpty()
-
-
 
   private fun resolveActiveAgentId(): String = resolveAgentIdFromMainSessionKey(_mainSessionKey.value) ?: gatewayDefaultAgentId.value?.trim().orEmpty()
 }
@@ -9210,8 +9205,6 @@ data class GatewayChannelSummary(
   val connected: Boolean,
   val error: String?,
 )
-
-
 
 data class GatewayHealthLogsSummary(
   val fileName: String? = null,

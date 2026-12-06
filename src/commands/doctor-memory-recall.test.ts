@@ -16,7 +16,9 @@ vi.mock("../agents/agent-scope.js", () => ({
   resolveAgentDir: (_cfg: OpenClawConfig, id: string) => `/tmp/${id}`,
   resolveAgentWorkspaceDir: (_cfg: OpenClawConfig, id: string) => `/tmp/${id}/workspace`,
 }));
+// mock-isolation: Supply backend selection without loading the plugin runtime.
 vi.mock("../plugins/memory-runtime.js", () => ({ resolveActiveMemoryBackendConfig }));
+// mock-isolation: Observe repair routing without running real workspace repairs.
 vi.mock("./doctor-workspace.js", () => ({ maybeRepairWorkspaceMemoryHealth }));
 import { maybeRepairMemoryRecallHealth } from "./doctor-memory-recall.js";
 
