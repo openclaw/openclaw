@@ -463,6 +463,7 @@ export async function createGatewayWorkerEnvironmentRuntime(params: {
     placementStore: params.startup.placementStore,
     getNodeTransport: () => deviceRuntime.getNodeTransport(),
     gatewayNamespace: nodeWorkerGatewayNamespace,
+    workspaceTransfer: nodeWorkspaceTransfer,
   });
   const workerEnvironmentService = createWorkerEnvironmentService({
     resolveGatewayContext: params.resolveGatewayContext,

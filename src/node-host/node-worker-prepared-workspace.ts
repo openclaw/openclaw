@@ -1,20 +1,34 @@
+import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { WorkspaceHashMemo } from "../gateway/worker-environments/workspace-hash-memo.js";
+import { workspaceQuiescenceArgv } from "../gateway/worker-environments/workspace-quiescence-scripts.js";
 import { pathEntryExists } from "../infra/path-existence.js";
 import type { OpenClawStateDatabaseOptions } from "../state/openclaw-state-db.js";
 import type {
   NodeWorkerPreparedWorkspaceInput,
   NodeWorkerPreparedWorkspaceResult,
 } from "../worker/node-workspace-prepared-protocol.js";
-import type { NodeWorkerWorkspaceExecInput } from "../worker/node-workspace-protocol.js";
+import type {
+  NodeWorkerWorkspaceQuiescenceInput,
+  NodeWorkerWorkspaceExecInput,
+} from "../worker/node-workspace-protocol.js";
+import { NODE_WORKSPACE_EMPTY_MANIFEST_REF } from "../worker/node-workspace-transfer-protocol.js";
 import type { NodeWorkerCommandIsolation } from "./node-worker-command-filesystem.js";
 import {
   type NodeWorkerPreparedWorkspaceRow,
   NodeWorkerPreparedWorkspaceStore,
 } from "./node-worker-prepared-workspace-store.js";
-import { serializeNodeWorkerWorkspace } from "./node-worker-transfer-client.js";
-import { captureManifest, readWorkspaceManifest } from "./node-worker-workspace-commands.js";
+import {
+  runNodeWorkerWorkspaceTransfer,
+  serializeNodeWorkerWorkspace,
+  type NodeWorkerTransferGateway,
+} from "./node-worker-transfer-client.js";
+import {
+  captureManifest,
+  readWorkspaceManifest,
+  runWorkspaceCommand,
+} from "./node-worker-workspace-commands.js";
 import {
   assertNodePreparedWorkspacePaths,
   nodeWorkerWorkspaceLaunchGenerationKey,
@@ -90,6 +104,7 @@ export class NodeWorkerPreparedWorkspaceRuntime {
   async prepare(
     input: NodeWorkerPreparedWorkspaceInput,
     signal?: AbortSignal,
+    gateway?: NodeWorkerTransferGateway,
   ): Promise<NodeWorkerPreparedWorkspaceResult> {
     const { root, store, hashMemos } = this;
     if (!store) {
@@ -135,12 +150,14 @@ export class NodeWorkerPreparedWorkspaceRuntime {
         ) {
           throw new Error("INVALID_REQUEST: prepared workspace source does not match its manifest");
         }
+        return source.baseCommit;
       };
       let row: NodeWorkerPreparedWorkspaceRow;
+      let verifiedInitialState = false;
       if (input.action === "register") {
         const hashMemo: WorkspaceHashMemo = new Map();
         assertNodePreparedWorkspacePaths(root, input);
-        await verifyPrepared(input, hashMemo);
+        const baseCommit = await verifyPrepared(input, hashMemo);
         signal?.throwIfAborted();
         assertNodePreparedWorkspacePaths(root, input);
         row = await store.register(input, {
@@ -149,6 +166,88 @@ export class NodeWorkerPreparedWorkspaceRuntime {
             assertNodePreparedWorkspacePaths(root, input);
           },
         });
+        if (input.initialCheckpointCapture) {
+          if (!gateway) {
+            throw new Error(
+              "Prepared checkpoint needs its Gateway connection. Rebuild the cloud device.",
+            );
+          }
+          const control = (operation: NodeWorkerWorkspaceQuiescenceInput) =>
+            runWorkspaceCommand({
+              workspaceDir: input.workspaceDir,
+              homeDir: input.homeDir,
+              isolation: this.isolation,
+              signal: operation.action === "release" ? undefined : signal,
+              argv: workspaceQuiescenceArgv(input.workspaceDir, operation, "shared-host"),
+            });
+          const verifyHead = async () => {
+            const head = await runWorkspaceCommand({
+              workspaceDir: input.workspaceDir,
+              homeDir: input.homeDir,
+              isolation: this.isolation,
+              signal,
+              argv: ["git", "rev-parse", "--verify", "HEAD^{commit}"],
+            });
+            if (head.trim() !== baseCommit) {
+              throw new Error("Prepared repository HEAD changed. Rebuild the cloud device.");
+            }
+          };
+          const acquired = await control({
+            action: "acquire",
+            nonce: randomBytes(16).toString("hex"),
+            timeoutMs: 12 * 60_000,
+          });
+          const nonce = /^quiesced ([a-f0-9]{32})$/u.exec(acquired.trim())?.[1];
+          if (!nonce) {
+            throw new Error("Prepared checkpoint could not quiesce. Rebuild the cloud device.");
+          }
+          try {
+            await verifyHead();
+            for (const publication of [false, true]) {
+              const manifestRef = publication
+                ? NODE_WORKSPACE_EMPTY_MANIFEST_REF
+                : input.sourceManifestRef;
+              const captured = await runNodeWorkerWorkspaceTransfer({
+                gatewayUrl: gateway.url,
+                gatewayTlsFingerprint: gateway.tlsFingerprint,
+                gatewayCloudflareAccess: gateway.cloudflareAccess,
+                environmentId: input.environmentId,
+                workspaceDir: input.workspaceDir,
+                manifestHome: input.homeDir,
+                hashMemo,
+                signal,
+                isolation: this.isolation,
+                prepared: { row, store },
+                transfer: {
+                  direction: "upload",
+                  token: publication
+                    ? input.initialCheckpointCapture.publicationToken
+                    : input.initialCheckpointCapture.checkpointToken,
+                  baseManifestRef: manifestRef,
+                  referenceManifestRef: publication ? manifestRef : input.preparedManifestRef,
+                  ...(publication
+                    ? { publicationBaseCommit: baseCommit }
+                    : { resultVersion: 2 as const }),
+                },
+              });
+              if (!publication && captured !== input.preparedManifestRef) {
+                throw new Error(
+                  "Prepared checkpoint changed during capture. Rebuild the cloud device.",
+                );
+              }
+            }
+            await control({
+              action: "renew",
+              nonce,
+              timeoutMs: 12 * 60_000,
+              validationMode: "final",
+            });
+            await verifyPrepared(input, hashMemo);
+            await verifyHead();
+          } finally {
+            await control({ action: "release", nonce });
+          }
+        }
         // Only successful registration publishes hashes; failed verification keeps
         // its candidate memo private and cannot replace an accepted registration.
         hashMemos.set(ownerRoot, hashMemo);
@@ -164,6 +263,7 @@ export class NodeWorkerPreparedWorkspaceRuntime {
           // Exact bind replay belongs to the session and must preserve its later edits.
           const hashMemo = hashMemos.get(ownerRoot) ?? new Map();
           await verifyPrepared(registeredWorkspace, hashMemo);
+          verifiedInitialState = true;
           signal?.throwIfAborted();
           hashMemos.set(ownerRoot, hashMemo);
         }
@@ -181,7 +281,10 @@ export class NodeWorkerPreparedWorkspaceRuntime {
           hashMemos.delete(ownerRoot);
         }
       }
-      return projectPreparedWorkspace(row);
+      return {
+        ...projectPreparedWorkspace(row),
+        ...(verifiedInitialState ? { verifiedInitialState: true as const } : {}),
+      };
     });
   }
 

@@ -13,6 +13,21 @@ import type { ChatCommentAction } from "./chat-comment-action.ts";
 import { createChatSelectionAttachment } from "./chat-selection-attachment.ts";
 import { showChatAnnotationEditor } from "./chat-selection-popup.tsx";
 
+export function dispatchChatCommentAction(
+  event: Event,
+  id: string | undefined,
+  action: ChatCommentAction["action"],
+  context?: Pick<ChatCommentAction, "anchor" | "focusDelete">,
+) {
+  event.currentTarget?.dispatchEvent(
+    new CustomEvent("openclaw-comment-action", {
+      bubbles: true,
+      composed: true,
+      detail: { id, action, ...context },
+    }),
+  );
+}
+
 type CommentAttachment = ChatAttachment & { selectionAnnotation: ChatSelectionAnnotation };
 
 export function currentChatComments(attachments: readonly ChatAttachment[], sessionKey: string) {
