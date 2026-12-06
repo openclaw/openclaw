@@ -101,6 +101,15 @@ export type RealtimeVoiceResponseError = {
   type?: string;
 };
 
+/**
+ * An error a bridge reports through `onError`. `providerFailure` carries the provider's own
+ * identifiers for a session-level failure, so the host can record why the session failed.
+ * Identifiers only, never message text: hosts copy them into operational logs.
+ */
+export type RealtimeVoiceBridgeError = Error & {
+  providerFailure?: Pick<RealtimeVoiceResponseError, "code" | "type">;
+};
+
 type RealtimeVoiceResponseOutcomeBase = {
   responseId?: string;
 };
@@ -207,7 +216,7 @@ export type RealtimeVoiceBridgeCallbacks = {
   onResponseDone?: (outcome: RealtimeVoiceResponseOutcome) => void;
   onToolCall?: (event: RealtimeVoiceToolCallEvent) => void;
   onReady?: () => void;
-  onError?: (error: Error) => void;
+  onError?: (error: RealtimeVoiceBridgeError) => void;
   onClose?: (reason: RealtimeVoiceCloseReason) => void;
 };
 

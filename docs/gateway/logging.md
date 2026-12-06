@@ -106,6 +106,8 @@ supplied by callers are unchanged.
 
 Talk, realtime voice, and managed-room code paths use the shared file logger for bounded lifecycle records intended for operational debugging and OTLP log export. Transcript text, audio payloads, turn ids, call ids, and provider item ids are never copied into the log record.
 
+When a realtime provider fails a Gateway relay Talk session, the Gateway records one warning with the provider id, the phase (`connect` or `stream`), the failure category, and the provider's own error `type` and `code` when it supplies them. The provider's message text is not copied; the client still receives the bounded `realtime_unavailable` error.
+
 Discord realtime voice keeps session lifecycle transitions at `info`; audio chunks
 and transcript deltas use `debug`. Model-fetch starts and successful responses
 also use `debug`, regardless of duration. Non-2xx responses remain at `info`;
