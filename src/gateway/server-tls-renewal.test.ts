@@ -72,6 +72,7 @@ beforeEach(async () => {
 it.each([
   { reason: "expired", validTo: new Date(300) },
   { reason: "client-only", extendedKeyUsage: ["1.3.6.1.5.5.7.3.2"] },
+  { reason: "incompatible-intermediate-eku", extendedKeyUsage: [] },
 ])(
   "keeps the accepted certificate and fingerprint for a $reason renewal",
   async ({ reason, ...usage }) => {

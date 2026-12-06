@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { X509Certificate } from "node:crypto";
 import { constants } from "node:fs";
 import fs from "node:fs/promises";
@@ -172,6 +173,146 @@ it("limits renewal to the issuer's validity window when it is shorter than the l
     enabled: true,
     validFrom: validFromDate,
     validTo: validToDate,
+  });
+});
+
+it("intersects extended key usage across the server leaf and issuing intermediate CA", async () => {
+  const dir = await createTempDir();
+  const runOpenssl = (args: string[]) => execFileSync("openssl", args, { cwd: dir, stdio: "pipe" });
+
+  // Generate a self-signed root CA
+  runOpenssl([
+    "req",
+    "-x509",
+    "-newkey",
+    "ec",
+    "-pkeyopt",
+    "ec_paramgen_curve:prime256v1",
+    "-nodes",
+    "-keyout",
+    "root.key",
+    "-out",
+    "root.crt",
+    "-days",
+    "30",
+    "-subj",
+    "/CN=Test Root CA",
+    "-addext",
+    "basicConstraints=critical,CA:TRUE",
+  ]);
+
+  // Generate an intermediate CSR once; sign it with two different EKU profiles
+  runOpenssl([
+    "req",
+    "-newkey",
+    "ec",
+    "-pkeyopt",
+    "ec_paramgen_curve:prime256v1",
+    "-nodes",
+    "-keyout",
+    "inter.key",
+    "-out",
+    "inter.csr",
+    "-subj",
+    "/CN=Test Intermediate CA",
+  ]);
+  await fs.writeFile(
+    path.join(dir, "inter-client.ext"),
+    "basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\nextendedKeyUsage=clientAuth\n",
+  );
+  await fs.writeFile(
+    path.join(dir, "inter-server.ext"),
+    "basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\nextendedKeyUsage=serverAuth\n",
+  );
+  runOpenssl([
+    "x509",
+    "-req",
+    "-in",
+    "inter.csr",
+    "-CA",
+    "root.crt",
+    "-CAkey",
+    "root.key",
+    "-CAcreateserial",
+    "-out",
+    "inter-client.crt",
+    "-days",
+    "30",
+    "-extfile",
+    "inter-client.ext",
+  ]);
+  runOpenssl([
+    "x509",
+    "-req",
+    "-in",
+    "inter.csr",
+    "-CA",
+    "root.crt",
+    "-CAkey",
+    "root.key",
+    "-CAcreateserial",
+    "-out",
+    "inter-server.crt",
+    "-days",
+    "30",
+    "-extfile",
+    "inter-server.ext",
+  ]);
+
+  // Sign a serverAuth leaf with the intermediate key
+  runOpenssl([
+    "req",
+    "-newkey",
+    "ec",
+    "-pkeyopt",
+    "ec_paramgen_curve:prime256v1",
+    "-nodes",
+    "-keyout",
+    "leaf.key",
+    "-out",
+    "leaf.csr",
+    "-subj",
+    "/CN=localhost",
+  ]);
+  await fs.writeFile(
+    path.join(dir, "leaf.ext"),
+    "basicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n",
+  );
+  runOpenssl([
+    "x509",
+    "-req",
+    "-in",
+    "leaf.csr",
+    "-CA",
+    "inter-server.crt",
+    "-CAkey",
+    "inter.key",
+    "-CAcreateserial",
+    "-out",
+    "leaf.crt",
+    "-days",
+    "30",
+    "-extfile",
+    "leaf.ext",
+  ]);
+
+  const [leafPem, leafKey, clientInterPem, serverInterPem] = await Promise.all([
+    fs.readFile(path.join(dir, "leaf.crt"), "utf8"),
+    fs.readFile(path.join(dir, "leaf.key"), "utf8"),
+    fs.readFile(path.join(dir, "inter-client.crt"), "utf8"),
+    fs.readFile(path.join(dir, "inter-server.crt"), "utf8"),
+  ]);
+
+  const clientOnlyChain = await createConfig(`${leafPem}\n${clientInterPem}`, leafKey);
+  await expect(loadTls({ ...clientOnlyChain, autoGenerate: false })).resolves.toMatchObject({
+    enabled: true,
+    extendedKeyUsage: [],
+  });
+
+  const serverAuthChain = await createConfig(`${leafPem}\n${serverInterPem}`, leafKey);
+  await expect(loadTls({ ...serverAuthChain, autoGenerate: false })).resolves.toMatchObject({
+    enabled: true,
+    extendedKeyUsage: ["1.3.6.1.5.5.7.3.1"],
   });
 });
 

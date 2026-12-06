@@ -17,6 +17,21 @@ import { resolveSystemBin } from "../resolve-system-bin.js";
 const GATEWAY_TLS_CERT_GENERATION_TIMEOUT_MS = 30_000;
 // Leaf material may include a certificate chain; CA bundles retain their separate contract.
 const MAX_TLS_LEAF_FILE_BYTES = 64 * 1024;
+const ANY_EXTENDED_KEY_USAGE_OID = "2.5.29.37.0";
+
+function intersectExtendedKeyUsage(
+  current: string[] | undefined,
+  next: string[] | undefined,
+): string[] | undefined {
+  if (!next || next.includes(ANY_EXTENDED_KEY_USAGE_OID)) {
+    return current;
+  }
+  if (!current || current.includes(ANY_EXTENDED_KEY_USAGE_OID)) {
+    return [...next];
+  }
+  const allowed = new Set(next);
+  return current.filter((oid) => allowed.has(oid));
+}
 
 function splitCertificateBundle(bundle: string): string[] {
   const [, ...blocks] = bundle
@@ -280,6 +295,7 @@ export async function loadGatewayTlsServerRuntime(
     const x509 = new X509Certificate(leaf);
     let validFromMs = x509.validFromDate.getTime();
     let validToMs = x509.validToDate.getTime();
+    let extendedKeyUsage = x509.keyUsage;
     let child = x509;
     for (const pem of issuers) {
       const issuer = new X509Certificate(pem);
@@ -288,6 +304,7 @@ export async function loadGatewayTlsServerRuntime(
       }
       validFromMs = Math.max(validFromMs, issuer.validFromDate.getTime());
       validToMs = Math.min(validToMs, issuer.validToDate.getTime());
+      extendedKeyUsage = intersectExtendedKeyUsage(extendedKeyUsage, issuer.keyUsage);
       child = issuer;
     }
     const fingerprintSha256 = normalizeTlsFingerprint(x509.fingerprint256 ?? "");
@@ -308,7 +325,7 @@ export async function loadGatewayTlsServerRuntime(
       enabled: true,
       caPath,
       fingerprintSha256,
-      extendedKeyUsage: x509.keyUsage,
+      extendedKeyUsage,
       validFrom: new Date(validFromMs),
       validTo: new Date(validToMs),
       tlsOptions,
