@@ -144,13 +144,14 @@ const DUPLICATE_SEARCH_LIMIT = 5;
 
 const MEMORY_TRIGGERS = [
   /zapamatuj si|pamatuj|remember/i,
-  /preferuji|radši|nechci|prefer/i,
+  /preferuji|radši|nechci|\bprefer(?:s|red|ring)?\b/i,
   /rozhodli jsme|budeme používat/i,
   /\+\d{10,}/,
   /[\w.-]+@[\w.-]+\.\w+/,
   /můj\s+\w+\s+je|je\s+můj/i,
   /my\s+\w+\s+is|is\s+my/i,
-  /i (like|prefer|hate|love|want|need)/i,
+  /\bmy\s+(?:[\w-]+\s+)*preferences?\s+(?:is|are|would be)\b/i,
+  /i (like|hate|love|want|need)/i,
   /always|never|important/i,
   /记住|記住|记下|記下|我(喜欢|喜歡|偏好|讨厌|討厭|爱|愛|想要|需要)|我的.*是|以后都用这个|以後都用這個|决定|決定|总是|總是|从不|永远|永遠|重要/i,
   /覚えて|記憶して|忘れないで|私は.*(好き|嫌い|必要|欲しい)|好み|いつも|絶対|重要/i,
@@ -272,6 +273,9 @@ export function shouldCapture(
     return false;
   }
   if (looksLikePromptInjection(text)) {
+    return false;
+  }
+  if (/[?？]$/.test(text) && detectCategory(text) === "preference") {
     return false;
   }
   const hasTrigger =

@@ -1,5 +1,14 @@
 import { expect, test } from "vitest";
-import { formatRecalledMemoryForModel } from "./memory-policy.js";
+import { formatRecalledMemoryForModel, shouldCapture } from "./memory-policy.js";
+
+test("auto-capture requires a preference statement rather than a question or a noun match", () => {
+  expect(shouldCapture("What's my rounding preference?")).toBe(false);
+  expect(shouldCapture("Do I prefer rounding half to even?")).toBe(false);
+  expect(shouldCapture("Rounding preference options.")).toBe(false);
+  expect(shouldCapture("I prefer rounding half to even.")).toBe(true);
+  expect(shouldCapture("My preference would be rounding half to even.")).toBe(true);
+  expect(shouldCapture("My rounding preference is half to even.")).toBe(true);
+});
 
 test("recall escapes markup while preserving whitespace and inert legacy media text", () => {
   expect(
