@@ -1,4 +1,131 @@
 {
   "schema": "openclaw.release-validation-waivers/v1",
-  "waivers": []
+  "waivers": [
+    {
+      "targetVersion": "2026.12.4",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-14 (bun)",
+      "aggregates": [],
+      "reason": "Operator-approved waiver: the same case passed in prior FRVs with no relevant code change, and no product regression is confirmed."
+    },
+    {
+      "targetVersion": "2026.12.4",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-27 (node)",
+      "aggregates": [],
+      "reason": "Operator-approved waiver: the same case passed in prior FRVs with no relevant code change, and no product regression is confirmed."
+    },
+    {
+      "targetVersion": "2026.12.4",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-45 (node)",
+      "aggregates": [],
+      "reason": "Operator-approved waiver: the test runner loaded a module after environment teardown, with no behavior assertion failing."
+    },
+    {
+      "targetVersion": "2026.12.4",
+      "childRole": "normalCi",
+      "jobName": "checks-ui-e2e (7/13)",
+      "aggregates": [],
+      "reason": "Control UI end-to-end step hit its 20-minute hosted timeout without a test verdict."
+    },
+    {
+      "targetVersion": "2026.12.4",
+      "childRole": "normalCi",
+      "jobName": "openclaw/ci-gate",
+      "aggregates": [],
+      "reason": "Aggregate gate for the individually waived jobs in this child role."
+    },
+    {
+      "targetVersion": "2026.12.4",
+      "childRole": "pluginPrereleaseIndependent",
+      "jobName": "checks-node-extensions-shard-6 (node)",
+      "aggregates": [],
+      "reason": "Operator-approved waiver: the same case passed in prior FRVs with no relevant code change, and no product regression is confirmed."
+    },
+    {
+      "targetVersion": "2026.12.4",
+      "childRole": "pluginPrereleaseIndependent",
+      "jobName": "plugin-prerelease-suite",
+      "aggregates": [],
+      "reason": "Aggregate gate for the individually waived jobs in this child role."
+    },
+    {
+      "targetVersion": "2026.12.4",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run QA Live Matrix catalog / Run Matrix live QA lane",
+      "aggregates": [],
+      "reason": "Operator-approved waiver: the same case passed in prior FRVs with no relevant code change, and no product regression is confirmed."
+    },
+    {
+      "targetVersion": "2026.12.4",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Docker live models (Google)",
+      "aggregates": [],
+      "reason": "Live-provider lane failed on provider auth or availability (Google 403) or model nondeterminism; no product regression found."
+    },
+    {
+      "targetVersion": "2026.12.4",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Docker live suites (Docker live ACP bind)",
+      "aggregates": [],
+      "reason": "Live-provider lane failed on provider auth or availability (Google 403) or model nondeterminism; no product regression found."
+    },
+    {
+      "targetVersion": "2026.12.4",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Docker live suites (Docker live gateway Google)",
+      "aggregates": [],
+      "reason": "Live-provider lane failed on provider auth or availability (Google 403) or model nondeterminism; no product regression found."
+    },
+    {
+      "targetVersion": "2026.12.4",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Gateway E2E / Repo E2E (Gateway 1/4)",
+      "aggregates": [],
+      "reason": "Operator-approved waiver: the same case passed in prior FRVs with no relevant code change, and no product regression is confirmed."
+    },
+    {
+      "targetVersion": "2026.12.4",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live agents)",
+      "aggregates": [],
+      "reason": "Live-provider lane failed on provider auth or availability (Google 403) or model nondeterminism; no product regression found."
+    },
+    {
+      "targetVersion": "2026.12.4",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live gateway profiles Google)",
+      "aggregates": [],
+      "reason": "Live-provider lane failed on provider auth or availability (Google 403) or model nondeterminism; no product regression found."
+    },
+    {
+      "targetVersion": "2026.12.4",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live test harnesses)",
+      "aggregates": [],
+      "reason": "Live-provider lane failed on provider auth or availability (Google 403) or model nondeterminism; no product regression found."
+    },
+    {
+      "targetVersion": "2026.12.4",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / UI and plugin E2E / Repo E2E (UI 2/4)",
+      "aggregates": [],
+      "reason": "Operator-approved waiver: the same case passed in prior FRVs with no relevant code change, and no product regression is confirmed."
+    },
+    {
+      "targetVersion": "2026.12.4",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Verify release checks",
+      "aggregates": [],
+      "reason": "Verifier failed only because its waived release-check leaves failed."
+    },
+    {
+      "targetVersion": "2026.12.4",
+      "childRole": "productPerformance",
+      "jobName": "Kova mock provider performance",
+      "aggregates": [],
+      "reason": "Operator-approved performance waiver: Kova thresholds failed on the hosted runner with complete evidence."
+    }
+  ]
 }
