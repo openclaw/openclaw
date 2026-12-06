@@ -22,6 +22,7 @@ import {
   relayCommandOutput,
 } from "./service-child-group-anchor-io.js";
 import {
+  describeLiveProcesses,
   describeReleasedProcesses,
   hasLiveOwnedProcessGroupMembers,
   killOwnedProcessGroupMembers,
@@ -87,10 +88,15 @@ export function runServiceChildGroupAnchor(): void {
 
   const finish = (code: number) => finishAnchorTransport(control, code);
   // A group signal misses descendants that left the group (setsid, GNU timeout).
-  // Signal them too while the tree still links them to the command; a double
-  // fork that reparented away is not found.
+  // Signal only those, while the tree still links them to the command; group
+  // members keep their single group signal. A double fork that reparented away
+  // is not found.
   const signalEscapedDescendants = (signal: "SIGTERM" | "SIGKILL") => {
-    for (const { pid } of describeReleasedProcesses(command?.pid) ?? []) {
+    const descendants = new Set(describeReleasedProcesses(command?.pid)?.map(({ pid }) => pid));
+    const escaped = describeLiveProcesses(
+      ({ pid, pgid }) => pgid !== process.pid && descendants.has(pid),
+    );
+    for (const { pid } of escaped ?? []) {
       try {
         process.kill(pid, signal);
       } catch {
