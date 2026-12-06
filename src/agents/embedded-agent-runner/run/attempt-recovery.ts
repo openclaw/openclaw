@@ -21,6 +21,10 @@ import { resolveRetryAfterMs } from "../../failover/retry-evidence.js";
 import type { FailoverReason } from "../../failover/signal.js";
 import { LiveSessionModelSwitchError } from "../../live-model-switch-error.js";
 import { shouldSwitchToLiveModel, clearLiveModelSwitchPending } from "../../live-model-switch.js";
+import {
+  isPreparedModelRuntimePublicationSupersededAssistantError,
+  isPreparedModelRuntimePublicationSupersededError,
+} from "../../prepared-model-runtime.errors.js";
 import { observeReplyDelivery } from "../../reply-completion.js";
 import type { normalizeUsage } from "../../usage.js";
 import { log } from "../logger.js";
@@ -58,6 +62,8 @@ type SessionPromptState = Awaited<ReturnType<typeof createEmbeddedRunSessionProm
 type FailoverRetryController = ReturnType<typeof createEmbeddedRunFailoverRetryController>;
 type CompactionRuntime = ReturnType<typeof createEmbeddedRunCompactionRuntime>;
 
+export const MAX_PREPARED_RUNTIME_SUPERSEDED_RETRIES = 2;
+
 export async function recoverEmbeddedRunAttempt(input: {
   runInput: PreparedEmbeddedRunInput;
   preparedRuntime: PreparedRuntime;
@@ -77,11 +83,13 @@ export async function recoverEmbeddedRunAttempt(input: {
   runtimeAuthRetry: boolean;
   codexAppServerRecoveryRetryAvailable: boolean;
   codexAppServerRecoveryRetries: number;
+  preparedRuntimeSupersededRetries?: number;
   lastRetryFailoverReason: FailoverReason | null;
   traceAttempts: TraceAttempt[];
   sessionAgentId: string;
 }): Promise<
   | { action: "complete"; result: EmbeddedAgentRunResult }
+  | { action: "refresh_runtime" }
   | {
       action: "retry";
       authRetryPending: boolean;
@@ -159,6 +167,7 @@ export async function recoverEmbeddedRunAttempt(input: {
       | "harness_retry_unavailable"
       | "prompt_failure"
       | "prompt_recovery"
+      | "prepared_runtime_refresh"
       | "boundary_maintenance"
       | "no_recovery",
   ) => {
@@ -606,6 +615,46 @@ export async function recoverEmbeddedRunAttempt(input: {
     return retry({
       lastRetryFailoverReason: outputLimitFailure ? input.lastRetryFailoverReason : failureReason,
     });
+  }
+  const supersededPreparedRuntime = promptError
+    ? isPreparedModelRuntimePublicationSupersededError(promptError)
+    : isPreparedModelRuntimePublicationSupersededAssistantError(attemptAssistant);
+  const preparedRuntimeSupersededRetries = input.preparedRuntimeSupersededRetries ?? 0;
+  // A concurrent plugin/runtime reload can supersede the run's prepared model runtime
+  // mid-turn. Release this generation and re-acquire the published one rather than
+  // aborting a settled turn as replay-unsafe.
+  if (
+    supersededPreparedRuntime &&
+    preparedRuntimeSupersededRetries < MAX_PREPARED_RUNTIME_SUPERSEDED_RETRIES &&
+    !boundaryMaintenance &&
+    !externalAbort &&
+    !terminalState.signalOwnedInterruption &&
+    !terminalInterrupted &&
+    !timedOutByRunBudget &&
+    !timedOutDuringCompaction &&
+    !timedOutDuringToolExecution &&
+    !runtime.pluginHarnessOwnsTransport &&
+    !attempt.yieldDetected &&
+    !attempt.clientToolCalls &&
+    !attempt.codexAppServerFailure &&
+    !findCliTerminalStopError(promptError) &&
+    (!promptError || promptErrorSource === "prompt" || promptErrorSource === "precheck") &&
+    !isTerminalAssistantError(attemptAssistant) &&
+    attempt.itemLifecycle.activeCount === 0 &&
+    toolsAllowContinuation &&
+    (currentAttemptReplaySafe ||
+      (settledEvidence.allToolsProvenSettled &&
+        params.modelRun !== true &&
+        params.promptMode !== "none"))
+  ) {
+    runInput.laneController.throwIfAborted();
+    log.warn(
+      `prepared model runtime publication superseded during attempt; refreshing runtime generation ` +
+        `(${preparedRuntimeSupersededRetries + 1}/${MAX_PREPARED_RUNTIME_SUPERSEDED_RETRIES}) ` +
+        `runId=${params.runId} sessionId=${params.sessionId}`,
+    );
+    recordRecoveryDecision("accepted", "prepared_runtime_refresh");
+    return { action: "refresh_runtime" };
   }
   if (
     !boundaryMaintenance &&
