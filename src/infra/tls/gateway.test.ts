@@ -10,6 +10,10 @@ import {
   TEST_TLS_CERT_PEM as CERT_PEM,
   TEST_TLS_KEY_PEM as KEY_PEM,
 } from "../../../test/helpers/tls-fixture.js";
+import {
+  PROXY_FIXTURE_KEY,
+  PROXY_FIXTURE_SERVER_CERTIFICATE,
+} from "../../test-helpers/proxy-tls-fixture.js";
 import { createTrackedTempDirs } from "../../test-utils/tracked-temp-dirs.js";
 import { CONFIG_DIR } from "../../utils.js";
 
@@ -152,6 +156,32 @@ it("loads and inspects a chain with a large CA bundle and configured symlinks", 
   expect(handles.length).toBeGreaterThan(0);
   expect(handles.every((handle) => handle.fd === -1)).toBe(true);
   expect(exec).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["renewed-issuer", true],
+  ["client-only-issuer", false],
+] as const)("respects the dates and server purpose of %s", async (fixture, permitsServerAuth) => {
+  const issuer = await fs.readFile(new URL(`./fixtures/${fixture}.pem`, import.meta.url), "utf8");
+  const { validFromDate, validToDate } = new X509Certificate(issuer);
+  const config = await createConfig(
+    `${PROXY_FIXTURE_SERVER_CERTIFICATE}\n${issuer}`,
+    PROXY_FIXTURE_KEY,
+  );
+  await expect(loadTls(config)).resolves.toMatchObject({
+    enabled: true,
+    validFrom: validFromDate,
+    validTo: validToDate,
+    permitsServerAuth,
+  });
+});
+
+it("rejects a server chain whose issuer matches but whose signature does not", async () => {
+  const der = new X509Certificate(CERT_PEM).raw;
+  const last = der.length - 1;
+  der.writeUInt8(der.readUInt8(last) ^ 1, last);
+  const config = await createConfig(`${new X509Certificate(der).toString()}\n${CERT_PEM}`);
+  expect((await loadTls(config)).enabled).toBe(false);
 });
 
 it("preserves a valid CA certificate with a leading UTF-8 BOM", async () => {

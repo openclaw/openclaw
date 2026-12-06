@@ -70,6 +70,7 @@ export function createSqliteDatabaseDescriptorOwner(
     retainAcquisition?(completion: Promise<void>): void;
     create?: {
       authorize(canonicalPath: string): void | Promise<void>;
+      created?(identity: DatabasePathIdentity): void;
     };
   };
 
@@ -234,6 +235,7 @@ export function createSqliteDatabaseDescriptorOwner(
           seals.load(record, { seal, refusal, checkpointedSchemaVersion });
         } else {
           seals.markLoaded(record);
+          creator?.created?.(physical);
         }
         return physical;
       } catch (error) {

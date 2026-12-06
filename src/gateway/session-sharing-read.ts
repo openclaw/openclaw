@@ -188,6 +188,7 @@ export function prepareSessionSharing(
     accessForTarget,
     invitedAccessCeiling: policy?.sessions.maxInvitedAccess,
     invitedTools: resolveParticipationTools(policy?.sessions),
+    usesDefaultInvitedTools: policy?.sessions.invitedTools === undefined,
     invitedPermission: policy?.sessions.invitedPermission ?? "workspace",
     authorizeRun: (target: SessionSharingTarget, participation = false) =>
       authorizeSessionAgentRun(
@@ -528,7 +529,7 @@ export function prepareProjectedSessionSharing(params: {
   const rolesEnforced = isOperatorRoleEnforcedFor(cfg, subject) || subject.openclawIdMember;
   const policy =
     actor?.kind === "system"
-      ? undefined
+      ? client?.internal?.scheduledRequesterCeiling?.role
       : actor?.kind === "operator" && client?.internal?.operatorRunAuthority
         ? resolveOperatorRolePolicy(client, cfg)
         : openclawIdSubjectRolePolicy(principal, () =>

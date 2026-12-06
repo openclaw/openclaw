@@ -71,6 +71,8 @@ install/update/uninstall/enable/disable, and mutating `openclaw update` flows.
 Startup-derived defaults stay runtime-only. Change the config through your
 external deployment system, then let the Gateway reload it or restart the Gateway
 as needed. Runtime state still needs a writable `OPENCLAW_STATE_DIR`.
+If `config get` reports a valid but unset setting in this mode, it points you
+to the deployment source instead of suggesting a CLI write.
 
 Doctor's `--fix --non-interactive` pass, including the official Docker image's
 startup pass, still repairs writable SQLite, session, and plugin state in this
@@ -177,8 +179,9 @@ A schema-valid but unset authorable path explains that the runtime default appli
 `meta.migrations.skillWorkshopPlugin`, and `meta.migrations.skillLibraryToolSplit`, the message
 instead explains that OpenClaw manages the values on config writes. Reading their unset parent
 paths (`meta` or `meta.migrations`) gives the same explanation, not a refused set command.
-An unknown path suggests `openclaw config schema`. With `--json`, unset and unknown paths use
-the standard [CLI JSON failure envelope](/cli#json-failures) on stdout and exit with status 1.
+An unknown path suggests `openclaw config schema`. An out-of-range index in an existing array
+reports the valid index range or says the array is empty. With `--json`, these errors use the
+standard [CLI JSON failure envelope](/cli#json-failures) on stdout and exit with status 1.
 Without `--json`, diagnostics remain on stderr.
 
 Nested paths inside open-ended parameter bags, such as `agents.defaults.params.custom.nested`,
@@ -209,7 +212,7 @@ Prints the generated JSON schema for `openclaw.json` to stdout.
     - Nested object, wildcard (`*`), and array-item (`[]`) nodes inherit the same `title` / `description` metadata when matching field docs exist.
     - `anyOf` / `oneOf` / `allOf` branches inherit the same docs metadata too.
     - Best-effort live plugin + channel schema metadata when runtime manifests can be loaded.
-    - A clean fallback schema even when the current config is invalid.
+    - A clean fallback schema even when the current config is invalid. If the config cannot be parsed, the fallback uses the core schema and bundled channel metadata without reading installed plugin state.
 
   </Accordion>
   <Accordion title="Related runtime RPC">

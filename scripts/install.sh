@@ -1661,7 +1661,7 @@ resolve_node_package_engine() {
             USE_BETA=0
         fi
         if can_resolve_registry_package_version "$OPENCLAW_VERSION"; then
-            if ! engine="$(bounded_probe_output 'package Node requirement' npm view "openclaw@${OPENCLAW_VERSION}" engines.node --fetch-timeout=5000 --fetch-retries=0)"; then
+            if ! engine="$(bounded_probe_output 'package Node requirement' installer_npm_view "openclaw@${OPENCLAW_VERSION}" engines.node --fetch-timeout=5000 --fetch-retries=0)"; then
                 engine=""
             fi
         fi
@@ -1980,7 +1980,7 @@ print_active_node_paths() {
 
     if command -v npm &> /dev/null; then
         npm_path="$(command -v npm 2>/dev/null || true)"
-        npm_version="$(npm -v 2>/dev/null || true)"
+        npm_version="$(npm -v --global 2>/dev/null || true)"
         ui_info "Active npm: ${npm_version:-unknown} (${npm_path:-unknown})"
     fi
     return 0
@@ -2400,7 +2400,7 @@ fix_npm_permissions() {
     fi
 
     local npm_prefix
-    npm_prefix="$(npm config get prefix 2>/dev/null || true)"
+    npm_prefix="$(npm config get prefix --global 2>/dev/null || true)"
     if [[ -z "$npm_prefix" ]]; then
         return 0
     fi
@@ -2413,7 +2413,7 @@ fix_npm_permissions() {
         # npm's persistent prefix setting makes subsequent nvm use commands fail.
         ui_warn "npm global prefix is not writable: ${npm_prefix}; preserving nvm-compatible npm settings"
         use_supported_nvm_node || install_node_with_existing_nvm "the active npm prefix is not writable" || return 1
-        npm_prefix="$(npm config get prefix 2>/dev/null || true)"
+        npm_prefix="$(npm config get prefix --global 2>/dev/null || true)"
         if [[ -n "$npm_prefix" && ( -w "$npm_prefix" || -w "$npm_prefix/lib" ) ]]; then
             return 0
         fi
@@ -2425,7 +2425,7 @@ fix_npm_permissions() {
     ui_warn "The installer will switch npm's user prefix to ${HOME}/.npm-global; npm normally writes that setting to ~/.npmrc."
     ui_info "Configuring npm for user-local installs"
     mkdir -p "$HOME/.npm-global" || return 1
-    npm config set prefix "$HOME/.npm-global" < /dev/null || return 1
+    npm config set prefix "$HOME/.npm-global" --location=user --no-update-notifier < /dev/null || return 1
     ui_warn "Avoid sudo npm i -g for future OpenClaw updates; use npm i -g openclaw@latest so npm keeps using this user prefix instead of a different global prefix."
 
     persist_shell_path_prepend "$HOME/.npm-global/bin" "\$HOME/.npm-global/bin" || true
@@ -2531,7 +2531,7 @@ npm_global_bin_dir() {
         fi
     fi
 
-    prefix="$(bounded_probe_output "npm config get prefix" "$npm_cmd" config get prefix || true)"
+    prefix="$(bounded_probe_output "npm config get prefix" "$npm_cmd" config get prefix --global || true)"
     if [[ -n "$prefix" && "$prefix" != "undefined" && "$prefix" != "null" ]]; then
         if [[ "$prefix" == /* ]]; then
             echo "${prefix%/}/bin"
@@ -2992,16 +2992,12 @@ install_openclaw_from_git() {
 
     local git_ref
     git_ref="$(resolve_git_openclaw_ref)"
-    if [[ -z "$(git -C "$repo_dir" status --porcelain 2>/dev/null || true)" ]]; then
+    classify_git_install_checkout "$repo_dir" "$git_ref" || return 1
+    if [[ -z "$GIT_REF_KIND" ]]; then
         ui_info "Using git ref: ${git_ref}"
         checkout_git_openclaw_ref "$repo_dir" "$git_ref"
     else
         ui_info "Repo has local changes; skipping git checkout/update"
-        if git -C "$repo_dir" symbolic-ref --quiet HEAD >/dev/null; then
-            GIT_REF_KIND="moving"
-        else
-            GIT_REF_KIND="immutable"
-        fi
     fi
 
     ensure_node "$repo_dir" || return $?
@@ -3059,8 +3055,8 @@ EOF
 # Install OpenClaw
 resolve_beta_version() {
     local beta=""
-    beta="$(npm view openclaw dist-tags.beta 2>/dev/null || true)"
-    if [[ -z "$beta" || "$beta" == "undefined" || "$beta" == "null" ]]; then
+    beta="$(installer_npm_view openclaw dist-tags.beta 2>/dev/null || true)"
+    if ! is_published_npm_version "$beta"; then
         return 1
     fi
     echo "$beta"
@@ -3068,7 +3064,7 @@ resolve_beta_version() {
 
 is_explicit_package_install_spec() {
     local value="${1:-}"
-    [[ "$value" == *"://"* || "$value" == *"#"* || "$value" == /* || "$value" == ./* || "$value" == ../* || "$value" =~ \.(tgz|tar\.gz)$ || "$value" =~ ^(file|github|git\+ssh|git\+https|git\+http|git\+file|npm): ]]
+    [[ "$value" == *"://"* || "$value" == *"#"* || "$value" == /* || "$value" == ./* || "$value" == ../* || "$(to_lowercase_ascii "$value")" =~ \.(tgz|tar|tar\.gz)$ || "$value" =~ ^(file|github|git\+ssh|git\+https|git\+http|git\+file|npm): ]]
 }
 
 can_resolve_registry_package_version() {
@@ -3117,7 +3113,7 @@ install_openclaw() {
 
     local resolved_version=""
     if can_resolve_registry_package_version "${OPENCLAW_VERSION}"; then
-        resolved_version="$(npm view "${package_name}@${OPENCLAW_VERSION}" version 2>/dev/null || true)"
+        resolved_version="$(installer_npm_view "${package_name}@${OPENCLAW_VERSION}" version 2>/dev/null || true)"
     fi
     if [[ -n "$resolved_version" ]]; then
         ui_info "Installing OpenClaw v${resolved_version}"
@@ -3263,13 +3259,16 @@ gateway_service_refresh_plan() {
     if [[ "$INSTALL_RUNTIME" == "bun" ]]; then
         status_runtime="$BUN_PATH"
     fi
-    { bounded_probe_output "openclaw daemon status --json" "$claw" daemon status --json || true; } | "$status_runtime" -e '
+    { bounded_probe_output "openclaw daemon status --no-probe --json" "$claw" daemon status --no-probe --json || true; } | "$status_runtime" -e '
 try {
   const { service, gateway } = JSON.parse(require("fs").readFileSync(0, "utf8"));
   const port = gateway?.portSource === "service args" ? " " + gateway.port : "";
   const state = service?.runtime?.state;
-  if (service?.loaded !== true) console.log(service?.loaded === false ? "unloaded" : "unknown");
+  const autoRestarting = state === "activating" && service.runtime.subState === "auto-restart";
+  if (process.platform === "linux" && service?.loaded === false && (state === "active" || autoRestarting)) console.log("verify");
+  else if (service?.loaded !== true) console.log(service?.loaded === false ? "unloaded" : "unknown");
   else if (process.platform !== "linux" || state === "active" || state === "failed") console.log("restart" + port);
+  else if (autoRestarting) console.log("verify");
   else console.log(state === "inactive" ? "stage" + port : "unknown");
 } catch {
   console.log("unknown");
@@ -3295,7 +3294,10 @@ refresh_gateway_service_if_loaded() {
     local -a install_args=(gateway install --force)
     read -r mode port < <(gateway_service_refresh_plan "$claw") || mode=unknown
     case "$mode" in
-        stage) install_args+=(--stage-only) ;;
+        stage)
+            can_refresh_stopped_gateway "$claw" || return 0
+            install_args+=(--stage-only)
+            ;;
         restart) ;;
         unknown) ui_warn "Could not check whether the Gateway was running; leaving it unchanged"; return 0 ;;
         *) return 0 ;;
@@ -3332,7 +3334,7 @@ verify_installation() {
     if [[ "${VERIFY_INSTALL}" != "1" ]]; then
         return 0
     fi
-    local verify_gateway="${1:-true}"
+    local verify_gateway="${1:-true}" mode
 
     ui_stage "Verifying installation"
     local claw="${OPENCLAW_BIN:-}"
@@ -3349,12 +3351,12 @@ verify_installation() {
 
     if [[ "$verify_gateway" != "true" ]]; then
         ui_info "Setup not complete; skipping gateway service check"
-    elif gateway_service_should_restart "$claw"; then
-        run_quiet_step "Checking gateway service" "$claw" gateway status --deep || {
+    elif read -r mode _ < <(gateway_service_refresh_plan "$claw") && [[ "$mode" == restart || "$mode" == verify ]]; then
+        run_quiet_step "Checking gateway service" "$claw" gateway status --deep --require-rpc || {
             local user_claw
             user_claw="$(openclaw_command_for_user "$claw")"
             ui_error "Install verify failed: gateway service unhealthy"
-            ui_info "Run: ${user_claw} gateway status --deep"
+            ui_info "Run: ${user_claw} gateway status --deep --require-rpc"
             return 1
         }
     else
@@ -3696,7 +3698,7 @@ install_with_bun() {
                 fi
             }
         fi
-        if [[ ! "$resolved" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?(\+[a-zA-Z0-9.-]+)?$ ]]; then
+        if ! is_published_npm_version "$resolved"; then
             ui_error "Registry did not return an exact published npm version."
             return 1
         fi
@@ -3805,13 +3807,17 @@ install_with_bun() {
     local -a pin_args=(gateway install --runtime bun --runtime-path "$BUN_PATH" --force)
     if [[ -n "$port" ]]; then pin_args+=(--port "$port"); fi
     if [[ "$mode" == stage ]]; then
-        run_quiet_step "Pinning stopped Gateway to Bun" "$OPENCLAW_BIN" "${pin_args[@]}" --stage-only || ui_warn "Could not refresh the stopped Gateway's service files. Check them with: $(openclaw_command_for_user "$OPENCLAW_BIN") gateway status --deep"
+        if can_refresh_stopped_gateway "$OPENCLAW_BIN"; then
+            run_quiet_step "Pinning stopped Gateway to Bun" "$OPENCLAW_BIN" "${pin_args[@]}" --stage-only || ui_warn "Could not refresh the stopped Gateway's service files. Check them with: $(openclaw_command_for_user "$OPENCLAW_BIN") gateway status --deep"
+        fi
     elif [[ "$mode" == restart ]]; then
         run_quiet_step "Pinning existing Gateway to Bun" "$OPENCLAW_BIN" "${pin_args[@]}"
     elif [[ "$mode" == unknown ]]; then
         ui_warn "Could not check whether the Gateway was running; leaving it unchanged"
-    elif [[ "$NO_ONBOARD" != 1 ]] && ! has_openclaw_config; then
-        if is_promptable; then
+    elif [[ "$NO_ONBOARD" != 1 && ( "$mode" == unloaded || "$mode" == verify ) ]] && ! has_openclaw_config; then
+        if [[ "$mode" == verify ]]; then
+            ui_info "Run: $(openclaw_command_for_user "$OPENCLAW_BIN") onboard --skip-daemon"
+        elif is_promptable; then
             "$OPENCLAW_BIN" onboard --install-daemon --daemon-runtime bun <"$(controlling_tty_path)"
             # Onboarding has no runtime-path option; record the exact fork now.
             "$OPENCLAW_BIN" gateway install --runtime bun --runtime-path "$BUN_PATH" --force
@@ -3821,7 +3827,7 @@ install_with_bun() {
         fi
     fi
     ui_success "OpenClaw installed with Bun: ${output}"
-    [[ "$VERIFY_INSTALL" != 1 ]] || verify_installation
+    [[ "$VERIFY_INSTALL" != 1 ]] || verify_installation "$(has_openclaw_config && echo true || echo false)"
 }
 
 # Main installation flow
@@ -3995,7 +4001,7 @@ main() {
             ui_info "Updating plugins"
             OPENCLAW_UPDATE_IN_PROGRESS=1 run_with_safe_stdin "$claw" plugins update --all || true
         else
-            run_doctor || return $?
+            OPENCLAW_UPDATE_IN_PROGRESS=1 run_doctor || return $?
             should_open_dashboard=true
             local user_claw
             user_claw="$(openclaw_command_for_user "${OPENCLAW_BIN:-}")"

@@ -600,7 +600,6 @@ export function createWorkerWorkspaceActions(
         }
         await assertWorkspaceMatchesManifest({
           root: stagingRoot,
-          manifest: current,
           entries: current.entries.filter((entry) => transferPathSet.has(entry.path)),
         });
       }

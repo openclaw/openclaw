@@ -79,7 +79,10 @@ vi.mock("../../config/sessions/transcript-write-context.js", () => ({
 vi.mock("../../config/sessions/session-cold-storage.js", () => ({
   restoreSessionColdTranscript: mocks.restore,
 }));
-vi.mock("../../config/state-dir.js", () => ({ resolveStateDir: () => "/synthetic/state" }));
+vi.mock(import("../../config/state-dir.js"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  resolveStateDir: () => "/synthetic/state",
+}));
 vi.mock("../../context-engine/host-compat.js", () => ({
   buildGenericCliContextEngineHostSupport: vi.fn(),
 }));

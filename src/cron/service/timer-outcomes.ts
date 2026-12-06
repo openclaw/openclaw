@@ -338,12 +338,11 @@ export function applyJobResult(
     if (
       result.status === "error" &&
       result.errorClassification?.kind === "permanent" &&
-      (isPluginCommandCronJob(job) || job.operatorSource) &&
-      // Missing account configuration does not revoke the job creator's authority.
-      result.failureNotificationDetail?.kind !== "inference-account-unrecorded"
+      (isPluginCommandCronJob(job) ||
+        (job.operatorSource &&
+          !(job.schedule.kind === "at" && result.errorClassification.retryOnEnable)))
     ) {
-      // A permanent error here means a retired plugin or a refused operator source:
-      // the job can never run again as written.
+      // Keep permanent failures such as source refusal or uncertain cleanup stopped.
       job.enabled = false;
       job.state.nextRunAtMs = undefined;
       job.state.startupCatchupAtMs = undefined;
@@ -420,6 +419,13 @@ export function applyJobResult(
             "cron: disabling one-shot job after error",
           );
         }
+      }
+      if (
+        (terminalOneShot && runFailed) ||
+        (result.status === "ok" && completionStatus === "failed")
+      ) {
+        // Only an explicit enable releases this fresh slot. Never reuse the failed receipt.
+        job.state.forcePreservedNextRunAtMs = Math.max(result.endedAt, result.startedAt + 1);
       }
     } else if (
       job.schedule.kind === "on-exit" &&
@@ -774,6 +780,10 @@ export function applyOutcomeToAuthoritativeJob(
     return false;
   }
 
+  const ownsOnceDisarm =
+    scheduleOwnership === "current" ||
+    (result.onceIntervalChangeId !== undefined &&
+      result.onceIntervalChangeId === job.state.runningScheduleChangeId);
   const shouldDelete = applyJobResult(state, job, result, {
     scheduleMode:
       opts.request?.preserveCadence && scheduleOwnership === "current" ? "preserve" : "advance",
@@ -782,7 +792,7 @@ export function applyOutcomeToAuthoritativeJob(
     onExitWatcherCompletion: opts.request?.onExitWatcherCompletion,
     deferredNotifications: opts.deferredNotifications,
   });
-  applyTriggerRunResult(job, result, { scheduleOwnership, triggerOwnership });
+  applyTriggerRunResult(job, result, { ownsOnceDisarm, triggerOwnership });
   applyScriptRunResult(job, result, { triggerOwnership });
   if (opts.request) {
     if (job.schedule.kind === "stream") {

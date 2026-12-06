@@ -163,12 +163,21 @@ cards are not added together to assume a model will fit. Existing Gemma 4 E4B
 configurations and cached custom models remain supported.
 
 The chat download also includes your configured local embedding model, or
-EmbeddingGemma by default (about 0.3 GB). Leave additional disk space for the
+EmbeddingGemma 2 by default (about 0.3 GB, text-only). Leave additional disk space for the
 runtime and download staging. Setup checks this before offering a recommended model.
 When the cache and runtime use independent volumes, setup checks each volume's
 free space separately. Shared storage pools and volumes whose independence cannot
 be established use a combined reserve.
 Custom embedding models may need more memory and disk space than these budgets.
+
+Before measuring free space, setup removes managed download and extraction
+leftovers that have not been modified for more than ten minutes. In the model cache,
+this preflight checks only partials for built-in chat, embedding, and media artifacts.
+A custom download checks partials for its own destination when it starts; a shared
+cache is not swept by a generic filename suffix. Recent files
+are left alone so another active download can continue. Interrupted downloads
+restart from the beginning; they are not resumed. Cleanup failures produce a
+warning without stopping setup.
 
 ### Execution backends
 
@@ -193,9 +202,7 @@ or when reusing a runtime. Setup remains cancellable during validation.
 
 The verified macOS builds require macOS 13.3 or later, and setup stops before
 downloading on older releases. To keep managed chat and local embeddings there,
-build `llama-server` on that Mac and set
-`models.providers.llama-cpp.localService.command` to its absolute path; see
-[Local model services](/gateway/local-model-services).
+[configure a compatible build](/plugins/llama-cpp#use-your-own-llama-server-build) instead.
 
 Managed Linux builds require glibc 2.34 or later on x64 and 2.38 or later on
 arm64. They also load OpenMP (`libgomp1` on Debian/Ubuntu) and OpenSSL 3
@@ -262,6 +269,59 @@ If the llama.cpp provider has any configured chat models, embedding-only setup
 leaves it unchanged. Move any chat routes to another provider and remove those
 model entries before retrying. An existing external llama.cpp server config
 must also be removed before OpenClaw can manage embeddings.
+
+### Use your own llama-server build
+
+Guided setup checks the verified installation, not the path in `localService.command`.
+To have OpenClaw start your own build on demand, configure the whole provider
+entry at once, not just the executable path.
+
+Use a build that supports router presets (`--models-preset`) and reloading them
+with `GET /models?reload=1`. Replace the paths with absolute paths on the Gateway
+host. Choose a free loopback port and a new, writable preset path. Set
+`contextTokens` to a context size your model and host can handle; OpenClaw uses
+it for both chat and the server preset.
+
+```json5
+{
+  models: {
+    providers: {
+      "llama-cpp": {
+        baseUrl: "http://127.0.0.1:19432/v1",
+        api: "openai-completions",
+        localService: {
+          command: "/path/to/llama-server",
+          args: [
+            "--host",
+            "127.0.0.1",
+            "--port",
+            "19432",
+            "--models-preset",
+            "/path/to/models.ini",
+          ],
+          healthUrl: "http://127.0.0.1:19432/health",
+        },
+        models: [
+          {
+            id: "my-model",
+            name: "My model",
+            contextTokens: 32768,
+            maxTokens: 1024,
+            params: { modelPath: "/path/to/chat.gguf" },
+          },
+        ],
+      },
+    },
+  },
+}
+```
+
+Save the example as a JSON5 file and apply it with `openclaw config patch --file <file>`.
+Test chat with `openclaw infer model run --model llama-cpp/my-model --prompt "Hello"`.
+For local memory embeddings, set `memory.search.provider` to `local` and
+`memory.search.local.modelPath` to your embedding GGUF's absolute path, then run
+`openclaw memory status --deep`. Neither route needs another managed setup run.
+If you start the server yourself instead, choose [Existing llama-server](/plugins/llama-cpp#existing-llama-server) for chat.
 
 ### Use another managed GGUF
 
@@ -611,7 +671,7 @@ To choose the embedding model explicitly:
     search: {
       provider: "local",
       local: {
-        modelPath: "hf:ggml-org/embeddinggemma-300m-qat-q8_0-GGUF/embeddinggemma-300m-qat-Q8_0.gguf",
+        modelPath: "hf:ggml-org/embeddinggemma-2-GGUF/embeddinggemma-2-Q8_0.gguf",
       },
     },
   },
@@ -621,20 +681,67 @@ To choose the embedding model explicitly:
 The default EmbeddingGemma model automatically receives different task prefixes
 for search queries and indexed documents. Existing indexes built without these
 prefixes rebuild once on the next search or sync, without `--force`. Cached raw
-embeddings are not reused, and keyword search remains available during recovery.
+embeddings are not reused. Keyword search remains available during this
+format-compatible recovery when the keyword index is usable; switching to a
+different embedding model instead pauses all memory search until rebuilding.
 Run `openclaw memory status --index` after intentionally changing the embedding
 model.
+
+### Upgrading local embeddings
+
+Fresh managed setup selects EmbeddingGemma 2 Q8_0 and saves the selected model
+explicitly. It produces 768-dimensional text vectors.
+Its text-only download does not include a multimodal projector or enable image,
+audio, or video indexing. The operating context and physical batch remain 2,048
+tokens to preserve memory budgets and support explicitly configured older models.
+
+Normal OpenClaw updates run Doctor. For an existing managed router using
+`--models-preset`, Doctor makes an implicit legacy local-memory selection explicit
+as EmbeddingGemma 300M, preserving its embedding space and usable index without a
+rebuild. Explicit model selections and per-agent overrides remain authoritative.
+This preservation does not depend on the runtime executable path.
+For a newly hand-written router configuration, set the EmbeddingGemma 2 URI
+explicitly; an implicit selection is conservatively treated as an existing setup.
+
+Doctor keeps the configured executable. An existing 300M index can keep using
+its installed `b10809` runtime offline. Direct package/source upgrades should run
+`openclaw doctor --fix` before restarting to pin the existing model. Managed
+setup verifies a replacement runtime before saving its command.
+
+Services started with a direct `--model` argument instead of a managed
+`--models-preset` must set `memory.search.local.modelPath` to the model they
+actually load. Without that explicit selection, initialization stops before
+downloading or embedding rather than labeling existing vectors as the new default.
+To use the managed default, rerun llama.cpp setup; changing `modelPath` alone
+does not replace a model selected by custom service arguments.
+
+An explicit `memory.search.local.modelPath`, including the previous 300M model
+or its cache path, remains authoritative. To opt into the new model, select the
+URI above and update any affected per-agent overrides. For an OpenClaw-managed
+runtime, rerun managed setup. If you manage the executable yourself, install a
+compatible build at your configured path instead. In the existing preset, the historical
+`embeddinggemma-300m-qat-q8_0` section name is a stable router address, not the
+embedding index's model identity.
+
+The two models have different vector spaces even though both return 768 numbers.
+Old vectors are never relabeled or reused for the new model. After switching,
+rebuild each affected agent with `openclaw memory index --force --agent <id>`,
+following the [memory CLI's offline maintenance procedure](/cli/memory), then
+verify with `openclaw memory status --deep --agent <id>`. A model mismatch pauses
+all memory search, including keyword results, until rebuilding finishes. To undo
+a switch before rebuilding, restore the previous model. After rebuilding,
+restore the previous model and rebuild again. Source notes remain intact.
 
 ## Download access and offline hosts
 
 Local inference does not mean setup is offline. Managed setup downloads separate
 artifacts on the **Gateway host**:
 
-| Stage                                                                          | Source                                                                  | Existing offline alternative                                                                               |
-| ------------------------------------------------------------------------------ | ----------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| Chat, embeddings, OCR models, and vision projectors                            | Hugging Face model repositories and their download redirects            | Provide local GGUF paths; image models also need their matching local projector                            |
-| Pinned `llama-server` and CUDA libraries                                       | `ggml-org/llama.cpp` GitHub release assets and their download redirects | Install a compatible server and set `models.providers.llama-cpp.localService.command` to its absolute path |
-| Windows Visual C++ runtime, when the installed runtime cannot start the server | Microsoft download service                                              | Install the required runtime on the host or provide a working custom server                                |
+| Stage                                                                          | Source                                                                  | Existing offline alternative                                                       |
+| ------------------------------------------------------------------------------ | ----------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| Chat, embeddings, OCR models, and vision projectors                            | Hugging Face model repositories and their download redirects            | Provide local GGUF paths; image models also need their matching local projector    |
+| Pinned `llama-server` and CUDA libraries                                       | `ggml-org/llama.cpp` GitHub release assets and their download redirects | [Configure a compatible build](/plugins/llama-cpp#use-your-own-llama-server-build) |
+| Windows Visual C++ runtime, when the installed runtime cannot start the server | Microsoft download service                                              | Install the required runtime on the host or provide a working custom server        |
 
 Access to a repository page alone does not prove access to its redirected model
 or release download. Check each failing stage from the Gateway host, including
@@ -669,8 +776,8 @@ an ONNX model download.
   when a custom server omits `--metrics`; this does not make the runtime failed.
 - Existing server: inspect `/health`, `/models`, and `/props`. HTTP 503 means
   the model is still loading.
-- Missing tools: verify both tool capability flags in `/props` and use a
-  tool-capable Jinja chat template.
+- No tools: use a tool-capable Jinja template (`/props`:
+  `chat_template_caps.supports_tool_calls: true`).
 - Managed Linux builds require glibc 2.34 on x64 or 2.38 on arm64. Windows
   builds require the Microsoft Visual C++ 2015-2022 Redistributable.
 - If a Linux upgrade removes a shared library, setup and embedding diagnostics

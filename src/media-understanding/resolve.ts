@@ -9,10 +9,14 @@ import {
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 import { normalizeMediaExecutionProviderId } from "../../packages/media-understanding-common/src/provider-id.js";
-import { normalizeBaseUrl } from "../agents/provider-request-config.js";
+import {
+  mergeProviderRequestHeaders,
+  normalizeBaseUrl,
+} from "../agents/provider-request-config.js";
 import type { MsgContext } from "../auto-reply/templating.js";
 import { normalizeChatType } from "../channels/chat-type.js";
 import type { OpenClawConfig } from "../config/types.js";
+import { assertSecretInputResolved } from "../config/types.secrets.js";
 import type {
   MediaUnderstandingConfig,
   MediaUnderstandingModelConfig,
@@ -95,19 +99,36 @@ type MediaEntryRunParams = {
   config?: MediaUnderstandingConfig;
 };
 
-export function resolveImageRequestEndpoint(
+export type ResolveImageModelHeaders = (
+  entry: MediaUnderstandingModelConfig,
+) => Promise<NonNullable<MediaUnderstandingModelConfig["request"]>["headers"]>;
+
+export async function resolveImageRequestEndpoint(
   config: MediaUnderstandingConfig | undefined,
   entry: MediaUnderstandingModelConfig | undefined,
+  resolveModelHeaders?: ResolveImageModelHeaders,
 ) {
   const imageBaseUrl = normalizeBaseUrl(config?.baseUrl);
   const baseUrl = normalizeBaseUrl(entry?.baseUrl, imageBaseUrl);
   if (!baseUrl) {
     return undefined;
   }
-  return {
-    baseUrl,
-    headers: { ...(baseUrl === imageBaseUrl ? config?.headers : undefined), ...entry?.headers },
-  };
+  const image = baseUrl === imageBaseUrl ? config : undefined;
+  const selected = mergeProviderRequestHeaders(
+    image?.headers,
+    image?.request?.headers,
+    entry?.headers,
+    entry && resolveModelHeaders ? await resolveModelHeaders(entry) : entry?.request?.headers,
+  );
+  const headers: Record<string, string> = {};
+  for (const [name, value] of Object.entries(selected ?? {})) {
+    if (typeof value === "string") {
+      headers[name] = value;
+    } else {
+      assertSecretInputResolved({ value, path: `request.headers.${name}` });
+    }
+  }
+  return { baseUrl, headers };
 }
 
 function resolveMaxChars(params: MediaEntryRunParams): number | undefined {
@@ -213,6 +234,7 @@ export function resolveModelEntries(params: {
   config?: MediaUnderstandingConfig;
   providerRegistry: Map<string, { capabilities?: MediaUnderstandingCapability[] }>;
   modelOverride?: ProviderModelRef;
+  defaultAudioModel?: string;
 }): ResolvedMediaModelEntry[] {
   const { cfg, capability, config } = params;
   const sharedModels = cfg.tools?.media?.models ?? [];
@@ -247,13 +269,22 @@ export function resolveModelEntries(params: {
     // configured descriptor (credential owner, transport) only for the same provider/model.
     const provider = normalizeMediaExecutionProviderId(params.modelOverride.provider);
     const model = params.modelOverride.model.trim();
-    const exact = entries.find(
+    const candidates = entries.filter(
       ({ entry }) =>
         (entry.type ?? (entry.command ? "cli" : "provider")) === "provider" &&
-        normalizeMediaExecutionProviderId(entry.provider ?? "") === provider &&
-        entry.model?.trim() === model,
+        normalizeMediaExecutionProviderId(entry.provider ?? "") === provider,
     );
-    return [exact ?? { entry: { provider, model } }];
+    const exact = candidates.find(({ entry }) => entry.model?.trim() === model);
+    if (exact) {
+      return [exact];
+    }
+    if (capability === "audio" && params.defaultAudioModel === model) {
+      const implicit = candidates.find(({ entry }) => !entry.model?.trim());
+      if (implicit) {
+        return [{ ...implicit, entry: { ...implicit.entry, model } }];
+      }
+    }
+    return [{ entry: { provider, model } }];
   }
   return entries;
 }

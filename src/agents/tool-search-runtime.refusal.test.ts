@@ -7,7 +7,7 @@ import {
   resetCodeModeTestState,
 } from "./code-mode.test-support.js";
 import { defineToolOutputSchema } from "./schema/tool-output-schema.js";
-import { getToolContractFailureCode } from "./tool-contract-error.js";
+import { getToolContractFailure } from "./tool-contract-error.js";
 import { readToolEffectReceipt, withToolEffectBoundary } from "./tool-effect-receipt.js";
 import { isToolResultError } from "./tool-result-error.js";
 import { ToolSearchRuntime } from "./tool-search-runtime.js";
@@ -137,7 +137,7 @@ it.each([false, true])("respects outer effects (started=%s)", async (started) =>
   };
   const result = runtimeFor(target).callValue("records", { operation: "list" });
   if (started) {
-    expect(getToolContractFailureCode(await result.catch((error: unknown) => error))).toBe(
+    expect(getToolContractFailure(await result.catch((error: unknown) => error))?.code).toBe(
       "output_contract",
     );
   } else {
@@ -160,7 +160,7 @@ it.each(["gated", "blocked", "copied-refusal"] as const)(
     const failure = await runtime
       .callValue("records", { operation: "list" })
       .catch((error: unknown) => error);
-    expect(getToolContractFailureCode(failure)).toBe("output_contract");
+    expect(getToolContractFailure(failure)?.code).toBe("output_contract");
     expect(f.source.execute).toHaveBeenCalledOnce();
   },
 );

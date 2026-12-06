@@ -6,6 +6,7 @@ import {
   subagentRuns,
 } from "../agents/subagents/registry/subagent-registry-memory.js";
 import { mutateSubagentRuns } from "../agents/subagents/registry/subagent-registry-persistence.js";
+import { hasRequesterWakeForRun } from "../agents/subagents/registry/subagent-registry-read.js";
 import { resumeSubagentRun } from "../agents/subagents/registry/subagent-registry.js";
 import type { SubagentRunRecord } from "../agents/subagents/registry/subagent-registry.types.js";
 import {
@@ -109,7 +110,7 @@ export async function prepareRestartCompletionCustody(
   { target, entries }: Pick<PreparedRestartStore, "target" | "entries">,
 ): Promise<{
   assertCurrent: () => void;
-  ownsInput: (row: SessionPendingInputRow, agentId: string) => boolean;
+  ownsInput: (row: SessionPendingInputRow, agentId: string, yieldedRunId?: string) => boolean;
   resume: () => void;
 }> {
   const assertCurrent = () => {
@@ -150,7 +151,7 @@ export async function prepareRestartCompletionCustody(
   }
   return {
     assertCurrent,
-    ownsInput: (row, agentId) => {
+    ownsInput: (row, agentId, yieldedRunId) => {
       assertCurrent();
       const message = parseSessionPendingInputMessage(row.message_json);
       if (
@@ -166,6 +167,9 @@ export async function prepareRestartCompletionCustody(
       // recovered cohort retains its input; orphaned or refused sources still fail.
       return runs.some(
         (entry) =>
+          (yieldedRunId === undefined ||
+            (entry.requesterSettleWake?.requesterYieldBatch === true &&
+              hasRequesterWakeForRun(entry, yieldedRunId))) &&
           recovered.some((owner) => isSameSubagentRunOwner(entry, owner)) &&
           !subagentRuns.isCompletionAuthorityRetired(entry) &&
           entry.requesterSettleWake?.batchRunIds?.some(
