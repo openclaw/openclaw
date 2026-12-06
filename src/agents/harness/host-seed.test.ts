@@ -458,6 +458,7 @@ it.each([1, 2])("bounds restored images and reuses their prepared snapshot (%s)"
         ...request,
         workspaceDir: state.workspaceDir,
         modelInput: ["text", "image"],
+        workspaceOnly: false,
         assertCurrent: () => {},
       }),
     );

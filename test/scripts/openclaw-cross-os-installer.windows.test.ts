@@ -79,7 +79,12 @@ it("buffers installers before execution and cleans up timed-out downloads", asyn
     const env = {
       ...process.env,
       ...(windows
-        ? { TEMP: dir, TMP: dir }
+        ? {
+            TEMP: dir,
+            TMP: dir,
+            // Use a fresh cache so previous PowerShell processes cannot mask slow command discovery.
+            PSModuleAnalysisCachePath: join(dir, "ModuleAnalysisCache"),
+          }
         : {
             TMPDIR: dir,
             OPENCLAW_PROOF_HEALTHY_MARKER: healthyMarker,

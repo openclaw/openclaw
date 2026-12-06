@@ -301,8 +301,13 @@ async function ask(client: GatewayClient, sessionKey: string, message: string) {
   return done.terminalReply?.text ?? "";
 }
 
-function signInLink(reply: string): string {
-  const link = /(http:\/\/127\.0\.0\.1:\d+\/authorize\?[^\s"\\]+)/u.exec(reply)?.[1];
+/** The reply text never carries the link; the person gets it from the transcript's Sign in card. */
+async function signInLink(client: GatewayClient, sessionKey: string, reply: string) {
+  expect(reply).not.toMatch(/\/authorize\?/u);
+  const history = await client.request<{ messages: unknown[] }>("chat.history", { sessionKey });
+  const link = JSON.stringify(history.messages)
+    .match(/http:\/\/127\.0\.0\.1:\d+\/authorize\?[^\s"\\]+/gu)
+    ?.at(-1);
   expect(link, reply).toBeDefined();
   return link!;
 }
@@ -389,10 +394,15 @@ async function startProof() {
   return { accounts, model, tempHome, workspaceDir, shared };
 }
 
-it.each(["backend", "browser"] as const)(
-  "signs each verified person in separately through %s chat",
+it.each([
+  ["private", "backend"],
+  ["private", "browser"],
+  ["shared", "backend"],
+  ["shared", "browser"],
+] as const)(
+  "uses each verified person's account in %s %s chat",
   { timeout: 120_000 },
-  async (surface) => {
+  async (scenario, surface) => {
     const { accounts, model, tempHome, workspaceDir, shared } = await startProof();
     let phase = "starting Gateway";
     onTestFailed(() => {
@@ -426,7 +436,7 @@ it.each(["backend", "browser"] as const)(
           definitions: {
             member: {
               agents: "*",
-              sessions: { others: "none" },
+              sessions: { others: scenario === "shared" ? "write" : "none" },
               scopes: ["operator.read", "operator.write"],
             },
             watcher: {
@@ -504,9 +514,42 @@ it.each(["backend", "browser"] as const)(
     const aliceSession = await session(alice);
     const bobSession = await session(bob);
 
+    if (scenario === "shared") {
+      phase = "calling personal accounts across chats";
+      const question = "Which account am I using?";
+      for (const [client, key, account] of [
+        [alice, aliceSession, "alice-account"],
+        [bob, bobSession, "bob-account"],
+      ] as const) {
+        const link = await signInLink(client, key, await ask(client, key, question));
+        await accounts.consent(link, account, gatewayOrigin);
+      }
+      const privateChat = await session(bob);
+      const sharedChat = await session(alice);
+      for (const [client, key, account] of [
+        [bob, privateChat, "bob-account"],
+        [alice, sharedChat, "alice-account"],
+        [bob, sharedChat, "bob-account"],
+        [bob, privateChat, "bob-account"],
+      ] as const) {
+        expect(await ask(client, key, question)).toContain(`signed in as ${account}`);
+      }
+      expect(accounts.toolCallAccounts).toEqual([
+        "bob-account",
+        "alice-account",
+        "bob-account",
+        "bob-account",
+      ]);
+      return;
+    }
+
     phase = "asking before sign-in";
-    const aliceLink = signInLink(await ask(alice, aliceSession, "Which account am I using?"));
-    signInLink(await ask(bob, bobSession, "Which account am I using?"));
+    const aliceLink = await signInLink(
+      alice,
+      aliceSession,
+      await ask(alice, aliceSession, "Which account am I using?"),
+    );
+    await signInLink(bob, bobSession, await ask(bob, bobSession, "Which account am I using?"));
 
     // Bob's sign-in started later; a shared requester would have replaced Alice's pending one.
     phase = "signing Alice in";
@@ -520,7 +563,11 @@ it.each(["backend", "browser"] as const)(
     expect(accounts.toolCallAccounts).toEqual(["alice-account"]);
 
     phase = "signing Bob in";
-    await accounts.consent(signInLink(bobRetry), "bob-account", gatewayOrigin);
+    await accounts.consent(
+      await signInLink(bob, bobSession, bobRetry),
+      "bob-account",
+      gatewayOrigin,
+    );
     expect(await ask(bob, bobSession, "Which account am I using?")).toContain(
       "signed in as bob-account",
     );

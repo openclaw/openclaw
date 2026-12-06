@@ -1,9 +1,4 @@
-import { SILENT_REPLY_TOKEN } from "../../../auto-reply/tokens.js";
-import { readScheduledToolTargets } from "../../../cron/execution-context-registry.js";
-import {
-  ConversationScribeWork,
-  isKnowledgeConversationScribe,
-} from "../../knowledge-conversation-scribe.js";
+import { ConversationScribeWork } from "../../knowledge-conversation-scribe.js";
 import { resolveReplyExpectation } from "../../reply-completion.js";
 import type { PrepareEmbeddedAttemptStreamInput } from "./attempt-stream-prepare.types.js";
 
@@ -11,6 +6,11 @@ type CompletionAction =
   | { failure: string }
   | { message: { customType: string; display: false; content: string } };
 
+/**
+ * Scribe's remainder check continues the same turn: its interim status is not an answer.
+ * An unfinished saved plan does not continue here; the run reports it and the reply owner
+ * queues the follow-up after the answer is delivered.
+ */
 export function prepareAttemptCompletionCheck(
   attempt: PrepareEmbeddedAttemptStreamInput["attempt"],
   canRevise: boolean,
@@ -26,13 +26,7 @@ export function prepareAttemptCompletionCheck(
     !state.conversationScribe &&
     attempt.sessionKey &&
     attempt.prompt?.includes("knowledge_plan_conversations") &&
-    isKnowledgeConversationScribe(
-      attempt.runId,
-      attempt.sessionKey,
-      attempt.jobId
-        ? readScheduledToolTargets(attempt.admittedRunContext)?.sessionReadAgentOnly === true
-        : false,
-    )
+    attempt.toolBindings?.knowledge_scribe === "conversations"
   ) {
     state.conversationScribe = ConversationScribeWork.fromPrompt(
       attempt.sessionKey,
@@ -41,41 +35,33 @@ export function prepareAttemptCompletionCheck(
     );
   }
   const scribe = state.conversationScribe;
-  const onAgentToolResult: typeof attempt.onAgentToolResult = scribe
-    ? (event) => {
-        scribe.observe(event.toolName, event.result, event.isError);
-        attempt.onAgentToolResult?.(event);
-      }
-    : attempt.onAgentToolResult;
+  if (!scribe) {
+    return undefined;
+  }
+  const onAgentToolResult: typeof attempt.onAgentToolResult = (event) => {
+    scribe.observe(event.toolName, event.result, event.isError);
+    attempt.onAgentToolResult?.(event);
+  };
 
   return {
-    deferTerminalDelivery: scribe !== undefined,
+    deferTerminalDelivery: true,
     onAgentToolResult,
     next(finalText: string): CompletionAction | undefined {
-      const finalStatus =
-        scribe && finalText.trim().split("\n").at(-1)?.replace(/[*`>]/g, "").trim();
-      const remaining =
-        scribe && !/^Scribe status:\s*(?:failed|needs[ -]attention)\b/i.test(finalStatus ?? "")
-          ? scribe.check()
-          : undefined;
-      if (remaining && scribe?.failure) {
-        return { failure: scribe.failure };
-      }
+      const finalStatus = finalText.trim().split("\n").at(-1)?.replace(/[*`>]/g, "").trim();
+      const remaining = /^Scribe status:\s*(?:failed|needs[ -]attention)\b/i.test(finalStatus ?? "")
+        ? undefined
+        : scribe.check();
       if (!remaining) {
-        if (state.checked || !state.unfinishedPlan) {
-          return undefined;
-        }
-        state.checked = true;
+        return undefined;
+      }
+      if (scribe.failure) {
+        return { failure: scribe.failure };
       }
       return {
         message: {
-          customType: remaining
-            ? "openclaw.scribe-remainder-check"
-            : "openclaw.plan-completion-check",
+          customType: "openclaw.scribe-remainder-check",
           display: false,
-          content:
-            remaining ??
-            `This run’s latest successfully saved plan still has unfinished steps. Before ending, check whether those steps remain required and authorized under the latest user instructions. Continue feasible work from the current transcript; do not repeat completed actions, and reconcile uncertain effects before retrying. If work is complete, reconcile the plan. If user input, approval, an external dependency, or an explicit pause prevents further work, report that concrete limitation; if your previous reply already reported it, end with only ${SILENT_REPLY_TOKEN}. Do not invent completion or new authority.`,
+          content: remaining,
         },
       };
     },

@@ -38,6 +38,9 @@ vi.mock("openclaw/plugin-sdk/channel-inbound", async (importOriginal) => ({
     ),
   matchesMentionPatterns: () => false,
 }));
+const { buildChannelInboundEventContext } = await vi.importActual<
+  typeof import("openclaw/plugin-sdk/channel-inbound")
+>("openclaw/plugin-sdk/channel-inbound");
 vi.mock("openclaw/plugin-sdk/channel-pairing", () => ({
   createChannelPairingChallengeIssuer:
     ({ upsertPairingRequest }: { upsertPairingRequest: (args: unknown) => Promise<unknown> }) =>
@@ -395,7 +398,11 @@ describe("handleLineWebhookEvents", () => {
 
   beforeEach(() => {
     logVerboseMock.mockClear();
-    setLineRuntime(createPluginRuntimeMock());
+    setLineRuntime(
+      createPluginRuntimeMock({
+        channel: { inbound: { buildContext: buildChannelInboundEventContext } },
+      }),
+    );
     pairingDeliveryMocks.invokePairingReply = false;
     pairingDeliveryMocks.pushMessageLine.mockReset().mockImplementation(async () => {
       throw new Error("pushMessageLine should not be called from bot-handlers tests");

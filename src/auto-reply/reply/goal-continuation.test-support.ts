@@ -15,7 +15,7 @@ import {
   recordGoalContinuationSettlement,
   withGoalContinuationSettlement,
 } from "./goal-continuation-return.js";
-import { createGoalContinuationReturn, type enqueueGoalContinuation } from "./goal-continuation.js";
+import { createGoalContinuationReturn, type enqueueTurnSuccessor } from "./goal-continuation.js";
 import type { FollowupRun } from "./queue/types.js";
 
 export const identity = {
@@ -73,8 +73,9 @@ export function fixture() {
       blockReplyBreak: "text_end",
     },
   };
-  const params: Parameters<typeof enqueueGoalContinuation>[0] = {
+  const params: Parameters<typeof enqueueTurnSuccessor>[0] = {
     base,
+    goalActive: true,
     result: normal,
     initialGoalId: identity.goalId,
     expectedSession: identity,

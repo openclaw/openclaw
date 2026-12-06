@@ -12,13 +12,9 @@ import { DiaryEmpty, formatCompactDateTime } from "./view-shared.tsx";
 import type { DreamingProps } from "./view-types.ts";
 
 function formatWikiCount(
-  kind: "page" | "claimRow" | "openQuestion" | "contradiction",
+  kind: "page" | "claimRow" | "openQuestion" | "contradiction" | "chat" | "signal",
   count: number,
 ): string {
-  return t(`dreaming.wiki.counts.${kind}${count === 1 ? "One" : "s"}`, { count: String(count) });
-}
-
-function formatImportCount(kind: "chat" | "signal", count: number): string {
   return t(`dreaming.wiki.counts.${kind}${count === 1 ? "One" : "s"}`, { count: String(count) });
 }
 
@@ -333,12 +329,12 @@ export function ImportedInsightsContent(props: {
   const heading = (current: WikiImportInsights["clusters"][number]) =>
     [
       current.label,
-      formatImportCount("chat", current.itemCount),
+      formatWikiCount("chat", current.itemCount),
       ...(current.highRiskCount > 0
         ? [t("dreaming.wiki.counts.sensitive", { count: String(current.highRiskCount) })]
         : []),
       ...(current.preferenceSignalCount > 0
-        ? [formatImportCount("signal", current.preferenceSignalCount)]
+        ? [formatWikiCount("signal", current.preferenceSignalCount)]
         : []),
     ].join(" · ");
   const note = (current: WikiImportInsights["clusters"][number]) =>

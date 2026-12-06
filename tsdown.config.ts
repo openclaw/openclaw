@@ -1,4 +1,5 @@
 // tsdown config defines package build entrypoints and output options.
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -526,10 +527,13 @@ function shouldNeverBundleDeclarationDependency(id: string): boolean {
 
 function shouldAlwaysBundleDependency(id: string): boolean {
   return (
+    // Ship the lazy QR renderer without installing its command-line tool and argument parser.
+    id === "qrcode" ||
     // Bundle tar/raw and its repaired minizlib dependency for installed runtimes too.
     id === "tar" ||
     id.startsWith("tar/") ||
-    // Keep htmlparser2's decoder version intact instead of binding it to the root major.
+    // Bundle each HTML decoder from its importer: core and the HTML parsers use different majors.
+    id === "entities" ||
     id === "entities/decode" ||
     id === "openclaw/plugin-sdk/ssrf-runtime-internal" ||
     id === "@openclaw/normalization-core" ||
@@ -1163,7 +1167,30 @@ const configs: UserConfig[] = [
               },
             ],
           }
-        : entry.split,
+        : name === "worker"
+          ? {
+              // Keep optional imports lazy without resolving thousands of small chunks per turn.
+              groups: [
+                {
+                  // Preserve every dynamic target before grouping its static callers.
+                  debugName: "worker-lazy",
+                  name: (id, context) =>
+                    context.getModuleInfo(id)?.dynamicImporters.length
+                      ? `worker-lazy-${createHash("sha256").update(id).digest("hex")}`
+                      : null,
+                  includeDependenciesRecursively: false,
+                },
+                {
+                  name: "worker-bootstrap",
+                  test: /(?:^|[\\/])src[\\/]worker[\\/]worker-deploy-entry\.ts$/u,
+                },
+                {
+                  name: "worker-turn",
+                  test: /(?:^|[\\/])src[\\/]worker[\\/](?:embedded-agent|inference-stream)\.runtime\.ts$/u,
+                },
+              ],
+            }
+          : entry.split,
     ),
   ),
   ...createManagedHandoffBuildConfigs().map((config) =>

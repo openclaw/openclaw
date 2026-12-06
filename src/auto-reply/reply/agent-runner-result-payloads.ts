@@ -1,4 +1,5 @@
 import { hasCompletionMessageSessionSpawn } from "../../agents/accepted-session-spawn.js";
+import { OPENCLAW_AGENT_RUNTIME_ID } from "../../agents/agent-runtime-id.js";
 import { resolveDiagnosticModelResponse } from "../../agents/diagnostic-model-response.js";
 import {
   hasCommittedSourceReplyDeliveryEvidence,
@@ -13,6 +14,7 @@ import {
   isSyntheticSourceReplyTurn,
   resolveClaimedReplyExpectation,
   resolveReplyCompletion,
+  resolveReplyExpectation,
   shouldDeliverMissingReplyNotice,
 } from "../../agents/reply-completion.js";
 import {
@@ -126,25 +128,28 @@ export async function prepareReplyAgentPayloads(state: {
     usage,
   } = accounting;
   let { activeSessionEntry } = accounting;
-  const terminalReplyExpectation =
-    followupRun.run.terminalReplyExpectation ??
-    resolveSourceReplyExpectation({
-      ctx: {
-        ...sessionCtx,
-        InboundEventKind: followupRun.currentInboundEventKind,
-        InputProvenance: followupRun.run.inputProvenance,
-      },
-      cfg,
-      scheduledAutomation: followupRun.run.scheduledAutomation !== undefined,
-    });
-  const missingReplyNoticeAllowed = shouldDeliverMissingReplyNotice({
+  const replyPolicy = {
     ...followupRun.run,
+    replyOperation,
     scheduledAutomation: followupRun.run.scheduledAutomation !== undefined,
     config: cfg,
-    terminalReplyExpectation,
+    terminalReplyExpectation:
+      followupRun.run.terminalReplyExpectation ??
+      resolveSourceReplyExpectation({
+        ctx: {
+          ...sessionCtx,
+          InboundEventKind: followupRun.currentInboundEventKind,
+          InputProvenance: followupRun.run.inputProvenance,
+        },
+        cfg,
+        scheduledAutomation: followupRun.run.scheduledAutomation !== undefined,
+      }),
     trigger: resolveReplyRunTrigger(context),
     currentInboundEventKind: followupRun.currentInboundEventKind,
-  });
+  } satisfies Parameters<typeof shouldDeliverMissingReplyNotice>[0];
+  // A person who steered into this automatic turn turns its optional policy into an owed answer.
+  const terminalReplyExpectation = resolveReplyExpectation(replyPolicy);
+  const missingReplyNoticeAllowed = shouldDeliverMissingReplyNotice(replyPolicy);
   const backgroundMissingReply =
     !missingReplyNoticeAllowed &&
     (!runResult.meta?.error ||
@@ -294,6 +299,7 @@ export async function prepareReplyAgentPayloads(state: {
     // always gets a diagnostic, even when the retry produced no final text.
     const recovery = resolveStrandedReplyRecovery({
       base: followupRun,
+      replyOperation,
       payloads: [],
       finalText: "",
       terminalReply: runResult.meta?.terminalReply,
@@ -551,7 +557,8 @@ export async function prepareReplyAgentPayloads(state: {
     }
   }
 
-  const quietFinal = authoredSilence || automationNoChange;
+  // An authored NO_REPLY or no-change ending is no answer to a person who is owed one.
+  const quietFinal = (authoredSilence || automationNoChange) && completion.outcome !== "missing";
   const sourcePayloads = selectAutomationReplyPayloads(
     payloadArray,
     automationNoChange,
@@ -652,28 +659,33 @@ export async function prepareReplyAgentPayloads(state: {
   }
 
   const successfulCronAdds = runResult.successfulCronAdds ?? 0;
-  // Only a run that called no tool provably created nothing: other tools (Apple
-  // Reminders, calendars) can create real reminders. Embedded runs always report
-  // scheduler adds and omit the tool summary when no tool ran. CLI and harness runs
-  // are not checked: text-output CLI backends report zero tools without parsing them.
-  const checkDoneClaims =
-    runResult.successfulCronAdds !== undefined && !runResult.meta?.toolSummary?.calls;
+  // The built-in harness omits its summary when no tools ran. Other harnesses may
+  // not report tool use. A winning fallback may omit earlier calendar or shell calls.
+  const checkCompletion =
+    fallbackAttempts.length === 0 &&
+    runResult.meta?.executionTrace?.fallbackUsed !== true &&
+    runResult.meta?.agentMeta?.agentHarnessId === OPENCLAW_AGENT_RUNTIME_ID &&
+    runResult.successfulCronAdds === 0 &&
+    (runResult.meta.toolSummary === undefined || runResult.meta.toolSummary.calls === 0);
   const hasReminderCommitment = replyPayloads.some(
     (payload) =>
       !payload.isError &&
       !isReplyPayloadStatusNotice(payload) &&
       typeof payload.text === "string" &&
-      hasUnbackedReminderCommitment(payload.text, checkDoneClaims),
+      hasUnbackedReminderCommitment(payload.text, checkCompletion),
   );
   // Suppress the guard note when an existing cron job (created in a prior
-  // turn) already covers the commitment — avoids false positives (#32228).
+  // turn) already covers the commitment — avoids false positives.
   const coveredByExistingCron =
     hasReminderCommitment && successfulCronAdds === 0
       ? await hasSessionRelatedCronJobs(sessionKey)
       : false;
   const guardedReplyPayloads =
     hasReminderCommitment && successfulCronAdds === 0 && !coveredByExistingCron
-      ? appendUnscheduledReminderNote(replyPayloads, checkDoneClaims)
+      ? appendUnscheduledReminderNote(
+          replyPayloads,
+          checkCompletion && coveredByExistingCron === false,
+        )
       : replyPayloads;
 
   const statusPayload = guardedReplyPayloads.find(

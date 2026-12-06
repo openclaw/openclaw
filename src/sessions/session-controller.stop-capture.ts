@@ -76,11 +76,17 @@ export function captureSessionControllerStop(params: {
   includeQueued?: boolean;
   includeActive?: boolean;
   resolveGatewayContext?: GatewayContextResolver;
+  /** The Stop message's own reply-source input: dispatch retires it; it is not stopped work. */
+  ownInput?: SessionControllerInput;
 }): SessionControllerStopCapture {
   const matchesGateway = Object.hasOwn(params, "resolveGatewayContext")
     ? captureGatewayScopeMatcher(params.resolveGatewayContext)
     : () => true;
-  const inputs = new Set([...(params.inputs ?? [])].filter(matchesGateway));
+  const inputs = new Set(
+    [...(params.inputs ?? [])].filter(
+      (input) => matchesGateway(input) && input !== params.ownInput,
+    ),
+  );
   const directInputs = [...inputs];
   const targets = [...(params.targets ?? [])];
   const pendingCaptures = [...(params.pendingCaptures ?? [])];
@@ -123,6 +129,7 @@ export function captureSessionControllerStop(params: {
       for (const input of owner.mailbox?.entries ?? []) {
         if (
           input.phase === "consumed" ||
+          input === params.ownInput ||
           !matchesGateway(input) ||
           !inputMatchesStopIncarnation(input, target.incarnation)
         ) {
@@ -217,6 +224,9 @@ export function captureSessionControllerStop(params: {
             }
           }
         }
+      }
+      if (params.ownInput) {
+        pending.delete(params.ownInput);
       }
       return [...pending];
     },

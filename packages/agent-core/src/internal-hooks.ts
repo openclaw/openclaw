@@ -6,6 +6,8 @@ import type {
   ToolResultContentSource,
 } from "./types.js";
 
+export type ObservedToolResultContentSource = ToolResultContentSource | "untrusted-memory";
+
 type InternalToolRepeatPolicy = {
   enabled: boolean;
   onVerdict?: NonNullable<AgentLoopConfig["onToolRepeat"]>;
@@ -114,7 +116,10 @@ const toolExecutionPreparerByTool = new WeakMap<object, InternalToolExecutionPre
 type InternalToolResultAcknowledgement = () => void;
 const toolResultAcknowledgementByValue = new WeakMap<object, InternalToolResultAcknowledgement>();
 const toolResultProvenanceByValue = new WeakMap<object, object>();
-const toolResultContentSourceByValue = new WeakMap<object, ToolResultContentSource>();
+const toolResultContentSourceByValue = new WeakMap<
+  object,
+  ObservedToolResultContentSource | "clean"
+>();
 
 /** Copy present private state without clearing a target's existing slot. */
 function copyInternalSlot<T>(slots: WeakMap<object, T>, source: object, target: object): void {
@@ -228,16 +233,24 @@ export function getInternalToolResultProvenance(value: object): object | undefin
  */
 export function attachInternalToolResultContentSource<T extends object>(
   value: T,
-  source: ToolResultContentSource,
+  source: ObservedToolResultContentSource | "clean",
 ): T {
   toolResultContentSourceByValue.set(value, source);
   return value;
 }
 
 export function getInternalToolResultContentSource(
-  value: object,
-): ToolResultContentSource | undefined {
-  return toolResultContentSourceByValue.get(value);
+  value: unknown,
+): ObservedToolResultContentSource | undefined {
+  const source =
+    typeof value === "object" && value !== null
+      ? toolResultContentSourceByValue.get(value)
+      : undefined;
+  return source === "clean" ? undefined : source;
+}
+
+export function isKnownCleanToolResult(message: object): boolean {
+  return toolResultContentSourceByValue.get(message) === "clean";
 }
 
 /** Carry private commit ownership through result transforms and message construction. */

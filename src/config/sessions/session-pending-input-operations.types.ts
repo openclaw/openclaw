@@ -72,6 +72,8 @@ export type PendingInputMutation =
       inputId: string;
       disposition: "cancelled" | "interrupted";
       endCause: SessionPendingInputEndCause;
+      /** Recovery-only: preserve an authority-less owed result as display-only output. */
+      legacyOwedOutput?: { expectedLifecycleRevision: string | null };
     });
 
 export type PendingInputMutationReceipt = PendingInputIdentity & {
@@ -83,6 +85,7 @@ export type PendingInputMutationReceipt = PendingInputIdentity & {
   outcome?: AgentRunTerminalOutcome;
   withdrawnInputId?: string;
   stagedInput?: SessionPendingInputRow;
+  legacyOwedOutputAppended?: boolean;
 };
 
 export type PendingInputCustodyGrant = {

@@ -42,11 +42,22 @@ export function renderSessionSection(params: {
   const displayRows = createMemo((previous: readonly SidebarRecentSession[] | undefined) =>
     orderWhileRenaming(section().rows, previous, renameScope.editing),
   );
-  const sessionWindow = createSidebarSessionWindow(
-    displayRows,
-    host,
-    () => !(section().renderHeader && host().collapsedSessionSections.has(section().id)),
+  const collapsed = createMemo(
+    () =>
+      section().renderHeader &&
+      (section().revealOnOpen || host().collapsedSessionSections.has(section().id)),
   );
+  const sessionWindow = createSidebarSessionWindow(displayRows, host, () => !collapsed());
+  const toggle = () => {
+    const group = section();
+    if (group.revealOnOpen) {
+      host().setVisibleSessionLimit(group.id, group.collapsedVisibleRowCount);
+      if (!host().collapsedSessionSections.has(group.id)) {
+        return;
+      }
+    }
+    host().toggleSection(group.id);
+  };
   const group = createMemo(() => section().category);
   const personOwner = createMemo(() => section().personOwner);
   const personIdentity = createMemo(() => personOwner()?.identity);
@@ -81,11 +92,6 @@ export function renderSessionSection(params: {
       ? `sidebar-person-presence-${personIdentityValue.id}`
       : undefined;
   });
-  // renderHeader records whether this list section owns collapse UI or sits
-  // directly below the global toolbar.
-  const collapsed = createMemo(
-    () => section().renderHeader && host().collapsedSessionSections.has(section().id),
-  );
   const label = createMemo(() => {
     const personOwnerValue = personOwner();
     const personIdentityValue = personIdentity();
@@ -158,7 +164,7 @@ export function renderSessionSection(params: {
   const chevron = (
     <span class="sidebar-session-group-toggle__lead" aria-hidden="true">
       <span class="sidebar-session-group-toggle__icon">
-        {collapsed() ? <Icon name="chevronRight" /> : <Icon name="chevronDown" />}
+        <Icon name={collapsed() ? "chevronRight" : "chevronDown"} />
       </span>
     </span>
   );
@@ -254,20 +260,18 @@ export function renderSessionSection(params: {
       {section().renderHeader ? (
         <SessionSectionHeader
           sectionId={section().id}
-          sectionHeaders={host().sessionOrganizer.sectionHeaders}
+          organizer={host().sessionOrganizer}
           status={
             headerStatus()
               ? {
                   content: headerStatus(),
                   label: label(),
                   expanded: !collapsed(),
-                  onToggle: () => host().toggleSection(section().id),
+                  onToggle: toggle,
                 }
               : undefined
           }
           draggable={!derivedSection() && canWriteGroups()}
-          onStartDrag={(sectionId) => host().sessionOrganizer.startSidebarSectionDrag(sectionId)}
-          onFinishDrag={() => host().sessionOrganizer.finishSidebarSectionDrag()}
           onContextMenu={(() => {
             const currentGroup = group();
             return currentGroup
@@ -291,7 +295,7 @@ export function renderSessionSection(params: {
                     class="sidebar-session-group-toggle sidebar-session-group-toggle--lead"
                     aria-expanded={collapsed() ? "false" : "true"}
                     aria-label={label()}
-                    onClick={() => host().toggleSection(section().id)}
+                    onClick={toggle}
                   >
                     {chevron}
                   </button>
@@ -322,7 +326,7 @@ export function renderSessionSection(params: {
                   aria-expanded={collapsed() ? "false" : "true"}
                   aria-label={label()}
                   title={section().project?.path ?? undefined}
-                  onClick={() => host().toggleSection(section().id)}
+                  onClick={toggle}
                 >
                   {chevron}
                   {ownerAvatar()}
@@ -426,6 +430,7 @@ export function renderSessionSection(params: {
           <Show
             when={
               section().visibleRowCount < section().totalRowCount ||
+              section().canReadRoster ||
               section().visibleRowCount > section().collapsedVisibleRowCount
             }
           >

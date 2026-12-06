@@ -169,6 +169,7 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
         preempt: {
           activeRun: "abort-if-abortable",
           waitingInputs: "keep",
+          cause: "compact",
           shouldPreempt: () => admissionError === undefined && compactionNoopReason === undefined,
         },
         assertCurrent: assertRequestCurrent,

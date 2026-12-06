@@ -59,7 +59,7 @@ sidebarTitle: "Setup"
         check without requiring it to be loaded already.
       </Step>
       <Step title="Select a model">
-        `Cloud + Local` and `Local only` prompt for an Ollama base URL and inspect installed models; an `ollama.com` URL is rejected there because hosted access belongs to **Ollama Cloud**. If no tools-capable model is found, setup can ask permission to pull a recommended model. An installed `:latest` tag such as `gemma4:latest` is shown once instead of duplicating `gemma4`. `Cloud + Local` also checks whether the host is signed in for cloud access.
+        Both modes accept Ollama addresses like `localhost:11434` (HTTP) or explicit HTTPS, including with `--custom-base-url`. Use **Ollama Cloud** for `ollama.com`. If `/api/tags` fails, retry the address or cancel without saving. After a successful listing, setup shows `gemma4:latest` once and asks before pulling a recommended tool-capable model if none qualifies. `Cloud + Local` also checks the host’s cloud sign-in.
 
         If the picker downloads a suggested model, setup saves image support when the Ollama host reports vision for that download.
       </Step>
@@ -79,11 +79,20 @@ sidebarTitle: "Setup"
       --custom-model-id "qwen3.5:27b"
     ```
 
+    If Ollama cannot list installed models at `/api/tags`, unattended setup stops
+    without requesting a download or saving the configuration. Check the Ollama
+    address and retry. If the list succeeds but the requested local model is
+    missing, setup can download it.
+
     `--custom-base-url` and `--custom-model-id` are optional. Omitting the base URL
     uses the local default host. Without a model ID, setup prefers an installed
     model with tool support and at least 16K of context, favoring non-reasoning
     models and then smaller models. If none qualifies, it tries the `gemma4`
-    suggested model.
+    suggested model. When the daemon confirms it is signed out, automatic selection
+    skips Cloud tags and aliases hosted on Ollama Cloud. If the listing omits
+    capabilities, setup inspects the remaining models. If none can chat, both
+    normal setup and reset stop before downloading a suggested model or changing
+    the config. Sign in or pull a local chat model, then retry.
 
     You can select a Cloud tag such as `gemma4:cloud` even when the daemon doesn't
     list it. If the daemon reports that it is signed out, setup fails without saving

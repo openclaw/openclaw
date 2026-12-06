@@ -701,6 +701,9 @@ function compactControlUiDocument(html: string): string {
     if (node.nodeName === "#text" && "value" in node && /^\s+$/u.test(node.value)) {
       node.value = " ";
     }
+    if ("content" in node) {
+      compactIndentation(node.content);
+    }
     if ("childNodes" in node) {
       node.childNodes.forEach(compactIndentation);
     }

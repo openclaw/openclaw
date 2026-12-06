@@ -129,6 +129,22 @@ describe("patchSessionRows", () => {
     },
   );
 
+  it("unpins selected sessions already in the group or confirmed moved, but not rejected rows", async () => {
+    const placed = makeRow(0, { category: "Planning" });
+    const moved = sessionRow(1);
+    const rejected = sessionRow(2);
+    const h = createHarness({ failedKeys: [rejected.key] });
+    await h.action(
+      { kind: "move-to-group", category: "Planning" },
+      [placed, moved, rejected],
+      false,
+    );
+    expect(h.pruneSidebarSessionEntry.mock.calls).toEqual([[placed.key], [moved.key]]);
+    expect(h.request.mock.calls.map(([, params]) => params)).toEqual([
+      { targets: [sessionTarget(moved), sessionTarget(rejected)], patch: { category: "Planning" } },
+    ]);
+  });
+
   it("rejects a hidden worker as a tree root before reading or changing descendants", async () => {
     const h = createHarness();
     const root = {

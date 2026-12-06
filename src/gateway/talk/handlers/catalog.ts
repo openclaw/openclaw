@@ -36,6 +36,7 @@ import { operatorScopeSatisfied } from "../../../shared/operator-scope-compat.js
 import { resolveTalkSessionAgentId } from "../../../talk/agent-target.js";
 import {
   readInternalRealtimeVoiceProviderApi,
+  resolveRealtimeVoiceProviderBrain,
   type InternalRealtimeVoiceProviderCapabilities,
 } from "../../../talk/provider-internal.js";
 import {
@@ -382,6 +383,9 @@ async function buildTalkCatalog(
                   surface: realtimeSurface,
                 })
               : provider.capabilities;
+          const supportsBrowserSession = Boolean(
+            capabilities?.supportsBrowserSession ?? provider.createBrowserSession,
+          );
           const entry: Record<string, unknown> = {
             id: provider.id,
             label: provider.label,
@@ -396,13 +400,13 @@ async function buildTalkCatalog(
                   surface: realtimeSurface,
                 }).catch(onReadinessError))),
             modes: ["realtime"],
-            brains:
-              capabilities?.supportsToolCalls === false && capabilities.handlesAgentConsult !== true
-                ? ["none"]
-                : ["agent-consult"],
-            supportsBrowserSession: Boolean(
-              capabilities?.supportsBrowserSession ?? provider.createBrowserSession,
-            ),
+            brains: [
+              resolveRealtimeVoiceProviderBrain(
+                capabilities,
+                supportsBrowserSession ? realtimeSurface : "gateway-relay",
+              ),
+            ],
+            supportsBrowserSession,
           };
           if (entry.configured && realtimeSurface === "browser-session") {
             const authRoute = await readInternalRealtimeVoiceProviderApi(provider)

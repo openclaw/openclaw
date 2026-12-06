@@ -1,3 +1,4 @@
+import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import type {
   SessionTranscriptBoundedActiveContext,
   SessionTranscriptContextVersion,
@@ -5,6 +6,7 @@ import type {
 import type { SessionTranscriptRuntimeTarget } from "../../config/sessions/session-accessor.types.js";
 import { assertCurrentSessionTranscriptHeader } from "../../config/sessions/session-entry-codec.js";
 import { captureSessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
+import type { SessionEntry as SessionMetadata } from "../../config/sessions/types.js";
 import { CURRENT_SESSION_VERSION } from "../../config/sessions/version.js";
 import {
   buildSessionTree,
@@ -38,13 +40,31 @@ import type {
   SessionLeafControl,
 } from "./session-manager-types.js";
 import type {
+  CacheTtlContext,
   SessionManagerPersistenceTarget,
   SessionManagerBoundedContextLimits,
   PreparedSessionTranscriptReload,
   SessionManagerBoundedContext,
   SessionManagerBoundedView,
 } from "./session-manager-view-types.js";
-import { sessionManagerReadTranscriptBranch } from "./session-manager-view-types.js";
+import {
+  sessionManagerReadCacheTtlTimestamp,
+  sessionManagerReadTranscriptBranch,
+  sessionManagerReadTranscriptEntry,
+} from "./session-manager-view-types.js";
+
+function matchesCacheTtlContext(
+  data: { provider?: unknown; modelId?: unknown } | undefined,
+  context: CacheTtlContext | undefined,
+): boolean {
+  return (
+    !context ||
+    (["provider", "modelId"] as const).every((key) => {
+      const expected = normalizeOptionalLowercaseString(context[key]);
+      return !expected || normalizeOptionalLowercaseString(data?.[key]) === expected;
+    })
+  );
+}
 
 /** @internal Fresh payload adoption and metadata consumption share one history admission. */
 export const sessionManagerReloadTranscriptCohort = Symbol.for(
@@ -413,6 +433,12 @@ export class SessionManagerCore extends SessionManagerNavigation {
     );
   }
 
+  /** True when a bounded view's active path starts after older history it does not hold. */
+  startsAfterOmittedHistory(): boolean {
+    const first = this[sessionManagerReadTranscriptBranch]()[0];
+    return first !== undefined && (this.boundedParentIds.get(first.id) ?? null) !== null;
+  }
+
   getHeader(): SessionHeader | null {
     this.assertTranscriptViewAvailable();
     this.ownTranscriptEntries([this.fileEntries.find((entry) => entry.type === "session")]);
@@ -425,6 +451,42 @@ export class SessionManagerCore extends SessionManagerNavigation {
     return this.fileEntries
       .filter((entry): entry is SessionEntry => entry.type !== "session" && this.byId.has(entry.id))
       .map((entry) => this.normalizeEntryParent(entry));
+  }
+
+  /** Inspect resident entries in transcript order without exposing writable payloads. */
+  [sessionManagerReadCacheTtlTimestamp](
+    context?: CacheTtlContext,
+    keepWarm?: SessionMetadata["promptCacheKeepWarm"],
+  ): number | null {
+    this.assertTranscriptViewAvailable();
+    const touchedAt =
+      keepWarm &&
+      matchesCacheTtlContext({ provider: keepWarm.provider, modelId: keepWarm.model }, context) &&
+      this.byId.has(keepWarm.anchorEntryId)
+        ? keepWarm.lastPingAt
+        : 0;
+    for (let i = this.fileEntries.length - 1; i >= 0; i--) {
+      const entry = this.fileEntries[i];
+      if (
+        entry?.type !== "custom" ||
+        entry.customType !== "openclaw.cache-ttl" ||
+        !this.byId.has(entry.id)
+      ) {
+        continue;
+      }
+      // SAFETY: The marker fields are read as unknown and checked before use.
+      const data = entry.data as
+        | { provider?: unknown; modelId?: unknown; timestamp?: unknown }
+        | undefined;
+      if (!matchesCacheTtlContext(data, context)) {
+        continue;
+      }
+      const ts = data?.timestamp;
+      if (typeof ts === "number" && ts && Number.isFinite(ts)) {
+        return Math.max(ts, touchedAt);
+      }
+    }
+    return null;
   }
 
   getTree(): SessionTreeNode[] {
@@ -449,6 +511,13 @@ export class SessionManagerCore extends SessionManagerNavigation {
   getEntry(id: string): SessionEntry | undefined {
     this.assertTranscriptViewAvailable();
     this.ownTranscriptEntries([this.byId.get(id)]);
+    const entry = this.byId.get(id);
+    return entry ? this.normalizeEntryParent(entry) : undefined;
+  }
+
+  /** Borrow an entry for internal inspection without detaching its payload for SDK writes. */
+  [sessionManagerReadTranscriptEntry](id: string): Readonly<SessionEntry> | undefined {
+    this.assertTranscriptViewAvailable();
     const entry = this.byId.get(id);
     return entry ? this.normalizeEntryParent(entry) : undefined;
   }

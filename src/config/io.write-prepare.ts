@@ -1627,5 +1627,3 @@ function preserveRootSchemaUri(params: {
     $schema: sourceSchema,
   };
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

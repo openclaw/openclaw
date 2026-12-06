@@ -1,4 +1,5 @@
 import type { ErrorShape } from "../../../packages/gateway-protocol/src/index.js";
+import type { ChatAbortDiagnosticReason } from "../../agents/run-termination.js";
 import type { abortControlledSubagents } from "../../agents/subagents/cancel-descendants.js";
 import type { SessionTarget } from "../../sessions/session-controller.lifecycle.js";
 import type { RpcSourceRef } from "../../sessions/session-controller.rpc-sources.js";
@@ -24,7 +25,7 @@ export type ChatSessionAbortParams = {
   session?: ChatAbortSessionSnapshot;
   defaultAgentId?: string;
   stopReason?: string;
-  userInitiated?: boolean;
+  diagnosticReason: ChatAbortDiagnosticReason;
   stopSource: SessionStopSource;
   hookContext?: SessionStopHookContext;
   controllerTargets?: readonly SessionTarget[];

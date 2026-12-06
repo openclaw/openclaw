@@ -19,6 +19,7 @@ import { normalizeUniqueStringEntries } from "@openclaw/normalization-core/strin
 import type { Dispatcher } from "undici";
 import { racePromiseWithAbortSignal, raceWithTimeout } from "../../../packages/retry/src/index.js";
 import { normalizeHostname } from "./hostname.js";
+import type { EnvHttpProxyAgentProxyOptions } from "./proxy-env.js";
 import { hasTrustedHostPodmanGatewayLinkLocalExemption } from "./ssrf-trusted-host-linklocal-exemptions.js";
 import {
   createHttp1Agent,
@@ -53,7 +54,7 @@ export type SsrFPolicy = {
    * from the SSRF private-IP block. Companion to
    * `allowRfc2544BenchmarkRange` for fake-ip proxy stacks (sing-box, Clash,
    * Surge) that resolve foreign domains to ULA addresses alongside the IPv4
-   * 198.18.0.0/15 range. See #74351.
+   * 198.18.0.0/15 range.
    */
   allowIpv6UniqueLocalRange?: boolean;
   allowedHostnames?: string[];
@@ -657,6 +658,7 @@ export function createPinnedDispatcher(
   ssrfPolicy?: SsrFPolicy,
   timeoutMs?: number,
   streamTimeoutMs?: number,
+  envProxyOptions?: EnvHttpProxyAgentProxyOptions,
 ): Dispatcher {
   const lookup = resolvePinnedDispatcherLookup(pinned, policy?.pinnedHostname, ssrfPolicy);
   const streamTimeouts = { bodyTimeout: streamTimeoutMs, headersTimeout: streamTimeoutMs };
@@ -672,6 +674,7 @@ export function createPinnedDispatcher(
     return createHttp1EnvHttpProxyAgent(
       {
         ...streamTimeouts,
+        ...envProxyOptions,
         connect: withPinnedLookup(lookup, policy.connect),
         ...(policy.proxyTls ? { proxyTls: { ...policy.proxyTls } } : {}),
       },

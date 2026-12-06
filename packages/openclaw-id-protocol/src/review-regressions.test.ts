@@ -1,4 +1,4 @@
-// Regressions for the ClawSweeper review of the protocol package (openclaw/openclaw#191469):
+// Protocol invariants:
 // untrusted signatures and strings never throw, owner-device removal tears down the tunnel key
 // W (not only D), and envelopes carry no nested certificate chains.
 import { describe, expect, it } from "vitest";

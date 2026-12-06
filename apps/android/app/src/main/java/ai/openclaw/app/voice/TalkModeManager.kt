@@ -390,7 +390,7 @@ class TalkModeManager internal constructor(
   @Volatile private var realtimePlayoutSession: RealtimePlayout.Session? = null
   private val realtimePlayoutDelegate =
     lazy {
-      RealtimePlayout(scope, realtimePlaybackDispatcher, realtimeSampleRateHz)
+      RealtimePlayout(scope, realtimePlaybackDispatcher, realtimeSampleRateHz) { realtimeAudioInput?.playbackGain ?: 1f }
     }
   private val realtimePlayout by realtimePlayoutDelegate
 
@@ -1627,6 +1627,8 @@ class TalkModeManager internal constructor(
       pendingRealtimeOutputClear == null &&
       realtimeCapturePause == null &&
       !localMediaPlaybackActive &&
+      // A navigation prompt or notification sound must not reach the provider as user speech.
+      realtimeAudioInput?.focusInterrupted != true &&
       (_isMicrophoneMuted.value || !realtimePlayoutDelegate.isInitialized() || !realtimePlayout.isPlaying || realtimeAudioInput?.canCaptureDuringPlayback == true)
 
   // Playback retains the response that admitted it, even after newer work starts.
@@ -2591,17 +2593,18 @@ class TalkModeManager internal constructor(
     val sessionKey = synchronized(realtimeCapturePauseLock) { mainSessionKey }
     val runId = UUID.randomUUID().toString()
     armPendingRun(runId)
-    val params =
-      buildJsonObject {
-        put("sessionKey", JsonPrimitive(sessionKey))
-        put("message", JsonPrimitive(message))
-        // Omit the run deadline so the Gateway's configured agent timeout applies.
-        put("idempotencyKey", JsonPrimitive(runId))
-      }
     try {
       val lease =
         session.captureRequestLease(gatewayStableId()?.trim()?.takeIf { it.isNotEmpty() })
           ?: throw GatewayRequestNotEnqueued("not connected")
+      val params =
+        buildJsonObject {
+          put("sessionKey", JsonPrimitive(sessionKey))
+          put("message", JsonPrimitive(message))
+          // Omit the run deadline so the Gateway's configured agent timeout applies.
+          put("idempotencyKey", JsonPrimitive(runId))
+          if (lease.supportsCapability("talk-chat-settings")) put("useTalkSettings", JsonPrimitive(true))
+        }
       val res =
         lease.requestAwaitingStartup("chat.send", params.toString()) { enqueue ->
           synchronized(realtimeCapturePauseLock) {

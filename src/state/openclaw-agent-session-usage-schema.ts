@@ -1,0 +1,200 @@
+import { getNodeSqliteKysely, executeSqliteQuerySync } from "../infra/kysely-sync.js";
+import { isPostgresSqlConnection, type EngineConnection } from "../infra/sql-connection.js";
+import { createSqliteSchemaEnsurer } from "../infra/sqlite-schema-ensure.js";
+import type { DB } from "./openclaw-agent-db.generated.js";
+import { ensureColumn, tableHasColumn } from "./openclaw-state-db-schema-helpers.js";
+
+/**
+ * Report usage per transcript source in quarter-hour rows, written with its rollup. The usage
+ * writer creates these SQLite tables on first use; they are not part of the numeric agent schema.
+ * PostgreSQL stores keep reading the packed quarter rows instead.
+ */
+export const SESSION_USAGE_TABLES = [
+  "session_usage_sources",
+  "session_usage_quarters",
+  "session_usage_models",
+  "session_usage_tools",
+] as const;
+
+const SESSION_USAGE_TABLES_SQL = `
+CREATE TABLE IF NOT EXISTS session_usage_sources (
+  source_id INTEGER PRIMARY KEY,
+  rollup_key TEXT NOT NULL UNIQUE,
+  pricing_fingerprint TEXT NOT NULL,
+  rollup_updated_at INTEGER NOT NULL,
+  rollup_facts TEXT,
+  facts_updated_at INTEGER,
+  session_id TEXT,
+  checkpoint_mtime_ms INTEGER,
+  checkpoint_generation TEXT,
+  timed INTEGER,
+  scanned_at INTEGER,
+  applied_seq INTEGER,
+  agent_id TEXT,
+  created_actor_type TEXT,
+  created_actor_id TEXT,
+  private INTEGER,
+  family_key TEXT
+) STRICT;
+
+-- quarter_time -1 holds usage without timestamps.
+CREATE TABLE IF NOT EXISTS session_usage_quarters (
+  source_id INTEGER NOT NULL,
+  quarter_time INTEGER NOT NULL,
+  first_offset_ms INTEGER NOT NULL,
+  last_offset_ms INTEGER NOT NULL,
+  input REAL NOT NULL,
+  output REAL NOT NULL,
+  cache_read REAL NOT NULL,
+  cache_write REAL NOT NULL,
+  total_tokens REAL NOT NULL,
+  total_cost REAL NOT NULL,
+  input_cost REAL NOT NULL,
+  output_cost REAL NOT NULL,
+  cache_read_cost REAL NOT NULL,
+  cache_write_cost REAL NOT NULL,
+  missing_cost_entries INTEGER NOT NULL,
+  cache_unmeasured_input REAL NOT NULL,
+  messages_total INTEGER NOT NULL,
+  messages_user INTEGER NOT NULL,
+  messages_assistant INTEGER NOT NULL,
+  tool_calls INTEGER NOT NULL,
+  tool_results INTEGER NOT NULL,
+  errors INTEGER NOT NULL,
+  latency_count INTEGER NOT NULL,
+  latency_sum REAL NOT NULL,
+  latency_min REAL NOT NULL,
+  latency_max REAL NOT NULL,
+  latency_p95 REAL NOT NULL,
+  timed_ms REAL NOT NULL,
+  timed_tokens REAL NOT NULL,
+  timed_cost REAL NOT NULL,
+  PRIMARY KEY (source_id, quarter_time),
+  FOREIGN KEY (source_id) REFERENCES session_usage_sources(source_id) ON DELETE CASCADE
+) STRICT;
+
+-- Range totals read this index alone: a report sums a time range without visiting the table.
+CREATE INDEX IF NOT EXISTS session_usage_quarters_by_time ON session_usage_quarters (
+  quarter_time, source_id, input, output, cache_read, cache_write, total_tokens, total_cost,
+  input_cost, output_cost, cache_read_cost, cache_write_cost, missing_cost_entries,
+  cache_unmeasured_input
+);
+
+-- Empty strings stand for a missing provider or model.
+CREATE TABLE IF NOT EXISTS session_usage_models (
+  source_id INTEGER NOT NULL,
+  quarter_time INTEGER NOT NULL,
+  provider TEXT NOT NULL,
+  model TEXT NOT NULL,
+  calls INTEGER NOT NULL,
+  input REAL NOT NULL,
+  output REAL NOT NULL,
+  cache_read REAL NOT NULL,
+  cache_write REAL NOT NULL,
+  total_tokens REAL NOT NULL,
+  total_cost REAL NOT NULL,
+  input_cost REAL NOT NULL,
+  output_cost REAL NOT NULL,
+  cache_read_cost REAL NOT NULL,
+  cache_write_cost REAL NOT NULL,
+  missing_cost_entries INTEGER NOT NULL,
+  cache_unmeasured_input REAL NOT NULL,
+  PRIMARY KEY (source_id, quarter_time, provider, model),
+  FOREIGN KEY (source_id, quarter_time)
+    REFERENCES session_usage_quarters(source_id, quarter_time) ON DELETE CASCADE
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS session_usage_tools (
+  source_id INTEGER NOT NULL,
+  quarter_time INTEGER NOT NULL,
+  tool TEXT NOT NULL,
+  calls INTEGER NOT NULL,
+  PRIMARY KEY (source_id, quarter_time, tool),
+  FOREIGN KEY (source_id, quarter_time)
+    REFERENCES session_usage_quarters(source_id, quarter_time) ON DELETE CASCADE
+) STRICT;
+`;
+
+const ensureNativeSessionUsageSchema = createSqliteSchemaEnsurer(() => SESSION_USAGE_TABLES_SQL, {
+  tables: SESSION_USAGE_TABLES,
+  indexes: ["session_usage_quarters_by_time"],
+});
+
+/**
+ * Facts promoted to source columns. The rollup facts (checkpoint, `applied_seq`) count only
+ * while `facts_updated_at` equals `rollup_updated_at`: a build that upserts the source without
+ * them leaves an older stamp behind. The session facts (agent, creator, private, family) are
+ * owned by the session entry writer and keep their last value when the session goes away.
+ */
+const SESSION_USAGE_SOURCE_FACT_COLUMNS = [
+  "facts_updated_at INTEGER",
+  "session_id TEXT",
+  "checkpoint_mtime_ms INTEGER",
+  "checkpoint_generation TEXT",
+  "timed INTEGER",
+  "scanned_at INTEGER",
+  // Highest transcript `seq` the source's rows include, within `checkpoint_generation`.
+  "applied_seq INTEGER",
+  "agent_id TEXT",
+  "created_actor_type TEXT",
+  "created_actor_id TEXT",
+  "private INTEGER",
+  "family_key TEXT",
+] as const;
+
+/**
+ * Whether this store keeps report usage rows. Installs the SQLite tables in the caller's
+ * write transaction on first use, and the columns added since on tables created before
+ * them; all follow that transaction's commit or rollback. PostgreSQL stores have none.
+ * Returns whether this call added the fact columns, so the caller fills them once.
+ */
+export function ensureSessionUsageTables(db: EngineConnection): { factsAdded: boolean } | false {
+  if (isPostgresSqlConnection(db)) {
+    return false;
+  }
+  ensureNativeSessionUsageSchema(db);
+  ensureColumn(db, "session_usage_sources", "rollup_facts TEXT");
+  let factsAdded = false;
+  for (const column of SESSION_USAGE_SOURCE_FACT_COLUMNS) {
+    factsAdded = ensureColumn(db, "session_usage_sources", column) || factsAdded;
+  }
+  return { factsAdded };
+}
+
+/** Session facts a usage source keeps (`bindSessionUsageSourceFacts`). */
+export type SessionUsageSourceFacts = {
+  agent_id: string | null;
+  created_actor_type: string | null;
+  created_actor_id: string | null;
+  private: 0 | 1;
+  family_key: string;
+};
+
+type SourceFactsDatabase = Pick<DB, "session_windows"> & {
+  session_usage_sources: Partial<SessionUsageSourceFacts> & { session_id: string | null };
+};
+
+/**
+ * Set the session facts on every usage source of a session key's windows, in the caller's
+ * write transaction. Stores without usage rows (or without these columns yet) are left
+ * alone: the usage writer fills the facts when it adds them.
+ */
+export function writeSessionUsageSourceFacts(
+  db: EngineConnection,
+  sessionKey: string,
+  facts: SessionUsageSourceFacts,
+): void {
+  if (isPostgresSqlConnection(db) || !tableHasColumn(db, "session_usage_sources", "family_key")) {
+    return;
+  }
+  const kysely = getNodeSqliteKysely<SourceFactsDatabase>(db);
+  executeSqliteQuerySync(
+    db,
+    kysely
+      .updateTable("session_usage_sources")
+      .set(facts)
+      .where("session_id", "in", (eb) =>
+        eb.selectFrom("session_windows").select("session_id").where("session_key", "=", sessionKey),
+      ),
+  );
+}

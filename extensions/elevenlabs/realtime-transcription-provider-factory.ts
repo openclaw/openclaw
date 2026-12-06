@@ -158,6 +158,8 @@ export function buildElevenLabsRealtimeTranscriptionProvider({
       const pauseBytes = MANUAL_COMMIT_PAUSE_SECONDS * sampleRate * (mulaw ? 1 : 2);
       let trailingQuietBytes: number | undefined;
       let pendingTimestampEcho: string | undefined;
+      let pendingSegmentCommits = 0;
+      let closing = false;
 
       return createRealtimeTranscriptionWebSocketSession<ElevenLabsRealtimeTranscriptionEvent>({
         providerId: "elevenlabs",
@@ -219,15 +221,18 @@ export function buildElevenLabsRealtimeTranscriptionProvider({
               }
             }
           }
-          transport.sendJson({
+          const sent = transport.sendJson({
             message_type: "input_audio_chunk",
             audio_base_64: audio.toString("base64"),
             sample_rate: sampleRate,
             commit,
           });
+          if (sent && commit) {
+            pendingSegmentCommits++;
+          }
         },
         onClose: (transport) => {
-          transport.sendJson({
+          closing = transport.sendJson({
             message_type: "input_audio_chunk",
             audio_base_64: "",
             sample_rate: sampleRate,
@@ -236,6 +241,8 @@ export function buildElevenLabsRealtimeTranscriptionProvider({
         },
         onMessage: (event, transport) => {
           if (event.message_type === "session_started") {
+            closing = false;
+            pendingSegmentCommits = 0;
             trailingQuietBytes = undefined;
             pendingTimestampEcho = undefined;
             transport.markReady();
@@ -253,17 +260,24 @@ export function buildElevenLabsRealtimeTranscriptionProvider({
               }
               return;
             case "committed_transcript":
-            case "committed_transcript_with_timestamps":
+            case "committed_transcript_with_timestamps": {
+              // A committed segment can have one matching timestamp companion, never another turn.
+              const hasTimestamps = event.message_type !== "committed_transcript";
+              const isEcho = hasTimestamps && pendingTimestampEcho === event.text;
+              pendingTimestampEcho = hasTimestamps ? undefined : event.text;
+              if (isEcho) {
+                return;
+              }
               if (event.text) {
-                // A committed segment can have one matching timestamp companion, never another turn.
-                const hasTimestamps = event.message_type !== "committed_transcript";
-                const isEcho = hasTimestamps && pendingTimestampEcho === event.text;
-                pendingTimestampEcho = hasTimestamps ? undefined : event.text;
-                if (!isEcho) {
-                  req.onTranscript?.(event.text);
-                }
+                req.onTranscript?.(event.text);
+              }
+              if (pendingSegmentCommits > 0) {
+                pendingSegmentCommits--;
+              } else if (closing) {
+                transport.closeNow();
               }
               return;
+            }
             default:
               if (isError) {
                 req.onError?.(new Error(readErrorDetail(event)));

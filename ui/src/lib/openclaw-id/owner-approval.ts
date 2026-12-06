@@ -709,7 +709,7 @@ export function createOwnerApproval(
         a.error = a.submissionStarted
           ? a.member
             ? `${detail} Check the member’s devices in Access: if this browser was admitted, remove it before starting a new request.`
-            : `${detail} Check Your devices: if this browser was admitted, revoke it before starting a new request.`
+            : `${detail} Check Signed-in devices: if this browser was admitted, revoke it before starting a new request.`
           : detail;
         a.busy = Boolean(a.submissionStarted);
         publish();

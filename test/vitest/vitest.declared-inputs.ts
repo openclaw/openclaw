@@ -80,6 +80,8 @@ export const vitestDeclaredInputs = [
   ["src/config/defaults.ollama-output-cap.test.ts", "extensions/ollama/openclaw.plugin.json"],
   ["test/scripts/check-deadcode-exports.test.ts", "src/agents/agent-bundle-mcp-runtime-modules.ts"],
   ["test/scripts/check-deadcode-exports.test.ts", "src/agents/agent-bundle-mcp-runtime.ts"],
+  ["test/scripts/ci-git-owner-auth.test.ts", "test/scripts/fixtures/ci-checkout-auth.py"],
+  ["test/scripts/ci-git-prerequisites.test.ts", "test/scripts/fixtures/ci-checkout-auth.py"],
   [
     "test/scripts/ci-published-driver-update-plan.test.ts",
     "scripts/e2e/published-driver-update-docker.sh",
@@ -89,6 +91,10 @@ export const vitestDeclaredInputs = [
   ["test/scripts/ci-security-fast-workflow.test.ts", "scripts/detect-private-keys.mts"],
   ["test/scripts/docker-e2e-observability.test.ts", "scripts/e2e/codex-npm-plugin-live-docker.sh"],
   ["test/scripts/docker-stats-resource-ceiling.test.ts", "scripts/e2e/kitchen-sink-rpc-docker.sh"],
+  [
+    "test/scripts/full-release-validation-nightly.test.ts",
+    "test/scripts/fixtures/ci-checkout-auth.py",
+  ],
   ["test/scripts/mac-elevation-host.test.ts", "scripts/codesign-mac-app.sh"],
   [
     "test/scripts/openai-chat-tools-readiness.test.ts",
@@ -195,6 +201,21 @@ export const vitestDeclaredInputs = [
   ...historicalFixtureInputs.flatMap(([input, tests]) =>
     tests.map((test) => [test, input] as const),
   ),
+  ...[
+    "extensions/llama-cpp/doctor-contract-api.ts",
+    "extensions/llama-cpp/openclaw.plugin.json",
+    "extensions/llama-cpp/src/embedding-config.ts",
+    "extensions/llama-cpp/src/embedding-provider.ts",
+    "extensions/llama-cpp/src/embedding-provider.runtime.ts",
+    "extensions/llama-cpp/src/managed-server.ts",
+    "extensions/memory-core/src/memory/manager-provider-lifecycle.ts",
+    "extensions/openai/embedding-provider.ts",
+    "extensions/openai/memory-embedding-adapter.ts",
+    "extensions/openai/openclaw.plugin.json",
+    "test/fixtures/llama-cpp-upgrade/index-v2026.12.2.sqlite.gz",
+    "test/fixtures/llama-cpp-upgrade/offline.mjs",
+    "test/fixtures/llama-cpp-upgrade/server.mjs",
+  ].map((input) => ["src/entry.memory-json.test.ts", input] as const),
 ] as const;
 
 /** File reads that cannot be expressed as module imports belong to their test. */

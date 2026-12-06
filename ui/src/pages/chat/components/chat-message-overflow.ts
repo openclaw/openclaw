@@ -17,8 +17,6 @@ export function shouldCollapseUserMessage(markdown: string): boolean {
   );
 }
 
-const FORWARDED_MESSAGE_COLLAPSE_LINE_LIMIT = 3;
-
 type MessageOverflowMeasurement = {
   element: HTMLElement;
   read: () => (() => void) | undefined;
@@ -49,7 +47,12 @@ function scheduleOverflowMeasurement(measurement: MessageOverflowMeasurement): v
 }
 
 export function messageOverflowRef(
-  readOptions: () => { expanded: boolean; forwarded: boolean; connected: boolean },
+  readOptions: () => {
+    expanded: boolean;
+    forwarded: boolean;
+    connected: boolean;
+    plainTextPreview?: boolean;
+  },
   getNodes: () => { toggle?: HTMLButtonElement; text?: HTMLElement },
 ) {
   let current: HTMLElement | undefined;
@@ -83,7 +86,7 @@ export function messageOverflowRef(
     }
     current = element;
     const read = () => {
-      const { expanded, forwarded, connected } = readOptions();
+      const { expanded, forwarded, connected, plainTextPreview } = readOptions();
       if (!connected) {
         return undefined;
       }
@@ -96,6 +99,11 @@ export function messageOverflowRef(
       // Test the full preview before a partial-line cut can create its own overflow.
       const scrollHeight = element.scrollHeight;
       const overflows = scrollHeight > element.clientHeight + 1;
+      if (plainTextPreview) {
+        // The native CSS height counts empty lines too. Keep the toggle even
+        // when this separate description fits and doesn’t need a fade.
+        return () => element.toggleAttribute("data-preview-overflow", !expanded && overflows);
+      }
       if (!forwarded && !expanded && overflows && text && element.clientWidth > 0) {
         const origin = element.getBoundingClientRect().top - element.scrollTop;
         const defaultLineHeight = Number.parseFloat(getComputedStyle(text).lineHeight);
@@ -153,14 +161,7 @@ export function messageOverflowRef(
           fadeSize = `${lastLine.clamp - lastLine.top - lastLine.lineHeight * MESSAGE_PREVIEW_FADE_START_FRACTION}px`;
         }
       }
-      const hidden =
-        !expanded &&
-        (forwarded && text
-          ? scrollHeight <=
-            Number.parseFloat(getComputedStyle(text).lineHeight) *
-              FORWARDED_MESSAGE_COLLAPSE_LINE_LIMIT +
-              1
-          : !overflows);
+      const hidden = !expanded && !overflows;
       return () => {
         for (const [property, value] of [
           ["--chat-disclosure-clamp", clamp],

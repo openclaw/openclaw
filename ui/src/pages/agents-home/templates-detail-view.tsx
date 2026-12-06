@@ -1,4 +1,4 @@
-import { createMemo, createSignal, Errored, For, Loading, Show } from "solid-js";
+import { createMemo, createSignal, Errored, For, Loading, Repeat, Show } from "solid-js";
 import { pathForRoute } from "../../app-route-paths.ts";
 import { toSanitizedMarkdownHtml } from "../../components/markdown.ts";
 import { Icon } from "../../components/solid/icon.tsx";
@@ -308,6 +308,19 @@ function TemplateMetadata(props: {
   );
 }
 
+export function TemplateContentsSkeleton() {
+  return (
+    <section
+      class="templates-content-skeleton"
+      role="status"
+      aria-label={t("templatesCatalog.contentsLoading")}
+    >
+      <div class="skeleton-title skeleton" />
+      <Repeat count={4}>{() => <div class="skeleton" />}</Repeat>
+    </section>
+  );
+}
+
 export function TemplatesDetailView(props: { view: TemplatesCatalogViewProps }) {
   return (
     <openclaw-templates-detail-view>
@@ -383,18 +396,7 @@ export function TemplatesDetailView(props: { view: TemplatesCatalogViewProps }) 
                             </InlineAlert>
                           )}
                         >
-                          <Loading
-                            fallback={
-                              <section
-                                class="templates-content-skeleton"
-                                role="status"
-                                aria-label={t("templatesCatalog.contentsLoading")}
-                              >
-                                <div class="skeleton-title skeleton" />
-                                <For each={[0, 1, 2, 3]}>{() => <div class="skeleton" />}</For>
-                              </section>
-                            }
-                          >
+                          <Loading fallback={<TemplateContentsSkeleton />}>
                             <Show when={view().readDetail()}>
                               <TemplateContents view={view()} />
                             </Show>

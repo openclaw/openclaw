@@ -41,6 +41,7 @@ import {
 } from "../../agents/openai-model-routes.js";
 import { prepareOperatorModelPolicy } from "../../agents/operator-model-policy.js";
 import { publishedModelCatalogOwnerMatchesAgent } from "../../agents/prepared-model-catalog-owner.js";
+import { copyPreparedModelFullCatalogAuth } from "../../agents/prepared-model-runtime-auth.js";
 import {
   PreparedModelRuntimeOwnerNotPublishedError,
   PreparedModelRuntimePublicationSupersededError,
@@ -141,7 +142,7 @@ export async function prepareModelsListResult({
   if (source.kind === "gateway" && refresh && !params.preloadedOnly) {
     await loadDeferredCatalog(source.context, initialAgentId, {
       readOnly: false,
-      refreshFullCatalog: true,
+      refreshFullCatalog: params.waitForCatalogRefresh ? "wait" : true,
       ...(params.params.provider ? { providerDiscoveryProviderIds: [params.params.provider] } : {}),
     });
     await withCurrentReadAuthority(authority, () => {});
@@ -217,7 +218,6 @@ export async function prepareModelsListResult({
       isCurrent,
       observationConfig: preparedProjectionOwner?.observationConfig,
     });
-    const { defaultModel } = preparedCatalog;
     // Capture authority again after acquisition and before hydrating a personal projection.
     draft?.assertCurrent();
     const decisionOwner = () => ({
@@ -261,6 +261,7 @@ export async function prepareModelsListResult({
       ...(view === "provider-config" ? {} : profiles),
       routeResolverFactory: params.routeResolverFactory,
     };
+    copyPreparedModelFullCatalogAuth(snapshot, projectorParams.snapshot);
     const preloadedProjector = usedPreloadedCatalog ? params.catalogProjector : undefined;
     const projector = preloadedProjector
       ? await withCurrentReadAuthority(authority, () => preloadedProjector)
@@ -292,6 +293,7 @@ export async function prepareModelsListResult({
       config: cfg,
       metadataSnapshot,
       catalog,
+      pluginRegistry: preparedPluginRegistry,
       provider: params.params.provider,
     });
     const decisionModels = availableDecisionModels.filter(matchesProvider);
@@ -301,7 +303,7 @@ export async function prepareModelsListResult({
       // The policy needs typed-only rows to tell them from refs no catalog knows.
       catalog: allRows,
       defaultProvider: DEFAULT_PROVIDER,
-      defaultModel,
+      defaultModel: preparedCatalog.defaultModel,
       agentId,
       ...RUNTIME_MODEL_VISIBILITY_NORMALIZATION,
       manifestPlugins: metadataSnapshot,
@@ -372,7 +374,7 @@ export async function prepareModelsListResult({
       : undefined;
     const configuredEntriesParams = {
       cfg,
-      defaultModel,
+      defaultModel: preparedCatalog.defaultModel,
       canonicalizeRef: (ref) => ({
         ...ref,
         model:
@@ -638,7 +640,7 @@ export async function prepareModelsListResult({
         // runtime preparation here while retaining the complete catalog for policy and diagnostics.
         catalog: view === "all" && providerFilter ? catalog.filter(matchesProvider) : catalog,
         defaultProvider: DEFAULT_PROVIDER,
-        defaultModel,
+        defaultModel: preparedCatalog.defaultModel,
         agentId,
         workspaceDir,
         view,

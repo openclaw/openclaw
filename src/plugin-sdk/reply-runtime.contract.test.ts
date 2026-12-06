@@ -97,6 +97,12 @@ it("exports the snapshotted commentary delivery gate", () => {
     Present<Options["shouldDeliverCommentaryPayloads"]>
   >().returns.toEqualTypeOf<boolean>();
 });
+it("exports the channel-dropped queued count for a Stop command", () => {
+  expectTypeOf<MsgContext["CommandCancelledQueuedCount"]>().toEqualTypeOf<number | undefined>();
+  expectTypeOf<FinalizedMsgContext["CommandCancelledQueuedCount"]>().toEqualTypeOf<
+    number | undefined
+  >();
+});
 it("keeps internal event authority out of the public reply option types", () => {
   expectTypeOf<MsgContext>().not.toHaveProperty("RecordedInputProvenance");
   expectTypeOf<FinalizedMsgContext>().not.toHaveProperty("RecordedInputProvenance");

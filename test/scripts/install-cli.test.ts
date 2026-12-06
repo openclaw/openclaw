@@ -196,7 +196,7 @@ describe("install-cli.sh", () => {
     const result = runInstallCliShell(
       `
       os_detect() { echo linux; }
-      npm_fixture() { [[ "$*" != "config get prefix" ]] || echo "$HOME/missing/prefix"; }
+      npm_fixture() { [[ "$*" != "config get prefix --global" ]] || echo "$HOME/missing/prefix"; }
       npm_bin() { echo npm_fixture; }
       fix_npm_prefix_if_needed
       fix_npm_prefix_if_needed
@@ -280,7 +280,7 @@ esac
           ? `os_detect() { printf 'linux\\n'; }
       npm_bin() { printf 'npm_fixture\\n'; }
       npm_fixture() {
-        if [[ "$*" == "config get prefix" ]]; then
+        if [[ "$*" == "config get prefix --global" ]]; then
           printf '%s\\n' "$ROOT/read-only-npm-prefix"
         fi
       }`
@@ -944,6 +944,37 @@ esac
     expect(result.stdout).toContain("wget-status=4");
   });
 
+  it.each(["9999.9.9-beta.1.tgz", "9999.9.9+build.TAR", "./payload.tgz"])(
+    "rejects resolved npm source %s before replacing the managed CLI",
+    (answer) => {
+      const f = makeFixture("compatible-target");
+      const openclaw = f.write("prefix/bin/openclaw", "existing-managed-cli\n");
+      const result = f.run(
+        `
+        PREFIX="$ROOT/prefix"
+        OPENCLAW_VERSION=latest
+        REQUIRED_COMPATIBLE_VERSION=2026.7.2
+        npm_bin() { printf 'npm\\n'; }
+        npm_config_has_raw_key() { return 1; }
+        npm() {
+          if [[ "$1" == view ]]; then printf '%s\\n' "$FIXTURE_ANSWER"; return 0; fi
+          if [[ "$1" == config ]]; then printf 'null\\n'; return 0; fi
+          printf 'unexpected mutation: %s\\n' "$*" >&2
+          return 99
+        }
+        install_openclaw
+      `,
+        { FIXTURE_ANSWER: answer },
+      );
+      expect(result.status).toBe(1);
+      expect(result.stdout).toContain(
+        "Could not resolve OpenClaw latest before compatibility checking.",
+      );
+      expect(result.stderr).not.toContain("unexpected mutation");
+      expect(readFileSync(openclaw, "utf8")).toBe("existing-managed-cli\n");
+    },
+  );
+
   it.each(["npm", "git"])("rejects incompatible %s before replacing the managed CLI", (method) => {
     const f = makeFixture("compatible");
     const candidate = "2026.7.1-2";
@@ -983,6 +1014,7 @@ esac
   });
   it.each([
     ["prefix", "npm"],
+    ["prefix", "runtime-unknown"],
     ["prefix", "release"],
     ["prefix", "resident"],
     ["prefix-other", "resident"],
@@ -1065,8 +1097,10 @@ esac
     f.write(
       "status.json",
       JSON.stringify({
+        gateway: { port: 28789, portSource: "service args" },
         service: {
           loaded: true,
+          runtime: { state: layout === "runtime-unknown" ? undefined : "active" },
           layout:
             layout === "unknown"
               ? undefined
@@ -1079,6 +1113,8 @@ esac
               "--profile",
               "dev",
               "gateway",
+              "--port",
+              "28789",
             ],
           },
         },
@@ -1089,7 +1125,7 @@ esac
       `
         printf '%s\\n' "$*" >> "$ROOT/commands"
         if [[ "$*" == "gateway status --json" ]]; then cat "$ROOT/status.json"; fi
-        if [[ "$*" == "gateway install --force" ]]; then
+        if [[ "$1 $2" == "gateway install" ]]; then
           printf '%s\\n' incidental-output-canary
           printf '%s\\n' 'Replacing unsupported Gateway service Node 22.23.1 (/old/node) with /new/node; refreshing the install.'
         fi
@@ -1102,6 +1138,7 @@ esac
     const calls = readFileSync(join(f.root, "commands"), "utf8").trim().split("\n");
     if (
       servicePrefix !== "prefix" ||
+      (layout === "runtime-unknown" && process.platform === "linux") ||
       layout === "unknown" ||
       layout === "resident-foreign-release" ||
       layout === "resident-to-resident" ||
@@ -1113,7 +1150,7 @@ esac
     }
     expect(calls).toEqual([
       "gateway status --json",
-      "gateway install --force",
+      "gateway install --force --port 28789",
       "gateway status --json",
     ]);
     expect(result.stderr).toContain("Gateway service Node runtime replaced.");
@@ -1346,8 +1383,8 @@ esac
     expect(result.status).toBe(0);
     expect(result.stdout).toContain("umask=0002");
     expect(lstatSync(root).mode & 0o777).toBe(0o775);
-    expect(readFileSync(join(root, "bad.log"), "utf8")).toBe("--version\n");
-    expect(readFileSync(join(root, "good.log"), "utf8")).toBe("--version\n");
+    expect(readFileSync(join(root, "bad.log"), "utf8")).toBe("--version --global\n");
+    expect(readFileSync(join(root, "good.log"), "utf8")).toBe("--version --global\n");
     expect(readFileSync(join(root, "node.log"), "utf8")).toContain("npm --version");
     const bin = join(prefix, "tools", "node-v24.22.1", "bin");
     for (const directory of [

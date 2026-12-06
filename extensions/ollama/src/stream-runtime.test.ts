@@ -8,12 +8,10 @@ import { createRequireRecord, makeAgentAssistantMessage } from "openclaw/plugin-
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { createModel } from "../model.test-support.js";
 
-const { guardedFetch } = vi.hoisted(() => ({
-  guardedFetch: vi.fn(),
-}));
+const guardedFetch = vi.hoisted(() => vi.fn());
 
-// mock-isolation: Keep HTTP and DNS access inside the synthetic stream transport.
-vi.mock("openclaw/plugin-sdk/ssrf-runtime", () => ({
+vi.mock("openclaw/plugin-sdk/ssrf-runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/ssrf-runtime")>()),
   fetchWithSsrFGuard: guardedFetch,
 }));
 
@@ -75,6 +73,7 @@ const modelInfo = { api: "ollama", provider: "ollama", id: "qwen3:32b" };
 afterEach(() => {
   guardedFetch.mockReset();
   vi.useRealTimers();
+  vi.unstubAllEnvs();
 });
 
 describe("createConfiguredOllamaCompatStreamWrapper", () => {
@@ -267,6 +266,7 @@ function createControlledNdjsonFetch() {
     pushLine: (line: string) =>
       expectDefined(controller, "NDJSON controller").enqueue(encoder.encode(`${line}\n`)),
     close: () => expectDefined(controller, "NDJSON controller").close(),
+    error: (error: Error) => expectDefined(controller, "NDJSON controller").error(error),
   };
 }
 
@@ -353,6 +353,64 @@ const collectEvents = async (params: Parameters<typeof openStream>[0] = {}) =>
 const collectManaged = async (params: Parameters<typeof openManaged>[0]) =>
   Array.fromAsync(await openManaged(params));
 
+it("attributes only a pre-header refusal by the original unmanaged local daemon", async () => {
+  const url = "http://127.0.0.1:12001";
+  vi.stubEnv("http_proxy", url);
+  vi.stubEnv("no_proxy", "");
+  for (const scenario of [
+    "direct",
+    "wrong port",
+    "wrong peer",
+    "proxy",
+    "redirect",
+    "remote host",
+    "remote model",
+    "other provider",
+    "cancel",
+    "timeout",
+  ]) {
+    const abort = new AbortController();
+    vi.stubEnv("OPENCLAW_PROXY_ACTIVE", scenario === "proxy" ? "1" : "0");
+    guardedFetch.mockImplementation(async (request: GuardedFetchCall) => {
+      if (scenario === "redirect") {
+        request.onResponse?.(302);
+      }
+      if (scenario === "cancel") {
+        abort.abort();
+      }
+      throw new TypeError(scenario === "timeout" ? "request timed out" : "fetch failed", {
+        cause: Object.assign(new Error("connect failed"), {
+          code: scenario === "timeout" ? "ETIMEDOUT" : "ECONNREFUSED",
+          syscall: "connect",
+          address: scenario === "wrong peer" ? "127.0.0.2" : "127.0.0.1",
+          port: scenario === "wrong port" ? 11434 : 12001,
+        }),
+      });
+    });
+    const [event] = await collectEvents({
+      baseUrl: scenario === "remote host" ? "http://ollama-host:12001" : url,
+      model: {
+        provider: scenario === "other provider" ? "custom" : "ollama",
+        remote: scenario === "remote model",
+      },
+      options: { signal: abort.signal },
+    });
+    assert(event?.type === "error");
+    expect(event.reason, scenario).toBe(scenario === "cancel" ? "aborted" : "error");
+    expect(event.error.errorType, scenario).toBe(
+      scenario === "direct" ? "local_daemon_connection_refused" : undefined,
+    );
+    if (scenario === "timeout") {
+      const [remote] = await collectEvents({ model: { provider: "ollama" } });
+      assert(remote?.type === "error");
+      expect(event.error.errorMessage).toBe("request timed out");
+      expect(event.error.errorCode).toBe(remote.error.errorCode);
+    } else {
+      expect(event.error.errorCode, scenario).toBe("ECONNREFUSED");
+    }
+  }
+});
+
 function rejectWhenAborted(signal: AbortSignal): Promise<never> {
   return new Promise((_, reject) => {
     const rejectWithReason = () =>
@@ -413,9 +471,101 @@ describe("createOllamaStreamFn streaming events", () => {
     mockSuccess();
     const signal = AbortSignal.abort();
     expect(await collectEvents({ options: { signal } })).toMatchObject([
-      { type: "error", reason: "aborted" },
+      { type: "error", reason: "aborted", error: { content: [] } },
     ]);
   });
+
+  it.each(["error", "abort", "premature EOF"] as const)(
+    "preserves streamed text when interrupted by %s",
+    async (ending) => {
+      const source = createControlledNdjsonFetch();
+      const caller = new AbortController();
+      const stream = await openStream({ options: { signal: caller.signal } });
+      const iterator = stream[Symbol.asyncIterator]();
+
+      source.pushLine(ndjson({ content: "Hello " }));
+      await expectNext(iterator, { type: "start" });
+      await expectNext(iterator, { type: "text_start", contentIndex: 0 });
+      await expectNext(iterator, { type: "text_delta", delta: "Hello " });
+      source.pushLine(ndjson({ content: "world." }));
+      await expectNext(iterator, { type: "text_delta", delta: "world." });
+
+      if (ending === "abort") {
+        caller.abort();
+        source.error(caller.signal.reason);
+      } else {
+        if (ending === "error") {
+          source.pushLine('{"error":"model failed"}');
+        }
+        source.close();
+      }
+
+      const remaining = await Array.fromAsync(stream);
+      const result = await stream.result();
+      expect(result.stopReason).toBe(ending === "abort" ? "aborted" : "error");
+      expect(result.content).toEqual([{ type: "text", text: "Hello world." }]);
+      if (ending !== "abort") {
+        expect(result.errorMessage).toBe(
+          ending === "error" ? "model failed" : OLLAMA_INCOMPLETE_STREAM_ERROR,
+        );
+      }
+      expectEventTypes(remaining, "text_end error");
+      expect(remaining[0]).toMatchObject({
+        contentIndex: 0,
+        content: "Hello world.",
+        partial: { content: result.content },
+      });
+      expect(source.release).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("closes and preserves an interrupted thinking block", async () => {
+    const events = await collectMockedOllamaEvents(
+      [ndjson({ thinking: "Checking the answer." }), '{"error":"model failed"}'],
+      { model: { reasoning: true } },
+    );
+    expectEventTypes(events, "start thinking_start thinking_delta thinking_end error");
+    expect(events.at(-2)).toMatchObject({
+      contentIndex: 0,
+      content: "Checking the answer.",
+    });
+    expect(events.at(-1)).toMatchObject({
+      error: {
+        stopReason: "error",
+        content: [{ type: "thinking", thinking: "Checking the answer." }],
+      },
+    });
+  });
+
+  it.each([true, false])(
+    "retains only emitted thinking and text from an unfinished tool reply (reasoning=%s)",
+    async (reasoning) => {
+      const events = await collectMockedOllamaEvents(
+        [
+          ndjson({ thinking: "Checking the directory." }),
+          ndjson({ content: "Let me check." }),
+          ndjson({ tool_calls: [bashCall] }),
+          '{"error":"model failed"}',
+        ],
+        { model: { reasoning } },
+      );
+      expectEventTypes(
+        events,
+        reasoning
+          ? "start thinking_start thinking_delta thinking_end text_start text_delta text_end error"
+          : "start text_start text_delta text_end error",
+      );
+      expect(events.at(-1)).toMatchObject({
+        error: {
+          stopReason: "error",
+          content: [
+            ...(reasoning ? [{ type: "thinking", thinking: "Checking the directory." }] : []),
+            { type: "text", text: "Let me check." },
+          ],
+        },
+      });
+    },
+  );
 
   it("reports the successful HTTP response before streaming events", async () => {
     const timeline: string[] = [];
@@ -524,13 +674,14 @@ describe("createOllamaStreamFn streaming events", () => {
     },
   ])("rejects $name", async ({ lines, error }) => {
     const events = await collectMockedOllamaEvents(lines);
-    const types = events.map((event) => event.type);
-    expect(types.at(-1)).toBe("error");
-    expect(types).not.toContain("text_end");
-    expect(types).not.toContain("done");
     if (error) {
-      expect(types).toEqual(["error"]);
-      expect(events[0]).toMatchObject({ type: "error", error });
+      expectEventTypes(events, "error");
+      expect(events[0]).toMatchObject({ type: "error", error: { ...error, content: [] } });
+    } else {
+      expectEventTypes(events, "start text_start text_delta text_end error");
+      expect(events.at(-1)).toMatchObject({
+        error: { content: [{ type: "text", text: "done" }] },
+      });
     }
   });
 
@@ -590,14 +741,48 @@ describe("createOllamaStreamFn streaming events", () => {
     await expect(iterator.next()).resolves.toEqual({ done: true, value: undefined });
     expect(source.release).toHaveBeenCalledOnce();
   });
-  it("emits an error instead of accepting garbled Kimi visible text", async () => {
-    const garbled =
-      '$$"##"%#"##"####""$""""##""$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$' +
-      '#"$"$"""$""""#$"""$"""%"%###"""#%""""&"#"""$"""#"#""""%#""""&"#"""$"""$"""#%"""';
-    const events = await collectKimiEvents([{ content: garbled }]);
-    expect(events).toMatchObject([
-      { type: "error", error: { errorMessage: expect.stringContaining("garbled visible text") } },
-    ]);
+  it.each([false, true])(
+    "emits an error instead of accepting garbled Kimi visible text (reasoning=%s)",
+    async (reasoning) => {
+      const garbled =
+        '$$"##"%#"##"####""$""""##""$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$' +
+        '#"$"$"""$""""#$"""$"""%"%###"""#%""""&"#"""$"""#"#""""%#""""&"#"""$"""$"""#%"""';
+      const events = await collectMockedOllamaEvents(
+        [
+          ...(reasoning ? [ndjson({ thinking: "Checking the answer." })] : []),
+          ndjson({ content: garbled }),
+          ndjson({}, successCounts),
+        ],
+        { model: { id: "kimi-k2.6:cloud", provider: "ollama", reasoning } },
+      );
+      expectEventTypes(
+        events,
+        reasoning ? "start thinking_start thinking_delta thinking_end error" : "error",
+      );
+      expect(events.at(-1)).toMatchObject({
+        type: "error",
+        error: { content: [], errorMessage: expect.stringContaining("garbled visible text") },
+      });
+    },
+  );
+
+  it("does not finalize streamed GLM text rejected by the garbled-output guard", async () => {
+    const garbled = "#$&%+?-><:.^@".repeat(10);
+    const events = await collectMockedOllamaEvents(
+      [ndjson({ content: garbled }), ndjson({}, successCounts)],
+      { model: { id: "glm-4.7:cloud", provider: "ollama", reasoning: false } },
+    );
+    expect(events).not.toContainEqual(
+      expect.objectContaining({ type: "text_end", content: garbled }),
+    );
+    expect(events.at(-1)).toMatchObject({
+      type: "error",
+      error: {
+        stopReason: "error",
+        content: [],
+        errorMessage: expect.stringContaining("garbled visible text"),
+      },
+    });
   });
 
   it("buffers Kimi inline reasoning until the streaming boundary is safe", async () => {
@@ -735,14 +920,38 @@ describe("createOllamaStreamFn", () => {
       responseFormat: { type: "text" },
     },
     {
-      name: "maps raw JSON Schema",
+      name: "prefers a raw per-request JSON schema over the configured format",
+      format: "json",
       responseFormat: replySchema,
       expectedFormat: replySchema,
     },
-  ])("$name", async ({ responseFormat, expectedFormat }) => {
-    const { body } = await successfulOllamaRequest({ options: { responseFormat } });
+    {
+      name: "keeps the configured schema when no tools are offered",
+      format: replySchema,
+      expectedFormat: replySchema,
+    },
+  ])("$name", async ({ format, responseFormat, expectedFormat }) => {
+    const { body } = await successfulOllamaRequest({
+      model: { params: { format } },
+      context: { messages: [], tools: [] },
+      options: { responseFormat },
+    });
     expect(body.format).toEqual(expectedFormat);
   });
+
+  it.each([{ format: "json" }, { format: replySchema, responseFormat: { type: "json_object" } }])(
+    "omits configured format $format when tools are offered",
+    async ({ format, responseFormat }) => {
+      const read = { name: "read", description: "Read a file", parameters: { type: "object" } };
+      const { body } = await successfulOllamaRequest({
+        model: { params: { format, keep_alive: "5m" } },
+        context: { messages: [], tools: [read] },
+        options: { responseFormat },
+      });
+      expect(body).toMatchObject({ tools: [{ function: { name: "read" } }], keep_alive: "5m" });
+      expect(body).not.toHaveProperty("format");
+    },
+  );
 
   it("normalizes native tool schemas and keeps their serialization stable across discovery order", async () => {
     const query = { anyOf: [{ type: "string" }, { type: "null" }] };
@@ -1062,10 +1271,19 @@ describe("createConfiguredOllamaStreamFn", () => {
       const guardRelease = failure === "empty body" ? mockResponse(null) : undefined;
       if (failure === "fetch rejection") {
         guardedFetch.mockRejectedValue(
-          Object.assign(new Error("connect failed"), { code: "ECONNREFUSED" }),
+          Object.assign(new Error("connect failed"), {
+            code: "ECONNREFUSED",
+            syscall: "connect",
+            address: "127.0.0.1",
+            port: 11434,
+          }),
         );
       }
-      const events = await collectManaged({ acquire });
+      const events = await collectManaged({
+        acquire,
+        providerId: "ollama",
+        baseUrl: "http://127.0.0.1:11434",
+      });
       expect(acquire).toHaveBeenCalledOnce();
       expect(leaseRelease).toHaveBeenCalledOnce();
       expect(events).toMatchObject([{ type: "error" }]);
@@ -1090,4 +1308,3 @@ describe("createConfiguredOllamaStreamFn", () => {
     expect(guardedFetch).not.toHaveBeenCalled();
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

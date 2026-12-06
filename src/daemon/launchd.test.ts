@@ -38,7 +38,7 @@ import {
   defaultProgramArguments,
 } from "./launchd-install.test-support.js";
 import { isLaunchAgentOperatorDisabled } from "./launchd-operator-disable.js";
-import { LAUNCH_AGENT_ENV_WRAPPER_SHELL } from "./launchd-plist.js";
+import { decodeLaunchdPlistMetadata, LAUNCH_AGENT_ENV_WRAPPER_SHELL } from "./launchd-plist.js";
 import * as launchdRuntime from "./launchd-runtime.js";
 import { resolveLaunchAgentPlistPath } from "./launchd-service-files.js";
 import { launchdTestState as state } from "./launchd-state.test-support.js";
@@ -180,6 +180,24 @@ describe("launchd bootstrap repair", () => {
     expect(state.files.get(ENV_FILE)).toContain(secret);
   });
 
+  it("starts an unloaded demand-only job without opting it into login startup or respawn", async () => {
+    setLegacyGatewayLaunchAgentPlist(PLIST, [
+      "<key>RunAtLoad</key><false/>",
+      "<key>KeepAlive</key><false/>",
+    ]);
+    Object.assign(state, {
+      serviceLoaded: false,
+      serviceRunning: false,
+      bootstrapStartsService: false,
+    });
+    await expect(repairLaunchAgentBootstrap({ env: ENV })).resolves.toMatchObject({ ok: true });
+    expect(state.serviceRunning).toBe(true);
+    await expect(decodeLaunchdPlistMetadata(await fs.readFile(PLIST))).resolves.toMatchObject({
+      RunAtLoad: false,
+      KeepAlive: false,
+    });
+  });
+
   const repaired = { ok: true, status: "already-loaded" } as const;
   const missingDomain = "Could not find domain for user gui: 999999";
   const kickstartDenied = "launchctl kickstart failed: permission denied";
@@ -298,6 +316,23 @@ describe("launchd uninstall", () => {
 });
 
 describe("launchd install", () => {
+  it("rebinds a running demand-only Gateway without enabling login startup or respawn", async () => {
+    setLegacyGatewayLaunchAgentPlist(PLIST, [
+      "<key>RunAtLoad</key><false/>",
+      "<key>KeepAlive</key><false/>",
+    ]);
+    state.bootstrapStartsService = false;
+
+    await install();
+
+    await expect(decodeLaunchdPlistMetadata(await fs.readFile(PLIST))).resolves.toMatchObject({
+      ProgramArguments: defaultProgramArguments,
+      RunAtLoad: false,
+      KeepAlive: false,
+    });
+    expect(state.serviceRunning).toBe(true);
+  });
+
   it("aborts before mutation with ambiguous supervision", async () => {
     const previous = setGatewayPlist(PREVIOUS_ARGS);
     state.printError = "launchctl print permission denied";

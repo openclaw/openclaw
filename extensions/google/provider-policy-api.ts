@@ -4,7 +4,7 @@ import type {
   ProviderModelRouteResolution,
   ProviderResolveModelRoutesContext,
 } from "openclaw/plugin-sdk/provider-model-types";
-import { GOOGLE_PLAN_MODEL_IDS, GOOGLE_PLAN_ONLY_MODEL_IDS } from "./plan-models.js";
+import { GOOGLE_PLAN_MODEL_IDS } from "./plan-models.js";
 import { isGoogleGeminiTextModelId } from "./provider-models.js";
 import { normalizeGoogleProviderConfig } from "./provider-policy.js";
 import { isOfficialGoogleAiStudioBaseUrl } from "./src/google-api-base-url.js";
@@ -50,7 +50,7 @@ export function resolveModelRoutes(
       requestTransportOverrides: context.requestTransportOverrides ?? "none",
     }) satisfies ProviderModelRouteCandidate;
   // The plan is served only by Interactions; an API key keeps an authored API (for example
-  // GenerateContent for cachedContent, #189395).
+  // GenerateContent for cachedContent).
   const plan = route("subscription");
   const apiKey = route(
     "api-key",
@@ -60,9 +60,6 @@ export function resolveModelRoutes(
   );
   if (!GOOGLE_PLAN_MODEL_IDS.has(modelId)) {
     return { kind: "routes", routes: [apiKey] };
-  }
-  if (GOOGLE_PLAN_ONLY_MODEL_IDS.has(modelId)) {
-    return { kind: "routes", routes: [plan] };
   }
   const requirement = context.routeIntent?.authRequirement;
   if (requirement && context.routeIntent?.source === "explicit") {

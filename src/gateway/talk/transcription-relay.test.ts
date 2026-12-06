@@ -238,7 +238,7 @@ describe("talk transcription gateway relay", () => {
       },
     );
     assertEvent("inputAudio", { byteLength: 8 }, { type: "input.audio.delta" });
-    assertEvent("close", { reason: "completed" }, { type: "session.closed", final: true });
+    assertEvent("close", { reason: "error" }, { type: "session.closed", final: true });
     for (const { payload, opts } of events) {
       const { type } = requireGatewayRecord(payload, "transcription relay event");
       expect(opts, `${String(type)} delivery`).toEqual({
@@ -334,7 +334,9 @@ describe("talk transcription gateway relay", () => {
         "turn.ended",
         "session.closed",
       ]);
-      expect(findPayloadByType(events, "close").reason).toBe("completed");
+      expect(findPayloadByType(events, "close").reason).toBe(
+        delivery === "provider-close" ? "completed" : "error",
+      );
       expect(sttSession.close).toHaveBeenCalledOnce();
 
       const eventCount = events.length;
@@ -366,7 +368,8 @@ describe("talk transcription gateway relay", () => {
     await vi.advanceTimersByTimeAsync(1);
 
     const close = findPayloadByType(events, "close");
-    expect(close.reason).toBe("completed");
+    expect(close.reason).toBe("error");
+    expect(findPayloadByType(events, "error").message).toContain("stt-test");
     expect(sttSession.close).toHaveBeenCalledOnce();
   });
 
@@ -411,7 +414,7 @@ describe("talk transcription gateway relay", () => {
     ]);
     expect(hasType(events, "close")).toBe(false);
     await vi.advanceTimersByTimeAsync(3_400);
-    expect(findPayloadByType(events, "close").reason).toBe("completed");
+    expect(findPayloadByType(events, "close").reason).toBe("error");
   });
 
   it("does not report a provider ready after graceful draining has started", async () => {
@@ -440,7 +443,7 @@ describe("talk transcription gateway relay", () => {
       }),
     );
     await vi.advanceTimersByTimeAsync(5_000);
-    expect(findPayloadByType(events, "close").reason).toBe("completed");
+    expect(findPayloadByType(events, "close").reason).toBe("error");
   });
 
   it("closes a draining provider immediately when its browser owner disconnects", async () => {

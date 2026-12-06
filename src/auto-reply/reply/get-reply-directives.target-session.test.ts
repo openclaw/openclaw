@@ -153,10 +153,6 @@ vi.mock("./get-reply-directives-apply.js", () => ({
   applyInlineDirectiveOverrides: mocks.applyInlineDirectiveOverrides,
 }));
 
-vi.mock("./runtime-policy-session-key.js", () => ({
-  resolveRuntimePolicySessionKey: ({ sessionKey }: { sessionKey?: string }) => sessionKey,
-}));
-
 // mock-isolation: Observe execution overrides without modifying real session state.
 vi.mock("./get-reply-exec-overrides.js", () => ({
   resolveReplyExecOverrides: mocks.resolveReplyExecOverrides,

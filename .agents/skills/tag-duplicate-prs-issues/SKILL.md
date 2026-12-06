@@ -162,20 +162,9 @@ For issues:
 
 If you only have wording similarity, that is not enough.
 
-## Step 1: Read The Target
+## Gather evidence
 
-Read [the discovery procedure](references/discovery.md) in full before gathering
-or accepting duplicate evidence.
-
-## Step 2: Search Broadly With Gitcrawl
-
-Read [the discovery procedure](references/discovery.md) in full before gathering
-or accepting duplicate evidence.
-
-## Step 3: Use Live GitHub Search For Gaps
-
-Read [the discovery procedure](references/discovery.md) in full before gathering
-or accepting duplicate evidence.
+Follow [the discovery procedure](references/discovery.md) to read the target, find candidates in Gitcrawl, and verify current GitHub evidence.
 
 ## Step 4: Decide The Outcome
 
@@ -195,29 +184,9 @@ Use `duplicate_needs_judgment` when:
 - there may be two valid duplicate group interpretations
 - the target appears to intersect two existing duplicate groups
 
-## Step 5: Reuse Or Create One prtags Group
+## Curate the result
 
-Before authorized group, field, annotation, or comment-sync writes, read
-[the curation procedure](references/curation.md) in full. Apply the setup and
-one-group rules above; group writes own automatic comment sync.
-
-## Step 6: Ensure The Annotation Fields Exist
-
-Before authorized group, field, annotation, or comment-sync writes, read
-[the curation procedure](references/curation.md) in full. Apply the setup and
-one-group rules above; group writes own automatic comment sync.
-
-## Step 7: Save The Maintainer Judgment In prtags
-
-Before authorized group, field, annotation, or comment-sync writes, read
-[the curation procedure](references/curation.md) in full. Apply the setup and
-one-group rules above; group writes own automatic comment sync.
-
-## Step 8: Let prtags Sync The Group Comment
-
-Before authorized group, field, annotation, or comment-sync writes, read
-[the curation procedure](references/curation.md) in full. Apply the setup and
-one-group rules above; group writes own automatic comment sync.
+For `not_duplicate`, report the evidence without attaching the target to a duplicate group. Before authorized group, field, annotation, or comment-sync writes, follow [the curation procedure](references/curation.md). Group writes own automatic comment sync.
 
 ## Output Format
 
@@ -234,7 +203,7 @@ Evidence:
 - ...
 
 prtags actions:
-- reused group <group-id> | created group <group-id>
+- none | reused group <group-id> | created group <group-id>
 - added members: ...
 - annotations written: ...
 - comment sync: automatic if configured | manual repair triggered for <group-id>

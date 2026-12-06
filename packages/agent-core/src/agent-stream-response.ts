@@ -1,9 +1,6 @@
 import { isResponsesOutputLimitToolCallError } from "@openclaw/ai/diagnostics";
 import { prepareSystemPrompt } from "@openclaw/ai/internal/shared";
-import {
-  createEmptyTransportUsage,
-  replaceCompactionReplayOwnerContent,
-} from "@openclaw/ai/transports";
+import { createEmptyTransportUsage } from "@openclaw/ai/transports";
 import {
   appendTextDeltaToAssistantMessage,
   DEGENERATE_OUTPUT_ERROR_CODE,
@@ -19,7 +16,10 @@ import type {
 import { AssistantRepetitionGuard } from "./assistant-repetition-guard.js";
 import { REPETITIVE_OUTPUT_ERROR_MESSAGE } from "./errors.js";
 import { uuidv7 } from "./harness/session/uuid.js";
-import { copyInternalToolResultState } from "./internal-hooks.js";
+import {
+  copyInternalToolResultState,
+  type ObservedToolResultContentSource,
+} from "./internal-hooks.js";
 import {
   type AgentCoreStreamRuntimeDeps,
   resolveAgentCoreStreamFn,
@@ -39,7 +39,6 @@ import type {
   AgentToolCall,
   AgentToolResult,
   StreamFn,
-  ToolResultContentSource,
 } from "./types.js";
 
 export type AgentEventSink = (event: AgentEvent) => Promise<void> | void;
@@ -90,9 +89,7 @@ function removeNonExecutableToolCalls(message: AssistantMessage): AssistantMessa
   const content = message.content.filter(
     (item) => item.type !== "toolCall" || (!failed && item.async),
   );
-  return content.length === message.content.length
-    ? message
-    : replaceCompactionReplayOwnerContent(message, content);
+  return content.length === message.content.length ? message : { ...message, content };
 }
 
 function ensureToolTurnIdentity(message: AssistantMessage): AssistantMessage {
@@ -144,7 +141,7 @@ export async function emitToolResultMessage(
     toolCall: AgentToolCall;
     result: AgentToolResult<unknown>;
     isError: boolean;
-    resultContentSource?: ToolResultContentSource;
+    resultContentSource?: ObservedToolResultContentSource;
   },
   emit: AgentEventSink,
 ): Promise<ToolResultMessage> {
@@ -369,10 +366,7 @@ export async function streamAgentResponse(
         const remainingFragment = (message: AssistantMessage) =>
           committedContentCount === 0
             ? message
-            : replaceCompactionReplayOwnerContent(
-                message,
-                message.content.slice(committedContentCount),
-              );
+            : { ...message, content: message.content.slice(committedContentCount) };
         const commitFragment = async (message: AssistantMessage) => {
           if (partialIndex === undefined) {
             context.messages.push(message);
@@ -515,14 +509,11 @@ export async function streamAgentResponse(
                     .slice(committedContentCount, event.contentIndex)
                     .every((item) => item.type !== "toolCall" || item.async === true)
                 ) {
-                  // Persistence takes ownership and freezes nested values. Detach the
-                  // completed prefix after reindexing checkpoints using original block identity.
-                  let prefix = structuredClone(
-                    replaceCompactionReplayOwnerContent(
-                      message,
-                      message.content.slice(committedContentCount, event.contentIndex + 1),
-                    ),
-                  );
+                  // Persistence takes ownership and freezes nested values. Detach the completed prefix.
+                  let prefix = structuredClone({
+                    ...message,
+                    content: message.content.slice(committedContentCount, event.contentIndex + 1),
+                  });
                   if (streamedTurnId) {
                     prefix.turnId = streamedTurnId;
                   }

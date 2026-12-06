@@ -2,14 +2,21 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { formatErrorMessage } from "../../infra/errors.js";
 import * as gitExec from "../../infra/git-exec.js";
+import { SqliteWorkerError } from "../../infra/sqlite-worker-error.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
 } from "../../state/openclaw-state-db.js";
+import {
+  encodeOpenClawStateWorkerError,
+  hydrateOpenClawStateWorkerError,
+  retainOpenClawStateWorkerErrorPayload,
+} from "../../state/openclaw-state-worker-error.js";
 import { createCommandResult } from "../../test-utils/npm-spec-install-test-helpers.js";
 import { useInProcessWorktreeCapacityTransport } from "./capacity.test-support.js";
-import { prepareManagedWorktreeTemplate } from "./checkout.js";
+import { addManagedWorktree, prepareManagedWorktreeTemplate } from "./checkout.js";
 import { detectWorktreeFilesystemBackend } from "./filesystem-backend.js";
 import { createCopyWorktreeBackend } from "./filesystem-backend.test-support.js";
 import type { WorktreeFilesystemBackend } from "./filesystem-backend.types.js";
@@ -17,7 +24,7 @@ import { git } from "./git-fixture.test-support.js";
 import * as preparationTiming from "./preparation-timing.js";
 import { ManagedWorktreeService } from "./service.js";
 import { useManagedWorktreeTestRepository } from "./service.test-support.js";
-import { listTemplatesAsync, readTemplateAsync } from "./template-registry-async.js";
+import * as templateRegistry from "./template-registry-async.js";
 
 // mock-isolation: Real Git and template ownership use a portable independent-copy backend.
 vi.mock("./filesystem-backend.js", () => ({ detectWorktreeFilesystemBackend: vi.fn() }));
@@ -58,6 +65,96 @@ describe("managed template rejection diagnostics", () => {
     service = new ManagedWorktreeService({ env, getConfig: () => ({}) });
   });
 
+  it.each([false, true])(
+    "admits an unrelated checkout only after settled failure (unknown: %s)",
+    async (unknown) => {
+      service = new ManagedWorktreeService({
+        env,
+        getConfig: () => ({ worktreeMaxCount: 1 }),
+      });
+      const create = (name: string) => service.create({ repoRoot: repo, baseRef: "HEAD", name });
+      const error = unknown
+        ? new SqliteWorkerError("release failed", "outcome-unknown")
+        : new Error("release failed");
+      vi.spyOn(templateRegistry, "releaseTemplateReaderAsync").mockRejectedValueOnce(error);
+      await expect(create("interrupted")).rejects.toThrow("release failed");
+      if (unknown) {
+        await expect(create("unrelated")).rejects.toThrow(/worktree cap 1 reached/i);
+      } else {
+        const next = await create("unrelated");
+        expect(await git(next.path, "branch", "--show-current")).toBe("openclaw/unrelated");
+      }
+      expect(await git(repo, "worktree", "list", "--porcelain")).toContain(
+        "branch refs/heads/openclaw/interrupted",
+      );
+    },
+  );
+
+  it.each(["locked", "constraint", "unknown"] as const)(
+    "reports the checkout outcome when template reader release is %s",
+    async (settlement) => {
+      const destination = path.join(path.dirname(repo), "checkout");
+      const native = Object.assign(
+        new Error(settlement === "constraint" ? "constraint failed" : "database is locked"),
+        { code: "ERR_SQLITE_ERROR", errcode: settlement === "constraint" ? 19 : 5 },
+      );
+      const carrier = new Error("worker reply");
+      retainOpenClawStateWorkerErrorPayload(
+        carrier,
+        structuredClone(encodeOpenClawStateWorkerError(native)),
+      );
+      const decoded = hydrateOpenClawStateWorkerError(carrier);
+      const releaseError =
+        settlement === "unknown"
+          ? Object.assign(
+              new SqliteWorkerError(
+                "Worktree template native state outcome is unknown",
+                "outcome-unknown",
+              ),
+              { cause: decoded },
+            )
+          : decoded;
+      vi.mocked(backend.cloneTemplate).mockRejectedValueOnce(new Error("copy unavailable"));
+      const execute = gitExec.executeGitCommand;
+      vi.spyOn(gitExec, "executeGitCommand").mockImplementation((cwd, args, options) =>
+        cwd === destination && args.includes("read-tree") && args.includes("-u")
+          ? Promise.resolve({
+              ...createCommandResult({ code: 47, stderr: "synthetic private Git output" }),
+              timeoutMs: 0,
+            })
+          : execute(cwd, args, options),
+      );
+      vi.spyOn(templateRegistry, "releaseTemplateReaderAsync").mockRejectedValueOnce(releaseError);
+
+      const failure = await addManagedWorktree({
+        destination,
+        env,
+        repoRoot: repo,
+        commonDir: path.join(repo, ".git"),
+        worktreeRoot: path.dirname(repo),
+        base: "HEAD",
+        enabled: true,
+        useWarmPool: false,
+        now: Date.now,
+        commitGuard: () => {},
+        requireSpace: async () => {},
+      }).catch((error: unknown) => error);
+
+      if (settlement !== "locked") {
+        expect(failure).toBe(releaseError);
+      } else {
+        const message = formatErrorMessage(failure);
+        expect(message).toContain("Git checkout exited with code 47");
+        expect(message).toContain("database is locked");
+        expect(message).not.toContain("synthetic private Git output");
+      }
+      // A failed reader release still leaves the registered checkout in place.
+      expect(await git(destination, "rev-parse", "HEAD")).toBe(
+        await git(repo, "rev-parse", "HEAD"),
+      );
+    },
+  );
+
   it.each(["ignored", "HEAD", "worktree-config", "sparse", "source-only-sparse"] as const)(
     "rebuilds a template with %s contamination before creating another checkout",
     async (change) => {
@@ -82,7 +179,7 @@ describe("managed template rejection diagnostics", () => {
         baseRef: "HEAD",
         provisionIgnoredFiles,
       });
-      const original = (await listTemplatesAsync(env))[0];
+      const original = (await templateRegistry.listTemplatesAsync(env))[0];
       assert(original);
       const unusualName = process.platform === "win32" ? "é space.txt" : "é space\nname.txt";
       if (change === "HEAD") {
@@ -108,7 +205,7 @@ describe("managed template rejection diagnostics", () => {
         provisionIgnoredFiles,
       });
 
-      const replacement = await readTemplateAsync(env, original.cacheKey);
+      const replacement = await templateRegistry.readTemplateAsync(env, original.cacheKey);
       assert(replacement);
       expect(replacement.id).not.toBe(original.id);
       await fs.access(original.path);
@@ -137,7 +234,7 @@ describe("managed template rejection diagnostics", () => {
     async (cause) => {
       await git(repo, "config", "extensions.worktreeConfig", "true");
       await service.create({ repoRoot: repo, name: "seed", baseRef: "HEAD" });
-      const original = (await listTemplatesAsync(env))[0]!;
+      const original = (await templateRegistry.listTemplatesAsync(env))[0]!;
       await fs.writeFile(path.join(repo, "README.md"), "advanced\n");
       if (cause === "attributes") {
         await fs.writeFile(path.join(repo, ".gitattributes"), "*.md text eol=crlf\n");

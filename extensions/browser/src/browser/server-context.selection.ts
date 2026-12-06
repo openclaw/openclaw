@@ -9,6 +9,7 @@ import type { ResolvedBrowserProfile } from "./config.js";
 import { BrowserError, BrowserTabNotFoundError } from "./errors.js";
 import { getBrowserProfileCapabilities } from "./profile-capabilities.js";
 import { getPwAiModule } from "./pw-ai-module.js";
+import { noteBrowserPageAccess } from "./request-scope.js";
 import {
   CLOSE_TAB_VERIFY_POLL_MS,
   CLOSE_TAB_VERIFY_WINDOW_MS,
@@ -30,7 +31,7 @@ import { resolveBrowserTabOrThrow, resolveTargetIdFromTabs } from "./target-id.j
 type SelectionDeps = {
   profile: ResolvedBrowserProfile;
   runtime: ProfileRuntimeState;
-  getCdpControlPolicy: () => SsrFPolicy | undefined;
+  getCdpControlPolicy: () => SsrFPolicy;
   listTabs: (options?: BrowserOperationOptions) => Promise<BrowserTab[]>;
   openTab: (url: string, options?: BrowserOperationOptions) => Promise<BrowserTab>;
 };
@@ -102,6 +103,7 @@ export function createProfileSelectionOps({
         return;
       }
       if (!openedTab && sawSuccessfulList && lastNonEmptyTabs.length === 0 && tabs.length === 0) {
+        noteBrowserPageAccess("startedOrOpened");
         openedTab = await openTab("about:blank", options);
       }
     };
@@ -256,7 +258,7 @@ export function createProfileSelectionOps({
           run({
             cdpUrl: profile.cdpUrl,
             targetId: resolvedTargetId,
-            ssrfPolicy: getCdpControlPolicy(),
+            cdpPolicy: getCdpControlPolicy(),
             ...(options?.signal ? { signal: options.signal } : {}),
             ...(assertCurrent ? { assertCurrent } : {}),
           });

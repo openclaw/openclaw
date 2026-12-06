@@ -47,6 +47,7 @@ extension OpenClawChatViewModel {
     var retainedTranscriptPresentation: [OpenClawChatMessage] {
         // Queued rows need their durable outbox status, which the new owner restores itself.
         self.transcriptMessages.filter { self.outboxCommandIDsByMessageID[$0.id] == nil }
+            .map(\.retiringPrivateCommandDisplay)
     }
 
     func canRetainTranscriptPresentation(
@@ -210,7 +211,7 @@ extension OpenClawChatViewModel {
                 await transcriptCache.storeCanonicalTranscript(
                     sessionKey: session.key,
                     agentID: Self.transcriptCacheAgentID(sessionKey: session.key, agentID: session.deliveryAgentID),
-                    messages: messages,
+                    messages: messages.map(\.retiringPrivateCommandDisplay),
                     canonicalMessageIdempotencyKeys: canonicalMessageIdempotencyKeys)
             }
             if let outbox,

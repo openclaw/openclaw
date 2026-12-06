@@ -1300,6 +1300,12 @@ placement expose these facts as `startStatus`; the host closes the callback when
 the attempt finishes or loses authority. Report capture progress only when capture
 is claimed. These display facts do not change allocation or enrollment ownership.
 
+Use the optional `startupPhase` field for observed `allocating`, `booting`,
+`preparing-repository`, `enrolling`, `starting`, or `saving` progress. Keep the
+existing `mode`, cold-start `reason`, and `phase` values so clients without detailed
+phase support can still display startup. Emit a phase when its lifecycle owner
+starts that work or observes its provider state, rather than estimating progress.
+
 ## Runtime schema validation
 
 `openclaw/plugin-sdk/runtime-profile` exports `getRuntimeExecutionProfile()` and

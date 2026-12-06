@@ -645,6 +645,21 @@ or filter to the old common `le` values before aggregation. Wait for a full
 query rate window after every target has upgraded before comparing quantiles
 using the new boundaries; do not mix old and new layouts in recording rules.
 
+### Model-call errors
+
+`openclaw_model_call_total{observation_unit="request",outcome="error"}` counts
+unsuccessful model requests, including requests interrupted by Stop. It is not
+a provider failure count: a stopped request and a rejected request can both have
+`error_category="Error"`. The same labels apply to
+`openclaw_model_call_duration_seconds`.
+
+To count classified aborts in OpenTelemetry, filter the
+[`openclaw.model_call.duration_ms` histogram](/gateway/opentelemetry/model-calls-and-metrics#model-usage)
+by `openclaw.model_call.observation_unit="request"` and
+`openclaw.failureKind="aborted"` and use its sample count. The direct Prometheus
+exporter does not expose the failure kind. An abort identifies how the request
+ended, not who stopped it.
+
 ### HTTP cancellations
 
 `openclaw_gateway_http_cancelled_total` counts HTTP requests cancelled before
@@ -1552,8 +1567,8 @@ histogram_quantile(
   sum by (le, method) (rate(openclaw_gateway_rpc_queue_wait_seconds_bucket[5m]))
 )
 
-# Tokens per second, split by provider
-sum by (provider) (rate(openclaw_model_tokens_total[1m]))
+# Reported total tokens per second by provider (5-minute average, not engine throughput)
+sum by (provider) (rate(openclaw_model_tokens_total{token_type="total"}[5m]))
 
 # Spend (USD) over the last hour, by model
 sum by (model) (increase(openclaw_model_cost_usd_total[1h]))
