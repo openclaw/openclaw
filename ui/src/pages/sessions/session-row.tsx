@@ -162,7 +162,7 @@ function sessionDetailItems(
     }
   };
   add("sessionsView.group", row.category);
-  add("sessionsView.status", row.status);
+  add("sessionsView.status", row.status && t(SESSION_RUN_STATUS_LABELS[row.status]));
   if (row.goal) {
     details.push({ key: "sessionsView.goal", value: formatGoalDetail(row.goal) });
   }
@@ -205,12 +205,16 @@ function isRowControlTarget(target: EventTarget | null): boolean {
   );
 }
 
-export function SessionRows(props: SessionsProps & { row: GatewaySessionRow; rowIndex: number }) {
+export function SessionRows(
+  props: SessionsProps & { row: GatewaySessionRow; rowIndex: number; categoryOptions: string[] },
+) {
   let menuTrigger: HTMLButtonElement | null = null;
   const row = createMemo(() => props.row);
   const updated = createMemo(() =>
     row().updatedAt ? formatRelativeTimestamp(row().updatedAt) : t("common.na"),
   );
+  const updatedWithPin = () =>
+    row().pinned ? `${updated()} · ${t("sessionsView.pinned")}` : updated();
   const isExpanded = createMemo(() => props.expandedSessionKey === row().key);
   const selectLabel = createMemo(() => t("sessionsView.selectSession"));
   const menuLabel = createMemo(() => t("chat.sidebar.openSessionMenu"));
@@ -227,7 +231,6 @@ export function SessionRows(props: SessionsProps & { row: GatewaySessionRow; row
     identityName() && keyParts()
       ? `${identityEmoji() ? `${identityEmoji()} ` : ""}${identityName()} (${keyParts()!.channel})`
       : null;
-  const keyCellTitle = () => friendlyKeyLabel() ?? row().key;
   const canLink = createMemo(() => row().kind !== "global");
   const chatUrl = createMemo(() =>
     canLink()
@@ -244,10 +247,13 @@ export function SessionRows(props: SessionsProps & { row: GatewaySessionRow; row
   const displayKind = createMemo(() => resolveSessionDisplayKind(row()));
   const listTitle = createMemo(() => resolveSessionDisplayName(row().key, row()));
   const primaryTitle = () =>
-    displayName() || trimmedLabel() ? listTitle() : (friendlyKeyLabel() ?? listTitle());
+    displayName() || trimmedLabel() || row().derivedTitle?.trim() || row().worktree
+      ? listTitle()
+      : (friendlyKeyLabel() ?? listTitle());
+  const rowTitle = () => (props.phoneLayout ? listTitle() : primaryTitle());
   const secondaryTitle = () => {
     const context = friendlyKeyLabel() ?? row().key;
-    return context !== primaryTitle() ? context : null;
+    return context !== rowTitle() ? context : null;
   };
   const kindClass = () => ["session-kind", `session-kind--${displayKind()}`];
   const rowClass = () => [
@@ -261,8 +267,8 @@ export function SessionRows(props: SessionsProps & { row: GatewaySessionRow; row
   // The {count} placeholder predates the drawer redesign; it carries the session title.
   const detailsToggleLabel = createMemo(() =>
     isExpanded()
-      ? t("sessionsView.hideSessionDetails", { count: keyCellTitle() })
-      : t("sessionsView.showSessionDetails", { count: keyCellTitle() }),
+      ? t("sessionsView.hideSessionDetails", { count: rowTitle() })
+      : t("sessionsView.showSessionDetails", { count: rowTitle() }),
   );
   const categoryMode = () => props.groupBy === "category";
   // Dropping on a row targets that row's group so the whole section area accepts drops.
@@ -342,7 +348,7 @@ export function SessionRows(props: SessionsProps & { row: GatewaySessionRow; row
           <Checkbox
             checked={props.selectedKeys.has(row().key)}
             onChange={() => props.onToggleSelect(row().key)}
-            aria-label={`${selectLabel()}: ${row().key}`}
+            aria-label={`${selectLabel()}: ${rowTitle()}`}
           />
         </td>
         <td class="data-table-key-col">
@@ -350,23 +356,23 @@ export function SessionRows(props: SessionsProps & { row: GatewaySessionRow; row
             <div class="session-list-cell">
               <span class="session-list-cell__title">
                 {unreadDot()}
-                <RowLink text={listTitle()} />
+                <RowLink text={rowTitle()} />
               </span>
               <span class="session-list-cell__meta">
                 <code class="session-list-cell__key">{row().key}</code>
                 <span aria-hidden="true">·</span>
-                <span class="session-list-cell__updated">{updated()}</span>
+                <span class="session-list-cell__updated">{updatedWithPin()}</span>
               </span>
             </div>
           ) : (
             <div
               class={["session-key-cell", { mono: primaryTitle() === row().key }]}
-              data-tooltip={keyCellTitle()}
+              data-tooltip={rowTitle()}
             >
               <div class="session-key-cell__text">
                 <span class="session-key-cell__primary">
                   {unreadDot()}
-                  <RowLink text={primaryTitle()} />
+                  <RowLink text={rowTitle()} />
                 </span>
                 {secondaryTitle() ? (
                   <span class="muted session-key-display-name">{secondaryTitle()}</span>
@@ -383,7 +389,7 @@ export function SessionRows(props: SessionsProps & { row: GatewaySessionRow; row
           </td>
         ) : undefined}
         {categoryMode() ? <CategoryCell {...props} row={row()} /> : undefined}
-        {props.phoneLayout ? undefined : <td>{updated()}</td>}
+        {props.phoneLayout ? undefined : <td>{updatedWithPin()}</td>}
         <td class="session-actions-cell">
           <div class="session-actions">
             <IconButton
@@ -411,7 +417,7 @@ export function SessionRows(props: SessionsProps & { row: GatewaySessionRow; row
               size={28}
               glyph="row"
               class="session-row-menu-trigger"
-              label={`${menuLabel()}: ${row().key}`}
+              label={`${menuLabel()}: ${rowTitle()}`}
               tooltip={menuLabel()}
               icon={
                 <i
@@ -566,8 +572,11 @@ export function SessionRows(props: SessionsProps & { row: GatewaySessionRow; row
               {(item) => (
                 <div class="session-detail-stat">
                   <div class="session-detail-stat__label">{t(item().key)}</div>
-                  {/* Values clip at the column width, so the tooltip is the only full value: it needs a focusable trigger carrying the value it names. */}
-                  <openclaw-tooltip prop:content={item().value}>
+                  {/* The compact value needs both keyboard focus and an explicit touch reveal. */}
+                  <openclaw-tooltip
+                    prop:content={item().value}
+                    prop:openOnClick={props.phoneLayout}
+                  >
                     <div
                       class="session-detail-stat__value"
                       tabindex="0"
@@ -591,7 +600,7 @@ export function SessionRows(props: SessionsProps & { row: GatewaySessionRow; row
             <div class="session-details-panel__hero">
               <div>
                 <div class="session-details-panel__eyebrow">{t("sessionsView.sessionDetails")}</div>
-                <div class="session-details-panel__title">{primaryTitle()}</div>
+                <div class="session-details-panel__title">{rowTitle()}</div>
                 {secondaryTitle() ? (
                   <div class="muted session-details-panel__subtitle">{secondaryTitle()}</div>
                 ) : undefined}

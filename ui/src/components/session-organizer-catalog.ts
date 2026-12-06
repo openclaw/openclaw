@@ -24,12 +24,11 @@ export async function rememberSessionGroup(
   name: string,
   scope: SidebarSessionMutationScope,
 ): Promise<SidebarSessionMutationResult> {
-  const groups = deps.knownSessionGroups();
-  if (groups.includes(name)) {
+  if (deps.knownSessionGroups().includes(name)) {
     return "completed";
   }
-  return writeSessionGroup(deps, scope, "sessions.groups.put", () =>
-    scope.sessions.groupsPut([...groups, name]),
+  return writeSessionGroup(deps, scope, "sessions.groups.create", () =>
+    scope.sessions.groupsCreate(name),
   );
 }
 
@@ -105,7 +104,7 @@ export function updateSessionGroupDefaults(
 async function writeSessionGroup(
   deps: SessionActionHost,
   scope: SidebarSessionMutationScope,
-  method: "sessions.groups.put" | "sessions.groups.rename" | "sessions.groups.update",
+  method: "sessions.groups.create" | "sessions.groups.rename" | "sessions.groups.update",
   write: () => Promise<SessionGroupMutationResult>,
 ): Promise<SidebarSessionMutationResult> {
   if (!deps.sessionData.isSessionMutationScopeCurrent(scope)) {

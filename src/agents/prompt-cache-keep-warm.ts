@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { resolveCompactionThreshold } from "@openclaw/ai/internal/shared";
 import {
   isOpenAIResponsesApi,
   resolveOpenAIResponsesPromptCacheLifetimeMs,
@@ -18,9 +19,11 @@ import type { AssistantHistoryMessage } from "../llm/types.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { runWithGatewayIndependentRootWorkAdmission } from "../process/gateway-work-admission.js";
 import { resolveAgentDir, resolveAgentWorkspaceDir } from "./agent-scope-config.js";
+import { resolveContextWindowInfo } from "./context-window-guard.js";
+import { DEFAULT_CONTEXT_TOKENS } from "./defaults.js";
 import { resolveExtraParams } from "./embedded-agent-runner/extra-params.js";
-import { resolveModelAsync } from "./embedded-agent-runner/model.js";
 import { parseCacheRetention } from "./embedded-agent-runner/prompt-cache-retention.js";
+import { resolveFastModeState } from "./fast-mode.js";
 import {
   MAX_WARM_TTL_MS,
   nextPromptCacheKeepWarmDueAtMs as nextDueAtMs,
@@ -196,6 +199,12 @@ async function readPlan(
   if (entry.archivedAt !== undefined || entry.pendingFinalDelivery) {
     return "archived or delivering";
   }
+  if (
+    (entry.agentHarnessId !== undefined && entry.agentHarnessId !== "openclaw") ||
+    (entry.agentRuntimeOverride !== undefined && entry.agentRuntimeOverride !== "openclaw")
+  ) {
+    return "non-embedded runtime";
+  }
   const scope = {
     agentId: candidate.agentId,
     sessionId: entry.sessionId,
@@ -234,6 +243,20 @@ async function readPlan(
   if (model?.provider !== route.provider || model.model !== route.model) {
     return "route changed";
   }
+  // Auto mode picks the tier from a run's own clock; a fresh prewarm run cannot recover the
+  // tier the parent's last request used, so it could write a cold cache on the other tier.
+  if (
+    resolveFastModeState({
+      cfg,
+      provider: route.provider,
+      model: route.model,
+      agentId: candidate.agentId,
+      sessionEntry: entry,
+    }).requestMode === "auto"
+  ) {
+    return "fast mode auto";
+  }
+  const { resolveModelAsync } = await import("./embedded-agent-runner/model.js");
   const resolved = await resolveModelAsync(
     route.provider,
     route.model,
@@ -244,12 +267,28 @@ async function readPlan(
   if (!resolved.model) {
     return "model unavailable";
   }
+  const contextWindow = resolveContextWindowInfo({
+    cfg,
+    provider: route.provider,
+    modelId: route.model,
+    modelContextTokens:
+      typeof resolved.model.contextTokens === "number" ? resolved.model.contextTokens : undefined,
+    modelContextWindow: resolved.model.contextWindow,
+    defaultTokens: DEFAULT_CONTEXT_TOKENS,
+  }).tokens;
+  const maxPromptTokens = resolveCompactionThreshold({
+    contextWindowTokens: contextWindow,
+    reserveTokensFloor: 0,
+  });
+  if (promptTokens >= maxPromptTokens) {
+    return "near context limit";
+  }
   const api = resolved.model.api;
   let ttlMs: number | undefined;
   if (api === "anthropic-messages") {
     ttlMs = readObservedPromptCacheTtlMs(branch, route);
   } else if (isOpenAIResponsesApi(api) && api !== "openai-chatgpt-responses") {
-    // ChatGPT sign-in documents no cache lifetime, so it gets no pings (#204219).
+    // ChatGPT sign-in documents no cache lifetime, so it gets no pings.
     const extraParams = resolveExtraParams({
       cfg,
       provider: route.provider,

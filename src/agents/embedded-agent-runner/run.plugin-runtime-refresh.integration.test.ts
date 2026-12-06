@@ -755,3 +755,86 @@ it.each([
   expect(result.meta.error).toBeUndefined();
   expect(attempt).toHaveBeenCalledTimes(2);
 });
+
+it("refreshes the prepared model runtime generation and continues a settled mid-turn failure", async () => {
+  const firstLease = await acquireRuntime();
+  const secondLease = await acquireRuntime();
+  const disposeFirst = vi.spyOn(firstLease, Symbol.asyncDispose);
+  acquire.mockClear();
+  acquire.mockResolvedValueOnce(firstLease).mockResolvedValueOnce(secondLease);
+
+  const supersededAssistant = buildEmbeddedRunnerAssistant({
+    stopReason: "error",
+    content: [],
+    errorMessage: `prepared model runtime publication was superseded for ${state.agentDir()}`,
+  });
+  const firstMessages = [
+    userMessage("finish the migration"),
+    ...settledWrite(),
+    supersededAssistant,
+  ];
+  attempt.mockImplementationOnce(async (params) => {
+    params.onUserMessagePersisted?.({ role: "user", content: params.prompt } as never);
+    return emptyAttempt({
+      messagesSnapshot: firstMessages,
+      toolMetas: succeeded("write"),
+      lastAssistant: supersededAssistant,
+      currentAttemptAssistant: supersededAssistant,
+      itemLifecycle: completedItem,
+      replayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
+      currentAttemptReplayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
+    });
+  });
+  attempt.mockImplementationOnce(async (params) => {
+    expect(disposeFirst).toHaveBeenCalledTimes(1);
+    expect(params.suppressNextUserMessagePersistence).toBe(true);
+    expect(params.prompt).toContain("Continue the current task from the transcript");
+    return makeAttemptResult({
+      assistantTexts: ["Migration finished after runtime reload."],
+      lastAssistant: assistant("Migration finished after runtime reload."),
+    });
+  });
+  buildPayloads.mockImplementation(textPayloads);
+
+  const result = await run({ prompt: "finish the migration" });
+  expect(result.meta.error).toBeUndefined();
+  expect(result.payloads).toEqual([{ text: "Migration finished after runtime reload." }]);
+  expect(attempt).toHaveBeenCalledTimes(2);
+  expect(acquire).toHaveBeenCalledTimes(2);
+  expect(acquire.mock.calls[1]?.[1]).toMatchObject({ waitForReplacementPublication: true });
+});
+
+it("bounds prepared model runtime supersession refreshes", async () => {
+  const leases = [await acquireRuntime(), await acquireRuntime(), await acquireRuntime()];
+  acquire.mockClear();
+  for (const lease of leases) {
+    acquire.mockResolvedValueOnce(lease);
+  }
+  const supersededAssistant = buildEmbeddedRunnerAssistant({
+    stopReason: "error",
+    content: [],
+    errorMessage: `prepared model runtime publication was superseded for ${state.agentDir()}`,
+  });
+  attempt.mockImplementation(async (params) => {
+    params.onUserMessagePersisted?.({ role: "user", content: params.prompt } as never);
+    return emptyAttempt({
+      messagesSnapshot: [
+        userMessage("finish the migration"),
+        ...settledWrite(),
+        supersededAssistant,
+      ],
+      toolMetas: succeeded("write"),
+      lastAssistant: supersededAssistant,
+      currentAttemptAssistant: supersededAssistant,
+      itemLifecycle: completedItem,
+      replayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
+      currentAttemptReplayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
+    });
+  });
+  buildPayloads.mockReturnValue([{ text: "OpenClaw couldn't finish this reply.", isError: true }]);
+
+  const result = await run({ prompt: "finish the migration" });
+  expect(attempt).toHaveBeenCalledTimes(3);
+  expect(acquire).toHaveBeenCalledTimes(3);
+  expect(result.meta.stopReason).toBe("error");
+});

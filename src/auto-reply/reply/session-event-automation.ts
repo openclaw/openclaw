@@ -1,6 +1,6 @@
+import { findErrorProperty, isFailoverError } from "../../agents/failover/error.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { hasPendingAutomationContinuation } from "../../cron/automation-result.js";
-import { resolveCronConfigurationRefusal } from "../../cron/configuration-refusal.js";
 import { resolveCronRateLimitResetAt } from "../../cron/rate-limit-reset.js";
 import {
   createCronRunDiagnosticsFromAgentResult,
@@ -8,9 +8,9 @@ import {
   mergeCronRunDiagnostics,
 } from "../../cron/run-diagnostics.js";
 import { projectCronRunUsage } from "../../cron/run-telemetry.js";
+import { OperatorRefusalError } from "../../gateway/operator-refusal.js";
 import { consumeCronNextCheckProposal } from "../../infra/agent-run-registry.automation.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
-import { formatErrorMessage } from "../../infra/errors.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { runWithGatewayDetachedWorkContinuation } from "../../process/gateway-work-admission.js";
 import type { ReplyOperationObservation } from "../../sessions/reply-operation-state.js";
@@ -179,13 +179,24 @@ export async function settleSessionEventTurn(params: {
   const { automation, runId, deliveryEvidence } = params;
   const failed = params.outcome !== "completed";
   const failureCause = deliveryEvidence?.failureCause;
-  const configurationRefusal = failed ? resolveCronConfigurationRefusal(failureCause) : undefined;
+  const signInReason = failed
+    ? findErrorProperty(failureCause, (candidate) =>
+        isFailoverError(candidate) &&
+        (candidate.reason === "auth" || candidate.reason === "auth_permanent")
+          ? candidate.reason
+          : undefined,
+      )
+    : undefined;
   const presentedError =
     deliveryEvidence?.meta?.error?.message ||
     deliveryEvidence?.payloads?.find((payload) => payload.isError && payload.text?.trim())?.text;
-  // Preserve this owned refusal when optional replies suppress it, without expanding unrelated errors.
+  // Preserve an operator refusal (such as a missing pinned account) when optional replies suppress it.
   const ownedCause =
-    configurationRefusal && !presentedError ? formatErrorMessage(failureCause) : undefined;
+    failed && !presentedError
+      ? findErrorProperty(failureCause, (candidate) =>
+          candidate instanceof OperatorRefusalError ? candidate.message : undefined,
+        )
+      : undefined;
   if (failed) {
     params.onFailure(
       presentedError || ownedCause || `Session event execution ${params.outcome}`,
@@ -237,7 +248,11 @@ export async function settleSessionEventTurn(params: {
         : createCronRunDiagnosticsFromAgentResult(deliveryEvidence, {
             finalStatus: failed ? "error" : "ok",
           }),
-      ...configurationRefusal,
+      // A run that could not sign in to its provider is classified from its own cause; the
+      // lifecycle observation leaves pre-request refusals unclassified for chat.
+      ...(failed && signInReason
+        ? { errorClassification: { kind: "reason" as const, reason: signInReason } }
+        : {}),
       // The settled cause is in-process only; cron keeps the reset as a transient schedule fact.
       ...(failed ? { rateLimitResetAt: resolveCronRateLimitResetAt(failureCause) } : {}),
     },

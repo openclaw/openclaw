@@ -160,6 +160,7 @@ describe.each(["token", "password", "trusted-proxy"] as const)("saved admission:
       ["plugin-grant", "plugin-resume-mismatch"],
       ["plugin-grant", "plugin-authorize-denied"],
       ["plugin-grant", "plugin-authorize-allowed"],
+      ["plugin-grant", "plugin-authorize-replaced"],
       ["plugin-grant", "plugin-owner-unavailable"],
     ] as const)("%s: %s", { timeout: 90_000 }, async ([kind, scenario], { signal }) => {
       await runCase(fixture, rows[kind], scenario, signal);

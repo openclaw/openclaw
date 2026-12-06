@@ -4,8 +4,11 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { resolveSandboxWorkspaceLayoutPaths } from "../agents/sandbox/shared.js";
+import { readMainDatabasePosixLocks } from "../infra/sqlite-posix-locks.test-support.js";
 import * as sqliteSource from "../infra/sqlite-snapshot-source.js";
 import { withArtifactPreservingStateReads } from "./artifact-preserving-state-reads.js";
+import { seedLegacyAgentFixture } from "./openclaw-agent-db.test-support.js";
 import {
   AGENT_MEMBER_ACCESS_SCHEMA_VERSION,
   OPENCLAW_AGENT_SCHEMA_VERSION,
@@ -178,6 +181,45 @@ it("refuses a missing database with unresolved journal data instead of bootstrap
   expect(fs.readFileSync(`${file}-journal`, "utf8")).toBe("retained journal bytes");
 });
 
+it.each(["direct", "artifact-preserving"] as const)(
+  "refuses a non-SQLite store on %s inspection",
+  async (read) => {
+    const root = dirs.make("state-boundary-not-sqlite-");
+    const shared = path.join(root, "state", "openclaw.sqlite");
+    fs.mkdirSync(path.dirname(shared), { recursive: true });
+    for (const bytes of ["abc", "not a database ".repeat(100)]) {
+      fs.writeFileSync(shared, bytes);
+      const discover = () => discoverDatabases(root, {}, { OPENCLAW_STATE_DIR: root });
+      await expect(
+        read === "direct" ? discover() : withArtifactPreservingStateReads(discover),
+      ).rejects.toThrow(`Cannot inspect database ${shared}. Run openclaw doctor`);
+      expect(fs.readFileSync(shared, "utf8")).toBe(bytes);
+    }
+  },
+);
+
+it.skipIf(process.platform !== "linux" && process.platform !== "darwin")(
+  "keeps a live reader's lock on the state database while inventorying it",
+  async () => {
+    const root = dirs.make("state-boundary-live-reader-");
+    const shared = path.join(root, "state", "openclaw.sqlite");
+    fs.mkdirSync(path.dirname(shared), { recursive: true });
+    {
+      using db = new DatabaseSync(shared);
+      db.exec(`PRAGMA journal_mode = WAL; ${OPENCLAW_STATE_SCHEMA_SQL}`);
+      db.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION}`);
+    }
+    using reader = new DatabaseSync(shared, { readOnly: true });
+    reader.prepare("SELECT count(*) FROM sqlite_master").get();
+    const held = [{ length: 510, pid: process.pid, start: 1073741826, type: "read" }];
+    expect(readMainDatabasePosixLocks(shared)).toEqual(held);
+    await discoverDatabases(root, {}, { OPENCLAW_STATE_DIR: root });
+    // A raw close of any descriptor of this file releases the process's POSIX locks,
+    // while SQLite still believes the reader holds them.
+    expect(readMainDatabasePosixLocks(shared)).toEqual(held);
+  },
+);
+
 it.each(["missing", "zero-byte", "uninitialized", "current-state"] as const)(
   "omits %s fresh catalogs from a schema-only upgrade inventory",
   async (layout) => {
@@ -221,6 +263,48 @@ it.each(["missing", "zero-byte", "uninitialized", "current-state"] as const)(
     ).toBe(false);
   },
 );
+
+it("reserves fresh catalogs only for a legacy workspace owned by a stored sandbox session", async () => {
+  const root = dirs.make("state-boundary-session-sandbox-");
+  const agent = path.join(root, "agents", "keeper", "agent", "openclaw-agent.sqlite");
+  fs.mkdirSync(path.dirname(agent), { recursive: true });
+  {
+    using db = new DatabaseSync(agent);
+    seedLegacyAgentFixture(db);
+  }
+  const workspace = path.join(root, "workspace");
+  const sandbox = {
+    mode: "all",
+    scope: "session",
+    workspaceAccess: "none",
+    workspaceRoot: path.join(root, "sandboxes"),
+  } as const;
+  const config = { agents: { entries: { keeper: { workspace, sandbox }, fresh: {} } } };
+  const inventory = () => preflightStateUpgrade({ OPENCLAW_STATE_DIR: root }, config);
+  const marker = (rawSessionKey: string) => {
+    const { sandboxWorkspaceDir } = resolveSandboxWorkspaceLayoutPaths({
+      cfg: sandbox,
+      agentId: "keeper",
+      rawSessionKey,
+      workspaceDir: workspace,
+    });
+    fs.mkdirSync(sandboxWorkspaceDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(sandboxWorkspaceDir, "openclaw-workspace-state.json"),
+      '{"version":1}',
+    );
+  };
+  const before = fs.readFileSync(agent);
+  marker("agent:keeper:removed");
+  expect((await inventory()).targets.map((target) => target.path)).toEqual([agent]);
+  marker("agent:keeper:stable-upgrade");
+  const fresh = path.join(root, "agents", "fresh", "agent", "openclaw-agent.sqlite");
+  expect((await inventory()).targets).toContainEqual(
+    expect.objectContaining({ path: fresh, version: 0 }),
+  );
+  expect(fs.existsSync(fresh)).toBe(false);
+  expect(fs.readFileSync(agent)).toEqual(before);
+});
 
 it.each([
   "auth-json",
@@ -319,3 +403,30 @@ it.each(["legacy-main", "state-db"])(
     expect(targets.some((target) => target.version === 0)).toBe(location === "legacy-main");
   },
 );
+
+it("inventories a state database reached through a file symlink under its locator", async () => {
+  const root = dirs.make("state-boundary-db-symlink-");
+  const targetDir = dirs.make("state-boundary-db-symlink-target-");
+  const realDb = path.join(targetDir, "real-openclaw.sqlite");
+  {
+    using database = new DatabaseSync(realDb);
+    database.exec(OPENCLAW_STATE_SCHEMA_SQL);
+    database.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION}`);
+  }
+  const shared = path.join(root, "state", "openclaw.sqlite");
+  fs.mkdirSync(path.dirname(shared), { recursive: true });
+  fs.symlinkSync(realDb, shared);
+
+  const { targets } = await withArtifactPreservingStateReads(() =>
+    discoverDatabases(root, {}, { OPENCLAW_STATE_DIR: root }),
+  );
+  expect(targets).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        kind: "state",
+        path: shared,
+        version: OPENCLAW_STATE_SCHEMA_VERSION,
+      }),
+    ]),
+  );
+});

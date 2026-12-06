@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
+import { createOperationalRunInstanceRef } from "../agents/operational-run-instance.js";
 import { setRuntimeConfigSnapshot } from "../config/config.js";
 import type { GatewayOperatorRoleDefinition } from "../config/types.gateway.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -102,6 +103,69 @@ const LINKED_JOB = {
 };
 
 describe("admitScheduledOccurrence", () => {
+  it.each([
+    ["cron", "isolated", undefined, ["other"]],
+    ["cron", "session:agent:main:named", { channel: "telegram", to: "123" }, ["other"]],
+    ["cron", "main", { channel: "telegram", to: "123" }, ["other"]],
+    ["cron", "current", { channel: "telegram", to: "123" }, ["other"]],
+    ["event", "isolated", undefined, ["other"]],
+    ["event", "session:agent:main:hook", undefined, ["other"]],
+    ["event", "session:agent:main:hook", { channel: "telegram", to: "123" }, undefined],
+  ] as const)(
+    "scopes Telegram senders for %s %s runs with route %j",
+    async (trigger, sessionTarget, executionSessionDelivery, blocked) => {
+      const cfg: OpenClawConfig = {
+        bindings: [
+          { agentId: "main", match: { channel: "telegram", accountId: "own" } },
+          { agentId: "operations", match: { channel: "telegram", accountId: "OTHER" } },
+          { agentId: "operations", match: { channel: "telegram", accountId: "shared" } },
+          { agentId: "main", match: { channel: "telegram", accountId: "shared" } },
+          {
+            agentId: "operations",
+            match: {
+              channel: "telegram",
+              accountId: "peer-only",
+              peer: { kind: "direct", id: "123" },
+            },
+          },
+          {
+            agentId: "main",
+            match: { channel: "telegram", accountId: "other", peer: { kind: "direct", id: "123" } },
+          },
+          { agentId: "main", match: { channel: "telegram", accountId: "*" } },
+        ],
+      };
+      if (sessionTarget === "current") {
+        readSessionEntryInWorker.mockResolvedValue({
+          sessionId: LINKED_JOB.sourceConversation.sessionId,
+        });
+      }
+      const occurrence = await admitScheduledOccurrence({
+        cfg,
+        job: job({ ...(sessionTarget === "current" ? LINKED_JOB : {}), sessionTarget }),
+        agentId: "main",
+        trigger,
+        ingressBoundary: "gateway.hooks.agent",
+      });
+      const run = await occurrence.mint({ ...RUN, cfg, executionSessionDelivery });
+      if (sessionTarget === "current") {
+        expect(run.result).toMatchObject({ status: "ready", facts: { placement: "child" } });
+      }
+      const instance = createOperationalRunInstanceRef(RUN.runId);
+      try {
+        run.bind(instance, () => {});
+        const targets = readScheduledToolTargets({ operationalRunInstance: instance });
+        expect(targets).toBeDefined();
+        expect(targets?.telegramPostingRestrictions?.map((rule) => rule.accountId)).toEqual(
+          blocked,
+        );
+      } finally {
+        run.release();
+        occurrence.release();
+      }
+    },
+  );
+
   it("rechecks a stored Discord requester's owner status for each occurrence", async () => {
     readSessionEntryInWorker.mockResolvedValue({
       sessionId: "parent-session",
@@ -178,13 +242,22 @@ describe("admitScheduledOccurrence", () => {
       const profile = ensureProfileForEmail("scheduled-requester@example.test");
       using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
       const stored = job({ ...LINKED_JOB, ownerProfileId: profile.id });
-      // An admin role is the owner on every entry its agents allow; a member role and an untiered
-      // install keep the answer they had before admission decided it.
-      for (const [assigned, roles, owner] of [
-        ["admin", cfg, true],
-        ["research-admin", cfg, false],
-        ["member", cfg, false],
-        ["member", {}, true],
+      // An admin role is the owner on every entry its agents allow; a role that does not allow the
+      // job's agent refuses the occurrence; a member role and an untiered install keep the answer
+      // they had before admission decided it.
+      for (const [assigned, roles, expected] of [
+        [
+          "admin",
+          cfg,
+          { status: "ready", facts: { authority: { owner: true, basis: "profile-role" } } },
+        ],
+        ["research-admin", cfg, { status: "fail", error: expect.stringContaining('agent "main"') }],
+        ["member", cfg, { status: "ready", facts: { authority: { owner: false, basis: "none" } } }],
+        [
+          "member",
+          {},
+          { status: "ready", facts: { authority: { owner: true, basis: "profile-role" } } },
+        ],
       ] as const) {
         setUserProfileRole(profile.id, assigned);
         setRuntimeConfigSnapshot(roles);
@@ -195,10 +268,7 @@ describe("admitScheduledOccurrence", () => {
           trigger: "cron",
         });
         try {
-          expect((await occurrence.mint({ ...RUN, cfg: roles })).result).toMatchObject({
-            status: "ready",
-            facts: { authority: { owner, basis: owner ? "profile-role" : "none" } },
-          });
+          expect((await occurrence.mint({ ...RUN, cfg: roles })).result).toMatchObject(expected);
         } finally {
           occurrence.release();
         }

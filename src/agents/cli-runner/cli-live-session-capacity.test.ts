@@ -101,6 +101,7 @@ async function presentFailure(error: unknown, controlUi: boolean) {
       },
     } as unknown as AgentTurnParams,
     error,
+    toolExecutionStarted: false,
     runtimeConfig: {},
     runId: "run",
     state: {

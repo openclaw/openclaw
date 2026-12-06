@@ -34,6 +34,7 @@ import {
 } from "./session-actor-transaction.js";
 import { readSessionPendingInputAuthorityFactsInTransaction } from "./session-pending-input-authority.kernel.js";
 import { SessionPendingInputCustodyError } from "./session-pending-input-custody-error.js";
+import { appendLegacyOwedOutputInTransaction } from "./session-pending-input-legacy-output.kernel.js";
 import type {
   PendingInputCustodyGrant,
   PendingInputMutation,
@@ -177,6 +178,9 @@ export function mutatePendingInput(
             "Pending input settlement lost its accepted owner",
           );
         }
+        if (input.kind === "finish" && input.legacyOwedOutput && !row) {
+          throw new SessionPendingInputCustodyError("Legacy output lost its accepted input");
+        }
         withoutSqliteDatabaseWriteScope(current.db, () => admit("transaction", grant));
         if (input.kind === "stage") {
           ensureSessionPendingInputsSchema(current.db);
@@ -255,6 +259,13 @@ export function mutatePendingInput(
           }
           receipt.outcome = writeSessionInputCompletion(current, input, input.outcome);
         } else if (row) {
+          if (input.legacyOwedOutput) {
+            receipt.legacyOwedOutputAppended = appendLegacyOwedOutputInTransaction(
+              current,
+              input,
+              row,
+            );
+          }
           ensureSessionPendingInputsSchema(current.db);
           const changes = {
             state: input.disposition,

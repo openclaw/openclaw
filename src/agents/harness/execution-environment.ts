@@ -47,6 +47,16 @@ import {
 } from "./native-tool-deny-policy.js";
 import type { AgentHarness } from "./types.js";
 
+type AgentHarnessExecutionMetadata = Pick<
+  AgentHarness,
+  | "id"
+  | "label"
+  | "executionEnvironment"
+  | "conversationToolPolicySupport"
+  | "conversationToolPolicySafeDenyTools"
+  | "conversationToolPolicyNativeTools"
+>;
+
 type ExecutionEnvironmentFacts = {
   sandboxed: boolean;
   sandboxRequired: boolean;
@@ -118,7 +128,7 @@ function resolveAgentHarnessExecutionRestriction(
 
 /** Classifies stored or prospective session policy without selecting runtime availability. */
 export function resolveAgentHarnessSessionExecutionRestriction(params: {
-  harness: AgentHarness;
+  harness: AgentHarnessExecutionMetadata;
   cfg: OpenClawConfig;
   agentId: string;
   sessionKey: string;
@@ -201,7 +211,7 @@ type ExecutionEnvironmentParams = Pick<
 
 /** Revalidates execution policy and returns whether this run has native permission consent. */
 export async function assertAgentHarnessExecutionEnvironment(
-  harness: AgentHarness,
+  harness: AgentHarnessExecutionMetadata,
   params: ExecutionEnvironmentParams,
 ): Promise<boolean> {
   if (harness.executionEnvironment !== "host-only") {
@@ -269,7 +279,7 @@ export async function assertAgentHarnessExecutionEnvironment(
 }
 
 function assertPreparedAgentHarnessExecutionEnvironment(
-  harness: AgentHarness,
+  harness: AgentHarnessExecutionMetadata,
   params: ExecutionEnvironmentParams,
   agentId: string,
   entry:
@@ -417,7 +427,7 @@ export function resolvePluginHarnessPolicyToolsAllow(
 
 export async function prepareAgentHarnessNativeToolPolicyRestricted(
   params: PluginHarnessToolPolicyContext,
-  harness: AgentHarness,
+  harness: AgentHarnessExecutionMetadata,
 ): Promise<boolean> {
   const policies = await preparePluginHarnessToolPolicies(
     params,
@@ -507,7 +517,7 @@ export async function preparePluginHarnessToolPolicies(
 /** Resolves whether a harness operation must remove its ambient native tool surface. */
 function resolveAgentHarnessNativeToolPolicyRestricted(
   params: PluginHarnessToolPolicyContext,
-  harness: AgentHarness,
+  harness: AgentHarnessExecutionMetadata,
 ): boolean {
   return resolvePluginHarnessToolPolicies(
     params,

@@ -1,7 +1,5 @@
 package ai.openclaw.app.ui.chat
 
-import ai.openclaw.app.ChatDraft
-import ai.openclaw.app.ChatDraftPlacement
 import ai.openclaw.app.GatewayAgentSummary
 import ai.openclaw.app.GatewayModelSummary
 import ai.openclaw.app.GatewayModelUnavailableReason
@@ -41,7 +39,6 @@ import ai.openclaw.app.chat.ChatWidgetResource
 import ai.openclaw.app.chat.MessageSpeechPhase
 import ai.openclaw.app.chat.MessageSpeechState
 import ai.openclaw.app.chat.SessionBranch
-import ai.openclaw.app.chat.SessionEditorAttachment
 import ai.openclaw.app.chat.VoiceNoteRecorderState
 import ai.openclaw.app.chat.chatOutboxQueueFailureText
 import ai.openclaw.app.chat.isTranscriptOnlyOpenClawAssistant
@@ -349,21 +346,6 @@ private data class ChatBrowserPresentation(
   val tab: ChatBrowserTab,
 )
 
-private fun sessionEditorDraft(
-  owner: ChatComposerOwner,
-  expectedInput: ChatDraftTextGuard,
-  editorText: String?,
-  editorAttachments: List<SessionEditorAttachment>,
-): ChatDraft =
-  ChatDraft(
-    text = editorText.orEmpty(),
-    placement = ChatDraftPlacement.Replace,
-    owner = owner,
-    expectedInput = expectedInput,
-    acceptsEmptyText = true,
-    attachments = editorAttachments.toPendingAttachments(),
-  )
-
 /** Full chat surface that wires MainViewModel state to messages, attachments, voice, and composer actions. */
 @Composable
 internal fun ChatScreen(
@@ -379,6 +361,7 @@ internal fun ChatScreen(
   features: List<DisplayFeature> = emptyList(),
 ) {
   val messages by viewModel.chatMessages.collectAsState()
+  val sideAnswers by viewModel.chatSideAnswers.collectAsState()
   val messageReactions by viewModel.chatMessageReactions.collectAsState()
   val canReact by viewModel.chatCanReact.collectAsState()
   val reactionViewerId by viewModel.chatReactionViewerId.collectAsState()
@@ -830,9 +813,6 @@ internal fun ChatScreen(
     val merged =
       mergeChatDraft(draft = claimed, currentInput = inputDrafts[composerOwner], currentOwner = composerOwner) ?: return@LaunchedEffect
     inputDrafts[composerOwner] = merged
-    // Rewind/fork replace the composer wholesale; an attachment staged during the
-    // in-flight round-trip is accepted collateral rather than a draft revision field.
-    claimed.attachments?.let { composerState.replaceAttachments(composerOwner, it) }
   }
 
   LaunchedEffect(composerOwner, pendingSendAdmissionIds) {
@@ -1006,6 +986,7 @@ internal fun ChatScreen(
     prepareFullMessageRead = { message -> viewModel.prepareFullMessageRead(composerOwner, selectionGeneration, gatewayCatalogRevision, message) },
     session = activeSession,
     messages = messages,
+    sideAnswers = sideAnswers,
     messageReactions = messageReactions,
     reactionViewerId = reactionViewerId,
     onReact =
@@ -1051,22 +1032,8 @@ internal fun ChatScreen(
         !sessionBranchSwitching &&
         outboxPresentationRestored &&
         currentSessionOutboxItems.none { it.status != ChatOutboxStatus.Failed },
-    onRewindMessage = { entryId ->
-      val expectedInput = inputDrafts.captureForRestore(composerOwner)
-      scope.launch {
-        val result = viewModel.rewindChatAtEntry(entryId) ?: return@launch
-        viewModel.setChatDraft(sessionEditorDraft(composerOwner, expectedInput, result.editorText, result.editorAttachments))
-      }
-    },
-    onForkMessage = { entryId ->
-      scope.launch {
-        val result = viewModel.forkChatAtEntry(entryId) ?: return@launch
-        val newOwner = composerOwner.copy(sessionKey = result.sessionKey)
-        val expectedInput = inputDrafts.captureForRestore(newOwner)
-        viewModel.switchChatSession(result.sessionKey, composerOwner.agentId)
-        viewModel.setChatDraft(sessionEditorDraft(newOwner, expectedInput, result.editorText, result.editorAttachments))
-      }
-    },
+    onRewindMessage = { entryId -> viewModel.rewindChatAtEntry(entryId, composerOwner) },
+    onForkMessage = { entryId -> viewModel.forkChatAtEntry(entryId, composerOwner, selectionGeneration) },
     speechState = messageSpeechState,
     onToggleListen = viewModel::toggleChatMessageSpeech,
     inlineMediaPlaybackBlocked = inlineMediaPlaybackBlocked,
@@ -1760,6 +1727,7 @@ private fun ChatMessageList(
   prepareFullMessageRead: (ChatMessage) -> ChatController.FullMessageRead?,
   session: ChatSessionEntry?,
   messages: List<ChatMessage>,
+  sideAnswers: Map<String, String>,
   messageReactions: Map<String, List<ChatReactionSummary>>,
   reactionViewerId: String?,
   onReact: ((String, String, Boolean) -> Unit)?,
@@ -1913,7 +1881,7 @@ private fun ChatMessageList(
                 ChatReaderItem(chatTimelineItemKey(item)) {
                   when (item) {
                     is ChatTimelineItem.Message -> {
-                      key(fullMessageOwner, selectionGeneration) {
+                      val messageBubble: @Composable () -> Unit = {
                         ChatBubble(
                           codeReaders = codeReaderFor(item),
                           messageId = item.message.id,
@@ -1954,6 +1922,25 @@ private fun ChatMessageList(
                           senderLabel = item.message.senderLabel,
                           disclosure = { disclosure(item.message) },
                         )
+                      }
+                      key(fullMessageOwner, selectionGeneration) {
+                        val answer = sideAnswers[item.message.id]
+                        if (answer == null) {
+                          messageBubble()
+                        } else {
+                          Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            messageBubble()
+                            val label = nativeString("Side answer")
+                            ChatBubbleContainer(
+                              user = false,
+                              speaker = label,
+                              messageActions = { modifier, body -> ChatMessageActionHost(answer, onReplyMessage, modifier, content = body) },
+                            ) {
+                              Text(label, style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
+                              ChatMarkdown(text = answer, textColor = ClawTheme.colors.text)
+                            }
+                          }
+                        }
                       }
                     }
 

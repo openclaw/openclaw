@@ -251,9 +251,10 @@ a missing runtime and is never used for this recovery.
 The Gateway stays up in report-only mode if the service Node is also unusable,
 the command or recent restart history cannot be verified, or runtime recovery
 was the most recent shutdown within five minutes. Unmanaged foreground and
-embedded Gateways, external supervisors without a verifiable native service
-command, and `OPENCLAW_NO_RESPAWN=1` also remain report-only. Repair the service
-runtime, then use `openclaw gateway restart` (or your process owner's restart).
+embedded Gateways and external supervisors without a verifiable native service
+command also remain report-only. Outside the resident launcher,
+`OPENCLAW_NO_RESPAWN=1` also remains report-only. Repair the service runtime,
+then use `openclaw gateway restart` (or your process owner's restart).
 
 The existing `childRuntime.available: false` health field and `child-runtime`
 readiness reason remain visible. The runtime log records `restart-requested` or
@@ -313,9 +314,13 @@ recovery `deadlineAtMs` and actionable `reason`. These owner-reported facts bypa
 the channel readiness cache, so a failed replacement cannot appear as only a
 generic channel outage or stale healthy result.
 
-The health monitor does not spend channel restart attempts while replacement
-holds channel admission paused. After successful rollback, the previous plugin
-configuration restarts its channels and ordinary readiness checks resume. If
+After publishing the replacement registry, the Gateway starts the affected
+channels concurrently and waits for every start to settle. The health monitor
+and crash-loop recovery leave each affected account to the reload until its
+own start finishes. A disconnected account can recover while another account
+on the same channel is still starting.
+After successful rollback, the previous plugin configuration restarts its
+channels and ordinary readiness checks resume. If
 automatic recovery reaches its deadline, `phase: "failed"` retains the failure
 reason and next action. Admission pauses are released, allowing the monitor to
 restart callable channels; a plugin whose admitted work or cleanup still owns
@@ -400,6 +405,12 @@ runners and PTY helper have fixed task labels; these measure
 the synchronous launch, not the child's running time. During active event-loop
 sampling on Node, Promise continuations retain their inherited code-owned task
 labels; their synchronous execution is measured without charging time awaiting I/O.
+For an unattributed heartbeat gap, `promiseContinuations` counts V8 Promise
+jobs that ran in that interval. If outbound HTTP body metrics are active,
+`outboundHttp` gives the families, bytes, and parser chunks observed in the
+same interval. Compare these counts with profile samples to distinguish a
+busy drain from a single long callback. The counts measure activity without
+assigning elapsed time to any of it.
 On Node 26, a bounded CPU flight
 recorder writes one additional bounded `main-thread stall profile` line with a
 stall interval's top inclusive frames, sample count, and truncation status.

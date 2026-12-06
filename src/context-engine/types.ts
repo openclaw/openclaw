@@ -31,6 +31,37 @@ export type AssembleResult = {
    * legacy per-turn projection behavior.
    */
   contextProjection?: ContextEngineProjection;
+  /**
+   * Mid-turn tool-loop assembly only, engines that own compaction: ask the host to
+   * call `compact({ force: true, reason: "budget" })` at the next settled tool
+   * boundary, then continue the same turn. Return it again on later assemblies
+   * until `compact()` runs; ignored in pre-turn assembly and once
+   * `budget.compactionDeclined` is true.
+   */
+  requestCompaction?: boolean;
+};
+
+/**
+ * Host-measured size of the next request, for mid-turn tool-loop assembly. The host
+ * starts no compaction from these numbers for an engine that owns compaction.
+ */
+export type ContextEngineAssembleBudget = {
+  /** Context window the host budgets this run with. */
+  contextWindowTokens: number;
+  /** Compaction reserve from the session settings. */
+  reserveTokens: number;
+  /**
+   * Next request size before assembly: the last request's provider-reported
+   * tokens plus an estimate of messages appended since, or a full estimate.
+   * Assumes the engine keeps the previous request's assembled history.
+   */
+  promptTokens: number;
+  /** Whether `promptTokens` starts from a provider measurement or is a local estimate. */
+  source: "provider_context_usage" | "transcript_estimate";
+  /** Provider-reported context tokens of the last request (input including cached, plus output). */
+  measuredTokens?: number;
+  /** A compaction the engine requested earlier in this run compacted nothing; requests are ignored. */
+  compactionDeclined: boolean;
 };
 
 export type ContextEngineProjection = {
@@ -191,6 +222,8 @@ export type ContextEngineInfo = {
    *
    * Engines remain compatible by default unless the host explicitly opts into
    * background turn maintenance.
+   * Background maintenance is optional: any foreground turn may cancel it.
+   * Engines must settle their work and cleanup before yielding the session.
    */
   turnMaintenanceMode?: "foreground" | "background";
   /**
@@ -215,7 +248,7 @@ export type TranscriptRewriteReplacement = {
 };
 
 // Local-only: engines consume this shape structurally via rewriteTranscriptEntries;
-// the last named importer was the deleted destructive rewrite path (#115271).
+// the last named importer was the deleted destructive rewrite path.
 type TranscriptRewriteRequest = {
   /** Message entry replacements to apply in one branch-and-reappend pass. */
   replacements: TranscriptRewriteReplacement[];
@@ -391,8 +424,12 @@ export interface ContextEngine {
     runtimeSettings?: ContextEngineRuntimeSettings;
     runtimeContext?: ContextEngineRuntimeContext;
     /**
-     * Optional caller cancellation for maintenance work that may block.
-     * Engines should reject promptly when this signal aborts.
+     * Caller cancellation for maintenance work that may block. Background
+     * maintenance is canceled when a foreground turn needs the session.
+     * Host-provided LLM calls inherit this signal; engines must forward it to
+     * other blocking operations and check it before publication. Stop optional
+     * work, release claims/resources, and reject after actual cleanup;
+     * cancellation must not mark unfinished work complete.
      */
     abortSignal?: AbortSignal;
   }): Promise<ContextEngineMaintenanceResult>;
@@ -475,6 +512,8 @@ export interface ContextEngine {
     prompt?: string;
     runtimeSettings?: ContextEngineRuntimeSettings;
     runtimeContext?: ContextEngineRuntimeContext;
+    /** Mid-turn tool-loop assembly only: host-measured size of the next request. */
+    budget?: ContextEngineAssembleBudget;
   }): Promise<AssembleResult>;
 
   /**

@@ -4,6 +4,9 @@ import { en } from "./en.ts";
 const enChatToolLabels = {
   chat: {
     toolCards: {
+      subagentResultDeliveryFailed: "Couldn’t deliver subagent result",
+      subagentResultsDeliveryFailed: "Couldn’t deliver subagent results",
+      subagentResult: "Subagent result",
       patch: {
         move: "Move {source} → {path}",
         add: "Add {path}",
@@ -20,6 +23,7 @@ const enChatToolLabels = {
       summary: "Summary",
       toolInput: "Tool input",
       toolOutput: "Tool output",
+      operationPreview: "Preview: {action}",
       rawDetails: "Raw details",
       executionDetails: "Execution details",
       launch: {

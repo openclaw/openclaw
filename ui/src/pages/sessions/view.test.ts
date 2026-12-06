@@ -224,6 +224,39 @@ describe("sessions view", () => {
     expect(queryAll(".session-data-row")).toHaveLength(1);
   });
 
+  it("names agent groups before identity hydration and distinguishes matches across pages", async () => {
+    const rows = ["design-ops", "editor-east", "editor-west", "intake-bot"].map((id) =>
+      createRow(`agent:${id}:main`),
+    );
+    const options = {
+      agents: [
+        { id: "design-ops", name: "Design desk" },
+        { id: "editor-east", identity: { name: "Editorial" } },
+        { id: "editor-west", name: "Editorial" },
+      ],
+      groupBy: "agent" as const,
+      pageSize: 2,
+    };
+    await renderSettled(rows, options);
+    expectTexts(".session-group-row__label", ["Design desk", "Editorial (editor-east)"]);
+    await renderSettled(rows, { ...options, page: 1 });
+    expectTexts(".session-group-row__label", ["Editorial (editor-west)", "intake-bot"]);
+    await renderSettled(rows, {
+      ...options,
+      pageSize: 4,
+      agentIdentityById: {
+        "design-ops": { agentId: "design-ops", name: "Workspace alias", emoji: "🎨" },
+        "intake-bot": { agentId: "intake-bot", name: "Assistant", nameSource: "default" },
+      },
+    });
+    expectTexts(".session-group-row__label", [
+      "🎨 Design desk",
+      "Editorial (editor-east)",
+      "Editorial (editor-west)",
+      "intake-bot",
+    ]);
+  });
+
   it("offers person grouping and labels the durable profile", async () => {
     await renderSettled(
       [
@@ -249,11 +282,17 @@ describe("sessions view", () => {
 
   it("opens the session menu from the kebab and row context-menu shortcuts", async () => {
     const onOpenSessionMenu = vi.fn();
-    const session = createRow("agent:main:dashboard:1", { updatedAt: Date.now() });
+    const session = createRow("agent:main:dashboard:1", {
+      displayName: "Launch notes",
+      updatedAt: Date.now(),
+    });
     await renderSettled(session, { onOpenSessionMenu });
+    expect(getInput('input[aria-label="Select session: Launch notes"]')).not.toBeNull();
+    expect(getButton('button[aria-label="Show session details for Launch notes"]')).not.toBeNull();
+    expect(query(".session-key-cell")?.getAttribute("data-tooltip")).toBe("Launch notes");
 
     const menuButton = expectDefined(
-      getButton('button[aria-label="Open session menu: agent:main:dashboard:1"]'),
+      getButton('button[aria-label="Open session menu: Launch notes"]'),
       "session menu",
     );
     expect(menuButton.getAttribute("aria-haspopup")).toBe("menu");
@@ -315,6 +354,9 @@ describe("sessions view", () => {
       ],
     });
     expectTexts(selector, ["z", "a", "rail", "archived"]);
+    expect(
+      Array.from(queryAll(".session-data-row"), (row) => row.textContent.includes("Pinned")),
+    ).toEqual([true, true, false, false]);
     await renderSettled(rows, {
       personalSidebarEntries: ["session:a", "session:z"],
       sortColumn: "key",
@@ -403,7 +445,7 @@ describe("sessions view", () => {
         Array.from(thinking?.options ?? [])
           .find((option) => option.value === value)
           ?.textContent?.trim(),
-      ).toBe(binary ? "On" : "Maximum");
+      ).toBe(binary ? "On" : "Max");
       change(thinking!, value);
       expect(onPatch).toHaveBeenCalledWith("agent:main:main", { thinkingLevel: value });
     },
@@ -425,6 +467,18 @@ describe("sessions view", () => {
 
     expect(onToggleDetails).toHaveBeenCalledWith("agent:main:main");
     expect(query(".session-token-cell")).toBeNull();
+  });
+
+  it("shows a readable timeout status and omits the fact when no status is recorded", async () => {
+    const statusFact = '.session-detail-stat__value[aria-label^="Status: "]';
+
+    await renderDetails({ status: "timeout", hasActiveRun: false });
+    expect(text(".session-details-panel__badges .settings-status")).toBe("Timed out");
+    expect(text(statusFact)).toBe("Timed out");
+    expect(attr(statusFact, "aria-label")).toBe("Status: Timed out");
+
+    await renderDetails({});
+    expect(query(statusFact)).toBeNull();
   });
 
   it("renders expanded session details without checkpoint actions", async () => {
@@ -460,7 +514,7 @@ describe("sessions view", () => {
       ]),
     );
     expect(stats).toMatchObject({
-      Status: "running",
+      Status: "Running",
       Model: "gpt-5.5",
       Provider: "openai",
       Runtime: "-",
@@ -562,7 +616,7 @@ describe("session category controls", () => {
         { key: "agent:main:discord:channel:1", kind: "group", updatedAt: 2 },
         createRow("agent:main:main", { updatedAt: 1, category }),
       ],
-      { groupBy: "category", knownCategories: [category], onAssignCategory, onRequestNewCategory },
+      { groupBy: "category", categoryCatalog: [category], onAssignCategory, onRequestNewCategory },
     );
 
     expectTexts(".session-group-row__label", [category, "Ungrouped"]);
@@ -594,7 +648,7 @@ describe("session category controls", () => {
     const reason = "Operator write access is required.";
     await renderSettled([createRow("agent:main:main", { updatedAt: 1, category: "Research" })], {
       groupBy: "category",
-      knownCategories: ["Research"],
+      categoryCatalog: ["Research"],
       groupWriteDisabledReason: reason,
       onAssignCategory,
     });

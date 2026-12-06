@@ -74,8 +74,8 @@ export type LoadPreparedModelCatalogParams = {
   workspaceDir?: string;
   env?: NodeJS.ProcessEnv;
   providerDiscoveryProviderIds?: readonly string[];
-  /** Explicitly requests full inventory acquisition; writable reads also replace completed data. */
-  refreshFullCatalog?: boolean;
+  /** Refresh inventory; `wait` also requires acquisition to settle for a writable read. */
+  refreshFullCatalog?: boolean | "wait";
   /** Persist refreshed inventory only while the caller holds exclusive offline state custody. */
   persistOfflineRefresh?: boolean;
   /** Scoped read-only loads may run live discovery for the scoped providers only. */
@@ -111,20 +111,21 @@ async function materializeRequestedModelCatalog(
   if (!snapshot.loadFullModelCatalog) {
     return snapshot;
   }
-  // Explicit refresh waits for acquisition; ordinary reads return saved rows during renewal.
-  const inventoryCatalog =
-    refreshFullCatalog === true
-      ? await refreshPreparedModelRuntimeCatalog(snapshot, {
-          refresh: readOnly !== true,
-          ...(providerIds ? { providerIds } : {}),
-        })
-      : undefined;
+  const wait = refreshFullCatalog === "wait" ? { wait: true } : {};
+  const inventoryCatalog = refreshFullCatalog
+    ? await refreshPreparedModelRuntimeCatalog(snapshot, {
+        refresh: readOnly !== true,
+        ...wait,
+        ...(providerIds ? { providerIds } : {}),
+      })
+    : undefined;
   const modelCatalog =
     inventoryCatalog ??
     (readOnly === true
       ? snapshot.readFullModelCatalog?.()
       : await snapshot.loadFullModelCatalog({
-          refresh: refreshFullCatalog === true,
+          refresh: Boolean(refreshFullCatalog),
+          ...wait,
           ...(providerIds ? { providerIds } : {}),
         }));
   if (!modelCatalog) {
@@ -336,7 +337,7 @@ async function resolvePreparedModelCatalogOwnerSnapshotWithPolicy(
       release: () => lease[Symbol.asyncDispose](),
     };
   }
-  const persistOfflineRefresh = params.persistOfflineRefresh && params.refreshFullCatalog;
+  const persistOfflineRefresh = params.persistOfflineRefresh && Boolean(params.refreshFullCatalog);
   if (!persistOfflineRefresh) {
     try {
       const preparedExact = await preparePublishedOwner(exact);
@@ -398,7 +399,7 @@ async function withPreparedModelCatalogOwnerPolicy<T>(
   // Ordinary reads return published rows; explicit refresh keeps its writable default.
   const request = {
     ...params,
-    readOnly: params.readOnly ?? params.refreshFullCatalog !== true,
+    readOnly: params.readOnly ?? !params.refreshFullCatalog,
   };
   // Published readers accept the owner after a config republish, so they must also find it here;
   // an exact lookup would miss it and leave them with configured rows instead of its inventory.
@@ -431,7 +432,7 @@ async function withPreparedModelCatalogOwnerPolicy<T>(
           if (
             configPolicy !== "published" ||
             request.readOnly ||
-            request.refreshFullCatalog !== true ||
+            !request.refreshFullCatalog ||
             !(error instanceof PreparedModelRuntimePublicationSupersededError)
           ) {
             throw error;
@@ -699,7 +700,7 @@ export async function loadPublishedPreparedModelCatalogOwnerSnapshot(
     (snapshot) => snapshot,
     async (input) => ({
       snapshot: await prepareModelRuntimeSnapshot(input, {
-        readPublished: params.readOnly !== false && params.refreshFullCatalog !== true,
+        readPublished: params.readOnly !== false && !params.refreshFullCatalog,
       }),
     }),
   );
@@ -718,7 +719,7 @@ export async function loadResolvedPublishedModelCatalogOwner(
 export async function loadPreparedModelCatalogSnapshot(
   params: LoadPreparedModelCatalogParams = {},
 ): Promise<ModelCatalogSnapshot> {
-  const readOnly = params.readOnly ?? params.refreshFullCatalog !== true;
+  const readOnly = params.readOnly ?? !params.refreshFullCatalog;
   if (readOnly && params.providerDiscoveryProviderIds) {
     return loadScopedReadOnlyModelCatalog({ ...params, readOnly });
   }

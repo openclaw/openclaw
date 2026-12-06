@@ -184,17 +184,44 @@ async function runDoctorAfterRestartSteps(params: {
 /** Restores the Gateway, then runs the after-restart diagnostics whatever the restore did. */
 export async function finishDoctorMaintenanceThenDiagnose(params: {
   ctx: DoctorHealthFlowContext | undefined;
+  completed: DoctorHealthFlowContext | undefined;
+  maintenance: DoctorMaintenance;
+  interactiveRepair: boolean;
   measure: DoctorProgressMeasure;
-  failed: boolean;
-  finish: () => Promise<void>;
+  failure?: unknown;
 }): Promise<void> {
-  let failed = params.failed;
+  const { completed, maintenance, failure } = params;
+  let failed = failure !== undefined;
   try {
-    await params.measure("doctor.maintenance.finish", params.finish);
+    await params.measure("doctor.maintenance.finish", () =>
+      maintenance.finish(
+        completed?.cfg,
+        completed
+          ? async (nextConfig) => {
+              const { writeDoctorGatewayConfig } =
+                await import("./doctor-health-contribution-runners.gateway.js");
+              return writeDoctorGatewayConfig(completed, nextConfig);
+            }
+          : undefined,
+        failure,
+      ),
+    );
   } catch (error) {
     failed = true;
     throw error;
   } finally {
     await runDoctorAfterRestartSteps({ ctx: params.ctx, measure: params.measure, failed });
+  }
+  // An explicit start needs the state stores released and startup checks complete.
+  if (
+    !failed &&
+    params.interactiveRepair &&
+    completed &&
+    completed.cfg.gateway?.mode !== "remote" &&
+    maintenance.serviceUpdateVerdict?.kind === "owned" &&
+    !maintenance.serviceUpdateVerdict.requiresInstallRootRefresh
+  ) {
+    const { offerToStartDisabledMacGateway } = await import("../commands/doctor-platform-notes.js");
+    await offerToStartDisabledMacGateway(completed.prompter);
   }
 }

@@ -45,6 +45,7 @@ import {
   type FollowupRun,
 } from "./queue.js";
 import { refuseCollaborativeSteering } from "./queue/lifecycle.js";
+import { isFollowupRunAborted } from "./queue/types.js";
 import type { ReplyOperationRunState } from "./reply-operation-run-state.js";
 import { refreshReplyOperationTyping } from "./reply-run-typing.js";
 import { resolveInboundReplyToolAuthorityOverlay } from "./reply-tool-authority.js";
@@ -119,7 +120,7 @@ export async function runActiveReplySteer(
     followupRun.currentInboundEventKind !== "room_event" &&
     (!followupRun.run.inputProvenance || followupRun.run.inputProvenance.kind === "external_user");
   // Steer against the operation that owns THIS session's run slot. A native
-  // command continuation whose slot adoption was skipped (#104844) still
+  // command continuation whose slot adoption was skipped still
   // carries a source-keyed reservation; steering by its stale sessionId
   // would miss the live target run.
   const activeReplyOperation = params.providedReplyOperation;
@@ -159,15 +160,7 @@ export async function runActiveReplySteer(
     scheduleFollowupDrain(queueKey, runFollowup, mailbox.owner);
   }
   let custodyFinished = false;
-  const fallback = async (
-    reason: ActiveReplySteerFallbackReason,
-    activeRunId?: string,
-    error?: string,
-    runtimeReason?: MessageInjectionRuntimeReason,
-  ): Promise<"handled"> => {
-    assertReadCurrent();
-    parked.fallback();
-    custodyFinished = true;
+  const recordFollowupAdmission = (reason?: ActiveReplySteerFallbackReason): boolean => {
     const queueCapRejected =
       replyOperationRunState?.admission?.status === "skipped" &&
       replyOperationRunState.admission.reason === "queue-cap";
@@ -184,6 +177,18 @@ export async function runActiveReplySteer(
               : {}),
       };
     }
+    return queueCapRejected;
+  };
+  const fallback = async (
+    reason: ActiveReplySteerFallbackReason,
+    activeRunId?: string,
+    error?: string,
+    runtimeReason?: MessageInjectionRuntimeReason,
+  ): Promise<"handled"> => {
+    assertReadCurrent();
+    parked.fallback();
+    custodyFinished = true;
+    const queueCapRejected = recordFollowupAdmission(reason);
     diagnosticLogger.warn("steering rejected; applying follow-up policy", {
       reason,
       ...(runtimeReason ? { runtimeReason } : {}),
@@ -361,6 +366,8 @@ export async function runActiveReplySteer(
       }
     };
     const text = followupRun.prompt;
+    const queueIdentity = resolveAcceptedSteerRunId(params);
+    const steerNow = { target: injectionTarget, queueIdentity };
     const injectionAttempt = await beginReplyMessageInjectionTarget(injectionTarget, text, {
       currentInboundContext: followupRun.currentInboundContext,
       inboundAudio: followupRun.currentInboundAudio === true,
@@ -405,9 +412,9 @@ export async function runActiveReplySteer(
       ...(followupRun.imageOrder?.length ? { imageOrder: followupRun.imageOrder } : {}),
       ...(followupRun.media?.length ? { media: followupRun.media } : {}),
       waitForTranscriptCommit: true,
-      queueIdentity: resolveAcceptedSteerRunId(params),
+      queueIdentity,
       abortSignal: resolveFollowupAbortSignal(followupRun),
-      onQueueAccepted: parked.accepted,
+      onQueueAccepted: (accepted) => parked.accepted(accepted, steerNow),
       ...(resolvedQueue.debounceMs !== undefined ? { debounceMs: resolvedQueue.debounceMs } : {}),
       ...(followupRun.run.sourceReplyDeliveryMode
         ? { sourceReplyDeliveryMode: followupRun.run.sourceReplyDeliveryMode }
@@ -496,6 +503,12 @@ export async function runActiveReplySteer(
           parked.consume("consumed");
         } else {
           parked.fallback();
+          // Exceptional pre-handoff cleanup retains the queued input only when the
+          // controller did not retire it; cancelled input keeps its terminal outcome.
+          const source = followupRun.controllerInput;
+          if (source && !source.retirementRequested && !isFollowupRunAborted(followupRun)) {
+            recordFollowupAdmission();
+          }
         }
       }
     } finally {

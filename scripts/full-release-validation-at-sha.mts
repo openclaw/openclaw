@@ -50,7 +50,10 @@ import {
   type QualificationAdmissionDispatch,
 } from "./lib/full-release-dispatch-request.mts";
 import { execPlainGh } from "./lib/plain-gh.mjs";
-import { validateCandidateChangelog } from "./lib/release-candidate-changelog.mts";
+import {
+  inspectCandidateChangelogRange,
+  validateCandidateChangelog,
+} from "./lib/release-candidate-changelog.mts";
 import { parseReleaseContextRef, resolveReleaseContextIdentity } from "./lib/release-context.mjs";
 import {
   resolveQualificationBaselines,
@@ -897,6 +900,16 @@ function validatePublishCandidateChangelog(
       tag: releaseTag,
       targetSha,
     });
+    const range = inspectCandidateChangelogRange({
+      rootDir: process.cwd(),
+      repository: REPOSITORY,
+      recordedTarget: checked.releaseNotesProvenance.target,
+      targetSha,
+      changelogPaths: checked.changelogPaths,
+    });
+    if (range.latestChangeOutsideChangelog) {
+      console.warn("Changelog warning: " + range.summary);
+    }
     for (const diagnostic of checked.releaseNotesProvenance.diagnostics ?? []) {
       console.warn("Changelog warning: " + diagnostic);
     }

@@ -91,6 +91,7 @@ internal const val SESSION_UNREAD_ACK_CAPABILITY = "session-unread-ack-contract"
 // chat.history defaults to 200 in chat-history-handler.ts and caps limit in chat-history-constants.ts.
 private const val CHAT_HISTORY_DEFAULT_ENTRIES = 200
 private const val CHAT_HISTORY_MAX_ENTRIES = 1000
+private const val MAX_VISIBLE_SIDE_ANSWERS = 32
 private const val SESSION_SCOPED_CHAT_METADATA_CAPABILITY = "session-scoped-chat-metadata"
 private const val SESSION_SCOPED_MODEL_CATALOG_CAPABILITY = "session-scoped-model-catalog"
 private val sessionClassificationFields = arrayOf("classification", "accountId", "peerKind", "isMain", "isBackground")
@@ -466,6 +467,8 @@ class ChatController internal constructor(
 
   private val _messages = MutableStateFlow<List<ChatMessage>>(emptyList())
   val messages: StateFlow<List<ChatMessage>> = _messages.asStateFlow()
+  private val sideAnswerState = MutableStateFlow<Map<String, String>>(emptyMap())
+  internal val sideAnswers = sideAnswerState.asStateFlow()
 
   private val reactionState = ChatReactions()
   val messageReactions: StateFlow<Map<String, List<ChatReactionSummary>>> = reactionState.reactions
@@ -497,6 +500,8 @@ class ChatController internal constructor(
   private data class PendingRunProjection(
     val owner: ChatComposerOwner,
     val optimisticMessage: ChatMessage,
+    val outboxItem: ChatOutboxItem,
+    val sideResultReceived: AtomicBoolean = AtomicBoolean(),
   )
 
   internal data class ChatRunOwner(
@@ -814,6 +819,9 @@ class ChatController internal constructor(
   // Session switches clear visible run state. Keep the owning projection separately so an
   // acknowledged run can be restored when its chat returns instead of leaking into another chat.
   private val pendingRunProjectionsByRunId = ConcurrentHashMap<String, PendingRunProjection>()
+
+  // The single-flight flush has a claimed send before its ACK makes it a visible pending run.
+  @Volatile private var dispatchingFlushProjection: PendingRunProjection? = null
   private val pendingRunTimeoutMs = 120_000L
   private val recoveryHistoryRetryDelayMs = 750L
   private val transcriptHistoryRefresh = ChatTranscriptHistoryRefresh(scope, recoveryHistoryRetryDelayMs)
@@ -1045,6 +1053,7 @@ class ChatController internal constructor(
       gatewayClockSample = null
       historyLoadGeneration.incrementAndGet()
       clearHistoryWindow()
+      _messages.value = _messages.value.map { it.retiringPrivateCommandDisplay() }
       restoreRunStateOnReconnect = true
       progressCardNeedsRetry = true
       pendingHealthRefresh = null
@@ -1378,6 +1387,7 @@ class ChatController internal constructor(
     syncSessionReactions(force = true)
     synchronized(gatewayScopeApplyLock) {
       if (!isChatMetadataNotice(_errorText.value)) updateErrorText(null)
+      clearSideAnswers()
     }
     refreshCommands()
     refreshHistoryForRecovery(forceHealth = true)
@@ -1739,7 +1749,7 @@ class ChatController internal constructor(
         return@runOutboxSessionMutation null
       }
       val editorText = root?.get("editorText").asStringOrNull()
-      val historyApplied = refreshHistoryForSessionAction(snapshot, actionHistoryGeneration)
+      val historyApplied = refreshHistoryForSessionAction(snapshot, actionHistoryGeneration, branchChanged = true)
       val branchApplied =
         historyApplied != null &&
           refreshSessionBranches(
@@ -1778,10 +1788,8 @@ class ChatController internal constructor(
       // Fork leaves the source branch unchanged; its durable lease is only an entry gate.
       cancelOutboxSessionMutation(snapshot, mutationLease)
       val createdKey = root.nonBlankString("sessionKey") ?: return@runOutboxSessionMutation null
-      if (!isCurrentSessionAction(snapshot)) {
-        fetchSessionsForCurrentWindow()
-        return@runOutboxSessionMutation null
-      }
+      if (snapshot.gatewayScope != currentCacheScope()) return@runOutboxSessionMutation null
+      if (!isCurrentSessionAction(snapshot)) refreshSessionsForCurrentWindow()
       SessionForkResult(
         sessionKey = createdKey,
         editorText = root?.get("editorText").asStringOrNull(),
@@ -1823,7 +1831,7 @@ class ChatController internal constructor(
       requestGatewayBound(snapshot.gatewayScope?.gatewayId, "sessions.branches.switch", params.toString())
       val branchConfirmed = confirmOutboxBranchChange(snapshot, leaf, mutationLease)
       if (!isCurrentBranchSwitch(snapshot, switchGeneration)) return@runOutboxSessionMutation false
-      val historyApplied = refreshHistoryForSessionAction(snapshot, actionHistoryGeneration)
+      val historyApplied = refreshHistoryForSessionAction(snapshot, actionHistoryGeneration, branchChanged = true)
       val branchesApplied =
         historyApplied?.let { refreshSessionBranches(snapshot, it.branchState, BranchRefreshPurpose.ReadOnly) } == true
       if (!branchConfirmed || historyApplied == null) recoverOutboxAfterSessionMutationRefreshFailure(snapshot, mutationLease)
@@ -2367,8 +2375,12 @@ class ChatController internal constructor(
     snapshot: SessionActionSnapshot,
     generation: Long,
     mutationReconciliationState: ChatOutboxBranchState? = null,
+    branchChanged: Boolean = false,
   ): HistoryRefreshResult.Applied? {
-    if (!isCurrentSessionAction(snapshot)) return null
+    synchronized(gatewayScopeApplyLock) {
+      if (!isCurrentSessionAction(snapshot)) return null
+      if (branchChanged) clearSideAnswers()
+    }
     return runCatchingCancellable {
       fetchAndApplyHistory(
         sessionKey = snapshot.sessionKey,
@@ -3180,6 +3192,7 @@ class ChatController internal constructor(
       synchronized(gatewayScopeApplyLock) {
         val generation = historyLoadGeneration.incrementAndGet()
         clearHistoryWindow()
+        clearSideAnswers()
         val changed = _sessionKey.value != key || _sessionOwnerAgentId.value != owner
         if (changed) chatSelectionGeneration.update { it + 1 }
         val previousAgent = resolveAgentIdForSessionKey(_sessionKey.value)
@@ -3248,6 +3261,20 @@ class ChatController internal constructor(
       currentDefaultAgentRevision().takeIf { activeSessionTracksDefaultAgent(_sessionKey.value) },
     )
 
+  private fun clearSideAnswers() {
+    if (sideAnswerState.value.isEmpty()) return
+    _messages.value = _messages.value.filterNot { it.id in sideAnswerState.value }
+    sideAnswerState.value = emptyMap()
+  }
+
+  // Side questions are live display rows, not pending sends or cached transcript entries.
+  private fun localDisplayMessages(): Collection<ChatMessage> =
+    if (sideAnswerState.value.isEmpty()) {
+      optimisticMessagesByRunId.values
+    } else {
+      optimisticMessagesByRunId.values + _messages.value.filter { it.id in sideAnswerState.value }
+    }
+
   private fun clearHistoryWindow() {
     historyWindow = null
     historyPagingMutable.value = ChatHistoryPaging()
@@ -3309,12 +3336,13 @@ class ChatController internal constructor(
                     messages = messages,
                     olderCursor = if (older) page.olderCursor else current.history.olderCursor,
                     olderComplete = if (older) page.olderComplete else current.history.olderComplete,
+                    loadedOlder = older || current.history.loadedOlder,
                     newerCursor = if (older) current.history.newerCursor else page.newerCursor,
                     // An older page's reverse cursor describes the page, not our tail.
                     deltaCursor = if (older) current.history.deltaCursor else page.deltaCursor ?: current.history.deltaCursor,
                   )
                 historyWindow = current.copy(history = merged)
-                _messages.value = mergeOptimisticMessages(mergeHistoryMessages(messages, current.liveMessages), optimisticMessagesByRunId.values)
+                _messages.value = mergeOptimisticMessages(mergeHistoryMessages(messages, current.liveMessages), localDisplayMessages())
                 historyPagingMutable.value = ChatHistoryPaging(merged.olderCursor != null, merged.newerCursor != null, loading = true, olderComplete = merged.olderComplete)
                 enqueueTranscriptCacheWrite(owner.gatewayScope, checkNotNull(owner.agentId), owner.sessionKey, messages, null)
                 true
@@ -3394,7 +3422,6 @@ class ChatController internal constructor(
     canAdmit: () -> Boolean = { true },
   ): Boolean {
     val sendCacheScope = currentCacheScope()
-    val sendGatewayId = sendCacheScope?.gatewayId
     val sendSelectionGeneration = chatSelectionGeneration.value
     val trimmed = message.trim()
     if (trimmed.isEmpty() && attachments.isEmpty()) return false
@@ -3513,6 +3540,7 @@ class ChatController internal constructor(
       PendingRunProjection(
         owner = capturedOwner,
         optimisticMessage = optimisticUserMessage(runId = runId, text = text, attachments = attachments),
+        outboxItem = journaled.copy(status = ChatOutboxStatus.Sending),
       )
     pendingRunProjectionsByRunId[runId] = projection
     // Until the request settles, an idle recovery snapshot cannot prove this input ended.
@@ -3525,10 +3553,8 @@ class ChatController internal constructor(
     scope
       .async {
         dispatchClaimedSend(
-          item = journaled.copy(status = ChatOutboxStatus.Sending),
-          gatewayId = sendGatewayId,
-          ownerAgentId = capturedOwner.agentId,
           attachments = attachments,
+          projection = projection,
           direct = DirectSendContext(projection, sendCacheScope),
         )
       }.await()
@@ -3869,12 +3895,11 @@ class ChatController internal constructor(
   private suspend fun sessionHasDurableBacklog(row: ChatOutboxItem): Boolean {
     val outboxScope = currentCacheScope() ?: return false
     val rows = runCatching { commandOutbox.load(outboxScope.gatewayId) }.getOrDefault(emptyList())
-    return rows.any { other ->
-      other.id != row.id &&
-        other.createdAtMs < row.createdAtMs &&
-        other.outboxScope() == row.outboxScope() &&
-        outboxRowUnresolved(other)
+    for (other in rows) {
+      if (other.id == row.id) break
+      if (other.outboxScope() == row.outboxScope() && outboxRowUnresolved(other)) return true
     }
+    return false
   }
 
   // Queued/sending rows are still ahead in FIFO order, and an orphaned accepted row holds its
@@ -4076,6 +4101,10 @@ class ChatController internal constructor(
 
           "chat" -> {
             handleChatEvent(payloadJson)
+          }
+
+          "chat.side_result" -> {
+            handleSideResult(payloadJson)
           }
 
           "session.observer" -> {
@@ -4738,12 +4767,17 @@ class ChatController internal constructor(
                 suspend fun readHistory(
                   cursor: String?,
                   limit: Int? = null,
-                  older: Boolean = false,
+                  directional: Boolean = false,
+                  messageId: String? = null,
                 ): ChatHistory {
                   val historyParams =
                     sessionRequestParams(sessionKey, requestAgentId) {
                       cursor?.let { put("cursor", JsonPrimitive(it)) }
                       limit?.let { put("limit", JsonPrimitive(it)) }
+                      messageId?.let {
+                        put("messageId", JsonPrimitive(it))
+                        put("sessionId", JsonPrimitive(checkNotNull(window?.history?.sessionId)))
+                      }
                     }.toString()
                   val historyJson =
                     if (transcriptOwner == null) {
@@ -4757,32 +4791,50 @@ class ChatController internal constructor(
                         }
                       }
                     }
-                  return parseHistory(historyJson, sessionKey, if (older) emptyList() else _messages.value, window?.history.takeIf { cursor != null && !older }, directional = older)
+                  return parseHistory(historyJson, sessionKey, if (directional) emptyList() else _messages.value, window?.history.takeIf { cursor != null && !directional }, directional = directional)
                 }
                 // Only advertised cursors opt into incremental reads. Invalid
                 // replies never publish or advance the last accepted cursor.
-                val previous = window?.takeIf { it.needsDefaults }?.history
-                val cursor = window?.history?.deltaCursor.takeUnless { previous != null || window?.history?.newerCursor != null }
+                val cursor = window?.takeUnless { it.needsDefaults || it.history.newerCursor != null }?.history?.deltaCursor
+                val previous = window?.takeIf { it.needsDefaults || (it.history.loadedOlder && cursor == null) }?.history
 
-                suspend fun readWindow(
-                  cursor: String?,
-                  limit: Int? = null,
+                suspend fun restoreRange(
+                  page: ChatHistory,
+                  restore: ChatHistory?,
                 ): ChatHistory {
-                  val page = readHistory(cursor, limit)
-                  if (previous == null) return page
-                  return refreshLoadedHistory(previous, page) { olderCursor, count -> readHistory(olderCursor, count, older = true) }
+                  if (restore == null) return page
+                  return refreshLoadedHistory(restore, page) { pageCursor, count, messageId ->
+                    readHistory(pageCursor, count, directional = true, messageId = messageId)
+                  }
                 }
-                // Keep the normal tail size for a fresh or reconnected chat. A settings
-                // refresh and its retry both request the already-loaded rows.
+                // Fresh and reconnected chats still request the normal tail.
                 val count = previous?.messages?.size ?: 0
                 val limit = count.coerceAtMost(CHAT_HISTORY_MAX_ENTRIES).takeIf { it > CHAT_HISTORY_DEFAULT_ENTRIES }
                 try {
-                  readWindow(cursor, limit)
+                  if (cursor == null) restoreRange(readHistory(null, limit), previous) else readHistory(cursor)
                 } catch (err: InvalidHistoryCursor) {
                   if (cursor == null && previous == null) throw err
                   if (!synchronized(gatewayScopeApplyLock) { isCurrent() }) return HistoryRefreshResult.Superseded
-                  // Reopen with fresh cursors. If it is still the same window, retry the restore once.
-                  readWindow(null, limit)
+                  val tail = readHistory(null, limit)
+                  if (cursor != null && err.deltaReset && window.history.loadedOlder) {
+                    // Restoring the reader's position is optional; the fresh tail already owns the audio and cursor.
+                    try {
+                      restoreRange(tail, window.history)
+                    } catch (cancelled: CancellationException) {
+                      throw cancelled
+                    } catch (_: InvalidHistoryCursor) {
+                      synchronized(gatewayScopeApplyLock) {
+                        if (!isCurrent()) return HistoryRefreshResult.Superseded
+                        clearHistoryWindow()
+                      }
+                      readHistory(null)
+                    } catch (_: Exception) {
+                      currentCoroutineContext().ensureActive()
+                      tail
+                    }
+                  } else {
+                    restoreRange(tail, previous)
+                  }
                 }
               } catch (err: CancellationException) {
                 throw err
@@ -4841,7 +4893,13 @@ class ChatController internal constructor(
                   }
                 latestAppliedHistoryRequest = requestSequence
                 val paging = historyWindow?.takeIf { it.owner == windowOwner }?.paging == true
-                historyWindow = HistoryWindow(windowOwner, history, window?.mutex ?: Mutex(), paging = paging)
+                historyWindow =
+                  HistoryWindow(
+                    windowOwner,
+                    history,
+                    window?.mutex ?: Mutex(),
+                    paging = paging,
+                  )
                 historyPagingMutable.value = ChatHistoryPaging(history.olderCursor != null, history.newerCursor != null, loading = paging, olderComplete = history.olderComplete)
                 _defaultModelRef.value = history.defaultModelRef
                 if (mutationReconciliationState == null && branchSnapshot != null && historyBranchState != previousState) {
@@ -4885,7 +4943,7 @@ class ChatController internal constructor(
                     .takeIf { history.isDelta }
                     .orEmpty()
                 historyWindow = historyWindow?.copy(liveMessages = pendingLive)
-                val nextMessages = mergeOptimisticMessages(incoming = mergeHistoryMessages(history.messages, pendingLive), optimistic = optimisticMessagesByRunId.values)
+                val nextMessages = mergeOptimisticMessages(incoming = mergeHistoryMessages(history.messages, pendingLive), optimistic = localDisplayMessages())
                 _messagesFromCache.value = false
                 _messages.value = nextMessages
                 val previousAnchor = _transcriptAnchor.value?.takeIf { it.sessionKey == sessionKey }
@@ -5059,7 +5117,7 @@ class ChatController internal constructor(
       runCatching { cache.loadTranscript(requestCacheScope.gatewayId, requestAgentId, sessionKey) }
         .getOrDefault(emptyList())
     synchronized(gatewayScopeApplyLock) {
-      val projectedMessages = optimisticMessagesByRunId.values.toList()
+      val projectedMessages = localDisplayMessages().toList()
       val visibleRowsAreOnlyProjected = _messages.value.all { message -> message in projectedMessages }
       if (
         cached.isNotEmpty() &&
@@ -5108,7 +5166,7 @@ class ChatController internal constructor(
     scope.launch(start = CoroutineStart.UNDISPATCHED) {
       cacheMutationMutex.withLock {
         if (capturedScope != currentCacheScope()) return@withLock
-        runCatching { cache.saveTranscript(capturedScope.gatewayId, agentId, sessionKey, messages, sessionInfo) }
+        runCatching { cache.saveTranscript(capturedScope.gatewayId, agentId, sessionKey, messages.map { it.retiringPrivateCommandDisplay() }, sessionInfo) }
       }
     }
   }
@@ -5932,7 +5990,7 @@ class ChatController internal constructor(
   }
 
   /**
-   * Sends queued outbox rows strictly createdAt-ordered. Single-flight: health events can fire
+   * Sends queued outbox rows in dispatch order. Single-flight: health events can fire
    * repeatedly while a flush is already draining the queue.
    */
   private fun requestOutboxFlush() {
@@ -6056,7 +6114,7 @@ class ChatController internal constructor(
   }
 
   /**
-   * First queued row whose session has no earlier unresolved row. Rows are createdAt-ordered, so
+   * First queued row whose session has no earlier unresolved row. Rows are in dispatch order, so
    * an unresolved row (queued behind a dispatch, ambiguous, or awaiting proof) holds only its own
    * session while other sessions keep flushing.
    */
@@ -6271,10 +6329,7 @@ class ChatController internal constructor(
     var changed = false
     val confirmed = history.persistedOutboxAttempts(sessionRows)
     if (confirmed.isNotEmpty()) {
-      val removed = runCatching { commandOutbox.confirmDeliveredAttempts(confirmed) }.getOrDefault(0)
-      confirmed.keys.forEach(unconfirmedSightings::remove)
-      confirmed.keys.forEach(acknowledgedRunIdByRowId::remove)
-      changed = removed > 0
+      changed = confirmDeliveredOutboxAttempts(confirmed)
     }
     for (row in sessionRows) {
       if (row.status != ChatOutboxStatus.Accepted || row.id in confirmed.keys) continue
@@ -6307,6 +6362,13 @@ class ChatController internal constructor(
       }
     }
     return changed
+  }
+
+  private suspend fun confirmDeliveredOutboxAttempts(attempts: Map<String, Int>): Boolean {
+    val removed = runCatching { commandOutbox.confirmDeliveredAttempts(attempts) }.getOrDefault(0)
+    attempts.keys.forEach(unconfirmedSightings::remove)
+    attempts.keys.forEach(acknowledgedRunIdByRowId::remove)
+    return removed > 0
   }
 
   private fun ChatHistory.persistedOutboxAttempts(rows: List<ChatOutboxItem>): Map<String, Int> {
@@ -6407,7 +6469,18 @@ class ChatController internal constructor(
           OutboxSendOutcome.Continue
         }
       }
-    return dispatchClaimedSend(item, flushScope.gatewayId, ownerAgentId, attachments)
+    val projection =
+      PendingRunProjection(
+        owner = ChatComposerOwner(flushScope.gatewayId, ownerAgentId, normalizeRequestedSessionKey(item.sessionKey)),
+        optimisticMessage = optimisticUserMessage(item.id, item.text, attachments),
+        outboxItem = item,
+      )
+    dispatchingFlushProjection = projection
+    return try {
+      dispatchClaimedSend(attachments, projection)
+    } finally {
+      dispatchingFlushProjection = null
+    }
   }
 
   private suspend fun loadOutboxAttachmentsForSend(
@@ -6431,31 +6504,17 @@ class ChatController internal constructor(
    * bubble replaces the queued row bubble until canonical history carries the turn.
    */
   private fun adoptFlushedSend(
-    item: ChatOutboxItem,
-    attachments: List<OutgoingAttachment>,
+    projection: PendingRunProjection,
     ackRunId: String,
-    gatewayId: String,
-    ownerAgentId: String,
   ) {
-    val runId = item.id
+    val runId = projection.outboxItem.id
     if (locallyOwnedRun(runId) || locallyOwnedRun(ackRunId)) return
-    val optimistic = optimisticUserMessage(runId = runId, text = item.text, attachments = attachments)
-    val projection =
-      PendingRunProjection(
-        owner =
-          ChatComposerOwner(
-            gatewayStableId = gatewayId,
-            agentId = ownerAgentId,
-            sessionKey = normalizeRequestedSessionKey(item.sessionKey),
-          ),
-        optimisticMessage = optimistic,
-      )
     pendingRunProjectionsByRunId[runId] = projection
     armPendingRunProjectionDeadline(runId)
     projectPendingRun(runId)
     // Chat events for this turn arrive under the acknowledged run id; mirroring the direct
     // path's ownership transfer keeps the live run from looking foreign and timing out.
-    if (ackRunId != runId) transferRunOwnership(runId, ackRunId, optimistic)
+    if (ackRunId != runId) transferRunOwnership(runId, ackRunId, projection.optimisticMessage)
   }
 
   private data class DirectSendContext(
@@ -6498,12 +6557,14 @@ class ChatController internal constructor(
 
   /** One network and durable-settlement owner after either lane claims a command. */
   private suspend fun dispatchClaimedSend(
-    item: ChatOutboxItem,
-    gatewayId: String?,
-    ownerAgentId: String,
     attachments: List<OutgoingAttachment>,
+    projection: PendingRunProjection,
     direct: DirectSendContext? = null,
   ): OutboxSendOutcome {
+    val item = projection.outboxItem
+    val gatewayId = projection.owner.gatewayStableId
+    val ownerAgentId = projection.owner.agentId
+
     fun ownsDirectUi(): Boolean = direct?.projection?.owner?.matches(currentCacheScope(), _sessionKey.value) == true
 
     suspend fun persist(
@@ -6562,30 +6623,37 @@ class ChatController internal constructor(
           if (accepted) ChatOutboxStatus.Accepted else ChatOutboxStatus.Failed,
           if (accepted) null else OUTBOX_DELIVERY_UNCONFIRMED_ERROR,
         )
-      if (direct != null) {
-        if (accepted && ackRunId != null && ackRunId != item.id) acknowledgedRunIdByRowId[item.id] = ackRunId
-        val actualRunId = ackRunId ?: item.id
-        if (!ack.isTerminal) projectPendingRun(item.id)
-        if (actualRunId != item.id) transferRunOwnership(item.id, actualRunId, direct.projection.optimisticMessage)
-        if (ack.isTerminal) {
-          settleDirectSendRun(direct, actualRunId, terminalSuccess = ack.isTerminalSuccess)
-          if (ownsDirectUi()) {
-            if (ack.isTerminalSuccess) {
-              refreshCurrentHistoryBestEffort(runIdsToReconcile = setOf(actualRunId))
-            } else {
-              updateLocalizedErrorText(nativeText("OpenClaw request failed."))
+      synchronized(gatewayScopeApplyLock) {
+        // A side result may have finished this very attempt while its ACK was writing to Room.
+        if (projection.sideResultReceived.get()) {
+          acknowledgedRunIdByRowId.remove(item.id)
+          return OutboxSendOutcome.Sent
+        }
+        if (direct != null) {
+          if (accepted && ackRunId != null && ackRunId != item.id) acknowledgedRunIdByRowId[item.id] = ackRunId
+          val actualRunId = ackRunId ?: item.id
+          if (!ack.isTerminal) projectPendingRun(item.id)
+          if (actualRunId != item.id) transferRunOwnership(item.id, actualRunId, direct.projection.optimisticMessage)
+          if (ack.isTerminal) {
+            settleDirectSendRun(direct, actualRunId, terminalSuccess = ack.isTerminalSuccess)
+            if (ownsDirectUi()) {
+              if (ack.isTerminalSuccess) {
+                refreshCurrentHistoryBestEffort(runIdsToReconcile = setOf(actualRunId))
+              } else {
+                updateLocalizedErrorText(nativeText("OpenClaw request failed."))
+              }
             }
           }
+          return OutboxSendOutcome.Sent
         }
+        if (persisted == null) {
+          _healthOk.value = false
+          return OutboxSendOutcome.Stop
+        }
+        if (!accepted) return OutboxSendOutcome.Continue
+        if (persisted > 0) adoptFlushedSend(projection, checkNotNull(ackRunId))
         return OutboxSendOutcome.Sent
       }
-      if (persisted == null) {
-        _healthOk.value = false
-        return OutboxSendOutcome.Stop
-      }
-      if (!accepted) return OutboxSendOutcome.Continue
-      if (persisted > 0) adoptFlushedSend(item, attachments, checkNotNull(ackRunId), checkNotNull(gatewayId), ownerAgentId)
-      return OutboxSendOutcome.Sent
     }
 
     suspend fun fail(err: Throwable): OutboxSendOutcome =
@@ -6594,6 +6662,10 @@ class ChatController internal constructor(
           // Process teardown leaves the claim for startup recovery. The direct caller's
           // UI lifetime does not cancel the controller-owned dispatch.
           throw err
+        }
+
+        projection.sideResultReceived.get() -> {
+          OutboxSendOutcome.Sent
         }
 
         err is GatewayRequestNotEnqueued ||
@@ -6690,6 +6762,57 @@ class ChatController internal constructor(
     outboxRecoveryMutex.withLock { outboxRecoveryComplete = false }
   }
 
+  private fun parkedSideQuestion(runId: String): PendingRunProjection? {
+    val scope = currentCacheScope() ?: return null
+    val row = _outboxItems.value.firstOrNull { it.id == runId } ?: return null
+    if (row.status != ChatOutboxStatus.Failed || row.lastError != OUTBOX_DELIVERY_UNCONFIRMED_ERROR) return null
+    if (row.gatedEpoch != scope.connectionGeneration || row.branchEpoch != row.scopeBranchEpoch) return null
+    val owner = ChatComposerOwner(scope.gatewayId, row.ownerAgentId ?: return null, normalizeRequestedSessionKey(row.sessionKey))
+    return PendingRunProjection(owner, optimisticUserMessage(runId, row.text, emptyList()).copy(id = row.id, timestampMs = row.createdAtMs), row)
+  }
+
+  private fun handleSideResult(payloadJson: String) {
+    val payload = json.parseToJsonElement(payloadJson).asObjectOrNull() ?: return
+    if (payload.nonBlankString("kind") != "btw") return
+    val runId = payload.nonBlankString("runId") ?: return
+    val answer = payload["text"].asJsonStringOrNull()?.takeIf(String::isNotBlank) ?: return
+    val item =
+      synchronized(gatewayScopeApplyLock) {
+        val projection =
+          pendingRunProjectionsByRunId[runId]
+            ?: acknowledgedRunIdByRowId[runId]?.let(pendingRunProjectionsByRunId::get)
+            ?: dispatchingFlushProjection?.takeIf { it.outboxItem.id == runId || acknowledgedRunIdByRowId[it.outboxItem.id] == runId }
+            ?: parkedSideQuestion(runId)
+            ?: return
+        val owner = projection.owner
+        if (owner.gatewayStableId != currentCacheScope()?.gatewayId || owner.sessionKey != payload.nonBlankString("sessionKey")) return
+        if (payload.nonBlankString("agentId")?.equals(owner.agentId, ignoreCase = true) == false) return
+        if (!projection.sideResultReceived.compareAndSet(false, true)) return
+
+        // This is proof of delivery, not a user/assistant pair that history will eventually contain.
+        val question = projection.optimisticMessage
+        val ownedRunId = question.runId ?: runId
+        optimisticMessagesByRunId.remove(ownedRunId)
+        unresolvedRepliesByRunId.remove(ownedRunId)
+        if (runLifecycleOwner?.identity == ChatRunOwner(owner, ownedRunId)) runLifecycleOwner = null
+        clearPendingRun(ownedRunId, owner = owner)
+        if (owner == currentChatComposerRoutingOwner()) {
+          val previous = sideAnswerState.value
+          val evicted = previous.keys.firstOrNull()?.takeIf { previous.size >= MAX_VISIBLE_SIDE_ANSWERS }
+          val remaining = if (evicted == null) previous else previous - evicted
+          sideAnswerState.value = remaining + (question.id to answer)
+          _messages.value = mergeOptimisticMessages(_messages.value.filterNot { it.id == evicted }, listOf(question))
+        }
+        projection.outboxItem
+      }
+    scope.launch {
+      if (confirmDeliveredOutboxAttempts(mapOf(item.id to item.attemptVersion))) {
+        publishOutbox()
+        kickFlushForRoutedBacklog()
+      }
+    }
+  }
+
   private fun handleChatEvent(payloadJson: String) {
     synchronized(gatewayScopeApplyLock) {
       val payload = json.parseToJsonElement(payloadJson).asObjectOrNull() ?: return
@@ -6729,6 +6852,20 @@ class ChatController internal constructor(
         }
 
         "final", "aborted", "error" -> {
+          if (state == "final") {
+            val privateMessage =
+              payload["message"]
+                .asObjectOrNull()
+                ?.let { parseMessage(it) }
+                ?.takeIf { it.privateCommandRedactedContent != null }
+                ?.let { it.copy(runId = it.runId ?: runId) }
+            if (privateMessage != null) {
+              _messages.value = mergeHistoryMessages(_messages.value, listOf(privateMessage))
+              historyWindow?.takeIf { it.owner == currentHistoryOwner() }?.let { window ->
+                historyWindow = window.copy(liveMessages = mergeHistoryMessages(window.liveMessages, listOf(privateMessage)))
+              }
+            }
+          }
           val terminalHasAssistantMessage =
             state == "final" && payload["message"].asObjectOrNull()?.get("role").asStringOrNull() == "assistant"
           val resolvesWithoutReply = state != "final" || !terminalHasAssistantMessage
@@ -6933,7 +7070,7 @@ class ChatController internal constructor(
         requestOutboxFlush()
         return@launch
       }
-      val historyApplied = refreshHistoryForSessionAction(snapshot, eventHistoryGeneration)
+      val historyApplied = refreshHistoryForSessionAction(snapshot, eventHistoryGeneration, branchChanged = true)
       val branchesApplied =
         historyApplied?.let { refreshSessionBranches(snapshot, it.branchState, BranchRefreshPurpose.Reconcile) } == true
       if (!branchesApplied) requestOutboxFlush()
@@ -7000,7 +7137,7 @@ class ChatController internal constructor(
               val live = runCatching { reduceSessionMessage(window.liveMessages, payload, eventKey) }.getOrNull()
               if (live != null) {
                 historyWindow = window.copy(liveMessages = live)
-                _messages.value = mergeOptimisticMessages(mergeHistoryMessages(window.history.messages, live), optimisticMessagesByRunId.values)
+                _messages.value = mergeOptimisticMessages(mergeHistoryMessages(window.history.messages, live), localDisplayMessages())
               }
             }
           }
@@ -7319,7 +7456,12 @@ class ChatController internal constructor(
     if (payload["state"].asStringOrNull() != "final") return
     val normalizedRunId = runId?.trim()?.takeIf(String::isNotEmpty) ?: return
     val verifiedOwner = owner?.takeIf { it.routingVerified } ?: return
-    val text = parseAssistantDeltaText(payload)?.trim()?.takeIf(String::isNotEmpty) ?: return
+    val message = payload["message"].asObjectOrNull()
+    val canonical = message?.get("openclawPrivateCommand").asObjectOrNull()
+    val text =
+      (canonical?.get("text").asStringOrNull() ?: parseAssistantDeltaText(payload))
+        ?.trim()
+        ?.takeIf(String::isNotEmpty) ?: return
     runCatching { onAssistantReplyFinalized(verifiedOwner, normalizedRunId, text) }
   }
 
@@ -8016,50 +8158,131 @@ class ChatController internal constructor(
     scope.launch { refresh() }
   }
 
-  private class InvalidHistoryCursor : IllegalStateException("History changed; reload the conversation.")
+  private class InvalidHistoryCursor(
+    val deltaReset: Boolean = false,
+  ) : IllegalStateException("History changed; reload the conversation.")
 
   private suspend fun refreshLoadedHistory(
     previous: ChatHistory,
     tail: ChatHistory,
-    readOlder: suspend (String, Int) -> ChatHistory,
+    readPage: suspend (cursor: String?, count: Int, messageId: String?) -> ChatHistory,
   ): ChatHistory {
-    if (tail.olderCursor == null || tail.sessionId == null || tail.sessionId != previous.sessionId) return tail
-    val target = previous.oldestPosition() ?: return tail
-    var boundary = tail.oldestPosition() ?: return tail
+    if (tail.sessionId == null || tail.sessionId != previous.sessionId || (tail.olderCursor == null && !previous.loadedOlder)) return tail
+    val oldest = previous.oldestPagingRow() ?: return tail
+    val target = oldest.displayPosition
+    val boundary = tail.oldestPagingRow()?.displayPosition
     val throughBeginning = previous.olderComplete
-    if (boundary.source != target.source || (!throughBeginning && boundary.rawSeq <= target.rawSeq)) return tail
+    if (target != null && boundary != null && boundary.source != target.source) return tail
     val tailIds = tail.messages.mapNotNullTo(mutableSetOf()) { it.entryId }
     // Do not traverse an unbounded unseen backlog after a disjoint tail. Its older cursor remains usable.
-    if (previous.messages.none { it.entryId in tailIds }) return tail
+    val firstOverlap = previous.messages.indexOfFirst { it.entryId in tailIds }
+    if (firstOverlap < 0) return tail
+
+    val positioned = target != null && boundary != null
+    val oldestId = oldest.entryId
+
+    // A mixed page can reach or cross the old boundary even when its first row is imported.
+    fun reachesBoundary(page: ChatHistory): Boolean =
+      page.messages.any { row ->
+        val position = row.displayPosition
+        (oldestId != null && row.entryId == oldestId) ||
+          (target != null && position != null && position.source == target.source && position.rawSeq <= target.rawSeq)
+      }
+
+    val coversBoundary = reachesBoundary(tail)
+    if (tail.olderCursor == null || (!throughBeginning && coversBoundary)) {
+      return tail.copy(loadedOlder = previous.loadedOlder && coversBoundary)
+    }
+
+    fun restored(
+      prefix: List<ChatMessage>,
+      oldest: ChatHistory,
+    ): ChatHistory {
+      val joined = mergeHistoryMessages(tail.messages, prefix, older = true)
+      return tail.copy(
+        messages = reconcileMessageIds(previous.messages, composeChatHistoryActivity(joined)),
+        olderCursor = oldest.olderCursor,
+        olderComplete = oldest.olderComplete,
+        loadedOlder = previous.loadedOlder && (coversBoundary || joined.size > tail.messages.size),
+      )
+    }
+
+    if (!positioned && !throughBeginning && oldestId != null) {
+      // CLI imports can land anywhere in the loaded range. Start at the old row's current ID,
+      // not its old ordinal, and join forward only when the fresh pages meet the new tail.
+      val anchor = readPage(null, 1, oldestId)
+      if (anchor.sessionId != tail.sessionId || anchor.isDelta) throw InvalidHistoryCursor()
+      if (anchor.messages.singleOrNull()?.entryId == oldestId) {
+        val prefix = mutableListOf<ChatMessage>()
+        val seen = mutableSetOf<String>()
+        var page = anchor
+        while (true) {
+          if (page.messages.any { it.entryId in tailIds }) {
+            page.messages.filterNotTo(prefix) { it.entryId in tailIds }
+            return restored(prefix, anchor)
+          }
+          prefix.addAll(page.messages)
+          val cursor = page.newerCursor ?: break
+          if (!seen.add(cursor)) throw InvalidHistoryCursor()
+          page = readPage(cursor, CHAT_HISTORY_DEFAULT_ENTRIES, null)
+          if (page.sessionId != tail.sessionId || page.isDelta) throw InvalidHistoryCursor()
+        }
+      }
+      // A removed or hidden anchor cannot supply a boundary. Keep the usual bounded backfill.
+    }
 
     // Byte limits can split even a small window. Follow the fresh paging cursors
     // only as far as the previous physical boundary; a placed activity may display earlier.
     val seen = mutableSetOf<String>()
-    // Hidden rows before the first visible message still require current exhaustion evidence.
-    val floor = if (throughBeginning) 0L else target.rawSeq
+    var visibleRemaining = firstOverlap.toLong()
+    var remaining = if (positioned) boundary.rawSeq - target.rawSeq else visibleRemaining
+    var batchVisiblePrefix = false
     val pages = mutableListOf<List<ChatMessage>>()
     var page = tail
-    while (throughBeginning || boundary.rawSeq > floor) {
+    while (throughBeginning || remaining > 0) {
       val cursor = page.olderCursor ?: break
       // Hidden rows and placeholders can advance a cursor without exposing its physical offset.
       if (!seen.add(cursor)) throw InvalidHistoryCursor()
-      val count = (boundary.rawSeq - floor).coerceIn(1L, CHAT_HISTORY_MAX_ENTRIES.toLong()).toInt()
-      page = readOlder(cursor, count)
-      if (page.sessionId != tail.sessionId || page.isDelta) throw InvalidHistoryCursor()
-      val next = page.oldestPosition()
-      if (next != null) {
+      val pageSize =
+        when {
+          // The beginning was loaded: only the fresh cursor, not an estimated row count, tells us when to stop.
+          throughBeginning -> CHAT_HISTORY_MAX_ENTRIES.toLong()
+
+          batchVisiblePrefix -> visibleRemaining
+
+          else -> remaining
+        }
+      val count = pageSize.coerceIn(1L, CHAT_HISTORY_MAX_ENTRIES.toLong()).toInt()
+
+      suspend fun readOlder(limit: Int): ChatHistory =
+        readPage(cursor, limit, null).also {
+          if (it.sessionId != tail.sessionId || it.isDelta || it.olderCursor in seen) throw InvalidHistoryCursor()
+        }
+      page = readOlder(count)
+      if (batchVisiblePrefix && !throughBeginning && oldestId != null && count > remaining) {
+        val boundaryIndex = page.messages.indexOfFirst { it.entryId == oldestId }
+        if (boundaryIndex > 0) {
+          // A rewrite shortened the batch. Re-read the ordinary page to keep its matching older cursor.
+          page = readOlder(remaining.toInt())
+        }
+      }
+      visibleRemaining -= page.messages.size
+      val next = page.oldestPagingRow()?.displayPosition
+      if (positioned && next != null) {
         if (next.source != target.source) throw InvalidHistoryCursor()
-        boundary = next
+        remaining = next.rawSeq - target.rawSeq
+      } else if (!positioned) {
+        remaining = visibleRemaining
+      } else if (visibleRemaining.coerceAtMost(CHAT_HISTORY_MAX_ENTRIES.toLong()) > remaining) {
+        // Once batching mixed rows, size the rest of this walk in visible rows, not local offsets.
+        // Backdated inserts can exhaust the estimate early; probe one row until the boundary is found.
+        batchVisiblePrefix = true
       }
       pages.add(page.messages)
+      if (!throughBeginning && reachesBoundary(page)) break
     }
     // Keep the complete last page: its cursor can be anchored at a hidden row. Trimming it would leave a gap.
-    val joined = mergeHistoryMessages(tail.messages, pages.asReversed().flatten(), older = true)
-    return tail.copy(
-      messages = reconcileMessageIds(previous.messages, composeChatHistoryActivity(joined)),
-      olderCursor = page.olderCursor,
-      olderComplete = page.olderComplete,
-    )
+    return restored(pages.asReversed().flatten(), page)
   }
 
   private fun parseHistory(
@@ -8073,7 +8296,8 @@ class ChatController internal constructor(
       runCatching { json.parseToJsonElement(historyJson).asObjectOrNull() }.getOrNull()
         ?: throw InvalidHistoryCursor()
     val kind = root["kind"].asJsonStringOrNull()
-    if (kind == "reset" || root["windowReset"] == JsonPrimitive(true)) throw InvalidHistoryCursor()
+    if (root["windowReset"] == JsonPrimitive(true)) throw InvalidHistoryCursor()
+    if (kind == "reset") throw InvalidHistoryCursor(deltaReset = true)
     val delta = kind == "delta"
     if (kind != null && !delta) throw InvalidHistoryCursor()
     if (delta && (previousHistory == null || directional || root.nonBlankString("deltaCursor") == null)) throw InvalidHistoryCursor()
@@ -8121,6 +8345,7 @@ class ChatController internal constructor(
       activeLeafEntryId = infoObject.nonBlankString("activeLeafEntryId"),
       hasActiveLeafEntryId = infoObject?.containsKey("activeLeafEntryId") == true,
       isDelta = delta,
+      loadedOlder = delta && previousHistory?.loadedOlder == true,
       olderComplete =
         if (delta) {
           previousHistory?.olderComplete == true
@@ -8167,8 +8392,15 @@ class ChatController internal constructor(
     val canonical = previous.filter { it.entryId != null }.associateBy { it.entryId }
     val reconciled =
       incoming.map { message ->
-        val old = canonical[message.entryId]
-        if (old == null) message else message.copy(id = old.id, content = preserveOptimisticAudioDuration(old, message))
+        val old =
+          canonical[message.entryId] ?: previous.firstOrNull {
+            (it.privateCommandRedactedContent != null || message.privateCommandRedactedContent != null) &&
+              it.role == "assistant" && message.role == "assistant" &&
+              it.phase != "commentary" && message.phase != "commentary" &&
+              !it.isSyntheticDisplay && !message.isSyntheticDisplay &&
+              message.runId != null && it.runId == message.runId
+          }
+        if (old == null) message else adoptCanonicalChatMessage(old, message)
       }
     val replacements = reconciled.associateBy { it.id }
     val existingIds = previous.mapTo(mutableSetOf()) { it.id }
@@ -8198,6 +8430,7 @@ class ChatController internal constructor(
       id = UUID.randomUUID().toString(),
       role = role,
       content = content,
+      privateCommandRedactedContent = obj["openclawPrivateCommand"].asObjectOrNull()?.let(::parseChatMessageContents),
       timestampMs = obj["timestamp"].asLongOrNull(),
       idempotencyKey = obj["idempotencyKey"].asStringOrNull(),
       runId =
@@ -8226,7 +8459,7 @@ class ChatController internal constructor(
         truncated == JsonPrimitive(true) ||
           (truncated == null && content.any { it.type == "text" && it.text?.length == maxChars + legacySuffix.length && it.text.endsWith(legacySuffix) }),
       provenance = parseChatMessageProvenance(obj["provenance"]),
-      transcriptMarker = parseChatTranscriptMarker(obj["__openclaw"]),
+      transcriptMarker = parseChatTranscriptMarker(obj, role),
       senderLabel = obj["senderLabel"].asJsonStringOrNull()?.trim()?.takeIf { role == "user" && it.isNotEmpty() },
       provider = obj["provider"].asJsonStringOrNull()?.trim()?.takeIf(String::isNotEmpty),
       model = obj["model"].asJsonStringOrNull()?.trim()?.takeIf(String::isNotEmpty),
@@ -8251,8 +8484,16 @@ class ChatController internal constructor(
     )
   }
 
-  private fun parseChatTranscriptMarker(element: JsonElement?): ChatTranscriptMarker? {
-    val obj = element.asObjectOrNull() ?: return null
+  private fun parseChatTranscriptMarker(
+    message: JsonObject,
+    role: String,
+  ): ChatTranscriptMarker? {
+    val obj = message["__openclaw"].asObjectOrNull()
+    if (role == "custom" && message["customType"].asStringOrNull() == "openclaw.project-move") {
+      val projectName = message["details"].asObjectOrNull()?.get("projectName").asStringOrNull() ?: return null
+      return ChatTranscriptMarker(kind = "project-move", id = obj?.get("id").asJsonStringOrNull(), projectName = projectName)
+    }
+    if (obj == null) return null
     return ChatTranscriptMarker(
       kind = obj["kind"].asJsonStringOrNull() ?: return null,
       id = obj["id"].asJsonStringOrNull(),
@@ -9473,6 +9714,7 @@ internal fun reconcileMessageIds(
   if (previous.isEmpty() || incoming.isEmpty()) return incoming
 
   val previousByEntry = previous.filter { it.entryId != null }.associateBy { it.entryId }
+  val privateByRun = previous.filter { it.privateCommandRedactedContent != null && it.runId != null }.associateBy { it.runId }
   val messagesByKey = LinkedHashMap<String, ArrayDeque<ChatMessage>>()
   for (message in previous) {
     val key = messageIdentityKey(message) ?: continue
@@ -9480,9 +9722,13 @@ internal fun reconcileMessageIds(
   }
 
   return incoming.map { message ->
-    previousByEntry[message.entryId]?.let { canonical ->
+    (
+      previousByEntry[message.entryId] ?: privateByRun[message.runId]?.takeIf {
+        message.role == "assistant" && message.phase != "commentary" && !message.isSyntheticDisplay
+      }
+    )?.let { canonical ->
       messageIdentityKey(canonical)?.let { messagesByKey[it]?.remove(canonical) }
-      return@map message.copy(id = canonical.id, content = preserveOptimisticAudioDuration(canonical, message))
+      return@map adoptCanonicalChatMessage(canonical, message)
     }
     val key = messageIdentityKey(message) ?: return@map message
     val matches = messagesByKey[key]?.takeIf { it.isNotEmpty() } ?: return@map message
@@ -9495,11 +9741,28 @@ internal fun reconcileMessageIds(
     if (matches.isEmpty()) {
       messagesByKey.remove(key)
     }
-    message.copy(
-      id = previousMessage.id,
-      content = preserveOptimisticAudioDuration(previous = previousMessage, incoming = message),
-    )
+    adoptCanonicalChatMessage(previousMessage, message)
   }
+}
+
+private fun adoptCanonicalChatMessage(
+  previous: ChatMessage,
+  incoming: ChatMessage,
+): ChatMessage {
+  val retainPrivate =
+    previous.privateCommandRedactedContent != null && incoming.privateCommandRedactedContent == null &&
+      (
+        (incoming.entryId != null && incoming.entryId == previous.entryId) ||
+          (
+            incoming.role == "assistant" && incoming.phase != "commentary" && !incoming.isSyntheticDisplay &&
+              incoming.runId != null && incoming.runId == previous.runId
+          )
+      )
+  return incoming.copy(
+    id = previous.id,
+    content = if (retainPrivate) previous.content else preserveOptimisticAudioDuration(previous, incoming),
+    privateCommandRedactedContent = if (retainPrivate) incoming.content else incoming.privateCommandRedactedContent,
+  )
 }
 
 private fun preserveOptimisticAudioDuration(

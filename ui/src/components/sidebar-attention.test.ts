@@ -226,7 +226,9 @@ describe("sidebar attention refresh ownership", () => {
   });
 
   async function mountAttention(
-    overrides: Partial<Pick<ApplicationContext, "agentSelection" | "gateway" | "overlays">> = {},
+    overrides: Partial<
+      Pick<ApplicationContext, "agentSelection" | "settingsAgentSelection" | "gateway" | "overlays">
+    > = {},
   ) {
     const sources = {
       config: { current: { openclawIdEnabled: false }, subscribe: () => () => undefined },
@@ -587,7 +589,7 @@ describe("sidebar attention refresh ownership", () => {
   ])("restores approval focus only within the initiating panel ($name)", async ({ reopen }) => {
     const resolution = deferred<unknown>();
     const request = respond({
-      "exec.approval.resolve": () => resolution.promise,
+      "approval.resolve": () => resolution.promise,
       "update.status": { sentinel: null, updateAvailable: null },
       "cron.list": cronResponse(),
       "exec.approval.list": [],
@@ -608,8 +610,9 @@ describe("sidebar attention refresh ownership", () => {
       await waitForFast(() => expect(element.querySelector(decisionSelector)).not.toBeNull());
       element.querySelector<HTMLButtonElement>(decisionSelector)!.click();
       expect(decideApproval).toHaveBeenCalledExactlyOnceWith("allow-once", "selected");
-      expect(request).toHaveBeenCalledWith("exec.approval.resolve", {
+      expect(request).toHaveBeenCalledWith("approval.resolve", {
         id: "selected",
+        kind: "exec",
         decision: "allow-once",
       });
       await waitForFast(() =>
@@ -775,6 +778,31 @@ describe("sidebar attention refresh ownership", () => {
       expect(element.querySelector('[data-approval-id="approval-1"]')).not.toBeNull();
     },
   );
+
+  it("opens provider recovery with the alert's agent, not the previous Settings agent", async () => {
+    const request = respond({ "cron.list": cronResponse(), "models.authStatus": authStatus(1) });
+    const { gateway } = createGatewayHarness(mockClient(request));
+    const settings = selection("research");
+    settings.set = (id) => {
+      settings.state.selectedId = id;
+    };
+    const { element, trigger } = await mountAttention({
+      gateway,
+      agentSelection: selection("writer"),
+      settingsAgentSelection: settings,
+    });
+    const navigate = vi.fn(() => settings.state.selectedId);
+    element.onNavigate = navigate;
+    await openPanel(element, trigger);
+    const primary = () =>
+      attention(element, "modelAuthExpired")?.querySelector<HTMLButtonElement>(
+        ".sidebar-issues-panel__action--primary",
+      );
+    await waitForFast(() => expect(primary()).toBeTruthy());
+    primary()!.click();
+    expect(navigate).toHaveBeenCalledExactlyOnceWith("model-providers", undefined);
+    expect(navigate).toHaveReturnedWith("writer");
+  });
 
   it("opens top-mounted attention downward and offers account help", async () => {
     const request = queuedResponses({

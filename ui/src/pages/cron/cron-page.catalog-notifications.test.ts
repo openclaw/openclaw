@@ -64,12 +64,11 @@ it("clears a failed catalog refresh during retry without holding the task draft"
   }
 });
 
-it("refreshes catalog warnings when the shell invalidates after the page receives an event", async () => {
+it("keeps the editor free of page errors when one provider's background refresh fails", async () => {
+  let models = [catalogModel("current")];
   let refreshFailed = false;
   const client = createTestGatewayClient(
-    cronRpc({
-      "models.list": () => ({ models: [catalogModel("current")], refreshFailed }),
-    }),
+    cronRpc({ "models.list": () => ({ models, refreshFailed }) }),
   );
   const gateway = createGateway(client, true);
   const listeners = new Set<GatewayEventListener>();
@@ -81,14 +80,18 @@ it("refreshes catalog warnings when the shell invalidates after the page receive
   click(page, '[data-test-id="cron-new-task"]');
   await waitForCronPage(() => expect(page.cronCatalogModels).toEqual(["fixture/current"]));
 
+  models = [catalogModel("current"), catalogModel("retained")];
   refreshFailed = true;
   for (const listener of listeners) {
     listener({ type: "event", event: "chat.metadata.changed", payload: {} });
   }
   invalidateChatMetadataStore(client);
   await waitForCronPage(() =>
-    expect(page.textContent).toContain("Couldn’t refresh some models. Open Models to try again."),
+    expect(page.cronCatalogModels).toEqual(["fixture/current", "fixture/retained"]),
   );
+  await page.settle();
+  expect(page.querySelector(".callout")).toBeNull();
+  expect(page.textContent).not.toContain("Couldn’t refresh some models");
 });
 
 it("loads the catalogue only for an open editor and retires closed-editor invalidations", async () => {

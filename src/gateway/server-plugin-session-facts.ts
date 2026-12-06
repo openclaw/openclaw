@@ -34,6 +34,7 @@ import {
 import type { SelectionRow } from "./session-row-projection-record.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
 import { resolveSessionVisibility } from "./session-sharing.js";
+import { resolveGatewaySessionDisplayName } from "./session-utils-display.js";
 import { prepareProjectedSessionList, selectSessionEntries } from "./session-utils-list.js";
 import { withGatewaySessionStoreTarget } from "./session-utils-store-lookup.js";
 import { findCanonicalStoreMatch } from "./session-utils-store-selection.js";
@@ -416,7 +417,7 @@ export async function withTrustedPluginSessionFacts<T>(
                 key,
                 sessionId: entry.sessionId,
                 agentId: target.agentId,
-                label: safeText(entry.label, 240),
+                label: safeText(resolveGatewaySessionDisplayName(key, entry), 240),
                 derivedTitle: safeText(entry.autoLabel, 240),
                 run: "idle",
                 pullRequests: [],

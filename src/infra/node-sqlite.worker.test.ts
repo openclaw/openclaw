@@ -4,8 +4,15 @@ import { afterEach, expect, it } from "vitest";
 import { runNodeScript } from "../../test/helpers/run-node-script.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { sqliteDatabaseSealSchemaFor } from "../state/openclaw-database-seal-schema.js";
+import { openNodeSqliteDatabase } from "./node-sqlite.js";
 import { resolveRuntimeWorkerUrl } from "./runtime-worker-url.js";
-import { writeSqliteCleanCloseSeal } from "./sqlite-clean-close-seal.js";
+import { readSqliteCleanCloseSeal, writeSqliteCleanCloseSeal } from "./sqlite-clean-close-seal.js";
+import {
+  prepareSqliteDatabaseCleanClose,
+  retireSqliteDatabaseAdmissionForPath,
+} from "./sqlite-database-admission.js";
+import { assertSqliteIntegrity } from "./sqlite-integrity.js";
+import { admitSqliteSchema } from "./sqlite-schema-facts.js";
 import { readDatabaseIdentityBirthtime } from "./sqlite-worker-identity.js";
 import { storageProcessTestEntrypoints } from "./storage-process-runtime.test-support.js";
 
@@ -80,28 +87,51 @@ it.for([
   ["late-malformed", false],
   ["valid", true],
   ["late-malformed", true],
+  ["schema-mismatch", false],
 ] as const)(
   "prepares a cold owned descriptor with a %s seal after runtime initialization (canceled retry: %s)",
   async ([mode, retry], { signal }) => {
     const location = path.join(sealDirectories.make("sqlite-owned-seal-"), "owner.sqlite");
-    fs.writeFileSync(location, "", { mode: 0o600 });
-    const file = fs.statSync(location, { bigint: true });
-    const schema = sqliteDatabaseSealSchemaFor("other");
-    expect(schema).toBeDefined();
-    if (!schema) {
-      throw new Error("The test runtime did not provide a seal identity");
+    const database = openNodeSqliteDatabase(location);
+    try {
+      database.exec("CREATE TABLE proof(value INTEGER); INSERT INTO proof VALUES(42)");
+      admitSqliteSchema(database);
+      assertSqliteIntegrity(database, "cold descriptor fixture");
+      using seal = prepareSqliteDatabaseCleanClose(database);
+      database.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+      database.close();
+      expect(seal.publish()).toBe(true);
+    } finally {
+      if (database.isOpen) {
+        database.close();
+      }
+      retireSqliteDatabaseAdmissionForPath(location);
     }
-    const verifiedAt = Date.now();
-    expect(
-      writeSqliteCleanCloseSeal(location, schema.schemaIdentity, file, {
-        verifiedAt,
-        facts: JSON.stringify([
-          ["sqlite.full-verification", false, verifiedAt],
-          ["sqlite-schema", true, { tableSql: { sealType: "map", entries: [] } }],
-        ]),
-        identity: mode === "valid" ? schema.identity : { ...schema.identity, runtime: 0 },
-      }),
-    ).toBe(true);
+    const file = fs.statSync(location, { bigint: true });
+    if (mode !== "valid") {
+      const seal = readSqliteCleanCloseSeal(location, file);
+      const schema = sqliteDatabaseSealSchemaFor("other");
+      if (!seal || !schema || typeof seal.facts !== "string") {
+        throw new Error("The fixture did not publish a clean-close proof");
+      }
+      let facts = seal.facts;
+      if (mode === "schema-mismatch") {
+        const entries = JSON.parse(facts) as Array<[string, boolean, { schemaVersion: number }]>;
+        const catalog = entries.find(([name]) => name === "sqlite-schema")?.[2];
+        if (!catalog) {
+          throw new Error("The fixture did not publish a schema proof");
+        }
+        catalog.schemaVersion += 1;
+        facts = JSON.stringify(entries);
+      }
+      expect(
+        writeSqliteCleanCloseSeal(location, seal.schemaIdentity, file, {
+          ...seal,
+          facts,
+          identity: mode === "late-malformed" ? { ...schema.identity, runtime: 0 } : seal.identity,
+        }),
+      ).toBe(true);
+    }
     const expectedIdentity = {
       key: `file:${file.dev}:${file.ino}`,
       birthtime: readDatabaseIdentityBirthtime(file),
@@ -224,6 +254,8 @@ it.for([
     expect(observed.accepted).toBe(mode === "valid");
     if (mode === "late-malformed") {
       expect(observed.refusal).toBe("malformed-proof");
+    } else if (mode === "schema-mismatch") {
+      expect(observed.refusal).toBe("schema-mismatch");
     }
     expect(observed.filesystem).toEqual({});
     expect(observed.nativeProbes).toBe(0);

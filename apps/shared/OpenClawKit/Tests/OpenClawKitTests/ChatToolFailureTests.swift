@@ -208,9 +208,9 @@ struct ChatToolFailureTests {
         var named = OpenClawChatSessionEntry(key: "agent:main:subagent:fbb338be-1179-4c73-8ba2-f6d51f128067")
         named.label = "Toasts board"
         let unnamed = OpenClawChatSessionEntry(key: "agent:main:subagent:4f1e2c90-0000-4000-8000-3d67980d6702")
-        let names = ChatSessionNames(sessions: [named, unnamed])
-        #expect(names.name(for: "agent:main:subagent:fbb338be-1179-4c73-8ba2-f6d51f128067") == "Toasts board")
-        #expect(names.name(for: unnamed.key) == nil)
+        let rows = [named, unnamed]
+        #expect(ChatSessionSidebarModel.addressedChatName(for: named.key.uppercased(), in: rows) == "Toasts board")
+        #expect(ChatSessionSidebarModel.addressedChatName(for: unnamed.key, in: rows) == nil)
 
         let item = Self.send("a1", to: named.key)
         #expect(item.addressedSessionKey == named.key)

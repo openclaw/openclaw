@@ -350,6 +350,7 @@ suite.define(() => {
           "sessions.fork",
           "sessions.catalog.continue",
           "sessions.catalog.startTerminal",
+          "sessions.groups.create",
           "sessions.groups.put",
           "sessions.assignOwner",
           // Narrow session scopes retain pins locally, without broader profile/config writes.

@@ -1,12 +1,17 @@
 import type { DesktopAvailability, EnvironmentSummary } from "@openclaw/gateway-protocol";
 import type { JSX } from "@solidjs/web";
 import { For, Show, createMemo, createUniqueId, onSettled } from "solid-js";
+import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { registerDesktopEnglish } from "../../i18n/locales/en-desktop.ts";
 import { t, registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
 import { Icon } from "../solid/icon.tsx";
 import { PanelEmptyState } from "../solid/panel-empty-state.tsx";
 import { PanelIconButton } from "../solid/panel-icon-button.tsx";
 import { PanelLoadingSkeleton } from "../solid/panel-loading-skeleton.tsx";
+import {
+  createAttachedSessionName,
+  DesktopAttachedSessions,
+} from "./desktop-attached-sessions.tsx";
 import {
   DesktopConnectionRail,
   DesktopOpenWindow,
@@ -15,9 +20,13 @@ import {
   type DesktopConnectionRailOptions,
 } from "./desktop-panel-rail.tsx";
 import type { DesktopPanelState } from "./desktop-panel-state.ts";
-import { DesktopStatusSurface, DesktopViewerHint } from "./desktop-panel-status.tsx";
+import {
+  DesktopHostSetupNotice,
+  DesktopStatusSurface,
+  DesktopViewerHint,
+} from "./desktop-panel-status.tsx";
 import { desktopSourceForEnvironment } from "./desktop-source.ts";
-import { hostDesktopSetupCopy, type DesktopHostSetup } from "./host-desktop-setup.ts";
+import type { DesktopHostSetup } from "./host-desktop-setup.ts";
 
 export { DesktopSizing } from "./desktop-panel-rail.tsx";
 export type { DesktopSizingOptions } from "./desktop-panel-rail.tsx";
@@ -174,75 +183,9 @@ export function DesktopPanelContent(props: {
   );
 }
 
-// Systems hints sit under the selected machine's row; the panel names the Gateway host instead.
-const HOST_SETUP_HINTS: Record<string, string> = {
-  "systems.desktopSetupEnableHint": "desktop.hostDesktopEnableHint",
-  "systems.screenSharingSetupHint": "desktop.hostScreenSharingSetupHint",
-  "systems.desktopServerSetupHint": "desktop.hostDesktopServerSetupHint",
-};
-
-function DesktopHostSetupNotice(props: { setup: DesktopHostSetup; loading: boolean }) {
-  const state = () => props.setup.environment.desktopSetup?.state;
-  const ready = () => state() === "ready" || state() === "managed";
-  const mac = () => props.setup.environment.platform === "darwin";
-  const copy = () => hostDesktopSetupCopy(state(), mac(), false);
-  return (
-    <div class="desktop-status" role="status">
-      <div>{t("desktop.hostDesktopOff")}</div>
-      <h2>{t(copy().title)}</h2>
-      <div>{t(HOST_SETUP_HINTS[copy().hint] ?? copy().hint)}</div>
-      {state() === "needs-server" || state() === "ready" ? (
-        <div>{t(mac() ? "desktop.screenSharingNetwork" : "desktop.desktopServerNetwork")}</div>
-      ) : null}
-      {state() === "ready" ? (
-        <div>
-          {t(mac() ? "desktop.hostScreenSharingAccount" : "desktop.hostDesktopServerAccount")}
-        </div>
-      ) : null}
-      {state() === "unsupported" && props.setup.environment.desktopSetup?.detail ? (
-        <div>{props.setup.environment.desktopSetup.detail}</div>
-      ) : null}
-      {props.setup.error ? (
-        <div class="desktop-note--error" role="alert">
-          {props.setup.error}
-        </div>
-      ) : null}
-      {ready() ? (
-        <>
-          <button
-            class="desktop-button desktop-button--primary"
-            type="button"
-            disabled={!props.setup.canEnable || props.setup.busy}
-            onClick={() => props.setup.onEnable()}
-          >
-            {t(props.setup.busy ? "systems.desktopSetupEnabling" : "systems.enableDesktopAccess")}
-          </button>
-          <div>
-            {t(
-              props.setup.canEnable
-                ? "systems.desktopSetupApplyHint"
-                : "systems.desktopSetupAdminHint",
-            )}
-          </div>
-        </>
-      ) : null}
-      {/* Systems polls; the panel retests on request whenever it cannot enable here. */}
-      {!ready() || !props.setup.canEnable ? (
-        <button
-          class="desktop-button"
-          type="button"
-          disabled={props.loading}
-          onClick={() => props.setup.onCheckAgain()}
-        >
-          {t(props.loading ? "desktop.refreshing" : "systems.desktopSetupCheckAgain")}
-        </button>
-      ) : null}
-    </div>
-  );
-}
-
 export function DesktopPicker(props: {
   automatic: boolean;
+  client?: GatewayBrowserClient | null;
   notice?: string | null;
   onDisconnect: () => void;
   environments: EnvironmentSummary[];
@@ -254,6 +197,7 @@ export function DesktopPicker(props: {
   onConnect: (environmentId: string) => void;
   onRefresh: () => void;
 }) {
+  const attachedSessionName = createAttachedSessionName(() => props.client);
   const nameFor = (environment: EnvironmentSummary) => {
     const label = environment.label?.trim();
     if (desktopSourceForEnvironment(environment).kind === "host") {
@@ -275,38 +219,34 @@ export function DesktopPicker(props: {
   });
   return (
     <>
-      {props.automatic ? (
-        <>
-          {props.openWindowHref && (
-            <div class="desktop-toolbar session-panel-rail" data-presentation="desktop">
-              <span class="desktop-toolbar__spacer" />
-              <DesktopOpenWindow href={props.openWindowHref} />
-            </div>
-          )}
-          {props.hostSetup ? (
-            <DesktopHostSetupNotice setup={props.hostSetup} loading={props.loading} />
-          ) : (
-            (props.loading || props.notice) && (
-              <PanelEmptyState
-                presentation={props.presentation}
-                icon={<Icon name="monitor" />}
-                heading={t("desktop.title")}
-                description={props.loading ? t("desktop.loading") : (props.notice ?? "")}
-                action={
-                  <button
-                    class="desktop-button desktop-source-retry"
-                    type="button"
-                    aria-label={props.loading ? t("desktop.disconnect") : undefined}
-                    onClick={() => (props.loading ? props.onDisconnect() : props.onRefresh())}
-                  >
-                    {t(props.loading ? "desktop.disconnect" : "common.retry")}
-                  </button>
-                }
-              />
-            )
-          )}
-        </>
-      ) : (
+      {props.automatic && props.openWindowHref && (
+        <div class="desktop-toolbar session-panel-rail" data-presentation="desktop">
+          <span class="desktop-toolbar__spacer" />
+          <DesktopOpenWindow href={props.openWindowHref} />
+        </div>
+      )}
+      {props.hostSetup && (
+        <DesktopHostSetupNotice setup={props.hostSetup} loading={props.loading} />
+      )}
+      {props.automatic && !props.hostSetup && (props.loading || props.notice) && (
+        <PanelEmptyState
+          presentation={props.presentation}
+          icon={<Icon name="monitor" />}
+          heading={t("desktop.title")}
+          description={props.loading ? t("desktop.loading") : (props.notice ?? "")}
+          action={
+            <button
+              class="desktop-button desktop-source-retry"
+              type="button"
+              aria-label={props.loading ? t("desktop.disconnect") : undefined}
+              onClick={() => (props.loading ? props.onDisconnect() : props.onRefresh())}
+            >
+              {t(props.loading ? "desktop.disconnect" : "common.retry")}
+            </button>
+          }
+        />
+      )}
+      {!props.automatic && (!props.hostSetup || props.environments.length > 0) && (
         <>
           <div
             class={["desktop-toolbar", { "session-panel-rail": props.presentation === "desktop" }]}
@@ -361,6 +301,7 @@ export function DesktopPicker(props: {
                     onConnect={props.onConnect}
                     name={nameFor(environment())}
                     showId={repeatedNames().has(nameFor(environment()))}
+                    attachedSessionName={attachedSessionName}
                   />
                 )}
               </For>
@@ -377,6 +318,7 @@ function DesktopEnvironment(props: {
   onConnect: (environmentId: string) => void;
   name: string;
   showId: boolean;
+  attachedSessionName: (sessionId: string) => string | undefined;
 }) {
   const nameId = createUniqueId();
   return (
@@ -400,14 +342,10 @@ function DesktopEnvironment(props: {
           <span>{props.environment.worker?.state ?? props.environment.status}</span>
         </div>
         {Boolean(props.environment.worker?.attachedSessionIds.length) && (
-          <div class="desktop-environment__sessions">
-            <For
-              each={props.environment.worker?.attachedSessionIds}
-              keyed={(sessionId) => sessionId}
-            >
-              {(sessionId) => <span class="desktop-session">{sessionId()}</span>}
-            </For>
-          </div>
+          <DesktopAttachedSessions
+            sessionIds={props.environment.worker?.attachedSessionIds}
+            nameFor={props.attachedSessionName}
+          />
         )}
       </div>
       <button
@@ -491,6 +429,7 @@ function DesktopConnection(
   props: DesktopConnectionControls & {
     surfaceRef: (element: HTMLElement | undefined) => void;
     pictureInPictureControl: JSX.Element;
+    clipboardControl?: JSX.Element;
     audioControl?: JSX.Element;
     presentationControls?: JSX.Element;
     rail?: DesktopConnectionRailOptions;
@@ -527,7 +466,9 @@ function DesktopConnection(
                     >
                       <Icon name={app() === "browser" ? "chrome" : "terminal"} />
                     </span>
-                    <span>{t(app() === "browser" ? "browser.title" : "terminal.title")}</span>
+                    <span class="desktop-app-button__label">
+                      {t(app() === "browser" ? "browser.title" : "terminal.title")}
+                    </span>
                   </button>
                 )}
               </For>
@@ -552,6 +493,7 @@ function DesktopConnection(
             )
           )}
           <DesktopSizing {...props.sizing} />
+          {props.clipboardControl}
           {props.audioControl}
           {props.pictureInPictureControl}
           {props.presentationControls}

@@ -16,6 +16,7 @@ import { createConfigFileSnapshot } from "../config/io.snapshot-shared.js";
 import { materializeRuntimeConfig } from "../config/materialize.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveGatewaySshRemotePort } from "../gateway/connection-details.js";
+import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import type { PluginCompatibilityNotice } from "../plugins/status.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { createCanonicalAgentConfigFixture } from "../test-utils/config-roster.js";
@@ -511,6 +512,25 @@ describe("runSetupWizard", () => {
     readInitialConfig,
   });
 
+  it("leaves the saved configuration alone when the existing agent needs migration", async () => {
+    const stateDir = await makeCaseDir("old-agent-");
+    vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+    const agentDir = path.join(stateDir, "agents", "main", "agent");
+    await fs.mkdir(agentDir, { recursive: true });
+    {
+      using db = openNodeSqliteDatabase(path.join(agentDir, "openclaw-agent.sqlite"));
+      db.exec(
+        "CREATE TABLE schema_meta(meta_key TEXT, role TEXT, schema_version INTEGER, agent_id TEXT);" +
+          "INSERT INTO schema_meta VALUES ('primary','agent',43,'main'); PRAGMA user_version=43",
+      );
+    }
+    readExistingModel();
+    const prompter = buildWizardPrompter();
+    await runWizard({ mode: "local" }, createRuntime(), prompter);
+    expect(persistedWizardConfigs()).toEqual([]);
+    expect(prompter.outro).toHaveBeenCalledWith(expect.stringContaining("doctor --fix"));
+  });
+
   const configuredRemoteProbeArgs = {
     originScopedDeviceAuth: true,
     configuredRemote: true,
@@ -635,9 +655,7 @@ describe("runSetupWizard", () => {
     await runWizard({ nonInteractive: true }, createRuntime({ throwsOnExit: true }), prompter);
 
     expect(persistedWizardConfigs().at(-1)?.telemetry).toBeUndefined();
-    expect(prompter.select).not.toHaveBeenCalledWith(
-      expect.objectContaining({ message: "Help make OpenClaw better?" }),
-    );
+    expect(prompter.select).not.toHaveBeenCalled();
   });
 
   it.each(["target change", "back"] as const)(
@@ -656,8 +674,10 @@ describe("runSetupWizard", () => {
         );
       }
       const setupChoices: Array<"import" | "quickstart"> = ["import", "quickstart"];
+      const hasImport = ({ options }: WizardSelectParams<unknown>) =>
+        options.some(({ value }) => value === "import");
       const select = vi.fn(async (params: WizardSelectParams<unknown>) => {
-        if (params.message === "Setup mode") {
+        if (hasImport(params)) {
           return setupChoices.shift();
         }
         return "__skip__";
@@ -668,9 +688,7 @@ describe("runSetupWizard", () => {
 
       await runWizard({ flow: undefined }, createRuntime(), prompter);
 
-      expect(select.mock.calls.filter(([params]) => params.message === "Setup mode")).toHaveLength(
-        2,
-      );
+      expect(select.mock.calls.filter(([params]) => hasImport(params))).toHaveLength(2);
       expect(runSetupMigrationImport).toHaveBeenCalledOnce();
       if (outcome === "target change") {
         expect(prompter.note).toHaveBeenCalledWith(
@@ -702,7 +720,7 @@ describe("runSetupWizard", () => {
       opts: expect.objectContaining({ importSource: "~/.hermes" }),
     });
     expect(prompter.select).toHaveBeenCalledOnce();
-    expectCall(prompter.select, { message: "Help make OpenClaw better?", initialValue: false });
+    expectCall(prompter.select, { initialValue: false });
   });
 
   it("rejects an agent name when the import supplies an authored roster", async () => {

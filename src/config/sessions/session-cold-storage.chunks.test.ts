@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import zlib from "node:zlib";
@@ -5,6 +6,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vite
 import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { clearNodeSqliteKyselyCacheForDatabase } from "../../infra/kysely-sync.js";
 import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
+import * as sqliteTransactions from "../../infra/sqlite-transaction.js";
 import { copyColdArchives } from "../../infra/update-candidate-cold-archives.worker.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db.js";
 import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db.js";
@@ -13,6 +15,7 @@ import {
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
 import { applySessionEntryOperation } from "./session-accessor.sqlite-entry.js";
+import { loadTranscriptEventsSync } from "./session-accessor.sqlite-read.js";
 import { resetSessionStore } from "./session-accessor.sqlite-reset.js";
 import * as sessionWrites from "./session-accessor.sqlite-scope.js";
 import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
@@ -22,6 +25,7 @@ import {
   iterateSessionColdRecords,
   readSessionColdChunks,
 } from "./session-cold-storage-chunks.js";
+import * as coldCodec from "./session-cold-storage-codec.js";
 import { resolveSessionColdArchivePath } from "./session-cold-storage-codec.js";
 import { prepareSessionColdBatchInWorker } from "./session-cold-storage-prepare.js";
 import { restoreSessionColdTranscriptInWorker } from "./session-cold-storage-restore.js";
@@ -30,11 +34,15 @@ import {
   mutateSessionColdTranscriptInWorker,
   prepareSessionColdRestoreInWorker,
 } from "./session-cold-storage-worker.js";
-import { runSessionColdStorageMaintenance } from "./session-cold-storage.js";
+import {
+  restoreSessionColdTranscript,
+  runSessionColdStorageMaintenance,
+} from "./session-cold-storage.js";
 import {
   createSessionColdStorageFixture,
   historicalId,
   maintenanceConfig,
+  setTranscriptActivity,
 } from "./session-cold-storage.test-support.js";
 import { waitForSessionTranscriptIndexReconcile } from "./session-transcript-reconcile.js";
 import { searchSessionTranscriptsReadOnlySync } from "./session-transcript-search.worker.js";
@@ -128,6 +136,153 @@ function restorationPlan(descriptor: NonNullable<ReturnType<typeof readSessionCo
     archive: descriptor,
   };
 }
+
+it("fails preparation without committing when a later chunk verification fails after the snapshot closes", async () => {
+  let snapshotDatabase:
+    | Parameters<typeof sqliteTransactions.runSqliteReadSnapshotSync>[0]
+    | undefined;
+  const readSnapshot = sqliteTransactions.runSqliteReadSnapshotSync;
+  const snapshot = vi
+    .spyOn(sqliteTransactions, "runSqliteReadSnapshotSync")
+    .mockImplementation((db, run, options) => {
+      if (options?.operationLabel === "cold transcript snapshot") {
+        snapshotDatabase = db;
+      }
+      return readSnapshot(db, run, options);
+    });
+  const decoding = vi.spyOn(coldCodec, "decodeSessionColdRecords");
+  const verify = coldCodec.verifyPublishedSessionColdArchive;
+  const failure = new Error("synthetic published chunk verification failure");
+  let verified = 0;
+  const verification = vi
+    .spyOn(coldCodec, "verifyPublishedSessionColdArchive")
+    .mockImplementation((...args) => {
+      verify(...args);
+      if (++verified === 2) {
+        expect(snapshotDatabase).toBeDefined();
+        expect(snapshotDatabase!.isTransaction).toBe(false);
+        throw failure;
+      }
+    });
+  try {
+    await expect(archive()).rejects.toThrow(failure);
+    expect(verified).toBe(2);
+    expect(decoding.mock.calls).toHaveLength(2);
+    for (const [bytes] of decoding.mock.calls) {
+      expect(bytes.buffer.byteLength).toBe(bytes.byteLength);
+    }
+    expect(fixture.snapshot()).toEqual(original);
+    for (const table of [
+      "session_transcript_cold_archives",
+      "session_transcript_cold_archive_chunks",
+    ]) {
+      expect(fixture.database().prepare(`SELECT count(*) AS n FROM ${table}`).get()!.n).toBe(0);
+    }
+  } finally {
+    verification.mockRestore();
+    decoding.mockRestore();
+    snapshot.mockRestore();
+  }
+});
+
+it("publishes large compressed windows in order during preparation and restores every event", async () => {
+  await replaceTranscriptEvents(
+    fixture.scope,
+    Array.from({ length: 32 }, (_event, index) => {
+      const text = Array.from({ length: 8 }, (_block, part) =>
+        createHash("sha256").update(`event-${index}-${part}`).digest("base64"),
+      ).join("");
+      return {
+        type: "message",
+        id: `large-${index}`,
+        parentId: index === 0 ? null : `large-${index - 1}`,
+        message: { role: "user", content: [{ type: "text", text }] },
+      };
+    }),
+  );
+  await waitForSessionTranscriptIndexReconcile(fixture.options);
+  setTranscriptActivity(fixture.options, historicalId);
+  const expected = fixture.snapshot();
+  const compression = vi.spyOn(zlib, "zstdCompressSync");
+  const verification = vi.spyOn(coldCodec, "verifyPublishedSessionColdArchive");
+  const readSnapshot = sqliteTransactions.runSqliteReadSnapshotSync;
+  let lastCompressionInSnapshot: number | undefined;
+  let publishedBeforeClose = 0;
+  const snapshot = vi
+    .spyOn(sqliteTransactions, "runSqliteReadSnapshotSync")
+    .mockImplementation((db, run, options) =>
+      readSnapshot(
+        db,
+        () => {
+          const result = run();
+          if (options?.operationLabel === "cold transcript snapshot") {
+            lastCompressionInSnapshot = compression.mock.invocationCallOrder.at(-1);
+            publishedBeforeClose = verification.mock.calls.length;
+          }
+          return result;
+        },
+        options,
+      ),
+    );
+  try {
+    expect((await archive()).archivedTranscripts).toBe(1);
+    const descriptor = readSessionColdTranscript(fixture.database(), historicalId)!;
+    const chunks = readSessionColdChunks(fixture.database(), descriptor);
+    expect(descriptor.archive_bytes).toBeGreaterThan(coldCodec.MAX_COLD_ARCHIVE_BYTES);
+    expect(verification.mock.invocationCallOrder[0]).toBeLessThan(lastCompressionInSnapshot!);
+    expect(publishedBeforeClose).toBe(chunks.length);
+    const names = chunks.map((chunk) => chunk.archive_name);
+    const verified = verification.mock.calls.map(([, chunk]) => chunk.archive_name);
+    expect(verified.slice(0, publishedBeforeClose)).toEqual(names);
+    expect(verified.slice(publishedBeforeClose)).toEqual(names);
+    await expect(
+      restoreSessionColdTranscriptInWorker(
+        restorationPlan(descriptor),
+        async (run) => run(),
+        () => {},
+      ),
+    ).resolves.toMatchObject({ restored: true });
+    expect(fixture.snapshot()).toEqual(expected);
+  } finally {
+    snapshot.mockRestore();
+    verification.mockRestore();
+    compression.mockRestore();
+  }
+});
+
+it("restores multi-chunk history archived by the maintenance worker", async () => {
+  const roundtrip = await createSessionColdStorageFixture(
+    state.statePath("maintenance-roundtrip.sqlite"),
+  );
+  // Cross the worker's 16 MiB sequence window with shared, highly compressible input.
+  const payload = "a".repeat(1024 * 1024);
+  await replaceTranscriptEvents(
+    roundtrip.scope,
+    Array.from({ length: 17 }, (_, index) => ({
+      type: "custom",
+      customType: "cold-roundtrip",
+      id: `roundtrip-${index}`,
+      data: { index, payload },
+    })),
+  );
+  await waitForSessionTranscriptIndexReconcile(roundtrip.options);
+  setTranscriptActivity(roundtrip.options, historicalId);
+  const digest = () => {
+    const hash = createHash("sha256");
+    for (const event of loadTranscriptEventsSync(roundtrip.scope)) {
+      hash.update(JSON.stringify(event)).update("\n");
+    }
+    return hash.digest("hex");
+  };
+  const expected = digest();
+  await expect(
+    runSessionColdStorageMaintenance({ config: maintenanceConfig(roundtrip.options.path) }),
+  ).resolves.toMatchObject({ archivedTranscripts: 1 });
+  const descriptor = readSessionColdTranscript(roundtrip.database(), historicalId)!;
+  expect(readSessionColdChunks(roundtrip.database(), descriptor).length).toBeGreaterThan(1);
+  await restoreSessionColdTranscript(roundtrip.scope);
+  expect(digest()).toBe(expected);
+});
 
 it.each(["restore", "maintenance"] as const)(
   "recovers partial cold navigation and FTS cleanup through %s",
@@ -569,4 +724,32 @@ it("admits an interactive entry patch between cold FTS sweep transactions", asyn
   expect(patched).toBe(true);
   expect(sweeps).toBeGreaterThan(2);
   expect(remaining()).toBe(0);
+});
+
+it("reports statement timing for transcript search and cold archive snapshots", async () => {
+  const snapshot = sqliteTransactions.runSqliteReadSnapshotSync;
+  const logger = { warn: vi.fn() };
+  using _ = vi
+    .spyOn(sqliteTransactions, "runSqliteReadSnapshotSync")
+    .mockImplementation((db, read, options) =>
+      snapshot(db, read, { ...options, logger, slowTransactionHoldMs: 0 }),
+    );
+
+  const search = searchSessionTranscriptsReadOnlySync(
+    { agentId: "main", query: "hello", sessionId: historicalId },
+    fixture.options,
+  );
+  expect(search.hits.length).toBeGreaterThan(0);
+  expect((await archive()).archivedTranscripts).toBe(1);
+  for (const operation of ["session transcript search", "cold transcript snapshot"]) {
+    expect(logger.warn).toHaveBeenCalledWith(
+      "slow SQLite transaction hold",
+      expect.objectContaining({
+        operation,
+        statementTiming: expect.objectContaining({
+          slowest: expect.objectContaining({ id: expect.stringMatching(/^[a-f0-9]{16}$/) }),
+        }),
+      }),
+    );
+  }
 });

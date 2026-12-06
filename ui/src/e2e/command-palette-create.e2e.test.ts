@@ -24,28 +24,22 @@ async function changePicker(
   eventType: "overlay-after-show" | "overlay-after-hide",
   action: () => Promise<void>,
 ) {
-  await Promise.all([
-    picker.evaluate(
-      (element, type) =>
-        new Promise<void>((resolve, reject) => {
-          const timer = window.setTimeout(() => {
-            element.removeEventListener(type, settled);
-            reject(new Error(`Missing ${type} from ${element.className}`));
-          }, 10_000);
-          const settled = (event: Event) => {
-            if (event.target !== element) {
-              return;
-            }
-            window.clearTimeout(timer);
-            element.removeEventListener(type, settled);
-            resolve();
-          };
-          element.addEventListener(type, settled);
-        }),
-      eventType,
-    ),
-    action(),
-  ]);
+  // Arm the browser listener before input can finish the transition.
+  await picker.evaluate((element, type) => {
+    element.removeAttribute("data-test-transition");
+    const settled = (event: Event) => {
+      if (event.target !== element) {
+        return;
+      }
+      element.removeEventListener(type, settled);
+      element.setAttribute("data-test-transition", type);
+    };
+    element.addEventListener(type, settled);
+  }, eventType);
+  await action();
+  await expect
+    .poll(() => picker.getAttribute("data-test-transition"), { timeout: 10_000 })
+    .toBe(eventType);
 }
 
 suite.define(() => {

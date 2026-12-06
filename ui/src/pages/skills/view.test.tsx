@@ -501,6 +501,43 @@ describe("renderSkills", () => {
     expect(onClawHubInstall).toHaveBeenCalledExactlyOnceWith("github");
   });
 
+  it.each([
+    {
+      showInventory: true,
+      error: "Inventory unavailable",
+      action: "Installation status unavailable",
+    },
+    { showInventory: false, error: null, action: "Import skill" },
+    {
+      showInventory: true,
+      workspaceInventoryVisible: false,
+      error: null,
+      action: "Installation status unavailable",
+    },
+  ])(
+    "does not reveal a workspace installation with $action",
+    async ({ showInventory, workspaceInventoryVisible, error, action }) => {
+      const { container, render } = createView(true);
+      const registry = "https://clawhub.ai";
+      const installed = createLinkedSkill("openclaw");
+      render({
+        surface: "discovery",
+        showInventory,
+        workspaceInventoryVisible: workspaceInventoryVisible ?? true,
+        error,
+        report: skillReport([installed]),
+        clawhubDetailRef: "@openclaw/agentreceipt",
+        clawhubDetail: { ...githubDetail({ slug: "agentreceipt" }), registry },
+      });
+      const page = await renderedPage(container);
+      const button = findButton(page, action);
+      expect(button).toBeDefined();
+      expect(button?.disabled).toBe(showInventory);
+      expect(findButton(page, "Installed")).toBeUndefined();
+      expect(page.querySelector('[role="switch"]')).toBeNull();
+    },
+  );
+
   it("swaps Installed for the added skill's switch once the inventory names it", async () => {
     const { container, query, render } = createView(true);
     const onToggle = vi.fn();

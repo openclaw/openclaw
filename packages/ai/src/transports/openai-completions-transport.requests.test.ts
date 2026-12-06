@@ -9,10 +9,12 @@ import type { SimpleStreamOptions } from "../types.js";
 import {
   collectStream,
   replyContext,
+  startSse,
   withServer,
+  writeSse,
 } from "./openai-completions-suite.test-support.js";
 import { createOpenAICompletionsTransportStreamFn } from "./openai-completions-transport.js";
-import { makeCompletionsModel } from "./openai-completions.test-support.js";
+import { makeCompletionsChunk, makeCompletionsModel } from "./openai-completions.test-support.js";
 
 const toolCalls = [
   { name: "weather", arguments: { city: "Vienna" } },
@@ -20,6 +22,94 @@ const toolCalls = [
 ];
 
 describe("openai completions transport requests", () => {
+  describe.each([true, false])("tool arguments (streaming=%s)", (streaming) => {
+    const malformedArguments = {
+      errorCode: "malformed_tool_call_arguments",
+      errorMessage: expect.stringContaining("malformed JSON arguments"),
+    };
+    it.each([
+      { label: "object", args: { path: "MEMORY.md" }, error: undefined },
+      { label: "empty object", args: {}, error: undefined },
+      { label: "number", args: 42, error: malformedArguments },
+      { label: "array", args: ["MEMORY.md"], error: malformedArguments },
+      { label: "null", args: null, error: malformedArguments },
+      { label: "boolean", args: true, error: malformedArguments },
+      // {"path":""} takes 11 bytes; each é takes two UTF-8 bytes.
+      {
+        label: "object at byte limit",
+        args: { path: "é".repeat(127_994) + "a" },
+        error: undefined,
+      },
+      {
+        label: "object above byte limit",
+        args: { path: "é".repeat(127_994) + "aa" },
+        error: { errorMessage: "Exceeded tool-call argument buffer limit" },
+      },
+    ])("normalizes $label arguments at the response boundary", async ({ args, error }) => {
+      let requests = 0;
+      await withServer(
+        (_req, res) => {
+          requests += 1;
+          const toolCall = {
+            id: "call_proof1",
+            type: "function",
+            function: { name: "read", arguments: args },
+          };
+          if (streaming) {
+            startSse(res);
+            writeSse(res, makeCompletionsChunk({ tool_calls: [{ index: 0, ...toolCall }] }));
+            writeSse(res, makeCompletionsChunk({}, "tool_calls"));
+            res.end("data: [DONE]\n\n");
+          } else {
+            res.writeHead(200, { "content-type": "application/json" });
+            res.end(
+              JSON.stringify({
+                id: "chatcmpl-proof",
+                choices: [
+                  {
+                    index: 0,
+                    message: { role: "assistant", content: null, tool_calls: [toolCall] },
+                    finish_reason: "tool_calls",
+                  },
+                ],
+              }),
+            );
+          }
+        },
+        async (baseUrl) => {
+          for (const createStream of [
+            createOpenAICompletionsTransportStreamFn(),
+            streamSimpleOpenAICompletions,
+          ]) {
+            const options: SimpleStreamOptions & Pick<OpenAICompletionsOptions, "streaming"> = {
+              apiKey: "test-key",
+              streaming,
+            };
+            const { result, events } = await collectStream(
+              createStream(
+                makeCompletionsModel({ baseUrl }),
+                replyContext("read MEMORY.md"),
+                options,
+              ),
+            );
+            if (error) {
+              expect(result).toMatchObject({ stopReason: "error", ...error });
+              expect(result.content).toEqual([]);
+              expect(events.some((event) => event.type === "toolcall_end")).toBe(false);
+            } else {
+              expect(result.stopReason).toBe("toolUse");
+              expect(result.content).toEqual([
+                { type: "toolCall", id: "call_proof1", name: "read", arguments: args },
+              ]);
+              expect(events.filter((event) => event.type === "toolcall_end")).toHaveLength(1);
+            }
+          }
+        },
+      );
+      expect(requests).toBe(2);
+    });
+  });
+
   it(
     "honors turn timeout and pinned SDK retries over real completions HTTP",
     () =>

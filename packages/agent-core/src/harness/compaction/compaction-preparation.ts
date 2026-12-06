@@ -33,7 +33,6 @@ import {
   MAX_LATEST_USER_REQUEST_CHARS,
   parseCompactionDetails,
 } from "./compaction-details.js";
-import { stripSummaryFloor } from "./compaction-floor.js";
 import type {
   CompactionPreparation,
   CompactionSettings,
@@ -221,7 +220,7 @@ export function prepareCompactionEntries(
     previous: (entry) =>
       entry.type === "compaction"
         ? {
-            summary: stripSummaryFloor(entry.summary),
+            summary: entry.summary,
             details: parseCompactionDetails(entry.details),
           }
         : {},
@@ -292,7 +291,7 @@ export function collectCompactionPreparationEntryFact(
     ...(entry.type === "compaction"
       ? {
           fromHook: entry.fromHook,
-          previousSummary: stripSummaryFloor(entry.summary),
+          previousSummary: entry.summary,
           previousSummaryDetails: parseCompactionDetails(entry.details),
         }
       : {}),
@@ -378,7 +377,7 @@ function prepareCompactionSource<
     lastEntry.type === "reset" ||
     (lastEntry.type === "compaction" && lastEntry.fromHook)
   ) {
-    // Safeguard-owned compactions are anti-loop boundaries for the current turn.
+    // Hook-owned compactions are anti-loop boundaries for the current turn.
     return ok(undefined);
   }
 

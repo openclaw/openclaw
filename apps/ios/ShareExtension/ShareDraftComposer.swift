@@ -17,6 +17,22 @@ enum ShareDraftComposer {
             .joined(separator: "\n\n")
     }
 
+    /// A shared link shows as a card, so the draft keeps only text the person can edit.
+    static func draft(from payload: SharedContentPayload) -> String {
+        guard payload.url != nil else { return self.compose(from: payload) }
+        return self.sanitize(payload.text) ?? ""
+    }
+
+    /// The agent still receives the page title and address after the person's words.
+    static func message(draft: String, payload: SharedContentPayload) -> String {
+        let typed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = payload.url?.absoluteString.trimmedNonEmpty else { return typed }
+        let title = self.sanitize(payload.title)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return [typed.trimmedNonEmpty, title?.trimmedNonEmpty, url]
+            .compactMap(\.self)
+            .joined(separator: "\n\n")
+    }
+
     private static func sanitize(_ raw: String?) -> String? {
         guard let raw else { return nil }
         var cleaned = ""

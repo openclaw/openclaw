@@ -13,7 +13,11 @@ import type {
 import type { DoctorOptions, DoctorPrompter } from "../commands/doctor-prompter.js";
 import { resolveDoctorRepairMode } from "../commands/doctor-repair-mode.js";
 import { isDefaultInstallIdentity, resolveIsNixMode, resolveStateDir } from "../config/paths.js";
-import { formatDoctorProgressPhase, type DoctorProgressMeasure } from "../infra/doctor-progress.js";
+import {
+  formatDoctorProgressPhase,
+  writeDoctorProgress,
+  type DoctorProgressMeasure,
+} from "../infra/doctor-progress.js";
 import { isTruthyEnvValue } from "../infra/env.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import type { UpdatePostInstallDoctorResult } from "../infra/update-doctor-result.js";
@@ -55,10 +59,9 @@ export async function withDoctorProgress<T>(
     return await run();
   }
   const started = performance.now();
-  const report = (suffix = "") => process.stderr.write(`Doctor: ${label}${suffix}\n`);
-  report();
+  writeDoctorProgress(label, "");
   const timer = setInterval(() => {
-    report(` (${Math.floor((performance.now() - started) / 1000)}s elapsed)`);
+    writeDoctorProgress(label, ` (${Math.floor((performance.now() - started) / 1000)}s elapsed)`);
   }, 10_000);
   timer.unref();
   try {
@@ -422,27 +425,14 @@ export async function prepareDoctorRuntimeChecks(
       maintenance.assertAdmission();
     }
   }
-  const { repairDoctorAgentDeletionJournal } =
-    await import("../commands/doctor-agent-deletion-journal.js");
-  const deletionJournal = await measure("Agent deletion journal", () =>
-    repairDoctorAgentDeletionJournal({
-      preflight,
-      shouldRepair: prompter.shouldRepair,
-      env: process.env,
-    }),
-  );
-  for (const message of [...deletionJournal.changes, ...deletionJournal.warnings]) {
-    runtime.log(message);
-  }
-  // Quarantine can turn previously active targets into held stores.
-  const schemas =
-    deletionJournal.changes.length > 0
-      ? await measure("Database preflight", async () =>
-          (
-            await import("../commands/doctor-database-preflight.js")
-          ).prepareDoctorDatabasePreflight(),
-        )
-      : preflight;
+  const deletionJournal = await repairDoctorDeletionJournal({
+    preflight,
+    runtime,
+    shouldRepair: prompter.shouldRepair,
+    options,
+    deferUnverifiedOwnership: true,
+  });
+  const schemas = deletionJournal.schemas;
   const { checkDoctorSqliteNoCowPending, inspectDoctorSqliteNoCow } =
     await import("../commands/doctor-sqlite-nocow.js");
   const { resolveOpenClawStateSqlitePath } = await import("../state/openclaw-state-db.paths.js");
@@ -500,5 +490,105 @@ export async function prepareDoctorRuntimeChecks(
     warnings: restartNotice
       ? [...deletionJournal.warnings, restartNotice]
       : deletionJournal.warnings,
+    deletionJournalDeferred: deletionJournal.deferred,
   };
+}
+
+/**
+ * Retries deletion history that the repair pass deferred, after config flow wrote Doctor's
+ * own config migration: fresh discovery verifies ownership against the saved config, so
+ * one `doctor --fix` converges. A config that is still invalid keeps refusing.
+ */
+export async function retryDeferredDoctorDeletionJournal(
+  deferred: {
+    schemas: DoctorDatabasePreflight;
+    nocow: { paths: string[]; pending: DoctorMaintenancePending };
+  },
+  preflightOptions: { preserveSourceArtifacts?: true },
+  runtime: RuntimeEnv,
+  options: DoctorOptions,
+) {
+  const { prepareDoctorDatabasePreflight } =
+    await import("../commands/doctor-database-preflight.js");
+  const preflight = await withDoctorProgress(
+    formatDoctorProgressPhase("Database preflight"),
+    () => prepareDoctorDatabasePreflight(preflightOptions),
+    options.json !== true,
+  );
+  const retried = await repairDoctorDeletionJournal({
+    preflight,
+    runtime,
+    shouldRepair: true,
+    options,
+  });
+  // The deferred NOCOW inspection saw restored stores as unverified; inspect them now.
+  const { checkDoctorSqliteNoCowPending, inspectDoctorSqliteNoCow } =
+    await import("../commands/doctor-sqlite-nocow.js");
+  const inspected = new Set(
+    deferred.schemas.agentDatabaseMigrationDiscovery?.discovery.targets.map(({ path }) => path),
+  );
+  const added = inspectDoctorSqliteNoCow(
+    (retried.schemas.agentDatabaseMigrationDiscovery?.discovery.targets ?? [])
+      .map(({ path }) => path)
+      .filter((pathname) => !inspected.has(pathname)),
+  );
+  for (const message of added.notes) {
+    runtime.log(message);
+  }
+  const addedPending = checkDoctorSqliteNoCowPending(added);
+  return {
+    ...retried,
+    nocow: {
+      paths: [...deferred.nocow.paths, ...added.paths],
+      pending:
+        addedPending === "work" || deferred.nocow.pending === "none"
+          ? addedPending
+          : deferred.nocow.pending,
+    },
+  };
+}
+
+/**
+ * Reconstructs lost deletion history and refreshes the preflight its writes changed.
+ * A repair pass defers ownership it cannot verify yet: Doctor's own config migration
+ * can make it verifiable, so the caller retries once that config is written.
+ */
+async function repairDoctorDeletionJournal(params: {
+  preflight: DoctorDatabasePreflight;
+  runtime: RuntimeEnv;
+  shouldRepair: boolean;
+  options: DoctorOptions;
+  deferUnverifiedOwnership?: boolean;
+}): Promise<{ schemas: DoctorDatabasePreflight; warnings: string[]; deferred: boolean }> {
+  const measure: DoctorProgressMeasure = (label, run) =>
+    withDoctorProgress(formatDoctorProgressPhase(label), run, params.options.json !== true);
+  const { repairDoctorAgentDeletionJournal } =
+    await import("../commands/doctor-agent-deletion-journal.js");
+  const deletionJournal = await measure("Agent deletion journal", () =>
+    repairDoctorAgentDeletionJournal({
+      preflight: params.preflight,
+      shouldRepair: params.shouldRepair,
+      env: process.env,
+    }),
+  );
+  if (
+    params.deferUnverifiedOwnership &&
+    params.shouldRepair &&
+    deletionJournal.ownershipUnverified
+  ) {
+    return { schemas: params.preflight, warnings: [], deferred: true };
+  }
+  for (const message of [...deletionJournal.changes, ...deletionJournal.warnings]) {
+    params.runtime.log(message);
+  }
+  // Quarantine can turn previously active targets into held stores.
+  const schemas =
+    deletionJournal.changes.length > 0
+      ? await measure("Database preflight", async () =>
+          (
+            await import("../commands/doctor-database-preflight.js")
+          ).prepareDoctorDatabasePreflight(),
+        )
+      : params.preflight;
+  return { schemas, warnings: deletionJournal.warnings, deferred: false };
 }
