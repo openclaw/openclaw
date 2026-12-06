@@ -5,6 +5,7 @@ import {
   loadSessionEntry,
   loadTranscriptEvents,
 } from "../../config/sessions/session-accessor.js";
+import { resolveStartupRestartMarker } from "../../gateway/session-restart-resume-discovery.js";
 import {
   initializeGlobalHookRunner,
   resetGlobalHookRunner,
@@ -115,7 +116,7 @@ it("transfers queued input into durable running custody before source adoption",
   }
 });
 
-it("defers raw user-turn persistence when before_agent_run hooks are active and preserves lifecycle claims", async () => {
+it("keeps pending input as the sole recovery owner while before_agent_run is pending and redacts on block", async () => {
   const registry = createEmptyPluginRegistry();
   registry.typedHooks.push({
     pluginId: "policy-gate",
@@ -168,24 +169,35 @@ it("defers raw user-turn persistence when before_agent_run hooks are active and 
       expect((await listSessionPendingInputs(target)).items).toHaveLength(1);
       expect(await loadTranscriptEvents(target)).toEqual([]);
 
-      // Durable run-start lifecycle and writer claim are still recorded for restart recovery / Stop.
-      const entry = loadSessionEntry(target);
-      expect(entry).toMatchObject({
-        lifecycleRunId: runId,
-        activeWriterRunId: runId,
-        abortedLastRun: false,
+      // While before_agent_run is pending, lifecycle/writer handoff is also deferred so a crash
+      // in a recorded restart window does not classify the session as an orphaned running turn
+      // alongside the still-queued input.
+      const entryWhilePending = loadSessionEntry(target);
+      expect(entryWhilePending).toMatchObject({
+        status: "done",
+        activeWriterRunId: "stopped-run",
       });
-      expect(entry?.status).toBeUndefined();
-      expect(entry?.startedAt).toBeGreaterThanOrEqual(replyOperation.startedAtMs);
-      expect(publishedEntries).toHaveLength(1);
+      expect(entryWhilePending?.lifecycleRunId).toBeUndefined();
+      expect(publishedEntries).toEqual([]);
+      const restartCheck = resolveStartupRestartMarker(entryWhilePending!, true, {
+        parked: undefined,
+        skip: undefined,
+        windows: [{ startedAt: 0, endedAt: Date.now() + 60_000 }],
+      });
+      expect(restartCheck.orphanedRun).toBeUndefined();
+      expect(restartCheck.marker).toBeUndefined();
 
-      // When before_agent_run blocks, persistBlocked commits only the redacted replacement.
+      // When before_agent_run blocks, persistBlocked commits only the redacted replacement
+      // without starting a running lifecycle.
       const redacted = buildAgentRunBlockedUserMessage(runId, {
         message: "Blocked by security policy.",
         blockedBy: "policy-gate",
       });
       await recorder.persistBlocked(redacted);
       expect(recorder.isBlocked()).toBe(true);
+      const entryAfterBlock = loadSessionEntry(target);
+      expect(entryAfterBlock?.lifecycleRunId).toBeUndefined();
+      expect(entryAfterBlock?.status).toBe("done");
       const events = await loadTranscriptEvents(target);
       expect(JSON.stringify(events)).not.toContain("TOP_SECRET_PROMPT_211446");
       expect(JSON.stringify(events)).toContain("Blocked by security policy.");
@@ -209,7 +221,7 @@ it("defers raw user-turn persistence when before_agent_run hooks are active and 
   }
 });
 
-it("allows deferred user-turn persistence to commit normally after before_agent_run approves", async () => {
+it("commits deferred user-turn content together with lifecycle and writer handoff after before_agent_run approves", async () => {
   const registry = createEmptyPluginRegistry();
   registry.typedHooks.push({
     pluginId: "policy-gate",
@@ -241,6 +253,7 @@ it("allows deferred user-turn persistence to commit normally after before_agent_
       operation: replyOperation,
     });
     await actor.bind();
+    const publishedEntries: unknown[] = [];
     const input = createReplyInputAdmission({
       followupRun,
       replyOperation,
@@ -248,16 +261,28 @@ it("allows deferred user-turn persistence to commit normally after before_agent_
       sessionKey,
       storePath,
       sourceTurnId: `${runId}:user`,
-      setEntry() {},
+      setEntry(entry) {
+        publishedEntries.push(entry);
+      },
     });
     try {
       await input.admitUserTurn(recorder);
       expect(recorder.hasPersisted()).toBe(false);
       expect(await loadTranscriptEvents(target)).toEqual([]);
+      expect(loadSessionEntry(target)?.lifecycleRunId).toBeUndefined();
 
       await recorder.persistApproved();
       expect(recorder.hasPersisted()).toBe(true);
       expect((await listSessionPendingInputs(target)).items).toEqual([]);
+      const entryAfterApprove = loadSessionEntry(target);
+      expect(entryAfterApprove).toMatchObject({
+        lifecycleRunId: runId,
+        activeWriterRunId: runId,
+        abortedLastRun: false,
+      });
+      expect(entryAfterApprove?.status).toBeUndefined();
+      expect(entryAfterApprove?.startedAt).toBeGreaterThanOrEqual(replyOperation.startedAtMs);
+      expect(publishedEntries).toHaveLength(1);
       expect(await loadTranscriptEvents(target)).toEqual(
         expect.arrayContaining([
           expect.objectContaining({

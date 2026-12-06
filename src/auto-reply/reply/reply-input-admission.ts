@@ -19,6 +19,7 @@ import {
   acquireReplyOperationSessionActor,
   getReplyOperationSessionTarget,
 } from "../../sessions/session-controller.state.js";
+import { bindDeferredUserTurnAdmission } from "../../sessions/user-turn-transcript.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import type { DeliveryContext } from "../../utils/delivery-context.shared.js";
 import type { RunReplyAgentParams } from "./agent-runner-core.js";
@@ -116,9 +117,18 @@ export function createReplyInputAdmission(params: {
           recorder.getPendingInputMessage?.()
         )
       ) {
-        const buildSessionLifecyclePatch = (current: SessionEntry) => ({
+        const admissionTarget = {
+          agentId: followupRun.run.agentId,
+          sessionId: entry.sessionId,
+          sessionKey,
+          sessionEntry: entry,
+          storePath: target?.readSource?.path ?? target?.storePath ?? storePath,
+          cwd: followupRun.run.workspaceDir,
+          config: followupRun.run.config,
+        };
+        const sessionLifecyclePatch = {
           ...derivePersistedSessionLifecyclePatch({
-            entry: current,
+            entry,
             currentLifecycleGeneration:
               replyOperation.lifecycleGeneration ?? getAgentEventLifecycleGeneration(),
             event: {
@@ -128,48 +138,20 @@ export function createReplyInputAdmission(params: {
             },
           }),
           activeWriterRunId: params.runId,
-        });
+        };
         bindUserTurnInputActor(recorder, { phase: "adoptRun", acquire });
         if (deferToBeforeAgentRun) {
-          // Defer original user-turn transcript commitment until before_agent_run approves
-          // the turn, while still recording durable run-start and writer-claim facts.
-          if (target) {
-            const updated = await patchSessionEntryTarget(
-              target,
-              (current) => {
-                assertCurrent();
-                if (
-                  !current ||
-                  current.sessionId !== entry.sessionId ||
-                  current.abortedLastRun !== entry.abortedLastRun ||
-                  current.status !== entry.status
-                ) {
-                  throw new Error("session changed before durable user-turn admission");
-                }
-                return buildSessionLifecyclePatch(current);
-              },
-              {
-                skipMaintenance: true,
-                takeCacheOwnership: true,
-                preserveActivity: true,
-                workerGuard: { assertCurrent },
-              },
-            );
-            if (updated) {
-              params.setEntry(updated);
-            }
-          }
+          // Keep pending input custody as the sole recovery owner until before_agent_run
+          // resolves; on approval, commit the transcript and lifecycle/writer handoff together.
+          bindDeferredUserTurnAdmission(recorder, {
+            target: admissionTarget,
+            expectedSessionId: entry.sessionId,
+            sessionLifecyclePatch,
+            onPersisted: params.setEntry,
+          });
         } else {
           const persisted = await recorder.persistApproved({
-            target: {
-              agentId: followupRun.run.agentId,
-              sessionId: entry.sessionId,
-              sessionKey,
-              sessionEntry: entry,
-              storePath: target?.readSource?.path ?? target?.storePath ?? storePath,
-              cwd: followupRun.run.workspaceDir,
-              config: followupRun.run.config,
-            },
+            target: admissionTarget,
             expectedSessionId: entry.sessionId,
             expectedSessionState: buildSessionTranscriptTurnExpectedState(entry),
             // Consuming queued custody must not precede the durable run fact used
@@ -178,7 +160,7 @@ export function createReplyInputAdmission(params: {
             // runtimes that do not claim it themselves (such as Claude CLI) would
             // otherwise leave the previous run's claim in place, and Stop would
             // refuse to save this run's partial reply.
-            sessionLifecyclePatch: buildSessionLifecyclePatch(entry),
+            sessionLifecyclePatch,
           });
           if (persisted?.sessionEntry) {
             params.setEntry(persisted.sessionEntry);
