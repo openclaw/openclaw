@@ -9,6 +9,7 @@ import { OPENAI_RESPONSES_APIS } from "@openclaw/ai/internal/openai-responses-pa
 import {
   FAILED_ASSISTANT_REPLAY_TEXT,
   isReasoningOnlyLengthAssistantTurn,
+  projectLegacyRuntimeContextMessage,
   resolveFailedAssistantReplay,
 } from "@openclaw/ai/internal/shared";
 import { DEFAULT_MISSING_TOOL_RESULT_TEXT } from "@openclaw/llm-core/types";
@@ -68,6 +69,9 @@ export function transformTransportMessages(
       return normalizedId && normalizedId !== msg.toolCallId
         ? { ...result, toolCallId: normalizedId }
         : result;
+    }
+    if (msg.role === "user") {
+      return projectLegacyRuntimeContextMessage(msg);
     }
     if (msg.role !== "assistant") {
       return msg;

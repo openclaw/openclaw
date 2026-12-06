@@ -37,8 +37,8 @@ function snapshotSlot(text: string): number {
 
 /**
  * Builds this turn's state snapshots, keeping only those that differ from the latest copy the
- * request already carries in `sentHistory`. A snapshot the request does not carry (new session,
- * compacted away, or cleared by the route) is sent in full, its empty form included.
+ * request already carries in `sentHistory`. A snapshot the request does not carry (new session or
+ * compacted away) is sent in full, its empty form included.
  */
 export async function buildRuntimeFactsContext(
   params: Omit<ExecutionHostRuntimeFactsParams, "includeEmptySnapshots"> & {

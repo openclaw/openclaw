@@ -384,11 +384,7 @@ type PromptAssemblyContext = {
 
 export async function prepareEmbeddedAttemptPromptContext(input: {
   sessionVersion?: number;
-  appendOnlyRuntimeContext?: boolean;
   executionHost?: boolean;
-  inHistorySystemUpdates?: boolean;
-  /** The route drops turn-scoped system updates after the next user message. */
-  clearsTurnScopedSystemUpdates?: boolean;
   attempt: PromptContextAttempt;
   capabilityToolNames: ReadonlySet<string>;
   boundaryTimezone?: string;
@@ -511,21 +507,7 @@ export async function prepareEmbeddedAttemptPromptContext(input: {
           sessionTarget: attempt.sessionTarget,
           runId: attempt.runId,
           agentId: input.sessionAgentId,
-          // Diff base: earlier carriers this request sends. Routes that do not retain
-          // carriers send none; routes that clear turn-scoped updates drop those.
-          sentHistory: input.appendOnlyRuntimeContext
-            ? sessionMessages.filter(
-                (message) =>
-                  !input.clearsTurnScopedSystemUpdates ||
-                  !(
-                    "details" in message &&
-                    typeof message.details === "object" &&
-                    message.details !== null &&
-                    "turnScoped" in message.details &&
-                    message.details.turnScoped === true
-                  ),
-              )
-            : [],
+          sentHistory: sessionMessages,
         });
   // A dispatched user's projection is frozen. Fresh fallback hooks belong to
   // the continuation context, never a second copy of the user or their images.
@@ -543,24 +525,17 @@ export async function prepareEmbeddedAttemptPromptContext(input: {
       ? buildSystemUpdateMessage(
           runtimeContextForHook,
           "runtime-context",
-          true,
+          false,
           "append",
-          escapedProjection || input.inHistorySystemUpdates ? contextFragments : undefined,
+          escapedProjection ? contextFragments : undefined,
         )
-      : buildRuntimeContextCustomMessage(
-          runtimeContextForHook,
-          contextFragments,
-          input.inHistorySystemUpdates,
-        );
+      : buildRuntimeContextCustomMessage(runtimeContextForHook, contextFragments);
   const messagesForCurrentPrompt = runtimeContextMessageForCurrentTurn
     ? [...sessionMessages, runtimeContextMessageForCurrentTurn]
     : sessionMessages;
   const boundaryInput = {
     sessionVersion: input.isRawModelRun ? undefined : input.sessionVersion,
-    appendOnlyRuntimeContext: input.appendOnlyRuntimeContext,
-    inHistorySystemUpdates: input.inHistorySystemUpdates,
     prompt: promptForModel,
-    currentUserIdempotencyKey: attempt.userTurnTranscriptRecorder?.message?.idempotencyKey,
     ...(input.boundaryTimezone ? { timezone: input.boundaryTimezone } : {}),
     ...(input.includeBoundaryTimestamp ? {} : { includeTimestamp: false }),
     ...(typeof preparedUserTurnTimestamp === "number"

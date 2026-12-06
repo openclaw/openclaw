@@ -131,7 +131,6 @@ export async function handleEmbeddedAttemptMidTurnPrecheck(input: {
 }
 
 export async function prepareEmbeddedAttemptPromptPreflight(input: {
-  appendOnlyRuntimeContext?: boolean;
   attempt: AttemptPromptPreflightParams &
     Pick<EmbeddedRunAttemptParams, "model" | "runtimePlan" | "authProfileId">;
   compactionReplayEnabled: boolean;
@@ -154,7 +153,6 @@ export async function prepareEmbeddedAttemptPromptPreflight(input: {
 }): Promise<AttemptPromptPreflightState> {
   const { attempt } = input;
   const boundaryOptions = {
-    appendOnlyRuntimeContext: input.appendOnlyRuntimeContext,
     ...(input.timezone ? { timezone: input.timezone } : {}),
     ...(input.includeBoundaryTimestamp ? {} : { includeTimestamp: false }),
   };

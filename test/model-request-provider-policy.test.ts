@@ -3,6 +3,7 @@ import {
   createOpenAIResponsesTransportStreamFn,
   requestPreparedOpenAIResponsesCompaction,
 } from "@openclaw/ai/transports";
+import { labelRuntimeContextText } from "@openclaw/llm-core/types";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createGoogleGenerativeAiTransportStreamFn } from "../extensions/google/api.js";
 import { runSummarizationCompletion } from "../packages/agent-core/src/harness/compaction/summarization-completion.js";
@@ -123,9 +124,7 @@ it("redacts only the provider-rewritten quote on a fresh and reopened chat", () 
       }
       const session = reopened ? await SessionManager.openAsync(scope) : manager;
       const messages = convertToLlm(
-        normalizeMessagesForLlmBoundary(session.buildSessionContext().messages, {
-          inHistorySystemUpdates: true,
-        }),
+        normalizeMessagesForLlmBoundary(session.buildSessionContext().messages),
       );
       const result = await (await stream(model, { messages }, { apiKey: "fixture" })).result();
       expect(result.errorMessage).toBeUndefined();
@@ -133,7 +132,10 @@ it("redacts only the provider-rewritten quote on a fresh and reopened chat", () 
       const systemText = (text: string) =>
         expect.objectContaining({ role: "system", content: [{ type: "input_text", text }] });
       expect(body.input).toEqual(
-        expect.arrayContaining([systemText("Legacy note"), systemText(expected)]),
+        expect.arrayContaining([
+          systemText(labelRuntimeContextText("Legacy note")),
+          systemText(labelRuntimeContextText(expected)),
+        ]),
       );
       expect(JSON.stringify(body)).not.toContain("contextSpans");
     }

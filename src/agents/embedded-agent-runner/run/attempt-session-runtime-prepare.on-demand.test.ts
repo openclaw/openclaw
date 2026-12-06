@@ -72,7 +72,7 @@ it.each([
         input.onSessionManagerCreated(manager);
         return {
           sessionManager: manager,
-          transcriptPolicy: { inHistorySystemUpdates: true },
+          transcriptPolicy: {},
           userMessageBoundary: { getUserTranscriptContexts: () => [] },
         };
       });
