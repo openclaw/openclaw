@@ -116,8 +116,8 @@ function attachProfile(
 async function invokePreferenceMethod(
   method: PreferenceMethod,
   params: Record<string, unknown>,
-  profileId?: string,
-  context: Record<string, unknown> = {},
+  profileId: string | undefined,
+  context: Record<string, unknown>,
 ) {
   let result: { ok: boolean; payload?: unknown; error?: unknown } | undefined;
   await usersHandlers[method]!({
