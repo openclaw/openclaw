@@ -167,29 +167,25 @@ export function createNodeWorkerWorkspaceActions(params: {
   // keys self-invalidate on change, and without this owner every turn re-hashes
   // the full managed worktree during prepare/apply/verify.
   const placementHashMemo: WorkspaceHashMemo = new Map();
-  const reconcileWorkspace = (
+  const reconcileWorkspace = async (
     request: WorkerWorkspaceReconcileRequest,
   ): Promise<WorkerWorkspaceReconcileResult> => {
     if (deviceFolder !== undefined) {
-      return Promise.reject(new Error("Device folders cannot be synchronized or reconciled"));
+      throw new Error("Device folders cannot be synchronized or reconciled");
     }
-    return request.source.kind === "repository"
-      ? reconcileRepository(request)
-      : reconcileWorkspaceRun({
-          remoteWorkspaceDir: request.remoteWorkspaceDir,
-          baseManifestRef: request.baseManifestRef,
-          localPath: request.source.path,
-          journal: request.source.journal,
-          assertCurrent: request.source.assertCurrent,
-          stagedResult: request.source.stagedResult,
-        });
-  };
-  const reconcileRepository = async (request: WorkerWorkspaceReconcileRequest) => {
-    if (request.source.kind !== "repository") {
-      throw new Error("Repository checkpoint source is required");
+    const { source } = request;
+    if (source.kind !== "repository") {
+      return reconcileWorkspaceRun({
+        remoteWorkspaceDir: request.remoteWorkspaceDir,
+        baseManifestRef: request.baseManifestRef,
+        localPath: source.path,
+        journal: source.journal,
+        assertCurrent: source.assertCurrent,
+        stagedResult: source.stagedResult,
+      });
     }
-    const { authorize, markPhase } = request.source;
-    const transferBaseRef = request.source.acceptedManifestRef ?? request.baseManifestRef;
+    const { authorize, markPhase } = source;
+    const transferBaseRef = source.acceptedManifestRef ?? request.baseManifestRef;
     const resultVersion = (await params.supportsGitResults?.()) ? 2 : undefined;
     authorize?.();
     const token = params.workspaceTransfer.prepareUpload(
@@ -207,7 +203,7 @@ export function createNodeWorkerWorkspaceActions(params: {
           token,
           ...(resultVersion ? { resultVersion } : {}),
           baseManifestRef: transferBaseRef,
-          referenceManifestRef: request.source.referenceManifestRef,
+          referenceManifestRef: source.referenceManifestRef,
         },
         "Node repository checkpoint upload failed",
         { assertCurrent: authorize },
@@ -297,7 +293,7 @@ export function createNodeWorkerWorkspaceActions(params: {
           // acceptance. Earlier scans cannot replace that final check.
           authorize?.();
           markPhase?.("repositoryCheckpointStage");
-          const prepared = await request.source.prepareCheckpoint({
+          const prepared = await source.prepareCheckpoint({
             stagingRoot: uploaded.stagingRoot,
             ...(publication && publicationDigest
               ? { publicationStagingRoot: publication.stagingRoot, publicationDigest }
@@ -446,11 +442,10 @@ export function createNodeWorkerWorkspaceActions(params: {
       await removeNodeWorkspaceUpload(uploaded);
     }
   };
-  const syncRepository = async (request: WorkerWorkspaceSyncRequest) => {
-    if (request.source.kind !== "repository") {
-      throw new Error("Repository source is required");
-    }
-    const source = request.source;
+  const syncRepository = async (
+    request: WorkerWorkspaceSyncRequest,
+    source: Extract<WorkerWorkspaceSyncRequest["source"], { kind: "repository" }>,
+  ) => {
     const repository = createNodeWorkerRepositoryPreparation(exec, request.authorize);
     const identity = {
       origin: source.url,
@@ -614,7 +609,7 @@ if (stat?.isFile() && (stat.mode & 0o111)) {
           return await bindDeviceFolder(request.source, request.authorize);
         }
         if (request.source.kind === "repository") {
-          return await syncRepository(request);
+          return await syncRepository(request, request.source);
         }
         const localRequest: WorkerLocalWorkspaceSyncRequest = {
           sessionId: request.sessionId,

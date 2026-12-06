@@ -189,8 +189,6 @@ export async function finalizeEmbeddedAgentCommand(params: {
         compactionAccounting: compactionFact,
         touchInteraction:
           params.opts.bootstrapContextRunKind !== "cron" && !params.opts.internalEvents?.length,
-        // Cron output counts as unread-worthy activity; internal events do not.
-        touchActivity: !params.opts.internalEvents?.length,
         preserveRuntimeModel:
           result.meta.providerStarted === false ||
           fallbackExhausted ||
@@ -274,7 +272,6 @@ export async function finalizeEmbeddedAgentCommand(params: {
       admittedSource: compactionFact?.target ?? params.admittedDeliverySource,
       assertCurrent: () => {
         assertSourceCurrent?.();
-        operatorAuthority?.assertCurrent();
         assertAgentRunLifecycleGenerationCurrent(lifecycleGeneration);
       },
       commandOwnerReference: params.opts.assertSourceCurrent?.recoveryReference,
@@ -298,7 +295,6 @@ export async function finalizeEmbeddedAgentCommand(params: {
         ? async (): Promise<SessionEntry | undefined> => {
             const assertCurrent = () => {
               assertSourceCurrent?.();
-              operatorAuthority?.assertCurrent();
               assertAgentRunLifecycleGenerationCurrent(lifecycleGeneration);
             };
             assertCurrent();
@@ -388,7 +384,6 @@ export async function finalizeEmbeddedAgentCommand(params: {
       const authorize = () => {
         throwAgentRunRestartAbortReason(params.opts.abortSignal?.reason);
         assertSourceCurrent?.();
-        operatorAuthority?.assertCurrent();
         assertAgentRunLifecycleGenerationCurrent(lifecycleGeneration);
         return (
           maintenance.remainingMs() > 0 && !maintenance.signal.aborted && !sessionReboundDuringRun
@@ -603,23 +598,13 @@ export async function finalizeEmbeddedAgentCommand(params: {
         }),
       )
     : terminal.outcome;
-  recordGoalContinuationSettlement({
-    runId,
-    sessionKey,
-    result,
-    succeeded:
-      result.meta.agentMeta?.agentHarnessId === OPENCLAW_AGENT_RUNTIME_ID &&
-      !hasResultError &&
-      classifyAgentRunTerminalOutcome(outcome) === "success" &&
-      (params.opts.deliver !== true || deliveryResult?.deliverySucceeded === true),
-  });
+  const succeeded =
+    !hasResultError &&
+    classifyAgentRunTerminalOutcome(outcome) === "success" &&
+    (params.opts.deliver !== true || deliveryResult?.deliverySucceeded === true);
+  recordGoalContinuationSettlement({ runId, sessionKey, result, succeeded });
   return {
-    maintenance:
-      classifyAgentRunTerminalOutcome(outcome) === "success" &&
-      !hasResultError &&
-      (params.opts.deliver !== true || deliveryResult?.deliverySucceeded === true)
-        ? maintenanceRequest
-        : undefined,
+    maintenance: succeeded ? maintenanceRequest : undefined,
     deliveryResult: recordAgentRunTerminalOutcome(
       deliveryResult,
       hasResultError || classifyAgentRunTerminalOutcome(outcome) !== "success"

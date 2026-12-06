@@ -21,12 +21,11 @@ final class OnboardingAISetupModel {
     private(set) var manualProviders: [ManualProvider] = []
     private(set) var authOptions: [AuthOption] = []
     private(set) var recommendedInstalls: [RecommendedInstall] = []
-    private(set) var nativeSessionCatalogs: [NativeSessionCatalog] = []
-    var nativeSessionCatalogsEnabled = false
-    private(set) var nativeSessionCatalogPreferenceRequired = false
     private(set) var detectedPrepareOptions: [PrepareOption]?
     private(set) var prepareAvailable = false
     private(set) var activeAuthOption: AuthOption?
+    /// The name the user picked, such as ChatGPT, used in sign-in errors instead of the option's own label.
+    private var authDisplayName: String?
     private(set) var providerWizardKind: ProviderWizardKind?
     private(set) var authStep: WizardStep?
     private(set) var authError: Failure?
@@ -43,6 +42,8 @@ final class OnboardingAISetupModel {
     private(set) var statuses: [String: CandidateStatus] = [:]
     private(set) var selectedKind: String?
     private(set) var detectError: Failure?
+    /// Known choices are usable while Gateway discovery still runs.
+    private(set) var discovering = false
     private(set) var pendingActivationVerification = false
     private(set) var waitingForPendingActivationDeadline = false
     private(set) var configuredGatewayBlocker: ConfiguredGatewayBlocker?
@@ -54,7 +55,6 @@ final class OnboardingAISetupModel {
     }
 
     private(set) var manualError: Failure?
-    var showManualEntry = false
 
     /// Called when a candidate connects so the page can advance.
     var onConnected: (() -> Void)?
@@ -66,6 +66,10 @@ final class OnboardingAISetupModel {
     private let defaults: UserDefaults
     private let routeIdentityProvider: @MainActor () -> String?
     private let connectionModeProvider: @MainActor () -> AppState.ConnectionMode
+    var gatewayIsRemote: Bool {
+        self.connectionModeProvider() == .remote
+    }
+
     private var started = false
     private var attemptToken = UUID()
     @ObservationIgnored private var pendingVerification: PendingVerification?
@@ -76,6 +80,7 @@ final class OnboardingAISetupModel {
     @ObservationIgnored private var pendingActivationRequiresFreshActivation = false
     @ObservationIgnored private var serverLease: GatewayConnection.ServerLease?
     @ObservationIgnored private var lastDetectedActivationState: PersistedActivationState?
+    @ObservationIgnored private var detectionID: UUID?
     @ObservationIgnored private var activationWizardCompletion: CheckedContinuation<ActivateResult, Error>?
     @ObservationIgnored private var authSessionID: String?
     @ObservationIgnored private var authAttemptID = UUID()
@@ -356,7 +361,8 @@ final class OnboardingAISetupModel {
                     }
                     finishConnected(
                         kind: "existing-model",
-                        activationOwner: receiptOwner)
+                        activationOwner: receiptOwner,
+                        handoff: Self.activationHandoff(modelTarget: result.modelTarget))
                     if self.connected {
                         return .connected
                     }
@@ -533,9 +539,6 @@ final class OnboardingAISetupModel {
         self.manualProviders = []
         self.authOptions = []
         self.recommendedInstalls = []
-        self.nativeSessionCatalogs = []
-        self.nativeSessionCatalogsEnabled = false
-        self.nativeSessionCatalogPreferenceRequired = false
         self.detectedPrepareOptions = nil
         self.prepareAvailable = false
         self.clearProviderAuth()
@@ -545,6 +548,8 @@ final class OnboardingAISetupModel {
         self.statuses = [:]
         self.selectedKind = nil
         self.detectError = nil
+        self.detectionID = nil
+        self.discovering = false
         self.pendingActivationVerification = false
         self.waitingForPendingActivationDeadline = false
         self.configuredGatewayBlocker = nil
@@ -553,7 +558,6 @@ final class OnboardingAISetupModel {
         self.manualKey = ""
         self.manualError = nil
         self.manualTesting = false
-        self.showManualEntry = false
         if let authSessionToCancel, let authServerLease {
             Task {
                 await self.gateway.cancelWizardSession(authSessionToCancel, on: authServerLease)
@@ -601,6 +605,12 @@ extension OnboardingAISetupModel {
         // before every activation side effect so stale attempts cannot hand off.
         guard self.isCurrentAttempt(context), !Task.isCancelled else { return }
         self.phase = .detecting
+        // The latest detection owns the results; an older scan may predate a
+        // choice the person made while it ran.
+        let detection = UUID()
+        self.detectionID = detection
+        self.discovering = false
+        defer { if self.detectionID == detection { self.discovering = false } }
         // Reconciliation refreshes choices, not mutation authority. Keep its
         // recorded failure until the operator explicitly starts another test.
         if intent == .startSetup { self.detectError = nil }
@@ -608,53 +618,52 @@ extension OnboardingAISetupModel {
         do {
             let lease = try await gateway.acquireServerLease()
             guard self.isCurrentAttempt(context), !Task.isCancelled else { return }
+            // Known sign-in and API-key choices need no probe. Offer them while
+            // discovery runs; recovery flows keep waiting for the full result.
+            let options: Task<Void, Never>? = if intent == .startSetup, preparedChoiceID == nil,
+                                                 self.providerAuthReconciliationPending == nil,
+                                                 await self.gateway.supportsServerMethod(
+                                                     "openclaw.setup.options",
+                                                     ifCurrentServerLease: lease) == true
+            {
+                Task {
+                    await self.publishSetupOptions(context: context, detection: detection, lease: lease)
+                }
+            } else {
+                nil
+            }
+            defer { options?.cancel() }
             let data = try await gateway.request(
                 method: "openclaw.setup.detect",
                 params: [:],
                 timeoutMs: Double(Self.setupDetectionRequestTimeoutMs),
                 ifCurrentServerLease: lease)
-            guard await self.gateway.isCurrentServerLease(lease),
-                  self.isCurrentAttempt(context),
-                  !Task.isCancelled
-            else { return }
             let result = try JSONDecoder().decode(DetectResult.self, from: data)
             let prepareAvailable = await self.gateway.supportsServerMethod(
                 "openclaw.setup.prepare.start",
                 ifCurrentServerLease: lease) == true
             guard await self.gateway.isCurrentServerLease(lease),
-                  self.isCurrentAttempt(context),
+                  self.detectionID == detection,
                   !Task.isCancelled
             else { return }
-            self.serverLease = lease
-            self.prepareAvailable = prepareAvailable
-            self.lastDetectedActivationState = result.persistedActivationState
-            let manualProviders = result.manualProviders ?? []
-            let authOptions = result.authOptions ?? []
-            self.authOptions = authOptions
+            if self.discovering, self.hasSetupAttemptInFlight || !self.isCurrentAttempt(context) {
+                // A choice started during discovery owns the page; late results only add candidates.
+                self.mergeDiscoveredCandidates(result)
+                return
+            }
+            guard self.isCurrentAttempt(context) else { return }
+            self.applySetupOptions(result, lease: lease, prepareAvailable: prepareAvailable)
             self.recommendedInstalls = result.recommendedInstalls ?? []
-            self.nativeSessionCatalogs = result.nativeSessionCatalogs ?? []
-            self.nativeSessionCatalogPreferenceRequired =
-                result.nativeSessionCatalogPreferenceRequired == true
-            self.detectedPrepareOptions = result.prepareOptions
-            let providerAuthReconciliationPending = self.providerAuthReconciliationPending
+            let pendingAuth = self.providerAuthReconciliationPending
             self.providerAuthReconciliationPending = nil
-            if Self.canAcceptProviderAuthReconciliation(
-                pending: providerAuthReconciliationPending,
-                state: result.persistedActivationState)
-            {
-                finishConnected(kind: "provider-auth")
+            if Self.canAcceptProviderAuthReconciliation(pending: pendingAuth, state: result.persistedActivationState) {
+                finishConnected(
+                    kind: "provider-auth",
+                    handoff: Self.activationHandoff(modelTarget: pendingAuth?.modelTarget))
                 return
             }
             self.candidates = result.candidates
-            self.manualProviders = manualProviders
-            self.providerCatalogLoaded = result.manualProviders != nil
-            if result.manualProviders == nil {
-                self.providerCatalogError = OnboardingAISetupError.providerCatalogUnavailable.localizedDescription
-            }
             self.unavailableCandidates = result.unavailableCandidates ?? []
-            if !manualProviders.contains(where: { $0.id == self.manualProviderID }) {
-                self.manualProviderID = manualProviders.first?.id ?? ""
-            }
             for candidate in self.candidates {
                 self.statuses[candidate.kind] = .untried
             }
@@ -673,14 +682,18 @@ extension OnboardingAISetupModel {
                         label: label,
                         status: "unavailable",
                         error: "\(label) did not expose a usable local model. Review setup, then retry.")
-                    self.showManualEntry = !self.manualProviders.isEmpty
                 }
                 return
             }
             // Detection is presentation-only. Existing credentials and native
             // subscriptions are never tested or selected until the user clicks one.
-            self.showManualEntry = !self.manualProviders.isEmpty
         } catch {
+            guard self.detectionID == detection else { return }
+            if self.discovering, self.hasSetupAttemptInFlight || !self.isCurrentAttempt(context) {
+                // Report the failed scan without interrupting the person's choice.
+                self.detectError = Self.transportFailure(error.localizedDescription)
+                return
+            }
             guard self.isCurrentAttempt(context) else { return }
             if self.connectionModeProvider() == .remote, let authIssue = RemoteGatewayAuthIssue(error: error) {
                 self.enterConfiguredGatewayBlocker(.authentication(authIssue))
@@ -688,8 +701,70 @@ extension OnboardingAISetupModel {
             }
             self.phase = .ready
             self.detectError = Self.transportFailure(error.localizedDescription)
-            self.showManualEntry = self.candidates.isEmpty
         }
+    }
+
+    /// Publishes manifest-known choices while the slower discovery request runs.
+    private func publishSetupOptions(
+        context: AttemptContext,
+        detection: UUID,
+        lease: GatewayConnection.ServerLease) async
+    {
+        // Discovery reports its own failure; this early list only shortens the wait.
+        guard let data = try? await self.gateway.request(
+            method: "openclaw.setup.options",
+            params: [:],
+            timeoutMs: Double(Self.setupDetectionRequestTimeoutMs),
+            ifCurrentServerLease: lease),
+            let result = try? JSONDecoder().decode(DetectResult.self, from: data)
+        else { return }
+        let prepareAvailable = await self.gateway.supportsServerMethod(
+            "openclaw.setup.prepare.start",
+            ifCurrentServerLease: lease) == true
+        guard await self.gateway.isCurrentServerLease(lease),
+              self.isCurrentAttempt(context),
+              self.detectionID == detection,
+              self.phase == .detecting,
+              !self.pendingActivationVerification,
+              !self.waitingForPendingActivationDeadline,
+              self.configuredGatewayBlocker == nil,
+              !Task.isCancelled
+        else { return }
+        self.applySetupOptions(result, lease: lease, prepareAvailable: prepareAvailable)
+        self.discovering = true
+        self.phase = .ready
+    }
+
+    /// Choices from config and manifests, shared by early options and full detection.
+    private func applySetupOptions(
+        _ result: DetectResult,
+        lease: GatewayConnection.ServerLease,
+        prepareAvailable: Bool)
+    {
+        self.serverLease = lease
+        self.prepareAvailable = prepareAvailable
+        self.lastDetectedActivationState = result.persistedActivationState
+        self.authOptions = result.authOptions ?? []
+        self.detectedPrepareOptions = result.prepareOptions
+        let manualProviders = result.manualProviders ?? []
+        self.manualProviders = manualProviders
+        self.providerCatalogLoaded = result.manualProviders != nil
+        if result.manualProviders == nil {
+            self.providerCatalogError = OnboardingAISetupError.providerCatalogUnavailable.localizedDescription
+        }
+        if !manualProviders.contains(where: { $0.id == self.manualProviderID }) {
+            self.manualProviderID = manualProviders.first?.id ?? ""
+        }
+    }
+
+    /// Adds late discovery results without changing selection, focus, or an in-flight attempt.
+    private func mergeDiscoveredCandidates(_ result: DetectResult) {
+        for candidate in result.candidates where self.statuses[candidate.kind] == nil {
+            self.statuses[candidate.kind] = .untried
+        }
+        self.candidates = result.candidates
+        self.unavailableCandidates = result.unavailableCandidates ?? []
+        self.recommendedInstalls = result.recommendedInstalls ?? []
     }
 
     private func captureAttemptContext(
@@ -828,10 +903,7 @@ extension OnboardingAISetupModel {
             gateway: self.gateway,
             serverLease: lease)
         guard self.isCurrentAttempt(context), !Task.isCancelled else { return }
-        var params = request.params(supportsExactModel: supportsExactModel)
-        if self.nativeSessionCatalogPreferenceRequired, !self.nativeSessionCatalogs.isEmpty {
-            params["nativeSessionCatalogsEnabled"] = AnyCodable(self.nativeSessionCatalogsEnabled)
-        }
+        let params = request.params(supportsExactModel: supportsExactModel)
         // Keychain-unavailable degrades to an unbound per-attempt lease instead
         // of refusing setup: live matching stays attempt-exact, and relaunch
         // repeats activation rather than trusting the receipt, so a broken
@@ -888,7 +960,12 @@ extension OnboardingAISetupModel {
                     before: persistedStateBeforeActivation,
                     originalServerLease: lease)
             } else {
-                let failure = Self.failure(label: request.label, status: result.status, error: result.error)
+                let failure = Self.failure(
+                    label: request.label,
+                    status: result.status,
+                    error: result.error,
+                    kind: request.kind,
+                    recovery: result.activationRecovery)
                 await self.settleFailedActivation(
                     failure, request: request, context: context, activationOwner: activationOwner, serverLease: lease)
             }
@@ -896,7 +973,7 @@ extension OnboardingAISetupModel {
             guard self.isCurrentAttempt(context) else { return }
             // Confirmed wizard cancellation is an operator outcome; only other
             // errors need transport diagnostics and may require reconciliation.
-            let failure = Self.activationFailure(error, label: request.label)
+            let failure = Self.activationFailure(error, label: request.label, kind: request.kind)
             if Self.activationFailureIsDefinitive(error) {
                 await self.settleFailedActivation(
                     failure, request: request, context: context, activationOwner: activationOwner, serverLease: lease)
@@ -959,7 +1036,6 @@ extension OnboardingAISetupModel {
             return
         }
         self.phase = .ready
-        if !request.isManual { self.showManualEntry = !self.manualProviders.isEmpty }
     }
 
     private func requestActivation(
@@ -1163,7 +1239,11 @@ extension OnboardingAISetupModel {
 extension OnboardingAISetupModel {
     /// Provider wizard actions return the task that settles their reply, including stale-reply handling.
     @discardableResult
-    func startProviderWizard(_ option: AuthOption, kind: ProviderWizardKind) -> Task<Void, Never>? {
+    func startProviderWizard(
+        _ option: AuthOption,
+        kind: ProviderWizardKind,
+        displayName: String? = nil) -> Task<Void, Never>?
+    {
         guard !isBusy, self.activeAuthOption == nil else { return nil }
         if kind == .auth, option.kind == "custom", self.connectionModeProvider() == .remote {
             self.clearProviderAuth()
@@ -1179,15 +1259,13 @@ extension OnboardingAISetupModel {
             return nil
         }
         guard let serverLease else { return nil }
-        var params = ["authChoice": AnyCodable(option.id)]
-        if self.nativeSessionCatalogPreferenceRequired, !self.nativeSessionCatalogs.isEmpty {
-            params["nativeSessionCatalogsEnabled"] = AnyCodable(self.nativeSessionCatalogsEnabled)
-        }
-        return self.startSetupWizard(
+        let task = self.startSetupWizard(
             option,
             kind: kind,
-            params: params,
+            params: ["authChoice": AnyCodable(option.id)],
             serverLease: serverLease)
+        self.authDisplayName = displayName
+        return task
     }
 
     @discardableResult
@@ -1258,7 +1336,8 @@ extension OnboardingAISetupModel {
                     error: result.error,
                     preparedModelRef: result.preparedmodelref,
                     modelActivation: result.modelactivation,
-                    activationRejection: result.activationrejection)
+                    activationRejection: result.activationrejection,
+                    activationRecovery: result.activationrecovery)
             } catch {
                 if Self.setupAdmissionIsBusy(error) {
                     guard token == self.attemptToken, authAttemptID == self.authAttemptID else { return }
@@ -1390,7 +1469,8 @@ extension OnboardingAISetupModel {
                     error: result.error,
                     preparedModelRef: result.preparedmodelref,
                     modelActivation: result.modelactivation,
-                    activationRejection: result.activationrejection)
+                    activationRejection: result.activationrejection,
+                    activationRecovery: result.activationrecovery)
             } catch {
                 // Admission already succeeded. A later callback's non-dispatch,
                 // auth, or TLS error cannot prove the original activation never started.
@@ -1448,7 +1528,8 @@ extension OnboardingAISetupModel {
         error: String?,
         preparedModelRef: String?,
         modelActivation: [String: AnyCodable]? = nil,
-        activationRejection: [String: AnyCodable]? = nil)
+        activationRejection: [String: AnyCodable]? = nil,
+        activationRecovery: String? = nil)
     {
         guard let option = self.activeAuthOption,
               let kind = self.providerWizardKind else { return }
@@ -1462,7 +1543,8 @@ extension OnboardingAISetupModel {
                 error: error,
                 preparedModelRef: preparedModelRef,
                 modelActivation: modelActivation,
-                activationRejection: activationRejection)
+                activationRejection: activationRejection,
+                activationRecovery: activationRecovery)
             self.finishActivationWizard(result)
             self.clearProviderAuth()
             return
@@ -1472,7 +1554,7 @@ extension OnboardingAISetupModel {
         if status == "error" || (done && error != nil) {
             self.retireProviderAuthSession()
             self.authError = Self.failure(
-                label: option.label,
+                label: self.authDisplayName ?? option.label,
                 status: "unavailable",
                 error: error)
             return
@@ -1515,7 +1597,7 @@ extension OnboardingAISetupModel {
         self.authStep = step
         if validationError {
             self.authError = Self.failure(
-                label: option.label,
+                label: self.authDisplayName ?? option.label,
                 status: "format",
                 error: error)
         }
@@ -1572,7 +1654,7 @@ extension OnboardingAISetupModel {
         else { return false }
         self.serverLease = lease
         self.clearProviderAuth()
-        finishConnected(kind: "provider-auth")
+        finishConnected(kind: "provider-auth", handoff: Self.activationHandoff(modelTarget: modelTarget))
         return true
     }
 
@@ -1589,6 +1671,7 @@ extension OnboardingAISetupModel {
     private func clearProviderAuth() {
         self.retireProviderAuthSession()
         self.activeAuthOption = nil
+        self.authDisplayName = nil
         self.providerWizardKind = nil
         self.authError = nil
         self.authBusy = false
@@ -1605,9 +1688,9 @@ extension OnboardingAISetupModel {
 extension OnboardingAISetupModel {
     /// Captures submission synchronously; the task settles only after activation recovery finishes.
     @discardableResult
-    func submitManualKey() -> Task<Void, Never>? {
+    func submitManualKey(providerID: String? = nil) -> Task<Void, Never>? {
         let key = self.manualKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let provider = selectedManualProvider, !key.isEmpty, !self.isBusy else { return nil }
+        guard let provider = self.manualProvider(id: providerID), !key.isEmpty, !self.isBusy else { return nil }
         guard let context = beginAttemptContext() else {
             self.manualError = Self.transportFailure(
                 "No Gateway is selected. Select a Gateway, then try again.")
@@ -1633,7 +1716,7 @@ extension OnboardingAISetupModel {
     private func finishConnected(
         kind: String,
         activationOwner: OnboardingSystemAgentResumeStore.ActivationOwner? = nil,
-        handoff: OnboardingDashboardHandoff = .custodianOnboarding)
+        handoff: OnboardingDashboardHandoff)
     {
         let routeIdentity = self.routeIdentityProvider()?.trimmingCharacters(in: .whitespacesAndNewlines)
         let completedReceipt = OnboardingSystemAgentResumeStore.markCompleted(

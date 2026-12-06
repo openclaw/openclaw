@@ -196,30 +196,33 @@ suite.define(() => {
     });
   });
 
-  it.each([false, true])(
-    "keeps installed sources disabled (missing schema: %s)",
-    async (missingSchema) =>
-      suite.withPage({}, async ({ page }) => {
-        const { gateway, section } = await openSources(
-          page,
-          missingSchema
-            ? { methodResponses: { "config.schema": { schema: objectSchema({}), uiHints: {} } } }
-            : { operatorScopes: ["operator.read"] },
-        );
-        await expectCount(section.locator(".settings-row"), 2);
-        await expectCount(section.getByRole("switch"), missingSchema ? 1 : 2);
-        if (missingSchema) {
-          const known = section.locator(".settings-row", { hasText: "Show Codex sessions" });
-          const unknown = section.locator(".settings-row", { hasText: "Show Pi sessions" });
-          expect(await known.getByRole("switch").isChecked()).toBe(false);
-          await expectText(unknown, "Couldn’t load session sources");
-          await expectCount(unknown.locator('[aria-busy="true"]'), 0);
-          await expectCount(unknown.getByRole("switch"), 0);
-        }
-        for (const toggle of await section.getByRole("switch").all()) {
-          expect(await toggle.isDisabled()).toBe(true);
-        }
-        expect(await gateway.getRequests("config.set")).toHaveLength(0);
-      }),
-  );
+  it("shows read-only source settings as Gateway-managed, not as default switches", async () => {
+    await suite.withPage({}, async ({ page }) => {
+      // A read-scope config.get carries no plugin config, so source switches would show defaults.
+      const { gateway, section } = await openSources(page, { operatorScopes: ["operator.read"] });
+      await expectText(section, "These settings are managed by Gateway operators.");
+      await expectCount(section.getByRole("switch"), 0);
+      expect(await gateway.getRequests("config.set")).toHaveLength(0);
+    });
+  });
+
+  it("keeps an unknown installed source disabled when its schema is missing", async () => {
+    await suite.withPage({}, async ({ page }) => {
+      const { gateway, section } = await openSources(page, {
+        methodResponses: { "config.schema": { schema: objectSchema({}), uiHints: {} } },
+      });
+      await expectCount(section.locator(".settings-row"), 2);
+      await expectCount(section.getByRole("switch"), 1);
+      const known = section.locator(".settings-row", { hasText: "Show Codex sessions" });
+      const unknown = section.locator(".settings-row", { hasText: "Show Pi sessions" });
+      expect(await known.getByRole("switch").isChecked()).toBe(false);
+      await expectText(unknown, "Couldn’t load session sources");
+      await expectCount(unknown.locator('[aria-busy="true"]'), 0);
+      await expectCount(unknown.getByRole("switch"), 0);
+      for (const toggle of await section.getByRole("switch").all()) {
+        expect(await toggle.isDisabled()).toBe(true);
+      }
+      expect(await gateway.getRequests("config.set")).toHaveLength(0);
+    });
+  });
 });

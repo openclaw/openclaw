@@ -10,6 +10,7 @@ import { buildMatrixQaConfig, type MatrixQaConfigOverrides } from "../substrate/
 import type { MatrixQaObservedEvent } from "../substrate/events.js";
 import type { startMatrixQaHarness } from "../substrate/harness.runtime.js";
 import { createMatrixQaRoomObserver } from "../substrate/sync.js";
+import { patchMatrixQaGatewayMatrixAccount } from "./scenario-runtime-config.js";
 import { runMatrixQaCanary } from "./scenario-runtime-room.js";
 import type { MatrixQaScenarioContext } from "./scenario-runtime-shared.js";
 import type { MatrixQaCanaryArtifact } from "./scenario-types.js";
@@ -254,6 +255,9 @@ export function createMatrixQaScenarioEnvironment(params: MatrixQaScenarioEnviro
   const syncStreams: Partial<Record<"driver" | "observer", MatrixQaRoomObserver>> = {};
   let canary: MatrixQaCanaryArtifact | undefined;
   let baselineConfig: OpenClawConfig | undefined;
+  const getAccount = (config: OpenClawConfig) =>
+    config.channels?.matrix?.accounts?.[params.accountId];
+  let groupsBeforeE2eeIsolation: NonNullable<ReturnType<typeof getAccount>>["groups"];
   const resetObserverState = () => {
     for (const actorId of ["driver", "observer"] as const) {
       syncStreams[actorId] = createMatrixQaRoomObserver({
@@ -283,8 +287,17 @@ export function createMatrixQaScenarioEnvironment(params: MatrixQaScenarioEnviro
       throw new Error("Matrix QA scenario requires config.get config");
     }
     baselineConfig ??= structuredClone(configSnapshot.config);
+    // Fold fixture restoration into the next flow's existing, separately bounded
+    // config apply. A standalone flow simply disposes its Gateway and config.
+    const currentConfig = groupsBeforeE2eeIsolation
+      ? structuredClone(configSnapshot.config)
+      : configSnapshot.config;
+    const currentAccount = getAccount(currentConfig);
+    if (groupsBeforeE2eeIsolation && currentAccount) {
+      currentAccount.groups = groupsBeforeE2eeIsolation;
+    }
     const gatewayConfig = buildMatrixQaConfig(baselineConfig, {
-      currentConfig: configSnapshot.config,
+      currentConfig,
       driverAccessToken: params.provisioning.driver.accessToken,
       driverUserId: params.provisioning.driver.userId,
       homeserver: params.harness.baseUrl,
@@ -339,6 +352,7 @@ export function createMatrixQaScenarioEnvironment(params: MatrixQaScenarioEnviro
       deadline: preparationDeadline,
       gateway: input.gateway,
     });
+    groupsBeforeE2eeIsolation = undefined;
     // Scenario actors must prime after each config/reload boundary. Reusing an
     // observer across channel restarts can retain an in-flight timeline cursor
     // and consume the next scenario's first preview before its predicate exists.
@@ -354,7 +368,7 @@ export function createMatrixQaScenarioEnvironment(params: MatrixQaScenarioEnviro
         deadline: Date.now() + (opts?.timeoutMs ?? input.timeoutMs),
         gateway: input.gateway,
       });
-    const scenarioContext = {
+    const scenarioContext: MatrixQaScenarioContext = {
       baseUrl: params.harness.baseUrl,
       canary,
       driverAccessToken: params.provisioning.driver.accessToken,
@@ -414,6 +428,30 @@ export function createMatrixQaScenarioEnvironment(params: MatrixQaScenarioEnviro
         await restart(async () => await queueMessage());
         await waitGatewayAccountReady(params.accountId);
       },
+      isolateE2eeRoom: async (roomId, driverUserId) => {
+        input.signal?.throwIfAborted();
+        const configPath = input.gateway.runtimeEnv.OPENCLAW_CONFIG_PATH;
+        if (!configPath) {
+          throw new Error("Matrix E2EE scenario requires the Gateway config path");
+        }
+        await scenarioContext.restartGatewayAfterStateMutation(async () => {
+          // Once stopped, let the Gateway boot even if the scenario no longer needs the room.
+          if (input.signal?.aborted) {
+            return;
+          }
+          groupsBeforeE2eeIsolation ??= getAccount(gatewayConfig)?.groups ?? {};
+          await patchMatrixQaGatewayMatrixAccount({
+            accountId: params.accountId,
+            accountPatch: {
+              groupAllowFrom: [driverUserId],
+              groupPolicy: "allowlist",
+              groups: { [roomId]: { enabled: true, requireMention: true } },
+            },
+            configPath,
+          });
+        });
+        input.signal?.throwIfAborted();
+      },
       interruptTransport: async () => {
         params.onTransportInterruptionStateChange?.(true);
         try {
@@ -439,7 +477,7 @@ export function createMatrixQaScenarioEnvironment(params: MatrixQaScenarioEnviro
           (account) => account.accountId === accountId,
         )?.lastStartAt ?? undefined,
       waitGatewayAccountReady,
-    } satisfies MatrixQaScenarioContext;
+    };
     if (input.config.matrixRequireCanary === true && !canary) {
       canary = await runMatrixQaCanary({
         ...scenarioContext,

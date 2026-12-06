@@ -13,7 +13,7 @@ const tempRoots = useAutoCleanupTempDirTracker(afterEach);
 const mediaScript = (name: string) =>
   path.resolve("scripts/e2e/lib/codex-media-path", `${name}.mjs`);
 
-function runWriteConfig(root: string, env: Record<string, string> = {}) {
+function runWriteConfig(root: string, env: Record<string, string>) {
   return spawnSync(process.execPath, [mediaScript("write-config")], {
     encoding: "utf8",
     env: {

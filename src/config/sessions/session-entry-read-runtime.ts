@@ -54,6 +54,7 @@ import type {
   SessionEntryReadWorkerResult,
   SessionExactEntriesWorkerResult,
 } from "./session-entry-read.types.js";
+import { sessionMemberSharingFacts } from "./session-member-access-facts.js";
 import type {
   SessionStoreReadCandidate,
   SessionStoreReadCustody,
@@ -283,10 +284,12 @@ export function createSessionEntryListReader(
 
 /** Read descriptive summaries through the original store selection and reader lifetime. */
 export async function readSessionEntrySummariesInWorker(input: SessionEntrySummaryWorkerRead) {
+  // Capture the borrowed keys before selecting a store or awaiting worker admission.
+  const keySelection = input.keySelection && structuredClone(input.keySelection);
   const memory = captureMemoryExactSessionReader(input);
   if (memory) {
     return memory
-      .entries("list")
+      .entries("list", keySelection)
       .filter(({ sessionKey, entry }) =>
         matchesPluginHostCleanupSession(sessionKey, entry, input.cleanupSession),
       );
@@ -303,6 +306,7 @@ export async function readSessionEntrySummariesInWorker(input: SessionEntrySumma
           env: database.env,
           projection: "list",
           cleanupSession: input.cleanupSession,
+          keySelection,
           hydrateSkillPromptRefs: false,
           readConsistency: input.readConsistency,
         },
@@ -496,10 +500,9 @@ export async function withSessionEntriesFromStoreInWorker<T>(
               source: database,
               databaseIdentity: memory.source.databaseIdentity,
               placeholders: [],
-              members: [...facts].map(([sessionKey, value]) => ({
-                sessionKey,
-                identityIds: value.members.map((member) => member.identityId),
-              })),
+              members: [...facts].map(([key, value]) =>
+                sessionMemberSharingFacts(key, value.members),
+              ),
             },
           }
         : {}),

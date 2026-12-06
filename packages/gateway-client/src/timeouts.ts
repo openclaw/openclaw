@@ -17,8 +17,11 @@ export const MAX_SAFE_TIMEOUT_DELAY_MS = 2_147_483_647;
 export const DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS = 30_000;
 
 /** Starts the browser-safe deadline that covers Gateway connect preparation and hello. */
-export function startGatewayConnectTimeout(onTimeout: () => void): ReturnType<typeof setTimeout> {
-  const timer = setTimeout(onTimeout, DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS);
+export function startGatewayConnectTimeout(
+  onTimeout: () => void,
+  timeoutMs = DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS,
+): ReturnType<typeof setTimeout> {
+  const timer = setTimeout(onTimeout, resolveSafeTimeoutDelayMs(timeoutMs));
   timer.unref?.();
   return timer;
 }

@@ -39,7 +39,7 @@ const meta = (extra: Partial<sync.LocaleMeta> = {}): sync.LocaleMeta => ({
 });
 function plan(
   source: Record<string, string>,
-  extra: Partial<Parameters<typeof sync.createControlUiLocaleSyncPlan>[0]> = {},
+  extra: Partial<Parameters<typeof sync.createControlUiLocaleSyncPlan>[0]>,
 ) {
   return sync.createControlUiLocaleSyncPlan({
     sourcePath: "fr.ts",

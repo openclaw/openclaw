@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 import { createComponent } from "solid-js";
-import { afterEach, beforeEach, expect, it, onTestFinished } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferredCore } from "../../../../src/shared/deferred.js";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
@@ -36,6 +36,141 @@ function createLoadedPage(options: Parameters<typeof createPage>[0]) {
     () => page,
   );
 }
+
+it.each([
+  "complete",
+  "running",
+  "failed",
+  "rolled-back",
+  "unknown",
+  "scope-changed",
+  "navigated-away",
+] as const)(
+  "observes the admitted Add without replay after a lost response: %s",
+  async (outcome) => {
+    const { request, context, publishEvent, setPhase, setRecoveryScope } = await createLoadedPage({
+      templatesEnabled: true,
+    });
+    const first = createDeferredCore<unknown>();
+    const saved = { agentId: "treg-sdr", sessionKey: "agent:treg-sdr:team-room" };
+    const complete = { ...saved, status: "complete", readiness: { ready: true } };
+    const original = request.getMockImplementation()!;
+    const applies = vi.fn(() => first.promise);
+    const status = vi.fn().mockResolvedValue({ status: "settled", result: complete });
+    if (outcome === "running" || outcome === "unknown") {
+      status.mockResolvedValueOnce({ status: outcome });
+    } else if (outcome === "rolled-back") {
+      status.mockResolvedValueOnce({
+        status: "rejected",
+        error: { code: "UNAVAILABLE", message: "The template workspace could not be written" },
+      });
+    } else if (outcome === "failed") {
+      status.mockResolvedValueOnce({
+        status: "settled",
+        result: {
+          ...saved,
+          status: "partial",
+          agentRetained: true,
+          initializationPending: true,
+          error: { code: "template_opening_failed", message: "Required automation missing" },
+        },
+      });
+    }
+    request.mockImplementation((method, params, options) => {
+      if (method === "templates.add.apply") {
+        options?.onSent?.("add-one");
+        return applies();
+      }
+      return method === "templates.add.status" ? status(params) : original(method, params, options);
+    });
+    const applying = addTemplateAgent(
+      context,
+      {
+        ...template,
+        agentId: "sdr",
+        resolveAgent: async () => ({ agentId: saved.agentId }),
+      },
+      false,
+    );
+    const composer = context.chatSubmissions.readCreate()!.composer!;
+    composer.setMessage("Draft waiting for setup");
+    await waitForSolid(() => expect(applies).toHaveBeenCalledTimes(1));
+    expect(context.router.getState().location.pathname).toBe("/chat/sdr");
+    if (outcome === "navigated-away") {
+      context.navigate("templates", { pathname: "/templates" });
+    }
+    publishEvent({
+      type: "event",
+      event: "templates.add.progress",
+      payload: { ...saved, requestId: "add-one", stage: "agent-admitted" },
+    });
+    setPhase("reconnecting");
+    first.reject(new Error("Connection closed"));
+    await Promise.resolve();
+    expect(status).not.toHaveBeenCalled();
+    if (outcome === "scope-changed") {
+      setRecoveryScope("another-principal");
+    }
+    if (outcome === "running") {
+      vi.useFakeTimers();
+    }
+    Object.assign(context.gateway.snapshot, { client: createTestGatewayClient(request) });
+    setPhase("connected");
+    if (outcome === "scope-changed") {
+      await applying;
+      expect(status).not.toHaveBeenCalled();
+      expect(composer.canRecover()).toBe(false);
+      return;
+    }
+    await waitForSolid(() =>
+      expect(status).toHaveBeenCalledWith({ requestId: "add-one", agentId: saved.agentId }),
+    );
+    if (outcome === "rolled-back") {
+      await applying;
+      expect(context.router.getState().location.pathname).toBe("/templates");
+      expect(composer.canRecover()).toBe(false);
+      expect(applies).toHaveBeenCalledTimes(1);
+      return;
+    }
+    expect(context.router.getState().location.pathname).toBe(
+      outcome === "navigated-away" ? "/templates" : "/chat/treg-sdr",
+    );
+    if (outcome === "running" || outcome === "unknown" || outcome === "failed") {
+      const view = mountSolid(() =>
+        createComponent(CreationComposerView, { composer, onOpenImage: () => {} }),
+      );
+      onTestFinished(view.unmount);
+      if (outcome === "failed") {
+        await applying;
+        expect(view.getByRole("alert").textContent).toContain("Required automation missing");
+        applies.mockResolvedValueOnce(complete);
+        view.getByRole("button", { name: "Retry setup" }).click();
+        expect(
+          request.mock.calls.filter(([m]) => m === "templates.add.apply")[1]?.[1],
+        ).toMatchObject({ agentId: saved.agentId, resume: true });
+      } else {
+        expect(view.queryByRole("button", { name: "Retry setup" })).toBeNull();
+        expect(composer.canAdopt()).toBe(false);
+        if (outcome === "unknown") {
+          view.getByRole("button", { name: "Check setup status" }).click();
+        } else {
+          expect(
+            view.getByText(/Setup is still running/).closest('[role="status"]'),
+          ).not.toBeNull();
+          await vi.advanceTimersByTimeAsync(2_000);
+        }
+      }
+    }
+    await waitForSolid(() => expect(composer.canAdopt()).toBe(true));
+    await applying;
+    expect(context.chatSubmissions.creationFor(saved.sessionKey)).toBeUndefined();
+    expect(composer.message).toBe("Draft waiting for setup");
+    expect(applies).toHaveBeenCalledTimes(outcome === "failed" ? 2 : 1);
+    expect(
+      request.mock.calls.filter(([m]) => ["sessions.create", "chat.send", "cron.add"].includes(m)),
+    ).toHaveLength(0);
+  },
+);
 
 it.each(["ready", "initialization-failed"] as const)(
   "retains buffered input after durable admission until initialization: %s",
@@ -429,7 +564,7 @@ it("asks for an id its roster does not use and retries the id the Gateway admitt
   );
   const applies = () => request.mock.calls.filter(([method]) => method === "templates.add.apply");
   expect(applies()[0]?.[1]).toEqual({ mode: "chat", source, agentId: "harbor-2" });
-  const pendingChat = context.chatSubmissions.readCreateFor("agent:harbor-2:team-room")!;
+  const pendingChat = context.chatSubmissions.readCreateFor(saved.sessionKey)!;
   expect(pendingChat.displayName).toBe("Workflow Operator 2");
   pendingChat.composer!.recovery!.retry();
   expect(applies()[1]?.[1]).toEqual({ mode: "chat", source, agentId: "harbor-3", resume: true });

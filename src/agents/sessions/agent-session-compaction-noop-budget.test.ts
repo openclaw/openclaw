@@ -16,7 +16,8 @@ it.each([
   { name: "fitting", rows: 10, pendingRows: 0, historyRows: 1, blocked: false },
   { name: "reserve-only pressure", rows: 300, pendingRows: 0, historyRows: 1, blocked: false },
   { name: "fixed-context overflow", rows: 1_000, pendingRows: 0, historyRows: 1, blocked: true },
-  { name: "pending-input overflow", rows: 10, pendingRows: 1_000, historyRows: 1, blocked: true },
+  { name: "pending input fits", rows: 10, pendingRows: 1_000, historyRows: 1, blocked: false },
+  { name: "pending-input overflow", rows: 10, pendingRows: 1_200, historyRows: 1, blocked: true },
   {
     name: "retained-history overflow",
     rows: 10,

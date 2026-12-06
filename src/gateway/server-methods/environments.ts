@@ -40,14 +40,15 @@ import {
   resolveRequiredNodeCommandAuthority,
 } from "../node-command-policy.js";
 import { readNodeSessionWithheldCommands, type NodeSession } from "../node-registry.js";
-import { resolveOperatorRolePolicy } from "../operator-role-policy.js";
-import { captureGatewayOperatorRunAuthority } from "../operator-run-authority.js";
+import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
 import { captureQueuedOperatorRecoverySource } from "../operator-run-recovery-source.js";
 import { summarizeWorkerEnvironment } from "../worker-environments/environment-summary.js";
 import { resolveWorkerPlacementCapabilities } from "../worker-environments/placement-capabilities.js";
 import type { WorkerEnvironmentServiceRecord } from "../worker-environments/service-contract.js";
+import { unreadableWorkerEnvironmentMessage } from "../worker-environments/store-errors.js";
 import { formatForLog } from "../ws-log.js";
 import {
+  dispatchableWorkerProfileIds,
   listWorkerProfilesWithMachines,
   requireActiveCloudProfile,
 } from "./environments.profiles.js";
@@ -326,9 +327,7 @@ function summarizeNodeEnvironment(
     status: node.connected ? "available" : "unavailable",
     ...(platform ? { platform } : {}),
     sessionHost: node.sessionHost === true,
-    ...(node.connected && node.workerHost?.deviceFolders === true
-      ? { workerHost: { deviceFolders: true as const } }
-      : {}),
+    ...(node.connected && node.workerHost ? { workerHost: { ...node.workerHost } } : {}),
     ...(node.workerSlots ? { workerSlots: { ...node.workerSlots } } : {}),
     ...(node.workerBundle ? { workerBundle: structuredClone(node.workerBundle) } : {}),
     ...(node.lastConnectedAtMs !== undefined ? { lastConnectedAtMs: node.lastConnectedAtMs } : {}),
@@ -350,7 +349,7 @@ function summarizeNodeEnvironment(
 }
 export async function listGatewayEnvironments(
   context: GatewayRequestContext,
-  workers = readWorkerInventory(context, false).workers,
+  inventory = readWorkerInventory(context, false),
   runtimeId?: string,
   includeDesktopSetup = false,
 ): Promise<EnvironmentSummary[]> {
@@ -362,7 +361,7 @@ export async function listGatewayEnvironments(
   // Orphaned or failed rows that retain a node binding still own its pairing role.
   // Only destroyed proves enrollment retirement; teardown-failed rows clear nodeDeviceId.
   const managedCloudNodeIds = new Set(
-    workers.flatMap((environment) =>
+    inventory.workers.flatMap((environment) =>
       environment.providerId !== "device" &&
       environment.nodeDeviceId &&
       environment.state !== "destroyed"
@@ -387,7 +386,8 @@ export async function listGatewayEnvironments(
   return [
     gateway,
     ...nodes
-      .filter((node) => !managedCloudNodeIds.has(node.nodeId))
+      // Unknown worker ownership cannot advertise a node as a fresh placement target.
+      .filter((node) => !inventory.unreadable.length && !managedCloudNodeIds.has(node.nodeId))
       .map((node) =>
         summarizeNodeEnvironment(
           node,
@@ -400,11 +400,14 @@ export async function listGatewayEnvironments(
 }
 function readWorkerInventory(context: GatewayRequestContext, includePreparedDetails: boolean) {
   try {
+    const inventory = context.workerEnvironmentService?.listForDisplay();
     return {
-      workers: context.workerEnvironmentService?.list() ?? [],
-      preparedPool: includePreparedDetails
-        ? context.workerEnvironmentService?.readPreparedPoolSummary()
-        : undefined,
+      workers: inventory?.environments ?? [],
+      unreadable: inventory?.unreadable ?? [],
+      preparedPool:
+        includePreparedDetails && !inventory?.unreadable.length
+          ? context.workerEnvironmentService?.readPreparedPoolSummary()
+          : undefined,
     };
   } catch {
     throw new Error("environment inventory unavailable");
@@ -484,33 +487,31 @@ export const environmentsHandlers: GatewayRequestHandlers = {
     await respondUnavailableOnThrow(respond, async () => {
       let environments: EnvironmentSummary[] = [];
       let workers: WorkerEnvironmentServiceRecord[] = [];
+      let unreadable: EnvironmentSummary[] = [];
       let preparedPool: EnvironmentsListResult["preparedPool"];
       if (params.projection !== "profiles") {
         const inventory = readWorkerInventory(context, includePreparedDetails);
         workers = inventory.workers;
+        unreadable = inventory.unreadable.map((row) => ({
+          id: row.environmentId,
+          type: "worker",
+          status: "error",
+          label: unreadableWorkerEnvironmentMessage(row),
+        }));
         preparedPool = inventory.preparedPool;
         environments = await listGatewayEnvironments(
           context,
-          workers,
+          inventory,
           params.runtimeId,
           params.includeDesktopSetup,
         );
       }
-      const profiles = await listWorkerProfilesWithMachines(context);
-      const suggestedProfile = await listSuggestedWorkerProfile(context);
+      const profiles =
+        params.includeProfiles === false ? [] : await listWorkerProfilesWithMachines(context);
+      const suggestedProfile =
+        params.includeProfiles === false ? undefined : await listSuggestedWorkerProfile(context);
       authority.assertCurrent();
-      const role = resolveOperatorRolePolicy(client ?? null, context.getRuntimeConfig());
-      const currentScopes = client?.connect.scopes ?? [];
-      const administrator =
-        currentScopes.includes(ADMIN_SCOPE) && (!role || role.scopes.includes(ADMIN_SCOPE));
-      const canWrite =
-        authorizeOperatorScopesForRequiredScope(WRITE_SCOPE, currentScopes).allowed &&
-        (!role || authorizeOperatorScopesForRequiredScope(WRITE_SCOPE, role.scopes).allowed);
-      const dispatchableProfileIds = profiles
-        .filter(
-          (profile) => canWrite && (administrator || role?.workerProfiles?.includes(profile.id)),
-        )
-        .map((profile) => profile.id);
+      const dispatchableProfileIds = dispatchableWorkerProfileIds(profiles, options);
       const includeCurrentPreparedDetails =
         includePreparedDetails &&
         authorizeOperatorScopesForRequiredScope(ADMIN_SCOPE, client?.connect.scopes ?? []).allowed;
@@ -525,7 +526,7 @@ export const environmentsHandlers: GatewayRequestHandlers = {
       respond(
         true,
         {
-          environments,
+          environments: [...environments, ...unreadable],
           ...(profiles.length > 0 ? { dispatchableProfileIds } : {}),
           ...(suggestedProfile ? { suggestedProfile } : {}),
           ...(context.getRuntimeConfig().cloudWorkers?.requiredProfile
@@ -592,7 +593,7 @@ export const environmentsHandlers: GatewayRequestHandlers = {
     validateEnvironmentsCreateParams,
     async (options, service) => {
       const invocation = readGatewayRequestMutationAuthority(options);
-      const captured = await captureGatewayOperatorRunAuthority({
+      const captured = await prepareGatewayOperatorRunAuthority({
         client: options.client,
         context: options.context,
         hasCurrentClientAuthority: options.hasCurrentClientAuthority,
@@ -605,10 +606,7 @@ export const environmentsHandlers: GatewayRequestHandlers = {
             provisionSource: captureQueuedOperatorRecoverySource(captured?.authority) ?? {
               kind: "unavailable",
             },
-            beforeProvision: () => {
-              invocation.assertCurrent();
-              captured?.authority.assertCurrent();
-            },
+            beforeProvision: () => invocation.assertCurrent(),
           }),
         );
       } finally {

@@ -132,6 +132,11 @@
   background: var(--surface-hover);
 }
 
+/* Deep links give the row programmatic focus. Keep its keyboard outline inside the clipped group. */
+.settings-row[tabindex="-1"]:focus-visible {
+  outline-offset: -2px;
+}
+
 /* Fully-inset ring: the group clips overflow, so an outer ring would vanish. */
 .settings-row--nav:focus-visible {
   outline: 2px solid transparent;

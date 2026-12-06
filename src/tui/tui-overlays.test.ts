@@ -35,7 +35,7 @@ describe("createOverlayHandlers", () => {
       setFocus,
     };
 
-    const { openOverlay, closeOverlay } = createOverlayHandlers(host, createComponent());
+    const { openOverlay, closeOverlay } = createOverlayHandlers(host, createComponent);
     const overlay = createComponent();
 
     expect(openOverlay(overlay)).toBe(handle);
@@ -64,7 +64,7 @@ describe("createOverlayHandlers", () => {
       );
     const lowerOverlay = makeClosingHandle();
     const upperOverlay = makeClosingHandle();
-    const { closeOverlay } = createOverlayHandlers(host, fallback);
+    const { closeOverlay } = createOverlayHandlers(host, () => fallback);
 
     closeOverlay(lowerOverlay);
     expect(host.setFocus).not.toHaveBeenCalled();

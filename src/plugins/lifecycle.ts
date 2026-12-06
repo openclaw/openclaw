@@ -28,6 +28,7 @@ Plugin "${pluginId}" installation is saved. Fix the reported issue, then run \`o
 }
 
 export class PluginRuntimeApplicationError extends Error {
+  readonly retryAfterDrain: boolean;
   constructor(
     message: string,
     readonly details: {
@@ -39,13 +40,15 @@ export class PluginRuntimeApplicationError extends Error {
       /** The failed replacement also could not restore model/reply publication. */
       runtimeRestorationFailed?: true;
     },
-    options?: ErrorOptions,
+    options?: ErrorOptions & { retryAfterDrain?: boolean },
   ) {
     super(
       `${message}\nGateway generation ${details.generation}: replacement ${details.committed ? "applied" : "not applied"}.`,
       options,
     );
     this.name = "PluginRuntimeApplicationError";
+    this.retryAfterDrain =
+      options?.retryAfterDrain === true && !details.committed && !details.runtimeRestorationFailed;
   }
 }
 
@@ -132,6 +135,8 @@ export type PluginLifecycleRuntimeApply = (params: {
   write?: Pick<ConfigReplaceResult, "persistedHash" | "persistedSourceConfig">;
   pluginIds: readonly string[];
   reason: PluginLifecycleReason;
+  /** Install persistence created a package record, rather than reapplying an existing one. */
+  newInstall?: true;
   /** Explicit reload admission wait; cancellation never owns recovery or published cleanup. */
   waitForDrain?: boolean;
   drainSignal?: AbortSignal;
@@ -173,6 +178,10 @@ export function projectPluginRuntimeFailure(
         ? `\nAn earlier runtime change from this operation was applied in Gateway generation ${previous.generation}.`
         : ""),
     runtime: previous ? { ...previous, committed: true } : attempt,
+    // This authorizes retrying runtime activation, never repeating an install that persisted.
+    ...(cause instanceof PluginRuntimeApplicationError && cause.retryAfterDrain && !previous
+      ? { retryActivation: true }
+      : {}),
     ...(previous && attempt ? { runtimeAttempt: attempt } : {}),
     ...(persisted
       ? { persistence: { operation: "install" as const, pluginId: persisted.pluginId } }
