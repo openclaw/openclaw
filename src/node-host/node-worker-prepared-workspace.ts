@@ -4,6 +4,11 @@ import path from "node:path";
 import type { WorkspaceHashMemo } from "../gateway/worker-environments/workspace-hash-memo.js";
 import { workspaceQuiescenceArgv } from "../gateway/worker-environments/workspace-quiescence-scripts.js";
 import { pathEntryExists } from "../infra/path-existence.js";
+import { withCommandProcessScope } from "../process/exec-spawn.js";
+import {
+  captureIdleProcessExecutionWitness,
+  currentProcessExecutionGeneration,
+} from "../process/process-execution-witness.js";
 import type { OpenClawStateDatabaseOptions } from "../state/openclaw-state-db.js";
 import type {
   NodeWorkerPreparedWorkspaceInput,
@@ -61,6 +66,7 @@ export class NodeWorkerPreparedWorkspaceRuntime {
       sourceManifestRef: string;
       preparedManifestRef: string;
       baseCommit: string;
+      readyExecution?: object;
     }
   >();
   constructor(
@@ -132,7 +138,7 @@ export class NodeWorkerPreparedWorkspaceRuntime {
           preparedManifestRef: string;
         },
         hashMemo: WorkspaceHashMemo,
-        verifyContents = true,
+        verification: "contents" | "manifests" | "claim" = "contents",
       ) => {
         let admission = this.manifestAdmissions.get(hashMemo);
         if (
@@ -168,23 +174,45 @@ export class NodeWorkerPreparedWorkspaceRuntime {
           };
           this.manifestAdmissions.set(hashMemo, admission);
         }
+        const baseCommit = admission.baseCommit;
+        const readyExecution =
+          verification === "claim" ? captureIdleProcessExecutionWitness() : undefined;
         if (
-          verifyContents &&
-          (await captureManifest({
-            mode: "eligible",
-            workspaceDir: workspace.workspaceDir,
-            manifestHome: workspace.homeDir,
-            baseCommit: admission.baseCommit,
-            referenceManifestRef: workspace.preparedManifestRef,
-            baseManifestRef: workspace.sourceManifestRef,
-            hashMemo,
-            signal,
-            isolation: this.isolation,
-          })) !== workspace.preparedManifestRef
+          verification !== "manifests" &&
+          (!readyExecution || readyExecution !== admission.readyExecution)
         ) {
-          throw new Error("INVALID_REQUEST: prepared workspace source does not match its manifest");
+          const idleBeforeCapture = captureIdleProcessExecutionWitness();
+          const verifiedExecution = await withCommandProcessScope(async () => {
+            const execution = currentProcessExecutionGeneration();
+            if (
+              (await captureManifest({
+                mode: "eligible",
+                workspaceDir: workspace.workspaceDir,
+                manifestHome: workspace.homeDir,
+                baseCommit,
+                referenceManifestRef: workspace.preparedManifestRef,
+                baseManifestRef: workspace.sourceManifestRef,
+                hashMemo,
+                signal,
+                isolation: this.isolation,
+              })) !== workspace.preparedManifestRef
+            ) {
+              throw new Error(
+                "INVALID_REQUEST: prepared workspace source does not match its manifest",
+              );
+            }
+            return execution;
+          }, signal);
+          if (verification === "contents") {
+            // Root edits outside node-owned execution on this dedicated box are
+            // not observed. Any concurrent launch or unknown custody keeps the walk.
+            admission.readyExecution =
+              idleBeforeCapture && captureIdleProcessExecutionWitness() === verifiedExecution
+                ? verifiedExecution
+                : undefined;
+          }
         }
-        return admission.baseCommit;
+        return baseCommit;
       };
       let row: NodeWorkerPreparedWorkspaceRow;
       let verifiedInitialState = false;
@@ -193,7 +221,11 @@ export class NodeWorkerPreparedWorkspaceRuntime {
         assertNodePreparedWorkspacePaths(root, input);
         // Artifact capture seals its witness below. Exact snapshot reserves must
         // build theirs on the serving node before registration reports READY.
-        const baseCommit = await verifyPrepared(input, hashMemo, !input.initialCheckpointCapture);
+        const baseCommit = await verifyPrepared(
+          input,
+          hashMemo,
+          input.initialCheckpointCapture ? "manifests" : "contents",
+        );
         signal?.throwIfAborted();
         assertNodePreparedWorkspacePaths(root, input);
         row = await store.register(input, {
@@ -298,7 +330,7 @@ export class NodeWorkerPreparedWorkspaceRuntime {
           // Ready capacity must still match completed setup at its first claim.
           // Exact bind replay belongs to the session and must preserve its later edits.
           const hashMemo = hashMemos.get(ownerRoot) ?? new Map();
-          await verifyPrepared(registeredWorkspace, hashMemo);
+          await verifyPrepared(registeredWorkspace, hashMemo, "claim");
           verifiedInitialState = true;
           signal?.throwIfAborted();
           hashMemos.set(ownerRoot, hashMemo);

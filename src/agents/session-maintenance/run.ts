@@ -124,6 +124,7 @@ export function createSessionMaintenanceFollowup(params: {
     | "conversationToolPolicy"
     | "requesterOrigin"
     | "operatorProfileId"
+    | "sessionUserProfileId"
     | "conversationId"
     | "messageThreadId"
     | "groupId"
@@ -166,6 +167,7 @@ export function createSessionMaintenanceFollowup(params: {
       conversationToolPolicy: run.conversationToolPolicy,
       requesterOrigin: run.requesterOrigin,
       operatorProfileId: run.operatorProfileId,
+      sessionUserProfileId: run.sessionUserProfileId,
       conversationId: run.conversationId,
       messageThreadId: run.messageThreadId,
       groupId: run.groupId,

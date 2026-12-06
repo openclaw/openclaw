@@ -21,6 +21,7 @@ import type { ChatState } from "../pages/chat/chat-state-contract.ts";
 import type { ChatPageHost } from "../pages/chat/chat-state-host.ts";
 import { pairControlUiPage } from "../test-helpers/control-ui-browser-pairing.ts";
 import { createControlUiE2eArtifactDir } from "../test-helpers/control-ui-e2e-artifacts.ts";
+import { readControlUiE2eDownload } from "../test-helpers/control-ui-e2e-download.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { controlUiSessionUrl } from "../test-helpers/control-ui-e2e.ts";
@@ -49,7 +50,7 @@ async function startProvider() {
   const requests: string[] = [];
   const failures: string[] = [];
   const routes: string[] = [];
-  let reply = "";
+  const replies = new Map<string, string>();
   const reservation = await reserveTestPortListener({
     offsets: [0],
     createListener: () =>
@@ -77,16 +78,20 @@ async function startProvider() {
                 throw new Error("Unexpected fixture model");
               }
               requests.push(model);
-              if (model === "echo" && (!reply || !body.includes(prompt))) {
-                throw new Error("The provider must receive the browser chat.send prompt");
-              }
+              let reply = "Managed media ordering proof";
               if (model === "echo") {
-                await echoReleased.promise;
+                const fixture = [...replies].find(([text]) => body.includes(text));
+                if (!fixture) {
+                  throw new Error("The provider must receive the browser chat.send prompt");
+                }
+                reply = fixture[1];
+                if (fixture[0] === prompt) {
+                  await echoReleased.promise;
+                }
               }
-              // Exactly one assistant message containing two local MEDIA directives.
-              // No tool result, preordered image block, or direct transcript write bypasses delivery.
+              // MEDIA directives go through real assistant delivery, not a transcript seed.
               writeOpenAiResponsesText(response, {
-                text: model === "echo" ? reply : "Managed media ordering proof",
+                text: reply,
                 messageId: `managed-media-message-${requests.length}`,
                 responseId: `managed-media-response-${requests.length}`,
               });
@@ -103,8 +108,8 @@ async function startProvider() {
     requests,
     failures,
     routes,
-    setReply(text: string) {
-      reply = text;
+    setReply(promptText: string, reply: string) {
+      replies.set(promptText, reply);
     },
     releaseEcho: () => echoReleased.resolve(),
     close: () => {
@@ -211,6 +216,7 @@ const suite = createControlUiE2eSuite({
         );
       }
       provider.setReply(
+        prompt,
         [
           intro,
           `## ${firstHeading}`,
@@ -639,4 +645,67 @@ suite.define(() => {
       throw error;
     }
   }, 180_000);
+
+  it("distinguishes an unavailable image preview from the downloadable original", async () => {
+    const key = "agent:main:managed-image-preview-fallback";
+    const userPrompt = "Share the two-frame status animation.";
+    const filename = "status-animation.webp";
+    // Two valid WebP frames: the Gateway intentionally declines to produce a still rendition.
+    const original = Buffer.from(
+      "UklGRkgBAABXRUJQVlA4WAoAAAACAAAA5QAAdwAAQU5JTQYAAAD/////AABBTk1GiAAAAAAAAAAAAOUAAHcAAIoCAAJWUDggcAAAANAJAJ0BKuYAeAA+kUihTKWkIyIgSACwEglpbuF2AR7cAAAnteirhBkENVSa7bRcIMghqqTXbaLhBkENVSa7bRcIMghqqTXbaLhBkENVSa7bRcIMghqpsAD+/wGff/qJBJGQB//ugyzhnMAAAAAAAABBTk1GjAAAAAAAAAAAAOUAAHcAAIoCAABWUDggdAAAAFQJAJ0BKuYAeAA+kUKZTIIEAAEglpbuF2AR7cAAAtVI7ht/sw5RN/sw3ilIzncNv9mG8UpGc7ht/sw3ilIzncNv9mG8UpGc7ht/sw3ilIzncNugAP7+pm///5Sv0NdjXBb//ztbDEGLJgpeHwY4UAAAAAAA",
+      "base64",
+    );
+    const source = instance.state.statePath("media", "ordering-fixture", filename);
+    await writeFile(source, original);
+    provider.setReply(userPrompt, "Here is the two-frame status animation.\n\nMEDIA:" + source);
+    await callGateway("sessions.create", { key, agentId: "main", label: "Image preview fallback" });
+    await suite.withPage(
+      { locale: "en-US", viewport, serviceWorkers: "block" },
+      async ({ page }) => {
+        await pairControlUiPage(page, runCli);
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, key));
+        await waitForControlUiGatewayReady(page);
+        const variants: string[] = [];
+        const variant = (url: string) => {
+          const pathname = new URL(url).pathname;
+          return pathname.startsWith(`/api/chat/media/outgoing/${encodeURIComponent(key)}/`)
+            ? pathname.split("/").at(-1)
+            : undefined;
+        };
+        page.on("request", (request) => {
+          const kind = variant(request.url());
+          if (kind) {
+            variants.push(kind);
+          }
+        });
+        const thumbnail = page.waitForResponse(
+          (response) => variant(response.url()) === "thumbnail",
+        );
+        await page.getByRole("textbox", { name: "Chat composer", exact: true }).fill(userPrompt);
+        await page.getByRole("button", { name: "Send message", exact: true }).click();
+        expect((await thumbnail).status()).toBe(404);
+        const card = page.locator(".chat-group.assistant .chat-image-frame--compact");
+        await card.getByText(filename, { exact: true }).waitFor();
+        expect(variants).not.toContain("full");
+        await card.getByRole("button", { name: "Image actions" }).click();
+        const originalResponse = page.waitForResponse(
+          (response) => variant(response.url()) === "full",
+        );
+        const [download] = await Promise.all([
+          page.waitForEvent("download"),
+          card.getByRole("menuitem", { name: "Download image" }).click(),
+        ]);
+        expect((await originalResponse).headers()["content-type"]).toBe("image/webp");
+        expect(download.suggestedFilename()).toBe(filename);
+        expect(await readControlUiE2eDownload(download)).toEqual(original);
+        expect(variants.filter((kind) => kind === "full")).toHaveLength(1);
+        // Assert after the actual transfer so a red run proves the original is available.
+        expect(
+          (
+            await card.locator(".chat-assistant-attachment-card__status-meta").textContent()
+          )?.trim(),
+        ).toBe("Preview unavailable");
+      },
+    );
+  }, 90_000);
 });

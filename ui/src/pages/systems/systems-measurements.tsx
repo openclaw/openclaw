@@ -85,8 +85,6 @@ export function SystemMeasurements(props: {
   controller: Systems;
   summary?: boolean;
   onDetails?: () => void;
-  /** Summary only: further cards in the same row, such as Backups. */
-  cards?: JSX.Element;
   /** Summary only: the strip shows as one line of headline values. */
   collapsed?: boolean;
   onCollapsedChange?: (collapsed: boolean) => void;
@@ -183,7 +181,6 @@ export function SystemMeasurements(props: {
             <div class="systems-metrics">
               <div class="systems-vitals">
                 <p class="systems-no-telemetry">{noTelemetry()}</p>
-                {props.cards}
               </div>
               <div class="systems-metrics-caption">{collapseToggle()}</div>
             </div>
@@ -243,10 +240,7 @@ export function SystemMeasurements(props: {
                     prop:floorMax={stats()!.memoryTotalBytes}
                   />
                   {props.summary ? (
-                    <>
-                      <VolumeSummary disks={volumes()} />
-                      {props.cards}
-                    </>
+                    <VolumeSummary disks={volumes()} />
                   ) : stats()!.disks === undefined ? (
                     <Disk totalBytes={stats()!.diskTotalBytes} />
                   ) : (

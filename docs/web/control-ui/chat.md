@@ -409,7 +409,11 @@ The Control UI renders inline LaTeX written as `\(x^2\)`. Single-dollar
 expressions like `$x^2$` and prices like `$5 or $10` follow ordinary Markdown.
 Use `$$...$$` or `\[...\]` for display equations. Wide display equations
 scroll horizontally inside the message instead of widening the page. Focus a
-display equation to scroll it with the keyboard.
+display equation to scroll it with the keyboard. To copy an equation as LaTeX,
+select it with any surrounding text, then right-click and choose **Copy**.
+
+Chat Find scrolls a matching label into view. You can still search for TeX
+commands that aren’t shown literally.
 
 The math engine and fonts load only when a supported expression is displayed.
 The source stays readable while they load. If loading fails, readable source
@@ -908,8 +912,8 @@ horizontal scrolling and back. Passive previews have no interactive controls.
 Press Ctrl+F (Cmd+F on Mac) in the chat composer to find text in the conversation.
 If a match is inside a closed Markdown section, Find opens it to show the matching
 line. A match in the section heading alone leaves the section closed. If the
-first match is off to the side in a wide table or an unwrapped code block, Find
-scrolls that table or block to show it.
+first match is out of view inside a wide table, an unwrapped code block, or a JSON
+tree, Find scrolls that content to show the match.
 
 Active-run progress stays in the transcript rather than repeating a **Working…**
 row inside the composer. The composer keeps its **Stop** control and
