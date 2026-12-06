@@ -1032,11 +1032,14 @@ internal fun ChatScreen(
         currentSessionOutboxItems.none { it.status != ChatOutboxStatus.Failed },
     onRewindMessage = { entryId -> viewModel.rewindChatAtEntry(entryId, composerOwner) },
     onForkMessage = { entryId ->
+      val sourceGeneration = selectionGeneration
       scope.launch {
         val result = viewModel.forkChatAtEntry(entryId) ?: return@launch
         val newOwner = composerOwner.copy(sessionKey = result.sessionKey)
         val expectedInput = inputDrafts.captureForRestore(newOwner)
-        viewModel.switchChatSession(result.sessionKey, composerOwner.agentId)
+        if (viewModel.isCurrentChatSelection(composerOwner, sourceGeneration)) {
+          viewModel.switchChatSession(result.sessionKey, composerOwner.agentId)
+        }
         composerState.restoreSessionEditor(expectedInput, result.editorText, result.editorAttachments)
       }
     },
