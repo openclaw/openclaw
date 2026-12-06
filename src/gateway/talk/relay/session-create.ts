@@ -161,7 +161,10 @@ export function createTalkRealtimeRelaySession(
         constructionTerminal.current ??= { kind: "error", error: new Error(message) };
       }
     },
-    () => bridgeRef.current?.bridge.outputAudioMode === "continuous",
+    // Google Live does not announce response start. Keep this release-line
+    // exception inside Talk instead of extending the provider SDK.
+    () =>
+      params.provider.id === "google" || bridgeRef.current?.bridge.outputAudioMode === "continuous",
   );
   const { agentId: relayAgentId, canonicalKey } = params.sessionTarget;
   const transcriptReadiness = createClientVoiceTranscriptReadiness({
