@@ -482,29 +482,6 @@ export async function preflightStateUpgrade(
   return inventory;
 }
 
-function hasMountedTarget(canonical: string, includeTarget?: string): boolean {
-  return fs
-    .readFileSync("/proc/self/mountinfo", "utf8")
-    .split("\n")
-    .some((line) => {
-      const mounted = decodeMountInfoPath(line.split(" ")[4] ?? "");
-      return mounted === canonical || mounted === includeTarget;
-    });
-}
-
-export function configRepairMountRefusal(
-  configPath: string,
-  includeTarget?: string,
-): string | undefined {
-  if (
-    process.platform === "linux" &&
-    hasMountedTarget(fs.realpathSync(configPath), includeTarget)
-  ) {
-    return "Changed config is a single-file mount and cannot be safely restored. Run openclaw doctor --fix before retrying the update. Nothing live was changed.";
-  }
-  return undefined;
-}
-
 /** Paths whose build-named image the frozen launcher can discover and rename. */
 export function isUpgradeRestorePath(stateDir: string, file: string): boolean {
   // Absent stores use the launcher's existing addition-removal receipt.
@@ -522,7 +499,11 @@ export function isUpgradeRestorePath(stateDir: string, file: string): boolean {
     parts.length <= 5 &&
     path.relative(fs.realpathSync(stateDir), canonical) === relative &&
     stat.dev === fs.statSync(stateDir).dev &&
-    (process.platform !== "linux" || !hasMountedTarget(canonical)) &&
+    (process.platform !== "linux" ||
+      !fs
+        .readFileSync("/proc/self/mountinfo", "utf8")
+        .split("\n")
+        .some((line) => decodeMountInfoPath(line.split(" ")[4] ?? "") === canonical)) &&
     !parts.some(
       (part, index) =>
         /\.pre-[^/]+$|\.pre-startup-migration-|\.scoped\.bak$|\.sqlite[^/]*\.bak$|^openclaw-media-persistence-recovery-|-(wal|shm|journal)$|\.seal$/u.test(

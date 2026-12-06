@@ -28,7 +28,7 @@ import {
   type AutomaticConfigRepairPlan,
 } from "../commands/doctor/shared/automatic-config-repair.js";
 import { createConfigIO, readConfigSnapshotBeforeEngineSelection } from "../config/io.factory.js";
-import { resolveConfigIncludeWriteBoundary } from "../config/mutate.js";
+import { configRepairMountRefusal, resolveConfigIncludeWriteBoundary } from "../config/mutate.js";
 import { resolveIsConfigReadOnly, resolveStateDir } from "../config/paths.js";
 import { resolveDatabaseEngineSelection } from "../infra/database-engine/config.js";
 import { withDatabaseEngineSelection } from "../infra/database-engine/context.js";
@@ -67,7 +67,6 @@ import {
 import { resolveOpenClawStateSqlitePath } from "./openclaw-state-db.paths.js";
 import { admitOpenClawMaintenanceLiveAuthorityReads } from "./openclaw-state-maintenance-context.js";
 import {
-  configRepairMountRefusal,
   discoverDatabases,
   expectedVersion,
   floorRaisingDatabases,

@@ -11,7 +11,7 @@ import {
   resolveConfigIncludesForRead,
   resolveConfigPathForDeps,
 } from "../config/io.read-helpers.js";
-import { resolveConfigIncludeWriteBoundary } from "../config/mutate.js";
+import { configRepairMountRefusal, resolveConfigIncludeWriteBoundary } from "../config/mutate.js";
 import { resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { validateConfigObjectRaw } from "../config/validation-core.js";
@@ -24,11 +24,7 @@ import { getPersistedInstalledPluginIndexCacheEntry } from "../plugins/installed
 import { createPluginCache, withPluginCache } from "../plugins/plugin-cache.js";
 import { buildPluginRegistrySnapshotReport } from "../plugins/status-snapshot.js";
 import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
-import {
-  configRepairMountRefusal,
-  isUpgradeRestorePath,
-  preflightStateUpgrade,
-} from "../state/state-upgrade-databases.js";
+import { isUpgradeRestorePath, preflightStateUpgrade } from "../state/state-upgrade-databases.js";
 import { restoreBundledFiles } from "./bundled-files.js";
 
 type ReleaseSurface = { plugin: string; surface: string; error?: string };
