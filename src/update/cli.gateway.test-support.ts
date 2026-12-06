@@ -49,7 +49,7 @@ export function registerReleaseUpdateGatewayTests(context: () => GatewayTestCont
       supportsConsent?: () => boolean;
     },
     run: (peer: {
-      update: (options?: Partial<ReleaseUpdateOptions>) => Promise<void>;
+      update: (options?: Partial<ReleaseUpdateOptions>) => ReturnType<typeof runReleaseUpdateCli>;
       runId: string;
       output: UpdateRunRecord;
       requests: string[];

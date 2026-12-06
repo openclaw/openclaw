@@ -440,21 +440,10 @@ async function exerciseTabbedPanel(page: Page) {
       .toBeGreaterThanOrEqual(0);
     const overflowingLabel = railLabels.nth(overflowingLabelIndex);
     const fullLabel = (await overflowingLabel.textContent())?.trim();
-    const tooltipTrigger = overflowingLabel.locator("..");
-    const labelTooltip = tooltipTrigger.locator("..");
-    expect(await labelTooltip.evaluate((element) => element.localName)).toBe("openclaw-tooltip");
-    expect(
-      await overflowingLabel.locator("xpath=ancestor::button[@role='tab']").getAttribute("title"),
-    ).toBeNull();
-    await tooltipTrigger.hover();
+    await overflowingLabel.hover();
     await expect
-      .poll(() =>
-        labelTooltip
-          .locator(".tooltip-surface[popover]")
-          .evaluate((tooltip) => tooltip.matches(":popover-open")),
-      )
-      .toBe(true);
-    expect(await labelTooltip.locator(".tooltip-content").textContent()).toContain(fullLabel);
+      .poll(() => page.locator(".tooltip-surface:popover-open .tooltip-content").allTextContents())
+      .toEqual([fullLabel]);
     await expect
       .poll(() =>
         rail.locator('[data-region-header="side"] .tabstrip').evaluate((group) => {
@@ -636,10 +625,9 @@ async function exerciseTabbedPanel(page: Page) {
     });
     expect(terminalTabGeometry.tabWidth).toBeLessThan(terminalTabGeometry.availableWidth - 12);
     await captureRichPanel(page, `rails-tabs-single-${themeMode}`);
-    const terminalTooltip = terminalLabel.locator("xpath=ancestor::openclaw-tooltip[1]");
     await terminalLabel.locator("..").hover();
     expect(await terminalLabel.getAttribute("data-tooltip-overflow")).toBeNull();
-    expect(await terminalTooltip.locator(".tooltip-surface[popover]:popover-open").count()).toBe(0);
+    expect(await page.locator(".tooltip-surface:popover-open").count()).toBe(0);
   });
   await openFromPlus(page, "Review");
   await rail.getByRole("button", { name: "Close tab: shell 1", exact: true }).click();

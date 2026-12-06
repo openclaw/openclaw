@@ -87,6 +87,52 @@ suite.define(() => {
     });
   });
 
+  it("reveals an older table match while an unrelated reply is streaming", async () => {
+    await suite.withPage({ viewport: { width: 600, height: 780 } }, async ({ page }) => {
+      const query = "Deployment prod-us-east-1-canary";
+      const columns = Array.from({ length: 10 }, (_, i) => `DeploymentRegion${i}`);
+      const table = [columns, columns.map(() => "---"), [...columns.slice(1), `**${query}**`]];
+      const gateway = await installMockGateway(page, {
+        sessions: [{ key: "agent:main:main", sessionId: "find-session" }],
+        deferredRequests: [{ method: "chat.history", match: { cursor: "older" } }],
+        methodResponses: {
+          "chat.startup": {
+            sessionId: "find-session",
+            messages: historyMessages.slice(-24),
+            hasMore: true,
+            olderCursor: "older",
+            totalMessages: 25,
+          },
+          "chat.history": {
+            sessionId: "find-session",
+            messages: [chatMessage("assistant", table.map((row) => row.join(" | ")).join("\n"))],
+            hasMore: false,
+            totalMessages: 25,
+          },
+        },
+      });
+      await page.goto(suite.server.baseUrl + "chat");
+      const pane = page.locator(".chat-pane-cache__pane--active");
+      await pane.getByText("Folio 78 · orchard", { exact: true }).waitFor();
+      const run = await sendChat(page, gateway, "Check the deployment");
+      const liveText = "I am checking the latest report.";
+      await gateway.emitGatewayEvent(
+        "chat",
+        chatDelta(requireString(run.idempotencyKey, "run id"), liveText, "main"),
+      );
+      const reply = pane.locator(".chat-bubble.streaming").getByText(liveText);
+      await reply.waitFor();
+      await pane.locator(".agent-chat__composer-combobox textarea").press("ControlOrMeta+f");
+      await pane.getByRole("textbox", { name: "Search loaded messages" }).fill(query);
+      await gateway.waitForRequest("chat.history", { match: { cursor: "older" } });
+      await pane.getByText("No matches in the messages loaded so far.").waitFor();
+      await gateway.resolveDeferred("chat.history");
+      const match = pane.getByRole("cell", { name: query }).getByText(query);
+      await browserExpect(match).toBeInViewport({ ratio: 1 });
+      await browserExpect(reply).toBeVisible();
+    });
+  });
+
   it.each(["message", "folded activity", "moving activity"] as const)(
     "keeps the selected rail result visible after dismissing search (%s)",
     async (kind) => {
@@ -260,7 +306,10 @@ suite.define(() => {
         [...headers.slice(1), "**Deployment** prod-us-east-1-canary"],
       ];
       await installMockGateway(page, {
-        historyMessages: [chatMessage("assistant", table.map((row) => row.join(" | ")).join("\n"))],
+        historyMessages: [
+          chatMessage("user", "Compare the regions"),
+          chatMessage("assistant", table.map((row) => row.join(" | ")).join("\n")),
+        ],
       });
       await page.goto(suite.server.baseUrl + "chat");
       const pane = page.locator(".chat-pane-cache__pane--active");
@@ -308,6 +357,12 @@ suite.define(() => {
       await search.waitFor({ state: "hidden" });
       await waitForTranscriptScrollIdle(pane.locator(".chat-thread"));
       expect(await readColumn()).toBe(chosen);
+
+      await composer.press("ControlOrMeta+f");
+      await search.fill("Compare the regions");
+      await tableViewport.waitFor({ state: "detached" });
+      await pane.getByRole("button", { name: "Close search" }).click();
+      await expect.poll(readColumn).toBe(chosen);
     });
   });
 

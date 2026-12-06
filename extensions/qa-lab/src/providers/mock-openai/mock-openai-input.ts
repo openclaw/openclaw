@@ -1,3 +1,4 @@
+import { CHECKPOINT_INSTRUCTION_MARKER } from "openclaw/plugin-sdk/qa-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { countImageInputs } from "../shared/image-inputs.js";
 import { isInternalRuntimeContextCarrierText } from "../shared/runtime-context.js";
@@ -635,10 +636,11 @@ export function classifyMockOpenAiRequest(
   if (instructionText.startsWith("Write an Activity recap for someone scanning their tasks:")) {
     return "activity-summary";
   }
+  // Warm and cold checkpoint requests both end with the instruction as their last user item.
+  const last = input.at(-1);
   if (
-    /context summarization assistant[\s\S]*structured summary[\s\S]*do not continue/i.test(
-      instructionText,
-    )
+    last?.role === "user" &&
+    extractInputText(last.content).startsWith(CHECKPOINT_INSTRUCTION_MARKER)
   ) {
     return "compaction-summary";
   }

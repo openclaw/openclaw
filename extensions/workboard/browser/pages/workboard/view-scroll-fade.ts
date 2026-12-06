@@ -37,8 +37,9 @@ function scrollViewportRef(onUpdate: (element: HTMLElement) => void) {
   };
 }
 
-export function workboardScrollFadeRef() {
+export function workboardScrollFadeRef(onViewport?: (element: HTMLElement) => void) {
   return scrollViewportRef((element) => {
+    onViewport?.(element);
     const overflow = getComputedStyle(element).overflowY;
     const maxScroll = element.scrollHeight - element.clientHeight;
     const scrollable = maxScroll > 1 && (overflow === "auto" || overflow === "scroll");

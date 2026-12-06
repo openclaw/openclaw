@@ -1,4 +1,5 @@
 import type { WorkerProvider } from "openclaw/plugin-sdk/plugin-entry";
+import { shellEscape } from "openclaw/plugin-sdk/string-normalization-runtime";
 import { createCrabboxXfceSessionEnvironment } from "./crabbox-worker-desktop-setup.js";
 import { createCrabboxNodeProcessRuntime } from "./crabbox-worker-node-process.js";
 import {
@@ -13,6 +14,7 @@ import {
   type CrabboxRuntimeInstallationIdentity,
 } from "./crabbox-worker-runtime-verification.js";
 import {
+  CRABBOX_RUNTIME_NODE_PATH,
   createCrabboxWorkerStateDirScript,
   wrapCrabboxNodeScript,
 } from "./crabbox-worker-script.js";
@@ -55,6 +57,29 @@ export function createCrabboxNodeEnrollmentSetup(params: {
   target?: CrabboxOperatingSystem;
 }): { command: string; forwardedEnv: Record<string, string> } {
   return createCrabboxNodeSetup({ ...params, nodeBootstrap: params.enrollment.nodeBootstrap });
+}
+
+/** Snapshot-only POSIX command: return the inspection verdict and launch only an exact completion. */
+export function createCrabboxInspectedEnrollmentSetup(params: {
+  inspection: string;
+  baseCommit: string;
+  enrollment: { command: string; forwardedEnv: Record<string, string> };
+}): string {
+  const verdict = `const value = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+process.stdout.write(JSON.stringify(value?.baseCommit === ${JSON.stringify(params.baseCommit)} ? value : null));`;
+  return `set -eu
+${CRABBOX_RUNTIME_NODE_PATH}
+openclaw_completion=$(
+  unset ${Object.keys(params.enrollment.forwardedEnv).join(" ")}
+  ${params.inspection}
+)
+openclaw_completion=$(printf '%s' "$openclaw_completion" | node -e ${shellEscape(verdict)})
+printf '%s' "$openclaw_completion"
+if [ "$openclaw_completion" != null ]; then
+  (
+${params.enrollment.command}
+  ) >&2
+fi`;
 }
 
 export type CrabboxWorkerNodeRuntimePreparation = Awaited<
