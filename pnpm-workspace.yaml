@@ -70,6 +70,9 @@ overrides:
   file-type: 22.3.0
   form-data: 4.0.6
   ip-address: 10.7.6
+  # Remove after mailauth updates its pinned Joi and Undici dependencies.
+  "mailauth@7.3.1>joi": 18.3.1
+  "mailauth@7.3.1>undici": 8.13.1
   minimatch: 10.2.6
   path-to-regexp: 8.4.2
   proxy-addr: 2.0.8
