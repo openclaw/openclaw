@@ -457,7 +457,10 @@ export async function preparePublishedModelRuntimeChoice(params: {
       params.sessionEntry?.authProfileOverrideSource === "user"
         ? params.sessionEntry.authProfileOverride
         : undefined,
-    profileProvider: params.sessionEntry?.providerOverride ?? params.sessionEntry?.modelProvider,
+    profileProvider:
+      params.sessionEntry?.providerOverride ??
+      params.sessionEntry?.modelProvider ??
+      params.provider,
   });
   const decisions = await prepareModelCatalogDecisions(decisionParams(owner, authStore));
   const { resolveCatalogDecisionRuntime } = await loadCatalogDecisionRuntime();
