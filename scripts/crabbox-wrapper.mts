@@ -4142,7 +4142,7 @@ try {
       sourceCapsule = prepareCrabboxSourceCapsule({
         repoRoot,
         syncRoot,
-        reuseMirror: canonicalProvider === "blacksmith-testbox",
+        reuseMirror: canonicalProvider === "blacksmith-testbox" || canonicalProvider === "aws",
         seedFromBase: canonicalProvider === "ascii-box",
         syncMainFromSource:
           canonicalProvider === "blacksmith-testbox" &&

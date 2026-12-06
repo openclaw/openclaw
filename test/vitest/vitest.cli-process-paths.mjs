@@ -4,6 +4,7 @@ export const cliProcessTestFiles = [
   "src/agents/agent-command-local.test.ts",
   "src/worker/native-worker.integration.test.ts",
   "src/worker/native-worker.bundle.integration.test.ts",
+  "src/worker/worker-launch.perf.test.ts",
   "src/cli/directory-cli.test.ts",
   "src/cli/update-cli/update-command-candidate-exit.test.ts",
   "src/cli/update-cli/update-command-candidate-authority.process.test.ts",

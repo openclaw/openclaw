@@ -39,10 +39,12 @@ const repositoryScriptEntries = [
   "scripts/perf/ci-adaptive-scoring-measure.mjs!",
   "scripts/perf/cron-run-history-sort-measure.mjs!",
   "scripts/perf/ui-e2e-worker-affinity-measure.mts",
+  "scripts/perf/worker-launch-build.ts!",
   "scripts/perf/isolated-completion-registry-measure.ts!",
   "scripts/perf/audit-retention-fixture.mjs!",
   "scripts/perf/file-log-main-thread-measure.mjs!",
   "scripts/perf/session-history-page-reads-measure.ts!",
+  "scripts/perf/session-archive-retention-measure.ts!",
   "scripts/diagnostics/windows-link-service.mjs!",
   "scripts/boat-release-runner.mjs!",
   "scripts/build-iroh.mjs!",
@@ -1282,9 +1284,9 @@ const config = {
     // Direct release-checkout and global-package boundary tests consume these helpers;
     // the full-tree scan still audits their exports against those consumers.
     "src/cli/update-cli/update-command-git.ts": ["exports"],
-    // These in-module helpers are direct seams in compaction-floor.test.ts and
+    // These in-module helpers are direct seams in checkpoint.test.ts and
     // package-release-retention.test.ts. The full-tree scan verifies those consumers.
-    "packages/agent-core/src/harness/compaction/compaction-floor.ts": ["exports"],
+    "src/agents/sessions/compaction/checkpoint.ts": ["exports"],
     "src/infra/package-release-retention.ts": ["exports"],
     "src/infra/package-release-slot.ts": ["exports"],
     // P3-6c.1 stages manifest write/archive and typed replacement outcomes for P3-6c.2.

@@ -869,9 +869,7 @@ describe("buildOpenAIProvider", () => {
       transport: "sse",
     });
     expect(result.payload.store).toBe(true);
-    expect(result.payload.context_management).toEqual([
-      { type: "compaction", compact_threshold: 170_000 },
-    ]);
+    expect(result.payload).not.toHaveProperty("context_management");
     expect(result.payload.service_tier).toBe("priority");
     expect(result.payload.text).toEqual({ verbosity: "low" });
     expect(result.payload.reasoning).toEqual({ effort: "none" });

@@ -122,6 +122,10 @@ type WorkerRepositoryCheckpointPreparation = {
 
 /** Attested by the dedicated node's one-use workspace binding. */
 export type PreparedRepositoryWorkspace = {
+  initialCheckpoint?: {
+    environmentId: string;
+    snapshot?: import("./prepared-repository-checkpoint.js").PreparedRepositorySnapshot;
+  };
   baseCommit: string;
   workspaceDir: string;
   sourceManifestRef: string;

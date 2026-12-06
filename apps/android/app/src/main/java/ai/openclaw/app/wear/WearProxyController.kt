@@ -507,8 +507,15 @@ private fun projectHistory(source: JsonObject): JsonObject =
     copyLong(source, "totalMessages")
     copyBoolean(source, "hasMore")
     val sessionInfo = source["sessionInfo"] as? JsonObject
-    if (sessionInfo?.stringOrNull("status") == "done" && sessionInfo["hasActiveRun"].booleanPrimitiveOrNull() == false) {
-      sessionInfo.stringOrNull("lastRunId")?.takeIf { it.length <= MAX_RUN_ID_CHARS }?.let { put("completedRunId", it) }
+    if (sessionInfo != null && sessionInfo["hasActiveRun"].booleanPrimitiveOrNull() == false) {
+      sessionInfo.stringOrNull("lastRunId")?.takeIf { it.length <= MAX_RUN_ID_CHARS }?.let { runId ->
+        when (sessionInfo.stringOrNull("status")) {
+          "done" -> put("completedRunId", runId)
+          "killed" -> put("abortedRunId", runId)
+          "failed", "timeout" -> put("failedRunId", runId)
+          else -> Unit
+        }
+      }
     }
     (sessionInfo?.providerQualifiedModelRef() ?: source.providerQualifiedModelRef())
       ?.let { put("selectedModelRef", it) }
