@@ -306,13 +306,16 @@ instead — it manages the checkout, build, and gateway restart for you.
 
 ### Git update fails at git-update-history
 
-If `openclaw update`
-reports `fetch-failed` and its `git-update-history` step shows `outputLimitExceeded: true`,
-the installed updater cannot read the full Git object list ([#214174](https://github.com/openclaw/openclaw/issues/214174)).
-Use this one-time recovery only from a clean checkout of the detached `v2026.9.37`
-tag. It cannot fast-forward to main. Check that `origin` is the official OpenClaw
-repository and `git status --short` is empty. Keep the same service account and
-profile, and stop any sibling Gateways sharing the checkout before rebuilding.
+Git installs on stable releases before **2026.12.1** can fail to update to dev
+when the Git object list exceeds 16 MiB. Look for `fetch-failed` with
+`outputLimitExceeded: true` at `git-update-history` ([#214174](https://github.com/openclaw/openclaw/issues/214174)).
+The Git-to-Git updater stopped using this step in **2026.12.1-beta.1**.
+
+Use this one-time recovery from a clean checkout at a release tag. Fetch the
+commit rather than pulling: a release tag need not be an ancestor of main.
+Check that `origin` is the official OpenClaw repository and `git status --short`
+is empty. Keep the same service account and profile, and stop any sibling
+Gateways sharing the checkout before rebuilding.
 
 ```bash
 mkdir -p "$HOME/openclaw-backups" &&
