@@ -122,6 +122,7 @@ export class NodeWorkerPreparedWorkspaceRuntime {
           preparedManifestRef: string;
         },
         hashMemo: WorkspaceHashMemo,
+        verifyContents = true,
       ) => {
         const { manifest: source } = await readWorkspaceManifest(
           workspace.homeDir,
@@ -136,17 +137,18 @@ export class NodeWorkerPreparedWorkspaceRuntime {
         if (
           !source.baseCommit ||
           source.baseCommit !== prepared.baseCommit ||
-          (await captureManifest({
-            mode: "eligible",
-            workspaceDir: workspace.workspaceDir,
-            manifestHome: workspace.homeDir,
-            baseCommit: source.baseCommit,
-            referenceManifestRef: workspace.preparedManifestRef,
-            baseManifestRef: workspace.sourceManifestRef,
-            hashMemo,
-            signal,
-            isolation: this.isolation,
-          })) !== workspace.preparedManifestRef
+          (verifyContents &&
+            (await captureManifest({
+              mode: "eligible",
+              workspaceDir: workspace.workspaceDir,
+              manifestHome: workspace.homeDir,
+              baseCommit: source.baseCommit,
+              referenceManifestRef: workspace.preparedManifestRef,
+              baseManifestRef: workspace.sourceManifestRef,
+              hashMemo,
+              signal,
+              isolation: this.isolation,
+            })) !== workspace.preparedManifestRef)
         ) {
           throw new Error("INVALID_REQUEST: prepared workspace source does not match its manifest");
         }
@@ -157,7 +159,8 @@ export class NodeWorkerPreparedWorkspaceRuntime {
       if (input.action === "register") {
         const hashMemo: WorkspaceHashMemo = new Map();
         assertNodePreparedWorkspacePaths(root, input);
-        const baseCommit = await verifyPrepared(input, hashMemo);
+        // Registration admits immutable manifests; first claim scans the mutable tree.
+        const baseCommit = await verifyPrepared(input, hashMemo, false);
         signal?.throwIfAborted();
         assertNodePreparedWorkspacePaths(root, input);
         row = await store.register(input, {

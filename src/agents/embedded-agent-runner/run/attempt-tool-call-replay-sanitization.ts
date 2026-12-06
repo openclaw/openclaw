@@ -1,4 +1,4 @@
-import { isOpenAIResponsesApi, replaceCompactionReplayOwnerContent } from "@openclaw/ai/transports";
+import { isOpenAIResponsesApi } from "@openclaw/ai/transports";
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import { hasNonEmptyString } from "@openclaw/normalization-core/string-coerce";
 import { normalizeUniqueTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
@@ -178,7 +178,7 @@ function sanitizeReplayToolCallInputs(
         continue;
       }
     }
-    out?.push(nextContent ? replaceCompactionReplayOwnerContent(message, nextContent) : message);
+    out?.push(nextContent ? { ...message, content: nextContent } : message);
   }
 
   return {

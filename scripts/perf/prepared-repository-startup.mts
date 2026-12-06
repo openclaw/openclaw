@@ -1,4 +1,4 @@
-// node --import ./scripts/tsx.mjs scripts/perf/prepared-repository-startup.mts <new-root> [files] [samples] [prepared|full|refreshed|refresh-full]
+// node --import ./scripts/tsx.mjs scripts/perf/prepared-repository-startup.mts <new-root> [files] [samples] [prepared|snapshot|full|refreshed|refresh-full]
 // Synthetic-only, no provider. Measures real registration/bind and Gateway startup
 // through the node runtime and authenticated loopback workspace-transfer route.
 // Set the node's existing trusted-ancestor policy before launch if the scratch root needs it.
@@ -14,9 +14,9 @@ const root = path.resolve(process.argv[2]);
 const fileCount = Number(process.argv[3] ?? 64_000);
 const sampleCount = Number(process.argv[4] ?? 5);
 const mode = process.argv[5] ?? "prepared";
-assert.ok(["prepared", "full", "refreshed", "refresh-full"].includes(mode));
+assert.ok(["prepared", "snapshot", "full", "refreshed", "refresh-full"].includes(mode));
 const refresh = mode === "refreshed" || mode === "refresh-full";
-const prepareArtifacts = mode === "prepared" || mode === "refreshed";
+const prepareArtifacts = mode === "prepared" || mode === "snapshot" || mode === "refreshed";
 assert.ok(Number.isSafeInteger(fileCount) && fileCount > 0);
 assert.ok(Number.isSafeInteger(sampleCount) && sampleCount > 0);
 await fs.mkdir(root, { mode: 0o700 });
@@ -24,6 +24,8 @@ process.env.OPENCLAW_STATE_DIR = path.join(root, "gateway-state");
 process.env.OPENCLAW_CONFIG_PATH = path.join(root, "openclaw.json");
 process.env.GIT_CONFIG_GLOBAL = os.devNull;
 process.env.GIT_CONFIG_NOSYSTEM = "1";
+const { createProjectSetupScript } =
+  await import("../../src/gateway/worker-environments/project-setup-script.js");
 const { NodeWorkerWorkspaceRuntime } = await import("../../src/node-host/node-worker-workspace.js");
 const { createNodeWorkerWorkspaceActions } =
   await import("../../src/gateway/worker-environments/node-worker-workspace-actions.js");
@@ -54,6 +56,10 @@ try {
   for (let sample = 0; sample < sampleCount; sample++) {
     const sampleRoot = path.join(root, String(sample));
     const nodeHome = path.join(sampleRoot, "node");
+    const snapshot =
+      mode === "snapshot"
+        ? { providerId: "synthetic", snapshotId: `snapshot-${sample}` }
+        : undefined;
     const identity = {
       gatewayNamespace: "benchmark",
       environmentId: `synthetic-${sample}`,
@@ -117,7 +123,7 @@ try {
       HOME: nodeHome,
       OPENCLAW_STATE_DIR: path.join(nodeHome, "state"),
     };
-    const runtime = new NodeWorkerWorkspaceRuntime({ env, ephemeral: true });
+    let runtime = new NodeWorkerWorkspaceRuntime({ env, ephemeral: true });
     const phases: Record<string, number> = {};
     const timed = async <T,>(name: string, operation: () => Promise<T>) => {
       const start = performance.now();
@@ -127,6 +133,32 @@ try {
         phases[name] = performance.now() - start;
       }
     };
+    const completion = path.join(manifests, "prepared", base.manifestRef.slice(7));
+    await fs.mkdir(completion, { recursive: true, mode: 0o700 });
+    await fs.writeFile(
+      path.join(completion, `${prepared.manifestRef.slice(7)}.json`),
+      serializeWorkerWorkspaceManifest(prepared.manifest),
+    );
+    await timed("projectInspection", async () => {
+      const output = execFileSync(
+        "/bin/sh",
+        [
+          "-c",
+          createProjectSetupScript(
+            {
+              namespace: identity.gatewayNamespace,
+              seedKey: "d".repeat(64),
+              preparationKey: identity.preparationKey,
+              cacheKey: identity.cacheKey,
+              baseCommit,
+            },
+            true,
+          ),
+        ],
+        { env: { HOME: nodeHome, PATH: process.env.PATH }, encoding: "utf8" },
+      );
+      assert.equal(JSON.parse(output).preparedManifestRef, prepared.manifestRef);
+    });
     let registration = {
       action: "register" as const,
       ...identity,
@@ -223,6 +255,7 @@ try {
           ? runtime.prepare(registration).then(() => undefined)
           : prepareRepositoryCheckpoint!({
               ...identity,
+              snapshot,
               ownerEpoch: 1,
               provisionOperationId: identity.environmentId,
               baseCommit,
@@ -236,6 +269,16 @@ try {
                 }),
             }),
       );
+      if (snapshot) {
+        await runtime.quiescence.close();
+        identity.environmentId = `fork-${sample}`;
+        registration.environmentId = identity.environmentId;
+        runtime = new NodeWorkerWorkspaceRuntime({
+          env: { ...env, OPENCLAW_STATE_DIR: path.join(nodeHome, "fork-state") },
+          ephemeral: true,
+        });
+        await timed("forkRegistration", () => runtime.prepare(registration));
+      }
       attached = true;
       const bound = await timed("bind", () =>
         runtime.prepare({
@@ -316,6 +359,7 @@ try {
               ? {
                   initialCheckpoint: {
                     environmentId: identity.environmentId,
+                    ...(snapshot ? { snapshot } : {}),
                   },
                 }
               : {}),

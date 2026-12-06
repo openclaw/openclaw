@@ -4959,6 +4959,7 @@
     "native.apple.ccc00528d93d0664": "%@ من الرموز · التسعير غير معروف",
     "native.apple.cced3f1dba867c36": " (\\(command) بمعرّف العملية \\(pid))",
     "native.apple.ccfa2446b23d96b2": "لا يتوفر للصوت عنوان شبكة جاهز.",
+    "native.apple.ccffc84c12c641cc": "تعذّر بدء تشغيل Gateway بعد تحديثه، لذا عاد OpenClaw إلى الإصدار السابق. أغلق OpenClaw وأعد فتحه للمحاولة مرة أخرى.",
     "native.apple.cd0a3051d699b98a": "تحويل الكلام إلى نص مباشرةً",
     "native.apple.cd0d41d2c20a48ff": "\\(self.fixture.responsePrefix) يمكنني المساعدة بشأن \\(subject)، وتلخيص سياق المشروع الحالي، وإعداد إجراءات الوكيل، وإبقاء سير العمل على الهاتف متصلًا بالبوابة.",
     "native.apple.cd0f84f421fa43de": "لم يكتمل تسجيل الدخول.",

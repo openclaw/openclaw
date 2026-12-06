@@ -494,7 +494,6 @@ describe("provider retry and cold history", () => {
                   sessionManager: manager,
                   toolResultPromptProjectionState: baseInput.toolResultPromptProjectionState,
                   transcriptPolicy: policy,
-                  transport: { compactionReplayEnabled: false },
                   state: { systemPromptText: "Test session prompt" },
                   isOpenAIResponsesApi: false,
                 },

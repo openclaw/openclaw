@@ -6,7 +6,6 @@ import type {
 import { runEmbeddedAgent } from "../../agents/embedded-agent.js";
 import { resolveAgentHarnessPolicy } from "../../agents/harness/policy.js";
 import type { ReplyDeliveryState } from "../../agents/reply-completion.js";
-import type { CompactionRequestBudget } from "../../agents/sessions/compaction/preparation.types.js";
 import { resolveGroupSessionKey } from "../../config/sessions.js";
 import { readSessionEntryInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { logVerbose } from "../../globals.js";
@@ -55,7 +54,6 @@ export async function runEmbeddedFallbackCandidate(
 ): Promise<{
   result: Awaited<ReturnType<typeof runEmbeddedAgent>>;
   maintenanceAuthProfile?: CompletedAgentAuthSelection;
-  compactionRequestBudget?: CompactionRequestBudget;
 }> {
   const turn = params.turn;
   const resolveReplyDeliveryFacts: NonNullable<
@@ -79,7 +77,6 @@ export async function runEmbeddedFallbackCandidate(
     return { source, terminal };
   };
   let maintenanceAuthProfile: CompletedAgentAuthSelection | undefined;
-  let compactionRequestBudget: CompactionRequestBudget | undefined;
   const sourceReplyDeliveryRuntime = readSourceReplyDeliveryRuntime(params.candidateRun);
   const candidateRun = {
     ...params.candidateRun,
@@ -229,9 +226,6 @@ export async function runEmbeddedFallbackCandidate(
         onAttemptTerminalReplaced: lifecycleBackstop.replaceAttemptTerminal,
         onCompactionAccounting: (fact) => {
           compactionAccounting = fact;
-        },
-        onCompactionRequestBudget: (budget) => {
-          compactionRequestBudget = budget;
         },
         onDeferredLifecycleOwner: params.deferredLifecycle.adopt,
         onDeferredLifecycleAbort: params.deferredLifecycle.abort,
@@ -397,7 +391,6 @@ export async function runEmbeddedFallbackCandidate(
     return {
       result,
       maintenanceAuthProfile,
-      compactionRequestBudget,
     };
   } finally {
     // Runtime event/result counts are observable, but cannot prove a durable write target.
