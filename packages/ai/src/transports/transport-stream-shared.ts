@@ -233,6 +233,13 @@ export function parseTerminalToolCallArguments(
    * Bounded, content-free diagnostics for a rejected terminal argument buffer. Carried as the
    * error `cause` and mirrored onto the error's `errorCode` / `errorBody` fields so
    * `projectProviderError` surfaces them on the terminal assistant message.
+   *
+   * The digest identifies the buffer without revealing it, so it must not be a bare
+   * function of the content: a published digest would confirm guessed buffers. Hosts
+   * derive it with a per-install secret. The plain digest below is only reached when
+   * no host installs a digest hook at all, which is the standalone-embedding case
+   * where no install-scoped secret exists; a host hook must always return a digest
+   * of its own so the published value never confirms guessed buffers.
    */
   const diagnostics: {
     code: typeof MALFORMED_TOOL_CALL_TERMINAL_ERROR_CODE;
@@ -242,7 +249,10 @@ export function parseTerminalToolCallArguments(
   } = {
     code: MALFORMED_TOOL_CALL_TERMINAL_ERROR_CODE,
     argumentChars: text?.length ?? 0,
-    argumentHash: text === undefined ? "" : shortHash(text),
+    argumentHash:
+      text === undefined
+        ? ""
+        : (getAiTransportHost().hashDiagnosticValue?.(text) ?? shortHash(text)),
     repairAttempted: repairStringLiterals,
   };
   const error = new Error(errorMessage, { cause: diagnostics });
