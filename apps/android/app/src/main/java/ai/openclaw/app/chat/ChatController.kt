@@ -467,8 +467,8 @@ class ChatController internal constructor(
 
   private val _messages = MutableStateFlow<List<ChatMessage>>(emptyList())
   val messages: StateFlow<List<ChatMessage>> = _messages.asStateFlow()
-  private val _sideAnswers = MutableStateFlow<Map<String, String>>(emptyMap())
-  internal val sideAnswers = _sideAnswers.asStateFlow()
+  private val sideAnswerState = MutableStateFlow<Map<String, String>>(emptyMap())
+  internal val sideAnswers = sideAnswerState.asStateFlow()
 
   private val reactionState = ChatReactions()
   val messageReactions: StateFlow<Map<String, List<ChatReactionSummary>>> = reactionState.reactions
@@ -819,6 +819,7 @@ class ChatController internal constructor(
   // Session switches clear visible run state. Keep the owning projection separately so an
   // acknowledged run can be restored when its chat returns instead of leaking into another chat.
   private val pendingRunProjectionsByRunId = ConcurrentHashMap<String, PendingRunProjection>()
+
   // The single-flight flush has a claimed send before its ACK makes it a visible pending run.
   @Volatile private var dispatchingFlushProjection: PendingRunProjection? = null
   private val pendingRunTimeoutMs = 120_000L
@@ -3263,17 +3264,17 @@ class ChatController internal constructor(
     )
 
   private fun clearSideAnswers() {
-    if (_sideAnswers.value.isEmpty()) return
-    _messages.value = _messages.value.filterNot { it.id in _sideAnswers.value }
-    _sideAnswers.value = emptyMap()
+    if (sideAnswerState.value.isEmpty()) return
+    _messages.value = _messages.value.filterNot { it.id in sideAnswerState.value }
+    sideAnswerState.value = emptyMap()
   }
 
   // Side questions are live display rows, not pending sends or cached transcript entries.
   private fun localDisplayMessages(): Collection<ChatMessage> =
-    if (_sideAnswers.value.isEmpty()) {
+    if (sideAnswerState.value.isEmpty()) {
       optimisticMessagesByRunId.values
     } else {
-      optimisticMessagesByRunId.values + _messages.value.filter { it.id in _sideAnswers.value }
+      optimisticMessagesByRunId.values + _messages.value.filter { it.id in sideAnswerState.value }
     }
 
   private fun clearHistoryWindow() {
@@ -4104,7 +4105,9 @@ class ChatController internal constructor(
             handleChatEvent(payloadJson)
           }
 
-          "chat.side_result" -> handleSideResult(payloadJson)
+          "chat.side_result" -> {
+            handleSideResult(payloadJson)
+          }
 
           "session.observer" -> {
             handleSessionObserverEvent(payloadJson)
@@ -6563,6 +6566,7 @@ class ChatController internal constructor(
     val item = projection.outboxItem
     val gatewayId = projection.owner.gatewayStableId
     val ownerAgentId = projection.owner.agentId
+
     fun ownsDirectUi(): Boolean = direct?.projection?.owner?.matches(currentCacheScope(), _sessionKey.value) == true
 
     suspend fun persist(
@@ -6662,7 +6666,9 @@ class ChatController internal constructor(
           throw err
         }
 
-        projection.sideResultReceived.get() -> OutboxSendOutcome.Sent
+        projection.sideResultReceived.get() -> {
+          OutboxSendOutcome.Sent
+        }
 
         err is GatewayRequestNotEnqueued ||
           (
@@ -6793,10 +6799,10 @@ class ChatController internal constructor(
         if (runLifecycleOwner?.identity == ChatRunOwner(owner, ownedRunId)) runLifecycleOwner = null
         clearPendingRun(ownedRunId, owner = owner)
         if (owner == currentChatComposerRoutingOwner()) {
-          val previous = _sideAnswers.value
+          val previous = sideAnswerState.value
           val evicted = previous.keys.firstOrNull()?.takeIf { previous.size >= MAX_VISIBLE_SIDE_ANSWERS }
           val remaining = if (evicted == null) previous else previous - evicted
-          _sideAnswers.value = remaining + (question.id to answer)
+          sideAnswerState.value = remaining + (question.id to answer)
           _messages.value = mergeOptimisticMessages(_messages.value.filterNot { it.id == evicted }, listOf(question))
         }
         projection.outboxItem

@@ -855,7 +855,12 @@ class ChatControllerStreamReplayTest {
       val runId = requireNotNull(gateway.lastRunId)
       advanceTimeBy(120_001)
       runCurrent()
-      assertEquals(ChatOutboxStatus.Failed, controller.outboxItems.value.single().status)
+      assertEquals(
+        ChatOutboxStatus.Failed,
+        controller.outboxItems.value
+          .single()
+          .status,
+      )
 
       controller.handleGatewayEvent("chat.side_result", """{"kind":"btw","sessionKey":"main","runId":"$runId","text":"The build passed."}""")
       controller.handleGatewayEvent("chat", chatTerminalPayload("main", runId, seq = 2))
