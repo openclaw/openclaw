@@ -41,7 +41,7 @@ import { createMatrixHandlerState } from "./handler-state.js";
 import type { MatrixHandlerRuntimeConfig, MatrixMonitorHandlerParams } from "./handler-types.js";
 import { resolveMatrixLocation, type MatrixLocationPayload } from "./location.js";
 import { createRoomHistoryTracker } from "./room-history.js";
-import type { MatrixRawEvent, RoomMessageEventContent } from "./types.js";
+import type { MatrixRawEvent } from "./types.js";
 import { EventType } from "./types.js";
 import { isMatrixVerificationRoomMessage } from "./verification-utils.js";
 
@@ -580,7 +580,7 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
       senderId,
       roomHistoryTracker,
       params: {
-        content: event.content as RoomMessageEventContent,
+        content: event.content,
         isDirectMessage: false,
         locationPayload: null,
         selfUserId,
