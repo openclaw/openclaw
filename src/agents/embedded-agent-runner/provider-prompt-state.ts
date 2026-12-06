@@ -238,12 +238,16 @@ async function recordProviderPrompt(params: {
       firstMessage && typeof firstMessage === "object"
         ? Reflect.get(firstMessage, "role")
         : undefined;
-    const system = JSON.stringify([
-      params.systemPrompt,
-      Reflect.get(request, "instructions"),
-      Reflect.get(request, "system"),
-      role === "system" || role === "developer" ? firstMessage : undefined,
-    ]);
+    // Cache checkpoints can move without changing the model-visible system prefix.
+    const system = JSON.stringify(
+      [
+        params.systemPrompt,
+        Reflect.get(request, "instructions"),
+        Reflect.get(request, "system"),
+        role === "system" || role === "developer" ? firstMessage : undefined,
+      ],
+      (key, value) => (key === "cache_control" ? undefined : value),
+    );
     assertSeriesPrefix(
       series,
       payload.cachePrefix?.tools ?? sha256Hex(JSON.stringify(tools) ?? "null"),
