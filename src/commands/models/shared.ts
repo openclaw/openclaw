@@ -2,9 +2,10 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveAmbientOwnerAgentId } from "../../agents/agent-scope-config.js";
 import { listAgentIds, resolveAgentDir, resolveSoleAgentId } from "../../agents/agent-scope.js";
-import { DEFAULT_MODEL, DEFAULT_PROVIDER } from "../../agents/defaults.js";
+import { DEFAULT_PROVIDER } from "../../agents/defaults.js";
 import {
   buildModelAliasIndex,
+  inferUniqueProviderFromConfiguredModels,
   legacyModelKey,
   modelKey,
   resolveModelRefFromString,
@@ -168,12 +169,26 @@ function resolveModelInput(params: { raw: string; cfg: OpenClawConfig }) {
     cfg: params.cfg,
     defaultProvider: DEFAULT_PROVIDER,
   });
-  return resolveModelRefFromString({
+  const resolved = resolveModelRefFromString({
     cfg: params.cfg,
     raw: params.raw,
     defaultProvider: DEFAULT_PROVIDER,
     aliasIndex,
   });
+  if (!resolved || resolved.alias || params.raw.includes("/")) {
+    return resolved;
+  }
+  const provider = inferUniqueProviderFromConfiguredModels({
+    cfg: params.cfg,
+    model: params.raw.trim(),
+  });
+  return provider
+    ? resolveModelRefFromString({
+        cfg: params.cfg,
+        raw: params.raw,
+        defaultProvider: provider,
+      })
+    : resolved;
 }
 
 export function resolveModelTarget(params: { raw: string; cfg: OpenClawConfig }): ModelRef {
@@ -232,7 +247,7 @@ export function resolveModelsTargetAgent(
 ) {
   const requested = rawAgentId?.trim();
   if (rawAgentId !== undefined && !requested) {
-    throw new Error("--agent must not be blank");
+    throwExpectedCliError("--agent must not be blank");
   }
   const requestedAgentId = requested ? resolveKnownAgentId(cfg, requested) : undefined;
   const resolvedAgentId =
@@ -262,7 +277,7 @@ export function upsertCanonicalModelConfigEntry(
   // Prepared ownership facts replace legacy guesses, including an empty selection.
   const sourceKeys = canonicalModelKeys
     ? Object.keys(models).filter((sourceKey) => canonicalModelKeys.get(sourceKey) === key)
-    : [legacyModelKey(params.provider, params.model), `${params.provider}/${key}`];
+    : [legacyModelKey(params.provider, key)];
   const legacyKeys = new Set(
     sourceKeys.filter(
       (legacyKey): legacyKey is string =>
@@ -408,4 +423,4 @@ export async function updateDefaultModelPrimaryConfig(params: {
 }
 
 export { modelKey };
-export { DEFAULT_MODEL, DEFAULT_PROVIDER };
+export { DEFAULT_PROVIDER };

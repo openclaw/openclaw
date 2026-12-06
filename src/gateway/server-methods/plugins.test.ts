@@ -153,6 +153,17 @@ describe("plugin management Gateway handlers", () => {
     }
   });
 
+  it("projects only names without dropping uninstalled entries or changing their order", async () => {
+    inventory([
+      workboard,
+      uninstalledPlugin("second", "Another"),
+      uninstalledPlugin("third", "Workboard"),
+    ]);
+    expect((await callHandler("plugins.list", { projection: "names" })).response).toEqual({
+      plugins: [{ name: "Workboard" }, { name: "Another" }, { name: "Workboard" }],
+    });
+  });
+
   it("keeps an astral plugin runtime error whole at the report cap", async () => {
     const prefix = "a".repeat(1999);
     inventory([{ ...workboard, id: "broken-plugin", state: "error" }]);

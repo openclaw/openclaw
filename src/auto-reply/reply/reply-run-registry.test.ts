@@ -1130,4 +1130,3 @@ it("keeps an invoked queue authoritative when the owner clears synchronously", a
 
 registerReplyOperationCompletionCases();
 registerReplyOperationRekeyCases();
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

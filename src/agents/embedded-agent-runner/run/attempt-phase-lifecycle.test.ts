@@ -10,6 +10,7 @@ import { createUserTurnTranscriptRecorder } from "../../../sessions/user-turn-tr
 import { runOpenClawAgentWorkerWrite } from "../../../state/openclaw-agent-write-admission.js";
 import { useSessionStoreTempDirs } from "../../../test-utils/session-state-cleanup.js";
 import { prepareSystemAgentRunAdmission } from "../../admitted-run-context.js";
+import { markAgentToolExecutionUnavailable } from "../../agent-tool-availability.js";
 import { FULL_BOOTSTRAP_COMPLETED_CUSTOM_TYPE } from "../../bootstrap-files.js";
 import { createEnteredGate } from "../../entered-gate.test-support.js";
 import * as contextEngineLifecycle from "../../harness/context-engine-lifecycle.js";
@@ -18,24 +19,20 @@ import { awaitAgentHarnessAgentEndHook } from "../../harness/lifecycle-hook-help
 import { installSessionToolResultGuard } from "../../session-tool-result-guard.js";
 import { SessionManager } from "../../sessions/session-manager.js";
 import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
+import { captureGatewayForkRequester } from "../../tools/gateway-caller-context.js";
 import { createToolResultPromptProjectionState } from "../session-prompt-state.js";
+import { withPreparedEmbeddedGatewayTools } from "./attempt-gateway-tools.js";
 import { createAttemptNestedToolActivityState } from "./attempt-nested-tool-activity.js";
 import { createEmbeddedAttemptTranscriptLifecycle } from "./attempt-transcript-lifecycle.js";
 import type { EmbeddedAttemptExecutionState } from "./types.js";
 
 const hoisted = vi.hoisted(() => ({
   runAgentEndSideEffects: vi.fn(),
-  shouldWaitForCompletionRequiredAsyncTasks: vi.fn((): boolean => false),
-  waitForCompletionRequiredAsyncTasks: vi.fn(),
 }));
 
 // mock-isolation: Keep skill scheduling and plugin hooks outside phase-ordering tests.
 vi.mock("../../harness/agent-end-side-effects.js", () => ({
   runAgentEndSideEffectsAsync: hoisted.runAgentEndSideEffects,
-}));
-vi.mock("./attempt-async-tasks.js", () => ({
-  shouldWaitForCompletionRequiredAsyncTasks: hoisted.shouldWaitForCompletionRequiredAsyncTasks,
-  waitForCompletionRequiredAsyncTasks: hoisted.waitForCompletionRequiredAsyncTasks,
 }));
 
 import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
@@ -185,8 +182,41 @@ function finalizationInput(preparedState: ReturnType<typeof prepared>) {
 describe("embedded attempt phase lifecycle state", () => {
   beforeEach(() => {
     hoisted.runAgentEndSideEffects.mockReset();
-    hoisted.shouldWaitForCompletionRequiredAsyncTasks.mockReset().mockReturnValue(false);
-    hoisted.waitForCompletionRequiredAsyncTasks.mockReset();
+  });
+
+  it("forks from the user entry committed after tool preparation, not a later internal turn", async () => {
+    const { target } = await seedSession("fork-parent");
+    const recorder = createUserTurnTranscriptRecorder({
+      input: { text: "Read my screenshot", idempotencyKey: "fork-parent:user" },
+      target: { ...target, sessionEntry: undefined },
+    });
+    const admission = prepareSystemAgentRunAdmission({}, "fork-parent", "main", "test");
+    try {
+      const attempt = {
+        ...target,
+        agentHarnessId: "openclaw",
+        admittedRunContext: await admission.admit("embedded"),
+        userTurnTranscriptRecorder: recorder,
+      };
+      const requester = () => captureGatewayForkRequester(target.sessionKey, target.agentId);
+      await withPreparedEmbeddedGatewayTools(attempt, async () => {
+        expect(requester()).toBeUndefined();
+        const saved = await recorder.persistApproved();
+        expect(saved?.messageId).toBeTruthy();
+        expect(requester()?.userEntryId).toBe(saved?.messageId);
+      });
+      for (const internal of [
+        { suppressNextUserMessagePersistence: true },
+        { skipPreparedUserTurnMessage: true },
+        { trigger: "memory" as const },
+      ]) {
+        await withPreparedEmbeddedGatewayTools({ ...attempt, ...internal }, async () => {
+          expect(requester()).toBeUndefined();
+        });
+      }
+    } finally {
+      admission.close();
+    }
   });
 
   it.each(["afterTurn", "ingestBatch", "ingest", "candidate"] as const)(
@@ -199,9 +229,6 @@ describe("embedded attempt phase lifecycle state", () => {
       const attempt = {
         ...input.attempt,
         admittedRunContext,
-        // Prepared admission is deliberately absent from EmbeddedRunAttemptParams;
-        // include it as an extra legacy-spread fact to detect future consumer reads.
-        preparedRunAdmission: admission,
         operation: "settled-tool-finalization" as const,
         config: {},
         sessionTarget: { agentId: "main", sessionId: "session-1", sessionKey: "agent:main:main" },
@@ -354,28 +381,6 @@ describe("embedded attempt phase lifecycle state", () => {
     expect(sessionManager.removeTrailingEntriesAsync).toHaveBeenCalledOnce();
   });
 
-  it("settles a user-aborted run whose async-task wait throws AbortError", async () => {
-    const abortError = Object.assign(new Error("This operation was aborted"), {
-      name: "AbortError",
-    });
-    hoisted.shouldWaitForCompletionRequiredAsyncTasks.mockReturnValue(true);
-    hoisted.waitForCompletionRequiredAsyncTasks.mockRejectedValueOnce(abortError);
-    const { input } = streamInput();
-    input.subscription.toolMetas = [{ toolName: "exec", asyncStarted: true }];
-    input.readLifecycleState = () => ({
-      aborted: true,
-      timedOut: false,
-      timedOutDuringCompaction: false,
-    });
-    input.runAbortSignal = AbortSignal.abort();
-    const result = await settleEmbeddedAttemptStream(input);
-
-    // The aborted run settles instead of unwinding the lane task, and its
-    // unfinished async tasks are not reclassified as a timeout failure.
-    expect(result.promptError).toBeNull();
-    expect(hoisted.waitForCompletionRequiredAsyncTasks).toHaveBeenCalledOnce();
-  });
-
   it("keeps projected nested tool evidence from owning the model terminal (#118274)", async () => {
     const modelAssistant = {
       role: "assistant",
@@ -454,8 +459,10 @@ describe("embedded attempt phase lifecycle state", () => {
       await completeEmbeddedAttemptAfterTurn(
         {
           ...finalizationInput(
+            // A listed tool this turn refuses is not part of the surface the model could call.
             prepared(sessionManager, true, [{ name: "read" }, { name: "write" }], null, [
               { name: "read" },
+              markAgentToolExecutionUnavailable({ name: "edit" }),
             ]),
           ),
           attempt: new Proxy(

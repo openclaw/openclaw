@@ -192,15 +192,21 @@ it.each([
       },
     };
     const service = support.createService(provider, {
-      prepareNodeEnrollment: async () => ({
-        mode: "connect",
-        setupCode: "synthetic-setup",
-        setupId: "setup-authority",
-        openclawVersion: support.NODE_BOOTSTRAP.openclawVersion,
-        displayName: "Synthetic worker",
-        nodeBootstrap: support.NODE_BOOTSTRAP,
-        waitForDeviceId: async () => "node-authority",
-      }),
+      prepareNodeEnrollment: async (record) => {
+        const enrolled = await support.testState.store.ensureNodeEnrollment(record.environmentId);
+        if (!enrolled.nodeSetupId) {
+          throw new Error("Expected the durable enrollment owner");
+        }
+        return {
+          mode: "connect",
+          setupCode: "synthetic-setup",
+          setupId: enrolled.nodeSetupId,
+          openclawVersion: support.NODE_BOOTSTRAP.openclawVersion,
+          displayName: "Synthetic worker",
+          nodeBootstrap: support.NODE_BOOTSTRAP,
+          waitForDeviceId: async () => "node-authority",
+        };
+      },
       ensureNodeWorkerBundle: async () => support.BOOTSTRAP_RECEIPT,
     });
     try {

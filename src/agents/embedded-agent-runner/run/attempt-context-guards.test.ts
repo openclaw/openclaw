@@ -1,14 +1,21 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import nodePath from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
 import { createDiagnosticTraceContext } from "../../../infra/diagnostic-trace-context.js";
 import type { AssistantMessage } from "../../../llm/types.js";
 import { createAssistantMessageEventStream } from "../../../llm/utils/event-stream.js";
 import { forceFullGc } from "../../../test-utils/retention.js";
+import { createCoreCodingTools } from "../../core-coding-tools.js";
 import type { AgentMessage } from "../../runtime/index.js";
+import { guardSessionManager } from "../../session-tool-result-guard-wrapper.js";
 import { agentSessionDeferThresholdCompaction } from "../../sessions/agent-session-types.js";
-import type { AgentSession } from "../../sessions/index.js";
+import { SessionManager, type AgentSession } from "../../sessions/index.js";
+import { boundSessionToolResult } from "../../sessions/session-tool-result-preparation.js";
 import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
 import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
 import { createToolResultPromptProjectionState } from "../session-prompt-state.js";
@@ -67,7 +74,7 @@ function createInput(overrides: Record<string, unknown> = {}) {
     toolResultPromptProjectionState: createToolResultPromptProjectionState(),
     repairToolUseResultPairing: false,
     sessionAgentId: "main",
-    sessionManager: {},
+    sessionManager: SessionManager.inMemory(),
     settingsManager,
     ...overrides,
   };
@@ -254,6 +261,50 @@ describe("installEmbeddedAttemptContextGuards", () => {
     guards.remove();
     expect(removeToolResultGuard).toHaveBeenCalledOnce();
     expect(removeLoopHook).toHaveBeenCalledOnce();
+  });
+
+  it("spills bounded results where the attempt's read tool can open them", async () => {
+    const huge = `${"row\n".repeat(30_000)}LAST`;
+    const spillOwner = { agentId: "main", sessionId: randomUUID() };
+    const input = createInput({
+      spillOwner,
+      sessionManager: guardSessionManager(SessionManager.inMemory(), {
+        contextWindowTokens: 200_000,
+      }),
+    });
+
+    const guards = installEmbeddedAttemptContextGuards(input as never);
+    const bounded = await boundSessionToolResult(input.sessionManager, {
+      content: [{ type: "text", text: huge }],
+      details: {},
+    });
+    guards.remove();
+
+    const text = bounded.content[0]?.type === "text" ? bounded.content[0].text : "";
+    const spill = isRecord(bounded.details) ? bounded.details.spill : undefined;
+    const path = isRecord(spill) && typeof spill.path === "string" ? spill.path : "";
+    onTestFinished(() => rm(path, { force: true }));
+    expect(text.length).toBeLessThan(huge.length);
+    expect(text).toMatch(/LAST$/u);
+    expect(text).toContain(`Full output: ${path}`);
+    const root = await mkdtemp(nodePath.join(tmpdir(), "spill-hook-workspace-"));
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
+    const read = createCoreCodingTools({
+      codingRoot: root,
+      containmentRoot: root,
+      includeBaseCodingTools: true,
+      shellTools: "disabled",
+      workspaceOnly: true,
+      readOnly: true,
+      applyPatchEnabled: false,
+      applyPatchWorkspaceOnly: true,
+      execDefaults: {},
+      processDefaults: {},
+      spillOwner,
+    }).find((tool) => tool.name === "read")!;
+    const page = await read.execute("read-bounded-spill", { path, offset: 2, limit: 2 });
+    expect(JSON.stringify(page.content)).toContain("row");
+    expect(await boundSessionToolResult(input.sessionManager, page)).toBe(page);
   });
 
   it("does not inspect providers when attempt configuration is absent", () => {

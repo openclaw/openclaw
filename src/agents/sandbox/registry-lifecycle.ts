@@ -19,7 +19,7 @@ const lifetimes = new Map<string, ReturnType<typeof createLifetime>>();
 const HOUSEKEEPING_INTERVAL_MS = 5 * 60 * 1000;
 const log = createSubsystemLogger("sandbox");
 
-export type SandboxPruneCursor = { afterContainerName?: string };
+export type SandboxPruneCursor = { afterContainerName?: string; dockerCleanupDeferred?: boolean };
 type Housekeeping = (cursor: SandboxPruneCursor) => Promise<void>;
 
 type RuntimeUseTarget =

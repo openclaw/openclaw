@@ -189,7 +189,7 @@ vi.mock("./doctor-config-preflight.js", async (importOriginal) => {
       const config = structuredClone(input.config);
       const raw = input.exists ? JSON.stringify(parsed) : null;
       const legacyIssues =
-        input.preflightMode === "fast" ? [] : findDoctorLegacyConfigIssues(parsed, parsed);
+        input.preflightMode === "fast" ? [] : await findDoctorLegacyConfigIssues(parsed, parsed);
       return {
         snapshot: {
           ...createSnapshot({

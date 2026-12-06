@@ -4,7 +4,6 @@ import {
   type ProviderPresentation,
 } from "../../../components/provider-icon-data.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
-import { Tooltip } from "../../../components/solid/tooltip.tsx";
 import { t } from "../../../lib/reactive/i18n.ts";
 import { createMediaQuery } from "../../../lib/reactive/platform.ts";
 import { createTabList } from "../../../lib/tabs.ts";
@@ -41,6 +40,9 @@ export function ChatModelProviderRail(props: {
       draggable: false,
     })),
   ]);
+  // Preload a transparent pixel so only the moving tab is visible during a native drag.
+  const dragImage = new Image();
+  dragImage.src = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
   let root!: HTMLDivElement;
   let source: string | undefined;
   let dragOrigin = { x: 0, y: 0 };
@@ -97,6 +99,8 @@ export function ChatModelProviderRail(props: {
         aria-orientation={horizontal() ? "horizontal" : "vertical"}
         onDragOver={(event) => {
           if (source) {
+            // The composer rejects text drops; this rail owns its internal reorder.
+            event.stopPropagation();
             setDragOffset({
               x: event.clientX - dragOrigin.x,
               y: event.clientY - dragOrigin.y,
@@ -106,12 +110,15 @@ export function ChatModelProviderRail(props: {
       >
         <For each={items()} keyed={(item) => item.id}>
           {(item) => (
-            <Tooltip
-              content={item().label}
-              disabled={props.active === item().id}
+            <div
+              class="chat-controls__provider-slot"
               onDragOver={(event) => {
                 if (source && item().draggable) {
                   event.preventDefault();
+                  if (event.dataTransfer) {
+                    event.dataTransfer.dropEffect = "move";
+                  }
+                  // Drag styling disables tab hit testing; applying it in dragstart cancels the native drag.
                   setDrag({
                     from: providers().indexOf(source),
                     to: providers().indexOf(item().id),
@@ -121,6 +128,7 @@ export function ChatModelProviderRail(props: {
               onDrop={(event) => {
                 event.preventDefault();
                 if (source && item().draggable) {
+                  event.stopPropagation();
                   move(source, providers().indexOf(item().id));
                 }
                 endDrag();
@@ -147,11 +155,13 @@ export function ChatModelProviderRail(props: {
                   }
                   source = item().id;
                   dragOrigin = { x: event.clientX, y: event.clientY };
-                  const index = providers().indexOf(source);
-                  setDrag({ from: index, to: index });
-                  event.dataTransfer?.setData("text/plain", source);
-                  // Paint the moving tab in the rail instead of the browser's drag image.
-                  event.dataTransfer?.setDragImage(document.createElement("canvas"), 0, 0);
+                  if (event.dataTransfer) {
+                    event.dataTransfer.effectAllowed = "move";
+                    event.dataTransfer.setData("text/plain", source);
+                    if (dragImage.naturalWidth) {
+                      event.dataTransfer.setDragImage(dragImage, 0, 0);
+                    }
+                  }
                 }}
                 onDragEnd={endDrag}
                 onClick={(event) => {
@@ -197,7 +207,7 @@ export function ChatModelProviderRail(props: {
                   <ChatModelTargetIcon />
                 )}
               </button>
-            </Tooltip>
+            </div>
           )}
         </For>
       </div>

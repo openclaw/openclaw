@@ -47,6 +47,8 @@ test("encodeKeySequence uses SS3 sequences in application cursor key mode", () =
 });
 
 test.each([
+  ["C-Home", `${ESC}[1;5H`],
+  ["C-End", `${ESC}[1;5F`],
   ["M-up", `${ESC}[1;3A`],
   ["S-M-C-PgDn", `${ESC}[6;8~`],
   ["S-F4", `${ESC}[1;2S`],
@@ -75,6 +77,5 @@ test("encodeKeySequence supports hex + literal with warnings", () => {
 
 test("encodePaste wraps bracketed sequences by default", () => {
   const payload = encodePaste("line1\nline2\n");
-  expect(payload.startsWith(`${ESC}[200~`)).toBe(true);
-  expect(payload.endsWith(`${ESC}[201~`)).toBe(true);
+  expect(payload).toBe(`${ESC}[200~line1\nline2\n${ESC}[201~`);
 });

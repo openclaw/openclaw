@@ -17,12 +17,13 @@ export function providerRuntimeOptions(
   selected: string | null,
 ): ChatModelPickerOption[] {
   const models = Map.groupBy(options, (option) => option.value);
-  return [...models.values()].map(
-    (choices) => choices.find((option) => modelRuntimeId(option) === selected) ?? choices[0]!,
-  );
+  return [...models.values()].flatMap((choices) => {
+    const choice = choices.find((option) => modelRuntimeId(option) === selected) ?? choices[0]!;
+    return choices.filter((option) => option === choice || option.isDefault);
+  });
 }
 
-export function ChatModelRuntimeControl(props: {
+function ChatModelRuntimeControl(props: {
   options: ChatModelPickerOption[];
   model: string;
   selected: string | null;

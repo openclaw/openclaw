@@ -2,11 +2,9 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { resolveChannelDefaultAccountId } from "../../channels/plugins/helpers.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import type { ChannelId, ChannelOutboundTargetMode } from "../../channels/plugins/types.public.js";
-import { isRouteBinding, listConfiguredBindings } from "../../config/bindings.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { normalizeOptionalAccountId } from "../../routing/account-id.js";
-import { normalizeRouteBindingChannelId } from "../../routing/binding-scope.js";
 import { buildAgentMainSessionKey, normalizeAgentId } from "../../routing/session-key.js";
 import { assertAgentDatabaseAdmitted } from "../../state/agent-database-admission.js";
 import { waitForAgentDatabaseWriteAdmission } from "../../state/agent-database-preparation-context.js";
@@ -18,6 +16,7 @@ import {
 } from "../../utils/message-channel.js";
 import { resolveOutboundChannelPlugin } from "./channel-resolution.js";
 import { resolveOutboundSessionRoute } from "./outbound-session.js";
+import { isSharedMainDirectAlias } from "./shared-main-direct-alias.js";
 import { resolveChannelTarget, type ResolvedMessagingTarget } from "./target-resolver.js";
 import {
   type OutboundTargetResolution,
@@ -49,8 +48,6 @@ function resolveAgentDeliveryPlan(params: {
    * The channel that originated the current agent turn.  When provided,
    * overrides session-level `lastChannel` to prevent cross-channel reply
    * routing in shared sessions (dmScope="main").
-   *
-   * @see https://github.com/openclaw/openclaw/issues/24152
    */
   turnSourceChannel?: string;
   /** Turn-source `to` — paired with `turnSourceChannel`. */
@@ -228,34 +225,15 @@ export async function resolveAgentDeliveryPlanWithSessionRoute(
     currentSessionKey: params.currentSessionKey,
     threadId: requestedThreadId,
   }).catch(() => null);
-  const globalDmScope = params.cfg.session?.dmScope ?? "main";
   const knownNonExactRoute =
     params.sessionRouteMode === "allow-fallback" &&
     (route?.recipientSessionExact === false || route?.recipientSessionExact === "direct-alias");
-  // A best-effort alias is safe only when every direct recipient on this channel
-  // shares the selected agent's main session; binding overrides can isolate peers.
-  const canonicalMainSessionKey = buildAgentMainSessionKey({
-    agentId: params.agentId,
-    mainKey: params.cfg.session?.mainKey,
-  });
-  const usesCanonicalMainSession =
-    route?.recipientSessionExact === "direct-alias" &&
-    route.chatType === "direct" &&
-    route.sessionKey === route.baseSessionKey &&
-    route.sessionKey === canonicalMainSessionKey &&
-    globalDmScope === "main" &&
-    !listConfiguredBindings(params.cfg).some(
-      (binding) =>
-        isRouteBinding(binding) &&
-        binding.session?.dmScope !== undefined &&
-        binding.session.dmScope !== "main" &&
-        normalizeRouteBindingChannelId(binding.match.channel) === resolvedChannel,
-    );
   // Stable outbound-only identities may resume each other, but never the shared
   // agent main session. Omitted markers retain the external plugin contract.
   const usesIsolatedDeliveryIdentity =
     route?.recipientSessionExact === "delivery-identity" &&
-    route.baseSessionKey !== canonicalMainSessionKey &&
+    route.baseSessionKey !==
+      buildAgentMainSessionKey({ agentId: params.agentId, mainKey: params.cfg.session?.mainKey }) &&
     route.baseSessionKey.startsWith(
       `agent:${normalizeAgentId(params.agentId)}:${resolvedChannel}:`,
     ) &&
@@ -265,7 +243,13 @@ export async function resolveAgentDeliveryPlanWithSessionRoute(
     route &&
     (route.recipientSessionExact === "delivery-identity"
       ? usesIsolatedDeliveryIdentity
-      : !knownNonExactRoute || usesCanonicalMainSession)
+      : !knownNonExactRoute ||
+        isSharedMainDirectAlias({
+          cfg: params.cfg,
+          agentId: params.agentId,
+          channel: resolvedChannel,
+          route,
+        }))
       ? route
       : null;
   if (!selectedRoute) {

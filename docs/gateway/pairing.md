@@ -46,6 +46,13 @@ the Gateway checks its pairing identity and generation against the persisted
 approval and limits access to the capabilities and commands that connection
 declared.
 
+Node-originated agent requests and voice transcripts retain the pairing identity
+and generation that admitted them. If a turn waits in the session queue, the
+Gateway rechecks that authority when the turn is selected, before preflight or
+model execution. Removing and re-pairing the node does not restore an older
+queued turn. Reconnecting with the same pairing remains valid, and work that
+already started may finish.
+
 An initial unapproved surface has no effective commands. While a later expansion
 waits, previously approved commands remain effective only if the node still
 declares them and Gateway command policy allows them.
@@ -221,6 +228,8 @@ Notes:
 - Reconnects with an unchanged surface reuse the pending request; repeated
   requests refresh the stored node metadata and the latest allowlisted
   declared command snapshot for operator visibility.
+- Requests for additional access use the device's approved name, including changes
+  made with `openclaw nodes rename`. First-time requests use the reported name.
 - Operator scope levels and approval-time checks are summarized in
   [Operator scopes](/gateway/operator-scopes).
 - `node.pair.approve` uses the pending request's declared commands to enforce

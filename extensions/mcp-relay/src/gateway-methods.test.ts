@@ -8,7 +8,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import plugin from "../index.js";
 import { consentAuthority, relayCaller } from "./caller.js";
 import { registerMcpRelayConnectRoute, registerMcpRelayGatewayMethods } from "./gateway-methods.js";
-import { createTransportFixture } from "./relay.test-helpers.js";
+import { codeHash } from "./protocol.js";
+import { CLIENT, createTransportFixture } from "./relay.test-helpers.js";
 import type { RelayGrantAuthority } from "./state.js";
 
 type Caller = NonNullable<GatewayRequestHandlerOptions["client"]>;
@@ -55,13 +56,16 @@ function caller(scopes = ["operator.read", "operator.write"], profileId?: string
   };
 }
 
-function appCaller(): Caller {
+function appCaller(grantId = RELAY): Caller {
   const client = caller(undefined, "person-alice");
   client.internal = {
     authenticatedOperator: true,
     operatorRoleActor: { kind: "operator", profileId: "person-alice" },
     remoteIngressPrincipal: {
       bindingId: "synthetic-app",
+      pluginId: "mcp-relay",
+      audienceId: grantId,
+      principal: { kind: "person", profileId: "person-alice" },
       admission: "opaque-local-admission",
       authenticatedUserProfile: { ...client.authenticatedUserProfile!, avatarRevision: "" },
       preparedSessionProfile: { profileId: "person-alice", role: null, aliases: new Set() },
@@ -140,6 +144,57 @@ function denied(code: string) {
 }
 
 describe("MCP relay Gateway consent and grant ownership", () => {
+  it.each(["live", "revoked", "replaced", "relay-revoked"] as const)(
+    "redeems a delegated pairing code only while its original grant is live: %s",
+    async (issuer) => {
+      const h = await harness();
+      await h.ready();
+      await h.clock.advanceBy(0);
+      const principal = { kind: "person", profileId: "person-alice" } as const;
+      await h.addGrant("gr_app", principal);
+      // Interactive ingress can omit optional recovery metadata. Its authenticated
+      // plugin audience still identifies the grant that is issuing this code.
+      const pairing = h.request("pair", {}, appCaller("gr_app"));
+      h.socket.acknowledge(await h.socket.nextFrame());
+      const offer = (await pairing)?.[1];
+      if (!isRecord(offer) || typeof offer.code !== "string") {
+        throw new Error("Missing pairing code");
+      }
+      if (issuer === "relay-revoked") {
+        h.socket.receive({
+          type: "req",
+          id: "revoke",
+          op: "grant.revoked",
+          params: { grantId: "gr_app", reason: "client_revoked" },
+        });
+        await h.clock.advanceBy(0);
+        expect(await h.socket.nextFrame()).toMatchObject({ id: "revoke", ok: true });
+      } else if (issuer !== "live") {
+        const revoking = h.request("revoke", { grantId: "gr_app" });
+        h.socket.acknowledge(await h.socket.nextFrame());
+        expect(await revoking).toMatchObject([true, { revoked: true }]);
+      }
+      if (issuer === "replaced") {
+        await h.addGrant("gr_app", principal);
+      }
+      h.socket.receive({
+        type: "req",
+        id: "redeem",
+        op: "grant.create",
+        params: { grantId: "gr_second", codeHash: codeHash(offer.code), client: CLIENT },
+      });
+      await h.clock.advanceBy(0);
+      expect(await h.socket.nextFrame()).toMatchObject(
+        issuer === "live"
+          ? { id: "redeem", ok: true }
+          : { id: "redeem", ok: false, error: { code: "not_found" } },
+      );
+      expect(h.state.getGrant("gr_second")?.principal).toEqual(
+        issuer === "live" ? expect.objectContaining({ profileId: "person-alice" }) : undefined,
+      );
+    },
+  );
+
   it.each(["Team", "delegated app"])(
     "binds %s approval to the authenticated caller before notifying the relay",
     async (source) => {
@@ -388,6 +443,32 @@ describe("MCP relay Gateway consent and grant ownership", () => {
     },
   );
 
+  it("keeps identified callers person-bound with definitions alone and no explicit actor", async () => {
+    const config: OpenClawConfig = {
+      gateway: { auth: { mode: "token" }, roles: { definitions: {} } },
+    };
+    const h = await harness(config);
+    await h.addGrant("gr_alice", { kind: "person", profileId: "person-alice" });
+    await h.addGrant("gr_owner", { kind: "owner" });
+    const person = caller(undefined, "person-alice");
+    person.authenticatedUserId = "alice@example.test";
+    expect(await h.request("grants", {}, person)).toMatchObject([
+      true,
+      { grants: [{ grantId: "gr_alice" }], caller: { principal: { kind: "person" } } },
+    ]);
+    expect(await h.request("revoke", { grantId: "gr_owner" }, person)).toEqual(denied("not_found"));
+    expect(h.state.getGrant("gr_owner")).toBeDefined();
+    person.connect.scopes = ["operator.admin"];
+    expect(consentAuthority(relayCaller(person, config), undefined).principal).toEqual({
+      kind: "person",
+      profileId: "person-alice",
+    });
+    person.internal!.operatorRoleActor = { kind: "system" };
+    expect(consentAuthority(relayCaller(person, config), undefined).principal).toEqual({
+      kind: "owner",
+    });
+  });
+
   it("rechecks caller authority after loading grants before revocation", async () => {
     const h = await harness();
     await h.addGrant("gr_alice", { kind: "person", profileId: "person-alice" });
@@ -477,6 +558,7 @@ describe("MCP relay connect entrypoint", () => {
         surface: "tab",
         id: "connected-apps",
         label: "Connected apps",
+        placement: "settings",
         requiredScopes: ["operator.read"],
       }),
     );
