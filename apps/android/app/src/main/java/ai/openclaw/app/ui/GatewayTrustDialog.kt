@@ -44,6 +44,13 @@ internal fun GatewayTrustDialog(
         )
       }
 
+      prompt.systemTrustLost -> {
+        val fingerprint = prompt.fingerprintSha256.orEmpty()
+        nativeString(
+          "This saved Gateway now presents a certificate this device does not trust. The connection may be intercepted. Continue only after verifying the new fingerprint on the Gateway host.\n\nNew SHA-256:\n$fingerprint",
+        )
+      }
+
       prompt.previousFingerprintSha256.isNullOrBlank() -> {
         stringResource(R.string.gateway_trust_first_seen, prompt.fingerprintSha256)
       }
