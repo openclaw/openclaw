@@ -51,11 +51,13 @@ it.each(["token", "password", "none"] as const)(
             const ordinary = await request({ Authorization: `Bearer ${secret}` });
             expect(ordinary.status).toBe(200);
             expect(ordinary.headers.get("x-openclaw-gateway-authorization-accepted")).toBeNull();
+            expect(ordinary.headers.get("x-openclaw-gateway-authorization-rejected")).toBeNull();
             const dual = await request({
               Authorization: "Basic cHJveHk6cGFzcw==",
               "X-OpenClaw-Gateway-Authorization": `Bearer ${secret}`,
             });
             expect(dual.status).toBe(200);
+            expect(dual.headers.get("x-openclaw-gateway-authorization-rejected")).toBeNull();
             expect(dual.headers.get("x-openclaw-gateway-authorization-accepted")).toBe(
               mode === "none" ? null : "v1",
             );
@@ -90,6 +92,7 @@ it.each(["token", "password", "none"] as const)(
               });
               expect(wrong.status).toBe(401);
               expect(wrong.headers.get("x-openclaw-gateway-authorization-accepted")).toBeNull();
+              expect(wrong.headers.get("x-openclaw-gateway-authorization-rejected")).toBe("v1");
             }
           }
         } finally {

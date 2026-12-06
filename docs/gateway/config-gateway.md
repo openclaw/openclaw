@@ -268,6 +268,16 @@ header may reject a request that previously worked with ordinary Bearer
 authentication. The Control UI reports the failure without automatically
 replaying a write.
 
+Preserve the response headers `X-OpenClaw-Gateway-Authorization-Accepted` and
+`X-OpenClaw-Gateway-Authorization-Rejected`, both with value `v1`. The first
+confirms that the Gateway accepted the dedicated credential. The second appears
+on an authentication rejection before the route runs. The Control UI can try a
+saved credential after that rejection. A missing receipt leaves a failed write's
+outcome uncertain, so the Control UI reports the failure without replaying it.
+Older Gateways retain ordinary Bearer authentication and its existing recovery
+behavior. Keep their authentication responses intact, and use the same auth
+configuration across backends during a rolling deployment.
+
 The Control UI verifies this transport once for the current connection and
 credentials. Warm writes then send their actual request without a preliminary
 HTTP request. A reconnect, Gateway selection, credential replacement, or renewed

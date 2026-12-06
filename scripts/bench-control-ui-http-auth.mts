@@ -10,6 +10,10 @@ import { build } from "esbuild";
 import { chromium } from "playwright";
 import { buildControlUiCspHeader } from "../src/gateway/control-ui-csp.ts";
 import { resolvePlaywrightChromiumExecutablePath } from "../ui/src/test-helpers/playwright-chromium.ts";
+import {
+  createHttpAuthWebDriverBrowser,
+  type HttpAuthBenchBrowser,
+} from "./lib/http-auth-webdriver.mts";
 
 type WriteOutcome = {
   elapsedMs: number;
@@ -47,6 +51,9 @@ const { values } = parseArgs({
     trace: { type: "string" },
     scenario: { type: "string", multiple: true },
     "latency-ms": { type: "string", default: "0" },
+    browser: { type: "string", default: "chromium" },
+    webdriver: { type: "string" },
+    "firefox-binary": { type: "string" },
   },
 });
 if (!values.out) {
@@ -55,6 +62,18 @@ if (!values.out) {
 const repo = process.cwd();
 const token = "double-auth-synthetic-gateway-token";
 const basic = `Basic ${Buffer.from("proof:double-auth-synthetic-proxy-password").toString("base64")}`;
+for (const gateway of [values.gateway, values["old-gateway"]]) {
+  const response = await fetch(new URL("/tools/invoke", gateway), {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ tool: "http-auth-performance-not-a-tool", args: {} }),
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (response.status !== 404) {
+    throw new Error(`Gateway preflight failed at ${gateway}: HTTP ${response.status}`);
+  }
+  await response.arrayBuffer();
+}
 const sources = new Set(["ui/src/app/browser-http.ts", "ui/src/app/control-ui-auth.ts"]);
 const bundles = new Map<string, string>();
 for (const ref of [values.baseline, "working-tree"]) {
@@ -142,6 +161,14 @@ const redirectDestination = `http://127.0.0.1:${redirectAddress.port}/capture`;
 let clientNumber = (process.pid % 200) * 256;
 let clientIp = "198.18.0.1";
 const server = http.createServer((req, res) => {
+  if (req.url === "/") {
+    res.writeHead(200, {
+      "Content-Type": "text/html; charset=utf-8",
+      "Content-Security-Policy": buildControlUiCspHeader({ portalHost: req.headers.host }),
+    });
+    res.end("<!doctype html><title>Control UI HTTP authentication benchmark</title>");
+    return;
+  }
   const entry = {
     method: req.method ?? "GET",
     path: (req.url ?? "/").split("?")[0] ?? "/",
@@ -222,9 +249,18 @@ if (!address || typeof address === "string") {
   throw new Error("Missing proxy address");
 }
 const origin = `http://127.0.0.1:${address.port}`;
-const browser = await chromium.launch({
-  executablePath: resolvePlaywrightChromiumExecutablePath(chromium.executablePath()),
-});
+const browser: HttpAuthBenchBrowser =
+  values.browser === "firefox" || values.browser === "safari"
+    ? await createHttpAuthWebDriverBrowser(
+        values.webdriver ?? `http://127.0.0.1:${values.browser === "firefox" ? 19783 : 19781}`,
+        values.browser,
+        values["firefox-binary"],
+      )
+    : await chromium.launch(
+        values.browser === "chrome"
+          ? { channel: "chrome" }
+          : { executablePath: resolvePlaywrightChromiumExecutablePath(chromium.executablePath()) },
+      );
 const rows: unknown[] = [];
 const failures: string[] = [];
 try {
@@ -265,7 +301,11 @@ try {
             : "ordinary";
         const context = await browser.newContext({
           bypassCSP: !scenario.startsWith("redirect-"),
-          httpCredentials: { username: "proof", password: "double-auth-synthetic-proxy-password" },
+          httpCredentials: {
+            username: "proof",
+            password: "double-auth-synthetic-proxy-password",
+            origin,
+          },
         });
         if (values.trace && sample === 0 && scenario === "ordinary" && ref === "working-tree") {
           await context.tracing.start({ screenshots: false, snapshots: false });
@@ -275,7 +315,7 @@ try {
         if (scenario.startsWith("redirect-")) {
           // DevTools installs the real owner; its fetches still obey the
           // Gateway's production connect-src policy served above.
-          await page.evaluate(bundles.get(ref)!);
+          await page.evaluate(bundles.get(ref)!, undefined);
         } else {
           await page.addScriptTag({ content: bundles.get(ref)! });
         }
@@ -419,7 +459,7 @@ try {
     }
     await writeFile(
       values.out,
-      `${JSON.stringify({ baseline: values.baseline, head: execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim(), forwardingLatencyMs: Number(values["latency-ms"]), rows, failures }, null, 2)}\n`,
+      `${JSON.stringify({ browser: values.browser, baseline: values.baseline, head: execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim(), forwardingLatencyMs: Number(values["latency-ms"]), rows, failures }, null, 2)}\n`,
     );
     console.log(`Completed interleaved sample ${sample + 1}`);
   }

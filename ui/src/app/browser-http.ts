@@ -4,6 +4,8 @@ import {
   GATEWAY_HTTP_AUTHORIZATION_HEADER,
   GATEWAY_HTTP_AUTHORIZATION_ACCEPTED_HEADER,
   GATEWAY_HTTP_AUTHORIZATION_ACCEPTED_VALUE,
+  GATEWAY_HTTP_AUTHORIZATION_REJECTED_HEADER,
+  GATEWAY_HTTP_AUTHORIZATION_REJECTED_VALUE,
 } from "../../../src/gateway/http-authorization-contract.js";
 import { createChangeListeners } from "../../../src/shared/listeners.js";
 import { t } from "../i18n/index.ts";
@@ -11,7 +13,7 @@ import { registerConnectionRecoveryEnglish } from "../i18n/locales/en-connection
 
 registerConnectionRecoveryEnglish();
 
-type HttpQualification = { dedicated: boolean; rejected: Set<string> };
+type HttpQualification = { dedicated: boolean };
 type HttpAuthorizationState = {
   connection: string | null;
   credentials: readonly string[];
@@ -29,7 +31,6 @@ type HttpAuthorization = {
 export type BrowserHttpAuthorizationAttempt = {
   state?: HttpAuthorizationState;
   qualification?: HttpQualification;
-  freshlyQualified?: boolean;
   deadline?: AbortSignal;
   frontDoorChecked?: boolean;
 };
@@ -116,7 +117,7 @@ function qualifyHttpAuthorization(
   }
   const signal = AbortSignal.any([state.lifetime.signal, AbortSignal.timeout(5_000)]);
   const pending = (async () => {
-    const result: HttpQualification = { dedicated: false, rejected: new Set() };
+    const result: HttpQualification = { dedicated: false };
     const url = new URL(CONTROL_UI_BOOTSTRAP_CONFIG_PATH.slice(1), owner.root);
     for (const token of state.credentials) {
       if (signal.aborted) {
@@ -136,9 +137,6 @@ function qualifyHttpAuthorization(
           state.result = result;
         }
         break;
-      }
-      if (response?.status === 401 && !requiresBasicAuthorization(response)) {
-        result.rejected.add(token);
       }
     }
     return result;
@@ -197,7 +195,6 @@ async function fetchWithGatewayHttpAuthorization(
   attempt.state = state;
   const current = () => currentHttpAuthorization(owner, state);
   const readOnly = !init.method || /^(GET|HEAD)$/i.test(init.method);
-  const token = credential.slice(7);
   const probeSignal = () => {
     attempt.deadline ??= AbortSignal.timeout(5_000);
     return AbortSignal.any([
@@ -212,7 +209,6 @@ async function fetchWithGatewayHttpAuthorization(
       qualification = state.result;
       attempt.frontDoorChecked = true;
     } else {
-      attempt.freshlyQualified = true;
       const signal = probeSignal();
       try {
         qualification = await racePromiseWithAbortSignal(
@@ -221,7 +217,7 @@ async function fetchWithGatewayHttpAuthorization(
         );
       } catch {
         init.signal?.throwIfAborted();
-        qualification = { dedicated: false, rejected: new Set() };
+        qualification = { dedicated: false };
       }
     }
     attempt.qualification = qualification;
@@ -256,32 +252,19 @@ async function fetchWithGatewayHttpAuthorization(
     response.status === 401 &&
     !acceptedGatewayHttpAuthorization(response)
   ) {
-    if (!qualification.rejected.has(token)) {
-      state.result = undefined;
-      // A formerly accepted credential may expire. A safe rejection of that
-      // exact credential permits the existing fallback; a route-only failure
-      // must remain visible and must never replay the mutation.
-      const check = attempt.freshlyQualified
-        ? undefined
-        : await probeHttpAuthorization(
-            new URL(CONTROL_UI_BOOTSTRAP_CONFIG_PATH.slice(1), owner.root),
-            {
-              credentials: "same-origin",
-              headers: { [GATEWAY_HTTP_AUTHORIZATION_HEADER]: credential },
-            },
-            probeSignal(),
-          );
-      init.signal?.throwIfAborted();
-      if (check?.status === 401 && !requiresBasicAuthorization(check)) {
-        qualification.rejected.add(token);
-      } else {
-        void response.body?.cancel().catch(() => undefined);
-        throw new Error(t("connection.browserSignIn.gatewayAuthorizationRejected"));
-      }
+    state.result = undefined;
+    // Only this response can prove the mutation was refused before dispatch.
+    // A prior or later HEAD can hit a different backend or credential state.
+    if (
+      response.headers.get(GATEWAY_HTTP_AUTHORIZATION_REJECTED_HEADER) !==
+      GATEWAY_HTTP_AUTHORIZATION_REJECTED_VALUE
+    ) {
+      void response.body?.cancel().catch(() => undefined);
+      throw new Error(t("connection.browserSignIn.gatewayAuthorizationRejected"));
     }
   } else if (!readOnly && owner.state === state) {
     if (acceptedGatewayHttpAuthorization(response)) {
-      state.result = { dedicated: true, rejected: qualification?.rejected ?? new Set() };
+      state.result = { dedicated: true };
     } else if (response.status === 401 || response.status === 403) {
       state.result = undefined;
     } else if (
@@ -313,7 +296,7 @@ async function fetchWithGatewayHttpAuthorization(
   void response.body?.cancel().catch(() => undefined);
   if (acceptedGatewayHttpAuthorization(alternate) && owner.state === state) {
     if (!state.result?.dedicated) {
-      state.result = { dedicated: true, rejected: new Set() };
+      state.result = { dedicated: true };
     }
   }
   return alternate;

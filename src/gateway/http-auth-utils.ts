@@ -95,6 +95,7 @@ export type GatewayHttpRequestAuthCheckResult =
   | {
       ok: false;
       authResult: GatewayAuthResult;
+      dedicatedAuthorizationRejected?: boolean;
     };
 
 type GatewayHttpRequestAuthParams = GatewayHttpRequestAuthOptions & {
@@ -375,7 +376,7 @@ export async function authorizeControlUiReadRequestOrReply(
   );
   if (!authResult.ok) {
     if (params.replyOnFailure !== false) {
-      sendGatewayAuthFailure(params.res, authResult);
+      sendGatewayAuthFailure(params.res, authResult, selected.dedicated);
     }
     return null;
   }
@@ -491,7 +492,9 @@ export async function authorizeGatewayHttpRequestOrReply(
 ): Promise<AuthorizedGatewayHttpRequest | null> {
   const result = await checkGatewayHttpRequestAuth(params, allowDeviceToken);
   if (!result.ok) {
-    sendGatewayHttpAuthFailure(params.res, result.authResult);
+    sendGatewayHttpAuthFailure(params.res, result.authResult, {
+      dedicatedAuthorizationRejected: result.dedicatedAuthorizationRejected,
+    });
     return null;
   }
   if (!bindHttpOperatorAccessAuthority(params.res, result.requestAuth.operatorAccessAuthority)) {
@@ -579,7 +582,11 @@ export async function checkGatewayHttpRequestAuth(
           }),
         };
   if (!authResult.ok) {
-    return { ok: false, authResult };
+    return {
+      ok: false,
+      authResult,
+      ...(selected.dedicated ? { dedicatedAuthorizationRejected: true } : {}),
+    };
   }
   const profileAuth = await checkAuthenticatedHttpUserProfile({
     authResult,

@@ -326,7 +326,7 @@ describe("browser sign-in recovery", () => {
     expect({ heads, writes }).toEqual({ heads: 4, writes: 5 });
   });
 
-  it("rechecks a formerly accepted credential before legitimate fallback", async () => {
+  it("uses the current write's rejection receipt for legitimate fallback", async () => {
     getAuth = () => ({ settings: { token: "secret" }, password: "backup" });
     let expired = false;
     const requests: string[] = [];
@@ -336,7 +336,9 @@ describe("browser sign-in recovery", () => {
       const accepted = value === "Bearer backup" || (!expired && value === "Bearer secret");
       return new Response(null, {
         status: accepted ? 204 : 401,
-        headers: accepted ? { "X-OpenClaw-Gateway-Authorization-Accepted": "v1" } : {},
+        headers: accepted
+          ? { "X-OpenClaw-Gateway-Authorization-Accepted": "v1" }
+          : { "X-OpenClaw-Gateway-Authorization-Rejected": "v1" },
       });
     });
     const write = () =>
@@ -350,7 +352,42 @@ describe("browser sign-in recovery", () => {
     requests.length = 0;
     expired = true;
     expect((await write()).status).toBe(204);
-    expect(requests).toEqual(["PUT:Bearer secret", "HEAD:Bearer secret", "PUT:Bearer backup"]);
+    expect(requests).toEqual(["PUT:Bearer secret", "PUT:Bearer backup"]);
+  });
+
+  it("does not replay a mutation using a cached credential rejection", async () => {
+    getAuth = () => ({ settings: { token: "expired" }, password: "secret" });
+    let changedBackend = false;
+    const writes: string[] = [];
+    vi.stubGlobal("fetch", async (_url: string | URL, init: RequestInit) => {
+      const credential = new Headers(init.headers).get("X-OpenClaw-Gateway-Authorization");
+      if (init.method !== "HEAD") {
+        writes.push(credential ?? "");
+      }
+      if (changedBackend && init.method !== "HEAD") {
+        // The route accepted this mutation; an intermediary lost its receipt.
+        return new Response(null, { status: 401 });
+      }
+      const accepted = credential === "Bearer secret";
+      return new Response(null, {
+        status: accepted ? 204 : 401,
+        headers: accepted
+          ? { "X-OpenClaw-Gateway-Authorization-Accepted": "v1" }
+          : { "X-OpenClaw-Gateway-Authorization-Rejected": "v1" },
+      });
+    });
+    const write = () =>
+      fetchWithControlUiAuth(
+        "/nested/upload",
+        { method: "PUT", signal: new AbortController().signal },
+        ["expired", "secret"],
+        () => true,
+      );
+    expect((await write()).status).toBe(204);
+    writes.length = 0;
+    changedBackend = true;
+    await expect(write()).rejects.toThrow("on every Gateway route");
+    expect(writes).toEqual(["Bearer expired"]);
   });
 
   it("keeps an explicit Basic challenge authoritative after an inconclusive bootstrap probe", async () => {
@@ -427,7 +464,7 @@ describe("browser sign-in recovery", () => {
         headers:
           credential === "Bearer secret"
             ? { "X-OpenClaw-Gateway-Authorization-Accepted": "v1" }
-            : {},
+            : { "X-OpenClaw-Gateway-Authorization-Rejected": "v1" },
       });
     });
     const response = await fetchWithControlUiAuth(

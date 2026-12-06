@@ -4,3 +4,7 @@ export const GATEWAY_HTTP_AUTHORIZATION_HEADER = "X-OpenClaw-Gateway-Authorizati
 export const GATEWAY_HTTP_AUTHORIZATION_ACCEPTED_HEADER =
   "X-OpenClaw-Gateway-Authorization-Accepted";
 export const GATEWAY_HTTP_AUTHORIZATION_ACCEPTED_VALUE = "v1";
+/** Sent only for a dedicated-header request refused before route dispatch. */
+export const GATEWAY_HTTP_AUTHORIZATION_REJECTED_HEADER =
+  "X-OpenClaw-Gateway-Authorization-Rejected";
+export const GATEWAY_HTTP_AUTHORIZATION_REJECTED_VALUE = "v1";
