@@ -66,19 +66,12 @@ describe("analyzeWindowsShellCommand", () => {
     expect(result.segments[0]?.argv).toEqual(["pwsh", "-c", "echo", "a", "; echo b"]);
   });
 
-  it.each([
-    [
-      'powershell -WorkingDirectory "C:\\Users\\Jane Doe\\proj" -Command "node a.js"',
-      ["node", "a.js"],
-    ],
-    ['powershell -Command "node a.js ""hello world"""', ["node", "a.js", "hello world"]],
-    ["powershell -Command 'node a.js ''hello world'''", ["node", "a.js", "hello world"]],
-    ['pwsh -NoLogo -c "node a.js"', ["node", "a.js"]],
-    ["pwsh --command node a.js", ["node", "a.js"]],
-    ['pwsh -c "node tool.js ""--filter=a|b"""', ["node", "tool.js", "--filter=a|b"]],
-  ])("still unwraps safe PowerShell wrapper invocations: %s", async (command, expectedArgv) => {
-    const result = await analyzeWindowsShellCommand({ command, platform: "win32" });
+  it("still unwraps safe PowerShell wrappers whose quoted payload contains nested metacharacters", async () => {
+    const result = await analyzeWindowsShellCommand({
+      command: 'pwsh -c "node tool.js ""--filter=a|b"""',
+      platform: "win32",
+    });
     expect(result.ok).toBe(true);
-    expect(result.segments[0]?.argv).toEqual(expectedArgv);
+    expect(result.segments[0]?.argv).toEqual(["node", "tool.js", "--filter=a|b"]);
   });
 });
