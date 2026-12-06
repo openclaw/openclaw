@@ -9,6 +9,7 @@ import { expect, it, vi } from "vitest";
 import * as doctorAdmission from "../../commands/doctor-maintenance-admission.js";
 import { beginDoctorMaintenance } from "../../commands/doctor-maintenance.js";
 import * as doctorServicePolicy from "../../commands/doctor-service-repair-policy.js";
+import { parseLaunchctlJob } from "../../daemon/launchctl-job.js";
 import { readScheduledTaskRuntime } from "../../daemon/schtasks-runtime.js";
 import {
   GatewayServiceStopUnsafeError,
@@ -751,7 +752,7 @@ it("records the update's own Gateway stop so repair can restore it after the upd
     await closeStateDatabaseForTest();
   }));
 
-it.each(["respawning", "unloaded", "disabled"] as const)(
+it.each(["respawning", "on-demand", "unloaded", "disabled"] as const)(
   "candidate Doctor preserves native stop/recovery ownership with no Gateway lease: %s",
   (state) =>
     withServiceHome(async (home) => {
@@ -762,10 +763,12 @@ it.each(["respawning", "unloaded", "disabled"] as const)(
       expect(readGatewayOwnerLease({ env, current: true })).toBeUndefined();
       mockProcessPlatform("darwin");
       let loaded = state !== "unloaded";
+      const triggers = state === "on-demand" ? "" : "\tevent triggers = {\n\t}\n";
+      const job = `job = {\n\tstate = not running\n\tproperties = inferred program\n${triggers}}`;
       const service = mockMaintenanceService(home, {
         isLoaded: async () => loaded,
         isEnabled: async () => state !== "disabled",
-        readRuntime: async () => ({ status: "stopped" }),
+        readRuntime: async () => ({ status: "stopped", ...parseLaunchctlJob(job, "job").runtime }),
         stop: vi.fn(async () => {
           loaded = false;
         }),
@@ -775,7 +778,7 @@ it.each(["respawning", "unloaded", "disabled"] as const)(
         { root: process.cwd(), assertCurrent: () => {}, warn: vi.fn() },
       );
       expect(stopped).toBe(state === "respawning");
-      expect(loaded).toBe(state === "disabled");
+      expect(loaded).toBe(state === "disabled" || state === "on-demand");
       const receipts = getUpdateRun(run.runId, { env })?.steps.filter((step) =>
         step.step.startsWith("finalize:predecessor-stop:"),
       );

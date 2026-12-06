@@ -3463,9 +3463,8 @@ refresh_gateway_service_if_loaded() {
     fi
     ui_success "Gateway service metadata refreshed"
 
-    # A non-staged install activates the replacement service. Keep the
-    # explicit lifecycle restart in the finalization phase so doctor/plugin
-    # changes can still be applied without restarting twice here.
+    # Reinstall registers an idle on-demand LaunchAgent without starting it.
+    # Probe only an active service and restart it after Doctor/plugin changes.
     if [[ "$mode" == restart ]]; then
         run_quiet_step "Waiting for gateway service" "$claw" gateway start || true
     fi

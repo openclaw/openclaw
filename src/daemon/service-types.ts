@@ -325,6 +325,8 @@ export type GatewayServiceManagedOverrides = {
 
 /** Effective platform command with its authored base and inspected override metadata. */
 export type GatewayServiceCommandConfig = GatewayServiceCommandSnapshot & {
+  /** Both startup flags in the installed Gateway plist are explicitly false. */
+  manualLaunchAgent?: true;
   sourcePath?: string;
   definitionPaths?: string[];
   /** Selected login items observed with the Scheduled Task registration missing. */

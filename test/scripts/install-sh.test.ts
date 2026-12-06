@@ -3317,6 +3317,23 @@ esac
     },
   );
 
+  it.each([true, false])("keeps an idle LaunchAgent stopped with manual startup %s", (manual) => {
+    const command = manual ? { manualLaunchAgent: true } : {};
+    const result = runInstallShell(`
+      source "${SCRIPT_PATH}"
+      OPENCLAW_BIN=fixture_claw
+      fixture_claw() {
+        case "$*" in
+          'daemon status --no-probe --json') echo '{"service":{"loaded":true,"runtime":{"status":"stopped","state":"not running","subState":"idle"},"command":${JSON.stringify(command)}}}' ;;
+          'gateway install --force') touch "$HOME/refreshed" ;;
+        esac
+      }
+      refresh_gateway_service_if_loaded
+      [[ ${manual ? "-e" : "! -e"} "$HOME/refreshed" ]] && ! gateway_service_should_restart fixture_claw
+    `);
+    expect(result.status, result.stderr || result.stdout).toBe(0);
+  });
+
   it.each(["none", "unsupported", "missing"])(
     "reports a successful runtime replacement (%s) without restarting again",
     (replaced) => {

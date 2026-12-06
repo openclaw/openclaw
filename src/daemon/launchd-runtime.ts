@@ -711,13 +711,9 @@ export async function readLaunchAgentRuntime(
       ...(missingGuiSession ? { missingGuiSession: true } : {}),
     };
   }
-  const parsed = probe.runtime;
   return {
+    ...probe.runtime,
     status: probe.state,
-    state: parsed.state,
-    pid: parsed.pid,
-    lastExitStatus: parsed.lastExitStatus,
-    lastExitReason: parsed.lastExitReason,
     cachedLabel: !plistExists,
   };
 }

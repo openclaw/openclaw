@@ -6,6 +6,7 @@ import {
 
 export type LaunchctlPrintInfo = {
   state?: string;
+  subState?: "idle";
   pid?: number;
   lastExitStatus?: number;
   lastExitReason?: string;
@@ -49,6 +50,19 @@ export function parseLaunchctlJob(output: string, serviceTarget: string) {
   const pid = parseStrictPositiveInteger(fields.get("pid"));
   if (pid !== undefined) {
     runtime.pid = pid;
+  }
+  const properties = fields.get("properties")?.split(/[\s|]+/u);
+  // A pidless job can still activate on a KeepAlive condition, timer, or incoming connection.
+  if (
+    state === "not running" &&
+    pid === undefined &&
+    properties &&
+    !properties.includes("keepalive") &&
+    !["semaphores", "event triggers", "run interval", "sockets", "endpoints"].some((key) =>
+      fields.has(key),
+    )
+  ) {
+    runtime.subState = "idle";
   }
   const status = parseStrictInteger(fields.get("last exit status"));
   if (status !== undefined) {

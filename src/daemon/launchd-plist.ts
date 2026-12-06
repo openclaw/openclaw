@@ -419,6 +419,7 @@ export async function resolveLaunchAgentProgramArguments(
   }
   const preservePolicy = options?.forRewrite ? launchAgentStartupPolicyKeys(plist) : [];
   return {
+    ...(plist?.RunAtLoad === false && plist.KeepAlive === false ? { manualLaunchAgent: true } : {}),
     ...(preservePolicy.length ? { preservePolicy } : {}),
     ...(override ? { program: override } : {}),
     programArguments: effectiveProgramArguments,
