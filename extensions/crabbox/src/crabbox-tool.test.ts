@@ -260,6 +260,8 @@ describe("Crabbox conversation tool", () => {
     const params = {
       action: "create",
       presentation: "desktop",
+      minMemoryMiB: 4096,
+      minVCPUs: 4,
       sessionId: "other-session",
       idempotencyKey: "forged",
     };
@@ -269,6 +271,8 @@ describe("Crabbox conversation tool", () => {
     expect(request.mock.calls[1]?.[1]).toEqual({
       profileId: "desktop",
       presentation: "desktop",
+      minMemoryMiB: 4096,
+      minVCPUs: 4,
       idempotencyKey: expect.stringMatching(/^[a-f0-9]{64}$/u),
     });
     const second = fixture({ ...context, sessionId: "session-two" });

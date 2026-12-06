@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { WorkerProviderError, type WorkerProvider } from "../../plugins/types.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { beforeSettlement, create, providerService } from "./provider-lifecycle.test-support.js";
+import { deriveEnvironmentIntent } from "./service-contract.js";
 import * as support from "./service.test-support.js";
 
 type WorkerEnvironmentServiceError = support.WorkerEnvironmentServiceError;
@@ -19,6 +20,28 @@ const pendingAllocation = { state: "provisioning", leaseId: null };
 
 describe("worker environment service provision replay", () => {
   support.setupWorkerEnvironmentServiceSuite();
+
+  it("does not replay a stored resource minimum through a provider that cannot enforce it", async () => {
+    const intent = await support.testState.store.createIntent({
+      ...deriveEnvironmentIntent("floored-replay"),
+      providerId: "fake",
+      profileId: "development",
+      profileSnapshot: { settings: { region: "test" }, minMemoryMiB: 4096 },
+    });
+    await support.testState.store.transition({
+      environmentId: intent.environmentId,
+      from: "requested",
+      to: "provisioning",
+    });
+    await support.reopenWorkerEnvironmentStore();
+    const provision = vi.fn();
+    await providerService({ provision }).reconcileOnce(intent.environmentId);
+    expect(provision).not.toHaveBeenCalled();
+    expect(support.testState.store.get(intent.environmentId)).toMatchObject({
+      ...pendingAllocation,
+      lastError: expect.stringContaining("cannot enforce resource minimums"),
+    });
+  });
 
   it("retains an indeterminate node lease when runtime preflight fails after restart", async () => {
     const provision = vi.fn<WorkerProvider["provision"]>(async () => {

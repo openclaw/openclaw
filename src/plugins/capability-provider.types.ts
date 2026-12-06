@@ -347,6 +347,8 @@ export type WorkerProvider = {
   id: string;
   /** Honors exact receipts during provision replay, inspection and confirmed destruction. */
   supportsResourceReceipts?: true;
+  /** Provisioning rejects unsupported or unverifiable resource minimums. */
+  supportsCapacityRequirements?: true;
   /**
    * Nonsecret backend display ID, never a routing or allocation identity.
    * Synchronous local presentation only: no commands, network, or credential reads.
@@ -441,6 +443,8 @@ export type WorkerProvider = {
       recordResourceReceipt?: (receipt: WorkerResourceReceipt) => Promise<void>;
       executionMode?: WorkerExecutionMode;
       machineClass?: string;
+      minMemoryMiB?: number;
+      minVCPUs?: number;
       os?: string;
       nodeRuntimeIdentity?: WorkerNodeRuntimeIdentity;
       /** Upper bound per runtime preparation/enrollment phase, including the node connection wait. */

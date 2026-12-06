@@ -60,6 +60,8 @@ type CrabboxProfile = {
   heartbeatTimeoutMs: number;
   idleTimeout: string;
   idleTimeoutMs: number;
+  minMemoryMiB?: number;
+  minVCPUs?: number;
   provider: string;
   ttl: string;
   target: CrabboxOperatingSystem;
@@ -532,6 +534,10 @@ export function buildCrabboxAllocationArgs(
     "public",
     "--tailscale=false",
     ...(profile.type ? ["--type", profile.type] : profile.class ? ["--class", profile.class] : []),
+    ...(profile.minMemoryMiB === undefined
+      ? []
+      : ["--min-memory-mib", String(profile.minMemoryMiB)]),
+    ...(profile.minVCPUs === undefined ? [] : ["--min-vcpus", String(profile.minVCPUs)]),
     ...(profile.target === "linux" ? ["--target", "linux"] : []),
     ...(profile.target === "windows/wsl2" ? ["--target", "windows", "--windows-mode", "wsl2"] : []),
     ...(profile.target === "windows/normal"

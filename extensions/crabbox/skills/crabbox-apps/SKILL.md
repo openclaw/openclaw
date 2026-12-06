@@ -24,6 +24,11 @@ environment. Use `exec` for commands on that environment; the ordinary shell sti
 Copy or recreate the task's required files explicitly. Do not assume the local
 project was synchronized.
 
+For a new AWS Linux box that must run a memory- or CPU-heavy workload, specify
+`minMemoryMiB` and/or `minVCPUs` on `create`. `machineClass` alone is a preference,
+not a minimum. An attached box with different or unknown minimums cannot be
+resized in place; stop it before requesting a new one.
+
 ## Native apps
 
 1. Install or build the app using remote `exec` as needed.

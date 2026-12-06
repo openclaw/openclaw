@@ -87,6 +87,18 @@ const CRABBOX_TOOL_PARAMETERS = {
       type: "string",
       description: "create: a machine class advertised by the profile.",
     },
+    minMemoryMiB: {
+      type: "integer",
+      minimum: 1,
+      maximum: 2147483647,
+      description: "create: minimum memory in MiB for a new AWS Linux lease.",
+    },
+    minVCPUs: {
+      type: "integer",
+      minimum: 1,
+      maximum: 2147483647,
+      description: "create: minimum vCPUs for a new AWS Linux lease.",
+    },
     presentation: {
       type: "string",
       enum: ["desktop", "portal"],
@@ -221,6 +233,8 @@ export function createCrabboxTool({ context, gateway }: CrabboxToolOptions): Any
         }
         const os = readStringParam(params, "os");
         const machineClass = readStringParam(params, "machineClass");
+        const minMemoryMiB = readPositiveIntegerParam(params, "minMemoryMiB", { max: 2147483647 });
+        const minVCPUs = readPositiveIntegerParam(params, "minVCPUs", { max: 2147483647 });
         const presentation = readStringParam(params, "presentation");
         if (presentation !== undefined && presentation !== "desktop" && presentation !== "portal") {
           throw new Error("presentation must be desktop or portal");
@@ -240,6 +254,8 @@ export function createCrabboxTool({ context, gateway }: CrabboxToolOptions): Any
             idempotencyKey: operationId(sessionId, toolCallId, status.attachment?.environmentId),
             ...(os ? { os } : {}),
             ...(machineClass ? { machineClass } : {}),
+            ...(minMemoryMiB === undefined ? {} : { minMemoryMiB }),
+            ...(minVCPUs === undefined ? {} : { minVCPUs }),
             ...(presentation ? { presentation } : {}),
           },
           { timeoutMs: 20 * 60_000, scopes: ["operator.admin"] },

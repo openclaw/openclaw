@@ -415,6 +415,10 @@ export function createWorkerEnvironmentSessionAttachments(
               environment.profileId !== request.profileId ||
               (request.machineClass !== undefined &&
                 environment.profileSnapshot.machineClass !== request.machineClass) ||
+              (request.minMemoryMiB !== undefined &&
+                environment.profileSnapshot.minMemoryMiB !== request.minMemoryMiB) ||
+              (request.minVCPUs !== undefined &&
+                environment.profileSnapshot.minVCPUs !== request.minVCPUs) ||
               (request.os !== undefined && environment.profileSnapshot.os !== request.os)
             ) {
               throw new Error(
@@ -445,6 +449,8 @@ export function createWorkerEnvironmentSessionAttachments(
             ]);
             const intent = await providerLifecycle.prepareIntent(request.profileId, {
               machineClass: request.machineClass,
+              minMemoryMiB: request.minMemoryMiB,
+              minVCPUs: request.minVCPUs,
               os: request.os,
               signal,
             });

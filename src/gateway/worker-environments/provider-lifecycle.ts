@@ -180,6 +180,13 @@ export function createWorkerProviderLifecycle(
       | undefined;
     try {
       const profile = check.requireWorkerProfile(record.profileSnapshot.settings);
+      const { minMemoryMiB, minVCPUs } = record.profileSnapshot;
+      if (
+        (minMemoryMiB !== undefined || minVCPUs !== undefined) &&
+        !provider.supportsCapacityRequirements
+      ) {
+        throw new types.WorkerProviderError("Worker provider cannot enforce resource minimums");
+      }
       if (record.resourceReceipt && !provider.supportsResourceReceipts) {
         throw new Error("Worker provider cannot honor the recorded resource receipt");
       }
@@ -305,6 +312,8 @@ export function createWorkerProviderLifecycle(
           sessionChanges.emit({ all: true, scope: "worker-environments" });
         },
         ...(machineClass ? { machineClass } : {}),
+        ...(typeof minMemoryMiB === "number" ? { minMemoryMiB } : {}),
+        ...(typeof minVCPUs === "number" ? { minVCPUs } : {}),
         ...(os ? { os } : {}),
         ...(executionMode ? { executionMode } : {}),
         ...(enrollmentOperation

@@ -12,6 +12,8 @@ export const EnvironmentsSessionCreateParamsSchema = closedObject({
   profileId: NonEmptyString,
   idempotencyKey: Type.String({ minLength: 1, maxLength: 256 }),
   machineClass: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
+  minMemoryMiB: Type.Optional(Type.Integer({ minimum: 1, maximum: 2147483647 })),
+  minVCPUs: Type.Optional(Type.Integer({ minimum: 1, maximum: 2147483647 })),
   os: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
   presentation: Type.Optional(Type.Union([Type.Literal("desktop"), Type.Literal("portal")])),
 });

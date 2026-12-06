@@ -101,6 +101,27 @@ function readyResult(argv: string[], overrides: Record<string, unknown> = {}) {
   return commandResult({ stdout: argv[1] === "inspect" ? inspectJson(overrides) : "" });
 }
 
+it("uses a cold AWS warmup to enforce requested resource minimums", async () => {
+  const calls: string[][] = [];
+  const provider = providerWithRunner(async (argv) => {
+    calls.push(argv);
+    return readyResult(argv);
+  });
+  const floors = { minMemoryMiB: 4096, minVCPUs: 4 };
+  await expect(
+    provider.provision({ ...PROFILE, provider: "hetzner" }, OPERATION_ID, floors),
+  ).rejects.toThrow("require a new AWS Linux lease");
+  expect(calls).toEqual([]);
+  await expect(
+    provider.provision({ ...PROFILE, warmImage: true }, OPERATION_ID, floors),
+  ).resolves.toMatchObject({ leaseId: LEASE_ID });
+  expect(calls[0]?.[1]).toBe("warmup");
+  expect(calls[0]).toEqual(
+    expect.arrayContaining(["--min-memory-mib", "4096", "--min-vcpus", "4"]),
+  );
+  expect(calls.some((argv) => argv[1] === "checkpoint")).toBe(false);
+});
+
 function lifecycleLease(leaseId = LEASE_ID, profile: WorkerProfile = PROFILE) {
   return { leaseId, profile };
 }

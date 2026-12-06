@@ -31,6 +31,8 @@ export type WorkerEnvironmentSessionCreateRequest = WorkerEnvironmentSessionIden
   profileId: string;
   idempotencyKey: string;
   machineClass?: string;
+  minMemoryMiB?: number;
+  minVCPUs?: number;
   os?: string;
 };
 

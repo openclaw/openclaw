@@ -132,7 +132,9 @@ beforeEach(() => {
 afterEach(() => closeOpenClawAgentDatabases());
 
 it("admits the actual plugin RPC through ambient run authority", async () => {
-  const { options, respond, invoke } = createRpc();
+  makeService({ supportsCapacityRequirements: true });
+  const floors = { minMemoryMiB: 4096, minVCPUs: 4 };
+  const { options, respond, invoke } = createRpc(floors);
   await expect(resolveSessionEnvironmentCaller(options)).rejects.toThrow(
     "authenticated operator or admitted agent run",
   );
@@ -143,6 +145,11 @@ it("admits the actual plugin RPC through ambient run authority", async () => {
     ).rejects.toThrow("only manage its own");
     await invoke();
     expectReply(respond, { environment: { status: "available" } });
+    expect(provision).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.any(String),
+      expect.objectContaining(floors),
+    );
     caller.release();
   });
 });
@@ -244,7 +251,11 @@ it("reuses concurrent and changed-key retries without moving the conversation or
   expect(snapshot).toMatchObject({ os: "linux", machineClass: "tiny" });
   const explicitRetry = await create({ os: "linux", machineClass: "tiny" });
   expect(explicitRetry.attachment.environmentId).toBe(first.attachment.environmentId);
-  for (const incompatible of [{ os: "windows" }, { machineClass: "large" }]) {
+  for (const incompatible of [
+    { os: "windows" },
+    { machineClass: "large" },
+    { minMemoryMiB: 4096 },
+  ]) {
     await expect(create(incompatible)).rejects.toThrow("already owns a different environment");
   }
   expect(provision).toHaveBeenCalledOnce();

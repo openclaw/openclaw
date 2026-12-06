@@ -56,6 +56,8 @@ export type WorkerProviderIntentPreparationOptions = {
   retainedPolicy?: import("../../plugins/worker-retention.types.js").WorkerRetentionPolicy;
   inherited?: { providerId: string; profileSnapshot: WorkerProfile };
   machineClass?: string;
+  minMemoryMiB?: number;
+  minVCPUs?: number;
   os?: string;
   executionMode?: WorkerExecutionMode;
   projectPath?: string;
@@ -86,13 +88,21 @@ export type WorkerProviderIntentPreparationOptions = {
 
 function allocationSnapshot(
   profile: WorkerProfile,
-  { machineClass, os, executionMode }: WorkerProviderIntentPreparationOptions,
+  {
+    machineClass,
+    minMemoryMiB,
+    minVCPUs,
+    os,
+    executionMode,
+  }: WorkerProviderIntentPreparationOptions,
 ): WorkerProfile {
   // A new allocation admits its own project, even when it inherits provider settings.
   const { project: _project, runtimePreparation: _runtimePreparation, ...snapshot } = profile;
   return {
     ...snapshot,
     ...(machineClass === undefined ? {} : { machineClass }),
+    ...(minMemoryMiB === undefined ? {} : { minMemoryMiB }),
+    ...(minVCPUs === undefined ? {} : { minVCPUs }),
     ...(os === undefined ? {} : { os }),
     ...(executionMode === undefined ? {} : { executionMode }),
   };

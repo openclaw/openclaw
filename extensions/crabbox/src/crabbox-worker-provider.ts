@@ -190,11 +190,20 @@ export function createCrabboxWorkerProvider(
     ) {
       throw new WorkerProviderError("Crabbox execution mode is unsupported");
     }
-    const { profile: parsed } = resolveCrabboxProvisionProfile(
+    const { profile: selected } = resolveCrabboxProvisionProfile(
       profile,
       options?.machineClass,
       options?.os,
     );
+    const { minMemoryMiB, minVCPUs } = options ?? {};
+    const hasCapacityRequirements = minMemoryMiB !== undefined || minVCPUs !== undefined;
+    if (hasCapacityRequirements && (selected.provider !== "aws" || selected.target !== "linux")) {
+      throw new WorkerProviderError("Crabbox resource minimums require a new AWS Linux lease");
+    }
+    // Checkpoint forks cannot enforce the warmup resource minimums.
+    const parsed = hasCapacityRequirements
+      ? { ...selected, warmImage: false, minMemoryMiB, minVCPUs }
+      : selected;
     const retention = options?.retention && prepareCrabboxRetention(parsed, options.retention);
     const receiptRequired = parsed.provider === "azure-sandbox";
     const recordResourceReceipt = options?.recordResourceReceipt;
@@ -822,6 +831,7 @@ export function createCrabboxWorkerProvider(
     },
     ...machineOptions,
     supportedExecutionModes: ["worker-turn", "remote-exec"],
+    supportsCapacityRequirements: true,
     supportsCleanupAcceptance: true,
     provisionBeforeInstallation: true,
     requiresNodeEnrollment: true,
