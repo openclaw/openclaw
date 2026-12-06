@@ -282,24 +282,26 @@ export async function prepareUpdate(params: {
       const globalPackage =
         install.kind === "package" && !runningRoot.startsWith(releases + path.sep);
       const firstSwitch = params.firstDevSwitch;
-      if (
-        firstSwitch &&
-        (!globalPackage ||
+      if (firstSwitch) {
+        // A committed package or a failed Git switch can leave a package serving the slot.
+        const servingPackage = residentPackage
+          ? trial &&
+            serving.selection &&
+            runningRoot === (await fs.realpath(params.runningRoot)) &&
+            (await getUpdateRunAsync(trial.runId, { env }))?.target.kind ===
+              (trial.phase === "committed" ? "package" : "git")
+          : globalPackage;
+        if (
+          !servingPackage ||
           params.channel !== "dev" ||
           params.tag !== undefined ||
-          params.sha !== undefined ||
-          (residentPackage &&
-            !(
-              trial?.phase === "rolled-back" &&
-              serving.selection &&
-              runningRoot === (await fs.realpath(params.runningRoot)) &&
-              (await getUpdateRunAsync(trial.runId, { env }))?.target.kind === "git"
-            )))
-      ) {
-        return await fail(
-          "installation-mismatch",
-          "This package-to-Git switch does not match the serving installation. Run the update from the selected installation without a package tag or Git SHA.",
-        );
+          params.sha !== undefined
+        ) {
+          return await fail(
+            "installation-mismatch",
+            "This package-to-Git switch does not match the serving installation. Run the update from the selected installation without a package tag or Git SHA.",
+          );
+        }
       }
       const frontend = params.tag?.startsWith("file:")
         ? await resolveInstalledPackageFrontend(path.resolve(params.tag.slice(5)))

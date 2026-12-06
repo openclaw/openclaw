@@ -90,7 +90,13 @@ afterEach(async () => {
   closeOpenClawStateDatabaseForTest();
 });
 
-it.each(["admitted", "refused", "no-inventory", "published-before-error"] as const)(
+it.each([
+  "admitted",
+  "refused",
+  "no-inventory",
+  "published-before-error",
+  "selected-package",
+] as const)(
   "retains only an admitted first dev worktree under the original run (%s)",
   async (publication) => {
     const admit = publication !== "refused";
@@ -107,8 +113,12 @@ it.each(["admitted", "refused", "no-inventory", "published-before-error"] as con
     vi.spyOn(gatewayService, "resolveGatewayService").mockReturnValue(uninstalled);
     vi.spyOn(nodeService, "resolveNodeService").mockReturnValue(uninstalled);
     const { checkout, sha } = await repository(false, ">=1", { ok: admit, surfaces: [] });
-    const serving = path.join(root, "npm-package");
-    await fs.mkdir(serving);
+    const prefix = resolvePrefix();
+    const serving =
+      publication === "selected-package"
+        ? path.join(prefix, "releases", "package", "openclaw")
+        : path.join(root, "npm-package");
+    await fs.mkdir(serving, { recursive: true });
     await fs.writeFile(
       path.join(serving, "package.json"),
       JSON.stringify({ name: "openclaw", version: servingVersion }),
@@ -126,10 +136,23 @@ it.each(["admitted", "refused", "no-inventory", "published-before-error"] as con
     }
     await fs.writeFile(path.join(serving, overridden), localBytes);
     await fs.writeFile(path.join(serving, added), "module.exports = 'local';\n");
-    const prefix = resolvePrefix();
     const releaseRoot = path.join(prefix, "releases", "walker-winner", "openclaw");
     const git = (...args: string[]) => exec("git", ["-C", checkout, ...args]);
     openOpenClawStateDatabase({ env: process.env });
+    if (publication === "selected-package") {
+      const { runId } = await createUpdateRunAsync({ trigger: "cli", target: { kind: "package" } });
+      await switchLink(serving);
+      await writeTrial({
+        v: 2,
+        runId,
+        phase: "committed",
+        target: path.relative(prefix, serving),
+        previous: path.join(root, "npm-package"),
+        version: servingVersion,
+        createdAt: 0,
+        attempts: 1,
+      });
+    }
     const runId = randomUUID();
     const start = vi.fn(async () => {
       await createUpdateRunAsync({ runId, trigger: "cli", before: { version: servingVersion } });
@@ -184,7 +207,9 @@ it.each(["admitted", "refused", "no-inventory", "published-before-error"] as con
       assert(trial, "Missing pending trial");
       const selected = path.resolve(prefix, trial.target);
       expect(await fs.readFile(path.join(selected, overridden), "utf8")).toBe(
-        publication === "admitted" ? localBytes : candidateBytes,
+        publication === "no-inventory" || publication === "published-before-error"
+          ? candidateBytes
+          : localBytes,
       );
       if (publication === "published-before-error" || publication === "no-inventory") {
         const settled = await settleTrialHistory({
