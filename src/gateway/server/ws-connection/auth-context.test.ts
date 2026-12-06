@@ -127,14 +127,12 @@ async function resolveDeviceTokenDecision(params: {
   });
 }
 
-async function resolveBootstrapFixture(
-  params: {
-    blocked?: boolean;
-    invalid?: boolean;
-    withDeviceFallback?: boolean;
-    sharedAuth?: boolean;
-  } = {},
-) {
+async function resolveBootstrapFixture(params: {
+  blocked?: boolean;
+  invalid?: boolean;
+  withDeviceFallback?: boolean;
+  sharedAuth?: boolean;
+}) {
   const rateLimiter = createTokenBucketRateLimiter(
     params.blocked ? { "bootstrap-token": { allowed: false, retryAfterMs: 30_000 } } : {},
   );
