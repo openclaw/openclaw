@@ -534,6 +534,9 @@ checks are unchanged.
 
 An incomplete SQLite WAL checkpoint is a separate deferral. Cleanup preserves
 archives and history instead of deleting more data behind the blocked checkpoint.
+Before deferring, a pass retries the checkpoint for up to 2 seconds, because the
+short reads of a busy Gateway usually release the blocking snapshot within
+milliseconds; no deletion runs until a retry completes.
 The result records `deferredReason: "checkpoint-incomplete"`, WAL bytes before and
 after, and the checkpoint outcome. Manual cleanup and subsequent throttled
 automatic checks retry the checkpoint: an earlier blocked observation cannot

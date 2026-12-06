@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
-import { setImmediate } from "node:timers/promises";
+import { performance } from "node:perf_hooks";
+import { setImmediate, setTimeout as delay } from "node:timers/promises";
 import { hasErrnoCode } from "../../infra/errno.js";
 import type {
   SqliteWalCheckpointSnapshot,
@@ -43,6 +44,13 @@ type OwnedArchivePruningParams = ArchivePruningParams & {
   archives: SessionArchivePruningOperations;
 };
 
+// A busy Gateway keeps short reads in flight, so a checkpoint blocked by a
+// reader's older snapshot usually completes once that read ends. Disk-budget
+// passes (the callers holding a checkpoint gate) retry briefly before
+// deferring to later activity.
+const CHECKPOINT_RETRY_WINDOW_MS = 2_000;
+const CHECKPOINT_RETRY_FIRST_DELAY_MS = 5;
+
 export type SessionArchivePruningResult = {
   removedFiles: number;
   usage: SessionPhysicalDiskUsage;
@@ -72,8 +80,10 @@ export async function reclaimSqliteFreePages(
   }
   let remaining = limits?.maxPages;
   const gate = limits?.checkpointGate ?? { afterNs: process.hrtime.bigint(), completedAtNs: 0n };
+  let retryDeadline: number | undefined;
+  let retryDelayMs = CHECKPOINT_RETRY_FIRST_DELAY_MS;
   for (let pass = 0; remaining === undefined || remaining > 0; pass++) {
-    if (pass > 0) {
+    if (pass > 0 && retryDeadline === undefined) {
       await setImmediate();
     }
     limits?.assertCurrent?.();
@@ -103,13 +113,25 @@ export async function reclaimSqliteFreePages(
         result.checkpointMaxMs,
       );
       diagnostics.checkpoint = result.checkpoint?.health;
-      diagnostics.checkpointIncomplete =
-        (diagnostics.checkpointIncomplete ?? 0) + Number(!checkpointCompleted);
+      diagnostics.checkpointIncomplete ??= 0;
     }
     if (!checkpointCompleted) {
+      retryDeadline ??=
+        performance.now() + (limits?.checkpointGate ? CHECKPOINT_RETRY_WINDOW_MS : 0);
+      if (performance.now() + retryDelayMs <= retryDeadline) {
+        // No cleanup work runs until a checkpoint completes after it.
+        await delay(retryDelayMs);
+        retryDelayMs *= 2;
+        continue;
+      }
+      if (diagnostics) {
+        diagnostics.checkpointIncomplete = (diagnostics.checkpointIncomplete ?? 0) + 1;
+      }
       limits?.onCheckpointIncomplete?.(result.checkpoint);
       return false;
     }
+    retryDeadline = undefined;
+    retryDelayMs = CHECKPOINT_RETRY_FIRST_DELAY_MS;
     const before = result.freePagesBefore;
     const after = result.remainingFreePages;
     if (before === null || after === null || before <= 0 || after >= before) {
