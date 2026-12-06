@@ -1338,6 +1338,39 @@ struct ChatViewModelBusySendTests {
     }
 
     @Test @MainActor
+    func `image comment preserves composer and queues only selected image`() async throws {
+        let (store, _, directory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let vm = await makeOutboxViewModel(
+            transport: OutboxTestTransport(healthy: false),
+            outbox: store,
+            transcriptCache: store)
+        vm.load()
+        await vm.bootstrapTask?.value
+        let attachment = OpenClawPendingAttachment(
+            url: nil,
+            data: Data([2, 3]),
+            fileName: "second.png",
+            mimeType: "image/png",
+            type: "image",
+            preview: nil)
+        vm.input = "Same text"
+        vm.setReplyTarget(messageID: UUID(), text: "Other message", senderLabel: "Agent", sourceMessageID: "other")
+        #expect(await vm.sendImageComment(
+            "Same text",
+            attachment: attachment,
+            replyingTo: "album",
+            in: vm.currentSessionSnapshot()))
+        let commands = await store.loadCommands()
+        let command = try #require(commands.first)
+        #expect(commands.count == 1)
+        #expect(command.replyToId == "album")
+        #expect(command.attachments.map(\.data) == [attachment.data])
+        #expect(vm.input == "Same text")
+        #expect(vm.replyTarget?.sourceMessageID == "other")
+    }
+
+    @Test @MainActor
     func `a reply queued during a run is sent linked to the original`() async throws {
         let (store, _, databaseDirectory) = try makeOutboxStore()
         defer { try? FileManager.default.removeItem(at: databaseDirectory) }
