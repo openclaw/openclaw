@@ -21,6 +21,7 @@ import {
   canonicalizeCodexResponsesBaseUrl,
   isOpenAICodexBaseUrl,
   OPENAI_CODEX_RESPONSES_BASE_URL,
+  resolveConfiguredOpenAIImageBaseUrl,
 } from "./base-url.js";
 import { OPENAI_CODEX_DEFAULT_MODEL } from "./default-models.js";
 import {
@@ -38,7 +39,6 @@ import {
 } from "./image-generation-request-options.js";
 import { OPENAI_CHATGPT_MODERN_MODEL_IDS } from "./model-route-contract.js";
 import { resolveModelAuthPolicy } from "./provider-policy-api.js";
-import { resolveConfiguredOpenAIBaseUrl } from "./shared.js";
 
 const DEFAULT_OPENAI_IMAGE_BASE_URL = "https://api.openai.com/v1";
 const DEFAULT_OPENAI_CODEX_IMAGE_BASE_URL = OPENAI_CODEX_RESPONSES_BASE_URL;
@@ -109,14 +109,6 @@ function buildAzureImageUrl(
     .replace(/\/openai\/v1$/, "")
     .replace(/\/v1$/, "");
   return `${cleanBase}/openai/deployments/${model}/images/${action}?api-version=${resolveAzureApiVersion()}`;
-}
-
-function resolveConfiguredOpenAIImageBaseUrl(cfg: OpenClawConfig | undefined, model: string) {
-  const modelId = model.trim().replace(/^openai\//u, "");
-  const modelBaseUrl = cfg?.models?.providers?.openai?.models
-    ?.find((candidate) => candidate.id.trim().replace(/^openai\//u, "") === modelId)
-    ?.baseUrl?.trim();
-  return modelBaseUrl || resolveConfiguredOpenAIBaseUrl(cfg);
 }
 
 function shouldAllowPrivateImageEndpoint(req: ImageGenerationRequest) {
@@ -191,7 +183,7 @@ function hasExplicitOpenAIImageApiKeyConfig(cfg: OpenClawConfig | undefined): bo
 
 function hasDirectOpenAIImageRoute(cfg: OpenClawConfig | undefined): boolean {
   return (
-    isPublicOpenAIImageBaseUrl(resolveConfiguredOpenAIBaseUrl(cfg)) ||
+    isPublicOpenAIImageBaseUrl(resolveConfiguredOpenAIImageBaseUrl(cfg)) ||
     hasExplicitOpenAIImageApiKeyConfig(cfg) ||
     Boolean(process.env.OPENAI_API_KEY?.trim())
   );
@@ -226,7 +218,7 @@ function hasExplicitDirectOpenAIImageConfig(cfg: OpenClawConfig | undefined): bo
 function hasChatGPTImageRouteConfig(cfg: OpenClawConfig | undefined): boolean {
   const providerConfig = cfg?.models?.providers?.openai;
   return (
-    isOpenAICodexBaseUrl(resolveConfiguredOpenAIBaseUrl(cfg)) ||
+    isOpenAICodexBaseUrl(resolveConfiguredOpenAIImageBaseUrl(cfg)) ||
     providerConfig?.api === "openai-chatgpt-responses"
   );
 }

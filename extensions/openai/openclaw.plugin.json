@@ -1,6 +1,7 @@
 {
   "id": "openai",
   "doctorHealthChecks": true,
+  "doctorContract": { "configRepair": true },
   "categories": ["models"],
   "capabilityCatalogEntry": "./capability-catalog.ts",
   "providerCatalogEntry": "./provider-discovery.ts",

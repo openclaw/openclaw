@@ -127,7 +127,11 @@ export function TranscriptSearchContent(props: TranscriptSearchProps & { query: 
                     }
                     const { rect, range, clip } = first;
                     if (clip) {
+                      const before = clip.scrollLeft;
                       revealInlineInScrollRegion(clip, range);
+                      if (clip.classList.contains("markdown-table__viewport")) {
+                        transcript.rememberTablePan(clip, before);
+                      }
                     }
                     if (rect.top < viewport.top || rect.bottom > viewport.bottom) {
                       // Measuring a newly mounted row can move its range during this scroll.

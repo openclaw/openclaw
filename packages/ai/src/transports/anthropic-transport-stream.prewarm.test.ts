@@ -1,19 +1,16 @@
 import type { Context, SimpleStreamOptions } from "@openclaw/llm-core";
-import { afterAll, beforeEach, expect, it, vi } from "vitest";
+import { expect, it } from "vitest";
 import { makeUserMessage } from "../../../../test/helpers/user-message.js";
-import { configureAiTransportHost, getAiTransportHost } from "../host.js";
 import { createZeroUsage } from "../usage.test-support.js";
 import type { AnthropicTransportOptions } from "./anthropic-transport-options.js";
 import { createAnthropicMessagesTransportStreamFn } from "./anthropic-transport-stream.js";
 import {
-  installAnthropicTransportTestHost,
+  createAnthropicTransportTestHostFixture,
   makeAnthropicTransportModel,
   type AnthropicMessagesModel,
 } from "./anthropic-transport-stream.test-support.js";
 
-const buildGuardedModelFetchMock = vi.fn();
-const guardedFetchMock = vi.fn();
-const coreTransportHost = getAiTransportHost();
+const { guardedFetchMock, registerHooks } = createAnthropicTransportTestHostFixture();
 
 type AnthropicStreamOptions = SimpleStreamOptions & AnthropicTransportOptions;
 
@@ -34,17 +31,7 @@ async function run(
   return (await createAnthropicMessagesTransportStreamFn()(model, context, options)).result();
 }
 
-beforeEach(() => {
-  installAnthropicTransportTestHost({
-    coreTransportHost,
-    buildModelFetch: buildGuardedModelFetchMock,
-    guardedFetch: guardedFetchMock,
-  });
-});
-
-afterAll(() => {
-  configureAiTransportHost(coreTransportHost);
-});
+registerHooks();
 
 it("prewarms the cache with the unchanged request, no output and no checkpoint on its trailing item", async () => {
   const context: Context = {
