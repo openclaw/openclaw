@@ -29,6 +29,10 @@ import {
   type PublicExporterHealthUpdate,
 } from "./service-exporter-health.js";
 import {
+  createOtlpShutdownController,
+  type OtlpShutdownController,
+} from "./service-exporter-shutdown.js";
+import {
   errorCategory,
   findOtlpExporterError,
   formatError,
@@ -141,6 +145,7 @@ type DiagnosticsOtelState = {
   traceProvider?: BasicTracerProvider;
   meterProvider?: MeterProvider;
   logProvider?: LoggerProvider | null;
+  shutdownController?: OtlpShutdownController;
   unsubscribe?: (() => void) | null;
   unregisterTracePropagationBridge?: (() => void) | null;
   stopActiveTrustedSpans?: (() => void) | null;
@@ -163,18 +168,26 @@ export function createDiagnosticsOtelService(): OpenClawPluginService {
       (
         await Promise.allSettled(stops.map((stop) => Promise.resolve().then(() => stop?.())))
       ).flatMap((result) => (result.status === "rejected" ? [result.reason] : []));
-    // Preserve cleanup -> provider flush -> handler removal while attempting every step per phase.
-    const failures = await settle(
-      current.unregisterTracePropagationBridge,
-      current.unsubscribe,
-      current.stopActiveTrustedSpans,
-      current.unregisterOwnedSdkRuntime,
-    );
-    const providerFailures = await settle(
-      () => current.logProvider?.shutdown(),
-      () => current.traceProvider?.shutdown(),
-      () => current.meterProvider?.shutdown(),
-    );
+    current.shutdownController?.beginShutdown();
+    let failures: unknown[];
+    let providerFailures: unknown[];
+    try {
+      // Preserve cleanup -> provider flush -> handler removal while attempting every step per phase.
+      failures = await settle(
+        current.unregisterTracePropagationBridge,
+        current.unsubscribe,
+        current.stopActiveTrustedSpans,
+        current.unregisterOwnedSdkRuntime,
+      );
+      providerFailures = await settle(
+        () => current.logProvider?.shutdown(),
+        () => current.traceProvider?.shutdown(),
+        () => current.meterProvider?.shutdown(),
+      );
+    } finally {
+      // BatchSpanProcessor skips exporter.shutdown() when flush rejects, so always clean up here.
+      current.shutdownController?.dispose();
+    }
     failures.push(...providerFailures);
     if (!options?.preserveExporterRoutes) {
       current.retireExporterRoutes?.(providerFailures.length > 0);
@@ -379,6 +392,11 @@ export function createDiagnosticsOtelService(): OpenClawPluginService {
         "metrics",
         metricsToOtlp,
       );
+      const shutdownController =
+        tracesToOtlp || metricsToOtlp || logsToOtlp ? createOtlpShutdownController() : undefined;
+      active.shutdownController = shutdownController;
+      const attachShutdown = <TExporter extends object>(exporter: TExporter): TExporter =>
+        shutdownController ? shutdownController.attach(exporter) : exporter;
       if (tracesToOtlp || metricsToOtlp) {
         try {
           // Trace and metric providers stay generation-private; only context and propagation
@@ -393,11 +411,13 @@ export function createDiagnosticsOtelService(): OpenClawPluginService {
           );
           const metricExporter = metricsToOtlp
             ? observeOtlpExporterHealth(
-                new OTLPMetricExporter({
-                  ...(metricUrl ? { url: metricUrl } : {}),
-                  ...(headers ? { headers } : {}),
-                  ...(metricHttpAgentOptions ? { httpAgentOptions: metricHttpAgentOptions } : {}),
-                }),
+                attachShutdown(
+                  new OTLPMetricExporter({
+                    ...(metricUrl ? { url: metricUrl } : {}),
+                    ...(headers ? { headers } : {}),
+                    ...(metricHttpAgentOptions ? { httpAgentOptions: metricHttpAgentOptions } : {}),
+                  }),
+                ),
                 { emitExporterEvent, signal: "metrics" },
               )
             : undefined;
@@ -428,11 +448,13 @@ export function createDiagnosticsOtelService(): OpenClawPluginService {
           }
           const traceExporter = tracesToOtlp
             ? observeOtlpExporterHealth(
-                new OTLPTraceExporter({
-                  ...(traceUrl ? { url: traceUrl } : {}),
-                  ...(headers ? { headers } : {}),
-                  ...(traceHttpAgentOptions ? { httpAgentOptions: traceHttpAgentOptions } : {}),
-                }),
+                attachShutdown(
+                  new OTLPTraceExporter({
+                    ...(traceUrl ? { url: traceUrl } : {}),
+                    ...(headers ? { headers } : {}),
+                    ...(traceHttpAgentOptions ? { httpAgentOptions: traceHttpAgentOptions } : {}),
+                  }),
+                ),
                 { emitExporterEvent, signal: "traces" },
               )
             : undefined;
@@ -525,6 +547,7 @@ export function createDiagnosticsOtelService(): OpenClawPluginService {
         logUrl,
         resource,
         serviceName,
+        shutdownController,
       });
       active.logProvider = diagnosticsLogs.logProvider;
 

@@ -16,6 +16,7 @@ import {
 } from "./service-attributes.js";
 import { normalizeOtelLogString } from "./service-content-normalization.js";
 import { observeOtlpExporterHealth, type ExporterHealthUpdate } from "./service-exporter-health.js";
+import type { OtlpShutdownController } from "./service-exporter-shutdown.js";
 import { errorCategory, formatError } from "./service-exporter.js";
 import { contextForTraceContext, normalizedTrustedTraceContext } from "./service-trace-context.js";
 import type { OtelHttpAgentFactory, OtelHttpAgentOptions, OtelLogger } from "./service-types.js";
@@ -44,6 +45,7 @@ export function createDiagnosticsLogExporter(params: {
   logUrl?: string;
   resource: Resource;
   serviceName: string;
+  shutdownController?: OtlpShutdownController;
 }) {
   const {
     captureContent,
@@ -57,6 +59,7 @@ export function createDiagnosticsLogExporter(params: {
     logUrl,
     resource,
     serviceName,
+    shutdownController,
   } = params;
   let logProvider: LoggerProvider | null = null;
   if (!logsToOtlp && !logsToStdout) {
@@ -69,12 +72,13 @@ export function createDiagnosticsLogExporter(params: {
     ...(logsToStdout ? (["stdout"] as const) : []),
   ];
   if (logsToOtlp) {
+    const rawLogExporter = new OTLPLogExporter({
+      ...(logUrl ? { url: logUrl } : {}),
+      ...(headers ? { headers } : {}),
+      ...(logHttpAgentOptions ? { httpAgentOptions: logHttpAgentOptions } : {}),
+    });
     const logExporter = observeOtlpExporterHealth(
-      new OTLPLogExporter({
-        ...(logUrl ? { url: logUrl } : {}),
-        ...(headers ? { headers } : {}),
-        ...(logHttpAgentOptions ? { httpAgentOptions: logHttpAgentOptions } : {}),
-      }),
+      shutdownController ? shutdownController.attach(rawLogExporter) : rawLogExporter,
       { emitExporterEvent, signal: "logs" },
     );
     const logProcessor = new BatchLogRecordProcessor({

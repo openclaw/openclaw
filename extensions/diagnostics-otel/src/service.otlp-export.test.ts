@@ -1,4 +1,5 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -15,6 +16,7 @@ import {
 import { expect, onTestFinished, test, vi } from "vitest";
 import { runModelCallAndCaptureTraceparent } from "../../../test/e2e/qa-lab/runtime/otel-model-call.test-support.js";
 import { startLocalOtlpReceiver } from "../../../test/e2e/qa-lab/runtime/otel-test-support.js";
+import { listenOnLoopback } from "../../test-support/hanging-loopback-server.js";
 import { createDiagnosticsOtelService } from "./service.js";
 import {
   captureOtelDiagnostics,
@@ -27,13 +29,20 @@ import {
   clearOtelGlobals,
   createOtelContext,
   emitRealSdkSignals,
+  getReportedExporterHealth,
   registeredOtelGlobals,
   registeredOtelLogs,
   startOtelService,
   startOtlpReceiver,
 } from "./service.test-helpers.js";
 
-const sdk = installRealOtelSdkTestHarness();
+const sdk = installRealOtelSdkTestHarness({
+  env: [
+    "OTEL_BSP_SCHEDULE_DELAY",
+    "OTEL_EXPORTER_OTLP_METRICS_TIMEOUT",
+    "OTEL_EXPORTER_OTLP_LOGS_TIMEOUT",
+  ],
+});
 const collector = "https://collector.example.com/otlp";
 
 const emit = (event: Parameters<typeof emitTrustedDiagnosticEventWithPrivateData>[0]) =>
@@ -540,3 +549,127 @@ test("flushes each private generation on restart and leaves global providers unt
     }
   }
 }, 30_000);
+
+test.each([
+  ["all-signals", { traces: true, metrics: true, logs: true }, ["metrics", "traces", "logs"]],
+  ["metrics-and-logs", { traces: false, metrics: true, logs: true }, ["metrics", "logs"]],
+] as const)(
+  "shuts down promptly when the OTLP collector is already gone (%s)",
+  async (_label, flags, expectedFailedSignals) => {
+    const receiver = await startOtlpReceiver();
+    const closedEndpoint = receiver.endpoint;
+    await receiver.close();
+    releasePreloadedOtelGlobals();
+
+    const { service, ctx } = await startOtelService({
+      endpoint: closedEndpoint,
+      ...flags,
+      flushIntervalMs: 60_000,
+    });
+    await emitRealSdkSignals(`gone-${_label}`);
+
+    const startedAt = performance.now();
+    const stopError = await Promise.resolve()
+      .then(() => service.stop?.(ctx))
+      .then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+    const elapsedMs = performance.now() - startedAt;
+
+    expect(elapsedMs).toBeLessThan(2_000);
+    if (flags.traces) {
+      expect(stopError).toBeDefined();
+    } else {
+      expect(stopError).toBeUndefined();
+    }
+    await waitForDiagnosticEventsDrained();
+    const failedSignals = new Set(
+      getReportedExporterHealth(ctx)
+        .filter((event) => event.status === "failure" && event.reason === "export_failed")
+        .map((event) => event.signal),
+    );
+    expect(failedSignals).toEqual(new Set(expectedFailedSignals));
+  },
+  15_000,
+);
+
+test("cancels an in-flight OTLP retry backoff immediately on shutdown", async () => {
+  let requestCount = 0;
+  let resolveFirstRequest!: () => void;
+  const firstRequestHandled = new Promise<void>((resolve) => {
+    resolveFirstRequest = resolve;
+  });
+  const server = createServer((request, response) => {
+    request.resume();
+    request.on("end", () => {
+      requestCount += 1;
+      // Omit Retry-After so RetryingTransport schedules exponential backoff (~1s).
+      response.writeHead(503, { "content-type": "application/x-protobuf" });
+      response.end();
+      if (requestCount === 1) {
+        resolveFirstRequest();
+      }
+    });
+  });
+  const port = await listenOnLoopback(server);
+  onTestFinished(async () => {
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
+      server.closeAllConnections();
+    });
+  });
+  releasePreloadedOtelGlobals();
+  process.env.OTEL_BSP_SCHEDULE_DELAY = "10";
+
+  const { service, ctx } = await startOtelService({
+    endpoint: `http://127.0.0.1:${port}`,
+    traces: true,
+  });
+  await emitRealSdkSignals("inflight-retry");
+  await firstRequestHandled;
+
+  const startedAt = performance.now();
+  await Promise.resolve()
+    .then(() => service.stop?.(ctx))
+    .catch(() => {});
+  const elapsedMs = performance.now() - startedAt;
+
+  expect(elapsedMs).toBeLessThan(500);
+  expect(requestCount).toBe(1);
+}, 15_000);
+
+test("bounds stalled collector shutdown using explicit shorter OTLP timeout without retrying", async () => {
+  let requestCount = 0;
+  const server = createServer((request, _response) => {
+    requestCount += 1;
+    request.resume();
+  });
+  const port = await listenOnLoopback(server);
+  onTestFinished(async () => {
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
+      server.closeAllConnections();
+    });
+  });
+  releasePreloadedOtelGlobals();
+  process.env.OTEL_EXPORTER_OTLP_TIMEOUT = "200";
+
+  const { service, ctx } = await startOtelService({
+    endpoint: `http://127.0.0.1:${port}`,
+    traces: true,
+    metrics: true,
+    logs: true,
+    flushIntervalMs: 60_000,
+  });
+  await emitRealSdkSignals("stalled-timeout");
+
+  const startedAt = performance.now();
+  await Promise.resolve()
+    .then(() => service.stop?.(ctx))
+    .catch(() => {});
+  const elapsedMs = performance.now() - startedAt;
+
+  expect(elapsedMs).toBeLessThan(1_500);
+  expect(requestCount).toBe(3);
+}, 15_000);
