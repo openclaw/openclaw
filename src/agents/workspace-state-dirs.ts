@@ -5,6 +5,7 @@ import { resolveStateDir } from "../config/paths.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveUserPath } from "../infra/home-dir.js";
+import { findStartupMaintenanceRequiredError } from "../infra/startup-maintenance-required.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { readAgentDatabaseAdmissionRefusal } from "../state/agent-database-admission.js";
 import {
@@ -54,14 +55,26 @@ export async function listWorkspaceStateDirs(params: {
     let sessionKeys: string[] = [];
     if (sandbox.scope === "session") {
       sessionAccessor ??= await import("../config/sessions/session-accessor.js");
-      sessionKeys = await sessionAccessor.listSessionEntryKeysReadOnly({
-        agentId,
-        env: params.env,
-        storePath: resolveSessionStorePathCore(params.cfg.session?.store, {
+      // Pre-migration discovery (candidate admission, state-upgrade inventory) runs
+      // before its owner migrated this database, so current-schema session reads
+      // would refuse an otherwise migratable store. Discovery keeps its copy set
+      // empty instead; schema admission elsewhere still reports the migration.
+      sessionKeys = await sessionAccessor
+        .listSessionEntryKeysReadOnly({
           agentId,
           env: params.env,
-        }),
-      });
+          storePath: resolveSessionStorePathCore(params.cfg.session?.store, {
+            agentId,
+            env: params.env,
+          }),
+        })
+        .catch((error: unknown) => {
+          const maintenance = findStartupMaintenanceRequiredError(error);
+          if (maintenance?.kind !== "state-migrations") {
+            throw error;
+          }
+          return [];
+        });
     }
     agentWorkspaces.push({
       agentId,

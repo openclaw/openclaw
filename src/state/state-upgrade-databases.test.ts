@@ -4,11 +4,19 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { replaceSessionEntrySync } from "../config/sessions/session-accessor.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { readMainDatabasePosixLocks } from "../infra/sqlite-posix-locks.test-support.js";
 import * as sqliteSource from "../infra/sqlite-snapshot-source.js";
+import {
+  closeOpenClawAgentDatabasesForTest,
+  resolveOpenClawAgentSqlitePath,
+} from "../state/openclaw-agent-db.js";
+import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
 import { withArtifactPreservingStateReads } from "./artifact-preserving-state-reads.js";
 import {
   AGENT_MEMBER_ACCESS_SCHEMA_VERSION,
+  AGENT_PENDING_INPUT_ENDINGS_SCHEMA_VERSION,
   OPENCLAW_AGENT_SCHEMA_VERSION,
   OPENCLAW_STATE_SCHEMA_VERSION,
 } from "./openclaw-schema-versions.js";
@@ -177,6 +185,50 @@ it("refuses a missing database with unresolved journal data instead of bootstrap
     /incomplete.*Preserve.*restore/is,
   );
   expect(fs.readFileSync(`${file}-journal`, "utf8")).toBe("retained journal bytes");
+});
+
+it("admits an update while a session-scoped sandbox agent database still awaits migration", async () => {
+  const root = dirs.make("state-upgrade-session-sandbox-");
+  const env = { OPENCLAW_STATE_DIR: root };
+  // An installed previous release leaves a populated older agent database.
+  const sessionKey = "agent:main:telegram:direct:update-admission";
+  const scope = { agentId: "main", env };
+  const databasePath = resolveOpenClawAgentSqlitePath(scope);
+  replaceSessionEntrySync(
+    { ...scope, sessionKey },
+    {
+      sessionId: createHash("sha256").update(sessionKey).digest("hex"),
+      updatedAt: 1,
+    },
+  );
+  closeOpenClawAgentDatabasesForTest();
+  closeOpenClawStateDatabaseForTest();
+  {
+    using db = new DatabaseSync(databasePath);
+    db.exec(`PRAGMA user_version = ${AGENT_PENDING_INPUT_ENDINGS_SCHEMA_VERSION}`);
+    db.exec(
+      `UPDATE schema_meta SET schema_version = ${AGENT_PENDING_INPUT_ENDINGS_SCHEMA_VERSION}, min_reader = ${AGENT_PENDING_INPUT_ENDINGS_SCHEMA_VERSION} WHERE meta_key = 'primary'`,
+    );
+  }
+  // The candidate inventory also holds a fresh target: session-scope sandbox discovery
+  // must not read the older database with current-schema session readers.
+  const cfg: OpenClawConfig = {
+    session: { store: databasePath },
+    agents: {
+      entries: {
+        main: { sandbox: { mode: "all", scope: "session", workspaceAccess: "ro" } },
+        fresh: {},
+      },
+    },
+  };
+  await preflightStateUpgrade(env, cfg);
+  // Admission is read-only: the successor's exclusive owner still owns the migration.
+  {
+    using db = new DatabaseSync(databasePath);
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({
+      user_version: AGENT_PENDING_INPUT_ENDINGS_SCHEMA_VERSION,
+    });
+  }
 });
 
 it.each(["direct", "artifact-preserving"] as const)(
