@@ -187,6 +187,8 @@ while the rest stay deferred. With `tools.toolSearch: false` every tool loads
 upfront anyway.
 
 Changing only this loading hint preserves the stored native Claude conversation.
+A warm Claude process keeps the tool list it loaded at startup, so a hint changed
+during an active session takes effect the next time the Claude process starts.
 Prompt changes can still restart a warm process and resume that conversation;
 real MCP configuration or policy changes retain their reset boundary.
 
