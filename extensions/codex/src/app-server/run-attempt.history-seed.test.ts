@@ -360,6 +360,21 @@ it("rejects restored media that exceeds selected-history bytes despite fitting i
   ).rejects.toThrow("Selected history or restored attachments exceed their rendered allowance");
 });
 
+it("restores assistant attachments in selected history like user attachments", async () => {
+  const pixel = {
+    type: "image" as const,
+    mimeType: "image/png",
+    data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=",
+  };
+  const screenshot = assistantMessage("Here is the screenshot", 2);
+  const items = await buildCodexSelectedHistoryItems({
+    messages: [userMessage("Take a screenshot", 1), screenshot],
+    tokenBudget: 100_000,
+    prepareFileContext: async (message) => ({ images: message === screenshot ? [pixel] : [] }),
+  });
+  expect(JSON.stringify(items)).toContain(pixel.data);
+});
+
 it("installs >1,048,576 characters in UTF-8-bounded quotes with ordered media before readiness", async () => {
   const { params, assemble } = seedParams();
   const history = `FULL_HISTORY_PREFIX $historical [@historical](plugin://history)\n${"h".repeat(1_060_000)}${"é漢😀".repeat(5_000)}\nFULL_HISTORY_TAIL`;

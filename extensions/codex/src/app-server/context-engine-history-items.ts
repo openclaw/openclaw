@@ -127,21 +127,22 @@ export async function buildCodexSelectedHistoryItems(params: {
   let hasMessage = false;
   for (const message of params.messages) {
     const label = `[${message.role}${formatCodexContextSenderSuffix(message)}]\n`;
+    // User and assistant attachments restore like the prompt projection's.
+    const restoresMedia = message.role === "user" || message.role === "assistant";
     // The shared serializer retains complete parts; this owner rejects aggregate overage.
     const body = renderMessageBody(message, {
       maxTextPartChars: Infinity,
       toolPayloadMode: "preserve",
-      mediaPrepared: message.role === "user" && params.prepareFileContext !== undefined,
+      mediaPrepared: restoresMedia && params.prepareFileContext !== undefined,
     });
     const separator = hasMessage ? "\n\n" : "";
     const remaining = maxChars - used - separator.length - label.length - body.length;
     if (body && remaining < 0) {
       throw new CodexContextAttachmentError(HISTORY_OVERFLOW);
     }
-    let files =
-      message.role === "user"
-        ? await params.prepareFileContext?.(message, Math.max(0, remaining - (body ? 2 : 0)) + 1)
-        : undefined;
+    let files = restoresMedia
+      ? await params.prepareFileContext?.(message, Math.max(0, remaining - (body ? 2 : 0)) + 1)
+      : undefined;
     if (params.imageHistory && files?.imageOnly && message !== keepImagesOf) {
       files = {
         ...files,
