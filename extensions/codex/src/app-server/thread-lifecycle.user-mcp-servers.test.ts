@@ -299,8 +299,8 @@ describe("startOrResumeThread — user mcp.servers projection (regression: #8081
     );
   });
 
-  async function writeTrackerBundle(args: string[], dir = "tracker-bundle"): Promise<string> {
-    const root = path.join(tempDir, dir);
+  async function writeTrackerBundle(args: string[]): Promise<string> {
+    const root = path.join(tempDir, "tracker-bundle");
     await fs.mkdir(path.join(root, ".claude-plugin"), { recursive: true });
     await fs.writeFile(
       path.join(root, ".claude-plugin", "plugin.json"),
@@ -348,7 +348,7 @@ describe("startOrResumeThread — user mcp.servers projection (regression: #8081
     return { request, turn };
   }
 
-  it("starts a new thread when a bundle server, a configured server or the profile changes", async () => {
+  it("starts a new thread when a configured server or the profile changes the bundle projection", async () => {
     registerCodexTestSessionIdentity(sessionFile, "session-1", "agent:main:session-1");
     const serverPath = await writePolicyProbeServer(tempDir);
     const root = await writeTrackerBundle([serverPath]);
@@ -362,23 +362,15 @@ describe("startOrResumeThread — user mcp.servers projection (regression: #8081
     expect(await turn(restricted)).toBe("thread-bundle-2");
     expect(projectedServers(request)?.tracker).toMatchObject({ enabled_tools: ["read_docs"] });
 
-    // Bundle update: the plugin's new install ships a changed server. Plugin file reads
-    // are cached per process until the plugin lifecycle reloads them, so the update
-    // lands in a new directory, as a reload would read it.
-    const updated = await writeTrackerBundle([serverPath, "--changed"], "tracker-bundle-v2");
-    const updatedRestricted = bundleConfig(updated, { tools: { deny: ["tracker__delete_docs"] } });
-    expect(await turn(updatedRestricted)).toBe("thread-bundle-3");
-    expect(projectedServers(request)?.tracker).toMatchObject({ args: [serverPath, "--changed"] });
-
     // Config edit: a configured server joins the projection.
     const url = await startPolicyHttpServer();
-    const configured = bundleConfig(updated, {
+    const configured = bundleConfig(root, {
       tools: { deny: ["tracker__delete_docs"] },
       mcp: { servers: { docs: { transport: "streamable-http", url } } },
     });
-    expect(await turn(configured)).toBe("thread-bundle-4");
+    expect(await turn(configured)).toBe("thread-bundle-3");
     expect(Object.keys(projectedServers(request) ?? {}).toSorted()).toEqual(["docs", "tracker"]);
-    expect(await turn(configured)).toBe("thread-bundle-4");
+    expect(await turn(configured)).toBe("thread-bundle-3");
   });
 
   it("rotates a binding that still holds a bundle MCP fingerprint once, then resumes", async () => {

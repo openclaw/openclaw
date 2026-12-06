@@ -10,6 +10,7 @@ import {
   writeBundleTextFiles,
   writeClaudeBundleManifest,
 } from "../../plugins/bundle-mcp.test-support.js";
+import { clearPluginMetadataLifecycleCaches } from "../../plugins/plugin-metadata-lifecycle.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import {
   loopbackConfig,
@@ -32,6 +33,7 @@ setupCliBundleMcpTestHarness();
 describe("Codex app-server MCP projection of plugin bundle servers", () => {
   let homeDir = "";
   let bundle = { marker: "", script: "" };
+  let pluginRoot = "";
   const writeProbe = async (name: string) => {
     const marker = path.join(homeDir, `${name}.starts`);
     const script = path.join(homeDir, `${name}-probe.mjs`);
@@ -60,7 +62,7 @@ describe("Codex app-server MCP projection of plugin bundle servers", () => {
   beforeAll(async () => {
     homeDir = await cliBundleMcpHarness.tempHarness.createTempDir("openclaw-codex-bundle-policy-");
     bundle = await writeProbe("bundle");
-    const pluginRoot = await writeClaudeBundleManifest({
+    pluginRoot = await writeClaudeBundleManifest({
       homeDir,
       pluginId: "bundle-policy",
       manifest: { name: "bundle-policy" },
