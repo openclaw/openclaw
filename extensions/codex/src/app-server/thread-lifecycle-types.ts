@@ -116,7 +116,17 @@ export type CodexStartOrResumeThreadParams = Omit<
    * before `client` wrote thread state, so the caller may keep `client`.
    */
   onPrewriteHandoffCancelled?: () => void;
-};
+} & (
+    | { ephemeral?: undefined }
+    | {
+        /**
+         * This thread is not the session's thread: the lifecycle neither reads nor writes the saved
+         * binding, and starts an in-memory thread (no rollout) under the caller's admitted authority.
+         */
+        ephemeral: true;
+        authority: CodexBindingAuthority;
+      }
+  );
 
 export type CodexThreadResumePreparation = {
   model?: string | null;
