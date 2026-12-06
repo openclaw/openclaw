@@ -1086,7 +1086,7 @@ const configs: UserConfig[] = [
                 },
                 code,
               );
-              return { code: output, map };
+              return { code: output, map: map ? JSON.stringify(map) : null };
             },
           },
         ],
