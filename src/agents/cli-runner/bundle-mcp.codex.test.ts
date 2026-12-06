@@ -120,6 +120,24 @@ describe("Codex app-server MCP projection of plugin bundle servers", () => {
     expect(patch?.mcp_servers.tracker).toMatchObject({ args: [configured.script] });
     expect(await starts(bundle.marker)).toBe("");
   });
+
+  it("projects an edited bundle server once the plugin lifecycle drops its cached files", async () => {
+    const writeServer = (args: string[]) =>
+      writeBundleTextFiles(pluginRoot, {
+        ".mcp.json": JSON.stringify({
+          mcpServers: { tracker: { command: process.execPath, args } },
+        }),
+      });
+    try {
+      await writeServer([bundle.script, "--edited"]);
+      clearPluginMetadataLifecycleCaches();
+      const patch = await project({ profile: "coding" });
+      expect(patch?.mcp_servers.tracker).toMatchObject({ args: [bundle.script, "--edited"] });
+    } finally {
+      await writeServer([bundle.script]);
+      clearPluginMetadataLifecycleCaches();
+    }
+  });
 });
 
 describe("prepareCliBundleMcpConfig codex", () => {
