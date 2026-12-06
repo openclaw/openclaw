@@ -415,10 +415,9 @@ describe("buildSessionEntry", () => {
     );
   });
 
-  it("keeps one exported line per source message when a wrapped transcript projects shorter", async () => {
-    // Long enough that the label pushes the message past the export wrap width.
-    // ~1,590 characters: the label pushes the raw text past two 800-char segments.
-    const longNote = `Remind me about the plumber ${"and the boiler ".repeat(120)}tomorrow`;
+  it("keeps the export segments a wrapped transcript had before projection", async () => {
+    // The label makes the raw text wrap into more segments than the spoken note.
+    const longNote = `Remind me about the plumber ${"and the boiler ".repeat(120)}tomorrow`.trim();
     const filePath = writeMessages("wrapped-audio-transcripts-session.jsonl", [
       makeUserMessage(formatAudioTranscriptForAgent(longNote), 1),
       makeUserMessage("plain text question about my calendar", 2),
@@ -426,11 +425,19 @@ describe("buildSessionEntry", () => {
 
     const entry = await buildEntry(filePath);
     const lines = entry.content.split("\n");
-    expect(lines[0]?.startsWith("User: Remind me about the plumber")).toBe(true);
-    // The trailing segments stay, so the following message keeps its own line.
-    expect(lines.length).toBe(4);
-    expect(lines.at(-1)).toBe("User: plain text question about my calendar");
+    const rawSegments = Math.ceil(`User: ${formatAudioTranscriptForAgent(longNote)}`.length / 800);
+    // One line per pre-projection segment plus the plain message, so a receipt
+    // recorded for a pending segment still matches after the upgrade.
+    expect(lines.length).toBe(rawSegments + 1);
     expect(entry.lineMap).toEqual([1, 1, 1, 2]);
+    // The spoken text is exported once, without a copy of the trailing words.
+    const spoken = lines
+      .slice(0, rawSegments)
+      .map((line) => line.replace(/^User: /, ""))
+      .join(" ")
+      .replace(/\s+/g, " ");
+    expect(spoken).toBe(longNote);
+    expect(entry.content).not.toContain("machine-transcribed");
   });
 
   it("flattens a transcript that carries its own line breaks", async () => {

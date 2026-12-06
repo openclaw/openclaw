@@ -20,6 +20,7 @@ import {
   formatAudioTranscriptForAgent,
   LEGACY_AUDIO_TRANSCRIPT_LABEL,
   sendTranscriptEcho,
+  projectAudioTranscriptSegmentsForMemory,
   stripAudioTranscriptLabelsForMemory,
 } from "./echo-transcript.js";
 
@@ -134,6 +135,27 @@ describe("audio transcript label", () => {
     expect(
       stripAudioTranscriptLabelsForMemory(`${formatAudioTranscriptForAgent("add milk")} and eggs`),
     ).toBe("add milk and eggs");
+  });
+
+  it("keeps spoken content inside the segment a receipt was recorded for", () => {
+    // The label makes the first segment longer. Projecting by length alone would
+    // pull words from the next segment into this one, so a receipt recorded for
+    // the second segment would never see them.
+    const note = `${"apple ".repeat(120)}orchard ladder at the gate ${"pear ".repeat(100)}`.trim();
+    const raw = `User: ${formatAudioTranscriptForAgent(note)}`;
+    const cut = raw.lastIndexOf(" ", 800);
+    const wrapped = [raw.slice(0, cut), `User: ${raw.slice(cut + 1)}`];
+    const projected = projectAudioTranscriptSegmentsForMemory(wrapped, "User");
+    expect(projected).toHaveLength(wrapped.length);
+    expect(projected[0]!.length).toBeLessThanOrEqual(wrapped[0]!.length);
+    expect(projected[1]!.length).toBeLessThanOrEqual(wrapped[1]!.length);
+    expect(
+      projected
+        .join(" ")
+        .replace(/User: /g, "")
+        .replace(/\s+/g, " ")
+        .trim(),
+    ).toBe(note);
   });
 
   it.each([

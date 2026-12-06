@@ -12,7 +12,7 @@ import {
   isUsageCountedSessionTranscriptFileName,
   parseUsageCountedSessionIdFromFileName,
 } from "../../../../src/config/sessions/artifacts.js";
-import { stripAudioTranscriptLabelsForMemory } from "../../../../src/media-understanding/echo-transcript.js";
+import { projectAudioTranscriptSegmentsForMemory } from "../../../../src/media-understanding/echo-transcript.js";
 import { hasInterSessionUserProvenance } from "../../../../src/sessions/input-provenance.js";
 import {
   DREAMING_NARRATIVE_RUN_PREFIX,
@@ -463,19 +463,14 @@ export async function renderSessionEntry(
     // label words the concept tags of every voice-note line, and REM then reports
     // them as the day's themes. Channels compose the label with other text, so
     // unwrap the segment and keep whatever surrounds it. This runs after
-    // sanitization so the sanitized text stays the label-free projection.
-    const projectedText =
-      message.role === "user" ? stripAudioTranscriptLabelsForMemory(text) : text;
+    // sanitization so the sanitized text stays the label-free projection, and it
+    // projects each export segment in place: receipts recorded before this change
+    // identify a message by its segment, so the export keeps those boundaries.
     const renderedRawLines = renderSessionExportLines(label, text);
-    const renderedProjectedLines = renderSessionExportLines(label, projectedText);
-    // Dropping the label can wrap a long message into fewer segments. Keep the
-    // segments no projected line covers so a receipt recorded for a pending tail
-    // still matches instead of re-appending the note, and both arrays stay
-    // index-aligned with the line facts.
     const renderedLines =
-      renderedProjectedLines.length < renderedRawLines.length
-        ? [...renderedProjectedLines, ...renderedRawLines.slice(renderedProjectedLines.length)]
-        : renderedProjectedLines;
+      message.role === "user"
+        ? projectAudioTranscriptSegmentsForMemory(renderedRawLines, label)
+        : renderedRawLines;
     const facts = {
       sourceLine: jsonlIdx + 1,
       timestampMs,

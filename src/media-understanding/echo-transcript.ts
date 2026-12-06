@@ -63,8 +63,10 @@ function readQuotedJsonString(line: string, start: number): { value: string; nex
  * projection must not keep it. Channels compose it with other content — Slack
  * appends the raw body, Matrix prepends it — and projection runs after the
  * whitespace normalization that flattens a message onto one line, so the label
- * is matched wherever it starts and whatever surrounds it is preserved. Text
- * without a recognizable transcript segment comes back unchanged.
+ * is matched wherever it starts and whatever surrounds it is preserved. A
+ * decoded transcript has its own line breaks flattened, because the export
+ * splits one line per segment. Text without a recognizable transcript segment
+ * comes back unchanged.
  */
 export function stripAudioTranscriptLabelsForMemory(text: string): string {
   let result = "";
@@ -90,12 +92,71 @@ export function stripAudioTranscriptLabelsForMemory(text: string): string {
       cursor = matchAt + matchPrefix.length;
       continue;
     }
-    // The export splits one line per segment, so a decoded transcript must not
-    // reintroduce line breaks the sanitized text already flattened.
     result += text.slice(cursor, matchAt) + quoted.value.replace(/\s+/g, " ").trim();
     cursor = quoted.next;
     changed = true;
   }
+}
+
+/**
+ * Projects the export segments of one message without changing how many the
+ * export carries.
+ *
+ * Ingestion receipts identify a message by its segment: an earlier release
+ * recorded them against the labeled text, and Dreaming may have consumed only
+ * the segments that existed then. The spoken text is therefore redistributed
+ * into the original segment capacities instead of being re-wrapped by length,
+ * so a receipt recorded for any segment still matches and the cleaned export
+ * never repeats a tail it already contains.
+ */
+export function projectAudioTranscriptSegmentsForMemory(
+  segments: readonly string[],
+  label = "User",
+): readonly string[] {
+  if (
+    !segments.some((segment) => AUDIO_TRANSCRIPT_LABEL_PREFIXES.some((p) => segment.includes(p)))
+  ) {
+    return segments;
+  }
+  // Continuation segments repeat the role prefix, so project the bodies and put
+  // the prefix back on every segment the export keeps.
+  const prefix = `${label}: `;
+  const bodies = segments.map((segment) =>
+    segment.startsWith(prefix) ? segment.slice(prefix.length) : segment,
+  );
+  // Export segments are trimmed, so the space that separated them is gone and
+  // joining has to put it back.
+  const joined = bodies.join(" ");
+  const projected = stripAudioTranscriptLabelsForMemory(joined);
+  if (projected === joined) {
+    return segments;
+  }
+  const projectedSegments: string[] = [];
+  let cursor = 0;
+  for (const body of bodies) {
+    if (cursor >= projected.length) {
+      break;
+    }
+    const limit = Math.min(cursor + body.length, projected.length);
+    let splitAt = limit;
+    if (limit < projected.length) {
+      for (let index = limit; index > cursor; index -= 1) {
+        if (projected[index] === " ") {
+          splitAt = index;
+          break;
+        }
+      }
+    }
+    const segmentBody = projected.slice(cursor, splitAt).trim();
+    if (segmentBody) {
+      projectedSegments.push(`${prefix}${segmentBody}`);
+    }
+    cursor = splitAt;
+    while (projected[cursor] === " ") {
+      cursor += 1;
+    }
+  }
+  return projectedSegments;
 }
 
 const TELEGRAM_TRANSCRIPT_ECHO_INTENT_PREFIX = "transcript-echo:v1:";
