@@ -53,15 +53,15 @@ suite.define(() => {
         const speed = composer.locator(".chat-controls__keyboard-speed summary");
         const effort = composer.locator("[data-chat-thinking-select]");
         await effort.waitFor({ state: "attached" });
-        await expect(speed).toBeHidden();
+        await polledVisible(speed).toBe(false);
         await editor.tap();
         await page.evaluate(() => {
           const viewport = window.visualViewport!;
           Object.defineProperty(viewport, "height", { configurable: true, value: 634 });
           viewport.dispatchEvent(new Event("resize"));
         });
-        await expect(speed).toBeVisible();
-        await expect(editor).toBeFocused();
+        await polledVisible(speed).toBe(true);
+        await polledFocus(editor).toBe(true);
         const tapWithinKeyboardViewport = async (control: typeof effort, fraction = 0.5) => {
           await control.waitFor();
           const box = await layoutBox(control);
@@ -74,16 +74,16 @@ suite.define(() => {
         const fast = composer.locator('[data-chat-speed-option="on"]');
         await tapWithinKeyboardViewport(fast);
         await expect.poll(() => speed.getAttribute("data-chat-fast-mode")).toBe("true");
-        await expect(editor).toBeFocused();
+        await polledFocus(editor).toBe(true);
         await tapWithinKeyboardViewport(speed);
-        await expect(fast).toBeHidden();
+        await polledVisible(fast).toBe(false);
         await tapWithinKeyboardViewport(effort);
         const slider = composer.getByRole("slider");
-        await expect(slider).toHaveAttribute("step", "1");
-        await expect(slider).toHaveAttribute("data-chat-thinking-values", "off,low,high");
+        await polledAttribute(slider, "step").toBe("1");
+        await polledAttribute(slider, "data-chat-thinking-values").toBe("off,low,high");
         await tapWithinKeyboardViewport(slider, 0.98);
         await expect.poll(() => effort.getAttribute("data-chat-thinking-value")).toBe("high");
-        await expect(editor).toBeFocused();
+        await polledFocus(editor).toBe(true);
         expect(
           (await gateway.getRequests("sessions.patch")).map((request) => request.params),
         ).toEqual([
