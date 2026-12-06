@@ -126,3 +126,26 @@ it("aborts and joins in-flight LLDB injection before stop completes", async () =
   expect(injectionSignal?.aborted).toBe(true);
   expect(run.mock.calls[0]?.[1]).toMatchObject({ killProcessTree: true });
 });
+
+it("waits for a slow helper instead of loading a second copy into the same FaceTime", async () => {
+  run.mockResolvedValue(
+    commandResult({
+      stdout: "Injecting /tmp/FaceTimeHelper.dylib\nTarget FaceTime app PID: 4321\n",
+    }),
+  );
+  supervisor.start();
+  await vi.advanceTimersByTimeAsync(16_000);
+  expect(run).toHaveBeenCalledOnce();
+  expectStatus({ injectedProcessId: 4321 });
+
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect(run).toHaveBeenCalledOnce();
+  expectStatus({
+    lastError: "The helper in FaceTime has not connected yet; restart FaceTime if this lasts",
+  });
+  expect(logger.warn).toHaveBeenCalledTimes(2);
+
+  vi.spyOn(process, "kill").mockImplementation(processExited);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(run).toHaveBeenCalledTimes(2);
+});
