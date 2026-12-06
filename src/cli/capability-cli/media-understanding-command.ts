@@ -50,12 +50,19 @@ export function registerMediaUnderstandingCommand(parent: Command, kind: "audio"
         });
         const modelOverride = requireProviderModelOverride(opts.model);
         const filePath = resolveFilesystemPath(file);
-        const mime =
+        const signal = getAsyncWorkSignal();
+        let mime: "audio/webm" | undefined;
+        if (
           audio &&
           cfg.tools?.media?.audio?.enabled !== false &&
           mimeTypeFromFilePath(filePath) === "video/webm"
-            ? await (await import("../../media/media-probe.js")).probeAudioWebmMime(filePath)
-            : undefined;
+        ) {
+          const { probeAudioWebmMime } = await import("../../media/media-probe.js");
+          const { withCommandProcessScope } = await import("../../process/exec-spawn.js");
+          mime = await withCommandProcessScope(() => probeAudioWebmMime(filePath), signal);
+          // A best-effort probe returns no MIME hint even when its child was canceled.
+          signal?.throwIfAborted();
+        }
         // Video registers no --language/--prompt, so these stay undefined there.
         const input = {
           filePath,
@@ -66,7 +73,6 @@ export function registerMediaUnderstandingCommand(parent: Command, kind: "audio"
           language: opts.language,
           prompt: opts.prompt,
         };
-        const signal = getAsyncWorkSignal();
         const execution = signal
           ? { signal, assertCurrent: () => signal.throwIfAborted() }
           : undefined;
