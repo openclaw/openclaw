@@ -10,6 +10,8 @@ import {
   assertDatabasePathIdentityAsync,
   readDatabasePathIdentitySync as readIdentity,
   assertExistingDatabaseIdentity as assertExisting,
+  assertDatabaseFileIdentity,
+  readDatabaseFileIdentity,
 } from "./sqlite-worker-identity.js";
 
 vi.hoisted(() => vi.resetModules());
@@ -123,5 +125,38 @@ it.each(["before", "after"] as const)(
       message: "SQLite database pathname changed during admission",
       cause: expect.objectContaining({ code: "ENOENT" }),
     });
+  },
+);
+
+it.each(["dev", "ino"] as const)(
+  "admits a captured signed native %s identity and still refuses another file",
+  (field) => {
+    // Node exposes Azure NFS inode 16140959063787438087 as this signed bigint.
+    const signed = -2305785009922113529n;
+    const pathname = path.join(dirs.make("openclaw-worker-identity-signed-"), "state.sqlite");
+    writeFileSync(pathname, "");
+    const signedStat = (stat: fs.BigIntStats, value: bigint) =>
+      Object.defineProperty(stat, field, { value });
+    const { statSync: stat } = fs;
+    vi.spyOn(fs, "statSync").mockImplementation(((target, options) =>
+      signedStat(stat(target, options) as fs.BigIntStats, signed)) as typeof fs.statSync);
+    syncBuiltinESMExports();
+
+    const captured = readIdentity(pathname);
+    expect(captured.key).toContain(signed.toString());
+    const admitted = readDatabaseFileIdentity(structuredClone(captured));
+    expect(admitted).toEqual({ key: captured.key, birthtime: captured.birthtime });
+    const current = stat(pathname, { bigint: true });
+    expect(() => assertDatabaseFileIdentity(signedStat(current, signed), admitted)).not.toThrow();
+    expect(() => assertDatabaseFileIdentity(signedStat(current, signed - 1n), admitted)).toThrow(
+      /identity changed/,
+    );
+  },
+);
+
+it.each(["file:-0:1", "file:--1:1", "file:+1:1", "file:1:-01", "file:1:-1.0"])(
+  "refuses malformed physical identity %j",
+  (key) => {
+    expect(() => readDatabaseFileIdentity({ key })).toThrow(/captured physical file identity/);
   },
 );
