@@ -104,7 +104,7 @@ describe("resolveMcpTransportConfig", () => {
         Authorization: "Bearer token",
         "X-Count": "42",
       },
-      description: "https://mcp.example.com/sse",
+      description: "https://mcp.example.com",
     });
   });
 
