@@ -6,8 +6,14 @@ import {
   observeHostDataSql,
   observeSqliteReadSql,
 } from "../../test/helpers/sqlite-statement-execution-counter.js";
+import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { resolveDefaultSessionStorePath } from "../config/sessions/paths.js";
-import { replaceSessionEntrySync } from "../config/sessions/session-accessor.js";
+import {
+  deleteSessionEntryLifecycle,
+  patchSessionEntryCore,
+  replaceSessionEntrySync,
+} from "../config/sessions/session-accessor.js";
+import * as publications from "../config/sessions/session-accessor.sqlite-entry-worker-publication.js";
 import { retainSessionEntryWorkerPublication } from "../config/sessions/session-accessor.sqlite-entry-worker-publication.js";
 import { setCanonicalSqliteSessionMainKey } from "../config/sessions/session-canonical-key.js";
 import { addSessionMember } from "../config/sessions/session-sharing-store.native.js";
@@ -40,6 +46,77 @@ import { createWorkerSessionPlacementStore } from "./worker-environments/placeme
 import { advancePlacementFixtureToActive } from "./worker-environments/placement-test-fixtures.js";
 
 afterEach(() => vi.restoreAllMocks());
+
+it.each([false, true])(
+  "retains dispatch across first-turn writes but rejects replacement and deletion (resident: %s)",
+  (resident) =>
+    withSharingState(async ({ cfg, seed, materialize }) => {
+      setRuntimeConfigSnapshot(cfg);
+      const { scope, shared, capture } = seed(
+        "agent:main:dashboard:dispatch-metadata",
+        "fresh-dispatch",
+        "write",
+      );
+      await materialize(resident);
+      const authorization = await capture("sessions.dispatch");
+      const grant = await authorization.prepareWorkerGrant!();
+      const pendingErrors: unknown[] = [];
+      const retain = publications.retainSessionEntryWorkerPublication;
+      const publicationSpy = vi
+        .spyOn(publications, "retainSessionEntryWorkerPublication")
+        .mockImplementation((params) => {
+          const publication = retain(params);
+          return {
+            ...publication,
+            begin(...args) {
+              publication.begin(...args);
+              try {
+                grant.assertCurrent();
+              } catch (error) {
+                pendingErrors.push(error);
+              }
+            },
+          };
+        });
+      try {
+        grant.assertCurrent();
+        await patchSessionEntryCore(scope, () => ({ lastReadAt: Date.now() }));
+        grant.assertCurrent();
+        await patchSessionEntryCore(scope, () => ({
+          systemSent: true,
+          sessionStartedAt: Date.now(),
+          clientCapabilities: ["tool-events"],
+        }));
+        grant.assertCurrent();
+        await patchSessionEntryCore(scope, () => ({
+          activeWriterRunId: "first-run",
+          lifecycleRunId: "first-run",
+        }));
+        grant.assertCurrent();
+        expect(pendingErrors).toEqual([]);
+        publicationSpy.mockRestore();
+        replaceSessionEntrySync(scope, { ...shared, sessionId: "replacement" });
+        expect(() => grant.assertCurrent()).toThrow("session changed before sessions.dispatch");
+      } finally {
+        await grant.release();
+      }
+      const replacement = await capture("sessions.dispatch");
+      const replacementGrant = await replacement.prepareWorkerGrant!();
+      try {
+        await deleteSessionEntryLifecycle({
+          agentId: scope.agentId,
+          storePath: scope.storePath ?? resolveDefaultSessionStorePath(scope.agentId),
+          target: { canonicalKey: scope.sessionKey, storeKeys: [scope.sessionKey] },
+          archiveTranscript: false,
+        });
+        expect(() => replacementGrant.assertCurrent()).toThrow(
+          "session changed before sessions.dispatch",
+        );
+      } finally {
+        await replacementGrant.release();
+      }
+    }),
+);
 
 type Request = Parameters<typeof resolveSessionMutationAuthorizationAsync>[0];
 async function withSharingState(
