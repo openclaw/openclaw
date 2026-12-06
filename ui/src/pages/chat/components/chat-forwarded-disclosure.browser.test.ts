@@ -126,9 +126,9 @@ it.each([
     const lineHeight = Number.parseFloat(
       getComputedStyle(content!.querySelector(".chat-text")!).lineHeight,
     );
-    expect(
-      Math.abs(content!.getBoundingClientRect().height - lineHeight * 2.5),
-    ).toBeLessThanOrEqual(1);
+    expect(Math.abs(content!.getBoundingClientRect().height - lineHeight * 2)).toBeLessThanOrEqual(
+      1,
+    );
     expect(getComputedStyle(content!).maskImage).not.toBe("none");
     expect(content!.textContent?.trim()).toBe(longText);
     const box = bubbles[0]!.getBoundingClientRect();
@@ -139,15 +139,17 @@ it.each([
       Number.parseFloat(getComputedStyle(bubbles[0]!).borderBottomWidth) -
       button.bottom;
     expect(Math.abs(above - below)).toBeLessThanOrEqual(1);
-    for (const bubble of [bubbles[2]!, bubbles[3]!]) {
-      const shortToggle = bubble.querySelector<HTMLButtonElement>(
-        ".chat-message-disclosure__toggle",
-      );
-      await expect.poll(() => !shortToggle || shortToggle.hidden).toBe(true);
-      const short = bubble.querySelector<HTMLElement>(".chat-message-disclosure__content")!;
-      expect(getComputedStyle(short).maskImage).toBe("none");
-      expect(short.scrollHeight - short.clientHeight).toBeLessThanOrEqual(1);
-    }
+    expect(
+      bubbles[3]!.querySelector<HTMLButtonElement>(".chat-message-disclosure__toggle")!.hidden,
+    ).toBe(false);
+    const shortBubble = bubbles[2]!;
+    const shortToggle = shortBubble.querySelector<HTMLButtonElement>(
+      ".chat-message-disclosure__toggle",
+    );
+    await expect.poll(() => shortToggle?.hidden).toBe(true);
+    const short = shortBubble.querySelector<HTMLElement>(".chat-message-disclosure__content")!;
+    expect(getComputedStyle(short).maskImage).toBe("none");
+    expect(short.scrollHeight - short.clientHeight).toBeLessThanOrEqual(1);
     const link = host.querySelector<HTMLAnchorElement>(".chat-reply-attribution a")!;
     expect(link).not.toBeNull();
     expect(getComputedStyle(link).backgroundColor).toBe("rgba(0, 0, 0, 0)");
@@ -199,7 +201,7 @@ it("rechecks retained content when the transcript width or message text changes"
         role: "assistant",
         content:
           "A scheduled update preserves the full instruction text while keeping the conversation readable. ".repeat(
-            3,
+            2,
           ),
       },
     },

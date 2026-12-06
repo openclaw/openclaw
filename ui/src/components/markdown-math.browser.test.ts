@@ -28,6 +28,12 @@ function typeset(host: HTMLElement): Promise<void> {
   });
 }
 
+function waitForPaint(): Promise<void> {
+  return new Promise((resolve) => {
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+  });
+}
+
 afterEach(() => {
   document.body.replaceChildren();
 });
@@ -123,8 +129,13 @@ describe("Control UI lazy LaTeX rendering", () => {
     const readingSurface = scroller!;
     readingSurface.focus();
     expect(document.activeElement).toBe(readingSurface);
-    await userEvent.keyboard("{ArrowRight}");
-    await expect.poll(() => readingSurface.scrollLeft).toBeGreaterThan(0);
+    // WebKit can coalesce keyup with a pending keyboard-scroll start.
+    await userEvent.keyboard("{ArrowRight>}");
+    try {
+      await expect.poll(() => readingSurface.scrollLeft).toBeGreaterThan(0);
+    } finally {
+      await userEvent.keyboard("{/ArrowRight}");
+    }
     expect(readingSurface.getBoundingClientRect().width).toBeLessThanOrEqual(180);
     const groups = leaf.querySelectorAll<HTMLElement>(".katex-html > .katex-base");
     expect(groups.length).toBeGreaterThan(0);
@@ -145,19 +156,15 @@ describe("Control UI lazy LaTeX rendering", () => {
     await Promise.all([typeset(wide), typeset(short)]);
     const leaf = wide.querySelector<HTMLElement>(leafTag)!;
     const fade = () => getComputedStyle(leaf).maskImage;
-    const frame = () =>
-      new Promise<void>((resolve) => {
-        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
-      });
     expect(getComputedStyle(short.querySelector(leafTag)!).maskImage).toBe("none");
     if (!CSS.supports("animation-timeline: scroll()")) {
       return;
     }
-    await frame();
+    await waitForPaint();
     const start = fade();
     expect(start).toContain("gradient");
     leaf.scrollLeft = leaf.scrollWidth;
-    await frame();
+    await waitForPaint();
     expect(fade()).toContain("gradient");
     expect(fade()).not.toBe(start);
     await userEvent.tab();
