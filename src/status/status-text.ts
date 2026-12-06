@@ -456,7 +456,7 @@ export async function buildStatusReplyParts(
   const queueSettings = resolveQueueSettings({
     cfg,
     channel: statusChannel,
-    chatType: isGroup === false ? "direct" : undefined,
+    chatType: isGroup ? undefined : "direct",
     sessionEntry,
   });
   const queueKey = sessionKey ?? sessionEntry?.sessionId;
