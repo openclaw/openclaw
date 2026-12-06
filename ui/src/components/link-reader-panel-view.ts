@@ -156,7 +156,6 @@ export function readerHostedTabs(tabs: ReaderTab[], ownerDocument: Document): Pa
     id: tab.id,
     label: tabLabel(tab),
     url: tabTarget(tab)?.href,
-    title: tabTarget(tab)?.href,
     icon: readerIcon(tabTarget(tab)?.reader.icon, ownerDocument),
     className: tab.view.status === "loading" ? "is-connecting" : "",
   }));

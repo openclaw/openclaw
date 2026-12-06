@@ -14,11 +14,6 @@ import {
 } from "../../../sessions/input-provenance.js";
 import { createPreparedEmbeddedAgentSettingsManager } from "../../agent-project-settings.js";
 import { isAgentToolRepeatGuardEnabled } from "../../agent-scope.js";
-import {
-  applyAgentAutoCompactionGuard,
-  isSilentOverflowProneModel,
-  resolveEffectiveCompactionMode,
-} from "../../agent-settings.js";
 import { sanitizeCompactionReplayMessages } from "../../compaction-replay.js";
 import { resolveUserTimezone } from "../../date-time.js";
 import { bootstrapHarnessContextEngine } from "../../harness/context-engine-lifecycle.js";
@@ -88,6 +83,8 @@ export async function prepareEmbeddedAttemptAgentSession(input: {
   activeContextEngineInfo?: ContextEngine["info"];
   agentCoreThinkingLevel: CreateAgentSessionOptions["thinkingLevel"];
   agentDir: string;
+  /** The run plan's callable tools, deferred catalog entries included; read live. */
+  callableToolNames: ReadonlySet<string>;
   clientToolPreparation: Omit<Parameters<typeof prepareEmbeddedAttemptClientTools>[0], "attempt">;
   effectiveCwd: string;
   effectiveWorkspace: string;
@@ -113,31 +110,16 @@ export async function prepareEmbeddedAttemptAgentSession(input: {
     pluginMetadataSnapshot: input.getCurrentAttemptPluginMetadataSnapshot(),
     contextTokenBudget: attempt.contextTokenBudget,
   });
-  const compactionForbidden =
-    attempt.compactionForbidden || attempt.operation === "settled-tool-finalization";
-  // Native request compaction and the SDK guard share the checkpoint prohibition.
-  const compactionEnabled = !compactionForbidden && settingsManager.getCompactionEnabled();
-  applyAgentAutoCompactionGuard({
-    settingsManager,
-    contextEngineInfo: input.activeContextEngineInfo,
-    compactionMode: resolveEffectiveCompactionMode(attempt.config),
-    silentOverflowProneProvider: isSilentOverflowProneModel({
-      provider: attempt.provider,
-      modelId: attempt.modelId,
-      baseUrl: attempt.model.baseUrl,
-    }),
-    compactionForbidden,
-  });
+  const compactionEnabled =
+    !attempt.compactionForbidden &&
+    attempt.operation !== "settled-tool-finalization" &&
+    settingsManager.getCompactionEnabled();
 
-  // These factories carry compaction/pruning runtime state into the resource loader.
   const resourceLoader = new DefaultResourceLoader({
     cwd: input.effectiveCwd,
     agentDir: input.agentDir,
     extensionFactories: buildEmbeddedExtensionFactories({
-      cfg: attempt.config,
       sessionManager: input.sessionManager,
-      workspaceDir: input.effectiveWorkspace,
-      model: attempt.model,
       agentId: input.sessionAgentId,
       sessionId: attempt.sessionId,
       sessionKey: attempt.sessionKey ?? attempt.sandboxSessionKey,
@@ -175,11 +157,10 @@ export async function prepareEmbeddedAttemptAgentSession(input: {
     sessionManager: input.sessionManager,
     settingsManager,
     resourceLoader,
+    callableToolNames: input.callableToolNames,
     resolveDeferredTool: createAttemptDeferredToolResolver(deferredToolInput),
     withSessionWriteSettlement: (operation) =>
       input.transcriptLifecycle.withTranscriptWrite(operation),
-    // Without a resolved model budget, the outer loop cannot own bounded recovery.
-    contextOverflowRecoveryOwner: attempt.contextTokenBudget === undefined ? "session" : "caller",
     resolveCompactionThinkingLevel: createAttemptCompactionThinkingResolver(
       attempt,
       input.sessionAgentId,
