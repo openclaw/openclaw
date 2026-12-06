@@ -16,8 +16,10 @@ async function createHarness() {
       preamble: { retainedText: "" },
       ...options,
     });
+  let toolSeq = 0;
   const tool = (toolCallId: string, phase: "start" | "result", textLengthBeforeTool?: number) =>
     send("agent", {
+      seq: ++toolSeq,
       stream: "tool",
       data: { phase, name: "read", toolCallId, textLengthBeforeTool },
     });
@@ -91,17 +93,24 @@ it("finishes a partially streamed answer when the final omits the pre-tool text"
   expect(h.updates()).toEqual(["Checking.", ...readUpdates, "\n\nIt's", " noon."]);
 });
 
-it("delivers a missed tool failure before ending a reconnected prompt", async () => {
+it("delivers missed tool calls and results once before ending a reconnected prompt", async () => {
   const { runId, sessionKey } = h;
   await h.tool("reused", "start");
   await h.tool("read", "start");
   const result = { content: [{ type: "text", text: "File not found" }] };
-  const events = ["reused", "read"].map((toolCallId) => ({
+  const event = (seq: number, data: Record<string, unknown>) => ({
     sessionKey,
     runId,
+    seq,
     stream: "tool",
-    data: { phase: "result", toolCallId, isError: true, result },
-  }));
+    data,
+  });
+  const events = [
+    event(3, { phase: "result", toolCallId: "reused", isError: true, result }),
+    event(4, { phase: "result", toolCallId: "read", isError: true, result }),
+    event(5, { phase: "start", toolCallId: "offline", name: "read" }),
+    event(6, { phase: "result", toolCallId: "offline", result: "file contents" }),
+  ];
   const history = Promise.withResolvers<unknown>();
   h.request.mockImplementation(async (method) =>
     method === "chat.history" ? history.promise : {},
@@ -119,6 +128,8 @@ it("delivers a missed tool failure before ending a reconnected prompt", async ()
     "reused:completed",
     "reused:in_progress",
     "read:failed",
+    "offline:in_progress",
+    "offline:completed",
     "Finished.",
   ]);
   expect(h.sessionUpdate).toHaveBeenCalledWith(

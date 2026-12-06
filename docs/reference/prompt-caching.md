@@ -312,8 +312,9 @@ recovery send a separate summary request that carries the full history. See
 When an interactive session goes idle with a large cached prompt, the Gateway
 sends one read-only prewarm request shortly before the provider's cache lifetime
 ends. The prewarm is the session's own next request (pinned system prompt and
-tool definitions, history, cache markers, cache key, thinking settings and
-`tool_choice`) with one trailing placeholder item that is never cached or
+tool definitions, history, cache markers, cache key with the session's
+authoritative compaction boundary count, thinking settings, fast-mode
+`service_tier`, and `tool_choice`) with one trailing placeholder item that is never cached or
 answered, sent so that the provider generates no output:
 
 - Anthropic Messages (direct API, setup-token, compatible proxies, GitHub
@@ -335,8 +336,13 @@ A session gets prewarms only when all of these hold:
   Routes with an undocumented or no lifetime (ChatGPT sign-in, xAI, Gemini, Chat
   Completions, local models) get none. A 12-hour lifetime gets none: a read
   does not restart it.
+- The session runs on the embedded OpenClaw runtime (non-embedded harnesses
+  such as Codex or Agents API get none).
+- Fast mode is not `auto`: auto mode picks the service tier from each run's own
+  clock, so a prewarm cannot match the tier of the session's last request.
 - The last reply settled on the session's current route, with no compaction,
-  reset or model change after it, and its prompt was at least 50,000 tokens.
+  reset or model change after it, its prompt was at least 50,000 tokens, and it
+  still has headroom below the model's compaction threshold.
 - A person used the session within one cache lifetime of its last request.
   Automation runs, subagents and ACP sessions get none.
 - The request does not use Anthropic budget thinking, a forced tool or

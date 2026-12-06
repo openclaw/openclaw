@@ -64,6 +64,7 @@ const realBundledWrapperPath = bundledWrapperPath.replace(".mjs", "-real.mjs");
 const bundledOutputPaths = new Set<string>();
 let bundledChunkPaths: string[];
 let bundledSetupPath: string;
+let bundledWriterOwnerPath: string;
 let preparedDependencyRoot: string | undefined;
 const fakeCrabboxBinDirs = new Map<string, string>();
 const fakeGitBinDirs = new Map<string, string>();
@@ -162,8 +163,7 @@ function writeFakeCrabbox(binDir: string, helpText: string): string {
     "const timingLeaseId = process.env.OPENCLAW_FAKE_CRABBOX_TIMING_LEASE_ID || (timingRequested && optionValue('provider') === 'blacksmith-testbox' && claimPaths.length === 0 ? optionValue('id') || 'tbx_fixture' : '');",
     "if (timingLeaseId) process.stderr.write(JSON.stringify({ provider: optionValue('provider') === 'boat' ? 'ascii-box' : optionValue('provider'), leaseId: timingLeaseId, exitCode: Number.parseInt(process.env.OPENCLAW_FAKE_CRABBOX_RUN_STATUS || '0', 10) }) + '\\n');",
   ].join("");
-  // Keep the descendant in the fake's process group, and publish readiness only
-  // after its signal handlers exist so the wrapper's group cleanup is deterministic.
+  // Publish readiness only after the signal handlers exist.
   const signalIgnoringDescendantScript = String.raw`
 import fs from "node:fs";
 let finishing = false;
@@ -187,7 +187,12 @@ const release = process.env.OPENCLAW_FAKE_CRABBOX_ESCAPED_RELEASE_PATH;
 if (release) {
   setInterval(() => {
     if (!fs.existsSync(release)) return;
-    fs.writeFileSync(release + ".read", fs.readFileSync("fixture.txt"));
+    const content = fs.readFileSync("fixture.txt");
+    if (process.env.OPENCLAW_FAKE_CRABBOX_INTERRUPTED_WRITER === "1") {
+      // Reopen for writing after producer loss, without changing source contents.
+      fs.writeFileSync("fixture.txt", content);
+    }
+    fs.writeFileSync(release + ".read", content);
     process.exit(0);
   }, 10);
 } else {
@@ -298,7 +303,11 @@ async function main() {
   if (process.env.OPENCLAW_FAKE_CRABBOX_DESCENDANT_PID_PATH) {
     const escaped = Boolean(process.env.OPENCLAW_FAKE_CRABBOX_ESCAPED_RELEASE_PATH);
     const child = spawn(process.execPath, ["--input-type=module", "--eval", ${JSON.stringify(signalIgnoringDescendantScript)}], { detached: escaped, stdio: escaped ? ["ignore", "ignore", "inherit", "ipc"] : "ignore" });
-    if (escaped) child.once("message", () => process.exit(0));
+    if (process.env.OPENCLAW_FAKE_CRABBOX_INTERRUPTED_WRITER === "1") {
+      const release = process.env.OPENCLAW_FAKE_CRABBOX_ESCAPED_RELEASE_PATH;
+      // Keep the kernel owner waiting while the leaf independently reopens.
+      const timer = setInterval(() => { if (fs.existsSync(release + ".read")) clearInterval(timer); }, 10);
+    } else if (escaped) child.once("message", () => process.exit(0));
     else setInterval(() => {}, 1000);
     return;
   }
@@ -788,7 +797,7 @@ type WrapperCleanupProof =
   | { kind: "preparation"; cleanupFails?: boolean }
   | { kind: "prepared" }
   | { kind: "stdin"; target: "macos" | "capsule" }
-  | { kind: "escaped" }
+  | { kind: "escaped"; interrupted?: boolean }
   | { kind: "removal"; target: "script" | "source"; exitCode: 0 | 23 };
 
 type WrapperFixtureIdentity = { pid: number; parentPid: number; cwd: string };
@@ -870,6 +879,7 @@ async function runWrapperCleanupProof(
   proof: WrapperCleanupProof,
   testSignal: AbortSignal,
 ): Promise<void> {
+  const interruptedWriter = proof.kind === "escaped" && proof.interrupted === true;
   const entrypoint = proof.kind === "signal" ? proof.entrypoint : "node";
   const cooperative = proof.kind === "signal" && proof.cooperative;
   const scriptRemoval = proof.kind === "removal" && proof.target === "script";
@@ -1036,6 +1046,7 @@ if (entry === ${JSON.stringify(implementationPath)}) {
         OPENCLAW_FAKE_CRABBOX_SYNC_PLAN_READY_PATH:
           proof.kind === "preparation" ? preparationPath : "",
         OPENCLAW_FAKE_CRABBOX_ESCAPED_RELEASE_PATH: proof.kind === "escaped" ? releasePath : "",
+        OPENCLAW_FAKE_CRABBOX_INTERRUPTED_WRITER: interruptedWriter ? "1" : "",
         OPENCLAW_FAKE_CRABBOX_DELAYED_ARTIFACT: cooperative ? ".crabbox/captures/shutdown.txt" : "",
         OPENCLAW_FAKE_CRABBOX_RUN_STATUS: proof.kind === "removal" ? String(proof.exitCode) : "0",
         ...(proof.kind === "escaped"
@@ -1078,6 +1089,11 @@ if (entry === ${JSON.stringify(implementationPath)}) {
       git("commit", "-qm", "fixture");
       git("remote", "add", "origin", producer);
       git("update-ref", "refs/remotes/origin/main", "HEAD");
+      if (interruptedWriter) {
+        // Keep the capsule base, but give the interruption fixture no retained source witness.
+        git("checkout", "--detach", "-q");
+        git("commit", "--allow-empty", "-qm", "unreferenced source snapshot");
+      }
       const sourceIndex = git("ls-files", "--stage", "-z");
       const args = retainedLease
         ? [
@@ -1165,7 +1181,7 @@ child.once("exit", (code, signal) => {
         );
       }
       writeJson(phasesPath, [{ phase: "entrypoint spawn requested", at: Date.now() }]);
-      try {
+      proofBody: try {
         let exited: Promise<{ status: number | null; signal: NodeJS.Signals | null }>;
         if (entrypoint === "pnpm") {
           // A terminal session outlives its foreground command; PNPM exit must not hang up cleanup.
@@ -1252,6 +1268,49 @@ child.once("exit", (code, signal) => {
           expect(isProcessAlive(descendantPid)).toBe(true);
           expect(readJson(claimPath).repoRoot).toBe(identity!.cwd);
           expect(existsSync(identity!.cwd)).toBe(true);
+          if (interruptedWriter) {
+            const phases: WrapperReadinessPhase[] = readJson(phasesPath);
+            const producerPid = phases.find(({ phase }) => phase === "loading wrapper")!.pid!;
+            const stage = path.dirname(path.dirname(identity!.cwd));
+            const receiptPath = path.join(stage, "staging.json");
+            const receipt = readFileSync(receiptPath, "utf8");
+            const { id, ownerPid, users } = JSON.parse(receipt);
+            expect({ ownerPid, users }).toEqual({ ownerPid: producerPid, users: "admitted" });
+            process.kill(producerPid, "SIGKILL");
+            await waitForOwnedPidsToExit([producerPid], testSignal);
+            const inspect = () =>
+              spawnSync(nodeExecPath, [wrapperPath, "staging", "inspect", id], {
+                cwd: producer,
+                env,
+                encoding: "utf8",
+                timeout: 10_000,
+              });
+            const live = inspect();
+            expect(live.stdout, live.stderr).toContain("Writer settlement was not recorded");
+            expect(isProcessAlive(descendantPid)).toBe(true);
+            expect(readFileSync(receiptPath, "utf8")).toBe(receipt);
+            writeFileSync(releasePath, "release");
+            expect(await exited).toEqual({ status: null, signal: "SIGKILL" });
+            await waitForOwnedPidsToExit(
+              [identity!.pid, identity!.parentPid, descendantPid],
+              testSignal,
+            );
+            expectFileText(fixtureRoot, "escaped.release.read", "original source\n");
+            const closed = inspect();
+            expect(closed.stdout, closed.stderr).not.toContain(
+              "Writer settlement was not recorded",
+            );
+            expect(JSON.parse(closed.stdout)).toMatchObject({
+              id,
+              recovered: false,
+              // Only the writer gate advanced. This fixture has no independent ref.
+              reason: expect.stringContaining("No independent retained Git ref is recorded"),
+            });
+            expect(readFileSync(receiptPath, "utf8")).toBe(receipt);
+            expectFileText(producer, "fixture.txt", "original source\n");
+            expect(git("ls-files", "--stage", "-z")).toBe(sourceIndex);
+            break proofBody;
+          }
           if (proof.kind === "signal") {
             if (entrypoint === "pnpm") {
               const phases: WrapperReadinessPhase[] = readJson(phasesPath);
@@ -1386,6 +1445,9 @@ child.once("exit", (code, signal) => {
           writeFileSync(releasePath, "release");
           await waitForOwnedPidsToExit([descendantPid], testSignal);
           expect(readFileSync(releasePath + ".read", "utf8")).toBe("original source\n");
+          if (process.platform === "linux") {
+            await waitForOwnedPidsToExit([identity!.parentPid], testSignal);
+          }
         } else {
           identity ??= readJson(identityPath);
           expect(isProcessAlive(identity!.pid), output).toBe(false);
@@ -1776,9 +1838,20 @@ function copyDependencyFingerprint(directory: string) {
 
 function copyBundledScript(destination: string, entry = realBundledWrapperPath) {
   // Compiled outputs stay immutable until afterAll; each fixture owns its directory entries.
-  for (const output of [entry, ...bundledChunkPaths]) {
+  for (const output of [
+    entry,
+    ...bundledChunkPaths,
+    ...(entry === realBundledWrapperPath ? [bundledWriterOwnerPath] : []),
+  ]) {
     const target =
-      output === entry ? destination : path.join(path.dirname(destination), path.basename(output));
+      output === entry
+        ? destination
+        : path.join(
+            path.dirname(destination),
+            output === bundledWriterOwnerPath
+              ? "crabbox-staging-writer-owner.js"
+              : path.basename(output),
+          );
     try {
       linkSync(output, target);
     } catch {
@@ -1822,7 +1895,12 @@ describe("scripts/crabbox-wrapper", () => {
     `,
     );
     const setupEntryName = `crabbox-setup-test-${process.pid}`;
+    const writerOwnerEntryName = "crabbox-writer-owner-test-" + process.pid;
     const setupOutput = path.join(path.dirname(realBundledWrapperPath), `${setupEntryName}.mjs`);
+    bundledWriterOwnerPath = path.join(
+      path.dirname(realBundledWrapperPath),
+      writerOwnerEntryName + ".mjs",
+    );
     // Share the dependency graph while preserving each fixture's lazy imports.
     const result = await build({
       bundle: true,
@@ -1831,6 +1909,7 @@ describe("scripts/crabbox-wrapper", () => {
         [path.basename(realBundledWrapperPath, ".mjs")]: wrapperEntry,
         [path.basename(bundledWrapperPath, ".mjs")]: stubNamespace,
         [setupEntryName]: path.join(repoRoot, "scripts/crabbox-setup.mts"),
+        [writerOwnerEntryName]: path.join(repoRoot, "scripts/crabbox-staging-writer-owner.mts"),
       },
       outdir: path.dirname(bundledWrapperPath),
       entryNames: "[name]",
@@ -1847,7 +1926,7 @@ describe("scripts/crabbox-wrapper", () => {
           setup(builder) {
             // Relocated fixtures keep WASM and native binaries beside their owning packages.
             builder.onResolve(
-              { filter: /^(?:@openclaw\/fs-safe(?:\/|$)|@resvg\/resvg-js$)/ },
+              { filter: /^(?:@openclaw\/(?:fs-safe|proc-safe)(?:\/|$)|@resvg\/resvg-js$)/ },
               (args) => ({
                 path: pathToFileURL(require.resolve(args.path)).href,
                 external: true,
@@ -1909,7 +1988,10 @@ describe("scripts/crabbox-wrapper", () => {
       bundledOutputPaths.add(output);
     }
     bundledChunkPaths = outputs.filter(
-      (output) => ![setupOutput, bundledWrapperPath, realBundledWrapperPath].includes(output),
+      (output) =>
+        ![setupOutput, bundledWrapperPath, realBundledWrapperPath, bundledWriterOwnerPath].includes(
+          output,
+        ),
     );
     bundledSetupPath = path.join(
       makeTempDir(tempDirs, "openclaw-crabbox-setup-"),
@@ -6841,6 +6923,7 @@ console.error("pnpm-path unavailable"); process.exitCode = 1;`,
     { kind: "stdin", target: "macos" },
     { kind: "stdin", target: "capsule" },
     { kind: "escaped" },
+    ...(process.platform === "linux" ? [{ kind: "escaped" as const, interrupted: true }] : []),
     { kind: "removal", target: "script", exitCode: 0 },
     { kind: "removal", target: "source", exitCode: 23 },
   ])(

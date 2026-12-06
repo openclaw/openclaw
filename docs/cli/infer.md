@@ -222,7 +222,7 @@ Notes:
   The response reports `ok`, `provider`, `model`, `attempts`, and written output paths. When `--output` is set, the final extension may follow the provider's returned MIME type.
 
 - For `image describe` and `image describe-many`, use `--prompt` for a task-specific instruction (OCR, comparison, UI inspection, concise captioning).
-- Use `--timeout-ms` for slow local vision models or cold Ollama starts.
+- Use `--timeout-ms` for slow local vision models or cold Ollama starts. For this request, it overrides the selected media model entry’s `timeoutSeconds`.
 - For `image describe`, an explicit `--model` (must be an image-capable `<provider/model>`) runs first, then tries configured `agents.defaults.imageModel.fallbacks` if that call fails. Input-preparation errors (missing file, unsupported URL) fail before any fallback attempt, and the model must be image-capable in the model catalog or provider config.
 - For local Ollama vision models, pull the model first and set `OLLAMA_API_KEY` to any placeholder value, for example `ollama-local`. See [Ollama](/providers/ollama#vision-and-image-description).
 - Both `image describe --model` and a text-only agent’s `view_image` use the auth profiles from the entry matching the selected provider and model (`profile` and `preferredProfile`).
@@ -271,7 +271,7 @@ Speech synthesis and TTS provider/persona state.
 openclaw infer tts convert --text "hello from openclaw" --output ./hello.mp3 --json
 openclaw infer tts convert --text "Your build is complete" --output ./build-complete.mp3 --json
 openclaw infer tts convert --provider xiaomi --text "Provider-only selection" --output ./xiaomi.mp3 --json
-openclaw infer tts convert --channel telegram --text "Voice-note format" --output ./voice.opus --json
+openclaw infer tts convert --channel telegram --text "Voice-note format" --output ./voice.ogg --json
 openclaw infer tts providers --json
 openclaw infer tts personas --json
 openclaw infer tts status --json
@@ -284,6 +284,7 @@ Notes:
 - If interruption is accepted before the output copy begins, `tts convert` leaves the requested destination unchanged. Completed synthesis audio remains in the media store for its normal lifetime.
 - Interrupting `tts convert --gateway` cancels the caller's pending RPC and exits with status 130 without printing a late result. Gateway-owned speech synthesis keeps its existing lifetime.
 - Remote-Gateway `tts convert --output` is rejected before requesting speech synthesis.
+- `tts convert --output` keeps the requested extension only when it matches the returned audio; otherwise the file gets the matching extension (Ogg Opus voice notes are written as `.ogg`). Read the written file from `outputs[].path`.
 - Use `tts convert --provider <id>` when selecting a provider without overriding its model.
 - `--channel <id>` is an output-format hint, not a delivery request. Local conversion
   uses bundled voice capabilities even without a loaded channel account; Telegram

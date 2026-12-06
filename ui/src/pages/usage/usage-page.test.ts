@@ -84,6 +84,23 @@ describe("UsagePage cache convergence", () => {
     );
   });
 
+  it("marks totals as incomplete while the refresh is behind, without a partial reply", async () => {
+    let result = cacheSnapshot("stale").result;
+    const request = usageRequest(() => result);
+    const { page } = await loadUsagePage(request);
+    expect(
+      page.querySelector(".usage-partial-notice:not(.usage-partial-notice--off)")?.textContent,
+    ).toContain("Some usage is still being summarized.");
+
+    result = cacheSnapshot("fresh").result;
+    refreshButton(page).click();
+    await vi.advanceTimersByTimeAsync(0);
+    await page.updateComplete;
+    expect(page.querySelector(".usage-partial-notice")?.classList).toContain(
+      "usage-partial-notice--off",
+    );
+  });
+
   beforeEach(() => {
     vi.useFakeTimers();
     focusDocument();
