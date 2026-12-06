@@ -74,6 +74,8 @@ export type CodexStartOrResumeThreadParams = Omit<
   abandonClient?: () => Promise<void>;
   reserveResumeThread?: (threadId: string) => { release: () => void };
   bindingStore: CodexAppServerBindingStore;
+  /** A started thread keeps no rollout. Only for threads that never become the session binding. */
+  ephemeral?: true;
   params: AgentHarnessSessionRuntimeParamsV1;
   authority?: CodexBindingAuthority;
   /** Caller liveness; durable lineage is owned by authority. */
