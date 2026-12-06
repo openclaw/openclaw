@@ -21,195 +21,243 @@ const tableNames: readonly (readonly [string, readonly string[]])[] = [
   [
     "memory_index_chunks",
     [
+      "idx_memory_index_chunks_hash",
       "idx_memory_index_chunks_path",
       "idx_memory_index_chunks_path_source",
       "idx_memory_index_chunks_source",
+      "idx_memory_index_chunks_updated_at",
     ],
   ],
   [
     "memory_index_chunks",
     [
+      "idx_memory_index_chunks_hash",
       "idx_memory_index_chunks_path",
       "idx_memory_index_chunks_path_source",
       "idx_memory_index_chunks_source",
+      "idx_memory_index_chunks_updated_at",
     ],
   ],
   [
     "memory_index_chunks",
     [
+      "idx_memory_index_chunks_hash",
       "idx_memory_index_chunks_path",
       "idx_memory_index_chunks_path_source",
       "idx_memory_index_chunks_source",
+      "idx_memory_index_chunks_updated_at",
     ],
   ],
   [
     "memory_index_chunks",
     [
+      "idx_memory_index_chunks_hash",
       "idx_memory_index_chunks_path",
       "idx_memory_index_chunks_path_source",
       "idx_memory_index_chunks_source",
+      "idx_memory_index_chunks_updated_at",
     ],
   ],
   [
     "memory_index_chunks",
     [
+      "idx_memory_index_chunks_hash",
       "idx_memory_index_chunks_path",
       "idx_memory_index_chunks_path_source",
       "idx_memory_index_chunks_source",
+      "idx_memory_index_chunks_updated_at",
     ],
   ],
   [
     "memory_index_chunks",
     [
+      "idx_memory_index_chunks_hash",
       "idx_memory_index_chunks_path",
       "idx_memory_index_chunks_path_source",
       "idx_memory_index_chunks_source",
+      "idx_memory_index_chunks_updated_at",
     ],
   ],
   [
     "memory_index_chunks",
     [
+      "idx_memory_index_chunks_hash",
       "idx_memory_index_chunks_path",
       "idx_memory_index_chunks_path_source",
       "idx_memory_index_chunks_source",
+      "idx_memory_index_chunks_updated_at",
     ],
   ],
   [
     "memory_index_chunks",
     [
+      "idx_memory_index_chunks_hash",
       "idx_memory_index_chunks_path",
       "idx_memory_index_chunks_path_source",
       "idx_memory_index_chunks_source",
-    ],
-  ],
-  ["memory_embedding_cache", ["idx_memory_embedding_cache_updated_at"]],
-  [
-    "memory_index_chunks",
-    [
-      "idx_memory_index_chunks_path",
-      "idx_memory_index_chunks_path_source",
-      "idx_memory_index_chunks_source",
-    ],
-  ],
-  [
-    "memory_index_chunks",
-    [
-      "idx_memory_index_chunks_path",
-      "idx_memory_index_chunks_path_source",
-      "idx_memory_index_chunks_source",
-    ],
-  ],
-  [
-    "memory_index_chunks",
-    [
-      "idx_memory_index_chunks_path",
-      "idx_memory_index_chunks_path_source",
-      "idx_memory_index_chunks_source",
-    ],
-  ],
-  [
-    "memory_index_chunks",
-    [
-      "idx_memory_index_chunks_path",
-      "idx_memory_index_chunks_path_source",
-      "idx_memory_index_chunks_source",
-    ],
-  ],
-  [
-    "memory_index_chunks",
-    [
-      "idx_memory_index_chunks_path",
-      "idx_memory_index_chunks_path_source",
-      "idx_memory_index_chunks_source",
-    ],
-  ],
-  [
-    "memory_index_chunks",
-    [
-      "idx_memory_index_chunks_path",
-      "idx_memory_index_chunks_path_source",
-      "idx_memory_index_chunks_source",
-    ],
-  ],
-  [
-    "memory_index_chunks",
-    [
-      "idx_memory_index_chunks_path",
-      "idx_memory_index_chunks_path_source",
-      "idx_memory_index_chunks_source",
-    ],
-  ],
-  [
-    "memory_index_chunks",
-    [
-      "idx_memory_index_chunks_path",
-      "idx_memory_index_chunks_path_source",
-      "idx_memory_index_chunks_source",
+      "idx_memory_index_chunks_updated_at",
     ],
   ],
   ["memory_embedding_cache", ["idx_memory_embedding_cache_updated_at"]],
   [
     "memory_index_chunks",
     [
+      "idx_memory_index_chunks_hash",
       "idx_memory_index_chunks_path",
       "idx_memory_index_chunks_path_source",
       "idx_memory_index_chunks_source",
+      "idx_memory_index_chunks_updated_at",
     ],
   ],
   [
     "memory_index_chunks",
     [
+      "idx_memory_index_chunks_hash",
       "idx_memory_index_chunks_path",
       "idx_memory_index_chunks_path_source",
       "idx_memory_index_chunks_source",
+      "idx_memory_index_chunks_updated_at",
     ],
   ],
   [
     "memory_index_chunks",
     [
+      "idx_memory_index_chunks_hash",
       "idx_memory_index_chunks_path",
       "idx_memory_index_chunks_path_source",
       "idx_memory_index_chunks_source",
+      "idx_memory_index_chunks_updated_at",
     ],
   ],
   [
     "memory_index_chunks",
     [
+      "idx_memory_index_chunks_hash",
       "idx_memory_index_chunks_path",
       "idx_memory_index_chunks_path_source",
       "idx_memory_index_chunks_source",
+      "idx_memory_index_chunks_updated_at",
     ],
   ],
   [
     "memory_index_chunks",
     [
+      "idx_memory_index_chunks_hash",
       "idx_memory_index_chunks_path",
       "idx_memory_index_chunks_path_source",
       "idx_memory_index_chunks_source",
+      "idx_memory_index_chunks_updated_at",
     ],
   ],
   [
     "memory_index_chunks",
     [
+      "idx_memory_index_chunks_hash",
       "idx_memory_index_chunks_path",
       "idx_memory_index_chunks_path_source",
       "idx_memory_index_chunks_source",
+      "idx_memory_index_chunks_updated_at",
     ],
   ],
   [
     "memory_index_chunks",
     [
+      "idx_memory_index_chunks_hash",
       "idx_memory_index_chunks_path",
       "idx_memory_index_chunks_path_source",
       "idx_memory_index_chunks_source",
+      "idx_memory_index_chunks_updated_at",
     ],
   ],
   [
     "memory_index_chunks",
     [
+      "idx_memory_index_chunks_hash",
       "idx_memory_index_chunks_path",
       "idx_memory_index_chunks_path_source",
       "idx_memory_index_chunks_source",
+      "idx_memory_index_chunks_updated_at",
+    ],
+  ],
+  ["memory_embedding_cache", ["idx_memory_embedding_cache_updated_at"]],
+  [
+    "memory_index_chunks",
+    [
+      "idx_memory_index_chunks_hash",
+      "idx_memory_index_chunks_path",
+      "idx_memory_index_chunks_path_source",
+      "idx_memory_index_chunks_source",
+      "idx_memory_index_chunks_updated_at",
+    ],
+  ],
+  [
+    "memory_index_chunks",
+    [
+      "idx_memory_index_chunks_hash",
+      "idx_memory_index_chunks_path",
+      "idx_memory_index_chunks_path_source",
+      "idx_memory_index_chunks_source",
+      "idx_memory_index_chunks_updated_at",
+    ],
+  ],
+  [
+    "memory_index_chunks",
+    [
+      "idx_memory_index_chunks_hash",
+      "idx_memory_index_chunks_path",
+      "idx_memory_index_chunks_path_source",
+      "idx_memory_index_chunks_source",
+      "idx_memory_index_chunks_updated_at",
+    ],
+  ],
+  [
+    "memory_index_chunks",
+    [
+      "idx_memory_index_chunks_hash",
+      "idx_memory_index_chunks_path",
+      "idx_memory_index_chunks_path_source",
+      "idx_memory_index_chunks_source",
+      "idx_memory_index_chunks_updated_at",
+    ],
+  ],
+  [
+    "memory_index_chunks",
+    [
+      "idx_memory_index_chunks_hash",
+      "idx_memory_index_chunks_path",
+      "idx_memory_index_chunks_path_source",
+      "idx_memory_index_chunks_source",
+      "idx_memory_index_chunks_updated_at",
+    ],
+  ],
+  [
+    "memory_index_chunks",
+    [
+      "idx_memory_index_chunks_hash",
+      "idx_memory_index_chunks_path",
+      "idx_memory_index_chunks_path_source",
+      "idx_memory_index_chunks_source",
+      "idx_memory_index_chunks_updated_at",
+    ],
+  ],
+  [
+    "memory_index_chunks",
+    [
+      "idx_memory_index_chunks_hash",
+      "idx_memory_index_chunks_path",
+      "idx_memory_index_chunks_path_source",
+      "idx_memory_index_chunks_source",
+      "idx_memory_index_chunks_updated_at",
+    ],
+  ],
+  [
+    "memory_index_chunks",
+    [
+      "idx_memory_index_chunks_hash",
+      "idx_memory_index_chunks_path",
+      "idx_memory_index_chunks_path_source",
+      "idx_memory_index_chunks_source",
+      "idx_memory_index_chunks_updated_at",
     ],
   ],
   ["memory_index_chunks_fts", []],
@@ -255,58 +303,58 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // memory-chunks-binary-strict-1-recall-0
-  ac226e0f177ccc01aa1d3df066f10277676100bd8cd01588b860c5d89e8e2269: [
+  "1e31e503cf971c1868cb91a2ba4720dba5e2488f7cddae91fed0a268853cdc94": [
     "memory-chunks-binary-strict-1-recall-0",
-    "0e8704d882f34e24b97613115d6552258400608839065e8da56df4b336cfca51",
+    "54c8473b9594f76022f06663b44896615c33cc8c9eeb20ba52e8c0b7f6331b91",
     [8],
     [],
   ],
   // memory-chunks-binary-strict-1-recall-1
-  "257f0fa39f94ca852ed0887002bd286e34727ff73b4825ac5b53cafcb174f453": [
+  "0962933ee3e5522793d72e75ea1edc7eb95e4e96477f92389d0efbd97db6fa88": [
     "memory-chunks-binary-strict-1-recall-1",
-    "ed5c454b17073742bf3343b99baec45c854a0927ccd95ab1131ec6856ef08d60",
+    "7e07067cd8727fd32ef2ea9399ef0e5bf7c60b9dcae788b3a92e8e19db859d26",
     [9],
     [],
   ],
   // memory-chunks-binary-strict-1-recall-2
-  de46110eea2bb88cd753b7c0efa7aa1becddcb90b1a4b5c9502d5acc41d50939: [
+  a97859ea860ddc411102b8abfd9df85ca5310ac0af352eca6e944ba0541a232c: [
     "memory-chunks-binary-strict-1-recall-2",
-    "7c8785c42572cc6669a29704d2079f13a47479484250495898dc3b82e2b8f169",
+    "315bc08504000da96d5b49b2e786fdeac94f2f85ae4da0cf54fa9b29255e870f",
     [10],
     [],
   ],
   // memory-chunks-binary-strict-1-recall-3
-  cc79633111488622f8cf8d50157280d4f9ce002ddf8b731ea7bfce3c1acbc7e9: [
+  "4d2c47fe74a8110b21d51d0c251092ad4166f9c0359a0c91d3bf3c1b5cecb1fd": [
     "memory-chunks-binary-strict-1-recall-3",
-    "37b37df7f7ec34ba7fb38ea652c85d9db954b648b3b8b0f2cee1136ace8c4d52",
+    "fb0057730b7c110a817be54bed1e863224967cd4d7d2eb0d838d4fe1e9a49a50",
     [11],
     [],
   ],
   // memory-chunks-binary-strict-1-recall-4
-  b12e9eee6fc308eb0d125008d0f4a8a6a7921f87cb0ad03c0dcbabc0f4c9e30b: [
+  cbc0f52872ed11139589435cbd38a36f278c914d56b8684e0a8a8b588a5a8671: [
     "memory-chunks-binary-strict-1-recall-4",
-    "ded3749dc75f0b9853570d3a29f52e3296835f164d7c7e1471a368e2d79523d3",
+    "8fca5a88b5cbf09c5f02045ba23a7c894d4255c45edf4e501bcf4fe8bc6080c5",
     [12],
     [],
   ],
   // memory-chunks-binary-strict-1-recall-5
-  b74546436177f3480bbfd0ca7d6f7558e50671a41041aa3b02a4a1d70d4e0124: [
+  db2f06384191ee8ed43f2516224a1bfd8126ad6b75710216ff2dd6e1cefbc6e2: [
     "memory-chunks-binary-strict-1-recall-5",
-    "596ee273523cdc7922a0718a926cff468a4e740a8c653a3e0bebe601037eee7f",
+    "a01721ea6f7888622246528d31995cbafff264186c39fbe3f8d3914d3c22f6be",
     [13],
     [],
   ],
   // memory-chunks-binary-strict-1-recall-6
-  "7b8739ff03a7dabf85ff3846c7cb172a402613024754e064cfd775441b037d2e": [
+  "2489fb0c7421e3eeb2024fa87833a3bb28550fa1e7983a7ae1e77b9b19c97655": [
     "memory-chunks-binary-strict-1-recall-6",
-    "126e55c1ce40d42ccb97cdf3f4e35497cf712948f36d794dca163e6a8e0559c4",
+    "27ef2f0eadb4cf6177e8a9d03ca69b4f5eca647c31e9f9b1361a658cdbbdeb8b",
     [14],
     [],
   ],
   // memory-chunks-binary-strict-1-recall-7
-  "6055ec94ab523719e18078aee8fa973f92d8ba968ecb104f0d61bee314739152": [
+  "685e4d2331eb8767eeffbc51eda357f97f8b5f2baa901f02e4928aaa861f3e8c": [
     "memory-chunks-binary-strict-1-recall-7",
-    "05b66c0fd58af7228e74cb7e881a9ddfe4bc77445ae6215ebf1c38463155d430",
+    "319d0d4a22d86d94e22fcd1b1a7892e472cb7090c41a207ef54fc7880e19c762",
     [15],
     [],
   ],
@@ -318,58 +366,58 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // memory-chunks-text-strict-0-recall-0
-  b9b96c68cff42faadc99ad35ff55d2df4e432e87adf8d5d512c4f2d8e01477e6: [
+  ce3e1bfae7fd03d61e1b394ac8938c2a9d84c24d874845c57c5ddfe184b6a822: [
     "memory-chunks-text-strict-0-recall-0",
-    "f62e05b1dac229e56f6bd08d3115e2ea93aec01aa558b17d94ea5bc47cc76cc4",
+    "786b7fed0cf2e46b1b6530f358b7c4436b30b3e9db17fafbf85519124e04fd95",
     [17],
     [],
   ],
   // memory-chunks-text-strict-0-recall-1
-  "572644cd115904fabec76e50a6d81b73b5a738b11e879a1c07bc7f83b12fac8f": [
+  "138eb216a843651e53307989affe98a14441da6c6629e864769cb6b34f04f98d": [
     "memory-chunks-text-strict-0-recall-1",
-    "557db378be09c17e06988bb635f5c1eeac94a0780251f379ca0636c6f955befd",
+    "93e965e640cfddd738a56f6fbd3a88a68366b28ae7b5bdf58972739f1aa7383b",
     [18],
     [],
   ],
   // memory-chunks-text-strict-0-recall-2
-  dc69ef337a630e1c40398b494826d3ef6d8ca67e8a42d5f5b40142cd00e51012: [
+  ecc9c14fa50e3917a7efde6797af584b2a8627f69027ba95b3e924ba79b50436: [
     "memory-chunks-text-strict-0-recall-2",
-    "f6dea371a0755a537b45176e3219b0fb5123d9bda94527e1e967a63ff1678cfa",
+    "c141758538d68de54674d73d372d3c8557be925c1f99f66bdada8220be9e0d79",
     [19],
     [],
   ],
   // memory-chunks-text-strict-0-recall-3
-  d3e0bbf0a82ae4ca0ae435e0a9943fa32a48ac8d37421809d9fd36d4c0680b13: [
+  f12d20c6f4ec78b215c8d801dc01e0b18c0622b90c392c9a86d684df8f3955fc: [
     "memory-chunks-text-strict-0-recall-3",
-    "60c4185a64288b050f8ddc89727ff13a6103baeda976c67c791e3c7f7b3e6c95",
+    "f0d7a1a0943c6c242f192d620cd1ae69d6dc42e8c09e5c00bdee6c5e83c1c5ea",
     [20],
     [],
   ],
   // memory-chunks-text-strict-0-recall-4
-  f1dbb03304f512a8a7a0e1606d23e7ff1c97223599d3a889850ad0ed69299af3: [
+  f0d89f0cd8bf2fdbb11ef7980519589cfe159b045e6df5d83a9d94c9aca885a3: [
     "memory-chunks-text-strict-0-recall-4",
-    "f0061cf0170bf18527093f950d0496fd4601058bc99e9c29dafd6b305dd87296",
+    "abc7c947d54f338880b20fe2d6ecdb94c9a01513b2ffc376cd377321c24d82ad",
     [21],
     [],
   ],
   // memory-chunks-text-strict-0-recall-5
-  "454eb2147f9c1adc93e9210a7aabc5c1fc6a4f937f9e712d632f1b7c76b28b7c": [
+  "3921ba575f32847bfdcbacb48df7d169696d985960b1c7267578ed0d4906ba1c": [
     "memory-chunks-text-strict-0-recall-5",
-    "2f9c2c14d4995f96d632ba23438b90a607c6345080b59c06fa6fe18fbc1ef789",
+    "13138b9eb187e6cc020c7541e7a01b0091a68c6d534ed74b14d409c79df1415f",
     [22],
     [],
   ],
   // memory-chunks-text-strict-0-recall-6
-  "2b12ceffe3ff69a67629d2e195143f53fe0d7f947108f4ee7ce068fa7b288dcf": [
+  "31e84a9c2a9d80328b5423afb1855672323ab9cdd38d8dc1cd6bfecf62ba0525": [
     "memory-chunks-text-strict-0-recall-6",
-    "9e7d3aa7fbfd911601a9c372bca6099062bef2a24e26a5d08c21db34abb3e937",
+    "d52edc97b9401b92ce66c6d25f8131d03ef01529ee2c3d188080508e8414ee0d",
     [23],
     [],
   ],
   // memory-chunks-text-strict-0-recall-7
-  "39602ef462e71c3c485358a1572c7c3f82cda5fe147dbbca5ecf601f72009238": [
+  "9d9c78ee0a8e018ea1612045b56bfee182a6997b70a433b2cd8f87b39fddad39": [
     "memory-chunks-text-strict-0-recall-7",
-    "5764f18a476a4e6a6aa6f40f9538ac70e10fe5344309dd245d0db339913fbc5d",
+    "282595facf85a81c9588598c357a67f652fa2c7c1a54ebfb2d21e9a7d60b0627",
     [24],
     [],
   ],
@@ -381,58 +429,58 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // memory-chunks-text-strict-1-recall-0
-  "50709191e29c47d2702efd82ba0b62cdd7f1b027d532848c2cb08c77b69fa679": [
+  ec4afcbdc19464aa9d5668a1838c2063493509e4458ffb0f79c67229743ccc95: [
     "memory-chunks-text-strict-1-recall-0",
-    "3477ae66bf655ea65812a5e2dcedeae255314ba79214740c03c2a7fab99e1daa",
+    "68f74c63014fd39b7e6adf84f6ed4af0d4a47bf561b76f965c00013e99e884df",
     [26],
     [],
   ],
   // memory-chunks-text-strict-1-recall-1
-  bbc96ed43fce73bc3051d0c510bdc3fbfec16c6dd4fa557bd349ac7b60d325f7: [
+  "3d6a458119aa4dade530430fc3b0f25ac0235226419edfc2bbe71592222c292c": [
     "memory-chunks-text-strict-1-recall-1",
-    "c672e90a018dba96b0d27706a9aeacc809781009464fcb767a9c4304ae6494b0",
+    "b64ad7771eabbc4e1e4667427e7e2fb7adf8034ffe46c6de5aa837679416930d",
     [27],
     [],
   ],
   // memory-chunks-text-strict-1-recall-2
-  "14b7b7910dc0afdcc0bdd78b889d487bd4281ba57342ba21fbc17e2ac4ab7a5c": [
+  "95c5193a446d3ed07bede1d695c2d187d87bc00240bdb2814605a2a107f6bfeb": [
     "memory-chunks-text-strict-1-recall-2",
-    "6070f3ccf01a8815f7cb924aff58ce3ec1a215cb01782915a93b6dc2c334991d",
+    "630f8a5e8e45474d817f07a03b98fc28e26217e3ff1b9c0021f30663b5c7fb9b",
     [28],
     [],
   ],
   // memory-chunks-text-strict-1-recall-3
-  "671a11689fc7970d79b4be242cf747d6831e32ae4adf3d0cde360d0c43427e2c": [
+  "9cc1d1e696602c71812db300e0f202d9108e2f8e6d7bd7e9049ddb8d618ea619": [
     "memory-chunks-text-strict-1-recall-3",
-    "455f88a45ca48ac0a6a4233d483731d0b0960d2d3610db7f298c39da1c568ae4",
+    "5b5115f012db1a572fa477a194c448bab7bd1698e1a2e45f7a6535bc26fd2074",
     [29],
     [],
   ],
   // memory-chunks-text-strict-1-recall-4
-  "11a2dca1aa8a69e4db87d79208841dff4abd20d943a3910afc8cc80d92912e9a": [
+  "3a7a7978838a94e9453e72d435fe4bdd44a52e8565e20909afcffaf5d3ec5d5f": [
     "memory-chunks-text-strict-1-recall-4",
-    "abcc7d9bd0fb27f1b592b729a59c6a81fbd352917b0996f472ea42bac6dfeef2",
+    "1f0dcaac8702065c72a6e518d646f540c30675af6ea0d3a995042e0b9f0f726b",
     [30],
     [],
   ],
   // memory-chunks-text-strict-1-recall-5
-  cb98ad487e0d9599983c000d5bdf096ee1f323b982e4afc44229111e5aef2cd1: [
+  "8f1c265d8498468dd8adf9ba1420ec5b30dbd9856781884fcd91dc3a4d030f69": [
     "memory-chunks-text-strict-1-recall-5",
-    "cb12b76fbe6f986bd1f4e7f727731515068c6a6b83d8fb0def4d041f404830c5",
+    "fc59f5ea0ee6410e6e86d6727ded0a6f1f47514d294b814908c68d409d6b5222",
     [31],
     [],
   ],
   // memory-chunks-text-strict-1-recall-6
-  "4a5393a69f56db40e0ada5dc8577a88c91c44f65900e234d46d487d0b5294781": [
+  "17baee71c4e611c19d4bf3271dec21fc5f1027a9b9a4c40b297da042d8761c6b": [
     "memory-chunks-text-strict-1-recall-6",
-    "64fbd15911fb40635818b4f3397e0749b0b62b92b87fc6c0d067079125ce8f8a",
+    "e11809e96d6d8ce43f6eb03ab607ace7e0d23ee23bf714d935e541ec3fdc27e6",
     [32],
     [],
   ],
   // memory-chunks-text-strict-1-recall-7
-  "05e8eaf13a81810f99cc62d7d25a202c115743c80ebd80c625a0beab0960b892": [
+  "4ae70d19457a6145202616d6fd6b007e7526c564c2788365a32dc598953756d2": [
     "memory-chunks-text-strict-1-recall-7",
-    "8422ba9c6185a2156a9345807b90032db6858b2f5a12541268d9f4c7967d32e9",
+    "3566028ba90bfe754ce92b4be5722c3e4e06c9d9a1504d7e9d661a3454102b4c",
     [33],
     [],
   ],

@@ -31,10 +31,10 @@ function ftsMatches(db: DatabaseSync, word: string) {
     .all(word);
 }
 
-function insertChunk(db: DatabaseSync, id: string, text = "body") {
+function insertChunk(db: DatabaseSync, id: string, text = "body", file = "notes.md") {
   db.prepare(`INSERT INTO memory_index_chunks
     (id, path, source, start_line, end_line, hash, model, text, embedding, updated_at)
-    VALUES (?, 'notes.md', 'memory', 1, 1, 'hash', 'model', ?, X'', 17)`).run(id, text);
+    VALUES (?, ?, 'memory', 1, 1, 'hash', 'model', ?, X'', 17)`).run(id, file, text);
 }
 
 function ensure(db: DatabaseSync, enabled = true) {
@@ -73,7 +73,7 @@ it("reuses agent-created memory objects on first admission and repairs later DDL
   runSqliteImmediateTransactionSync(db, () => expectSchema(db));
   expect(
     observed.queries.filter((sql) =>
-      /CREATE TABLE IF NOT EXISTS memory_(?:index_|embedding_cache)|CREATE INDEX IF NOT EXISTS idx_memory_|DROP INDEX IF EXISTS idx_memory_index_chunks_path;|PRAGMA main\.table_xinfo\(meta\)|SELECT 1 AS found FROM sqlite_master/iu.test(
+      /CREATE TABLE IF NOT EXISTS memory_(?:index_|embedding_cache)|CREATE INDEX IF NOT EXISTS idx_memory_(?!index_chunks_(?:updated_at|hash)\b)|DROP INDEX IF EXISTS idx_memory_index_chunks_path;|PRAGMA main\.table_xinfo\(meta\)|SELECT 1 AS found FROM sqlite_master/iu.test(
         sql,
       ),
     ),
@@ -302,6 +302,51 @@ it("retries transient FTS initialization failure on a later handle", () => {
   observed.expectAdmission(db);
 });
 
+it("keeps a peer's note searchable after a full disk rolls back tokenizer admission", () => {
+  const file = path.join(tempDirs.make("memory-fts-rollback-"), "memory.sqlite");
+  using db = openNodeSqliteDatabase(file);
+  using peer = openNodeSqliteDatabase(file);
+  db.exec("PRAGMA journal_mode=WAL");
+  expectSchema(db);
+  expectSchema(peer);
+  db.exec(
+    "INSERT INTO memory_index_sources(path, source, hash, mtime, size) VALUES ('seed.md', 'memory', 'seed', 1, 1)",
+  );
+  insertChunk(db, "seed", "orchard ".repeat(8192), "seed.md");
+  const pages = Number(db.prepare("PRAGMA page_count").get()?.page_count);
+  db.exec(`PRAGMA max_page_count=${pages}`);
+  expect
+    .soft(() =>
+      runSqliteImmediateTransactionSync(db, () =>
+        ensureMemoryIndexSchema({
+          db,
+          cacheEnabled: true,
+          ftsEnabled: true,
+          ftsTokenizer: "trigram",
+        }),
+      ),
+    )
+    .toThrow(/database or disk is full/u);
+
+  peer.exec(
+    "INSERT INTO memory_index_sources(path, source, hash, mtime, size) VALUES ('notes.md', 'memory', 'peer', 2, 1)",
+  );
+  insertChunk(peer, "peer", "seasonal keepsake");
+  const matches = (connection: DatabaseSync) =>
+    connection
+      .prepare(`
+    SELECT b.id, p.path FROM memory_index_chunks_fts AS b
+    JOIN memory_index_paths_fts AS p ON p.path = b.path
+    WHERE b.text MATCH 'keepsake' AND p.path MATCH 'notes'
+  `)
+      .all();
+  const note = [{ id: "peer", path: "notes.md" }];
+  expect.soft(matches(peer)).toEqual(note);
+  using reopened = openNodeSqliteDatabase(file);
+  expectSchema(reopened);
+  expect(matches(reopened)).toEqual(note);
+});
+
 it("admits changed options and rejects schema drift in a replacement file", () => {
   const filename = path.join(tempDirs.make("memory-admission-replace-"), "memory.sqlite");
   {
@@ -324,4 +369,25 @@ it("admits changed options and rejects schema drift in a replacement file", () =
   fs.renameSync(replacement, filename);
   using db = openNodeSqliteDatabase(filename);
   expect(() => ensure(db, false)).toThrow("canonical memory source identity schema is invalid");
+});
+
+it("defers both chunk eviction indexes until writable memory admission", () => {
+  using db = openNodeSqliteDatabase(":memory:");
+  db.exec(OPENCLAW_AGENT_SCHEMA_SQL);
+  expect(schemaEntry(db, "idx_memory_index_chunks_updated_at")).toBeUndefined();
+  expect(schemaEntry(db, "idx_memory_index_chunks_hash")).toBeUndefined();
+  admitSqliteSchema(db);
+  ensure(db);
+  const plan = (sql: string) =>
+    db
+      .prepare(`EXPLAIN QUERY PLAN ${sql}`)
+      .all()
+      .map((row) => String((row as { detail: unknown }).detail))
+      .join("\n");
+  expect(plan("SELECT MIN(updated_at) FROM memory_index_chunks")).toContain(
+    "idx_memory_index_chunks_updated_at",
+  );
+  expect(plan("SELECT 1 WHERE 'x' NOT IN (SELECT hash FROM memory_index_chunks)")).toContain(
+    "idx_memory_index_chunks_hash",
+  );
 });

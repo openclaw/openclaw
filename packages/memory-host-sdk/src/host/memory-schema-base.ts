@@ -129,6 +129,8 @@ const MEMORY_CHUNK_STORAGE_INDEXES = [
   { name: "idx_memory_index_chunks_path_source", columns: "path, source" },
   { name: "idx_memory_index_chunks_path", columns: "path" },
   { name: "idx_memory_index_chunks_source", columns: "source" },
+  { name: "idx_memory_index_chunks_updated_at", columns: "updated_at" },
+  { name: "idx_memory_index_chunks_hash", columns: "hash" },
 ];
 
 export const MEMORY_INLINE_RECALL_COLUMNS = [
