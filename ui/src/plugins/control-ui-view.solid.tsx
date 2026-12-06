@@ -166,12 +166,14 @@ function PluginViewContent(props: PluginViewProps, host: PluginViewElement) {
     // SAFETY: host renderers supply SDK composer props for the kind and surface checked above.
     const value = host.props as ControlUiSurfaceProps["composer"];
     const generation = composerGeneration;
+    const transport = registration?.transport;
     const check = () => {
       if (
         disposed ||
         !host.isConnected ||
         !host.presented ||
         generation !== composerGeneration ||
+        transport?.aborted ||
         signal.aborted ||
         registration?.signal.aborted
       ) {
@@ -232,10 +234,11 @@ function PluginViewContent(props: PluginViewProps, host: PluginViewElement) {
     ) {
       ownerChanged = false;
       unmount();
-      registration = next;
       setAvailable(Boolean(next));
       setError("");
     }
+    registration = next;
+    pendingMount?.();
     update();
   }
   const mount = (container: HTMLElement) => {
@@ -294,6 +297,9 @@ function PluginViewContent(props: PluginViewProps, host: PluginViewElement) {
     onSettled(() => {
       // A routed page can settle inside a workspace that its replacement inserts later.
       pendingMount = () => {
+        if (registration?.transport?.aborted) {
+          return;
+        }
         pendingMount = undefined;
         runWithOwner(viewOwner, () => mount(container));
       };

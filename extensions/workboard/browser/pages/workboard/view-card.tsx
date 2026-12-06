@@ -64,7 +64,7 @@ export function WorkboardCardView(input: {
     ),
   );
   const showDetails = () => {
-    openCardDetails(state(), input.card);
+    openCardDetails(state(), input.card, input.workboard.onDetailCardChange);
     input.workboard.onRequestUpdate?.();
   };
   const MoveAction = () => (

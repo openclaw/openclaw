@@ -679,6 +679,7 @@ suite.define(() => {
       await selectView(page, "Composer", composerView);
       const connected = (await gateway.getRequests("connect")).length;
       const reported = (await gateway.getRequests("plugins.controlUi.report")).length;
+      const retained = await heading(page, "three").elementHandle();
       await gateway.deferNext("connect");
       await gateway.closeLatest();
       await gateway.waitForRequest("connect", { after: connected });
@@ -694,7 +695,7 @@ suite.define(() => {
       await pagesMenu.waitFor({ state: "visible" });
       await page.keyboard.press("Escape");
       await pagesMenu.waitFor({ state: "hidden" });
-      await expectPluginLoading(page);
+      expect(await retained?.evaluate((node) => node.isConnected)).toBe(true);
       await gateway.resolveDeferred("connect");
       const reconnected = await gateway.waitForRequest("plugins.controlUi.report", {
         after: reported,
@@ -703,8 +704,13 @@ suite.define(() => {
         reports: [{ pluginId, revision: "three", status: "activated" }],
       });
       await heading(page, "three").waitFor();
+      expect(await retained?.evaluate((node) => node.isConnected)).toBe(true);
       retiredSelections.connection = await readComposerSelection();
-      expect(retiredSelections).toEqual({ registration: "", removal: "", connection: "" });
+      expect(retiredSelections).toEqual({
+        registration: "",
+        removal: "",
+        connection: composerView,
+      });
     });
   });
 

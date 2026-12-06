@@ -154,7 +154,7 @@ function CardMenuContent(props: { workboard: WorkboardProps; card: WorkboardCard
   );
   const detailOpen = () => state().detailCardId === props.card.id;
   const showDetails = () => {
-    openCardDetails(state(), props.card);
+    openCardDetails(state(), props.card, props.workboard.onDetailCardChange);
     props.workboard.onRequestUpdate?.();
   };
   const MoveAction = () => (

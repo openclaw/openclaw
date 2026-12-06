@@ -137,11 +137,19 @@ it("completes an unavailable catalog without requests or diagnostics for a limit
   expect(runtime).toMatchObject({ registryStatus: "complete", errors: [], hasPlugins: false });
 });
 
-it("reactivates plugin views when the first recovery account becomes ready", async () => {
+it("retains only verified same-account views, never previous transport replies or storage", async () => {
+  const held = createDeferred<string>();
+  const confirmed = createDeferred<PluginsControlUiCatalog>();
+  let reconnect = false;
+  const calls: string[] = [];
   const client = {
-    ...clientFor(async (method) =>
-      method === "plugins.controlUi.list" ? catalog([pluginDescriptor()]) : { ok: true },
-    ),
+    ...clientFor(async (method) => {
+      if (method === "plugins.controlUi.list") {
+        return reconnect ? confirmed.promise : catalog([pluginDescriptor()]);
+      }
+      calls.push(method);
+      return method === "fixture.held" ? held.promise : { ok: true };
+    }),
     recoveryScope: "account-a",
     recoveryScopeReady: false,
   };
@@ -169,6 +177,33 @@ it("reactivates plugin views when the first recovery account becomes ready", asy
   expect(second.host.recoveryStorage?.version).toBe(1);
   onConnection(context.gateway.snapshot);
   expect(runtime.registrations("navigation")[0]?.signal).toBe(second.signal);
+  const storage = second.host.recoveryStorage!;
+  const reply = second.host.request("fixture.held");
+  reconnect = true;
+  context.gateway.snapshot.phase = "reconnecting";
+  onConnection(context.gateway.snapshot);
+  expect(second.signal.aborted).toBe(false);
+  expect(second.host.connection.connected).toBe(false);
+  await expect(second.host.request("fixture.suspended")).rejects.toThrow();
+  context.gateway.snapshot.phase = "connected";
+  onConnection(context.gateway.snapshot);
+  await expect(second.host.request("fixture.unverified")).rejects.toThrow();
+  confirmed.resolve(catalog([pluginDescriptor()]));
+  await vi.waitFor(() => expect(second.host.connection.connected).toBe(true));
+  await expect(second.host.request("fixture.resumed")).resolves.toEqual({ ok: true });
+  held.resolve("stale reply");
+  await expect(reply).rejects.toThrow();
+  expect(() => storage.assertCurrent()).toThrow();
+  expect(calls.filter((method) => method.startsWith("fixture."))).toEqual([
+    "fixture.held",
+    "fixture.resumed",
+  ]);
+  client.request = async () => {
+    throw new Error("Unavailable catalog");
+  };
+  await runtime.refresh();
+  expect(second.signal.aborted).toBe(true);
+  expect(runtime.registrations("navigation")).toEqual([]);
 });
 
 it("dispatches only explicitly advertised inline versions and restores saved version eligibility", async () => {

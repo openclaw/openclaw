@@ -22,10 +22,11 @@ import type {
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import { readOfflineStorageScope } from "../app/boot-record.ts";
 import type { ApplicationContext } from "../app/context.ts";
+import { gatewayPresentationScope } from "../app/gateway-presentation-scope.ts";
 import { hasSameOriginGatewayTransport } from "../dev-gateway.ts";
 import { i18n } from "../i18n/lib/translate.ts";
 import { formatUiError } from "../lib/format-error.ts";
-import { canCallGatewayMethod } from "../lib/gateway-methods.ts";
+import { canCallGatewayMethod, canPresentGatewayMethod } from "../lib/gateway-methods.ts";
 import {
   controlUiPluginAssetGrantError,
   controlUiPluginDeliveryIdentity,
@@ -43,6 +44,7 @@ export type ControlUiPluginOwner = {
   descriptor: PluginControlUiModule;
   deliveryIdentity?: string;
   client: GatewayBrowserClient;
+  transport: AbortSignal;
   abort: AbortController;
   disposers: Set<ControlUiDisposer>;
   contributions: {
@@ -86,7 +88,8 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
   private readonly stops: ControlUiDisposer[] = [];
   private client: GatewayBrowserClient | null = null;
   private connectionId: string | null = null;
-  private recoveryScope: string | undefined;
+  private presentationIdentity: string | undefined;
+  private transport = new AbortController();
   private refreshGeneration = 0;
   private disposed = false;
   private readonly settingsLifetimes = new Set<AbortController>();
@@ -189,7 +192,7 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
   }
 
   invalidate(owner: Omit<ControlUiPluginOwner, "host">): void {
-    if (!this.isCurrent(owner)) {
+    if (owner.abort.signal.aborted || this.disposed) {
       throw new Error("This plugin UI activation has ended.");
     }
     this.publish();
@@ -216,28 +219,60 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
   }
 
   private syncConnection(): void {
-    const snapshot = this.getContext().gateway.snapshot;
-    const client = canCallGatewayMethod(snapshot, "plugins.controlUi.list", "operator.read")
-      ? snapshot.client
-      : null;
+    const gateway = this.getContext().gateway;
+    const snapshot = gateway.snapshot;
+    const connected = snapshot.phase === "connected";
+    const advertised = canPresentGatewayMethod(snapshot, "plugins.controlUi.list", "operator.read");
+    const auth = snapshot.hello?.auth;
+    const scope = readOfflineStorageScope({ client: snapshot.client, connected });
+    // A transient close retains hello. Rejection, sign-out and changed credentials do not.
+    const account = !snapshot.client?.offlineRecoveryRetired && (auth?.recoveryScope || scope);
+    const identity =
+      advertised &&
+      account &&
+      (connected || snapshot.phase === "reconnecting" || snapshot.phase === "offline")
+        ? JSON.stringify([
+            gatewayPresentationScope(gateway).key,
+            snapshot.client?.gatewayUrl,
+            account,
+            auth?.role,
+            auth?.scopes?.toSorted(),
+            auth?.sessionCap,
+            auth?.profileActivityViewerId,
+            auth?.roleAllowsAdmin,
+          ])
+        : undefined;
+    const waitingForAccount =
+      connected &&
+      advertised &&
+      auth?.recoveryScope &&
+      snapshot.client?.recoveryScopeReady === false;
+    const client =
+      connected && advertised && !snapshot.client?.offlineRecoveryRetired && !waitingForAccount
+        ? snapshot.client
+        : null;
     // Plugin generations can change while the server connection and UI owners survive.
     const connectionId =
       snapshot.phase === "connected" ? (snapshot.hello?.server?.connId ?? "") : null;
-    const recoveryScope = readOfflineStorageScope({
-      client,
-      connected: snapshot.phase === "connected",
-    });
-    const recoveryChanged = this.recoveryScope !== recoveryScope;
-    this.recoveryScope = recoveryScope;
-    if (this.client === client && this.connectionId === connectionId && !recoveryChanged) {
+    if (
+      this.client === client &&
+      this.connectionId === connectionId &&
+      this.presentationIdentity === identity
+    ) {
       return;
     }
-    this.retireOwners();
-    this.inlineLabels.clear();
+    const retain = identity !== undefined && this.presentationIdentity === identity;
+    this.presentationIdentity = identity;
+    this.transport.abort();
+    this.transport = new AbortController();
     this.client = client;
     this.connectionId = connectionId;
+    this.retireOwners(retain);
     this.diagnostics = [];
-    this.catalogStatus = snapshot.phase === "connected" && !client ? "complete" : "pending";
+    this.catalogStatus = connected && !client && !waitingForAccount ? "complete" : "pending";
+    if (waitingForAccount) {
+      this.loadingCatalog = "pending";
+    }
     this.publish();
     if (client) {
       const reuseBootstrap = this.firstConnection;
@@ -261,7 +296,10 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
     this.loadingOwners.clear();
     this.catalogStatus = "pending";
     this.loadingCatalog = "pending";
-    this.inlineLabels.clear();
+    // Only suspended mounts retain their previous inline labels until reconciled.
+    if (![...this.owners.values()].some((owner) => owner.transport.aborted)) {
+      this.inlineLabels.clear();
+    }
     this.publish();
     const current = () =>
       !this.disposed && this.client === client && this.refreshGeneration === generation;
@@ -279,6 +317,7 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
       if (!current()) {
         return;
       }
+      this.inlineLabels.clear();
       for (const descriptor of catalog.inlineViews ?? []) {
         this.inlineLabels.set(
           descriptor.pluginId + "/" + descriptor.id + "@" + descriptor.version,
@@ -289,17 +328,6 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
       this.catalogStatus = "complete";
       const installed = new Set(catalog.plugins.map((plugin) => plugin.pluginId));
       this.loadingCatalog = installed;
-      for (const [id, owner] of this.owners) {
-        const next = catalog.plugins.find((descriptor) => descriptor.pluginId === id);
-        if (
-          !next ||
-          (owner.deliveryIdentity ?? "gateway") !== controlUiPluginDeliveryIdentity(next)
-        ) {
-          this.owners.delete(id);
-          this.disposeOwner(owner);
-        }
-      }
-      this.publish();
       const reports: PluginControlUiActivation[] = [];
       if (catalog.plugins.length) {
         const gatewayUrl = new URL(client.gatewayUrl, window.location.href);
@@ -315,8 +343,6 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
               : controlUiPluginAssetGrantError(descriptor, bootstrap, context.resourceBasePath);
           if (grantError) {
             installed.delete(descriptor.pluginId);
-            const error = new Error(grantError);
-            this.reportError(descriptor.pluginId, error);
             reports.push({
               pluginId: descriptor.pluginId,
               revision: descriptor.revision,
@@ -328,6 +354,25 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
         if (bootstrap?.pluginAssetsRequireAuth) {
           this.startGrantRenewal();
         }
+      }
+      for (const [id, owner] of this.owners) {
+        const next = catalog.plugins.find((descriptor) => descriptor.pluginId === id);
+        if (
+          !next ||
+          !installed.has(id) ||
+          (owner.deliveryIdentity ?? "gateway") !== controlUiPluginDeliveryIdentity(next) ||
+          (owner.transport.aborted && owner.descriptor.revision !== next.revision)
+        ) {
+          this.owners.delete(id);
+          this.disposeOwner(owner);
+        } else if (owner.transport.aborted) {
+          // Only this catalog and asset grant can bind a retained mount to the new socket.
+          owner.client = client;
+          owner.transport = this.transport.signal;
+        }
+      }
+      for (const report of reports) {
+        this.reportError(report.pluginId, report.error);
       }
       // Each plugin owns its deadline. A slow initializer must not prevent
       // unrelated plugins from becoming available or keep Reload pending.
@@ -363,6 +408,11 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
             )?.rejectedPluginIds;
             for (const report of reports) {
               if (!Array.isArray(rejected) || rejected.includes(report.pluginId)) {
+                const owner = this.owners.get(report.pluginId);
+                if (Array.isArray(rejected) && owner?.descriptor.revision === report.revision) {
+                  this.owners.delete(report.pluginId);
+                  this.disposeOwner(owner);
+                }
                 this.reportError(report.pluginId, failure);
               }
             }
@@ -372,6 +422,7 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
     } catch (error) {
       if (current()) {
         if (this.loadingCatalog === "pending") {
+          this.retireOwners();
           this.catalogStatus = "failed";
         }
         this.loadingCatalog = null;
@@ -405,6 +456,7 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
       descriptor,
       deliveryIdentity: controlUiPluginDeliveryIdentity(descriptor),
       client,
+      transport: this.transport.signal,
       abort,
       disposers: new Set<ControlUiDisposer>(),
       contributions: {
@@ -520,7 +572,12 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
   }
 
   isCurrent(owner: Omit<ControlUiPluginOwner, "host">): boolean {
-    return !this.disposed && !owner.abort.signal.aborted && this.client === owner.client;
+    return (
+      !this.disposed &&
+      !owner.abort.signal.aborted &&
+      !owner.transport.aborted &&
+      this.client === owner.client
+    );
   }
 
   register<K extends keyof ControlUiContributions>(
@@ -570,6 +627,9 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
   ): ControlUiRegistration<ControlUiContributions[K]>[] {
     const values: ControlUiRegistration<ControlUiContributions[K]>[] = [];
     for (const owner of this.owners.values()) {
+      if (kind === "actions" && owner.transport.aborted) {
+        continue;
+      }
       for (const [id, entry] of owner.contributions[kind]) {
         if (
           (kind === "inlineViews" || kind === "noticeViews") &&
@@ -590,6 +650,7 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
             : {}),
           host: owner.host,
           signal: entry.signal,
+          transport: owner.transport,
         });
       }
     }
@@ -670,7 +731,7 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
     }
   }
 
-  private retireOwners(): void {
+  private retireOwners(retainPublished = false): void {
     this.refreshGeneration += 1;
     this.catalogStatus = "pending";
     this.loadingCatalog = null;
@@ -678,8 +739,12 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
       clearInterval(this.grantTimer);
       this.grantTimer = null;
     }
-    const owners = [...this.owners.values(), ...this.loadingOwners];
-    this.owners.clear();
+    const owners = [...this.loadingOwners];
+    if (!retainPublished) {
+      owners.push(...this.owners.values());
+      this.owners.clear();
+      this.inlineLabels.clear();
+    }
     this.loadingOwners.clear();
     for (const owner of owners) {
       this.disposeOwner(owner);

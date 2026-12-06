@@ -32,6 +32,7 @@ describe("plugin session message body admission", () => {
     // SAFETY: This fixture supplies the ownership fields used by onEvent only.
     const owner = {
       abort: new AbortController(),
+      transport: new AbortController().signal,
       descriptor: { pluginId },
       disposers: new Set<ControlUiDisposer>(),
     } as Omit<ControlUiPluginOwner, "host">;

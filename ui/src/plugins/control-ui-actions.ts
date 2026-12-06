@@ -97,7 +97,11 @@ export async function runControlUiPluginAction(
       ),
     );
   }
-  const signal = AbortSignal.any([params.signal, entry.signal]);
+  const signal = AbortSignal.any([
+    params.signal,
+    entry.signal,
+    ...(entry.transport ? [entry.transport] : []),
+  ]);
   const check = () => {
     signal.throwIfAborted();
     if (params.isCurrent?.() === false) {
@@ -142,6 +146,7 @@ export async function runControlUiPluginAction(
   const tasks: ReturnType<ComposerTasks["start"]>[] = [];
   const owner = composer ? await composer.loadTasks() : undefined;
   try {
+    check();
     await invoke({
       ...context,
       host: scopeControlUiHost(entry.host, signal, params.isCurrent),

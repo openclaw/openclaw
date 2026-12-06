@@ -41,6 +41,7 @@ it.each(["load", "error", "abort"] as const)(
         styles: [`${prefix}first.css`, `${prefix}second.css`],
       },
       client,
+      transport: new AbortController().signal,
       abort: new AbortController(),
       disposers: new Set(),
       contributions: {

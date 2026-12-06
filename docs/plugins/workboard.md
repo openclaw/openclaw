@@ -759,6 +759,10 @@ a new tab. A board link without a card still opens the board. Opening a card out
 the current agent filter switches the board to **All agents** without changing
 the selected chat agent.
 
+Opening card details from the board puts the card in the address too. Reloading
+the tab reopens that card if it is still available. Closing details removes
+only the card from the address, leaving the board and its filters in place.
+
 When a card link shows **Card unavailable**, its address stays in place. Choose
 **View board** to open the board without the card link.
 

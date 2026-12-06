@@ -43,6 +43,7 @@ function createHost(
 ) {
   const owner = {
     client,
+    transport: new AbortController().signal,
     abort: new AbortController(),
     descriptor: { pluginId: "review" },
     disposers: new Set<() => void>(),
@@ -51,6 +52,7 @@ function createHost(
   const activeRuntime =
     runtime ??
     ({
+      subscribe,
       isCurrent: (current: Omit<ControlUiPluginOwner, "host">) =>
         current === owner && !current.abort.signal.aborted,
     } as ControlUiPluginRuntime);

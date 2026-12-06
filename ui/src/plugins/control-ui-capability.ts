@@ -24,6 +24,8 @@ export type ControlUiRegistration<T> = {
   value: T;
   host: ControlUiHost;
   signal: AbortSignal;
+  /** Transport-bound operations never survive a socket replacement. */
+  transport?: AbortSignal;
 };
 
 export type ControlUiContributions = {

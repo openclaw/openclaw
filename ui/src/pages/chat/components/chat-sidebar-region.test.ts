@@ -438,6 +438,7 @@ describe("chat sidebar region", () => {
         styles: [],
       },
       client: new GatewayBrowserClient({ url: "ws://fixture.invalid" }),
+      transport: new AbortController().signal,
       abort: new AbortController(),
       disposers: new Set(),
       contributions: {

@@ -241,6 +241,7 @@ async function mountActions(
   const owner = {
     abort,
     client,
+    transport: new AbortController().signal,
     descriptor: { pluginId: "fixture" },
     disposers: new Set(),
   } as Omit<ControlUiPluginOwner, "host">;

@@ -18,6 +18,7 @@ import {
 import { rememberSessionPanelToggle } from "../components/session-panel-toggle-buffer.ts";
 import { i18n } from "../i18n/index.ts";
 import { redactToolDetail } from "../lib/browser-redact.ts";
+import { listen } from "../lib/reactive/listener.ts";
 import { openPreferredApplicationSession } from "../lib/sessions/route-navigation.ts";
 import {
   normalizeSessionKeyForUiComparison,
@@ -38,6 +39,19 @@ export function createControlUiPluginHost(
     }
     return getContext();
   };
+  // A suspended view can render its last snapshot, not read new data from an unverified socket.
+  const retained = <T>(initial: T, read: (context: ApplicationContext) => T) => {
+    let value = initial;
+    return () => {
+      if (runtime.isCurrent(owner)) {
+        value = read(getContext());
+      } else {
+        owner.abort.signal.throwIfAborted();
+      }
+      return value;
+    };
+  };
+  const presentation = () => (owner.abort.signal.aborted ? current() : getContext());
   const retain = (dispose: ControlUiDisposer) => {
     if (!runtime.isCurrent(owner)) {
       dispose();
@@ -49,8 +63,54 @@ export function createControlUiPluginHost(
       dispose();
     };
   };
-  const call = async <T>(operation: (context: ApplicationContext) => Promise<T>) => {
-    const result = await operation(current());
+  // Event subscriptions (including message-body interest) and data-backed host components
+  // release transport work on close and only reacquire it after catalog verification.
+  const bindTransport = (attach: () => ControlUiDisposer) => {
+    let stop = () => {};
+    const dispose = () => {
+      if (owner.disposers.delete(dispose)) {
+        stop();
+      }
+    };
+    owner.disposers.add(dispose);
+    const bind = () => {
+      const signal = owner.transport;
+      if (signal.aborted || owner.abort.signal.aborted) {
+        return;
+      }
+      stop();
+      const release = attach();
+      if (!owner.disposers.has(dispose)) {
+        release();
+        return;
+      }
+      const pause = () => {
+        stop = runtime.subscribe(bind);
+        release();
+      };
+      if (signal.aborted) {
+        pause();
+      } else {
+        const unlisten = listen(signal, "abort", pause, { once: true });
+        stop = () => {
+          unlisten();
+          release();
+        };
+      }
+    };
+    if (owner.transport.aborted) {
+      stop = runtime.subscribe(bind);
+    } else {
+      bind();
+    }
+    return dispose;
+  };
+  const call = async <T>(
+    operation: (context: ApplicationContext, transport: AbortSignal) => Promise<T>,
+  ) => {
+    const transport = owner.transport;
+    const result = await operation(current(), transport);
+    transport.throwIfAborted();
     current();
     return result;
   };
@@ -58,7 +118,7 @@ export function createControlUiPluginHost(
     target: ControlUiPageTarget,
     options?: Pick<ControlUiPageNavigationOptions, "preserveSearch">,
   ) => {
-    const context = current();
+    const context = presentation();
     const tab = context.gateway.snapshot.hello?.controlUiTabs?.find(
       (candidate) => candidate.pluginId === owner.descriptor.pluginId && candidate.id === target.id,
     );
@@ -81,7 +141,11 @@ export function createControlUiPluginHost(
       }
     }
     for (const [key, value] of Object.entries(target.params ?? {})) {
-      search.set(`p.${key}`, value);
+      if (value === null) {
+        search.delete(`p.${key}`);
+      } else {
+        search.set(`p.${key}`, value);
+      }
     }
     return {
       route: nativeRoute ?? ("plugin" as const),
@@ -92,6 +156,17 @@ export function createControlUiPluginHost(
   const dock = getContext().assistantDock;
   let rosterSource: readonly ControlUiSession[] | undefined;
   let rosterSnapshot: readonly ControlUiSession[] = Object.freeze([]);
+  const agentRows = retained<ControlUiHost["agents"]["rows"]>([], (context) =>
+    structuredClone(context.agents.state.agentsList?.agents ?? []),
+  );
+  const selectedAgent = retained(null, (context) => context.agentSelection.state.selectedId);
+  const defaultAgent = retained(
+    null,
+    (context) => context.agents.state.agentsList?.defaultId ?? null,
+  );
+  const agentScope = retained(null, (context) => context.agentSelection.state.scopeId);
+  const selectedSession = retained("", (context) => context.gateway.snapshot.sessionKey);
+  const dockedSession = retained(null, (context) => context.assistantDock.openSessionKey);
   // Only an activation that actually docked a conversation owns a close-on-dispose.
   let dockCloseRetained = false;
   return {
@@ -99,42 +174,51 @@ export function createControlUiPluginHost(
     pluginId: owner.descriptor.pluginId,
     signal: owner.abort.signal,
     get basePath() {
-      return current().basePath;
+      return presentation().basePath;
     },
     get locale() {
       return i18n.getLocale();
     },
     redact: redactToolDetail,
     components: createControlUiComponents({
-      current,
+      current: presentation,
+      bindTransport,
       signal: owner.abort.signal,
       onError: (error) => runtime.reportError(owner.descriptor.pluginId, error),
     }),
     get connection() {
-      const snapshot = current().gateway.snapshot;
+      owner.abort.signal.throwIfAborted();
+      const snapshot = getContext().gateway.snapshot;
+      const connected = runtime.isCurrent(owner) && snapshot.phase === "connected";
       const access = readGatewayOperatorAccess(snapshot);
       return {
-        connected: snapshot.phase === "connected",
-        canRead: hasOperatorReadAccess(snapshot.hello?.auth ?? null),
-        canWrite: access.canWrite,
-        canGrant: access.canGrantApprovals,
-        canAdmin: access.canAdmin,
-        assistantAgentId: snapshot.assistantAgentId,
+        connected,
+        canRead: connected && hasOperatorReadAccess(snapshot.hello?.auth ?? null),
+        canWrite: connected && access.canWrite,
+        canGrant: connected && access.canGrantApprovals,
+        canAdmin: connected && access.canAdmin,
+        assistantAgentId: connected ? snapshot.assistantAgentId : null,
       };
     },
     get recoveryStorage() {
+      const transport = owner.transport;
+      if (transport.aborted) {
+        return null;
+      }
       return createPluginRecoveryStorage(
         current().gateway,
         owner.client,
         owner.descriptor.pluginId,
         () => {
+          transport.throwIfAborted();
           current();
         },
       );
     },
     request: (method, params = {}) => call(() => owner.client.request(method, params)),
     onEvent(event, listener) {
-      return retain(
+      current();
+      return bindTransport(() =>
         current().gateway.subscribeEvents(
           (frame) => {
             if (
@@ -152,7 +236,7 @@ export function createControlUiPluginHost(
     subscribe(listener) {
       const context = current();
       const notify = () => {
-        if (runtime.isCurrent(owner)) {
+        if (!owner.abort.signal.aborted) {
           listener();
         }
       };
@@ -166,11 +250,24 @@ export function createControlUiPluginHost(
         i18n,
         ...(dock ? [dock] : []),
       ].map((source) => source.subscribe(notify));
+      let transport = owner.transport;
+      stops.push(
+        runtime.subscribe(() => {
+          if (owner.transport !== transport) {
+            transport = owner.transport;
+            notify();
+          }
+        }),
+      );
       return retain(() => stops.forEach((stop) => stop()));
     },
     sessions: {
       get rows() {
-        const rows = current().sessions.state.result?.sessions;
+        owner.abort.signal.throwIfAborted();
+        if (!runtime.isCurrent(owner)) {
+          return rosterSnapshot;
+        }
+        const rows = getContext().sessions.state.result?.sessions;
         if (rows !== rosterSource) {
           const snapshot = structuredClone(rows ?? []);
           // The cloned rows are plain RPC data. Freeze them before sharing the snapshot.
@@ -189,7 +286,7 @@ export function createControlUiPluginHost(
         return rosterSnapshot;
       },
       get selectedKey() {
-        return current().gateway.snapshot.sessionKey;
+        return selectedSession();
       },
       normalizeKey: normalizeSessionKeyForUiComparison,
       refresh: () =>
@@ -200,6 +297,7 @@ export function createControlUiPluginHost(
         }),
       observe(query, listener) {
         const { archived, ...options } = query;
+        const transport = owner.transport;
         let disposed = false;
         const observer = current().sessions.observeList(
           {
@@ -207,7 +305,7 @@ export function createControlUiPluginHost(
             archivedFilter: archived === "all" ? "all" : archived ? "archived" : "active",
           },
           ({ result, loading, error }) => {
-            if (disposed || !runtime.isCurrent(owner)) {
+            if (disposed || transport.aborted || !runtime.isCurrent(owner)) {
               return;
             }
             try {
@@ -228,11 +326,22 @@ export function createControlUiPluginHost(
             }
           },
         );
+        const lifetime = new AbortController();
         const dispose = retain(() => {
           disposed = true;
+          lifetime.abort();
           observer.dispose();
         });
-        const refresh = () => call(() => observer.refresh());
+        if (transport.aborted) {
+          dispose();
+        } else {
+          transport.addEventListener("abort", dispose, { once: true, signal: lifetime.signal });
+        }
+        const refresh = () =>
+          call(() => {
+            transport.throwIfAborted();
+            return observer.refresh();
+          });
         void refresh().catch((error: unknown) => {
           if (!disposed && runtime.isCurrent(owner)) {
             runtime.reportError(owner.descriptor.pluginId, error);
@@ -244,9 +353,13 @@ export function createControlUiPluginHost(
         openPreferredApplicationSession(current(), sessionKey, agentId);
       },
       create: (params) =>
-        call((context) => context.sessions.create(params, { signal: owner.abort.signal })),
+        call((context, transport) =>
+          context.sessions.create(params, {
+            signal: AbortSignal.any([owner.abort.signal, transport]),
+          }),
+        ),
       patch: ({ sessionKey, agentId }, patch) =>
-        call(async (context) => {
+        call(async (context, transport) => {
           // A plugin query may target another global owner. Its mutation does not
           // own the primary roster's optimistic model or remembered list scope.
           const result = await context.sessions.patch(sessionKey, patch, {
@@ -257,6 +370,7 @@ export function createControlUiPluginHost(
           if (!result) {
             throw new Error("The session update did not complete. Try again.");
           }
+          transport.throwIfAborted();
           current();
           if ((await context.sessions.refreshReplacement()) === null) {
             throw new Error(
@@ -267,16 +381,16 @@ export function createControlUiPluginHost(
     },
     agents: {
       get rows() {
-        return structuredClone(current().agents.state.agentsList?.agents ?? []);
+        return agentRows();
       },
       get selectedId() {
-        return current().agentSelection.state.selectedId;
+        return selectedAgent();
       },
       get defaultId() {
-        return current().agents.state.agentsList?.defaultId ?? null;
+        return defaultAgent();
       },
       get scopeId() {
-        return current().agentSelection.state.scopeId;
+        return agentScope();
       },
       select(agentId) {
         current().agentSelection.set(agentId);
@@ -304,7 +418,7 @@ export function createControlUiPluginHost(
             current().assistantDock.close();
           },
           get openSessionKey() {
-            return current().assistantDock.openSessionKey;
+            return dockedSession();
           },
         }
       : undefined,
@@ -353,7 +467,7 @@ export function createControlUiPluginHost(
         }
       },
       isNavigationPinned(id) {
-        return current().navigation.snapshot.sidebarEntries.includes(
+        return presentation().navigation.snapshot.sidebarEntries.includes(
           serializeSidebarEntry({ type: "plugin", key: `${owner.descriptor.pluginId}/${id}` }),
         );
       },

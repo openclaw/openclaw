@@ -24,6 +24,7 @@ export const page = definePage({
     resolveWorkboardRouteLocation(location, context.basePath),
   component: () =>
     import("../plugin/plugin-page.tsx").then((module) => ({
+      renderOwnerKey: () => "workboard",
       renderSolid: (props: SolidRouteProps<WorkboardRouteData>) => (
         <module.PluginPage
           pluginId="workboard"

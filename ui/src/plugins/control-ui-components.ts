@@ -27,6 +27,7 @@ function resolveAppearanceColor(value: string | null | undefined): string {
 export function createControlUiComponents(options: {
   current: () => ApplicationContext;
   signal: AbortSignal;
+  bindTransport?: (attach: () => () => void) => () => void;
   onError: (error: unknown) => void;
 }): ControlUiComponents {
   function component<P, K extends keyof HTMLElementTagNameMap>(
@@ -34,13 +35,11 @@ export function createControlUiComponents(options: {
     load: () => Promise<unknown>,
     bindings: (props: P, current: () => ApplicationContext) => Record<string, unknown>,
     listen?: (element: HTMLElementTagNameMap[K], props: () => P) => () => void,
-    sources: (
-      context: ApplicationContext,
-    ) => { subscribe(notify: () => void): () => void }[] = () => [],
+    sources?: (context: ApplicationContext) => { subscribe(notify: () => void): () => void }[],
     apply?: (element: HTMLElementTagNameMap[K], props: P) => void,
     hydrate?: (props: P, context: ApplicationContext) => void,
   ): (container: HTMLElement, initial: P) => ControlUiComponentHandle<P> {
-    return (container, initial) => {
+    const mount = (container: HTMLElement, initial: P): ControlUiComponentHandle<P> => {
       let props = initial;
       let element: HTMLElementTagNameMap[K] | undefined;
       let active = true;
@@ -89,7 +88,7 @@ export function createControlUiComponents(options: {
                   hydrate?.(props, current());
                   notify();
                 };
-                const stops = sources(context).map((source) => source.subscribe(publish));
+                const stops = sources?.(context).map((source) => source.subscribe(publish)) ?? [];
                 return () => {
                   publish = () => {};
                   stops.forEach((stop) => stop());
@@ -116,6 +115,29 @@ export function createControlUiComponents(options: {
             apply?.(element, props);
           }
           publish();
+        },
+        dispose,
+      };
+    };
+    // Only data-backed host components need a new subscription on a verified socket.
+    const bindTransport = options.bindTransport;
+    if (!bindTransport || !sources) {
+      return mount;
+    }
+    return (container, initial) => {
+      let props = initial;
+      let child: ControlUiComponentHandle<P> | undefined;
+      const dispose = bindTransport(() => {
+        child = mount(container, props);
+        return () => {
+          child?.dispose();
+          child = undefined;
+        };
+      });
+      return {
+        update(next) {
+          props = next;
+          child?.update(next);
         },
         dispose,
       };

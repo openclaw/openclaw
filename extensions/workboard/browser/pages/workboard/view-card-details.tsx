@@ -56,11 +56,16 @@ const workboardCardDetailTitleId = "workboard-card-detail-title";
 const detailEditors = new WeakMap<WorkboardUiState, Set<WorkboardInlineText>>();
 const inlineDiscardOpen = new WeakMap<WorkboardUiState, () => void>();
 
-export function openCardDetails(state: WorkboardUiState, card: WorkboardCard) {
+export function openCardDetails(
+  state: WorkboardUiState,
+  card: WorkboardCard,
+  onChange?: WorkboardProps["onDetailCardChange"],
+) {
   inlineDiscardOpen.delete(state);
   state.detailCardId = card.id;
   state.detailTab = "overview";
   state.detailCommentBody = state.detailCommentDrafts.get(card.id) ?? "";
+  onChange?.(card.id);
 }
 
 function closeCardDetails(state: WorkboardUiState) {
@@ -144,6 +149,7 @@ function CardDetailsContent(props: WorkboardProps & { card: WorkboardCard }) {
   const dismissDetails = () =>
     requestTransition(() => {
       closeCardDetails(state());
+      props.onDetailCardChange?.(null);
       props.onRequestUpdate?.();
     });
   const navigateAutomation = (event: MouseEvent) => {

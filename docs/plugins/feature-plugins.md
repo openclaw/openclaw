@@ -950,9 +950,12 @@ together after initialization succeeds. Disposing a registration before that
 point also cancels its pending selection. Invalid selections reject the new
 activation without retiring the preceding working UI.
 
-Selected replacements survive a successful revision when the contribution
+After a temporary disconnect, mounted views keep their local state. Host requests
+resume only after the same account, permissions, plugin revision and asset access
+are confirmed. Replies and recovery handles from the previous socket stay retired.
+Selected replacements also survive a successful revision when the contribution
 still exists for that surface. Unregistering the contribution, removing its
-plugin, or reconnecting clears the choice; reusing an ID does not restore it.
+plugin or changing accounts clears the choice; reusing an ID does not restore it.
 
 Custom element definitions belong to the browser document. If a plugin changes
 an existing custom element class, reload the browser tab as well, or use a new
