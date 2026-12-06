@@ -4624,4 +4624,3 @@ describe("deferred channel reload lifecycle cancellation", () => {
     expectCalls(0, channels.start, channels.stop, pruneInactiveChannelAccountState);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

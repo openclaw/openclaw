@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { resolvePathViaExistingAncestorSync } from "../../infra/boundary-path.js";
+import { resolvePathViaExistingAncestorSync, safeRealpathSync } from "../../infra/boundary-path.js";
 import { isMissingPathError } from "../../infra/errors.js";
 import { walkDirectorySync } from "../../infra/fs-safe.js";
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
@@ -34,12 +34,15 @@ export type CandidateSkillDir = {
   skillDir: string;
   skillDirRealPath: string;
   name: string;
+  skillFileStat?: fs.Stats;
 };
 
 type PluginSkillCandidate = {
   skillDir: string;
   skillDirRealPath: string;
   rejectHardlinks: boolean;
+  skillFileStat: fs.Stats;
+  rankOnly: boolean;
 };
 
 type SkillDiscoveryBudget = {
@@ -134,13 +137,16 @@ function createSkillDiscoveryBudget(maxCandidateDirs: number): SkillDiscoveryBud
   };
 }
 
-function hasSkillFileCandidate(skillDir: string): boolean {
+function inspectSkillFileCandidate(skillDir: string): { present: boolean; stat?: fs.Stats } {
   try {
-    fs.lstatSync(path.join(skillDir, "SKILL.md"));
-    return true;
+    return { present: true, stat: fs.lstatSync(path.join(skillDir, "SKILL.md")) };
   } catch (error) {
-    return !isMissingPathError(error);
+    return { present: !isMissingPathError(error) };
   }
+}
+
+function hasSkillFileCandidate(skillDir: string): boolean {
+  return inspectSkillFileCandidate(skillDir).present;
 }
 
 function containsDiscoverableSkill(
@@ -419,9 +425,26 @@ export function discoverSkillCandidates(params: {
     skillDir: string,
     skillDirRealPath: string,
     name?: string,
+    skillFileStat?: fs.Stats,
   ): CandidateSkillDir | undefined => {
     const { source, onDiagnostic } = params;
+    const candidate = {
+      skillDir,
+      skillDirRealPath,
+      name: name ?? path.basename(skillDir),
+      skillFileStat,
+    };
     const candidatePath = path.join(skillDir, "SKILL.md");
+    // The direct plugin scan already observed the parent and the regular file.
+    // Verify the full path once. Windows retains its component-level alias checks.
+    if (
+      source === "openclaw-extra" &&
+      process.platform !== "win32" &&
+      skillFileStat?.isFile() &&
+      safeRealpathSync(candidatePath) === path.join(skillDirRealPath, "SKILL.md")
+    ) {
+      return candidate;
+    }
     const resolved = resolveContainedSkillPath({
       source,
       rootDir: skillDir,
@@ -432,13 +455,15 @@ export function discoverSkillCandidates(params: {
     // Let the root-scoped loader diagnose named paths that cannot be resolved.
     const filePath =
       resolved || tryRealpath(candidatePath) ? resolved : path.resolve(candidatePath);
-    return filePath
-      ? { skillDir, skillDirRealPath, name: name ?? path.basename(skillDir) }
-      : undefined;
+    return filePath ? candidate : undefined;
   };
+  const configuredRootCandidate =
+    path.resolve(baseDir) !== rootDir && hasSkillFileCandidate(rootDir)
+      ? readCandidate(rootDir, rootRealPath)
+      : undefined;
   if (!rootIsContainer && hasSkillFileCandidate(baseDir)) {
     const candidate = readCandidate(baseDir, baseDirRealPath);
-    return { candidates: candidate ? [candidate] : [], rootIsSkill: true };
+    return { candidates: candidate ? [candidate] : [], rootIsSkill: true, configuredRootCandidate };
   }
 
   const maxCandidatesPerRoot = Math.max(0, params.limits.maxCandidatesPerRoot);
@@ -495,10 +520,6 @@ export function discoverSkillCandidates(params: {
 
   reportTruncatedScan(childDirScan);
 
-  let configuredRootCandidate: CandidateSkillDir | undefined;
-  if (!rootIsContainer && path.resolve(baseDir) !== rootDir && hasSkillFileCandidate(rootDir)) {
-    configuredRootCandidate = readCandidate(rootDir, rootRealPath);
-  }
   const skillCandidates: CandidateSkillDir[] = [];
   const scanQueue: Array<{ skillDir: string; name: string; depth: number }> = limitedChildren.map(
     (name) => ({
@@ -517,8 +538,9 @@ export function discoverSkillCandidates(params: {
       continue;
     }
 
-    if (acceptDirectChild || hasSkillFileCandidate(candidate.skillDir)) {
-      const found = readCandidate(candidate.skillDir, skillDirRealPath, candidate.name);
+    const file = acceptDirectChild ? undefined : inspectSkillFileCandidate(candidate.skillDir);
+    if (acceptDirectChild || file?.present) {
+      const found = readCandidate(candidate.skillDir, skillDirRealPath, candidate.name, file?.stat);
       if (found) {
         skillCandidates.push(found);
       }
@@ -574,17 +596,21 @@ export function discoverSkillCandidates(params: {
   return {
     candidates: skillCandidates.toSorted((a, b) => a.name.localeCompare(b.name)),
     rootIsSkill: false,
-    ...(configuredRootCandidate ? { configuredRootCandidate } : {}),
+    configuredRootCandidate,
   };
 }
 
 /** Discover validated generated plugin-skill symlink candidates. */
-export function discoverPluginSkills(params: {
-  pluginSkillsDir: string;
-  pluginSkillRoots: readonly PluginSkillRoot[];
-  source: string;
-  limits: ResolvedSkillDiscoveryLimits;
-}): PluginSkillCandidate[] {
+export function* discoverPluginSkills(
+  params: {
+    pluginSkillsDir: string;
+    pluginSkillRoots: readonly PluginSkillRoot[];
+    directLinkNames: readonly string[];
+    source: string;
+    limits: ResolvedSkillDiscoveryLimits;
+  },
+  coveredTarget: (name: string, rankOnly: boolean) => string | undefined,
+): Generator<PluginSkillCandidate | { coveredTarget: string }> {
   // Root order owns hardlink provenance, including aliases of the same directory.
   // Resolve once per discovery and carry the first match through the file read.
   const allowedRoots = params.pluginSkillRoots.map(({ dir, rejectHardlinks }) => ({
@@ -592,30 +618,54 @@ export function discoverPluginSkills(params: {
     rejectHardlinks,
   }));
   if (!allowedRoots.some(({ realPath }) => realPath !== null)) {
-    return [];
+    return;
   }
 
   const rootDir = path.resolve(params.pluginSkillsDir);
   if (!fs.existsSync(rootDir)) {
-    return [];
+    return;
   }
   const rootRealPath = tryRealpath(rootDir) ?? rootDir;
   const maxCandidatesPerRoot = Math.max(0, params.limits.maxCandidatesPerRoot);
   const maxSkillsLoadedPerSource = Math.max(0, params.limits.maxSkillsLoadedPerSource);
+  if (!maxCandidatesPerRoot || !maxSkillsLoadedPerSource) {
+    return;
+  }
   const childDirScan = listChildDirectories(rootDir, {
     maxCandidateDirs: maxCandidatesPerRoot,
   });
-  const childDirs =
-    maxSkillsLoadedPerSource === 0
-      ? []
-      : childDirScan.dirs.toSorted().slice(0, maxCandidatesPerRoot);
-  const candidates: PluginSkillCandidate[] = [];
+  const childDirs = childDirScan.dirs.toSorted().slice(0, maxCandidatesPerRoot);
+  const windowLength = childDirs.length;
+  if (childDirScan.truncated || childDirScan.dirs.length > windowLength) {
+    // Only check exact link names already reached through an active plugin's own root.
+    // These lookups can confirm a tie-break; they cannot introduce another skill.
+    const inWindow = new Set(childDirs);
+    for (const name of params.directLinkNames) {
+      if (!inWindow.has(name) && !name.startsWith(".") && name !== "node_modules") {
+        childDirs.push(name);
+      }
+    }
+  }
 
-  for (const name of childDirs) {
+  for (const [index, name] of childDirs.entries()) {
     // Join under the canonical directory: reads walk every path prefix, and a
     // symlinked ancestor of the state dir (macOS /tmp) would otherwise be judged
     // against the plugin's skill root and rejected.
     const skillDir = path.join(rootRealPath, name);
+    const rankOnly = index >= windowLength;
+    const covered = coveredTarget(name, rankOnly);
+    if (covered !== undefined) {
+      try {
+        // Both representations have the same read policy and publisher. A moved link
+        // takes the normal validation path.
+        if (fs.readlinkSync(skillDir) === covered) {
+          yield { coveredTarget: covered };
+          continue;
+        }
+      } catch {
+        // A missing or non-link entry is handled by the ordinary checks below.
+      }
+    }
     if (!isSymlinkPath(skillDir)) {
       continue;
     }
@@ -652,7 +702,12 @@ export function discoverPluginSkills(params: {
     if (!skillMdRealPath || !isPathInside(skillDirRealPath, skillMdRealPath)) {
       continue;
     }
-    candidates.push({ skillDir, skillDirRealPath, rejectHardlinks: pluginRoot.rejectHardlinks });
+    yield {
+      skillDir,
+      skillDirRealPath,
+      rejectHardlinks: pluginRoot.rejectHardlinks,
+      skillFileStat: skillMdStat,
+      rankOnly,
+    };
   }
-  return candidates;
 }

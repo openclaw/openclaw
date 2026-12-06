@@ -42,7 +42,7 @@ const voiceButton = (container: Element) =>
 
 async function mountTalk(
   catalog: { transcription: { ready: boolean }; realtime?: { ready: boolean } },
-  overrides: Parameters<typeof props>[0] = {},
+  overrides: Parameters<typeof props>[0],
   session = false,
 ) {
   vi.useFakeTimers();
@@ -429,6 +429,7 @@ it("keeps send and dictation distinct for attachment-only drafts", () => {
 });
 
 it("keeps the dictation button stable when tapped and blocks Talk while recording", async () => {
+  const processor = vi.spyOn(MockDictationAudioContext.prototype, "createScriptProcessor");
   openMicrophoneMock.mockResolvedValue({ getTracks: () => [{ stop: vi.fn() }] });
   vi.stubGlobal("AudioContext", MockDictationAudioContext);
   const { container, query, request } = await mountTalk(
@@ -445,11 +446,15 @@ it("keeps the dictation button stable when tapped and blocks Talk while recordin
   );
   expect(button(container, t("chat.composer.dictationStopAndKeep"))).toBe(mic);
   expect(talk()).toBeNull();
-  expect(query(".agent-chat__dictation-phase--listening")).not.toBeNull();
+  await vi.waitFor(() => expect(processor).toHaveBeenCalledOnce());
+  expect(query(".agent-chat__dictation-phase--listening")).toBeNull();
+  processor.mock.results[0]?.value.onaudioprocess?.({
+    inputBuffer: { getChannelData: () => new Float32Array(4096) },
+  });
+  await vi.waitFor(() => expect(query(".agent-chat__dictation-phase--listening")).not.toBeNull());
 });
 
-it("keeps the microphone picker open without turning an unavailable dictation tap into Talk", async () => {
-  discoverRealtimeTalkInputsMock.mockResolvedValue({ devices: [], issue: "none-found" });
+it("does not discover microphones or start Talk when dictation is unavailable", async () => {
   const onToggleRealtimeTalk = vi.fn();
   const { container, query } = await mountTalk(
     { realtime: { ready: true }, transcription: { ready: false } },
@@ -459,12 +464,8 @@ it("keeps the microphone picker open without turning an unavailable dictation ta
   microphone.click();
   await vi.advanceTimersByTimeAsync(0);
   const dropdown = query(".chat-talk-input-picker");
-  expect(dropdown?.hasAttribute("open")).toBe(true);
-  await vi.waitFor(() =>
-    expect(
-      query('[data-chat-talk-capability="dictation"][data-status="unavailable"]'),
-    ).not.toBeNull(),
-  );
+  expect(dropdown?.hasAttribute("open")).toBe(false);
+  expect(discoverRealtimeTalkInputsMock).not.toHaveBeenCalled();
 
   expect(onToggleRealtimeTalk).not.toHaveBeenCalled();
 });

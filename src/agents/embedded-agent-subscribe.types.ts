@@ -41,6 +41,7 @@ export type SubscribeEmbeddedAgentSessionParams = Pick<
   | "blockReplyChunking"
   | "onPartialReply"
   | "onAssistantMessageStart"
+  | "onCommentaryText"
   | "onAgentEvent"
   | "onToolStreamBoundary"
   | "enforceFinalTag"

@@ -59,8 +59,10 @@ restart recovery). A tool that a later turn builds but the series did not send
 waits for the next series; a pinned tool that a turn did not build stays listed
 and refuses its calls. A tool or plugin configuration change starts a new pin.
 
-With Tool Search on (`tools.toolSearch` enabled in `mode: "tools"` without
-`include` or `exclude` selections), every turn of a session builds the same list:
+Every turn of a session builds the same list, whatever the Tool Search settings
+(`tools.toolSearch` on or off, any `mode`, `include` or `exclude` selections) and
+whether the run uses Code Mode. A per-turn limit refuses a call instead of removing
+the tool from the list:
 
 - `message` is listed on every turn of a session that has a supported source or a
   configured messaging route: user, cron, wake, subagent completion, and
@@ -73,17 +75,51 @@ With Tool Search on (`tools.toolSearch` enabled in `mode: "tools"` without
   listed and refuse each call they do not allow with a visible message, including
   calls made through `dispatch_action`. They refuse the same calls as when they
   removed those tools from the list, so every sender in a group chat sends one list.
+  Configured MCP servers are included: a group or sender deny of an MCP tool
+  (`bundle-mcp`, `group:plugins`, `<server>__*` or the exact tool name) keeps the
+  server connected and its tools listed, and refuses the denied sender's calls.
+  The first narrowed turn in a session, such as a read-only Talk consult, waits
+  for those servers to start and list their tools (about 0.35 s for a small local
+  stdio server, longer for `npx` or `uvx` servers), and later turns reuse that
+  list. CLI backends and the Codex harness still connect only the servers the
+  current turn allows.
+- Tools that need a client capability, such as `screen` and plugin tools with
+  `requiredClientCaps`, are listed on every turn. A turn whose client lacks the
+  capability refuses the call and names it. `ask_user` is listed on every turn
+  too; a turn whose channel or client cannot take a question refuses the call and
+  asks the agent to put the question in its reply.
 - The deferred MCP tool directory is part of the system prompt's deferred-tool
   section, not the `tool_search` definition. An MCP server that connects,
   disconnects, or changes its tools later reaches the model as an appended
   prompt update.
 
-These exceptions keep the earlier behavior, where `message`, `toolsAllow`, and
-sender policy filter the list: Tool Search off (`tools.toolSearch: false`) or
-disabled for a run (Code Mode, memory flush, and runs that disable Tool Search),
-`include` or `exclude` selections, and `mode: "directory"`. On these opt-out
-surfaces a later turn can still add a tool to the pinned list mid-session, for
-example `skills_read` or `skills_search`, by design.
+A shared session lists one set per requester class, not one set per session: an
+invited participant's turn lists only the tools its participation allows, because
+that list is the boundary between two people, so each switch between the owner and
+a participant starts the prompt cache again while every owner turn shares one list.
+
+An isolated cron run and a Side chat question each start their own request series.
+They list only the tools allowed for that run. On-demand promotion can add a tool
+found through the catalog after the first request.
+
+With Tool Search and Code Mode off, the direct-tool list refreshes when the requester
+or their set of signed-in MCP servers changes. After sign-in, the account tools
+replace the sign-in action; in a shared chat, each person sees their own account's
+tool descriptions. Token refreshes and ordinary tool discovery do not restart the
+list. Internal continuations keep the same definitions but cannot use a person's
+account.
+
+A memory flush reuses matching session prompts and tools without widening what it
+can execute; overflow recovery and flushes without a usable pin keep their smaller
+request.
+
+A tool already in the pinned list keeps its pinned definition. A turn that builds
+it with a different description or schema
+(for example, a `message` tool shaped by the current client) is sent the pinned
+definition, its calls are validated against that definition, and the Gateway
+logs `tool definition differs from the session pin` once per session and tool,
+naming the tool and the differing fields. The new definition applies after
+compaction, `/new` or `/reset`, a model or route change, or a tool policy change.
 
 Within an embedded run, bounded transcript reloads retain the admitted history
 boundary even when its compaction summary falls outside the loaded window.
@@ -98,13 +134,18 @@ run on the internal channel, yet their system prompt still describes the
 session's own conversation, and the turn's routing arrives in its runtime context.
 Scheduled turns inside an existing conversation retain its full automations
 definition; job-scoped execution still rejects actions outside the current job.
-After an owner turn lists automation management fields, a relay in the same
-conversation keeps those fields without inheriting the owner's grant. An explicitly
-management-only turn still lists only its six management actions. Caller-only
-conversations keep their narrower schema. The Gateway remembers this presentation
-for the 512 most recently used full management listings; after eviction or restart,
-the next full management turn restores it. Delegated setup lists both approval routes;
-the requesting turn still decides where the approval goes.
+The automations definition depends only on config and session facts:
+`tools.gatewayPolicy.automations.scope`, `allowCommandJobs`, `cron.triggers.enabled`
+and whether the session is a job-scoped automation session. Every turn of a
+conversation lists the same full shape, including agent reassignment, command
+payloads and on-exit schedules, whatever authority the turn holds, so a Gateway
+restart, a relay, a provider-review continuation or a goal resume keeps the same
+tool definitions. Each call is then checked against the turn's own authority:
+a turn without automation management cannot use those fields, and a
+management-only turn can only list, get, update, run, remove or bind
+automations. Caller-only configurations (`scope: "caller"`) keep the narrower
+schema for every turn. Delegated setup lists both approval routes; the
+requesting turn still decides where the approval goes.
 
 Restart and scheduled-turn orphan recovery use the same bounded model-history
 selection as session startup. Transcript-only metadata does not replace that
@@ -171,7 +212,7 @@ turn instead of rebuilding the system suffix. Routes that retain runtime context
 replay earlier snapshots unchanged. The watch registry and existing read-access
 gates still determine what the model may see; a watch never grants send access.
 
-Embedded turns also carry producer-marked conversation and delivery instructions
+Embedded and CLI-backend turns also carry producer-marked conversation and delivery instructions
 beside the current turn, along with the current exec and elevated state, so channel,
 heartbeat, and inter-session turns in one session share the system prompt. Exec
 authorization still comes from the current turn's execution gates. Subagent role,
@@ -183,9 +224,22 @@ Configured instructions outside the marked conversation section remain in the
 system prompt. Skill, tool, memory, and configuration refreshes retain their
 existing update behavior.
 
+Embedded sessions keep these instructions in full in the transcript. A full-history
+Chat Completions request with structured runtime-context carriers can explicitly renew
+an identical turn-instruction block instead of repeating it. Only that block
+applies again, not adjacent grants, delivery notes, or user text. If a fork,
+compaction, or retry omits the preceding block, the request sends the full
+instructions from its retained turn. It also sends the full block after intervening
+messages with quoted instruction delimiters or opaque content such as media or tool
+calls: a local template can render runtime and human content under the same role.
+Other transports, including Responses with
+server-side compaction checkpoints, do not use these references. Changed instructions
+are always sent in full.
+
 Returned `sessions_send` results carry their success, truncation, and failure
-guidance beside the receiving turn, including recovered deliveries. These
-instructions keep their wording without changing the earlier system prefix.
+guidance beside the receiving turn, including recovered deliveries, on embedded
+and CLI backends alike. These instructions keep their wording without changing
+the earlier system prefix.
 Unrelated caller-supplied system instructions retain their existing placement.
 
 Background results accepted during an active run remain immediately visible and
@@ -246,12 +300,10 @@ are the ones the normal request would carry, so the request writes only what tha
 request would have written, such as a new user message. On routes without prompt
 caching the request is still correct and costs ordinary input.
 
-This applies on every built-in route except the native ChatGPT sign-in route,
-which uses its provider checkpoint at the same boundary, and sessions whose
-compaction belongs to a context engine, a registered compaction provider, or a
-separate `agents.defaults.compaction.model`. Manual `/compact` and overflow
-recovery keep their existing paths. See
-[Compaction](/concepts/compaction#warm-request-compaction).
+This applies on every built-in route except sessions whose compaction belongs
+to a context engine, and memory-flush turns. Manual `/compact` and overflow
+recovery send a separate summary request that carries the full history. See
+[Compaction](/concepts/compaction#when-compaction-runs).
 
 <a id="idle-keep-warm" />
 
@@ -790,12 +842,16 @@ previous one byte for byte: system prompt, tools, and every earlier message stay
 unchanged, and earlier runtime-context carriers stay in history.
 
 State snapshots in those carriers (active exec sessions, subagents,
-media-generation tasks, approved executables, temporal context) are sent only
-when they change. A turn compares each snapshot with the latest copy the request
-already carries and omits an identical one, so history does not grow with
+media-generation tasks, approved executables, temporal context, watched
+sessions, and the deferred tools the turn's requester was granted) are sent
+only when they change. A turn compares each snapshot with the latest copy the
+request already carries and omits an identical one, so history does not grow with
 repeated state. A snapshot the request does not carry, for example after
 compaction or on a route that clears turn-scoped updates, is sent in full,
-including its empty form.
+including its empty form. The granted-tools list is the exception: a missing
+copy means no grant, so its empty form (`none`) is sent only to revoke an
+earlier grant. Execution still checks each call against the current turn's
+grant.
 
 Mid-session changes (skills, workspace files, permissions, exec wakes,
 inter-session input, subagent completions) go out as appended deltas: an

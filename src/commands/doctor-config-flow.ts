@@ -1,12 +1,9 @@
-import { homedir } from "node:os";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { note } from "../../packages/terminal-core/src/note.js";
 import { listAgentEntries, tryResolveSoleAgentId } from "../agents/agent-scope-config.js";
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import { configIncludeOwnsAgentRoster } from "../config/agent-roster-provenance.js";
-import { readRecentConfigAuditRecords } from "../config/io.audit.js";
-import { hashConfigRaw } from "../config/io.read-helpers.js";
 import {
   retainLegacyDefaultAgentId,
   tryGetLegacyDefaultAgentId,
@@ -20,8 +17,7 @@ import { withDoctorProgress } from "../flows/doctor-health-startup.js";
 import { formatDoctorProgressPhase } from "../infra/doctor-progress.js";
 import type { PreparedAgentDatabaseMigrationDiscovery } from "../infra/state-migrations.media-persistence-targets.js";
 import type { LegacyStateMigrationStepReceipt } from "../infra/state-migrations.types.js";
-import { preparePluginDoctorContractModules } from "../plugins/doctor-contract-preparation.js";
-import { resolvePluginDoctorProviderRenames } from "../plugins/doctor-contract-registry.js";
+import { readPluginDoctorContracts } from "../plugins/doctor-contract-registry.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { createPluginCapabilityConsentPrompter } from "../wizard/plugin-capability-consent.js";
 import type { AutomaticHeartbeatRepairAdmission } from "./doctor-automatic-heartbeat-repair.js";
@@ -31,7 +27,6 @@ import type { DoctorOptions, DoctorPrompter } from "./doctor-prompter.js";
 import { resolveDoctorRepairMode } from "./doctor-repair-mode.js";
 import { createWorkspaceAliasMigrationRepair } from "./doctor-workspace-alias.js";
 import { createDoctorChangesPanelSink } from "./doctor/changes-panel-sink.js";
-import type { CronBindingRenameProofs } from "./doctor/cron/inference-binding-rename.js";
 import { cronCodexRuntimePolicyTargetKey } from "./doctor/cron/store-migration.js";
 import * as notes from "./doctor/emit-notes.js";
 import { doctorConfigRevision, finalizeDoctorConfigFlow } from "./doctor/finalize-config-flow.js";
@@ -139,7 +134,6 @@ export async function loadAndMaybeMigrateDoctorConfig(params: {
   const explicitSetPaths: string[][] = [];
   let shouldRepairCronCodexModelRefsAfterConfigWrite = false;
   let openAICodexAuthProfileIdMap: ReadonlyMap<string, string> | undefined;
-  let cronBindingRenameProofs: CronBindingRenameProofs | undefined;
   let modelRetirementRepairRan = false;
   let modelRetirementBlockers = ["model-retirement"];
   let channelWorkObserved = false;
@@ -166,14 +160,12 @@ export async function loadAndMaybeMigrateDoctorConfig(params: {
     });
   };
   const finalizeMigrationResult = prepareDoctorConfigMigrationResult(preflight, snapshot);
-  await runWithCurrentPluginMetadata(state.candidate, () =>
-    preparePluginDoctorContractModules({ config: state.candidate, surfaces: ["configRepair"] }),
+  const contracts = await runWithCurrentPluginMetadata(state.candidate, () =>
+    readPluginDoctorContracts({ config: state.candidate, surface: "configRepair" }),
   );
-  const plannedProviderRenames = runWithCurrentPluginMetadata(state.candidate, () =>
-    planProviderRenames(
-      snapshot.sourceConfigBeforeMigrations ?? snapshot.sourceConfig,
-      resolvePluginDoctorProviderRenames({ config: state.candidate }),
-    ),
+  const plannedProviderRenames = planProviderRenames(
+    snapshot.sourceConfigBeforeMigrations ?? snapshot.sourceConfig,
+    contracts.providerRenames,
   );
 
   const sourceRosterConfig = snapshot.sourceConfigBeforeMigrations ?? snapshot.sourceConfig;
@@ -183,6 +175,7 @@ export async function loadAndMaybeMigrateDoctorConfig(params: {
     (baseCfg.agents?.ownership === undefined && listAgentEntries(baseCfg).length > 1);
   const legacyStep = runWithCurrentPluginMetadata(state.candidate, () =>
     applyLegacyCompatibilityStep({
+      contracts,
       snapshot,
       state,
       shouldRepair,
@@ -282,17 +275,10 @@ export async function loadAndMaybeMigrateDoctorConfig(params: {
   }
   changesPanelSink.emit(legacyStep.changeLines);
 
-  const { repairGeneratedModelMetadataCorruption } =
+  const { repairSnapshotModelMetadata } =
     await import("./doctor/shared/model-metadata-corruption-repair.js");
   const modelMetadataRepair = runWithCurrentPluginMetadata(state.candidate, () =>
-    repairGeneratedModelMetadataCorruption({
-      config: state.candidate,
-      authoredRoot: snapshot.parsed,
-      configPath: snapshot.path,
-      currentHash: hashConfigRaw(snapshot.raw),
-      loadAuditRecords: () =>
-        readRecentConfigAuditRecords({ env: process.env, homedir, limit: 2048 }),
-    }),
+    repairSnapshotModelMetadata(state.candidate, snapshot),
   );
   applyConfigMutation(
     modelMetadataRepair,
@@ -543,7 +529,6 @@ export async function loadAndMaybeMigrateDoctorConfig(params: {
     }
     pluginMetadataSnapshotState.current = repairSequence.pluginMetadataSnapshot;
     openAICodexAuthProfileIdMap = repairSequence.openAICodexAuthProfileIdMap;
-    cronBindingRenameProofs = repairSequence.cronBindingRenameProofs;
     retiredModelRefConfig = repairSequence.retiredModelRefConfig;
     modelRetirementRepairRan = repairSequence.modelRetirementRepairRan;
     modelRetirementBlockers = repairSequence.modelRetirementBlockers;
@@ -636,9 +621,6 @@ export async function loadAndMaybeMigrateDoctorConfig(params: {
       referenceSource?.installedPluginIdRecovery,
     );
 
-  await runWithCurrentPluginMetadata(cfg, () =>
-    preparePluginDoctorContractModules({ config: cfg, surfaces: ["configRepair"] }),
-  );
   await noteConfigAdvisories(cfg, runWithCurrentPluginMetadata);
 
   const migrationResult = await finalizeMigrationResult({
@@ -727,7 +709,6 @@ export async function loadAndMaybeMigrateDoctorConfig(params: {
       ? { blockedCodexModelIdentities: blockedCodexProviderPlan.blockedModelIdentities }
       : {}),
     ...(openAICodexAuthProfileIdMap ? { openAICodexAuthProfileIdMap } : {}),
-    ...(cronBindingRenameProofs?.size ? { cronBindingRenameProofs } : {}),
     ...(retiredModelRefConfig ? { retiredModelRefConfig } : {}),
     ...(providerRenames.length > 0 ? { providerRenames } : {}),
     modelRetirementRepairRan:

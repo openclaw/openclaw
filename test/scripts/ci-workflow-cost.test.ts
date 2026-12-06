@@ -636,7 +636,6 @@ describe("pull request node contract owners", () => {
       files: [
         { filename: "test/vitest/vitest.ui-paths.mjs", status: "modified" },
         { filename: "ui/src/pages/model-providers/view.tsx", status: "modified" },
-        { filename: "config/test-lines-allocations/ui-coverage.txt", status: "added" },
       ],
       expected: [true, false],
     },

@@ -80,8 +80,6 @@ it("collects media refs in capability order", () => {
 
 it.each<[string, ConfiguredModelRef["kind"]?]>([
   ["agents.defaults.utilityModel"],
-  ["agents.defaults.mediaModels.image", "literal"],
-  ["agents.defaults.compaction.model"],
   ["agents.entries.custom.model"],
   ["agents.entries.custom.utilityModel"],
   ["channels.modelByChannel.discord.guild"],
@@ -93,3 +91,16 @@ it.each<[string, ConfiguredModelRef["kind"]?]>([
 ])("collects %s with its field-owned syntax", (path, kind = "selector") => {
   expect(collectConfiguredModelRefs(nested(path, "p/model"))).toEqual([ref(path, "p/model", kind)]);
 });
+
+it.each(["image", "video", "music"])(
+  "marks mediaModels.%s refs as media generation selections",
+  (kind) => {
+    const path = `agents.defaults.mediaModels.${kind}`;
+    expect(
+      collectConfiguredModelRefs(nested(path, { primary: "p/a", fallbacks: ["p/b"] })),
+    ).toEqual([
+      { ...ref(`${path}.primary`, "p/a", "literal"), capability: "media" },
+      { ...ref(`${path}.fallbacks.0`, "p/b", "literal"), capability: "media" },
+    ]);
+  },
+);

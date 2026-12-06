@@ -52,6 +52,7 @@ import {
   createModelCatalogIdentityKeyResolver,
   openAIModelCatalogRoutePolicy,
 } from "./openai-model-routes.js";
+import { getPreparedModelFullCatalogAuth } from "./prepared-model-runtime-auth.js";
 import { PreparedModelRuntimePublicationSupersededError } from "./prepared-model-runtime.errors.js";
 import { isPreparedModelCatalogFull } from "./prepared-model-runtime.full-catalog.js";
 import { resolveProviderIdForAuth } from "./provider-auth-aliases.js";
@@ -286,6 +287,8 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
       workspaceDir,
       metadataSnapshot,
       pluginRegistry: params.pluginRegistry,
+      oauthRefreshProviders: getPreparedModelFullCatalogAuth(params.snapshot)
+        ?.oauthRefreshProviders,
     }),
     cfg: params.cfg,
     agentId: params.agentId,
@@ -424,12 +427,13 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
             }
     : evaluateStoredEntry;
   const accountObservations: Array<() => boolean> = [];
-  const isCurrent = () =>
+  const isAuthCurrent = () =>
     Date.now() < authValidUntil &&
     (!hasPluginAuth || getActiveSecretsRuntimeSnapshotRevisionState() === pluginAuthRevision) &&
     personalCatalog?.isCurrent() !== false &&
-    (params.isCurrent?.() ?? params.observationConfig === undefined) &&
     accountObservations.every((current) => current());
+  const isCurrent = () =>
+    (params.isCurrent?.() ?? params.observationConfig === undefined) && isAuthCurrent();
   let epoch = 0;
   const prepareSelectedAccountCatalog = async (
     assertCurrent: () => void,
@@ -655,7 +659,6 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
               provider: entry.provider,
               modelId: entry.id,
               requestedRuntime: runtimeId,
-              contextManagement: harness.contextManagement,
               providerOwnership: resolveProviderRefOwnership({
                 provider: entry.provider,
                 config: params.cfg,
@@ -683,6 +686,7 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
     authMaterializations: params.preparedRuntimeAuthMaterializations,
     cliRuntimeBindings,
     pluginRegistry: params.pluginRegistry,
+    isAuthCurrent,
     isCurrent,
     assertCurrent: () => {
       if (!isCurrent()) {

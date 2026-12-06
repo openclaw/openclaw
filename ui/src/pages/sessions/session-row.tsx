@@ -213,6 +213,8 @@ export function SessionRows(
   const updated = createMemo(() =>
     row().updatedAt ? formatRelativeTimestamp(row().updatedAt) : t("common.na"),
   );
+  const updatedWithPin = () =>
+    row().pinned ? `${updated()} · ${t("sessionsView.pinned")}` : updated();
   const isExpanded = createMemo(() => props.expandedSessionKey === row().key);
   const selectLabel = createMemo(() => t("sessionsView.selectSession"));
   const menuLabel = createMemo(() => t("chat.sidebar.openSessionMenu"));
@@ -359,7 +361,7 @@ export function SessionRows(
               <span class="session-list-cell__meta">
                 <code class="session-list-cell__key">{row().key}</code>
                 <span aria-hidden="true">·</span>
-                <span class="session-list-cell__updated">{updated()}</span>
+                <span class="session-list-cell__updated">{updatedWithPin()}</span>
               </span>
             </div>
           ) : (
@@ -387,7 +389,7 @@ export function SessionRows(
           </td>
         ) : undefined}
         {categoryMode() ? <CategoryCell {...props} row={row()} /> : undefined}
-        {props.phoneLayout ? undefined : <td>{updated()}</td>}
+        {props.phoneLayout ? undefined : <td>{updatedWithPin()}</td>}
         <td class="session-actions-cell">
           <div class="session-actions">
             <IconButton
@@ -570,8 +572,11 @@ export function SessionRows(
               {(item) => (
                 <div class="session-detail-stat">
                   <div class="session-detail-stat__label">{t(item().key)}</div>
-                  {/* Values clip at the column width, so the tooltip is the only full value: it needs a focusable trigger carrying the value it names. */}
-                  <openclaw-tooltip prop:content={item().value}>
+                  {/* The compact value needs both keyboard focus and an explicit touch reveal. */}
+                  <openclaw-tooltip
+                    prop:content={item().value}
+                    prop:openOnClick={props.phoneLayout}
+                  >
                     <div
                       class="session-detail-stat__value"
                       tabindex="0"

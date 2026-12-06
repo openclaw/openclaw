@@ -28,7 +28,12 @@ import {
   getMediaUnderstandingProvider,
   normalizeMediaProviderId,
 } from "./provider-registry.js";
-import { resolveMaxBytes, resolveMediaRuntimeTimeoutMs, resolveModelEntries } from "./resolve.js";
+import {
+  resolveImageRequestEndpoint,
+  resolveMaxBytes,
+  resolveMediaRuntimeTimeoutMs,
+  resolveModelEntries,
+} from "./resolve.js";
 import type { MediaRequestOverrides } from "./runner.entries.js";
 import {
   buildProviderRegistry,
@@ -116,10 +121,14 @@ export async function runMediaUnderstandingFile(
   return runFile(params, { prompt: params.prompt?.trim() || undefined }, execution);
 }
 
+type FileExecutionContext = MediaExecutionContext & {
+  providerRegistry?: ReturnType<typeof buildProviderRegistry>;
+};
+
 async function runFile(
   params: RunMediaUnderstandingFileParams,
   request: MediaRequestOverrides,
-  execution?: MediaExecutionContext,
+  execution?: FileExecutionContext,
 ): Promise<RunMediaUnderstandingFileResult> {
   const run = () => runFileInScope(params, request, execution);
   return execution
@@ -133,7 +142,7 @@ async function runFile(
 async function runFileInScope(
   params: RunMediaUnderstandingFileParams,
   request: MediaRequestOverrides,
-  execution?: MediaExecutionContext,
+  execution?: FileExecutionContext,
 ): Promise<RunMediaUnderstandingFileResult> {
   const { cfg } = params;
   const requestTimeoutSeconds =
@@ -186,7 +195,7 @@ async function runFileInScope(
       },
     };
   }
-  const providerRegistry = buildProviderRegistry(undefined, cfg);
+  const providerRegistry = execution?.providerRegistry ?? buildProviderRegistry(undefined, cfg);
   const agentDir =
     params.agentDir ?? (params.agentId ? resolveAgentDir(cfg, params.agentId) : undefined);
   const cache = createMediaAttachmentCache(attachments, {
@@ -293,6 +302,12 @@ export async function describePreparedImageWithModel(
   const providerRegistry = buildProviderRegistry(undefined, params.cfg);
   const provider = providerRegistry.get(normalizeMediaProviderId(params.provider));
   const describeImage = provider?.describeImage ?? describeImageWithModel;
+  const [selected] = resolveModelEntries({
+    cfg: params.cfg,
+    capability: "image",
+    providerRegistry,
+    modelOverride: params,
+  });
   const agentDir =
     params.agentDir ??
     (params.agentId
@@ -311,6 +326,9 @@ export async function describePreparedImageWithModel(
   });
   assertMediaExecutionCurrent(execution);
   return await describeImage({
+    requestEndpoint: resolveImageRequestEndpoint(params.cfg.tools?.media?.image, selected?.entry),
+    profile: selected?.entry.profile,
+    preferredProfile: selected?.entry.preferredProfile,
     buffer: image.buffer,
     fileName: image.fileName ?? params.image.fileName,
     mime: image.mime,
@@ -433,7 +451,7 @@ function audioRequest(params: TranscribeAudioFileParams): MediaRequestOverrides 
 
 export async function transcribeAudioFile(
   params: TranscribeAudioFileParams,
-  execution?: MediaExecutionContext,
+  execution?: FileExecutionContext,
 ): Promise<RunMediaUnderstandingFileResult> {
   return await runFile({ ...params, capability: "audio" }, audioRequest(params), execution);
 }

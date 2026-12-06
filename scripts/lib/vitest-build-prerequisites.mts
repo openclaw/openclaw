@@ -23,6 +23,7 @@ const doctorUiConsumers = [
   "extensions/qa-lab/src/gateway-child-initializer.e2e.test.ts",
   "src/commands/doctor.auth-profile-consumers.e2e.test.ts",
   "test/doctor-guest-session-upgrade.e2e.test.ts",
+  "test/doctor-legacy-whatsapp-ack-migration.e2e.test.ts",
   "test/e2e/line-doctor-group-allowlist.built-cli.e2e.test.ts",
   "test/e2e/qa-lab/runtime/codex-auth-doctor-migration-product-proof.e2e.test.ts",
   "test/e2e/qa-lab/runtime/codex-auth-product-proof.e2e.test.ts",
@@ -90,18 +91,8 @@ const runtimeConsumers: readonly {
     dir: "",
   },
   ...[
-    "src/plugins/setup-registry.migrations.test.ts",
-    "src/plugins/source-checkout-runtime.test.ts",
-  ].map((file) => ({
-    file,
-    configs: ["test/vitest/vitest.unit-fast.config.ts"],
-    mode: "runtime" as const,
-    dir: "",
-  })),
-  ...[
     "extensions/deepinfra/provider.contract.test.ts",
     "extensions/file-transfer/src/workspace-service.test.ts",
-    "extensions/google-meet/src/transports/chrome-startup.test.ts",
   ].map((file) => ({
     file,
     configs: ["test/vitest/vitest.extensions.config.ts"],

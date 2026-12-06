@@ -325,7 +325,7 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
       await clearPendingFinalDeliveryAfterSuccess(pendingFinalDeliveryIdentity);
     }
     // Register any remaining cleanup before honoring a late abort. The outer
-    // settle owner still runs it from finally (#89115).
+    // settle owner still runs it from finally.
     throwIfDispatchOperationAborted();
   }
   if (
@@ -615,6 +615,8 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
   const result = state.attachSourceReplyDeliveryMode({
     queuedFinal,
     counts,
+    ...(state.resolvedCommandReply && !agentRunTerminalOutcome ? { commandReply: true } : {}),
+    ...(queueCapRejected ? { queueCapRejected: true as const } : {}),
     ...(collaborativeSteeringRefused ? { collaborativeSteeringRefused: true as const } : {}),
     ...(state.routeState.sessionMetadataChangesForResult
       ? { sessionMetadataChanges: state.routeState.sessionMetadataChangesForResult }

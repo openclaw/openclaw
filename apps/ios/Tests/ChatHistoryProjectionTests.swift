@@ -5,6 +5,32 @@ import XCTest
 
 @MainActor
 final class ChatHistoryProjectionTests: XCTestCase {
+    func testWorkReplyClassificationPreservesVisibleText() {
+        let cases: [([OpenClawChatMessageContent], Bool)] = [
+            ([.init(type: "text", text: " Answer ")], true),
+            ([.init(type: "text", text: " \t\u{00A0}"), .init(type: "thinking", thinking: "Private")], false),
+            ([.init(type: "text", text: "<think>Private</think>")], false),
+            ([.init(type: "text", text: "<think>Private</think><final>Answer</final>")], true),
+            ([.init(type: "text", text: "<think>Private"), .init(type: "text", text: "Still hidden</think>")], false),
+            ([.init(type: "text", text: "<think>Private</think>"), .init(type: "text", text: "Answer")], true),
+            ([.init(type: "text", text: "<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>\nPrivate")], false),
+        ]
+        for (content, expected) in cases {
+            let message = OpenClawChatMessage(role: "assistant", content: content, timestamp: nil)
+            XCTAssertEqual(message.hasWorkReplyContent, expected)
+            XCTAssertEqual(message.hasWorkReplyContent, ChatMessageVisibleText.hasVisibleText(in: message))
+        }
+
+        let failed = OpenClawChatMessage(
+            role: "assistant",
+            content: [],
+            timestamp: nil,
+            stopReason: "error",
+            errorMessage: "Synthetic failure")
+        XCTAssertTrue(failed.hasWorkReplyContent)
+        XCTAssertEqual(ChatMessageVisibleText.visibleText(in: failed), "Synthetic failure")
+    }
+
     private typealias Projection = ChatTranscriptPresentation
     private lazy var history = Projection.History()
 
@@ -209,6 +235,64 @@ final class ChatHistoryProjectionTests: XCTestCase {
             }
             check(history, corrected, nil, live: false)
         }
+    }
+
+    func testToolUpdatesReuseClosedReceiptsUntilHistoryChangesOutsideTheTurn() throws {
+        let model = self.model()
+        defer { model.detachTransport() }
+        var messages = try JSONDecoder().decode([OpenClawChatMessage].self, from: Data(#"""
+        [
+          {"role":"user","content":"Earlier task","timestamp":1},
+          {"role":"assistant","content":[{"type":"toolCall","id":"old-call","name":"read"}],"timestamp":2},
+          {"role":"toolResult","toolCallId":"old-call","content":"First receipt","timestamp":3},
+          {"role":"assistant","content":"Earlier answer","timestamp":4},
+          {"role":"user","content":"Current task","timestamp":5,"__openclaw":{"runId":"current"}}
+        ]
+        """#.utf8))
+        let oldCall = messages[1].id
+        func receipt(_ projection: Projection) throws -> [OpenClawChatMessageContent] {
+            try XCTUnwrap(projection.inspectionRows.first { $0.id == oldCall }?.workMessage).content
+        }
+        model.replaceMessages(messages)
+        model.adoptRun(runId: "current", bufferedText: "")
+        let before = try receipt(self.checked(self.inputs(model)))
+        XCTAssertEqual(before.last?.text, "First receipt")
+        model.handleTransportEvent(.agent(.init(runId: "current", seq: 1, stream: "tool", ts: 6, data: [
+            "phase": .init("start"), "name": .init("read"), "toolCallId": .init("active-call"),
+        ])))
+        let during = try receipt(self.checked(self.inputs(model)))
+        // Joining the old call and its result allocates a new content buffer. Compare two live
+        // buffers so equality alone cannot pass while every tool event repeats the join.
+        before.withUnsafeBufferPointer { a in
+            during.withUnsafeBufferPointer { b in XCTAssertEqual(a.baseAddress, b.baseAddress) }
+        }
+        messages[2].content[0].text = "Corrected receipt"
+        model.replaceMessages(messages)
+        XCTAssertEqual(try receipt(self.checked(self.inputs(model))).last?.text, "Corrected receipt")
+        messages.remove(at: 2)
+        model.replaceMessages(messages)
+        XCTAssertEqual(try receipt(self.checked(self.inputs(model))).count, 1)
+        let page = OpenClawChatMessage(role: "user", content: [.init(type: "text", text: "Earlier page")], timestamp: 0)
+        messages.insert(page, at: 0)
+        model.replaceMessages(messages)
+        XCTAssertEqual(self.checked(self.inputs(model)).inspectionRows.first?.id, page.id)
+        let blocks: [OpenClawChatMessageContent] = [
+            .init(type: "text", text: "Starting"), .init(type: "toolCall", id: "active-call", name: "read"),
+            .init(type: "text", text: "Read it"),
+        ]
+        let split = OpenClawChatMessage(role: "assistant", content: blocks, timestamp: 7, transcriptRunID: "current")
+        messages.append(split)
+        model.replaceMessages(messages)
+        let parts = try XCTUnwrap(self.checked(self.inputs(model)).inspectionRows.last?.workMessage)
+            .workPresentationParts
+        XCTAssertEqual(parts.compactMap(\.presentationBlockIndex), [0, 1, 2])
+        model.handleTransportEvent(.chat(.init(
+            runId: "current",
+            sessionKey: "main",
+            state: "final",
+            message: .init(["role": "assistant", "content": "Task finished."]),
+            errorMessage: nil)))
+        XCTAssertEqual(self.checked(self.inputs(model)).rows.last?.workMessage?.rawText, "Task finished.")
     }
 
     func testDisplayFiltersSearchAndCollapsePreserveReceiptOrder() throws {

@@ -45,7 +45,7 @@ export type ChromeMcpOperationOptions = {
 };
 
 export type ChromeMcpOpenOptions = ChromeMcpOperationOptions & {
-  cdpPolicy?: SsrFPolicy;
+  cdpPolicy: SsrFPolicy;
   cdpTimeouts?: CdpActionTimeouts;
 };
 

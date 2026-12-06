@@ -14,6 +14,7 @@ import {
   normalizePluginsConfig,
   type NormalizedPluginsConfig,
 } from "../plugins/config-state.js";
+import { isPluginEnabledByDefaultForPlatform } from "../plugins/default-enablement.js";
 import { findUninspectedPluginDiagnostic } from "../plugins/discovery-availability.js";
 import { hasExplicitManifestOwnerTrust } from "../plugins/manifest-owner-policy.js";
 import type {
@@ -342,12 +343,11 @@ export function materializePluginAutoEnableCandidatesInternal(params: {
   );
 
   for (const entry of candidates) {
+    const plugin = params.manifestRegistry.plugins.find((record) => record.id === entry.pluginId);
     const builtInChannelId = ((): string | null => {
-      const manifestRegistry = params.manifestRegistry;
       if (entry.kind === "configured-plugin-repaired") {
         return null;
       }
-      const plugin = manifestRegistry.plugins.find((record) => record.id === entry.pluginId);
       // An admitted manifest already establishes that a provider/tool owns no channels.
       if (plugin?.channels.length === 0) {
         return null;
@@ -404,7 +404,12 @@ export function materializePluginAutoEnableCandidatesInternal(params: {
     const alreadyEnabled =
       builtInChannelId != null
         ? asOptionalRecord(next.channels?.[builtInChannelId])?.enabled === true
-        : normalizedConfig.entries[policyId]?.enabled === true;
+        : normalizedConfig.entries[policyId]?.enabled === true ||
+          // Selecting credentials or a model for an active provider is not a plugin toggle.
+          ((entry.kind === "provider-auth-configured" ||
+            entry.kind === "provider-model-configured") &&
+            plugin?.origin === "bundled" &&
+            isPluginEnabledByDefaultForPlatform(plugin));
     if (alreadyEnabled && !allowMissing) {
       continue;
     }
@@ -415,11 +420,9 @@ export function materializePluginAutoEnableCandidatesInternal(params: {
     if (!isBlockedObjectKey(entry.pluginId)) {
       (autoEnabledReasons[entry.pluginId] ??= []).push(reason);
     }
-    const manifestRegistry = params.manifestRegistry;
     let change: string | undefined;
     if (entry.kind === "channel-configured") {
       const configuredChannelId = normalizeChatChannelId(entry.channelId);
-      const plugin = manifestRegistry.plugins.find((record) => record.id === entry.pluginId);
       const label =
         (configuredChannelId ? findChatChannelMeta(configuredChannelId)?.label : undefined) ??
         plugin?.channelConfigs?.[entry.channelId]?.label ??

@@ -81,7 +81,11 @@ function sendJson(socket: Pick<WebSocket, "send">, value: unknown) {
 }
 
 function attachTestExtension(handle: ExtensionRelayHandle): void {
-  const handlers = handle.bridge.attachExtensionSocket({ send: () => {}, close: () => {} });
+  const handlers = handle.bridge.attachExtensionSocket({
+    bufferedAmount: 0,
+    send: () => {},
+    close: () => {},
+  });
   handlers.onMessage(JSON.stringify(hello()));
 }
 
@@ -299,6 +303,57 @@ describe("extension relay HTTP auth v2", { concurrent: false }, () => {
     await closed;
     await vi.waitFor(() => expect(handle?.bridge.cdpClientCount).toBe(0));
   });
+
+  it.each(["legacy", "v2"] as const)(
+    "retires an established %s CDP connection when the key on disk changes",
+    async (auth) => {
+      handle = await startExtensionRelayServer({ port: 0, token: KEY });
+      attachTestExtension(handle);
+      const connection = await connect();
+      if (auth === "v2") {
+        await authenticateRelayHttp(connection, KEY, "cdp");
+        expect((await connection.request("GET", "/json/version")).status).toBe(200);
+      }
+      expect(
+        (
+          await connection.upgrade(
+            "/cdp",
+            auth === "legacy" ? { Authorization: `Bearer ${KEY}` } : {},
+          )
+        ).status,
+      ).toBe(101);
+      // This raw peer deliberately never acknowledges the server's close frame.
+      const socket = connection.takeSocket();
+      socket.on("error", () => {});
+      const received: Buffer[] = [];
+      socket.on("data", (chunk) => received.push(Buffer.from(chunk)));
+      const text = () => Buffer.concat(received).toString("utf8");
+      const command = (id: number) =>
+        maskedFrame(Buffer.from(JSON.stringify({ id, method: "Browser.getVersion" })));
+      socket.write(command(1));
+      await vi.waitFor(() => expect(text()).toContain('"id":1'));
+
+      const nextKey = "f".repeat(64);
+      await fs.writeFile(
+        path.join(stateDir, "credentials", "browser-extension-relay.secret"),
+        `${nextKey}\n`,
+        { mode: 0o600 },
+      );
+      socket.write(command(2));
+      await vi.waitFor(() => {
+        expect(text()).not.toContain('"id":2');
+        expect(socket.destroyed).toBe(true);
+      });
+      await vi.waitFor(() => expect(handle?.bridge.cdpClientCount).toBe(0));
+
+      const denied = await connect();
+      expect((await denied.upgrade("/cdp", { Authorization: `Bearer ${KEY}` })).status).toBe(401);
+      const allowed = await connect();
+      await authenticateRelayHttp(allowed, nextKey, "cdp");
+      expect((await allowed.request("GET", "/json/version")).status).toBe(200);
+      expect((await allowed.upgrade("/cdp")).status).toBe(101);
+    },
+  );
 
   it("closes malformed WebSocket framing before authentication without an unowned error", async () => {
     handle = await startExtensionRelayServer({ port: 0, token: KEY, allowLegacyAuth: false });

@@ -54,12 +54,15 @@ function modelDisablesReasoningEffort(model?: ProviderRuntimeModel): boolean {
  * This exists to preserve generic custom-provider behavior. Bundled providers
  * should express replay ownership through `buildReplayPolicy` instead.
  */
-function buildUnownedProviderTransportReplayFallback(params: {
-  modelApi?: string | null;
-  modelId?: string | null;
-  model?: ProviderRuntimeModel;
-  inHistorySystemUpdates: boolean;
-}): ProviderReplayPolicy | undefined {
+function buildUnownedProviderTransportReplayFallback(
+  params: {
+    modelApi?: string | null;
+    modelId?: string | null;
+    model?: ProviderRuntimeModel;
+    inHistorySystemUpdates: boolean;
+  },
+  isStrictOpenAiCompatible: boolean,
+): ProviderReplayPolicy | undefined {
   const isGoogle = isGoogleModelApi(params.modelApi);
   if (isAnthropicApi(params.modelApi)) {
     return {
@@ -71,7 +74,6 @@ function buildUnownedProviderTransportReplayFallback(params: {
       ...(modelDisablesReasoningEffort(params.model) ? { dropThinkingBlocks: true } : {}),
     };
   }
-  const isStrictOpenAiCompatible = params.modelApi === "openai-completions";
   const isOpenAiResponses = isOpenAIResponsesApi(params.modelApi);
   const requiresOpenAiCompatibleToolIdSanitization = isStrictOpenAiCompatible || isOpenAiResponses;
 
@@ -151,9 +153,10 @@ export function resolveTranscriptPolicy(params: {
 
   // Provider hooks replace the fallback and can override the shared retention default.
   const buildReplayPolicy = runtimePlugin?.buildReplayPolicy;
+  const isChatCompletions = params.modelApi === "openai-completions";
   const replayPolicy = buildReplayPolicy
     ? (buildReplayPolicy(context) ?? undefined)
-    : buildUnownedProviderTransportReplayFallback(context);
+    : buildUnownedProviderTransportReplayFallback(context, isChatCompletions);
   const policy = { ...DEFAULT_TRANSCRIPT_POLICY };
   for (const [key, value] of Object.entries(replayPolicy ?? {})) {
     if (value != null) {
@@ -166,6 +169,8 @@ export function resolveTranscriptPolicy(params: {
     policy.inHistorySystemUpdates = context.inHistorySystemUpdates;
     policy.appendOnlyRuntimeContext ||= context.inHistorySystemUpdates;
   }
+  // Chat Completions opts into references. Other transports may later select a checkpoint or delta.
+  policy.supportsTurnInstructionReferences = isChatCompletions;
   return policy;
 }
 

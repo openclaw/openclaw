@@ -99,6 +99,9 @@ struct ChatMarkdownRenderer: View {
     @ScaledMetric(relativeTo: .body) private var quoteGap: CGFloat = 7
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.openURL) private var parentOpenURL
+    #if os(iOS)
+    @Environment(\.openClawChatPullRequestLink) private var pullRequestLink
+    #endif
     @Environment(\.openClawToastPresenter) private var toastPresenter
     /// macOS only: the iPhone confirms through its toast instead.
     @State private var copiedFilePath: String?
@@ -209,6 +212,11 @@ struct ChatMarkdownRenderer: View {
         }
         .environment(\.openClawChatMarkdownFileLabels, fileLabels)
         .environment(\.openURL, OpenURLAction { url in
+            // A mention names someone in the chat; there is nowhere to go.
+            if ChatHumanMentions.profileID(url) != nil { return .handled }
+            #if os(iOS)
+            if let pullRequestLink, pullRequestLink(url) { return .handled }
+            #endif
             guard let file = ChatMarkdownInlineChips.fileTarget(from: url) else {
                 self.parentOpenURL(url)
                 return .handled
@@ -250,7 +258,8 @@ struct ChatMarkdownRenderer: View {
             self.preparation.snapshot(
                 text: text,
                 isComplete: isComplete,
-                defaultDisclosureSummary: String(localized: "Details"))
+                defaultDisclosureSummary: String(localized: "Details"),
+                completed: self.environment.openClawCompletedMarkdownCache)
         case let .snapshot(snapshot):
             snapshot
         }
@@ -409,40 +418,6 @@ struct ChatMarkdownProseReveal {
     let state: ChatStreamingRevealState
 }
 
-/// One mounted renderer owns one prepared source, not a history of Markdown prefixes.
-/// This is intentionally not observable: preparation derives synchronously from the
-/// view's current input and must not schedule another render or show stale content.
-@MainActor
-final class ChatMarkdownPreparation {
-    private struct Input: Equatable {
-        let text: String
-        let isComplete: Bool
-        let defaultDisclosureSummary: String
-    }
-
-    private var prepared: (input: Input, snapshot: ChatMarkdownRenderSnapshot)?
-
-    func snapshot(
-        text: String,
-        isComplete: Bool,
-        defaultDisclosureSummary: String) -> ChatMarkdownRenderSnapshot
-    {
-        let input = Input(
-            text: text,
-            isComplete: isComplete,
-            defaultDisclosureSummary: defaultDisclosureSummary)
-        if let prepared = self.prepared, prepared.input == input {
-            return prepared.snapshot
-        }
-        let snapshot = ChatMarkdownRenderSnapshot(
-            text: text,
-            isComplete: isComplete,
-            defaultDisclosureSummary: defaultDisclosureSummary)
-        self.prepared = (input, snapshot)
-        return snapshot
-    }
-}
-
 @MainActor
 struct ChatMarkdownRenderSnapshot {
     let blocks: [ChatMarkdownRenderedBlock]
@@ -454,11 +429,12 @@ struct ChatMarkdownRenderSnapshot {
         text: String,
         isComplete: Bool,
         preparesReveal: Bool = false,
-        defaultDisclosureSummary: String = String(localized: "Details"))
+        defaultDisclosureSummary: String = String(localized: "Details"),
+        streamingSegments: (@MainActor (String) -> [ChatMarkdownBlock])? = nil)
     {
         self.isComplete = isComplete
         let processed = ChatMarkdownPreprocessor.preprocess(markdown: text)
-        let segments = ChatMarkdownBlockSegmenter.segments(
+        let segments = streamingSegments?(processed.cleaned) ?? ChatMarkdownBlockSegmenter.segments(
             markdown: processed.cleaned,
             isComplete: isComplete)
         let lastProseIndex: Int? = if preparesReveal, !isComplete {

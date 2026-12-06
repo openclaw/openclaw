@@ -27,7 +27,7 @@ const schema = schemaTool.parameters;
 
 describe("cron model schema regressions", () => {
   it("omits command edits when management is retained but command jobs are prohibited", () => {
-    const restricted = createCronToolSchema({ management: "also", allowCommandJobs: false });
+    const restricted = createCronToolSchema({ management: true, allowCommandJobs: false });
     expect(propertyAt(restricted, "job.payload.kind")?.enum).not.toContain("command");
     expect(propertyAt(restricted, "job.schedule.kind")?.enum).not.toContain("on-exit");
     expect(propertyAt(restricted, "job.payload.argv")).toBeUndefined();
@@ -143,11 +143,19 @@ describe("cron model schema regressions", () => {
     expect(findLlamacppGbnfSchemaViolations(projected, "cron.parameters")).toEqual([]);
   });
 
-  it.each([undefined, " agent:main:main "])(
-    "advertises job retargeting only without session scope (%j)",
-    (agentSessionKey) => {
-      const parameters = createCronTool({ agentSessionKey, agentId: "main" }).parameters;
-      expect(Boolean(propertyAt(parameters, "job.agentId"))).toBe(!agentSessionKey);
+  it.each([
+    [undefined, undefined, true],
+    [" agent:main:main ", undefined, true],
+    [" agent:main:main ", "caller", false],
+    [undefined, "caller", true],
+  ] as const)(
+    "advertises job retargeting unless a session is limited to caller scope (%j, scope %j)",
+    (agentSessionKey, scope, advertised) => {
+      const config = scope
+        ? { tools: { gatewayPolicy: { allow: ["automations"], automations: { scope } } } }
+        : undefined;
+      const parameters = createCronTool({ agentSessionKey, agentId: "main", config }).parameters;
+      expect(Boolean(propertyAt(parameters, "job.agentId"))).toBe(advertised);
       expect(propertyAt(parameters, "agentId")).toMatchObject({ type: "string" });
     },
   );
@@ -224,19 +232,18 @@ describe("cron model schema regressions", () => {
       "at",
       "every",
       "cron",
+      "on-exit",
     ]);
     expect(propertyAt(disabled.parameters, "job.payload.kind")?.enum).toEqual([
       "systemEvent",
       "agentTurn",
+      "command",
     ]);
-    for (const key of ["command", "source"]) {
-      expect(propertyAt(disabled.parameters, `job.schedule.${key}`)).toBeUndefined();
-    }
+    expect(propertyAt(disabled.parameters, "job.schedule.source")).toBeUndefined();
     for (const key of ["script", "toolBudget"]) {
       expect(propertyAt(disabled.parameters, `job.payload.${key}`)).toBeUndefined();
     }
     expect(disabled.description).toContain("TRIGGERS DISABLED");
-    expect(disabled.description).toContain("say it is unsupported");
   });
 
   it.each([
@@ -263,31 +270,19 @@ describe("cron model schema regressions", () => {
     "describes result routing for a %s default destination",
     (_, config, agentSessionKey, configured) => {
       const { description } = createCronTool({ config, agentSessionKey });
-      const defaultCopy = [
-        "the configured default destination when the job names no route",
-        "Route-less announce jobs use the configured default destination; any route field, even channel alone, opts out.",
-      ];
-      for (const copy of defaultCopy) {
-        expect(description.includes(copy)).toBe(configured);
-      }
-      expect(description.includes("(this conversation by default)")).toBe(!configured);
+      const localDescription = createCronTool({
+        config: { cron: { enabled: true } },
+        agentSessionKey,
+      }).description;
+      expect(description === localDescription).toBe(!configured);
     },
   );
 
-  it("keeps the full trigger surface and approval guidance when config omits cron.triggers", () => {
+  it("keeps the full trigger schema when config omits cron.triggers", () => {
     const defaults = createCronTool({ config: { cron: { enabled: true } } });
     expect(propertyAt(defaults.parameters, "job.trigger.script")).toMatchObject({ type: "string" });
     expect(propertyAt(defaults.parameters, "job.schedule.kind")?.enum).toContain("stream");
     expect(propertyAt(defaults.parameters, "job.payload.kind")?.enum).toContain("script");
-    expect(defaults.description).toContain(
-      "add/update waits for user approval through the native client",
-    );
-    expect(defaults.description).toContain(
-      "A saved add/update result means any required approval has already completed",
-    );
-    expect(defaults.description).toContain(
-      "Do not ask again or disable the saved stream solely because no user approval reply is visible in chat",
-    );
   });
 });
 

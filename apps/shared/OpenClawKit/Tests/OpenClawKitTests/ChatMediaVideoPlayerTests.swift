@@ -3,6 +3,10 @@ import Foundation
 import Observation
 import Testing
 @testable import OpenClawChatUI
+#if os(macOS)
+import AppKit
+import SwiftUI
+#endif
 
 @MainActor @Observable
 private final class VideoPlaybackPermission {
@@ -12,6 +16,44 @@ private final class VideoPlaybackPermission {
 @MainActor
 @Suite("Native video playback intent")
 struct ChatMediaVideoPlayerTests {
+    #if os(macOS)
+    @Test func `first video attachment renders a native player`() async {
+        await #expect(processExitsWith: .success) {
+            try await ChatMediaVideoPlayerTests().renderFirstAttachment()
+        }
+    }
+
+    private func renderFirstAttachment() async throws {
+        _ = NSApplication.shared
+        let url = try self.silentClip(duration: 1)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let host = NSHostingView(rootView: ChatMediaVideoAttachment(
+            artifactId: "clip", label: "Recording", width: 320, height: 180,
+            resolverReady: true, playbackAllowed: { true }, load: { _ in .stream(.init(url: url)) }))
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 180),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false)
+        window.contentView = host
+        window.orderFront(nil)
+        defer { window.orderOut(nil) }
+        func containsPlayer(_ view: NSView) -> Bool {
+            // Casting to AVPlayerView would realize the class before the first render.
+            var viewClass: AnyClass? = type(of: view)
+            while let current = viewClass {
+                if NSStringFromClass(current) == "AVPlayerView" { return true }
+                viewClass = class_getSuperclass(current)
+            }
+            return view.subviews.contains { containsPlayer($0) }
+        }
+        try await self.waitUntil {
+            host.layoutSubtreeIfNeeded()
+            return containsPlayer(host)
+        }
+    }
+    #endif
+
     @Test func `native pause supersedes a pending audio load without waiting for status polling`() async throws {
         let url = try self.silentClip(duration: 2)
         defer { try? FileManager.default.removeItem(at: url) }
@@ -91,7 +133,7 @@ struct ChatMediaVideoPlayerTests {
         #expect(coordinator.isCurrentIntent(audioIntent))
     }
 
-    @Test func pausedVideoWaitsForPermissionChanges() async throws {
+    @Test func `paused video waits for permission changes`() async throws {
         let permission = VideoPlaybackPermission()
         let url = try self.silentClip(duration: 5)
         defer { try? FileManager.default.removeItem(at: url) }
@@ -106,9 +148,17 @@ struct ChatMediaVideoPlayerTests {
         try await self.waitUntil { video.player.timeControlStatus == .playing }
         video.player.pause()
         try await self.waitUntil { !video.isPlaying && coordinator.isActive(video) }
-        let checksAfterPause = permissionChecks
-        try await Task.sleep(for: .milliseconds(650))
-        #expect(permissionChecks == checksAfterPause)
+        // Let queued AVPlayer pause callbacks drain, then require a quiet interval.
+        // A recurring permission poll cannot settle for the full 650 milliseconds.
+        var checksAfterPause = permissionChecks
+        var quietSince = ContinuousClock.now
+        try await self.waitUntil {
+            if permissionChecks != checksAfterPause {
+                checksAfterPause = permissionChecks
+                quietSince = .now
+            }
+            return quietSince.duration(to: .now) >= .milliseconds(650)
+        }
 
         permission.allowed = false
         try await self.waitUntil { video.isPlaybackBlocked && !coordinator.isActive(video) }

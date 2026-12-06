@@ -7,9 +7,6 @@ import type {
 import { SIDEBAR_SESSION_PAGE_SIZE } from "./app-sidebar-session-types.ts";
 import { SidebarScrollContext } from "./sidebar-context-controller.ts";
 
-/** Section paging only reveals rows the roster already holds. Fetching the next
- *  roster page is a list-level action because it feeds every section at once --
- *  bolting it to one section left the others unable to recover missing rows. */
 export default function SessionPagination(params: {
   host: SidebarSessionListHost;
   section: RenderableSessionSection;
@@ -20,8 +17,16 @@ export default function SessionPagination(params: {
   const canShowLess = createMemo(
     () => section().visibleRowCount > section().collapsedVisibleRowCount,
   );
-  const showMore = () =>
-    host().setVisibleSessionLimit(section().id, section().visibleLimit + SIDEBAR_SESSION_PAGE_SIZE);
+  const busy = () => !canShowMore() && (section().reading ?? host().sessionData.sessionsLoading);
+  const moreLabel = () => t(busy() ? "common.loading" : "chat.selectors.loadMoreSessions");
+  const showMore = () => {
+    const group = section();
+    if (host().sidebarAgentsMode === "chip" && host().effectiveSessionsGrouping() !== "none") {
+      void host().loadMoreSidebarSessions(group);
+    } else {
+      host().setVisibleSessionLimit(group.id, group.visibleLimit + SIDEBAR_SESSION_PAGE_SIZE);
+    }
+  };
   const scroll = useContext(SidebarScrollContext);
   let end: HTMLDivElement;
   const onScroll = (delta: number) => {
@@ -48,14 +53,16 @@ export default function SessionPagination(params: {
   onSettled(() => scroll?.subscribeScroll(onScroll));
   return (
     <div ref={(element) => (end = element)} class="sidebar-session-pagination">
-      {canShowMore() ? (
+      {canShowMore() || section().canReadRoster ? (
         <button
           type="button"
           class="sidebar-session-pagination__button"
-          aria-label={t("chat.selectors.loadMoreSessions")}
+          aria-label={moreLabel()}
+          disabled={busy()}
+          aria-busy={busy() ? "true" : "false"}
           onClick={showMore}
         >
-          {t("chat.selectors.loadMoreSessions")}
+          {moreLabel()}
         </button>
       ) : undefined}
       {canShowLess() ? (

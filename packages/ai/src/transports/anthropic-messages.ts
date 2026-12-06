@@ -57,10 +57,6 @@ import {
 } from "../providers/tool-result-text.js";
 import { STREAM_ERROR_FALLBACK_TEXT } from "../replay-turn-classification.js";
 import {
-  buildAnthropicReplayPlan,
-  type AnthropicCompactionBlock,
-} from "./anthropic-compaction-replay.js";
-import {
   applyAnthropicContextManagementToRequest,
   applyAnthropicRequestCacheControl,
   buildAnthropicSystemBlocks,
@@ -78,7 +74,6 @@ import {
 
 type AnthropicReplayBlock =
   | ContentBlockParam
-  | AnthropicCompactionBlock
   | {
       type: "redacted_thinking";
       data?: string;
@@ -119,18 +114,21 @@ async function convertContentBlocks(
     content.some(isImageWithMediaPayload);
   if (!hasImages) {
     const text = extractToolResultText(content);
-    return text.trim()
-      ? text
-      : (mediaPlaceholder ??
-          (profile === "transport" ? "(no output)" : isError ? "[tool error with no output]" : ""));
+    return {
+      content: text.trim()
+        ? text
+        : (mediaPlaceholder ??
+          (profile === "transport" ? "(no output)" : isError ? "[tool error with no output]" : "")),
+    };
   }
   const blocks: Array<TextBlockParam | ImageBlockParam> = [];
+  const deferredImages: ImageBlockParam[] = [];
   for (const block of content) {
     if (!asOptionalObjectRecord(block)) {
       continue;
     }
     const blockText = extractToolResultBlockText(block);
-    if (blockText) {
+    if (blockText && (!isError || blockText.trim())) {
       blocks.push({ type: "text", text: blockText });
     }
     if (!isImageWithMediaPayload(block)) {
@@ -147,19 +145,25 @@ async function convertContentBlocks(
     if (normalizedImage?.type !== "image") {
       continue;
     }
-    blocks.push({
-      type: "image" as const,
+    const image: ImageBlockParam = {
+      type: "image",
       source: {
         type: "base64",
         media_type: resolveAnthropicImageMediaType(normalizedImage.mimeType),
         data: normalizedImage.data,
       },
-    });
+    };
+    if (isError) {
+      deferredImages.push(image);
+      blocks.push({ type: "text", text: "(image attached after the tool results)" });
+    } else {
+      blocks.push(image);
+    }
   }
   if (!blocks.some((block) => block.type === "text")) {
     blocks.unshift({ type: "text", text: mediaPlaceholder ?? "(see attached image)" });
   }
-  return blocks;
+  return { content: blocks, deferredImages };
 }
 
 /** Assemble both public Messages routes without changing their replay/default profiles. */
@@ -206,23 +210,18 @@ export async function buildAnthropicRequest(
       isOAuthToken ? toClaudeCodeToolName(name) : name,
     );
   }
-  const replayPlan = buildAnthropicReplayPlan(context.messages, model, {
-    enabled: !isOAuthToken && options?.anthropicServerCompaction === true,
-    sessionId: options?.sessionId,
-  });
   const cacheBreakpointOptOutMessageIndexes = new Set<number>();
   const transformed = managed
     ? getAiTransportHost().transformTransportMessages(
-        replayPlan.messages,
+        context.messages,
         model,
         normalizeAnthropicToolCallId,
         { preserveUnframedToolResults: preparedRequestSuffix.has(context) },
       )
-    : transformProviderMessages(replayPlan.messages, model, normalizeAnthropicToolCallId);
+    : transformProviderMessages(context.messages, model, normalizeAnthropicToolCallId);
   const allowReasoningContentReplay =
     managed && resolveProviderEndpoint(model).endpointClass === "xiaomi-native";
   const allowEmptySignature = model.compat?.allowEmptySignature;
-  const compaction = replayPlan.compaction;
   const replayThinkingEnabled =
     requiresClaudeAdaptiveThinking(model) || options?.thinkingEnabled === true;
   const messages: AnthropicWireMessage[] = [];
@@ -306,7 +305,7 @@ export async function buildAnthropicRequest(
       };
     }
     if (msg.role === "assistant") {
-      const blocks: AnthropicReplayBlock[] = i === 0 && compaction ? [compaction] : [];
+      const blocks: AnthropicReplayBlock[] = [];
       const reasoningContent: string[] = [];
       let omittedThinking = false;
       for (const block of msg.content) {
@@ -391,33 +390,46 @@ export async function buildAnthropicRequest(
     }
     if (msg.role === "toolResult") {
       const toolResults: ToolResultBlockParam[] = [];
+      const errorImages: Array<TextBlockParam | ImageBlockParam> = [];
       for (let j = i; j < end; j++) {
         const nextMsg = transformed.at(j);
         if (nextMsg?.role !== "toolResult") {
           break;
         }
+        const toolUseId = preparedRequestSuffix.has(context)
+          ? preparedRequestSuffix.toolCallId(
+              context,
+              nextMsg.toolCallId,
+              normalizeAnthropicToolCallId(nextMsg.toolCallId),
+            )
+          : nextMsg.toolCallId;
+        const { content, deferredImages } = await convertContentBlocks(
+          nextMsg.content,
+          model,
+          imageBudget,
+          profile,
+          nextMsg.isError,
+        );
+        // Anthropic requires text-only error results and all tool results before user images.
+        if (deferredImages?.length) {
+          errorImages.push(
+            {
+              type: "text",
+              text: `Images from failed tool call ${nextMsg.toolName} (${toolUseId}):`,
+            },
+            ...deferredImages,
+          );
+        }
         toolResults.push({
           type: "tool_result",
-          tool_use_id: preparedRequestSuffix.has(context)
-            ? preparedRequestSuffix.toolCallId(
-                context,
-                nextMsg.toolCallId,
-                normalizeAnthropicToolCallId(nextMsg.toolCallId),
-              )
-            : nextMsg.toolCallId,
-          content: await convertContentBlocks(
-            nextMsg.content,
-            model,
-            imageBudget,
-            profile,
-            nextMsg.isError,
-          ),
+          tool_use_id: toolUseId,
+          content,
           is_error: nextMsg.isError,
         });
       }
       return {
         role: "user",
-        content: toolResults,
+        content: errorImages.length ? [...toolResults, ...errorImages] : toolResults,
       };
     }
     return undefined;
@@ -454,9 +466,8 @@ export async function buildAnthropicRequest(
         end++;
       }
     }
-    // Image budgets and prepared suffix IDs are request-scoped. Compaction inserts
-    // a request-owned block before replay; none of these enter the projection cache.
-    let reusable = !compaction && !preparedRequestSuffix.has(context) && canReuse(msg);
+    // Image budgets and prepared suffix IDs are request-scoped; neither enters the projection cache.
+    let reusable = !preparedRequestSuffix.has(context) && canReuse(msg);
     for (let j = i + 1; reusable && j < end; j++) {
       const following = transformed[j];
       reusable = following !== undefined && canReuse(following);
@@ -509,7 +520,7 @@ export async function buildAnthropicRequest(
   const params: MessageCreateParamsStreaming = {
     model:
       managed && isDirectAnthropicModel(model) ? model.id.replace(/^anthropic\//i, "") : model.id,
-    // SAFETY: the API accepts in-history system messages and compaction blocks absent from the SDK union.
+    // SAFETY: the API accepts in-history system messages absent from the SDK union.
     messages: messages as MessageParam[],
     max_tokens: maxTokens ?? model.maxTokens,
     stream: true,
@@ -612,7 +623,7 @@ export async function buildAnthropicRequest(
     supportsCacheControlOnTools,
     cacheBreakpointOptOutMessageIndexes,
   );
-  return { params, toolProjection, replayedCompaction: replayPlan.compaction };
+  return { params, toolProjection };
 }
 
 /** Apply caller payload edits before restoring required request contracts and beta headers. */

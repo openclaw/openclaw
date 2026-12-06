@@ -51,14 +51,6 @@ export function isPluginsHubRoute(routeId: NavigationRouteId): boolean {
   );
 }
 
-/**
- * Plugin pages the Users section lists under Activity instead of the "more" menu: OpenClaw
- * ID remote access manages who can reach this claw.
- */
-export const USERS_SECTION_PLUGIN_PAGES: ReadonlySet<string> = new Set([
-  "openclaw-id-access/access",
-]);
-
 /** Every view the sidebar beside the rail can show; its boot snapshot saves each of them. */
 export const SIDEBAR_NAVIGATION_VIEWS = [
   "dashboards",
@@ -78,27 +70,21 @@ export function sidebarSectionForRoute(
     ? "automations"
     : isPluginsHubRoute(route)
       ? "customize"
-      : route === "activity"
+      : route === "activity" || route === "access"
         ? "online"
         : undefined;
 }
 
 /**
  * The sidebar a page shows, decided by the page alone: its section's list, the Sessions list
- * beside conversations, or none, leaving only the rail. The open plugin page's key places
- * plugin pages that belong to a section; a plugin page whose navigation item has children
- * (Workboard and its boards) lists them in a plugin sidebar.
+ * beside conversations, or none, leaving only the rail. A plugin page whose navigation item
+ * has children (Workboard and its boards) lists them in a plugin sidebar.
  */
 export function sidebarViewForPage(
   route: NavigationRouteId,
-  pluginKey?: string,
   pluginSection = false,
 ): ReturnType<typeof sidebarSectionForRoute> | "sessions" | "plugin" {
-  const section =
-    sidebarSectionForRoute(route) ??
-    (route === "plugin" && pluginKey && USERS_SECTION_PLUGIN_PAGES.has(pluginKey)
-      ? "online"
-      : undefined);
+  const section = sidebarSectionForRoute(route);
   if (section) {
     return section;
   }
@@ -132,7 +118,8 @@ export type SidebarZoneEntry =
   | { type: "route"; route: PersistedSidebarRoute }
   | { type: "plugin"; key: string }
   | { type: "session"; key: string; rail?: true }
-  | { type: "person"; profileId: string };
+  | { type: "person"; profileId: string }
+  | { type: "portal"; key: string };
 
 // Below the fixed Users item, the rail starts with Automations, Customize and
 // Usage; every other page waits in the "more" menu until it is pinned.
@@ -163,6 +150,11 @@ export function parseSidebarEntry(value: unknown): SidebarZoneEntry | null {
       }
     }
     return { type: "person", profileId };
+  }
+  if (value.startsWith("portal:")) {
+    // A portal ID or a permanent portal's config name; the Gateway decides whether it is open.
+    const key = value.slice("portal:".length);
+    return /^[\w.-]{1,128}$/u.test(key) ? { type: "portal", key } : null;
   }
   if (value.startsWith("workboard:")) {
     const boardId = value.slice("workboard:".length).trim();
@@ -195,11 +187,12 @@ export function serializeSidebarEntry(entry: SidebarZoneEntry): string {
 }
 
 /**
- * Native section pins lead the rail, above the Pages control and its separator;
- * plugin, session and person pins always follow it, bundled plugins included.
+ * Page pins lead the rail, above the Pages control and its separator: native sections and
+ * portals, in one saved order. Plugin, session and person pins always follow it, bundled
+ * plugins included.
  */
 export function isRailSectionPin(entry: string): boolean {
-  return entry.startsWith("route:");
+  return entry.startsWith("route:") || entry.startsWith("portal:");
 }
 
 export { personalSessionPinKeys } from "../../packages/gateway-protocol/src/schema/ui-navigation-preferences.ts";
@@ -384,6 +377,7 @@ const NAVIGATION_PRESENTATION: Record<NavigationRouteId, NavigationPresentation>
   templates: navigationPresentation("blobster", "templates"),
   agents: navigationPresentation("bot", "agents"),
   activity: navigationPresentation("activity", "activity"),
+  access: navigationPresentation("access", "access"),
   meetings: navigationPresentation("meetings", "meetings"),
   apps: navigationPresentation("layoutGrid", "apps"),
   portals: navigationPresentation("portals", "portals"),

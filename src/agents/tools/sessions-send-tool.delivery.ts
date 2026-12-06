@@ -103,6 +103,7 @@ export async function notifySessionsSendSession(params: {
           {
             sessionKey: params.sessionKey,
             contextKey: `session-notify:${params.runId}`,
+            inputProvenance: params.inputProvenance,
           },
           params.targetAgentId,
         ),
@@ -236,11 +237,6 @@ export async function trySessionsSendActiveRunDelivery(
           )
         : undefined;
     const activeRunSessionId = activeOperation?.sessionId;
-    if (params.mode === "steer" && !activeRunSessionId) {
-      throw new Error(
-        "Target has no active run that accepts steering. Use mode=followup to start a new turn.",
-      );
-    }
     const expectedActiveSessionId = params.expectedSessionId ?? params.preparedTargetSessionId;
     if (
       activeRunSessionId &&
@@ -253,9 +249,6 @@ export async function trySessionsSendActiveRunDelivery(
     if (activeOperation && activeRunSessionId && messageText) {
       const requesterOrigin = selection.requesterOrigin;
       if (!requesterOrigin) {
-        if (params.mode === "steer") {
-          throw new Error('Cannot verify requester identity for steering; use mode: "followup".');
-        }
         return {};
       }
       const queue = async (
@@ -347,19 +340,12 @@ export async function trySessionsSendActiveRunDelivery(
         steer.reason === "requester_origin_mismatch" ||
         steer.reason === "tool_authority_mismatch"
       ) {
-        if (params.mode === "steer") {
-          throw new Error(
-            steer.reason === "requester_origin_mismatch"
-              ? 'Active run has a different requester; use mode: "followup".'
-              : 'Requester policy does not match the active run; use mode: "followup".',
-          );
-        }
+        // The sender's own followup admission keeps another requester's authority out of reach.
         return {};
       }
       // A definite capability refusal leaves ordinary input on its captured
       // conversation. Revocation and uncertain native commitment never retry.
       if (
-        params.mode !== "steer" &&
         params.allowActiveRunQueueDelivery &&
         !isCronRunSessionKey(params.sessionKey) &&
         FALLBACK_STEER_REJECTIONS.has(steer.reason)
@@ -370,7 +356,6 @@ export async function trySessionsSendActiveRunDelivery(
         ? undefined
         : resolveCronRunScopedFallbackSessionKey(params.sessionKey);
       if (
-        params.mode === "steer" ||
         (!ownChild && (params.expectedSessionId || !fallbackSessionKey)) ||
         (!ownChild && !FALLBACK_STEER_REJECTIONS.has(steer.reason))
       ) {
@@ -496,6 +481,7 @@ export async function startSessionsSendAgentRun(
             agentToolCaller: {
               agentId: caller.agentId,
               sessionKey: caller.sessionKey,
+              runtimePolicySessionKey: caller.runtimePolicySessionKey,
               requesterOrigin: selection.requesterOrigin,
             },
           }
@@ -624,9 +610,9 @@ export async function createConfiguredAgentMainSession(params: {
   if (requesterPolicyError) {
     throw new Error(requesterPolicyError);
   }
-  if (params.mode === "steer" || params.mode === "notify" || params.mode === "resume") {
+  if (params.mode === "notify" || params.mode === "resume") {
     throw new Error(
-      "Cannot notify, steer, or resume a missing session. Use mode=followup to start a new turn.",
+      "Cannot notify or resume a missing session. Use mode=followup to start a new turn.",
     );
   }
   try {

@@ -3240,7 +3240,10 @@ if (process.env.PR_TEST_INTERRUPT !== "1") process.exit(Number(process.env.PR_TE
     parkCanonicalOffAnchor(fixture);
     writeExecutable(
       join(fixture.bin, "python3"),
-      `#!/bin/sh\n'${resolveCommand("python3")}' "$@" || exit\ncase "\${3-}" in */export-tree.py) chmod -x "$7/scripts/pr" ;; esac\n`,
+      `#!/bin/sh
+'${resolveCommand("python3")}' "$@" || exit
+case "\${3##*/}:\${7##*/}" in export-tree.py:${ANCHOR_PREFIX}*) chmod a-x "$7/scripts/pr" ;; esac
+`,
     );
     const result = runWrapper(fixture, ["unknown-command"], "linked", {
       env: fixture.env,

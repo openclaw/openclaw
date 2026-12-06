@@ -36,7 +36,7 @@ import { AgentHarnessPreflightError } from "./errors.js";
 import { listRegisteredAgentHarnesses } from "./registry.js";
 import { resolveAgentHarnessSupport } from "./route-support.js";
 import type {
-  AgentHarness,
+  AgentHarnessImplementation,
   AgentHarnessPreparedAuthSupport,
   AgentHarnessSupport,
   AgentHarnessSupportContext,
@@ -132,7 +132,6 @@ export function buildAgentHarnessSupportContext(
     /** Prepared provider facts take precedence over config rediscovery. */
     modelProvider?: AgentHarnessSupportContext["modelProvider"];
     requestedRuntime: AgentHarnessSupportContext["requestedRuntime"];
-    contextManagement?: AgentHarness["contextManagement"];
     config?: OpenClawConfig;
     /** Finalized route/auth selection; missing runtimePolicy stays undeclared. */
     preparedModelProvider?: boolean;
@@ -178,10 +177,12 @@ export function buildAgentHarnessSupportContext(
       ? "present"
       : "none");
   const agentId = resolveAgentRuntimePolicyAgentId(params);
-  const hasConfiguredProviderRequestParams = hasAuthoredProviderRequestParams(
-    { config: params.config, provider: params.provider, modelId: params.modelId, agentId },
-    { nativeContextManagement: params.contextManagement === "native" },
-  );
+  const hasConfiguredProviderRequestParams = hasAuthoredProviderRequestParams({
+    config: params.config,
+    provider: params.provider,
+    modelId: params.modelId,
+    agentId,
+  });
   const configuredModelProvider = providerConfig
     ? {
         api: modelConfig?.api ?? providerConfig.api ?? "openai-responses",
@@ -316,7 +317,7 @@ export function resolveAutoAgentHarnessId(
 }
 
 export function resolveAutoAgentHarnessSelection(
-  harnesses: readonly AgentHarness[],
+  harnesses: readonly AgentHarnessImplementation[],
   provider: string,
   createSupportContext: () => AgentHarnessSupportContext,
   projection = false,
@@ -340,17 +341,17 @@ export function resolveAutoAgentHarnessSelection(
 }
 
 function isSupportedHarness(entry: {
-  harness: AgentHarness;
+  harness: AgentHarnessImplementation;
   support: AgentHarnessSupport;
 }): entry is {
-  harness: AgentHarness;
+  harness: AgentHarnessImplementation;
   support: AgentHarnessSupport & { supported: true };
 } {
   return entry.support.supported;
 }
 
 export function assertPluginHarnessConversationToolPolicySupport(
-  harness: AgentHarness,
+  harness: AgentHarnessImplementation,
   restricted: boolean,
 ): void {
   if (

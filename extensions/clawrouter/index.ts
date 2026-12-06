@@ -34,7 +34,9 @@ import manifest from "./openclaw.plugin.json" with { type: "json" };
 import { parseClawRouterPool, type ClawRouterPoolResult } from "./pool.js";
 import {
   buildClawRouterProviderConfig,
+  ClawRouterCatalogRefusal,
   CLAWROUTER_MODEL_NOT_OFFERED_CODE,
+  CLAWROUTER_POOL_UNAVAILABLE_CODE,
   decisionCapabilities,
   CLAWROUTER_REASONING_EFFORT_LEVELS,
   normalizeClawRouterReasoningEfforts,
@@ -354,6 +356,8 @@ export default defineSingleProviderPluginEntry({
     );
   },
   provider() {
+    // Credential and endpoint scopes whose catalog last failed, with any running retry.
+    const unreachableCatalogs = new Map<string, Promise<unknown> | undefined>();
     return {
       label: "ClawRouter",
       docsPath: "/providers/clawrouter",
@@ -361,6 +365,9 @@ export default defineSingleProviderPluginEntry({
         // The key's catalog can't serve this model; other models and fallbacks still can.
         if (code === CLAWROUTER_MODEL_NOT_OFFERED_CODE) {
           return "model_not_found";
+        }
+        if (code === CLAWROUTER_POOL_UNAVAILABLE_CODE && status === undefined) {
+          return "route_unavailable";
         }
         // The session's empty upstream grant cannot recover by retrying the shared router key.
         return provider?.trim().toLowerCase() === PROVIDER_ID &&
@@ -442,18 +449,50 @@ export default defineSingleProviderPluginEntry({
         if (!apiKey) {
           return undefined;
         }
-        const providerConfig = await buildClawRouterProviderConfig({
-          apiKey,
-          discoveryApiKey: apiKey,
-          baseUrl: ctx.providerConfig?.baseUrl ?? configuredBaseUrl(ctx.config),
-          requestedModelId: ctx.modelId,
-          requestedModelApi:
-            ctx.providerConfig?.models?.find((model) => model.id === ctx.modelId)?.api ??
-            ctx.modelRegistry?.find(PROVIDER_ID, ctx.modelId)?.api ??
-            ctx.providerConfig?.api,
+        const baseUrl = ctx.providerConfig?.baseUrl ?? configuredBaseUrl(ctx.config);
+        const loadCatalog = () =>
+          buildClawRouterProviderConfig({
+            apiKey,
+            discoveryApiKey: apiKey,
+            baseUrl,
+            requestedModelId: ctx.modelId,
+            requestedModelApi:
+              ctx.providerConfig?.models?.find((model) => model.id === ctx.modelId)?.api ??
+              ctx.modelRegistry?.find(PROVIDER_ID, ctx.modelId)?.api ??
+              ctx.providerConfig?.api,
+          });
+        // A catalog that refuses this model stays authoritative. An unreachable one must
+        // not fail or delay turns: the runner keeps the published row while one
+        // background refresh at a time retries the catalog.
+        const scope = JSON.stringify([normalizeClawRouterRootUrl(baseUrl), apiKey]);
+        if (unreachableCatalogs.has(scope)) {
+          if (!unreachableCatalogs.get(scope)) {
+            unreachableCatalogs.set(
+              scope,
+              loadCatalog().then(
+                () => unreachableCatalogs.delete(scope),
+                (error: unknown) =>
+                  error instanceof ClawRouterCatalogRefusal
+                    ? unreachableCatalogs.delete(scope)
+                    : unreachableCatalogs.set(scope, undefined),
+              ),
+            );
+          }
+          return undefined;
+        }
+        const providerConfig = await loadCatalog().catch(async (error: unknown) => {
+          if (error instanceof ClawRouterCatalogRefusal) {
+            throw error;
+          }
+          unreachableCatalogs.set(scope, undefined);
+          const { createSubsystemLogger } = await import("openclaw/plugin-sdk/runtime-env");
+          createSubsystemLogger("clawrouter").warn(
+            `catalog refresh failed; using the published row for ${ctx.modelId}: ${String(error)}`,
+          );
+          return undefined;
         });
-        const model = providerConfig.models.find((entry) => entry.id === ctx.modelId);
-        if (!model) {
+        const model = providerConfig?.models.find((entry) => entry.id === ctx.modelId);
+        if (!providerConfig || !model) {
           return undefined;
         }
         return {

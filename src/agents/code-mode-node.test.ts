@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
 import { once } from "node:events";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { BroadcastChannel, getEnvironmentData, setEnvironmentData } from "node:worker_threads";
@@ -115,10 +116,16 @@ const guestTimeout = {
 async function runNodeProbe(
   body: string,
   workerUrl = runtimeProcess.resolveRuntimeProcessEntrypointUrl("codeModeNode"),
+  traceThreads = false,
 ): Promise<unknown> {
   return withTempDir("code-mode-probe-", async (directory) => {
+    const trace = path.join(directory, "threads");
+    const fixture = new URL(workerUrl);
+    if (traceThreads) {
+      fixture.searchParams.set("threadTrace", trace);
+    }
     const bootstrap = await writeSealedRuntimeProcessFixture(directory, "worker", {
-      codeModeNode: workerUrl,
+      codeModeNode: fixture,
     });
     const probe = `
       import { nodeCodeModeExecutor } from ${JSON.stringify(new URL("./code-mode-node.ts", import.meta.url).href)};
@@ -146,8 +153,23 @@ async function runNodeProbe(
       }
     `;
     const { stdout } = await promisify(execFile)(
-      process.execPath,
+      traceThreads ? "strace" : process.execPath,
       [
+        ...(traceThreads
+          ? [
+              "-ff",
+              "-qq",
+              "--seccomp-bpf",
+              "-e",
+              "trace=clone,clone3",
+              "-e",
+              "status=successful",
+              "-o",
+              trace,
+              "--",
+              process.execPath,
+            ]
+          : []),
         "--import",
         fileURLToPath(new URL("../../scripts/tsx.mjs", import.meta.url)),
         "--input-type=module",
@@ -266,6 +288,27 @@ it("contains dynamic imports and late guest rejections in the owning cell", asyn
     unhandled: [],
   });
 });
+
+it.skipIf(process.platform !== "linux")(
+  "runs cells without per-evaluation native threads",
+  async () => {
+    const observed = await runNodeProbe(
+      `
+        const cells = [];
+        for (let i = 0; i < 20; i++) cells.push(await run("return watchdogThreads();"));
+        console.log(JSON.stringify(cells));
+      `,
+      new URL("./code-mode-node.watchdog.test-support.ts", import.meta.url),
+      true,
+    );
+    expect(observed).toMatchObject(
+      Array.from({ length: 20 }, () => ({
+        status: "completed",
+        value: { kind: "complete", json: "[]" },
+      })),
+    );
+  },
+);
 
 it("reports heap exhaustion, recovers, and bounds captured output below the heap limit", async () => {
   // Vitest runs inside a Worker whose inherited heap flags can override resourceLimits.

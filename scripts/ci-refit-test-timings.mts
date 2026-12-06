@@ -130,7 +130,7 @@ async function main() {
     "PR compact and tooling measurements execute the merge-ref; workflow/job SHAs identify the PR head.\n",
   );
   console.log(
-    "| Source | Run | Attempt | Workflow SHA | Created (UTC) | Workflow result | Parsed profiles | Timing jobs |\n| --- | ---: | ---: | --- | --- | --- | --- | ---: |",
+    "| Source | Run | Attempts | Workflow SHA | Created (UTC) | Workflow result | Run profiles | Timing jobs |\n| --- | ---: | --- | --- | --- | --- | --- | ---: |",
   );
   // New gh versions reject reporter ANSI unless opted in; logs are parsed, never printed.
   const logFlags =
@@ -142,12 +142,6 @@ async function main() {
   const seenJobs = new Map<number, string>();
   async function readRun(run: z.infer<typeof runSchema>, source: TimingSource) {
     const logs: CiTimingRun["logs"] = [];
-    // Successful PRs can select a strict subset of the suite.
-    const completeInventory =
-      source !== "pull-request" &&
-      source !== "tooling" &&
-      source !== "packed-release" &&
-      run.conclusion === "success";
     const jobsByAttempt: TimingJob[][] = [];
     let afterCutoff = false;
     let pages = 0;
@@ -282,22 +276,23 @@ async function main() {
           return { kind: job.kind, labels: job.labels, text };
         }),
       );
-      const { contributingRunIds } = refitTestTimings([
-        { id: run.id, createdAt: run.created_at, logs: attemptLogs, completeInventory },
-      ]);
-      const profiles = Object.entries(contributingRunIds)
-        .filter(([, ids]) => ids.length > 0)
-        .map(([profile]) => profile);
-      console.log(
-        `| ${source} | ${run.id} | ${attempt} | ${run.head_sha} | ${run.created_at} | ${run.conclusion} | ${profiles.join(", ") || "none"} | ${attemptLogs.length} |`,
-      );
       logs.push(...attemptLogs);
     }
     const { conclusion } = run;
     if (conclusion !== "success" && conclusion !== "failure") {
       throw new Error(`Run ${run.id} has no usable conclusion`);
     }
-    return { ...run, conclusion, source, logs };
+    const timingRun: CapturedTimingRun = { ...run, conclusion, source, logs };
+    // Reporting and sampling share the whole-run result, including retry and PR semantics.
+    const { contributingRunIds } = refitTestTimings([forRefit(timingRun)]);
+    const profiles = Object.entries(contributingRunIds)
+      .filter(([, ids]) => ids.length > 0)
+      .map(([profile]) => profile);
+    const attempts = run.run_attempt === 1 ? "1" : `1-${run.run_attempt}`;
+    console.log(
+      `| ${source} | ${run.id} | ${attempts} | ${run.head_sha} | ${run.created_at} | ${run.conclusion} | ${profiles.join(", ") || "none"} | ${logs.length} |`,
+    );
+    return { run: timingRun, contributingRunIds };
   }
   function forRefit(run: CapturedTimingRun, excludeChangedUi = false): CiTimingRun {
     // Recompute against the replay checkout. Captured exclusions would price stale source.
@@ -446,7 +441,7 @@ async function main() {
           );
           continue;
         }
-        const { contributingRunIds } = refitTestTimings([forRefit(timingRun)]);
+        const { contributingRunIds } = timingRun;
         const compact = CI_TIMING_PROFILES.some(
           (profile) => contributingRunIds[profile].length > 0,
         );
@@ -461,7 +456,7 @@ async function main() {
                   0
               : contributingRunIds.repoE2e.length > 0;
         if (contributes) {
-          runs.push(timingRun);
+          runs.push(timingRun.run);
           sampled += 1;
           if (sampled === count) {
             return;
@@ -501,7 +496,7 @@ async function main() {
           `Requested tooling run ${id} has jobs completed after frozen UTC cutoff ${upper}.`,
         );
       }
-      runs.push(timingRun);
+      runs.push(timingRun.run);
     }
     validateContributors();
   } else {
