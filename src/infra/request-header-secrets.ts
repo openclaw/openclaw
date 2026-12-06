@@ -250,6 +250,9 @@ function* decodedSpans(
   const escapes = decodedEscapes(text, form);
   let next = escapes.next();
   let extra = 0;
+  // Overlaps are merged before projection, so both endpoints advance monotonically, even for a
+  // clipped suffix. At each endpoint, extra is the UTF-16 length removed by preceding escapes.
+  // Adding it maps back one layer; composing those offsets recovers the original source range.
   const sourceOffset = (index: number) => {
     while (!next.done && next.value.start - extra + next.value.value.length <= index) {
       extra += next.value.end - next.value.start - next.value.value.length;
