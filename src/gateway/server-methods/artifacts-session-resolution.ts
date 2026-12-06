@@ -10,7 +10,10 @@ import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
 import type { SessionRowProjection } from "../session-row-projection.js";
 import { hasSessionReadAccessChanged } from "../session-sharing-policy.js";
 import { SessionMutationFactsUnavailableError } from "../session-sharing-preparation.js";
-import { prepareSessionSharingRead } from "../session-sharing-target-read.js";
+import {
+  prepareSessionSharingRead,
+  type SessionSharingReadProjection,
+} from "../session-sharing-target-read.js";
 import {
   authorizeIncognitoSessionTarget,
   createSessionListEntryFilter,
@@ -23,7 +26,8 @@ export type ArtifactQuery = ArtifactsListParams;
 type ArtifactSessionProjection = Pick<
   SessionRowProjection,
   "ensureMaterialized" | "findBySessionId" | "sharingRevision"
->;
+> &
+  SessionSharingReadProjection;
 
 export type ArtifactSessionAccess = {
   getRuntimeConfig: () => OpenClawConfig;
@@ -139,6 +143,7 @@ export async function prepareArtifactSessionResolution(
         sessionKey: resolved.sessionKey,
         agentId: resolved.agentId,
         preserveQualifiedAddress: !query.sessionKey,
+        projection,
       });
       access.retain(facts.release);
       const initialTarget = facts.readCurrent(cfg).target;

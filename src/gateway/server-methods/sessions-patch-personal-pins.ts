@@ -98,6 +98,7 @@ export async function patchPersonalSessionPins(
             {
               ...options,
               ...address,
+              prepareMembership: true,
               respond: (_ok, _value, error) => {
                 if (error) {
                   errors.set(index, error);

@@ -110,6 +110,30 @@ describe("authenticated request completion", { concurrent: false }, () => {
     expect(error?.details).toMatchObject({ method: "sessions.list" });
   });
 
+  it("answers a full worker queue retryably without worker internals", async () => {
+    const { WorkerTaskError } = await import("../../../infra/worker-task-pool.js");
+    // mock-isolation: The handler fails as a request refused by a full worker queue does.
+    vi.doMock("./authenticated-request-dispatch.server-methods.runtime.js", () => ({
+      handleGatewayRequest: async () => {
+        throw new WorkerTaskError("worker task capacity reached [task=t pool]", "overloaded");
+      },
+    }));
+    const { createDispatchTestHarness, createOperatorWsClient, requestFrame } =
+      await import("./authenticated-request-dispatch.test-support.js");
+    const harness = createDispatchTestHarness();
+    await harness.dispatcher.dispatch(
+      requestFrame("busy", "sessions.create"),
+      createOperatorWsClient(),
+    );
+    const { error } = await harness.awaitResponseFrame("busy");
+    expect(error).toMatchObject({
+      code: "UNAVAILABLE",
+      retryable: true,
+      details: { method: "sessions.create" },
+    });
+    expect(error?.message).not.toContain("worker task");
+  });
+
   it.for(["lazy import", "start scheduler"] as const)(
     "rejects access revoked during %s before entering the handler",
     async (stage, { signal }) => {

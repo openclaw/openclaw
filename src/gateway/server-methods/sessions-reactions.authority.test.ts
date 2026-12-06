@@ -51,33 +51,35 @@ it("lists and commits member reactions without caller-thread SQL", () =>
     expect(exec).not.toHaveBeenCalled();
   }));
 
-it("reads membership at request start and rejects failed or revoked reads", () =>
+it("awaits membership preparation and rejects failed or revoked preparations", () =>
   withReactionState(async () => {
     await seedSession({ visibility: "read-only" });
     addSessionMember(transcriptScope, { identityId: "alice", addedBy: "owner" });
     const messageId = await appendMessage();
     const requestContext = context();
     await listReactions(client("alice"), requestContext);
-    const prepare = sharingPreparation.prepareSessionMutationFacts;
+    const projection = getSessionRowProjection(requestContext)!;
+    const prepare = projection.prepareMembership.bind(projection);
     for (const outcome of ["ready", "rejected", "profile-changed"] as const) {
       const reactor = client("alice");
       const gate = reactionGate();
       const preparation = vi
-        .spyOn(sharingPreparation, "prepareSessionMutationFacts")
-        .mockImplementationOnce(async (params) => {
+        .spyOn(projection, "prepareMembership")
+        .mockImplementationOnce(async () => {
           await gate.wait();
           if (outcome === "rejected") {
-            throw new sharingPreparation.SessionMutationFactsUnavailableError();
+            throw new Error("membership reader unavailable");
           }
-          return await prepare(params);
+          await prepare();
         });
       const read = vi.spyOn(transcriptReaders, "readSessionMessageByIdAsync");
+      sessionChanges.emit({ agentId: "main", sessionKey, factsInvalidated: true });
       const pending = setReaction(messageId, {}, reactor, requestContext);
       try {
         await awaitGateBeforeSettlement(
           gate.entered,
           pending,
-          "reaction skipped its membership read",
+          "reaction skipped membership preparation",
         );
         expect(read).not.toHaveBeenCalled();
         if (outcome === "profile-changed") {

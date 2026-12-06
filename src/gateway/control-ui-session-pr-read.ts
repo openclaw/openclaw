@@ -524,10 +524,6 @@ export function createControlUiSessionPrRead(params: {
           retained = undefined;
         }
       }
-      // Watcher access reads projected membership; prepare it once, then serve what is published.
-      if (projection.needsMembershipPreparation()) {
-        await projection.prepareMembership();
-      }
       const target = await withReadySessionRows(
         projection,
         (cfg) => {

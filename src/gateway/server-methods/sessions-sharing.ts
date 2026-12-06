@@ -542,22 +542,17 @@ export const sessionSharingHandlers: GatewayRequestHandlers = {
           });
         }
       });
-      // Withhold the token unless authority holds and the committed grant is still this request's.
       const { target: published } = access.current();
-      const committed = await readSessionMembersInWorker({
-        agentId: published.agentId,
-        sessionKey: published.storeKey,
-        storePath: published.storePath,
-      });
-      if (resolveSessionPublicShare(committed.entry)?.id !== publicShareGrant?.id) {
+      const currentGrant = resolveSessionPublicShare(published.entry);
+      if (currentGrant?.id !== publicShareGrant?.id) {
         throw new Error("session publication changed before sharing response");
       }
       const publicShare =
-        publicShareGrant && tokenCodec
+        currentGrant && tokenCodec
           ? projectPublicSessionShare({
               agentId: published.agentId,
               sessionKey: published.canonicalKey,
-              grant: publicShareGrant,
+              grant: currentGrant,
               codec: tokenCodec,
             })
           : undefined;

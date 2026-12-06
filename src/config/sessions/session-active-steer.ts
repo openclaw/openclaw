@@ -39,21 +39,15 @@ export function captureSessionActiveSteerTarget(
 export function matchesSessionSteeringSource(
   target: { sessionKey: string; sessionId: string },
   current:
-    | {
-        storePath: string;
-        readSource?: { path: string };
-        canonicalKey: string;
-        entry: { sessionId?: string };
-      }
+    | { storePath: string; canonicalKey: string; entry: { sessionId?: string } }
     | null
     | undefined,
   admitted: { storePath: string } | null | undefined,
 ) {
-  // The committed read names its physical database; a configured alias path is the same store.
   return Boolean(
     admitted &&
     current &&
-    (current.readSource?.path ?? current.storePath) === admitted.storePath &&
+    current.storePath === admitted.storePath &&
     current.canonicalKey === target.sessionKey &&
     current.entry.sessionId === target.sessionId,
   );

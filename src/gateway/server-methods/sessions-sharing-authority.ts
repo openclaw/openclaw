@@ -22,6 +22,7 @@ export async function prepareSessionSharingAccess(
   params: Pick<GatewayRequestHandlerOptions, "client" | "context" | "respond" | "signal"> & {
     sessionKey: string;
     agentId?: string;
+    prepareMembership?: boolean;
   },
   callerChanged: () => never,
 ) {
@@ -43,7 +44,13 @@ export async function prepareSessionSharingAccess(
     }
   };
   assertCaller();
-  const facts = await prepareSessionSharingRead({ cfg, ...targetRef });
+  if (params.prepareMembership) {
+    if (projection.needsMembershipPreparation()) {
+      await projection.prepareMembership();
+      assertCaller();
+    }
+  }
+  const facts = await prepareSessionSharingRead({ cfg, ...targetRef, projection });
   return {
     projection,
     query: { key: targetRef.sessionKey, agentId: targetRef.agentId },

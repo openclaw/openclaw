@@ -38,7 +38,6 @@ import {
 } from "../session-row-projection-access.js";
 import { createSessionRowProjection } from "../session-row-projection.js";
 import { resolveSessionMutationAuthorizationAsync } from "../session-sharing-authorization-async.js";
-import * as sharingPreparation from "../session-sharing-preparation.js";
 import { SessionMutationFactsUnavailableError } from "../session-sharing-preparation.js";
 import { authorizeResolvedSessionMutationAsync } from "../session-sharing.js";
 import { createWorkerSessionPlacementStore } from "../worker-environments/placement-store.js";
@@ -392,9 +391,7 @@ it("adds, lists, and removes session members without caller-thread SQL after col
     expect(exec).not.toHaveBeenCalled();
   }));
 
-it("applies a foreign ownership change published during a read to the next request", async ({
-  signal,
-}) => {
+it("refuses membership evidence after a published foreign ownership change", async ({ signal }) => {
   await withState(async () => {
     const sessionKey = "agent:main:sharing-snapshot-owner";
     const scope = { agentId: "main", sessionKey };
@@ -452,18 +449,16 @@ it("applies a foreign ownership change published during a read to the next reque
         reservation,
         "fixture writer did not retain its native reservation",
       );
-      // Authority is checked once at request start; the started read finishes on its facts.
-      const started = invoke("session.members.listEvidence");
+      const denied = expect(invoke("session.members.listEvidence")).rejects.toThrow(
+        "session ownership changed before sharing read",
+      );
       await waitForGate(
         snapshotRead.promise,
-        started,
+        denied,
         "sharing read did not reach the foreign ownership change",
       );
       releaseWriter.resolve();
-      await withinTest(started, signal);
-      await expect(invoke("session.members.listEvidence")).rejects.toThrow(
-        "session ownership changed before sharing read",
-      );
+      await withinTest(denied, signal);
     } finally {
       releaseWriter.resolve();
       await reservation;
@@ -524,7 +519,7 @@ it("refuses revoked managers and dirty membership at the worker commit grant", (
     }
   }));
 
-it("keeps the original session bound after its membership read", () =>
+it("keeps the original session bound while membership preparation yields", () =>
   withState(async () => {
     const sessionKey = "agent:main:sharing-preparation";
     const scope = { agentId: "main", sessionKey };
@@ -532,25 +527,23 @@ it("keeps the original session bound after its membership read", () =>
     addSessionMember(scope, { identityId: "guest", addedBy: "owner" });
     const manager = preparedClient("admin");
     manager.connect.scopes = ["operator.admin"];
-    const { invoke, requestContext } = await sharingSession(sessionKey, manager);
+    const { invoke, requestContext, projection } = await sharingSession(sessionKey, manager);
     const entered = createDeferredCore();
     const release = createDeferredCore();
-    const prepare = sharingPreparation.prepareSessionMutationFacts;
-    vi.spyOn(sharingPreparation, "prepareSessionMutationFacts").mockImplementationOnce(
-      async (params) => {
-        const facts = await prepare(params);
-        entered.resolve();
-        await release.promise;
-        return facts;
-      },
-    );
+    const prepare = projection.prepareMembership.bind(projection);
+    vi.spyOn(projection, "prepareMembership").mockImplementationOnce(async () => {
+      entered.resolve();
+      await release.promise;
+      await prepare();
+    });
+    sessionChanges.emit({ agentId: "main", sessionKey, factsInvalidated: "category" });
     const pending = invoke("session.members.remove", { identityId: "guest" });
     const outcome = pending.catch((error: unknown) => error);
     try {
       await awaitGateBeforeSettlement(
         entered.promise,
         pending,
-        "sharing skipped its membership read",
+        "sharing skipped membership preparation",
       );
       replaceSessionEntrySync(scope, { sessionId: "replacement", updatedAt: Date.now() });
       addSessionMember(scope, { identityId: "guest", addedBy: "replacement-owner" });

@@ -242,8 +242,6 @@ it.each(["options", "shared-observation"] as const)(
         sourcePath: replacement.storePath,
         sourceAgentId: replacement.agentId,
       }),
-      bindCreation: () => {},
-      prepareRead: () => undefined,
       release,
     });
     const first = prepare(request, undefined, undefined, purpose);
