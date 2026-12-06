@@ -63,3 +63,32 @@ export function parseSlashCommandOrNull(
   }
   return splitCommandAction(trimmed.slice(slash.length).trim(), defaultAction);
 }
+
+const GOAL_COMMAND_PREFIX = "/goal";
+const GOAL_ACTIONS = new Set([
+  "block",
+  "blocked",
+  "clear",
+  "complete",
+  "create",
+  "done",
+  "edit",
+  "pause",
+  "resume",
+  "set",
+  "start",
+  "status",
+]);
+
+/** Parses /goal action text, defaulting unknown actions to goal creation. */
+export function parseGoalCommand(raw: string): { action: string; text: string } | null {
+  const argText = matchSlashCommandToken(raw, GOAL_COMMAND_PREFIX);
+  if (argText === null) {
+    return null;
+  }
+  const { action, args } = splitCommandAction(argText, "status");
+  if (!GOAL_ACTIONS.has(action)) {
+    return { action: "start", text: argText };
+  }
+  return { action, text: args };
+}

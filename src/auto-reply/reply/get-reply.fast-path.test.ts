@@ -303,69 +303,112 @@ describe("getReplyFromConfig fast test bootstrap", () => {
     );
   });
 
-  it("continues native slash goal starts with the rewritten command-safe prompt", async () => {
-    const continuationPrompt = `Pursue this goal exactly as written from this JSON string: "\\/status"`;
-    const continueDirectives = async ({
-      triggerBodyNormalized,
-    }: {
-      triggerBodyNormalized: string;
-    }) =>
-      createGetReplyContinueDirectivesResult({
-        body: triggerBodyNormalized,
-        commandSource: triggerBodyNormalized,
-        abortKey: sessionKey,
-        from: "telegram:user:42",
-        to: "telegram:123",
-        senderId: "telegram:user:42",
-        senderIsOwner: true,
-        resetHookTriggered: false,
-      });
-    mocks.resolveReplyDirectives
-      .mockImplementationOnce(continueDirectives)
-      .mockImplementationOnce(async (params: { triggerBodyNormalized: string }) => {
-        expect(params.triggerBodyNormalized).toBe(continuationPrompt);
-        return continueDirectives(params);
-      });
-    mocks.handleInlineActions.mockImplementation(async (params: unknown) => {
-      expect(params).toMatchObject({
-        command: {
-          rawBodyNormalized: continuationPrompt,
-          commandBodyNormalized: continuationPrompt,
-        },
-        cleanedBody: continuationPrompt,
-      });
-      return {
-        kind: "continue",
-        directives: {},
-        abortedLastRun: false,
-        cleanedBody: continuationPrompt,
-      };
-    });
-    const onSessionMetadataChanges = vi.fn();
-    const opts: InternalGetReplyOptions = { onSessionMetadataChanges };
-    await expect(
-      getReplyFromConfig(
-        nativeCtx("/goal start /status"),
-        opts,
-        config("anthropic/claude-opus-4-6"),
-      ),
-    ).resolves.toEqual({ text: "ok" });
-    expect(onSessionMetadataChanges).toHaveBeenCalledWith([
-      { sessionKey, agentId: "main", reason: "command-metadata" },
-    ]);
-    expect(onSessionMetadataChanges.mock.invocationCallOrder[0]).toBeLessThan(
-      expectDefined(
-        vi.mocked(runPreparedReplyMock).mock.invocationCallOrder[0],
-        "prepared reply call order",
-      ),
+  it("keeps a native goal status with a literal newline separator read-only", async () => {
+    const reply = await getReplyFromConfig(
+      nativeCtx(String.raw`/goal status\n`),
+      undefined,
+      config(),
     );
-    expect(readSession().goal?.objective).toBe("/status");
-    expect(preparedReply()).toMatchObject({
-      command: { commandBodyNormalized: continuationPrompt },
-      sessionCtx: { BodyForAgent: continuationPrompt },
-    });
-    expect(mocks.handleInlineActions).toHaveBeenCalledTimes(2);
+    expectNativePayload(reply, "No goal");
+    expect(readSession().goal).toBeUndefined();
   });
+
+  it.each([
+    [String.raw`/goal \nBot status`, "No goal"],
+    [String.raw`/goal \nBot start`, "Usage: /goal start"],
+  ])("does not create a goal for %j in a group", async (input, expected) => {
+    const cfg = config();
+    const reply = await getReplyFromConfig(
+      nativeCtx(input, { ChatType: "group", WasMentioned: true }),
+      undefined,
+      markCompleteReplyConfig({
+        ...cfg,
+        agents: { ...cfg.agents, list: [{ id: "main", identity: { name: "Bot" } }] },
+      }),
+    );
+    expectNativePayload(reply, expected);
+    expect(readSession().goal).toBeUndefined();
+  });
+
+  it.each([
+    ["/goal start /status", "/status", String.raw`"\/status"`, false],
+    [String.raw`/goal start a\nb`, String.raw`a\nb`, String.raw`"a\\nb"`, false],
+    ["/goal start /status a\nb", "/status a\nb", String.raw`"\/status a\nb"`, false],
+    [String.raw`/goal\nstart \nleading`, String.raw`\nleading`, String.raw`"\\nleading"`, false],
+    [String.raw`/goal start \n`, String.raw`\n`, String.raw`"\\n"`, false],
+    [String.raw`/goal \nBot start read\nme`, String.raw`read\nme`, String.raw`"read\\nme"`, true],
+  ] as const)(
+    "preserves the goal and continuation for %j",
+    async (input, objective, encoded, group) => {
+      const continuationPrompt = `Pursue this goal exactly as written from this JSON string: ${encoded}`;
+      const continueDirectives = async ({
+        triggerBodyNormalized,
+      }: {
+        triggerBodyNormalized: string;
+      }) =>
+        createGetReplyContinueDirectivesResult({
+          body: triggerBodyNormalized,
+          commandSource: triggerBodyNormalized,
+          abortKey: sessionKey,
+          from: "telegram:user:42",
+          to: "telegram:123",
+          senderId: "telegram:user:42",
+          senderIsOwner: true,
+          resetHookTriggered: false,
+        });
+      mocks.resolveReplyDirectives
+        .mockImplementationOnce(continueDirectives)
+        .mockImplementationOnce(async (params: { triggerBodyNormalized: string }) => {
+          expect(params.triggerBodyNormalized).toBe(continuationPrompt);
+          return continueDirectives(params);
+        });
+      mocks.handleInlineActions.mockImplementation(async (params: unknown) => {
+        expect(params).toMatchObject({
+          command: {
+            rawBodyNormalized: continuationPrompt,
+            commandBodyNormalized: continuationPrompt,
+          },
+          cleanedBody: continuationPrompt,
+        });
+        return {
+          kind: "continue",
+          directives: {},
+          abortedLastRun: false,
+          cleanedBody: continuationPrompt,
+        };
+      });
+      const onSessionMetadataChanges = vi.fn();
+      const opts: InternalGetReplyOptions = { onSessionMetadataChanges };
+      const cfg = config("anthropic/claude-opus-4-6");
+      await expect(
+        getReplyFromConfig(
+          nativeCtx(input, group ? { ChatType: "group", WasMentioned: true } : {}),
+          opts,
+          group
+            ? markCompleteReplyConfig({
+                ...cfg,
+                agents: { ...cfg.agents, list: [{ id: "main", identity: { name: "Bot" } }] },
+              })
+            : cfg,
+        ),
+      ).resolves.toEqual({ text: "ok" });
+      expect(onSessionMetadataChanges).toHaveBeenCalledWith([
+        { sessionKey, agentId: "main", reason: "command-metadata" },
+      ]);
+      expect(onSessionMetadataChanges.mock.invocationCallOrder[0]).toBeLessThan(
+        expectDefined(
+          vi.mocked(runPreparedReplyMock).mock.invocationCallOrder[0],
+          "prepared reply call order",
+        ),
+      );
+      expect(readSession().goal?.objective).toBe(objective);
+      expect(preparedReply()).toMatchObject({
+        command: { commandBodyNormalized: continuationPrompt },
+        sessionCtx: { BodyForAgent: continuationPrompt },
+      });
+      expect(mocks.handleInlineActions).toHaveBeenCalledTimes(2);
+    },
+  );
 
   it("preserves the exact multiline reset payload during fast bootstrap", async () => {
     const payload = "keep [Q3]\nline 2";
