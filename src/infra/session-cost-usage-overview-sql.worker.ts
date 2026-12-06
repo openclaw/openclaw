@@ -866,10 +866,9 @@ export function readKeptUsageSourcesInDatabase(
   ) {
     return [];
   }
-  /* kysely-allow-raw: one anti-join over the usage sources. */
   return runStatement(
     db,
-    sql<
+    /* kysely-allow-raw: one anti-join over the usage sources. */ sql<
       KeptFacts & {
         source_id: number;
         session_id: string;
