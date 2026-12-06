@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
@@ -143,6 +144,80 @@ const controlUiPerformanceBudgets = {
 controlUiPerformanceBudgets.chatBootJsGzipBytes += 2_278;
 export const CONTROL_UI_PERFORMANCE_BUDGETS = Object.freeze(controlUiPerformanceBudgets);
 
+// Experimental: never supply cached values to an enforcing check.
+let advisoryMeasure = measureControlUiBudgetAsset;
+
+function readAdvisoryMeasurementCache(file: string) {
+  const identity = createHash("sha256")
+    .update(JSON.stringify([process.platform, process.arch, process.versions]))
+    .update(fs.readFileSync(new URL("../pnpm-lock.yaml", import.meta.url)))
+    .update(
+      fs.readFileSync(new URL("../ui/config/control-ui-asset-compression.ts", import.meta.url)),
+    )
+    .digest("hex");
+  const entries = new Map<string, { gzipBytes: number; brotliBytes: number }>();
+  try {
+    const stat = fs.lstatSync(file);
+    if (stat.isFile() && stat.size <= 256 * 1024) {
+      const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+      if (
+        parsed?.identity === identity &&
+        Array.isArray(parsed.entries) &&
+        parsed.entries.length <= 1024
+      ) {
+        for (const row of parsed.entries) {
+          if (!Array.isArray(row) || typeof row[0] !== "string" || !/^[0-9a-f]{64}$/u.test(row[0]))
+            continue;
+          const { gzipBytes, brotliBytes } = row[1] ?? {};
+          if ([gzipBytes, brotliBytes].every((n) => Number.isSafeInteger(n) && n > 0)) {
+            entries.set(row[0], { gzipBytes, brotliBytes });
+          }
+        }
+      }
+    }
+  } catch {
+    /* A missing or unreadable cache is a miss. */
+  }
+  const output = new Map<string, { gzipBytes: number; brotliBytes: number }>();
+  advisoryMeasure = (source, normalize, served, policy) => {
+    const normalized = normalize(source);
+    if (normalized === source || !policy.eligible) {
+      return measureControlUiBudgetAsset(source, () => normalized, served, policy);
+    }
+    const key = createHash("sha256")
+      .update(policy.boot ? "1" : "0")
+      .update(normalized)
+      .digest("hex");
+    const old = entries.get(key);
+    const size = Buffer.byteLength(normalized);
+    const value =
+      old && old.gzipBytes <= size && old.brotliBytes <= size
+        ? old
+        : measureControlUiBudgetAsset(source, () => normalized, served, policy);
+    if (output.size < 1024) output.set(key, value);
+    return value;
+  };
+  return () => {
+    const temp = file + "." + randomUUID();
+    try {
+      fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+      fs.writeFileSync(temp, JSON.stringify({ identity, entries: [...output] }), {
+        flag: "wx",
+        mode: 0o600,
+      });
+      fs.renameSync(temp, file);
+    } catch {
+      try {
+        fs.unlinkSync(temp);
+      } catch {
+        /* Best effort. */
+      }
+    } finally {
+      advisoryMeasure = measureControlUiBudgetAsset;
+    }
+  };
+}
+
 function readAssetMetrics(
   assetsDir: string,
   entry: fs.Dirent,
@@ -166,7 +241,7 @@ function readAssetMetrics(
     rawBytes,
     servedGzipBytes,
     servedBrotliBytes,
-    ...measureControlUiBudgetAsset(
+    ...advisoryMeasure(
       fs.readFileSync(sourcePath, "utf8"),
       normalize,
       { gzipBytes: servedGzipBytes, brotliBytes: servedBrotliBytes },
@@ -866,7 +941,18 @@ async function main(argv: string[] = process.argv.slice(2)): Promise<void> {
     );
     return;
   }
+  const cacheFile = process.env.OC_EXPERIMENTAL_UI_AUDIT_CACHE;
+  const save =
+    cacheFile &&
+    process.env.OPENCLAW_BUILD_CACHE !== "0" &&
+    reportOnly &&
+    process.env.OPENCLAW_UPDATE_IN_PROGRESS === "1" &&
+    !baseDistDir &&
+    !moduleAttribution
+      ? readAdvisoryMeasurementCache(cacheFile)
+      : undefined;
   const result = runControlUiPerformanceCheck(distDir, undefined, undefined, baseDistDir);
+  save?.();
   let attribution;
   if (moduleAttribution) {
     const { collectControlUiModuleAttribution, formatControlUiModuleAttribution } =

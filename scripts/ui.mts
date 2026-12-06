@@ -502,7 +502,19 @@ async function buildAndPublishUi(
     // A cache hit can skip a repeated report, but not an enforcement decision.
     if (enforceBudgets || !reuseOutput) {
       const mode = enforceBudgets ? [] : ["--report-only"];
-      validators.push(validator("check-control-ui-performance.mts", ...mode, "--dist", staging));
+      const audit = validator("check-control-ui-performance.mts", ...mode, "--dist", staging);
+      const sharedRoot = env.BUILD_ALL_CACHE_ROOT?.trim();
+      if (cache && sharedRoot && !enforceBudgets && env.OPENCLAW_UPDATE_IN_PROGRESS === "1") {
+        audit.options.env = {
+          ...audit.options.env,
+          OC_EXPERIMENTAL_UI_AUDIT_CACHE: path.resolve(
+            repoRoot,
+            sharedRoot,
+            "ui-audit-measurements.json",
+          ),
+        };
+      }
+      validators.push(audit);
     }
     for (const call of validators) {
       const result = await run(call);
