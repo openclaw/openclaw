@@ -20,6 +20,8 @@ const { mocks, EGRESS_ENV } = vi.hoisted(() => {
     EGRESS_ENV: {
       HTTPS_PROXY: proxyUrl,
       HTTP_PROXY: proxyUrl,
+      https_proxy: proxyUrl,
+      http_proxy: proxyUrl,
       NODE_USE_ENV_PROXY: "1",
       NODE_EXTRA_CA_CERTS: "/state/secret-egress/root-ca.pem",
       SSL_CERT_FILE: "/state/secret-egress/root-ca.pem",
@@ -360,6 +362,35 @@ it("ignores protected store entries without replacing inherited network settings
   expect(result.content[0]).toMatchObject({
     type: "text",
     text: expect.stringMatching(/HTTPS_PROXY, NODE_EXTRA_CA_CERTS, PATH/u),
+  });
+});
+
+it("replaces inherited proxy aliases without changing bypass rules", async () => {
+  vi.stubEnv("OPENCLAW_SECRET_SENTINELS", "false");
+  vi.stubEnv("HTTPS_PROXY", "http://uppercase.example:8080");
+  vi.stubEnv("HTTP_PROXY", "http://uppercase.example:8080");
+  vi.stubEnv("https_proxy", "http://lowercase.example:8080");
+  vi.stubEnv("http_proxy", "http://lowercase.example:8080");
+  vi.stubEnv("NO_PROXY", "metadata.example");
+  vi.stubEnv("no_proxy", "localhost");
+  await writeEntries({}, [
+    { name: "SERVICE_API_KEY", value: "precedence-secret", allowedHosts: ["api.example.com"] },
+  ]);
+  mocks.egressActive = true;
+  const tool = createExecTool({
+    host: "gateway",
+    security: "full",
+    ask: "off",
+    cwd: process.cwd(),
+    operationalRunInstance: { instanceId: "instance-1", runId: "run-1" },
+    config: { secrets: { egressProxy: { enabled: true } } },
+  });
+  await execute(tool, "call-egress-proxy-precedence");
+
+  expect(mocks.spawnInputs.at(-1)?.env).toMatchObject({
+    ...EGRESS_ENV,
+    NO_PROXY: "metadata.example",
+    no_proxy: "localhost",
   });
 });
 
