@@ -171,11 +171,13 @@ it.each([
         });
         attempt.input.currentInboundContext = { text: "Channel context", promptJoiner: "\n" };
         attempt.input.extraSystemPrompt = "Fixture developer overlay.";
+        const cwd = await fs.mkdtemp(path.join(attempt.input.workspaceDir, "task-"));
+        attempt.input.cwd = cwd;
         const outcome = await runAgentHarnessAttempt(attempt.input);
         expect(outcome.terminal).toMatchObject({ kind: "ok" });
         const records = await peerStates(native.peerDirectory);
         expect(records).toMatchObject([
-          { currentModelId: "selected", history: [expect.any(String)] },
+          { cwd, currentModelId: "selected", history: [expect.any(String)] },
         ]);
         const prompt = records[0]?.history[0];
         assert(prompt);

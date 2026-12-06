@@ -52,6 +52,7 @@ import { resolveEffectiveReplyRoute } from "./effective-reply-route.js";
 import type { PreparedReplyRunAdmission } from "./get-reply-run-admission.js";
 import {
   buildPersistedMediaImageLayout,
+  resolveProviderFailureAudience,
   suppressUnresolvedPromptMedia,
   updateRoomEventAmbientTranscriptWatermark,
 } from "./get-reply-run-helpers.js";
@@ -467,6 +468,11 @@ export async function executePreparedReplyRun(
       ingressProvider: ctx.Provider ?? ctx.Surface ?? promptSessionCtx.Provider,
     }),
     personalBootstrapEligible,
+    providerFailureAudience: resolveProviderFailureAudience(
+      command,
+      messageProvider,
+      replyRoute.chatType,
+    ),
     operatorAuthority: opts?.operatorAuthority,
     sessionPrincipalTurn: opts?.sessionPrincipalTurn,
     transcriptPrompt: transcriptCommandBody,

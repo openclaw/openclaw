@@ -191,8 +191,9 @@ export class NodeWorkerPreparedWorkspaceRuntime {
       if (input.action === "register") {
         const hashMemo: WorkspaceHashMemo = new Map();
         assertNodePreparedWorkspacePaths(root, input);
-        // Registration admits immutable manifests; first claim scans the mutable tree.
-        const baseCommit = await verifyPrepared(input, hashMemo, false);
+        // Artifact capture seals its witness below. Exact snapshot reserves must
+        // build theirs on the serving node before registration reports READY.
+        const baseCommit = await verifyPrepared(input, hashMemo, !input.initialCheckpointCapture);
         signal?.throwIfAborted();
         assertNodePreparedWorkspacePaths(root, input);
         row = await store.register(input, {

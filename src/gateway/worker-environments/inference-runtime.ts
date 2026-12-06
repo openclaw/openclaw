@@ -9,7 +9,6 @@ import type {
 } from "../../../packages/gateway-protocol/src/schema/worker-inference.js";
 import { applyExtraParamsToAgent } from "../../agents/embedded-agent-runner/extra-params.js";
 import { wrapStreamFnWithDiagnosticModelCallEvents } from "../../agents/embedded-agent-runner/run/attempt.model-diagnostic-events.js";
-import { applyRuntimeContextCarrierRetention } from "../../agents/embedded-agent-runner/run/runtime-context-prompt.js";
 import { resolveSessionBoundaryPromptCacheKey } from "../../agents/embedded-agent-runner/run/session-boundary-prompt-cache-key.js";
 import { resolveEmbeddedAgentStream } from "../../agents/embedded-agent-runner/stream-resolution.js";
 import { mapThinkingLevel } from "../../agents/embedded-agent-runner/utils.js";
@@ -181,10 +180,6 @@ export const executePreparedWorkerInference = async (
       workspaceDir: approved.workspaceDir,
     });
     const authValue = prepared.auth.apiKey;
-    applyRuntimeContextCarrierRetention(
-      context.messages,
-      approved.transcriptPolicy.appendOnlyRuntimeContext,
-    );
     const streamAgent = resolveEmbeddedAgentStream({
       llmRuntime,
       currentStreamFn: llmRuntime.streamSimple,
