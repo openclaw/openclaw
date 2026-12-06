@@ -45,7 +45,7 @@ export type ChatModelPickerParams = {
   authProfileId?: string;
   accountSection?: ChatModelAccountSection;
   contextWindow?: ChatContextWindowControlParams;
-  preserveComposerFocus?: boolean;
+  mobileSheet?: boolean;
   sessionPreferences?: ChatEffortPickerParams;
   disabled: boolean;
   disabledReason?: string;
@@ -126,7 +126,7 @@ function ModelPickerPopover(params: ChatModelPickerParams) {
       return;
     }
     void params.onOpen?.();
-    if (!params.preserveComposerFocus) {
+    if (!params.mobileSheet) {
       search.focusOnOpen();
     }
   }, "top");
@@ -194,7 +194,7 @@ function ModelPickerPopover(params: ChatModelPickerParams) {
         onClick={pickerOverlay.onClick}
         onMouseDown={(event) => {
           if (
-            params.preserveComposerFocus &&
+            params.mobileSheet &&
             event.button === 0 &&
             event.target instanceof Element &&
             !event.target.closest("[data-chat-model-search]")
@@ -250,6 +250,7 @@ function ModelPickerPopover(params: ChatModelPickerParams) {
         <div
           ref={pickerOverlay.surface}
           class="oc-overlay chat-picker-overlay"
+          data-mobile-model-sheet={params.mobileSheet ? "" : undefined}
           data-anchored-overlay
           popover="manual"
         >

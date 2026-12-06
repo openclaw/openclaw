@@ -96,9 +96,13 @@ suite.define(() => {
         await tap(model);
         const menu = composer.locator(".chat-controls__model-menu");
         const slider = menu.getByRole("slider");
+        const preferences = menu.locator('[data-tab-value="preferences"]');
+        await tap(preferences);
         await polledAttribute(slider, "data-chat-thinking-values").toBe("off,low");
+        await tap(menu.getByRole("tab", { name: "Models", exact: true }));
         await tap(menu.locator('[data-chat-model-option="openai/gpt-5.4"]').first());
         await polledAttribute(model, "data-chat-select-value").toBe("openai/gpt-5.4");
+        await tap(preferences);
         await polledAttribute(slider, "data-chat-thinking-values").toBe("off,medium,high");
         await tap(slider, 0.98);
         await polledAttribute(slider, "aria-valuetext").toBe("High");

@@ -4611,6 +4611,163 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   }
 }
 
+.chat-controls__sheet-models {
+  display: contents;
+}
+
+.chat-controls__sheet-models[hidden] {
+  display: none;
+}
+
+.chat-controls__model-menu[data-mobile-model-sheet] {
+  height: 100%;
+  padding: 8px 10px max(8px, env(safe-area-inset-bottom));
+  gap: 4px;
+}
+
+.chat-controls__model-menu[data-mobile-model-sheet]::before {
+  display: none;
+}
+
+.chat-controls__sheet-top {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 6px;
+}
+
+.chat-controls__sheet-tabs {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  padding: 3px;
+  gap: 3px;
+  border-radius: var(--radius-md);
+  background: var(--bg);
+}
+
+.chat-controls__sheet-tabs .oc-tab {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  justify-content: center;
+  min-width: 0;
+  min-height: 36px;
+  gap: 4px;
+  padding: 0 6px;
+  border-radius: var(--radius-sm);
+  white-space: nowrap;
+}
+
+.chat-controls__sheet-tabs .oc-tab[active] {
+  background: var(--menu-selected);
+  color: var(--text-strong);
+}
+
+.chat-controls__sheet-tabs svg,
+.chat-controls__sheet-search svg {
+  flex: none;
+  width: 15px;
+  height: 15px;
+}
+
+.chat-controls__sheet-search {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 40px;
+  height: 40px;
+  margin-inline-start: auto;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: var(--bg);
+  color: var(--text);
+}
+
+[data-mobile-model-sheet] .chat-controls__model-browser {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+[data-mobile-model-sheet] .chat-controls__provider-rail {
+  flex: none;
+  flex-direction: row;
+  overflow: auto hidden;
+  gap: 3px;
+  scroll-padding-inline: 10px;
+}
+
+[data-mobile-model-sheet] .chat-controls__provider-rail[data-at-end="false"] {
+  mask-image: linear-gradient(to right, black calc(100% - 12px), transparent);
+  animation: none;
+}
+
+[data-mobile-model-sheet] .chat-controls__provider-tab:not([data-dragging]) {
+  touch-action: pan-x;
+  transform: translateX(var(--rail-shift, 0px));
+}
+
+[data-mobile-model-sheet] .chat-controls__model-pane {
+  flex: 1;
+}
+
+[data-mobile-model-sheet] .chat-controls__model-pane .chat-controls__model-options {
+  flex: 1 1 auto;
+  max-height: none;
+}
+
+[data-mobile-model-sheet] .chat-controls__model-pane .chat-controls__provider-heading {
+  height: 34px;
+  padding: 0 8px;
+}
+
+[data-mobile-model-sheet] .chat-controls__model-pane .chat-controls__model-option {
+  min-height: 37px;
+}
+
+.chat-controls__sheet-preferences {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.chat-controls__sheet-active-model {
+  padding: 10px 12px;
+  color: var(--text-strong);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.chat-controls__sheet-preferences .chat-controls__speed-panel--inline {
+  display: grid;
+}
+
+.chat-controls__sheet-preferences .chat-controls__speed-options--plain {
+  width: 100%;
+}
+
+.chat-controls__sheet-preferences .chat-controls__speed-option {
+  flex: 1;
+  min-height: 44px;
+}
+
+@media (max-width: 640px), (max-width: 932px) and (max-height: 500px) and (orientation: landscape) {
+  .agent-chat__input .chat-controls__model-picker > .chat-picker-overlay[data-mobile-model-sheet] {
+    position-anchor: auto;
+    position-area: none;
+    position-try-fallbacks: none;
+    inset: auto 0 max(0px, calc(100dvh - var(--shell-viewport-height, 100dvh)));
+    margin: 0;
+    width: 100%;
+    max-width: none;
+    height: min(480px, calc(var(--shell-visible-height, 100dvh) * 0.9));
+    max-height: min(480px, calc(var(--shell-visible-height, 100dvh) * 0.9));
+    border-radius: var(--menu-radius) var(--menu-radius) 0 0;
+  }
+}
+
 /* One fixed column aligns checks and favorites with the provider settings control. */
 .chat-controls__model-option:has(> .chat-controls__model-favorite-slot) {
   padding-inline-end: 6px;
