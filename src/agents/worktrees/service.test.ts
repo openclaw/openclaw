@@ -1006,7 +1006,7 @@ describe("ManagedWorktreeService", () => {
   });
 
   describe("submodule checkout", () => {
-    it("keeps active submodules unpopulated when repository recursion is enabled", async () => {
+    it("keeps active submodules unpopulated and restores adjacent edits", async () => {
       const moduleRepo = await initializeRepository(path.join(root, "module-source"));
       const moduleHead = await git(moduleRepo, "rev-parse", "HEAD");
       await git(repo, "-c", "protocol.file.allow=always", "submodule", "add", moduleRepo, "module");
@@ -1041,13 +1041,24 @@ describe("ManagedWorktreeService", () => {
       expect(await fs.readFile(path.join(repo, "module", "README.md"), "utf8")).toBe("base\n");
 
       await fs.writeFile(path.join(created.path, "draft.txt"), "preserve this task\n");
-      await expect(service.remove({ id: created.id, reason: "archive" })).rejects.toThrow(
-        "nested git repositories cannot be snapshotted losslessly",
-      );
-      expect(await fs.readFile(path.join(created.path, "draft.txt"), "utf8")).toBe(
+      const removed = await service.remove({ id: created.id, reason: "archive" });
+      expect(removed).toMatchObject({ removed: true, snapshotRef: expect.any(String) });
+      expect(fsSync.existsSync(created.path)).toBe(false);
+
+      const restored = await service.restore({ id: created.id });
+      expect(await fs.readFile(path.join(restored.path, "draft.txt"), "utf8")).toBe(
         "preserve this task\n",
       );
-      expect(getRegistryWorktree(env, created.id)?.path).toBe(created.path);
+      expect(await git(restored.path, "ls-files", "--stage", "--", "module")).toBe(
+        `160000 ${moduleHead} 0\tmodule`,
+      );
+      expect(await git(restored.path, "submodule", "status", "--", "module")).toBe(
+        `-${moduleHead} module`,
+      );
+      await expect(
+        fs.access(path.join(restored.path, "module", ".git")),
+      ).rejects.toMatchObject({ code: "ENOENT" });
+      expect(getRegistryWorktree(env, created.id)?.path).toBe(restored.path);
     });
   });
 });

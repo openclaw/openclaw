@@ -168,6 +168,41 @@ function unstattedIndexPaths(index: readonly GitIndexPath[]): Buffer[] {
     .map((entry) => entry.path);
 }
 
+async function hasGitlinkCheckoutContents(
+  checkoutPath: string,
+  index: readonly GitIndexPath[],
+): Promise<boolean> {
+  const gitlinks = index.filter((entry) => entry.mode === "160000");
+  for (let offset = 0; offset < gitlinks.length; offset += 64) {
+    const batch = gitlinks.slice(offset, offset + 64);
+    const stats = await Promise.allSettled(
+      batch.map((entry) =>
+        rawPathStat(checkoutPathFromGitBytes(checkoutPath, entry.path)),
+      ),
+    );
+    for (const [batchIndex, result] of stats.entries()) {
+      if (result.status === "rejected") {
+        throw result.reason;
+      }
+      const stat = result.value;
+      if (!stat) {
+        continue;
+      }
+      if (!stat.isDirectory()) {
+        return true;
+      }
+      const entries = await fs.readdir(
+        checkoutPathFromGitBytes(checkoutPath, batch[batchIndex]!.path),
+        { encoding: "buffer" },
+      );
+      if (entries.length > 0) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 /**
  * Inspect untracked and ignored paths without buffering every filename through Git.
  * Resolves true when a nested repository marker is found; ignored paths nested in
@@ -233,6 +268,7 @@ async function collectSnapshotInventory(input: SnapshotInput): Promise<SnapshotI
   const index = parseGitIndexPaths(
     await requireGitBuffer(input.checkoutPath, ["ls-files", "--stage", "-v", "-z"]),
   );
+  const gitlinkCheckoutHasContents = await hasGitlinkCheckoutContents(input.checkoutPath, index);
   const provisioned = new Set(
     input.provisionedPaths.map((entry) => gitPathKey(Buffer.from(entry))),
   );
@@ -284,6 +320,7 @@ async function collectSnapshotInventory(input: SnapshotInput): Promise<SnapshotI
     },
   });
   if (
+    gitlinkCheckoutHasContents ||
     otherNested ||
     (await containsGitMarker(
       input.checkoutPath,
@@ -299,14 +336,14 @@ async function collectSnapshotInventory(input: SnapshotInput): Promise<SnapshotI
     type: "worktree.snapshot-inventory",
     input: { tracked: index.length, untracked },
   });
-  // Status uses Git's cached index once. Hidden flags and gitlinks require the
-  // full capture path; ignored provisioned bytes retain their separate owner.
+  // Status uses Git's cached index once. Hidden flags need the full capture
+  // path; ignored provisioned bytes retain their separate owner.
   if (
     !input.exactState &&
     status.length === 0 &&
     untracked === 0 &&
     paths.size === 0 &&
-    index.every((entry) => !entry.assumeUnchanged && !entry.skipWorktree && entry.mode !== "160000")
+    index.every((entry) => !entry.assumeUnchanged && !entry.skipWorktree)
   ) {
     if (input.provisionedPaths.length > 0) {
       assertNoProvisionedTreePaths(index, input.provisionedPaths);
@@ -482,12 +519,6 @@ function assertNoProvisionedTreePaths(
 ) {
   const provisioned = new Set(provisionedPaths.map((entry) => gitPathKey(Buffer.from(entry))));
   for (const entry of tree) {
-    if (entry.mode === "160000") {
-      throw new WorktreePreservationError(
-        "nested-repository",
-        "nested git repositories cannot be snapshotted losslessly",
-      );
-    }
     for (let end = entry.path.length; end >= 0; end = entry.path.lastIndexOf(47, end - 1)) {
       const prefix = entry.path.subarray(0, end);
       if (provisioned.has(gitPathKey(prefix))) {
@@ -687,7 +718,9 @@ export async function inspectNestedRepository(checkoutPath: string): Promise<boo
   const index = parseGitIndexPaths(
     await requireGitBuffer(checkoutPath, ["ls-files", "--stage", "-v", "-z"]),
   );
-  if (index.some((entry) => entry.mode === "160000")) {
+  // A gitlink can exist in the index without a checkout. Preserve any on-disk
+  // entry at that path, but allow an absent or empty checkout directory.
+  if (await hasGitlinkCheckoutContents(checkoutPath, index)) {
     return true;
   }
   return (
