@@ -438,7 +438,7 @@ async function isRegisteredLaunchAgentReplacement(
   // registration even when it uses the same command or is waiting for a kickstart.
   const reset =
     previousRuns !== undefined && launchAgent.runs !== undefined && launchAgent.runs < previousRuns;
-  if (!reset && (!running || isDeepStrictEqual(launchAgent.programArguments, previousArguments))) {
+  if (!reset && isDeepStrictEqual(launchAgent.programArguments, previousArguments)) {
     return false;
   }
   const current = await readCorrespondingLaunchAgentCommand(install.env, launchAgent, remaining);

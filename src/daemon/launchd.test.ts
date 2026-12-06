@@ -342,12 +342,15 @@ describe("launchd install", () => {
     expect(state.serviceRunning).toBe(true);
   });
 
-  it.each(["replacement", "same command", "wrong directory"] as const)(
+  it.each(["replacement", "idle replacement", "same command", "wrong directory"] as const)(
     "accepts a duplicate bootstrap only for the requested replacement (%s)",
     async (scenario) => {
       const programArguments = ["/usr/bin/node", "/new/dist/index.js", "gateway"];
       setGatewayPlist(scenario === "same command" ? programArguments : PREVIOUS_ARGS);
+      const idle = scenario === "idle replacement";
       Object.assign(state, {
+        serviceRunning: !idle,
+        bootstrapStartsService: !idle,
         bootstrapCode: 5,
         bootstrapError: "Bootstrap failed: 5: Input/output error",
         bootstrapLoadsServiceOnFailure: true,
@@ -359,9 +362,9 @@ describe("launchd install", () => {
         workingDirectory: scenario === "wrong directory" ? "/new" : undefined,
       });
       expect(launchctlCommandNames().filter((name) => name === "bootstrap")).toHaveLength(
-        scenario === "replacement" ? 1 : 2,
+        scenario === "replacement" || idle ? 1 : 2,
       );
-      expect(state.serviceRunning).toBe(true);
+      expect(state.serviceRunning).toBe(!idle);
     },
   );
 

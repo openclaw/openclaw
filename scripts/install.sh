@@ -719,10 +719,13 @@ is_npm_openclaw_shim() {
     if [[ -L "$target" ]]; then
         local link_target=""
         link_target="$(readlink "$target" 2>/dev/null || true)"
-        [[ "$link_target" == "$launcher" || "$link_target" == *"/node_modules/openclaw/openclaw.mjs" ]]
+        [[ "$link_target" == "$launcher" ]] && return 0
+        [[ "$link_target" == /* ]] || link_target="${target%/*}/$link_target"
+        [[ "$link_target" == */openclaw/openclaw.mjs &&
+            "${link_target%/openclaw/openclaw.mjs}" -ef "${launcher%/openclaw/openclaw.mjs}" ]]
         return
     fi
-    [[ -f "$target" ]] && grep -Fq "/node_modules/openclaw/openclaw.mjs" "$target"
+    [[ -f "$target" ]] && grep -Fq -- "$launcher" "$target"
 }
 
 restore_openclaw_bin_backup() {
@@ -1035,11 +1038,19 @@ let service;
 try { ({service} = JSON.parse(fs.readFileSync(statusFile, "utf8"))); } catch {}
 if (service?.loaded && service.runtime?.status === "running" &&
     service.layout?.packageRootReal === fs.realpathSync(live)) {
-  const {version} = require(path.join(candidate, "package.json"));
-  const info = path.join(candidate, "dist/build-info.json");
-  const buildId = fs.existsSync(info) ? require(info).buildId : undefined;
-  process.stdout.write(JSON.stringify({version, buildId}));
+  let buildId;
+  try {
+    const value = require(path.join(candidate, "dist/build-info.json")).buildId;
+    if (typeof value === "string") buildId = value.trim();
+  } catch {}
+  process.stdout.write(buildId ? JSON.stringify({buildId}) : "version");
 }' "$before" "$live" "$candidate")" || return 1
+        if [[ "$release" == version ]]; then
+            local version
+            version="$(resolve_openclaw_version "$candidate/openclaw.mjs")"
+            [[ -n "$version" ]] || return 1
+            release="$(node -p 'JSON.stringify({version: process.argv[1]})' "$version")" || return 1
+        fi
     fi
     ensure_openclaw_bin_link "$candidate/openclaw.mjs" || return 1
     /usr/bin/osascript -l JavaScript -e '
@@ -3289,7 +3300,7 @@ fi
 resolve_openclaw_version() {
     local version=""
     local raw_version_output=""
-    local claw="${OPENCLAW_BIN:-}"
+    local claw="${1:-${OPENCLAW_BIN:-}}"
     if [[ -z "$claw" ]] && command -v openclaw &> /dev/null; then
         claw="$(command -v openclaw)"
     fi
@@ -3302,7 +3313,7 @@ resolve_openclaw_version() {
             version="$raw_version_output"
         fi
     fi
-    if [[ -z "$version" ]]; then
+    if [[ -z "$version" && $# == 0 ]]; then
         local npm_root=""
         npm_root=$(npm root -g 2>/dev/null || true)
         if [[ -n "$npm_root" && -f "$npm_root/openclaw/package.json" ]]; then
@@ -3420,7 +3431,7 @@ verify_installation() {
 
     run_quiet_step "Checking OpenClaw version" "$claw" --version || return 1
 
-    if [[ "$verify_gateway" != "true" && -z "$NPM_GATEWAY_RELEASE" ]]; then
+    if [[ "$verify_gateway" != "true" ]]; then
         ui_info "Setup not complete; skipping gateway service check"
     elif [[ -n "$NPM_GATEWAY_RELEASE" ]] || { read -r mode _ < <(gateway_service_refresh_plan "$claw") && [[ "$mode" == restart || "$mode" == verify ]]; }; then
         local -a probe=("$claw" gateway status --deep --require-rpc)

@@ -1022,7 +1022,8 @@ NODE
       export npm_config_offline=true npm_config_cache="$HOME/cache" npm_config_prefix="$HOME/prefix"
       export LIVE="$npm_config_prefix/lib/node_modules/openclaw"
       mkdir -p "$LIVE" "$HOME/package/dist" "$npm_config_prefix/bin"
-      ln -s "$HOME/removed-command" "$npm_config_prefix/bin/openclaw"
+      foreign="../other/lib/node_modules/openclaw/openclaw.mjs"
+      ln -s "$foreign" "$npm_config_prefix/bin/openclaw"
       echo '{"buildId":"candidate-build"}' > "$HOME/package/dist/build-info.json"
       echo '{"name":"openclaw","version":"1.0.0"}' > "$LIVE/package.json"
       touch "$LIVE/previous-release"
@@ -1050,10 +1051,11 @@ CLI
       OPENCLAW_BIN="$npm_config_prefix/bin/openclaw"
       "$OPENCLAW_BIN" --version
       export SERVING_BUILD=previous-build
+      verify_installation false || exit 1
       if verify_installation true; then exit 1; fi
       SERVING_BUILD=candidate-build verify_installation true || exit 1
       commit_openclaw_bin_backup
-      [[ "$(readlink "$npm_config_prefix"/bin/openclaw.openclaw-backup.*)" == "$HOME/removed-command" ]]
+      [[ "$(readlink "$npm_config_prefix"/bin/openclaw.openclaw-backup.*)" == "$foreign" ]]
     `);
       expect(result.status, result.stderr + result.stdout).toBe(0);
       expect(result.stdout).toMatch(/^2\.0\.0$/m);
