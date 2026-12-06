@@ -52,8 +52,9 @@ export function admitAttachmentFiles(
   } = {},
 ): File[] {
   const admitted: File[] = [];
-  const empty: File[] = [];
-  const oversized: File[] = [];
+  let empty = false;
+  let oversizedAnimation = false;
+  let otherOversized = false;
   let total = stagedBytes;
   for (const file of candidates) {
     const compressible = options.compressVideos && file.type.startsWith("video/");
@@ -64,7 +65,7 @@ export function admitAttachmentFiles(
       compressible ? (limits?.maxBatchBytes ?? Infinity) - total : Infinity,
     );
     if (file.size === 0) {
-      empty.push(file);
+      empty = true;
     } else if (
       limits &&
       (reservation <= 0 ||
@@ -73,16 +74,31 @@ export function admitAttachmentFiles(
           !(options.resizeImages && canResizeChatAttachment(file))) ||
         total + reservation > limits.maxBatchBytes)
     ) {
-      oversized.push(file);
+      // Keep the generic notice for batch failures and other over-limit files.
+      if (
+        options.resizeImages &&
+        file.type === "image/apng" &&
+        file.size > limits.maxImageBytes &&
+        reservation > 0 &&
+        total + reservation <= limits.maxBatchBytes
+      ) {
+        oversizedAnimation = true;
+      } else {
+        otherOversized = true;
+      }
     } else {
       admitted.push(file);
       total += reservation;
     }
   }
-  if (options.notify !== false && (oversized.length > 0 || empty.length > 0)) {
+  if (options.notify !== false && (otherOversized || oversizedAnimation || empty)) {
     showToast({
       message: t(
-        oversized.length ? "chat.attachments.tooLargeToast" : "chat.attachments.emptyFile",
+        otherOversized
+          ? "chat.attachments.tooLargeToast"
+          : oversizedAnimation
+            ? "chat.attachments.animatedPngTooLarge"
+            : "chat.attachments.emptyFile",
       ),
       placement: "top-center",
       severity: "error",

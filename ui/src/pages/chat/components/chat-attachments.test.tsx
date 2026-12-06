@@ -98,6 +98,13 @@ function resizePngFixture(bytes?: Uint8Array<ArrayBuffer>): File {
   return file;
 }
 
+function animatedPngBytes() {
+  // Two distinct 4×4 frames (red and blue), encoded by FFmpeg as APNG.
+  return Uint8Array.fromBase64(
+    "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAACXBIWXMAAAABAAAAAQBPJcTWAAAACGFjVEwAAAACAAAAAPONk3AAAAAaZmNUTAAAAAAAAAAEAAAABAAAAAAAAAAAAAEAAQAAWyfsAAAAABBJREFUeJxj/MuAACwMRHEANAcBC3iEuXMAAAAaZmNUTAAAAAEAAAAEAAAABAAAAAAAAAAAAAEAAQAAwFQG1AAAABhmZEFUAAAAAnicY2Rg+McAAywMSAA3BwAyPgEMwWFfVwAAAABJRU5ErkJggg==",
+  );
+}
+
 class StubFileReader extends EventTarget {
   static failNames = new Set<string>();
   static heldNames = new Set<string>();
@@ -448,6 +455,35 @@ describe("chat attachment read failures", () => {
     expect(notify).toHaveBeenCalledOnce();
   });
 
+  it.each(["per-file", "batch", "both limits", "mixed files"] as const)(
+    "reports the explicitly typed animated PNG rejection for %s",
+    async (reason) => {
+      const animation = new File([animatedPngBytes()], "animation.apng", { type: "image/apng" });
+      const maxImageBytes = reason === "batch" ? animation.size : animation.size - 1;
+      const h = readFixture();
+      h.props.attachmentLimits = {
+        maxBytes: animation.size,
+        maxImageBytes,
+        maxBatchBytes:
+          reason === "batch" || reason === "both limits" ? maxImageBytes - 1 : animation.size * 2,
+      };
+      const otherFiles =
+        reason === "mixed files"
+          ? [imageFile("notes.txt", "notes ".repeat(animation.size), "text/plain")]
+          : [];
+      expect(h.append([animation, ...otherFiles])).toBe(0);
+      expect(h.names()).toEqual([]);
+      if (reason === "per-file") {
+        await expectFileToast(
+          "Animated PNG is too large.",
+          "Export a smaller version to keep the animation.",
+        );
+      } else {
+        await expectFileToast();
+      }
+    },
+  );
+
   it("reserves the image ceiling for an oversized PNG while admitting following text files", async () => {
     const started = createDeferred<ResizeWorker>();
     mockResizeWorker((worker) => started.resolve(worker));
@@ -575,13 +611,9 @@ describe("chat attachment read failures", () => {
   });
 
   it("tells users to export a smaller animated PNG and releases send without attaching it", async () => {
-    // Two distinct 4×4 frames (red and blue), encoded by FFmpeg as APNG.
-    const animation = Uint8Array.fromBase64(
-      "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAACXBIWXMAAAABAAAAAQBPJcTWAAAACGFjVEwAAAACAAAAAPONk3AAAAAaZmNUTAAAAAAAAAAEAAAABAAAAAAAAAAAAAEAAQAAWyfsAAAAABBJREFUeJxj/MuAACwMRHEANAcBC3iEuXMAAAAaZmNUTAAAAAEAAAAEAAAABAAAAAAAAAAAAAEAAQAAwFQG1AAAABhmZEFUAAAAAnicY2Rg+McAAywMSAA3BwAyPgEMwWFfVwAAAABJRU5ErkJggg==",
-    );
     const worker = mockResizeWorker((resize) => resize.complete());
     const h = readFixture();
-    h.paste([resizePngFixture(animation)]);
+    h.paste([resizePngFixture(animatedPngBytes())]);
     await h.done.promise;
     expect(worker).not.toHaveBeenCalled();
     expect(h.reads.pendingReads).toBe(0);
