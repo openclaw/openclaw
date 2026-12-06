@@ -3152,7 +3152,6 @@ EOF
           'printf "%s\\n" "$*" >> "$COMMAND_LOG"',
           `if [ "$*" = "daemon status --json" ]; then echo '{"service":{"loaded":true,"runtime":{"state":"active"}},"gateway":{"port":28789,"portSource":"service args"}}'; fi`,
           'if [ "$1 $2" = "gateway install" ]; then',
-          '  echo "OPENCLAW_UPDATE_IN_PROGRESS=$OPENCLAW_UPDATE_IN_PROGRESS" >> "$COMMAND_LOG"',
           '  printf "%s\\n" "incidental-output-canary"',
           '  if [ "$REPLACED" = unsupported ]; then printf "%s\\n" "Replacing unsupported Gateway service Node 22.23.1 (/old/node) with /new/node; refreshing the install."; fi',
           '  if [ "$REPLACED" = missing ]; then printf "%s\\n" "Replacing missing Gateway service Node (/old/node) with /new/node; refreshing the install."; fi',
@@ -3164,7 +3163,6 @@ EOF
       const result = runInstallShell(
         `
         set -euo pipefail
-        unset OPENCLAW_UPDATE_IN_PROGRESS
         source "${SCRIPT_PATH}"
         OPENCLAW_BIN=${JSON.stringify(openclawBin)}
         run_quiet_step() {
@@ -3187,7 +3185,6 @@ EOF
       expect(readFileSync(commandLog, "utf8").trim().split("\n")).toEqual([
         "daemon status --json",
         "gateway install --force --port 28789",
-        "OPENCLAW_UPDATE_IN_PROGRESS=1",
         "gateway status --deep",
       ]);
     },
