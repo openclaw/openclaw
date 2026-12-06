@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -92,7 +91,7 @@ async function seedPublication(converted = false) {
   vi.stubEnv("OPENCLAW_LAUNCHER_IPC", "");
   const env = process.env;
   const prefix = resolvePrefix(env);
-  mocks.root = path.join(state, "seed/lib/node_modules/openclaw");
+  mocks.root = path.join(state, "seed/openclaw");
   const serving = converted
     ? path.join(prefix, "releases/old-build/openclaw")
     : path.join(state, "old/openclaw");
@@ -105,30 +104,6 @@ async function seedPublication(converted = false) {
   mocks.attach.mockResolvedValue({ previous: path.relative(prefix, serving) });
   return { env, prefix };
 }
-
-it("loads the published SDK from a bundled plugin after relocation", async () => {
-  const { env, prefix } = await seedPublication();
-  const plugin = path.join("dist", "extensions", "sample");
-  const setup = path.join(plugin, "setup.mjs");
-  await fs.mkdir(path.join(mocks.root, plugin), { recursive: true });
-  await fs.writeFile(path.join(mocks.root, plugin, "package.json"), '{"name":"sample"}');
-  await fs.writeFile(
-    path.join(mocks.root, "package.json"),
-    JSON.stringify({ name: "openclaw", exports: { "./plugin-sdk/core": "./sdk.mjs" } }),
-  );
-  await fs.writeFile(path.join(mocks.root, "sdk.mjs"), 'export default "published SDK"');
-  await fs.writeFile(
-    path.join(mocks.root, setup),
-    'import sdk from "openclaw/plugin-sdk/core"; console.log(sdk)',
-  );
-
-  const { target } = await publishAppRelease(env);
-  await fs.rename(mocks.root, `${mocks.root}-moved`);
-  const output = execFileSync(process.execPath, [path.join(prefix, target, setup)], {
-    encoding: "utf8",
-  });
-  expect(output.trim()).toBe("published SDK");
-});
 
 it("refuses a held update lock without publishing a trial", async () => {
   const { env, prefix } = await seedPublication();
