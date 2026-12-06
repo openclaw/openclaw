@@ -140,7 +140,8 @@ export async function retireSubagentObligationsInContext(
       // sends its media entry once and clears it; clearing it here would strand the files.
       if (current.delivery && hasConsumedRequesterInput(current)) {
         next.delivery = { ...current.delivery };
-        settleRequesterBatchMemberDelivery(next, Date.now());
+        // The stopped turn confirmed no visible final.
+        settleRequesterBatchMemberDelivery(next, Date.now(), false);
       }
       const keepsCohort =
         !requesterNotified &&

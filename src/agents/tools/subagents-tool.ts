@@ -36,6 +36,7 @@ import { subagentWorkerOutcomeStatus } from "../subagents/registry/subagent-life
 import {
   buildSubagentList,
   readSubagentListSessionEntries,
+  resolveSubagentDeliveryStatus,
 } from "../subagents/registry/subagent-list.js";
 import { subagentRuns } from "../subagents/registry/subagent-registry-memory.js";
 import { assertSubagentRegistryWriteSourceCurrent } from "../subagents/registry/subagent-registry-persistence.js";
@@ -110,7 +111,7 @@ function mapRun(
                   }) || undefined,
           }
         : undefined,
-    deliveryStatus: run.delivery?.status,
+    deliveryStatus: resolveSubagentDeliveryStatus(run),
     requesterDelivery: run.delivery?.requesterDelivery,
     startedAt: run.execution.startedAt,
     endedAt: run.execution.endedAt,
