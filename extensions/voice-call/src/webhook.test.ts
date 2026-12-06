@@ -93,6 +93,7 @@ function fixture(
     processEvent,
     createAutoResponseGuard: () => ({ isCurrent: () => true, release: () => {} }),
     invalidateAutoResponse: () => {},
+    isInitialMessageInFlight: () => false,
     ...overrides,
   } as unknown as CallManager;
   const messages: string[] = [];
@@ -734,6 +735,7 @@ it("suppresses outbound greeting barge-in until the initial message finishes", a
     [call],
     {
       getCallByProviderCallId: (id) => (id === call.providerCallId ? call : undefined),
+      isInitialMessageInFlight: () => true,
     },
   );
   processEvent.mockImplementation(async (event) => {
@@ -768,5 +770,37 @@ it("suppresses outbound greeting barge-in until the initial message finishes", a
   );
   await vi.waitFor(() =>
     expect(respond).toHaveBeenCalledExactlyOnceWith(call.callId, "hello after greeting"),
+  );
+});
+
+it("answers caller speech during an ordinary reply after the greeting failed", async () => {
+  // Failed playback leaves greeting text available for a retry.
+  const call = callRecord({
+    state: "speaking",
+    metadata: { mode: "conversation", initialMessage: "Greeting" },
+  });
+  const clearTtsQueue = vi.fn<StreamProvider["clearTtsQueue"]>();
+  const { server, processEvent } = fixture(
+    streamConfig,
+    streamingProvider({ clearTtsQueue }),
+    [call],
+    {
+      getCallByProviderCallId: (id) => (id === call.providerCallId ? call : undefined),
+    },
+  );
+  processEvent.mockImplementation(async (event) =>
+    event.type === "call.speech"
+      ? { kind: "final-speech", call, transcript: event.transcript, waiterResolved: false }
+      : { kind: "processed" },
+  );
+  await server.start();
+  const respond = vi.fn(async () => {});
+  internals(server).handleInboundResponse = respond;
+  const callbacks = media(server);
+  callbacks.onSpeechStart?.("provider-call-1", "stream");
+  expect(clearTtsQueue).toHaveBeenCalledExactlyOnceWith("provider-call-1");
+  callbacks.onTranscript?.("provider-call-1", "are you still there", "stream");
+  await vi.waitFor(() =>
+    expect(respond).toHaveBeenCalledExactlyOnceWith(call.callId, "are you still there"),
   );
 });
