@@ -286,8 +286,8 @@ describe("keep-warm eligibility and route miss circuit breaker", () => {
             contextWindow: 200_000,
             compat: { supportsPromptCacheKey: true, supportsLongCacheRetention: true },
             cost: { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2 },
-          } as Awaited<ReturnType<(typeof modelResolver)["resolveModelAsync"]>>["model"],
-        });
+          },
+        } as unknown as Awaited<ReturnType<(typeof modelResolver)["resolveModelAsync"]>>);
         vi.spyOn(sessionForkRun, "prepareSessionFork").mockResolvedValue({
           workspaceDir: fixtureState.workspaceDir,
         });
@@ -344,8 +344,8 @@ describe("keep-warm eligibility and route miss circuit breaker", () => {
             contextWindow: 400_000,
             compat: { supportsPromptCacheKey: true, supportsLongCacheRetention: true },
             cost: { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2 },
-          } as Awaited<ReturnType<(typeof modelResolver)["resolveModelAsync"]>>["model"],
-        });
+          },
+        } as unknown as Awaited<ReturnType<(typeof modelResolver)["resolveModelAsync"]>>);
         vi.spyOn(sessionForkRun, "prepareSessionFork").mockResolvedValue({
           workspaceDir: fixtureState.workspaceDir,
         });
