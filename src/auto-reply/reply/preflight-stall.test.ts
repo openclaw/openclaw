@@ -9,10 +9,7 @@ afterEach(() => {
 it("aborts a silent flush after the compaction window, measured from its last output", () => {
   vi.useFakeTimers();
   const progress = vi.fn();
-  const beginRecoveryCompactionWindow = vi.fn();
-  const replyOperation = {
-    watchdog: { progress, beginRecoveryCompactionWindow },
-  } as unknown as ReplyOperation;
+  const replyOperation = { watchdog: { progress } } as unknown as ReplyOperation;
   const cfg = { agents: { defaults: { compaction: { timeoutSeconds: 5 } } } };
   expect(startMemoryFlushStallGuard({ cfg }, {}, undefined)).toBeUndefined();
   const guard = startMemoryFlushStallGuard(
@@ -23,7 +20,6 @@ it("aborts a silent flush after the compaction window, measured from its last ou
   guard.setModel("ollama", "qwen-local");
   vi.advanceTimersByTime(4_000);
   const observers = guard.runObservers(new AbortController().signal);
-  expect(observers.onRecoveryCompactionWindow).toBe(beginRecoveryCompactionWindow);
   observers.onMemoryFlushModelProgress();
   expect(progress).toHaveBeenCalledWith("semantic", "memory_flush:model_output");
   vi.advanceTimersByTime(4_999);

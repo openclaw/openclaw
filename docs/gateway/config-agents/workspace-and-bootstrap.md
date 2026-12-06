@@ -272,7 +272,6 @@ Shared defaults for bounded runtime context surfaces.
     defaults: {
       contextLimits: {
         memoryGetMaxChars: 12000,
-        postCompactionMaxChars: 1800,
       },
     },
   },
@@ -285,8 +284,6 @@ Shared defaults for bounded runtime context surfaces.
   then applies `memoryGetMaxChars`.
 - Live tool results use a model-context auto cap: `16000` chars below 100K
   tokens, `32000` chars at 100K+ tokens, and `64000` chars at 200K+ tokens.
-- `postCompactionMaxChars`: AGENTS.md excerpt cap used during post-compaction
-  refresh injection.
 
 ### `agents.entries.*.contextLimits`
 

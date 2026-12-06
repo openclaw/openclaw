@@ -27,7 +27,7 @@ import {
 } from "./embedded-agent-runner/run/attempt-terminal-evidence.js";
 import { resolveFinalAssistantVisibleText } from "./embedded-agent-runner/run/helpers.js";
 import { isIncompleteTerminalAssistantTurn } from "./embedded-agent-runner/run/incomplete-turn-classification.js";
-import { isMidTurnMaintenanceAssistantSignal } from "./embedded-agent-runner/run/midturn-precheck.js";
+import { isRequestBoundaryCompactedMessage } from "./embedded-agent-runner/run/request-boundary-signal.js";
 import { runBestEffortCallback } from "./embedded-agent-subscribe.callback.js";
 import {
   hasAssistantVisibleReply,
@@ -378,8 +378,8 @@ export function handleAgentEnd(
   const livenessState =
     ctx.state.livenessState === "working" ? derivedWorkingTerminalState : ctx.state.livenessState;
 
-  // Scheduled maintenance ends the attempt locally; it is not a model failure.
-  if (isError && lastAssistant && !isMidTurnMaintenanceAssistantSignal(lastAssistant)) {
+  // A request-boundary compaction ends the attempt locally; it is not a model failure.
+  if (isError && lastAssistant && !isRequestBoundaryCompactedMessage(lastAssistant)) {
     const rawError = lastAssistant.errorMessage?.trim();
     const failoverReason = classifyAssistantFailoverReason(lastAssistant, {
       providerOwner: ctx.params.providerOwner ?? null,

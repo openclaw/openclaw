@@ -306,7 +306,14 @@ suite.define(() => {
         // A link inside the reader opens its own tab; the same item from chat selects that tab.
         await tabCount(panelHeader, 2);
         expect(context.pages()).toHaveLength(1);
-        await named(panelHeader, "tab", issue.title).click();
+        const issueTab = named(panelHeader, "tab", issue.title);
+        // Enter through the padding, then cross onto the clipped label without choosing the tab.
+        await issueTab.hover({ position: { x: 3, y: 2 } });
+        const hint = page.locator(".tooltip-surface:popover-open .tooltip-content");
+        await expect.poll(() => hint.allTextContents()).toEqual([issue.title]);
+        await issueTab.locator(".tabstrip-tab__label").hover();
+        expect(await hint.allTextContents()).toEqual([issue.title]);
+        await issueTab.click();
         await heading(panel, issue.title);
 
         await named(chat, "link", "pull request").click();
