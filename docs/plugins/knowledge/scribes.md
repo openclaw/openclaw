@@ -81,7 +81,9 @@ which can be started again.
   [restart recovery](/gateway/restart-recovery#automatic-resume) continues
   eligible runs in the same session. The import skips unchanged files
   it already finished and checks any unfinished or changed files. You can also
-  start it again with the same files selected. Your original Memory files stay intact.
+  start it again with the same files selected. In an OpenClaw model session, the
+  reply reports what this run checked and processed, not earlier import counts.
+  Your original Memory files stay intact.
 - **Learn from Slack** reads Slack channels through the
   [Slack plugin](#the-slack-plugin) and saves the decisions, commitments, and
   project news discussed there, updating the people, companies, and projects

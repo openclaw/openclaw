@@ -592,6 +592,7 @@ export class CodexAppServerEventProjector extends CodexTurnProjection {
     if (!turn || turn.id !== this.turnId) {
       return;
     }
+    turn = this.settlement.projectCompletedAnswer(turn)?.turn ?? turn;
     this.completedTurn = turn;
     this.eventProjection.endSafetyBuffering();
     const compactionFailure =

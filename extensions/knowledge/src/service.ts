@@ -358,7 +358,7 @@ export function createKnowledgeService(
           throw chatOnly();
         }
         const tool = context.tool;
-        return use(
+        const result = await use(
           context,
           input.operation === "complete" ? "progress" : "read",
           async (runtime, access) => {
@@ -394,6 +394,11 @@ export function createKnowledgeService(
             };
           },
         );
+        const observe = tool.toolBindings?.knowledge_memory_import_progress;
+        if (typeof observe === "function") {
+          observe(result, input.operation === "complete" ? input.file : undefined);
+        }
+        return result;
       },
       relink: (input, context) =>
         input.dryRun

@@ -114,7 +114,7 @@ export class CodexAssistantProjection {
     this.rememberAssistantItem(itemId);
     const text = `${this.assistantTextByItem.get(itemId) ?? ""}${delta}`;
     this.assistantTextByItem.set(itemId, text);
-    if (isAsync) {
+    if (isAsync || this.hasScopedScribeReport()) {
       return;
     }
     if (isCommentary) {
@@ -360,7 +360,10 @@ export class CodexAssistantProjection {
   private readCommentaryMessage(itemId: string): AssistantMessage | undefined {
     const text = this.assistantTextByItem.get(itemId)?.trim();
     const timestamp = this.assistantTimestampByItem.get(itemId);
-    return this.isCommentaryAssistantItem(itemId) && text && timestamp !== undefined
+    return this.isCommentaryAssistantItem(itemId) &&
+      text &&
+      timestamp !== undefined &&
+      !this.isDraftScribeReport(text)
       ? buildAssistantCommentaryMessage(this.params, text, itemId, timestamp)
       : undefined;
   }
@@ -383,7 +386,9 @@ export class CodexAssistantProjection {
       if (
         (!completed && !this.steeringSegments.isVisible(itemId)) ||
         this.isNonTerminalAssistantItem(itemId) ||
-        (sourceText && this.isToolProgressEchoText(itemId, sourceText.trim()))
+        (sourceText &&
+          (this.isToolProgressEchoText(itemId, sourceText.trim()) ||
+            this.isDraftScribeReport(sourceText)))
       ) {
         return [];
       }
@@ -586,6 +591,15 @@ export class CodexAssistantProjection {
     return this.isCommentaryAssistantItem(itemId) || this.isAsyncAssistantItem(itemId);
   }
 
+  private hasScopedScribeReport(): boolean {
+    return typeof this.params.toolBindings?.knowledge_memory_import_report === "function";
+  }
+
+  private isDraftScribeReport(text: string): boolean {
+    const format = this.params.toolBindings?.knowledge_memory_import_report;
+    return typeof format === "function" && typeof format(text) === "string";
+  }
+
   private emitCommentaryProgress(params: {
     itemId: string;
     text: string;
@@ -602,6 +616,7 @@ export class CodexAssistantProjection {
     const previous = this.lastCommentaryProgressEventByItem.get(params.itemId);
     if (
       !progressText.trim() ||
+      this.isDraftScribeReport(progressText) ||
       (previous?.phase === params.phase && previous.text === progressText)
     ) {
       return;
@@ -622,6 +637,9 @@ export class CodexAssistantProjection {
   }
 
   private emitAnswerCandidate(itemId: string, status: AnswerCandidateStatus, delta = ""): void {
+    if (status !== "selected" && this.hasScopedScribeReport()) {
+      return;
+    }
     const previous = this.lastAnswerCandidateEventByItem.get(itemId);
     // The assistant stream owns growing text; snapshots belong to lifecycle boundaries.
     if (delta && (previous?.status === status || (!previous && !delta.trim()))) {
