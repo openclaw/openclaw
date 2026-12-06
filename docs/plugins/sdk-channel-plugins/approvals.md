@@ -124,6 +124,11 @@ ideally via `createChannelApprovalNativeRuntimeAdapterAsync(...)` from
 handler and own request filtering, routing, dedupe, expiry, gateway
 subscription, and routed-elsewhere notices.
 
+Map approvers to DM targets with the channel's
+[`messaging.resolveDirectTarget`](/plugins/sdk-channel-outbound#direct-message-targets)
+inside `mapApprover`, so approval DMs and other direct messages share one
+user-to-DM mapping.
+
 Gateway-owned handlers use the applied configuration when admitting a new
 request. The request keeps that configuration through routing, presentation,
 delivery, and cleanup, so a hot reload does not redirect an in-flight approval.
@@ -136,7 +141,7 @@ Standalone handlers keep their explicitly supplied configuration.
 - `presentation` - map the shared approval view model into
   pending/resolved/expired native payloads or final actions
 - `transport` - prepare targets plus send/update/delete native approval
-  messages
+  messages. If a send may have succeeded without a receipt, call `onDeliveryUncertain?.()` before rethrowing so the handler does not replay the prompt.
 - `interactions` - optional bind/unbind/clear-action hooks for native buttons
   or reactions, plus an optional `cancelDelivered` hook. Implement
   `cancelDelivered` when `deliverPending` registers in-process or persistent

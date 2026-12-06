@@ -1,37 +1,86 @@
 import type { JSX } from "@solidjs/web";
-import { Show } from "solid-js";
-import { isMobileNavLayout, mobileNavLayoutMediaQuery } from "../app/mobile-nav-layout.ts";
+import { createMemo, Show } from "solid-js";
+import { titleForRoute } from "../app-navigation.ts";
 import { beginNativeWindowDrag } from "../app/native-window-drag.ts";
+import { automationsFiltered } from "../lib/cron/automations-filter.ts";
 import { t } from "../lib/reactive/i18n.ts";
-import { createMediaQuery } from "../lib/reactive/platform.ts";
+import { navigationSectionForPage } from "../plugins/navigation-sections.ts";
 import type { AppSidebarRenderHost } from "./app-sidebar-render.tsx";
 import { SidebarCollapseToggle } from "./sidebar-collapse-toggle.tsx";
-import type { SidebarMenus } from "./sidebar-menus.tsx";
+import type { SidebarFilterMenu, SidebarMenus } from "./sidebar-menus.tsx";
 import { Icon } from "./solid/icon.tsx";
-import { Picker } from "./solid/select-picker.tsx";
 
 /** Every panel header renders above the list scroller with one geometry, so it stays pinned
     and clears the scrollbar gutter on Sessions, Pages, and Users alike. */
-export function SidebarPanelHeader(props: {
-  class?: string;
-  onToggleSidebar?: () => void;
-  children: JSX.Element;
-}) {
+export function SidebarPanelHeader(props: { host: AppSidebarRenderHost; toolbar: JSX.Element }) {
+  const panel = createMemo<{
+    title?: string;
+    filter?: "peopleFilter" | "automationsFilter";
+  } | null>(() => {
+    const host = props.host;
+    switch (host.navigationView) {
+      case "automations":
+        return { title: titleForRoute("cron", t), filter: "automationsFilter" };
+      case "online":
+        return { title: t("presence.peopleTitle"), filter: "peopleFilter" };
+      case "customize":
+        return { title: titleForRoute("plugins", t) };
+      case "plugin":
+        return {
+          title: navigationSectionForPage(host.pluginNavigation(), host.activePluginTabId)?.value
+            .label,
+        };
+      case "dashboards":
+        break;
+      case "sessions": {
+        const page = host.contextualSidebar;
+        return page ? { title: titleForRoute(page.key, t) } : null;
+      }
+    }
+    return null;
+  });
   return (
-    <div class={["sidebar-panel-header", props.class]} onMouseDown={beginNativeWindowDrag}>
-      {props.children}
-      <SidebarCollapseToggle onToggle={() => props.onToggleSidebar?.()} />
+    <div
+      class={["sidebar-panel-header", { "sidebar-session-toolbar": !panel() }]}
+      onMouseDown={beginNativeWindowDrag}
+    >
+      <Show when={panel()} fallback={props.toolbar}>
+        {(current) => (
+          <>
+            <span class="sidebar-panel-header__title">{current().title}</span>
+            <Show when={current().filter}>
+              {(menu) => {
+                const people = () => menu() === "peopleFilter";
+                return (
+                  <SidebarPanelFilter
+                    menus={props.host.sidebarMenus}
+                    menu={menu()}
+                    class={people() ? "sidebar-online__filter-toggle" : undefined}
+                    filtered={
+                      people()
+                        ? props.host.people.statusFilter === "running" ||
+                          props.host.people.presenceFilter === "all"
+                        : automationsFiltered()
+                    }
+                    title={t(people() ? "presence.filters.label" : "chat.sidebar.menuFilters")}
+                  />
+                );
+              }}
+            </Show>
+          </>
+        )}
+      </Show>
+      <SidebarCollapseToggle onToggle={() => props.host.onToggleSidebar?.()} />
     </div>
   );
 }
 
-export function SidebarPanelFilter(props: {
-  menus: Pick<SidebarMenus, "togglePositionedMenu">;
-  menu: "peopleFilter" | "sessionSort";
-  expanded: boolean;
+export function SidebarPanelFilter<Menu extends SidebarFilterMenu>(props: {
+  menus: Pick<SidebarMenus, "togglePositionedMenu" | `${Menu}MenuPosition`>;
+  menu: Menu;
   filtered: boolean;
   title: string;
-  label: string;
+  label?: string;
   description?: string;
   class?: string;
 }) {
@@ -44,10 +93,10 @@ export function SidebarPanelFilter(props: {
         { "sidebar-session-sort--filtered": props.filtered },
       ]}
       title={props.title}
-      aria-label={props.label}
+      aria-label={props.label ?? props.title}
       aria-description={props.description}
       aria-haspopup="dialog"
-      aria-expanded={props.expanded ? "true" : "false"}
+      aria-expanded={props.menus[`${props.menu}MenuPosition`] !== null ? "true" : "false"}
       onClick={(event: MouseEvent) => {
         if (event.currentTarget instanceof HTMLElement) {
           props.menus.togglePositionedMenu(props.menu, event.currentTarget);
@@ -56,56 +105,5 @@ export function SidebarPanelFilter(props: {
     >
       <Icon name="listFilter" />
     </button>
-  );
-}
-
-export function SidebarPagesHeader(props: { host: AppSidebarRenderHost }) {
-  return (
-    <SidebarPanelHeader onToggleSidebar={props.host.onToggleSidebar}>
-      <span class="sidebar-panel-header__title">{t("nav.pages")}</span>
-    </SidebarPanelHeader>
-  );
-}
-
-export function SidebarOnlineHeader(props: { host: AppSidebarRenderHost }) {
-  const mobile = createMediaQuery(mobileNavLayoutMediaQuery(), isMobileNavLayout());
-  const people = () => props.host.people;
-  return (
-    <SidebarPanelHeader onToggleSidebar={props.host.onToggleSidebar}>
-      <Show
-        when={mobile()}
-        fallback={<span class="sidebar-panel-header__title">{t("presence.usersTitle")}</span>}
-      >
-        <Picker
-          id="sidebar-people-presence"
-          class="sidebar-session-owner-filter"
-          triggerIcon="chevronsUpDown"
-          label={t("presence.usersTitle")}
-          value={people().presenceFilter}
-          sheet
-          showOptionTooltips={false}
-          options={[
-            { value: "online", label: t("presence.rosterTitle") },
-            { value: "all", label: t("presence.allUsers") },
-          ]}
-          onChange={(value) => {
-            if (value === "online" || value === "all") {
-              people().set("presenceFilter", value);
-            }
-          }}
-        />
-      </Show>
-      <SidebarPanelFilter
-        menus={props.host.sidebarMenus}
-        menu="peopleFilter"
-        class="sidebar-online__filter-toggle"
-        expanded={props.host.sidebarMenus.peopleFilterMenuPosition !== null}
-        filtered={
-          people().statusFilter === "running" || (!mobile() && people().presenceFilter === "all")
-        }
-        title={t("presence.filters.label")}
-        label={t("presence.filters.label")}
-      />
-    </SidebarPanelHeader>
   );
 }

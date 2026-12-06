@@ -33,7 +33,6 @@ import {
   acceptsCliLiveSession,
   createCliLiveSessionCapability,
 } from "./cli-live-session-registry.js";
-import { resolveCliChildEnv } from "./execution-env.js";
 import {
   resetCliRunnerPrepareTestDeps,
   setCliRunnerPrepareTestDeps,
@@ -50,7 +49,6 @@ const processToken = "stable-loopback-token";
 const loopbackRuntime = () => ({
   port: 31783,
   ownerToken: runtimeOwnerToken,
-  nonOwnerToken: "loopback-non-owner-token",
 });
 
 export function createCliMcpTool(name: string, label: string, description: string) {
@@ -208,7 +206,6 @@ export function registerCliMcpPreparationTests({
       getActiveMcpLoopbackRuntime: () => ({
         port: 31783,
         ownerToken: turnOwnerToken,
-        nonOwnerToken: "fixture-reader",
       }),
       ensureMcpLoopbackServer: createTestMcpLoopbackServer,
       createMcpLoopbackServerConfig: createTestMcpLoopbackServerConfig,
@@ -342,50 +339,6 @@ export function registerCliMcpPreparationTests({
     }
   });
 
-  it("keeps prepared Gemini runtime settings in native-only child environments", async () => {
-    const fixture = getFixture();
-    const home = path.join(fixture.session.dir, "restricted-home");
-    setRawCliBackendForPrepareTest({
-      id: "google-gemini-cli",
-      pluginId: "google",
-      bundleMcp: true,
-      bundleMcpMode: "gemini-system-settings",
-      prepareExecution: async (ctx) => ({
-        env: { ...ctx.env, GEMINI_CLI_HOME: home },
-        clearEnv: ["GEMINI_CLI_SYSTEM_SETTINGS_PATH", "GEMINI_CLI_HOME"],
-        toolAvailabilityEnforced: true,
-      }),
-      config: {
-        command: "gemini",
-        args: ["--prompt", "{prompt}"],
-        output: "json",
-        input: "arg",
-        sessionMode: "existing",
-      },
-    });
-    setCliRunnerPrepareTestDeps({ getActiveMcpLoopbackRuntime: vi.fn(loopbackRuntime) });
-    const context = await fixture.prepare({
-      sessionKey: "agent:main:main",
-      provider: "google-gemini-cli",
-      model: "gemini-2.5-pro",
-      nativeAuthOnly: true,
-      config: {},
-    });
-    try {
-      const { env } = resolveCliChildEnv(context.preparedBackend, context.params);
-      expect(env.GEMINI_CLI_HOME).toBe(home);
-      const settingsPath = expectDefined(
-        env.GEMINI_CLI_SYSTEM_SETTINGS_PATH,
-        "Gemini system settings path",
-      );
-      expect(settingsPath).toBe(context.preparedBackend.env?.GEMINI_CLI_SYSTEM_SETTINGS_PATH);
-      const settings = JSON.parse(fs.readFileSync(settingsPath, "utf8"));
-      expect(settings.mcp.allowed).toEqual(["openclaw"]);
-    } finally {
-      await context.preparedBackend.cleanup?.();
-    }
-  });
-
   it("preserves already-admitted authority through MCP grant transfer", async () => {
     const messageActionTurnCapability = "test-current-message-authority";
     const activateCapture = vi.fn(() => ({ captureNativeToolAuthority: () => true }));
@@ -480,7 +433,11 @@ export function registerCliMcpPreparationTests({
         workspaceDir,
         modelId: "test-model",
         messageProvider: "telegram",
-        requester: { channel: "telegram", senderId: "canonical-sender" },
+        requester: {
+          channel: "telegram",
+          senderId: "canonical-sender",
+          deviceId: "reviewer-device",
+        },
         accountId: undefined,
         inboundEventKind: "room_event",
         senderIsOwner: false,

@@ -1,6 +1,8 @@
 package ai.openclaw.app.voice
 
+import android.media.AudioFormat
 import android.media.MediaPlayer
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -14,6 +16,7 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
 import org.junit.After
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -22,8 +25,11 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowAudioTrack
 import org.robolectric.shadows.ShadowMediaPlayer
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicReference
@@ -58,6 +64,43 @@ class TalkAudioPlayerTest {
 
     assertEquals(TalkPlaybackMode.Pcm(sampleRate = 24_000), mode)
   }
+
+  @Test
+  fun playsRawAudioAsMonoPcmAtTheRequestedSampleRate() =
+    runBlocking {
+      val codes = byteArrayOf(0, 0x80.toByte(), 0x55, 0xd5.toByte())
+      ShadowMediaPlayer.setMediaInfoProvider { error("Raw audio reached the compressed player") }
+      val player = TalkAudioPlayer(context)
+      val pcmSamples = shortArrayOf(Short.MIN_VALUE, 0xd555.toShort())
+      val formats =
+        listOf(
+          Triple("ulaw_8000", 8_000, shortArrayOf(-32124, 32124, -716, 716)),
+          Triple("alaw_8000", 8_000, shortArrayOf(-5504, 5504, -8, 8)),
+          Triple("pcm_8000", 8_000, pcmSamples),
+          Triple("pcm_32000", 32_000, pcmSamples),
+          Triple("pcm_48000", 48_000, pcmSamples),
+        )
+      for ((outputFormat, sampleRate, expected) in formats) {
+        val written = CompletableDeferred<ShortArray>()
+        val listener =
+          ShadowAudioTrack.OnAudioDataWrittenListener { _, bytes, format ->
+            assertEquals(sampleRate, format.sampleRate)
+            assertEquals(1, format.channelCount)
+            assertEquals(AudioFormat.ENCODING_PCM_16BIT, format.encoding)
+            val samples = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+            written.complete(ShortArray(samples.remaining()).also { samples.get(it) })
+          }
+        ShadowAudioTrack.addAudioDataListener(listener)
+        try {
+          withTimeout(5_000) {
+            player.play(TalkSpeakAudio(codes, outputFormat, null, "." + outputFormat.substringBefore('_')))
+            assertArrayEquals(expected, written.await())
+          }
+        } finally {
+          ShadowAudioTrack.removeAudioDataListener(listener)
+        }
+      }
+    }
 
   @Test
   fun resolvesCompressedPlaybackFromMimeType() {

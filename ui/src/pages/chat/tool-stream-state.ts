@@ -1,3 +1,5 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { readPluginInlineViewBlock } from "../../../../src/shared/plugin-inline-view.js";
 import { readToolStreamCanvasPreview } from "../../lib/chat/tool-cards.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
 import type { ToolStreamEntry, ToolStreamState } from "./tool-stream-contract.ts";
@@ -10,27 +12,27 @@ export function refreshToolStreamMessage(entry: ToolStreamEntry) {
       item.phase === "end" &&
       !item.suppressChannelProgress,
   );
-  const content: Array<Record<string, unknown>> = [];
-  content.push({
-    type: "toolcall",
+  const common = {
     name: entry.name,
-    arguments: entry.args ?? {},
     ...(entry.parentToolCallId ? { parentToolCallId: entry.parentToolCallId } : {}),
     ...(entry.details !== undefined ? { details: entry.details } : {}),
-  });
+  };
+  const content: Array<Record<string, unknown>> = [
+    { type: "toolcall", ...common, arguments: entry.args ?? {} },
+  ];
   // Emit the result block whenever a result landed, even with empty output;
   // otherwise a completed no-stdout command keeps its running state in the UI.
   if (entry.output || entry.resultReceived) {
     content.push({
       type: "toolresult",
-      name: entry.name,
+      timestamp: entry.resultTimestamp,
+      ...common,
       text: entry.output ?? "",
-      ...(entry.parentToolCallId ? { parentToolCallId: entry.parentToolCallId } : {}),
-      ...(entry.details !== undefined ? { details: entry.details } : {}),
       ...(entry.isError !== undefined ? { isError: entry.isError } : {}),
       ...(entry.exitCode !== undefined ? { exitCode: entry.exitCode } : {}),
     });
   }
+  const running = !entry.resultReceived && !itemEnded;
   entry.message = {
     role: "assistant",
     toolCallId: entry.toolCallId,
@@ -45,12 +47,8 @@ export function refreshToolStreamMessage(entry: ToolStreamEntry) {
     __openclawToolStreamLive: true,
     __openclawToolStreamResultReceived: entry.resultReceived === true,
     __openclawToolStreamItemEnded: itemEnded === true,
-    ...(entry.resultReceived !== true && !itemEnded && entry.liveOutput
-      ? { __openclawToolStreamLiveOutput: entry.liveOutput }
-      : {}),
-    ...(entry.resultReceived !== true && !itemEnded && entry.liveDiffStat
-      ? { __openclawToolStreamDiffStat: entry.liveDiffStat }
-      : {}),
+    ...(running && entry.liveOutput ? { __openclawToolStreamLiveOutput: entry.liveOutput } : {}),
+    ...(running && entry.liveDiffStat ? { __openclawToolStreamDiffStat: entry.liveDiffStat } : {}),
     __openclawToolStreamReceivedAt: entry.receivedAt,
     ...(entry.afterUserSendId ? { openclawToolStreamAfterSendId: entry.afterUserSendId } : {}),
   };
@@ -103,12 +101,24 @@ export function cancelToolStreamSync(host: Pick<ToolStreamState, "toolStreamSync
   }
 }
 
-/** Captured partial cards may survive a terminal event; their live tails must not. */
-export function retireToolStreamLiveOutput(host: ToolStreamState, runId: string) {
+/** Captured partial cards survive a terminal event without claiming ongoing execution. */
+export function retireToolStreamLiveState(host: ToolStreamState, runId: string) {
   let changed = false;
   for (const entry of host.toolStreamById.values()) {
-    if (entry.runId === runId && entry.liveOutput) {
+    if (entry.runId !== runId) {
+      continue;
+    }
+    const unfinished =
+      entry.resultReceived !== true && entry.activity?.some((item) => item.status === "running");
+    if (entry.liveOutput || unfinished) {
       entry.liveOutput = undefined;
+      if (unfinished) {
+        entry.activity = entry.activity?.map((item) =>
+          item.status === "running"
+            ? { ...item, phase: "end", status: undefined, unpairedCall: true }
+            : item,
+        );
+      }
       entry.messageDirty = true;
       changed = true;
     }
@@ -138,10 +148,25 @@ export function resetToolStream(
   // until snapshot reconciliation observes the approval leaving the queue.
 }
 
-export function resetToolStreamRun(host: ToolStreamState, runId: string) {
+export function resetToolStreamRun(
+  host: ToolStreamState,
+  runId: string,
+  options?: { preserveInlineViews?: boolean },
+) {
   cancelToolStreamSync(host);
   host.toolStreamOrder = host.toolStreamOrder.filter((identity) => {
-    if (host.toolStreamById.get(identity)?.runId !== runId) {
+    const entry = host.toolStreamById.get(identity);
+    if (entry?.runId !== runId) {
+      return true;
+    }
+    // A terminal reply settles execution, not delivery of its saved view. History
+    // reconciles this invocation in place once its tool result is in the transcript.
+    if (
+      options?.preserveInlineViews &&
+      entry.resultReceived &&
+      !entry.isError &&
+      readPluginInlineViewBlock(asOptionalRecord(entry.details)?.pluginView)
+    ) {
       return true;
     }
     host.toolStreamById.delete(identity);

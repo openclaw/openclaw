@@ -4,7 +4,7 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { DeferredPluginMigration } from "../infra/deferred-plugin-migrations.js";
 import { formatErrorMessage } from "../infra/errors.js";
-import { assertUpdateDoctorConfigInputHash } from "../infra/update-doctor-result.js";
+import { assertUpdateDoctorConfigInputHash } from "../infra/update-doctor-config-capture.js";
 import { isPathInside } from "../security/scan-paths.js";
 import { parseJsonWithJson5Fallback } from "../utils/parse-json-compat.js";
 import {
@@ -55,6 +55,7 @@ import {
   projectConfigWriteSource,
 } from "./io.write-prepare.js";
 import { projectIncludeModelPolicyWrite } from "./model-policy-allowlist-migration.js";
+import { reportCommittedBillingRouteChanges } from "./mutate.billing-route.js";
 import {
   assertIncludeGraphStillMatchesSnapshot,
   formatJsonFileValue,
@@ -64,7 +65,11 @@ import {
   writeRootBoundJsonFile,
 } from "./mutate.include-io.js";
 import type { ConfigMutationIO } from "./mutate.io.types.js";
-import { readConfigSnapshotForMutation } from "./mutate.snapshot.js";
+import {
+  assertBaseHashMatches,
+  assertExpectedConfigPathMatches,
+  readConfigSnapshotForMutation,
+} from "./mutate.snapshot.js";
 import { ConfigMutationConflictError } from "./mutation-conflict.js";
 import type { ConfigMutationBase } from "./mutation-types.js";
 import { resolveConfigPath } from "./paths.js";
@@ -110,6 +115,8 @@ export type ConfigReplaceResult = {
   persistedSourceConfig?: OpenClawConfig;
   afterWrite: ConfigWriteAfterWrite;
   followUp: ConfigWriteFollowUp;
+  /** Billing-route moves this write made; the commit already logged them. */
+  billingRouteWarnings?: string[];
 };
 
 type ConfigMutationWriteResult = Omit<ConfigWriteResult, "persistedHash"> & {
@@ -175,25 +182,6 @@ type ConfigMutationOwnership = Pick<
   ConfigWriteOptions,
   "expectedConfigPath" | "ownedConfigPathForWrite" | "assertConfigPathForWrite"
 >;
-
-function assertBaseHashMatches(snapshot: ConfigFileSnapshot, expectedHash?: string): string | null {
-  const currentHash = resolveConfigSnapshotHash(snapshot) ?? null;
-  if (expectedHash !== undefined && expectedHash !== currentHash) {
-    throw new ConfigMutationConflictError("config changed since last load");
-  }
-  return currentHash;
-}
-
-function assertExpectedConfigPathMatches(
-  snapshot: ConfigFileSnapshot,
-  expectedConfigPath?: string,
-): void {
-  if (expectedConfigPath !== undefined && expectedConfigPath !== snapshot.path) {
-    throw new ConfigMutationConflictError("config path changed since last load", {
-      retryable: false,
-    });
-  }
-}
 
 /** Serialize config writers without requiring a schema-valid snapshot. */
 export async function withConfigMutationLock<T>(
@@ -862,6 +850,15 @@ async function replaceConfigFileUnlocked(
       persistedSourceConfig: written?.persistedSourceConfig,
     };
   }
+  // Auth stores may live in the database; writes that may not touch it skip the comparison.
+  // Doctor compares its own repairs once the auth stores are migrated, and reports them itself.
+  const billingRouteWarnings =
+    mergedWriteOptions.databaseAccess === "none" || mergedWriteOptions.auditOrigin === "doctor"
+      ? []
+      : await reportCommittedBillingRouteChanges({
+          before: snapshot.sourceConfig,
+          after: nextConfig,
+        });
   return {
     path: snapshot.path,
     previousHash,
@@ -871,6 +868,7 @@ async function replaceConfigFileUnlocked(
     persistedSourceConfig: writeResult.persistedSourceConfig,
     afterWrite,
     followUp: resolveConfigWriteFollowUp(afterWrite),
+    billingRouteWarnings,
   };
 }
 
@@ -1058,4 +1056,3 @@ export async function mutateConfigFileWithRetry<T = void>(
 ): Promise<ConfigMutationResult<T>> {
   return await transformConfigFileWithRetry<T>(configMutationTransform(params));
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

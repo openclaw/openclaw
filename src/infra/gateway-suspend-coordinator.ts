@@ -514,6 +514,14 @@ function getRestartingSuspension(): HeldGatewaySuspension | undefined {
   return retired?.shutdown?.signal === getGatewayRestartDrainSignal() ? retired : undefined;
 }
 
+/** A ready drain may still have running owners; an idle freeze must stay fenced. */
+export function isGatewaySuspendDrainActive(): boolean {
+  const phase = getGatewaySuspendAdmissionPhase();
+  return (
+    phase === "draining" || (phase === "prepared" && COORDINATOR_STATE.current?.drain === true)
+  );
+}
+
 /** Control reconnects retain authentication and never admit node or worker work. */
 export function isGatewaySuspendControlAvailable(): boolean {
   const phase = getGatewaySuspendAdmissionPhase();

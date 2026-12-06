@@ -116,11 +116,8 @@ const normalizeVerboseLevelMock = vi.fn();
 export const isThinkingLevelSupportedMock = vi.fn();
 export const resolveSupportedThinkingLevelMock = vi.fn();
 const supportsXHighThinkingMock = vi.fn();
-const resolveSessionTranscriptPathMock = vi.fn();
 const setSessionRuntimeModelMock = vi.fn();
 export const registerAgentRunContextMock = vi.fn();
-export const buildSafeExternalPromptMock = vi.fn();
-const detectSuspiciousPatternsMock = vi.fn();
 const resolveHookExternalContentSourceMock = vi.fn();
 const getSkillsSnapshotVersionMock = vi.fn();
 export const loadModelCatalogMock = vi.fn();
@@ -164,17 +161,11 @@ vi.mock("./run.runtime.js", async (importOriginal) => ({
   ensureAgentWorkspace: ensureAgentWorkspaceMock,
   normalizeThinkLevel: normalizeThinkLevelMock,
   supportsXHighThinking: supportsXHighThinkingMock,
-  resolveSessionTranscriptPath: resolveSessionTranscriptPathMock,
   setSessionRuntimeModel: setSessionRuntimeModelMock,
   logWarn: (...args: unknown[]) => logWarnMock(...args),
   normalizeAgentId: vi.fn((id: string) => id),
   resolveHookExternalContentSource: resolveHookExternalContentSourceMock,
   getRemoteSkillEligibility: getRemoteSkillEligibilityMock,
-}));
-
-vi.mock("./run-external-content.runtime.js", () => ({
-  buildSafeExternalPrompt: buildSafeExternalPromptMock,
-  detectSuspiciousPatterns: detectSuspiciousPatternsMock,
 }));
 
 vi.mock("./run-context.runtime.js", () => ({
@@ -269,7 +260,8 @@ vi.mock("../../agents/model-fallback-runner.js", async (importOriginal) => ({
   runWithModelFallback: runWithModelFallbackMock,
 }));
 
-vi.mock("./run-execution.runtime.js", () => ({
+vi.mock("./run-execution.runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./run-execution.runtime.js")>()),
   resolveEffectiveModelFallbacks: resolveEffectiveModelFallbacksMock,
   resolveSubagentModelFallbacksOverride: resolveSubagentModelFallbacksOverrideMock,
   resolveBootstrapWarningSignaturesSeen: resolveBootstrapWarningSignaturesSeenMock,
@@ -279,9 +271,7 @@ vi.mock("./run-execution.runtime.js", () => ({
   resolveCronAgentLane: resolveCronAgentLaneMock,
   LiveSessionModelSwitchError,
   isCliProvider: isCliProviderMock,
-  runEmbeddedAgent: runEmbeddedAgentMock,
   normalizeVerboseLevel: normalizeVerboseLevelMock,
-  resolveSessionTranscriptPath: resolveSessionTranscriptPathMock,
   registerAgentRunContext: registerAgentRunContextMock,
   logWarn: (...args: unknown[]) => logWarnMock(...args),
 }));
@@ -558,10 +548,6 @@ function resetRunConfigMocks(): void {
   isThinkingLevelSupportedMock.mockReturnValue(true);
   resolveSupportedThinkingLevelMock.mockImplementation(({ level }: { level?: unknown }) => level);
   supportsXHighThinkingMock.mockReturnValue(false);
-  buildSafeExternalPromptMock.mockImplementation(
-    ({ message }: { message?: string }) => message ?? "",
-  );
-  detectSuspiciousPatternsMock.mockReturnValue([]);
   resolveHookExternalContentSourceMock.mockReturnValue(undefined);
   getSkillsSnapshotVersionMock.mockReturnValue(42);
   loadModelCatalogMock.mockResolvedValue([]);
@@ -587,7 +573,6 @@ function resetRunExecutionMocks(): void {
   resolveFastModeStateMock.mockImplementation((params) => resolveFastModeStateImpl(params));
   resolveCronAgentLaneMock.mockReturnValue(undefined);
   normalizeVerboseLevelMock.mockImplementation((value: unknown) => value ?? "off");
-  resolveSessionTranscriptPathMock.mockReturnValue("/tmp/transcript.jsonl");
   registerAgentRunContextMock.mockReturnValue(undefined);
   runWithModelFallbackMock.mockReset();
   runWithModelFallbackMock.mockResolvedValue(makeDefaultModelFallbackResult());
@@ -803,4 +788,3 @@ export async function loadRunCronIsolatedAgentTurn() {
   const { runCronIsolatedAgentTurn } = await import("./run.js");
   return runCronIsolatedAgentTurn;
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

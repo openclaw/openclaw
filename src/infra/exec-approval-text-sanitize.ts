@@ -78,10 +78,11 @@ export function sanitizeExecApprovalWarningText(warningText: string): string {
 export function sanitizeExecApprovalWarningTextWithStatus(
   warningText: string,
 ): SanitizedExecApprovalDisplayText {
-  return sanitizeExecApprovalDisplayTextInternal(
-    warningText.replace(/\r\n?/g, "\n").replace(/[\u2028\u2029]/g, "\n"),
-    { preserveLineBreaks: true, oversizedMarker: EXEC_APPROVAL_WARNING_OVERSIZED_MARKER },
-  );
+  // JSON strings may contain Unicode separators. Keep them visible as escapes.
+  return sanitizeExecApprovalDisplayTextInternal(warningText.replace(/\r\n?/g, "\n"), {
+    preserveLineBreaks: true,
+    oversizedMarker: EXEC_APPROVAL_WARNING_OVERSIZED_MARKER,
+  });
 }
 
 /** Checks the existing approval code-point cap without materializing every character. */

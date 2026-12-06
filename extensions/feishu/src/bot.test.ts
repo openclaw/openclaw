@@ -28,8 +28,7 @@ import { withOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import "./bot.cleanup.test-support.js";
 import type { ClawdbotConfig, PluginRuntime } from "../runtime-api.js";
-import type { FeishuMessageEvent } from "./bot.js";
-import { handleFeishuMessage, parseFeishuMessageEvent } from "./bot.js";
+import { handleFeishuMessage } from "./bot.js";
 import {
   createBoundConversation,
   createConfiguredBindingReadiness,
@@ -46,6 +45,7 @@ import {
   withFeishuRuntimeDefaults,
 } from "./bot.test-support.js";
 import { feishuPlugin } from "./channel.js";
+import type { FeishuMessageEvent } from "./event-types.js";
 import { parseMergeForwardContent } from "./message-content.js";
 import { setFeishuRuntime } from "./runtime.js";
 
@@ -1245,29 +1245,6 @@ describe("handleFeishuMessage command authorization", () => {
     });
   });
 
-  it("delivers post files with caption 'Compare the attached report' to agent context", async () => {
-    const caption = "Compare the attached report";
-    const files = ["report.csv", "notes.csv"];
-    saveMessageResource.mockImplementation(
-      async (params: { fileKey: string; originalFilename?: string }) =>
-        savedMedia(params.fileKey, "text/csv", 20, `/tmp/${params.originalFilename}`),
-    );
-    await receiveMedia(`msg-post-files-${files.length}`, "post", {
-      content: [[{ tag: "text", text: caption }]],
-      files: files.map((fileName, index) => ({
-        file_key: `file_report_${index}`,
-        file_name: fileName,
-      })),
-    });
-
-    const context = inboundContext();
-    expect(context.BodyForAgent).toContain(caption);
-    expect(context).toMatchObject({
-      MediaPaths: files.map((fileName) => `/tmp/${fileName}`),
-      MediaTypes: files.map(() => "text/csv"),
-    });
-  });
-
   it("delivers unique rich-post attachments in their original mixed-media order", async () => {
     saveMessageResource.mockImplementation(
       async (params: { fileKey: string; originalFilename?: string; type: "file" | "image" }) =>
@@ -1315,28 +1292,6 @@ describe("handleFeishuMessage command authorization", () => {
       MediaTypes: ["video/mp4", "image/png", "video/mp4", "image/png"],
     });
     expect(context.BodyForAgent).toContain("**Urgent***[Docs](https://example.com)* <u>@Bob</u>");
-  });
-
-  it("parses direct interactive webhook content through the canonical card parser", () => {
-    const event = createFeishuTestEvent({
-      messageId: "msg-direct-card",
-      messageType: "interactive",
-      content: JSON.stringify({
-        schema: "2.0",
-        header: { title: { tag: "plain_text", content: "Direct task" } },
-        body: {
-          elements: [
-            {
-              tag: "table",
-              columns: [{ name: "status", display_name: "Status" }],
-              rows: [{ status: "Open" }],
-            },
-          ],
-        },
-      }),
-    });
-
-    expect(parseFeishuMessageEvent(event).content).toBe("Direct task\nStatus\nOpen");
   });
 
   it.each([
@@ -1467,31 +1422,24 @@ describe("handleFeishuMessage command authorization", () => {
   });
 
   it.each([
-    [
-      "topic_group",
-      { root_id: "omt_topic_1" },
-      { root_id: "msg-topic-first", thread_id: "omt_topic_1" },
-      "omt_topic_1",
-    ],
-    [
-      "group",
-      undefined,
-      { root_id: "msg-topic-first", thread_id: "omt_topic_created" },
-      "msg-topic-first",
-    ],
+    ["topic_group", "topic_group", undefined, { root_id: "omt_topic_1" }, "omt_topic_1"],
+    ["native topic sent as group", "group", "topic", { thread_id: "omt_native" }, "omt_native"],
+    ["ordinary group", "group", "group", undefined, undefined],
   ] as const)(
     "keeps the %s session key stable across topic creation",
-    async (chatType, first, second, topicId) => {
-      const firstMessageId = `msg-topic-first-${chatType}`;
-      const secondMessageId = `msg-topic-second-${chatType}`;
-      const expectedTopicId = chatType === "group" ? firstMessageId : topicId;
-      const cfg = groupConfig({
-        groupSessionScope: "group_topic",
-        replyInThread: chatType === "group" ? "enabled" : undefined,
-      });
+    async (name, chatType, chatMode, first, topicId) => {
+      const firstMessageId = `msg-topic-first-${name}`;
+      const secondMessageId = `msg-topic-second-${name}`;
+      const expectedTopicId = topicId ?? firstMessageId;
+      const getChat = vi.fn().mockResolvedValue({ code: 0, data: { chat_mode: chatMode } });
+      createClient.mockReturnValue({ ...senderClient(), im: { chat: { get: getChat } } });
+      const cfg = groupConfig(
+        { groupSessionScope: "group_topic", replyInThread: topicId ? undefined : "enabled" },
+        { appId: "cli_test", appSecret: "sec_test" }, // pragma: allowlist secret
+      );
       for (const [messageId, message] of [
         [firstMessageId, first],
-        [secondMessageId, { ...second, root_id: firstMessageId }],
+        [secondMessageId, { root_id: firstMessageId, thread_id: topicId ?? "omt_topic_created" }],
       ] as const) {
         await receiveConfigured(
           {
@@ -1507,7 +1455,7 @@ describe("handleFeishuMessage command authorization", () => {
       const peer = { kind: "group" as const, id: `oc-group:topic:${expectedTopicId}` };
       expectResolvedRouteCall(0, peer, { kind: "group", id: "oc-group" });
       expectResolvedRouteCall(1, peer, { kind: "group", id: "oc-group" });
-      if (chatType === "group") {
+      if (!topicId) {
         expect(createReplyDispatcher).toHaveBeenNthCalledWith(
           2,
           expect.objectContaining({
@@ -1832,4 +1780,3 @@ describe("handleFeishuMessage command authorization", () => {
     },
   );
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

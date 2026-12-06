@@ -760,7 +760,9 @@ describe("resolveBuildAllSteps", () => {
       const labels = result.timings.map((timing) => timing.label);
       expect(labels).not.toContain(STEP.sdk);
       expect(labels.includes(STEP.unified)).toBe(!runtimeOnly);
-      expect(labels.includes("check-plugin-sdk-exports")).toBe(!runtimeOnly);
+      expect(labels.includes("check-plugin-sdk-exports")).toBe(
+        profile === "package" && !runtimeOnly,
+      );
       expect(labels.includes("clean:dist")).toBe(profile === "package");
       const compilers = invocations.filter((call) =>
         call.args.includes("scripts/tsdown-build.mts"),
@@ -777,6 +779,13 @@ describe("resolveBuildAllSteps", () => {
         OPENCLAW_DEV_SOURCE_ROOT:
           env.OPENCLAW_UPDATE_IN_PROGRESS === "1" ? process.cwd() : "/serving-checkout",
       });
+      // The updater's marker must reach the limit checker so size budgets stay advisory.
+      const exportCheck = invocations.find((call) =>
+        call.args.includes("scripts/check-plugin-sdk-exports.mts"),
+      );
+      expect(exportCheck?.options.env.OPENCLAW_UPDATE_IN_PROGRESS).toBe(
+        env.OPENCLAW_UPDATE_IN_PROGRESS,
+      );
       expect(env).toEqual(originalEnv);
     },
   );

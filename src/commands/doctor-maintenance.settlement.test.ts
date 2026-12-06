@@ -244,6 +244,7 @@ it.each([
           committed: databaseGenerations,
           physical: databaseGenerations,
           emptyReaderAlternates: {},
+          rebuiltIndexAlternates: {},
         };
       },
     );
@@ -330,26 +331,6 @@ it.each(["persistent", "transient"] as const)(
     }
   },
 );
-
-it("does not restart a Gateway already activated by config repair", async () => {
-  const events: string[] = [];
-  const read = boundary.read.getMockImplementation()!;
-  boundary.repair.mockImplementation(async () => {
-    expect(boundary.release).toHaveBeenCalled();
-    events.push("repair");
-    boundary.read.mockImplementation(async (...args) => ({
-      ...(await read(...args)),
-      running: true,
-      runtime: { status: "running" },
-    }));
-    return {};
-  });
-  boundary.restart.mockImplementation(async () => events.push("restart"));
-  const maintenance = await begin();
-  await maintenance!.finish({}, async (config) => config);
-  expect(events).toEqual(["repair"]);
-  expect(boundary.health).toHaveBeenCalledOnce();
-});
 
 it("does not suggest an unsafe manual stop after a reported write-custody refusal", async () => {
   const refusal = new GatewayServiceStopUnsafeError(
@@ -762,6 +743,17 @@ it.each([false, true])(
   },
 );
 
+it("leaves the local Gateway stopped when repairing a remote profile", async () => {
+  boundary.stop.mockResolvedValue({ ...settlement.stopped, stopped: false });
+  boundary.read.mockResolvedValue({
+    ...(await boundary.read(resolveGatewayService())),
+    loadState: { status: "not-loaded" },
+  });
+  const maintenance = await begin();
+  await maintenance!.finish({ gateway: { mode: "remote" } });
+  expectCalls(0, "restart", "health");
+});
+
 it.each([false, true])(
   "leaves an already stopped Gateway stopped after update repair (public repair: %s)",
   async (reportStoppedService) => {
@@ -877,7 +869,7 @@ it.each(["unknown", "unreadable"] as const)(
     const refusal: unknown = await begin().catch((error: unknown) => error);
     if (schema === "unreadable") {
       expect(refusal).toBeInstanceOf(DoctorUnreadableStateDatabaseError);
-      expect(String(refusal)).toContain("restore this file from a verified backup");
+      expect(String(refusal)).toContain("state database inspection was interrupted");
     } else {
       expect(refusal).toBeInstanceOf(DoctorMaintenanceRefusalError);
       expect(refusal).toMatchObject({

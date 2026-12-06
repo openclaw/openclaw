@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
+import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import {
   createChannelTestPluginBase,
   createTestRegistry,
@@ -10,6 +12,11 @@ vi.mock("./target-normalization.js", () => ({
 }));
 import { resolveSourceDeliveryOutcome, type SourceDeliveryPlan } from "./source-delivery-plan.js";
 import type { SourceDeliveryMessageToolTarget } from "./source-delivery-plan.types.js";
+
+const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
+  pluginId: "telegram",
+  artifactBasename: "api.ts",
+});
 
 afterEach(() => {
   setActivePluginRegistry(createTestRegistry());
@@ -52,14 +59,26 @@ const outcomeFlags = (verified: boolean, unverified = false) => ({
 type EvidenceCase = { sent: SourceDeliveryMessageToolTarget; source: SourceDeliveryPlan["target"] };
 
 describe("source delivery plan", () => {
-  it("normalizes message-tool delivery outcomes against the planned source target", () => {
-    expect(
-      deliveryOutcome(
-        { provider: "message", accountId: "a", to: "oc:topic:456" },
-        { channel: "feishu", to: "oc", accountId: "a", threadId: 456 },
-      ),
-    ).toMatchObject(outcomeFlags(true));
-  });
+  it.each`
+    name                                     | sent                                        | source
+    ${"encoded send topic"}                  | ${{ to: "-100:topic:456" }}                 | ${{ to: "-100", threadId: 456 }}
+    ${"encoded send topic, resolved source"} | ${{ to: "telegram:-100:topic:456" }}        | ${{ to: "-100:topic:456", threadId: 456 }}
+    ${"send thread, resolved source"}        | ${{ to: "telegram:-100", threadId: "456" }} | ${{ to: "-100:topic:456", threadId: 456 }}
+    ${"private chat topic"}                  | ${{ to: "telegram:123", threadId: "77" }}   | ${{ to: "123:topic:77", threadId: 77 }}
+  `(
+    "asks the channel whether a send reached the planned source topic: $name",
+    ({ sent, source }: EvidenceCase) => {
+      setActivePluginRegistry(
+        createTestRegistry([{ pluginId: "telegram", plugin: telegramPlugin, source: "test" }]),
+      );
+      expect(
+        deliveryOutcome(
+          { provider: "message", accountId: "a", ...sent },
+          { channel: "telegram", accountId: "a", ...source },
+        ),
+      ).toMatchObject(outcomeFlags(true));
+    },
+  );
 
   it.each([
     ["does not satisfy uncommitted target metadata", false, [slackSend], false],
@@ -109,11 +128,17 @@ describe("source delivery plan", () => {
     ${"suppressed thread"}      | ${{ to: "-100", threadImplicit: true, threadSuppressed: true }} | ${{ to: "-100:topic:462" }}
     ${"explicit send thread"}   | ${{ to: "-100:topic:462", threadId: "111" }}                    | ${{ to: "-100:topic:462" }}
     ${"explicit source thread"} | ${{ to: "-100:topic:462" }}                                     | ${{ to: "-100:topic:462", threadId: 111 }}
+    ${"other send thread"}      | ${{ to: "-100", threadId: "111" }}                              | ${{ to: "-100:topic:462", threadId: 462 }}
+    ${"direct-messages topic"}  | ${{ to: "-100123:direct-topic:77", threadId: "111" }}           | ${{ to: "-100123:topic:111" }}
     ${"missing recipient"}      | ${{ to: undefined }}                                            | ${{ to: "123456" }}
     ${"different accounts"}     | ${{ to: "123456", accountId: "bot-a" }}                         | ${{ to: "123456", accountId: "bot-b" }}
   `(
     "requires matching conversation and thread evidence: $name",
     ({ sent, source }: EvidenceCase) => {
+      // The real Telegram resolver must reach the same verdict as the old fallback.
+      setActivePluginRegistry(
+        createTestRegistry([{ pluginId: "telegram", plugin: telegramPlugin, source: "test" }]),
+      );
       expect(
         deliveryOutcome({ provider: "telegram", ...sent }, { channel: "telegram", ...source }),
       ).toMatchObject(outcomeFlags(false, true));

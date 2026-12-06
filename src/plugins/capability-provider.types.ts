@@ -354,6 +354,8 @@ export type WorkerProvider = {
    * Omission, invalid values, and exceptions retain generic provider presentation.
    */
   resolveDisplayId?: (profile: WorkerProfile) => string | undefined;
+  /** Provider-attested outer memory boundary; omission retains the Gateway host safeguard. */
+  resolveExecMemoryBoundary?: (profile: WorkerProfile) => "sandbox" | undefined;
   /** Safe to request virtual desktop resizing; the RFB server still negotiates support. */
   allowsDesktopResize?: boolean;
   /** Process-stable choices available for this profile; omit the hook to hide machine selection. */
@@ -370,6 +372,12 @@ export type WorkerProvider = {
   provisionBeforeInstallation?: boolean;
   /** Provider allocates a node host through the environment-owned enrollment callback. */
   requiresNodeEnrollment?: boolean;
+  /** Node.js target facts known locally, without commands, network, or credentials. */
+  resolveNodeRuntimeTarget?: (
+    profile: WorkerProfile,
+    machineClass?: string,
+    os?: string,
+  ) => { platform: string; arch?: string } | undefined;
   /** Prepare a pristine project before enrollment so it can be included in a reusable image. */
   supportsProjectPreparation?: (
     profile: WorkerProfile,

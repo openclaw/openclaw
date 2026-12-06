@@ -4,6 +4,7 @@ import type {
   PluginDeclaredSurface,
   PluginInstalledComponents,
 } from "../../packages/gateway-protocol/src/schema/plugins.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { loadHookEntriesFromDir } from "../hooks/discovery.js";
 import { resolvePluginSkillDetails } from "../skills/loading/plugin-skills.js";
 import { inspectBundleLspRuntimeSupport } from "./bundle-lsp.js";
@@ -30,9 +31,12 @@ export function emptyInstalledPluginComponents(): PluginInstalledComponents {
 export function projectInstalledPluginComponents(params: {
   manifest?: PluginManifestRecord;
   declared: PluginDeclaredSurface;
+  config?: OpenClawConfig;
 }): PluginInstalledComponents {
   const { manifest, declared } = params;
-  const skillDetails = manifest?.rootDir ? resolvePluginSkillDetails(manifest) : undefined;
+  const skillDetails = manifest?.rootDir
+    ? resolvePluginSkillDetails(manifest, params.config)
+    : undefined;
   const skillNames = skillDetails?.map((skill) => skill.name) ?? sortUniqueStrings(declared.skills);
   if (manifest?.format !== "bundle" || !manifest.bundleFormat) {
     const mcp = manifest?.rootDir

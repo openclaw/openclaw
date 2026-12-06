@@ -19,7 +19,6 @@ import {
 import { readPackageName, readPackageVersion } from "./package-json.js";
 import { realpathOrResolve } from "./path-existence.js";
 import { parseSemver } from "./runtime-guard.js";
-import { collectGitRuntimeErrors, type GitRuntimeIdentity } from "./update-git-runtime.js";
 import type { CommandRunner } from "./update-global-command-runner.js";
 import {
   applyNonInteractivePackageManagerEnv,
@@ -75,7 +74,7 @@ type NpmLifecyclePolicyGate =
   | { policy: NpmLifecyclePolicy | null; error: null }
   | { policy: null; error: string };
 
-function resolveNpmLifecyclePolicy(version: string): NpmLifecyclePolicy | null {
+export function resolveNpmLifecyclePolicy(version: string): NpmLifecyclePolicy | null {
   const parsed = parseSemver(version);
   if (!parsed) {
     return null;
@@ -146,11 +145,14 @@ function isExplicitPackageInstallSpec(value: string): boolean {
   );
 }
 
-function resolveNpmInstallScriptsAllowFlag(
+export function npmInstallScriptsAllowArgs(
   spec: string,
   installCwd: string | null | undefined,
   policy: NpmLifecyclePolicy,
-): string {
+): string[] {
+  if (policy === "unflagged") {
+    return [];
+  }
   const normalized = spec.trim();
   const unaliased = stripPrimaryPackageAlias(normalized);
   let identity =
@@ -211,7 +213,7 @@ function resolveNpmInstallScriptsAllowFlag(
       "npm cannot allow lifecycle scripts for this install target; use a package URL or local path without commas",
     );
   }
-  return `--allow-scripts=${identity || PRIMARY_PACKAGE_NAME}`;
+  return [`--allow-scripts=${identity || PRIMARY_PACKAGE_NAME}`];
 }
 
 function resolveNpmAliasPackageName(spec: string): string | null {
@@ -258,30 +260,14 @@ export function resolveExpectedInstalledVersionFromSpec(
 }
 
 /**
- * Verifies packaged installs, or the exact checkout built by a Git update.
- * An explicit package spec alone never authorizes a source checkout.
+ * Verifies packaged installs; explicit package specs do not authorize source checkouts.
  */
 export async function collectInstalledGlobalPackageErrors(params: {
   packageRoot: string;
   expectedVersion?: string | null;
-  expectedGitCheckout?: GitRuntimeIdentity;
 }): Promise<string[]> {
   const errors: string[] = [];
-  if (params.expectedGitCheckout) {
-    const installedRoot = await fs.realpath(params.packageRoot).catch(() => null);
-    if (installedRoot !== params.expectedGitCheckout.root) {
-      errors.push(
-        `expected checkout ${params.expectedGitCheckout.root}, found ${installedRoot ?? "<missing>"}`,
-      );
-    } else {
-      errors.push(...(await collectGitRuntimeErrors(params.expectedGitCheckout)));
-      if (!(await pathExists(path.join(installedRoot, "openclaw.mjs")))) {
-        errors.push(`missing ${path.join(installedRoot, "openclaw.mjs")}`);
-      }
-    }
-  } else {
-    errors.push(...(await collectSourceCheckoutInstallErrors(params.packageRoot)));
-  }
+  errors.push(...(await collectSourceCheckoutInstallErrors(params.packageRoot)));
   const installedVersion = await readPackageVersion(params.packageRoot);
   const expectedComparable = normalizePackageVersionForComparison(params.expectedVersion);
   const installedComparable = normalizePackageVersionForComparison(installedVersion);
@@ -290,15 +276,13 @@ export async function collectInstalledGlobalPackageErrors(params: {
       `expected installed version ${expectedComparable}, found ${installedComparable ?? "<missing>"}`,
     );
   }
-  if (!params.expectedGitCheckout) {
-    errors.push(
-      ...(await collectInstalledPackageDistErrors({
-        packageRoot: params.packageRoot,
-        installedVersion,
-        expectedVersion: params.expectedVersion,
-      })),
-    );
-  }
+  errors.push(
+    ...(await collectInstalledPackageDistErrors({
+      packageRoot: params.packageRoot,
+      installedVersion,
+      expectedVersion: params.expectedVersion,
+    })),
+  );
   return errors;
 }
 
@@ -590,7 +574,7 @@ function inferBunGlobalRootFromPackageRoot(
   return pkgRoot ? (resolveBunGlobalInstallOwner(pkgRoot, env)?.globalRoot ?? null) : null;
 }
 
-function inferPnpmGlobalRootFromPackageRoot(pkgRoot?: string | null): string | null {
+export function inferPnpmGlobalRootFromPackageRoot(pkgRoot?: string | null): string | null {
   const isolatedGlobalRoot = inferPnpmIsolatedGlobalRootFromPackageRoot(pkgRoot);
   if (isolatedGlobalRoot) {
     return isolatedGlobalRoot;
@@ -638,13 +622,14 @@ function inferPnpmProjectRoot(pkgRoot?: string | null): string | null {
     return null;
   }
   const parts = nodeModulesRoot.split(path.sep);
-  // Nested virtual-store packages still belong to the enclosing isolated project.
+  // Virtual-store packages still belong to the enclosing isolated project. A
+  // project-local store is `<project>/node_modules/.pnpm` (pnpm 12) or `<project>/.pnpm` (pnpm 11).
   const storeIndex = parts.length - 3;
-  return path.dirname(
-    parts[storeIndex] === ".pnpm" && parts[storeIndex - 1] === "node_modules"
-      ? parts.slice(0, storeIndex).join(path.sep)
-      : nodeModulesRoot,
-  );
+  if (parts[storeIndex] !== ".pnpm") {
+    return path.dirname(nodeModulesRoot);
+  }
+  const projectEnd = parts[storeIndex - 1] === "node_modules" ? storeIndex - 1 : storeIndex;
+  return parts.slice(0, projectEnd).join(path.sep) || path.sep;
 }
 
 function inferPnpmIsolatedGlobalRootFromPackageRoot(pkgRoot?: string | null): string | null {
@@ -1141,9 +1126,7 @@ export function globalInstallArgs(
     resolved.command,
     "i",
     "-g",
-    ...(npmLifecyclePolicy !== "unflagged"
-      ? [resolveNpmInstallScriptsAllowFlag(spec, installCwd, npmLifecyclePolicy)]
-      : []),
+    ...npmInstallScriptsAllowArgs(spec, installCwd, npmLifecyclePolicy),
     ...(installPrefix ? ["--prefix", installPrefix] : []),
     spec,
     ...NPM_GLOBAL_INSTALL_QUIET_FLAGS,
@@ -1202,4 +1185,3 @@ export async function cleanupGlobalRenameDirs(params: {
   }
   return { removed };
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -58,16 +58,17 @@ export function collectSidebarSessionChildKeys(
   rowsByKey: ReadonlyMap<string, GatewaySessionRow>,
   mainSessionKeys: ReadonlySet<string>,
 ): Map<string, string[]> {
-  const children = new Map<string, string[]>();
-  const append = (parentKey: string, childKey: string) => {
-    const key = normalizeDefaultMainSessionAliasForUi(parentKey);
-    const keys = children.get(key) ?? [];
-    if (!keys.includes(childKey)) {
-      keys.push(childKey);
-      children.set(key, keys);
+  const children = new Map<string, Set<string>>();
+  const childrenForParent = (normalizedKey: string) => {
+    let keys = children.get(normalizedKey);
+    if (!keys) {
+      keys = new Set<string>();
+      children.set(normalizedKey, keys);
     }
+    return keys;
   };
   for (const row of rowsByKey.values()) {
+    let keys: Set<string> | undefined;
     for (const childKey of row.childSessions ?? []) {
       const parent = resolveSidebarSessionParentKey(
         rowsByKey.get(childKey),
@@ -75,17 +76,18 @@ export function collectSidebarSessionChildKeys(
         row.key,
       );
       if (areUiSessionKeysEquivalent(parent, row.key)) {
-        append(row.key, childKey);
+        keys ??= childrenForParent(normalizeDefaultMainSessionAliasForUi(row.key));
+        keys.add(childKey);
       }
     }
   }
   for (const row of rowsByKey.values()) {
     const parent = resolveSidebarSessionParentKey(row, mainSessionKeys);
     if (parent) {
-      append(parent, row.key);
+      childrenForParent(normalizeDefaultMainSessionAliasForUi(parent)).add(row.key);
     }
   }
-  return children;
+  return new Map(Array.from(children, ([parent, keys]) => [parent, [...keys]]));
 }
 
 /** Hidden runs keep failures on their own notice path; only plain unread state folds into reads. */

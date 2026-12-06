@@ -143,10 +143,14 @@ it.each(["portal", "environment"] as const)("retries initial %s read", async (ki
   }
   first.reject(new Error(error));
   await waitForText(page, error);
+  if (!isPortal) {
+    expectText(page).toContain("Couldn’t check this device’s status.");
+    expectText(page).not.toContain("Couldn’t start this device");
+  }
   const retryButton = isPortal
     ? page.querySelector<HTMLButtonElement>('[role="alert"] button')!
-    : [...page.querySelectorAll("button")].find((button) => button.textContent === "Retry")!;
-  expect(retryButton.textContent).toBe("Retry");
+    : [...page.querySelectorAll("button")].find((button) => button.textContent === "Check again")!;
+  expect(retryButton.textContent).toBe(isPortal ? "Retry" : "Check again");
   retryButton.click();
   await waitForSolid(() => expect(callsTo(source, method)).toHaveLength(2));
   await waitForText(page, loading);
@@ -329,7 +333,7 @@ it.each([undefined, "pending-machine"])("retires unreadable state (%s)", async (
   await waitForSolid(() => expect(source.request).toHaveBeenCalledTimes(1));
   source.updateSnapshot({ phase: "reconnecting" });
   await page.updateComplete;
-  expectText(page).not.toContain("This action requires operator.read access.");
+  expectText(page).not.toContain("You don’t have permission to view portals.");
   source.updateSnapshot({
     phase: "connected",
     hello: gatewayHelloForMethods(methods, ["operator.sessions.read"]),
@@ -338,7 +342,7 @@ it.each([undefined, "pending-machine"])("retires unreadable state (%s)", async (
   source.emitPortals([portal]);
   await vi.advanceTimersByTimeAsync(6_000);
   expect(source.request).toHaveBeenCalledTimes(1);
-  expectText(page).toContain("This action requires operator.read access.");
+  expectText(page).toContain("You don’t have permission to view portals.");
   expect(frameOf(page)).toBeNull();
   expectText(page).not.toContain("Starting your device");
 });
@@ -386,6 +390,27 @@ it("waits for machine startup and an explicitly opened app", async () => {
   await waitForTitle(page, "Seeded app");
   expect(page.requestedEnvironmentId).toBeNull();
 });
+it.each(["unavailable", "stopping", "error"] as const)(
+  "describes a reported %s device without promising a restart",
+  async (status) => {
+    const environment = machine("pending-machine", status);
+    const source = createContext(["environments.status"], async () => environment);
+    const { page } = await mountPage(source.context, undefined, environment.id);
+    await waitForText(
+      page,
+      status === "stopping" ? "This device is stopping." : "This device is unavailable.",
+    );
+    expectText(page).not.toContain("Couldn’t start this device");
+    const refresh = [...page.querySelectorAll("button")].find(
+      (button) => button.textContent === "Check again",
+    )!;
+    refresh.click();
+    await waitForSolid(() => expect(callsTo(source, "environments.status")).toHaveLength(2));
+    expect(source.request.mock.calls.every(([method]) => method === "environments.status")).toBe(
+      true,
+    );
+  },
+);
 it("pauses machine startup polling in a hidden browser tab and catches up on return", async () => {
   usePollingTimers();
   let environment = machine("pending-machine");
@@ -454,7 +479,7 @@ it.each(["success", "failure"] as const)("retired %s keeps current polling", asy
     expectText(page).toContain("Starting your device");
     replacement = { ...replacement, status: "error" };
     await updatePage(page, { presented: true });
-    await waitForText(page, "Couldn’t start this device");
+    await waitForText(page, "This device is unavailable");
   } else {
     retired.reject(new Error("Previous machine failed"));
     await retired.promise.catch(() => undefined);
@@ -528,6 +553,58 @@ it.each(["success", "failure"] as const)("keeps replacement close locked (%s)", 
   }
   await waitForSolid(() => expect(closeButton().disabled).toBe(false));
 });
+it.each(["success", "failure"] as const)(
+  "closes other portals during a held %s",
+  async (outcome) => {
+    const other = { ...portal, id: "second-worker", title: "Second app" };
+    const firstClose = createDeferred<{ closed: boolean }>();
+    const staleList = createDeferred<Protocol.PortalListResult>();
+    let portals = [portal, other];
+    const source = createContext(["portal.list", "portal.close"], async (method, params) => {
+      if (method === "portal.list") {
+        return { portals };
+      }
+      if (params.id === portal.id) {
+        await firstClose.promise;
+      }
+      portals = portals.filter((entry) => entry.id !== params.id);
+      return { closed: true };
+    });
+    const { page } = await mountPage(source.context);
+    await waitForFrame(page);
+    const close = () => page.querySelector<HTMLButtonElement>(".portals-preview__close")!;
+    close().click();
+    close().click();
+    await waitForSolid(() => expect(close().disabled).toBe(true));
+    page.querySelectorAll<HTMLButtonElement>(".portals-rail__item")[1]!.click();
+    await waitForTitle(page, other.title);
+    // A list sampled before the second close must not be its final reconciliation.
+    source.request.mockReturnValueOnce(staleList.promise);
+    source.emitPortals(portals);
+    await waitForSolid(() => expect(callsTo(source, "portal.list")).toHaveLength(2));
+    close().click();
+    await waitForRequest(source, "portal.close", { id: other.id });
+    await waitForTitle(page, portal.title);
+    staleList.resolve({ portals: [portal, other] });
+    await staleList.promise;
+    await page.updateComplete;
+    expect(close().disabled).toBe(true);
+    expectText(page).not.toContain(other.title);
+    expect(callsTo(source, "portal.close").map(([, params]) => params.id)).toEqual([
+      portal.id,
+      other.id,
+    ]);
+    if (outcome === "failure") {
+      firstClose.reject(new Error("First app still open"));
+      await waitForText(page, "First app still open");
+      expect(close().disabled).toBe(false);
+    } else {
+      firstClose.resolve({ closed: true });
+      await waitForText(page, "Ask the agent to start a portal:");
+    }
+    expectText(page).not.toContain(other.title);
+  },
+);
 it("requires write access instead of opening a portal without credentials", async () => {
   const source = createContext(
     ["portal.list"],

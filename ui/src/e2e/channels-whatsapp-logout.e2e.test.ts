@@ -116,7 +116,7 @@ suite.define(() => {
       },
       async (page, gateway) => {
         const slackRow = page.locator(".channels-item", { hasText: "Slack" }).first();
-        await slackRow.getByRole("button", { name: "Set up", exact: true }).click();
+        await slackRow.getByRole("button", { name: "Set up Slack", exact: true }).click();
         const wizard = page.locator(".channels-wizard");
         await button(wizard, "Continue").click();
 
@@ -315,6 +315,56 @@ suite.define(() => {
       }
     });
   });
+
+  it.each([
+    { name: "Support Desk", duplicate: false },
+    { name: "Support Desk", duplicate: true },
+    { name: undefined, duplicate: false },
+  ])(
+    "identifies the WhatsApp logout target ($name, duplicate: $duplicate)",
+    async ({ name, duplicate }) => {
+      const accountId = "wa-team-042";
+      await withChannels(
+        {
+          "channels.status": whatsappStatus({
+            channelAccounts: {
+              whatsapp: [
+                { accountId: "wa-other-019", name: duplicate ? name : "Dispatch", ...linked },
+                { accountId, name, ...linked },
+              ],
+            },
+            channelDefaultAccountId: { whatsapp: accountId },
+          }),
+          "channels.logout": { channel: "whatsapp", accountId, cleared: true, loggedOut: true },
+        },
+        async (page, gateway) => {
+          const detail = await openChannel(page);
+          const logout = button(detail, "Logout");
+          await logout.click();
+          const confirmation = page
+            .locator("openclaw-modal-dialog")
+            .filter({ has: button(page, "Cancel") });
+          const confirm = await waitForConfirmModal(page, confirmation);
+          expect(await confirm.getByRole("heading").textContent()).toBe(
+            name ? `Log out of ${name} on WhatsApp?` : `Log out of WhatsApp account ${accountId}?`,
+          );
+          expect(await confirm.textContent()).toContain(
+            `Logging out of account ${accountId} stops its listener`,
+          );
+          await button(confirm, "Cancel").click();
+          await expectRequests(gateway, "channels.logout", 0);
+          await logout.click();
+          await button(await waitForConfirmModal(page, confirmation), "Logout").click();
+          await expectRequests(gateway, "channels.logout", 1);
+          expect((await gateway.getRequests("channels.logout"))[0]?.params).toEqual({
+            channel: "whatsapp",
+            accountId,
+          });
+        },
+        { ...contextOptions, viewport: { width: 1100, height: 760 }, colorScheme: "light" },
+      );
+    },
+  );
 
   it("rejects a captured custom-account logout after the Gateway reconnects", async () => {
     await withChannels(

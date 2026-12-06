@@ -96,12 +96,7 @@ it.each([true, false])(
       currentChannelProvider: scheduled ? "signal" : undefined,
       preparedMessageToolCatalog: catalog(channels),
     });
-    expect(tool.parameters).toHaveProperty("properties.action.enum", [
-      "broadcast",
-      "poll",
-      "react",
-      "send",
-    ]);
+    expect(tool.parameters).toHaveProperty("properties.action.enum", ["broadcast", "poll", "send"]);
     for (const property of ["pollQuestion", "pollOption", "pollMulti"]) {
       expect(tool.parameters).toHaveProperty(`properties.${property}`);
     }
@@ -240,20 +235,30 @@ it("separates generic sends, source reads, and simulated writes", async () => {
 });
 
 it.each([
-  ["edit", "ops"],
-  ["send", "delivery"],
-] as const)("selects the scheduled %s account %s", async (action, account) => {
+  ["edit", "ops", "discord"],
+  ["send", "delivery", "discord"],
+  ["read", "ops", undefined],
+  ["read", "ops", " Discord "],
+] as const)("selects the scheduled %s account %s for %s", async (action, account, channel) => {
   const capability = grant({
     policy: {
       version: 1,
       mode: "account",
-      ownerSessionKey: "agent:main:discord:channel:creator",
-      ownerAccountId: "ops",
-      ownerOrigin: { kind: "external", channel: "discord" },
+      ownerSessionKey:
+        action === "read" ? "agent:main:dashboard:watch" : "agent:main:discord:channel:creator",
+      ownerAccountId: action === "read" ? "default" : "ops",
+      ownerOrigin:
+        action === "read" ? { kind: "control-ui" } : { kind: "external", channel: "discord" },
     },
+    ...(action === "read"
+      ? {
+          discordReadAccountFor: (boundTarget: string) =>
+            boundTarget === target ? "ops" : "delivery",
+        }
+      : {}),
     assertCurrent() {},
   });
-  registerDiscord(["send", "edit"], {
+  registerDiscord(["send", "edit", "read"], {
     listAccountIds: (cfg) => Object.keys(cfg.channels?.discord?.accounts ?? {}),
     resolveAccount: (cfg, id) => cfg.channels?.discord?.accounts?.[id ?? "delivery"],
   });
@@ -289,8 +294,10 @@ it.each([
   await expect(
     tool.execute("scheduled-write-account", {
       action,
-      channel: "discord",
+      ...(channel ? { channel } : {}),
       target,
+      // A canonical target overrides a contradictory legacy alias when routing the message.
+      ...(action === "read" && channel === undefined ? { channelId: "100000000000000004" } : {}),
       ...(action === "send" ? {} : { messageId: "100000000000000002" }),
       message: "Updated scheduled message",
     }),

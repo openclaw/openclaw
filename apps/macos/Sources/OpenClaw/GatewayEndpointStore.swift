@@ -144,6 +144,7 @@ actor GatewayEndpointStore {
         env: [String: String],
         launchdSnapshot: LaunchAgentPlistSnapshot? = nil) -> String?
     {
+        let launchdSnapshot = isRemote ? nil : self.localServiceCredentialSource(launchdSnapshot, environment: env)
         let serviceEnv = launchdSnapshot?.environment ?? [:]
         if !isRemote,
            self.localAuthSurface(root: root, env: env, launchdSnapshot: launchdSnapshot) != kind.rawValue
@@ -201,6 +202,31 @@ actor GatewayEndpointStore {
         case .token: GatewayRemoteConfig.resolveTokenString(root: root)
         case .password: GatewayRemoteConfig.resolvePasswordString(root: root)
         }
+    }
+
+    static func localTokenIsUnreadableSecretRef(
+        root: [String: Any], env: [String: String], launchdSnapshot: LaunchAgentPlistSnapshot?) -> Bool
+    {
+        guard let gateway = root["gateway"] as? [String: Any],
+              let auth = gateway["auth"] as? [String: Any],
+              let ref = auth["token"] as? [String: Any], ref.count == 3,
+              (ref["provider"] as? String)?.nonEmpty != nil, (ref["id"] as? String)?.nonEmpty != nil,
+              let source = ref["source"] as? String, ["file", "exec", "store"].contains(source)
+        else { return false }
+        let service = self.localServiceCredentialSource(launchdSnapshot, environment: env)
+        return self.localAuthSurface(root: root, env: env, launchdSnapshot: service) == "token"
+    }
+
+    private static func localServiceCredentialSource(
+        _ snapshot: LaunchAgentPlistSnapshot?, environment: [String: String]) -> LaunchAgentPlistSnapshot?
+    {
+        guard let snapshot else { return nil }
+        guard environment["OPENCLAW_CONFIG_PATH"]?.nonEmpty != nil ||
+            environment["OPENCLAW_STATE_DIR"]?.nonEmpty != nil else { return snapshot }
+        let profile = AppProfile(environment: environment)
+        let paths = OpenClawPaths(profile: profile, environment: environment)
+        // A saved launchd definition does not establish who serves an alternate config.
+        return paths.usesServicePaths(for: profile) ? snapshot : nil
     }
 
     private static func localAuthMode(root: [String: Any]) -> String? {
@@ -1264,7 +1290,7 @@ extension GatewayEndpointStore {
         }
         guard let url = components.url else {
             throw NSError(domain: "Dashboard", code: 2, userInfo: [
-                NSLocalizedDescriptionKey: "Failed to build dashboard URL",
+                NSLocalizedDescriptionKey: "Failed to build the Gateway URL",
             ])
         }
         return url
