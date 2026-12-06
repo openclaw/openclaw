@@ -259,9 +259,9 @@ export async function projectUsageCostQuartersInWorker(params: {
     access,
   );
   // SQLite transcripts stored in the cache database: SQL checks their stored facts against
-  // the session window in the overview's read snapshot, without reading rollup envelopes.
+  // the session window, without reading rollup envelopes or each transcript's freshness.
   const local = new Set<string>();
-  if (operation.kind === "overview" && !operation.includeUntimestamped) {
+  if (operation.kind === "summary" || !operation.includeUntimestamped) {
     for (const [index, instance] of instances.entries()) {
       const marker = parseSqliteSessionFileMarker(instance.sessionFile);
       if (paths[index] !== undefined && marker && params.isCacheStore(marker)) {
@@ -269,71 +269,73 @@ export async function projectUsageCostQuartersInWorker(params: {
       }
     }
   }
-  // The summary reads transcript freshness first so one snapshot can evaluate and sum.
-  const overviewRead =
-    operation.kind === "summary"
-      ? undefined
-      : await params.readCache(
-          (db) =>
-            runSqliteReadSnapshotSync(db, () => {
-              const entries = new Map<string, UsageCostQuarterSnapshotEntry>();
-              /** Window mutation time of each SQL-checked rollup, pending ones included. */
-              const checked = new Map<string, number>();
-              const states =
-                local.size > 0 && !isPostgresSqlConnection(db)
-                  ? readSessionUsageSourceStatesInDatabase(db, {
-                      pricingFingerprint: operation.pricingFingerprint,
-                      requested: local.size,
-                    })
-                  : undefined;
-              if (states) {
-                const months = readUsageCostQuarterMonthsInDatabase(db, operation);
-                for (const state of states) {
-                  if (!local.has(state.rollupKey)) {
-                    continue;
-                  }
-                  checked.set(state.rollupKey, state.mutationMs);
-                  if (state.state === "pending") {
-                    continue;
-                  }
-                  const found = months.get(state.rollupKey);
-                  entries.set(state.rollupKey, {
-                    row: {
-                      key: state.rollupKey,
-                      valueJson: "",
-                      updatedAt: state.rollupUpdatedAt,
-                      bodyBytes: 0,
-                    },
-                    checked: { fresh: state.state === "fresh", scannedAt: state.scannedAt },
-                    months: found?.months ?? [],
-                    missingMonths: found?.missingMonths ?? 0,
-                  });
-                }
-              }
-              for (const [key, entry] of readUsageCostQuarterSnapshotInDatabase(db, {
-                filePaths: [
-                  ...new Set(
-                    paths.filter(
-                      (path): path is string => path !== undefined && !checked.has(path),
-                    ),
-                  ),
-                ],
-                startMs: operation.startMs,
-                endMs: operation.endMs,
+  // The summary reads freshness first so one later snapshot can evaluate and sum; its
+  // SQL-checked entries join that snapshot while their report rows keep the same update.
+  const overviewRead = await params.readCache(
+    (db) =>
+      runSqliteReadSnapshotSync(db, () => {
+        const entries = new Map<string, UsageCostQuarterSnapshotEntry>();
+        /** Window mutation time of each SQL-checked rollup, pending ones included. */
+        const checked = new Map<string, number>();
+        const states =
+          local.size > 0 && !isPostgresSqlConnection(db)
+            ? readSessionUsageSourceStatesInDatabase(db, {
                 pricingFingerprint: operation.pricingFingerprint,
-                includeBodies: operation.includeUntimestamped === true,
-                throwIfCancelled: params.throwIfCancelled,
-              })) {
-                entries.set(key, entry);
-              }
-              return { entries, checked };
-            }),
-          () => ({
-            entries: new Map<string, UsageCostQuarterSnapshotEntry>(),
-            checked: new Map<string, number>(),
-          }),
-        );
-  const snapshot = overviewRead?.entries;
+                requested: local.size,
+              })
+            : undefined;
+        if (states) {
+          const months =
+            operation.kind === "summary"
+              ? undefined
+              : readUsageCostQuarterMonthsInDatabase(db, operation);
+          for (const state of states) {
+            if (!local.has(state.rollupKey)) {
+              continue;
+            }
+            checked.set(state.rollupKey, state.mutationMs);
+            if (state.state === "pending") {
+              continue;
+            }
+            const found = months?.get(state.rollupKey);
+            entries.set(state.rollupKey, {
+              row: {
+                key: state.rollupKey,
+                valueJson: "",
+                updatedAt: state.rollupUpdatedAt,
+                bodyBytes: 0,
+              },
+              checked: { fresh: state.state === "fresh", scannedAt: state.scannedAt },
+              months: found?.months ?? [],
+              missingMonths: found?.missingMonths ?? 0,
+            });
+          }
+        }
+        if (operation.kind === "summary") {
+          return { entries, checked };
+        }
+        for (const [key, entry] of readUsageCostQuarterSnapshotInDatabase(db, {
+          filePaths: [
+            ...new Set(
+              paths.filter((path): path is string => path !== undefined && !checked.has(path)),
+            ),
+          ],
+          startMs: operation.startMs,
+          endMs: operation.endMs,
+          pricingFingerprint: operation.pricingFingerprint,
+          includeBodies: operation.includeUntimestamped === true,
+          throwIfCancelled: params.throwIfCancelled,
+        })) {
+          entries.set(key, entry);
+        }
+        return { entries, checked };
+      }),
+    () => ({
+      entries: new Map<string, UsageCostQuarterSnapshotEntry>(),
+      checked: new Map<string, number>(),
+    }),
+  );
+  const snapshot = operation.kind === "summary" ? undefined : overviewRead.entries;
   if (snapshot) {
     observe(snapshot);
   }
@@ -464,8 +466,13 @@ export async function projectUsageCostQuartersInWorker(params: {
             ? readKeptUsageSourcesInDatabase(db, operation, params.isCacheStore)
             : [];
           const keptSessions = new Set(kept.map((source) => source.session_id));
+          const checked = overviewRead.checked;
           const entries = readUsageCostQuarterSnapshotInDatabase(db, {
-            filePaths: [...new Set(paths.filter((path) => path !== undefined))],
+            filePaths: [
+              ...new Set(
+                paths.filter((path): path is string => path !== undefined && !checked.has(path)),
+              ),
+            ],
             startMs: operation.startMs,
             endMs: operation.endMs,
             pricingFingerprint: operation.pricingFingerprint,
@@ -473,6 +480,14 @@ export async function projectUsageCostQuartersInWorker(params: {
             reportSources,
             throwIfCancelled: params.throwIfCancelled,
           });
+          // A checked source sums its report rows while they belong to the update SQL checked;
+          // one written since stays pending and its refresh is requested.
+          for (const [key, entry] of overviewRead.entries) {
+            const source = reportSources?.get(key);
+            if (source?.updatedAt === entry.row.updatedAt) {
+              entries.set(key, { ...entry, currentRows: true, sourceId: source.sourceId });
+            }
+          }
           const states = instances.map((instance, index): InstanceState | { state: "kept" } =>
             instance.sessionId !== undefined && keptSessions.has(instance.sessionId)
               ? { state: "kept" }
