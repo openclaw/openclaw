@@ -428,6 +428,7 @@ try {
       console.log(JSON.stringify(rows.at(-1)));
     } finally {
       await runtime.quiescence.close();
+      await runtime.processes.close();
       server.closeAllConnections();
       await new Promise<void>((resolve, reject) => {
         server.close((error) => (error ? reject(error) : resolve()));

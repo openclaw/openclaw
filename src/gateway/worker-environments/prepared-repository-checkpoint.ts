@@ -237,6 +237,7 @@ export async function adoptPreparedRepositoryCheckpoint(params: {
   const target = store.artifactPath(repository.workspaceId);
   await fs.mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
   if (!(await pathEntryExists(target))) {
+    await fs.mkdir(target, { mode: 0o700 });
     // Local cloning hardlinks immutable objects, without alternates. Removing
     // the reserve cannot remove the session's links. Only custom result refs
     // exist at the source; bare clone leaves their publication to the owner below.
