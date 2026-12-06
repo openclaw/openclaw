@@ -20,6 +20,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import * as processRunner from "./crabbox-process.js";
 import { crabboxState } from "./crabbox-state.test-support.js";
 import {
+  createCrabboxInspectedEnrollmentSetup,
   createCrabboxNodeEnrollmentSetup,
   createCrabboxNodeRuntimeSetup,
   type CrabboxWorkerNodeEnrollment,
@@ -86,6 +87,68 @@ const desktopEnvironment = (runtimeDir = "/run/fixture") => ({
 
 const packageFixture = (build: string, postinstall = "") =>
   createNodePackageFixture((prefix) => tempDirs.make(prefix), build, receipts, postinstall);
+
+it
+  .skipIf(process.platform === "win32")
+  .each(["complete", "missing", "mismatched", "failed", "malformed", "enrollment-failed"] as const)(
+  "gates remote enrollment on the exact completion verdict (%s)",
+  (outcome) => {
+    const baseCommit = "b".repeat(40);
+    const completion = JSON.stringify({ baseCommit, workspaceDir: "/synthetic/workspace" });
+    const inspected =
+      outcome === "missing"
+        ? "null"
+        : outcome === "mismatched"
+          ? JSON.stringify({ baseCommit: "c".repeat(40) })
+          : outcome === "malformed"
+            ? "invalid-json"
+            : completion;
+    const command = createCrabboxInspectedEnrollmentSetup({
+      baseCommit,
+      inspection: `set -eu
+[ -z "\${CRABBOX_WORKER_SETUP_CODE:-}" ]
+[ -z "\${CRABBOX_WORKER_BOOTSTRAP_TOKEN:-}" ]
+printf '%s' '${inspected}'
+${outcome === "failed" ? "exit 23" : ""}`,
+      enrollment: {
+        command: `set -eu
+[ "$CRABBOX_WORKER_SETUP_CODE" = synthetic-setup ]
+[ "$CRABBOX_WORKER_BOOTSTRAP_TOKEN" = synthetic-token ]
+printf 'enrollment-started\\n'
+${outcome === "enrollment-failed" ? "exit 24" : ""}`,
+        forwardedEnv: {
+          CRABBOX_WORKER_SETUP_CODE: "synthetic-setup",
+          CRABBOX_WORKER_BOOTSTRAP_TOKEN: "synthetic-token",
+        },
+      },
+    });
+    const result = spawnSync("/bin/sh", ["-s"], {
+      input: command,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        HOME: tempDirs.make("crabbox-inspected-enrollment-"),
+        CRABBOX_WORKER_SETUP_CODE: "synthetic-setup",
+        CRABBOX_WORKER_BOOTSTRAP_TOKEN: "synthetic-token",
+      },
+    });
+    const launched = outcome === "complete" || outcome === "enrollment-failed";
+    expect(result.error).toBeUndefined();
+    expect(result.stderr.includes("enrollment-started")).toBe(launched);
+    expect(result.stdout).toBe(
+      launched ? completion : outcome === "failed" || outcome === "malformed" ? "" : "null",
+    );
+    expect(result.status).toBe(
+      outcome === "failed"
+        ? 23
+        : outcome === "malformed"
+          ? 1
+          : outcome === "enrollment-failed"
+            ? 24
+            : 0,
+    );
+  },
+);
 
 function testHome() {
   const home = fs.realpathSync(tempDirs.make("crabbox-bootstrap-home-"));
