@@ -4959,6 +4959,7 @@
     "native.apple.ccc00528d93d0664": "%@ des tokens · tarification inconnue",
     "native.apple.cced3f1dba867c36": " (\\(command) pid \\(pid))",
     "native.apple.ccfa2446b23d96b2": "Le mode vocal ne dispose d’aucune adresse réseau prête à l’emploi.",
+    "native.apple.ccffc84c12c641cc": "La version mise à jour de Gateway n’a pas pu démarrer. OpenClaw est donc revenu à la version précédente. Quittez puis rouvrez OpenClaw pour réessayer.",
     "native.apple.cd0a3051d699b98a": "Transcription en direct",
     "native.apple.cd0d41d2c20a48ff": "\\(self.fixture.responsePrefix) Je peux vous aider avec \\(subject), résumer le contexte actuel du projet, préparer les actions de l’agent et maintenir le flux de travail mobile connecté au Gateway.",
     "native.apple.cd0f84f421fa43de": "La connexion n’a pas abouti.",

@@ -330,6 +330,7 @@ export function createWorkboardPage(
         publishPresentation();
       };
       const workboardProps: WorkboardProps & { onRefresh: () => void } = {
+        getRecoveryStorage: () => host.recoveryStorage,
         pageError,
         overlayOpen: Boolean(boardDraft),
         presented: context.presented,

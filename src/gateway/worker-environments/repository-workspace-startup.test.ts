@@ -3,6 +3,10 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { createGitHubReadIdentity } from "../../agents/github-read-identity.js";
+import {
+  captureManifest,
+  readWorkspaceManifest,
+} from "../../node-host/node-worker-workspace-commands.js";
 import { NodeWorkerWorkspaceRuntime } from "../../node-host/node-worker-workspace.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../../state/openclaw-state-db-cache.js";
@@ -15,6 +19,7 @@ import {
 import { createNodeWorkerWorkspaceActions } from "./node-worker-workspace-actions.js";
 import { createNodeWorkspaceTransferService } from "./node-workspace-transfer-service.js";
 import { startNodeWorkspaceTransferTestServer } from "./node-workspace-transfer.test-support.js";
+import { removeNodeWorkspaceUpload } from "./node-workspace-upload-reader.js";
 import {
   prepareRepositoryCheckpoint,
   preparedRepositoryArtifactPath,
@@ -85,6 +90,7 @@ async function fixture(runSetupScript = false, preparedNode = false) {
   await fs.chmod(remote, 0o700);
   await fs.writeFile(path.join(remote, "tracked.txt"), "pinned source\n");
   if (preparedNode) {
+    await fs.writeFile(path.join(remote, ".gitignore"), "node_modules/\ndist/\n.artifacts/\n");
     await fs.mkdir(path.join(remote, ".openclaw"));
     await fs.writeFile(
       path.join(remote, ".openclaw", "worktree-setup.sh"),
@@ -353,7 +359,20 @@ it("captures the initial checkpoint normally when first-claim artifacts are miss
 it("adopts completed setup, restores accepted repository edits, and retains the bound workspace on restart", async () => {
   const f = await fixture(true, true);
   await fs.writeFile(path.join(f.remote, "setup.txt"), "already prepared\n");
-  const completed = await captureWorkspaceManifest({ root: f.remote, baseCommit: f.baseCommit });
+  // Installed-package layout and ignored setup output, absent from the pristine receipt.
+  const dependency = path.join(f.remote, "node_modules", ".pnpm", "tool@1", "node_modules", "tool");
+  await fs.mkdir(dependency, { recursive: true });
+  await fs.writeFile(path.join(dependency, "cli.js"), "#!/usr/bin/env node\n", { mode: 0o755 });
+  await fs.mkdir(path.join(f.remote, "node_modules", ".bin"));
+  await fs.mkdir(path.join(f.remote, "dist", "empty"), { recursive: true });
+  await fs.writeFile(path.join(f.remote, "dist", "index.js"), "generated\n");
+  await fs.mkdir(path.join(f.remote, ".artifacts", "setup", "empty"), { recursive: true });
+  await fs.writeFile(path.join(f.remote, ".artifacts", "setup", "report.html"), "setup report\n");
+  if (process.platform !== "win32") {
+    await fs.symlink(".pnpm/tool@1/node_modules/tool", path.join(f.remote, "node_modules", "tool"));
+    await fs.symlink("../tool/cli.js", path.join(f.remote, "node_modules", ".bin", "tool"));
+    await fs.symlink("missing", path.join(f.remote, ".artifacts", "setup", "broken"));
+  }
   const homeDir = path.join(path.dirname(f.remote), "home");
   const manifests = path.join(homeDir, ".openclaw-worker", "manifests");
   await fs.mkdir(manifests, { recursive: true, mode: 0o700 });
@@ -362,10 +381,14 @@ it("adopts completed setup, restores accepted repository edits, and retains the 
     path.join(manifests, `${f.base.manifestRef.slice(7)}.json`),
     serializeWorkerWorkspaceManifest(f.base.manifest),
   );
-  await fs.writeFile(
-    path.join(manifests, `${completed.manifestRef.slice(7)}.json`),
-    serializeWorkerWorkspaceManifest(completed.manifest),
-  );
+  const manifestRef = await captureManifest({
+    mode: "eligible",
+    workspaceDir: f.remote,
+    manifestHome: homeDir,
+    baseCommit: f.baseCommit,
+    referenceManifestRef: f.base.manifestRef,
+  });
+  const completed = { manifestRef, ...(await readWorkspaceManifest(homeDir, manifestRef)) };
   await requireWorkspaceResultGit(f.remote, ["checkout", "--detach", f.baseCommit]);
   await requireWorkspaceResultGit(f.remote, ["remote", "add", "origin", f.repository.url]);
   const env = {
@@ -482,6 +505,15 @@ it("adopts completed setup, restores accepted repository edits, and retains the 
     expect(f.reconcileWorkspace).not.toHaveBeenCalled();
     const initialCheckpoint = (await f.store.get(f.repository.workspaceId))!;
     expect(initialCheckpoint.checkpointRef).toBe(initialCheckpointRef);
+    await withSessionRepositoryCheckpoint(
+      { workspaceId: f.repository.workspaceId },
+      async (snapshot) => {
+        expect(snapshot.changedEntries.map((entry) => entry.path)).toEqual(["setup.txt"]);
+        expect(await fs.readFile(path.join(snapshot.stagingRoot, "setup.txt"), "utf8")).toBe(
+          "already prepared\n",
+        );
+      },
+    );
     await fs.rm(preparedRepositoryArtifactPath(identity.environmentId), { recursive: true });
     await withSessionRepositoryPublicationCheckpoint(
       { workspaceId: f.repository.workspaceId },
@@ -489,6 +521,42 @@ it("adopts completed setup, restores accepted repository edits, and retains the 
         expect(checkpoint.publicationDigest).toMatch(/^sha256:/u);
       },
     );
+    await workspaceTransfer.prepareRepository({
+      environmentId: identity.environmentId,
+      ownerEpoch: session.generation,
+      sessionId: session.sessionId,
+      baseCommit: f.baseCommit,
+      baseManifestRef: f.base.manifestRef,
+      isAuthorized: () => true,
+    });
+    const uploadToken = workspaceTransfer.prepareUpload(identity.environmentId, f.base.manifestRef);
+    await runtime.exec(
+      {
+        ...identity,
+        sessionId: session.sessionId,
+        sessionKey: session.sessionKey,
+        generation: session.generation,
+        argv: ["openclaw-internal-workspace-transfer"],
+        transfer: {
+          direction: "upload",
+          token: uploadToken,
+          baseManifestRef: f.base.manifestRef,
+          referenceManifestRef: completed.manifestRef,
+        },
+      },
+      undefined,
+      { url: server.gatewayUrl },
+    );
+    const uploaded = workspaceTransfer.takeUpload(identity.environmentId, f.base.manifestRef);
+    try {
+      expect(uploaded.current.entries.map((entry) => entry.path)).toContain(
+        ".artifacts/setup/report.html",
+      );
+      expect(uploaded.current.entries.map((entry) => entry.path)).not.toContain("dist/index.js");
+    } finally {
+      await removeNodeWorkspaceUpload(uploaded);
+      await workspaceTransfer.close(identity.environmentId);
+    }
     await fs.writeFile(path.join(f.remote, "tracked.txt"), "accepted session edit\n");
     const edited = await captureWorkspaceManifest({ root: f.remote, baseCommit: f.baseCommit });
     const checkpoint = await stageSessionRepositoryCheckpoint({
