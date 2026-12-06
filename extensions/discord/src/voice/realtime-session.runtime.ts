@@ -35,6 +35,11 @@ type SpeakerSession = {
   senderIsOwner: boolean;
   transcripts: VoiceSessionEntry["transcripts"];
   session: DiscordRealtimeSpeakerSession;
+  /**
+   * Opened only to report this speaker's failure. Until they speak on it, its own failure
+   * does not reconnect.
+   */
+  failureNotice?: true;
 };
 
 /** The room shares its agent and player; each provider connection has one immutable speaker. */
@@ -189,6 +194,8 @@ export class DiscordRealtimeVoiceSession implements VoiceRealtimeSession {
         void session.connect().catch((error: unknown) => this.handleSpeakerFailure(session, error));
       }
     }
+    // A returning speaker owns the notice connection, so its later failure is announced too.
+    delete speaker.failureNotice;
     return speaker.session.beginSpeakerTurn(context, userId, recordingInput);
   }
 
@@ -260,14 +267,34 @@ export class DiscordRealtimeVoiceSession implements VoiceRealtimeSession {
         `discord voice: realtime speaker failed user=${speaker.userId}: ${formatErrorMessage(error)}`,
       );
       this.retireSpeaker(speaker, "provider-failed");
-      this.notify("I lost a speaker's voice connection. Please try speaking again.");
+      this.notify("I lost a speaker's voice connection. Please try speaking again.", speaker);
       return;
     }
   }
 
-  private notify(text: string): void {
+  private notify(text: string, failed?: SpeakerSession): void {
     const session = this.warmSession ?? this.sessions.values().next().value?.session;
-    session?.notify(text);
+    if (session) {
+      session.notify(text);
+      return;
+    }
+    // The failed speaker held the last connection, so it reconnects once to hear the notice.
+    // The notice waits in playback until the connection is ready.
+    if (!failed || failed.failureNotice || !this.preparedProvider) {
+      logger.warn("discord voice: realtime notice dropped; no voice connection remains");
+      return;
+    }
+    const replacement: SpeakerSession = {
+      ...failed,
+      session: this.createSession(this.preparedProvider),
+      failureNotice: true,
+    };
+    this.speakers.set(failed.userId, replacement);
+    this.sessions.add(replacement);
+    replacement.session.notify(text);
+    void replacement.session
+      .connect()
+      .catch((error: unknown) => this.handleSpeakerFailure(replacement.session, error));
   }
 
   private assertOpen(): void {
