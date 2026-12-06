@@ -135,6 +135,8 @@ sessions remain available. Export the transcript to inspect it.
 The command palette has **Search** and **Compose** modes, switched from the bar
 along its bottom edge or with **Tab** from its main input, without losing text.
 Search finds commands and sessions; Compose prepares a new background session.
+If the palette can’t load skills or plugins, it identifies the affected source
+and keeps the results it already has. Change your search to retry that source.
 While you are in Search, text of 60 characters or more, a second line, or a file
 moves the palette to Compose; emptying that draft returns it to Search. Choosing
 Search again keeps it for the current draft. An empty palette reopens in the
@@ -542,8 +544,10 @@ contains more than the visible summary. To change models, use the model picker
 in the composer; retrying continues from the existing conversation without
 replaying the original request. Internal updates that return no answer keep their
 failed-run diagnostics without adding a retry notice to an already successful
-conversation. User-requested missing replies and actual provider or storage
-failures still show their failure notice.
+conversation. When a background subagent result could not be delivered, it
+appears under **Couldn’t deliver subagent result** (or **Couldn’t deliver subagent results**). Expand
+the entry to read it. If the reply itself was waiting for that subagent and
+could not finish, its failure notice stays in the conversation.
 
 Open **Panels**, then choose **Subagents** to inspect child runs, including swarm
 workers. **Details** also lists the conversation's subagents and opens a selected

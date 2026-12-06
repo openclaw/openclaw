@@ -660,9 +660,10 @@ describe("createSlackMessageHandler", () => {
   );
 
   it.each(["verified", "asserted"] as const)(
-    "preserves coalesced messages and %s sender assurance",
+    "preserves coalesced messages, forwarded attachments, and %s sender assurance",
     async (authentication) => {
       const handler = testHandler();
+      const forward = { is_share: true, author_name: "Ada", text: "Review the release notes" };
       const messages = [
         { ts: "1.1779", text: "first message" },
         { ts: "1.1780", text: "second message" },
@@ -671,6 +672,7 @@ describe("createSlackMessageHandler", () => {
         handler(
           makeMessage(message.ts, message.text, {
             channel: authentication === "verified" ? "D111" : "D112",
+            attachments: index === 0 ? [forward] : undefined,
           }),
           { source: "message", senderAuthentication: index === 0 ? authentication : "verified" },
         ),
@@ -681,7 +683,7 @@ describe("createSlackMessageHandler", () => {
       await runOnFlush();
 
       expectPrepared(
-        { text: "first message\nsecond message" },
+        { text: "first message\nsecond message", attachments: [forward] },
         { senderAuthentication: authentication },
       );
       expect(dispatchMock).toHaveBeenCalledOnce();

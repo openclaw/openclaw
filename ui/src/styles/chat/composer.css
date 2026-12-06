@@ -246,6 +246,12 @@
   max-height: 100%;
 }
 
+/* Full-width rows need their keyboard outline inside the scrollport's clip. */
+.agent-chat__capability-menu-scroll,
+.chat-plugin-menu-scroll {
+  --control-ui-focus-ring-offset: -0.1875rem;
+}
+
 .agent-chat__capability-menu-scroll {
   flex: 1 1 auto;
   overflow-y: auto;

@@ -8,6 +8,7 @@ type ApplicationGateway = ApplicationContext["gateway"];
 /** Navigation surfaces (rail pins, the Pages menu) read open portals here; the Portals page keeps its own model. */
 export type PortalDirectory = {
   readonly portals: readonly PortalSummary[];
+  find(key: string): PortalSummary | undefined;
   subscribe(notify: () => void): () => void;
 };
 
@@ -49,11 +50,13 @@ export function portalDirectory(gateway: ApplicationGateway): PortalDirectory {
 function createPortalDirectory(gateway: ApplicationGateway): PortalDirectory {
   const listeners = new Set<() => void>();
   let portals: readonly PortalSummary[] = [];
+  let byKey: Map<string, PortalSummary> | undefined;
   let client = gateway.snapshot.client;
   let loadedClient: typeof client | undefined;
   let generation = 0;
   const publish = (next: readonly PortalSummary[]) => {
     portals = next;
+    byKey = undefined;
     for (const listener of listeners) {
       listener();
     }
@@ -109,6 +112,20 @@ function createPortalDirectory(gateway: ApplicationGateway): PortalDirectory {
   return {
     get portals() {
       return portals;
+    },
+    find(key) {
+      if (!byKey) {
+        byKey = new Map();
+        // Match findPortal's first match, including when an ID and a pin key coincide.
+        for (let i = portals.length - 1; i >= 0; i--) {
+          const portal = portals[i]!;
+          byKey.set(portal.id, portal);
+          if (portal.permanent) {
+            byKey.set(portalPinKey(portal), portal);
+          }
+        }
+      }
+      return byKey.get(key);
     },
     subscribe(notify) {
       listeners.add(notify);
