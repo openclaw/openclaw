@@ -5,39 +5,78 @@ import type {
 } from "@openclaw/acp-core/runtime/types";
 import { runWithAgentToolSourceExecutionScope } from "../../agents/agent-tool-source-execution-guard.js";
 import type { SessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
-import type { SessionControllerWatchdog } from "../../sessions/session-controller.watchdog.js";
+import type { SessionControllerWatchdogAttempt } from "../../sessions/session-controller.watchdog.js";
 import { AcpRuntimeError } from "../runtime/errors.js";
 import { resolveAcpToolTerminalOutcome } from "../tool-status.js";
 import { normalizeAcpErrorCode } from "./manager.utils.js";
 import { normalizeText } from "./runtime-options.js";
 
 type AcpTurnOutputEvent = Extract<AcpRuntimeEvent, { type: "text_delta" | "tool_call" }>;
+type AcpTurnWatchdogAttempt = Pick<SessionControllerWatchdogAttempt, "progress" | "beginTool">;
+
+const ACP_WATCHDOG_TOOL_KINDS = new Set([
+  "read",
+  "edit",
+  "delete",
+  "move",
+  "search",
+  "execute",
+  "fetch",
+  "switch_mode",
+  "think",
+  "other",
+]);
+
+function resolveAcpWatchdogToolName(
+  kind: Extract<AcpRuntimeEvent, { type: "tool_call" }>["kind"],
+): string {
+  const normalizedKind = normalizeText(kind);
+  return normalizedKind && ACP_WATCHDOG_TOOL_KINDS.has(normalizedKind)
+    ? `acp:${normalizedKind}`
+    : "acp:tool";
+}
 
 export function createAcpTurnProgressReporter(
-  watchdog: Pick<SessionControllerWatchdog, "progress"> | undefined,
+  watchdogAttempt: AcpTurnWatchdogAttempt | undefined,
   signal: AbortSignal,
 ): (event: AcpTurnOutputEvent) => void {
+  const activeTools = new Map<string, (completed?: boolean) => void>();
   const completedTools = new Set<string>();
   return (event) => {
-    if (!watchdog || signal.aborted) {
+    if (!watchdogAttempt || signal.aborted) {
       return;
     }
     // The reply controller owns liveness. Report progress before
     // projection so hidden tools and buffered replies count too.
     if (event.type === "text_delta") {
       if (event.text.trim()) {
-        watchdog.progress("semantic", "acp:text");
+        watchdogAttempt.progress("semantic", "acp:text");
       }
       return;
     }
     const toolCallId = event.toolCallId?.trim();
-    if (
-      toolCallId &&
-      resolveAcpToolTerminalOutcome(event.status) &&
-      !completedTools.has(toolCallId)
-    ) {
+    if (!toolCallId || completedTools.has(toolCallId)) {
+      return;
+    }
+    if (resolveAcpToolTerminalOutcome(event.status)) {
+      const endTool = activeTools.get(toolCallId);
+      activeTools.delete(toolCallId);
+      endTool?.(false);
       completedTools.add(toolCallId);
-      watchdog.progress("semantic", "acp:tool_completed");
+      watchdogAttempt.progress("semantic", "acp:tool_completed");
+      return;
+    }
+    // Register each active tool once so quiet tool calls receive the
+    // watchdog's bounded quiet-tool allowance without letting repeated
+    // in_progress updates indefinitely extend the deadline.
+    if (!activeTools.has(toolCallId)) {
+      activeTools.set(
+        toolCallId,
+        watchdogAttempt.beginTool({
+          toolCallId,
+          toolName: resolveAcpWatchdogToolName(event.kind),
+        }),
+      );
     }
   };
 }
