@@ -1,10 +1,11 @@
+import { formatErrorMessage as formatRawErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import type {
   RuntimeConfigWriteApplicationClaim,
   RuntimeConfigWriteApplicationStatus,
 } from "../config/runtime-write-application.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.openclaw.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
-import { formatUncaughtError, readErrorCause } from "../infra/errors.js";
+import { formatErrorStackWithMessage, readErrorCause } from "../infra/errors.js";
 import { PluginRuntimeApplicationError } from "../plugins/lifecycle.js";
 import {
   captureGatewayRootWorkAdmissionContinuationScope,
@@ -49,7 +50,10 @@ function readStackFrames(error: unknown): string {
 /** Keeps the established first line and adds where the failure was raised and what caused it. */
 export function formatConfigReloadFailure(error: unknown): string {
   const cause = readErrorCause(error);
-  const causeText = cause === undefined ? "" : `\nCaused by: ${formatUncaughtError(cause)}`;
+  const causeText =
+    cause === undefined
+      ? ""
+      : `\nCaused by: ${cause instanceof Error ? formatErrorStackWithMessage(cause) : formatRawErrorMessage(cause)}`;
   return `config reload failed: ${String(error)}${readStackFrames(error)}${causeText}`;
 }
 
