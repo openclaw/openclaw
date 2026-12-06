@@ -32,16 +32,33 @@ export function PortalPinLink(props: {
   // The open portal's title, or the pin key while it is closed or still loading.
   const label = () => findPortal(portals.read(), props.portalKey)?.title ?? props.portalKey;
   const search = () => portalsRouteSearch({ portalId: props.portalKey, expanded: true });
-  // Two pinned portals stay distinguishable by their first letter; nothing is fetched from the app.
+  // Two pinned portals stay distinguishable by their first letter, or by the icon config gives them;
+  // nothing is fetched from the app.
   const initial = () => Array.from(label().trim())[0]?.toLocaleUpperCase() ?? "?";
+  const icon = () => findPortal(portals.read(), props.portalKey)?.permanent?.icon;
   return (
     <SidebarNavLink
       ref={(element) => props.triggerRef?.(element)}
       href={`${pathForRoute("portals", props.host.basePath)}${search()}`}
       icon={
-        <span class="sidebar-rail__monogram sidebar-portal-glyph" aria-hidden="true">
-          {initial()}
-        </span>
+        <Show
+          when={icon()}
+          fallback={
+            <span class="sidebar-rail__monogram sidebar-portal-glyph" aria-hidden="true">
+              {initial()}
+            </span>
+          }
+        >
+          {(src) => (
+            <img
+              class="sidebar-rail__monogram sidebar-portal-glyph sidebar-portal-glyph--icon"
+              src={src()}
+              alt=""
+              aria-hidden="true"
+              draggable={false}
+            />
+          )}
+        </Show>
       }
       label={label()}
       title={label()}
