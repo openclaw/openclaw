@@ -21,6 +21,7 @@ import { messageToolOwnsVisibleReply } from "../../auto-reply/source-reply-deliv
 import { loadExecApprovalsReadOnlyAsync } from "../../infra/exec-approvals-store.js";
 import { normalizePathPrepend } from "../../infra/path-prepend.js";
 import { logWarn } from "../../logger.js";
+import { resolvePluginCodeModeExecutor } from "../../plugins/code-mode-executor.js";
 import type { WorkerToolAuthority } from "../../worker/launch-descriptor.js";
 import type { WorkerSessionPlacementIdentity } from "./placement-record.js";
 
@@ -105,8 +106,7 @@ export async function resolveWorkerToolAuthority(params: {
         }),
       });
       // Node/sandbox execution remains outside the worker-local exec transport.
-      const execUnavailable =
-        turn.scheduledToolPolicy?.execTarget !== undefined && defaults.effectiveHost !== "gateway";
+      const execUnavailable = defaults.effectiveHost !== "gateway";
       const { effectiveHost: host, security, node: configuredNode } = defaults;
       const node = configuredNode?.trim();
       const { strictInlineEval, backgroundMs, timeoutSec, cleanupMs, configuredPathPrepend } =
@@ -130,8 +130,23 @@ export async function resolveWorkerToolAuthority(params: {
         ...(host === "node" ? { host, ...(node ? { node } : {}) } : { host }),
       };
       if (execUnavailable) {
+        const hostSource =
+          sandbox.sandboxRequired || turn.execSession?.sandbox === "required"
+            ? "required session sandbox"
+            : turn.execOverrides?.host
+              ? "turn override"
+              : turn.execSession?.execHost
+                ? "session override"
+                : turn.config?.agents?.entries?.[turn.agentId ?? params.placement.agentId]?.tools
+                      ?.exec?.host
+                  ? "agent tools.exec.host"
+                  : turn.config?.tools?.exec?.host
+                    ? "global tools.exec.host"
+                    : "default tools.exec.host=auto";
         logWarn(
-          "Worker exec/process withheld: captured exec policy requires another execution host. Run this turn locally.",
+          `Worker exec/process withheld: effective exec host "${host}" from ${hostSource} is unavailable in hosted sessions. ` +
+            'If this session doesn’t require sandboxing, set tools.exec.host="gateway" for this agent, use "auto" without sandboxing, or send /exec host=gateway in this hosted session. ' +
+            "Move sessions that require sandboxing back to the Gateway.",
         );
       }
       const presentation = prepareAgentToolSurfacePresentation({
@@ -145,6 +160,11 @@ export async function resolveWorkerToolAuthority(params: {
         forceDirectMessageTool: messageToolOwnsVisibleReply(turn),
         isRawModelRun: turn.modelRun === true || turn.promptMode === "none",
       });
+      if (presentation.codeMode.enabled && presentation.codeMode.executor !== "node") {
+        resolvePluginCodeModeExecutor(presentation.codeMode.executor, turn.config, {
+          portableWorker: true,
+        });
+      }
       const installedSkills = prepareInstalledSkillCatalog({
         snapshot: turn.skillsSnapshot,
         workspaceDir: turn.bootstrapWorkspaceDir ?? turn.workspaceDir,

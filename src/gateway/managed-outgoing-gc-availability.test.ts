@@ -1,7 +1,9 @@
 import fs from "node:fs";
 import fsAsync from "node:fs/promises";
 import path from "node:path";
+import timers from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createDeferred } from "../../test/helpers/promise.js";
 import { trackSqliteStatementExecutions } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -98,6 +100,48 @@ afterEach(async () => {
 });
 
 describe("cleanupManagedOutgoingMediaRecords availability fail-safe", () => {
+  it("leaves other sessions untouched while scheduled transcript cleanup yields or stops", async () => {
+    agentDatabase();
+    const newest = await seedManagedRecord(attachmentId, {
+      sessionKey: "agent:main:newer",
+      createdAt: "2026-01-02T00:00:00.000Z",
+    });
+    const oldest = await seedManagedRecord("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", {
+      sessionKey: "agent:main:older",
+      createdAt: "2026-01-01T00:00:00.000Z",
+    });
+    const controller = new AbortController();
+    const paused = createDeferred();
+    const delay = timers.setTimeout;
+    const spy = vi.spyOn(timers, "setTimeout").mockImplementation((ms, value, options) => {
+      if (options?.signal === controller.signal) {
+        expect(ms).toBeGreaterThan(0);
+        paused.resolve();
+      }
+      return delay(ms, value, options);
+    });
+    try {
+      const sweep = cleanup({
+        scheduledSweep: { intervalMs: 3_600_000, signal: controller.signal },
+      });
+      const first = await Promise.race([
+        paused.promise.then(() => "paused"),
+        sweep.then(() => "finished"),
+      ]);
+      controller.abort();
+      await sweep;
+      expect(first).toBe("paused");
+      expect(fs.existsSync(newest)).toBe(false);
+      expect(fs.existsSync(oldest)).toBe(true);
+      // Explicit cleanup is not paced and still reclaims the outstanding record.
+      await cleanup({ sessionKey: "agent:main:older" });
+      expect(fs.existsSync(oldest)).toBe(false);
+    } finally {
+      controller.abort();
+      spy.mockRestore();
+    }
+  });
+
   it.each(["missing", "healthy"] as const)(
     "deletes dereferenced records only when the session store is healthy (%s)",
     async (store) => {

@@ -358,6 +358,7 @@ internal class WearProxyController(
         .orEmpty()
     val selectedSessionValid =
       selectedSessionKey
+        ?.takeIf { selectedKey -> agentId != null && resolveAgentIdFromMainSessionKey(selectedKey) == agentId }
         ?.takeIf { selectedKey -> sessions.none { session -> session.stringOrNull("key") == selectedKey } }
         ?.let { selectedKey ->
           val lookupResult =
@@ -368,11 +369,7 @@ internal class WearProxyController(
               put("includeUnknown", false)
               agentId?.let { put("agentId", it.takeCodePoints(MAX_AGENT_ID_CHARS)) }
             }
-          val resolvedKey = lookupResult.stringOrNull("key")
-          lookupResult["ok"].booleanPrimitiveOrNull() == true &&
-            resolvedKey == selectedKey &&
-            agentId != null &&
-            resolveAgentIdFromMainSessionKey(resolvedKey) == agentId
+          lookupResult["ok"].booleanPrimitiveOrNull() == true && lookupResult.stringOrNull("key") == selectedKey
         } ?: false
     return buildJsonObject {
       put("sessions", JsonArray(sessions))
@@ -509,7 +506,18 @@ private fun projectHistory(source: JsonObject): JsonObject =
     copyLong(source, "nextOffset")
     copyLong(source, "totalMessages")
     copyBoolean(source, "hasMore")
-    ((source["sessionInfo"] as? JsonObject)?.providerQualifiedModelRef() ?: source.providerQualifiedModelRef())
+    val sessionInfo = source["sessionInfo"] as? JsonObject
+    if (sessionInfo != null && sessionInfo["hasActiveRun"].booleanPrimitiveOrNull() == false) {
+      sessionInfo.stringOrNull("lastRunId")?.takeIf { it.length <= MAX_RUN_ID_CHARS }?.let { runId ->
+        when (sessionInfo.stringOrNull("status")) {
+          "done" -> put("completedRunId", runId)
+          "killed" -> put("abortedRunId", runId)
+          "failed", "timeout" -> put("failedRunId", runId)
+          else -> Unit
+        }
+      }
+    }
+    (sessionInfo?.providerQualifiedModelRef() ?: source.providerQualifiedModelRef())
       ?.let { put("selectedModelRef", it) }
     val inFlight = source["inFlightRun"] as? JsonObject
     if (inFlight != null) {

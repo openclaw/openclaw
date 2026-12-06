@@ -345,7 +345,7 @@ export async function handlePendingApprovalRequest<
     const suppressDelivery = params.suppressDelivery === true;
     // Cron/automation cards go only to connected approval surfaces (Control
     // UI, TUI): chat runtimes and turn-source routes would recreate the
-    // per-occurrence spam #128031 removed, while an approval client can end
+    // per-occurrence spam, while an approval client can end
     // the recurrence with one allow-always (standing grant).
     const approvalClientsOnly = !suppressDelivery && params.deliverToApprovalClientsOnly === true;
     const approvalClientConnIds = suppressDelivery

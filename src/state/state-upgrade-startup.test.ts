@@ -110,11 +110,26 @@ it.each([
           .run(appVersion);
         await closeOpenClawStateDatabaseAsync();
       }
-      const authored = JSON.stringify({
+      const input = JSON.stringify({
         ...startupPrimaryConfig,
         ...(version ? { meta: { lastTouchedVersion: version } } : {}),
       });
-      fs.writeFileSync(state.configPath, authored);
+      fs.writeFileSync(state.configPath, input);
+      const io = createConfigIO({
+        env: state.env,
+        configPath: state.configPath,
+        observe: false,
+        pluginValidation: "core-only",
+      });
+      await io.writeConfigFile({
+        ...JSON.parse(input),
+        gateway: { mode: "local", port: 19097 },
+      });
+      const authored = fs.readFileSync(state.configPath, "utf8");
+      expect(JSON.parse(authored).agents?.defaults?.model).toBeUndefined();
+      expect(JSON.parse(authored).meta?.lastTouchedVersion).toBe(
+        version === "2026.11.7" ? VERSION : version,
+      );
       const info = vi.fn();
       const lock = await acquireGatewayLock({
         env: state.env,
@@ -142,7 +157,7 @@ it.each([
         }
       } else {
         expect(saved).toBe(authored);
-        expect(fs.existsSync(`${state.configPath}.bak`)).toBe(false);
+        expect(fs.readFileSync(`${state.configPath}.bak`, "utf8")).toBe(input);
       }
     });
   },

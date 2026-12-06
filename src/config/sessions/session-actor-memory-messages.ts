@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { resolveTimestampMsToIsoString } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { withPendingGoalIntent, type SessionTurnGoalIntent } from "./goals-operation-policy.js";
 import type {
   TranscriptMessageAppendOptions,
   TranscriptMessageAppendResult,
@@ -16,6 +17,7 @@ import {
   parseSessionPendingInputMessage,
   pendingInputWithStoredProjection,
   resolvePendingInputRelocation,
+  withPendingInputContextExclusion,
 } from "./session-pending-input-value.js";
 import type {
   SessionPendingInputWorkerFacts,
@@ -75,6 +77,7 @@ export function createSessionActorMemoryMessages(
   };
   const appendMessage = (
     input: MessageInput,
+    pendingGoal?: SessionTurnGoalIntent,
   ): {
     result: TranscriptMessageAppendResult<unknown> | undefined;
     receipt?: SessionPendingInputWorkerReceipt;
@@ -223,8 +226,10 @@ export function createSessionActorMemoryMessages(
         "Pending input custody ended before transcript promotion",
       );
     }
+    const acceptedForContext =
+      acceptedMessage && withPendingInputContextExclusion(acceptedMessage, input.message);
     let approvedMessage =
-      acceptedMessage ?? (input.preparedMessage ? input.preparedMessage.message : input.message);
+      acceptedForContext ?? (input.preparedMessage ? input.preparedMessage.message : input.message);
     if (relocating && acceptedMessage) {
       const source = state.events.find(
         ({ event }) => isRecord(event) && event.id === facts?.transcriptInputId,
@@ -234,6 +239,10 @@ export function createSessionActorMemoryMessages(
         isRecord(source?.event) ? source.event.message : undefined,
         input.message,
       );
+    }
+    const promotingGoal = !promoted ? pendingGoal : undefined;
+    if (acceptedForContext && promotingGoal) {
+      approvedMessage = withPendingGoalIntent(acceptedForContext, promotingGoal);
     }
     if (approvedMessage === undefined) {
       return { result: undefined };
@@ -250,11 +259,11 @@ export function createSessionActorMemoryMessages(
       input.fresh?.();
     }
     const messageJson =
-      usesCustody && facts && !relocating
-        ? facts.messageJson
-        : relocating
+      usesCustody && facts
+        ? relocating || promotingGoal || acceptedForContext !== acceptedMessage
           ? JSON.stringify(approvedMessage)
-          : (input.messageJson ?? JSON.stringify(approvedMessage));
+          : facts.messageJson
+        : (input.messageJson ?? JSON.stringify(approvedMessage));
     if (!state.events.length) {
       writeEvent(createSessionTranscriptHeader({ sessionId: entry.sessionId, cwd: input.cwd }));
     }

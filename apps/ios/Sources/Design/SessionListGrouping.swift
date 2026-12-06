@@ -189,10 +189,4 @@ enum SessionListGrouping {
         }
         return .group(group)
     }
-
-    static func activityComesBefore(_ lhs: OpenClawChatSessionEntry, _ rhs: OpenClawChatSessionEntry) -> Bool {
-        let left = lhs.lastActivityAt ?? lhs.updatedAt ?? 0
-        let right = rhs.lastActivityAt ?? rhs.updatedAt ?? 0
-        return left == right ? lhs.key < rhs.key : left > right
-    }
 }

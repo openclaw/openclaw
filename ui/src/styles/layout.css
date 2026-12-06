@@ -385,6 +385,10 @@ html.openclaw-native-macos.openclaw-native-web-chrome
     border-radius: 0;
   }
 
+  .assistant-panel--right > .assistant-panel-header {
+    --rail-header-background: var(--sidebar-rail-surface);
+  }
+
   /* Chat loading shares the native band and its window-control clearance. */
   .content--workbench .lazy-view-state--route[data-chat] .loading-skeleton__header {
     height: var(--rail-header-height);
@@ -1630,6 +1634,11 @@ div.shell.shell--onboarding {
   overflow-anchor: none;
 }
 
+/* Let the browser anchor the focused group, not an earlier group growing above it. */
+.sidebar-recent-sessions:focus-within > .sidebar-recent-sessions__group:not(:focus-within) {
+  overflow-anchor: none;
+}
+
 .sidebar-recent-sessions__list {
   min-height: 12px;
 }
@@ -2253,6 +2262,14 @@ div.shell.shell--onboarding {
   margin-block-start: var(--sidebar-group-gap);
 }
 
+/* The failure dot opens the group's first failed automation, so it keeps a tappable box. */
+.sidebar-list-group .sidebar-session-group-status {
+  align-self: stretch;
+  justify-content: center;
+  min-width: var(--sidebar-session-group-action-size);
+  margin-right: 0;
+}
+
 /* Each automation reads as one unit: a strong name tight over a quieter byline, with more
    room between automations than inside one. The shared nav-item rules own the inline
    padding (desktop and drawer), so the copy owns the vertical padding. */
@@ -2305,11 +2322,23 @@ div.shell.shell--onboarding {
   background: var(--danger);
 }
 
+.sidebar-automations__row > .session-run-spinner {
+  margin-block-start: calc(
+    var(--sidebar-automations-row-pad) + (var(--sidebar-automations-name-line) - 12px) / 2
+  );
+}
+
 /* Customize section: the hub's pages, then shortcuts to installed plugins. */
 .sidebar-customize {
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+
+.sidebar-customize__plugins .nav-item__text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* Plugin artwork keeps its own color; the line icons above dim instead. */

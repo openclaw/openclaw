@@ -63,7 +63,10 @@ export function ModelAccounts(props: ModelAccountsProps) {
     };
   });
   return (
-    <openclaw-model-accounts aria-busy={actions.saving() ? "true" : "false"}>
+    <openclaw-model-accounts
+      id="settings-profile-model-accounts"
+      aria-busy={actions.saving() ? "true" : "false"}
+    >
       <Show when={readState().target || readState().context.gateway.snapshot.phase === "connected"}>
         <ModelAccountsSection
           readState={readState}

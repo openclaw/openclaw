@@ -1,9 +1,13 @@
 import { expect, it } from "vitest";
 import { findLegacyConfigIssues } from "../../../config/legacy.js";
+import { createPluginDoctorConfigContractsFixture } from "../../../plugins/doctor-contract-registry.test-fixtures.js";
 import { applyLegacyDoctorMigrations } from "./legacy-config-compat.js";
 
 const migrate = (raw: unknown) =>
-  applyLegacyDoctorMigrations(raw, { sourceConfigBeforeMigrations: raw }).next;
+  applyLegacyDoctorMigrations(raw, {
+    sourceConfigBeforeMigrations: raw,
+    pluginCompatibility: createPluginDoctorConfigContractsFixture(),
+  }).next;
 const params = (temperature: number, legacy = true) => ({
   temperature,
   ...(legacy ? { qwenThinkingFormat: "chat-template" } : {}),

@@ -117,6 +117,10 @@ The Wear OS companion uses the paired Android phone's authenticated Gateway conn
 
 If you switch Gateways on the phone while typing or dictating on the watch, Send still uses the chat where you started. The watch confirms when the original chat accepts the message. If that Gateway is unavailable, the text stays in the original chat as a draft. Return to that chat to edit or send it; opening it does not send the draft.
 
+If a reply finishes silently, fails or times out before answering, or is stopped on another device, the watch may still show it as running. Refresh the chat. With both apps updated, you can send again once the phone confirms that reply has ended.
+
+With a phone that identifies its Gateway, the watch keeps an unconfirmed message in its original chat. If the connection drops, reopen that chat after reconnecting. Tap **Send again** to retry the same message. To change it, tap **Edit as a new message**, edit the text, then tap **Send new message**. The first message may still arrive.
+
 Type and Dictate also work with older versions of the phone app. An older phone cannot identify the original Gateway, so the watch uses the current chat when you press Send. Finish sending before switching Gateways if you want the message to stay in the original chat.
 
 ## Install outside Google Play
@@ -665,7 +669,9 @@ App Actions availability depends on the device, Google Play Services version, an
 
 ## Notification forwarding
 
-Android can forward device notifications to the Gateway as `node.event` items. This is configured **on the device**, in the app's Settings sheet — not in Gateway/`openclaw.json` config.
+Turn on notification forwarding in **Settings > Notifications** on your phone. Unless the phone has a saved destination for this Gateway, alerts go to the main conversation of the system agent (`agents.defaults.systemAgent.agentId`). In a single-agent setup, that is your agent.
+
+In either filter mode, a forwarded notification can start an agent turn. Its title and preview may contain private information or instructions written by someone else, even from an app you trust. The agent can act on that text using tools available in the conversation. See [Prompt injection](/gateway/security/prompt-injection) for ways to limit that risk.
 
 | Setting                     | Description                                                                                                                                                                                            |
 | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -673,7 +679,7 @@ Android can forward device notifications to the Gateway as `node.event` items. T
 | Package Filter              | **Allowlist** (only listed package IDs forwarded) or **Blocklist** (default: all packages except listed IDs). OpenClaw's own package is always excluded in Blocklist mode to prevent forwarding loops. |
 | Quiet Hours                 | Local HH:mm start/end window that suppresses forwarding. Disabled by default; defaults to `22:00`-`07:00` once enabled.                                                                                |
 | Max Events / Minute         | Per-device rate limit on forwarded notifications. Default 20.                                                                                                                                          |
-| Route Session Key           | Optional. Pins forwarded notification events into a specific session instead of the device's default notification route.                                                                               |
+| Send Alerts To              | Optional. Choose the thread that receives forwarded notifications. **Use Main Thread** sends them to the system agent's main thread again. Saved per Gateway.                                          |
 
 <Note>
 Notification forwarding requires the Android Notification Listener permission. The app prompts for this during setup.

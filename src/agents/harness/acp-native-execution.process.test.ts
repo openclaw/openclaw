@@ -16,6 +16,7 @@ import {
   withinTest,
 } from "../../../test/helpers/promise.js";
 import { requireAcpRuntimeBackend } from "../../acp/runtime/registry.js";
+import type { ModelCompatConfig } from "../../config/types.models.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { projectInFlightRunSnapshot } from "../../gateway/chat-inflight-snapshot.js";
 import { createAgentEventTestHarness } from "../../gateway/server-chat.agent-events.test-harness.js";
@@ -170,15 +171,26 @@ it.each([
           message: { role: "user", content: "Earlier conversation", timestamp: Date.now() },
         });
         attempt.input.currentInboundContext = { text: "Channel context", promptJoiner: "\n" };
+        attempt.input.extraSystemPrompt = "Fixture developer overlay.";
+        const cwd = await fs.mkdtemp(path.join(attempt.input.workspaceDir, "task-"));
+        attempt.input.cwd = cwd;
         const outcome = await runAgentHarnessAttempt(attempt.input);
         expect(outcome.terminal).toMatchObject({ kind: "ok" });
         const records = await peerStates(native.peerDirectory);
         expect(records).toMatchObject([
-          { history: [expect.stringContaining("Earlier conversation")] },
+          { cwd, currentModelId: "selected", history: [expect.any(String)] },
         ]);
-        expect(records[0]?.history[0]).toContain(
+        const prompt = records[0]?.history[0];
+        assert(prompt);
+        expect(
+          prompt.split(/\n\n(?=Conversation context before this turn:\n|Current turn:\n)/u),
+        ).toEqual([
+          expect.stringMatching(/^Conversation instructions:\n.*Fixture developer overlay\.$/su),
+          expect.stringMatching(
+            /^Conversation context before this turn:\n.*Earlier conversation.*$/u,
+          ),
           "Current turn:\nChannel context\nRecord the requested native effect.",
-        );
+        ]);
         expect(outcome.assistantTexts).toEqual([
           expect.stringContaining("Record the requested native effect."),
         ]);
@@ -196,6 +208,43 @@ it.each([
   },
   60000,
 );
+
+it("restores Antigravity's catalog effort after clearing an explicit level", async () => {
+  await withNativeAttempt(
+    async ({ state, config, attempt }) => {
+      const compat: ModelCompatConfig = {
+        thinkingLevels: ["low", "high"],
+        defaultThinkingLevel: "high",
+      };
+      const model = { ...attempt.input.model, reasoning: true, compat };
+      const first = await runAgentHarnessAttempt({
+        ...attempt.input,
+        model,
+        thinkLevel: "low",
+        requestedThinkLevel: "low",
+      });
+      expect(first.terminal.kind).toBe("ok");
+      const firstReply: { sessionId: string } = JSON.parse(first.assistantTexts.join(""));
+      expect(firstReply).toMatchObject({ sessionId: expect.any(String), effort: "low" });
+
+      // /think default removes requestedThinkLevel; it does not start a new native session.
+      const next = await attemptFor(state, config, "antigravity", "full");
+      try {
+        const second = await runAgentHarnessAttempt({ ...next.input, model });
+        expect(second.terminal.kind).toBe("ok");
+        expect(JSON.parse(second.assistantTexts.join(""))).toMatchObject({
+          sessionId: firstReply.sessionId,
+          effort: "high",
+        });
+      } finally {
+        next.close();
+      }
+    },
+    { tools: { profile: "full" } },
+    {},
+    "antigravity",
+  );
+}, 60000);
 
 it.for(["complete", "revoke"] as const)(
   "publishes native assistant progress before final response and fences late output: %s",

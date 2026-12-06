@@ -16,6 +16,7 @@ import {
 } from "../local-model-lean.js";
 import type { ScheduledToolPolicyContext } from "../scheduled-tool-policy.js";
 import { filterRuntimeCompatibleTools } from "../tool-schema-projection.js";
+import { boundPreparedToolSearchConfig, copyToolSearchConfig } from "../tool-search-config.js";
 import { TOOL_SEARCH_CONTROL_TOOL_NAMES } from "../tool-search-protocol.js";
 import {
   clearToolSearchCatalog,
@@ -53,8 +54,6 @@ export function createAgentHarnessToolSurfaceRuntimeCore(
     modelToolsEnabled: boolean;
     /** False when the harness cannot dispatch an unregistered catalog name directly. */
     supportsDeferredToolCalls?: boolean;
-    /** True when the runner loads an on-demand catalog tool on its first direct call by name. */
-    loadsOnDemandTools?: boolean;
     prompt?: string;
     runId?: string;
     runtimeToolAllowlist?: readonly string[];
@@ -81,7 +80,8 @@ export function createAgentHarnessToolSurfaceRuntimeCore(
       ? {
           codeModeControlsEnabled: presentation.codeMode.enabled,
           toolSearchControlsEnabled: presentation.toolSearch.enabled,
-          toolSearchConfig: presentation.toolSearch,
+          toolSearchConfig: boundPreparedToolSearchConfig(presentation.toolSearch),
+          toolSearchProfileDefaults: undefined,
           toolSearchRuntimeConfig: params.config,
         }
       : resolveAgentToolSurfacePlan({
@@ -91,12 +91,15 @@ export function createAgentHarnessToolSurfaceRuntimeCore(
           isRawModelRun: params.isRawModelRun === true,
         });
   if (params.supportsDeferredToolCalls === false && plan.toolSearchConfig.mode === "directory") {
-    plan.toolSearchConfig = { ...plan.toolSearchConfig, mode: "tools" };
+    plan.toolSearchConfig = boundPreparedToolSearchConfig({
+      ...plan.toolSearchConfig,
+      mode: "tools",
+    });
     plan.toolSearchRuntimeConfig = {
       ...plan.toolSearchRuntimeConfig,
       tools: {
         ...plan.toolSearchRuntimeConfig?.tools,
-        toolSearch: plan.toolSearchConfig,
+        toolSearch: copyToolSearchConfig(plan.toolSearchConfig),
       },
     };
   }
@@ -108,9 +111,6 @@ export function createAgentHarnessToolSurfaceRuntimeCore(
   } = plan;
   const toolSearchCatalogRef =
     toolSearchControlsEnabled || codeModeControlsEnabled ? createToolSearchCatalogRef() : undefined;
-  if (toolSearchCatalogRef && params.loadsOnDemandTools === true) {
-    toolSearchCatalogRef.loadsOnDemandTools = true;
-  }
   const runtimeToolAllowlist = mergeForcedEmbeddedAttemptToolsAllow(params.runtimeToolAllowlist, {
     forceToolNames: [
       ...(toolSearchControlsEnabled ? TOOL_SEARCH_CONTROL_TOOL_NAMES : []),
@@ -173,6 +173,7 @@ export function createAgentHarnessToolSurfaceRuntimeCore(
           ...params,
           pluginExecutionAuthority,
           runtimeConfig: codeModeControlsEnabled ? params.config : toolSearchRuntimeConfig,
+          toolSearchConfig,
           modelContextWindowTokens: params.contextTokenBudget ?? params.model?.contextWindow,
           catalogRef: toolSearchCatalogRef,
           abortSignal: prepared?.abortSignal ?? params.abortSignal,
@@ -225,6 +226,7 @@ export function createAgentHarnessToolSurfaceRuntimeCore(
                 agentId: params.agentId,
                 sessionKey: params.sessionKey,
                 contextTokenBudget: params.contextTokenBudget ?? params.model?.contextWindow,
+                toolSearchConfig,
               }
             : undefined,
       }),

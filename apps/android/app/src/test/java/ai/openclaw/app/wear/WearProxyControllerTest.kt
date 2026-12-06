@@ -52,6 +52,20 @@ class WearProxyControllerTest {
     }
 
   @Test
+  fun historyIdentifiesOnlyInactiveFailedRuns() =
+    runTest {
+      for ((status, active) in listOf("failed" to true, "failed" to false, "timeout" to true, "timeout" to false)) {
+        val controller =
+          controller { _, _ ->
+            json.parseToJsonElement("""{"sessionInfo":{"status":"$status","hasActiveRun":$active,"lastRunId":"failed-run"}}""")
+          }
+        val response = controller.handle(request(WearRpcMethod.ChatHistory, buildJsonObject { put("sessionKey", "main") }))
+        val history = checkNotNull(response.result).jsonObject
+        assertEquals("$status (active=$active)", if (active) null else "failed-run", history["failedRunId"]?.jsonPrimitive?.content)
+      }
+    }
+
+  @Test
   fun statusDoesNotTouchGateway() =
     runTest {
       var gatewayCalls = 0
@@ -874,7 +888,7 @@ class WearProxyControllerTest {
     }
 
   @Test
-  fun sessionsListBuildsFixedGatewayScopeAndProjectsRows() =
+  fun sessionsListReturnsTheNewAgentsChatsWhenTheWatchStillHasTheOldKey() =
     runTest {
       var requestedMethod: String? = null
       var requestedParams: JsonObject? = null
@@ -883,6 +897,9 @@ class WearProxyControllerTest {
           requestGateway = { method, params, _ ->
             requestedMethod = method
             requestedParams = params
+            if (method == "sessions.resolve") {
+              throw WearProxyGatewayException("INVALID_REQUEST", "agent \"main\" does not match session key agent \"work\"")
+            }
             json.parseToJsonElement(
               """{"sessions":[{"key":"agent:main","displayName":"Main","updatedAt":7,"modelProvider":"openai","model":"gpt-test","lastMessage":"hidden"}],"hasMore":true,"nextOffset":10,"totalCount":9}""",
             )
@@ -890,6 +907,7 @@ class WearProxyControllerTest {
           isGatewayConnected = { true },
           gatewayStatusText = { "Connected" },
           activeAgentId = { "main" },
+          gatewayRoute = "gateway-a",
         )
 
       val response =
@@ -900,10 +918,13 @@ class WearProxyControllerTest {
               put("limit", 5)
               put("offset", 5)
               put("search", "older")
+              put("gatewayRoute", "gateway-a")
+              put("selectedSessionKey", "agent:work:chat")
             },
           ),
         )
 
+      assertTrue(response.error.toString(), response.ok)
       assertEquals("sessions.list", requestedMethod)
       assertEquals(
         json
@@ -912,6 +933,7 @@ class WearProxyControllerTest {
         requestedParams,
       )
       val result = checkNotNull(response.result).jsonObject
+      assertFalse(result["selectedSessionValid"]?.jsonPrimitive?.content.toBoolean())
       val session =
         result
           .getValue("sessions")
@@ -1010,7 +1032,7 @@ class WearProxyControllerTest {
           assertEquals("chat.history", method)
           requestedParams = params
           json.parseToJsonElement(
-            """{"sessionKey":"main","messages":[{"id":"m1","role":"assistant","idempotencyKey":"wear-history-run","content":[{"type":"text","text":"hello 😀"},{"type":"image","base64":"private"}],"timestamp":9}],"sessionInfo":{"model":"${"m".repeat(201)}"},"defaults":{"token":"hidden"},"offset":40,"nextOffset":60,"totalMessages":80,"hasMore":true}""",
+            """{"sessionKey":"main","messages":[{"id":"m1","role":"assistant","idempotencyKey":"wear-history-run","content":[{"type":"text","text":"hello 😀"},{"type":"image","base64":"private"}],"timestamp":9}],"sessionInfo":{"model":"${"m".repeat(201)}","lastRunId":"wear-history-run","status":"done","hasActiveRun":false},"defaults":{"token":"hidden"},"offset":40,"nextOffset":60,"totalMessages":80,"hasMore":true}""",
           )
         }
 
@@ -1035,6 +1057,7 @@ class WearProxyControllerTest {
       )
       val result = checkNotNull(response.result).jsonObject
       assertFalse("defaults" in result)
+      assertEquals("wear-history-run", result.getValue("completedRunId").jsonPrimitive.content)
       assertFalse("selectedModelRef" in result)
       assertEquals(
         40,

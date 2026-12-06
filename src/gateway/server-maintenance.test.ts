@@ -672,6 +672,11 @@ describe("startGatewayMaintenanceTimers", () => {
         expect.stringContaining("synthetic media sweep failure"),
       );
     });
+    expect(cleanupManagedOutgoingMediaRecordsMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        scheduledSweep: { intervalMs: 60 * 60_000, signal: expect.any(AbortSignal) },
+      }),
+    );
 
     await vi.advanceTimersByTimeAsync(60 * 60_000);
     await vi.waitFor(() => {

@@ -928,7 +928,7 @@ class OpenShellSandboxBackendImpl {
           excludeDirs: DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS,
         });
         if (baseline) {
-          await captureMirrorBaseline(stagedRoot, baseline);
+          await captureMirrorBaseline(stagedRoot, baseline, localPath);
         }
         for (const entry of (await fs.readdir(stagedRoot)).toSorted()) {
           await this.uploadFileToRemote(
@@ -1037,5 +1037,3 @@ function normalizeRemotePath(remotePath: string): string {
   }
   return normalized;
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

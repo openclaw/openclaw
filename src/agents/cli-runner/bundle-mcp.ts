@@ -55,6 +55,8 @@ type PreparedCliBundleMcpConfig = {
   mcpConfigHash?: string;
   mcpResumeHash?: string;
   env?: Record<string, string>;
+  /** Render a new live Claude process file from the already-resolved server configuration. */
+  renderRecoveryOverlay?: (token: string) => Promise<PreparedCliBundleMcpConfig>;
   prepareCaptureAttempt?: (
     captureKey: string,
     env: Record<string, string> | undefined,
@@ -282,32 +284,38 @@ async function prepareModeSpecificBundleMcpConfig(params: {
     };
   }
 
-  const runtimeConfig = resolveOpenClawMcpEnvTemplates(cliConfig, params.env) as BundleMcpConfig;
-  const claudeConfig = mapMcpServers(runtimeConfig, (server) => {
-    const { toolFilter: _toolFilter, ...nativeServer } = server;
-    return nativeServer;
-  });
-  const temporary = await writeTemporaryBundleMcpJson(
-    "openclaw-cli-mcp-",
-    claudeConfig,
-    "mcp.json",
-    false,
-  );
+  const render = async (launchEnv: typeof params.env): Promise<PreparedCliBundleMcpConfig> => {
+    const runtimeConfig = resolveOpenClawMcpEnvTemplates(cliConfig, launchEnv) as BundleMcpConfig;
+    const claudeConfig = mapMcpServers(runtimeConfig, (server) => {
+      const { toolFilter: _toolFilter, ...nativeServer } = server;
+      return nativeServer;
+    });
+    const temporary = await writeTemporaryBundleMcpJson(
+      "openclaw-cli-mcp-",
+      claudeConfig,
+      "mcp.json",
+      false,
+    );
+    return {
+      backend: injectBundleMcpBackendArgs(params.backend, (args) =>
+        injectClaudeMcpConfigArgs(args, temporary.filePath, mcpToolsDeny, params.webSearchEnabled),
+      ),
+      ...fingerprints,
+      env: launchEnv,
+      cleanup: temporary.cleanup,
+      prepareCaptureAttempt: async (captureKey, env) => {
+        await fs.writeFile(
+          temporary.filePath,
+          `${JSON.stringify(withOpenClawMcpCaptureHeader(claudeConfig, captureKey), null, 2)}\n`,
+          "utf-8",
+        );
+        return { env: { ...env, OPENCLAW_MCP_CLI_CAPTURE_KEY: captureKey } };
+      },
+    };
+  };
   return {
-    backend: injectBundleMcpBackendArgs(params.backend, (args) =>
-      injectClaudeMcpConfigArgs(args, temporary.filePath, mcpToolsDeny, params.webSearchEnabled),
-    ),
-    ...fingerprints,
-    env: params.env,
-    cleanup: temporary.cleanup,
-    prepareCaptureAttempt: async (captureKey, env) => {
-      await fs.writeFile(
-        temporary.filePath,
-        `${JSON.stringify(withOpenClawMcpCaptureHeader(claudeConfig, captureKey), null, 2)}\n`,
-        "utf-8",
-      );
-      return { env: { ...env, OPENCLAW_MCP_CLI_CAPTURE_KEY: captureKey } };
-    },
+    ...(await render(params.env)),
+    renderRecoveryOverlay: (token) => render({ ...params.env, OPENCLAW_MCP_TOKEN: token }),
   };
 }
 

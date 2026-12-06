@@ -1,4 +1,12 @@
 import {
+  createChannelCommandSource,
+  projectChannelCommandText,
+  replaceChannelCommandSource,
+  trimChannelCommandSource,
+  type ChannelCommandSource,
+} from "openclaw/plugin-sdk/channel-inbound";
+import { normalizeCommandBody } from "openclaw/plugin-sdk/command-surface";
+import {
   parseStrictNonNegativeInteger,
   timestampMsToIsoString,
 } from "openclaw/plugin-sdk/number-runtime";
@@ -12,6 +20,7 @@ import {
   isFeishuBroadcastMention,
   isMentionForwardRequest,
   normalizeMentions,
+  normalizeFeishuMentionSource,
   type FeishuTextMention,
 } from "./mention.js";
 import { parsePostContent, renderPostContent } from "./post.js";
@@ -25,17 +34,18 @@ export function parseFeishuMessageEvent(
   event: FeishuMessageEvent,
   botOpenId?: string,
   preparedContent?: string,
+  preparedCommandSource?: ChannelCommandSource,
 ): FeishuMessageContext {
   const mentionedBot = checkBotMentioned(event, botOpenId);
   const hasAnyMention = (event.message.mentions?.length ?? 0) > 0;
   // Preserve mention identities for agent context. Debounced content already expanded
   // each message's own keys, so never reinterpret placeholder-like display names.
-  const content =
-    preparedContent ??
-    normalizeMentions(
-      parseMessageContent(event.message.content, event.message.message_type),
-      event.message.mentions,
-    );
+  const commandSource =
+    preparedCommandSource ??
+    (preparedContent !== undefined
+      ? createChannelCommandSource(preparedContent)
+      : resolveFeishuMessageCommandSource(event));
+  const content = commandSource.text;
   const senderOpenId = event.sender.sender_id.open_id?.trim();
   const senderUserId = event.sender.sender_id.user_id?.trim();
   const senderFallbackId = senderOpenId || senderUserId || "";
@@ -58,6 +68,7 @@ export function parseFeishuMessageEvent(
     parentId: event.message.parent_id || undefined,
     threadId: event.message.thread_id || undefined,
     content,
+    commandSource,
     contentType: event.message.message_type,
   };
 
@@ -70,6 +81,31 @@ export function parseFeishuMessageEvent(
   }
 
   return ctx;
+}
+
+function resolveFeishuMessageCommandSource(event: FeishuMessageLike): ChannelCommandSource {
+  const post =
+    event.message.message_type === "post"
+      ? parsePostContent(event.message.content, {
+          renderMediaPlaceholders: false,
+          emptyTextFallback: "",
+          includeCommandSource: true,
+        })
+      : undefined;
+  return normalizeFeishuMentionSource(
+    post?.commandSource ??
+      createChannelCommandSource(
+        post?.textContent ?? parseMessageContent(event.message.content, event.message.message_type),
+      ),
+    event.message.mentions,
+  );
+}
+
+export function projectFeishuCommandSource(source: ChannelCommandSource): string {
+  const projected = projectChannelCommandText(source);
+  return projected.trimStart().startsWith("/")
+    ? normalizeCommandBody(projected, { preserveArguments: true })
+    : normalizeFeishuCommandProbeBody(projected);
 }
 
 function parseMessageContent(content: string, messageType: string): string {
@@ -135,12 +171,21 @@ function checkBotMentioned(event: FeishuMessageLike, botOpenId?: string): boolea
   return false;
 }
 
+export function normalizeFeishuCommandProbeSource(
+  source: ChannelCommandSource,
+): ChannelCommandSource {
+  // Attributes stop at "<" so malformed tags do not repeatedly scan the rest of the message.
+  const body = trimChannelCommandSource(
+    replaceChannelCommandSource(source, /<at\b[^<>]*>[^<]*<\/at>/giu, () => " "),
+  );
+  return body.text.startsWith("/") && /[\r\n]/.test(body.text)
+    ? body
+    : replaceChannelCommandSource(body, /\s+/g, () => " ");
+}
+
 export function normalizeFeishuCommandProbeBody(text: string): string {
-  // Real Feishu mentions are normalized to <at> transport markup before this probe.
-  // Plain @name text is user content, not addressing that may expose a command.
-  const body = text.replace(/<at\b[^>]*>[^<]*<\/at>/giu, " ").trim();
-  // Multiline command arguments must survive mention removal before core dispatch.
-  return body.startsWith("/") && /[\r\n]/.test(body) ? body : body.replace(/\s+/g, " ");
+  // Plain @name text remains user content. Only transport mention markup is addressing.
+  return normalizeFeishuCommandProbeSource(createChannelCommandSource(text)).text;
 }
 
 function formatFeishuMediaContent(parsed: Record<string, unknown>, messageType: string): string {

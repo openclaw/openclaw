@@ -17,7 +17,8 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { mergeChatStreamMessage } from "../../packages/gateway-client/src/chat-stream-message.js";
 import { recoverTerminalReply } from "../../packages/gateway-client/src/run-recovery-text.js";
 import type { EventFrame } from "../../packages/gateway-protocol/src/index.js";
-import type { GatewayClient } from "../gateway/client.js";
+import type { InFlightRunSnapshot } from "../gateway/chat-inflight-snapshot.js";
+import { GatewayClientRequestError, type GatewayClient } from "../gateway/client.js";
 import { normalizeTerminalChatSendAckStatus } from "../shared/chat-send-ack-status.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import { AcpTranslatorAgentEvents } from "./translator.agent-events.js";
@@ -25,6 +26,7 @@ import { AcpTranslatorDisconnects, isGatewayCloseError } from "./translator.disc
 import { prepareAcpPromptInput } from "./translator.prompt-input.js";
 import type {
   AcpAgentWaitResult,
+  AcpDisconnectContext,
   AcpPendingApprovalRelay,
   AcpPendingPrompt,
 } from "./translator.prompt-state.js";
@@ -96,7 +98,7 @@ export class AcpTranslatorPromptStream {
       gateway,
       this.pendingPrompts,
       (sessionId, runId) => this.getPendingPrompt(sessionId, runId),
-      (sessionId, pending, result) => this.settleRecoveredPrompt(sessionId, pending, result),
+      (pending, result, context) => this.settleRecoveredPrompt(pending, result, context),
       (pending, error, options) => this.rejectPendingPrompt(pending, error, options),
       log,
     );
@@ -127,7 +129,74 @@ export class AcpTranslatorPromptStream {
   }
 
   handleGatewayReconnect(): void {
-    void this.agentEvents.replayApprovalDecisionsOnReconnect();
+    for (const pending of this.pendingPrompts.values()) {
+      const sent = pending.sentText;
+      if (!pending.disconnectContext) {
+        continue;
+      }
+      // Read retained results and text offsets while the run still owns its live buffer.
+      const previous = pending.textLengthBeforeTool;
+      const readSnapshot = (resume: boolean) =>
+        this.gateway.request<{ inFlightRun?: InFlightRunSnapshot }>("chat.history", {
+          sessionKey: pending.sessionKey,
+          ...(resume ? { resumeToolEventsForRun: pending.idempotencyKey } : {}),
+          limit: 1,
+        });
+      const snapshot = readSnapshot(true).catch((err: unknown) => {
+        if (
+          err instanceof GatewayClientRequestError &&
+          err.gatewayCode === "INVALID_REQUEST" &&
+          err.message.includes("unexpected property 'resumeToolEventsForRun'")
+        ) {
+          return readSnapshot(false);
+        }
+        throw err;
+      });
+      pending.recoverToolResults = snapshot
+        .then(async ({ inFlightRun: run }) => {
+          if (!run || this.getPendingPrompt(pending.sessionId, run.runId) !== pending) {
+            return;
+          }
+          for (const event of run.events ?? []) {
+            const { phase, toolCallId, isError, result } = event.data;
+            if (
+              event.stream === "tool" &&
+              this.getPendingPrompt(pending.sessionId, event.runId) === pending &&
+              typeof toolCallId === "string" &&
+              (phase === "start" ||
+                (phase === "result" &&
+                  pending.toolCalls?.has(toolCallId) &&
+                  (typeof isError === "boolean" || result !== undefined)))
+            ) {
+              await this.agentEvents.handleAgentEvent(event);
+            }
+          }
+        })
+        .catch((err: unknown) => this.log(`tool recovery failed: ${String(err)}`));
+      pending.textLengthBeforeTool = snapshot
+        .then(({ inFlightRun: run }) => {
+          if (
+            !sent ||
+            !run ||
+            this.getPendingPrompt(pending.sessionId, run.runId) !== pending ||
+            !run.text.startsWith(sent)
+          ) {
+            return previous;
+          }
+          const end = run.events?.findLast(
+            (event) =>
+              event.stream === "tool" &&
+              event.data.phase === "start" &&
+              !event.data.parentToolCallId &&
+              typeof event.data.bufferEnd === "number",
+          )?.data.bufferEnd;
+          return typeof end === "number" && end > 0 && end <= run.text.length
+            ? run.text.slice(0, end)
+            : previous;
+        })
+        .catch(() => previous);
+    }
+    void this.agentEvents.recoverApprovalsOnReconnect();
     this.disconnects.handleGatewayReconnect();
   }
 
@@ -159,6 +228,12 @@ export class AcpTranslatorPromptStream {
       if (runId && (state === "delta" || state === "final")) {
         void pending.confirmAcceptance?.();
       }
+      if (state !== "delta" && pending.recoverToolResults) {
+        await pending.recoverToolResults;
+        if (this.getPendingPrompt(pending.sessionId, pending.idempotencyKey) !== pending) {
+          return;
+        }
+      }
       const messageData =
         state === "delta"
           ? mergeChatStreamMessage(pending.streamMessage, payload)
@@ -181,8 +256,31 @@ export class AcpTranslatorPromptStream {
             .map((block) => block[field] ?? "")
             .join("\n")
             .trimEnd();
-          const sent = pending[sentField] ?? "";
-          if (!fullText || fullText.length <= sent.length || !fullText.startsWith(sent)) {
+          if (!fullText) {
+            continue;
+          }
+          let sent = pending[sentField] ?? "";
+          if (state === "final" && blockType === "text" && !fullText.startsWith(sent)) {
+            let boundary = pending.textLengthBeforeTool;
+            if (boundary instanceof Promise) {
+              const recovered = await boundary;
+              if (typeof recovered === "string") {
+                // Only retire narration that the editor actually received from this snapshot.
+                const count = Math.min(recovered.length, sent.length);
+                boundary = sent.startsWith(recovered.slice(0, count)) ? count : undefined;
+              } else {
+                boundary = recovered;
+              }
+              if (this.getPendingPrompt(sessionId, pending.idempotencyKey) !== pending) {
+                return;
+              }
+            }
+            // Native live text includes narration and a paragraph break; the final may be answer-only.
+            if (boundary !== undefined && boundary <= sent.length) {
+              sent = sent.slice(boundary).replace(/^\n{1,2}/u, "");
+            }
+          }
+          if (fullText.length <= sent.length || !fullText.startsWith(sent)) {
             continue;
           }
           pending[sentField] = fullText;
@@ -230,11 +328,11 @@ export class AcpTranslatorPromptStream {
       return;
     }
     if (evt.event === "exec.approval.requested") {
-      this.agentEvents.handleExecApprovalRequestEvent(evt);
+      this.agentEvents.handleExecApprovalRequest(evt.payload);
       return;
     }
     if (evt.event === "agent") {
-      await this.agentEvents.handleAgentEvent(evt);
+      await this.agentEvents.handleAgentEvent(evt.payload);
     }
   }
 
@@ -612,10 +710,11 @@ export class AcpTranslatorPromptStream {
   }
 
   private async settleRecoveredPrompt(
-    sessionId: string,
     pending: AcpPendingPrompt,
     result: AcpAgentWaitResult,
+    disconnectContext: AcpDisconnectContext,
   ): Promise<void> {
+    const { sessionId } = pending;
     const disposition = result.terminalReply?.disposition;
     const terminal = resolveAgentRunWaitTerminalFacts(result);
     const cancelled = terminal && classifyAgentRunTerminalOutcome(terminal) === "cancellation";
@@ -623,12 +722,26 @@ export class AcpTranslatorPromptStream {
       // The exact run confirms acceptance even if Stop or a read failure interrupts recovery.
       void pending.confirmAcceptance?.();
     }
+    if (pending.recoverToolResults) {
+      await pending.recoverToolResults;
+      if (this.getPendingPrompt(sessionId, pending.idempotencyKey) !== pending) {
+        return;
+      }
+    }
     if (result.status === "timeout" && (disposition === "empty" || disposition === "silent")) {
       return this.finishPrompt(sessionId, pending, "cancelled", {
         interruption: result.error?.trim() || "The run timed out before replying.",
       });
     }
     const reply = await this.readCommittedReply(pending, result);
+    if (
+      reply.unavailable === "history-request-failed" &&
+      pending.disconnectContext &&
+      pending.disconnectContext !== disconnectContext
+    ) {
+      // The newer disconnect owns the next history read and its grace deadline.
+      return;
+    }
     // A live final or cancellation can win while history is being read.
     if (!this.claimPendingPrompt(pending)) {
       return;

@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import OpenClaw
 
@@ -7,29 +8,83 @@ struct StaleGatewayServiceReplacementTests {
         var steps: [String] = []
     }
 
-    private func replacement(_ recorder: Recorder, stopError: String? = nil) -> StaleGatewayServiceReplacement {
+    private func replacement(
+        _ recorder: Recorder,
+        restartError: String? = nil,
+        publishError: Error? = nil) -> StaleGatewayServiceReplacement
+    {
         StaleGatewayServiceReplacement(
-            stop: { recorder.steps.append("stop"); return stopError },
-            restore: { recorder.steps.append("restore") },
-            install: { recorder.steps.append("install"); return nil })
+            publish: {
+                recorder.steps.append("publish")
+                if let publishError { throw publishError }
+            },
+            restart: { recorder.steps.append("restart")
+                return restartError
+            },
+            settle: { recorder.steps.append("settle \($0 ?? "ok")") })
     }
 
-    @Test func `credentials are prepared after the stale service stops and before this build installs`() async throws {
+    @Test func `this build is published and restarted before the trial settles`() async throws {
         let recorder = Recorder()
-        let failure = try await self.replacement(recorder).run { recorder.steps.append("credentials") }
-        #expect(failure == nil)
-        #expect(recorder.steps == ["stop", "credentials", "install"])
+        try await self.replacement(recorder).run()
+        #expect(recorder.steps == ["publish", "restart", "settle ok"])
     }
 
-    @Test func `failed credential preparation restores the previous service instead of installing`() async throws {
+    @Test func `a restart error is left to the trial settlement`() async throws {
         let recorder = Recorder()
-        await #expect(throws: GatewayHostingError.self) {
-            _ = try await self.replacement(recorder).run {
-                recorder.steps.append("credentials")
-                throw GatewayHostingError(message: "synthetic preparation failure")
-            }
+        try await self.replacement(recorder, restartError: "health wait timed out").run()
+        #expect(recorder.steps == ["publish", "restart", "settle health wait timed out"])
+    }
+
+    @Test(arguments: [("pending", true), ("trial", false)])
+    func `a restart error fails only a trial the launcher never started`(phase: String, fails: Bool) async throws {
+        let releases = try makeTempDirForTests()
+        defer { try? FileManager.default.removeItem(at: releases) }
+        let trial = releases.appendingPathComponent(".trial")
+        try Data(#"{"phase":"\#(phase)"}"#.utf8).write(to: trial)
+        let settle = Task { try await StaleGatewayServiceReplacement.awaitTrial(
+            releases: releases, restartError: "restart refused", deadline: Date().addingTimeInterval(2),
+            startGrace: 0.1, poll: .milliseconds(20)) }
+        if fails {
+            let error = await #expect(throws: StaleGatewayServiceReplacement.Failure.self) { try await settle.value }
+            #expect(error?.message == "restart refused")
+            return
         }
-        #expect(recorder.steps == ["stop", "credentials", "restore"])
+        // A started trial outlives the restart's health wait and still commits.
+        try await Task.sleep(for: .milliseconds(300))
+        try Data(#"{"phase":"committed"}"#.utf8).write(to: trial)
+        try await settle.value
+    }
+
+    @Test func `a refused publication leaves the previous service alone`() async throws {
+        let recorder = Recorder()
+        let error = await #expect(throws: StaleGatewayServiceReplacement.Failure.self) {
+            try await self.replacement(
+                recorder, publishError: GatewayHostingError(message: "synthetic check failure")).run()
+        }
+        #expect(error?.message == "synthetic check failure")
+        #expect(recorder.steps == ["publish"])
+    }
+
+    @Test(arguments: ["committed", "rolled-back", "pending"])
+    func `the launcher's trial record decides the outcome`(phase: String) async throws {
+        let releases = try makeTempDirForTests()
+        defer { try? FileManager.default.removeItem(at: releases) }
+        try Data(#"{"phase":"\#(phase)","outcome":{"reason":"synthetic exit 78"}}"#.utf8)
+            .write(to: releases.appendingPathComponent(".trial"))
+        let settle = { try await StaleGatewayServiceReplacement.awaitTrial(
+            releases: releases, deadline: Date().addingTimeInterval(0.2), poll: .milliseconds(20)) }
+        if phase == "committed" {
+            try await settle()
+            return
+        }
+        let error = await #expect(throws: StaleGatewayServiceReplacement.Failure.self) { try await settle() }
+        if phase == "rolled-back" {
+            #expect(error?.message.contains("Quit and reopen OpenClaw") == true)
+            #expect(error?.message.contains("synthetic exit 78") == false)
+        } else {
+            #expect(error?.message.contains("in time") == true)
+        }
     }
 
     @Test(arguments: [
@@ -85,15 +140,5 @@ struct StaleGatewayServiceReplacementTests {
                 installPolicy: nil,
                 launchAgentWriteDisabled: writeDisabled))
         }
-    }
-
-    @Test func `a refused stop never runs credential preparation`() async throws {
-        let recorder = Recorder()
-        await #expect(throws: GatewayHostingError.self) {
-            _ = try await self.replacement(recorder, stopError: "stop refused").run {
-                recorder.steps.append("credentials")
-            }
-        }
-        #expect(recorder.steps == ["stop"])
     }
 }

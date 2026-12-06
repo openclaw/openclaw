@@ -1,5 +1,5 @@
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setReplyPayloadMetadata } from "../auto-reply/reply-payload.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -8,8 +8,11 @@ import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
+import * as embeddedAgent from "./embedded-agent.js";
 import { assertSessionForkRunSucceeded } from "./session-fork-result.js";
-import { prepareSessionFork } from "./session-fork-run.js";
+import { prepareSessionFork, runSessionFork } from "./session-fork-run.js";
+import { withSessionState } from "./sessions/session-manager-fixtures.test-support.js";
+import { SessionManager } from "./sessions/session-manager.js";
 
 let state: OpenClawTestState;
 const model = { provider: "openai", model: "gpt-test" };
@@ -94,5 +97,113 @@ describe("assertSessionForkRunSucceeded", () => {
       "529 overloaded",
     );
     review({ aborted: true }).toThrow("aborted");
+  });
+});
+
+describe("settled fork cache identity and fastMode propagation", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  async function runSettledPrewarmFixture(params: {
+    label: string;
+    fastMode?: boolean;
+    boundaryCount: number;
+  }) {
+    let capturedCall: Parameters<typeof embeddedAgent.runEmbeddedAgent>[0] | undefined;
+    let sourceSessionId = "";
+    await withSessionState(params.label, async ({ scope, state: fixtureState }) => {
+      sourceSessionId = scope.sessionId;
+      if (params.fastMode !== undefined) {
+        await upsertSessionEntryCore(scope, {
+          sessionId: scope.sessionId,
+          updatedAt: 1,
+          fastMode: params.fastMode,
+        });
+      }
+      const manager = SessionManager.open(scope);
+      await manager.appendCustomEntryAsync("openclaw.system-prompt", {
+        routeKey: JSON.stringify(["openai", "gpt-5.6"]),
+        historyId: null,
+        boundaryCount: params.boundaryCount,
+        prefix: "Pinned system prompt",
+        tools: [],
+      });
+      await manager.appendMessageAsync({
+        role: "user",
+        content: "hello",
+        timestamp: 100,
+      });
+      const { anchor } = await manager.appendMessageWithTranscriptAnchorAsync({
+        role: "assistant",
+        content: [{ type: "text", text: "ok" }],
+        api: "openai-responses",
+        provider: "openai",
+        model: "gpt-5.6",
+        usage: {
+          input: 10,
+          output: 2,
+          cacheRead: 60_000,
+          cacheWrite: 0,
+          totalTokens: 60_012,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+        stopReason: "stop",
+        timestamp: 200,
+      });
+      expect(anchor).toBeDefined();
+
+      const spy = vi.spyOn(embeddedAgent, "runEmbeddedAgent").mockResolvedValue({
+        payloads: [],
+        meta: {
+          durationMs: 1,
+          agentMeta: { sessionId: "fork", provider: "openai", model: "gpt-5.6" },
+        },
+      });
+      const outcome = await runSessionFork(
+        {
+          config: { agents: { defaults: { fastModeDefault: true } } },
+          source: anchor!,
+          prompt: " ",
+          tools: [],
+          runId: `test-prewarm-${params.label}`,
+          owner: "core:prompt-cache-keep-warm",
+          model: { provider: "openai", model: "gpt-5.6" },
+          workspaceDir: fixtureState.workspaceDir,
+          cachePrewarm: true,
+          timeoutMs: 30_000,
+        },
+        async (res) => res,
+      );
+      if (!outcome.ok) {
+        throw outcome.error instanceof Error ? outcome.error : new Error(String(outcome.error));
+      }
+      expect(spy).toHaveBeenCalledOnce();
+      capturedCall = spy.mock.calls[0]?.[0];
+    });
+    return { capturedCall, sourceSessionId };
+  }
+
+  it("forwards fastModeDefault and authoritative pin boundaryCount/sessionId on settled prewarms", async () => {
+    const { capturedCall, sourceSessionId } = await runSettledPrewarmFixture({
+      label: "settled-fast-default",
+      boundaryCount: 3,
+    });
+    expect(capturedCall?.fastMode).toBe(true);
+    expect(capturedCall?.sessionForkRequest?.cachePrewarm).toBe(true);
+    expect(capturedCall?.sessionForkRequest?.pin).toMatchObject({
+      prefix: "Pinned system prompt",
+      sessionId: sourceSessionId,
+      boundaryCount: 3,
+    });
+  });
+
+  it("respects session-level fastMode: false over agents.defaults.fastModeDefault: true", async () => {
+    const { capturedCall } = await runSettledPrewarmFixture({
+      label: "settled-fast-off",
+      fastMode: false,
+      boundaryCount: 1,
+    });
+    expect(capturedCall?.fastMode).toBe(false);
   });
 });

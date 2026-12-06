@@ -332,6 +332,12 @@ export type GatewayServiceCommandConfig = GatewayServiceCommandSnapshot & {
   managedDefinition?: GatewayServiceCommandSnapshot;
   managedOverrides?: GatewayServiceManagedOverrides;
   reloadPending?: true;
+  /**
+   * Observed `User=` of a system unit that runs as another non-root account than the
+   * inspecting caller. The unit stays visible, but its port, environment, and
+   * credentials belong to that account and must not become the caller's probe target.
+   */
+  foreignServiceAccount?: string;
 };
 
 export function resolveManagedGatewayServiceCommand(
@@ -477,6 +483,7 @@ export type GatewayServiceState = {
 
 export type GatewayServiceStartRepairIssue = {
   message: string;
+  missingEntrypoint?: string;
 };
 
 export type GatewayServiceStartResult =

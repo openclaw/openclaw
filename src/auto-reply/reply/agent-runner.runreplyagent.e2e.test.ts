@@ -1118,7 +1118,7 @@ describe("runReplyAgent active steering", () => {
 
   it("steers against the session's registered run owner, not a source-keyed reservation", async () => {
     // A native command continuation whose target-slot adoption was skipped
-    // (#104844) still carries its slash-source reservation; steering must
+    // still carries its slash-source reservation; steering must
     // target the operation that owns this session's run slot.
     state.backendQueueMessageMock.mockReturnValueOnce(true);
     const targetOwner = createReplyOperation({
@@ -2081,6 +2081,35 @@ describe("runReplyAgent pending final delivery capture", () => {
     expect(await readStoredMainSession(storePath)).toMatchObject({
       pendingFinalDelivery: { kind: "replayable", text: "hook reply" },
     });
+  });
+
+  it("targets the saved WebChat question when a plugin replies to the current message", async () => {
+    const session = await makeSessionFixture();
+    state.beforeAgentReplyHasHooksMock.mockImplementation(
+      (hookName) => hookName === "before_agent_reply",
+    );
+    state.beforeAgentReplyRunMock.mockResolvedValue({
+      handled: true,
+      reply: { text: "hook reply", replyToCurrent: true },
+    });
+    state.runEmbeddedAgentMock.mockImplementationOnce(runHookBackedEmbeddedAgent);
+    const { run, followupRun } = createRecordedSessionRun("hook request", {
+      ...session,
+      sourceTurnId: "gateway-run-id",
+      sessionCtx: {
+        Provider: "webchat",
+        OriginatingChannel: "webchat",
+        MessageSid: "gateway-run-id",
+      },
+      runOverrides: { messageProvider: "webchat" },
+    });
+
+    const reply = await run();
+    const source = expectDefined(
+      followupRun.userTurnTranscriptRecorder?.getAdmissionReceipt(),
+      "saved WebChat question",
+    );
+    expect(reply).toMatchObject({ text: "hook reply", replyToId: source.entryId });
   });
 
   it("settles an omitted hook reply silently", async () => {
@@ -3833,4 +3862,3 @@ describe("runReplyAgent typing", () => {
 
 import { getReplyPayloadMetadata } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

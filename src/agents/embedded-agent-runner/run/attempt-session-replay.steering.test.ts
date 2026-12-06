@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { recordDeliveredCommandExchange } from "../../../config/sessions/command-transcript.js";
 import type { Context } from "../../../llm/types.js";
 import { createUserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.js";
 import {
@@ -9,68 +10,68 @@ import {
 } from "../../sessions/agent-session-loop-correctness.test-support.js";
 import { SessionManager } from "../../sessions/session-manager.js";
 import { withInterruptedTurn, withReplaySession } from "./attempt-session-replay.test-support.js";
-import { removeTrailingMidTurnPrecheckAssistantError } from "./attempt-transcript-helpers.js";
-import { MidTurnPrecheckSignal } from "./midturn-precheck.js";
 
 registerAgentSessionLoopTestLifecycle();
 
-it("resumes the unfinished keyed turn across accepted steering without growing its prompt", async () => {
-  await withInterruptedTurn(
-    true,
-    async (fixture) => {
-      const steering = createUserTurnTranscriptRecorder({
-        target: { ...fixture.target, sessionEntry: undefined },
-        input: { text: "Also include the appendix", timestamp: 2, idempotencyKey: "steering:user" },
-      });
-      await steering.stageApproved!({ runId: fixture.attempt.runId, assertCurrent: () => {} });
-      const requests: Context["messages"][] = [];
-      streamMocks.streamSimple.mockImplementation((_model, context) => {
-        requests.push(structuredClone(context.messages));
-        throw new MidTurnPrecheckSignal({
-          pressure: "overflow",
-          route: "truncate_tool_results_only",
-          estimatedPromptTokens: 932_476,
-          promptBudgetBeforeReserve: 922_000,
-          overflowTokens: 10_476,
-          toolResultReducibleChars: 396_955,
-          effectiveReserveTokens: 78_000,
-        });
-      });
-      try {
-        for (let retry = 0; retry < 3; retry++) {
-          fixture.attempt.replayCurrentTranscript = retry > 0 ? true : undefined;
-          await withReplaySession(fixture, true, async (session, submit, sessionManager) => {
-            if (retry === 0) {
-              await session.steer("Also include the appendix", undefined, steering);
-            }
-            await submit();
-            // The ingress has handed off this persisted steer; it no longer owns
-            // a separate live pending request when recovery opens the next attempt.
-            steering.releasePendingInput!();
-            await removeTrailingMidTurnPrecheckAssistantError({
-              activeSession: session,
-              sessionManager,
-            });
-            expect(
-              sessionManager
-                .buildSessionContext()
-                .messages.filter((message) => message.role === "user"),
-            ).toHaveLength(2);
+it.each(["legacy", "worker"] as const)(
+  "answers the original request when a status command lands before %s replay admission",
+  async (mode) => {
+    await withInterruptedTurn(
+      false,
+      async (fixture) => {
+        const recordStatus = async () => {
+          const exchange = await recordDeliveredCommandExchange({
+            ...fixture.target,
+            expectedSessionId: fixture.target.sessionId,
+            commandText: "/status",
+            replyText: "Status command reply",
+            commandId: "concurrent-status",
+            replyId: "concurrent-status-reply",
+            contextFreeCommand: true,
           });
-        }
-        expect(steering.hasPersisted()).toBe(true);
-        expect(requests).toHaveLength(3);
-        expect(requests[1]).toEqual(requests[0]);
-        expect(requests[2]).toEqual(requests[0]);
-        expect(JSON.stringify(requests[2])).toContain("Also include the appendix");
-        expect(JSON.stringify(requests[2])).toContain("Already read: use this completed result");
-      } finally {
-        steering.finishPendingInput!("interrupted", "failed");
-      }
-    },
-    { interruptedTurn: false, toolProgress: true },
-  );
-});
+          expect(exchange.ok).toBe(true);
+        };
+        await withReplaySession(
+          fixture,
+          async (session, submit) => {
+            const requests: Context["messages"][] = [];
+            streamMocks.streamSimple.mockImplementation((_model, context) => {
+              requests.push(structuredClone(context.messages));
+              const answer = holdAssistantResponse("Original request answered.");
+              answer.release();
+              return answer.response;
+            });
+
+            await submit();
+
+            expect(session.getLastAssistantText()).toBe("Original request answered.");
+            expect(requests).toHaveLength(1);
+            const request = JSON.stringify(requests[0]);
+            expect(request.split(fixture.attempt.prompt)).toHaveLength(2);
+            expect(request).not.toContain("/status");
+            expect(request).not.toContain("Status command reply");
+            const persisted = await SessionManager.openAsync(fixture.target);
+            const messages = persisted
+              .getBranch()
+              .flatMap((entry) => (entry.type === "message" ? [entry.message] : []));
+            expect(messages.map(({ role }) => role)).toEqual([
+              "user",
+              "user",
+              "assistant",
+              "assistant",
+            ]);
+            expect(messages[1]).toMatchObject({
+              content: [{ type: "text", text: "/status" }],
+              excludeFromContext: true,
+            });
+          },
+          { beforeStart: recordStatus },
+        );
+      },
+      { interruptedTurn: false, selectedOwner: mode === "worker", admittedReceipt: true },
+    );
+  },
+);
 
 it("saves the answer to steering that arrives while a compacted turn is resent in place", async () => {
   await withInterruptedTurn(
@@ -85,7 +86,7 @@ it("saves the answer to steering that arrives while a compacted turn is resent i
       });
       await followUp.stageApproved!({ runId: fixture.attempt.runId, assertCurrent: () => {} });
       try {
-        await withReplaySession(fixture, true, async (session, submit, sessionManager) => {
+        await withReplaySession(fixture, async (session, submit, sessionManager) => {
           const fixtureOperations: Promise<PromiseSettledResult<unknown>[]>[] = [];
           streamMocks.streamSimple
             .mockImplementationOnce(() => {

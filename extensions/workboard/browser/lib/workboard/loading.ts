@@ -9,6 +9,7 @@ import {
   getWorkboardState,
   notifyWorkboard,
   workboardHasActiveWrites,
+  workboardMutationsReady,
   type WorkboardClientContext,
 } from "./runtime.ts";
 import type { WorkboardRefreshSource, WorkboardUiState } from "./types.ts";
@@ -23,11 +24,22 @@ type LoadWorkboardParams = WorkboardClientContext & {
 };
 
 export async function loadWorkboard(params: LoadWorkboardParams): Promise<boolean> {
+  return !getWorkboardState(params.host).dispatching && (await loadWorkboardCards(params));
+}
+
+export async function reloadDispatchedWorkboard(params: WorkboardClientContext): Promise<boolean> {
+  // A disconnect during dispatch leaves the next canonical load to the new connection.
+  return (
+    workboardMutationsReady(getWorkboardState(params.host)) &&
+    (await loadWorkboardCards({ ...params, force: true }))
+  );
+}
+
+async function loadWorkboardCards(params: LoadWorkboardParams): Promise<boolean> {
   const runtime = getWorkboardRuntime(params.host);
   const state = getWorkboardState(params.host);
   if (
     !params.client ||
-    state.dispatching ||
     workboardHasActiveWrites(state) ||
     (params.more && !state.nextCursor) ||
     (!params.force && !params.more && (state.loaded || state.loadAttempted))

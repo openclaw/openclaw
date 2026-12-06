@@ -178,7 +178,6 @@ struct CommandSessionsScreen: View {
     /// Bumped by the partial-load retry button; part of `refreshID` so `.task(id:)` refetches.
     @State private var refreshNonce = 0
     @State private var statusScope: SessionStatusScope = .active
-    @State private var now: Date = .now
     @State private var scrollAnchor = RootSidebarScrollAnchor()
     /// Where each row stood when a finger landed on the list; moves wait until it lifts.
     @State private var heldPlacement: [String: SessionListSection.ID]?
@@ -224,14 +223,7 @@ struct CommandSessionsScreen: View {
                     ProgressView()
                         .frame(maxWidth: .infinity, minHeight: 88)
                 } else if sections.isEmpty {
-                    CommandEmptyStateRow(
-                        icon: self.appModel
-                            .isCommandSessionListAvailable ? "bubble.left.and.text.bubble.right.fill" : "wifi.slash",
-                        title: .verbatim(self.emptyTitle),
-                        detail: .verbatim(self.appModel
-                            .isCommandSessionListAvailable
-                            ? self.emptyDetail
-                            : String(localized: "Connect to OpenClaw.")))
+                    self.emptyState
                 } else {
                     ForEach(sections) { section in
                         self.sectionView(
@@ -282,20 +274,6 @@ struct CommandSessionsScreen: View {
         .onChange(of: self.availableStatusScopes, initial: true) { _, scopes in
             if !scopes.contains(self.statusScope) {
                 self.statusScope = .active
-            }
-        }
-        .task(id: visible) {
-            self.now = .now
-            while let wake = OpenClawChatSessionSnooze.nextWake(
-                in: self.visibleSessions(mainSessionKey: self.resolvedMainSessionKey), now: self.now)
-            {
-                do {
-                    try await Task.sleep(for: .seconds(max(0, wake.timeIntervalSinceNow) + 0.001))
-                    try Task.checkCancellation()
-                } catch {
-                    return
-                }
-                self.now = .now
             }
         }
     }
@@ -604,12 +582,15 @@ struct CommandSessionsScreen: View {
 
     private func visibleSessions(mainSessionKey: String) -> [OpenClawChatSessionEntry] {
         let currentKey = self.resolvedCurrentSessionKey
+        // The live roster already advances its clock when a snooze expires.
+        let now = self.statusScope == .archived || self.statusScope == .automations
+            ? Date.distantPast : self.sidebarModel.now
         return self.sourceSessions
             .filter { CommandCenterTab.isListedChatSession(
                 $0.key,
                 mainSessionKey: mainSessionKey,
                 defaultSessionKey: self.appModel.mainSessionKey) }
-            .filter { self.statusScope.includes($0, at: self.now, currentSessionKey: currentKey) }
+            .filter { self.statusScope.includes($0, at: now, currentSessionKey: currentKey) }
     }
 
     private func updateHeldPlacement(_ shown: [SessionListSection]) {
@@ -636,8 +617,6 @@ struct CommandSessionsScreen: View {
 
     /// Child rows line up under the parent's title, so each level moves in by the icon and its gap.
     static let familyIndent: CGFloat = 32
-    /// The line under a parent runs through the center of its icon.
-    static let familyGuideOffset: CGFloat = 21
 
     private func familyRows(
         _ section: SessionListSection,
@@ -666,35 +645,24 @@ struct CommandSessionsScreen: View {
                         parentID: node.id,
                         childCount: node.children.count,
                         isExpanded: !self.collapsedParents.contains(node.id),
-                        font: .system(size: 12, weight: .semibold),
-                        countFont: OpenClawType.footnote)
+                        chevronFont: .system(size: 12, weight: .semibold))
                     {
                         self.toggleFamily(node.id)
                     }
+                    .font(OpenClawType.footnote)
                 }
             }
             .padding(.leading, CGFloat(depth) * Self.familyIndent)
-            .background { self.familyGuides(depth: depth) }
-        case let .showMore(parentID, depth, hiddenCount):
+        case let .showMore(parentID, depth, _, nextLimit):
             SessionFamilyShowMoreButton(
-                hiddenCount: hiddenCount,
-                leading: CGFloat(depth) * Self.familyIndent + Self.familyIndent + 10,
-                font: OpenClawType.subheadMedium)
+                leading: CGFloat(depth) * Self.familyIndent + Self.familyIndent + 10)
             {
                 withAnimation(self.reduceMotion ? nil : .snappy(duration: 0.24)) {
-                    self.shownChildren[parentID] = SessionFamilyRows.nextLimit(after: self.shownChildren[parentID])
+                    self.shownChildren[parentID] = nextLimit
                 }
             }
-            .background { self.familyGuides(depth: depth) }
+            .font(OpenClawType.subheadMedium)
             .accessibilityIdentifier("SessionDashboard.ShowMore.\(parentID)")
-        }
-    }
-
-    private func familyGuides(depth: Int) -> some View {
-        ZStack(alignment: .leading) {
-            ForEach(0..<depth, id: \.self) { level in
-                SessionFamilyGuide(offset: Self.familyGuideOffset + CGFloat(level) * Self.familyIndent)
-            }
         }
     }
 
@@ -738,24 +706,32 @@ struct CommandSessionsScreen: View {
     }
 
     private var loadFailure: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            CommandEmptyStateRow(
-                icon: "exclamationmark.triangle.fill",
-                title: "Couldn’t load sessions",
-                detail: .verbatim(String(localized: "Check your connection and try again.")))
-            Button(action: self.retry) {
-                Text(String(localized: "Try again"))
-                    .font(OpenClawType.subheadSemiBold)
-                    .foregroundStyle(OpenClawBrand.textStrong)
-                    .padding(.horizontal, 16)
-                    .frame(minHeight: 44)
-                    .contentShape(Capsule())
+        OpenClawUnavailableView(
+            systemImage: "bubble.left.and.bubble.right",
+            title: String(localized: "Couldn’t load sessions"),
+            primary: .init(
+                title: String(localized: "Try Again"),
+                accessibilityIdentifier: "Sessions.LoadFailure.Retry",
+                perform: self.retry))
+            .containerRelativeFrame(.vertical) { height, _ in height * 0.8 }
+    }
+
+    /// Nothing in this list: offline, or simply no sessions in the chosen scope.
+    private var emptyState: some View {
+        Group {
+            if self.appModel.isCommandSessionListAvailable {
+                OpenClawUnavailableView(
+                    systemImage: "bubble.left.and.bubble.right",
+                    title: self.emptyTitle,
+                    message: self.emptyDetail)
+            } else {
+                GatewayUnavailableView(
+                    systemImage: "bubble.left.and.bubble.right",
+                    purpose: String(localized: "Sessions lists all chats with your agent."),
+                    reload: self.retry)
             }
-            .buttonStyle(.plain)
-            .glassEffect(.regular.interactive(), in: Capsule())
-            .accessibilityIdentifier("Sessions.LoadFailure.Retry")
         }
-        .padding(.horizontal, 4)
+        .containerRelativeFrame(.vertical) { height, _ in height * 0.8 }
     }
 
     /// Reloads whichever list is on screen: the archive here, the live roster through its owner.
@@ -811,14 +787,11 @@ struct CommandSessionsScreen: View {
     }
 
     private var emptyTitle: String {
-        guard self.appModel.isCommandSessionListAvailable else {
-            return String(localized: "Offline")
-        }
         switch self.statusScope {
-        case .active: return String(localized: "No sessions")
-        case .snoozed: return String(localized: "No snoozed sessions")
-        case .automations: return String(localized: "No automation sessions")
-        case .archived: return String(localized: "No archived sessions")
+        case .active: String(localized: "No sessions")
+        case .snoozed: String(localized: "No snoozed sessions")
+        case .automations: String(localized: "No automation sessions")
+        case .archived: String(localized: "No archived sessions")
         }
     }
 
@@ -911,7 +884,7 @@ struct CommandSessionsScreen: View {
 }
 
 extension NodeAppModel {
-    fileprivate var isCommandSessionListAvailable: Bool {
+    var isCommandSessionListAvailable: Bool {
         self.isLocalChatFixtureEnabled || self.isOperatorGatewayConnected
     }
 }

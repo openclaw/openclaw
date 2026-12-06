@@ -470,8 +470,8 @@ export function registerSessionsSendActiveSteeringTests({
       });
       if (busy) {
         expect(queueMessage).not.toHaveBeenCalled();
-        // A zero-wait admission still has the existing detached reply waiter.
-        expect(gatewayCalls("agent.wait")).toHaveLength(1);
+        // Only an inline wait observes the reply; a zero-wait send leaves no detached waiter.
+        expect(gatewayCalls("agent.wait")).toHaveLength(timeoutSeconds === 0 ? 0 : 1);
       }
       await settleContinuations();
       if (busy) {

@@ -25,6 +25,7 @@ import { usePanePresentation } from "../chat-pane-presentation.ts";
 import {
   DesktopDetailsContent,
   hasDesktopDetailsMachine,
+  hasKnownDesktopDetailsContent,
 } from "./chat-details-content-presence.ts";
 import { ChatDetailsDesktopContent } from "./chat-details-desktop-body.tsx";
 import { loadChatDetailsObservers } from "./chat-details-desktop-loader.ts";
@@ -146,26 +147,15 @@ export function ChatDetails(props: ChatDetailsViewProps) {
     setSections((count) => count + 1);
     return () => setSections((count) => count - 1);
   };
-  const knownContent = createMemo(() => {
-    if (!desktop()) {
-      return false;
-    }
-    const chat = props.chat;
-    const environment = !chat?.sessionFactsReady && chat?.cachedDetails?.environment;
-    return Boolean(
-      hasDesktopDetailsMachine(chat) ||
-      chat?.progressCard ||
-      chat?.progressCardError === "access-denied" ||
-      (chat?.displayPullRequests ?? chat?.pullRequests)?.length ||
-      chat?.githubPublication?.result?.status === "published" ||
-      (observers()?.hasKnownContent() ??
-        // Two distinct identities establish a People section even before the viewer is known.
-        (projectSessionPeople(resolveDetailsSession(chat)).length > 1 ||
-          (environment
-            ? environment.worktree || environment.branch
-            : chat?.selectedSession?.worktree || chat?.detailsWorkspace?.branch))),
-    );
-  });
+  // Two distinct identities establish a People section even before the viewer is known.
+  const hasKnownPeople = createMemo(
+    () => projectSessionPeople(resolveDetailsSession(props.chat)).length > 1,
+    { lazy: true },
+  );
+  const observedPresence = () => observers()?.hasKnownContent();
+  const knownContent = createMemo(
+    () => desktop() && hasKnownDesktopDetailsContent(props.chat, hasKnownPeople, observedPresence),
+  );
   const available = () =>
     !desktop() || knownContent() || observers()?.hasContent() || sections() > 0;
   // Discovery stays active when it alone found the current rows.
@@ -187,7 +177,13 @@ export function ChatDetails(props: ChatDetailsViewProps) {
   const [sessionOpened] = createSignal<boolean>(
     (previous) =>
       previous ||
-      (opened() && (!props.contentPending || cachedReady() || intent() === "open" || !desktop())),
+      (opened() &&
+        (!props.contentPending ||
+          cachedReady() ||
+          intent() === "open" ||
+          !desktop() ||
+          hasDesktopDetailsMachine(props.chat) ||
+          hasKnownPeople())),
   );
   const [discoveryAdmitted, setDiscoveryAdmitted] = createSignal<boolean>(
     (previous) =>
@@ -381,6 +377,10 @@ export function ChatDetails(props: ChatDetailsViewProps) {
   const outside = (event: Event) => {
     if (!ownsEvent(event)) {
       detailsFocus = undefined;
+      // Closing Details here would move the adjacent notice before its button receives the click.
+      if (event.target instanceof Element && event.target.closest(".app-toast-lane--top-right")) {
+        return;
+      }
       if (opened() && !props.mobileHost && !docked()) {
         panel.removeAttribute("data-instant");
         close();
@@ -588,7 +588,7 @@ export function ChatDetails(props: ChatDetailsViewProps) {
               }
             };
             if (typeof requestIdleCallback === "function") {
-              const id = requestIdleCallback(start);
+              const id = requestIdleCallback(start, { timeout: 1500 });
               return () => cancelIdleCallback(id);
             }
             const timer = setTimeout(start, 1500);

@@ -321,6 +321,7 @@ export function readResidentSessionRow(
     context: SessionListRowContext;
     subagentInputs: SessionListRowContext["subagentRuns"]["inputs"];
     gatewayContext: Parameters<typeof readSessionRowFacts>[0]["context"];
+    physicalPaths: Parameters<typeof readSessionRowFacts>[0]["physicalPaths"];
     placementFactsReader?: Parameters<typeof readSessionRowFacts>[0]["placementFactsReader"];
     links: readonly SessionChildLink[];
     readSourceEntry: (key: string) => records.Row["storedEntry"];
@@ -418,6 +419,7 @@ export function readResidentSessionRow(
     entry: row.entry,
     preparedRuntimeOwnership: databaseFacts.runtimeOwnership,
     context: params.gatewayContext,
+    physicalPaths: params.physicalPaths,
     placementFactsReader: params.placementFactsReader,
     activitySummaryEnabled,
     databaseFacts,

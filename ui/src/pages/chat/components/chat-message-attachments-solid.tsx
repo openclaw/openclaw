@@ -539,7 +539,6 @@ function AttachmentContent(
           src={model().safeAttachmentUrl!}
           label={attachment().label}
           onOpen={() => (props.onPlay ?? model().openAttachmentSidebar)?.()}
-          fallback={card()}
         />
       </Match>
     </Switch>

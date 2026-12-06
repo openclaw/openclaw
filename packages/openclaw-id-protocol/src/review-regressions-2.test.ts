@@ -1,4 +1,4 @@
-// Regressions for the second ClawSweeper review of the protocol package (openclaw/openclaw#191469):
+// Protocol invariants:
 // schema lookups use own properties only, and re-adding an owner device with new peer keys tears
 // down the old ones.
 import { describe, expect, it } from "vitest";

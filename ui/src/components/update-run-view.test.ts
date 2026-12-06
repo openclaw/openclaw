@@ -105,6 +105,15 @@ it("retains a recorded repair phase after the run has finished", () => {
   expect(view.phases.find(({ step }) => step === "repairing")?.status).toBe("failed");
 });
 
+it("lists no verifying phase for a release update, whose ready check ends the restart", () => {
+  const steps = [makeStep("staging"), makeStep("activating"), makeStep("restarting")];
+  const finished = { phase: "finished", status: "succeeded" } as const;
+  const release = project({ ...finished, steps: [...steps, makeStep("prepare:pack")] });
+  expect(release.phases.some(({ step }) => step === "verifying")).toBe(false);
+  const inPlace = project({ ...finished, steps });
+  expect(inPlace.phases.find(({ step }) => step === "verifying")?.status).toBe("skipped");
+});
+
 it("shows recorded serving health without treating absent checks as failures after rollback", () => {
   const startup = "[gateway] startup phase: before-listen";
   const { element, find, output } = mount({
@@ -155,6 +164,27 @@ it("keeps machine Doctor receipts out of user-facing steps, details, and reports
   expect(project(attempt).report.markdown).not.toContain(receipt);
   expect(element.querySelectorAll("[data-oracle]")).toHaveLength(2);
   expect(element.querySelectorAll('[data-oracle][data-state="warn"]')).toHaveLength(0);
+});
+
+it("keeps activation notice delivery receipts out of progress details", () => {
+  const receipt = "delivery-target-missing";
+  const { element, text, output, summary } = mount({
+    status: "running",
+    phase: "activating",
+    steps: [
+      makeStep("activating", "in_progress"),
+      makeStep("notice:activating", "skipped", receipt),
+    ],
+  });
+  expect(text("h3")).toContain("OpenClaw update in progress: activating.");
+  expect(summary()).not.toContain("Notice");
+  expect(element.querySelector('[title="notice:activating"]')).toBeNull();
+  expect(element.textContent).not.toContain(receipt);
+  expect(output()).toBe("No step details recorded yet.");
+  expect(element.querySelector('[data-step="activating"]')?.getAttribute("data-status")).toBe(
+    "in_progress",
+  );
+  expect(element.querySelector('[aria-label="Update report"]')).toBeNull();
 });
 
 it("presents diagnostic receipts as readable details without inventing installation steps", () => {

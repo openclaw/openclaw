@@ -40,6 +40,7 @@ function prepareCliReplyToolAuthority(
         messageProvider: params.messageProvider,
         requesterOrigin: params.requesterOrigin,
         conversationId: params.conversationId,
+        messageThreadId: params.messageThreadId,
         conversationToolPolicy: params.conversationToolPolicy,
         senderIsOwner: params.senderIsOwner,
         gitContributorProfileId: params.gitContributorProfileId,
@@ -150,6 +151,9 @@ export function captureCliRunToolAuthority(
         const authority = createAgentQuestionAnswerAuthority({
           sessionKey: questionSessionKey,
           requesterProfileId: source?.profileId,
+          questionAnswerPrincipalKey: boundOperation
+            ? boundOperation.questionAnswerPrincipalKey
+            : snapshot?.questionAnswerPrincipalKey,
           fingerprint,
           prepareCaller: async (caller) =>
             prepareReplyToolAuthorityCallerRead(

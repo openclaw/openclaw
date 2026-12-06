@@ -20,20 +20,17 @@ struct SessionFamilyRowsTests {
     }
 
     @Test func `a parent lists five children, then Show more adds five at a time`() {
+        #expect(SessionFamilyShowMoreButton.title == "Show more")
         let nodes = Self.family(children: 12)
         let first = SessionFamilyRows.rows(nodes, collapsed: [])
         #expect(Self.ids(first) == ["parent"] + (1...5).map { "child-\($0)" } + ["showMore:parent"])
-        #expect(first.last == .showMore(parentID: "parent", depth: 1, hiddenCount: 7))
-        #expect(SessionFamilyShowMoreButton.title(hiddenCount: 7) == "Show 5 more")
+        #expect(first.last == .showMore(parentID: "parent", depth: 1, hiddenCount: 7, nextLimit: 10))
 
-        let second = SessionFamilyRows.rows(
-            nodes, collapsed: [], shownChildren: ["parent": SessionFamilyRows.nextLimit(after: nil)])
+        let second = SessionFamilyRows.rows(nodes, collapsed: [], shownChildren: ["parent": 10])
         #expect(second.count == 1 + 10 + 1)
-        #expect(second.last == .showMore(parentID: "parent", depth: 1, hiddenCount: 2))
-        #expect(SessionFamilyShowMoreButton.title(hiddenCount: 2) == "Show 2 more")
+        #expect(second.last == .showMore(parentID: "parent", depth: 1, hiddenCount: 2, nextLimit: 12))
 
-        let all = SessionFamilyRows.rows(
-            nodes, collapsed: [], shownChildren: ["parent": SessionFamilyRows.nextLimit(after: 10)])
+        let all = SessionFamilyRows.rows(nodes, collapsed: [], shownChildren: ["parent": 12])
         #expect(Self.ids(all) == ["parent"] + (1...12).map { "child-\($0)" })
     }
 
@@ -59,7 +56,7 @@ struct SessionFamilyRowsTests {
     @Test func `a child that needs attention stays listed past the limit`() {
         let rows = SessionFamilyRows.rows(Self.family(children: 8), collapsed: []) { $0.id == "child-7" }
         #expect(Self.ids(rows) == ["parent"] + (1...5).map { "child-\($0)" } + ["child-7", "showMore:parent"])
-        #expect(rows.last == .showMore(parentID: "parent", depth: 1, hiddenCount: 2))
+        #expect(rows.last == .showMore(parentID: "parent", depth: 1, hiddenCount: 2, nextLimit: 8))
     }
 
     @Test func `the drawer stops before a family that would pass its cap`() {

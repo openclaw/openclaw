@@ -9,6 +9,7 @@ extension OpenClawChatViewModel {
         var id: UInt64
         var session: SessionSnapshot
         var pendingRunIDs: Set<String>
+        var outboxReceiptIDs: [String] = []
         var visibleMessagesByID: [UUID: OpenClawChatMessage]
         var historyMutationGeneration: UInt64
         var progressCardGeneration: UInt64
@@ -23,7 +24,7 @@ extension OpenClawChatViewModel {
         let hasInFlightRun: Bool
         let sessionHasActiveRun: Bool
         var retryAfterMs: Int?
-        var errorDescription: String?
+        var error: (any Error)?
         var cancelled = false
 
         static let failed = RunHistoryRefreshResult(
@@ -162,7 +163,8 @@ extension OpenClawChatViewModel {
     }
 
     private func canShareHistoryRefresh(_ lhs: HistoryRequest, with rhs: HistoryRequest) -> Bool {
-        lhs.session == rhs.session && lhs.cursorGeneration == rhs.cursorGeneration &&
+        lhs.session == rhs.session && lhs.cursorGeneration == rhs.cursorGeneration && lhs.outboxReceiptIDs == rhs
+            .outboxReceiptIDs &&
             lhs.historyMutationGeneration == rhs.historyMutationGeneration &&
             lhs.runOwnershipGeneration == rhs.runOwnershipGeneration &&
             lhs.progressCardGeneration == rhs.progressCardGeneration && lhs.latestUserTurn == rhs.latestUserTurn
@@ -180,7 +182,7 @@ extension OpenClawChatViewModel {
             hasInFlightRun: result.hasInFlightRun,
             sessionHasActiveRun: result.sessionHasActiveRun,
             retryAfterMs: result.retryAfterMs,
-            errorDescription: result.errorDescription,
+            error: result.error,
             cancelled: result.cancelled)
     }
 
@@ -213,15 +215,24 @@ extension OpenClawChatViewModel {
                 decodedMessages = canonical.messages
             } else if let cursor = request.deltaCursor {
                 do {
-                    payload = try await transport.requestHistory(sessionKey: request.session.key, cursor: cursor)
+                    payload = try await transport.requestHistory(
+                        sessionKey: request.session.key,
+                        cursor: cursor,
+                        inputRunIDs: request.outboxReceiptIDs)
                 } catch is DecodingError {
                     guard self.canApplyHistory(request) else { return nil }
                     if request.deltaCursor != self.historyDeltaCursor { continue }
-                    payload = try await transport.requestHistory(sessionKey: request.session.key)
+                    payload = try await transport.requestHistory(
+                        sessionKey: request.session.key,
+                        cursor: nil,
+                        inputRunIDs: request.outboxReceiptIDs)
                     malformedCursorPayload = true
                 }
             } else {
-                payload = try await transport.requestHistory(sessionKey: request.session.key)
+                payload = try await transport.requestHistory(
+                    sessionKey: request.session.key,
+                    cursor: nil,
+                    inputRunIDs: request.outboxReceiptIDs)
             }
             guard self.canApplyHistory(request) else { return nil }
             // Request IDs order callers, not server projections. Retry from the accepted cursor
@@ -243,7 +254,10 @@ extension OpenClawChatViewModel {
                     payload = canonical.payload
                     decodedMessages = canonical.messages
                 } else {
-                    payload = try await transport.requestHistory(sessionKey: request.session.key)
+                    payload = try await transport.requestHistory(
+                        sessionKey: request.session.key,
+                        cursor: nil,
+                        inputRunIDs: request.outboxReceiptIDs)
                 }
                 guard self.canApplyHistory(request) else { return nil }
                 if request.deltaCursor != self.historyDeltaCursor { continue }
@@ -309,7 +323,7 @@ extension OpenClawChatViewModel {
         } catch {
             chatUILogger.error("refresh history failed \(error.localizedDescription, privacy: .public)")
             var failure = RunHistoryRefreshResult.failed
-            failure.errorDescription = error.localizedDescription
+            failure.error = error
             failure.cancelled = error is CancellationError
             if let response = error as? GatewayResponseError,
                response.method == "chat.history", response.code == "UNAVAILABLE",

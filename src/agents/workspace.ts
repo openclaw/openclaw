@@ -70,6 +70,7 @@ import {
   fileDiffersFromTemplate,
   isGeneratedTemplateContent,
   loadWorkspaceTemplate,
+  readWorkspaceBootstrapEvidence,
 } from "./workspace-template-load.js";
 export {
   DEFAULT_AGENTS_FILENAME,
@@ -221,7 +222,7 @@ async function workspaceRequiredBootstrapLooksCustomized(
   const generatedHashes = opts?.generatedHashes;
   if (generatedHashes && generatedHashes.size > 0) {
     try {
-      const content = await fs.readFile(path.join(dir, DEFAULT_AGENTS_FILENAME), "utf-8");
+      const content = await readWorkspaceBootstrapEvidence(path.join(dir, DEFAULT_AGENTS_FILENAME));
       return (
         sha256Hex(content) !== generatedHashes.get(DEFAULT_AGENTS_FILENAME) &&
         !(await isGeneratedTemplateContent(DEFAULT_AGENTS_FILENAME, content))
@@ -248,7 +249,7 @@ async function workspaceAttestedGeneratedFilesIntact(
       continue;
     }
     try {
-      const content = await fs.readFile(path.join(dir, fileName), "utf-8");
+      const content = await readWorkspaceBootstrapEvidence(path.join(dir, fileName));
       if (sha256Hex(content) !== generatedHash) {
         return false;
       }
@@ -335,7 +336,7 @@ async function collectGeneratedBootstrapHashes(
   }
   for (const fileName of GENERATED_WORKSPACE_BOOTSTRAP_FILENAMES) {
     try {
-      const content = await fs.readFile(path.join(dir, fileName), "utf-8");
+      const content = await readWorkspaceBootstrapEvidence(path.join(dir, fileName));
       const contentHash = sha256Hex(content);
       if (
         contentHash === previousHashes?.get(fileName) ||
@@ -437,7 +438,7 @@ type EnsureAgentWorkspaceParams = {
    * Workspace provisioning mode. "runtime-managed-implicit" marks a workspace
    * owned by a runtime-managed (ACP) agent without an explicit workspace and
    * with a distinct authoritative cwd: only the directory is provisioned, and
-   * bootstrap files, workspace setup state, and `git init` are skipped (#92015).
+   * bootstrap files, workspace setup state, and `git init` are skipped.
    */
   provisioning?: "standard" | "runtime-managed-implicit";
 };
@@ -555,7 +556,7 @@ async function ensureAgentWorkspaceOwned(
   if (params?.provisioning === "runtime-managed-implicit") {
     // The workspace belongs to a runtime-managed agent with a distinct cwd.
     // Provision the directory (cwd fallback, media staging) without scaffolding
-    // bootstrap files, setup state, or a nested git repository (#92015).
+    // bootstrap files, setup state, or a nested git repository.
     await runWorkspaceFilesystemOperation({ kind: "mkdir", dir }, guard);
     assertHost?.();
     return { dir, bootstrapPending: false };
@@ -1033,5 +1034,3 @@ export async function loadExtraBootstrapFilesWithDiagnostics(
   }
   return { files, diagnostics };
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

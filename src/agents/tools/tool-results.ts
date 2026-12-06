@@ -1,3 +1,4 @@
+import { attachInternalToolResultContentSource } from "../../../packages/agent-core/src/internal-hooks.js";
 import type { AgentToolResult } from "../../../packages/agent-core/src/types.js";
 
 // Native JSON owns these strings. Keep provenance only while the result is live.
@@ -21,6 +22,14 @@ export function jsonResult<TDetails>(payload: TDetails): AgentToolResult<TDetail
     encodedToolResultText.set(result, text);
   }
   return result;
+}
+
+export function memoryRecallResult<TDetails>(
+  payload: TDetails,
+  untrusted: boolean,
+): AgentToolResult<TDetails> {
+  const result = jsonResult(payload);
+  return untrusted ? attachInternalToolResultContentSource(result, "untrusted-memory") : result;
 }
 
 function stringifyToolPayload(payload: unknown): string {
