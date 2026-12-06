@@ -14,7 +14,6 @@ import {
   dynamicRouteFromPath,
   inferBasePathFromPathname,
   memoryTabFromPath,
-  pathForMemoryTab,
   pathForAgentPanel,
   pathForTemplateCatalogEntry,
   pathForPluginSettings,
@@ -33,6 +32,7 @@ import {
 import { createApplicationRouter, startApplicationRouter } from "./app-routes.ts";
 import { createAgentSelectionCapability } from "./app/agent-selection.ts";
 import type { ApplicationContext } from "./app/context.ts";
+import { pathForMemoryTab } from "./pages/config/memory-route-path.ts";
 import { createApplicationGatewaySnapshot } from "./test-helpers/application-context-fixtures.ts";
 import { createApplicationGateway } from "./test-helpers/application-context.ts";
 import { gatewayHelloForMethods } from "./test-helpers/gateway-methods.ts";
@@ -391,13 +391,16 @@ describe("Route path contracts", () => {
     expect(history.location().pathname).toBe("/settings/agents/main");
   });
 
-  it.each(["overview", "settings"] as const)(
+  it.each(["overview", "memories", "wiki", "settings"] as const)(
     "round-trips %s under a configured base path",
     (tab: MemoryRouteTab) => {
       const pathname = pathForMemoryTab(tab, "/ui");
       expect(memoryTabFromPath(pathname, "/ui")).toBe(tab);
       expect(routeIdFromPath(pathname, "/ui")).toBe("memory");
       expect(inferBasePathFromPathname(pathname)).toBe("/ui");
+      expect(dynamicRouteFromPath(pathname, "/ui")).toEqual(
+        tab === "overview" ? null : ["memory", "__openclawMemoryPath", pathname],
+      );
     },
   );
 

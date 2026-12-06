@@ -10,7 +10,7 @@ import {
   Show,
 } from "solid-js";
 import type { ControlUiSettingsSnapshot } from "../../../../src/plugin-sdk/control-ui-settings.js";
-import { pathForMemoryTab, routeSearch } from "../../app-route-paths.ts";
+import { routeSearch } from "../../app-route-paths.ts";
 import type { ApplicationContext, ApplicationGatewaySnapshot } from "../../app/context.ts";
 import { readGatewayOperatorAccess } from "../../app/operator-access.ts";
 import { i18n } from "../../i18n/lib/translate.ts";
@@ -30,6 +30,7 @@ import { projectMutableSource } from "../../lib/reactive/projection.ts";
 import { ControlUiSettingsPresentation } from "../../plugins/control-ui-settings-view.solid.tsx";
 import { AgentMemoryPanel } from "../agents/memory/memory-panel.tsx";
 import { memoryAddonPresentations } from "./memory-addon-presentation.ts";
+import { pathForMemoryTab } from "./memory-route-path.ts";
 import {
   memoryTabForRoute,
   resolveMemoryEngineSelection,

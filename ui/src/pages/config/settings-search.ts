@@ -4,7 +4,6 @@ import {
   isSettingsNavigationRouteVisible,
   type SettingsSearchBlock,
 } from "../../app-navigation.ts";
-import { pathForMemoryTab } from "../../app-route-paths.ts";
 import type { NativeDeviceSettingsCapability } from "../../app/native-device-settings.ts";
 import { currentThemeBranding } from "../../app/theme-branding.ts";
 import { SECTION_META } from "../../components/config-form.meta.ts";
@@ -24,6 +23,7 @@ import {
   MEMORY_SETTINGS_KEYS,
   omitCuratedOwnedConfigLeaves,
 } from "./config-sections.ts";
+import { pathForMemoryTab } from "./memory-route-path.ts";
 import { SETTINGS_SEARCH_TARGETS, type SettingsSearchTarget } from "./settings-targets.ts";
 import { setupVisibleSchema } from "./setup-schema.ts";
 

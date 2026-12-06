@@ -374,11 +374,6 @@ export function agentRouteFromPath(pathname: string, basePath = ""): AgentRouteP
   };
 }
 
-export function pathForMemoryTab(tab: MemoryRouteTab, basePath = ""): string {
-  const memoryPath = pathForRoute("memory", basePath);
-  return tab === "overview" ? memoryPath : `${memoryPath}/${tab}`;
-}
-
 export function memoryTabFromPath(pathname: string, basePath = ""): MemoryRouteTab | null {
   const segment = routePathSuffix(pathname, "memory", basePath);
   if (segment === "") {
@@ -610,7 +605,14 @@ const DYNAMIC_ROUTE_MATCHERS = [
   ["agents", agentRouteFromPath],
   ["activity", activityPersonFromPath],
   ["workboard", workboardBoardIdFromPath],
-  ["memory", memoryTabFromPath],
+  // Overview is a static route; only its subpages need the pathname bridge.
+  [
+    "memory",
+    (pathname: string, basePath: string) => {
+      const tab = memoryTabFromPath(pathname, basePath);
+      return tab && tab !== "overview";
+    },
+  ],
   ["plugins", pluginCatalogIdFromPath],
   ["plugins", isLegacyPluginsDiscoveryPath],
   ["plugin-settings", pluginSettingsIdFromPath],
@@ -632,15 +634,8 @@ function dynamicRouteIdFromPath(
 }
 
 export function dynamicRouteFromPath(pathname: string, basePath: string) {
-  const routeId = pluginCatalogIdFromPath(pathname, basePath)
-    ? "plugins"
-    : templateCatalogPackageNameFromPath(pathname, basePath)
-      ? "templates"
-      : dynamicRouteIdFromPath(pathname, basePath);
-  // The overview is a static route; only its subpages need the pathname bridge.
-  return routeId && !(routeId === "memory" && memoryTabFromPath(pathname, basePath) === "overview")
-    ? ([routeId, DYNAMIC_ROUTE_PATH_PARAMS[routeId], pathname] as const)
-    : null;
+  const routeId = dynamicRouteIdFromPath(pathname, basePath);
+  return routeId ? ([routeId, DYNAMIC_ROUTE_PATH_PARAMS[routeId], pathname] as const) : null;
 }
 
 export function routeIdFromPath(pathname: string, basePath = ""): RouteId | null {
@@ -656,12 +651,6 @@ export function routeIdFromPath(pathname: string, basePath = ""): RouteId | null
   const routePath = normalizedBasePath
     ? normalizedPath.slice(normalizedBasePath.length) || "/"
     : normalizedPath;
-  if (pluginCatalogIdFromPath(normalizedPath, normalizedBasePath)) {
-    return "plugins";
-  }
-  if (templateCatalogPackageNameFromPath(normalizedPath, normalizedBasePath)) {
-    return "templates";
-  }
   // uirouter matches static paths case-insensitively (pathKey lowercases), so
   // this pre-gate must too — otherwise /Usage is rewritten to /chat before the
   // router, which would have matched it, ever starts.

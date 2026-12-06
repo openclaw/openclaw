@@ -4,8 +4,9 @@
 import { asNullableRecord as asConfigRecord } from "@openclaw/normalization-core/record-coerce";
 import type { RouteLocation } from "@openclaw/uirouter";
 import { defaultSlotIdForKey, resolveSlotSelection } from "../../../../src/plugins/slots.ts";
-import { memoryTabFromPath, pathForMemoryTab, type MemoryRouteTab } from "../../app-route-paths.ts";
+import { memoryTabFromPath, type MemoryRouteTab } from "../../app-route-paths.ts";
 import { MEMORY_SETTINGS_KEYS } from "./config-sections.ts";
+import { pathForMemoryTab } from "./memory-route-path.ts";
 
 export type MemoryTab = MemoryRouteTab;
 
