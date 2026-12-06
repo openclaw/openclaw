@@ -137,13 +137,25 @@ export function isRecurringTimeSchedule(schedule: CronSchedule): boolean {
 }
 
 function lastRunAtMsForSchedule(job: CronJob): number | undefined {
+  // The save-time slot belongs to the replacement trigger, not the run that failed.
+  const { lastRunAtMs, nextRunAtMs, scheduleActivatedAtMs } = job.state;
+  if (
+    job.trigger &&
+    job.schedule.kind === "every" &&
+    nextRunAtMs !== undefined &&
+    nextRunAtMs === scheduleActivatedAtMs &&
+    lastRunAtMs !== undefined &&
+    lastRunAtMs <= nextRunAtMs
+  ) {
+    return undefined;
+  }
   // A failed or interrupted run stays in history. The edit marker keeps its
   // timestamps out of the replacement schedule until that schedule launches.
   return isRecurringTimeSchedule(job.schedule) &&
     job.state.runningAtMs === undefined &&
     job.state.runningScheduleChangeId
     ? undefined
-    : job.state.lastRunAtMs;
+    : lastRunAtMs;
 }
 
 /** Resolves run end using the same persisted duration semantics as retry backoff. */
