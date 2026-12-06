@@ -99,7 +99,8 @@ its turn policy still narrows its list. On-demand promotion can add a tool found
 through the catalog after the first request. With Tool Search and Code Mode off,
 a change to the requester’s signed-in MCP servers starts a new direct-tool list
 on the next turn: the account tools replace the sign-in action. Token refreshes
-and ordinary tool discovery do not restart the list.
+and ordinary tool discovery do not restart the list. Internal continuations keep
+the same definitions but cannot use a person's account.
 A memory flush reuses matching session prompts and tools without widening what it
 can execute; overflow recovery and flushes without a usable pin keep their smaller
 request.

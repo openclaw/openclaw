@@ -178,12 +178,6 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
       : "direct";
   // A move ends the default-workspace series, retiring its guidance and tool pin.
   const offersProjectMove = effectiveTools.some((tool) => tool.name === "session_project");
-  let surface = offersProjectMove ? `${toolSurface}:project-move` : toolSurface;
-  // A direct listing has no dispatcher for tools first discovered after account sign-in.
-  const accounts = input.bundleTools.authorizedRequesterMcpServers;
-  if (toolSurface === "direct" && accounts?.length) {
-    surface += `:mcp-oauth:${JSON.stringify(accounts.toSorted())}`;
-  }
   const promptRouteKey = buildSystemPromptRouteKey({
     provider: attempt.provider,
     model: attempt.modelId,
@@ -193,7 +187,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     // The session's selected human, never the current turn's sender classification.
     personalProfile: attempt.sessionUserProfileId,
     harness: attempt.agentHarnessRuntimeOverride ?? attempt.agentHarnessId ?? "openclaw",
-    surface,
+    surface: offersProjectMove ? `${toolSurface}:project-move` : toolSurface,
   });
   const rankingEnabled =
     usesSystemPromptSeries &&
@@ -406,6 +400,10 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
           entries: sessionManager[sessionManagerReadTranscriptBranch](),
           historyBoundaryCount: sessionManager.getBoundaryCount(),
           tools,
+          requesterMcpAccounts:
+            toolSurface === "direct" && input.bundleTools.authorizedRequesterMcpServers
+              ? JSON.stringify(input.bundleTools.authorizedRequesterMcpServers.toSorted())
+              : undefined,
           admitNewTools: !toolBase.fixedListing,
           sessionId: attempt.sessionId,
         });

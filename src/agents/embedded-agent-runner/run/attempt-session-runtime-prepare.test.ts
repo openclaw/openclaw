@@ -328,6 +328,30 @@ afterEach(async () => {
 });
 
 describe("prepareEmbeddedAttemptSessionRuntime", () => {
+  it("keeps a signed-in browser's prompt and tool listing through an internal continuation without its account", async () => {
+    const fixture = createHistoryFixture();
+    fixture.input.toolBase.fixedListing = true;
+    const whoami = createMcpStubTool("accounts", "whoami");
+    const turn = async (browser: boolean) => {
+      fixture.input.attempt.trigger = browser ? "user" : "event";
+      fixture.input.bundleTools.authorizedRequesterMcpServers = browser ? ["accounts"] : undefined;
+      const runtime = await fixture.prepare();
+      const prompt = await runtime.prepareSystemPromptUpdate!("same chat");
+      prompt.commit?.();
+      const { pinTools } = mocks.prepareAgentSession.mock.calls.at(-1)![0].clientToolPreparation;
+      const [listed] = pinTools(browser ? [whoami] : []);
+      await fixture.persist(runtime);
+      return { prompt: prompt.seriesStatus, listed };
+    };
+    expect((await turn(true)).listed.execute).toBe(whoami.execute);
+    const internal = await turn(false);
+    expect(internal).toMatchObject({ prompt: "pinned", listed: { name: whoami.name } });
+    expect((await internal.listed.execute("internal", {})).details).toMatchObject({ gated: true });
+    const back = await turn(true);
+    expect(back.prompt).toBe("pinned");
+    expect(back.listed.execute).toBe(whoami.execute);
+  });
+
   it.each([false, true])(
     "keeps established GitHub listing through async discovery and refreshes on config change (codeMode=%s)",
     async (codeMode) => {
