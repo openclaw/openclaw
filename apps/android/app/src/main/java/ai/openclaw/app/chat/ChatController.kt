@@ -3552,6 +3552,7 @@ class ChatController internal constructor(
           ownerAgentId = capturedOwner.agentId,
           attachments = attachments,
           direct = DirectSendContext(projection, sendCacheScope),
+          renameLease = rename?.liveIntent,
         )
       }.await()
     return true
@@ -6407,10 +6408,9 @@ class ChatController internal constructor(
     desired: String,
     scope: ChatCacheScope,
     agentId: String,
+    expected: ManualTitle?,
   ): String? {
-    val rename = historyPublicationMutex.withLock { synchronized(gatewayScopeApplyLock) { queuedRenames[item.id] } }
-    if (rename?.explicitlyRetried == true || rename?.liveIntent?.isCurrent() == true) return null
-    val expected = rename?.expected ?: return OUTBOX_RENAME_UNVERIFIED_ERROR
+    if (expected == null) return OUTBOX_RENAME_UNVERIFIED_ERROR
     val key = normalizeRequestedSessionKey(item.sessionKey)
     val params = sessionRequestParams(key, agentId) { put("limit", JsonPrimitive(1)) }
     val info =
@@ -6434,13 +6434,15 @@ class ChatController internal constructor(
       val settingsKey = sessionSettingsKey(normalizeRequestedSessionKey(queuedItem.sessionKey), flushScope, ownerAgentId)
       if (!waitForPendingSessionSettings(settingsKey)) return OutboxSendOutcome.Stop
     }
+    val desired = queuedRenameTitle(queuedItem.text)
+    val rename = desired?.let { historyPublicationMutex.withLock { synchronized(gatewayScopeApplyLock) { queuedRenames[queuedItem.id] } } }
+    // A live-intent bypass authorizes only this connection, even if the durable claim suspends.
+    val renameLease = rename?.liveIntent?.takeIf { it.isCurrent() }
     val parkReason =
-      if (ownerAgentId == null) {
-        OUTBOX_OWNER_CHANGED_ERROR
-      } else {
-        queuedRenameTitle(queuedItem.text)?.let {
-          queuedRenameConflict(queuedItem, it, flushScope, ownerAgentId)
-        }
+      when {
+        ownerAgentId == null -> OUTBOX_OWNER_CHANGED_ERROR
+        desired != null && renameLease == null && rename?.explicitlyRetried != true -> queuedRenameConflict(queuedItem, desired, flushScope, ownerAgentId, rename?.expected)
+        else -> null
       }
     if (parkReason != null) {
       val parked = updateOutboxStatusOrNull(queuedItem, ChatOutboxStatus.Failed, parkReason)
@@ -6480,7 +6482,7 @@ class ChatController internal constructor(
           OutboxSendOutcome.Continue
         }
       }
-    return dispatchClaimedSend(item, flushScope.gatewayId, ownerAgentId, attachments)
+    return dispatchClaimedSend(item, flushScope.gatewayId, ownerAgentId, attachments, renameLease = renameLease)
   }
 
   private suspend fun loadOutboxAttachmentsForSend(
@@ -6578,6 +6580,7 @@ class ChatController internal constructor(
     ownerAgentId: String,
     attachments: List<OutgoingAttachment>,
     direct: DirectSendContext? = null,
+    renameLease: GatewaySession.RequestLease? = null,
   ): OutboxSendOutcome {
     fun ownsDirectUi(): Boolean = direct?.projection?.owner?.matches(currentCacheScope(), _sessionKey.value) == true
 
@@ -6604,7 +6607,7 @@ class ChatController internal constructor(
       val thinking =
         if (direct == null && sessionKey == _sessionKey.value && !shouldSendThinkingLevel()) "off" else item.thinkingLevel
       val params = buildChatSendParams(sessionKey, ownerAgentId, item.text, thinking, item.id, attachments)
-      val response = requestGatewayBound(gatewayId, "chat.send", params)
+      val response = renameLease?.request("chat.send", params, timeoutMs = null) ?: requestGatewayBound(gatewayId, "chat.send", params)
       return OutboxSendResult.Acknowledged(parseChatSendAck(json, response))
     }
 

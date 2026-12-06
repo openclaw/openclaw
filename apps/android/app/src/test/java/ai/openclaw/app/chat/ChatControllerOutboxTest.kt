@@ -218,7 +218,12 @@ class ChatControllerOutboxTest {
    * that threw after dispatch are not echoed (their persistence is genuinely unknown).
    */
   private inner class FakeGateway {
+    private var connection = 0
     var online = false
+      set(value) {
+        if (value && !field) connection++
+        field = value
+      }
     var sendFailureBeforeDispatch: Throwable? = null
     var sendFailureAfterDispatch: Throwable? = null
     var sendGate: CompletableDeferred<Unit>? = null
@@ -242,11 +247,12 @@ class ChatControllerOutboxTest {
 
     fun captureRequestLease(gatewayScope: ChatCacheScope?): GatewaySession.RequestLease? {
       if (!online) return null
+      val captured = connection
       return GatewaySession.RequestLease(
         endpointStableId = gatewayScope?.gatewayId.orEmpty(),
-        isCurrentImpl = { online },
+        isCurrentImpl = { online && connection == captured },
       ) { method, paramsJson, _, withEnqueue ->
-        if (!online) throw GatewayRequestNotEnqueued("offline")
+        if (!online || connection != captured) throw GatewayRequestNotEnqueued("connection replaced")
         withEnqueue {}
         request(method, paramsJson)
       }
@@ -1894,6 +1900,36 @@ class ChatControllerOutboxTest {
         assertTrue(outbox.rows().isEmpty())
       }
       assertEquals(listOf("/NAME: Wanted", "/NAME: Wanted"), gateway.sentMessages)
+    }
+
+  @Test
+  fun reconnectDuringOnlineRenameClaimChecksTheNewTitleBeforeSending() =
+    outboxTest {
+      val key = "agent:main:rename"
+      val chat = controller()
+      gateway.online = true
+      chat.load(key)
+      advanceUntilIdle()
+      outbox.claimGate = CompletableDeferred()
+      val send = launch { assertTrue(chat.send("/name Wanted")) }
+      runCurrent()
+      gateway.online = false
+      chat.onDisconnected("offline")
+      gateway.sessionSettings["main" to key] = buildJsonObject { put("label", JsonPrimitive("Desktop")) }
+      gateway.online = true
+      outbox.claimGate?.complete(Unit)
+      send.join()
+      chat.handleGatewayEvent("health", null)
+      advanceUntilIdle()
+      assertTrue(gateway.sentMessages.isEmpty())
+      assertEquals(
+        OUTBOX_RENAME_CHANGED_ERROR,
+        outbox
+          .rows()
+          .values
+          .single()
+          .lastError,
+      )
     }
 
   @Test
