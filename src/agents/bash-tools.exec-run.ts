@@ -149,7 +149,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
   });
   const tool: AgentToolWithMeta<typeof execSchema, ExecToolDetails> = {
     name: "exec",
-    ...shellExecRepeatIdentity,
+    ...shellExecRepeatIdentity(() => tool.parameters),
     label: "exec",
     displaySummary: EXEC_TOOL_DISPLAY_SUMMARY,
     get description() {

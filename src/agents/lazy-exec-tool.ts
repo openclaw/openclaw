@@ -53,6 +53,8 @@ export function createLazyExecTool(
   let processToolOffered = processToolAvailabilityRef.value;
   const execSchema = createExecSchema(defaults);
   const execCompletionSchema = createExecCompletionSchema(defaults);
+  const parameters = () =>
+    presentation?.parameters ?? (processToolOffered === false ? execCompletionSchema : execSchema);
   let loadedTool: LoadedExecTool | undefined;
   let loadingTool: Promise<LoadedExecTool> | undefined;
   const loadTool = () => {
@@ -74,7 +76,7 @@ export function createLazyExecTool(
     {
       name: "exec",
       label: "exec",
-      ...shellExecRepeatIdentity,
+      ...shellExecRepeatIdentity(parameters),
       interruptible: (args) => canInterruptExec(args, defaults),
       displaySummary: presentation?.displaySummary ?? EXEC_TOOL_DISPLAY_SUMMARY,
       getExecutionTimeoutMs: createExecToolExecutionTimeoutResolver(defaults),
@@ -89,10 +91,7 @@ export function createLazyExecTool(
         );
       },
       get parameters() {
-        return (
-          presentation?.parameters ??
-          (processToolOffered === false ? execCompletionSchema : execSchema)
-        );
+        return parameters();
       },
       prepareBeforeToolCallParams: async (...args) =>
         (await loadTool()).prepareBeforeToolCallParams?.(...args) ?? args[0],

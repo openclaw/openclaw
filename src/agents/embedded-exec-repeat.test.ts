@@ -87,13 +87,16 @@ it.each(["title", "description"])(
   },
 );
 
-it("keeps validation errors exact when labeled calls have no shell command", async () => {
-  const { payloads, results } = await captureCalls(createLazyExecTool(), [
-    { title: "First" },
-    { title: "Second" },
-    { title: "First" },
-  ]);
+it.each([
+  ["missing command", {}],
+  ["unavailable host", { command: "fixture-operation", host: "sandbox" }],
+] as const)("keeps rejected calls exact under the instance schema: %s", async (_case, args) => {
+  const { payloads, results } = await captureCalls(
+    createLazyExecTool({ host: "gateway" }),
+    ["First", "Second", "First"].map((title) => ({ ...args, title })),
+  );
   expect(payloads).toEqual([]);
+  expect(results).toHaveLength(3);
   for (const result of results) {
     expect(result).toMatchObject({
       isError: true,
