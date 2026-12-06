@@ -165,6 +165,25 @@ async function generated(params: Partial<VoiceResponseParams> = {}, entry?: Test
 }
 
 describe("generateVoiceResponse", () => {
+  it.each(["read-only", "guarded", "workspace", "full"] as const)(
+    "preserves the session's %s permission policy at the runtime boundary",
+    async (permissionMode) => {
+      const entry = sessionEntry({
+        permissionMode,
+        sessionRoot: "/tmp/openclaw/workspace/main/project",
+        toolOverrides: { webSearch: false },
+        execHost: "sandbox",
+      });
+      const { args } = await generated({ senderIsOwner: false }, entry);
+      expect(args).toMatchObject({
+        permissionMode,
+        sessionRoot: "/tmp/openclaw/workspace/main/project",
+        toolOverrides: { webSearch: false },
+        execSession: entry,
+      });
+    },
+  );
+
   it("keeps bounded audible opening context at external-user priority", async () => {
     const currentCallerSpeech = "My confirmation number is ABC-123";
     const { args } = await generated({
