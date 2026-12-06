@@ -523,6 +523,141 @@ describe("feishu delivery trace goldens", () => {
     },
   );
 
+  it.each([
+    {
+      name: "exact streamed answer",
+      answerPartials: ["Found the answer."],
+    },
+    {
+      name: "throttled partial prefix",
+      answerPartials: ["Found the"],
+    },
+  ])(
+    "does not duplicate a retained final answer after a silent assistant continuation ($name)",
+    async ({ answerPartials }) => {
+      const expected = "I will check.\n\nFound the answer.";
+      const events = await runDeliveryTraceScenario({
+        scenario: { name: "feishu-silent-continuation-retained-final", steps: [{ kind: "final" }] },
+        setup: (recorder) => {
+          setupFeishuTrace(recorder, "final-only");
+          const created = createTraceDispatcher(undefined, { log: () => {}, error: () => {} });
+          return async () => {
+            await created.dispatcherOptions.onReplyStart?.();
+            created.replyOptions.onAssistantMessageStart?.();
+            created.replyOptions.onPartialReply?.({ text: "I will check." });
+            await created.replyOptions.onItemEvent?.({
+              itemId: "tool:lookup",
+              kind: "tool",
+              name: "web_search",
+              phase: "end",
+              status: "completed",
+            });
+            created.replyOptions.onAssistantMessageStart?.();
+            for (const partial of answerPartials) {
+              created.replyOptions.onPartialReply?.({ text: partial });
+            }
+            // Silent continuation (e.g. completion check ending in NO_REPLY): emits a new
+            // assistant boundary with no visible text, then core delivers the retained answer.
+            created.replyOptions.onAssistantMessageStart?.();
+            await created.delivery.deliver({ text: "Found the answer." }, { kind: "final" });
+            await created.dispatcherOptions.onIdle?.();
+            created.dispatcherOptions.onCleanup?.();
+          };
+        },
+      });
+      const close = events.find((event) => event.kind.endsWith("/settings"));
+      expect(close).toMatchObject({
+        data: {
+          payload: {
+            settings: {
+              config: {
+                streaming_mode: false,
+                summary: { content: "I will check.  Found the answer." },
+              },
+            },
+          },
+        },
+      });
+      const lastWrite = events.findLast((event) =>
+        /\/elements\/content(?:\/content)?$/.test(event.kind),
+      );
+      expect(lastWrite).toMatchObject({
+        data: {
+          payload: lastWrite?.kind.endsWith("/content/content")
+            ? { content: expected }
+            : { element: { content: expected } },
+        },
+      });
+      expect(events.filter((event) => event.kind === "im.message.create")).toHaveLength(1);
+    },
+  );
+
+  it("preserves intentionally repeated text across two visible assistant messages", async () => {
+    const expected = "Done.\n\nDone.";
+    const events = await runDeliveryTraceScenario({
+      scenario: { name: "feishu-repeated-visible-messages", steps: [{ kind: "final" }] },
+      setup: (recorder) => {
+        setupFeishuTrace(recorder, "final-only");
+        const created = createTraceDispatcher(undefined, { log: () => {}, error: () => {} });
+        return async () => {
+          await created.dispatcherOptions.onReplyStart?.();
+          created.replyOptions.onAssistantMessageStart?.();
+          created.replyOptions.onPartialReply?.({ text: "Done." });
+          created.replyOptions.onAssistantMessageStart?.();
+          created.replyOptions.onPartialReply?.({ text: "Done." });
+          await created.delivery.deliver({ text: "Done." }, { kind: "final" });
+          await created.dispatcherOptions.onIdle?.();
+          created.dispatcherOptions.onCleanup?.();
+        };
+      },
+    });
+    const lastWrite = events.findLast((event) =>
+      /\/elements\/content(?:\/content)?$/.test(event.kind),
+    );
+    expect(lastWrite).toMatchObject({
+      data: {
+        payload: lastWrite?.kind.endsWith("/content/content")
+          ? { content: expected }
+          : { element: { content: expected } },
+      },
+    });
+    expect(events.filter((event) => event.kind === "im.message.create")).toHaveLength(1);
+  });
+
+  it("preserves error final append after a silent assistant continuation", async () => {
+    const expected = "Found the answer.\n\n⚠️ Exec failed";
+    const events = await runDeliveryTraceScenario({
+      scenario: { name: "feishu-silent-continuation-error-final", steps: [{ kind: "final" }] },
+      setup: (recorder) => {
+        setupFeishuTrace(recorder, "final-only");
+        const created = createTraceDispatcher(undefined, { log: () => {}, error: () => {} });
+        return async () => {
+          await created.dispatcherOptions.onReplyStart?.();
+          created.replyOptions.onAssistantMessageStart?.();
+          created.replyOptions.onPartialReply?.({ text: "Found the answer." });
+          await created.delivery.deliver({ text: "Found the answer." }, { kind: "final" });
+          created.replyOptions.onAssistantMessageStart?.();
+          await created.delivery.deliver(
+            { text: "⚠️ Exec failed", isError: true },
+            { kind: "final" },
+          );
+          await created.dispatcherOptions.onIdle?.();
+          created.dispatcherOptions.onCleanup?.();
+        };
+      },
+    });
+    const lastWrite = events.findLast((event) =>
+      /\/elements\/content(?:\/content)?$/.test(event.kind),
+    );
+    expect(lastWrite).toMatchObject({
+      data: {
+        payload: lastWrite?.kind.endsWith("/content/content")
+          ? { content: expected }
+          : { element: { content: expected } },
+      },
+    });
+  });
+
   it("replaces cumulative finals within the same streaming card", async () => {
     const text = "First paragraph. Second paragraph.";
     const events = await runDeliveryTraceScenario({

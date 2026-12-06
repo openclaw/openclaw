@@ -265,6 +265,8 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
   let statusLine = "";
   let modelWaitLine = "";
   let snapshotBaseText = "";
+  let pendingSnapshotBoundary = false;
+  let lastVisibleSnapshotText = "";
   // Partial previews are replaceable; only committed final text may precede an error notice.
   let hasStreamingFinalText = false;
   const deliveredFinalTexts = new Set<string>();
@@ -348,7 +350,12 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
       }
       streamText = `${streamText}${nextText}`;
     } else {
+      if (pendingSnapshotBoundary) {
+        snapshotBaseText = streamText ? `${streamText}\n\n` : "";
+        pendingSnapshotBoundary = false;
+      }
       previewText = nextText;
+      lastVisibleSnapshotText = nextText;
       streamText = `${snapshotBaseText}${nextText}`;
     }
     lastPartial = nextText;
@@ -425,6 +432,8 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
     statusLine = "";
     modelWaitLine = "";
     snapshotBaseText = "";
+    pendingSnapshotBoundary = false;
+    lastVisibleSnapshotText = "";
     hasStreamingFinalText = false;
   };
 
@@ -1092,11 +1101,31 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
       const payloadText =
         payload.isReasoning && resolvedText ? formatReasoningMessage(resolvedText) : resolvedText;
       const reply = resolveSendableOutboundReplyParts({ ...payload, text: payloadText });
+      let finalSnapshotBaseText = snapshotBaseText;
+      if (
+        info?.kind === "final" &&
+        !hasIndependentPresentation &&
+        !payload.isError &&
+        reply.hasText
+      ) {
+        if (pendingSnapshotBoundary) {
+          const isRetainedPreviousAnswer =
+            lastVisibleSnapshotText.length > 0 &&
+            (reply.text === lastVisibleSnapshotText ||
+              reply.text.startsWith(lastVisibleSnapshotText));
+          if (!isRetainedPreviousAnswer) {
+            snapshotBaseText = streamText ? `${streamText}\n\n` : "";
+            finalSnapshotBaseText = snapshotBaseText;
+          }
+          pendingSnapshotBoundary = false;
+        }
+        lastVisibleSnapshotText = reply.text;
+      }
       const text =
         info?.kind === "final" && !hasIndependentPresentation
           ? mergeStreamingFinalText(
               streamText,
-              payload.isError ? reply.text : `${snapshotBaseText}${reply.text}`,
+              payload.isError ? reply.text : `${finalSnapshotBaseText}${reply.text}`,
               payload.isError === true && hasStreamingFinalText,
             )
           : reply.text;
@@ -1394,9 +1423,10 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
         : undefined,
       onAssistantMessageStart: previewStreamingEnabled
         ? () => {
-            // Snapshots cover one assistant message. Freeze earlier prose at the
-            // source boundary so tool continuations cannot replace it.
-            snapshotBaseText = streamText ? `${streamText}\n\n` : "";
+            // Snapshots cover one assistant message. Defer freezing earlier prose until
+            // this message emits visible text or a distinct final so silent continuations
+            // (e.g. NO_REPLY) keep a retained answer's original prefix.
+            pendingSnapshotBoundary = streamText.length > 0;
             lastPartial = "";
             previewText = "";
             previewBlockOffset = 0;
