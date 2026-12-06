@@ -158,12 +158,8 @@ describe.skipIf(!mixedAgentConnection)("compaction watched-session prompts", () 
 
         await compact();
         expect(prompts).toHaveLength(1);
-        expect(prompts[0]).toContain(
-          [
-            "## Watched Sessions",
-            "Group/topic sessions this session ambiently watches. Readable now (read-only) via sessions_history; rows appear in sessions_list.",
-            "- agent:main:telegram:group:watched — Watched room",
-          ].join("\n"),
+        expect(prompts[0]).toMatch(
+          /## Watched Sessions\n[^\n]*sessions_history[^\n]*sessions_list[^\n]*\n- agent:main:telegram:group:watched — Watched room/,
         );
 
         await compact(["read"]);

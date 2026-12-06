@@ -13,7 +13,7 @@ import {
   phone,
   samplePhoneDictation,
   setPhoneProofMeter,
-  safariPhone,
+  safariDevices,
   withWebKitPhone,
 } from "./browser-dictation-phone-proof.test-support.ts";
 import {
@@ -118,7 +118,7 @@ async function exercisePhoneRecording(
   entry: "empty" | "draft" | "active",
   baseUrl?: string,
   variant?: "narrow" | "ipad",
-  safari = false,
+  safari?: keyof typeof safariDevices,
   talkReady = true,
 ) {
   const { gateway, textarea, admit, emit, close } = await openDictation(page, {
@@ -146,7 +146,7 @@ async function exercisePhoneRecording(
       surface,
       suite.artifactDir,
       talkReady
-        ? (safari ? "desktop-safari-dismissed" : (variant ?? entry)) + "-" + stage
+        ? (safari ? `desktop-safari-${safari}` : (variant ?? entry)) + "-" + stage
         : undefined,
     );
   if (entry === "active") {
@@ -241,15 +241,19 @@ async function exercisePhoneRecording(
   await expectDraft(textarea, draft);
   expect(idle.resting === "single-line").toBe(entry === "empty");
   if (safari) {
-    expect(recording).toMatchObject({ ipad: true, focused: false, keyboard: false });
+    expect(recording).toMatchObject({ ipad: safari === "iPad", focused: false, keyboard: false });
     await textarea.focus();
     const focused = await sample("refocused");
-    expect(focused).toMatchObject({ focused: true, keyboard: false, send: { right: 43 } });
+    expect(focused).toMatchObject({
+      focused: true,
+      keyboard: false,
+      send: { right: safari === "iPad" ? 43 : 9 },
+    });
     await textarea.blur();
     expect((await sample("reblurred")).send?.right).toBe(9);
   }
   for (const stage of [recording, await sample("transcript")]) {
-    expect.soft(stage.ipad).toBe(safari || variant === "ipad");
+    expect.soft(stage.ipad).toBe(safari === "iPad" || variant === "ipad");
     expect.soft(stage.mic?.hit).toBe(true);
     expect.soft(stage.send?.hit).toBe(true);
     expect.soft(stage.mic!.x).toBeCloseTo(idle.mic!.x, 0);
@@ -302,7 +306,7 @@ suite.define(() => {
 
   it("renders only response Stop when Talk is unavailable", () =>
     suite.withPage(phone, ({ page }) =>
-      exercisePhoneRecording(page, "active", undefined, undefined, false, false),
+      exercisePhoneRecording(page, "active", undefined, undefined, undefined, false),
     ));
 
   it("keeps the compact and editing action inset equal on a narrow phone", () =>
@@ -326,16 +330,26 @@ suite.define(() => {
       },
     ));
 
-  const safariDraft = async (page: Page, baseUrl?: string) => {
-    await emulateDesktopSafariTouch(page);
-    await exercisePhoneRecording(page, "draft", baseUrl, undefined, true);
-  };
-  it("keeps the 402px Safari inset tied to editor focus", () =>
-    suite.withPage(safariPhone, ({ page }) => safariDraft(page)));
-  it.skipIf(process.env.OPENCLAW_CAPTURE_UI_PROOF !== "1")(
-    "keeps the 402px Safari inset tied to editor focus in WebKit",
-    () => withWebKitPhone(suite, safariPhone, safariDraft),
-  );
+  for (const device of ["iPhone", "iPad"] as const) {
+    const profile = safariDevices[device];
+    const options = {
+      ...profile,
+      ...(device === "iPad" ? { screen: profile.viewport } : {}),
+      viewport: { width: 402, height: 874 },
+      colorScheme: phone.colorScheme,
+      userAgent: desktopSafari,
+    };
+    const safariDraft = async (page: Page, baseUrl?: string) => {
+      await emulateDesktopSafariTouch(page);
+      await exercisePhoneRecording(page, "draft", baseUrl, undefined, device);
+    };
+    it(`uses the 402px Safari dictation inset for ${device} across editor focus`, () =>
+      suite.withPage(options, ({ page }) => safariDraft(page)));
+    it.skipIf(process.env.OPENCLAW_CAPTURE_UI_PROOF !== "1")(
+      `uses the 402px Safari dictation inset for ${device} across editor focus in WebKit`,
+      () => withWebKitPhone(suite, options, safariDraft),
+    );
+  }
   it.skipIf(process.env.OPENCLAW_CAPTURE_UI_PROOF !== "1").each(["empty", "active"] as const)(
     "keeps mobile chat controls stable in WebKit: %s",
     (entry) =>

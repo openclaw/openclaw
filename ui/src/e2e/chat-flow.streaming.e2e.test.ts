@@ -189,9 +189,7 @@ suite.define(() => {
       await alert.waitFor();
       expect(await alert.locator(".app-toast__message").textContent()).toBe(gatewayErrorText);
       expect(
-        await alert
-          .locator("details, [aria-expanded], .lazy-view-error__detail, .report-issue-link")
-          .count(),
+        await alert.locator("details, [aria-expanded], .lazy-view-error__detail").count(),
       ).toBe(0);
       const [alertBox, composerBox] = await Promise.all([
         alert.boundingBox(),

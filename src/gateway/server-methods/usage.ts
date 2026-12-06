@@ -364,20 +364,26 @@ export const usageHandlers: GatewayRequestHandlers = {
               }
             }
           }
+          // Pending and stale sessions refresh in the background; stale rows already count.
           const cacheStatus: UsageCacheStatus | undefined = summed
             ? {
-                status: "fresh",
-                cachedFiles: summed.cachedFiles,
-                pendingFiles: 0,
-                staleFiles: 0,
+                status: summed.pending + summed.stale > 0 ? "refreshing" : "fresh",
+                cachedFiles: summed.cachedFiles - summed.pending,
+                pendingFiles: summed.pending + summed.stale,
+                staleFiles: summed.stale,
                 ...(summed.refreshedAt > 0 ? { refreshedAt: summed.refreshedAt } : {}),
               }
             : loadedSummaries.cacheStatus;
           // Unsummarized instances (refresh or upgrade backfill) make every total a lower bound.
-          const summarizing: SessionsUsageResult["partial"] = overviewSummaries?.summarizing
+          const unsummarized = summed
+            ? { count: summed.pending, of: summed.population }
+            : overviewSummaries?.summarizing
+              ? { count: overviewSummaries.summarizing, of: overviewSummaries.instances }
+              : undefined;
+          const summarizing: SessionsUsageResult["partial"] = unsummarized?.count
             ? {
                 reason: "summarizing",
-                message: `Usage is still being summarized for ${overviewSummaries.summarizing} of ${overviewSummaries.instances} sessions; totals are incomplete and update automatically.`,
+                message: `Usage is still being summarized for ${unsummarized.count} of ${unsummarized.of} sessions; totals are incomplete and update automatically.`,
               }
             : undefined;
 

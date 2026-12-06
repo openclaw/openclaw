@@ -21,7 +21,7 @@ import type { ResolvedRunEntryModelSelection } from "../run-entry.types.js";
 import type { DeferredEmbeddedRunLifecycleOwner } from "./deferred-lifecycle-owner.js";
 import type { RunEmbeddedAgentParams } from "./params.js";
 import type { EmbeddedRunCompletionCheck } from "./terminal-retry-state.js";
-import type { EmbeddedRunAttemptParams } from "./types.js";
+import type { EmbeddedRunAttemptParams, NativeAwareEmbeddedRunAttemptParams } from "./types.js";
 
 export type CompactionAccountingTarget = Readonly<
   SessionTranscriptRuntimeTarget &
@@ -66,6 +66,8 @@ export type RunEmbeddedAgentInternalParams = RunEmbeddedAgentParams & {
   disableCompactionRecovery?: true;
   /** Reports content deltas from a detached memory flush without exposing them to its parent. */
   onMemoryFlushModelProgress?: () => void;
+  /** Hold the waiting reply alive during a private flush's bounded timeout recovery. */
+  onRecoveryCompactionWindow?: (timeoutMs: number) => () => void;
   /** Original admitted settings, retained by the host across private runtime selection. */
   joinObservation?: ReplyMessageJoinObservation;
   /** The logical run already invoked model routing before preparing its candidate chain. */
@@ -128,7 +130,9 @@ export type SourceReplyRunParams = RunEmbeddedAgentInternalParams & {
   confirmSourceProgress?: true;
 };
 
-export type EmbeddedRunAttemptInternalParams = EmbeddedRunAttemptParams &
+export type EmbeddedRunAttemptInternalParams<
+  TAttempt extends NativeAwareEmbeddedRunAttemptParams = EmbeddedRunAttemptParams,
+> = TAttempt &
   Pick<
     RunEmbeddedAgentInternalParams,
     | "onContextAccountingEvent"
