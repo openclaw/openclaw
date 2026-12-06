@@ -616,9 +616,12 @@ miss AS MATERIALIZED (
 )
 SELECT ${columns({
     kind: "summary",
-    num: sql`(SELECT count(*) FROM pop WHERE pop.row_id < ${keptStart})`,
+    // Refresh state covers every counted source: session rows, kept sources and ownerless
+    // files, so a file the refresh has not summarized yet keeps the report pending.
+    num: sql`(SELECT count(*) FROM pop)`,
     rest: sql`count(*) AS sessions, sum(ps.state < 2) AS cached, sum(${counted}) AS counted,
-      sum(ps.state = 2) AS pending, sum(ps.state = 1) AS stale,
+      (SELECT coalesce(sum(state = 2), 0) FROM ps) AS pending,
+      (SELECT coalesce(sum(state = 1), 0) FROM ps) AS stale,
       max(CASE WHEN ps.state < 2 THEN ps.scanned_at END) AS latest,
       sum(CASE WHEN ps.state < 2 THEN ps.messages END) AS messages,
       sum(CASE WHEN ps.state < 2 THEN ps.errors END) AS errors,

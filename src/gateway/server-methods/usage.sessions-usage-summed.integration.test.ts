@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { captureRuntimeConfigAsyncReader, getRuntimeConfig } from "../../config/config.js";
@@ -496,6 +497,74 @@ it.each([false, true])(
     });
   },
 );
+
+it("reports archives the refresh has not summarized yet as pending", async () => {
+  await withOpenClawTestState({ label: "usage-summed-archives" }, async (state) => {
+    await state.writeConfig({ plugins: { enabled: false } });
+    await captureRuntimeConfigAsyncReader()();
+    try {
+      const agentId = "main";
+      const storePath = path.join(state.sessionsDir(agentId), "sessions.json");
+      const now = Date.now() - 60_000;
+      const scope = {
+        agentId,
+        sessionKey: "agent:main:dashboard:live",
+        sessionId: "live",
+        storePath,
+      };
+      await upsertSessionEntryCore(scope, { sessionId: "live", updatedAt: now });
+      await persistSessionTranscriptTurn(scope, {
+        cwd: state.workspaceDir,
+        updateMode: "none",
+        messages: [{ message: usageMessage(100, now, 0.01), now }],
+      });
+      const refresh = (sessionFiles?: string[]) =>
+        refreshUsage({
+          config: getRuntimeConfig(),
+          agentId,
+          waitForRefresh: true,
+          ...(sessionFiles ? { sessionFiles } : {}),
+        });
+      await refresh();
+      // Archives of sessions this store never knew, more than two refresh batches of them.
+      const archives = Array.from({ length: 120 }, (_, index) =>
+        path.join(
+          state.sessionsDir(agentId),
+          `gone-${index}.jsonl.deleted.2026-01-01T00-00-00.000Z`,
+        ),
+      );
+      await fs.mkdir(state.sessionsDir(agentId), { recursive: true });
+      for (const archive of archives) {
+        await fs.writeFile(
+          archive,
+          `${JSON.stringify({ type: "message", timestamp: new Date(now).toISOString(), message: usageMessage(7, now) })}\n`,
+        );
+      }
+      const request = { projection: "overview", range: "7d", mode: "specific", groupBy: "family" };
+      const uncached = vi
+        .spyOn(usageResultCache, "loadSessionsUsageSnapshotCached")
+        .mockImplementation((snapshot) => snapshot.load());
+      try {
+        // The refresh has summarized half of them: the totals are short, and the reply says so.
+        await refresh(archives.slice(0, 60));
+        const short = await readUsage(request);
+        expect(short.totals.totalTokens).toBe(100 + 60 * 7);
+        expect(short.cacheStatus?.pendingFiles).toBe(60);
+        expect(short.cacheStatus?.status).not.toBe("fresh");
+        expect(short.partial?.reason).toBe("summarizing");
+        await refresh();
+        const complete = await readUsage(request);
+        expect(complete.totals.totalTokens).toBe(100 + 120 * 7);
+        expect(complete.cacheStatus).toMatchObject({ pendingFiles: 0, status: "fresh" });
+        expect(complete.partial).toBeUndefined();
+      } finally {
+        uncached.mockRestore();
+      }
+    } finally {
+      await sessionRows.dispose();
+    }
+  });
+});
 
 it("sums an operator's view in SQL by the session filter's rule, deleted sessions included", async () => {
   await withOpenClawTestState(

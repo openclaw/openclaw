@@ -403,7 +403,7 @@ export const usageHandlers: GatewayRequestHandlers = {
             : loadedSummaries.cacheStatus;
           // Unsummarized instances (refresh or upgrade backfill) make every total a lower bound.
           const unsummarized = summed
-            ? { count: summed.pending, of: summed.population }
+            ? { count: summed.pending, of: summed.cachedFiles }
             : overviewSummaries?.summarizing
               ? { count: overviewSummaries.summarizing, of: overviewSummaries.instances }
               : undefined;
