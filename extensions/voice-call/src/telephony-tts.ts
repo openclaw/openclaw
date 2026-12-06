@@ -37,11 +37,13 @@ export async function createTelephonyTtsProvider(params: {
 
   return {
     synthesisTimeoutMs,
-    synthesizeForTelephony: async (text: string) => {
+    synthesizeForTelephony: async (text: string, signal?: AbortSignal) => {
+      signal?.throwIfAborted();
       const prepared = await runtime.prepareTtsRequest({
         cfg: preparedConfig.cfg,
         text,
       });
+      signal?.throwIfAborted();
       const directives = prepared.directives;
       if (directives.warnings.length > 0) {
         logger?.warn?.(
@@ -55,6 +57,7 @@ export async function createTelephonyTtsProvider(params: {
         text: cleanText,
         cfg: prepared.cfg,
         overrides: directives.overrides,
+        ...(signal ? { signal } : {}),
       });
 
       if (!result.success || !result.audioBuffer || !result.sampleRate) {

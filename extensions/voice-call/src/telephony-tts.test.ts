@@ -67,6 +67,40 @@ describe("createTelephonyTtsProvider", () => {
     );
   });
 
+  it("forwards the caller abort signal to telephony synthesis", async () => {
+    const controller = new AbortController();
+    const textToSpeechTelephony = vi.fn(async () => audioResult);
+    const provider = await createProvider(textToSpeechTelephony);
+
+    await provider.synthesizeForTelephony("hello", controller.signal);
+
+    expect(textToSpeechTelephony).toHaveBeenCalledWith(
+      expect.objectContaining({ signal: controller.signal }),
+    );
+  });
+
+  it("keeps the request shape unchanged when the caller supplies no signal", async () => {
+    const textToSpeechTelephony = vi.fn<TelephonyTtsRuntime["textToSpeechTelephony"]>(
+      async () => audioResult,
+    );
+    const provider = await createProvider(textToSpeechTelephony);
+
+    await provider.synthesizeForTelephony("hello");
+
+    expect(textToSpeechTelephony.mock.calls[0]?.[0]).not.toHaveProperty("signal");
+  });
+
+  it("does not start synthesis when the caller signal is already aborted", async () => {
+    const controller = new AbortController();
+    const reason = new Error("barge-in");
+    controller.abort(reason);
+    const textToSpeechTelephony = vi.fn(async () => audioResult);
+    const provider = await createProvider(textToSpeechTelephony);
+
+    await expect(provider.synthesizeForTelephony("hello", controller.signal)).rejects.toBe(reason);
+    expect(textToSpeechTelephony).not.toHaveBeenCalled();
+  });
+
   it.each([
     ["[[tts]]Hello caller[[/tts]]", "Hello caller", undefined, { text: "Hello caller" }],
     [

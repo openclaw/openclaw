@@ -2,6 +2,7 @@ import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { SpeechTelephonySynthesisRequest } from "./provider-types.js";
 import {
   buildTtsSystemPromptHint,
   createMockSpeechProvider,
@@ -19,6 +20,7 @@ import {
   synthesizeSpeech,
   textToSpeech,
   textToSpeechCore,
+  textToSpeechTelephony,
   transcodeAudioBufferMock,
   type OpenClawConfig,
   type SpeechListVoicesRequest,
@@ -290,5 +292,57 @@ describe("TTS runtime native voice-note routing", () => {
     });
 
     expect(listVoicesMock).toHaveBeenCalledWith(expect.objectContaining({ timeoutMs: 45_000 }));
+  });
+
+  it("stops the provider fallback chain when the request owner aborts synthesis", async () => {
+    let primarySignal: AbortSignal | undefined;
+    const primarySynthesize = vi.fn(async (request: SpeechTelephonySynthesisRequest) => {
+      primarySignal = request.signal;
+      await new Promise<void>((resolve) => {
+        primarySignal!.addEventListener("abort", () => resolve(), { once: true });
+      });
+      throw new Error("primary stopped after owner abort");
+    });
+    const fallbackSynthesize = vi.fn(async () => ({
+      audioBuffer: Buffer.from("fallback"),
+      outputFormat: "pcm",
+      sampleRate: 8000,
+    }));
+    installSpeechProviders([
+      createMockSpeechProvider("primary", {
+        autoSelectOrder: 10,
+        synthesizeTelephony: primarySynthesize,
+      }),
+      createMockSpeechProvider("fallback", {
+        autoSelectOrder: 20,
+        synthesizeTelephony: fallbackSynthesize,
+      }),
+    ]);
+    const controller = new AbortController();
+    const reason = new Error("barge-in");
+    const cfg: OpenClawConfig = {
+      tts: { enabled: true, provider: "primary", providers: { primary: {}, fallback: {} } },
+    };
+    const pending = textToSpeechTelephony({
+      text: "abort fallback",
+      cfg,
+      prefsPath: prefsPathFor("tts-abort-fallback"),
+      signal: controller.signal,
+      timeoutMs: 60_000,
+    }).then(
+      (value) => ({ value, error: undefined }),
+      (error: unknown) => ({ value: undefined, error }),
+    );
+    try {
+      await vi.waitFor(() => expect(primarySynthesize).toHaveBeenCalledTimes(1));
+      expect(primarySignal).toBe(controller.signal);
+      controller.abort(reason);
+      const settled = await pending;
+      expect(settled.error).toBe(reason);
+      expect(fallbackSynthesize).not.toHaveBeenCalled();
+    } finally {
+      controller.abort(reason);
+      await pending;
+    }
   });
 });

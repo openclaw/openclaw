@@ -104,6 +104,7 @@ const {
   setTtsMachinePrefsPathResolver,
 
   synthesizeSpeech,
+  textToSpeechTelephony,
 } = await import("./runtime-api.js");
 export {
   buildTtsSystemPromptHint,
@@ -111,6 +112,7 @@ export {
   resolveTtsConfig,
   setTtsMachinePrefsPathResolver,
   synthesizeSpeech,
+  textToSpeechTelephony,
 };
 export const { prepareTtsRequest } = await import("./tts-request.js");
 export const { maybeApplyTtsToPayloadCore } = await import("./tts-payload.js");
