@@ -49,6 +49,8 @@ export type SessionRecentConversationTurn = SessionRecentConversationText & {
   isCompletedAnswer?: true;
   runId?: string;
   steerTargetRunId?: string;
+  /** Confirmed current-source tool delivery following this raw user turn. */
+  hasCompletedAnswer?: true;
 };
 
 export type ReadRecentSessionConversationTextOptions = {
@@ -188,6 +190,7 @@ export function readRecentTranscriptConversationText(
   const maxMessages = pending ? MAX_VISIBLE_MESSAGE_MAX_MESSAGES : Number.POSITIVE_INFINITY;
   let remainingBytes = MAX_VISIBLE_MESSAGE_MAX_BYTES;
   const recent: ExtractedRecentConversationText[] = [];
+  let completedAnswer = false;
   scan: for (
     let offset = 0;
     offset < maxMessages && (pending ? pending.size > 0 : recent.length < limit);
@@ -218,6 +221,37 @@ export function readRecentTranscriptConversationText(
         break scan;
       }
       const extracted = extractRecentConversationText(event.event, options);
+      if (options.includeTurnIdentity) {
+        const message = asOptionalRecord(asOptionalRecord(event.event)?.message);
+        if (
+          (options.beforeTimestampMs === undefined ||
+            timestamp === undefined ||
+            timestamp < options.beforeTimestampMs) &&
+          (options.minTimestampMs === undefined ||
+            timestamp === undefined ||
+            timestamp >= options.minTimestampMs)
+        ) {
+          if (
+            options.includeMessageToolSourceReplies &&
+            message?.role === "toolResult" &&
+            message.toolName === "message"
+          ) {
+            const delivery = asOptionalRecord(asOptionalRecord(message.details)?.messageDelivery);
+            // This fact is written by the message tool's source-delivery owner.
+            // A later presentation error cannot undo its confirmed delivery.
+            completedAnswer ||=
+              delivery?.status === "settled" &&
+              delivery.partialDelivery === false &&
+              delivery.sourceReplyDelivered === true;
+          }
+        }
+        if (message?.role === "user") {
+          if (completedAnswer && extracted?.entry.role === "user") {
+            extracted.entry.hasCompletedAnswer = true;
+          }
+          completedAnswer = false;
+        }
+      }
       if (
         extracted &&
         (options.beforeTimestampMs === undefined ||
