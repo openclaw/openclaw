@@ -155,6 +155,31 @@ describe("worktree default-base preparation", () => {
     });
   });
 
+  it("keeps a local default branch that has commits origin lacks", async () => {
+    await createRemote();
+    await git(repo, "fetch", "origin");
+    await git(repo, "remote", "set-head", "origin", "main");
+    const local = await createChildCommit(undefined, "local work");
+    await git(repo, "update-ref", "refs/heads/main", local);
+    await expect(resolveWorktreeBase(repo, "main")).resolves.toMatchObject({
+      commit: local,
+      recordRef: "main",
+    });
+  });
+
+  it("resolves refs/heads/<default> as the local branch", async () => {
+    await createRemote();
+    await git(repo, "fetch", "origin");
+    await git(repo, "remote", "set-head", "origin", "main");
+    const local = await git(repo, "rev-parse", "main");
+    const advanced = await createChildCommit();
+    await git(repo, "push", "-q", "origin", `${advanced}:refs/heads/main`);
+    await expect(resolveWorktreeBase(repo, "refs/heads/main")).resolves.toMatchObject({
+      commit: local,
+      recordRef: "refs/heads/main",
+    });
+  });
+
   it("confirms an unchanged default from origin's advertisement without fetching", async () => {
     const now = Date.now();
     const clock = vi.spyOn(Date, "now").mockReturnValue(now);

@@ -7,7 +7,7 @@ import {
   type ErrorShape,
   type SessionsCreateParams,
 } from "../../../packages/gateway-protocol/src/index.js";
-import { remoteDefaultNamedBy } from "../../agents/worktrees/base-ref.js";
+import { namesRemoteDefault, resolveDefaultBranchBase } from "../../agents/worktrees/base-ref.js";
 import { patchSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { withSessionActorStorage } from "../../config/sessions/session-actor-storage-acquisition.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
@@ -446,20 +446,28 @@ export async function prepareSessionWorkspaceForRun(params: {
       // saved before project sessions stopped binding directly to the shared clone.
       pending ??= { titleSource: "" };
       let acceptedBase: { baseRef?: string; baseCommit: string } | undefined;
-      // A base naming origin's default branch takes the same credentialed refresh as no base.
       if (!pending.baseCommit && project?.source === "cloned") {
-        const defaultRef =
-          pending.baseRef &&
-          (await remoteDefaultNamedBy(directory, pending.baseRef, signal, assertProjectCurrent));
-        if (!pending.baseRef || defaultRef) {
+        // A base naming origin's default branch takes the same credentialed refresh as no base.
+        const prepareDefault = async () => {
           const base = await prepareProjectCloneDefaultBase(project, cloneOptions);
-          // A renamed remote default no longer matches the requested branch, which then resolves as named.
-          if (!defaultRef || base.baseRef === defaultRef) {
-            acceptedBase = base;
-          }
-        }
+          return { commit: base.baseCommit, gitOperand: base.baseRef, recordRef: base.baseRef };
+        };
+        const base = pending.baseRef
+          ? await resolveDefaultBranchBase(
+              directory,
+              pending.baseRef,
+              prepareDefault,
+              signal,
+              assertProjectCurrent,
+            )
+          : await prepareDefault();
+        acceptedBase = base && { baseRef: base.recordRef, baseCommit: base.commit };
       }
       if (pending.baseRef && !pending.baseCommit && !acceptedBase) {
+        // A base naming origin's default branch fetches here, under the same phase as an empty base.
+        if (await namesRemoteDefault(directory, pending.baseRef, signal)) {
+          status("preparing_worktree_base");
+        }
         let resolved = await resolveSessionWorktreeBase(directory, pending.baseRef, signal);
         if (
           !resolved.ok &&

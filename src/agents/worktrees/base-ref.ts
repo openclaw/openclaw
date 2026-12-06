@@ -92,67 +92,27 @@ export async function resolveWorktreeCreationBase(
       warning: undefined,
     };
   }
-  // An explicit ref naming origin's default branch takes the default path, which fetches
-  // its current tip; other explicit refs and pinned commits resolve locally.
-  const defaultRef =
-    params.baseRef &&
-    (await remoteDefaultNamedBy(repoRoot, params.baseRef, params.signal, params.commitGuard));
-  if (!params.baseRef || defaultRef) {
-    params.onProgress?.("base");
-  }
-  if (params.prepareBase && (!params.baseRef || defaultRef)) {
-    const base = await params.prepareBase({
-      signal: params.signal,
-      assertCurrent: params.commitGuard,
-      localDefault: "fast-forward",
-      waitBudget: params.waitBudget,
-    });
-    if (!params.baseRef || !defaultRef) {
-      return base;
-    }
-    return await selectNamedDefault(
-      repoRoot,
-      base,
-      params.baseRef,
-      defaultRef,
-      params.signal,
-      params.commitGuard,
-    );
-  }
+  const { prepareBase, waitBudget, signal, commitGuard } = params;
   return await resolveWorktreeBase(
     repoRoot,
     params.baseRef,
-    params.signal,
-    params.commitGuard,
-    "fast-forward",
-  );
-}
-
-/** The default-path record ref (`origin/<default>`) when a ref spells origin's recorded default branch. */
-export async function remoteDefaultNamedBy(
-  repoRoot: string,
-  baseRef: string,
-  signal?: AbortSignal,
-  assertCurrent?: () => void,
-): Promise<string | undefined> {
-  const head = await runGit(repoRoot, ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"], {
     signal,
-    beforeRun: assertCurrent,
-  });
-  signal?.throwIfAborted();
-  // No `origin/HEAD` means no known default; an interrupted lookup still fails.
-  const branch =
-    head.termination === "exit" && head.code !== 0
-      ? undefined
-      : requireGitCommandOutput("git symbolic-ref", head)
-          .trim()
-          .replace(/^refs\/remotes\/origin\//u, "");
-  return branch &&
-    [branch, `origin/${branch}`, `refs/heads/${branch}`, `refs/remotes/origin/${branch}`].includes(
-      baseRef,
-    )
-    ? `origin/${branch}`
-    : undefined;
+    commitGuard,
+    "fast-forward",
+    undefined,
+    async () => {
+      // Only the default-branch preparation fetches; named refs and pinned commits resolve locally.
+      params.onProgress?.("base");
+      return prepareBase
+        ? await prepareBase({
+            signal,
+            assertCurrent: commitGuard,
+            localDefault: "fast-forward",
+            waitBudget,
+          })
+        : await prepareLocalDefault(repoRoot, signal, commitGuard, "fast-forward");
+    },
+  );
 }
 
 export async function resolveWorktreeBase(
@@ -162,12 +122,25 @@ export async function resolveWorktreeBase(
   assertCurrent?: () => void,
   localDefault: "preserve" | "fast-forward" = "preserve",
   idleIoPriority?: boolean,
+  prepareDefault = () =>
+    prepareLocalDefault(repoRoot, signal, assertCurrent, localDefault, idleIoPriority),
 ): Promise<ResolvedWorktreeBase> {
-  const defaultRef =
-    baseRef && (await remoteDefaultNamedBy(repoRoot, baseRef, signal, assertCurrent));
-  if (baseRef && !defaultRef) {
-    return await resolveNamedBase(repoRoot, baseRef, signal, assertCurrent);
+  if (!baseRef) {
+    return await prepareDefault();
   }
+  return (
+    (await resolveDefaultBranchBase(repoRoot, baseRef, prepareDefault, signal, assertCurrent)) ??
+    (await resolveNamedBase(repoRoot, baseRef, signal, assertCurrent))
+  );
+}
+
+async function prepareLocalDefault(
+  repoRoot: string,
+  signal: AbortSignal | undefined,
+  assertCurrent: (() => void) | undefined,
+  localDefault: "preserve" | "fast-forward",
+  idleIoPriority?: boolean,
+): Promise<ResolvedWorktreeBase> {
   const options = {
     idleIoPriority,
     signal,
@@ -187,34 +160,72 @@ export async function resolveWorktreeBase(
     ),
   );
   const checkout = await fs.realpath(repoRoot);
-  const base = await withWorktreeBasePreparation({ repoRoot: checkout, commonDir }, (resolve) =>
+  return await withWorktreeBasePreparation({ repoRoot: checkout, commonDir }, (resolve) =>
     resolve({ signal, assertCurrent, localDefault, idleIoPriority }),
   );
-  return !baseRef || !defaultRef
-    ? base
-    : await selectNamedDefault(repoRoot, base, baseRef, defaultRef, signal, assertCurrent);
+}
+
+/** `origin/<default>` when a ref spells origin's recorded default branch as a remote branch or bare name. */
+export async function namesRemoteDefault(
+  repoRoot: string,
+  baseRef: string,
+  signal?: AbortSignal,
+  assertCurrent?: () => void,
+): Promise<string | undefined> {
+  const head = await runGit(repoRoot, ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"], {
+    signal,
+    beforeRun: assertCurrent,
+  });
+  signal?.throwIfAborted();
+  // No `origin/HEAD` means no known default; an interrupted lookup still fails.
+  const branch =
+    head.termination === "exit" && head.code !== 0
+      ? undefined
+      : requireGitCommandOutput("git symbolic-ref", head)
+          .trim()
+          .replace(/^refs\/remotes\/origin\//u, "");
+  return branch && [branch, `origin/${branch}`, `refs/remotes/origin/${branch}`].includes(baseRef)
+    ? `origin/${branch}`
+    : undefined;
 }
 
 /**
- * An explicit default-branch base reads origin's tracking ref, which the default path just
- * refreshed or a later explicit fetch moved. After a remote default rename the default path
- * lands on another branch, so the requested ref resolves as named.
+ * A base naming origin's default branch starts from origin's tracking ref after the default
+ * preparation refreshed it; a later explicit fetch may also have moved it. Undefined means the
+ * ref resolves as named: another ref, a default origin has since renamed, or a local default
+ * with commits origin lacks.
  */
-async function selectNamedDefault(
+export async function resolveDefaultBranchBase(
   repoRoot: string,
-  base: ResolvedWorktreeBase,
   baseRef: string,
-  defaultRef: string,
+  prepareDefault: () => Promise<ResolvedWorktreeBase>,
   signal?: AbortSignal,
   assertCurrent?: () => void,
-): Promise<ResolvedWorktreeBase> {
-  if (base.recordRef !== defaultRef) {
-    return await resolveNamedBase(repoRoot, baseRef, signal, assertCurrent);
+): Promise<ResolvedWorktreeBase | undefined> {
+  const defaultRef = await namesRemoteDefault(repoRoot, baseRef, signal, assertCurrent);
+  if (!defaultRef) {
+    return undefined;
   }
-  const named = await resolveNamedBase(repoRoot, defaultRef, signal, assertCurrent);
-  return named.commit === base.commit
+  const base = await prepareDefault();
+  if (base.recordRef !== defaultRef) {
+    return undefined;
+  }
+  const tip = await resolveNamedBase(repoRoot, defaultRef, signal, assertCurrent);
+  if (`origin/${baseRef}` === defaultRef) {
+    const local = await runGit(
+      repoRoot,
+      ["merge-base", "--is-ancestor", `refs/heads/${baseRef}`, tip.commit],
+      { signal, beforeRun: assertCurrent },
+    );
+    signal?.throwIfAborted();
+    // Exit 1: the local branch has commits origin lacks. A missing local branch exits 128.
+    if (local.termination === "exit" && local.code === 1) {
+      return undefined;
+    }
+  }
+  return tip.commit === base.commit
     ? base
-    : { ...named, fetchSucceeded: base.fetchSucceeded, warning: base.warning };
+    : { ...tip, fetchSucceeded: base.fetchSucceeded, warning: base.warning };
 }
 
 async function resolveNamedBase(
