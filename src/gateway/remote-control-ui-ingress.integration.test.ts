@@ -466,6 +466,9 @@ describe("remote Control UI ingress production composition", () => {
     expect(credentialed.response.headers.has("X-OpenClaw-Gateway-Authorization-Accepted")).toBe(
       false,
     );
+    expect(credentialed.response.headers.get("X-OpenClaw-Gateway-Authorization-Rejected")).toBe(
+      "v1",
+    );
     for (const pathname of [configPath, imagePaths[2]!]) {
       await expectStatus(fetch(`${directOrigin}${pathname}`), 401);
     }

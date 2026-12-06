@@ -66,6 +66,7 @@ const requestHeaders = new Set([
 ]);
 const responseHeaders = new Set([
   "x-openclaw-gateway-authorization-accepted",
+  "x-openclaw-gateway-authorization-rejected",
   "content-type",
   "content-length",
   "content-encoding",
