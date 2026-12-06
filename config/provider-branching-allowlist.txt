@@ -76,7 +76,6 @@ src/agents/agent-tools.finalize.ts	3
 src/agents/ai-transport-runtime-host.ts	1
 src/agents/anthropic-payload-log.ts	1
 src/agents/btw-runtime.ts	1
-src/agents/btw-stream.ts	1
 src/agents/cli-auth-epoch.ts	2
 src/agents/codex-native-web-search-core.ts	6
 src/agents/codex-native-web-search.ts	2
@@ -109,9 +108,8 @@ src/agents/embedded-agent-runner/replay-history.ts	1
 src/agents/embedded-agent-runner/run-loop.ts	1
 src/agents/embedded-agent-runner/run.overflow-compaction.harness.ts	4
 src/agents/embedded-agent-runner/run/attempt-history-prepare.ts	2
-src/agents/embedded-agent-runner/run/attempt-permission-prompt.ts	1
 src/agents/embedded-agent-runner/run/attempt-recovery.ts	1
-src/agents/embedded-agent-runner/run/attempt-session-prepare.ts	7
+src/agents/embedded-agent-runner/run/attempt-session-prepare.ts	3
 src/agents/embedded-agent-runner/run/attempt-stream-settle.ts	5
 src/agents/embedded-agent-runner/run/attempt-stream.ts	1
 src/agents/embedded-agent-runner/run/attempt-tool-call-replay-sanitization.ts	2
@@ -194,7 +192,7 @@ src/agents/tools/pdf-tool.helpers.ts	1
 src/agents/tools/pdf-tool.ts	4
 src/agents/tools/video-generate-tool.ts	2
 src/agents/tools/web-search-provider-common.ts	3
-src/agents/transcript-policy.ts	9
+src/agents/transcript-policy.ts	4
 src/agents/transcript-sanitize.ts	25
 src/agents/transport-message-transform.ts	2
 src/plugins/provider-replay-helpers.ts	16

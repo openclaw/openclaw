@@ -184,7 +184,6 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     model: attempt.modelId,
     api: attempt.model.api,
     baseUrl: attempt.model.baseUrl,
-    inHistorySystemUpdates: transcriptPolicy.inHistorySystemUpdates === true,
     // The session's selected human, never the current turn's sender classification.
     personalProfile: attempt.sessionUserProfileId,
     harness: attempt.agentHarnessRuntimeOverride ?? attempt.agentHarnessId ?? "openclaw",
@@ -294,6 +293,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
               toolPolicy: toolPolicyDigest,
               entries: sessionManager[sessionManagerReadTranscriptBranch](),
               historyBoundaryCount: sessionManager.getBoundaryCount(),
+              requesterMcpListingKey: input.bundleTools.requesterMcpListingKey,
             }),
     );
     if (changed) {
@@ -350,6 +350,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
             systemPrompt: freshSystemPrompt,
             entries,
             historyBoundaryCount: sessionManager.getBoundaryCount(),
+            requesterMcpListingKey: input.bundleTools.requesterMcpListingKey,
           });
           // Keep an attempt's restart visible through subsequent continuation preparations.
           if (prepared.restart || state.systemPromptSeries === undefined) {
@@ -405,8 +406,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
           entries: sessionManager[sessionManagerReadTranscriptBranch](),
           historyBoundaryCount: sessionManager.getBoundaryCount(),
           tools,
-          requesterMcpListingKey:
-            toolSurface === "direct" ? input.bundleTools.requesterMcpListingKey : undefined,
+          requesterMcpListingKey: input.bundleTools.requesterMcpListingKey,
           admitNewTools: !toolBase.fixedListing,
           sessionId: attempt.sessionId,
         });
@@ -496,8 +496,6 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
           supportsTurnInstructionReferences: transcriptPolicy.supportsTurnInstructionReferences,
           abortSignal: runAbortSignal,
           activeSession,
-          appendOnlyRuntimeContext: transcriptPolicy.appendOnlyRuntimeContext,
-          inHistorySystemUpdates: transcriptPolicy.inHistorySystemUpdates,
           attempt,
           ...preparedSessionManager.userMessageBoundary,
           isRawModelRun: input.isRawModelRun,

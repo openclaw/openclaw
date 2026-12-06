@@ -1162,6 +1162,24 @@ describe("Codex app-server thread lifecycle bindings", () => {
     },
   );
 
+  it("refuses a turn-scoped tool policy on a pending manual resume", async () => {
+    const fixture = await createManualResumeFixture();
+    try {
+      const before = await readCodexAppServerBinding(fixture.sessionFile);
+      await expect(
+        fixture.start({
+          params: { ...fixture.common.params, pluginHarnessToolPolicyScope: "turn" },
+        }),
+      ).rejects.toThrow(
+        `Cannot configure resumed Codex thread ${fixture.threadId} under a transient or incompatible session policy. ` +
+          "The thread is preserved; retry from its normal session or use /new for the current policy.",
+      );
+      expect(await readCodexAppServerBinding(fixture.sessionFile)).toEqual(before);
+    } finally {
+      fixture.close();
+    }
+  });
+
   it.each(["attach", "release", "reset"] as const)(
     "queues same-thread %s behind ordinary preparation without blocking siblings",
     async (operation) => {

@@ -422,10 +422,12 @@ Supply the message body in the required `message` argument. Hidden aliases such 
 Pass an optional `description` for a sender-written preview up to 280 characters.
 Write one short paragraph without line breaks; any line breaks are replaced by
 spaces. The description cannot be blank. Control UI shows the linked source above
-the message. **Show more** reveals the original `message` inline, and **Show less**
-appears at the bottom of the open message.
-Without a description, it shows the original directly. Adjacent messages keep
-their own descriptions, original content, order, and actions. Passive
+a collapsed preview of up to two lines. With a description, the preview shows the
+description, and **Show more** always reveals the original `message` inline.
+Without one, the preview shows the start of the original `message`, and
+**Show more** appears only when it runs past two lines. **Show less** appears at
+the bottom of the open message. Adjacent messages keep their own descriptions,
+original content, order, and actions. Passive
 `mode: "notify"` keeps preview metadata in its ephemeral queued event; it does not
 create a chat bubble.
 

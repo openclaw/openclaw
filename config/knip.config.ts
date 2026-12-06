@@ -39,6 +39,8 @@ const repositoryScriptEntries = [
   "scripts/perf/ci-adaptive-scoring-measure.mjs!",
   "scripts/perf/cron-run-history-sort-measure.mjs!",
   "scripts/perf/ui-e2e-worker-affinity-measure.mts",
+  "scripts/perf/worker-launch-build.ts!",
+  "scripts/perf/worker-bundle-delta-measure.mjs!",
   "scripts/perf/isolated-completion-registry-measure.ts!",
   "scripts/perf/audit-retention-fixture.mjs!",
   "scripts/perf/file-log-main-thread-measure.mjs!",
@@ -288,6 +290,8 @@ const repositoryScriptEntries = [
   "scripts/perf/plugin-invocation-scope-measure.ts!",
   "scripts/perf/prepared-plugin-lease-measure.mjs!",
   "scripts/perf/plugin-state-polling.mts!",
+  "scripts/perf/prepared-repository-startup.mts!",
+  "scripts/perf/prepared-repository-node.mts!",
   "scripts/bench-codex-validators.mts!",
   "scripts/bench-control-ui-navigation.ts!",
   // Per-method delay census and cross-engine readiness comparison.
@@ -1668,6 +1672,7 @@ const config = {
     ]),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/copilot-proxy`]: bundledPluginWorkspace(),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/crabbox`]: bundledPluginWorkspace([
+      "scripts/capture-runtime-transfer-setup.mjs!",
       // crabbox-apps/SKILL.md has agents run this bundled script by path.
       "skills/crabbox-apps/scripts/direct-portal.mjs!",
     ]),
