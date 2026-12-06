@@ -210,12 +210,7 @@ it.for(cases)(
                 let userAnchor = "";
                 userEnvelopes = new Map();
                 for (const message of context.messages) {
-                  // Legacy transient carriers intentionally refresh beyond the cache boundary.
-                  if (
-                    message.role !== "user" ||
-                    message.operatorMessage ||
-                    (message.runtimeContextCarrier && !message.runtimeContextCarrierRetained)
-                  ) {
+                  if (message.role !== "user" || message.operatorMessage) {
                     continue;
                   }
                   const { content, ...envelope } = message;

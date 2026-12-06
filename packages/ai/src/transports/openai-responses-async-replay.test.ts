@@ -216,21 +216,20 @@ it.each([
   ["provider", convertProviderResponsesMessages],
   ["transport", convertResponsesMessages],
 ] as const)(
-  "%s keeps a tail turn carrier with its user when steering follows",
+  "%s keeps a tail carrier at its stored position when steering follows",
   (_name, convert) => {
-    // Routes without retained carriers move the current turn's carrier to the tail.
     const turn = [user("look up"), ...toolRound("a"), carrierMessage("turn facts")];
     const first = convert(model, { messages: turn }, new Set(["openai"]));
     const next = convert(model, { messages: [...turn, user("steering")] }, new Set(["openai"]));
     expect(next.slice(0, first.length)).toEqual(first);
-    expectTypes(first, ["message", "message", "function_call", "function_call_output"]);
+    expectTypes(first, ["message", "function_call", "function_call_output", "message"]);
   },
 );
 
 it.each([
   ["provider", convertProviderResponsesMessages],
   ["transport", convertResponsesMessages],
-] as const)("%s anchors mixed-media shipped carriers before async replay", (_name, convert) => {
+] as const)("%s preserves mixed-media shipped carriers during async replay", (_name, convert) => {
   const prefix = asyncPrefix("resp_async");
   const tail = answer("answer", "resp_async", "msg_tail");
   const carrier = {
@@ -251,13 +250,13 @@ it.each([
 
   expectTypes(replay, [
     "message",
-    "message",
     "function_call",
+    "message",
     "message",
     "function_call_output",
     "message",
   ]);
-  expect(replay[1]).toMatchObject({
+  expect(replay[2]).toMatchObject({
     role: "user",
     content: [
       { type: "input_text", text: "runtime facts" },

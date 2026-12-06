@@ -814,8 +814,8 @@ or `systemPromptSeries=restarted:<reason>` when the attempt restarted it.
 Reasons are `new` (no saved series), `history` (compaction or a history rewrite),
 `model-change` (a model-change entry after the checkpoint), or `route:<part>`.
 The route part names the first changed element: `provider`, `model`, `api`,
-`baseUrl`, `inHistorySystemUpdates`, or `personalProfile`. Only these reason
-tokens are reported, never profile IDs, route-key contents, or prompt text.
+`baseUrl`, or `personalProfile`. Only these reason tokens are reported, never
+profile IDs, route-key contents, or prompt text.
 Raw model runs and settled-turn finalization have no series and omit the field.
 
 History baselines share a 16 MiB budget for fingerprint strings and container overhead, in addition to the 512-tracker limit. The least recently used baselines are released when either limit is reached; a single history exceeding the byte budget is not retained and can also evict older baselines. Evicted sessions start a fresh diagnostic baseline on their next request. Provider prompt observations retain bounded digests and wire metadata, not request payloads.
@@ -847,17 +847,15 @@ sessions, and the deferred tools the turn's requester was granted) are sent
 only when they change. A turn compares each snapshot with the latest copy the
 request already carries and omits an identical one, so history does not grow with
 repeated state. A snapshot the request does not carry, for example after
-compaction or on a route that clears turn-scoped updates, is sent in full,
-including its empty form. The granted-tools list is the exception: a missing
+compaction, is sent in full, including its empty form. The granted-tools list is the exception: a missing
 copy means no grant, so its empty form (`none`) is sent only to revoke an
 earlier grant. Execution still checks each call against the current turn's
 grant.
 
-Mid-session changes (skills, workspace files, permissions, exec wakes,
-inter-session input, subagent completions) go out as appended deltas: an
-in-history system message where the route supports one (direct Anthropic API
-keys on prefix-binding Claude models, native OpenAI Responses), otherwise a
-user-role note. Tools change only at a rebuild point or a tool configuration
+Runtime facts (exec wakes, inter-session input, and subagent completions) go out
+as appended user-side context. Persistent prompt changes (skills, workspace
+files, and permissions) use an in-history system message where the model API
+supports one, otherwise a user-role note. Tools change only at a rebuild point or a tool configuration
 change. Reordering existing `##` sections also appends an update, even when their
 text is unchanged. That update includes the complete current prompt in its new
 order; ordinary text edits still send only the changed sections. The pinned
@@ -882,12 +880,6 @@ model see a fully re-rendered prompt.
 
 Known exceptions:
 
-- Remote worker turns still render the system prompt on each turn.
-- A provider plugin can opt out of retained runtime-context carriers
-  (`appendOnlyRuntimeContext: false` in its replay policy), for example for
-  Gemini's managed explicit caching or a proxy that misreads a trailing
-  carrier. That route then drops the previous turn's carrier, which rewrites
-  that turn's tail once.
 - Routes that merge consecutive user turns (strict Chat Completions
   compatibility, Google, Bedrock) can rewrite the last message once. This
   happens when a turn with a prompt update ends without a stored assistant
