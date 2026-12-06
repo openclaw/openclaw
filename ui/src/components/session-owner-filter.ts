@@ -17,6 +17,7 @@ export class SessionOwnerFilter {
     scope: null,
   };
   private userIntent = false;
+  private unscopedChoiceScope?: number;
   private ownerFacet: { agentId: string; multiple: boolean } | null = null;
 
   constructor(
@@ -35,6 +36,21 @@ export class SessionOwnerFilter {
     return gateway ? gatewayPresentationScope(gateway).displayUser?.id.trim() : undefined;
   }
 
+  /** Only a confirmed profileless connection (or an explicit choice) should show all rows. */
+  get awaitingProfile(): boolean {
+    const gateway = this.getGateway();
+    const snapshot = gateway?.snapshot;
+    return (
+      gateway !== undefined &&
+      snapshot?.phase === "connected" &&
+      snapshot.hello?.policy?.hasMultipleSessionSharingIdentities === true &&
+      snapshot.selfUser === undefined &&
+      snapshot.hello.auth?.profileActivityViewerId === undefined &&
+      !this.selfUserId &&
+      this.unscopedChoiceScope !== gatewayPresentationScope(gateway).key
+    );
+  }
+
   read() {
     const gateway = this.getGateway();
     const selfUserId = this.selfUserId;
@@ -42,7 +58,10 @@ export class SessionOwnerFilter {
     const viewerId = hello?.auth?.profileActivityViewerId;
     const scope =
       gateway && selfUserId ? JSON.stringify([gateway.connection.gatewayUrl, selfUserId]) : null;
-    const scopeChanged = scope !== this.value.scope;
+    const scopeChanged =
+      scope !== this.value.scope ||
+      (this.unscopedChoiceScope !== undefined &&
+        (!gateway || this.unscopedChoiceScope !== gatewayPresentationScope(gateway).key));
     let value = this.value;
     if (scopeChanged) {
       value = {
@@ -55,6 +74,7 @@ export class SessionOwnerFilter {
       };
     }
     if (value !== this.value) {
+      this.unscopedChoiceScope = undefined;
       this.userIntent = false;
       this.ownerFacet = null;
       this.value = value;
@@ -97,6 +117,8 @@ export class SessionOwnerFilter {
     const selfUserId = this.selfUserId;
     if (gateway && selfUserId) {
       storeSidebarSessionOwnerFilter(gateway.connection.gatewayUrl, selfUserId, this.value);
+    } else if (gateway && this.awaitingProfile) {
+      this.unscopedChoiceScope = gatewayPresentationScope(gateway).key;
     }
     this.notify();
   }

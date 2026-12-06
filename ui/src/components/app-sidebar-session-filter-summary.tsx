@@ -28,13 +28,15 @@ function SidebarOwnerPicker(props: { host: SessionListHost }) {
       ? gatewayPresentationScope(props.host.sessionDataContext.gateway).displayUser?.id
       : undefined);
   const label = () =>
-    props.host.sessionInvolvingMeFilterActive
-      ? t("sessionsView.involvingMe")
-      : ownerId() && ownerId() === selfId()
-        ? t("chat.sidebar.mySessions")
-        : ownerId()
-          ? (owners().find((entry) => entry.id === ownerId())?.label ?? ownerId()!)
-          : t("sessionsView.allOwners");
+    props.host.sessionOwnerFilterPending
+      ? t("sessionsView.owners")
+      : props.host.sessionInvolvingMeFilterActive
+        ? t("sessionsView.involvingMe")
+        : ownerId() && ownerId() === selfId()
+          ? t("chat.sidebar.mySessions")
+          : ownerId()
+            ? (owners().find((entry) => entry.id === ownerId())?.label ?? ownerId()!)
+            : t("sessionsView.allOwners");
   const options = () => [
     { value: "all", label: t("sessionsView.allOwners") },
     { value: "involving-me", label: t("sessionsView.involvingMe") },
@@ -55,6 +57,7 @@ function SidebarOwnerPicker(props: { host: SessionListHost }) {
           ownerId(),
           selfId(),
           props.host.sessionInvolvingMeFilterActive,
+          props.host.sessionOwnerFilterPending,
           Boolean(props.host.sidebarSnapshot),
           isMobileNavLayout(),
           getLocale(),
@@ -69,11 +72,13 @@ function SidebarOwnerPicker(props: { host: SessionListHost }) {
           id: "sidebar-session-owner-title",
           class: "sidebar-session-owner-filter",
           label: t("sessionsView.owners"),
-          value: props.host.sessionInvolvingMeFilterActive
-            ? "involving-me"
-            : ownerId()
-              ? `owner:${ownerId()}`
-              : "all",
+          value: props.host.sessionOwnerFilterPending
+            ? null
+            : props.host.sessionInvolvingMeFilterActive
+              ? "involving-me"
+              : ownerId()
+                ? `owner:${ownerId()}`
+                : "all",
           disabled: Boolean(props.host.sidebarSnapshot),
           searchable: "always" as const,
           sheet: isMobileNavLayout(),
@@ -99,7 +104,12 @@ function SidebarOwnerPicker(props: { host: SessionListHost }) {
   );
   return (
     <Show
-      when={owners().length > 0 || ownerId() !== null || props.host.sessionInvolvingMeFilterActive}
+      when={
+        props.host.sessionOwnerFilterPending ||
+        owners().length > 0 ||
+        ownerId() !== null ||
+        props.host.sessionInvolvingMeFilterActive
+      }
       fallback={<span class="sidebar-panel-header__title">{t("chat.sidebar.threads")}</span>}
     >
       <SidebarViewBoundary
@@ -114,7 +124,11 @@ function SidebarOwnerPicker(props: { host: SessionListHost }) {
               type="button"
               class="picker-select__trigger"
               disabled={picker().params.disabled}
-              aria-label={`${picker().params.label}: ${label()}`}
+              aria-label={
+                props.host.sessionOwnerFilterPending
+                  ? picker().params.label
+                  : `${picker().params.label}: ${label()}`
+              }
               aria-haspopup="listbox"
               aria-expanded="false"
               onClick={() => (openOnLoad = true)}
@@ -124,7 +138,7 @@ function SidebarOwnerPicker(props: { host: SessionListHost }) {
                 }
               }}
             >
-              <Show when={picker().params.renderLeading({ value: picker().params.value })}>
+              <Show when={picker().params.renderLeading({ value: picker().params.value ?? "" })}>
                 {(avatar) => <span class="picker-select__leading">{avatar()}</span>}
               </Show>
               <span class="picker-select__copy">

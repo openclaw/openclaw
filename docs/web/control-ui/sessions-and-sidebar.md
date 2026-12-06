@@ -183,9 +183,10 @@ Selecting an owner only narrows those readable sessions; it never grants access
 to that person's other conversations or private profile. People with no readable
 owned sessions do not appear as owner choices. If a selected owner no longer has
 matching sessions, the list stays empty instead of switching to **All owners**.
-Before a profile is identified,
-or when the connection has no durable profile, the list shows **All owners**.
-Identifying the profile restores its saved choice or the default for that role.
+On a multi-user Gateway, Sessions waits for your profile before showing live rows.
+A temporary profile lookup failure is retried. You can choose **All owners** while
+waiting without changing your saved filter. When identified, you get your saved
+choice or your role's default. A confirmed profileless connection shows **All owners**.
 During reconnection, a known profile's title and filter stay in place until identity
 resolves or the connection changes.
 The filtered session list loads before custom group metadata, so a slow group
