@@ -417,7 +417,7 @@ work retain their delivery and completion obligations. Use Stop to cancel runnin
 
 Supply the message body in the required `message` argument. Hidden aliases such as `SendMessage`, `content`, and `text` are not accepted.
 
-`sessions_send` runs another session on the same Gateway and optionally waits for the response. Its `sessionKey`, `label`, or `agentId` selects local model context, not an external destination. A peer's reply reaches the requester once, either inline or as a later inter-session input. Continue the conversation with another `sessions_send`. To post to a channel, use `message` with an explicit channel and target.
+`sessions_send` runs another session on the same Gateway and optionally waits for the response. Its `sessionKey`, `label`, or `agentId` selects local model context, not an external destination. A peer's reply comes back only inline, inside the reply wait. OpenClaw never copies it into the sender later; read a late reply with `sessions_history`. Continue the conversation with another `sessions_send`. To post to a channel, use `message` with an explicit channel and target.
 
 Pass an optional `description` for a sender-written preview up to 280 characters.
 Write one short paragraph without line breaks; any line breaks are replaced by
@@ -555,9 +555,9 @@ admission for every send. The sending tool declares
 an upper deadline of its start time plus the admission ceiling plus the reply wait
 to the turn watchdog. An admission timeout can follow accepted input; inspect the
 target before retrying.
-When that wait expires, eligible pending reply delivery continues observing the accepted
-run until it finishes; a wait interval does not discard a late reply. Nested
-inter-session replies use the same completion observation.
+When that wait expires, a send to your own child keeps observing the accepted run
+until it finishes and returns its result once. A send to a peer session does not: its
+late reply stays in the peer's transcript.
 On a Gateway, an eligible same-session follow-up retains its own accepted result;
 the guest does not need global `operator.write` permission to observe completion.
 An actual failed or cancelled run remains a failure, and any returned failure notice
@@ -571,7 +571,8 @@ to keep the receiver's configured budget; bound the CLI wait separately with
 An accepted result keeps target admission separate from reply delivery.
 `targetDisposition` is `queued` for a new turn or `steered` for input accepted by an active turn;
 `delivery.status` describes only the later reply delivery as `pending` or `skipped`.
-An inline reply has `delivery.status: "skipped"` and starts no additional requester turn.
+Only a send to your own child, or a self-send, can be `pending`. An inline reply has
+`delivery.status: "skipped"` and starts no additional requester turn.
 Neither field is a target-completion receipt.
 If the target accepts the message but the caller's role cannot observe the target's run
 (for example a session-scoped role without `operator.write`), the result is still
