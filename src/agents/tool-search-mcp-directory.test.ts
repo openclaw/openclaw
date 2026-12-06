@@ -362,8 +362,9 @@ describe("MCP directory in the system prompt", () => {
 
     // A forwarded bundle descriptor carries the owner and provider parameters, not the
     // process-local listing. It must not regain the warmed dispatch-ready signature.
-    const forwarded = tools.map((tool) => {
-      const copy = { ...tool };
+    const forwarded: AnyAgentTool[] = [];
+    for (const tool of tools) {
+      const copy = Object.assign({}, tool);
       const { pluginId, optional, mcp } = getPluginToolMeta(tool)!;
       const { serverName, safeServerName, toolName, operation } = mcp!;
       setPluginToolMeta(copy, {
@@ -371,8 +372,8 @@ describe("MCP directory in the system prompt", () => {
         optional,
         mcp: { serverName, safeServerName, toolName, operation },
       });
-      return copy;
-    });
+      forwarded.push(copy);
+    }
     const remote = apply(forwarded);
     expect(remote.directory).toContain(
       "dispatch_action only if tool_describe returns an input schema",
