@@ -125,9 +125,15 @@ vi.mock("../secrets/runtime.js", () => ({
   refreshActiveSecretsRuntimeSnapshotForConfig: mocks.refreshSecrets,
 }));
 // mock-isolation: Capture startup diagnostics without process logging state.
-vi.mock("../logging/subsystem.js", () => ({
-  createSubsystemLogger: () => ({ info: mocks.info, warn: mocks.warn, error: mocks.warn }),
-}));
+vi.mock("../logging/subsystem.js", () => {
+  const createSubsystemLogger = () => ({
+    info: mocks.info,
+    warn: mocks.warn,
+    error: mocks.warn,
+    child: createSubsystemLogger,
+  });
+  return { createSubsystemLogger };
+});
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => {
