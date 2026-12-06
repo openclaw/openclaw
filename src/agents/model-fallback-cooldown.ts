@@ -46,6 +46,12 @@ export function resolveCooldownDecision(params: {
   >;
   authStore: AuthProfileStore;
   profileIds: string[];
+  /**
+   * The provider entry authors its own key (`models.providers.<id>.apiKey`, or a
+   * SecretRef for one), so credential selection has a declared source that does
+   * not depend on the cooled profiles.
+   */
+  declaredDirectCredential?: boolean;
 }): CooldownDecision {
   const inferredReason =
     params.authRuntime.resolveProfilesUnavailableReason({
@@ -67,6 +73,12 @@ export function resolveCooldownDecision(params: {
 
   const isPersistentAuthIssue = inferredReason === "auth" || inferredReason === "auth_permanent";
   if (isPersistentAuthIssue) {
+    // A revoked profile only disables that profile. When the provider entry
+    // authors its own key, credential selection still has a declared source, so
+    // the whole provider must not be skipped before that source is tried.
+    if (params.declaredDirectCredential === true) {
+      return { type: "attempt", reason: inferredReason, markProbe: false };
+    }
     return {
       type: "skip",
       reason: inferredReason,

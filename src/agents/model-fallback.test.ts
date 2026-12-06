@@ -991,6 +991,33 @@ describe("runWithModelFallback", () => {
     },
   );
 
+  it("uses an explicitly configured replacement key while the saved profile is revoked", async () => {
+    const provider = `revoked-replacement-${crypto.randomUUID()}`;
+    const profileId = `${provider}:default`;
+    const store = apiKeyStore(["fallback", provider], {
+      [profileId]: { disabledUntil: Date.now() + 5 * 60_000, disabledReason: "auth_permanent" },
+    });
+    const cfg: OpenClawConfig = {
+      ...makeProviderFallbackCfg(provider),
+      models: {
+        providers: {
+          [provider]: {
+            api: "anthropic-messages",
+            auth: "api-key",
+            apiKey: "replacement-key",
+            models: [],
+          },
+        },
+      },
+    };
+    const run = vi.fn(async (providerId: string) =>
+      providerId === provider ? "replacement reply" : "fallback reply",
+    );
+    const result = await runWithStoredAuth({ cfg, store, provider, run });
+    expect(result.result).toBe("replacement reply");
+    expect(run.mock.calls).toMatchObject([[provider, "m1", expect.any(Object)]]);
+  });
+
   it("keeps a pending OAuth user lock in the fallback auth scope", async () => {
     const provider = `pending-lock-${crypto.randomUUID()}`;
     const pendingProfileId = `${provider}:pending`;

@@ -233,6 +233,30 @@ export const hasUsableCustomProviderApiKey = (
   sourceConfig?: OpenClawConfig,
 ) => Boolean(resolveUsableCustomProviderApiKey({ cfg, provider, env, sourceConfig }));
 
+/** True when the provider entry authors its own key, independent of stored profiles. */
+export function hasAuthoredProviderApiKey(params: {
+  cfg: OpenClawConfig | undefined;
+  provider: string;
+  store?: AuthProfileStore;
+}): boolean {
+  if (params.store) {
+    const reference = resolveProviderEntryApiKeyProfileReference({
+      cfg: params.cfg,
+      provider: params.provider,
+      store: params.store,
+    });
+    // `apiKey: "<profileId>"` reuses a stored profile, so the entry owns no
+    // independent key for that case.
+    if (reference.kind === "literal" || reference.kind === "marker") {
+      return true;
+    }
+    if (reference.kind === "profile" || reference.kind === "profile-incompatible") {
+      return false;
+    }
+  }
+  return resolveProviderConfigSecretInput(params.cfg, params.provider).ref !== null;
+}
+
 /** True when explicit provider config should outrank profile/environment auth. */
 export function shouldPreferExplicitConfigApiKeyAuth(
   cfg: OpenClawConfig | undefined,

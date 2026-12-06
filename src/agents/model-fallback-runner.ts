@@ -31,6 +31,7 @@ import {
 } from "./fallback-skip-cache.js";
 import { isAgentHarnessPreflightError, isMissingAgentHarnessError } from "./harness/errors.js";
 import { LiveSessionModelSwitchError } from "./live-model-switch-error.js";
+import { hasAuthoredProviderApiKey } from "./model-auth-provider-config.js";
 import {
   appendFailedCandidateAttempt,
   hasDifferentLiveSessionRuntimeSelection,
@@ -389,6 +390,11 @@ async function runWithModelFallbackInternal<T>(
           authRuntime,
           authStore,
           profileIds,
+          declaredDirectCredential: hasAuthoredProviderApiKey({
+            cfg: params.cfg,
+            provider: candidate.provider,
+            store: authStore,
+          }),
         });
         const authMode =
           decision.reason === "billing" ||
