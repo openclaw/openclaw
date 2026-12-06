@@ -5,7 +5,6 @@ import type {
   WorkerOperatingSystem as ProtocolWorkerOperatingSystem,
   WorkerEnvironmentStartStatus,
 } from "../../packages/gateway-protocol/src/schema/environments.js";
-import type { WorkerAdmissionHandshake } from "../../packages/gateway-protocol/src/schema/worker-admission.js";
 import type { SecretRef } from "../config/types.secrets.js";
 import type { ImageGenerationProvider } from "../image-generation/provider-types.js";
 import type { MediaUnderstandingProvider } from "../media-understanding/provider-types.js";
@@ -192,8 +191,6 @@ export type WorkerNodeRuntimePreparation = WorkerNodeBootstrapAccess & {
     tlsFingerprint?: string;
     /** Core-owned location within the installed node package, outside dist and enrollment state. */
     packageRelativePath: string;
-    /** Identity-free installation captured before enrollment; uses the node's existing installer. */
-    installation?: { gatewayNamespace: string; build: WorkerAdmissionHandshake; prewarm: boolean };
   };
 };
 
@@ -469,7 +466,7 @@ export type WorkerProvider = {
         inspectPreparedWorkspace?: (transport: {
           runScript: (script: string, signal: AbortSignal) => Promise<string>;
           recordRecipePreparation?: (value: WorkerRecipePreparation) => Promise<void>;
-        }) => Promise<void>;
+        }) => Promise<boolean | void>;
         /** Bound to this preparation attempt; retained callbacks reject after it closes. */
         prepare: (transport: {
           runScript: (script: string, signal: AbortSignal) => Promise<string>;
@@ -593,6 +590,13 @@ export type WorkerProvider = {
     signal: AbortSignal;
     assertCurrent: () => void;
   }) => Promise<void>;
+  /** Snapshot whose immutable prepared contents match this lease; derived from provider records. */
+  resolvePreparedRepositorySnapshot?: (
+    leaseId: string,
+    baseCommit: string,
+  ) => Promise<string | undefined>;
+  /** All snapshots and allocation holds whose prepared artifacts the maintenance owner must retain. */
+  listPreparedRepositorySnapshots?: () => Promise<string[]>;
   /** Opt in to the cleanup-acceptance notification during session reclaim. */
   supportsCleanupAcceptance?: true;
   /** Idempotent; resolves only after the provider can prove teardown. */

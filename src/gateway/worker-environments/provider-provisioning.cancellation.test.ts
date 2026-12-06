@@ -79,7 +79,6 @@ function createRuntimeManager(
     auth: { mode: "token", token: "test-gateway-token" },
   };
   return createWorkerNodeEnrollmentManager({
-    gatewayNamespace: "gateway-test",
     store: support.testState.store,
     getConfig: () => support.testState.config,
     resolveAvailability: async () => ({ available: false }),

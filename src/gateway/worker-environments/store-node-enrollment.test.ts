@@ -80,7 +80,6 @@ describe("worker environment node enrollment store", () => {
 
   function createManager() {
     const manager = createWorkerNodeEnrollmentManager({
-      gatewayNamespace: "gateway-test",
       store,
       getConfig: () => ({
         gateway: {

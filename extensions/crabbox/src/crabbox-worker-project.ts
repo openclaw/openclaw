@@ -101,8 +101,7 @@ export async function prepareCrabboxWorkerRuntime(params: {
   };
 }
 
-/** Core owns Git contents; this adapter owns only the existing lease's transport. */
-export async function prepareCrabboxProjectFiles(params: {
+type CrabboxProjectFilesOptions = {
   project: ProjectPreparation;
   binary: string;
   provider: string;
@@ -110,10 +109,20 @@ export async function prepareCrabboxProjectFiles(params: {
   timeoutMs: () => number;
   signal?: AbortSignal;
   inspectPrepared?: true;
+  allowMissingPrepared?: true;
   recordRecipePreparation?: (metadata: RecipePreparation) => Promise<void>;
   setupSecrets?: Readonly<Record<string, SecretRef>>;
   assertCurrent?: () => void;
-}) {
+};
+
+/** Core owns Git contents; this adapter owns only the existing lease's transport. */
+export function prepareCrabboxProjectFiles(
+  params: CrabboxProjectFilesOptions & { inspectPrepared: true },
+): Promise<false | undefined>;
+export function prepareCrabboxProjectFiles(
+  params: CrabboxProjectFilesOptions & { inspectPrepared?: never },
+): ReturnType<ProjectPreparation["prepare"]>;
+export async function prepareCrabboxProjectFiles(params: CrabboxProjectFilesOptions) {
   const run = async (
     args: string[],
     signal: AbortSignal,
@@ -153,11 +162,14 @@ export async function prepareCrabboxProjectFiles(params: {
     if (!params.project.inspectPreparedWorkspace) {
       throw new Error("Enrolled project cannot verify its completed workspace");
     }
-    await params.project.inspectPreparedWorkspace({
+    const completed = await params.project.inspectPreparedWorkspace({
       recordRecipePreparation: params.recordRecipePreparation,
       runScript: (input, signal) => run(leaseRunArgs(params), signal, () => input),
     });
-    return undefined;
+    if (completed === false && !params.allowMissingPrepared) {
+      throw new Error("Enrolled project has no matching completed workspace");
+    }
+    return completed === false ? false : undefined;
   }
   return await params.project.prepare({
     ...(params.recordRecipePreparation

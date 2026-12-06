@@ -107,9 +107,14 @@ function captureFailure(receipt: unknown, result: Partial<SpawnResult> = {}) {
 }
 
 describe("Crabbox project snapshot provisioning", () => {
-  it.for(["none", "project", "enrollment", "cancel"] as const)(
-    "overlaps a non-capturing fork refresh and enrollment, joining before cleanup (%s failure)",
-    async (failure, { signal }) => {
+  it.for([
+    { commit: "advanced", failure: "none" },
+    { commit: "advanced", failure: "project" },
+    { commit: "advanced", failure: "enrollment" },
+    { commit: "advanced", failure: "cancel" },
+  ] as const)(
+    "overlaps a non-capturing $commit fork refresh and enrollment, joining before cleanup ($failure failure)",
+    async ({ failure }, { signal }) => {
       const preparation = { ...reservePreparation(), purpose: "session" as const };
       let current = projectOptions([], undefined, preparation);
       const started = { project: createDeferred<void>(), enrollment: createDeferred<void>() };
@@ -173,6 +178,64 @@ describe("Crabbox project snapshot provisioning", () => {
         release.enrollment.resolve();
         await outcome;
       }
+    },
+  );
+
+  it.each(["complete", "missing", "failed"] as const)(
+    "keeps exact-fork $0 completion inspection before enrollment",
+    async (inspection) => {
+      const preparation = { ...reservePreparation(), purpose: "session" as const };
+      const events: string[] = [];
+      let current = projectOptions(events, undefined, preparation);
+      let captures = 0;
+      const { provider, calls } = createWarmProvider((call) => {
+        current.observe(call);
+        return call.argv[2] === "create"
+          ? checkpointResult(
+              `${CHECKPOINT_ID}_${++captures}`,
+              call.argv[call.argv.indexOf("--id") + 1]!,
+              "completed",
+            )
+          : undefined;
+      });
+      const source = await provider.provision(PROFILE, "repair-source", current.options);
+      await provider.notePreparedDemand?.(
+        { ...source, profile: PROFILE },
+        { preparationKey: preparation.key, demandAtMs: preparation.demandAtMs },
+      );
+      current = projectOptions(events, undefined, preparation);
+      Object.assign(current.options.project, {
+        inspectPreparedWorkspace: async () => {
+          if (inspection === "failed") {
+            throw new Error("completion inspection failed");
+          }
+          return inspection === "complete";
+        },
+      });
+      current.options.project.prepare.mockResolvedValueOnce({
+        seedKey: PROJECT_KEY,
+        cacheHit: false,
+        captureRequired: true,
+      });
+      events.length = 0;
+      const operation = provider.provision(PROFILE, "repair-fork", current.options);
+      if (inspection === "failed") {
+        await expect(operation).rejects.toMatchObject({ code: "cleanup_complete" });
+        expect(current.options.beginNodeEnrollment).not.toHaveBeenCalled();
+        expect(commandCount(calls, "stop")).toBe(1);
+        return;
+      }
+      await operation;
+      expect(commandCount(calls, "fork")).toBe(1);
+      if (inspection === "complete") {
+        expect(captures).toBe(1);
+        expect(current.options.project.prepare).not.toHaveBeenCalled();
+        expect(current.options.beginNodeEnrollment).toHaveBeenCalledOnce();
+        return;
+      }
+      expect(captures).toBe(2);
+      expect(events.indexOf("capture")).toBeGreaterThanOrEqual(0);
+      expect(events.indexOf("capture")).toBeLessThan(events.indexOf("enrollment-begun"));
     },
   );
 

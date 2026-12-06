@@ -339,7 +339,6 @@ async function seedProvisioningNodeSetup() {
     throw new Error("startup worker setup id was not persisted");
   }
   const manager = createWorkerNodeEnrollmentManager({
-    gatewayNamespace: "gateway-test",
     store,
     getConfig: () => ({
       gateway: {

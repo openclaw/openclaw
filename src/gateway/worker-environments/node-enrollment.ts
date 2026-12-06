@@ -30,10 +30,7 @@ import {
   workerBootstrapOperationTimeoutMs,
 } from "./bootstrap-timeouts.js";
 import type { DeviceWorkerAvailability } from "./device-provider.js";
-import type {
-  NodeBootstrapArtifact,
-  WorkerBundleArtifact,
-} from "./node-bootstrap-artifact-contract.js";
+import type { NodeBootstrapArtifact } from "./node-bootstrap-artifact-contract.js";
 import {
   DEFAULT_NODE_TOOLCHAIN_SETUP_SH,
   BUNDLE_NODE_TOOLCHAIN_SETUP_SH,
@@ -52,7 +49,6 @@ type NodeEnrollmentBinding = {
 };
 
 type WorkerNodeEnrollmentManagerOptions = {
-  gatewayNamespace: string;
   store: WorkerEnvironmentStore;
   getConfig: () => Parameters<typeof resolvePairingSetupFromConfig>[0];
   resolveAvailability: (deviceId: string) => Promise<DeviceWorkerAvailability>;
@@ -241,7 +237,7 @@ export function createWorkerNodeEnrollmentManager(options: WorkerNodeEnrollmentM
 
   const prepareRuntime = async (
     record: WorkerEnvironmentRecord,
-    bundle: WorkerBundleArtifact,
+    bundle: TransferArtifact,
     operationSignal?: AbortSignal,
   ): Promise<WorkerNodeRuntimePreparation> => {
     await options.store.ready();
@@ -262,15 +258,6 @@ export function createWorkerNodeEnrollmentManager(options: WorkerNodeEnrollmentM
         workerBundle: {
           ...grantArtifact(prepared, bundle, enrollmentSignal, isAuthorized, transferBytes),
           packageRelativePath: workerBundleArchiveRelativePath(bundle.tarballSha256),
-          installation: {
-            gatewayNamespace: options.gatewayNamespace,
-            build: {
-              bundleHash: bundle.bundleHash,
-              openclawVersion: bundle.openclawVersion,
-              protocolFeatures: [...bundle.protocolFeatures],
-            },
-            prewarm: record.profileSnapshot.executionMode !== "remote-exec",
-          },
         },
       };
       enrollmentClosers.set(runtime, binding.close);

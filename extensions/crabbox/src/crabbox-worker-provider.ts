@@ -448,11 +448,48 @@ export function createCrabboxWorkerProvider(
             );
           }
         }
-        const overlap = Boolean(
+        let completedWorkspace = false;
+        let overlap = Boolean(
           project &&
           !preparedReplay &&
           (await warmImages.canRefreshDuringEnrollment(leaseId, project.baseCommit)),
         );
+        if (
+          project?.inspectPreparedWorkspace &&
+          !preparedReplay &&
+          !overlap &&
+          (await warmImages.canRefreshDuringEnrollment(leaseId, project.baseCommit, true))
+        ) {
+          // Metadata-only inspection proves exact setup needs no repair/capture. A missing
+          // completion keeps the serial repair path, before enrollment credentials exist.
+          context.reportStartupPhase("preparing-repository");
+          const inspectionStarted = performance.now();
+          const completed = await prepareCrabboxProjectFiles({
+            ...context,
+            id: leaseId,
+            project,
+            inspectPrepared: true,
+            allowMissingPrepared: true,
+            recordRecipePreparation: (metadata) =>
+              warmImages.noteRecipePreparation(leaseId, metadata, () => {
+                preparationSignal.throwIfAborted();
+                assertCurrent();
+              }),
+            signal: preparationSignal,
+            timeoutMs: () => remainingProvisionTimeout(setupDeadline, CRABBOX_SETUP_TIMEOUT_MS),
+          }).catch(async (error: unknown) => {
+            preparationSignal.throwIfAborted();
+            return await failProvisionAfterCleanup(
+              { ...context, id: leaseId, stopLease: stopProvisionLease },
+              error,
+            );
+          });
+          dependencies.info?.(
+            `Crabbox project completion inspection ${leaseId} ${Math.round(performance.now() - inspectionStarted)}ms`,
+          );
+          completedWorkspace = completed !== false;
+          overlap = completedWorkspace;
+        }
         const preparationAbort = new AbortController();
         const workSignal = overlap
           ? AbortSignal.any([preparationSignal, preparationAbort.signal])
@@ -487,20 +524,23 @@ export function createCrabboxWorkerProvider(
             let captured: boolean | "source-running";
             try {
               const projectStarted = performance.now();
-              const preparedProject = await prepareCrabboxProjectFiles({
-                ...context,
-                id: leaseId,
-                project,
-                signal: workSignal,
-                timeoutMs: () => remainingProvisionTimeout(setupDeadline, CRABBOX_SETUP_TIMEOUT_MS),
-                recordRecipePreparation: (metadata) =>
-                  warmImages.noteRecipePreparation(leaseId, metadata, () => {
-                    workSignal.throwIfAborted();
-                    assertCurrent();
-                  }),
-                setupSecrets: parsed.setupSecrets,
-                assertCurrent,
-              });
+              const preparedProject = completedWorkspace
+                ? undefined
+                : await prepareCrabboxProjectFiles({
+                    ...context,
+                    id: leaseId,
+                    project,
+                    signal: workSignal,
+                    timeoutMs: () =>
+                      remainingProvisionTimeout(setupDeadline, CRABBOX_SETUP_TIMEOUT_MS),
+                    recordRecipePreparation: (metadata) =>
+                      warmImages.noteRecipePreparation(leaseId, metadata, () => {
+                        workSignal.throwIfAborted();
+                        assertCurrent();
+                      }),
+                    setupSecrets: parsed.setupSecrets,
+                    assertCurrent,
+                  });
               dependencies.info?.(
                 `Crabbox project preparation ${leaseId} ${Math.round(performance.now() - projectStarted)}ms`,
               );
@@ -742,6 +782,14 @@ export function createCrabboxWorkerProvider(
       ]);
     },
     images: snapshots.images,
+    resolvePreparedRepositorySnapshot: (leaseId, baseCommit) => {
+      providerAbort.signal.throwIfAborted();
+      return warmImages.resolvePreparedRepositorySnapshot(leaseId, baseCommit);
+    },
+    listPreparedRepositorySnapshots: () => {
+      providerAbort.signal.throwIfAborted();
+      return warmImages.listPreparedRepositorySnapshots();
+    },
     maintain(context) {
       context.assertCurrent();
       providerAbort.signal.throwIfAborted();
