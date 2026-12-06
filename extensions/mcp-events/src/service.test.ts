@@ -102,6 +102,7 @@ describe("MCP Events callback and subscription lifecycle", () => {
   let schedules: Map<string, { atMs: number; run: () => void | Promise<unknown> }>;
   let deps: McpEventsDependencies;
   let payloadSchema: typeof definition.payloadSchema;
+  const listEvents = vi.fn(() => [{ ...definition, payloadSchema }]);
   let subscribed: Array<Record<string, unknown>>;
   let unsubscribed: Array<Record<string, unknown>>;
   let rejectedWrites: number;
@@ -259,7 +260,7 @@ describe("MCP Events callback and subscription lifecycle", () => {
               return { supportedVersions: ["2026-07-28"], capabilities: { events: {} } };
             }
             if (method === "events/list") {
-              return { events: [{ ...definition, payloadSchema }] };
+              return { events: listEvents() };
             }
             subscribed.push(params);
             subscription = {
@@ -619,6 +620,24 @@ describe("MCP Events callback and subscription lifecycle", () => {
     await expectEvent(200, "evt-2", oldSecret);
     now += 301_000;
     await expectEvent(401, "evt-3", oldSecret);
+  });
+
+  it("keeps expired deliveries retryable while catalog renewal is being retried", async () => {
+    await current!.start();
+    const key = "refresh:" + bindingId;
+    const expiry = (await bindings().lookup(bindingId))!.refreshBefore!;
+    now = expiry - 1;
+    listEvents.mockImplementationOnce(() => {
+      throw new Error("Catalog unavailable");
+    });
+    await runSchedule(key);
+    now = expiry;
+    expectBoundedRetry(key);
+    await expectEvent(503);
+    await runSchedule(key, true);
+    await expectEvent(200);
+    now = (await bindings().lookup(bindingId))!.refreshBefore!;
+    await expectEvent(410);
   });
 
   it("accepts a new optional field after renewal without relaxing its schema", async () => {
