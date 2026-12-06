@@ -63,6 +63,7 @@ it.each([
   ["checkpointless whitespace", "checkpointless raw archive begins with ambiguous whitespace"],
   ["checkpoint capacity", "durable raw-archive checkpoint capacity is exhausted"],
   ["hard links unavailable", "filesystem rejects native no-replace rename and hard links"],
+  ["truncated companion, empty", "sanitized companion is truncated"],
   ["missing companion, empty", "sanitized companion is missing"],
   ["missing companion, imported", "sanitized companion is missing"],
 ])("continues later repairs after %s and preserves recovery inputs", (shape, warning) =>
@@ -98,7 +99,11 @@ it.each([
           // Revisit unchanged content after a backup restore changes file metadata.
           await fs.utimes(raw, 1, 1);
         }
-        await fs.rm(sanitized);
+        if (shape === "truncated companion, empty") {
+          await fs.truncate(sanitized, checkpoint.value.sanitizedSize - 1);
+        } else {
+          await fs.rm(sanitized);
+        }
       }
     } else {
       await audit.writeJsonLines(source, [record]);

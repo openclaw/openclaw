@@ -317,6 +317,7 @@ const repositoryScriptEntries = [
   "scripts/perf/code-mode-mcp-catalog-measure.ts!",
   "scripts/perf/tool-catalog-rewrap-measure.ts!",
   "scripts/perf/workspace-reconciliation-measure.ts!",
+  "scripts/perf/worker-workspace-preparation-measure.ts!",
   "scripts/perf/workspace-snapshot-read-measure.ts!",
   "scripts/perf/workspace-git-main-thread-measure.mjs!",
   "scripts/perf/session-create-root-measure.mjs!",

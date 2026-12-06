@@ -607,17 +607,19 @@ export async function prepareEmbeddedAttemptSessionManager(
       attempt.userTurnTranscriptRecorder?.markBlocked();
     },
   });
+  const forkPin = attempt.memoryFlushPin ?? attempt.sessionForkRequest?.pin;
+  const detachedSourceSessionId =
+    attempt.sessionPersistence === "detached" &&
+    attempt.sessionManager &&
+    !attempt.sessionManager.getSessionTarget()
+      ? (forkPin?.sessionId ?? attempt.sessionManager.getSessionId())
+      : attempt.sessionId;
   attempt.promptCacheKey = resolveSessionBoundaryPromptCacheKey({
     api: attempt.model.api,
-    boundaryCount: sessionManager.getBoundaryCount(),
+    boundaryCount: forkPin?.boundaryCount ?? sessionManager.getBoundaryCount(),
     promptCacheKey: attempt.promptCacheKey,
     // A detached helper routes under its private identity but reads the caller's prompt bytes.
-    sessionId:
-      attempt.sessionPersistence === "detached" &&
-      attempt.sessionManager &&
-      !attempt.sessionManager.getSessionTarget()
-        ? attempt.sessionManager.getSessionId()
-        : attempt.sessionId,
+    sessionId: detachedSourceSessionId,
   });
 
   await input.withOwnedTranscriptWrite(async () => {

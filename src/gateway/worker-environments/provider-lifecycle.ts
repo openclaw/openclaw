@@ -741,6 +741,7 @@ export function createWorkerProviderLifecycle(
   });
 
   return {
+    noteLeaseAttachment: dedicatedLeases.attach,
     inspectTurnLease: leaseInspection.inspectTurnLease,
     refreshPreparedEnvironment: createPreparedWorkerRefresh({
       ...options,
