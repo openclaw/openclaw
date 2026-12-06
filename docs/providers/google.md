@@ -192,21 +192,17 @@ billed at the new model's rate ([Gemini API changelog](https://ai.google.dev/gem
 OpenClaw marks `google/gemini-2.5-pro` and `google/gemini-2.5-flash` as deprecated
 but keeps configured refs unchanged; choose a replacement model yourself.
 
-## Mid-conversation instructions
+<a id="mid-conversation-instructions" />
 
-The Interactions API (`v1beta`) is a preview. On `gemini-4-carbon`,
-`gemini-4-neon`, and `gemini-4-hydrogen`, OpenClaw sends one pending runtime
-context as a text-only `system_input` directly before its user input only when
-the preceding request step is `model_output`.
+## Runtime context
 
-First turns, batches, tool-result continuations, and post-compaction requests
-without that boundary keep the existing user-text form. Retry and abort
-continuations carry the same system step when their serialized input is
-identical to an eligible normal turn. No retry or abort metadata is used.
+OpenClaw sends runtime context as user-side content on both Interactions and
+GenerateContent. Each later request preserves the same content and position,
+including tool-result continuations, retries, and later turns.
 
-OpenClaw keeps `store: false` full-history replay without chaining interaction
-IDs. Other models and GenerateContent keep their existing format. No cache
-saving is assumed. See [Google's preview rules](https://aistudio.google.com/docs/mid-conversation-instructions).
+Interactions keeps `store: false` full-history replay without chaining interaction
+IDs. OpenClaw does not promote runtime context to a position-dependent
+`system_input` step.
 
 ## Capabilities
 

@@ -23,7 +23,6 @@ import ai.openclaw.app.chat.GatewayDefaultAgentOwner
 import ai.openclaw.app.chat.MessageSpeechState
 import ai.openclaw.app.chat.SessionBranch
 import ai.openclaw.app.chat.SessionDiffSnapshot
-import ai.openclaw.app.chat.SessionForkResult
 import ai.openclaw.app.chat.SessionGroupCatalogSnapshot
 import ai.openclaw.app.chat.SessionWakeDeadline
 import ai.openclaw.app.chat.defaultChatThinkingLevelSelection
@@ -1669,7 +1668,17 @@ class MainViewModel internal constructor(
     }
   }
 
-  suspend fun forkChatAtEntry(entryId: String): SessionForkResult? = ensureRuntime().forkChatAtEntry(entryId)
+  internal fun forkChatAtEntry(
+    entryId: String,
+    owner: ChatComposerOwner,
+    selectionGeneration: Long,
+  ) {
+    if (!isCurrentChatSelection(owner, selectionGeneration)) return
+    viewModelScope.launch {
+      val result = ensureRuntime().forkChatAtEntry(entryId, owner, selectionGeneration) ?: return@launch
+      chatComposerState.seedForkDraft(owner.copy(sessionKey = result.sessionKey), result.editorText, result.editorAttachments)
+    }
+  }
 
   suspend fun refreshChatSessionBranches(): Boolean = ensureRuntime().chat.refreshSessionBranches()
 

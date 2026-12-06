@@ -142,13 +142,16 @@ impl QuickChatState {
             .retry_identity
             .lock()
             .map_err(|_| "Quick Chat retry state is unavailable.".to_string())?;
-        if let Some(current) = retry.as_mut() {
-            if current.message == message
-                && current.gateway_generation == gateway_generation
-                && current.agent.id == agent.id
-                && current.scope == scope
-                && current.main_key == main_key
-            {
+        if let Some(current) = retry.as_mut().filter(|current| {
+            current.message == message && current.gateway_generation == gateway_generation
+        }) {
+            if current.agent.id != agent.id {
+                return Err(format!(
+                    "Draft not sent. Choose {} to retry, or choose another agent to send it there.",
+                    current.agent.name
+                ));
+            }
+            if current.scope == scope && current.main_key == main_key {
                 current.attempt = Uuid::new_v4();
                 return Ok((current.clone(), true));
             }
@@ -1695,8 +1698,22 @@ mod tests {
         assert!(first.await.unwrap().is_err());
         fixture.reconnect().await;
         assert_eq!(fixture.client.generation(), owner);
+        let redirected = start_send_to(&state, &fixture, "same draft", "writer");
+        fixture
+            .request("agents.list")
+            .await
+            .1
+            .send(Ok(json!({
+                "defaultId": "writer", "mainKey": "main", "scope": "global",
+                "agents": [{"id": "work", "name": "Work"}, {"id": "writer"}],
+            })))
+            .unwrap();
+        tokio::select! {
+            result = redirected => assert!(result.unwrap().is_err()),
+            _ = fixture.request("chat.send") => panic!("unchanged retry sent to Writer"),
+        }
+        state.select_agent(&fixture.client, "work").await.unwrap();
         let retry = start_send(&state, &fixture, "same draft");
-        answer_catalog(&mut fixture).await;
         let (request, reply) = fixture.request("chat.send").await;
         assert_eq!(request["params"], original);
         reply

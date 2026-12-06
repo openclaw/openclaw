@@ -347,6 +347,7 @@ export async function runCronSessionTurn(
           });
         },
         onExecutionPhase: params.onExecutionPhase,
+        onReplyCommitted: params.onReplyCommitted,
       },
       deliver: delivery
         ? Boolean(requestedChat && !deliveryError && !deliverySuppressionReason)

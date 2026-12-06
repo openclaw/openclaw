@@ -221,7 +221,6 @@ describe("durable model prompt projection at provider dispatch", () => {
             });
             await submit(session, {
               attempt: { sessionId, userTurnTranscriptRecorder: recorder },
-              appendOnlyRuntimeContext: true,
               runtimeContextMessage: buildRuntimeContextCustomMessage("Synthetic runtime"),
               transcriptPrompt: "original",
               modelPrompt: "",
@@ -773,11 +772,6 @@ describe("durable model prompt projection at provider dispatch", () => {
           prependContext: undefined,
           appendContext: undefined,
           getUserTranscriptContexts: () => [],
-          withTranscriptWrite: (write) => write(),
-          promptActiveSession: async (_prompt, options) => {
-            options?.preflightResult?.(true);
-            await session.agent.continue();
-          },
         });
         session.agent.state.messages = [
           ...manager.buildSessionContext().messages,
@@ -793,7 +787,7 @@ describe("durable model prompt projection at provider dispatch", () => {
             ),
           );
         // The first send already carries the stored safety envelope, so replay keeps its bytes
-        // and the envelope stays visible once the transient carrier is gone.
+        // alongside the retained runtime carrier.
         expect(firstUser(requests[0]!)).toContain("sourceSession=agent:main:parent");
         expect(firstUser(requests[0]!)).toContain(task);
         expect(firstUser(requests[1]!)).toBe(firstUser(requests[0]!));
@@ -803,7 +797,9 @@ describe("durable model prompt projection at provider dispatch", () => {
           expect(
             JSON.stringify(requests[0]).split(RESTART_RECOVERY_INTERRUPTION_NOTE),
           ).toHaveLength(2);
-          expect(JSON.stringify(requests[1])).not.toContain(RESTART_RECOVERY_INTERRUPTION_NOTE);
+          expect(
+            JSON.stringify(requests[1]).split(RESTART_RECOVERY_INTERRUPTION_NOTE),
+          ).toHaveLength(2);
         }
         // The embedded harness freezes the dispatched envelope, so no fallback can re-capture it.
         expect(readModelPromptProjection(recorder.getPersistedMessage!())).toBe(annotated);

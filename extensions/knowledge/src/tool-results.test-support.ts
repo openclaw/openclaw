@@ -86,6 +86,8 @@ export function createToolResultsFixture() {
         reason: "Resolve the opening date.",
         replacement: { kind: "claim", ...sourcedEvent, ...replacement },
       });
-    return { attach, f, call, tool, ui, context, detail, write, correctEvent };
+    const registeredTools = () =>
+      [...factories.values()].flatMap((factory) => factory(context) ?? []);
+    return { attach, f, call, tool, ui, context, detail, write, correctEvent, registeredTools };
   };
 }

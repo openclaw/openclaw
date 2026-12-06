@@ -5,13 +5,6 @@ import { isDeepStrictEqual } from "node:util";
 import type { GatewayScheduledJob, GatewayScheduler } from "../infra/gateway-scheduler.js";
 import { loadGatewayTlsServerRuntime, type GatewayTlsRuntime } from "../infra/tls/gateway.js";
 
-// OpenSSL's TLS server purpose accepts serverAuth and the two legacy SGC purposes.
-const SERVER_AUTH_USAGES = new Set([
-  "1.3.6.1.5.5.7.3.1",
-  "1.3.6.1.4.1.311.10.3.3",
-  "2.16.840.1.113730.4.1",
-]);
-
 /** Renew only the running listener's accepted paths; TLS topology remains startup-owned. */
 export function startGatewayTlsRenewal(params: {
   scheduler: GatewayScheduler;
@@ -73,12 +66,9 @@ export function startGatewayTlsRenewal(params: {
             if (isDeepStrictEqual(options, next.tlsOptions)) {
               return;
             }
-            if (
-              next.extendedKeyUsage &&
-              !next.extendedKeyUsage.some((oid) => SERVER_AUTH_USAGES.has(oid))
-            ) {
+            if (!next.permitsServerAuth) {
               throw new Error(
-                "certificate extended key usage does not allow TLS server authentication",
+                "certificate chain extended key usage does not allow TLS server authentication",
               );
             }
             const now = scheduler.now();

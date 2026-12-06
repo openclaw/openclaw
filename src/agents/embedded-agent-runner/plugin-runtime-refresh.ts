@@ -190,9 +190,9 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
 
       return {
         ...params,
-        onAssistantMessageStart: () => {
+        onAssistantMessageStart: (assistantMessageIndex) => {
           partial.currentSourceMessagingToolHeldPartial = undefined;
-          return callbacks.onAssistantMessageStart?.();
+          return callbacks.onAssistantMessageStart?.(assistantMessageIndex);
         },
         onPartialReply: callbacks.onPartialReply
           ? (payload) => {

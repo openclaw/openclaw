@@ -850,19 +850,13 @@ describe("worker transcript commit application", () => {
     const updates: InternalSessionTranscriptUpdate[] = [];
     unsubscribe = onInternalSessionTranscriptUpdate((update) => updates.push(update));
     const text = "Sender: <operator>\nActive exec sessions: none";
-    const carrier = buildRuntimeContextCustomMessage(
-      text,
-      [{ kind: "conversation-data", text }],
-      true,
-    );
+    const fragments = [{ kind: "conversation-data" as const, text }];
+    const carrier = buildRuntimeContextCustomMessage(text, fragments);
     if (!Value.Check(WorkerTranscriptMessageSchema, carrier)) {
       throw new Error("Worker schema rejected the runtime-owned context message");
     }
-    const quoted = JSON.stringify(text);
-    const content = String(carrier.content);
-    expect(carrier.details).toMatchObject({
-      dataRanges: [{ start: content.indexOf(quoted), end: content.length }],
-    });
+    expect(carrier.content).toBe(text);
+    expect(carrier.details).toMatchObject({ fragments, runtimeContextCarrier: true });
     // A fallback written before quote labels had the append marker but no ranges.
     const legacy = buildSystemUpdateMessage(
       "Earlier runtime update",
