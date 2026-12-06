@@ -9,6 +9,7 @@ import {
   type Project,
   type Snapshot,
 } from "typescript/sync";
+import { launchableCompilerPath } from "./local-check-runtime.mts";
 
 export type NativeTypeScriptSource = { fileName: string; text: string };
 export type NativeTypeScriptParser = ReturnType<typeof createNativeTypeScriptParser>;
@@ -82,7 +83,7 @@ export function resolveInstalledNativeTypeScriptCompiler() {
   const getExePath: { default: () => string } = require(
     path.join(path.dirname(packageJson), "lib/getExePath.js"),
   );
-  return { executable: getExePath.default(), packageJson };
+  return { executable: launchableCompilerPath(getExePath.default()), packageJson };
 }
 
 function compilerFileName(cwd: string, file: string) {
@@ -98,6 +99,7 @@ export function createNativeTypeScriptProject(
   const api = new API({
     cwd,
     fs: options.fs,
+    tsserverPath: resolveInstalledNativeTypeScriptCompiler().executable,
     collectTiming: options.observer ? true : undefined,
   });
   const checkpoint = options.observer && nativePhaseReporter(() => api, options.observer);
@@ -148,6 +150,7 @@ export async function createNativeTypeScriptProjectAsync(options: ProjectOptions
   const api = new AsyncAPI({
     cwd,
     fs: options.fs,
+    tsserverPath: resolveInstalledNativeTypeScriptCompiler().executable,
   });
   try {
     const snapshot = await api.createSnapshot({
@@ -227,7 +230,7 @@ export function createNativeTypeScriptParser({
     });
     api ??= new API({
       cwd: root,
-      tsserverPath,
+      tsserverPath: tsserverPath ?? resolveInstalledNativeTypeScriptCompiler().executable,
       collectTiming: observer ? true : undefined,
     });
     const previousNames = new Set(sourceNames);
