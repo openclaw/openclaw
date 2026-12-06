@@ -278,7 +278,7 @@ it.each(["direct", "dispatch_action", "exec"] as const)(
         );
         const result = await dispatch.execute("unread", { id: "github_publish", args: input });
         expect(result.details).toMatchObject({ result: { details: { status: "deferred" } } });
-        return;
+        return { status: "deferred" };
       }
       const surface = applyCodeModeCatalog({ ...harness.ctx, tools: [...harness.tools, target] });
       const exec = expectDefined(
@@ -293,6 +293,7 @@ it.each(["direct", "dispatch_action", "exec"] as const)(
         status: "completed",
         value: { status: "deferred" },
       });
+      return { status: "deferred" };
     };
     const result = await runWithAgentToolExecutionContext(
       {

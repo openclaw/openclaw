@@ -217,7 +217,8 @@ it.each([
       upgradedHistory
         .getBranch()
         .findLast(
-          (entry) => entry.type === "custom" && entry.customType === "openclaw.system-prompt",
+          (entry): entry is Extract<typeof entry, { type: "custom" }> =>
+            entry.type === "custom" && entry.customType === "openclaw.system-prompt",
         ),
       "prompt checkpoint",
     );

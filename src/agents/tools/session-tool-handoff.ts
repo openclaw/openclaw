@@ -83,9 +83,10 @@ export async function handoffSessionTool(
     completedToolCall?: (payload: Record<string, unknown>) => InputProvenance["completedToolCall"];
   },
 ) {
+  // A Code Mode handoff ends its cell at once, so it never skips unread async results.
+  const valueDelivery = isToolResultValueDelivery();
   if (
-    !params.yield &&
-    !params.terminal &&
+    (valueDelivery || (!params.yield && !params.terminal)) &&
     getAgentToolExecutionContext()?.hasUnobservedAsyncToolResults
   ) {
     return jsonResult({
@@ -226,7 +227,7 @@ export async function handoffSessionTool(
     } as const;
     const handoffResult = jsonResult(handoffReceipt);
     const message = buildSessionToolHandoffNotice(params.name);
-    if (params.terminal || isToolResultValueDelivery()) {
+    if (params.terminal || valueDelivery) {
       await params.onYield(message, undefined, undefined, {
         terminal: createToolTurnHandoff(
           getAgentToolExecutionContext()?.toolCall.id,

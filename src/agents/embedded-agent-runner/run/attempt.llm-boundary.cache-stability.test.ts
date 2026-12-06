@@ -224,7 +224,6 @@ describe("prompt-cache boundary regressions", () => {
             tools: surface.tools,
             messages: convertToLlm(
               normalizeMessagesForLlmBoundary(manager.buildSessionContext().messages, {
-                inHistorySystemUpdates: api === "openai-responses",
                 includeTimestamp: false,
               }),
             ),

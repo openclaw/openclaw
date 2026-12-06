@@ -481,9 +481,9 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
           }) as never;
         const prepared = await fixture.prepare();
         publication =
-          runtime.toolSearchCatalogRef?.current?.entries.find(
-            (entry) => entry.name === "github_publish",
-          )?.tool ??
+          runtime.toolSearchCatalogRef?.current?.entries
+            .map((entry) => entry.tool)
+            .find((tool): tool is AnyAgentTool => tool.name === "github_publish") ??
           fixture.input.toolCatalog.effectiveTools.find((tool) => tool.name === "github_publish");
         const result = {
           publicationSchema: publication?.parameters,

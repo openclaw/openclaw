@@ -464,9 +464,9 @@ it.for([
         const exercise = async () => {
           const siblingRelease = createDeferredCore();
           const siblingTool = fakeTool("sibling", "An already-started direct sibling");
-          siblingTool.execute = async (_id, _input, signal) => {
+          siblingTool.execute = async (_id, _input, siblingSignal) => {
             await siblingRelease.promise;
-            signal?.throwIfAborted();
+            siblingSignal?.throwIfAborted();
             return jsonResult({ status: "settled" });
           };
           const sibling = settlesSiblings

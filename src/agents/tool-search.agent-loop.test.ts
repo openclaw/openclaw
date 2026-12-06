@@ -11,6 +11,7 @@ import {
   initializeGlobalHookRunner,
   resetGlobalHookRunner,
 } from "../plugins/hook-runner-global.js";
+import type { PluginHookBeforeToolCallEvent } from "../plugins/hook-tool-context.types.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { setActivePluginRegistry } from "../plugins/runtime.js";
 import { setPluginToolMeta } from "../plugins/tool-metadata.js";
@@ -178,7 +179,7 @@ it("uses the target for plugin hooks and lifecycle while preserving the provider
     pluginId: "dispatch-policy",
     hookName: "before_tool_call",
     source: "test",
-    handler: (event) => {
+    handler: (event: PluginHookBeforeToolCallEvent) => {
       hooks.push(event.toolName);
       return { params: { ...event.params, record: { name: "adjusted", mode: "preview" } } };
     },
@@ -364,12 +365,7 @@ it.each([false, true])(
     const sessionManager = SessionManager.inMemory();
     const authStorage = AuthStorage.inMemory();
     authStorage.setRuntimeApiKey(model.provider, "synthetic-test-key");
-    const factories = buildEmbeddedExtensionFactories({
-      cfg: {},
-      sessionManager,
-      workspaceDir: "/workspace",
-      model,
-    });
+    const factories = buildEmbeddedExtensionFactories({ sessionManager });
     const resourceLoader = await createResourceLoader(async (api) => {
       for (const factory of factories) {
         await factory(api);

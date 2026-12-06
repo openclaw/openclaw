@@ -213,7 +213,9 @@ it("approves real dispatched computer calls by their inner name and delivers eac
       : undefined;
   });
   initializeGlobalHookRunner(
-    createMockPluginRegistry([{ hookName: "before_tool_call", handler: hook }]),
+    createMockPluginRegistry([
+      { hookName: "before_tool_call", handler: hook as (...args: unknown[]) => unknown },
+    ]),
   );
   const requested = createDeferred<PluginApprovalRequest>();
   const broker = new EmbeddedPluginApprovalBroker((event) => {
@@ -237,11 +239,11 @@ it("approves real dispatched computer calls by their inner name and delivers eac
       model: toolSearchTestModel,
       tools: toToolDefinitions([dispatch], { runId }).map((tool) => wrapToolDefinition(tool)),
     },
-    afterToolCall: ({ toolCall, args, result }) =>
+    afterToolCall: async ({ toolCall, args, result }) =>
       toolCall.name === "computer" && asOptionalRecord(args)?.action === "screenshot"
         ? {
             content: [
-              { type: "image", mimeType: "image/png", data: pixels[2]! },
+              { type: "image" as const, mimeType: "image/png", data: pixels[2]! },
               ...result.content,
             ],
           }
