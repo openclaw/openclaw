@@ -1,7 +1,9 @@
 import crypto from "node:crypto";
 import {
+  getPublishedRuntimeToolInputSchema,
   normalizeToolParameterSchema,
   publishRuntimeToolInputSchema,
+  wasToolSchemaTruncated,
 } from "@openclaw/ai/internal/tool-schema";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
@@ -10,6 +12,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { logWarn } from "../logger.js";
 import {
   getPluginToolMeta,
+  MCP_LISTED_INPUT_SCHEMA,
   setPluginToolMeta,
   type PluginToolMcpMeta,
 } from "../plugins/tool-metadata.js";
@@ -212,6 +215,11 @@ export function buildBundleMcpToolsFromCatalog(params: {
       pluginId: "bundle-mcp",
       optional: false,
       mcp: {
+        [MCP_LISTED_INPUT_SCHEMA]:
+          getPublishedRuntimeToolInputSchema(tool.inputSchema) &&
+          !wasToolSchemaTruncated(tool.inputSchema)
+            ? tool.inputSchema
+            : null,
         serverName: tool.serverName,
         safeServerName: tool.safeServerName,
         toolName: tool.toolName,

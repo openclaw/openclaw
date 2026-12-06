@@ -85,6 +85,8 @@ export type ToolSearchCatalogEntry = {
   requiresExactId?: boolean;
   /** Runs only as a direct call by name; catalog bridges refuse it. */
   onDemand?: true;
+  /** Discovery only: a materialized tool's admitted listing, or null if no exact copy is available. */
+  listedMcpInputSchema?: AnyAgentTool["parameters"] | null;
   parameters?: unknown;
   outputSchema?: TSchema;
   tool: CatalogTool;

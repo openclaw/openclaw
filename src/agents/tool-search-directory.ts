@@ -352,6 +352,9 @@ function mcpDirectoryInputSignature(entry: ToolSearchCatalogEntry): string | und
   // comparators in bounds stay; tag-like text and code fences do not.
   const unsafe =
     hint === undefined ||
+    // Provider compatibility can widen the listed contract. Both must support the same row.
+    (entry.listedMcpInputSchema !== undefined &&
+      compactCompleteToolInputHint(entry.listedMcpInputSchema) !== hint) ||
     hint !== hint.normalize("NFKC") ||
     /[\p{Cc}\p{Cf}\p{Co}\p{Cs}]|[^\S ]| {2}|`|(?<!\w)<[A-Za-z/!?]/u.test(hint);
   return unsafe ? undefined : hint;
