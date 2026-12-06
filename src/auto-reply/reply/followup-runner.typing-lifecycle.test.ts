@@ -156,13 +156,14 @@ describe("queued follow-up typing lifecycle", () => {
       keepaliveIntervalMs: 0,
       maxDurationMs: 0,
     });
+    const onOpenSuccessor = () => {
+      generation += 1;
+      return callbacks.beginNextLifecycle?.();
+    };
     const typing = createTypingController({
       onReplyStart: callbacks.onReplyStart,
       onCleanup: callbacks.onCleanup,
-      onOpenSuccessor: () => {
-        generation += 1;
-        return callbacks.beginNextLifecycle?.();
-      },
+      onOpenSuccessor,
       typingIntervalSeconds: 0,
     });
     await typing.startTypingLoop();
@@ -180,9 +181,13 @@ describe("queued follow-up typing lifecycle", () => {
     });
 
     await createFollowupRunner({
-      typing,
       typingMode: "instant",
       defaultModel: "claude",
+      opts: {
+        onReplyStart: callbacks.onReplyStart,
+        onTypingCleanup: callbacks.onCleanup,
+        onTypingRevive: onOpenSuccessor,
+      },
     })(turn.queued);
     await Promise.resolve();
 

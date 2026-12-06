@@ -126,6 +126,7 @@ export function createFollowupTyping(
   return createTypingController({
     onReplyStart: opts?.onReplyStart,
     onCleanup: opts?.onTypingCleanup,
+    onOpenSuccessor: opts?.onTypingRevive,
     typingIntervalSeconds: queued.run.config.agents?.defaults?.typingIntervalSeconds,
     keepalive: opts?.typingKeepalive ?? true,
     log: defaultRuntime.log,
