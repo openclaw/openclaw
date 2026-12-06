@@ -88,7 +88,7 @@ describe("observeToolRepeat", () => {
     dropLabels = false;
     const last = call("shell", { command: "fixture", title: String(TOOL_REPEAT_STOP_AT - 1) });
     expect(observeToolRepeat(state, last, tool)).toBeUndefined();
-    expect(state.count).toBe(2);
+    expect(state.exactCount).toBe(2);
     expect(observeToolRepeat(state, last, tool)).toMatchObject({ kind: "note", count: 3 });
   });
 
@@ -106,6 +106,21 @@ describe("observeToolRepeat", () => {
       observeToolRepeat(state, call("shell", { command: "fixture" }), tool, false),
     ).toBeUndefined();
     expect(state.count).toBe(1);
+  });
+
+  it("does not seed a newly eligible projection with earlier exact calls", () => {
+    const state = createToolRepeatState();
+    const tool = { ...makeTool("check"), [internalToolRepeatArguments]: () => ({}) };
+    const first = call("check", { title: "first" });
+    for (let i = 0; i < TOOL_REPEAT_STOP_AT - 2; i++) {
+      observeToolRepeat(state, first, tool, false);
+    }
+    expect(observeToolRepeat(state, first, tool)).toBeUndefined();
+    expect(observeToolRepeat(state, call("check", { title: "second" }), tool)).toBeUndefined();
+    expect(observeToolRepeat(state, call("check", { title: "third" }), tool)).toMatchObject({
+      kind: "note",
+      count: TOOL_REPEAT_NOTE_AT,
+    });
   });
 
   it("keys an unknown tool by name, so churned arguments still repeat", () => {
@@ -315,6 +330,35 @@ describe("agent loop repeat guard", () => {
       { toolCallId: "capped", details: { deniedReason: TOOL_REPEAT_LIMIT_CODE } },
       { toolCallId: "fresh", isError: false },
     ]);
+  });
+
+  it("does not promote an exact-only stop to a projected stop for the entire batch", async () => {
+    const executed: string[] = [];
+    let observed = 0;
+    const tool = {
+      ...makeTool("check", executed),
+      parameters: Type.Object({ title: Type.String() }),
+      [internalToolRepeatArguments]: (args: Record<string, unknown>) => {
+        observed++;
+        return observed === 1 || observed > TOOL_REPEAT_STOP_AT ? {} : args;
+      },
+    };
+    const { agent } = captureAgent([tool], {}, [
+      [
+        call("check", { title: "different" }, "fresh"),
+        ...Array.from({ length: TOOL_REPEAT_STOP_AT }, (_, i) =>
+          call("check", { title: "same" }, `copy-${i}`),
+        ),
+      ],
+      answer,
+    ]);
+    await agent.prompt("start");
+    expect(executed).toEqual(["check"]);
+    const results = agent.state.messages.filter((message) => message.role === "toolResult");
+    expect(results[0]).toMatchObject({ toolCallId: "fresh", isError: false });
+    expect(results.slice(1).map((result) => result.isError)).toEqual(
+      Array(TOOL_REPEAT_STOP_AT).fill(true),
+    );
   });
 
   it("keeps a repeatable tool out of the count", async () => {

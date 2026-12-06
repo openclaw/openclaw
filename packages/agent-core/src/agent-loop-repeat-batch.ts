@@ -51,7 +51,7 @@ export async function guardToolRepeatBatch(
       (batch.repeatNotes ??= []).push(verdict);
     } else if (key !== undefined) {
       stops ??= new Map();
-      if (!stops.has(key)) {
+      if (state.count >= TOOL_REPEAT_STOP_AT && !stops.has(key)) {
         stops.set(key, verdict);
       }
       // Exact copies can straddle a policy change in this batch. A projected-only

@@ -97,21 +97,16 @@ export function observeToolRepeat(
     projected !== undefined && projected !== toolCall.arguments
       ? `${toolCall.name}\0projected:${stableStringify(projected)}`
       : exactKey;
-  // Policy or catalog changes may disable the projection. Carry only the trailing
-  // identical raw calls across that boundary, not calls that merely shared a projection.
+  // Exact repeats count across eligibility changes. Only consecutive eligible calls
+  // count toward a projected stop: never seed a new projection with the exact streak.
   state.exactCount = state.exactKey === exactKey ? state.exactCount + 1 : 1;
   state.exactKey = exactKey;
-  state.count = state.key === key ? state.count + 1 : state.exactCount;
+  state.count = state.key === key ? state.count + 1 : 1;
   state.key = key;
+  const count = Math.max(state.count, state.exactCount);
   const kind =
-    state.count >= TOOL_REPEAT_STOP_AT
-      ? "stop"
-      : state.count === TOOL_REPEAT_NOTE_AT
-        ? "note"
-        : undefined;
-  return kind
-    ? { kind, toolCallId: toolCall.id, toolName: toolCall.name, count: state.count }
-    : undefined;
+    count >= TOOL_REPEAT_STOP_AT ? "stop" : count === TOOL_REPEAT_NOTE_AT ? "note" : undefined;
+  return kind ? { kind, toolCallId: toolCall.id, toolName: toolCall.name, count } : undefined;
 }
 
 function toolLabel(toolName: string): string {
