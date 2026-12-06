@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -22,6 +23,42 @@ export function publishedDriverFixtureVersion(candidateVersion, driverVersion) {
     return `${driver.year}.${driver.month}.${driver.patch + 1}`;
   }
   return comparison < 0 ? driverVersion : candidateVersion;
+}
+
+/**
+ * @param {{booted?: boolean, serviceRunning?: boolean, coreReady?: boolean, versionMatch?: boolean, runningVersion?: string, runningBuildId?: string} | undefined} verification
+ * @param {{version: string, buildId?: string}} build
+ */
+export function assertPublishedDriverResidentVerification(verification, build) {
+  assert(
+    verification?.booted === true &&
+      verification.serviceRunning === true &&
+      verification.coreReady === true &&
+      verification.versionMatch === true,
+    "Resident update did not verify the managed Gateway",
+  );
+  assert.equal(
+    verification.runningVersion,
+    build.version,
+    "Resident update verified the wrong version",
+  );
+  assert(
+    build.buildId && verification.runningBuildId === build.buildId,
+    "Resident update did not verify the candidate serving build",
+  );
+}
+
+export function readPublishedDriverConfigBackup({ configPath, packageRoot, reportsRun }) {
+  let backupPath = configPath + ".pre-update";
+  if (reportsRun) {
+    // v2026.12.1: state-upgrade-restore.ts records config preimages in the target's .restore.
+    const manifest = JSON.parse(
+      fs.readFileSync(path.join(path.dirname(packageRoot), ".restore"), "utf8"),
+    );
+    backupPath = manifest.files.find((entry) => entry.live === configPath)?.preimage;
+    assert(backupPath, "Update restore manifest lost the original config backup");
+  }
+  return JSON.parse(fs.readFileSync(backupPath, "utf8"));
 }
 
 // Keep the published updater's channel policy intact. Only its registry I/O is

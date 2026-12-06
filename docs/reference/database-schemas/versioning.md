@@ -16,12 +16,88 @@ Database-open admission still applies. Existing and native-bootstrap databases
 retain the versioned migration and validation path; creation preserves the same
 catalog SQL and first-use table policy.
 
-Each database records its published schema in two places:
+SQLite records the writer's schema version in `PRAGMA user_version` and the
+primary `schema_meta.schema_version` row. The ownership row also records `role`,
+`agent_id`, and the last schema writer's `app_version`.
 
-- `PRAGMA user_version` is the SQLite schema version.
-- The primary `schema_meta` row records `role`, `agent_id`, `schema_version`, and `app_version`. `app_version` is the OpenClaw build that last wrote the schema metadata.
+Shared state, per-agent SQLite, and PostgreSQL also record a **reader floor**:
+the oldest schema reader that can safely use the installed content.
 
-OpenClaw applies forward-only migrations when it opens an older supported database. It refuses a database whose `user_version` is newer than the running build and reports a `newer schema version` error. The Gateway checks all registered databases before startup. [`openclaw update`](/cli/update) also refuses a package or source target whose declared schema support is older than an on-disk database. Known stable releases published before schema metadata was added are checked against their shipped schema-1 contract. Updates driven by the 2026.9.2 release line can temporarily defer publication of a shared-state schema version while the old updater finishes; see [Schema bumps and older updaters](#schema-bumps-and-older-updaters).
+| Store               | Reader-floor owner                                                                                                              |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| Shared-state SQLite | `config_machine_state.min_reader` on the `state.schema.contentVersion` row; `value_json` remains the numeric content version    |
+| Per-agent SQLite    | `schema_meta.min_reader` on the primary ownership row                                                                           |
+| PostgreSQL          | `openclaw_schema_meta.min_reader`, beside `version`; SQLite anchor files and server-side `schema_meta` do not own another floor |
+
+An absent column, absent shared marker, or null floor means the writer version
+(the greater of shared-state header and content versions). Strict steps keep
+this implicit encoding or clear a retained lower floor to null. A tolerable step
+adds the nullable floor column and records a lower integer. Agent schema 43
+introduced floor-aware readers. `AGENT_STRICT_READER_FLOOR` records the last
+strict agent step (43), while `AGENT_SCHEMA_READER_FLOOR` sets the floor for fresh
+stores and upgrades from before schema 43 (45).
+
+Every agent publisher uses `agentReaderFloor(previous, targetVersion)`. Floor-aware
+stores retain their recorded floor, or their writer version when no floor is recorded.
+Fresh stores and older upgrades start from `AGENT_SCHEMA_READER_FLOOR`.
+The result is at least `AGENT_STRICT_READER_FLOOR` and at most the target version.
+PostgreSQL steps retain the greater of the stored floor and the step's floor.
+
+A build admits a store when its supported schema version is at least the floor.
+It retains the actual writer version without downgrading metadata or repairing
+newer DDL. A higher floor causes an actionable schema refusal. Never lower a floor
+manually. A tolerable step must remain safe for every reader at or above its floor,
+including after an interrupted boot.
+
+Schema changes are additive by default. The `schema-reader-floor` CI check
+(`scripts/check-schema-reader-floor.mts`) reports:
+
+- A per-agent catalog change the base classifier rejects, or any shared-state version bump.
+- A PostgreSQL step that raises the stored floor, or a raised declaration on an existing step.
+- An agent PostgreSQL step whose explicit `minReader` differs from `AGENT_STRICT_READER_FLOOR`.
+  Steps without `minReader` remain strict.
+- A change to either agent reader-floor constant, in either direction.
+- A new compatibility allowance for an existing table, column, or index.
+- An edit to a guarded classifier, publisher, or check file, except verified ordinary comments in the agent schema helper.
+- A fresh PostgreSQL agent floor (`agentEngineSchema.minReader`) other than the policy's.
+- Agent PostgreSQL step SQL that writes `openclaw_schema_meta` (where the PostgreSQL floor lives),
+  or a released step whose SQL changes.
+- A `getOpenClawAgentMigrationSchema` result that changes for a released version, or a current
+  version that differs from `openclaw-agent-schema.sql`.
+- An agent port descriptor that does not publish floors through `readAgentPortMinReader` and
+  `writeAgentSqliteMinReader` (`src/infra/database-engine/agent-port-floor.ts`).
+
+An additive agent bump edits only content-checked files: the SQL, the version constant, a step
+in `src/state/openclaw-agent-postgres-migrations.ts`, a SQLite step in
+`src/state/openclaw-agent-db-session-migrations.ts`, a new branch in
+`src/state/openclaw-agent-schema-history.ts` and the port descriptor's version pin. It passes
+when those checks and the simulation pass.
+
+The check also opens temporary SQLite stores through head's real agent admission path.
+It covers fresh stores, the base version with and without a recorded floor, schema 42,
+schema 43 with floor 43, and head's predecessor with its own version as the floor. Released
+versions are seeded from the base migration-schema history.
+Each result must match the base constants' floor policy and pass the base classifier
+at its published floor. This catches floor changes that an adjacent-catalog comparison misses.
+The simulation uses no network or PostgreSQL server and reports its runtime.
+
+The base allowlists decide compatibility because older readers run them.
+The compatibility and simulation checks still run when guarded files change.
+There is no in-repo bypass. Maintainers land an intended floor raise by hand.
+
+Catalog checks permit unknown tables and nullable columns while validating known
+objects. A column-local `CHECK` is additive only if it accepts both explicit NULL
+and the NULL value omitted by an older writer; non-nullable columns, non-NULL
+defaults, generated columns, keys and references remain non-additive. PostgreSQL
+newer-reader admission verifies the writer's unchanged whole-catalog seal and
+floor, without scratch DDL or resealing; an unsealed newer store is refused.
+
+OpenClaw applies forward-only migrations to older supported stores. Gateway
+startup checks registered stores before serving. Explicit
+[`openclaw update`](/cli/update) target checks still compare writer versions;
+launcher rollback uses admission instead. Known releases without schema metadata
+retain their shipped schema-1 contract. The 2026.9.2 updater can defer publication;
+see [Schema bumps and older updaters](#schema-bumps-and-older-updaters).
 
 ### Local client credentials
 
@@ -145,7 +221,7 @@ the JSON cannot reimport a revoked token. The original files remain untouched,
 and their consumed claims survive a native-source rebuild. Exact private keys, token bytes,
 scope strings, and timestamps survive migration.
 
-When Gateway startup encounters a newer database schema, it exits with status 78 so the generated systemd service does not restart it repeatedly. On macOS, it also parks its managed LaunchAgent to stop `KeepAlive` retries. This applies to failures during CLI bootstrap as well as server startup and does not depend on the database-backed crash counter. Start the Gateway with a build that supports the existing schemas. The older install cannot repair them with `openclaw doctor --fix`; run `openclaw doctor --fix` from the compatible install if further migration is required, then restart through the service or deployment owner.
+When Gateway startup encounters a reader floor above this build's schema support, it exits with status 78. Direct-Gateway systemd units use `RestartPreventExitStatus=78` to stop repeated restarts; launcher-managed installs outside a trial retry with crash backoff (1, 2, 5, 10, then 30 seconds indefinitely). On macOS, direct-Gateway startup also parks its managed LaunchAgent to stop `KeepAlive` retries. This applies to CLI bootstrap and server startup and does not depend on the database-backed crash counter. Start a build that supports the floor. The older install cannot repair an incompatible store with `openclaw doctor --fix`; run Doctor from the compatible install if migration is required, then restart through the service or deployment owner.
 
 Read admission reports the newer published schema version even when this build
 cannot parse its catalog. A known legacy index defect must not replace that
@@ -224,7 +300,7 @@ inspector's capabilities. When shared state is too new for the target but still
 readable by the inspector, preflight continues checking agent stores and reports
 all incompatibilities without modifying the source files.
 
-Changes may stay at the same schema version only when downgraded readers remain safe. New tables qualify because older builds ignore them. An explicitly compatible column on an existing table qualifies only when its declaration is exactly one bare nullable SQLite `STRICT` datatype: `ANY`, `BLOB`, `INT`, `INTEGER`, `REAL`, or `TEXT`. The declaration cannot have a default, `NOT NULL`, a primary or unique key, a check, a reference, a collation, a generated expression, or another suffix. Constrained existing-table additions require a schema-version bump or a companion table instead.
+Changes may stay at the same schema version only when downgraded readers remain safe. An explicitly compatible column must use a nullable SQLite `STRICT` datatype (`ANY`, `BLOB`, `INT`, `INTEGER`, `REAL`, or `TEXT`). Its default must be absent or NULL, and any column-local `CHECK` must accept NULL without depending on other columns or nondeterministic functions. Primary or unique keys, references and generated expressions remain incompatible. Agent schema44's nullable `session_members.access` passes this classifier, so a migration from43 retains its reader floor rather than requiring a schema pre-image solely for that addition.
 
 Template setup adds a bare nullable `workspace_setup_state.bootstrap_deferred INTEGER`
 column through the startup-additive owner. A value of `1` keeps package bootstrap
@@ -655,8 +731,12 @@ Scheduling edits made while a run awaits reconciliation record a private
 `runningScheduleChangeId` in the existing job runtime state, in the same
 transaction as the edit. The fresh value distinguishes successive committed
 edits even when a passive editor's snapshot spans two runs. Completion and
-recovery preserve the edited scheduling state; a new run and pending-run cleanup
-clear the marker. This adds no table, column, or public job field.
+recovery preserve the edited scheduling state. If the old run fails or a Gateway
+crash interrupts it, an edited interval or cron expression retains the marker.
+Its next slot follows the edited schedule, and restart catch-up applies the
+configured missed-job policy to that slot. A new run clears the marker
+at launch. Other pending-run cleanup clears it immediately. The marker uses no
+additional table, column, or public job field.
 
 Pending runs without this marker retain their previous recovery behavior.
 Edits acknowledged by older builds cannot be reconstructed reliably from

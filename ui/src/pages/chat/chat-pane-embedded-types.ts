@@ -7,10 +7,12 @@ import type {
   BrowserTabSelection,
   BrowserTabTarget,
 } from "../../components/browser/browser-target.ts";
+import type { DesktopTarget } from "../../components/desktop/desktop-source.ts";
 import type { HostDesktopRuntimeConfig } from "../../components/desktop/host-desktop-setup.ts";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import type { PresentationValue } from "../../lib/presentation.ts";
 import type { ControlUiRegistration } from "../../plugins/control-ui-capability.ts";
+import type { PaneAttachmentCatalog } from "./chat-pane-attachment-catalog.ts";
 import type { ChatBoardPanelSource, ChatDiscussionPanelSource } from "./chat-pane-panel-source.ts";
 import type { PaneSessionChangeOptions } from "./chat-pane-shared.ts";
 import type {
@@ -23,15 +25,13 @@ import type { ChatProps } from "./chat-view-frame.ts";
 import type { ChatContextPanelProps } from "./components/chat-context-panel.tsx";
 import type { ChatProcessShowRequest } from "./components/chat-details-types.ts";
 import type { SessionWorkspaceState } from "./components/chat-session-workspace-types.ts";
+import type { prepareSessionWorkspace } from "./components/chat-session-workspace.ts";
 import type {
   SessionDiffProps,
   SidebarSelection,
 } from "./components/chat-sidebar-content-types.ts";
 import type { SidebarPanelHostRegistration } from "./components/chat-sidebar-panel-host.ts";
-import type {
-  ChatDetailPanelProps,
-  SessionWorkspaceProps,
-} from "./components/chat-sidebar-view-types.ts";
+import type { ChatDetailPanelProps } from "./components/chat-sidebar-view-types.ts";
 import type { SidebarSlotId } from "./sidebar-layout-types.ts";
 
 export type ChatDetailSlotProps = {
@@ -90,7 +90,7 @@ export type SidebarPanelDefinitionParams = {
   onToggleDesktopExpanded?: () => void;
   desktopRefreshOnPresentation: boolean;
   desktopAvailable: boolean;
-  desktopSource: string | null;
+  desktopSource: DesktopTarget;
   desktopRuntimeConfig: HostDesktopRuntimeConfig | null;
   desktopFocusHref: string;
   portalPresented?: PresentationValue;
@@ -98,7 +98,8 @@ export type SidebarPanelDefinitionParams = {
     target: Extract<ControlUiFocusBuildTarget, { kind: "desktop" }>,
   ) => void;
   dashboard: ChatBoardPanelSource | null;
-  workspace: SessionWorkspaceProps | undefined;
+  workspace: ReturnType<typeof prepareSessionWorkspace> | undefined;
+  workspaceAttachmentSource?: () => Parameters<PaneAttachmentCatalog["read"]>[0];
   workspacePresented?: PresentationValue;
   detail: Omit<ChatDetailSlotProps, "content">;
   digest: SessionObserverDigest | null;

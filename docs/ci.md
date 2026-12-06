@@ -14,6 +14,12 @@ retains its historical profiles and timing keys: 4/8/16/32 profiles select
 Windows, ARM, hosted routing, coverage, and concurrency remain unchanged.
 See [runner allocation evidence](/ci/routing-costs#blacksmith-physical-allocation).
 
+The five core lint stripes assign UI to stripe 4 so the Gateway and UI checks do
+not share the same row. All other targets keep their existing stripe assignment.
+The planner and executor use the same selector; three-stripe and seven-stripe
+layouts keep their existing assignment rules. Runner sizes and worker limits are
+unchanged.
+
 CI continues during Full Release Validation; the legacy release-priority variable
 does not pause workflow admission. See [deferred CI recovery](https://github.com/openclaw/openclaw/blob/main/.agents/skills/release-openclaw-ci/SKILL.md#deferred-ci-recovery)
 for runs already deferred by older workflow revisions.
@@ -29,6 +35,11 @@ includes compact generations in later fallback restores. A five-pair hosted
 compute replay reduced the archive from 2.24 GB to
 957 MB and median extraction plus offline installation from 31.5 to 12.2 seconds.
 This does not measure WAN transfer, PR completion time, or billed savings.
+
+With Boat selected, the dependency publisher also seeds Blacksmith's pnpm store
+for Testboxes. That extra Linux job skips exact dependency archives, Bun, Chromium,
+and code warming. It uses the existing 2-class runner and 20-minute deadline;
+Testboxes remain restore-only. See [cache routing](/ci/runners#boat-build-qualification).
 
 Gateway server tests use the same 16-file process bound in local full-suite runs
 and CI config/include selections. This retires the shared worker before retained
@@ -93,20 +104,20 @@ import graph.
 This page is an index. CI is documented on nine pages, one per reader
 job. Open the page that matches your task.
 
-Storage-engine PRs, scheduled main runs, and manual CI validations include four hosted PostgreSQL 17
+Storage-engine PRs, scheduled main runs, and manual CI validations include six PostgreSQL 17
 [conformance shards](/help/testing/suites#postgresql-conformance), required by the CI gate when selected.
 They run in parallel with separate databases and unchanged three-worker test limits,
-with a 30-minute job budget each. The conformance runner models sequential configuration processes, three parallel file
-workers within each process, and the shared runtime preparation paid by each job.
+with a 30-minute job budget each. The conformance runner estimates each job's preparation time
+and adds the time for each Vitest project. It models three file workers in parallel projects
+and one in the serial CLI process project.
 Committed `config/postgres-conformance-timings.json` measurements price file work,
 configuration startup, and preparation; they never select the test inventory.
 Cold file scheduling follows Vitest's file-size order. The allocator minimizes
 predicted tail time, then total work, so preparation consumers can share one job.
-Shard 1 reserves 150 seconds for the PR-only PostgreSQL 16 Gateway cron smoke,
-including its second worker preparation and service lifecycle. All callers use
-the same deterministic assignment, including runs without that extra smoke.
+The PR-only PostgreSQL 16 Gateway cron smoke runs in its own row, in parallel
+with the six PostgreSQL 17 shards. It does not affect their assignment.
 Unknown targets retain a default weight. Inspect any assignment with
-`--shard 1/4 --list` (or `2/4`, `3/4`, `4/4`). Refresh measurements from successful natural
+`--shard 1/6 --list` (through `6/6`). Refresh measurements from successful natural
 runs as the suite changes. The latest two file samples track recent workload
 changes; configuration and preparation costs use observed medians. These are
 estimates, including inferred import/hook costs from verbose logs, not exact
@@ -117,17 +128,19 @@ The combined inventory matches the local full suite; a failure in one shard leav
 the others running and fails the aggregate gate.
 
 The PostgreSQL Scheduled Qualification workflow (`postgres-conformance-weekly.yml`) runs
-the same four conformance shards on main with digest-pinned images: PostgreSQL 17 daily
+the same conformance inventory in four shards on main with digest-pinned images: PostgreSQL 17 daily
 at 07:17 UTC, and PostgreSQL 16 and 18 every Monday at 06:43 UTC. Manual dispatch accepts
 `versions=all` (the default), `pg16`, `pg17`, or `pg18`. PostgreSQL 17 uses the same image
 pin as PR CI. The daily run adds four hosted jobs; Monday's weekly run retains eight jobs. All runs use the same
 measured shard allocator with a 50-minute job budget and at most four jobs running at once.
-PR CI keeps its existing path selection and four PostgreSQL 17 shards.
+PR CI keeps its existing path selection and uses six PostgreSQL 17 shards.
 All versions start with `max_locks_per_transaction=512` for the conformance workload.
 Scheduled failures are visible in Actions through the workflow's failed jobs, with no additional notifications;
 the PR failure classifier continues to compare against hourly main CI's matching PostgreSQL 17 jobs.
 
 Full hybrid extension lint packs the same standard chunks into three existing rows, sharing setup and SDK preparation within each row. Targeted plans and frozen routes retain their existing layout; see [runner profiles](/ci/runners#runner-backend-modes).
+
+Full GitHub-profile lint plans share six extension lint stripes across five core lint rows. The extra sixth stripe runs with the first selected SDK consumer, keeping the last core stripe from carrying two extension stripes. Coverage, runner count, and deadlines stay unchanged.
 
 Full hybrid PR checks share central formatting and scripts lint with core lint stripe 1 when those are the complete central command inventory. The existing 16-class runner executes them sequentially within its 15-minute deadline, removing one checkout and dependency setup. Additional central checks, targeted core stripes, and plans without another required check row retain their separate lint job. Central lint still runs after a core lint failure and fails the shared job if it fails.
 
@@ -219,6 +232,18 @@ broad or mixed selections, extra Vitest arguments, and groups requiring a build
 retain the full registry. Test inventory, process isolation, and artifact
 verification are unchanged.
 
+The exact worker-lifecycle source checker uses the tooling-only compiled-worker
+registry. It checks synthetic Git trees and lifecycle declarations without loading
+a Gateway or runtime fixture. Mixed selections and extra Vitest arguments retain
+the full registry.
+
+The CI Git-owner and Linux checkout fixtures also use the tooling-only registry.
+They execute native Git, Python, and JavaScript fixtures without compiled runtime
+workers; mixed selections keep the full registry.
+
+The changed-file check routing suite also uses tooling-only workers. Its Git,
+formatter, and lint fixtures keep their existing process boundaries and checks.
+
 When the artifact producer selects both channels and core support checks with
 matching compiler heap options, they share one full compiled-worker generation.
 Both test commands still run concurrently with their original configurations,
@@ -245,6 +270,11 @@ the existing Node toolchain identity. A missing archive keeps their uncached pat
 an input, topology, runtime, or exact-output-path mismatch still compiles fresh.
 The producer creates no shared cache archive.
 
+Hosted Linux warming also prepares and publishes a separate source-only runtime
+seed after its collection succeeds. Runtime-selected shards restore that smaller
+archive without downloading the full worker graph. Missing or incompatible seeds
+keep the same fresh-compilation fallback and validation checks.
+
 Real-Gateway UI shards have a 30-minute whole-job budget on the normal Blacksmith
 path. Successful 16-class jobs reached 19:04, leaving too little margin under the
 former 20-minute limit. Hosted and retry paths retain their 40-minute budget;
@@ -270,6 +300,41 @@ chunk allows 75 minutes; the remaining OpenAI package chunk allows 60 minutes. S
 For the published-upgrade regression gate, see [selection and routing](/ci/scope-and-routing#scope-and-routing), [runner budgets](/ci/capacity#runner-registration-budget), and [Package Acceptance baselines](/ci/release-validation#suite-profiles). Weekly validation is listed under [Update Migration](/ci/scheduled-workflows#update-migration).
 
 Main-tier and selected manual/release CI run the [published-driver update cell](/ci/scope-and-routing/selection#published-driver-update-cell). One GitHub-hosted Linux job runs the latest stable npm updater against the candidate package with two synthetic agents. The Docker cell retains its twenty-minute budget, followed by a fifteen-minute native systemd survivor step using the same candidate and published `2026.10.9`. Both results are included in `openclaw/ci-gate`; the broader main/release Docker survivor remains separate.
+
+Relevant update, state, update CLI, daemon/launcher, and survivor-harness PRs
+also select `release-update-survivor` in the existing Docker seed job.
+It adds one source-built successor and two serial Linux npm updates: a
+committed schema migration and a crash after migration with rollback.
+Schema-changing selections also retain the isolated downgrade leg.
+The lane has a 55-minute total budget; each container keeps its 20-minute
+limit. No new job, matrix row, runner class, or concurrency slot is added.
+An update-only PR can newly select the existing Docker seed job (at most one
+additional runner registration per run). The 21-PR burst envelope adds at
+most 21 registrations to the existing 5,110 estimate: 5,131 remains below
+the 6,000 operating target for the current 10,000-registration bucket.
+Full Package Acceptance retains this lane separately; normal manual CI keeps
+its existing six-lane seed profile and 115-minute job budget.
+On failure, named artifacts retain the trial, latest 20 update rows, readiness
+and schema observations, and the last 64 KiB of the combined foreground
+Gateway/launcher journal. Environment dumps remain excluded.
+After the healthy case commits, `backward-read.json` reports whether the retained
+old build can open an online SQLite backup of the new shared-state schema.
+The probe uses a fresh home/config, its own port, and bounded child processes;
+it never opens the live candidate state. Its `readable`, `refused`, or `unproven`
+result is observational and does not gate the update lane.
+
+Schema-version or production migration changes also select a pre-ready
+downgrade check. T is built from the PR fork point; T+1 reuses the tested
+merge-tree package. Both source SHAs are recorded. T's own Gateway writers
+seed shared cron and agent session/history data. The candidate is killed at
+its Gateway listen barrier, and copied stores are inspected before rollback.
+Advanced stores must have committed target schemas; lazy stores that did not
+advance are recorded as untouched. The projection restores T's config preimage
+and raised-floor SQLite stores only, retaining other database bytes, then runs
+T's authenticated read smoke. Compatibility is report-only until the
+source-provenanced reader-floor contract is present; setup and store-integrity
+failures always fail. This adds one previous-source build only for selected
+schema/migration diffs, with no new runner or matrix row.
 
 Full `main` CI and cache warming are [hourly by default](/ci/scheduled-workflows#hourly-main-ci); `OPENCLAW_CI_ON_PUSH=true` restores their existing per-push admission. CodeQL, Workflow Sanity, and CI's `security-fast` keep their existing main-push scopes. On every main push, `security-fast` also runs the direct-stop cleanup process contract and production lint-suppression inventory on both Node and pinned Bun, independently of changed paths. These two regressions reuse its dependency setup and collect all four results before failing; hourly main CI retains their existing owners. Docs-only `main` pushes still skip the CI workflow and push-triggered cache warming. The cache warmer publishes dependencies independently of long builds and maintains a bounded hosted seed in hybrid mode. Every admitted upstream `main` run exercises one published-driver × candidate Docker upgrade; ordinary manual/release validation adds the other five Docker seed lanes. QA Smoke, real-Gateway browser checks, and named process proofs retain their selected `main` coverage and manual/release validation. Pull requests and exact-head PR fallback dispatches run static correctness gates, owner-bounded tests, transitive import consumers, protected regressions, and a six-file runtime smoke set. Node rows target at most 150 estimated test seconds. Single files and indivisible standard groups can exceed that target; setup, builds, and queues are separate from test time. Node shards selecting sandbox container E2E cases prepare the Docker sandbox image when the runner does not already have it. Missing or unbounded runtime selection fails preflight instead of falling back to every test. Windows, browser, Docker, QA Smoke, packaging, contract, and extension families opt in through their existing owners; individual built-process proofs have independent owner flags. Full static fallback does not widen them. The [PR-exempt integration tier](/ci/scope-and-routing/node-test-lanes) retains measured slow tests in hourly `main` and Full Release Validation, with PR opt-in when their tests or subjects change. The existing Plugin Prerelease workflow owns complete extension runtime coverage hourly and in Full Release Validation; normal CI selects affected extension owners on PRs. Windows retains its complete inventory across five measured file shards on hourly main and ordinary manual/release validation; Windows-owner PRs retain that complete inventory.
 
@@ -375,8 +440,10 @@ paired-device image is provisioned.
 
 Eligible core-source and core-test PRs use targeted type checks when every selected compiler input exists in the checkout. Deleted Markdown files and UI stylesheets do not prevent narrowing for accompanying code changes. GitHub and hybrid profiles distribute the selected consumers across their existing core stripes; the Blacksmith profile checks them in the central row. Ambiguous ownership and deleted compiler inputs keep the full type-check coverage.
 
-Numeric test-budget records retain full guard coverage without widening an
-otherwise scoped source/test compiler and lint selection.
+Qualified source and root-test edits lint the changed files and their transitive
+consumers. Configuration inputs, missing files, and ambient declarations retain the
+full lint fallback. The central row keeps the complete test and root-file
+resource-safety scan when it replaces full scripts lint with selected files.
 
 Selected singleton compiler rows share setup in pairs within the existing
 two-compiler limit. Full stripes and rows carrying root partitions stay unchanged.
@@ -457,7 +524,7 @@ retain 32. Scenario coverage and per-runner limits are unchanged.
 
 Android native resource preparation uses the Mermaid renderer's filtered dependency install, including optional build tooling. Pnpm retains root dependencies but omits unrelated plugin packages; Gradle still builds the assets and runs the selected native tests and lint. Historical targets keep their compatibility path.
 
-Android phone tests use up to four isolated JVMs on Blacksmith and retain [Gradle-owned cache expiry](/ci/runners#runner-backend-modes). The same four normal rows split phone tests from app lint: Wear owns Wear tests and lint plus third-party app lint, and Kotlin lint owns Play/shared lint. Upstream Blacksmith push and PR first attempts, including forks, overlap all four rows; the GitHub override, retries, manual dispatches, schedules, and other repositories retain two. All test and lint tasks remain selected.
+Android phone tests use up to four isolated JVMs on Blacksmith and retain [Gradle-owned cache expiry](/ci/runners#runner-backend-modes). The same four normal rows split phone tests from app lint: Wear owns Wear tests and lint plus third-party app lint, and Kotlin lint owns Play/shared lint. All test and lint tasks remain selected.
 
 macOS Swift CI runs the app and independent package suites in separate [native phases](/ci/pipeline#macos-swift-phases), retaining every test and the existing concurrency limits. Full-validation release compilation shares the independent package matrix so it can overlap Linux build verification; app tests retain the exact Linux runtime artifact dependency. Ordinary native phases retain
 a 30-minute budget; full nonpublishing app-host recovery proof has 75 minutes to build
@@ -487,7 +554,10 @@ The first `checks-ui` shard also runs a curated WebKit overlay and composer-focu
 
 Control UI E2E skips Vitest requirement discovery when its selected files cannot
 include a WebKit or Gateway-runtime suite. Matching or unspecified selections
-retain the existing shard discovery before installing WebKit or preparing runtime.
+retain the existing shard discovery before installing WebKit or preparing runtime. The weighted
+sharder keeps the selected WebKit suites on one runner when their combined
+estimated time fits within the average shard. WebKit-heavy selections can still
+use multiple runners.
 
 WebKit system-package downloads retry without the first mirror after a timeout.
 Recovery uses APT's configured local text mirror list, then restores it on success
@@ -668,6 +738,10 @@ Auto-reply reply tests run files in parallel with two workers per compact group.
 The Gateway isolated/database-worker cohort keeps its two-worker budget, including
 roomy serial Blacksmith and hybrid jobs, to leave cold startup headroom within
 existing test deadlines. Other packed groups retain their existing caps.
+
+When new timings overflow the hourly hybrid plan, bounded split recovery retains
+the existing row cap and checks both native and hosted retry costs. See
+[capacity and shard weights](/ci/capacity).
 
 Commands tests share the existing worker budget across independent files. The
 Doctor session SQLite cases are split by operation while preserving the complete

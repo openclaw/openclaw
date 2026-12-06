@@ -35,6 +35,9 @@ viewer returns to view-only, and the agent receives a fresh screenshot. No
 separate viewer-issued handoff token is required. You can reclaim control at any
 time or release it yourself; ordinary agent input never takes over automatically.
 
+The Desktop picker shows an attached session's name when that session is in the
+current session list. Otherwise, it shows the session ID.
+
 For a web app, the agent starts a server and opens a [portal](/gateway/portals)
 in the side panel. A browser on the attached desktop can test that server with
 CUA, but it has separate browser state and cookies from your portal view.
@@ -49,8 +52,10 @@ from the Gateway are not portable to the temporary machine: an allowlist policy
 with approval disabled refuses remote commands rather than bypassing that policy.
 macOS and native Windows profiles require the image preparation described below.
 
-Follow-ups reuse the conversation's attached machine. Closing the side panel
-hides its view; background apps remain available under the profile's lifetime.
+Follow-ups reuse the conversation's attached machine. In a chat running locally
+without an assigned device, opening **Desktop** shows its attached machine
+rather than the host computer. Closing the side panel hides its view; background
+apps remain available under the profile's lifetime.
 Ask to stop a particular app or stop the entire Crabbox when finished. The
 machine is disposable: save required outputs before stopping it. Attaching a
 machine does not automatically synchronize the primary workspace; the agent

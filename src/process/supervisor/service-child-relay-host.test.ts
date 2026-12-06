@@ -77,6 +77,29 @@ function clock(now = 10_000) {
 }
 const rootResult = { code: 0, signal: null };
 
+it("cannot replace strict Linux custody with an inner anchor receipt", async () => {
+  const stub = mockWritableRelay("linux");
+  const starting = startRelay({ retainNativeCustody: true });
+  const { emit } = relayPeer(stub);
+  emit({ type: "ready", commandPid: 1234, anchorPid: 1235 });
+  const adapter = await starting;
+  const extinct = adapter.waitForExtinction();
+  void extinct.catch(() => {});
+  emit({ type: "root-result", code: 0, signal: null });
+  emit({ type: "closing", reason: "lineage-closed" });
+  stub.stdout.end();
+  stub.stderr.end();
+  stub.lineage.end();
+  stub.control.destroy();
+  stub.disconnectMock();
+  stub.emitExit(0);
+  await expect(extinct).rejects.toThrow(
+    "custody owner exited without kernel descendant extinction",
+  );
+  expect(adapter.confirmExtinction()).toBe(false);
+  adapter.dispose();
+});
+
 it.each([
   "dispatch-revoked",
   "post-dispatch",
@@ -657,6 +680,33 @@ it.each(["before", "after", "queued", "short"] as const)(
     }
   },
 );
+
+it("bounds lineage EOF after the group KILL under a long shutdown budget", async () => {
+  // A descendant that left the group (setsid, GNU timeout) survives the group
+  // KILL and keeps lineage open; the restart must not wait out its whole budget.
+  const f = await createRelay("darwin", true);
+  clock();
+  const [outcomes, settled] = observeSettlement(
+    Promise.allSettled([f.adapter.wait(), f.adapter.waitForExtinction()]),
+  );
+  runWithProcessCleanupBudget({ deadline: 300_000, warn: vi.fn() }, () =>
+    f.adapter.kill("SIGTERM"),
+  );
+  f.completeRoot();
+  f.emit({ type: "closing", reason: "cancel" });
+  await nextTurn();
+  f.closeControl();
+  await nextTurn();
+  f.exitRelay();
+  await vi.advanceTimersByTimeAsync(GRACEFUL_CANCEL_TIMEOUT_MS - 1);
+  expect(settled).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  const [, extinction] = await outcomes;
+  expect(extinction).toMatchObject({
+    status: "rejected",
+    reason: expect.objectContaining({ message: expect.stringContaining('"lineageEof":true') }),
+  });
+});
 
 it.each(["darwin", "linux", "uncertified"] as const)(
   "retires %s stdio owner only after certified channel closure",

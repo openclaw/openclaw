@@ -1,4 +1,5 @@
 import type { ChannelGatewayContext } from "openclaw/plugin-sdk/channel-contract";
+import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import { vi } from "vitest";
 import { resolveClickClackAccount } from "./accounts.js";
 import type { CoreConfig, ResolvedClickClackAccount } from "./types.js";
@@ -21,6 +22,7 @@ export function createGatewayContext(
   };
   return {
     cfg,
+    channelRuntime: createPluginRuntimeMock().channel,
     accountId: "default",
     account: resolveClickClackAccount({ cfg }),
     runtime: {} as GatewayContext["runtime"],

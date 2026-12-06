@@ -417,8 +417,8 @@ describe("MCP terminal process result delivery", () => {
 
   beforeEach(() => {
     const session = createProcessSessionFixture({ id: processId, backgrounded: true });
-    session.scopeKey = sessionKey;
-    session.sessionKey = sessionKey;
+    const owner = { agentId: "main", scopeKey: sessionKey, sessionKey };
+    Object.assign(session, owner);
     addSession(session);
     appendOutput(session, "stdout", "completed output");
     markExited(session, 0, null, "completed");
@@ -427,7 +427,7 @@ describe("MCP terminal process result delivery", () => {
       session,
       enqueueSystemEventWithReceipt("exec completed", { sessionKey, contextKey: processId })!,
     );
-    const processTool = createProcessTool({ scopeKey: sessionKey });
+    const processTool = createProcessTool(owner);
     poll = async () => processTool.execute("mcp-poll", { action: "poll", sessionId: processId });
     mockScopedTools([makeMessageTool({ execute: poll })]);
   });
@@ -707,7 +707,7 @@ describe("mcp loopback server", () => {
   it("passes session, account, message channel, and inbound event headers into shared tool resolution", async () => {
     const { runtime } = await startLoopbackServerForTest();
     const response = await sendLoopbackToolsList({
-      token: runtime.nonOwnerToken,
+      token: runtime.ownerToken,
       headers: {
         "x-session-key": "agent:main:telegram:group:chat123",
         "x-openclaw-session-id": "session-123",
@@ -744,7 +744,8 @@ describe("mcp loopback server", () => {
     expect(call.taskSuggestionDeliveryMode).toBe("gateway");
     expect(call.requireExplicitMessageTarget).toBe(true);
     expect(call.conversationReadOrigin).toBe("delegated");
-    expect(call.senderIsOwner).toBe(false);
+    // The raw owner token names the local host.
+    expect(call.senderIsOwner).toBe(true);
     expect(call.surface).toBe("loopback");
     expect(call.includeNodeExecTool).toBe(false);
     expect(new Set(call.excludeToolNames)).toEqual(
@@ -2342,4 +2343,3 @@ describe("createMcpLoopbackServerConfig", () => {
     }
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

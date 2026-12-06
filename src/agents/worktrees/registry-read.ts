@@ -320,6 +320,15 @@ export async function getRegistryWorktreeProvisionedChunk(
   )?.value;
 }
 
+export async function readLiveWorktreeRunLeaseScopes(env: NodeJS.ProcessEnv): Promise<string[]> {
+  const reply = await executeExistingOpenClawStateRead(
+    { env },
+    { type: "worktrees.liveRunLeaseScopes", input: undefined },
+    { current: true },
+  );
+  return reply?.value ?? [];
+}
+
 export async function readWorktreeCleanupState(env: NodeJS.ProcessEnv) {
   const reply = await executeExistingOpenClawStateRead(
     { env },

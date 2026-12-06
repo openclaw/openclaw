@@ -2,7 +2,6 @@ import { tryResolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
 import { ownsStreamSource } from "../cron/stream-schedule.js";
 import type { CronStoredJob } from "../cron/types.js";
 import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
-import { decodeGatewayOperatorRecoverySource } from "./operator-run-recovery-source.codec.js";
 import type { RestoredGatewayOperatorAuthority } from "./operator-run-recovery.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 
@@ -63,10 +62,9 @@ export async function prepareCronStreamSourceAuthority(params: {
     };
     const { restoreScheduledAutomationOperator } = await import("./operator-run-recovery.js");
     restored = await restoreScheduledAutomationOperator({
+      hostCommand: true,
       agentId: tryResolveCronJobEffectiveAgentId(job, context.cron.getDefaultAgentId()),
       source: { kind: "gateway", snapshot },
-      operatorSource:
-        job.operatorSource && decodeGatewayOperatorRecoverySource(job.operatorSource.source),
       context,
       assertCurrent,
     });

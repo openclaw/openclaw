@@ -74,6 +74,9 @@ describeLive("gateway live (Codex hidden subagent native shell)", () => {
             model: { primary: MODEL_KEY },
             models: { [MODEL_KEY]: { agentRuntime: { id: "codex" } } },
             sandbox: { mode: "off" },
+            // Both probe children are leaves; plain session-tool denies no longer
+            // disable native delegation for a non-leaf hidden child.
+            subagents: { maxSpawnDepth: 1 },
           },
           entries: {
             dev: {

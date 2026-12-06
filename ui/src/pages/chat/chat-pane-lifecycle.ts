@@ -2,7 +2,6 @@ import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
 import type {
   SessionSuggestionEvent,
   SessionTypingEvent,
-  TaskSuggestionEvent,
 } from "../../../../packages/gateway-protocol/src/index.js";
 import { isConversationConfigChange } from "../../../../src/config/read-dependencies.js";
 import { chatInputOwnerForContext } from "../../app/chat-input-owner.ts";
@@ -70,7 +69,10 @@ import { resolveChatAttachmentLimits } from "./components/chat-attachment-admiss
 import { getChatComposerState, resetChatComposerState } from "./components/chat-composer-state.ts";
 import { dismissConfirmedActionPopovers } from "./components/chat-message-confirmation-view.tsx";
 import { openSessionWorkspaceFile } from "./components/chat-session-workspace.ts";
-import { resetThreadPresentation } from "./components/chat-thread-interactions.ts";
+import {
+  getTranscriptState,
+  resetThreadPresentation,
+} from "./components/chat-thread-interactions.ts";
 import { retainCreatedIncognitoComposerScope } from "./composer-persistence-state.ts";
 import {
   admitInitialChatTurn,
@@ -80,6 +82,9 @@ import {
 import { subscribeInitialTurnHandoff } from "./initial-turn-handoff.ts";
 import { applyChatCacheSnapshot, readChatSessionSnapshot } from "./session-message-cache.ts";
 import { closeSlot } from "./sidebar-layout.ts";
+
+// Hosts pass one object per explicit attach, so a remounted pane never stages it twice.
+const adoptedWorkContextAttachments = new WeakSet<object>();
 
 export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
   protected abstract forkConversation(title?: string): Promise<ChatCommandDispatchResult>;
@@ -120,9 +125,8 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
               presented: this.presented,
               agentId: this.agentId,
               launch: this.mcpAppLaunch,
-              replaceAttachments: this.chatState.attachmentInputProps(state).onAttachmentsChange,
               openFile: (path) => openSessionWorkspaceFile(state, { path }),
-              openAppPanel: () => this.navigateMobileHost({ area: "panels", slot: "detail" }),
+              openAppPanel: this.onSidebarPanelOpened,
             }
           : null;
       },
@@ -139,6 +143,7 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     if (this.selected && this.presented) {
       this.composerPresentation?.claim();
       this.adoptCreatedComposer();
+      this.adoptWorkContextAttachment();
     }
   }
 
@@ -224,6 +229,39 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
       composer: () => getChatComposerState(this.presentationId).composerTextarea,
       updateComplete: this.awaitDomCommit(),
     });
+  }
+
+  /** Each supplied reference joins the composer once; sending or removing it consumes it.
+   * It waits for composer custody and the saved draft so neither replaces it or is replaced. */
+  protected adoptWorkContextAttachment(): void {
+    const context = this.workContextAttachment;
+    const state = this.state;
+    if (
+      !context ||
+      !state ||
+      !this.selected ||
+      !this.presented ||
+      adoptedWorkContextAttachments.has(context)
+    ) {
+      return;
+    }
+    adoptedWorkContextAttachments.add(context);
+    void (async () => {
+      await this.chatState.composerPersistence.restoring;
+      const { createChatWorkContextAttachment } =
+        await import("./components/chat-work-context-attachment.ts");
+      if (this.state !== state || this.workContextAttachment !== context) {
+        adoptedWorkContextAttachments.delete(context);
+        return;
+      }
+      this.stagedAttachmentGatewayOwner ??= this.context.gateway.snapshot.client;
+      this.chatState
+        .attachmentInputProps(state)
+        .onAttachmentsChange([
+          ...state.chatAttachments.filter((attachment) => !attachment.workContext),
+          createChatWorkContextAttachment(context),
+        ]);
+    })();
   }
 
   protected readonly handleDocumentKeydown = (event: KeyboardEvent) => {
@@ -327,7 +365,6 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
         void refreshChatMetadata(pageState);
         this.resumeDeferredSessionHydration();
         this.markSessionRead(selectedChatSessionRow(pageState));
-        void this.refreshTaskSuggestions({ automatic: true });
       } else {
         this.retireTranscriptReads(true);
       }
@@ -340,6 +377,8 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     // must resolve through the same transcript owner.
     pageState.chatIsProgrammaticScroll = () => this.transcript.isProgrammaticScroll;
     pageState.chatIsMaintenanceScroll = () => this.transcript.isMaintenanceScroll;
+    pageState.chatIsTranscriptFiltered = () =>
+      Boolean(getTranscriptState(this.presentationId).search.snapshot.query.trim());
     pageState.chatScrollElement = () => this.transcript.scrollElement;
     pageState.chatScrollToEnd = (options) => this.transcript.scrollToEnd(options);
     pageState.chatCancelScroll = () => this.transcript.cancelScroll();
@@ -495,9 +534,6 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
           handleQuestionPromptEvent(this.questionPromptState, event);
         }
         if (state && !parseCatalogSessionKey(state.sessionKey)) {
-          if (event.event === "task.suggestion" && event.payload) {
-            this.handleTaskSuggestionEvent(event.payload as TaskSuggestionEvent);
-          }
           if (event.event === "session.suggestion" && event.payload) {
             this.handleSessionSuggestionEvent(event.payload as SessionSuggestionEvent);
           }
@@ -634,6 +670,7 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     ) {
       this.state.handleChatDraftChange(this.draft, []);
     }
+    this.adoptWorkContextAttachment();
     this.syncSessionReactions();
     this.syncRetainedBoardSession(this.resolveBoardView());
     this.resumeConfirmedRouteWork(changes.routeResolutionPending);
@@ -659,7 +696,7 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     }
     this.retireArchivedPresentation();
     this.cancelResetConfirmationForSessionChange();
-    this.syncHistoryObserver();
+    this.reconcileHistoryAfterRender();
     this.panelActions?.flush();
     this.activeSessionResources.syncPane({
       state: () => this.state,
@@ -682,7 +719,7 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
           resolveSidebarLayoutForBoard({
             board: this.resolveBoardView(),
             layout: this.state.sidebarLayout,
-            paneWidth: this.paneWidth,
+            paneWidth: () => this.paneWidth,
           }),
           "conversation",
         ),
@@ -731,9 +768,6 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     this.retireHeaderSessionDrafts();
     this.retireDeferredSessionHydration();
     this.sessionDiscussionPanels.clear();
-    this.taskSuggestionsRequestVersion += 1;
-    this.setTaskSuggestions([]);
-    this.tasks.operations = new Map();
     this.resetSessionSuggestions();
     this.resetSessionReactions();
     this.clearTypingActors();

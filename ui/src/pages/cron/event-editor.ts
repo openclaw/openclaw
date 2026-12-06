@@ -55,6 +55,7 @@ export function createCronEventEditor(deps: CronEventEditorDependencies) {
     const jobRevision = editingJob?.configRevision;
     const jobEnabled = editingJob?.enabled;
     const key = JSON.stringify([
+      connection.epoch,
       agentId,
       serverName,
       editingJob?.id,
@@ -62,10 +63,12 @@ export function createCronEventEditor(deps: CronEventEditorDependencies) {
       sourceIdentity,
       jobEnabled,
     ]);
-    if (!force && key === scopeKey) {
+    if (key !== scopeKey) {
+      source.reset();
+      scopeKey = key;
+    } else if (!force) {
       return;
     }
-    scopeKey = key;
     if (deps.canManage()) {
       const config = deps.context().runtimeConfig;
       void (force && !config.state.configSnapshot && config.state.lastError

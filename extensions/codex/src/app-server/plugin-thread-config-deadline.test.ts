@@ -1,6 +1,4 @@
 // Regression coverage for the plugin config discovery deadline clock domain.
-// Extracted from plugin-thread-config.test.ts to respect the line-cap ratchet;
-// the assertions are unchanged.
 import { describe, expect, it, vi } from "vitest";
 import { CodexAppInventoryCache } from "./app-inventory-cache.js";
 import {

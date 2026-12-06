@@ -46,6 +46,7 @@ import type {
   WorkerEnvironmentSessionReservationHandler,
 } from "./session-attachment.js";
 import type { WorkerEnvironmentState } from "./state.js";
+import type { UnreadableWorkerEnvironment } from "./store.types.js";
 import type {
   WorkerTunnelHandle,
   WorkerTunnelRequest,
@@ -106,6 +107,7 @@ export type WorkerEnvironmentServiceContract = {
     assertCurrent: () => void,
     signal?: AbortSignal,
   ): Promise<
+    | import("../../worker/worker-process-observation.js").WorkerProcessRequestersResult
     | import("../../../packages/gateway-protocol/src/schema/session-processes.js").SessionsProcessesListResult
     | import("../../../packages/gateway-protocol/src/schema/session-processes.js").SessionsProcessesStopResult
   >;
@@ -161,6 +163,10 @@ export type WorkerEnvironmentServiceContract = {
     close: () => Promise<void>;
   }>;
   list(): WorkerEnvironmentServiceRecord[];
+  listForDisplay(): {
+    environments: WorkerEnvironmentServiceRecord[];
+    unreadable: UnreadableWorkerEnvironment[];
+  };
   readPreparedPoolSummary(): { maxTotal: number; reservedEnvironmentIds: string[] };
   readReadyWorkerTarget(profileId: string): number;
   get(environmentId: string): WorkerEnvironmentServiceRecord | undefined;
@@ -169,6 +175,12 @@ export type WorkerEnvironmentServiceContract = {
     environmentId: string,
     prepared?: WorkerEnvironmentPlacementFacts,
   ): SessionPlacementMachine | undefined;
+  /** Startup progress for a provisioning environment, read from facts the caller already holds. */
+  readStartStatus(
+    environment: WorkerEnvironmentPlacementFacts,
+  ):
+    | import("../../../packages/gateway-protocol/src/schema/environments.js").WorkerEnvironmentStartStatus
+    | undefined;
   machineShapeVersion(): number;
   supportsExecutionMode(profileId: string, mode: WorkerPlacementExecutionMode): boolean;
   readProviderDisplayId(profileId: string): string | undefined;

@@ -21,6 +21,7 @@ import { resolveSubagentAnnounceTimeoutMs } from "../subagents/announce/subagent
 import type { FollowupCompletionOwner } from "../subagents/completion/session-followup-completion.types.js";
 import {
   getGatewayToolCallerIdentity,
+  readRetainedRequesterToolCaller,
   resolveGatewayToolOperatorSelection,
 } from "./gateway-caller-context.js";
 import {
@@ -53,7 +54,7 @@ export function startSessionsSendReplyFlow(
           agentId: params.requesterAgentId,
         })
       : completion
-        ? completion.request.custody.run(run)
+        ? completion.request.custody.runWithRequester(run)
         : runWithGatewayToolContinuationContext(run, { agentId: params.requesterAgentId });
   const run = async () => {
     const settledReply = params.reply ?? (await completion?.take());
@@ -90,7 +91,7 @@ export function startSessionsSendReplyFlow(
             runAnnounceAgentCall({
               agentParams: {
                 message: annotateInterSessionPromptText(message, inputProvenance),
-                extraSystemPrompt,
+                ...(extraSystemPrompt !== undefined && { extraSystemPrompt }),
                 agentId: request.requesterAgentId,
                 sessionKey: request.requesterSessionKey,
                 expectedExistingSessionId: request.requesterSessionId,
@@ -106,7 +107,7 @@ export function startSessionsSendReplyFlow(
                 threadId: stringifyRouteThreadId(params.requesterOrigin?.threadId),
               },
               privateCompletion: true,
-              agentToolCaller: params.requester,
+              agentToolCaller: params.requester ?? readRetainedRequesterToolCaller(),
               expectFinal: true,
               onAccepted: (payload) => {
                 const receipt = asOptionalRecord(payload);
@@ -251,6 +252,7 @@ export function prepareSessionsSendReplyContext(params: {
       ? {
           agentId: caller.agentId,
           sessionKey: caller.sessionKey,
+          runtimePolicySessionKey: caller.runtimePolicySessionKey,
           requesterOrigin,
         }
       : undefined;
@@ -460,6 +462,24 @@ export async function finishSessionsSendReply(params: {
       requesterAgentId,
       requesterTurnRunId: params.requesterTurnRunId,
     });
+  }
+  if (result.missingScope) {
+    // The target accepted the message; only observing its run is out of this caller's reach.
+    return finishInline(
+      jsonResult({
+        runId,
+        status: "accepted",
+        sessionKey: replyContext.displayKey,
+        targetDisposition: start.targetDisposition,
+        delivery: { status: "skipped" },
+        replyWait: {
+          status: "unavailable",
+          reason:
+            "The message was delivered, but this session cannot wait for the target's reply. Do not send it again; read the reply later with sessions_history for this sessionKey.",
+        },
+        ...watchField,
+      }),
+    );
   }
   if (result.status === "timeout" || result.status === "error") {
     return finishInline(

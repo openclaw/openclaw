@@ -4,7 +4,7 @@ import { readTransportDiagnosticLabel } from "../utils/provider-error.js";
 import { emitModelTransportError, resolveModelPayloadDebugMode } from "./model-transport-debug.js";
 import { RESPONSE_FAILED_NO_DETAILS_MESSAGE } from "./openai-responses-contracts.js";
 import { log } from "./openai-transport-shared.js";
-import { redactIdentifier, sha256Hex } from "./transport-utils.js";
+import { redactIdentifier } from "./transport-utils.js";
 
 function stringifyUnknown(value: unknown): string {
   if (typeof value === "string") {
@@ -86,24 +86,6 @@ function responseInputItemShape(input: unknown): string {
   );
 }
 
-function summarizeResponsesCompactionItems(input: unknown): string[] {
-  const compactions = (Array.isArray(input) ? input : []).flatMap((item, inputIndex) => {
-    if (!isRecord(item) || item.type !== "compaction") {
-      return [];
-    }
-    const idHash = typeof item.id === "string" ? sha256Hex(item.id) : undefined;
-    const payloadHash =
-      typeof item.encrypted_content === "string" ? sha256Hex(item.encrypted_content) : undefined;
-    return [{ idHash, inputIndex, payloadHash }];
-  });
-  return [
-    `compactionItems=${compactions.length}`,
-    `compactionIdHashes=${compactions.flatMap((item) => item.idHash ?? []).join(",") || "none"}`,
-    `compactionPayloadHashes=${compactions.flatMap((item) => item.payloadHash ?? []).join(",") || "none"}`,
-    `compactionInputIndexes=${compactions.map((item) => item.inputIndex).join(",") || "none"}`,
-  ];
-}
-
 function readResponsesToolDisplayName(tool: unknown): string {
   if (!tool || typeof tool !== "object") {
     return "";
@@ -145,7 +127,7 @@ type ResponsesFailedEventSummary = {
   responseId?: string;
   // Structured provider error code (e.g. "server_error") preserved from
   // response.failed so downstream failover classification can route on it
-  // instead of guessing from the prose message (#117609).
+  // instead of guessing from the prose message.
   code?: string;
   observation?: ResponsesFailedNoDetailsObservation;
 };
@@ -269,14 +251,20 @@ export function normalizeResponsesFailedEvent(
 export class ResponsesStreamFailure extends Error {
   readonly responseId?: string;
   readonly response: unknown;
+  readonly headers?: Headers;
   readonly code?: string;
   readonly observation: ReturnType<typeof normalizeResponsesFailedEvent>["observation"];
 
-  constructor(failure: ReturnType<typeof normalizeResponsesFailedEvent>, response: unknown) {
+  constructor(
+    failure: ReturnType<typeof normalizeResponsesFailedEvent>,
+    response: unknown,
+    headers?: Headers,
+  ) {
     super(failure.message);
     this.name = "ResponsesStreamFailure";
     this.responseId = failure.responseId;
     this.response = response;
+    this.headers = headers;
     this.code = failure.code;
     this.observation = failure.observation;
   }
@@ -324,7 +312,6 @@ export function summarizeResponsesPayload(params: unknown): string {
     `reasoningSummary=${safeDebugValue(reasoning?.summary)}`,
     `textVerbosity=${safeDebugValue(text?.verbosity)}`,
     `serviceTier=${safeDebugValue(record.service_tier)}`,
-    ...summarizeResponsesCompactionItems(input),
     `store=${safeDebugValue(record.store)}`,
     `promptCacheKey=${record.prompt_cache_key === undefined ? "absent" : "present"}`,
     `metadataKeys=${

@@ -1,5 +1,6 @@
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
+import { chatRef, type ChatRef } from "../../sessions/chat-ref.js";
 import { operatorSessionCap, resolveGatewayOperatorRoleActor } from "../operator-role-policy.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
 import {
@@ -62,6 +63,7 @@ export async function prepareSessionSharingAccess(
         cfg: policyConfig,
         client,
         isMember: (_target, identityId) => current.membership.has(identityId),
+        memberAccess: (_target, identityId) => current.memberAccess?.[identityId],
       });
       // Synthetic profile and role preparation may invoke authority callbacks.
       const preparedProfile = client?.preparedSessionProfile;
@@ -195,5 +197,17 @@ export function sharingExpectedEntry(target: SessionSharingTarget) {
     createdActor: target.entry.createdActor,
     visibility: target.entry.visibility,
     incognito: target.entry.incognito,
+  };
+}
+
+/** Capture the exact conversation whose membership write removed access. */
+export function sharingStopTarget(target: SessionSharingTarget): ChatRef & { sessionId: string } {
+  return {
+    ...chatRef({
+      agentId: target.agentId,
+      storePath: target.readSource?.path ?? target.storePath,
+      sessionKey: target.canonicalKey,
+    }),
+    sessionId: target.entry.sessionId,
   };
 }

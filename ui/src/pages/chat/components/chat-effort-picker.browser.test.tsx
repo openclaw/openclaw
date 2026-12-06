@@ -3,6 +3,7 @@ import { afterEach, assert, describe, expect, it, onTestFinished, vi } from "vit
 import { page, userEvent } from "vitest/browser";
 import { createDeferred } from "../../../../../test/helpers/promise.ts";
 import { installTitleTooltips } from "../../../components/tooltip-title.ts";
+import { resolveDaybreakAccessProgram } from "../../../lib/chat/daybreak-access-program.ts";
 import {
   resolveChatFastModeSelectState,
   type ChatFastModeSelectState,
@@ -268,12 +269,12 @@ describe("effort selection", () => {
       flush();
       expect(input.value).toBe("1.72");
       expect(input.getAttribute("aria-valuetext")).toBe("Ultra");
-      expect(summary().textContent?.trim()).toBe("Maximum");
+      expect(summary().textContent?.trim()).toBe("Max");
       expect(onThinkingSelect).not.toHaveBeenCalled();
       input.dispatchEvent(new Event(resetEvent));
       flush();
       expect(input.value).toBe("1");
-      expect(input.getAttribute("aria-valuetext")).toContain("Maximum");
+      expect(input.getAttribute("aria-valuetext")).toContain("Max");
     }
     input.value = "0.28";
     input.dispatchEvent(new Event("input", { bubbles: true }));
@@ -283,7 +284,7 @@ describe("effort selection", () => {
     flush();
     expect(input.value).toBe("0");
     expect(onThinkingSelect).toHaveBeenCalledExactlyOnceWith("low", "effort-preview");
-    expect(input.getAttribute("aria-valuetext")).toContain("Maximum");
+    expect(input.getAttribute("aria-valuetext")).toContain("Max");
 
     const unanchored = await fixture(["low", "ultra"], "off");
     unanchored.input.dispatchEvent(new PointerEvent("pointerdown"));
@@ -389,8 +390,7 @@ it("keeps the Daybreak switch focused and blocks repeat activation while saving"
   const saving = createDeferred();
   const onSelect = vi.fn(() => saving.promise);
   await fixture(["low", "high"], "low", false, undefined, true, {
-    requested: "standard",
-    programs: ["standard", "daybreak_blue"],
+    daybreak: resolveDaybreakAccessProgram(["standard", "daybreak_blue"], "standard"),
     sessionKey: "effort-preview",
     disabled: false,
     onSelect,

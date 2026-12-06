@@ -16,6 +16,7 @@ import {
   extractFileContentFromSource,
   extractImageContentFromSource,
 } from "../media/input-files.js";
+import { wrapExternalContent } from "../security/external-content.js";
 import type { ResolvedGatewayAuth } from "./auth.js";
 import { sendInvalidRequest, sendJson, setSseHeaders } from "./http-common.js";
 import { rejectDisabledGatewayUpload } from "./http-upload-policy.js";
@@ -109,7 +110,7 @@ export async function handleOpenResponsesHttpRequest(
   if (!handled) {
     return handled !== false;
   }
-  const { payload, abortController, senderIsOwner } = handled;
+  const { payload, abortController } = handled;
   const hasMedia =
     Array.isArray(payload.input) &&
     payload.input.some(
@@ -217,7 +218,12 @@ export async function handleOpenResponsesHttpRequest(
               signal: abortController.signal,
             });
             const outcome = resolveFileExtractionOutcome(file);
-            const content = renderFileAttachmentOutcome(outcome);
+            const rendered = renderFileAttachmentOutcome(outcome);
+            // Bytes the caller sends are the caller's own input; a downloaded URL is web content.
+            const content =
+              rendered !== null && source.type === "url" && outcome.kind === "extracted"
+                ? wrapExternalContent(rendered, { source: "web_fetch", includeWarning: false })
+                : rendered;
             if (content !== null) {
               fileContexts.push(
                 renderFileContextBlock({
@@ -313,7 +319,7 @@ export async function handleOpenResponsesHttpRequest(
     agentId: resolved.agentId,
     sessionKey,
     requestAuth: handled.requestAuth,
-    senderIsOwner,
+    senderIsOwner: handled.grant.owner,
   });
   if (!sessionAuth.allowed) {
     sendJson(res, 403, { error: { message: sessionAuth.message, type: "forbidden" } });
@@ -392,7 +398,6 @@ export async function handleOpenResponsesHttpRequest(
         sessionKey,
         runId: responseId,
         messageChannel,
-        senderIsOwner,
         requestAuth: handled.requestAuth,
         operatorScopes: handled.operatorScopes,
         resolveGatewayContext: opts.resolveGatewayContext,

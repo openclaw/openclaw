@@ -280,10 +280,17 @@ export function isTranscriptEntryOnActivePathInTransaction(
   sessionId: string,
   entryId: string,
 ): boolean {
-  const tree = scanSessionTranscriptTree(readTranscriptNavigationEvents(database, sessionId));
-  return selectSessionTranscriptTreePathNodes(tree, tree.leafId).some(
+  return readActiveTranscriptPathInTransaction(database, sessionId).some(
     (node) => node.id === entryId,
   );
+}
+
+export function readActiveTranscriptPathInTransaction(
+  database: Pick<OpenClawAgentDatabase, "db" | "path">,
+  sessionId: string,
+) {
+  const tree = scanSessionTranscriptTree(readTranscriptNavigationEvents(database, sessionId));
+  return selectSessionTranscriptTreePathNodes(tree, tree.leafId);
 }
 
 function transcriptEntryIsAncestor(

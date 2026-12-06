@@ -1,9 +1,11 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it, onTestFinished as registerTestCleanup, vi } from "vitest";
+import WebSocket from "ws";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import * as configFileSource from "../config/source-file.js";
+import * as packageRoots from "../infra/openclaw-root.js";
 import { markGatewayRestartHandled } from "../infra/restart.js";
 import { getGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-state.js";
 import { getPluginInstance } from "../plugins/plugin-instance-scope.js";
@@ -26,10 +28,12 @@ import {
   requireBoundRuntime,
   requestInstanceBindingProbe as readProbe,
   requestSettledInstanceBindingProbe as settledProbe,
+  reloadPlugin,
   reloadInstanceBindingAfterServiceDeadline,
   startPluginGateway,
 } from "./server-plugins.lifecycle.test-support.js";
 import {
+  connectReq,
   connectWebchatClient,
   installGatewayTestHooks,
   rpcReq,
@@ -114,6 +118,69 @@ describe("gateway plugin instance bindings", () => {
       }
     }
   });
+
+  it.each([false, true])(
+    "keeps update ownership in real handshakes after attachment and reload (host=%s)",
+    { timeout: 600_000 },
+    async (hostOwned) => {
+      await prepareBinding();
+      const root = tempDirs.make("openclaw-update-owner-");
+      if (hostOwned) {
+        await fs.writeFile(
+          path.join(root, "openclaw-install-owner.json"),
+          JSON.stringify({
+            schemaVersion: 1,
+            owner: "macos-app",
+            displayName: "Example app",
+            updateHint: "Update through the example app.",
+          }),
+        );
+      }
+      const rootProbe = vi
+        .spyOn(packageRoots, "resolveOpenClawPackageRootSync")
+        .mockReturnValue(root);
+      registerTestCleanup(() => rootProbe.mockRestore());
+      const maintenance = await observePostReadyStartupMaintenance();
+      const { server, port } = await startServer({ sidecarStartup: "start" });
+      await server.startupSettled;
+      await maintenance.settled;
+      const checkHandshake = async (scopes = ["operator.admin"]) => {
+        const socket = new WebSocket(`ws://127.0.0.1:${port}`);
+        try {
+          const response = await connectReq(socket, { scopes });
+          expect(response.ok).toBe(true);
+          if (!scopes.includes("operator.admin")) {
+            expect(response.payload).toMatchObject({
+              auth: { scopes: expect.arrayContaining(["operator.read"]) },
+            });
+            expect(response.payload).toMatchObject({
+              auth: { scopes: expect.not.arrayContaining(["operator.admin"]) },
+            });
+          }
+          expect(response.payload).toMatchObject({
+            features: {
+              methods: expect.arrayContaining([INSTANCE_BINDING_PROBE_METHOD, "update.status"]),
+            },
+          });
+          expect(response.payload).toMatchObject({
+            features: {
+              methods: hostOwned
+                ? expect.not.arrayContaining(["update.run"])
+                : expect.arrayContaining(["update.run"]),
+            },
+          });
+        } finally {
+          socket.terminate();
+        }
+      };
+      await checkHandshake();
+      await checkHandshake(["operator.read"]);
+      const socket = await connectAdmin(port);
+      expect((await reloadPlugin(socket)).ok).toBe(true);
+      await checkHandshake();
+      await checkHandshake(["operator.read"]);
+    },
+  );
 
   it("discards startup preparation overtaken by close", { timeout: 600_000 }, async () => {
     const { coordinator } = await prepareBinding();
@@ -347,17 +414,7 @@ describe("gateway plugin instance bindings", () => {
     { timeout: 600_000 },
     async (serviceStopFailure) => {
       const { coordinator, bundledRoot } = await prepareBinding({ serviceStopFailure });
-      const startupPlugins = await import("./server-startup-plugins.js");
-      const runMaintenance = startupPlugins.runGatewayPostReadyStartupMaintenance;
-      const maintenanceSettled = createDeferred();
-      const maintenanceObserver = vi
-        .spyOn(startupPlugins, "runGatewayPostReadyStartupMaintenance")
-        .mockImplementation((params) => {
-          const maintenance = runMaintenance(params);
-          maintenanceSettled.resolve(maintenance);
-          return maintenance;
-        });
-      registerTestCleanup(() => maintenanceObserver.mockRestore());
+      const maintenance = await observePostReadyStartupMaintenance();
       finishServiceStops.push(coordinator.serviceStopCompletion.resolve);
       const hotReloadRecovery = vi.fn(() => {
         // No run loop consumes this synthetic emission, so release its signal-admission lease.
@@ -367,7 +424,7 @@ describe("gateway plugin instance bindings", () => {
       const { server, port } = await startServer({ hotReloadRecovery, sidecarStartup: "start" });
       await server.startupSettled;
       // Mandatory sidecars settle before the deferred registry refresh releases its lease.
-      await maintenanceSettled.promise;
+      await maintenance.settled;
 
       const initialRegistry = getActivePluginRegistry();
       const initialMetadata = getGatewayPluginMetadataSnapshot();

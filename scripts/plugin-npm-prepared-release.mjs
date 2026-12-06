@@ -251,6 +251,8 @@ async function authenticatePreparedNpmArtifactEvidence(params, revalidateOnRetur
     {
       run: await client.getRunAttempt(runId, runAttempt),
       manifest,
+      fastTrackRequest: params.fastTrackRequest,
+      fastTrackPublication: params.fastTrackPublication,
       expectedRepository: repository,
       expectedRunId: runId,
       expectedRunAttempt: runAttempt,
@@ -664,9 +666,10 @@ export async function consumePreparedNpmPackage(params) {
 }
 
 // Prune only after verifying the original qualified package, registry bytes, and
-// selectors. Explicit parent-approved deferrals stay qualified, not published.
+// selectors. Auth deferrals stay qualified, not published.
 export async function selectUnpublishedPreparedNpmPackages(params) {
   const pending = [];
+  const awaitingVisibility = [];
   const deferrals = params.corePluginDeferrals ?? [];
   requireValue(
     deferrals.every((deferred) =>
@@ -679,6 +682,20 @@ export async function selectUnpublishedPreparedNpmPackages(params) {
     ),
     "Core deferral is outside the original qualified roster.",
   );
+  let childReadback;
+  if (params.requirePublished && params.childPublication) {
+    const { createPluginNpmPublicationReadback } =
+      await import("./plugin-npm-publication-readback.mjs");
+    childReadback = await createPluginNpmPublicationReadback({
+      ...params.childPublication,
+      repository: params.repository,
+      sourceSha: params.sourceSha,
+      sourceRoot: params.sourceRoot,
+      cacheDir: join(params.cacheDir, "child-readback"),
+      token: params.token,
+      fetchImpl: params.fetchImpl,
+    });
+  }
   for (const entry of params.packages) {
     const qualified = await consumePreparedNpmPackage({
       ...params,
@@ -686,6 +703,19 @@ export async function selectUnpublishedPreparedNpmPackages(params) {
       sourcePackageJson: join(params.sourceRoot, entry.packageDir, "package.json"),
       outputDir: join(params.outputDir, entry.extensionId),
     });
+    const checkpoint =
+      entry.route === "npm-oidc"
+        ? await childReadback?.readDeferredAuth(entry.packageName, entry.version, entry.publishTag)
+        : undefined;
+    const deferred =
+      checkpoint !== undefined ||
+      deferrals.some((deferral) => deferral.packageName === entry.packageName);
+    // The final roster runs after the plugin child completes. A missing version
+    // here is pending readback, not discovery of unpublished work.
+    if (params.requirePublished && !deferred) {
+      awaitingVisibility.push({ entry, tarballPath: qualified.tarballPath });
+      continue;
+    }
     const { alreadyPublished } = await verifyPreparedNpmRegistry({
       packageName: entry.packageName,
       version: entry.version,
@@ -695,20 +725,81 @@ export async function selectUnpublishedPreparedNpmPackages(params) {
       allowMissing: true,
       fetchImpl: params.fetchImpl,
     });
-    requireValue(
-      alreadyPublished ||
-        !params.requirePublished ||
-        deferrals.some((deferred) => deferred.packageName === entry.packageName),
-      `${entry.packageName}@${entry.version}: final core publication requires the complete original plugin roster.`,
-    );
-    if (
-      !alreadyPublished &&
-      !deferrals.some((deferred) => deferred.packageName === entry.packageName)
-    ) {
+    if (!alreadyPublished && !deferred) {
       pending.push(entry);
+    } else if (!alreadyPublished && checkpoint) {
+      params.authDeferred?.push(entry.packageName);
+      console.log(
+        `${entry.packageName}@${entry.version}: deferred after npm ENEEDAUTH (child checkpoint artifact ${checkpoint.metadata.id}); publication is not asserted.`,
+      );
     }
   }
+  if (awaitingVisibility.length > 0) {
+    await awaitCoreStartVisibility(awaitingVisibility, params);
+  }
   return pending;
+}
+
+// npm has never dropped a publish it accepted, but its readback can lag for
+// over an hour. Once every package was accepted, core may start when 90% are
+// readable; the parent's postpublish verifier still requires every package
+// before the release completes. Authenticated ENEEDAUTH checkpoints and explicit
+// deferrals never reach this quorum, so every package here was accepted.
+export async function awaitCoreStartVisibility(packages, params) {
+  const minimumVisible = Math.ceil((packages.length * 9) / 10);
+  const deadlineMs = npmRegistryReadbackDeadline();
+  let waiting = packages;
+  for (;;) {
+    const visible = new Set();
+    let next = 0;
+    const probe = async () => {
+      while (next < waiting.length) {
+        const item = waiting[next++];
+        const { alreadyPublished } = await verifyPreparedNpmRegistry({
+          packageName: item.entry.packageName,
+          version: item.entry.version,
+          publishTags: [item.entry.publishTag],
+          route: item.entry.route,
+          tarballPath: item.tarballPath,
+          pollOnce: true,
+          fetchImpl: params.fetchImpl,
+        }).catch((/** @type {unknown} */ error) => {
+          // A lagging selector is pending; conflicting bytes or selectors still fail.
+          if (error instanceof NpmRegistryUnavailableError) {
+            return { alreadyPublished: false };
+          }
+          throw error;
+        });
+        if (alreadyPublished) {
+          visible.add(item);
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(8, waiting.length) }, probe));
+    waiting = waiting.filter((item) => !visible.has(item));
+    const names = waiting.map(({ entry }) => `${entry.packageName}@${entry.version}`);
+    if (packages.length - waiting.length >= minimumVisible) {
+      if (waiting.length > 0) {
+        const message = `Starting core with ${packages.length - waiting.length}/${packages.length} accepted plugin publications readable; still propagating: ${names.join(", ")}. Release completion verifies every package. Do not republish.`;
+        console.warn(`::warning::${message}`);
+        if (process.env.GITHUB_STEP_SUMMARY) {
+          writeFileSync(process.env.GITHUB_STEP_SUMMARY, `- ${message}\n`, { flag: "a" });
+        }
+      }
+      return;
+    }
+    const status = `${packages.length - waiting.length}/${packages.length} readable, core start needs ${minimumVisible}; pending ${names.join(", ")}`;
+    const remainingMs = deadlineMs - Date.now();
+    if (remainingMs <= 0) {
+      throw new NpmRegistryUnavailableError(
+        `Plugin npm child completed; final roster readback: ${status}. Retry readback, not publication.`,
+      );
+    }
+    console.error(`Waiting for plugin npm readback: ${status}`);
+    await new Promise((resolveDelay) => {
+      setTimeout(resolveDelay, Math.min(10_000, remainingMs));
+    });
+  }
 }
 
 export async function verifyPreparedNpmRegistry(params) {
@@ -761,8 +852,12 @@ async function verifyNpmRegistryPublication(params, tarball) {
     PACKAGE.test(params.packageName) && ROUTES.has(params.route),
     "Invalid prepared npm publication request.",
   );
-  const deadlineMs = params.allowMissing === true ? undefined : npmRegistryReadbackDeadline();
-  const pendingMessage = `${params.packageName}@${params.version}: exact version is not visible yet; verification pending. Retry readback, not publication.`;
+  const deadlineMs =
+    params.allowMissing === true || params.pollOnce === true
+      ? undefined
+      : npmRegistryReadbackDeadline();
+  const packageUrl = `https://registry.npmjs.org/${encodeURIComponent(params.packageName)}`;
+  const pendingMessage = `${params.packageName}@${params.version}: exact version is not visible at ${packageUrl}; verification pending. Retry readback, not publication.`;
   let registry;
   let version;
   for (;;) {
@@ -771,7 +866,7 @@ async function verifyNpmRegistryPublication(params, tarball) {
     }
     registry = await fetchNpmRegistryPackumentWithRetry({
       packageName: params.packageName,
-      packageUrl: `https://registry.npmjs.org/${encodeURIComponent(params.packageName)}`,
+      packageUrl,
       fetchImpl: params.fetchImpl,
       deadlineMs,
     });
@@ -794,6 +889,10 @@ async function verifyNpmRegistryPublication(params, tarball) {
     version = registry.packument?.versions?.[params.version];
     if (version) {
       break;
+    }
+    // The caller owns polling; a packument 404 is still propagation after an accepted publish.
+    if (params.pollOnce === true) {
+      return { distTags: null };
     }
     if (params.allowMissing === true) {
       requireValue(
@@ -1125,6 +1224,8 @@ async function runPreparedNpmCommand(argv) {
       });
       corePluginDeferrals = receipt.corePluginDeferrals ?? [];
     }
+    /** @type {string[]} */
+    const authDeferred = [];
     const matrix =
       prunePublished || requirePublished
         ? await selectUnpublishedPreparedNpmPackages({
@@ -1136,6 +1237,20 @@ async function runPreparedNpmCommand(argv) {
             outputDir: options["--output-dir"],
             requirePublished,
             corePluginDeferrals,
+            authDeferred,
+            childPublication:
+              requirePublished &&
+              options["--core-deferral-parent"] === "true" &&
+              common.npmDistTag === "default"
+                ? {
+                    runId: Number(options["--plugin-npm-child-run"]),
+                    workflowSha: process.env.GITHUB_WORKFLOW_SHA ?? process.env.GITHUB_SHA,
+                    workflowRef: process.env.GITHUB_REF_NAME,
+                    parentRunId: Number(process.env.GITHUB_RUN_ID),
+                    parentRunAttempt: Number(process.env.GITHUB_RUN_ATTEMPT),
+                    npmDistTag: adoption.publicationSelection.npmDistTag,
+                  }
+                : undefined,
           })
         : selectedPackages;
     await requireFanoutCapacity(
@@ -1155,6 +1270,7 @@ async function runPreparedNpmCommand(argv) {
       matrix: JSON.stringify(matrix),
       all_matrix: JSON.stringify(selectedPackages),
       core_deferrals: JSON.stringify(corePluginDeferrals),
+      ...(authDeferred.length > 0 ? { auth_deferred_plugins: JSON.stringify(authDeferred) } : {}),
       evidence_attempt: writeEvidenceOutput ? process.env.GITHUB_RUN_ATTEMPT : "",
     });
   } else if (command === "consume") {

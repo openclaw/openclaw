@@ -33,7 +33,7 @@ const makeConfig = (apiKey: string | undefined, baseUrl: string, profiles: strin
   auth: { order: { openai: profiles } },
   models: { providers: { openai: { apiKey, baseUrl, models: [] } } },
 });
-function expectForm(init: RequestInit | undefined, fields: Record<string, string>) {
+function expectForm(init: RequestInit | undefined, fields: Record<string, string | null>) {
   const body = expectDefined(init?.body, "transcription request body") as FormData;
   for (const [key, value] of Object.entries(fields)) {
     expect(body.get(key)).toBe(value);
@@ -60,6 +60,42 @@ describe("openaiMediaUnderstandingProvider", () => {
 
 describe("provider-owned audio transcription", () => {
   const token = "fixture-oauth-token";
+
+  it.each(["openai/openai/gpt-transcribe", "gpt-transcribe-2026-11-18"])(
+    "transcribes %s through a proxy that otherwise requests verbose JSON",
+    async (model) => {
+      const baseUrl = "https://proxy.example.com/v1";
+      useAuth("fixture-proxy-key", "api-key", "models.json");
+      const fetchFn = vi.fn<typeof fetch>(async (url, init) => {
+        const request = new Request(url, init);
+        expect(request.url).toBe(`${baseUrl}/audio/transcriptions`);
+        const form = await request.formData();
+        expect(form.get("model")).toBe(model);
+        expect(form.get("file")).toMatchObject({ name: "voice.wav" });
+        if (form.get("response_format") !== "json") {
+          return Response.json(
+            {
+              error: {
+                message: "response_format 'verbose_json' is not compatible with gpt-transcribe",
+              },
+            },
+            { status: 400 },
+          );
+        }
+        return Response.json({ text: "Hello from the proxy" });
+      });
+
+      await expect(
+        transcribeWithContext({
+          cfg: makeConfig("fixture-proxy-key", baseUrl, []),
+          baseUrl,
+          model,
+          fetchFn,
+        }),
+      ).resolves.toEqual({ ok: true, value: { model, text: "Hello from the proxy" } });
+      expect(fetchFn).toHaveBeenCalledOnce();
+    },
+  );
 
   it.each([
     [undefined, undefined],
@@ -236,7 +272,11 @@ describe("provider-owned audio transcription", () => {
       );
       const { url, init } = getRequest();
       expect(url).toBe(expectedUrl);
-      expectForm(init, { model: "gpt-4o-mini-transcribe", prompt: "Names: Ada" });
+      expectForm(init, {
+        model: "gpt-4o-mini-transcribe",
+        prompt: "Names: Ada",
+        response_format: null,
+      });
     },
   );
 
@@ -252,6 +292,24 @@ describe("provider-owned audio transcription", () => {
     await expect(transcribeWithContext(context)).resolves.toEqual({
       ok: false,
       error: expect.objectContaining({ message: expect.stringMatching(/API-key profile/) }),
+    });
+  });
+
+  it("reports the pinned API key's rate limit without uploading with an ambient key", async () => {
+    await withEnvAsync({ OPENAI_API_KEY: "fixture-ambient" }, async () => {
+      useAuth("fixture-pinned", "api-key");
+      const bearers: Array<string | null> = [];
+      const fetchFn: typeof fetch = async (_url, init) => {
+        const bearer = new Headers(init?.headers).get("authorization");
+        bearers.push(bearer);
+        return bearer === "Bearer fixture-pinned"
+          ? Response.json({ error: { message: "Pinned quota exhausted" } }, { status: 429 })
+          : Response.json({ text: "unexpected transcript" });
+      };
+      await expect(transcribeWithContext({ profile: "openai:audio", fetchFn })).rejects.toThrow(
+        /HTTP 429.*Pinned quota exhausted/,
+      );
+      expect(bearers).toEqual(["Bearer fixture-pinned"]);
     });
   });
 

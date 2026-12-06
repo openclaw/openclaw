@@ -47,7 +47,7 @@ export async function executeScriptCronJob(
       abortSignal,
       executionIdentity: options?.executionIdentity,
     })
-    .catch(cronOperatorSourceRefusal);
+    .catch((error: unknown) => cronOperatorSourceRefusal(error, job));
   // Script runners may settle after ignoring an abort. Recheck both operator
   // cancellation and scheduler ownership before any notify/wake side effect.
   if (!isCronActiveJobMarkerCurrent(options?.activeJobMarker)) {
@@ -143,6 +143,7 @@ export async function executeScriptCronJob(
   return {
     status: "ok" as const,
     ...(notify ? { summary: notify } : {}),
+    result: result.result,
     delivered: result.delivered,
     deliveryAttempted: result.deliveryAttempted,
     deliveryError: result.deliveryError,

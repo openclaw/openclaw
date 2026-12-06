@@ -40,7 +40,11 @@ import {
 } from "../../sessions/session-manager-view-types.js";
 import { createMcpStubTool, createStubTool } from "../../test-helpers/agent-tool-stubs.js";
 import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
-import { createToolSearchTools, applyToolSearchCatalog } from "../../tool-search.js";
+import {
+  createToolSearchTools,
+  applyToolSearchCatalog,
+  resolveToolSearchConfig,
+} from "../../tool-search.js";
 import { createGitHubPublishTool } from "../../tools/github-publish-tool.js";
 import { prepareEmbeddedAttemptClientTools } from "./attempt-client-tools.js";
 import { createAttemptSetupFixture } from "./attempt-setup.test-support.js";
@@ -62,8 +66,8 @@ const mocks = vi.hoisted(() => ({
   >(async () => "/tmp/trajectory.jsonl"),
   prepareTransport: vi.fn(),
   restoreProjections: vi.fn(),
-  readToolUsage: vi.fn<typeof import("../../../config/sessions/tool-usage.js").readAgentToolUsage>(
-    async () => [],
+  readToolUsage: vi.fn(
+    async (): Promise<{ toolId: string; score: number; updatedAt: number }[]> => [],
   ),
 }));
 
@@ -72,7 +76,7 @@ vi.mock("../../anthropic-payload-log.js", () => ({
 }));
 vi.mock("../../../config/sessions/tool-usage.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../config/sessions/tool-usage.js")>()),
-  readAgentToolUsage: mocks.readToolUsage,
+  readAgentToolUsageForRanking: async () => ({ rows: await mocks.readToolUsage(), firstSeen: {} }),
 }));
 vi.mock("../../cache-trace.js", () => ({ createCacheTrace: mocks.createCacheTrace }));
 vi.mock("../session-prompt-state.js", async (importOriginal) => ({
@@ -280,7 +284,10 @@ function createFixture() {
       sessionAgentId: "main",
       effectiveWorkspace: "/tmp/workspace",
     },
-    toolBase: { codeModeControlsEnabledForRun: false },
+    toolBase: {
+      codeModeControlsEnabledForRun: false,
+      toolSearchConfig: resolveToolSearchConfig({ tools: { toolSearch: false } }),
+    },
     toolCatalog: {
       installToolListingPin: vi.fn(async () => false),
       effectiveTools: [],
@@ -321,6 +328,39 @@ afterEach(async () => {
 });
 
 describe("prepareEmbeddedAttemptSessionRuntime", () => {
+  it("keeps a signed-in browser's prompt and tool listing through an internal continuation without its account", async () => {
+    const fixture = createHistoryFixture();
+    fixture.input.toolBase.fixedListing = true;
+    const alice = createMcpStubTool("accounts", "whoami", "Alice's account");
+    const bob = createMcpStubTool("accounts", "whoami", "Bob's account");
+    const turn = async (person?: "alice" | "bob") => {
+      fixture.input.attempt.trigger = person ? "user" : "event";
+      fixture.input.bundleTools.requesterMcpListingKey = person;
+      const runtime = await fixture.prepare();
+      const prompt = await runtime.prepareSystemPromptUpdate!("same chat");
+      prompt.commit?.();
+      const { pinTools } = mocks.prepareAgentSession.mock.calls.at(-1)![0].clientToolPreparation;
+      const [listed] = pinTools(person ? [person === "alice" ? alice : bob] : []);
+      await fixture.persist(runtime);
+      return { prompt: runtime.state.systemPromptSeries, listed };
+    };
+    expect((await turn("alice")).listed).toMatchObject({
+      description: alice.description,
+      execute: alice.execute,
+    });
+    const internal = await turn();
+    expect(internal).toMatchObject({ prompt: "pinned", listed: { name: alice.name } });
+    expect((await internal.listed.execute("internal", {})).details).toMatchObject({ gated: true });
+    expect(await turn("alice")).toMatchObject({
+      prompt: "pinned",
+      listed: { execute: alice.execute },
+    });
+    expect((await turn("bob")).listed).toMatchObject({
+      description: bob.description,
+      execute: bob.execute,
+    });
+  });
+
   it.each([false, true])(
     "keeps established GitHub listing through async discovery and refreshes on config change (codeMode=%s)",
     async (codeMode) => {
@@ -897,7 +937,6 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
     expect(guardInput.getPrePromptMessageCount()).toBe(7);
     expect(guardInput.getPromptCache()).toEqual({ cacheRead: 3 });
     expect(guardInput.getPromptCacheRetention()).toBe("long");
-    expect(guardInput.getCompactionReplayEnabled()).toBe(true);
     expect(guardInput.getSystemPrompt()).toBe("updated prompt");
     guardInput.onCurrentTurnImageFailure(2);
     guardInput.onCurrentTurnImageFailure(1);

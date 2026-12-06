@@ -61,6 +61,7 @@ import {
 } from "./package-manager-exec-wrapper.js";
 import {
   advancePosixInlineOptionScan,
+  createPosixShellOptionNormalizer,
   POSIX_INLINE_COMMAND_FLAGS,
   isDirectShellPositionalCarrierCommand,
   isPowerShellInlineFileCommandFlag,
@@ -803,10 +804,7 @@ function resolveShellWrapperScriptCandidatePath(params: {
   segment: ExecCommandSegment;
   cwd?: string;
 }): string | undefined {
-  if (!isShellWrapperSegment(params.segment)) {
-    return undefined;
-  }
-  if (isOpaquePosixShellWrapperSegment(params.segment)) {
+  if (!isShellWrapperSegment(params.segment) || isOpaquePosixShellWrapperSegment(params.segment)) {
     return undefined;
   }
 
@@ -818,10 +816,11 @@ function resolveShellWrapperScriptCandidatePath(params: {
   const wrapperName = normalizeExecutableToken(argv[0] ?? "");
   const isPowerShell = POWERSHELL_WRAPPERS.has(wrapperName);
   const supportsPosixPlusOptions = POSIX_SHELLS_WITH_PLUS_OPTIONS.has(wrapperName);
+  const normalizeOption = createPosixShellOptionNormalizer(argv);
 
   let idx = 1;
   while (idx < argv.length) {
-    const token = argv[idx]?.trim() ?? "";
+    const token = normalizeOption(argv[idx]?.trim() ?? "", idx);
     if (!token) {
       idx += 1;
       continue;
@@ -842,11 +841,14 @@ function resolveShellWrapperScriptCandidatePath(params: {
     if (hasDisqualifyingShellWrapperScriptOption(token)) {
       return undefined;
     }
-    if (SHELL_WRAPPER_OPTIONS_WITH_VALUE.has(token)) {
-      idx += 2;
-      continue;
+    // fish runs `+x` as the script and `-f`/`-o` take attached values; do not model its options.
+    if (wrapperName === "fish" && (token.startsWith("-") || token.startsWith("+"))) {
+      return undefined;
     }
-    if (isPowerShell && POWERSHELL_OPTIONS_WITH_VALUE_RE.test(token)) {
+    if (
+      isPowerShell &&
+      (SHELL_WRAPPER_OPTIONS_WITH_VALUE.has(token) || POWERSHELL_OPTIONS_WITH_VALUE_RE.test(token))
+    ) {
       idx += 2;
       continue;
     }
@@ -854,7 +856,7 @@ function resolveShellWrapperScriptCandidatePath(params: {
       !isPowerShell &&
       (token.startsWith("-") || (supportsPosixPlusOptions && token.startsWith("+")))
     ) {
-      idx += advancePosixInlineOptionScan(token);
+      idx += advancePosixInlineOptionScan(token, wrapperName);
       continue;
     }
     if (token.startsWith("-") || token.startsWith("+")) {
@@ -1170,5 +1172,3 @@ export async function evaluateShellAllowlistWithAuthorization(
     context: allowlistContext,
   });
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

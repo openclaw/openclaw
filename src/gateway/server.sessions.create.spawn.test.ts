@@ -1,5 +1,11 @@
-import { expect, test, vi } from "vitest";
+import { expect, onTestFinished, test, vi } from "vitest";
 import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
+import { jsonResult } from "../agents/tools/common.js";
+import { createMessageToolAsync } from "../agents/tools/message-tool-execution.js";
+import {
+  registerMessageChannel,
+  stubMessageSecrets,
+} from "../agents/tools/message-tool-execution.test-support.js";
 import { getRuntimeConfig } from "../config/io.js";
 import type { SessionEntry } from "../config/sessions.js";
 import {
@@ -11,13 +17,22 @@ import {
   resolveSqliteStoreScope,
   runExclusiveSqliteSessionWrite,
 } from "../config/sessions/session-accessor.sqlite-scope.js";
+import {
+  captureActivePluginRegistrySnapshot,
+  restoreActivePluginRegistrySnapshot,
+} from "../plugins/runtime.js";
 import { runSessionMutation } from "../sessions/session-controller.lifecycle.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import {
+  createChannelTestPluginBase,
+  createDirectOutboundTestAdapter,
+} from "../test-utils/channel-plugins.js";
+import {
   setupSessionCreateHandlerTestHarness,
   requireNonEmptyString,
 } from "./server.sessions.create.test-support.js";
+import { gatewayConnect } from "./server/client-fixtures.test-support.js";
 import * as sessionStoreWorker from "./session-utils-store-worker.js";
 import { testState, writeSessionStore } from "./test-helpers.js";
 import {
@@ -199,6 +214,134 @@ test.each([
     );
   },
 );
+
+test("visible descendants keep their Telegram chat limits after a binding edit", async () => {
+  const { storePath } = await createSessionStoreDir();
+  const root = "agent:main:main";
+  await writeSessionStore({ entries: { [root]: sessionStoreEntry("root") } });
+  const spawn = async (
+    parent: string,
+    depth: number,
+    telegramPostingRestrictions?: SessionEntry["inheritedTelegramPostingRestrictions"],
+  ) => {
+    const created = await directSessionReq<CreatedSessionPayload>(
+      "sessions.create",
+      {
+        agentId: "main",
+        parentSessionKey: parent,
+        spawnDepth: depth,
+      },
+      {
+        client: {
+          connect: gatewayConnect(["operator.write"]),
+          internal: {
+            syntheticClient: true,
+            operatorRoleActor: { kind: "system" },
+            sessionCreation: {
+              via: "spawn",
+              actor: { type: "agent", id: "main" },
+              requesterSessionKey: parent,
+              inheritedToolPolicy: {
+                version: 1,
+                allow: ["message", "sessions_spawn"],
+                deny: [],
+                telegramPostingRestrictions,
+              },
+            },
+          },
+        },
+      },
+    );
+    expect(created.ok, JSON.stringify(created.error)).toBe(true);
+    return requireNonEmptyString(created.payload?.key, "visible child");
+  };
+  const child = await spawn(root, 1, [
+    { accountId: "foreign", conversations: { "123": true, "456": true } },
+  ]);
+  const grandchild = await spawn(child, 2, [
+    { accountId: "foreign", conversations: { "123": true, "789": true } },
+  ]);
+  const unrelated = await spawn(root, 1);
+  const accounts = ["own", "foreign"];
+  const sent: Array<[string | null | undefined, unknown]> = [];
+  const originalRegistry = captureActivePluginRegistrySnapshot();
+  onTestFinished(() => {
+    restoreActivePluginRegistrySnapshot(originalRegistry);
+    vi.restoreAllMocks();
+  });
+  registerMessageChannel(
+    {
+      ...createChannelTestPluginBase({
+        id: "telegram",
+        config: {
+          listAccountIds: () => accounts,
+          resolveAccount: () => ({ enabled: true }),
+          defaultAccountId: () => "foreign",
+          isConfigured: () => true,
+        },
+      }),
+      outbound: createDirectOutboundTestAdapter({ channel: "telegram" }),
+      messaging: {
+        targetResolver: { looksLikeId: () => true },
+        prepareOutboundConversationPermissionKeys: ({ to }) => [to],
+      },
+      actions: {
+        describeMessageTool: () => ({ actions: ["sticker"] }),
+        supportsAction: ({ action }) => action === "sticker",
+        handleAction: async ({ accountId, params }) => {
+          sent.push([accountId, params.to]);
+          return jsonResult({ ok: true, messageId: "fixture" });
+        },
+      },
+    },
+    "bundled",
+  );
+  stubMessageSecrets();
+  const config = {
+    session: { store: storePath },
+    plugins: { allow: ["telegram"], entries: { telegram: { enabled: true } } },
+    channels: { telegram: { enabled: true } },
+    bindings: [
+      { agentId: "other", match: { channel: "telegram", accountId: "foreign" } },
+      {
+        agentId: "main",
+        match: {
+          channel: "telegram",
+          accountId: "foreign",
+          peer: { kind: "direct" as const, id: "789" },
+        },
+      },
+    ],
+  };
+  const post = async (key: string, accountId: string, target: string) => {
+    const tool = await createMessageToolAsync({ config, agentId: "main", agentSessionKey: key });
+    return tool.execute("fixture", {
+      action: "sticker",
+      channel: "telegram",
+      target,
+      accountId,
+      stickerId: ["fixture"],
+    });
+  };
+  for (const key of [child, grandchild]) {
+    await expect(post(key, "foreign", "789")).rejects.toMatchObject({
+      reasonCode: "message_account_mismatch",
+    });
+  }
+  await expect(post(grandchild, "foreign", "456")).rejects.toMatchObject({
+    reasonCode: "message_account_mismatch",
+  });
+  await post(child, "foreign", "456");
+  await post(grandchild, "foreign", "123");
+  await post(grandchild, "own", "789");
+  await post(unrelated, "foreign", "789");
+  expect(sent).toEqual([
+    ["foreign", "456"],
+    ["foreign", "123"],
+    ["own", "789"],
+    ["foreign", "789"],
+  ]);
+});
 
 test("sessions.create rechecks inherited Draft admission after spawn preparation", async () => {
   const { createGatewaySession } = await import("./session-create-service.js");

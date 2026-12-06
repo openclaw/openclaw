@@ -10,6 +10,7 @@ import type { SessionEntry } from "../sessions/session-manager-types.js";
 import * as promptPool from "../sessions/system-prompt-pool.js";
 import type { AnyAgentTool } from "../tools/common.js";
 import { createComputerTool } from "../tools/computer-tool.js";
+import { log } from "./logger.js";
 import {
   clearEmbeddedSessionPromptStates,
   beginSessionSystemPrompt,
@@ -233,6 +234,40 @@ describe("system prompt series", () => {
     const temporal = project(`${base}${SYSTEM_PROMPT_CACHE_BOUNDARY}## Temporal Context\nday-1`);
     expect(temporal.update?.content).toContain("day-1");
     expect(temporal.update?.content).not.toContain("OPENCLAW_CACHE_BOUNDARY");
+  });
+
+  it.each([
+    {
+      name: "distinct headings",
+      before:
+        "## Lake depot\nDispatch card: LINE-ALDER.\n\n## Hill depot\nDispatch card: LINE-BIRCH.\n\n",
+      after:
+        "## Hill depot\nDispatch card: LINE-BIRCH.\n\n## Lake depot\nDispatch card: LINE-ALDER.\n\n",
+    },
+    {
+      name: "interleaved duplicate headings",
+      before: "## Lake depot\nFirst.\n\n## Hill depot\nSecond.\n\n## Lake depot\nThird.\n\n",
+      after: "## Lake depot\nFirst.\n\n## Lake depot\nThird.\n\n## Hill depot\nSecond.\n\n",
+    },
+  ])("appends reordered $name while retaining the saved prefix", async ({ before, after }) => {
+    const opening = "# Runbook\nThe section order is the priority order.\n\n";
+    const ending = "## End of queue\nCheck the departure board.";
+    const entries: SessionEntry[] = [];
+    const first = project(opening + before + ending);
+    await persist(entries);
+    fixture.reload();
+
+    const current = opening + after + ending;
+    const next = project(current, entries);
+    expect(next.systemPrompt).toBe(first.systemPrompt);
+    expect(next.restart).toBe(false);
+    expect(next.update?.content).toContain(current);
+    appendUpdate(entries, next.update!, "reordered");
+    await persist(entries);
+    fixture.reload();
+    const unchanged = project(current, entries);
+    expect(unchanged.systemPrompt).toBe(first.systemPrompt);
+    expect(unchanged.update).toBeUndefined();
   });
 
   it("preserves large prompt revisions, including distinct lone surrogates", () => {
@@ -691,10 +726,11 @@ describe("session tool surface", () => {
     expect(JSON.stringify((await read.execute("x", {})).content)).toContain("read ran");
   });
 
-  it("admits new tools and changed schemas on a surface that still filters per turn", async () => {
+  it("admits new tools but serves pinned definitions on a surface that still filters per turn", async () => {
     const entries: SessionEntry[] = [];
     surface([tool("read")]);
     await persist(entries);
+    const info = vi.spyOn(log, "info").mockImplementation(() => {});
     const admit = (tools: AnyAgentTool[]) =>
       prepareSessionToolSurface({
         state: fixture.state,
@@ -703,11 +739,18 @@ describe("session tool surface", () => {
         entries,
         tools,
         admitNewTools: true,
+        sessionId: "filtering-session",
       });
     const changedRead = tool("read", "read v2", { type: "object", properties: {} });
     const replyTurn = admit([changedRead, tool("message")]);
     expect(names(replyTurn)).toEqual(["message", "read"]);
-    expect(replyTurn.find((entry) => entry.name === "read")?.description).toBe("read v2");
+    // The changed build is served the pinned bytes, and the drift is reported once.
+    expect(definitions(replyTurn)[1]).toEqual(definitions([tool("read")])[0]);
+    admit([changedRead, tool("message")]);
+    expect(info.mock.calls.map(([line]) => line)).toEqual([
+      "[prompt-cache] tool definition differs from the session pin; serving the pinned definition: tool=read fields=description,parameters.properties.read sessionId=filtering-session",
+    ]);
+    info.mockRestore();
     const pinnedComputer = definitions(admit([changedRead, tool("message"), createComputerTool()]));
     const nodeComputer = createComputerTool({
       pairedNodeComputerUse: { actions: ["screenshot", "list_windows"] },
@@ -807,6 +850,54 @@ describe("session tool surface", () => {
       surface([tool("read")], entries, routeKey, postUpgrade).map((entry) => entry.name),
     ).toEqual(["message", "read"]);
   });
+
+  it.each([false, true])(
+    "separates participation pins across warm and restored turns (restored=%s)",
+    async (restored) => {
+      const entries: SessionEntry[] = [];
+      const ceiling = {
+        kind: "send" as const,
+        profileId: "guest",
+        sessionKey: "agent:main:shared",
+        tools: ["read", "ls"],
+      };
+      const creatorPolicy = resolveSessionToolPolicyDigest({}, "main");
+      const participantPolicy = resolveSessionToolPolicyDigest({}, "main", ceiling);
+      expect(participantPolicy).not.toBe(creatorPolicy);
+      expect(
+        resolveSessionToolPolicyDigest({}, "main", {
+          ...ceiling,
+          profileId: "other",
+          tools: ["ls", "read", "read"],
+        }),
+      ).toBe(participantPolicy);
+      const defaultPolicy = resolveSessionToolPolicyDigest({}, "main", {
+        ...ceiling,
+        tools: undefined,
+      });
+      expect(defaultPolicy).not.toBe(participantPolicy);
+      expect(defaultPolicy).not.toBe(creatorPolicy);
+      for (const [policy, offered] of [
+        [participantPolicy, ["ls", "read"]],
+        [creatorPolicy, ["exec", "ls", "message", "read"]],
+        [participantPolicy, ["ls", "read"]],
+        [defaultPolicy, ["exec", "ls", "read"]],
+        [creatorPolicy, ["exec", "ls", "message", "read"]],
+      ] as const) {
+        const tools = surface(
+          offered.map((name) => tool(name)),
+          entries,
+          routeKey,
+          policy,
+        );
+        expect(names(tools)).toEqual(offered);
+        await persist(entries);
+        if (restored) {
+          fixture.reload();
+        }
+      }
+    },
+  );
 
   it("drops pinned tools when the tool policy changes", () => {
     surface([tool("read"), tool("exec")]);

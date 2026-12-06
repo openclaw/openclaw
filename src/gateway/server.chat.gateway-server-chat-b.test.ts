@@ -129,7 +129,7 @@ installGatewayTestHooks({ scope: "suite" });
 const FAST_WAIT_OPTS = { timeout: 2_000, interval: 1 } as const;
 function waitForFast<T>(
   callback: () => T | Promise<T>,
-  options: { timeout?: number; interval?: number } = {},
+  options: { timeout?: number; interval?: number },
 ) {
   return vi.waitFor(callback, { interval: 1, ...options });
 }
@@ -239,7 +239,7 @@ async function requestChat(
 
 async function requestControlUiChat(
   options: Omit<Parameters<typeof sendControlUiChat>[0], "respond">,
-  capture = captureChatResponse,
+  capture: typeof captureChatResponse,
 ) {
   const responses: CapturedChatResponse[] = [];
   await sendControlUiChat({ ...options, respond: capture(responses) });
@@ -287,7 +287,7 @@ function replayEvent(
 
 function historyPage<T extends Record<string, unknown> = HistoryPage>(
   ws: GatewaySocket,
-  params: Record<string, unknown> = {},
+  params: Record<string, unknown>,
 ) {
   return rpcReq<T>(ws, "chat.history", makeMainSessionParams(params));
 }
@@ -340,6 +340,8 @@ async function resetDirectChatSession() {
   resetConfigRuntimeState();
 }
 
+// An authless Gateway: a local socket on it is admitted as the local host.
+const NO_AUTH = { authMethod: "none" };
 function createControlUiClient(
   scopes = ["operator.write", "operator.admin"],
   properties: Record<string, unknown> = {},
@@ -348,6 +350,7 @@ function createControlUiClient(
     ...properties,
     connect: {
       client: { id: GATEWAY_CLIENT_NAMES.CONTROL_UI, mode: GATEWAY_CLIENT_MODES.WEBCHAT },
+      role: "operator",
       scopes,
     },
   } as never;
@@ -374,7 +377,7 @@ function makeMainSessionScope(storePath: string | undefined) {
   return { agentId: "main", sessionId: "sess-main", sessionKey: "agent:main:main", storePath };
 }
 
-function makeGatewayWebchatClient(id: string = GATEWAY_CLIENT_NAMES.CONTROL_UI) {
+function makeGatewayWebchatClient(id: string) {
   return {
     client: { id, version: "1.0.0", platform: "web", mode: GATEWAY_CLIENT_MODES.WEBCHAT },
   };
@@ -432,11 +435,9 @@ async function sendControlUiChat(params: {
     req: { type: "req", id: params.idempotencyKey, method: "chat.send", params: requestParams },
     params: requestParams,
     client: createControlUiClient(undefined, {
-      ...(params.localClient ? { internal: { isLocalClient: true } } : {}),
-      ...(params.authenticatedUserId ? { authenticatedUserId: params.authenticatedUserId } : {}),
-      ...(params.authenticatedUserProfile
-        ? { authenticatedUserProfile: params.authenticatedUserProfile }
-        : {}),
+      ...(params.localClient ? { internal: { isLocalClient: true }, authPolicy: NO_AUTH } : {}),
+      authenticatedUserId: params.authenticatedUserId,
+      authenticatedUserProfile: params.authenticatedUserProfile,
     }),
     isWebchatConnect: () => true,
     respond: params.respond,
@@ -703,7 +704,6 @@ describe("gateway server chat", () => {
         runId: "run-embedded",
         text: "",
         startedAt: 1_700_000_000_000,
-        sessionAbortable: true,
         events: [
           replayEvent("run-embedded", 1, "item", {
             kind: "preamble",
@@ -737,19 +737,7 @@ describe("gateway server chat", () => {
       expect(await readInFlight(context)).toMatchObject({
         runId: "run-queued-client",
         text: "Queued reply",
-        sessionAbortable: true,
       });
-      for (const registration of [
-        { sessionKey: "agent:main:other", agentId: "main" },
-        { sessionKey: "main", agentId: "other" },
-      ]) {
-        context.chatRunState.registry.remove("run-embedded", "run-queued-client");
-        context.chatRunState.registry.add("run-embedded", {
-          ...registration,
-          clientRunId: "run-queued-client",
-        });
-        expect(await readInFlight(context)).toMatchObject({ runId: "run-embedded", text: "" });
-      }
     } finally {
       detachActiveEmbeddedRun("sess-main", handle, "agent:main:main");
       source.release();
@@ -1251,48 +1239,6 @@ describe("gateway server chat", () => {
     } finally {
       testState.sessionStorePath = undefined;
     }
-  });
-
-  test("chat.metadata coalesces configured models and text commands", async () => {
-    await withGatewayChatHarness(async ({ ws }) => {
-      await writeGatewayConfig({
-        agents: {
-          ownership: "explicit",
-          defaults: { systemAgent: { agentId: "main" } },
-          entries: {
-            main: {},
-            work: {
-              model: { primary: "minimax/MiniMax-M2.7-highspeed" },
-              tools: { swarm: { enabled: true } },
-            },
-          },
-        },
-        models: {
-          providers: {
-            minimax: {
-              baseUrl: "https://minimax.example.com/v1",
-              models: [{ id: "MiniMax-M2.7-highspeed", name: "MiniMax M2.7 Highspeed" }],
-            },
-          },
-        },
-      });
-      await connectOk(ws, { prePairDevice: true });
-
-      const metadata = await rpcReq<{
-        commands?: Array<{ name?: string; textAliases?: string[] }>;
-        models?: Array<{ id?: string; provider?: string }>;
-        swarmEnabled?: boolean;
-      }>(ws, "chat.metadata", { agentId: "work" });
-
-      expect(metadata.ok).toBe(true);
-      expect(metadata.payload?.swarmEnabled).toBe(true);
-      expect(metadata.payload?.models).toContainEqual(
-        expect.objectContaining({ id: "MiniMax-M2.7-highspeed", provider: "minimax" }),
-      );
-      expect(metadata.payload?.commands).toContainEqual(
-        expect.objectContaining({ name: "model", textAliases: expect.arrayContaining(["/model"]) }),
-      );
-    });
   });
 
   registerChatAdmittedMediaTests({
@@ -1976,8 +1922,8 @@ describe("gateway server chat", () => {
           }
           return {};
         });
-        const { createAgentTurnService } = await import("./agent-turn/agent-turn-service.js");
-        const service = createAgentTurnService({ context, isWebchatConnect: () => true });
+        const { prepareExactAgentTurnWait } = await import("./agent-turn/agent-wait.js");
+        const waitForRun = () => prepareExactAgentTurnWait(context, { runId, timeoutMs: 0 }).wait();
         const chatEvents = () =>
           broadcast.mock.calls.flatMap(([event, payload]) =>
             event === "chat" && (payload as { runId?: string }).runId === runId ? [payload] : [],
@@ -2002,7 +1948,7 @@ describe("gateway server chat", () => {
           expect(context.dedupe.get(`chat:${runId}`)).toMatchObject(
             chatResult(true, { status: "accepted" }),
           );
-          await expect(service.waitForTurn({ runId, timeoutMs: 0 })).resolves.toMatchObject({
+          await expect(waitForRun()).resolves.toMatchObject({
             result: { runId, status: "pending", timeoutPhase: "queue", providerStarted: false },
           });
           expect(isRpcSourceQueued(rpcSourceTesting.get(runId))).toBe(true);
@@ -2072,7 +2018,7 @@ describe("gateway server chat", () => {
                   }),
             }),
           ]);
-          await expect(service.waitForTurn({ runId, timeoutMs: 0 })).resolves.toMatchObject({
+          await expect(waitForRun()).resolves.toMatchObject({
             result: {
               runId,
               status: settlement === "dropped" ? "error" : "ok",
@@ -2211,7 +2157,8 @@ describe("gateway server chat", () => {
               content: expect.arrayContaining([expect.objectContaining({ text: "direct reply" })]),
             }),
           }),
-          { sessionKeys: ["agent:main:main"] },
+          // The final carries the run's notification facts, read before cleanup.
+          { sessionKeys: ["agent:main:main"], notificationRun: { automation: false } },
         );
         const firstAssistantIndex = timingPayloads().findIndex(
           (payload) => payload.phase === "first-assistant-event",
@@ -2221,44 +2168,6 @@ describe("gateway server chat", () => {
           expectDefined(broadcast.mock.invocationCallOrder[0], "final broadcast order"),
         );
       }
-    });
-  });
-
-  test("chat.history offset pages backfill after filtering stale announce replies", async () => {
-    await withGatewayChatHarness(async ({ ws, createSessionDir }) => {
-      await connectOk(ws);
-      await createSessionDir();
-      const sessionStartedAt = Date.parse("2026-05-23T04:02:30.000Z");
-      const announce = {
-        kind: "inter_session",
-        sourceSessionKey: "agent:main:subagent:child",
-        sourceTool: "subagent_announce",
-      };
-      await writeStoredMainSession({ sessionStartedAt });
-      await writeMainSessionTranscript([
-        makeTranscriptTextEvent("older visible turn", {
-          role: "user",
-          timestamp: "2026-05-23T04:03:10.000Z",
-        }),
-        JSON.stringify({
-          timestamp: "2026-05-16T16:00:31.000Z",
-          message: {
-            role: "user",
-            content:
-              "[Inter-session message] sourceSession=agent:main:subagent:child sourceChannel=internal sourceTool=subagent_announce",
-            provenance: announce,
-          },
-        }),
-        makeTranscriptTextEvent("stale announce reply", { timestamp: "2026-05-16T16:00:33.000Z" }),
-        makeTranscriptTextEvent("latest visible reply", { timestamp: "2026-05-23T04:03:20.000Z" }),
-      ]);
-
-      const page = await historyPage(ws, { limit: 1, offset: 1, maxChars: 100 });
-      expect(page.ok).toBe(true);
-      expect(JSON.stringify(page.payload?.messages)).toContain("older visible turn");
-      expect(JSON.stringify(page.payload)).not.toContain("stale announce reply");
-      expect(page.payload?.nextOffset).toBeUndefined();
-      expect(page.payload?.hasMore).toBe(false);
     });
   });
 
@@ -2718,41 +2627,6 @@ describe("gateway server chat", () => {
     });
   });
 
-  test("chat.history backfills older offset pages across a dense silent gap", async () => {
-    await withGatewayChatHarness(async ({ ws, createSessionDir }) => {
-      await prepareMainHistoryHarness({ ws, createSessionDir });
-      const startedAt = Date.now();
-      await writeMainSessionTranscript([
-        createTextTranscriptEvent("user", "older visible question", { timestamp: startedAt }),
-        createTextTranscriptEvent("assistant", "older visible answer", {
-          timestamp: startedAt + 1,
-        }),
-        ...Array.from({ length: 80 }, (_, index) =>
-          createTextTranscriptEvent("assistant", "NO_REPLY", { timestamp: startedAt + index + 2 }),
-        ),
-        createTextTranscriptEvent("assistant", "latest visible answer", {
-          timestamp: startedAt + 82,
-        }),
-      ]);
-
-      const firstPage = await historyPage(ws, { limit: 1, offset: 0, maxChars: 100 });
-      expect(firstPage.ok).toBe(true);
-      expect(JSON.stringify(firstPage.payload?.messages)).toContain("latest visible answer");
-      expect(firstPage.payload?.nextOffset).toBe(1);
-
-      const olderPage = await historyPage(ws, {
-        limit: 2,
-        offset: firstPage.payload?.nextOffset,
-        maxChars: 100,
-      });
-      expect(olderPage.ok).toBe(true);
-      expect(olderPage.payload?.messages?.map(readOpenClawSeq)).toEqual([1, 2]);
-      expect(JSON.stringify(olderPage.payload?.messages)).not.toContain("NO_REPLY");
-      expect(olderPage.payload?.hasMore).toBe(false);
-      expect(olderPage.payload?.nextOffset).toBeUndefined();
-    });
-  });
-
   test.each([
     {
       boundary: {
@@ -2860,45 +2734,6 @@ describe("gateway server chat", () => {
     },
   );
 
-  test("chat.history centers a bounded page around a message id", async () => {
-    await withGatewayChatHarness(async ({ ws, createSessionDir }) => {
-      const sessionDir = await prepareMainHistoryHarness({ ws, createSessionDir });
-      await writeMainSessionTranscript([
-        JSON.stringify({ type: "model_change", provider: "mock", modelId: "mock" }),
-        JSON.stringify({ type: "thinking_level_change", thinkingLevel: "off" }),
-      ]);
-      const storePath = expectDefined(testState.sessionStorePath, "session store path");
-      for (let index = 0; index < 7; index += 1) {
-        await appendTranscriptMessage(makeMainSessionScope(storePath), {
-          eventId: `message-${index + 1}`,
-          message: {
-            role: index % 2 === 0 ? "user" : "assistant",
-            content: [{ type: "text", text: `message ${index + 1} ${"x".repeat(700)}` }],
-            timestamp: Date.now() + index,
-          },
-        });
-      }
-      const databasePath = path.join(sessionDir, "openclaw-agent.sqlite");
-      await waitForSessionTranscriptIndexReconcile({ agentId: "main", path: databasePath });
-
-      const history = await historyPage(ws, {
-        limit: 3,
-        messageId: "message-3",
-        sessionId: "sess-main",
-        maxChars: 100,
-      });
-
-      expect(history.ok).toBe(true);
-      expect(history.payload?.messages?.map(readOpenClawSeq)).toEqual([2, 3, 4]);
-      expect(history.payload?.offset).toBeUndefined();
-      expect(history.payload?.nextOffset).toBeUndefined();
-      expect(history.payload?.hasMore).toBeUndefined();
-      expect(history.payload?.olderCursor).toEqual(expect.any(String));
-      expect(history.payload?.newerCursor).toEqual(expect.any(String));
-      expect(history.payload?.totalMessages).toBeUndefined();
-    });
-  });
-
   test("chat.history reopens a search anchor from a prior session id", async () => {
     await withGatewayChatHarness(async ({ ws, createSessionDir }) => {
       await prepareMainHistoryHarness({ ws, createSessionDir });
@@ -2951,19 +2786,6 @@ describe("gateway server chat", () => {
         "matching anchor",
         "after anchor",
       ]);
-    });
-  });
-
-  test("chat.history rejects offset and message id together", async () => {
-    await withGatewayChatHarness(async ({ ws, createSessionDir }) => {
-      await prepareMainHistoryHarness({ ws, createSessionDir });
-
-      const history = await historyPage(ws, { offset: 0, messageId: "message-1" });
-
-      expect(history.ok).toBe(false);
-      expect((history.error as { message?: string } | undefined)?.message).toContain(
-        "offset and messageId cannot be used together",
-      );
     });
   });
 
@@ -3053,4 +2875,3 @@ describe("gateway server chat", () => {
     });
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

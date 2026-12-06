@@ -16,6 +16,7 @@ import {
   resolveOpenClawAgentSqlitePath,
   type OpenClawAgentDatabaseOptions,
 } from "./openclaw-agent-db.js";
+import { stampAgentSchemaForTest } from "./openclaw-agent-db.test-support.js";
 
 const stampQuery = "SELECT updated_at FROM schema_meta WHERE meta_key = 'primary'";
 
@@ -110,11 +111,9 @@ describe("committed agent database reads", () => {
         expect(closeOpenClawAgentDatabaseByPath(databasePath)).toBe(true);
         fs.copyFileSync(databasePath, `${databasePath}.replacement`);
         fs.renameSync(`${databasePath}.replacement`, databasePath);
-        const writer = new DatabaseSync(databasePath);
-        try {
-          writer.exec(`BEGIN IMMEDIATE; PRAGMA user_version = ${version}; COMMIT;`);
-        } finally {
-          writer.close();
+        {
+          using writer = new DatabaseSync(databasePath);
+          stampAgentSchemaForTest(writer, options.agentId, version);
         }
         expect(read).toThrow(expect.objectContaining(expectedError));
         expect(admitted).toBe(false);
