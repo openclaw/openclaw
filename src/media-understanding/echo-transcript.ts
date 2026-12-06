@@ -90,7 +90,9 @@ export function stripAudioTranscriptLabelsForMemory(text: string): string {
       cursor = matchAt + matchPrefix.length;
       continue;
     }
-    result += text.slice(cursor, matchAt) + quoted.value;
+    // The export splits one line per segment, so a decoded transcript must not
+    // reintroduce line breaks the sanitized text already flattened.
+    result += text.slice(cursor, matchAt) + quoted.value.replace(/\s+/g, " ").trim();
     cursor = quoted.next;
     changed = true;
   }

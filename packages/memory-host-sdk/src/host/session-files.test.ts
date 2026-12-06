@@ -415,6 +415,37 @@ describe("buildSessionEntry", () => {
     );
   });
 
+  it("keeps one exported line per source message when a wrapped transcript projects shorter", async () => {
+    // Long enough that the label pushes the message past the export wrap width.
+    // ~1,590 characters: the label pushes the raw text past two 800-char segments.
+    const longNote = `Remind me about the plumber ${"and the boiler ".repeat(120)}tomorrow`;
+    const filePath = writeMessages("wrapped-audio-transcripts-session.jsonl", [
+      makeUserMessage(formatAudioTranscriptForAgent(longNote), 1),
+      makeUserMessage("plain text question about my calendar", 2),
+    ]);
+
+    const entry = await buildEntry(filePath);
+    const lines = entry.content.split("\n");
+    expect(lines[0]?.startsWith("User: Remind me about the plumber")).toBe(true);
+    // The trailing segments stay, so the following message keeps its own line.
+    expect(lines.length).toBe(4);
+    expect(lines.at(-1)).toBe("User: plain text question about my calendar");
+    expect(entry.lineMap).toEqual([1, 1, 1, 2]);
+  });
+
+  it("flattens a transcript that carries its own line breaks", async () => {
+    const filePath = writeMessages("multiline-audio-transcript-session.jsonl", [
+      makeUserMessage(formatAudioTranscriptForAgent("add milk\nand eggs"), 1),
+      makeUserMessage("plain text question about my calendar", 2),
+    ]);
+
+    const entry = await buildEntry(filePath);
+    expect(entry.content.split("\n")).toEqual([
+      "User: add milk and eggs",
+      "User: plain text question about my calendar",
+    ]);
+  });
+
   it("keeps current and historical exec completion notices out of memory", async () => {
     const filePath = writeMessages("exec-notices-session.jsonl", [
       makeUserMessage("Exec completed (abcd1234, code 0) :: historical output", 1),

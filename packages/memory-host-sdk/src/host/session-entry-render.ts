@@ -63,6 +63,8 @@ type SessionEntrySource = SessionFileState &
 
 /** A rendered page; worker pages also carry the observed messages for host observers. */
 export type SessionEntryRenderedPage = SessionEntryPage & {
+  /** The renderer always fills this in, so pages it produces can rely on it. */
+  rawLines: string[];
   entryIds: Array<string | null>;
   messages?: { message: unknown; observedAt: number }[];
 };
@@ -464,7 +466,16 @@ export async function renderSessionEntry(
     // sanitization so the sanitized text stays the label-free projection.
     const projectedText =
       message.role === "user" ? stripAudioTranscriptLabelsForMemory(text) : text;
-    const renderedLines = renderSessionExportLines(label, projectedText);
+    const renderedRawLines = renderSessionExportLines(label, text);
+    const renderedProjectedLines = renderSessionExportLines(label, projectedText);
+    // Dropping the label can wrap a long message into fewer segments. Keep the
+    // segments no projected line covers so a receipt recorded for a pending tail
+    // still matches instead of re-appending the note, and both arrays stay
+    // index-aligned with the line facts.
+    const renderedLines =
+      renderedProjectedLines.length < renderedRawLines.length
+        ? [...renderedProjectedLines, ...renderedRawLines.slice(renderedProjectedLines.length)]
+        : renderedProjectedLines;
     const facts = {
       sourceLine: jsonlIdx + 1,
       timestampMs,
@@ -478,7 +489,6 @@ export async function renderSessionEntry(
     if (renderedLines.length > 0) {
       originClasses.add(facts.provenance.originClass);
     }
-    const renderedRawLines = renderSessionExportLines(label, text);
     for (const [index, line] of renderedLines.entries()) {
       const current = openPage();
       current.lines.push(line);

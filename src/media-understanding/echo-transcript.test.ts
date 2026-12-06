@@ -104,7 +104,7 @@ describe("audio transcript label", () => {
   ])("unwraps a standalone %s to the spoken text", (_kind, label) => {
     expect(
       stripAudioTranscriptLabelsForMemory(`${label}: ${JSON.stringify("add milk\nand eggs")}`),
-    ).toBe("add milk\nand eggs");
+    ).toBe("add milk and eggs");
   });
 
   it("unwraps the segment Slack composes with the raw body", () => {
@@ -122,6 +122,12 @@ describe("audio transcript label", () => {
   it("unwraps the segment Matrix composes after the caption", () => {
     const body = `Book the room\n${formatAudioTranscriptForAgent("for Tuesday")}`;
     expect(stripAudioTranscriptLabelsForMemory(body)).toBe("Book the room\nfor Tuesday");
+  });
+
+  it("flattens line breaks a decoded transcript carries", () => {
+    expect(
+      stripAudioTranscriptLabelsForMemory(formatAudioTranscriptForAgent("add milk\nand eggs")),
+    ).toBe("add milk and eggs");
   });
 
   it("keeps trailing text on the same line", () => {
