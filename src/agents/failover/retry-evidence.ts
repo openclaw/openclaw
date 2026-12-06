@@ -194,7 +194,11 @@ export function shouldRetryFailoverSignal(params: {
 }): boolean {
   const reason =
     params.classification?.kind === "reason" ? params.classification.reason : undefined;
-  if (reason === "route_unavailable" || !hasTransientRetryEvidence(params.signal)) {
+  if (
+    reason === "route_unavailable" ||
+    (params.classification?.kind === "reason" && params.classification.sameModelRetry === false) ||
+    !hasTransientRetryEvidence(params.signal)
+  ) {
     return false;
   }
   const status = resolveRetrySignalStatus(params.signal);
