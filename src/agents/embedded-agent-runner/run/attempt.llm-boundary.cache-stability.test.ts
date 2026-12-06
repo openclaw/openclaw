@@ -67,8 +67,8 @@ import { normalizeMessagesForLlmBoundary } from "./attempt-llm-boundary.js";
 import {
   attachSteeringRuntimeContext,
   buildSystemUpdateMessage,
-  queueSharedReplyInstructions,
 } from "./runtime-context-prompt.js";
+import { queueSharedReplyInstructions } from "./shared-reply-instructions.js";
 
 const sessionDirs = useSessionStoreTempDirs(afterAll, "openclaw-99495-boundary-");
 const TS = 1717570800000;
@@ -792,12 +792,12 @@ describe("queued steering context", () => {
       runtimeMessage: message,
       transcriptMessage: message,
     }));
-    session.agent.setTools([
+    session.agent.state.tools = [
       {
         ...createStubTool("lookup"),
         execute: async () => ({ content: [{ type: "text", text: "Friday" }], details: null }),
       },
-    ]);
+    ];
     const requests: ReturnType<typeof convertToLlm>[] = [];
     session.agent.convertToLlm = (messages) =>
       convertToLlm(normalizeMessagesForLlmBoundary(messages, options));
@@ -827,7 +827,7 @@ describe("queued steering context", () => {
     try {
       await session.agent.prompt(earlier);
       expect(requests).toHaveLength(2);
-      const first = expectDefined(requests[0]);
+      const first = expectDefined(requests[0], "first provider request");
       expect(first).toHaveLength(3);
       expect(JSON.stringify(first[0])).toContain("Summarize the meeting");
       expect(JSON.stringify(first[1])).toContain("Also check the deadline");

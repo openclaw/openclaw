@@ -40,6 +40,7 @@ export function createSession() {
   };
   const activeSession = {
     isCompacting: false,
+    subscribe: () => () => undefined,
     [agentSessionQueuePromptContext]: queuePromptContext,
     get messages() {
       return state.messages;
