@@ -10,11 +10,11 @@ export const shellExecRepeatIdentity = {
     if (!isRecord(args)) {
       return args;
     }
-    const { title, description, ...operation } = args;
+    const { title: _title, description, ...operation } = args;
     // Hooks may use either field to rewrite, deny, or require approval for the operation.
     if (
       hasGatewayExecPolicyGate() ||
-      (title !== undefined && !Value.Check(execSchema.properties.title, title)) ||
+      !Value.Check(execSchema, args) ||
       (description !== undefined && typeof description !== "string")
     ) {
       return args;

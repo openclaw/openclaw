@@ -217,7 +217,7 @@ it.each([
   ["toolId", "args"],
   ["name", "input"],
 ] as const)(
-  "preserves %s and %s when comparing a direct dispatcher call",
+  "accepts %s and %s in direct calls but keeps rejected model calls exact",
   async (selector, field) => {
     const { tools, payloads } = inertExecCatalog();
     const dispatch = tools.find((tool) => tool.name === "dispatch_action")!;
@@ -225,25 +225,36 @@ it.each([
     const operation = { command: "fixture-operation" };
     const nested = { ...operation, description: "Target label" };
     const call = { [selector]: " exec ", [field]: nested, description: "Outer label" };
-    expect(project(call)).toEqual({ ...call, [field]: operation });
+    expect(project(call)).toBe(call);
     await dispatch.execute("direct", call);
     expect(payloads).toEqual([nested]);
 
     // The direct reader accepts aliases; the model-facing dispatcher still requires id.
     const { agent, events } = captureAgent(tools, {}, [
-      [{ ...makeCall(dispatch.name), arguments: call }],
+      ...Array.from({ length: 20 }, (_, i) => [
+        {
+          ...makeCall(dispatch.name, `alias-${i}`),
+          arguments: { ...call, [field]: { ...nested, description: `Label ${i % 2}` } },
+        },
+      ]),
       answer,
     ]);
     await agent.prompt("start");
-    expect(toolResultMessages(events)[0]).toMatchObject({
-      isError: true,
-      content: [
-        {
-          type: "text",
-          text: expect.stringContaining('Validation failed for tool "dispatch_action"'),
-        },
-      ],
-    });
+    const results = toolResultMessages(events);
+    expect(results).toHaveLength(20);
+    for (const result of results) {
+      expect(result).toMatchObject({
+        isError: true,
+        content: [
+          {
+            type: "text",
+            text: expect.stringContaining('Validation failed for tool "dispatch_action"'),
+          },
+        ],
+      });
+      expect(result.content).toHaveLength(1);
+    }
+    expect(agent.state.messages.at(-1)).toMatchObject({ role: "assistant", stopReason: "stop" });
     expect(payloads).toHaveLength(1);
   },
 );

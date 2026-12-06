@@ -1,8 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import {
-  prepareDispatchArguments,
-  readDispatchId,
-} from "../../packages/agent-core/src/dispatch-call.js";
+import { prepareDispatchArguments } from "../../packages/agent-core/src/dispatch-call.js";
 import {
   getInternalToolRepeatArguments,
   internalToolRepeatArguments,
@@ -27,12 +24,9 @@ export function bindDispatchRepeatArguments(
     [internalToolRepeatArguments](args: Record<string, unknown>) {
       // Stay in the standard, already nested call shape. Repaired, flattened and dotted
       // input is not an interchangeable spelling: keep its exact key and validation behavior.
-      if (!isRecord(args)) {
-        return args;
-      }
-      const id = readDispatchId(args);
-      // The direct reader tolerates a null selector before an alias; don't project repairs.
-      if (!id || args.id === null || (args.id === undefined && args.toolId === null)) {
+      // The direct dispatcher accepts selector aliases, but model calls require a string id.
+      const id = isRecord(args) && typeof args.id === "string" ? args.id.trim() : undefined;
+      if (!id) {
         return args;
       }
       const field = args.args === undefined ? "input" : "args";

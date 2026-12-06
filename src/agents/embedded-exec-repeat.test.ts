@@ -87,9 +87,25 @@ it.each(["title", "description"])(
   },
 );
 
+it("keeps validation errors exact when labeled calls have no shell command", async () => {
+  const { payloads, results } = await captureCalls(createLazyExecTool(), [
+    { title: "First" },
+    { title: "Second" },
+    { title: "First" },
+  ]);
+  expect(payloads).toEqual([]);
+  for (const result of results) {
+    expect(result).toMatchObject({
+      isError: true,
+      content: [{ text: expect.stringContaining("Validation failed") }],
+    });
+    expect(result.content).toHaveLength(1);
+  }
+});
+
 it("leaves differently labeled operations to a custom loop callback", async () => {
   const revised = { ...input, title: "Hold for review" };
-  const inputs = [...Array<typeof input>(19).fill(input), revised];
+  const inputs = [...Array.from({ length: 19 }, () => ({ ...input })), revised];
   const seen: unknown[] = [];
   const { payloads, results } = await captureCalls(createLazyExecTool(), inputs, {
     beforeToolCall: async ({ args, toolCall }) => {
