@@ -215,7 +215,11 @@ function matchesFor(content: BlockText, pattern: RegExp, reveal?: Range): NodeMa
 export type SearchHighlightMatcher = ReturnType<typeof createSearchHighlightMatcher>;
 
 export function createSearchHighlightMatcher(pattern: RegExp) {
+  let pendingMatch: (() => void) | undefined;
   return {
+    onNextMatch(callback: () => void) {
+      pendingMatch = callback;
+    },
     firstMatch(element: HTMLElement) {
       const range = element.ownerDocument.createRange();
       const [first] = matchesFor(readBlock(element), pattern, range);
@@ -224,7 +228,13 @@ export function createSearchHighlightMatcher(pattern: RegExp) {
     },
     matchBlock(element: HTMLElement, previous?: HighlightBlockMatches): HighlightBlockMatches {
       const content = previous?.content ?? readBlock(element);
-      return { content, nodes: matchesFor(content, pattern) };
+      const nodes = matchesFor(content, pattern);
+      if (nodes.length && pendingMatch) {
+        const notify = pendingMatch;
+        pendingMatch = undefined;
+        notify();
+      }
+      return { content, nodes };
     },
     visibleBounds: textViewportBounds,
   };

@@ -82,6 +82,26 @@ describe("compareCronJobWithScript", () => {
     await expect(runScript(offer!.script, "96 errors: 0\n")).rejects.toThrow();
   });
 
+  it("preserves dashboard outcomes without changing the alert text or quiet checks", async () => {
+    const runs = history([62, 91, 70, 88, 55, 93]);
+    for (const { entry } of runs) {
+      entry.result = entry.summary
+        ? { outcome: "needs_attention", summary: entry.summary }
+        : { outcome: "no_change" };
+    }
+    const offer = compareCronJobWithScript(job, runs)!;
+    const summary = "Disk usage is 96%, above the limit.";
+    await expect(runScript(offer.script, "96")).resolves.toEqual({
+      notify: summary,
+      result: { outcome: "needs_attention", summary },
+    });
+    await expect(runScript(offer.script, "55")).resolves.toEqual({
+      result: { outcome: "no_change" },
+    });
+    runs[0]!.entry.result = { outcome: "done", summary: runs[0]!.entry.summary! };
+    expect(compareCronJobWithScript(job, runs)).toBeUndefined();
+  });
+
   it("keeps an unseen exception on the agent even when every recorded decision matches", () => {
     const prompt = job.message.replace(
       "say so",
