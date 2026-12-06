@@ -1440,7 +1440,6 @@ jobs:
           env -i PATH="$PATH" TMPDIR="$RUNNER_TEMP" bash scripts/e2e/cron-script-child-outlives-job.sh \
             "$RUNNER_TEMP/openclaw-npm12-prefix/bin/openclaw"
 
-
   docker_acceptance:
     name: Docker product acceptance (artifact-only)
     needs: [resolve_package, package_integrity]
