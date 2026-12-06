@@ -229,7 +229,7 @@ it.each([
     options: { timeoutSeconds: 5 },
     expected: {
       error: "command exited with code 7",
-      errorClassification: { kind: "permanent" },
+      errorClassification: { kind: "permanent", retryOnEnable: true },
       failureNotificationDetail: { kind: "command-exit", exitCode: 7 },
       summary: "bad thing",
     },
@@ -367,7 +367,8 @@ it.each(["missing", "transient"])("classifies %s command start failures", async 
     expectOutcome(result, {
       status: "error",
       failureNotificationDetail: undefined,
-      errorClassification: mode === "missing" ? { kind: "permanent" } : undefined,
+      errorClassification:
+        mode === "missing" ? { kind: "permanent", retryOnEnable: true } : undefined,
     });
     if (mode === "transient") {
       expect(result.error).toBe("spawn EAGAIN");

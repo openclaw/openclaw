@@ -19,6 +19,7 @@ import {
   assertCodexBindingMayBeReplaced,
   type CodexAppServerPendingSupervisionBranch,
   type CodexAppServerThreadBinding,
+  sessionBindingIdentity,
 } from "./session-binding.js";
 import {
   isTransientWebSearchRestriction,
@@ -296,6 +297,7 @@ export async function startOrResumeThread(
       !ringZeroActive && isTransientWebSearchRestriction(params);
     // A temporary first turn must not establish the conversation's durable policy.
     let preserveExistingBinding =
+      params.ephemeral === true ||
       transientNativeToolRestriction ||
       transientWebSearchRestriction ||
       transientDelegationRestriction ||
@@ -735,6 +737,22 @@ export async function startOrResumeThread(
     }
     return publishCodexThreadInferenceBinding(params, started);
   };
+  if (input.ephemeral) {
+    // Not the session's thread: no binding read, lease or write.
+    if (!input.authority) {
+      throw new Error("An ephemeral Codex thread needs the caller's admitted authority");
+    }
+    return await prepare(
+      sessionBindingIdentity({
+        sessionId: input.params.sessionId,
+        sessionKey: input.params.sessionKey,
+        agentId: input.agentId ?? input.params.agentId,
+        config: input.params.config,
+      }),
+      undefined,
+      input.authority,
+    );
+  }
   return withCodexThreadLifecycleBinding(input, prepare, async (error) => {
     // Warm reuse transfers its claim before publication and lease settlement.
     // Until this function returns, a rejected preparation still owns cleanup.

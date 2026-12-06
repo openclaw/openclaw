@@ -159,6 +159,7 @@ export function completeEmbeddedAttemptResult(
     agentTerminal: input.state.agentTerminal,
     terminal: input.state.terminal,
     requestBoundaryCompacted: prompt.requestBoundaryCompacted,
+    engineCompactionRequested: prompt.engineCompactionRequested,
     sessionIdUsed: prompt.sessionIdUsed,
     sessionFileUsed: prompt.sessionFileUsed,
     diagnosticTrace: input.diagnostics.diagnosticTrace,

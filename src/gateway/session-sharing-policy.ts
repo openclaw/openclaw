@@ -310,7 +310,9 @@ export function sharingIdentity(
 ) {
   const operator = actor?.kind === "operator" ? { id: actor.profileId } : undefined;
   const profile = client?.authenticatedUserProfile;
-  const identity = profile ? { id: profile.profileId } : operator;
+  // A scheduled system run's sessions are its requester's; the actor still stays system.
+  const id = client?.internal?.scheduledRequesterCeiling?.profileId;
+  const identity = profile ? { id: profile.profileId } : (operator ?? (id ? { id } : undefined));
   // Owner attribution never narrows sharing; solo deployments stay owner-equivalent.
   return identity?.id === GATEWAY_OWNER_PROFILE_ID ? undefined : identity;
 }

@@ -99,9 +99,14 @@ type MediaEntryRunParams = {
   config?: MediaUnderstandingConfig;
 };
 
-export function resolveImageRequestEndpoint(
+export type ResolveImageModelHeaders = (
+  entry: MediaUnderstandingModelConfig,
+) => Promise<NonNullable<MediaUnderstandingModelConfig["request"]>["headers"]>;
+
+export async function resolveImageRequestEndpoint(
   config: MediaUnderstandingConfig | undefined,
   entry: MediaUnderstandingModelConfig | undefined,
+  resolveModelHeaders?: ResolveImageModelHeaders,
 ) {
   const imageBaseUrl = normalizeBaseUrl(config?.baseUrl);
   const baseUrl = normalizeBaseUrl(entry?.baseUrl, imageBaseUrl);
@@ -113,7 +118,7 @@ export function resolveImageRequestEndpoint(
     image?.headers,
     image?.request?.headers,
     entry?.headers,
-    entry?.request?.headers,
+    entry && resolveModelHeaders ? await resolveModelHeaders(entry) : entry?.request?.headers,
   );
   const headers: Record<string, string> = {};
   for (const [name, value] of Object.entries(selected ?? {})) {

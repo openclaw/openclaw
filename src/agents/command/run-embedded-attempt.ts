@@ -111,6 +111,10 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
     immutableThinkLevel,
     sessionFile,
   } = params.modelSelection;
+  const resolveConfiguredAuthProfileId = (provider: string, model: string) =>
+    provider === defaultProvider && model === defaultModel
+      ? configuredDefaultAuthProfileId
+      : undefined;
   let {
     provider,
     model,
@@ -282,6 +286,7 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
           agentDir,
           fallbacksOverride: effectiveFallbacksOverride,
           cyberAccessProgram: sessionEntryForAttempt?.cyberAccessProgram,
+          resolveConfiguredAuthProfileId,
           userLockedAuthProfileId:
             resolveSessionAuthProfileOverrideSource(sessionEntryForAttempt) === "user"
               ? sessionEntryForAttempt?.authProfileOverride
@@ -386,10 +391,6 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
             sessionEntry,
           });
           const fastMode = params.opts.fastMode ?? fastModeState.requestMode;
-          const configuredAuthProfileId =
-            providerOverride === defaultProvider && modelOverride === defaultModel
-              ? configuredDefaultAuthProfileId
-              : undefined;
           const agentHarnessRuntimeOverride = runOptions.agentHarnessRuntimeOverride;
           const candidateRuntime =
             agentHarnessRuntimeOverride ??
@@ -483,7 +484,9 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
                 [candidateThinkingCatalog, params.prepared.configuredThinkingCatalog],
                 [providerOverride, modelOverride, candidateRuntime],
               ),
-              configuredAuthProfileId: runOptions.authProfileId ?? configuredAuthProfileId,
+              configuredAuthProfileId:
+                runOptions.authProfileId ??
+                resolveConfiguredAuthProfileId(providerOverride, modelOverride),
               modelFallbacksOverride: runOptions.modelFallbacksOverride,
               originalProvider: provider,
               cfg,

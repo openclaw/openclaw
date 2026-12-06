@@ -212,10 +212,17 @@ suite.define(() => {
           });
         }
         await imageCookie(context, "images.example");
+        const faviconRequests: string[] = [];
+        page.on("request", (request) => {
+          if (new URL(request.url()).pathname.endsWith("/link-favicon/github.com")) {
+            faviconRequests.push(request.url());
+          }
+        });
         const gateway = await installReader(
           page,
           `Review the [issue](${issue.url}), the [pull request](${pull.url}), and the [commit](${commit.url}) without losing this conversation.`,
           {
+            automaticallyFetchFavicons: true,
             featureMethods: [
               "chat.startup",
               "chat.metadata",
@@ -367,6 +374,7 @@ suite.define(() => {
         await named(panelHeader, "tab", commit.title).click();
         await heading(panel, commit.title);
         await expect.poll(() => panelHeader.locator(".tabstrip-tab__icon svg").count()).toBe(3);
+        expect(faviconRequests).toEqual([]);
         await clickButton(panel, "Refresh item");
         await expect
           .poll(async () =>

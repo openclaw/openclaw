@@ -40,8 +40,11 @@ installation and final inspection positively verifies its ownership and offline
 state. If that inspection fails, times out, or leaves ownership uncertain, Doctor
 records the reason and leaves the service stopped. Inspect it with
 `openclaw gateway status --deep` before starting it manually.
-Update-time Doctor leaves activation with the updater. A stopped
-service targeting another installation keeps its definition and stop state; run
+Update-time Doctor leaves activation with the updater. If a running Gateway needs
+a launcher change to use the active installation, Doctor leaves it running and
+refuses shared-state repair. Run Doctor from the installation that owns the
+Gateway instead. A stopped service targeting another installation keeps its
+definition and stop state; run
 the reported profile-aware `openclaw gateway install --force` command from the
 intended installation to reconcile it (installation may start the service).
 It preserves the service's profile and an explicit service port when no port is

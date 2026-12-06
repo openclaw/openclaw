@@ -281,6 +281,7 @@ it.each<[Record<string, unknown>, string | undefined, string]>([
 
 it("passes custom-registry provenance and authority to consent", async () => {
   const baseUrl = "https://plugins.example.test";
+  const onPluginArtifactAccept = vi.fn();
   const onBeforePluginArtifactCommit = vi.fn();
   const artifact = {
     pluginId: "demo",
@@ -288,14 +289,22 @@ it("passes custom-registry provenance and authority to consent", async () => {
     mode: "install" as const,
   };
   mocks.installArchive.mockImplementationOnce(
-    async (params: { onBeforePluginArtifactCommit: PluginInstallArtifactConsentHandler }) => {
+    async (params: {
+      onPluginArtifactAccept: PluginInstallArtifactConsentHandler;
+      onBeforePluginArtifactCommit: PluginInstallArtifactConsentHandler;
+    }) => {
+      await params.onPluginArtifactAccept(artifact);
       await params.onBeforePluginArtifactCommit(artifact);
       return { ok: true, pluginId: "demo", targetDir: "/tmp/openclaw/plugins/demo" };
     },
   );
-  const result = await installDemo({ baseUrl, onBeforePluginArtifactCommit });
+  const result = await installDemo({
+    baseUrl,
+    onPluginArtifactAccept,
+    onBeforePluginArtifactCommit,
+  });
   expect(result.ok).toBe(true);
-  expect(onBeforePluginArtifactCommit).toHaveBeenCalledWith({
+  const reviewed = {
     ...artifact,
     sourceRecord: {
       source: "clawhub",
@@ -305,7 +314,9 @@ it("passes custom-registry provenance and authority to consent", async () => {
       clawhubChannel: "official",
       integrity: DEMO_ARCHIVE_INTEGRITY,
     },
-  });
+  };
+  expect(onPluginArtifactAccept).toHaveBeenCalledWith(reviewed);
+  expect(onBeforePluginArtifactCommit).toHaveBeenCalledWith(reviewed);
   expect(installCall().installPolicyRequest?.source).toEqual({
     kind: "clawhub",
     authority: "third-party",

@@ -66,7 +66,7 @@ export function prepareCronRunAdmission(params: {
     // job's failure notice carry this refusal.
     const cause = result.status === "fail" ? result.error : `its conversation is ${result.reason}`;
     throw new Error(
-      `This automation's access could not be admitted (${cause}), so the run did not start. Recreate the automation from a chat that still has access.`,
+      `This automation's access could not be admitted (${cause}), so the run did not start.${result.status === "fail" ? "" : " Recreate the automation from a chat that still has access."}`,
     );
   }
   const operationalRunInstance = createOperationalRunInstanceRef(runId);

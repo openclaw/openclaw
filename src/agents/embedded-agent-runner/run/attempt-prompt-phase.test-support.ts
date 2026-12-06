@@ -267,7 +267,7 @@ export function createFixture({ pendingPrompt = "hello", pendingImageCount = 1 }
         state: sessionRuntimeState,
         toolResultPromptProjectionState: {},
         trajectoryRecorder: null,
-        transcriptPolicy: { appendOnlyRuntimeContext: true },
+        transcriptPolicy: {},
         transport: {
           effectiveAgentTransport: "sse",
           effectiveExtraParams: {},
