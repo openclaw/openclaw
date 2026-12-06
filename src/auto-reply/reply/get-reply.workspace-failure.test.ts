@@ -39,7 +39,10 @@ afterEach(() => vi.unstubAllEnvs());
 
 it.each([
   [aliasError, "openclaw doctor"],
-  [new WorkspaceVanishedError({ workspaceDir: "/home/user/clawd" }), "workspace is missing"],
+  [
+    new WorkspaceVanishedError({ workspaceDir: "/home/user/clawd" }),
+    "workspace is missing or appears to have been wiped",
+  ],
 ] as const)("reports %s without exposing workspace paths", async (error, notice) => {
   vi.mocked(ensureAgentWorkspace).mockRejectedValueOnce(error);
   const reply = await getReplyFromConfig(buildGetReplyCtx(), undefined, {});
