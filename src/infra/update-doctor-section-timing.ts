@@ -8,7 +8,6 @@ import { UPDATE_RUN_TEXT_LIMIT } from "./update-run-limits.js";
 import type { UpdateStepResult } from "./update-step-result.js";
 
 const TRACE_ENV = "OPENCLAW_GATEWAY_STARTUP_TRACE";
-export const UPDATE_DOCTOR_TIMING_ONLY_ENV = "OPENCLAW_UPDATE_DOCTOR_TIMING_ONLY";
 const TRACE_MARKER = "[gateway] startup trace: ";
 // measureGatewayBootstrapStep: `<name> <ms>ms total=…`; JSON console style embeds the same text.
 const DOCTOR_TRACE = /\[gateway\] startup trace: doctor\.([^\s"]+) (\d+(?:\.\d+)?)ms(?=[\s"]|$)/u;
@@ -41,6 +40,7 @@ export type UpdateDoctorSectionTiming = {
 export function createUpdateDoctorSectionTiming(
   parentEnv: NodeJS.ProcessEnv = process.env,
   onPhase?: (line: string) => void,
+  localCandidate = false,
 ): UpdateDoctorSectionTiming {
   const operatorTrace = isTruthyEnvValue(parentEnv[TRACE_ENV]);
   const phases = new Map<string, number>();
@@ -142,9 +142,8 @@ export function createUpdateDoctorSectionTiming(
   };
 
   return {
-    // Older Doctor children still use the startup trace for section timings. Newer ones
-    // can distinguish that request from an operator asking for a full diagnostic trace.
-    env: { [TRACE_ENV]: "1", [UPDATE_DOCTOR_TIMING_ONLY_ENV]: operatorTrace ? "0" : "1" },
+    // A cross-version child may only understand the original boolean trace switch.
+    env: { [TRACE_ENV]: localCandidate && !operatorTrace ? "doctor-sections" : "1" },
     observeLine,
     wrap: (run) => async (argv, options) => {
       const observer = options.onOutputChunk;
