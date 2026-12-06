@@ -3,7 +3,6 @@ import fs from "node:fs/promises";
 import { createServer } from "node:http";
 import { expect, it } from "vitest";
 import { reserveTestPortListener } from "../../../src/test-utils/port-claims.js";
-import { isCompactionSummaryRequest } from "../../../test/helpers/compaction-summary-request.ts";
 import { writeOpenAiResponsesText } from "../../../test/helpers/openai-responses-sse.ts";
 import type { OpenClawTestInstance } from "../../../test/helpers/openclaw-test-instance.ts";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.ts";
@@ -39,7 +38,7 @@ async function startCompactionProvider() {
           const chunks: Buffer[] = [];
           request.on("data", (chunk: Buffer) => chunks.push(chunk));
           await once(request, "end");
-          if (!isCompactionSummaryRequest(Buffer.concat(chunks).toString("utf8"))) {
+          if (!Buffer.concat(chunks).toString("utf8").includes("context summarization assistant")) {
             writeOpenAiResponsesText(response, { text: "Done.", messageId: "m", responseId: "r" });
             return;
           }
