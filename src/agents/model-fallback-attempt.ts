@@ -602,6 +602,18 @@ export function hasDifferentLiveSessionRuntimeSelection(params: {
   );
 }
 
+export function hasDifferentLiveSessionAuthProfileSelection(params: {
+  error: LiveSessionModelSwitchError;
+  currentUserLockedAuthProfileId?: string;
+}): boolean {
+  const currentLocked = normalizeOptionalString(params.currentUserLockedAuthProfileId);
+  const nextLocked =
+    params.error.authProfileIdSource === "user"
+      ? normalizeOptionalString(params.error.authProfileId)
+      : undefined;
+  return currentLocked !== nextLocked;
+}
+
 export function throwFallbackFailureSummary(params: {
   attempts: FallbackAttempt[];
   candidates: ModelFallbackCandidate[];
