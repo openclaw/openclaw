@@ -395,6 +395,30 @@ function getRequestHeaders(
 }
 
 describe("web_fetch headers and response extraction", () => {
+  it("caches responses separately for each download byte limit", async () => {
+    const lastRow = "last,row";
+    const body = "a,b\n".repeat(10_000) + lastRow;
+    const fetch = installResponse(body, "text/csv");
+    const read = async (maxResponseBytes: number) =>
+      (
+        await fetchPage(
+          "cache-byte-limit",
+          { maxResponseBytes, maxCharsCap: 50_000, cacheTtlMinutes: 1 },
+          { maxChars: 50_000 },
+        )
+      ).details;
+
+    expect(await read(32_000)).toMatchObject({ rawLength: 32_000, truncated: true });
+    expect(await read(64_000)).toMatchObject({
+      rawLength: body.length,
+      truncated: false,
+      text: expect.stringContaining(lastRow),
+    });
+    expect(await read(32_000)).toMatchObject({ rawLength: 32_000, cached: true });
+    expect(await read(64_000)).toMatchObject({ rawLength: body.length, cached: true });
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
   it("normalizes operator headers before capture and cache partitioning", async () => {
     const fetchSpy = installResponse("# Routed", "text/markdown");
     const guardedFetchSpy = vi.spyOn(webGuardedFetch, "fetchWithWebToolsNetworkGuard");
