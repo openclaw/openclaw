@@ -29,6 +29,7 @@ const bash = process.platform === "darwin" ? "/bin/bash" : "bash";
 const helper = path.resolve("scripts/pr-lib/worktree-recovery.mjs");
 const common = path.resolve("scripts/pr-lib/common.sh");
 const operation = path.resolve("scripts/pr-lib/operation-lock.sh");
+const worktreeOwner = path.resolve("scripts/pr-lib/worktree.sh");
 const wrapper = readFileSync("scripts/pr", "utf8");
 const workflow = wrapper.split("<<'EOF_WRAPPER_GIT'\n")[1]?.split("\nEOF_WRAPPER_GIT")[0];
 const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
@@ -148,7 +149,7 @@ async function fixture(
   const outcome = git(["rev-parse", "refs/openclaw/pr-merge-outcomes/42"]);
   const preserved = () => ({
     head: git(["rev-parse", "HEAD"], worktree),
-    branch: git(["symbolic-ref", "HEAD"], worktree),
+    branch: git(["branch", "--show-current"], worktree),
     index: sha(readFileSync(index)),
     binding: git(["rev-parse", "refs/openclaw/pr-workflow-bindings/42"]),
     outcome: git(["rev-parse", "refs/openclaw/pr-merge-outcomes/42"]),
@@ -225,15 +226,17 @@ async function fixture(
           "set -eu",
           'source "$1"',
           'source "$2"',
-          'fixture_root="$3"',
+          'source "$3"',
+          'fixture_root="$4"',
           'repo_root() { printf "%s\\n" "$fixture_root"; }',
           'pr_git() { command git "$@"; }',
           'cd "$fixture_root"',
           "acquire_pr_operation_lock 42",
           "trap release_pr_operation_lock EXIT",
-          'cleanup_pr_worktree "$4"',
+          'cleanup_pr_worktree "$5"',
         ].join("\n"),
         "cleanup-fixture",
+        worktreeOwner,
         operation,
         common,
         root,

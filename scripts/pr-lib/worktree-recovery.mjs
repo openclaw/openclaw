@@ -230,7 +230,14 @@ function context(pr, root, lockRef, lockOid, workflow, binding, outcome, nativeS
 }
 
 function authority(c) {
-  requireOperationOwner(c.pr, c.canonical, c.lockRef, c.lockOid);
+  try {
+    requireOperationOwner(c.pr, c.canonical, c.lockRef, c.lockOid);
+  } catch (cause) {
+    throw new Error(
+      "Worktree recovery no longer holds its native PR operation lock. Re-enter through scripts/pr.",
+      { cause },
+    );
+  }
   const direct = (ref, expected) =>
     same(
       c.text(["for-each-ref", "--format=%(objectname) %(symref)", "--", ref]),
