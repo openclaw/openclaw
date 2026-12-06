@@ -280,7 +280,7 @@ export async function upgradeStateDirectory(params: {
         legacySources =
           mandatoryConfig === snapshot.config && inventory.legacySources !== undefined
             ? inventory.legacySources
-            : await hasLegacyStateSources(stateDir, mandatoryConfig, env, inventory.targets);
+            : await hasLegacyStateSources(stateDir, mandatoryConfig, env, inventory);
         bestEffortOnly =
           outdated.length === 0 &&
           snapshot.valid &&
