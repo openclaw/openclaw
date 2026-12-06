@@ -297,55 +297,54 @@ export function createControlUiPluginHost(
         }),
       observe(query, listener) {
         const { archived, ...options } = query;
-        const transport = owner.transport;
-        let disposed = false;
-        const observer = current().sessions.observeList(
-          {
-            ...options,
-            archivedFilter: archived === "all" ? "all" : archived ? "archived" : "active",
-          },
-          ({ result, loading, error }) => {
-            if (disposed || transport.aborted || !runtime.isCurrent(owner)) {
-              return;
-            }
-            try {
-              listener({
-                loading,
-                error,
-                result: result
-                  ? {
-                      sessions: structuredClone(result.sessions),
-                      hasMore: result.hasMore,
-                      nextOffset: result.nextOffset,
-                      totalCount: result.totalCount,
-                    }
-                  : null,
-              });
-            } catch (listenerError) {
-              runtime.reportError(owner.descriptor.pluginId, listenerError);
-            }
-          },
-        );
-        const lifetime = new AbortController();
-        const dispose = retain(() => {
-          disposed = true;
-          lifetime.abort();
-          observer.dispose();
-        });
-        if (transport.aborted) {
-          dispose();
-        } else {
-          transport.addEventListener("abort", dispose, { once: true, signal: lifetime.signal });
-        }
+        current();
+        let observer: ReturnType<ApplicationContext["sessions"]["observeList"]> | undefined;
         const refresh = () =>
           call(() => {
-            transport.throwIfAborted();
+            if (!observer) {
+              throw new Error("This session query has ended.");
+            }
             return observer.refresh();
           });
-        void refresh().catch((error: unknown) => {
-          if (!disposed && runtime.isCurrent(owner)) {
-            runtime.reportError(owner.descriptor.pluginId, error);
-          }
+        const dispose = bindTransport(() => {
+          const transport = owner.transport;
+          const observed = current().sessions.observeList(
+            {
+              ...options,
+              archivedFilter: archived === "all" ? "all" : archived ? "archived" : "active",
+            },
+            ({ result, loading, error }) => {
+              if (transport.aborted || !runtime.isCurrent(owner)) {
+                return;
+              }
+              try {
+                listener({
+                  loading,
+                  error,
+                  result: result
+                    ? {
+                        sessions: structuredClone(result.sessions),
+                        hasMore: result.hasMore,
+                        nextOffset: result.nextOffset,
+                        totalCount: result.totalCount,
+                      }
+                    : null,
+                });
+              } catch (listenerError) {
+                runtime.reportError(owner.descriptor.pluginId, listenerError);
+              }
+            },
+          );
+          observer = observed;
+          void refresh().catch((error: unknown) => {
+            if (observer === observed && !transport.aborted && runtime.isCurrent(owner)) {
+              runtime.reportError(owner.descriptor.pluginId, error);
+            }
+          });
+          return () => {
+            observer = undefined;
+            observed.dispose();
+          };
         });
         return { refresh, dispose };
       },

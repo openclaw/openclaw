@@ -177,6 +177,11 @@ it("retains only verified same-account views, never previous transport replies o
   expect(second.host.recoveryStorage?.version).toBe(1);
   onConnection(context.gateway.snapshot);
   expect(runtime.registrations("navigation")[0]?.signal).toBe(second.signal);
+  const firstQuery = { refresh: vi.fn(async () => {}), dispose: vi.fn() };
+  const nextQuery = { refresh: vi.fn(async () => {}), dispose: vi.fn() };
+  const observeList = vi.fn().mockReturnValueOnce(firstQuery).mockReturnValue(nextQuery);
+  Object.assign(context, { sessions: { observeList } });
+  const query = second.host.sessions.observe({}, () => {});
   const storage = second.host.recoveryStorage!;
   const reply = second.host.request("fixture.held");
   reconnect = true;
@@ -184,6 +189,8 @@ it("retains only verified same-account views, never previous transport replies o
   onConnection(context.gateway.snapshot);
   expect(second.signal.aborted).toBe(false);
   expect(second.host.connection.connected).toBe(false);
+  expect(firstQuery.dispose).toHaveBeenCalledOnce();
+  await expect(query.refresh()).rejects.toThrow();
   await expect(second.host.request("fixture.suspended")).rejects.toThrow();
   context.gateway.snapshot.phase = "connected";
   onConnection(context.gateway.snapshot);
@@ -191,6 +198,10 @@ it("retains only verified same-account views, never previous transport replies o
   confirmed.resolve(catalog([pluginDescriptor()]));
   await vi.waitFor(() => expect(second.host.connection.connected).toBe(true));
   await expect(second.host.request("fixture.resumed")).resolves.toEqual({ ok: true });
+  await query.refresh();
+  expect(nextQuery.refresh).toHaveBeenCalledTimes(2);
+  query.dispose();
+  expect(nextQuery.dispose).toHaveBeenCalledOnce();
   held.resolve("stale reply");
   await expect(reply).rejects.toThrow();
   expect(() => storage.assertCurrent()).toThrow();
