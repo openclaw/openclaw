@@ -490,6 +490,77 @@ describe("checkpoint compaction", () => {
     expect(result.details).toMatchObject({ qualityDegraded: true });
   });
 
+  it("sends earlier images to the cold request as text stubs", async () => {
+    const image = { type: "image", data: "aGVsbG8=", mimeType: "image/png" };
+    const pathEntries = [
+      {
+        type: "message",
+        id: "e0",
+        parentId: null,
+        timestamp: "2026-01-01T00:00:00.000Z",
+        message: {
+          role: "user",
+          content: [{ type: "text", text: "What is in this screenshot?" }, image],
+          timestamp: 1,
+        },
+      },
+      {
+        type: "message",
+        id: "e1",
+        parentId: "e0",
+        timestamp: "2026-01-01T00:00:00.000Z",
+        message: {
+          role: "toolResult",
+          toolCallId: "call-1",
+          toolName: "browser",
+          content: [image],
+          isError: false,
+          timestamp: 2,
+        },
+      },
+    ] as SessionEntry[];
+    let sent: AgentMessage[] = [];
+    const streamFn: StreamFn = (model, context) => {
+      sent = context.messages as AgentMessage[];
+      const stream = createAssistantMessageEventStream();
+      const message = {
+        role: "assistant",
+        content: [{ type: "text", text: checkpointText() }],
+        api: model.api,
+        provider: model.provider,
+        model: model.id,
+        usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
+        stopReason: "stop",
+        timestamp: 1,
+      } as AssistantMessage;
+      stream.push({ type: "done", reason: "stop", message });
+      stream.end(message);
+      return stream;
+    };
+    const cold = createColdCheckpointRequest({
+      pathEntries,
+      model: { api: "anthropic-messages", provider: "fixture", id: "fixture" } as Model,
+      streamFn,
+      convertToLlm: (messages) => messages as never,
+      systemPrompt: "",
+      options: {},
+      promptTokens: 100_000,
+    });
+
+    await run({ cold });
+
+    expect(JSON.stringify(sent)).not.toContain('"type":"image"');
+    expect(sent[0]).toMatchObject({
+      content: [
+        { type: "text", text: "What is in this screenshot?" },
+        { type: "text", text: "[image omitted, message e0]" },
+      ],
+    });
+    expect(sent[1]).toMatchObject({
+      content: [{ type: "text", text: "[image omitted, message e1]" }],
+    });
+  });
+
   it("commits nothing when the fixed request leaves no room for any history", async () => {
     const pathEntries = [
       {

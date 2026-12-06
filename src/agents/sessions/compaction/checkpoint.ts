@@ -486,8 +486,31 @@ export function fitColdHistory(
 }
 
 /**
+ * The checkpoint is text, so images in its history become stubs. An image the provider
+ * rejected in an earlier turn then cannot fail the summary that recovery compaction requests.
+ */
+function withoutImages(message: AgentMessage, id: string): AgentMessage {
+  if (
+    (message.role !== "user" && message.role !== "toolResult") ||
+    typeof message.content === "string" ||
+    !message.content.some((block) => block.type === "image")
+  ) {
+    return message;
+  }
+  return {
+    ...message,
+    content: message.content.map((block) =>
+      block.type === "image"
+        ? { type: "text" as const, text: `[image omitted, message ${id}]` }
+        : block,
+    ),
+  } as AgentMessage;
+}
+
+/**
  * The cold variant: the session's system prompt, tools and current context as messages,
- * minus the previous checkpoint (the instruction carries it), fitted by `fitColdHistory`.
+ * minus the previous checkpoint (the instruction carries it) and images, fitted by
+ * `fitColdHistory`.
  */
 export function createColdCheckpointRequest(params: {
   pathEntries: readonly SessionEntry[];
@@ -508,7 +531,7 @@ export function createColdCheckpointRequest(params: {
     (selected) => {
       const message = projectSessionContextMessage(selected);
       return message && message.role !== "compactionSummary"
-        ? [{ id: selected.entry.id, message }]
+        ? [{ id: selected.entry.id, message: withoutImages(message, selected.entry.id) }]
         : [];
     },
   );
