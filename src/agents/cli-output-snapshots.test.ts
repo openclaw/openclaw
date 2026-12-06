@@ -12,6 +12,32 @@ function claudePartialSnapshot(id: string, content: unknown[]) {
 }
 
 describe("Claude CLI assistant snapshots", () => {
+  it("keeps earlier prose without streaming or mirroring the sign-in diagnostic", () => {
+    const streamed: string[] = [];
+    const mirrored: string[] = [];
+    const parser = createClaudeParser({
+      onAssistantDelta: ({ text }) => streamed.push(text),
+      onNativeReply: ({ text }) => mirrored.push(text),
+    });
+    const diagnostic = "Failed to authenticate: OAuth session expired and could not be refreshed";
+    const snapshot = (text: string, uuid: string) => ({
+      ...claudePartialSnapshot(uuid, [{ type: "text", text }]),
+      session_id: "native",
+      uuid,
+    });
+    parser.push(
+      joinJsonlFrames(
+        snapshot("Earlier reply", "first"),
+        { ...snapshot(diagnostic, "second"), error: "authentication_failed" },
+        { type: "result", subtype: "success", is_error: true, result: diagnostic },
+      ),
+    );
+    parser.finish();
+    expect(streamed).toEqual(["Earlier reply"]);
+    expect(mirrored).toEqual(streamed);
+    expect(parser.getOutput()?.errorText).toBe(diagnostic);
+  });
+
   it("leaves only streamed text after the last native record as an interrupted tail", () => {
     const replies: unknown[] = [];
     const parser = createClaudeParser({ onNativeReply: (reply) => replies.push(reply) });
