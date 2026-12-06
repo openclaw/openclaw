@@ -224,6 +224,7 @@ export async function runSearxngSearch(params: {
       return await withEndpoint(
         {
           url: url.toString(),
+          timeoutSeconds,
           signal,
           init: {
             method: "GET",
