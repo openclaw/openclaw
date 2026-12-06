@@ -128,3 +128,9 @@ The voice-call plugin ships a matching agent skill.
 `dtmfSequence` is only valid with `mode: "conversation"`; notify-mode calls
 should use `voicecall.dtmf` after the call exists if they need post-connect
 digits.
+
+`voicecall.initiate` and `voicecall.start` accept `requesterSessionKey`: the
+call starts from that session's conversation and reports back to it, so the
+Gateway checks it like other session targets and the caller needs write access
+to that session. A caller whose [operator role](/gateway/operator-scopes) hides
+the session gets `Session "…" was not found.`, and no call is placed.
