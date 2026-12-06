@@ -122,9 +122,12 @@ suite.define(() => {
         await sidebar.getByText("No active sessions match this filter", { exact: true }).waitFor();
         expect(await ownerTitle.textContent()).toContain("My sessions");
         await captureSidebarUiProof(suite, page, "empty-my-sessions.png");
+        let routeId: "chat" | "activity" = "chat";
         for (const panel of ["sessions", "online", "collapsed"] as const) {
           if (panel === "online") {
             await sidebar.locator('[data-navigation-view="online"]').click();
+            routeId = "activity";
+            await waitForControlUiRoute(page, { routeId });
           }
           if (panel === "collapsed") {
             await page.keyboard.press("ControlOrMeta+B");
@@ -133,7 +136,7 @@ suite.define(() => {
           // Show all opens the Sessions sidebar, not the Sessions page.
           await switcher.click();
           await page.getByRole("menuitem", { name: "Show all", exact: true }).click();
-          await waitForControlUiRoute(page, { routeId: "chat" });
+          await waitForControlUiRoute(page, { routeId });
           await shellClass().not.toContain("shell--nav-collapsed");
           await polledAttribute(sessionTab, "aria-pressed").toBe("true");
           await expect
@@ -150,7 +153,7 @@ suite.define(() => {
           }
         }
         await page.reload();
-        await waitForControlUiRoute(page, { routeId: "chat" });
+        await waitForControlUiRoute(page, { routeId });
         await polledCount(groups).toBe(2);
       },
     );
