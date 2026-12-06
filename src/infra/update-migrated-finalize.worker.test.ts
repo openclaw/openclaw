@@ -181,7 +181,7 @@ const result = { status: "ok", mode: "npm", steps: [], durationMs: 0 };
 const finalizationOptions = {
   candidateRuntime: true,
   adoptedFinalization: true,
-  onGatewayStartAttempted: expect.any(Function),
+  onServiceStartAttempted: expect.any(Function),
 };
 function finalizationParams(
   run: Partial<NonNullable<UpdateCommandOptions["run"]>> = {},
@@ -541,7 +541,7 @@ it.each([false, true])(
     };
     fixture.finish.mockImplementation(async (_params, options) => {
       if (restartPending) {
-        options.onGatewayStartAttempted?.();
+        options.onServiceStartAttempted?.();
       }
       return input.params.result;
     });

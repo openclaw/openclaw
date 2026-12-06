@@ -47,6 +47,6 @@ export type FinishUpdateOptions = {
   candidateRuntime?: boolean;
   /** Set by the candidate after it adopts restart and terminal reporting. */
   adoptedFinalization?: true;
-  onGatewayStartAttempted?: () => void;
+  onServiceStartAttempted?: () => void;
   beforeFinalization?: () => Promise<void>;
 };

@@ -662,7 +662,7 @@ it.each([
                   startedAt: params.startedAt,
                   controlPlaneUpdateSentinelMeta: null,
                 },
-                { onGatewayStartAttempted: observedStart },
+                { onServiceStartAttempted: observedStart },
               );
             if (outsideWrite) {
               const reason =

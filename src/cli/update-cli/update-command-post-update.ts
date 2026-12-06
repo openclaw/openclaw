@@ -91,11 +91,7 @@ export async function finishUpdate(
 
 async function finishSettledUpdate(
   params: FinishUpdateParams,
-  {
-    candidateRuntime = false,
-    adoptedFinalization,
-    onGatewayStartAttempted: observeGatewayStartAttempted,
-  }: FinishUpdateOptions,
+  { candidateRuntime = false, adoptedFinalization, onServiceStartAttempted }: FinishUpdateOptions,
   captured: ReturnType<typeof terminal.captureUpdateFinalization>,
   progressFailure?: { cause: unknown },
 ): Promise<UpdateRunResult> {
@@ -104,7 +100,7 @@ async function finishSettledUpdate(
   let gatewayStartAttempted: "install" | "restart" | undefined;
   const onGatewayStartAttempted = (action: "install" | "restart" = "restart") => {
     gatewayStartAttempted = gatewayStartAttempted === "restart" ? gatewayStartAttempted : action;
-    observeGatewayStartAttempted?.();
+    onServiceStartAttempted?.();
   };
   const definitionRecovery: UpdateServiceDefinitionRecovery = {};
   const parkForegroundOrigin = () => parkForegroundUpdateForActivation(params, assertCurrent);
@@ -416,6 +412,7 @@ async function finishSettledUpdate(
       };
       const started = Date.now();
       try {
+        onServiceStartAttempted?.();
         await restoreUpdateNode(
           params.stoppedNode,
           finalResult.root ?? params.root,

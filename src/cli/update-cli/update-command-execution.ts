@@ -159,6 +159,7 @@ export async function executeMutableUpdate(
   let schemaVersions: UpdateStateSchemaVersion[] | undefined;
   let candidateSchemaVersions: OpenClawSchemaVersions | undefined;
   let gatewayRestartCompletion = false;
+  let nodeServiceCompletion = false;
   let stoppedNode: StoppedUpdateNode | undefined;
   let previousSchemaVersions: OpenClawSchemaVersions | undefined;
   let previousVerified = false;
@@ -396,6 +397,7 @@ export async function executeMutableUpdate(
         validatedConfigSnapshot = snapshot;
         candidateSchemaVersions = validation.candidateSchemaVersions;
         gatewayRestartCompletion = validation.gatewayRestartCompletion === true;
+        nodeServiceCompletion = validation.nodeServiceCompletion === true;
         doctorConfigWrites = validation.doctorConfigWrites === true;
       }
       candidateFailureReason =
@@ -436,7 +438,7 @@ export async function executeMutableUpdate(
       env,
       config,
       run: opts.run,
-      candidateSchemaVersions,
+      candidateSchemaVersions: candidateSchemaVersions ?? admittedTargetSchemaVersions,
       gatewayRestartCompletion,
       timeoutMs: params.updateStepTimeoutMs,
     });
@@ -457,6 +459,12 @@ export async function executeMutableUpdate(
         stoppedNode = receipt;
       },
     });
+    if (stopNode && activationSchemas.pendingMigrations.length && !nodeServiceCompletion) {
+      throw new UpdatePreMutationError(
+        "target-native-unsupported",
+        "This version needs to migrate your database but cannot verify that the node restarted before recording success. The node is still running and the CLI was not replaced. Choose a target that supports this update, or stop the node, update, then start it again.",
+      );
+    }
     if (
       preManagedServiceStop?.running &&
       !servicePrepared &&

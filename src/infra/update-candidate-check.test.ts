@@ -26,7 +26,7 @@ it("reads the candidate's update contract from its recovery runtime", async () =
   const params = await candidate(`
 if (process.argv[2] !== "--check") process.exit(9);
 process.stdout.write(JSON.stringify({
-  doctorConfigWrites: "pid-start-v1", gatewayRestartCompletion: true, state: 41, agent: 42,
+  doctorConfigWrites: "pid-start-v1", gatewayRestartCompletion: true, nodeServiceCompletion: true, state: 41, agent: 42,
 }));
 `);
 
@@ -37,6 +37,7 @@ process.stdout.write(JSON.stringify({
     steps: [expect.objectContaining({ name: "candidate-recovery", exitCode: 0 })],
     candidateSchemaVersions: { state: 41, agent: 42 },
     gatewayRestartCompletion: true,
+    nodeServiceCompletion: true,
     doctorConfigWrites: true,
   });
 });

@@ -314,7 +314,7 @@ describe("mutable update execution", () => {
     },
   );
 
-  it.each(["selected", "foreign"] as const)(
+  it.each(["selected", "foreign", "old migrating target", "capable migrating target"] as const)(
     "keeps Doctor exclusive and restores only the %s node package",
     async (installation) => {
       await withTestDir({ prefix: "update-live-node-" }, async (root) => {
@@ -332,7 +332,7 @@ describe("mutable update execution", () => {
           throw new Error("expected a package fixture");
         }
         params.packageInstallTarget = { ...params.packageInstallTarget, packageRoot: root };
-        const serviceRoot = installation === "selected" ? root : path.join(root, "foreign");
+        const serviceRoot = installation === "foreign" ? path.join(root, "foreign") : root;
         await fs.mkdir(serviceRoot, { recursive: true });
         await writeFixtureJson(path.join(serviceRoot, "package.json"), {
           name: "openclaw",
@@ -365,9 +365,16 @@ describe("mutable update execution", () => {
           node?.close();
           node = undefined;
         });
+        vi.spyOn(candidateState, "readUpdateStateSchemaVersions").mockResolvedValue([
+          {
+            path: path.join(root, "state", "openclaw.sqlite"),
+            userVersion: installation.endsWith("migrating target") ? 41 : 42,
+          },
+        ]);
         mocks.checkCandidate.mockResolvedValue({
           ...readyCandidate([]),
           candidateSchemaVersions: { state: 42, agent: 47 },
+          nodeServiceCompletion: installation === "capable migrating target",
         });
         mocks.runPackageUpdate.mockImplementation(async (options: PackageInstallUpdateParams) => {
           await options.validateCandidate(root);
@@ -380,8 +387,18 @@ describe("mutable update execution", () => {
           await withUpdateCommandExecutor(params.opts.run.runId, async (executor) => {
             params.opts.run.executorFence = await executor.enter(root, { preflight: true });
             const execution = await execute(params);
-            if (installation === "foreign") {
-              expect(execution?.result.reason).toBe("database-migration-owner-live");
+            if (installation === "foreign" || installation === "old migrating target") {
+              expect(execution).toMatchObject({
+                mutationStarted: false,
+                result: {
+                  status: "error",
+                  reason:
+                    installation === "foreign"
+                      ? "database-migration-owner-live"
+                      : "target-native-unsupported",
+                },
+              });
+              expect(node?.isOpen).toBe(true);
               expect(mocks.nodeServiceStop).not.toHaveBeenCalled();
             } else {
               expect(execution?.result.status).toBe("ok");

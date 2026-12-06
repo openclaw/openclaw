@@ -688,7 +688,10 @@ On a node-only package installation, finish active node work before running an
 update. The updater temporarily stops a running node service that starts from
 the package being updated and uses the same state directory. It starts that
 service again after success or safe recovery. It never starts a node that was
-already stopped. If recovery cannot verify the installed code and data, the node
+already stopped. If the update must change an existing database schema and the
+target cannot verify the node restart before recording success, it refuses before
+stopping the node or replacing the CLI. Same-schema updates do not need that
+target capability. If recovery cannot verify the installed code and data, the node
 stays stopped until recovery finishes.
 
 For other installations or with `--no-restart`, the update Doctor still needs exclusive

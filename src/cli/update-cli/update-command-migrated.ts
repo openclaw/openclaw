@@ -43,7 +43,6 @@ import type {
   MigratedUpdateFinalizationInput,
   MigratedUpdateFinalizationResult,
 } from "./update-command-migrated-types.js";
-import { restoreUpdateNode } from "./update-command-node-service.js";
 import { UpdateCommandRecoveryPendingError } from "./update-command-recovery-error.js";
 import { createUpdateCommandFinalizationFence } from "./update-command-recovery.js";
 import { UpdateCommandFailure } from "./update-command-result.js";
@@ -219,6 +218,11 @@ export async function continueMigratedUpdateInFreshProcess(
         workerRuntime,
       ),
     ];
+    if (params.stoppedNode && !run.executorFence) {
+      throw new UpdateCommandRecoveryPendingError(
+        "Node restoration requires its original update executor.",
+      );
+    }
     const workerOptions = {
       cwd: root,
       baseEnv: {},
@@ -280,6 +284,11 @@ export async function continueMigratedUpdateInFreshProcess(
           "Candidate runtime cannot defer foreground update completion to Gateway restart; recovery remains pending.",
         );
       }
+      if (params.stoppedNode && contract.nodeServiceCompletion !== true) {
+        throw new UpdateCommandRecoveryPendingError(
+          "The installed version cannot finish this node update after the database changed; recovery remains pending.",
+        );
+      }
     }
     if (windowsRecovery && params.preManagedServiceStop) {
       // The parent retains its original definition-refresh grant for compensation.
@@ -293,8 +302,6 @@ export async function continueMigratedUpdateInFreshProcess(
       );
     }
     const {
-      // The parent retains the node just like the package transaction. Frozen targets need no new protocol.
-      stoppedNode,
       packageTransaction: _transaction,
       databaseBackup: _databaseBackup,
       preManagedServiceStop,
@@ -418,21 +425,6 @@ export async function continueMigratedUpdateInFreshProcess(
       // The waiting driver still owns the package transaction and stopped
       // lifecycle. Its database restoration and rollback publish the final result.
       return { ...finalization, databaseRollbackAvailable: true };
-    }
-    if (
-      stoppedNode &&
-      response.exitCode === 0 &&
-      response.result.status === "ok" &&
-      response.result.recovery?.serviceRestartSafe !== false
-    ) {
-      await restoreUpdateNode(
-        stoppedNode,
-        root,
-        run,
-        assertCurrent,
-        params.updateStepTimeoutMs,
-        params.packageUpdateNodeRunner,
-      );
     }
     const preparedFailure = deferMigratedUpdateCommandTerminalResult(
       run,
