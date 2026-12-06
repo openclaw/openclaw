@@ -67,6 +67,7 @@ suite.define(() => {
         await page.locator(".portals-preview__frame").waitFor();
         await gateway.deferNext("portal.close");
         await page.getByRole("button", { name: "Close First app", exact: true }).click();
+        await page.getByRole("button", { name: "Close portal", exact: true }).click();
         await gateway.waitForRequest("portal.close", { match: { id: first.id } });
         await gateway.rejectDeferred("portal.close", {
           message: "Synthetic first-app close failure",
@@ -90,6 +91,7 @@ suite.define(() => {
           .waitFor();
         await gateway.setMethodResponse("portal.list", { portals: [second] });
         await page.getByRole("button", { name: "Close First app", exact: true }).click();
+        await page.getByRole("button", { name: "Close portal", exact: true }).click();
         await gateway.waitForRequest("portal.close", { after: 1, match: { id: first.id } });
         expect((await gateway.getRequests("portal.close")).map(({ params }) => params)).toEqual([
           { id: first.id },

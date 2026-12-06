@@ -6010,7 +6010,7 @@ printf '%s\n' "\${CURL_SUCCESS_IP:-203.0.113.7}"
       if (task === "bundled-protocol") {
         expect(consumers.map(({ args }) => args)).toEqual(
           eventName === "pull_request"
-            ? [["protocol:check"]]
+            ? [["gateway:validators:check"], ["protocol:check"]]
             : [["test:bundled"], ["protocol:check"]],
         );
       } else if (task === "guards") {

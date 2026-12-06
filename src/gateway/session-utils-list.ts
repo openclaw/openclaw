@@ -9,12 +9,14 @@ import { listAgentIds, withAgentRosterFactsBatch } from "../agents/agent-scope-c
 import { tryResolveLegacyCompatibilityAgentId } from "../config/legacy.default-agent-owner.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { recordSessionRowPartitionCache } from "../infra/gateway-work-metrics.js";
-import { getMainThreadTaskName } from "../infra/main-thread-stall.js";
+import { getMainThreadTaskName, runWithMainThreadTask } from "../infra/main-thread-stall.js";
 import { LEGACY_IMPLICIT_AGENT_ID, normalizeAgentId } from "../routing/session-key.js";
+import { isSubagentSessionKey } from "../sessions/session-key-utils.js";
 import {
   SESSIONS_LIST_OWNER_LIMIT,
   SESSIONS_LIST_TRANSCRIPT_LIMIT,
 } from "../shared/session-list-limits.js";
+import { isUnfinishedSubagent } from "../shared/session-run-state.js";
 import { resolveAssistantIdentityName } from "./assistant-identity.js";
 import { prepareOperatorModelPresentation } from "./operator-model-presentation.js";
 import { gatewayClientSessionCreator } from "./server-methods/gateway-client-identity.js";
@@ -62,6 +64,10 @@ import type { SessionRowProjection } from "./session-row-projection.js";
 import { createSessionRowSelection, sessionRowSelectionScopes } from "./session-row-selection.js";
 import { createSessionRuntimeResolution } from "./session-runtime-resolution.js";
 import type { SessionListRowContext } from "./session-utils-contracts.js";
+import {
+  projectGatewaySessionActiveRun,
+  projectGatewaySessionRunState,
+} from "./session-utils-display.js";
 import { getSessionDefaults } from "./session-utils-model.js";
 import type { GatewaySessionRow, SessionsListResult } from "./session-utils.types.js";
 
@@ -448,6 +454,41 @@ export function prepareProjectedSessionList(params: {
   const visibility = presentation.sharing.sessionCap === "invited" ? undefined : params.visibility;
   const filters: SessionListFilterParams = {
     ...prepared,
+    subagentViewFor: opts.subagentView
+      ? (key, includeDisplayDeadline) => {
+          const target = prepared.getTarget(key)!;
+          if (!isSubagentSessionKey(target.key)) {
+            return undefined;
+          }
+          const { fields, directActive } = projectGatewaySessionRunState({
+            visibleDescendantActivity: false,
+            key: target.key,
+            entry: target.entry,
+            now,
+            rowContext: presentation.rowContext,
+          });
+          const state = {
+            ...fields,
+            ...projectGatewaySessionActiveRun(presentation.activeCandidate(target), fields.status),
+          };
+          const working = state.status === "queued" || isUnfinishedSubagent(state);
+          if (working && (!includeDisplayDeadline || directActive)) {
+            // Until this worker's own state changes, descendant deadlines cannot change its group.
+            return {
+              view: "working",
+              expiresAt: presentation.rowContext.subagentRuns.nextChangeAt(target.key, true),
+            };
+          }
+          const work = presentation.subagentDescendants(
+            target,
+            projection.hasLogicalChildEntries(target),
+          );
+          return {
+            view: working || work.active ? "working" : "finished",
+            expiresAt: work.expiresAt,
+          };
+        }
+      : undefined,
     identityNames: params.searchIdentities?.names,
     entriesSorted:
       params.personalPins === undefined || (opts.sortBy ?? "updatedAt") !== "updatedAt",
@@ -529,9 +570,10 @@ export async function listProjectedSessions(params: {
   onResult?: (result: SessionsListResult) => void;
 }): Promise<SessionsListResult> {
   const { projection, opts, key: exactKey, context, client, diagnostics } = params;
+  const search = opts.search?.trim();
   // Search and Board filters inspect full row facts; ordinary paging selects from metadata.
   const selectionPreparation = {
-    metadataOnly: !opts.search?.trim() && opts.hasBoard === undefined,
+    metadataOnly: !search && opts.hasBoard === undefined,
     includeCatalog: true,
     requireCurrentCatalog: true,
     catalogSignal: client?.connectionSignal,
@@ -546,7 +588,7 @@ export async function listProjectedSessions(params: {
     do {
       yieldCount++;
       await projection.prepareSelection({ ...selectionPreparation, yieldForCatalog: true });
-      if (opts.search?.trim()) {
+      if (search && !opts.searchTitlesOnly) {
         searchIdentities = await prepareSessionSearchIdentityNames(projection, opts, true);
       }
     } while (
@@ -589,6 +631,7 @@ export async function listProjectedSessions(params: {
             ? presentation.select(opts, select, params.personalPins)
             : select();
         return {
+          filters,
           now,
           presentation,
           prepared,
@@ -607,7 +650,13 @@ export async function listProjectedSessions(params: {
     return withReadySessionRows(
       projection,
       () => {
-        page = selectPage();
+        page = search
+          ? runWithMainThreadTask(
+              getMainThreadTaskName() ?? "gateway",
+              selectPage,
+              "session-rows:search",
+            )
+          : selectPage();
         const queries: Lookup[] = [];
         for (const [key] of page.selection.entries) {
           const target = page.prepared.getTarget(key);
@@ -630,6 +679,7 @@ export async function listProjectedSessions(params: {
         const rowsStarted = performance.now();
         let syncCpu = diagnostics?.startSyncCpu();
         try {
+          let activityExpiresAt = selection.activityExpiresAt ?? Infinity;
           let materializedRowCount = 0;
           projection.setArchivePageSize(selection.entries.length);
           const sessions: GatewaySessionRow[] = [];
@@ -666,6 +716,19 @@ export async function listProjectedSessions(params: {
             if (!sharedRow || !record) {
               continue;
             }
+            if (
+              opts.subagentView === "working" &&
+              sharedRow.hasActiveSubagentRun &&
+              (sharedRow.subagentRunState === "paused" ||
+                sharedRow.status === "queued" ||
+                sharedRow.hasActiveRun)
+            ) {
+              // This displayed row can stay Working while its visible descendant activity expires.
+              activityExpiresAt = Math.min(
+                activityExpiresAt,
+                page.filters.subagentViewFor?.(key, true)?.expiresAt ?? Infinity,
+              );
+            }
             if ((record.materializedSequence ?? 0) > materializedBefore) {
               materializedRowCount++;
             }
@@ -680,7 +743,12 @@ export async function listProjectedSessions(params: {
           diagnostics?.mark("decoration");
           const result = buildSessionsListResult(
             prepared,
-            { ...selection, now, storePath: prepared.storePath },
+            {
+              ...selection,
+              ...(Number.isFinite(activityExpiresAt) ? { activityExpiresAt } : {}),
+              now,
+              storePath: prepared.storePath,
+            },
             params.acceptsSerializedJson
               ? presentation.list(sessions, opts, params.personalPins)
               : { sessions },

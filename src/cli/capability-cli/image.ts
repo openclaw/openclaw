@@ -107,7 +107,7 @@ export function registerImageCapabilityCommands(capabilityCommand: Command): voi
           const { getImageMetadata } = await import("../../media/media-services.js");
           const { writeOutputAsset } = await import("../media-output.js");
           requireProviderModelOverride(model);
-          const { cfg, agentDir } = await resolveLocalCapabilityAgent({
+          const { cfg, agentDir, agentId } = await resolveLocalCapabilityAgent({
             commandName: `infer ${capability}`,
             targetIds: getModelsCommandSecretTargetIds(),
             agent,
@@ -134,6 +134,7 @@ export function registerImageCapabilityCommands(capabilityCommand: Command): voi
           signal?.throwIfAborted();
           const result = await generateImage({
             cfg,
+            agentId,
             agentDir,
             prompt,
             modelOverride: model,
@@ -232,7 +233,7 @@ export function registerImageCapabilityCommands(capabilityCommand: Command): voi
           const promptInput = opts.prompt as string | undefined;
           const timeoutMs = parseOptionalTimeoutMs(opts.timeoutMs);
           const agent = resolveCapabilityAgentOption(command, opts.agent);
-          const { getModelsCommandSecretTargetIds } = await import("../model-secret-targets.js");
+          const { MODEL_COMMAND_SECRET_TARGET_IDS } = await import("../model-secret-targets.js");
           const { runWithImageModelFallback } =
             await import("../../agents/model-fallback-image.js");
           const {
@@ -242,7 +243,10 @@ export function registerImageCapabilityCommands(capabilityCommand: Command): voi
           } = await import("../../media-understanding/runtime.js");
           const { cfg, agentId, agentDir } = await resolveLocalCapabilityAgent({
             commandName: `infer ${capability}`,
-            targetIds: getModelsCommandSecretTargetIds(),
+            targetIds: new Set([
+              ...MODEL_COMMAND_SECRET_TARGET_IDS,
+              "tools.media.image.request.headers.*",
+            ]),
             agent,
           });
           const activeModel = requireProviderModelOverride(requestedModel);

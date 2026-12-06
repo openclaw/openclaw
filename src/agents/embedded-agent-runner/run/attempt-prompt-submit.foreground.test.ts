@@ -136,7 +136,7 @@ it("keeps the request prefix when bounded reload truncates earlier history", asy
         return;
       }
       reloaded = true;
-      // Required background-result bytes displace the summary from the bounded window.
+      // A pending background result takes precedence over the summary on bounded reload.
       const pending = {
         ...createAssistant(
           { ...testModel, provider: "openclaw", id: "automation-result" },

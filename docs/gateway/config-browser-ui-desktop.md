@@ -254,13 +254,16 @@ managed mode. Managed mode requires `Xtigervnc`, `tigervncpasswd`,
 `startxfce4`, and `dbus-daemon`; on Debian/Ubuntu, install
 `tigervnc-standalone-server tigervnc-tools xfce4-session dbus-daemon`. The Gateway creates a
 fresh temporary VNC password for each managed session, never persists it, and
-supervises the VNC server, XFCE session, and private D-Bus session.
+supervises the VNC server, XFCE session, and private D-Bus session. The managed
+X11 display uses a private, per-session Xauthority cookie. Gateway-owned desktop
+processes receive its path through `XAUTHORITY`. To attach another X11 client,
+set `XAUTHORITY` to that file as well as `DISPLAY`.
 
 To let an agent control this desktop, explicitly enable `cua-computer` on the
 Gateway host and expose the `computer` tool in its tool policy. The Gateway and
 paired nodes reuse the same computer provider; the Gateway needs no paired node
-for its own desktop. Its helper receives the managed desktop's X11 display and
-private D-Bus address. Closing the Desktop panel keeps an active computer
+for its own desktop. Its helper receives the managed desktop's X11 display,
+Xauthority path, and private D-Bus address. Closing the Desktop panel keeps an active computer
 execution alive; stopping or restarting the desktop closes that execution before
 replacing the display. See [Computer use](/nodes/computer-use#gateway-desktop).
 

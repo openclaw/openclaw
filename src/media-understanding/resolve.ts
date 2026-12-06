@@ -229,6 +229,7 @@ export function resolveModelEntries(params: {
   config?: MediaUnderstandingConfig;
   providerRegistry: Map<string, { capabilities?: MediaUnderstandingCapability[] }>;
   modelOverride?: ProviderModelRef;
+  defaultAudioModel?: string;
 }): ResolvedMediaModelEntry[] {
   const { cfg, capability, config } = params;
   const sharedModels = cfg.tools?.media?.models ?? [];
@@ -263,13 +264,22 @@ export function resolveModelEntries(params: {
     // configured descriptor (credential owner, transport) only for the same provider/model.
     const provider = normalizeMediaExecutionProviderId(params.modelOverride.provider);
     const model = params.modelOverride.model.trim();
-    const exact = entries.find(
+    const candidates = entries.filter(
       ({ entry }) =>
         (entry.type ?? (entry.command ? "cli" : "provider")) === "provider" &&
-        normalizeMediaExecutionProviderId(entry.provider ?? "") === provider &&
-        entry.model?.trim() === model,
+        normalizeMediaExecutionProviderId(entry.provider ?? "") === provider,
     );
-    return [exact ?? { entry: { provider, model } }];
+    const exact = candidates.find(({ entry }) => entry.model?.trim() === model);
+    if (exact) {
+      return [exact];
+    }
+    if (capability === "audio" && params.defaultAudioModel === model) {
+      const implicit = candidates.find(({ entry }) => !entry.model?.trim());
+      if (implicit) {
+        return [{ ...implicit, entry: { ...implicit.entry, model } }];
+      }
+    }
+    return [{ entry: { provider, model } }];
   }
   return entries;
 }

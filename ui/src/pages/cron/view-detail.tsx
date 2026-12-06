@@ -122,6 +122,7 @@ export function DetailView(
                   </Show>
                   <RunHistory
                     {...props}
+                    job={job()}
                     runsInProgress={
                       isCronJobRunning(job())
                         ? [{ ...job(), runningAtMs: job().state.runningAtMs }]
@@ -182,6 +183,37 @@ function DetailHeader(
             {editStatus()}
           </div>
         ) : undefined}
+        <Show when={props.selectedJob?.pendingOwnerProfileId}>
+          {(pending) => (
+            <div class="cron-detail-description" data-test-id="cron-transfer-pending">
+              {t("cron.form.transferOffered", {
+                name: props.ownerOptions?.find((p) => p.value === pending())?.label ?? pending(),
+              })}
+              <Show
+                when={
+                  (pending() === props.gateway?.snapshot.selfUser?.id ||
+                    props.selectedJob?.ownerProfileId === props.gateway?.snapshot.selfUser?.id) &&
+                  props.selectedJob &&
+                  props.onAcceptTransfer
+                }
+              >
+                <button
+                  type="button"
+                  class="btn btn--sm"
+                  data-test-id="cron-accept-transfer"
+                  disabled={props.busy || !props.connected}
+                  onClick={() => props.selectedJob && props.onAcceptTransfer?.(props.selectedJob)}
+                >
+                  {t(
+                    pending() === props.gateway?.snapshot.selfUser?.id
+                      ? "cron.form.acceptTransfer"
+                      : "cron.form.cancelTransfer",
+                  )}
+                </button>
+              </Show>
+            </div>
+          )}
+        </Show>
         {description() ? (
           <div class="cron-detail-description" data-test-id="cron-detail-description">
             {description()}

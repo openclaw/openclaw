@@ -1,3 +1,4 @@
+import type { ThinkLevel } from "../../../auto-reply/thinking.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import type { Model } from "../../../llm/types.js";
 import {
@@ -22,6 +23,7 @@ import {
   captureAuthProfileAuthorization,
   type AuthProfileAuthorization,
 } from "../../auth-profiles/authorization.js";
+import { hasRefreshableOAuthGrant } from "../../auth-profiles/credential-state.js";
 import { hasOAuthIdentity, isSafeToCopyOAuthIdentity } from "../../auth-profiles/oauth-identity.js";
 import { OAuthRefreshFailureError } from "../../auth-profiles/oauth-refresh-failure.js";
 import {
@@ -89,7 +91,9 @@ export function createEmbeddedAuthProfileAdmission(
 /**
  * Own profile selection, runtime auth refresh and failover for one run's shared snapshots.
  */
-export function createEmbeddedRunAuthController(params: EmbeddedRunAuthControllerParams) {
+export function createEmbeddedRunAuthController<TThinking extends ThinkLevel | undefined>(
+  params: EmbeddedRunAuthControllerParams<TThinking>,
+) {
   const { state } = params;
   const {
     run: withAuthDeadline,
@@ -681,6 +685,21 @@ export function createEmbeddedRunAuthController(params: EmbeddedRunAuthControlle
     }
   };
 
+  const canForceRefreshOAuthAuthError = (errorText: string): boolean => {
+    if (!state.lastProfileId || state.apiKeyInfo?.mode !== "oauth") {
+      return false;
+    }
+    const stored = params.authStore.profiles[state.lastProfileId];
+    if (stored?.type === "oauth" && hasRefreshableOAuthGrant(stored)) {
+      return true;
+    }
+    return (
+      params.provider === "openai" &&
+      state.apiKeyInfo.authFlow === "chatgpt-token-sharing" &&
+      /\btoken_expired\b|\bauthentication token is expired\b/iu.test(errorText)
+    );
+  };
+
   const maybeRefreshRuntimeAuthForAuthError = async (
     errorText: string,
     retried: boolean,
@@ -692,13 +711,7 @@ export function createEmbeddedRunAuthController(params: EmbeddedRunAuthControlle
       if (state.runtimeAuthState) {
         await refreshRuntimeAuth("auth-error");
         scheduleRuntimeAuthRefresh();
-      } else if (
-        params.provider === "openai" &&
-        state.lastProfileId &&
-        state.apiKeyInfo?.mode === "oauth" &&
-        state.apiKeyInfo.authFlow === "chatgpt-token-sharing" &&
-        /\btoken_expired\b|\bauthentication token is expired\b/iu.test(errorText)
-      ) {
+      } else if (canForceRefreshOAuthAuthError(errorText)) {
         await applyApiKeyInfo(state.lastProfileId, state.profileIndex, true);
       } else {
         return false;
