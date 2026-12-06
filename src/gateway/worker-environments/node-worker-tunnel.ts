@@ -67,6 +67,9 @@ import { workerWorkspaceCommandSucceeded } from "./workspace-sync-helpers.js";
 const DEFAULT_COMMAND_TIMEOUT_MS = 60_000;
 const COMMAND_RESULT_GRACE_MS = 5_000;
 const RETRY_DELAY_MS = 100;
+// A node worker environment whose transport never acknowledges the stop must reach a terminal
+// failure instead of re-emitting `shutdown.worker-environment.node-stop` on every reconcile pass.
+const MAX_STOP_ATTEMPTS = 5;
 const WORKSPACE_DIAGNOSTIC_MAX_CHARS = 500;
 const tunnelLog = createSubsystemLogger("gateway/worker-tunnel");
 
@@ -453,6 +456,11 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
     entry: NodeEnvironmentOwner,
     reason?: WorkerTunnelStopReason,
   ): Promise<void> {
+    // A bounded retryable stop keeps the owner matched (so callers do not rebuild a fresh owner
+    // each pass) but stops re-attempting and re-emitting the drain step for an un-stoppable node.
+    if (entry.stopTerminal) {
+      return Promise.resolve();
+    }
     if (entry.stopPromise) {
       if (entry.stopReason === reason || !retiredEntries.has(entry)) {
         return entry.stopPromise;
@@ -469,6 +477,7 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
     }
     retiredEntries.add(entry);
     entry.stopReason = reason;
+    const attempt = (entry.stopAttempts = (entry.stopAttempts ?? 0) + 1);
     entry.stopPromise = (async () => {
       let stopping = true;
       try {
@@ -493,13 +502,27 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
       if (reason !== "provider-destroying") {
         retiredEntries.delete(entry);
       }
-    })().finally(() => {
-      // Failed or unconfirmed provider teardown keeps the exact owner retryable. Only
-      // physical-stop proof may release it and make subsequent stops idempotent.
-      if (retiredEntries.has(entry)) {
-        entry.stopPromise = undefined;
-      }
-    });
+    })()
+      .catch((error: unknown) => {
+        // A disconnected transport keeps the owner retryable until the attempt bound, then
+        // terminalizes it so the drain step stops re-emitting on every reconcile pass.
+        if (error instanceof WorkerTunnelOwnerDisconnectedError && attempt >= MAX_STOP_ATTEMPTS) {
+          entry.stopTerminal = true;
+          entry.stopPromise = undefined;
+          tunnelLog.warn(
+            "node worker tunnel owner stop reached its attempt bound; retaining a terminal failure",
+            { environmentId: entry.environmentId, ownerEpoch: entry.ownerEpoch, attempts: attempt },
+          );
+        }
+        throw error;
+      })
+      .finally(() => {
+        // Failed or unconfirmed provider teardown keeps the exact owner retryable. Only
+        // physical-stop proof may release it and make subsequent stops idempotent.
+        if (retiredEntries.has(entry) && !entry.stopTerminal) {
+          entry.stopPromise = undefined;
+        }
+      });
     return entry.stopPromise;
   }
 

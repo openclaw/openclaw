@@ -540,6 +540,14 @@
       }
     },
     {
+      "files": ["src/gateway/worker-environments/node-worker-tunnel.ts"],
+      "rules": {
+        // S-483: bounded node worker environment stop (terminal after N retryable attempts)
+        // keeps the drain close step from re-emitting forever inside this owner lifecycle.
+        "max-lines": ["error", { "max": 720, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
       "files": ["**/*.{ts,tsx,mts,cts}"],
       "rules": {
         // tsgo owns TypeScript type/value namespace validity; no-var still rejects var declarations.

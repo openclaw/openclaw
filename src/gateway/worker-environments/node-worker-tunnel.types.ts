@@ -35,6 +35,10 @@ export type NodeEnvironmentOwner = Omit<
   stopReason?: WorkerTunnelStopReason;
   drainLocalWork?: () => Promise<void>;
   deviceFolder?: string;
+  /** Owner stop attempts observed; bounds the retry loop of an un-stoppable environment. */
+  stopAttempts?: number;
+  /** Set once a retryable stop reached its attempt bound; later stops are inert no-ops. */
+  stopTerminal?: boolean;
 };
 
 export type NodeTunnelEntry = NodeEnvironmentOwner & {
