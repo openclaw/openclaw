@@ -653,9 +653,6 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
   }
   resources.trajectoryRecorder = trajectoryRecorder;
 
-  const providerPromptState = getProviderPromptState(attempt.runId);
-  providerPromptState.getToolSeries = () =>
-    sessionPromptState.pendingToolSurface ?? sessionPromptState.toolSurface;
   const transport = await prepareEmbeddedAttemptTransport({
     attempt,
     assertCronRootCurrent: sessionLock.assertCronRootCurrent,
@@ -675,7 +672,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     // Names the model may call without a declaration; history calls to them stay native.
     getDeferredToolEntries: () => toolSearchCatalogRef?.current?.entries,
     providerPromptState: {
-      state: providerPromptState,
+      state: getProviderPromptState(attempt.runId),
       effectiveContextTokenBudget: Math.max(
         1,
         Math.floor(

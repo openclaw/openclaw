@@ -54,7 +54,6 @@ import { clearToolSearchCatalog, createToolSearchCatalogRef } from "../../tool-s
 import { buildToolSchemaDirectoryPrompt } from "../../tool-search-directory.js";
 import { applyToolSearchCatalog, createToolSearchTools } from "../../tool-search.js";
 import type { TranscriptPolicy } from "../../transcript-policy.types.js";
-import { wrapStreamFnWithProviderPromptState } from "../provider-prompt-state.js";
 import { sanitizeSessionHistory, validateReplayTurns } from "../replay-history.js";
 import {
   clearEmbeddedSessionPromptStates,
@@ -174,8 +173,6 @@ describe("prompt-cache boundary regressions", () => {
       });
       const manager = SessionManager.inMemory();
       const config = { tools: { toolSearch: { mode: "tools" as const } } };
-      const series = {};
-      const prefixState = { getToolSeries: () => series };
       const requests: Record<string, unknown>[] = [];
       try {
         for (let turn = 0; turn < 2; turn++) {
@@ -251,15 +248,6 @@ describe("prompt-cache boundary regressions", () => {
               : streamOpenAICompletions({ ...model, api }, requestContext, streamOptions);
           expect((await stream.result()).stopReason).toBe("error");
           requests.push(expectDefined(payload, "captured MCP request"));
-          const recordPayload = wrapStreamFnWithProviderPromptState({
-            state: prefixState,
-            effectiveContextTokenBudget: model.contextWindow,
-            streamFn: async (requestModel, _context, requestOptions) => {
-              await requestOptions?.onPayload?.(payload, requestModel);
-              return stream;
-            },
-          });
-          await recordPayload({ ...model, api }, requestContext);
           projection.commit();
           await persistSessionSystemPrompt(lease.state, (customType, data) =>
             manager.appendCustomEntry(customType, data),

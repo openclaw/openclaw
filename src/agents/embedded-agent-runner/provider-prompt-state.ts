@@ -52,8 +52,6 @@ type ProviderPromptSnapshot = {
 export type ProviderPromptState = {
   lastAttempt?: ProviderPromptSnapshot;
   lastRejected?: ProviderPromptSnapshot;
-  /** Current session-series identity, replaced on compaction or explicit reload. */
-  getToolSeries?: () => object | undefined;
 };
 
 const PROVIDER_PROMPT_STATES_KEY = Symbol.for("openclaw.providerPromptStates");
@@ -61,21 +59,6 @@ const providerPromptStates = resolveGlobalSingleton(
   PROVIDER_PROMPT_STATES_KEY,
   () => new Map<string, ProviderPromptState>(),
 );
-
-const seriesPrefixDigests = new WeakMap<object, string>();
-
-function assertSeriesPrefix(series: object, toolsDigest: string, systemPrompt: string) {
-  const digest = sha256Hex(`${toolsDigest}\0${sha256Hex(systemPrompt)}`);
-  const previous = seriesPrefixDigests.get(series);
-  if (previous === undefined) {
-    seriesPrefixDigests.set(series, digest);
-  } else if (previous !== digest) {
-    if (process.env.OPENCLAW_PROMPT_CACHE_ASSERT === "1") {
-      throw new Error("[prompt-cache] serialized tools or system prompt changed within session");
-    }
-    log.warn("[prompt-cache] serialized tools or system prompt changed within session");
-  }
-}
 
 /** Returns run-local retry state; restarts and new run ids intentionally have no baseline. */
 export function getProviderPromptState(runId: string): ProviderPromptState {
@@ -196,7 +179,6 @@ async function recordProviderPrompt(params: {
   payload: unknown;
   signal?: AbortSignal;
   effectiveContextTokenBudget: number;
-  systemPrompt?: string;
   encode?: boolean;
 }) {
   const scope = stableStringify({
@@ -228,32 +210,6 @@ async function recordProviderPrompt(params: {
             return prepareProviderPrompt(task);
           })
       : prepareProviderPrompt(task);
-  const request = params.payload;
-  const series = params.state.getToolSeries?.();
-  if (series && request && typeof request === "object" && !Array.isArray(request)) {
-    const tools = Reflect.get(request, "tools");
-    const messages = Reflect.get(request, "messages") ?? Reflect.get(request, "input");
-    const firstMessage = Array.isArray(messages) ? messages[0] : undefined;
-    const role =
-      firstMessage && typeof firstMessage === "object"
-        ? Reflect.get(firstMessage, "role")
-        : undefined;
-    // Cache checkpoints can move without changing the model-visible system prefix.
-    const system = JSON.stringify(
-      [
-        params.systemPrompt,
-        Reflect.get(request, "instructions"),
-        Reflect.get(request, "system"),
-        role === "system" || role === "developer" ? firstMessage : undefined,
-      ],
-      (key, value) => (key === "cache_control" ? undefined : value),
-    );
-    assertSeriesPrefix(
-      series,
-      payload.cachePrefix?.tools ?? sha256Hex(JSON.stringify(tools) ?? "null"),
-      system,
-    );
-  }
   const snapshot = {
     scopeDigest: sha256Hex(scope),
     digest: payload.digest,
@@ -331,7 +287,6 @@ export function wrapStreamFnWithProviderPromptState(params: {
           model: payloadModel,
           payload: finalPayload,
           signal: options?.signal,
-          systemPrompt: context.systemPrompt,
           effectiveContextTokenBudget: params.effectiveContextTokenBudget,
         });
         return finalPayload;
@@ -385,7 +340,6 @@ export function wrapStreamFnWithProviderPromptState(params: {
         state: params.state,
         model,
         payload: wirePayload,
-        systemPrompt: context.systemPrompt,
         signal: options?.signal,
         effectiveContextTokenBudget: params.effectiveContextTokenBudget,
         encode: true,
