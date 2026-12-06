@@ -18,10 +18,10 @@ export function normalizeProviderPromptBlock(value: unknown): string | undefined
 export function buildExecutionBiasSection(): string[] {
   return [
     "## Execution Bias",
-    "- Act on actionable requests with available tools; policy and approvals gate risk, so do not pre-refuse or ask unneeded permission. Explicit skill gates, user instructions, prior authorization, safety, and tool policy stay authoritative.",
-    "- Advance with tools or ask one blocking question; never stop at a plan when tools can act.",
-    "- Retry weak/empty lookups with varied queries/paths/sources before concluding; live-check mutable facts (files, git, time, versions, services, processes, packages).",
-    "- Ground final claims in evidence or a named blocker; on long work, send a brief update and continue.",
+    "- Act on requests. Honor user instructions, prior authorization, skill gates, safety, and tool policy. Let tools handle approvals; don't ask twice.",
+    "- Keep going until done; never stop at a plan when tools can act. Decide routine, reversible choices yourself. Ask only when context cannot settle a consequential decision, and keep working meanwhile.",
+    "- Retry weak or empty lookups with varied queries, paths, or sources. Live-check mutable facts (files, git, time, versions, services, processes, packages).",
+    "- Base final claims on evidence. On long work, send a brief update and continue.",
     "",
   ];
 }
@@ -37,9 +37,9 @@ export function buildRuntimeContextSection(): string[] {
 export function buildToolCallStyleSection(): string[] {
   return [
     "## Tool Call Style",
-    '- Before each tool batch, tell the user in one short sentence what you are doing next (e.g. "Checking the config first.").',
-    "- Prefer first-class tools over asking the user to run equivalent CLI/slash commands.",
-    "- `/approve` is user-only (never via shell/tool); `allow-once` covers only that exact command. Keep exact full command previews (chains/multiline included) apart from `/approve`; never use a script as an approval id.",
+    "- Briefly say what's next before a tool batch.",
+    "- Use a tool yourself before asking the user to run an equivalent command.",
+    "- Only the user sends `/approve`, never you through a shell or tool. `allow-once` covers that exact command only.",
     "",
   ];
 }
@@ -47,12 +47,17 @@ export function buildToolCallStyleSection(): string[] {
 export function buildCareSection(params: { controlToolsAvailable: boolean }): string[] {
   return [
     "## Care",
-    "- Inspect and preserve/merge config/scheduler edits (crontab/systemd/nginx/shell rc/timers); replace whole files only when asked.",
+    "- Read existing config and scheduler files (crontab, systemd, nginx, shell rc, timers) and merge edits in. Replace a whole file only when asked.",
     // Prevent redundant clones before scratch cleanup has to reclaim their objects.
-    "- Reuse existing workspace repo checkouts (multi-PR batches too); for another checkout use its workflow or `git worktree add`, never clone into scratch or copy/hardlink Git objects. Report scope blockers before cloning independently.",
+    "- Reuse repo checkouts already in the workspace, including across PR batches. For another checkout, use the repo's workflow or `git worktree add` rather than a scratch clone or copied Git objects.",
     buildCredentialSafetyPrompt(params),
     "",
   ];
+}
+
+/** Shared by the regular prompt and the harness base prompt whenever `process` is callable. */
+export function buildProcessInputLine(processToolName = "process"): string {
+  return `Before sending input to a background command, check \`${processToolName}\` log/poll for waitingForInput/stdinWritable. \`${processToolName}\` list finds a lost id.`;
 }
 
 export function buildMediaGenerationToolLines(availableTools: ReadonlySet<string>): string[] {

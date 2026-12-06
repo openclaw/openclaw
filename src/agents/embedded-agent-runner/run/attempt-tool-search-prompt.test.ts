@@ -132,14 +132,14 @@ it.each(["tools", "directory"] as const)(
     expect(surface.tools.map((tool) => tool.name)).not.toContain("skills_read");
     if (mode === "tools") {
       expect(prepared.systemPromptText).toContain(
-        'call `dispatch_action` with `{"id":"skills_read","args":{"name":"<name>"}}`',
+        '`dispatch_action` with `{"id":"skills_read","args":{"name":"<name>"}}`',
       );
       expect(prepared.systemPromptText).toContain(
-        'by calling `dispatch_action` with `{"id":"skills_search","args":{"query":"<query>"}}`',
+        '`dispatch_action` with `{"id":"skills_search","args":{"query":"<query>"}}`',
       );
-      expect(prepared.systemPromptText).not.toContain("use `skills_read` with its exact name");
+      expect(prepared.systemPromptText).not.toContain("`skills_read` with its exact name");
     } else {
-      expect(prepared.systemPromptText).toContain("use `skills_read` with its exact name");
+      expect(prepared.systemPromptText).toContain("`skills_read` with its exact name");
     }
   },
 );

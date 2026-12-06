@@ -9,7 +9,7 @@ Goal: assess host risk, run read-only checks, then propose staged hardening with
 
 ## Rules
 
-- Ask before state-changing actions.
+- Ask before state-changing actions the user has not already requested.
 - Do not change SSH/firewall/remote access until access path is confirmed.
 - Prefer reversible steps and rollback notes.
 - Never claim OpenClaw manages OS firewall, SSH, or updates.

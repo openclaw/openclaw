@@ -34,7 +34,7 @@ it("offers LINE buttons without prescribing an unsupported config setting", asyn
     });
 
     expect(prompt).toContain("LINE maps them to Flex controls or quick replies");
-    expect(prompt).not.toContain("Inline buttons OFF for line");
+    expect(prompt).not.toContain("Inline buttons are off for line");
     expect(prompt).not.toContain("line.capabilities.inlineButtons");
   } finally {
     restoreActivePluginRegistrySnapshot(snapshot);
