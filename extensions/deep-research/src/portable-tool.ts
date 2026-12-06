@@ -28,6 +28,11 @@ const searchSchema = Type.Union([
     },
     { additionalProperties: true },
   ),
+  // web_search reports a provider failure as a result instead of throwing.
+  Type.Object(
+    { kind: Type.Literal("error"), error: Type.String() },
+    { additionalProperties: true },
+  ),
 ]);
 const toolEnvelopeSchema = Type.Object(
   {
@@ -131,6 +136,10 @@ export async function executePortableResearch(
           searchSchema,
           (await invoke("web_search", { query, count: 5 }, workSignal)).details,
         );
+        if ("error" in result) {
+          // The code labels the gap; the message can carry provider text.
+          throw Object.assign(new Error("web_search failed"), { code: result.error });
+        }
         // Answer-style search is discovery only. Fetch cited URLs separately;
         // synthesized answer prose is never promoted to source evidence.
         const hits = "results" in result ? result.results : (result.citations ?? []);

@@ -67,6 +67,25 @@ function fixture(direct = false) {
 }
 
 describe("deep research tool", () => {
+  it("labels a web_search provider failure with its code, not its message", async () => {
+    const { tool, request } = fixture();
+    request.mockReset();
+    request.mockResolvedValueOnce({
+      ok: true,
+      output: {
+        details: {
+          kind: "error",
+          provider: "searxng",
+          error: "provider_error",
+          message: "Search timed out after 3s. Try again later or choose another provider.",
+        },
+      },
+    });
+    const output = await tool.execute("search-failed", { question: "How long is the river?" });
+    expect(output.gaps).toContain("Search unavailable: river length (provider_error)");
+    expect(JSON.stringify(output)).not.toContain("timed out");
+  });
+
   it.each([false, true])(
     "preserves fetched evidence time across receipt replay (legacy: %s)",
     async (legacy) => {
