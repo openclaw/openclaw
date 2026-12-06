@@ -70,6 +70,7 @@ export type ControlUiPluginCapability = {
     >;
   };
   readonly repositorySources: Readonly<NonNullable<PluginsControlUiCatalog["repositorySources"]>>;
+  readonly repositorySourceCatalogStatus: "pending" | "complete" | "failed";
   readonly errors: readonly PluginControlUiDiagnostic[];
   readonly hasPlugins: boolean;
   /** Advances before notifications, including plugin-owned presentation mutations. */

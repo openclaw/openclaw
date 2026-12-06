@@ -39,12 +39,49 @@ const requestFor = (
     (handlers[method] ?? fallback)(params),
   );
 
+it.each([true, false])(
+  "remote picker dispatch follows route eligibility (terminal=%s)",
+  async (terminal) => {
+    const method = "gitlab.repositories.search";
+    const queried = createDeferred();
+    const request = requestFor({
+      [method]: () => {
+        queried.resolve();
+        return { credential: "configured", projects: [] };
+      },
+    });
+    const { browser } = createBrowser(request, undefined, true, false, undefined, terminal);
+    vi.spyOn(browser, "repositorySources", "get").mockReturnValue([
+      {
+        key: "gitlab/repositories",
+        pluginId: "gitlab",
+        id: "repositories",
+        label: "GitLab",
+        searchMethod: method,
+      },
+    ]);
+    vi.useFakeTimers();
+    try {
+      browser.changeProjectQuery("workspace query");
+      browser.synchronize();
+      await vi.advanceTimersByTimeAsync(PICKER_INPUT_DEBOUNCE_MS + 1);
+    } finally {
+      vi.useRealTimers();
+    }
+    if (!terminal) {
+      await queried.promise;
+    }
+    expect(calls(request, method)).toBe(terminal ? 0 : 1);
+  },
+);
+
 function createBrowser(
   request: (method: string) => Promise<unknown>,
   data?: NewSessionRouteData,
   recoveryReady = true,
   isAdmin = false,
   view?: { updateComplete: Promise<unknown>; root: HTMLElement },
+  nativeTerminal = false,
 ) {
   const client = {
     request,
@@ -103,7 +140,7 @@ function createBrowser(
   gateway.synchronize(context.gateway);
   const onProjectMissing = vi.fn();
   const onSelectProject = vi.fn();
-  const browser = new DraftPlaceBrowser(gateway, () => ({ context, isAdmin }), {
+  const browser = new DraftPlaceBrowser(gateway, () => ({ context, isAdmin, nativeTerminal }), {
     changed: vi.fn(),
     updateComplete: () => view?.updateComplete ?? Promise.resolve(),
     onProjectMissing,

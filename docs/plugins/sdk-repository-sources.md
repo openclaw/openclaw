@@ -9,8 +9,8 @@ read_when:
 # Repository sources
 
 A repository plugin contributes discovery metadata and registers a source through
-`api.registerRepositorySource(source)`. Import `RepositorySourceV1` and its
-preparation types from `openclaw/plugin-sdk/repository-sources`.
+`api.registerRepositorySource(source)`. Import `RepositorySourceV1` and
+`RepositorySourceGitRunner` from `openclaw/plugin-sdk/repository-sources`.
 
 The manifest declares the local contribution ID and an advertised Gateway search
 method:
@@ -27,11 +27,15 @@ method:
 }
 ```
 
-Register that method using `api.registerGatewayMethod`. Its result follows the
+Register that method on the same plugin using `api.registerGatewayMethod` with
+`scope: "operator.read"`. New Session only advertises a contribution that has both
+an active transport registration and its own registered search method. Its result follows the
 existing remote-project search shape: `projects` contains repository names,
 clone/web URLs, visibility, and optional description/default branch; `credential`
 describes availability without returning a credential. Discovery is backend
 metadata and does not require a plugin browser module or custom UI enablement.
+Give search handlers a deadline: a superseded browser query can ignore the result,
+but does not cancel an RPC that has already been sent.
 
 ## Local checkout contract
 

@@ -183,48 +183,6 @@ export async function resolveExplicitWorktreeBase(
   return { commit, gitOperand, recordRef: baseRef };
 }
 
-/** A source owns remote transport; this owner verifies and advances only local Git state. */
-export async function resolvePreparedWorktreeBase(
-  repoRoot: string,
-  base: { commit: string; ref: string },
-  signal?: AbortSignal,
-  assertCurrent?: () => void,
-) {
-  const verified = await resolveExplicitWorktreeBase(
-    repoRoot,
-    base.commit,
-    signal,
-    assertCurrent,
-    true,
-  );
-  const branch = /^origin\/(.+)$/u.exec(base.ref)?.[1];
-  if (branch) {
-    const options = {
-      signal,
-      beforeRun: assertCurrent,
-      env: { GIT_NO_LAZY_FETCH: "1", GIT_TERMINAL_PROMPT: "0" },
-    };
-    const commonDir = await fs.realpath(
-      path.resolve(
-        repoRoot,
-        await requireGitPath(repoRoot, ["rev-parse", "--git-common-dir"], options),
-      ),
-    );
-    const warning = await fastForwardLocalDefault(
-      { repoRoot, commonDir },
-      branch,
-      verified.commit,
-      options,
-    );
-    if (warning) {
-      log.warn(redactSensitiveText(warning));
-    }
-  }
-  signal?.throwIfAborted();
-  assertCurrent?.();
-  return verified.commit;
-}
-
 /** Capture a creation cohort before capacity waits, without fetching until a source owner consumes it. */
 export async function withWorktreeBasePreparation<T>(
   repository: { repoRoot: string; commonDir: string },

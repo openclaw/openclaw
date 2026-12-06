@@ -35,6 +35,9 @@ import {
   configureProjectCheckoutMaintenance,
   ensureProjectCheckoutCommit,
   prepareProjectCheckoutDefaultBase,
+  PROJECT_CLONE_TIMEOUT_MS,
+  PROJECT_FETCH_TIMEOUT_MS,
+  PROJECT_GIT_NO_OUTPUT_TIMEOUT_MS,
   ProjectCloneError,
   refreshProjectCheckout,
 } from "./project-clone-runtime.js";
@@ -79,13 +82,18 @@ async function existingCanonicalProject(
   cfg: OpenClawConfig,
   canonicalUrl: string,
   options: OpenClawStateDatabaseOptions,
-  source?: Pick<RepositorySourceV1, "resolve">,
+  sourceCheckoutParent?: string,
 ): Promise<ProjectRegistryRecord | undefined> {
   return (await listProjectRegistry(cfg, options)).find((project) => {
+    if (sourceCheckoutParent) {
+      return (
+        project.source === "cloned" &&
+        path.dirname(project.repoRoot) === sourceCheckoutParent &&
+        project.originUrl === canonicalUrl
+      );
+    }
     const origin = project.originUrl
-      ? source
-        ? source.resolve(project.originUrl)
-        : parseProjectGitUrl(project.originUrl, resolveConfiguredGitHubHost(cfg))
+      ? parseProjectGitUrl(project.originUrl, resolveConfiguredGitHubHost(cfg))
       : null;
     return origin?.url === canonicalUrl;
   });
@@ -101,7 +109,7 @@ export async function materializeProjectClone(
     assertCurrent?: () => void;
     startRun?: GitOperationStarter;
   } = {},
-  source?: Pick<RepositorySourceV1, "resolve" | "clone">,
+  source?: { id: string; transport: Pick<RepositorySourceV1, "resolve" | "clone"> },
 ): Promise<ProjectRegistryRecord> {
   const { cfg, gitUrl, name, requiredCommit } = input;
   const { signal, timeoutMs, token, assertCurrent, startRun } = options;
@@ -112,7 +120,7 @@ export async function materializeProjectClone(
     );
   }
   const parsed = source
-    ? source.resolve(gitUrl)
+    ? source.transport.resolve(gitUrl)
     : parseProjectGitUrl(gitUrl, resolveConfiguredGitHubHost(cfg));
   if (!parsed) {
     throw new ProjectCloneError(
@@ -125,7 +133,12 @@ export async function materializeProjectClone(
   const env = cloneEnvWithPlatformSemantics(options.env ?? process.env);
   const context = captureOpenClawStateWorkerContext({ path: options.path, env });
   const databaseOptions = { path: context.admission.databasePath, env };
-  const fingerprint = sha256HexPrefixCore(parsed.url, 16);
+  // Plugin URLs never inherit another source's local objects or a registered folder.
+  const fingerprint = sha256HexPrefixCore(
+    source ? [source.id, parsed.url].join("\0") : parsed.url,
+    16,
+  );
+  const checkoutParent = path.join(resolveStateDir(env), "projects", fingerprint);
   return await withOpenClawStateLeaseAsync(
     {
       scope: "projects.clone",
@@ -143,10 +156,18 @@ export async function materializeProjectClone(
         assertCurrent?.();
       };
       const startCloneRun = projectLeaseStarter([lease], startRun);
+      const sourceCheckoutParent = source
+        ? await fs.realpath(checkoutParent).catch(() => checkoutParent)
+        : undefined;
       // Keep clone as the outer lease and take one candidate checkout lease at a time. A row that
       // moves roots while we wait must be retried under its new root instead of returned stale.
       while (true) {
-        const candidate = await existingCanonicalProject(cfg, parsed.url, databaseOptions, source);
+        const candidate = await existingCanonicalProject(
+          cfg,
+          parsed.url,
+          databaseOptions,
+          sourceCheckoutParent,
+        );
         assertCloneCurrent();
         if (!candidate) {
           break;
@@ -159,7 +180,7 @@ export async function materializeProjectClone(
               cfg,
               parsed.url,
               databaseOptions,
-              source,
+              sourceCheckoutParent,
             );
             assertCloneCurrent();
             await checkoutLease.assertOwned();
@@ -205,7 +226,7 @@ export async function materializeProjectClone(
       }
       const displayName = name?.trim() || parsed.name;
       const directoryName = slugifyWorktreeTitle(displayName) ?? "project";
-      const target = path.join(resolveStateDir(env), "projects", fingerprint, directoryName);
+      const target = path.join(checkoutParent, directoryName);
       const cloneInput = { url: parsed.url, target, requiredCommit };
       const cloneOptions = {
         env,
@@ -215,90 +236,129 @@ export async function materializeProjectClone(
         assertCurrent: assertCloneCurrent,
         startRun: startCloneRun,
       };
-      if (!source) {
-        await cloneProjectCheckout(cloneInput, cloneOptions);
-      } else {
-        if (
-          await fs.lstat(target).then(
-            () => true,
-            () => false,
-          )
-        ) {
-          throw new ProjectCloneError(
-            "target_exists",
-            "A managed checkout already exists for this repository. Register or remove it before retrying.",
-          );
-        }
-        // Attempt-private staging can be cleaned after caller cancellation without
-        // deleting a canonical checkout another lease holder might have adopted.
-        await fs.mkdir(path.dirname(target), { recursive: true });
-        const staging = await fs.mkdtemp(path.join(path.dirname(target), ".clone-"));
-        let cleanupUncertain = false;
-        try {
-          const checkout = path.join(staging, "checkout");
-          await withRepositorySourceGit(staging, cloneOptions, (git) =>
-            source.clone({ url: parsed.url, target: checkout }, git),
-          );
-          await configureProjectCheckoutMaintenance(checkout, cloneOptions);
+      const registerCheckout = async (
+        repoRoot: string,
+        checkoutLease: OpenClawStateAsyncLeaseContext,
+        stagedCheckout?: string,
+      ) => {
+        if (stagedCheckout) {
           await lease.assertOwned();
+          await checkoutLease.assertOwned();
           assertCloneCurrent();
-          await fs.rename(checkout, target);
-        } catch (error) {
-          cleanupUncertain = hasCommandProcessCleanupError(error);
-          throw error;
-        } finally {
-          if (!cleanupUncertain) {
-            await fs.rm(staging, { recursive: true, force: true }).catch(() => {});
-          }
+          checkoutLease.assertCurrent();
+          await fs.rename(stagedCheckout, repoRoot);
         }
-      }
-      await lease.assertOwned();
-      const repoRoot = await resolveProjectDirectory(target);
-      await lease.assertOwned();
-      return await withProjectCheckoutLifecycle(
-        repoRoot,
-        { context, signal: lease.signal },
-        async (checkoutLease) => {
-          let registered = false;
-          try {
-            assertCloneCurrent();
-            const prepared = await prepareProjectRegistration({
-              path: repoRoot,
-              name: displayName,
-              originUrl: parsed.url,
-              source: "cloned",
-            });
-            return await registerPreparedProjectRegistry(
-              prepared,
-              [checkoutLease, lease],
-              context,
-              () => {
-                registered = true;
-              },
-              assertCloneCurrent,
-            );
-          } catch (error) {
-            if (
-              registered ||
-              collectNestedErrorCandidates(error).some(
-                (candidate) => extractErrorCode(candidate) === "outcome-unknown",
-              )
-            ) {
-              throw error;
-            }
+        let registered = false;
+        try {
+          assertCloneCurrent();
+          const prepared = await prepareProjectRegistration({
+            path: repoRoot,
+            name: displayName,
+            originUrl: parsed.url,
+            source: "cloned",
+            reuseOrigin: !stagedCheckout,
+          });
+          return await registerPreparedProjectRegistry(
+            prepared,
+            [checkoutLease, lease],
+            context,
+            () => {
+              registered = true;
+            },
+            assertCloneCurrent,
+          );
+        } catch (error) {
+          if (
+            !registered &&
+            !collectNestedErrorCandidates(error).some(
+              (candidate) => extractErrorCode(candidate) === "outcome-unknown",
+            )
+          ) {
             try {
-              await lease.assertOwned();
+              if (!stagedCheckout) {
+                await lease.assertOwned();
+              }
               await checkoutLease.assertOwned();
-              assertCloneCurrent();
+              if (!stagedCheckout) {
+                assertCloneCurrent();
+              }
               checkoutLease.assertCurrent();
-              await fs.rm(target, { recursive: true, force: true });
+              // The checkout lease was taken before promotion, so it can roll back this attempt
+              // even after cancellation. Never remove a committed or uncertain registration.
+              await fs.rm(stagedCheckout ? repoRoot : target, { recursive: true, force: true });
             } catch {
               // Preserve the registration failure if ownership verification or cleanup fails.
             }
-            throw error;
           }
-        },
-      );
+          throw error;
+        }
+      };
+      if (!source) {
+        await cloneProjectCheckout(cloneInput, cloneOptions);
+        await lease.assertOwned();
+        const repoRoot = await resolveProjectDirectory(target);
+        await lease.assertOwned();
+        return await withProjectCheckoutLifecycle(
+          repoRoot,
+          { context, signal: lease.signal },
+          (checkoutLease) => registerCheckout(repoRoot, checkoutLease),
+        );
+      }
+      if (
+        await fs.lstat(target).then(
+          () => true,
+          () => false,
+        )
+      ) {
+        throw new ProjectCloneError(
+          "target_exists",
+          "A managed checkout already exists for this repository. Register or remove it before retrying.",
+        );
+      }
+      const parent = path.dirname(target);
+      await fs.mkdir(parent, { recursive: true });
+      const staging = await fs.mkdtemp(path.join(parent, ".clone-"));
+      let cleanupUncertain = false;
+      try {
+        const checkout = path.join(staging, "checkout");
+        await withRepositorySourceGit(
+          staging,
+          {
+            ...cloneOptions,
+            timeoutMs: timeoutMs ?? PROJECT_CLONE_TIMEOUT_MS,
+            noOutputTimeoutMs: PROJECT_GIT_NO_OUTPUT_TIMEOUT_MS,
+          },
+          (git) => source.transport.clone({ url: parsed.url, target: checkout }, git),
+        );
+        await configureProjectCheckoutMaintenance(checkout, cloneOptions);
+        const repoRoot = path.join(await resolveProjectDirectory(parent), directoryName);
+        const acquisition = new AbortController();
+        const abortAcquisition = () => acquisition.abort(lease.signal.reason);
+        lease.signal.addEventListener("abort", abortAcquisition, { once: true });
+        if (lease.signal.aborted) {
+          abortAcquisition();
+        }
+        try {
+          return await withProjectCheckoutLifecycle(
+            repoRoot,
+            { context, signal: acquisition.signal },
+            (checkoutLease) => {
+              // The caller can cancel new work, but not checkout custody during rollback.
+              lease.signal.removeEventListener("abort", abortAcquisition);
+              return registerCheckout(repoRoot, checkoutLease, checkout);
+            },
+          );
+        } finally {
+          lease.signal.removeEventListener("abort", abortAcquisition);
+        }
+      } catch (error) {
+        cleanupUncertain = hasCommandProcessCleanupError(error);
+        throw error;
+      } finally {
+        if (!cleanupUncertain) {
+          await fs.rm(staging, { recursive: true, force: true }).catch(() => {});
+        }
+      }
     },
   );
 }
@@ -363,7 +423,7 @@ export async function resolveProjectCloneBase(
 
 async function withRepositorySourceGit<T>(
   cwd: string,
-  options: ProjectCloneOperationOptions & { env: NodeJS.ProcessEnv },
+  options: ProjectCloneOperationOptions & { env: NodeJS.ProcessEnv; noOutputTimeoutMs?: number },
   run: (git: RepositorySourceGitRunner) => Promise<T>,
 ): Promise<T> {
   let active = true;
@@ -387,7 +447,8 @@ async function withRepositorySourceGit<T>(
             env,
             input,
             signal: options.signal,
-            timeoutMs: options.timeoutMs ?? 10 * 60_000,
+            timeoutMs: options.timeoutMs ?? PROJECT_FETCH_TIMEOUT_MS,
+            noOutputTimeoutMs: options.noOutputTimeoutMs,
             killProcessTree: true,
             maxOutputBytes: 256 * 1024,
             beforeRun: assertCurrent,
@@ -396,11 +457,19 @@ async function withRepositorySourceGit<T>(
         ),
       );
       assertCurrent();
-      return requireGitCommandOutput(
-        "repository source Git",
-        result,
-        () => new Error(errorMessage),
-      );
+      return requireGitCommandOutput("repository source Git", result, (_, failure) => {
+        if (failure.termination === "timeout") {
+          return new Error(
+            "Repository Git operation timed out. Retry or check the Gateway's network connection.",
+          );
+        }
+        if (failure.termination === "no-output-timeout") {
+          return new Error(
+            "Repository Git operation stalled without output. Check the Gateway's network connection and retry.",
+          );
+        }
+        return new Error(errorMessage);
+      });
     });
   } finally {
     active = false;

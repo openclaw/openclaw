@@ -26,8 +26,9 @@ import { ProjectCloneError } from "./project-clone-contract.js";
 export { configureProjectCheckoutMaintenance } from "./project-checkout-maintenance.js";
 export { ProjectCloneError } from "./project-clone-contract.js";
 
-const PROJECT_CLONE_TIMEOUT_MS = 30 * 60_000;
-const PROJECT_GIT_NO_OUTPUT_TIMEOUT_MS = 2 * 60_000;
+export const PROJECT_CLONE_TIMEOUT_MS = 30 * 60_000;
+export const PROJECT_FETCH_TIMEOUT_MS = 10 * 60_000;
+export const PROJECT_GIT_NO_OUTPUT_TIMEOUT_MS = 2 * 60_000;
 type ProjectCloneOptions = {
   assertCurrent?: () => void;
   startRun?: GitOperationStarter;
@@ -37,7 +38,6 @@ type ProjectCloneOptions = {
   timeoutMs?: number;
   token?: string;
 };
-const PROJECT_FETCH_TIMEOUT_MS = 10 * 60_000;
 const log = createSubsystemLogger("projects/clone");
 const PROJECT_REF_INVENTORY_MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
 function cloneCommandEnv(

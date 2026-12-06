@@ -84,7 +84,6 @@ import {
   prepareSessionCreateDefaultAccount,
   prepareSessionCreateModelSelection,
   projectSessionCreateSpawnModelSelection,
-  projectSessionCreateCatalogModelSelection,
   resolveSessionCreateModelInputError,
 } from "./session-create-model-selection.js";
 import { tryResetGatewaySessionForCreation } from "./session-create-reset.js";
@@ -815,11 +814,17 @@ async function createGatewaySessionInScope(
             spawnedCwd,
             preparedLifecycle,
           }),
-          ...projectSessionCreateCatalogModelSelection({
-            model: catalogResolvedModel,
-            agentRuntime: catalogAgentRuntime,
-            pluginOwnerId: catalogPluginOwnerId,
-          }),
+          ...(catalogResolvedModel && catalogAgentRuntime
+            ? {
+                providerOverride: catalogResolvedModel.provider,
+                modelOverride: catalogResolvedModel.model,
+                modelOverrideSource: "user" as const,
+                modelOverrideRouteResolution: "resolved" as const,
+                agentRuntimeOverride: catalogAgentRuntime,
+                modelSelectionLocked: true,
+                pluginOwnerId: catalogPluginOwnerId,
+              }
+            : {}),
           ...(params.deviceFolder ? { deviceFolder: { ...params.deviceFolder } } : {}),
           ...(execNode ? { execHost: "node", execNode, ...(execCwd ? { execCwd } : {}) } : {}),
           ...(createdNewEntry &&

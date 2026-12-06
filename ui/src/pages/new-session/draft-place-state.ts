@@ -203,6 +203,10 @@ export class DraftPlaceState {
     ) {
       return;
     }
+    if (this.browser.remoteProject?.sourceId) {
+      this.callbacks.onError(t("newSession.repositorySourceLocalOnly"));
+      return;
+    }
     if (this.modelControl.selectHostedEnvironment(runtimeId)) {
       this.deviceFolderValue = null;
       this.suggestedCloudProfile.cancel();
@@ -540,10 +544,7 @@ export class DraftPlaceState {
     if (params.repository) {
       this.browser.selectProject({
         kind: "remote",
-        project: {
-          identity: params.repository.url,
-          cloneUrl: params.repository.url,
-        },
+        project: { identity: params.repository.url, cloneUrl: params.repository.url },
       });
       this.repositoryState.setDetail("baseRef", params.repository.ref ?? "", false);
       this.repositoryState.load();
@@ -688,7 +689,11 @@ export class DraftPlaceState {
       ...(selection.kind === "local" ? { worktreeName: "" } : {}),
       freshWorkspace: false,
     });
-    if (selection.kind === "remote" && selection.project.defaultBranch) {
+    if (
+      selection.kind === "remote" &&
+      !selection.project.sourceId &&
+      selection.project.defaultBranch
+    ) {
       this.repositoryState.setDetail("baseRef", selection.project.defaultBranch, false);
     }
     this.repositoryState.load();
@@ -731,6 +736,14 @@ export class DraftPlaceState {
 
   setWorktreeName(worktreeName: string) {
     this.repositoryState.setDetail("worktreeName", worktreeName, this.read().submitting);
+  }
+
+  captureSubmittedWorktreeName(
+    params: Parameters<DraftRepositoryStateOwner["captureSubmittedName"]>[0],
+    agentId: string,
+    recovered = false,
+  ) {
+    return this.repositoryState.captureSubmittedName(params, { agentId, recovered });
   }
 
   restorePreferenceSelections() {

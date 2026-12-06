@@ -11,6 +11,7 @@ import { getRuntimeConfig } from "../config/io.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import type { PluginRecord } from "../plugins/registry.js";
+import { createRepositorySourceFixture } from "../plugins/repository-source.test-support.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
 import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
 import { createPluginRecord } from "../plugins/status.test-helpers.js";
@@ -228,28 +229,53 @@ beforeAll(async () => {
 registerPluginCompilerLifecycleTests(activateFixture);
 
 it("discovers only active repository sources without browser assets or custom UI activation", async () => {
-  const registry = createEmptyPluginRegistry();
-  const source = {
+  const { registry, api } = createRepositorySourceFixture({
     id: "repositories",
-    label: "Example repositories",
-    searchMethod: "example.search",
-  };
-  const record = createPluginRecord({ id: "repository-example", repositorySources: [source] });
-  registry.plugins.push(
-    record,
-    createPluginRecord({ id: "disabled-source", enabled: false, repositorySources: [source] }),
-    createPluginRecord({ id: "failed-source", status: "error", repositorySources: [source] }),
-  );
+    resolve: () => undefined,
+    clone: async () => {},
+    resolveBase: async () => {
+      throw new Error("Not a checkout test");
+    },
+  });
+  api.registerGatewayMethod("example.search", () => {}, {
+    scope: "operator.read",
+    profileAccess: "independent",
+  });
+  const [record] = registry.plugins;
+  const registrations = [...registry.repositorySources];
+  const descriptors = [...registry.gatewayMethodDescriptors];
   setActivePluginRegistry(registry);
-  const catalog = await listControlUiPluginCatalog();
-  expect(catalog.plugins).toEqual([]);
-  expect(catalog.repositorySources).toEqual([{ ...source, pluginId: "repository-example" }]);
-  expect(catalog.diagnostics).toEqual([]);
-
-  record.enabled = false;
-  const disabled = await listControlUiPluginCatalog();
-  expect(disabled.repositorySources).toEqual([]);
-  expect(disabled.revision).not.toBe(catalog.revision);
+  for (const enabled of [true, false]) {
+    for (const registered of [true, false]) {
+      for (const method of ["owned", "foreign", "write"] as const) {
+        record.enabled = enabled;
+        registry.repositorySources = registered ? registrations : [];
+        registry.gatewayMethodDescriptors = descriptors.map((descriptor) =>
+          Object.assign({}, descriptor, {
+            owner:
+              method === "foreign"
+                ? { kind: "plugin" as const, pluginId: "other" }
+                : descriptor.owner,
+            scope: method === "write" ? ("operator.write" as const) : descriptor.scope,
+          }),
+        );
+        const catalog = await listControlUiPluginCatalog();
+        expect(catalog.plugins).toEqual([]);
+        expect(catalog.repositorySources).toEqual(
+          enabled && registered && method === "owned"
+            ? [
+                {
+                  id: "repositories",
+                  label: "Example",
+                  searchMethod: "example.search",
+                  pluginId: record.id,
+                },
+              ]
+            : [],
+        );
+      }
+    }
+  }
 });
 
 it("keeps Settings metadata out of the browser module catalog", async () => {

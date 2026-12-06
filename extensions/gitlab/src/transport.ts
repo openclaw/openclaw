@@ -1,7 +1,7 @@
 import type { RepositorySourceGitRunner } from "openclaw/plugin-sdk/repository-sources";
 
 const COMMIT = /^[a-f0-9]{40}$/u;
-const BRANCH = /^(?!-)[A-Za-z0-9._/-]{1,255}$/u;
+const REF_ERROR = "Use a branch name, tag or commit for the GitLab base.";
 
 // Anonymous HTTPS only: no credential helpers, no other protocols, no prompts.
 const TRANSPORT_CONFIG = [
@@ -68,9 +68,10 @@ async function remoteDefaultBranch(url: string, git: RepositorySourceGitRunner):
     "default branch lookup",
   );
   const branch = /^ref: refs\/heads\/(\S+)\tHEAD$/mu.exec(output)?.[1];
-  if (!branch || !BRANCH.test(branch)) {
+  if (!branch) {
     throw new Error("GitLab did not report a default branch for this repository.");
   }
+  await git(["check-ref-format", "refs/heads/" + branch], { errorMessage: REF_ERROR });
   return branch;
 }
 
@@ -87,14 +88,14 @@ export async function resolveGitLabBase(
   if (requested) {
     const namespace = /^(?:refs\/heads\/|refs\/tags\/|origin\/)/u.exec(requested)?.[0];
     const name = namespace ? requested.slice(namespace.length) : requested;
-    if (!BRANCH.test(name) || name.includes("..")) {
-      throw new Error("Use a branch name, tag or commit for the GitLab base.");
-    }
     // Explicit namespaces must not select the other ref with the same short name.
     const branchRef = `refs/heads/${name}`;
     const tagRef = `refs/tags/${name}`;
     const candidates =
       namespace === "refs/tags/" ? [tagRef] : namespace ? [branchRef] : [branchRef, tagRef];
+    await git(["check-ref-format", namespace === "refs/tags/" ? tagRef : branchRef], {
+      errorMessage: REF_ERROR,
+    });
     const listed = await runGitLab(
       git,
       ["ls-remote", "--", input.url, ...candidates],
@@ -132,5 +133,9 @@ export async function cloneGitLabProject(
   input: { url: string; target: string },
   git: RepositorySourceGitRunner,
 ): Promise<void> {
-  await runGitLab(git, ["clone", "--quiet", "--no-tags", "--", input.url, input.target], "clone");
+  await runGitLab(
+    git,
+    ["clone", "--progress", "--no-tags", "--", input.url, input.target],
+    "clone",
+  );
 }

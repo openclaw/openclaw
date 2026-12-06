@@ -1,5 +1,6 @@
 import { readResponseWithLimit } from "openclaw/plugin-sdk/response-limit-runtime";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
+import { parseGitLabProjectUrl } from "./url.js";
 
 const MAX_SEARCH_BYTES = 512 * 1024;
 const MAX_RESULTS = 10;
@@ -35,6 +36,10 @@ export function toRemoteProject(value: unknown, origin: string): GitLabRemotePro
   if (!name || !fullName || !webUrl || !webUrl.startsWith(`${origin}/`)) {
     return undefined;
   }
+  const checkout = parseGitLabProjectUrl(origin + "/" + fullName + ".git", origin);
+  if (!checkout || checkout.fullName !== fullName) {
+    return undefined;
+  }
   const description = readString(field("description"), 500);
   const defaultBranch = readString(field("default_branch"), 255);
   return {
@@ -42,7 +47,7 @@ export function toRemoteProject(value: unknown, origin: string): GitLabRemotePro
     fullName,
     ...(description ? { description } : {}),
     // Clone through the same normalized form the repository source admits.
-    cloneUrl: `${origin}/${fullName}.git`,
+    cloneUrl: checkout.url,
     webUrl,
     ...(defaultBranch ? { defaultBranch } : {}),
     private: field("visibility") !== "public",
@@ -82,7 +87,10 @@ export async function searchGitLabProjects(params: {
       onOverflow: () => new Error("GitLab returned an oversized search result."),
     });
     const parsed: unknown = JSON.parse(body.toString("utf8"));
-    const projects = (Array.isArray(parsed) ? parsed : [])
+    if (!Array.isArray(parsed)) {
+      throw new Error("GitLab returned an invalid search result.");
+    }
+    const projects = parsed
       .map((entry) => toRemoteProject(entry, params.origin))
       .filter((project): project is GitLabRemoteProject => project !== undefined)
       .slice(0, MAX_RESULTS);

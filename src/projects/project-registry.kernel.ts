@@ -49,7 +49,7 @@ export function insertProjectRegistryInDatabase(
   if (sameRoot) {
     return rowToProject(sameRoot);
   }
-  if (input.source === "cloned" && input.originUrl) {
+  if (input.source === "cloned" && input.originUrl && input.reuseOrigin !== false) {
     const duplicate = executeSqliteQueryTakeFirstSync(
       database,
       db.selectFrom("projects").selectAll().where("origin_url", "=", input.originUrl),

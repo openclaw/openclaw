@@ -202,6 +202,7 @@ export function restoreDraftPlacePreferences(params: {
     : undefined;
   const restoringConfiguredRemoteProject = Boolean(
     configuredRemoteProject &&
+    !state.preferredRemoteProjectRestore?.sourceId &&
     state.preferredRemoteProjectRestore?.cloneUrl === configuredRemoteProject.cloneUrl,
   );
   const configuredDefaultRequested =
@@ -244,6 +245,7 @@ export function restoreDraftPlacePreferences(params: {
   } else if (preferredRemoteProject) {
     const selectingConfiguredRemoteProject =
       configuredDefaultRequested &&
+      !preferredRemoteProject.sourceId &&
       preferredRemoteProject.cloneUrl === configuredRemoteProject?.cloneUrl;
     if (
       configuredProfileId &&
@@ -262,7 +264,9 @@ export function restoreDraftPlacePreferences(params: {
     state.folderSelectedByUser = false;
     if (
       (selectingConfiguredRemoteProject && !restoringConfiguredRemoteProject) ||
-      (!repositoryState.baseRef && preferredRemoteProject.defaultBranch)
+      (!preferredRemoteProject.sourceId &&
+        !repositoryState.baseRef &&
+        preferredRemoteProject.defaultBranch)
     ) {
       repositoryState.setDetail("baseRef", preferredRemoteProject.defaultBranch ?? "", false);
     }

@@ -99,6 +99,7 @@ The anchors from the single-page version still resolve here.
 - [`themes`](/plugins/manifest/surfaces#themes)
 - <a id="dashboard-reference"></a>[`dashboard`](/plugins/manifest/surfaces#dashboard-reference)
 - <a id="catalog-reference"></a>[`catalog`](/plugins/manifest/surfaces#catalog-reference)
+- [`repositorySources`](/plugins/sdk-repository-sources)
 - <a id="clicommands-reference"></a>[`cliCommands`](/plugins/manifest/surfaces#clicommands-reference)
 - <a id="commandaliases-reference"></a>[`commandAliases`](/plugins/manifest/surfaces#commandaliases-reference)
 - <a id="qarunners-reference"></a>[`qaRunners`](/plugins/manifest/surfaces#qarunners-reference)

@@ -9,8 +9,10 @@ import {
   loadSessionEntry,
   loadTranscriptEventsSync,
 } from "../../config/sessions/session-accessor.js";
+import type { RepositorySourceV1 } from "../../plugins/repository-source-types.js";
 import { createRepositorySourceFixture } from "../../plugins/repository-source.test-support.js";
-import { refreshProjectClone } from "../../projects/project-clone.js";
+import { resolvePluginRepositorySource } from "../../plugins/repository-sources.js";
+import { materializeProjectClone, refreshProjectClone } from "../../projects/project-clone.js";
 import { registerProjectRegistry } from "../../projects/project-registry.js";
 import { registerClonedProjectRegistry } from "../../projects/project-registry.test-support.js";
 import {
@@ -398,63 +400,83 @@ test("sessions.create recovers a failed worktree in the same session with an exp
   }
 });
 
-test("sessions.create refreshes a reused custom source after its remote default branch changes", async () => {
-  const { root, storePath } = await workspaceFixture("custom-source-default");
-  const { publisher, upstream, projectRoot } = await cloneFixture(root);
-  const url = "https://forge.example.invalid/team/project.git";
-  await git(projectRoot, "remote", "set-url", "origin", url);
-  await registerClonedProjectRegistry({
-    path: projectRoot,
-    name: "Custom source",
-    originUrl: url,
-  });
-  await fs.writeFile(path.join(publisher, "fresh.txt"), "new default branch\n");
-  await git(publisher, "add", "fresh.txt");
-  await git(publisher, "commit", "-m", "advance source default");
-  const expectedCommit = (await git(publisher, "rev-parse", "HEAD")).stdout.trim();
-  await git(publisher, "push", upstream, "HEAD:refs/heads/next");
-  await git(upstream, "symbolic-ref", "HEAD", "refs/heads/next");
-  const resolveBase = vi.fn(async () => {
-    // This source's real transport differs from its canonical, non-routable origin.
-    const advertised = (await git(upstream, "symbolic-ref", "HEAD")).stdout.trim();
-    const branch = advertised.slice("refs/heads/".length);
-    await git(projectRoot, "fetch", upstream, `+${advertised}:refs/remotes/origin/${branch}`);
-    return {
-      commit: (await git(projectRoot, "rev-parse", `refs/remotes/origin/${branch}`)).stdout.trim(),
-      ref: `origin/${branch}`,
-    };
-  });
-  const source = createRepositorySourceFixture({
-    id: "custom",
-    resolve: (candidate) => (candidate === url ? { url, name: "project" } : undefined),
-    async clone() {
-      throw new Error("Existing managed project must not clone again");
-    },
-    resolveBase,
-  });
-  const context = runContext();
-  const created = await source.run(() =>
-    createRun(
-      { message: "start", projectGitUrl: url, repositorySource: source.id },
-      { ...controlUiClient, context },
-    ),
-  );
-  try {
-    await settleWorkspaceRuns(context, storePath, created.key);
-    expect(dispatchInboundMessageMock).toHaveBeenCalledOnce();
-    const worktree = await managedWorktrees.findLiveByOwner("session", created.key);
-    expect(worktree).toBeDefined();
-    expect((await git(worktree!.path, "rev-parse", "HEAD")).stdout.trim()).toBe(expectedCommit);
-    expect(await fs.readFile(path.join(worktree!.path, "fresh.txt"), "utf8")).toBe(
-      "new default branch\n",
+test.each([undefined, "next", "refs/heads/next"] as const)(
+  "sessions.create pins the plugin's remote ref for %s, not the local ref",
+  async (ref) => {
+    const { root, storePath } = await workspaceFixture("custom-source-default");
+    const { publisher, upstream, projectRoot } = await cloneFixture(root);
+    const url = "https://forge.example.invalid/team/project.git";
+    await git(projectRoot, "remote", "set-url", "origin", url);
+    const registered = await registerProjectRegistry({
+      path: projectRoot,
+      name: "A registered folder",
+    });
+    const resolveBase = vi.fn<RepositorySourceV1["resolveBase"]>(async (_, run) => {
+      const options = { errorMessage: "Fixture Git failed" };
+      await run(["fetch", upstream, "+refs/heads/next:refs/remotes/origin/next"], options);
+      return {
+        commit: (await run(["rev-parse", "origin/next"], options)).trim(),
+        ref: "origin/next",
+      };
+    });
+    const clone = vi.fn<RepositorySourceV1["clone"]>(async ({ target }, run) => {
+      await run(["clone", "--no-local", "--", upstream, target], {
+        errorMessage: "Fixture clone failed",
+      });
+    });
+    const source = createRepositorySourceFixture({
+      id: "custom",
+      resolve: (candidate) => (candidate === url ? { url, name: "project" } : undefined),
+      clone,
+      resolveBase,
+    });
+    const checkout = await source.run(() =>
+      materializeProjectClone(
+        { cfg: {}, gitUrl: url },
+        {},
+        resolvePluginRepositorySource(source.id, url),
+      ),
     );
-    expect(worktree!.baseRef).toBe("origin/next");
-    expect(resolveBase).toHaveBeenCalledOnce();
-    expect(readSession(storePath, created.key)).not.toHaveProperty("pendingWorktree");
-  } finally {
-    await cleanupRun(context, storePath, created.key);
-  }
-});
+    expect(checkout.id).not.toBe(registered.id);
+    expect(checkout.source).toBe("cloned");
+    await git(checkout.repoRoot, "branch", "next");
+    await fs.writeFile(path.join(publisher, "fresh.txt"), "new default branch\n");
+    await git(publisher, "add", "fresh.txt");
+    await git(publisher, "commit", "-m", "advance source default");
+    const expectedCommit = (await git(publisher, "rev-parse", "HEAD")).stdout.trim();
+    await git(publisher, "push", upstream, "HEAD:refs/heads/next");
+    await git(upstream, "symbolic-ref", "HEAD", "refs/heads/next");
+    const context = runContext();
+    const created = await source.run(() =>
+      createRun(
+        {
+          message: "start",
+          projectGitUrl: url,
+          repositorySource: source.id,
+          ...(ref ? { worktreeBaseRef: ref } : {}),
+        },
+        { ...controlUiClient, context },
+      ),
+    );
+    try {
+      await settleWorkspaceRuns(context, storePath, created.key);
+      expect(dispatchInboundMessageMock).toHaveBeenCalledOnce();
+      const worktree = await managedWorktrees.findLiveByOwner("session", created.key);
+      expect(worktree).toBeDefined();
+      expect((await git(worktree!.path, "rev-parse", "HEAD")).stdout.trim()).toBe(expectedCommit);
+      expect(await fs.readFile(path.join(worktree!.path, "fresh.txt"), "utf8")).toBe(
+        "new default branch\n",
+      );
+      expect(worktree!.baseRef).toBe(ref ?? "origin/next");
+      expect(clone).toHaveBeenCalledOnce();
+      expect(resolveBase).toHaveBeenCalledOnce();
+      expect(resolveBase).toHaveBeenCalledWith({ url, ref }, expect.any(Function));
+      expect(readSession(storePath, created.key)).not.toHaveProperty("pendingWorktree");
+    } finally {
+      await cleanupRun(context, storePath, created.key);
+    }
+  },
+);
 
 test("sessions.create keeps plugin repository sources off cloud repository workspaces", async () => {
   const url = "https://forge.example.invalid/team/project.git";

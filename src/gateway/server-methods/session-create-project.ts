@@ -7,7 +7,6 @@ import {
   type ErrorShape,
   type SessionsCreateParams,
 } from "../../../packages/gateway-protocol/src/index.js";
-import { resolvePreparedWorktreeBase } from "../../agents/worktrees/base-ref.js";
 import { patchSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { withSessionActorStorage } from "../../config/sessions/session-actor-storage-acquisition.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
@@ -27,7 +26,6 @@ import {
   normalizePluginRepositoryUrl,
   resolvePluginRepositorySource,
 } from "../../plugins/repository-sources.js";
-import { withProjectCheckoutLifecycle } from "../../projects/project-checkout.js";
 import {
   materializeProjectClone,
   prepareProjectCloneDefaultBase,
@@ -49,7 +47,6 @@ import {
 } from "../../sessions/session-controller.rpc-sources.js";
 import { ensureSessionDiffBaseline } from "../../sessions/session-diff-baseline.js";
 import { createDeferredCore } from "../../shared/deferred.js";
-import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { githubApiToken } from "../github-public-api.js";
 import { ADMIN_SCOPE } from "../operator-scopes.js";
 import { projectRequesterForClient, resolveProjectAccess } from "../project-access.js";
@@ -489,7 +486,7 @@ export async function prepareSessionWorkspaceForRun(params: {
         startRun: projectIdentity?.start,
       };
       const project = gitUrl
-        ? await materializeProjectClone({ cfg, gitUrl }, cloneOptions, selectedSource?.transport)
+        ? await materializeProjectClone({ cfg, gitUrl }, cloneOptions, selectedSource)
         : undefined;
       projectIdentity?.assertSelected();
       assertRunOwnership();
@@ -516,80 +513,43 @@ export async function prepareSessionWorkspaceForRun(params: {
       ) {
         acceptedBase = await prepareProjectCloneDefaultBase(project, cloneOptions);
       }
-      // A plugin source resolves its own default base; native projects pinned theirs above.
+      // A plugin resolves named refs before local verification, regardless of the warmed clone.
       if (!pending.baseCommit && (pending.baseRef || selectedSource)) {
         let selectedRef = pending.baseRef;
-        let resolved = selectedRef
-          ? await resolveSessionWorktreeBase(
-              directory,
-              selectedRef,
-              signal,
-              assertProjectCurrent,
-              Boolean(selectedSource),
-            )
-          : undefined;
-        if (
-          !resolved ||
-          (!resolved.ok &&
+        let resolved: Awaited<ReturnType<typeof resolveSessionWorktreeBase>> | undefined;
+        if (selectedSource && project) {
+          const base = await resolveProjectCloneBase(
+            project,
+            selectedRef,
+            cloneOptions,
+            selectedSource.transport,
+          );
+          assertProjectCurrent();
+          selectedRef ??= base.ref;
+          resolved = await resolveSessionWorktreeBase(
+            directory,
+            base.commit,
+            signal,
+            assertProjectCurrent,
+            true,
+          );
+        } else if (selectedRef) {
+          resolved = await resolveSessionWorktreeBase(
+            directory,
+            selectedRef,
+            signal,
+            assertProjectCurrent,
+          );
+          if (
+            !resolved.ok &&
             resolved.error.code === ErrorCodes.INVALID_REQUEST &&
-            project?.source === "cloned")
-        ) {
-          if (selectedSource && project) {
-            const base = await resolveProjectCloneBase(
-              project,
-              selectedRef,
-              cloneOptions,
-              selectedSource.transport,
-            );
-            assertProjectCurrent();
-            const commit = selectedRef
-              ? await resolveSessionWorktreeBase(
-                  directory,
-                  base.commit,
-                  signal,
-                  assertProjectCurrent,
-                  true,
-                )
-              : ok<string, ErrorShape>(
-                  await withProjectCheckoutLifecycle(
-                    directory,
-                    { context: captureOpenClawStateWorkerContext(), signal },
-                    async (lease) => {
-                      const assertCurrent = () => {
-                        lease.assertCurrent();
-                        assertProjectCurrent();
-                      };
-                      const current = await resolveProjectRegistry(cfg, project.id);
-                      const currentRoot =
-                        current?.source === "workspace"
-                          ? await resolveProjectDirectory(current.repoRoot)
-                          : current?.repoRoot;
-                      await lease.assertOwned();
-                      assertCurrent();
-                      if (
-                        !current ||
-                        currentRoot !== directory ||
-                        current.source !== project.source
-                      ) {
-                        throw new Error(SESSION_PROJECT_OWNERSHIP_ERROR);
-                      }
-                      return await resolvePreparedWorktreeBase(
-                        directory,
-                        base,
-                        lease.signal,
-                        assertCurrent,
-                      );
-                    },
-                  ),
-                );
-            selectedRef ??= base.ref;
-            resolved = commit;
-          } else if (project && pending.baseRef) {
+            project?.source === "cloned"
+          ) {
             await refreshProjectClone(project, cloneOptions);
             assertProjectCurrent();
             resolved = await resolveSessionWorktreeBase(
               directory,
-              pending.baseRef,
+              selectedRef,
               signal,
               assertProjectCurrent,
             );

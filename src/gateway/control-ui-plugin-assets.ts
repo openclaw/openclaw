@@ -292,9 +292,22 @@ function projectBrowserCatalog(registry: PluginRegistry | null): PluginsControlU
   const repositorySources = (registry?.plugins ?? [])
     .filter((record) => record.enabled && record.status === "loaded")
     .flatMap((record) =>
-      (record.repositorySources ?? []).map((source) =>
-        Object.assign({}, source, { pluginId: record.id }),
-      ),
+      (record.repositorySources ?? [])
+        .filter(
+          (source) =>
+            registry?.repositorySources.some(
+              ({ pluginId, provider }) => pluginId === record.id && provider.id === source.id,
+            ) &&
+            Object.hasOwn(registry.gatewayHandlers, source.searchMethod) &&
+            registry.gatewayMethodDescriptors.some(
+              ({ name, scope, owner }) =>
+                name === source.searchMethod &&
+                scope === "operator.read" &&
+                owner.kind === "plugin" &&
+                owner.pluginId === record.id,
+            ),
+        )
+        .map((source) => Object.assign({}, source, { pluginId: record.id })),
     )
     .toSorted((left, right) =>
       `${left.pluginId}/${left.id}`.localeCompare(`${right.pluginId}/${right.id}`),

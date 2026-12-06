@@ -129,10 +129,11 @@ export function prepareDraftSubmission(
     },
     consumeWorktreeName:
       submittedPlacement &&
-      place.repositoryState.captureSubmittedName(submittedPlacement, {
-        agentId: submissionAgentId,
-        recovered: Boolean(startup || pendingPlacement),
-      }),
+      place.captureSubmittedWorktreeName(
+        submittedPlacement,
+        submissionAgentId,
+        Boolean(startup || pendingPlacement),
+      ),
     pendingPlacement,
     message,
     mentions,

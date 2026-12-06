@@ -41,6 +41,7 @@ export type ProjectBrowserFocus = Partial<Record<"browse" | "path" | "search", H
 type DraftPlaceBrowserSnapshot = Readonly<{
   context: ApplicationContext | undefined;
   isAdmin: boolean;
+  nativeTerminal?: boolean;
 }>;
 
 type DraftProjectSelection =
@@ -169,13 +170,10 @@ export class DraftPlaceBrowser {
   }
 
   #projectSearchInput() {
+    const { context, nativeTerminal } = this.read();
     return [
-      this.read().context && this.gateway.connected ? this.gateway.client : null,
-      canCallGatewayMethod(
-        this.read().context?.gateway.snapshot,
-        "projects.searchRemote",
-        "operator.write",
-      ),
+      context && !nativeTerminal && this.gateway.connected ? this.gateway.client : null,
+      canCallGatewayMethod(context?.gateway.snapshot, "projects.searchRemote", "operator.write"),
       this.#projectSearchTimer ? this.#debouncedProjectQuery : this.#projectQueryValue.trim(),
       this.gateway.connectionEpoch,
       JSON.stringify(this.repositorySources),
@@ -268,7 +266,7 @@ export class DraftPlaceBrowser {
     if (!selected) {
       return undefined;
     }
-    return this.read().context?.plugins?.registryStatus === "pending"
+    return this.read().context?.plugins?.repositorySourceCatalogStatus === "pending"
       ? "checking"
       : this.repositorySources.some((source) => source.key === selected)
         ? undefined
@@ -486,8 +484,9 @@ export class DraftPlaceBrowser {
       JSON.stringify(this.repositorySources),
     ]);
     const normalized = query.trim();
-    const context = this.read().context;
+    const { context, nativeTerminal } = this.read();
     if (
+      nativeTerminal ||
       normalized.length < 2 ||
       projectCloneInput(normalized) ||
       !this.gateway.connected ||

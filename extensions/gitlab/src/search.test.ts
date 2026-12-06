@@ -38,3 +38,16 @@ it("cancels an oversized chunked response before consuming the rest", async () =
   expect(cancel).toHaveBeenCalledOnce();
   expect(release).toHaveBeenCalledOnce();
 });
+
+it.each([null, {}, "invalid"])("rejects a non-array search response: %j", async (value) => {
+  const release = vi.fn(async () => {});
+  vi.mocked(fetchWithSsrFGuard).mockResolvedValue({
+    response: Response.json(value),
+    release,
+    finalUrl: "https://gitlab.com/api/v4/projects",
+  });
+  await expect(
+    searchGitLabProjects({ origin: "https://gitlab.com", query: "demo" }),
+  ).rejects.toThrow("invalid search result");
+  expect(release).toHaveBeenCalledOnce();
+});

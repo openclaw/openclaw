@@ -186,6 +186,7 @@ export class NewSessionDraft {
       () => ({
         context: read().context,
         isAdmin: this.place?.isAdmin() ?? false,
+        nativeTerminal: isCatalogTarget(read().data),
       }),
       {
         changed,

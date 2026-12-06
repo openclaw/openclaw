@@ -63,4 +63,18 @@ describe("GitLab repository URLs", () => {
       ),
     ).toBeUndefined();
   });
+
+  it("only advertises paths that round trip through checkout admission", () => {
+    for (const namespace of ["group", "group/sub", "", "group//sub", "group/-"]) {
+      for (const leaf of ["p", "client-v2", "p.git", "p?ref=main"]) {
+        const fullName = namespace + "/" + leaf;
+        const accepted = parseGitLabProjectUrl(ORIGIN + "/" + fullName + ".git", ORIGIN);
+        const project = toRemoteProject(
+          { path: leaf, path_with_namespace: fullName, web_url: ORIGIN + "/g/p" },
+          ORIGIN,
+        );
+        expect(project?.cloneUrl).toBe(accepted?.fullName === fullName ? accepted.url : undefined);
+      }
+    }
+  });
 });

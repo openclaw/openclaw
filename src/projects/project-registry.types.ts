@@ -15,4 +15,5 @@ export type ProjectRegistryInsert = {
   repoRoot: string;
   originUrl?: string;
   source: "registered" | "cloned";
+  reuseOrigin?: boolean;
 };

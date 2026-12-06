@@ -74,9 +74,7 @@ export async function submitDraftInTerminal(options: {
     worktreeName: place.worktreeName,
     baseRef: place.baseRef,
   };
-  const consumeWorktreeName = place.repositoryState.captureSubmittedName(terminalInput, {
-    agentId,
-  });
+  const consumeWorktreeName = place.captureSubmittedWorktreeName(terminalInput, agentId);
   submission.publish(
     buildLocalUserMessage({ text: initialMessage, createdAt: Date.now() }, "available"),
     true,

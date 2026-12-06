@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import type { RepositorySourceGitRunner } from "openclaw/plugin-sdk/repository-sources";
-import { afterAll, expect, it } from "vitest";
+import { afterAll, expect, it, vi } from "vitest";
 import { cloneGitLabProject, resolveGitLabBase } from "./transport.js";
 
 const URL = "https://gitlab.example.test/group/project.git";
@@ -67,7 +67,12 @@ it("resolves explicit branches, tags, and commits in a fresh clone", async () =>
         child.stdin?.end(input);
       });
     };
-  await cloneGitLabProject({ url: URL, target }, runner(root));
+  const cloneGit = vi.fn(runner(root));
+  await cloneGitLabProject({ url: URL, target }, cloneGit);
+  expect(cloneGit).toHaveBeenCalledWith(
+    expect.arrayContaining(["clone", "--progress"]),
+    expect.anything(),
+  );
 
   for (const [ref, expected] of [
     ["refs/tags/v1.0.0", { commit: tagged, ref: "refs/tags/v1.0.0" }],
@@ -85,6 +90,17 @@ it("resolves explicit branches, tags, and commits in a fresh clone", async () =>
     await expect(resolveGitLabBase({ url: URL, ref }, runner(target))).rejects.toThrow(
       "no branch or tag with that name",
     );
+  }
+
+  for (const branch of ["release+next", "développement", "feature/nested"]) {
+    await git(remote, "branch", branch, head);
+    await git(remote, "symbolic-ref", "HEAD", "refs/heads/" + branch);
+    for (const ref of [undefined, branch, "refs/heads/" + branch]) {
+      expect(await resolveGitLabBase({ url: URL, ref }, runner(target))).toEqual({
+        commit: head,
+        ref: "origin/" + branch,
+      });
+    }
   }
 
   uncertain = true;

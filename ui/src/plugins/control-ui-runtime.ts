@@ -101,8 +101,17 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
   constructor(private readonly getContext: () => ApplicationContext) {}
 
   get repositorySources() {
-    const current = this.getContext().gateway.snapshot.client === this.catalogClient;
+    const snapshot = this.getContext().gateway.snapshot;
+    const current =
+      this.catalogStatus === "complete" &&
+      snapshot.phase === "connected" &&
+      snapshot.client === this.catalogClient &&
+      (snapshot.hello?.server?.connId ?? "") === this.connectionId;
     return current ? this.catalogRepositorySources : [];
+  }
+
+  get repositorySourceCatalogStatus() {
+    return this.catalogStatus;
   }
 
   get errors(): readonly PluginControlUiDiagnostic[] {

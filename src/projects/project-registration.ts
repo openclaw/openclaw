@@ -10,12 +10,13 @@ type ProjectRegistrationInput = {
   name?: string;
   originUrl?: string;
   source: "registered" | "cloned";
+  reuseOrigin?: boolean;
 };
 
 type PreparedProjectRegistration = Awaited<ReturnType<typeof prepareProjectRegistration>>;
 
 export async function prepareProjectRegistration(input: ProjectRegistrationInput) {
-  const { path: requestedPath, name, originUrl, source } = input;
+  const { path: requestedPath, name, originUrl, source, reuseOrigin } = input;
   const checkout = await resolveProjectCheckout(requestedPath);
   const origin = await runGit(checkout.repoRoot, ["config", "--get", "remote.origin.url"], {
     operation: "project.checkout",
@@ -27,6 +28,7 @@ export async function prepareProjectRegistration(input: ProjectRegistrationInput
       repoRoot: checkout.repoRoot,
       originUrl: originUrl ?? (origin.code === 0 ? origin.stdout.trim() || undefined : undefined),
       source,
+      ...(reuseOrigin === false ? { reuseOrigin } : {}),
     },
   };
 }

@@ -254,21 +254,53 @@ describe("DraftPlaceState repository selection", () => {
     expect(f.state).toMatchObject({ baseRef: "", worktreeName: "" });
   });
 
-  it("preserves an explicit contributed repository owner locally without falling back on cloud", () => {
-    const { state, browser } = createRepositoryFixture();
-    onTestFinished(() => browser.disconnect());
-    state.selectRemoteProject({ ...REMOTE_PROJECT, sourceId: "forge/repositories" });
-    expect(createParams(state, "Create locally")).toMatchObject({
-      projectGitUrl: REMOTE_PROJECT.cloneUrl,
-      repositorySource: "forge/repositories",
-    });
-    state.selectCloudProfile("aws");
-    expect(state.folderSubmissionBlocked()).toBe(true);
-    expect(state.currentCheckoutUnavailableReason).toContain("Choose a local placement");
-    const params = createParams(state, "Create hosted");
-    expect(params).not.toHaveProperty("repositorySource");
-    expect(params).not.toHaveProperty("repository");
-  });
+  it.each([undefined, "refs/heads/topic"])(
+    "keeps source and explicit ref %s local without falling back",
+    (ref) => {
+      const { state, browser } = createRepositoryFixture();
+      onTestFinished(() => browser.disconnect());
+      state.selectRemoteProject({
+        ...REMOTE_PROJECT,
+        defaultBranch: "main",
+        sourceId: "forge/repositories",
+      });
+      vi.spyOn(state, "worktree", "get").mockReturnValue(true);
+      if (ref) {
+        state.setBaseRef(ref);
+      }
+      const local = createParams(state, "Create locally");
+      expect(local).toMatchObject({
+        projectGitUrl: REMOTE_PROJECT.cloneUrl,
+        repositorySource: "forge/repositories",
+      });
+      expect(local.worktreeBaseRef).toBe(ref);
+      const selectHosted = vi.spyOn(state.modelControl, "selectHostedEnvironment");
+      state.selectHostedEnvironment("hosted-runtime");
+      expect(selectHosted).not.toHaveBeenCalled();
+      state.selectCloudProfile("aws");
+      expect(state.folderSubmissionBlocked()).toBe(true);
+      expect(state.currentCheckoutUnavailableReason).toContain("Choose a local placement");
+      const params = createParams(state, "Create hosted");
+      expect(params).not.toHaveProperty("repositorySource");
+      expect(params).not.toHaveProperty("repository");
+    },
+  );
+
+  it.each(["forge/repositories", "other/repositories"])(
+    "restores %s locally even when its URL matches the native default",
+    (sourceId) => {
+      const f = createRepositoryFixture();
+      const project = { ...REMOTE_PROJECT, defaultBranch: "main", sourceId };
+      vi.spyOn(f.browser, "projectsReady", "get").mockReturnValue(true);
+      vi.spyOn(f.browser, "defaultRemoteProject", "get").mockReturnValue(REMOTE_PROJECT);
+      vi.spyOn(f.browser, "defaultRemoteProjectProfileId", "get").mockReturnValue("aws");
+      f.readPreference.mockReturnValue({ remoteProject: project });
+      f.state.adoptAgentDefaults();
+      f.state.restorePreferenceSelections();
+      expect(f.browser.remoteProject).toEqual(project);
+      expect(f.state).toMatchObject({ cloudProfileId: "", baseRef: "" });
+    },
+  );
 
   it("remembers a remote project and restores its default branch", () => {
     const restored = createRepositoryFixture();
