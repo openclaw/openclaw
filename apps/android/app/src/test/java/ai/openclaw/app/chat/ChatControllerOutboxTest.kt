@@ -2927,6 +2927,31 @@ class ChatControllerOutboxTest {
     }
 
   @Test
+  fun watchdogPersistsStopDiscoveredAfterLostAck() =
+    outboxTest {
+      gateway.online = true
+      val chat = controller()
+      chat.load("main")
+      advanceUntilIdle()
+
+      gateway.sendFailureAfterDispatch = GatewayRequestOutcomeUnknown("ack lost")
+      chat.send("stopped elsewhere")
+      runCurrent()
+      val id = gateway.sentIdempotencyKeys.single()
+      assertEquals(ChatOutboxStatus.Accepted, outbox.singleStatus())
+      assertEquals(1, chat.pendingRunCount.value)
+
+      // Earlier recovery reads see no stop; only the watchdog at the deadline sees it.
+      advanceTimeBy(120_000)
+      gateway.pendingInputsJson = """[{"runId":"$id","state":"cancelled","endCause":"user-stop"}]"""
+      runCurrent()
+
+      assertEquals(ChatOutboxStatus.Stopped, outbox.singleStatus())
+      assertEquals(ChatOutboxStatus.Stopped, chat.singleOutboxStatus())
+      assertEquals(0, chat.pendingRunCount.value)
+    }
+
+  @Test
   fun unconfirmedTimeoutParksTheAcceptedRowForReview() =
     outboxTest {
       val chat = controller()

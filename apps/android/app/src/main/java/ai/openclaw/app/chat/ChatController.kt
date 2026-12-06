@@ -4726,7 +4726,11 @@ class ChatController internal constructor(
         val publicationBeforeRead = synchronized(gatewayScopeApplyLock) { latestAppliedHistoryRequest }
         var appliedHistoryEntry: ChatSessionEntry? = null
 
-        suspend fun reconcileDurableSends(snapshot: ChatHistory): Boolean = requestCacheScope != null && reconcileDurableSendsAgainstHistory(requestCacheScope.gatewayId, snapshot, requestAgentId)
+        suspend fun reconcileAndPublishOutbox(snapshot: ChatHistory): Boolean {
+          val changed = requestCacheScope != null && reconcileDurableSendsAgainstHistory(requestCacheScope.gatewayId, snapshot, requestAgentId)
+          publishOutbox()
+          return changed
+        }
 
         var outboxChangedDuringPublication: Boolean? = null
         val applied =
@@ -4838,6 +4842,11 @@ class ChatController internal constructor(
                   previousState = previousState,
                   history = history,
                 ) ?: return@withLock null
+              }
+              if (history.stoppedInputIds.isNotEmpty()) {
+                if (!synchronized(gatewayScopeApplyLock) { isCurrent() }) return@withLock HistoryRefreshResult.Superseded
+                // Store and publish the stop before settling the run cancels its watchdog or Retry replaces its ID.
+                outboxChangedDuringPublication = reconcileAndPublishOutbox(history)
               }
               synchronized(gatewayScopeApplyLock) {
                 if (!isCurrent()) return@synchronized HistoryRefreshResult.Superseded
@@ -4964,11 +4973,6 @@ class ChatController internal constructor(
                   appliedHistoryEntry.takeIf { appliedPurpose == HistoryRefreshPurpose.RestoreSession && history.sessionInfo != null },
                 )
                 HistoryRefreshResult.Applied(historyBranchState, appliedPurpose)
-              }.also { result ->
-                // A pending branch Retry can replace the original ID. Persist its stop before releasing admission.
-                if (result is HistoryRefreshResult.Applied && history.stoppedInputIds.isNotEmpty()) {
-                  outboxChangedDuringPublication = reconcileDurableSends(history)
-                }
               }
             }
           } finally {
@@ -4990,8 +4994,7 @@ class ChatController internal constructor(
         syncSessionReactions()
         // Canonical history retires delivered rows before further RPCs can delay that proof.
         // Resuming their queued successors still waits for branch reconciliation and health.
-        val outboxChanged = outboxChangedDuringPublication ?: reconcileDurableSends(history)
-        publishOutbox()
+        val outboxChanged = outboxChangedDuringPublication ?: reconcileAndPublishOutbox(history)
         appliedHistoryEntry?.let { acknowledgeUnreadIfNeeded(it.key, it, requireActive = true) }
         if (refreshBranches && branchSnapshot != null) {
           refreshSessionBranches(branchSnapshot, historyBranchState, BranchRefreshPurpose.Reconcile, historySequence = requestSequence)
