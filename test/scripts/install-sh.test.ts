@@ -3164,6 +3164,7 @@ EOF
       const result = runInstallShell(
         `
         set -euo pipefail
+        unset OPENCLAW_UPDATE_IN_PROGRESS
         source "${SCRIPT_PATH}"
         OPENCLAW_BIN=${JSON.stringify(openclawBin)}
         run_quiet_step() {
