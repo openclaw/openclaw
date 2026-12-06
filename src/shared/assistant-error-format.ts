@@ -320,10 +320,32 @@ export function parseApiErrorInfo(raw?: string) {
   };
 }
 
+/**
+ * Gateway-owned credentials cannot be repaired by changing an OpenClaw login.
+ * Never project the gateway's instructions, host, or setup URL into display copy.
+ */
+export function formatGatewayCredentialError(raw?: string, code?: unknown): string | undefined {
+  const response = raw ? extractErrorHttpStatus(raw) : null;
+  const info = parseApiErrorInfo(response?.rest ?? raw);
+  if (
+    code !== "credential_not_found" &&
+    info?.code !== "credential_not_found" &&
+    info?.type !== "credential_not_found"
+  ) {
+    return undefined;
+  }
+  return "The credential gateway couldn't find credentials for this model provider. Add or reconnect the provider in your gateway or credential vault, then try again.";
+}
+
 export function formatRawAssistantErrorForUi(raw?: string): string {
   const trimmed = (raw ?? "").trim();
   if (!trimmed) {
     return "LLM request failed with an unknown error.";
+  }
+
+  const credentialCopy = formatGatewayCredentialError(trimmed);
+  if (credentialCopy) {
+    return credentialCopy;
   }
 
   if (trimmed === MALFORMED_STREAMING_FRAGMENT_ERROR_MESSAGE) {

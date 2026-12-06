@@ -15,6 +15,29 @@ const attempt = (status: number, type: string, message: string) => ({
   details: { error: { type, message } },
 });
 
+it.each(["", "401 ", "HTTP 401: ", "Anthropic API error (401): "])(
+  "replaces gateway credential diagnostics with safe owner-correct copy (%s)",
+  (prefix) => {
+    const raw = `${prefix}${JSON.stringify({
+      error: "credential_not_found",
+      hostname: "api.example.test",
+      message: "Private instructions\nhttps://untrusted.example/setup?token=private",
+      secret_url: "https://untrusted.example/private-workspace",
+      path: "/v1/messages",
+    })}`;
+    expect(formatError(raw)).toBe(
+      "The credential gateway couldn't find credentials for this model provider. Add or reconnect the provider in your gateway or credential vault, then try again.",
+    );
+  },
+);
+
+it("does not infer gateway ownership from prose or a regular authentication error", () => {
+  expect(
+    formatError(apiError({ type: "authentication_error", message: "Invalid API key" }, "401 ")),
+  ).toBe("HTTP 401 authentication_error: Invalid API key");
+  expect(formatError("credential_not_found")).toBe("credential_not_found");
+});
+
 it("does not treat dns inside a generated path as a network failure", () => {
   const raw =
     "git checkout has no commits: /tmp/openclaw-session-worktree-source-recovery-0Dns0Y/workspace. Create an initial commit, then retry.";

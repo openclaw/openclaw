@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { sanitizeUserFacingText } from "../embedded-agent-helpers/sanitize-user-facing-text.js";
 import { renderFormatErrorCopy } from "./assistant-request-failure-copy.js";
+import { resolveReplyFailoverFacts } from "./request-error-facts.js";
 import {
   AUTH_INVALID_TOKEN_USER_TEXT,
   renderBillingReplyCopy as billingCopy,
@@ -12,9 +13,32 @@ import {
   renderRateLimitReplyCopy,
   renderRateLimitResetCopy,
   renderSanitizedUserFacingText as sanitizedCopy,
+  resolveProviderRequestFailureCopy,
 } from "./user-copy.js";
 
 describe("failover user copy", () => {
+  it("keeps credential-gateway ownership across sanitized and reply error projections", () => {
+    const raw = `401 ${JSON.stringify({
+      error: "credential_not_found",
+      hostname: "api.example.test",
+      message: "Private setup instructions https://untrusted.example/?secret=private",
+      secret_url: "https://untrusted.example/private-workspace",
+    })}`;
+    const expected =
+      "The credential gateway couldn't find credentials for this model provider. Add or reconnect the provider in your gateway or credential vault, then try again.";
+    expect(sanitizedCopy(raw, { errorContext: true })).toBe(expected);
+    expect(resolveReplyFailoverFacts(new Error(raw), raw).providerRequestError).toEqual({
+      code: "credential_not_found",
+      userMessage: expected,
+    });
+    expect(
+      resolveProviderRequestFailureCopy({
+        classification: { kind: "reason", reason: "auth" },
+        facet: null,
+        status: 401,
+      })?.userMessage,
+    ).toBe(`⚠️ ${AUTH_INVALID_TOKEN_USER_TEXT}`);
+  });
   it("names the provider instead of showing its id", () => {
     const login = (provider: string) =>
       renderAuthProfileFailoverCopy({ reason: "rate_limit", provider, allInCooldown: true });

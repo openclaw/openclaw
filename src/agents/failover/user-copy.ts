@@ -6,6 +6,7 @@ import {
   CONTEXT_OVERFLOW_ERROR_MESSAGE,
   extractErrorHttpStatus,
   extractLeadingHttpStatus,
+  formatGatewayCredentialError,
   formatRawAssistantErrorForUi,
   formatRoleOrderingError,
   formatTransportErrorCopy,
@@ -310,6 +311,10 @@ export function renderSanitizedUserFacingText(
       ? formatRawAssistantErrorForUi(trimmed)
       : sanitized;
   }
+  const credentialCopy = formatGatewayCredentialError(trimmed);
+  if (credentialCopy) {
+    return credentialCopy;
+  }
   if (renderBillingErrorDetail(trimmed) === trimmed) {
     return trimmed;
   }
@@ -434,11 +439,16 @@ function resolveProviderRequestFailureCode(params: {
 }
 
 export function resolveProviderRequestFailureCopy(params: {
+  rawError?: string;
   classification: FailoverClassification | null;
   facet: ProviderRequestFacet | null;
   status?: number;
   code?: string;
 }) {
+  const credentialCopy = formatGatewayCredentialError(params.rawError, params.code);
+  if (credentialCopy) {
+    return { code: "credential_not_found", userMessage: credentialCopy };
+  }
   const code = resolveProviderRequestFailureCode(params);
   if (!code) {
     return undefined;
