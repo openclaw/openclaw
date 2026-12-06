@@ -763,20 +763,29 @@ class WearChatEventFlowTest {
     }
 
   @Test
-  fun refreshAfterLostSilentFinalAllowsFollowUpInSameChat() =
-    withFlow { flow ->
-      flow.completedRunId = "earlier-run"
-      flow.send()
-      assertEquals(flow.runId, flow.state.pendingReply?.runId)
-      flow.historyMessages = """[{"role":"user","content":"Hello","idempotencyKey":"${flow.runId}:user"}]"""
-      flow.dropSilentFinal()
-      flow.vm.refresh()
-      flow.idle()
-      assertEquals(listOf("Hello"), flow.state.messages.map { it.text })
-      flow.vm.sendReply("Follow-up")
-      flow.idle()
-      assertEquals(listOf("Hello", "Follow-up"), flow.sentMessages)
+  fun lostTerminalWithoutAssistantTextAllowsFollowUpInSameChat() {
+    for ((field, outcome) in listOf("completedRunId" to WearReplyOutcome.Final, "abortedRunId" to WearReplyOutcome.Aborted)) {
+      withFlow { flow ->
+        flow.historyTerminal = field to "earlier-run"
+        flow.send()
+        assertEquals(flow.runId, flow.state.pendingReply?.runId)
+        flow.historyMessages = """[{"role":"user","content":"Hello","idempotencyKey":"${flow.runId}:user"}]"""
+        flow.dropTerminal(field)
+        if (outcome == WearReplyOutcome.Aborted) {
+          flow.abortAccepted = false
+          flow.vm.abort()
+        } else {
+          flow.vm.refresh()
+        }
+        flow.idle()
+        assertEquals(listOf("Hello"), flow.state.messages.map { it.text })
+        assertEquals(outcome, flow.state.replyTerminal?.outcome)
+        flow.vm.sendReply("Follow-up")
+        flow.idle()
+        assertEquals(listOf("Hello", "Follow-up"), flow.sentMessages)
+      }
     }
+  }
 
   @Test
   fun terminalOnlyFinalCanFinishAfterHistoryConfirmsNoAssistantReply() =
@@ -3456,7 +3465,7 @@ class WearChatEventFlowTest {
     val sentMessages = mutableListOf<String>()
     var historyMessages = "[]"
     var historyRun: JsonObject? = null
-    var completedRunId: String? = null
+    var historyTerminal: Pair<String, String>? = null
     var historyGate: CompletableDeferred<Unit>? = null
     var historyFails = false
     var sendGate: CompletableDeferred<Unit>? = null
@@ -3790,7 +3799,7 @@ class WearChatEventFlowTest {
                 put("sessionKey", request.params.getValue("sessionKey"))
                 put("messages", Json.parseToJsonElement(historyMessages))
                 historyRun?.let { put("inFlightRun", it) }
-                completedRunId?.let { put("completedRunId", it) }
+                historyTerminal?.let { (field, id) -> put(field, id) }
               }
             historyGate?.await()
             snapshot
@@ -3878,9 +3887,9 @@ class WearChatEventFlowTest {
       idle()
     }
 
-    fun dropSilentFinal() {
+    fun dropTerminal(field: String) {
       sequence += 1
-      completedRunId = runId
+      historyTerminal = field to runId
     }
 
     fun emit(

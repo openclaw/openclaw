@@ -273,6 +273,13 @@ export type ChatItem =
       activityBoundary?: true;
       /** A background skill review's changes; rendered as a native row instead of `text`. */
       skillChanges?: SkillWorkshopChangeNotice;
+      pluginNotice?: {
+        pluginId: string;
+        type: string;
+        version: number;
+        messageId: string;
+        data: Record<string, unknown>;
+      };
       runError?: RunFailureNotice;
       /** Total identical failures represented by the latest display notice. */
       repeatCount?: number;

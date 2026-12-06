@@ -18,7 +18,11 @@ export function formatChatSelectionQuote(annotation: ChatSelectionAnnotation): s
         return `>     ${line.slice(indent[0].length)}`;
       }
       paragraph = true;
-      return `> ${escapeMarkdownText(line)}`;
+      // Backslash-escaped opening brackets and parentheses start math in the transcript.
+      const literal = escapeMarkdownText(line)
+        .replaceAll("\\[", "&#91;")
+        .replaceAll("\\(", "&#40;");
+      return `> ${literal}`;
     })
     .join("\n");
   const comment = annotation.comment.trim();

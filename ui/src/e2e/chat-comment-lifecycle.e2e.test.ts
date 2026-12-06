@@ -1,6 +1,5 @@
 import type { Locator, Page, Request } from "playwright";
 import { expect, it } from "vitest";
-import { escapeMarkdownText } from "../../../src/shared/text/escape-markdown.ts";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { mediaTicketPayload } from "../test-helpers/control-ui-attachment-fixtures.ts";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
@@ -205,7 +204,7 @@ suite.define(() => {
           // Relative-label minute refreshes are separate from quote geometry and focus.
           await page.clock.setFixedTime(new Date("2026-10-25T09:19:30Z"));
           const prose =
-            "# enable_cache = true\n[manual]: https://example.com/manual\nKeep the complete deployment_configuration_review_012345678901234567890123456789.";
+            "# enable_cache = true\n[manual]: https://example.com/manual\nKeep the complete deployment_configuration_review_012345678901234567890123456789 (staging).";
           const code = "enable_cache = True";
           const selected = `${prose}\n\n    ${code}`;
           const comment =
@@ -213,10 +212,11 @@ suite.define(() => {
           const { gateway } = await openChat(page, `~~~text\n${selected}\n~~~`);
           await addComment(page, page.locator(".chat-bubble pre code"), comment);
           const params = await sendComment(page, gateway);
-          const quoted = prose
-            .split("\n")
-            .map((line) => `> ${escapeMarkdownText(line)}`)
-            .join("\n");
+          const quoted = [
+            String.raw`> \# enable\_cache \= true`,
+            String.raw`> &#91;manual\]\: https\:\/\/example\.com\/manual`,
+            String.raw`> Keep the complete deployment\_configuration\_review\_012345678901234567890123456789 &#40;staging\)\.`,
+          ].join("\n");
           expect(params.message).toBe(`${quoted}\n>\n>     ${code}\n\n${comment}`);
           await gateway.emitChatFinal({
             runId: params.idempotencyKey,

@@ -145,7 +145,12 @@ function createCronScheduleSchema(params: {
               ),
             }
           : {}),
-        at: Type.Optional(Type.String({ description: "ISO-8601 time (kind=at)" })),
+        at: Type.Optional(
+          Type.String({
+            description:
+              "One-shot ISO date/time. For local time, omit the offset and supply tz; do not convert to UTC.",
+          }),
+        ),
         everyMs: optionalPositiveIntegerSchema({
           description: "Interval ms (kind=every)",
           maximum: MAX_DATE_TIMESTAMP_MS,
@@ -163,7 +168,7 @@ function createCronScheduleSchema(params: {
         tz: Type.Optional(
           Type.String({
             description:
-              'IANA timezone for wall-clock fields. Omit on update to preserve the existing cron timezone; otherwise defaults to Gateway host local timezone. Example "Asia/Shanghai".',
+              'IANA zone for at/cron wall-clock fields, e.g. "Asia/Shanghai". Without tz: offsetless at is UTC; cron keeps its zone on update, otherwise Gateway host local timezone.',
           }),
         ),
         staggerMs: optionalNonNegativeIntegerSchema({
