@@ -74,6 +74,64 @@ describe("createOtlpShutdownController", () => {
     controller.dispose();
   });
 
+  test("preserves pinned SDK pre-wait retry timeout for Retry-After before shutdown", async () => {
+    vi.useFakeTimers();
+    const controller = createOtlpShutdownController();
+    let attempt = 0;
+    const { innerTransport } = createInnerTransport(async (_data, timeoutMillis) => {
+      attempt += 1;
+      if (attempt === 1) {
+        return { status: "retryable", retryInMillis: 1_000 };
+      }
+      // Simulate a response arriving 9,500 ms into attempt 2 (succeeds under 10,000 ms,
+      // would time out if Retry-After wait had been subtracted down to 9,000 ms).
+      return await new Promise<MockExportResponse>((resolve) => {
+        if (timeoutMillis <= 9_500) {
+          setTimeout(
+            () => resolve({ status: "retryable", error: new Error("Request timed out") }),
+            timeoutMillis,
+          );
+          return;
+        }
+        setTimeout(() => resolve({ status: "success" }), 9_500);
+      });
+    });
+    const exporter = controller.attach(createMockExporter(innerTransport));
+
+    const pending = getWrappedTransport(exporter).send(new Uint8Array([1]), 10_000);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(innerTransport.send).toHaveBeenCalledTimes(2);
+    expect(innerTransport.send).toHaveBeenNthCalledWith(2, expect.any(Uint8Array), 10_000);
+
+    await vi.advanceTimersByTimeAsync(9_500);
+    await expect(pending).resolves.toEqual({ status: "success" });
+    controller.dispose();
+  });
+
+  test("passes remaining pre-wait timeout after a slow initial attempt before shutdown", async () => {
+    vi.useFakeTimers();
+    const controller = createOtlpShutdownController();
+    let attempt = 0;
+    const { innerTransport } = createInnerTransport(async () => {
+      attempt += 1;
+      if (attempt === 1) {
+        return await new Promise<MockExportResponse>((resolve) => {
+          setTimeout(() => resolve({ status: "retryable", retryInMillis: 1_000 }), 250);
+        });
+      }
+      return { status: "success" };
+    });
+    const exporter = controller.attach(createMockExporter(innerTransport));
+
+    const pending = getWrappedTransport(exporter).send(new Uint8Array([1]), 10_000);
+    await vi.advanceTimersByTimeAsync(250);
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    await expect(pending).resolves.toEqual({ status: "success" });
+    expect(innerTransport.send).toHaveBeenNthCalledWith(2, expect.any(Uint8Array), 9_750);
+    controller.dispose();
+  });
+
   test("cancels an in-flight retry backoff timer immediately when shutdown begins", async () => {
     vi.useFakeTimers();
     const controller = createOtlpShutdownController();
@@ -99,7 +157,54 @@ describe("createOtlpShutdownController", () => {
     expect(destroyAgent).toHaveBeenCalledTimes(1);
   });
 
-  test("tears down a stalled in-flight transport at the shutdown deadline and rejects later sends", async () => {
+  test("cancels a delayed Retry-After wait immediately when shutdown begins", async () => {
+    vi.useFakeTimers();
+    const controller = createOtlpShutdownController();
+    const { innerTransport } = createInnerTransport(async () => ({
+      status: "retryable",
+      retryInMillis: 1_000,
+    }));
+    const exporter = controller.attach(createMockExporter(innerTransport));
+
+    const pending = getWrappedTransport(exporter).send(new Uint8Array([1]), 10_000);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(innerTransport.send).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(1);
+
+    controller.beginShutdown();
+    await expect(pending).resolves.toEqual({ status: "retryable", retryInMillis: 1_000 });
+    expect(innerTransport.send).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+    controller.dispose();
+  });
+
+  test("preserves healthy multi-second flushes during shutdown without destroying the agent", async () => {
+    vi.useFakeTimers();
+    const controller = createOtlpShutdownController();
+    let resolveFlush!: (response: MockExportResponse) => void;
+    const { innerTransport, destroyAgent } = createInnerTransport(
+      () =>
+        new Promise<MockExportResponse>((resolve) => {
+          resolveFlush = resolve;
+        }),
+    );
+    const exporter = controller.attach(createMockExporter(innerTransport));
+
+    controller.beginShutdown();
+    const flush = getWrappedTransport(exporter).send(new Uint8Array([1]), 10_000);
+    expect(innerTransport.send).toHaveBeenNthCalledWith(1, expect.any(Uint8Array), 10_000);
+
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(destroyAgent).not.toHaveBeenCalled();
+    resolveFlush({ status: "success" });
+    await expect(flush).resolves.toEqual({ status: "success" });
+
+    controller.dispose();
+    expect(destroyAgent).toHaveBeenCalledTimes(1);
+  });
+
+  test("destroys a stalled transport on dispose and rejects later sends", async () => {
     vi.useFakeTimers();
     const controller = createOtlpShutdownController();
     let resolveStalled!: (response: MockExportResponse) => void;
@@ -124,26 +229,25 @@ describe("createOtlpShutdownController", () => {
     const inFlight = getWrappedTransport(exporter).send(new Uint8Array([1]), 10_000);
     controller.beginShutdown();
 
-    await vi.advanceTimersByTimeAsync(1_999);
+    await vi.advanceTimersByTimeAsync(3_000);
     expect(destroyAgent).not.toHaveBeenCalled();
 
-    await vi.advanceTimersByTimeAsync(1);
+    controller.dispose();
     expect(destroyAgent).toHaveBeenCalledTimes(1);
     await expect(inFlight).resolves.toMatchObject({ status: "retryable" });
 
-    // Subsequent sends after deadline expiration must fail immediately without touching the socket.
+    // Subsequent sends after disposal must fail immediately without touching the socket.
     await expect(
       getWrappedTransport(exporter).send(new Uint8Array([2]), 10_000),
     ).resolves.toMatchObject({
       status: "failure",
-      error: expect.objectContaining({ message: "Request timed out" }),
+      error: expect.objectContaining({ message: "OTLP exporter transport shut down" }),
     });
     expect(innerTransport.send).toHaveBeenCalledTimes(1);
-    controller.dispose();
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  test("caps default shutdown timeouts at 2s while preserving explicit shorter timeouts", async () => {
+  test("preserves exporter-configured timeouts during shutdown without capping at 2s", async () => {
     vi.useFakeTimers();
     const controller = createOtlpShutdownController();
     const { innerTransport } = createInnerTransport(async () => ({ status: "success" }));
@@ -153,19 +257,23 @@ describe("createOtlpShutdownController", () => {
     await getWrappedTransport(exporter).send(new Uint8Array([1]), 10_000);
     await getWrappedTransport(exporter).send(new Uint8Array([2]), 500);
 
-    expect(innerTransport.send).toHaveBeenNthCalledWith(1, expect.any(Uint8Array), 2_000);
+    expect(innerTransport.send).toHaveBeenNthCalledWith(1, expect.any(Uint8Array), 10_000);
     expect(innerTransport.send).toHaveBeenNthCalledWith(2, expect.any(Uint8Array), 500);
     controller.dispose();
   });
 
-  test("skips backoff retries during shutdown but preserves immediate Retry-After retries", async () => {
+  test("skips backoff and delayed Retry-After retries during shutdown but preserves immediate Retry-After", async () => {
     vi.useFakeTimers();
     const controller = createOtlpShutdownController();
     const responses: MockExportResponse[] = [
       // Case 1: backoff-only 503 without Retry-After should not retry during shutdown.
       { status: "retryable" },
-      // Case 2: 503 with immediate Retry-After (0ms) should retry and succeed.
+      // Case 2: 503 with delayed Retry-After (1000ms) should not retry during shutdown.
+      { status: "retryable", retryInMillis: 1_000 },
+      // Case 3: 503 with immediate Retry-After (0ms / -1ms from Retry-After: 0) should retry and succeed.
       { status: "retryable", retryInMillis: 0 },
+      { status: "success" },
+      { status: "retryable", retryInMillis: -1 },
       { status: "success" },
     ];
     const { innerTransport } = createInnerTransport(async () => responses.shift()!);
@@ -177,10 +285,21 @@ describe("createOtlpShutdownController", () => {
     });
     expect(innerTransport.send).toHaveBeenCalledTimes(1);
 
-    const retrySuccess = getWrappedTransport(exporter).send(new Uint8Array([2]), 1_000);
+    await expect(getWrappedTransport(exporter).send(new Uint8Array([2]), 10_000)).resolves.toEqual({
+      status: "retryable",
+      retryInMillis: 1_000,
+    });
+    expect(innerTransport.send).toHaveBeenCalledTimes(2);
+
+    const retryZero = getWrappedTransport(exporter).send(new Uint8Array([3]), 1_000);
     await vi.advanceTimersByTimeAsync(0);
-    await expect(retrySuccess).resolves.toEqual({ status: "success" });
-    expect(innerTransport.send).toHaveBeenCalledTimes(3);
+    await expect(retryZero).resolves.toEqual({ status: "success" });
+    expect(innerTransport.send).toHaveBeenCalledTimes(4);
+
+    const retryNegative = getWrappedTransport(exporter).send(new Uint8Array([4]), 1_000);
+    await vi.advanceTimersByTimeAsync(0);
+    await expect(retryNegative).resolves.toEqual({ status: "success" });
+    expect(innerTransport.send).toHaveBeenCalledTimes(6);
     controller.dispose();
   });
 

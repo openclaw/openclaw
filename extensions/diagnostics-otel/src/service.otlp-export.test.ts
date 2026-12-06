@@ -673,3 +673,142 @@ test("bounds stalled collector shutdown using explicit shorter OTLP timeout with
   expect(elapsedMs).toBeLessThan(1_500);
   expect(requestCount).toBe(3);
 }, 15_000);
+
+test("preserves pinned Retry-After pre-wait timeout during normal export before shutdown", async () => {
+  let requestCount = 0;
+  const activeTimers = new Set<ReturnType<typeof setTimeout>>();
+  let resolveSecondRequest!: () => void;
+  const secondRequestSucceeded = new Promise<void>((resolve) => {
+    resolveSecondRequest = resolve;
+  });
+  const server = createServer((request, response) => {
+    request.resume();
+    request.on("end", () => {
+      requestCount += 1;
+      if (requestCount === 1) {
+        response.writeHead(503, {
+          "content-type": "application/x-protobuf",
+          "retry-after": "1",
+        });
+        response.end();
+        return;
+      }
+      // With a 1,500ms timeout and immediate Retry-After: 1 (1,000ms wait), the pinned SDK
+      // preserves ~1,500ms for attempt 2 so a 900ms response succeeds (whereas subtracting
+      // the 1,000ms backoff wait would leave ~500ms and time out).
+      const timer = setTimeout(() => {
+        activeTimers.delete(timer);
+        if (!response.writableEnded) {
+          response.writeHead(200, { "content-type": "application/x-protobuf" });
+          response.end();
+        }
+        resolveSecondRequest();
+      }, 900);
+      activeTimers.add(timer);
+    });
+  });
+  const port = await listenOnLoopback(server);
+  onTestFinished(async () => {
+    for (const timer of activeTimers) {
+      clearTimeout(timer);
+    }
+    activeTimers.clear();
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
+      server.closeAllConnections();
+    });
+  });
+  releasePreloadedOtelGlobals();
+  process.env.OTEL_EXPORTER_OTLP_TIMEOUT = "1500";
+  process.env.OTEL_BSP_SCHEDULE_DELAY = "10";
+
+  const { service, ctx } = await startOtelService({
+    endpoint: `http://127.0.0.1:${port}`,
+    traces: true,
+  });
+  await emitRealSdkSignals("retry-after-prewait");
+  await secondRequestSucceeded;
+
+  await service.stop?.(ctx);
+  await waitForDiagnosticEventsDrained();
+  expect(requestCount).toBe(2);
+  expect(
+    getReportedExporterHealth(ctx).filter(
+      (event) => event.status === "failure" && event.reason === "export_failed",
+    ),
+  ).toEqual([]);
+}, 15_000);
+
+test("preserves a healthy 3-second flush during diagnostics stop and reload", async () => {
+  const slowReceivedUrls: string[] = [];
+  const activeTimers = new Set<ReturnType<typeof setTimeout>>();
+  const slowServer = createServer((request, response) => {
+    request.resume();
+    request.on("end", () => {
+      slowReceivedUrls.push(request.url ?? "");
+      const timer = setTimeout(() => {
+        activeTimers.delete(timer);
+        if (!response.writableEnded) {
+          response.writeHead(200, { "content-type": "application/x-protobuf" });
+          response.end();
+        }
+      }, 3_000);
+      activeTimers.add(timer);
+    });
+  });
+  const slowPort = await listenOnLoopback(slowServer);
+  const replacementReceiver = await startOtlpReceiver();
+  onTestFinished(async () => {
+    for (const timer of activeTimers) {
+      clearTimeout(timer);
+    }
+    activeTimers.clear();
+    await new Promise<void>((resolve) => {
+      slowServer.close(() => resolve());
+      slowServer.closeAllConnections();
+    });
+    await replacementReceiver.close();
+  });
+  releasePreloadedOtelGlobals();
+
+  const service = createDiagnosticsOtelService();
+  const firstCtx = createOtelContext(`http://127.0.0.1:${slowPort}`, {
+    traces: true,
+    metrics: true,
+    logs: true,
+    flushIntervalMs: 60_000,
+  });
+  const replacementCtx = createOtelContext(replacementReceiver.endpoint, {
+    traces: true,
+    metrics: true,
+    logs: true,
+    flushIntervalMs: 60_000,
+  });
+  try {
+    await service.start(firstCtx);
+    await emitRealSdkSignals("healthy-slow-reload-gen1");
+
+    const startedAt = performance.now();
+    await expect(service.stop?.(firstCtx)).resolves.toBeUndefined();
+    const elapsedMs = performance.now() - startedAt;
+
+    expect(elapsedMs).toBeGreaterThanOrEqual(2_800);
+    expect(new Set(slowReceivedUrls)).toEqual(new Set(["/v1/logs", "/v1/metrics", "/v1/traces"]));
+    await waitForDiagnosticEventsDrained();
+    expect(
+      getReportedExporterHealth(firstCtx).filter(
+        (event) => event.status === "failure" && event.reason === "export_failed",
+      ),
+    ).toEqual([]);
+
+    await service.start(replacementCtx);
+    await emitRealSdkSignals("healthy-slow-reload-gen2");
+    await expect(service.stop?.(replacementCtx)).resolves.toBeUndefined();
+    expect(new Set(replacementReceiver.requests.map((req) => req.url))).toEqual(
+      new Set(["/v1/logs", "/v1/metrics", "/v1/traces"]),
+    );
+  } finally {
+    await service.stop?.(replacementCtx);
+    await service.stop?.(firstCtx);
+  }
+}, 20_000);

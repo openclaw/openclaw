@@ -1,8 +1,5 @@
 import { diag } from "@opentelemetry/api";
 
-// Keep shutdown flush well inside Gateway's 5s close/replacement grace window
-// while still giving healthy local or remote collectors time to receive final telemetry.
-const OTLP_SHUTDOWN_TIMEOUT_MS = 2_000;
 const MAX_RETRY_ATTEMPTS = 5;
 const INITIAL_RETRY_BACKOFF_MS = 1_000;
 const MAX_RETRY_BACKOFF_MS = 5_000;
@@ -43,7 +40,7 @@ type OtlpExportDelegate = {
 
 type PendingRetry = {
   result: RetryableOtlpExportResponse;
-  wakeAt: number;
+  requestDeadline: number;
   cancel: () => void;
 };
 
@@ -108,32 +105,30 @@ function isImmediateShutdownRetryable(
   remainingTimeoutMillis: number,
 ): boolean {
   // During shutdown, skip backoff retries on transport errors (such as ECONNREFUSED
-  // or timeouts) and headers without an explicit Retry-After that fits inside the
-  // remaining shutdown budget.
+  // or timeouts) and delayed Retry-After waits so unavailable collectors fail fast
+  // without truncating healthy single-attempt flushes.
   return (
     result.error === undefined &&
     typeof result.retryInMillis === "number" &&
     Number.isFinite(result.retryInMillis) &&
-    remainingTimeoutMillis > 0 &&
-    result.retryInMillis < remainingTimeoutMillis
+    result.retryInMillis <= 0 &&
+    remainingTimeoutMillis > 0
   );
 }
 
 /**
- * Owns OTLP HTTP transport retry and socket teardown during service shutdown.
+ * Owns OTLP HTTP transport retry cancellation and socket teardown during service shutdown.
  *
- * Replacing the delegate's RetryingTransport (instead of racing provider.shutdown()
- * with an external timeout) cancels retry backoff timers and tears down stalled HTTP
- * sockets so processors clear their export timers and Node does not stay pinned open.
+ * Replacing the delegate's RetryingTransport cancels unavailable-collector retry backoff
+ * timers on shutdown while preserving the exporter's configured network timeout for healthy
+ * single-attempt flushes (including config reload and local CLI cleanup), and tears down
+ * idle HTTP agents on dispose so Node does not stay pinned open.
  */
 export function createOtlpShutdownController(): OtlpShutdownController {
   const innerTransports = new Set<OtlpHttpExporterTransport>();
   const pendingRetries = new Set<PendingRetry>();
   let shuttingDown = false;
-  let shutdownExpired = false;
   let disposed = false;
-  let shutdownDeadline: number | undefined;
-  let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
 
   const cancelRetries = (entries: Iterable<PendingRetry>) => {
     for (const entry of entries) {
@@ -154,12 +149,13 @@ export function createOtlpShutdownController(): OtlpShutdownController {
     const waitForRetry = (
       delayMs: number,
       result: RetryableOtlpExportResponse,
+      requestDeadline: number,
     ): Promise<"ready" | "cancelled"> =>
       new Promise((resolve) => {
         let settled = false;
         const entry: PendingRetry = {
           result,
-          wakeAt: Date.now() + delayMs,
+          requestDeadline,
           cancel: () => {
             if (settled) {
               return;
@@ -199,28 +195,14 @@ export function createOtlpShutdownController(): OtlpShutdownController {
 
     return {
       async send(data: Uint8Array, timeoutMillis: number): Promise<OtlpExportResponse> {
+        if (disposed) {
+          return { status: "failure", error: new Error("OTLP exporter transport shut down") };
+        }
         let attempts = MAX_RETRY_ATTEMPTS;
         let nextBackoff = INITIAL_RETRY_BACKOFF_MS;
         const requestDeadline = Date.now() + timeoutMillis;
 
-        const computeAttemptTimeout = (): number => {
-          const now = Date.now();
-          const requestRemaining = requestDeadline - now;
-          if (!shuttingDown) {
-            return requestRemaining;
-          }
-          if (shutdownExpired || shutdownDeadline === undefined) {
-            return 0;
-          }
-          return Math.min(requestRemaining, shutdownDeadline - now);
-        };
-
-        const initialTimeout = computeAttemptTimeout();
-        if (initialTimeout <= 0) {
-          return { status: "failure", error: new Error("Request timed out") };
-        }
-
-        let result = await sendOnce(data, initialTimeout);
+        let result = await sendOnce(data, timeoutMillis);
 
         while (result.status === "retryable" && attempts > 0) {
           attempts--;
@@ -230,12 +212,13 @@ export function createOtlpShutdownController(): OtlpShutdownController {
           );
           nextBackoff *= RETRY_BACKOFF_MULTIPLIER;
 
-          const remainingTimeoutMillis = computeAttemptTimeout();
-          if (shuttingDown) {
-            if (shutdownExpired || !isImmediateShutdownRetryable(result, remainingTimeoutMillis)) {
-              diag.info("Skipping OTLP export retry during shutdown.");
-              return result;
-            }
+          const remainingTimeoutMillis = requestDeadline - Date.now();
+          if (disposed) {
+            return result;
+          }
+          if (shuttingDown && !isImmediateShutdownRetryable(result, remainingTimeoutMillis)) {
+            diag.info("Skipping OTLP export retry during shutdown.");
+            return result;
           }
 
           const retryInMillis = result.retryInMillis ?? backoff;
@@ -247,16 +230,18 @@ export function createOtlpShutdownController(): OtlpShutdownController {
           }
 
           diag.verbose(`Scheduling export retry in ${Math.round(retryInMillis)}ms`);
-          const waitOutcome = await waitForRetry(Math.max(0, retryInMillis), result);
-          if (waitOutcome === "cancelled") {
+          const waitOutcome = await waitForRetry(
+            Math.max(0, retryInMillis),
+            result,
+            requestDeadline,
+          );
+          if (waitOutcome === "cancelled" || disposed) {
             return result;
           }
 
-          const retryAttemptTimeout = computeAttemptTimeout();
-          if (retryAttemptTimeout <= 0 || (shuttingDown && shutdownExpired)) {
-            return result;
-          }
-          result = await sendOnce(data, retryAttemptTimeout);
+          // Match @opentelemetry/otlp-exporter-base's RetryingTransport: pass the pre-wait
+          // remainingTimeoutMillis calculated before backoff sleep.
+          result = await sendOnce(data, remainingTimeoutMillis);
         }
 
         if (result.status === "success") {
@@ -294,23 +279,11 @@ export function createOtlpShutdownController(): OtlpShutdownController {
       }
       shuttingDown = true;
       const now = Date.now();
-      shutdownDeadline = now + OTLP_SHUTDOWN_TIMEOUT_MS;
       for (const entry of pendingRetries) {
-        const remainingShutdownMs = shutdownDeadline - now;
-        if (
-          entry.wakeAt >= shutdownDeadline ||
-          !isImmediateShutdownRetryable(entry.result, remainingShutdownMs)
-        ) {
+        if (!isImmediateShutdownRetryable(entry.result, entry.requestDeadline - now)) {
           entry.cancel();
         }
       }
-      deadlineTimer = setTimeout(() => {
-        deadlineTimer = undefined;
-        shutdownExpired = true;
-        cancelRetries(pendingRetries);
-        destroyAllAgents();
-      }, OTLP_SHUTDOWN_TIMEOUT_MS);
-      deadlineTimer.unref?.();
     },
 
     dispose() {
@@ -319,11 +292,6 @@ export function createOtlpShutdownController(): OtlpShutdownController {
       }
       disposed = true;
       shuttingDown = true;
-      shutdownExpired = true;
-      if (deadlineTimer !== undefined) {
-        clearTimeout(deadlineTimer);
-        deadlineTimer = undefined;
-      }
       cancelRetries(pendingRetries);
       destroyAllAgents();
     },
