@@ -188,20 +188,29 @@ request allowance. The aggregate serialized-byte bound still applies.
 Small `sessions.messages.subscribe` requests without approval replay or initial history and
 `sessions.messages.unsubscribe` requests have separate bounded waiting capacity,
 including a per-connection limit. All requests share the same yielding budget.
-Starts run in FIFO order and only wait for the main thread: no request waits for
-another request's handler, readiness wait, or I/O. Roster subscriptions requesting a
-snapshot, catalog reads, and message subscriptions with approval replay or initial
-history each yield to ready socket I/O before they start. Suspension and update
-requests start ahead of queued ordinary work, but never ahead of earlier starts on
-their own connection (except `gateway.suspend.status` and `update.status`).
-Resource owners bound their own work; for example, the shared-state database
-readers have bounded worker and pending-task queues.
+Roster subscriptions requesting a snapshot, catalog reads, and message subscriptions with approval
+replay or initial history share four preparation slots. A slot remains occupied until its request
+settles, and each start yields to ready socket I/O. A request waiting for a
+preparation slot stays in the bounded queue while eligible requests start:
+Event-only `sessions.subscribe` calls do not reserve preparation slots. A waiting
+`models.list` read still needs a preparation slot, but does not block later
+requests on its connection. Snapshot and approval subscriptions keep their
+ordering barrier for later mutations and unsubscribe requests.
+Independent reads such as `chat.history`, `sessions.list`, `sessions.resolve`,
+`sessions.describe`, `board.get`, `users.list`, `agents.list`, `agent.identity.get`,
+`plugins.controlUi.list`, and `workboard.boards.list` can pass waiting preparations,
+as can ordinary requests on other connections. Other starts preserve FIFO order within
+each connection, including subscriptions and their later unsubscribe requests.
 WebSocket handshakes bypass the request queue, so reconnecting tabs cannot start
 an unbounded replay wave ahead of other clients' handshakes.
 When waiting capacity is exhausted, the Gateway returns retryable `UNAVAILABLE`
-before the method runs; retry within the request's budget. Gateway RPC queue-wait
-diagnostics include the entire start wait. Started requests complete concurrently,
-so responses can arrive out of order.
+before the method runs; retry within the request's budget. Starts still waiting
+after 30 seconds also return retryable `UNAVAILABLE`, with
+`details.reason: "request-start-timeout"`. The deadline runs when the event loop
+can next make progress; it does not interrupt an already-started handler.
+Gateway RPC queue-wait diagnostics include the entire wait, including preparation
+capacity and timed-out starts. Started requests complete concurrently, so
+responses can arrive out of order.
 
 During cooperative suspension, identity reads (`agent.identity.get`) wait in the
 shared browser/CLI client for `gateway.suspension` with phase `accepting`. A

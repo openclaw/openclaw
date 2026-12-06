@@ -41,16 +41,19 @@ const { values } = parseArgs({
     "event-mix": { type: "boolean", default: false },
     adopted: { type: "boolean", default: false },
     "empty-catalogs": { type: "boolean", default: false },
+    "queue-wait-ms": { type: "string", default: "0" },
   },
 });
 const integer = (
-  name: "operations" | "yield-ms" | "start-at" | "agents" | "sessions-per-agent",
+  name: "operations" | "yield-ms" | "start-at" | "queue-wait-ms" | "agents" | "sessions-per-agent",
   min: number,
   fallback = min,
 ) => parseStrictIntegerOption({ raw: values[name], label: `--${name}`, min, fallback });
 const operations = integer("operations", 1);
 const yieldMs = integer("yield-ms", 0);
 const startAt = integer("start-at", 0);
+const queueWaitMs = integer("queue-wait-ms", 0);
+assert.ok(queueWaitMs < 30_000, "--queue-wait-ms must be below the 30-second queue deadline");
 assert.ok(!values["empty-catalogs"] || !values.adopted, "--empty-catalogs excludes --adopted");
 assert.ok(global.gc, "Run with --expose-gc");
 const stateDir = values["state-dir"]
@@ -96,6 +99,7 @@ const [
   { createEmptyPluginRegistry },
   { setActivePluginRegistry },
   { createSubsystemLogger },
+  { scheduleGatewayRequestStart },
   { sessionChanges },
   { sessionsListHandler },
   { sessionSubscriptionHandlers },
@@ -112,6 +116,7 @@ const [
   import("../../src/plugins/registry-empty.js"),
   import("../../src/plugins/runtime.js"),
   import("../../src/logging/subsystem.js"),
+  import("../../src/gateway/server/ws-connection/request-start.js"),
   import("../../src/sessions/session-row-changes.js"),
   import("../../src/gateway/server-methods/sessions-read.js"),
   import("../../src/gateway/server-methods/sessions-subscriptions.js"),
@@ -482,6 +487,60 @@ try {
   const responseSequence = createHash("sha256");
   const latency: number[] = [];
   const handlerCpu: number[] = [];
+  const queueLatency: number[] = [];
+  const queueCpu: number[] = [];
+  let queuedStarts = 0;
+  async function admitCatalog() {
+    const held = Promise.withResolvers<void>();
+    const catalogSettled = Promise.withResolvers<void>();
+    const starts: Promise<void>[] = [];
+    let release = Promise.resolve();
+    const enqueue = (
+      request: Parameters<typeof scheduleGatewayRequestStart>[1],
+      connection: string,
+      settled: Promise<void>,
+    ) => {
+      const grant = scheduleGatewayRequestStart(128, request, connection, settled);
+      assert.ok(grant, "Synthetic request exceeded queue capacity");
+      starts.push(grant);
+      queuedStarts++;
+      return grant;
+    };
+    try {
+      for (let index = 0; index < 4; index++) {
+        void enqueue({ method: "models.list" }, `held-${index}`, held.promise);
+      }
+      await Promise.all(starts);
+      void enqueue(
+        { method: "sessions.messages.subscribe", params: { includeApprovals: true } },
+        "catalog-client",
+        Promise.resolve(),
+      );
+      const cpu = process.threadCpuUsage();
+      const started = performance.now();
+      const grant = enqueue(
+        { method: "sessions.catalog.list", params: { agentId: "main" } },
+        "catalog-client",
+        catalogSettled.promise,
+      );
+      release = delay(queueWaitMs).then(() => held.resolve());
+      await grant;
+      queueLatency.push(performance.now() - started);
+      const used = process.threadCpuUsage(cpu);
+      queueCpu.push((used.user + used.system) / 1000);
+      return async () => {
+        catalogSettled.resolve();
+        await release;
+        await Promise.all(starts);
+      };
+    } catch (error) {
+      held.resolve();
+      catalogSettled.resolve();
+      await release;
+      await Promise.allSettled(starts);
+      throw error;
+    }
+  }
   observer.observe({ entryTypes: ["gc"] });
   if (values.allocations) {
     await inspector.post("HeapProfiler.startSampling", {
@@ -550,12 +609,18 @@ try {
         respond: (ok, _payload, error) => assert.ok(ok, JSON.stringify(error)),
       });
     }
-    const handlerCpuBefore = process.threadCpuUsage();
-    const started = performance.now();
-    const result = await list();
-    latency.push(performance.now() - started);
-    const handlerCpuUsed = process.threadCpuUsage(handlerCpuBefore);
-    handlerCpu.push((handlerCpuUsed.user + handlerCpuUsed.system) / 1000);
+    const settleQueue = queueWaitMs ? await admitCatalog() : undefined;
+    let result: Awaited<ReturnType<typeof list>>;
+    try {
+      const handlerCpuBefore = process.threadCpuUsage();
+      const started = performance.now();
+      result = await list();
+      latency.push(performance.now() - started);
+      const handlerCpuUsed = process.threadCpuUsage(handlerCpuBefore);
+      handlerCpu.push((handlerCpuUsed.user + handlerCpuUsed.system) / 1000);
+    } finally {
+      await settleQueue?.();
+    }
     if (values["empty-catalogs"]) {
       // Settle the same owner work on both revisions without charging it to an unrelated RPC.
       await projection.ensureMaterialized();
@@ -594,6 +659,7 @@ try {
           frozenRows: frozenRows - frozenRowsBefore,
         }
       : {}),
+    queuedStarts,
   };
   assert.equal(counts.providerCalls, operations * catalogAgents.length);
   assert.equal(counts.providerRows, values["empty-catalogs"] ? 0 : operations * sessionCount);
@@ -604,6 +670,7 @@ try {
     );
   }
   assert.equal(counts.adoptedCalls, adoption ? operations : 0);
+  assert.equal(counts.queuedStarts, queueWaitMs ? operations * 6 : 0);
   const finalGolden = await golden();
   if (values.unchanged) {
     assert.deepEqual(finalGolden, initialGolden);
@@ -646,6 +713,7 @@ try {
     providers: catalogAgents.length,
     adopted: values.adopted,
     emptyCatalogs: values["empty-catalogs"],
+    queueWaitMs,
     operations,
     yieldMs,
     startAt,
@@ -664,6 +732,8 @@ try {
     initialList,
     handlerLatency: distribution(latency),
     handlerThreadCpu: distribution(handlerCpu),
+    queueLatency: distribution(queueLatency),
+    queueThreadCpu: distribution(queueCpu),
     warmUnchangedLatency: distribution(warmLatency),
     warmUnchangedThreadCpu: distribution(warmCpu),
     elapsedMs: measuredEnd - measuredStart,
