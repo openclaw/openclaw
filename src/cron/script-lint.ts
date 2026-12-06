@@ -92,7 +92,10 @@ export function findCronScriptDefect(
   const execResults = new Set<string>();
   const calls: string[] = [];
   const returns: AnyNode[] = [];
-  const memberReads: Array<{ object: AnyNode; field: string }> = [];
+  const memberReads: Array<{ node: AnyNode; object: AnyNode; field: string }> = [];
+  // Reads whose value is dereferenced, called or parsed: on a missing field these throw. A read
+  // with a fallback (`r.stdout ?? r.aggregated`) or a comparison runs, so it is left alone.
+  const dereferenced = new Set<AnyNode>();
   // The parse source wraps the script in one async arrow; its own returns are the script's result.
   const visit = (node: AnyNode, scriptScope: boolean) => {
     switch (node.type) {
@@ -124,12 +127,26 @@ export function findCronScriptDefect(
         if (name !== undefined) {
           calls.push(name);
         }
+        if (isNode(node.callee) && node.callee.type === "MemberExpression") {
+          dereferenced.add(node.callee);
+          if (
+            identifierName(node.callee.object) === "JSON" &&
+            identifierName(node.callee.property) === "parse"
+          ) {
+            for (const arg of nodesOf(node.arguments)) {
+              dereferenced.add(arg);
+            }
+          }
+        }
         break;
       }
       case "MemberExpression": {
+        if (isNode(node.object) && node.object.type === "MemberExpression" && !node.optional) {
+          dereferenced.add(node.object);
+        }
         const field = node.computed ? undefined : identifierName(node.property);
         if (field !== undefined && isNode(node.object)) {
-          memberReads.push({ object: node.object, field });
+          memberReads.push({ node, object: node.object, field });
         }
         break;
       }
@@ -153,27 +170,29 @@ export function findCronScriptDefect(
     visit(child, true);
   }
 
-  for (const { object, field } of memberReads) {
+  for (const { node, object, field } of memberReads) {
     const name = identifierName(object);
     const fromExec =
       (name !== undefined && execResults.has(name) && !redeclared.has(name)) || isExecCall(object);
-    if (fromExec && Object.hasOwn(WRONG_EXEC_FIELDS, field)) {
+    if (fromExec && dereferenced.has(node) && Object.hasOwn(WRONG_EXEC_FIELDS, field)) {
       return `reads .${field} from an exec() result, which has no such field. exec({command}) resolves to {status, exitCode, aggregated, durationMs, warningText?, message?}; aggregated holds stdout and stderr together.`;
     }
   }
 
   if (opts.trigger) {
     for (const value of returns) {
-      const fire =
-        value.type === "ObjectExpression"
-          ? nodesOf(value.properties).find(
-              (property) =>
-                property.type === "Property" &&
-                !property.computed &&
-                isNode(property.key) &&
-                (property.key.name ?? property.key.value) === "fire",
-            )?.value
-          : undefined;
+      // A later property or spread can override fire, so only the last fire of a spread-free
+      // literal is judged.
+      const properties = value.type === "ObjectExpression" ? nodesOf(value.properties) : [];
+      const fire = properties.some((property) => property.type === "SpreadElement")
+        ? undefined
+        : properties.findLast(
+            (property) =>
+              property.type === "Property" &&
+              !property.computed &&
+              isNode(property.key) &&
+              (property.key.name ?? property.key.value) === "fire",
+          )?.value;
       if (
         isNode(fire) &&
         ((fire.type === "Literal" && typeof fire.value !== "boolean") ||

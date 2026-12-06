@@ -844,8 +844,13 @@ describe("cron trigger save checks", () => {
       "returns a fire value that is not a boolean",
     ],
     [
-      "reads stdout from an exec() result",
-      "const r = await exec({ command: 'curl -s https://example.com' }); return { fire: r?.stdout === '' };",
+      "parses stdout from an exec() result",
+      "const r = await exec({ command: 'cat status.json' }); return { fire: JSON.parse(r.stdout).down === true };",
+      "reads .stdout from an exec() result",
+    ],
+    [
+      "trims stdout from an exec() result",
+      "const r = await exec({ command: 'curl -s https://example.com' }); return { fire: r.stdout.trim() === '' };",
       "reads .stdout from an exec() result",
     ],
   ])("refuses a trigger that %s and saves nothing", async (_name, script, reason) => {
@@ -870,7 +875,9 @@ describe("cron trigger save checks", () => {
       "const r = await exec({ command: 'printf ok' });",
       "const prs = await github__list_prs({ state: 'open' });",
       "const count = parseInt(String(prs.length), 10);",
-      "return { fire: (await check()).length > count && !!label({ text: r.aggregated }), state: { count } };",
+      // A guarded read of an absent field and an overridden fire both run fine.
+      "const out = r.stdout ?? r.aggregated;",
+      "return { fire: null, ...{ fire: (await check()).length > count && !!label({ text: out }) }, state: { count } };",
     ].join("\n");
     const job = await h.cron.add(
       watcher({
