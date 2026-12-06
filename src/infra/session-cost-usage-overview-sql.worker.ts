@@ -29,7 +29,10 @@ import {
   QUARTER_MS,
   type UsageQuarterRange,
 } from "./session-cost-usage-quarters.js";
-import { USAGE_COST_ROLLUP_FACTS_PREFIXES } from "./session-cost-usage-rollup-codec.js";
+import {
+  USAGE_COST_ROLLUP_FACTS_PREFIXES,
+  USAGE_COST_UNPRICED_FINGERPRINT,
+} from "./session-cost-usage-rollup-codec.js";
 import { TOTAL_COLUMNS, type UsageTotalsColumns } from "./session-cost-usage-rows.js";
 import type { UsageDailyBucket } from "./session-cost-usage.types.js";
 import type { EngineConnection } from "./sql-connection.js";
@@ -156,6 +159,7 @@ function readUsageOverviewSqlInDatabase(
     /** Ascending start of each report day; a quarter belongs to the last day starting at or before it. */
     dayStarts: readonly number[];
     grouping: "instance" | "family";
+    pricingFingerprint: string;
     page: UsageOverviewSqlPageOrder;
   },
 ): { report: UsageOverviewSqlReport; excluded: number[] } | UsageOverviewSqlRefusal {
@@ -379,16 +383,19 @@ filt AS MATERIALIZED (
 -- direct join scans every source per window. A materialized copy gets an automatic index.
 srcs AS MATERIALIZED (
   SELECT session_id, source_id, checkpoint_generation, applied_seq, timed, scanned_at,
-    facts_updated_at IS rollup_updated_at AS stamped, ${currentVersion} AS current_version
+    facts_updated_at IS rollup_updated_at AS stamped, ${currentVersion} AS current_version,
+    pricing_fingerprint IN (${params.pricingFingerprint}, ${USAGE_COST_UNPRICED_FINGERPRINT}) AS current_prices
   FROM session_usage_sources WHERE session_id IS NOT NULL
 ),
 -- The member set drives the join: its estimated size is small, so SQLite indexes the windows.
--- State 0: the rows hold every event of the current transcript generation; 1: they lag it and
--- count as stored; 2: no rows of this build's counting rules, nothing to count.
+-- State 0: the rows hold every event of the current transcript generation at current prices;
+-- 1: they lag it or were priced from another catalog, count as stored and are refreshed;
+-- 2: no rows of this build's counting rules, nothing to count.
 pop AS MATERIALIZED (
   SELECT a.row_id, w.session_id, w.transcript_updated_at AS mtime_ms, s.source_id,
     CASE WHEN s.source_id IS NULL OR NOT s.current_version THEN 2
-      WHEN s.stamped AND s.timed = 1 AND s.checkpoint_generation IS rw.generation
+      WHEN s.stamped AND s.timed = 1 AND s.current_prices
+        AND s.checkpoint_generation IS rw.generation
         AND s.applied_seq IS (SELECT max(e.seq) FROM transcript_events e WHERE e.session_id = w.session_id)
         THEN 0
       ELSE 1 END AS state,
@@ -696,6 +703,8 @@ export type UsageOverviewSqlOperation = {
   /** One row per current session, or per session family with its recorded history. */
   grouping: "instance" | "family";
   page: UsageOverviewSqlPageOrder;
+  /** Sources priced from another catalog keep counting and are refreshed. */
+  pricingFingerprint: string;
 };
 
 export type UsageOverviewSqlResult =
@@ -748,6 +757,7 @@ export async function readUsageOverviewSqlInWorker(params: {
           endMs: operation.endMs,
           dayStarts,
           grouping: operation.grouping,
+          pricingFingerprint: operation.pricingFingerprint,
           page: operation.page,
         });
         if (typeof overview === "string") {

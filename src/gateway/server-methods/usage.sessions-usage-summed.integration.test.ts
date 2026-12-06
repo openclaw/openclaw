@@ -277,6 +277,31 @@ it("sums the unfiltered overview in SQL exactly like per-session rows", async ()
         { name: "exec", count: 4 },
         { name: "read", count: 4 },
       ]);
+      // Rows priced from another catalog keep counting at their price and are refreshed.
+      for (const agentId of ["main", "opus"]) {
+        openOpenClawAgentDatabase({ agentId }).db.exec(`
+          UPDATE session_usage_sources SET pricing_fingerprint = 'older-catalog',
+            rollup_facts = json_set(rollup_facts, '$.pricingFingerprint', 'older-catalog');
+          UPDATE cache_entries
+            SET value_json = json_set(value_json, '$.pricingFingerprint', 'older-catalog')
+            WHERE scope = 'session-cost-usage-rollup-v3';`);
+      }
+      const uncachedPrices = vi
+        .spyOn(usageResultCache, "loadSessionsUsageSnapshotCached")
+        .mockImplementation((snapshot) => snapshot.load());
+      try {
+        const repriced = await readUsage({ ...request, groupBy: "family" });
+        expect(repriced.cacheStatus?.status).toBe("refreshing");
+        expect(settled(repriced.totals)).toEqual(settled(families.totals));
+        for (const agentId of ["main", "opus"]) {
+          await refreshUsage({ config: getRuntimeConfig(), agentId, waitForRefresh: true });
+        }
+        expect((await readUsage({ ...request, groupBy: "family" })).cacheStatus?.status).toBe(
+          "fresh",
+        );
+      } finally {
+        uncachedPrices.mockRestore();
+      }
       const { projection: _projection, ...costRequest } = request;
       // Rows development builds wrote at version 14 (here with an older count of Code Mode
       // wrappers) are summed as stored by every reader, never hidden until a rescan.

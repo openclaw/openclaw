@@ -466,6 +466,10 @@ export async function loadUsageOverviewSqlFromCache(params: {
   }
   const result = await runUsageCostWorker(prepared, {
     kind: "overview-sql",
+    pricingFingerprint: await resolveUsageCostPricingFingerprint(
+      prepared.config,
+      prepared.agentDir,
+    ),
     startMs: params.startMs,
     endMs: params.endMs,
     dayBucket: resolveUsageCostWorkerDayBucket(params.dayBucket),
