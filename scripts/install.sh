@@ -3264,10 +3264,11 @@ try {
   const { service, gateway } = JSON.parse(require("fs").readFileSync(0, "utf8"));
   const port = gateway?.portSource === "service args" ? " " + gateway.port : "";
   const state = service?.runtime?.state;
-  if (process.platform === "linux" && service?.loaded === false && state === "active") console.log("verify");
+  const autoRestarting = state === "activating" && service.runtime.subState === "auto-restart";
+  if (process.platform === "linux" && service?.loaded === false && (state === "active" || autoRestarting)) console.log("verify");
   else if (service?.loaded !== true) console.log(service?.loaded === false ? "unloaded" : "unknown");
   else if (process.platform !== "linux" || state === "active" || state === "failed") console.log("restart" + port);
-  else if (state === "activating" && service.runtime.subState === "auto-restart") console.log("verify");
+  else if (autoRestarting) console.log("verify");
   else console.log(state === "inactive" ? "stage" + port : "unknown");
 } catch {
   console.log("unknown");
