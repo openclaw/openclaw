@@ -90,7 +90,7 @@ async function activeSession(
   return activeRun(key, options);
 }
 
-async function writeFinal(sessionKey: string, runId: string, text: string, sessionId = sessionKey) {
+async function writeFinal(sessionKey: string, runId: string, text: string, sessionId: string) {
   await persistSessionTranscriptTurn(
     { agentId: parseAgentSessionKey(sessionKey)!.agentId, sessionKey, sessionId },
     {
@@ -127,7 +127,12 @@ function gatewayCalls(method: string) {
 }
 
 async function readHistory(callId: string, messages: unknown[], includeTools?: true) {
-  mockGatewayResponses({ "chat.history": { messages } });
+  callGatewayMock.mockImplementation(async (request: GatewayCall) => {
+    const limit = (request.params as { limit?: number } | undefined)?.limit;
+    return request.method === "chat.history"
+      ? { messages: limit ? messages.slice(-limit) : messages }
+      : {};
+  });
   const result = await getSessionTool("sessions_history").execute(callId, {
     sessionKey: "main",
     ...(includeTools ? { includeTools } : {}),
@@ -166,7 +171,7 @@ describe("sessions tools", () => {
 
   registerSessionsSendResumeTests({ getSessionTool, callGatewayMock });
 
-  it("sessions_send steer refuses idle work and followup starts a separate turn", async () => {
+  it("sessions_send steer to idle work and followup each start a separate turn", async () => {
     const targetKey = "agent:main:cron:followup:run:active";
     await seedSession(targetKey, "active-target");
     mockGatewayResponses({
@@ -179,17 +184,7 @@ describe("sessions tools", () => {
       message: "Adjust this",
       mode: "steer",
     });
-    expect(idle.details).toMatchObject({
-      status: "error",
-      error: expect.stringContaining("no active run"),
-    });
-    expect(gatewayCalls("agent")).toHaveLength(0);
-    const defaultIdle = await tool.execute("idle-default", {
-      sessionKey: targetKey,
-      message: "Start synthetic idle work",
-      timeoutSeconds: 0,
-    });
-    expect(defaultIdle.details).toMatchObject({ status: "accepted", targetDisposition: "queued" });
+    expect(idle.details).toMatchObject({ status: "accepted", targetDisposition: "queued" });
     await continuations.settle();
     expect(gatewayCalls("agent")).toHaveLength(1);
     callGatewayMock.mockClear();
@@ -741,7 +736,7 @@ describe("sessions tools", () => {
     expect(details).toMatchObject({
       truncated: true,
       droppedMessages: true,
-      contentTruncated: false,
+      contentTruncated: true,
       contentRedacted: false,
       bytes: expect.any(Number),
     });

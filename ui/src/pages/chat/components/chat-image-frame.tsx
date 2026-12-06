@@ -1,5 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { Show, createMemo } from "solid-js";
+import { isInlineImageSource } from "../../../lib/chat/message-extract.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import { ChatImageActions } from "./chat-image-actions.tsx";
 import { imageTitle } from "./chat-image-presentation.ts";
@@ -22,12 +23,42 @@ export type ImagePresentation = {
   key?: symbol;
   managed: boolean;
   originalUnavailable?: boolean;
+  previewUnavailable?: boolean;
   previewUrl?: string;
   previewSize?: ReturnType<typeof resolveChatImagePreviewSize>;
   state?: "loading" | "unavailable";
   actions?: Pick<AssistantAttachmentStatusCardProps, "path" | "onAllow" | "onRetry" | "onOpen">;
   reason?: string;
 };
+
+export function updateImagePreview(
+  element: HTMLImageElement,
+  url: string,
+  title: string,
+  dimensions: Pick<ImageBlock, "width" | "height">,
+  retaining: boolean,
+) {
+  const attribute = (name: string, value: string | number | undefined) => {
+    if (value === undefined) {
+      element.removeAttribute(name);
+    } else if (element.getAttribute(name) !== String(value)) {
+      element.setAttribute(name, String(value));
+    }
+  };
+  attribute("alt", title);
+  // Local bytes and a mounted handoff must not wait for another viewport admission.
+  attribute("loading", isInlineImageSource(url) || retaining ? "eager" : "lazy");
+  attribute(
+    "srcset",
+    url.includes("&variant=thumbnail&width=")
+      ? `${url.replace(/&width=\d+/u, "&width=480")} 1x, ${url.replace(/&width=\d+/u, "&width=960")} 2x`
+      : undefined,
+  );
+  attribute("width", dimensions.width);
+  attribute("height", dimensions.height);
+  // Assigning even an unchanged src can restart a no-cache native request.
+  attribute("src", url);
+}
 
 export function ImageFrame(props: {
   model: ImagePresentation;
@@ -83,8 +114,12 @@ export function ImageFrame(props: {
         fallback={
           <AssistantAttachmentStatusCard
             label={image().fileName ?? image().alt ?? t("chat.imageLightbox.untitled")}
-            badge={t("chat.attachments.unavailable")}
-            reason={props.model.reason}
+            badge={props.model.previewUnavailable ? "" : t("chat.attachments.unavailable")}
+            reason={
+              props.model.previewUnavailable
+                ? t("chat.attachments.previewUnavailable")
+                : props.model.reason
+            }
             {...props.model.actions}
           />
         }

@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { WORKER_LIVE_EVENT_PROTOCOL_FEATURE } from "../../../../packages/gateway-protocol/src/index.js";
+import { WORKER_TOOL_ATTEMPTS_PROTOCOL_FEATURE } from "../../../../packages/gateway-protocol/src/schema/worker-admission.js";
 import { WORKER_GATEWAY_TOOL_METHODS } from "../../../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
 import {
   WORKER_INFERENCE_PROTOCOL_FEATURE,
@@ -12,10 +13,12 @@ import {
   WORKER_TURN_ADMISSION_METHOD,
   WORKER_TURN_ADMISSION_PROTOCOL_FEATURE,
 } from "../../../../packages/gateway-protocol/src/schema/worker-turn-admission.js";
+import { validateWorkerAdmissionResponseFrame } from "../../../../packages/gateway-protocol/src/worker-response-validators.js";
 import { createNoisyPngBuffer } from "../../../../test/helpers/image-fixtures.js";
 import { prepareSystemAgentRunAdmission } from "../../../agents/admitted-run-context.js";
 import { prepareCoreToolPolicy } from "../../../agents/prepared-tool-surface.js";
 import type { SessionPlacementTurnParams } from "../../../agents/session-placement-admission.js";
+import { collectToolAuditEvents } from "../../../agents/tool-attempt-events.test-support.js";
 import { createToolSurfacePresentationForTest } from "../../../agents/tool-surface-plan.test-support.js";
 import {
   beginGatewayRestartSignalAdmission,
@@ -52,6 +55,102 @@ import { buildWorkerHello } from "./worker-connection-frames.js";
 
 describe("dedicated worker websocket protocol", () => {
   setupWorkerProtocolTestState();
+
+  const observationIdentity = {
+    ...ATTACHED_IDENTITY,
+    protocolFeatures: [...HANDSHAKE.protocolFeatures, "worker-model-observation-v1"],
+  };
+
+  it("reserves the full ordinary frame budget during observation bursts and rejects extra fields", async () => {
+    const harness = attachHarness({ identity: observationIdentity });
+    const report = vi.fn(async () => ({ ok: true, result: { recorded: true } }));
+    Object.assign(harness.service, { observeModel: report });
+    await admit(harness);
+    expect(harness.responses[0]).not.toHaveProperty("payload.reportModelCalls");
+    const observation = {
+      runEpoch: 1,
+      occurredAtMs: 1,
+      modelCallId: "00112233-4455-4677-8899-aabbccddeeff",
+      stage: "attempt",
+      attempt: 1,
+      httpStatus: 503,
+    };
+    for (let i = 0; i < 20; i++) {
+      harness.sendRequest("worker.model.observe", observation, `obs-${i}`);
+    }
+    for (let i = 0; i < 16; i++) {
+      harness.sendRequest("worker.heartbeat", { sentAtMs: 1, status: "busy" }, `hb-${i}`);
+    }
+    await waitForWorkerProtocol(() => expect(harness.responses).toHaveLength(25));
+    expect(harness.close).not.toHaveBeenCalled();
+    expect(harness.logGateway.warn).toHaveBeenCalledExactlyOnceWith(
+      "worker model observation queue full",
+    );
+    for (const invalid of [
+      { sessionId: "other-turn" },
+      { body: "private" },
+      { transportError: true },
+      { attempt: 0 },
+      { httpStatus: 700 },
+      { stage: "succeeded" },
+    ]) {
+      harness.sendRequest("worker.model.observe", { ...observation, ...invalid });
+    }
+    await waitForWorkerProtocol(() => expect(harness.responses).toHaveLength(31));
+    expect(report).toHaveBeenCalledTimes(8);
+    expect(harness.responses.slice(-6)).toEqual(
+      Array(6).fill(expect.objectContaining({ ok: false })),
+    );
+    expect(JSON.stringify(harness.responses)).not.toContain("private");
+  });
+
+  it("rejects non-request observation spoofs and parses JSON null once", async () => {
+    const harness = attachHarness({ identity: observationIdentity });
+    await admit(harness);
+    harness.sendFrame({ type: "event", method: "worker.model.observe" });
+    await waitForWorkerProtocol(() =>
+      expect(harness.close).toHaveBeenCalledWith(1008, "invalid-frame"),
+    );
+    const nullHarness = attachHarness({ identity: observationIdentity });
+    await admit(nullHarness);
+    using nullParseSpy = vi.spyOn(JSON, "parse");
+    nullHarness.sendFrame(null);
+    await waitForWorkerProtocol(() =>
+      expect(nullHarness.close).toHaveBeenCalledWith(1008, "invalid-frame"),
+    );
+    expect(nullParseSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { attached: true, supportsAttempts: true, subscribed: true, observe: true },
+    { attached: true, supportsAttempts: true, subscribed: false, observe: false },
+    { attached: true, supportsAttempts: false, subscribed: true, observe: false },
+    { attached: false, supportsAttempts: true, subscribed: true, observe: false },
+  ])(
+    "negotiates tool attempts in worker hello %j",
+    async ({ attached, supportsAttempts, subscribed, observe }) => {
+      using audit = subscribed ? collectToolAuditEvents() : undefined;
+      const identity = attached ? ATTACHED_IDENTITY : IDENTITY;
+      const harness = attachHarness({
+        identity: {
+          ...identity,
+          protocolFeatures: supportsAttempts
+            ? [...identity.protocolFeatures, WORKER_TOOL_ATTEMPTS_PROTOCOL_FEATURE]
+            : identity.protocolFeatures,
+        },
+      });
+      await admit(harness);
+      const response = harness.responses[0];
+      expect(validateWorkerAdmissionResponseFrame(response)).toBe(true);
+      expect(response).toMatchObject({ ok: true, payload: { type: "worker-hello-ok" } });
+      if (observe) {
+        expect(response).toHaveProperty("payload.observeToolAttempts", true);
+      } else {
+        expect(response).not.toHaveProperty("payload.observeToolAttempts");
+      }
+      expect(audit?.events ?? []).toHaveLength(0);
+    },
+  );
 
   it.each([
     WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES,
@@ -373,7 +472,7 @@ describe("dedicated worker websocket protocol", () => {
     expect(harness.service.cancelInference).toHaveBeenCalledWith(ATTACHED_IDENTITY, INFERENCE_IDS);
   });
 
-  it("admits large image transcript frames without enlarging control or text budgets", async () => {
+  it("admits large mixed transcripts while retaining the transport and control ceilings", async () => {
     const image = {
       type: "image",
       data: createNoisyPngBuffer(256, 256).toString("base64"),
@@ -389,7 +488,7 @@ describe("dedicated worker websocket protocol", () => {
           toolCallId: "read-image",
           timestamp: 1,
           isError: false,
-          content: [image],
+          content: [image, { type: "text", text: "x".repeat(80_000) }],
         },
       ],
     };
@@ -407,7 +506,10 @@ describe("dedicated worker websocket protocol", () => {
           messages: [
             {
               ...transcript.messages[0],
-              content: [image, { type: "text", text: "x".repeat(64 * 1024) }],
+              content: [
+                image,
+                { type: "text", text: "x".repeat(WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES) },
+              ],
             },
           ],
         },

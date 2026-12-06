@@ -6,7 +6,11 @@ import { acquireGatewayLock } from "../infra/gateway-lock.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { ExitError } from "../runtime.js";
 import { replayInterruptedStateUpgrade } from "./state-upgrade-replay.js";
-import { explainMachineFailure, upgradeStateDirectory } from "./state-upgrade.js";
+import {
+  explainMachineFailure,
+  upgradeStateDirectory,
+  type StateUpgradeResult,
+} from "./state-upgrade.js";
 
 const log = createSubsystemLogger("state/upgrade");
 
@@ -18,7 +22,8 @@ const log = createSubsystemLogger("state/upgrade");
 export async function upgradeStateOnGatewayStart(
   env: NodeJS.ProcessEnv,
   admits: (start: { configExists: boolean; mode: string | undefined }) => boolean,
-): Promise<void> {
+  deferRecoveryCleanup?: Parameters<typeof upgradeStateDirectory>[0]["deferRecoveryCleanup"],
+): Promise<StateUpgradeResult | undefined> {
   try {
     await replayInterruptedStateUpgrade(env, resolveStateDir(env), log);
   } catch (error) {
@@ -34,22 +39,28 @@ export async function upgradeStateOnGatewayStart(
     gateway && typeof gateway === "object" && "mode" in gateway ? gateway.mode : undefined;
   const mode = typeof modeValue === "string" ? modeValue : undefined;
   if (!admits({ configExists: raw !== undefined, mode })) {
-    return;
+    return undefined;
   }
   let lock: Awaited<ReturnType<typeof acquireGatewayLock>>;
   try {
     // Existing offline custody checks the stopped owner read-only, then admits
     // schema work through lock.run; config-only custody cannot write databases.
-    lock = await acquireGatewayLock({ env, role: "sqlite-maintenance", allowInTests: true });
+    lock = await acquireGatewayLock({
+      env,
+      role: "sqlite-maintenance",
+      allowInTests: true,
+      waitForTransientSchemaOwner: true,
+    });
   } catch (error) {
     throw explainMachineFailure(error, resolveStateDir(env));
   }
   try {
-    const result = await lock?.run(() => upgradeStateDirectory({ env, log }));
+    const result = await lock?.run(() => upgradeStateDirectory({ env, log, deferRecoveryCleanup }));
     if (result?.status === "refused") {
       console.error(result.reason);
       throw new ExitError(78, result.reason);
     }
+    return result;
   } finally {
     await lock?.release();
   }

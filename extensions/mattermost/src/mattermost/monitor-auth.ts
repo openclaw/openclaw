@@ -204,6 +204,14 @@ function resolveMattermostCommandDenyReason(params: {
   return "unauthorized";
 }
 
+/** The turn a command starts; its decision carries the sender into that turn. */
+export type MattermostCommandTurn = {
+  agentId: string;
+  sessionKey: string;
+  messageId: string;
+  threadId?: string;
+};
+
 export async function authorizeMattermostCommandInvocation(params: {
   account: ResolvedMattermostAccount;
   cfg: OpenClawConfig;
@@ -215,6 +223,7 @@ export async function authorizeMattermostCommandInvocation(params: {
   readStoreAllowFrom?: () => Promise<Array<string | number>>;
   allowTextCommands: boolean;
   hasControlCommand: boolean;
+  turn?: MattermostCommandTurn;
 }) {
   const {
     account,
@@ -234,20 +243,13 @@ export async function authorizeMattermostCommandInvocation(params: {
       ok: false as const,
       denyReason: "unknown-channel" as const,
       commandAuthorized: false as const,
-      channelInfo,
-      kind: "channel" as const,
-      chatType: "channel" as const,
-      channelName: "",
-      channelDisplay: "",
       roomLabel: `#${channelId}`,
     };
   }
 
   const kind = resolveMattermostTrustedChatKind({ channelType: channelInfo.type });
-  const chatType = kind;
   const channelName = channelInfo.name ?? "";
-  const channelDisplay = channelInfo.display_name ?? channelName;
-  const roomLabel = channelName ? `#${channelName}` : channelDisplay || `#${channelId}`;
+  const roomLabel = channelName ? `#${channelName}` : channelInfo.display_name || `#${channelId}`;
 
   const defaultGroupPolicy = cfg.channels?.defaults?.groupPolicy;
   const groupPolicy = account.config.groupPolicy ?? defaultGroupPolicy ?? "allowlist";
@@ -266,6 +268,14 @@ export async function authorizeMattermostCommandInvocation(params: {
     hasControlCommand,
     eventKind: "native-command",
     mayPair: true,
+    threadId: params.turn?.threadId,
+    contextBinding: params.turn && {
+      agentId: params.turn.agentId,
+      sessionKey: params.turn.sessionKey,
+      messageId: params.turn.messageId,
+      nativeChannelId: channelId,
+      inboundEventKind: "user_request",
+    },
   });
   const denyReason = resolveMattermostCommandDenyReason({
     decision: ingress.ingress,
@@ -274,14 +284,13 @@ export async function authorizeMattermostCommandInvocation(params: {
   });
 
   return {
-    channelInfo,
-    kind,
-    chatType,
-    channelName,
-    channelDisplay,
     roomLabel,
     ...(denyReason
       ? { ok: false as const, denyReason, commandAuthorized: false as const }
-      : { ok: true as const, commandAuthorized: ingress.commandAccess.authorized }),
+      : {
+          ok: true as const,
+          commandAuthorized: ingress.commandAccess.authorized,
+          channelIngress: ingress,
+        }),
   };
 }

@@ -155,6 +155,19 @@ describe("renderMemoryImport", () => {
     vi.unstubAllGlobals();
   });
 
+  it("shows why a memory file conflicts without changing a ready row", () => {
+    const plan = createPlan();
+    Object.assign(plan.providers[0]!.items[0]!, {
+      status: "conflict",
+      reason: "target is not a regular file",
+    });
+    const rows = renderView({ plan }).querySelectorAll(".memory-import__files li");
+    expect(rows[0]?.textContent).toContain(
+      "Something else with this name is already there and can't be replaced.",
+    );
+    expect(rows[1]?.textContent).toBe("memory_summary.mdReady");
+  });
+
   it("groups memory files and toggles the exact collection without an unnecessary agent picker", () => {
     const onToggleCollection = vi.fn();
     const container = renderView({ onToggleCollection });
@@ -199,6 +212,9 @@ describe("renderMemoryImport", () => {
   it("explains the cursor reset before confirming session backfill rollback", () => {
     const onBackfillRollbackConfirm = vi.fn();
     const container = renderView({ backfillRollbackPending: true, onBackfillRollbackConfirm });
+    expect(container.textContent).toContain(
+      "session or REM backfill added to DREAMS.md in this workspace",
+    );
     expect(container.textContent).toContain("Session backfill cursors are rewound");
     expect(findButton(container, "memory-backfill-rollback-confirm").disabled).toBe(false);
     findButton(container, "memory-backfill-rollback-confirm").click();

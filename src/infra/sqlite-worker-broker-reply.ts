@@ -205,7 +205,15 @@ export async function dispatchSqliteWorkerJob(
           retained.admission.bindDatabaseAuthority({
             databasePath,
             databaseIdentity: job.request.databaseIdentity,
-            ...(coldOpenPath ? { coldOpenPath } : {}),
+            coldOpenPath,
+            created:
+              coldOpenPath && slot.carrierClass === "shared-state" && actor
+                ? (identity) => {
+                    if (identity.canonicalPath === actor.identity.canonicalPath) {
+                      actor.createdIdentity ??= identity;
+                    }
+                  }
+                : undefined,
             assertRequest: assertDispatchable,
             assertAccess,
             ...(job.request.type === "close" ? {} : creation),
@@ -272,8 +280,8 @@ export async function dispatchSqliteWorkerJob(
     const request = prepareSqliteWorkerRequest(job);
     assertDispatchable();
     const selection = request.stateContext?.databaseEngineSelection;
-    if (!slot.postgresPoolSent && selection) {
-      // A carrier can be created before boot selects its database engines.
+    if (!slot.postgresPoolSent && (request.type === "open" || selection)) {
+      // An existing process pool can outlive the selection that created it.
       request.postgresPool = createPostgresPoolEndpoints(selection);
     }
     assertStateAccess?.();

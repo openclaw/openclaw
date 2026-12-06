@@ -60,7 +60,6 @@ const LIVE_TEST_PNG_URL = new URL(
 type CacheRun = {
   hitRate: number;
   suffix: string;
-  text: string;
   usage: AssistantMessage["usage"];
 };
 type CacheTraceEvent = {
@@ -268,7 +267,6 @@ async function runEmbeddedCacheProbe(params: {
     const usage = normalizeLiveUsage(result.meta.agentMeta?.usage);
     return {
       suffix: params.suffix,
-      text,
       usage,
       hitRate: computeCacheHitRate(usage),
     };
@@ -325,7 +323,6 @@ async function compactLiveCacheSession(params: {
         agentDir: sessionPaths.agentDir,
         apiKey: params.apiKey,
         cacheRetention: params.cacheRetention,
-        compactionModel: "live-compaction",
         model: params.model,
         modelAlias: "live-compaction",
       }),
@@ -425,7 +422,6 @@ function cacheRunFromResponse(response: AssistantMessage, suffix: string): Cache
   expect(text.toLowerCase()).toContain(suffix.toLowerCase());
   return {
     suffix,
-    text,
     usage: response.usage,
     hitRate: computeCacheHitRate(response.usage),
   };
@@ -1259,4 +1255,3 @@ describeCacheLive("embedded agent runner prompt caching (live)", () => {
     );
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

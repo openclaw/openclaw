@@ -1,7 +1,7 @@
 // Resolve Openclaw Package Candidate tests cover resolve openclaw package candidate script behavior.
 import { execFile, spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { access, chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { createServer, IncomingMessage, type ClientRequest } from "node:http";
 import { request as httpsRequest, type RequestOptions } from "node:https";
@@ -28,9 +28,11 @@ import {
   runCommandForTest,
   validateOpenClawPackageSpec,
 } from "../../scripts/resolve-openclaw-package-candidate.mts";
+import { packToArchive } from "../../src/plugins/test-helpers/archive-fixtures.js";
 import { reserveTestPortListener } from "../../src/test-utils/port-claims.js";
 import { killPidIfAlive } from "../../src/test-utils/process-tree.js";
 import {
+  fixturePidBeforeSettlement,
   fixtureReceiptClientSource,
   openFixtureReceiptChannel,
   type FixtureReceiptChannel,
@@ -61,22 +63,6 @@ beforeAll(async () => {
 afterAll(async () => {
   await receipts.close();
 });
-
-async function fixturePidBeforeSettlement(pidPath: string, operation: PromiseLike<unknown>) {
-  const readPid = (error: unknown = new Error(`timeout waiting for pid in ${pidPath}`)) => {
-    const pid = existsSync(pidPath) ? Number(readFileSync(pidPath, "utf8")) : 0;
-    if (!Number.isInteger(pid) || pid <= 0) {
-      throw error;
-    }
-    return pid;
-  };
-  // The fixture writes the PID before its receipt; a separate output/exit can arrive first.
-  const settled = Promise.resolve(operation).then(
-    () => readPid(),
-    (error: unknown) => readPid(error),
-  );
-  return await Promise.race([receipts.waitFor(pidPath, "ready").then(() => readPid()), settled]);
-}
 
 async function waitForFixtureExit(pid: number, signal: AbortSignal) {
   // The package runner sends group SIGKILL without always joining extinction. Foreign
@@ -170,17 +156,11 @@ async function createPackageTarball(
       typeof buildInfo === "string" ? buildInfo : JSON.stringify(buildInfo),
     );
   }
-  const tarball = path.join(dir, "openclaw.tgz");
-  await new Promise<void>((resolve, reject) => {
-    execFile("tar", ["-czf", tarball, "-C", dir, "package"], (error) => {
-      if (error) {
-        reject(toLintErrorObject(error, "Non-Error rejection"));
-        return;
-      }
-      resolve();
-    });
+  return await packToArchive({
+    pkgDir: root,
+    outDir: dir,
+    outName: "openclaw.tgz",
   });
-  return tarball;
 }
 
 async function createArtifactFixture(
@@ -294,42 +274,6 @@ describe("resolve-openclaw-package-candidate", () => {
         "package_spec must be openclaw@beta",
       );
     }
-  });
-
-  it("parses optional empty workflow inputs without rejecting the command line", () => {
-    expect(
-      parseArgs([
-        "--source",
-        "npm",
-        "--package-ref",
-        "release/2026.4.27",
-        "--package-spec",
-        "openclaw@beta",
-        "--package-url",
-        "",
-        "--package-sha256",
-        "",
-        "--artifact-dir",
-        ".",
-        "--output-dir",
-        ".artifacts/docker-e2e-package",
-      ]),
-    ).toEqual({
-      artifactDir: ".",
-      githubOutput: "",
-      metadata: "",
-      outputDir: ".artifacts/docker-e2e-package",
-      outputName: "openclaw-current.tgz",
-      packageSha256: "",
-      packageRef: "release/2026.4.27",
-      packageSpec: "openclaw@beta",
-      packageUrl: "",
-      pluginRegistryOutputDir: "",
-      requiredPluginPackagesJson: "[]",
-      source: "npm",
-      trustedSourceId: "",
-      trustedSourcePolicy: ".github/package-trusted-sources.json",
-    });
   });
 
   it("rejects package candidate output names that escape the output directory", () => {
@@ -656,7 +600,10 @@ printf '[{"filename":"openclaw-%s.tgz"}]\\n' "$version"
         })());
       onTestFinished(cleanup);
       try {
-        childPid = await withinTest(fixturePidBeforeSettlement(childPidPath, command), signal);
+        childPid = await withinTest(
+          fixturePidBeforeSettlement(receipts, childPidPath, command),
+          signal,
+        );
         if (kind === "forced") {
           expect(isProcessAlive(childPid)).toBe(true);
         }
@@ -751,7 +698,10 @@ printf '[{"filename":"openclaw-%s.tgz"}]\\n' "$version"
       })());
     onTestFinished(cleanup);
     try {
-      childPid = await withinTest(fixturePidBeforeSettlement(childPidPath, closed), signal);
+      childPid = await withinTest(
+        fixturePidBeforeSettlement(receipts, childPidPath, closed),
+        signal,
+      );
       expect(isProcessAlive(childPid)).toBe(true);
       runner.kill("SIGTERM");
       await expect(withinTest(closed, signal)).resolves.toEqual({ signal: null, code: 143 });

@@ -5,7 +5,12 @@ import {
 } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord as readRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
-import { openCommandStdinFile, type CommandStdinFile } from "../process/command-stdin-file.js";
+import { openLocalFileSafely } from "../infra/fs-safe.js";
+import {
+  bindCommandStdinFile,
+  openCommandStdinFile,
+  type CommandStdinFile,
+} from "../process/command-stdin-file.js";
 import { runFfprobe } from "./ffmpeg-exec.js";
 
 export type MediaProbeKind = Extract<MediaKind, "audio" | "video">;
@@ -129,9 +134,7 @@ function isMissingFdProtocolError(error: unknown): boolean {
 async function probeMediaSource(
   source: { stdinFile: CommandStdinFile } | { input: Buffer },
   kind: MediaProbeKind,
-  options: {
-    timeoutMs?: number;
-  } = {},
+  { timeoutMs, inputFormat }: { timeoutMs?: number; inputFormat?: "matroska" } = {},
 ): Promise<PlaybackMediaProbeResult | null> {
   const isFileDescriptor = "stdinFile" in source;
   const runProbe = async (protocol: "fd" | "pipe") =>
@@ -145,10 +148,11 @@ async function probeMediaSource(
         "format=duration:stream=index,codec_type,codec_name,profile,pix_fmt,duration,width,height,sample_aspect_ratio:stream_disposition=default,attached_pic:stream_side_data=rotation",
         "-of",
         "json",
+        ...(inputFormat ? ["-f", inputFormat] : []),
         ...(protocol === "fd" ? ["-fd", "0"] : []),
         protocol === "fd" ? "fd:" : "pipe:0",
       ],
-      { ...source, ...options },
+      { ...source, timeoutMs },
     );
   try {
     const stdout = await runProbe(isFileDescriptor ? "fd" : "pipe");
@@ -234,6 +238,20 @@ export async function probePlaybackMediaFile(
   kind: MediaProbeKind,
 ): Promise<PlaybackMediaProbeResult | null> {
   return await probeMediaSource({ stdinFile }, kind);
+}
+
+/** A WebM filename alone cannot distinguish a voice recording from video. */
+export async function probeAudioWebmMime(filePath: string): Promise<"audio/webm" | undefined> {
+  await using opened = await openLocalFileSafely({ filePath }).catch(() => null);
+  if (!opened) {
+    return undefined;
+  }
+  const streams = await probeMediaSource({ stdinFile: bindCommandStdinFile(opened) }, "audio", {
+    inputFormat: "matroska",
+  });
+  return streams?.audioStreamIndex !== undefined && streams.videoStreamIndex === undefined
+    ? "audio/webm"
+    : undefined;
 }
 
 type VideoDimensions = {

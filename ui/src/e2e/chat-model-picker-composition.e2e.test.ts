@@ -1,5 +1,7 @@
+import { expect as expectBrowser } from "playwright/test";
 import { expect, it } from "vitest";
 import { defaultControlUiFeatureMethods } from "../test-helpers/control-ui-e2e-defaults.ts";
+import { controlUiSessionUrl } from "../test-helpers/control-ui-e2e.ts";
 import { installMockGateway } from "./chat-flow.test-support.ts";
 import {
   polledAttribute,
@@ -25,8 +27,39 @@ const catalog = (
 });
 const authStatus = (profileId: string, email: string) =>
   modelAuthStatus([{ profileId, type: "oauth", status: "ok", displayName: accountLabel, email }]);
+const visualModelOrder = (picker: ReturnType<typeof modelPicker>["picker"]) =>
+  picker
+    .locator("[data-chat-model-option]:visible")
+    .evaluateAll((rows) =>
+      rows
+        .toSorted((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top)
+        .map((row) => row.getAttribute("data-chat-model-option")),
+    );
 
 suite.define(() => {
+  it.each(["chat", "new"])("opens Saved accounts from the %s model picker", async (route) => {
+    await suite.withPage({ viewport: { width: 1280, height: 800 } }, async ({ page }) => {
+      const models = [{ id: "echo", name: "Echo", provider: "fixture" }];
+      await installMockGateway(page, {
+        agentModel: "fixture/echo",
+        models,
+        hasMultipleSessionSharingIdentities: true,
+        presenceUsers: [{ id: "morgan", name: "Morgan Reed", self: true }],
+        methodResponses: {
+          "models.list": { models, accountSelection: { kind: "automatic", label: "Automatic" } },
+          "users.listModelAccounts": { profileId: "morgan", accounts: [], links: [] },
+        },
+      });
+      await page.goto(new URL(route, suite.server.baseUrl).href);
+      await page.locator("[data-chat-model-select]:visible").click();
+      await page.getByRole("button", { name: "Account", exact: true }).click();
+      await page.getByRole("option", { name: "Manage saved accounts…" }).click();
+      await expectBrowser(
+        page.getByRole("button", { name: "Add account", exact: true }),
+      ).toBeInViewport({ ratio: 1 });
+    });
+  });
+
   it("loads accounts independently of the catalog and only enables the picker when ready", async () => {
     await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
       const models = [{ id: "shared-alpha", name: "OpenAI Standard", provider: "openai" }];
@@ -98,6 +131,166 @@ suite.define(() => {
     });
   });
 
+  it("puts exact model searches ahead of favorites, and favorites and recommendations ahead of provider ties", async () => {
+    await suite.withPage(
+      { viewport: { width: 1280, height: 900 }, colorScheme: "light", reducedMotion: "reduce" },
+      async ({ page }) => {
+        const opus = "anthropic/claude-opus-5.5";
+        const models = [
+          { provider: "openai", id: "gpt-5.5", name: "GPT-5.5" },
+          { provider: "openai", id: "gpt-5.5-pro", name: "GPT-5.5 Pro" },
+          { provider: "openai", id: "gpt-5.5-2026-04-23", name: "GPT-5.5-2026-04-23" },
+          { provider: "anthropic", id: "claude-opus-5.5", name: "Claude Opus 5.5" },
+          {
+            provider: "anthropic",
+            id: "claude-sonnet-5.5",
+            name: "Claude Sonnet 5.5",
+            recommended: true,
+          },
+          { provider: "anthropic", id: "claude-haiku-5.5", name: "Claude Haiku 5.5" },
+        ];
+        const gateway = await installMockGateway(page, {
+          agentModel: "openai/gpt-5.5",
+          models,
+          presenceUsers: [{ id: "synthetic-operator", self: true }],
+          featureMethods: [...defaultControlUiFeatureMethods, "users.prefs.get", "users.prefs.set"],
+          bootstrapPreferences: {
+            profileId: "synthetic-operator",
+            entries: { "ui.modelFavorites:main": [opus] },
+          },
+        });
+        await page.goto(`${suite.server.baseUrl}chat`);
+        const { picker, trigger, search, option } = modelPicker(page);
+        await trigger.click();
+        await picker.getByRole("tab", { name: "Favorites" }).waitFor();
+        await search.fill("5.5");
+        const visualOrder = () => visualModelOrder(picker);
+        await expect.poll(async () => (await visualOrder()).length).toBe(models.length);
+        expect(await visualOrder()).toEqual([
+          opus,
+          "anthropic/claude-sonnet-5.5",
+          "openai/gpt-5.5",
+          "openai/gpt-5.5-pro",
+          "anthropic/claude-haiku-5.5",
+          "openai/gpt-5.5-2026-04-23",
+        ]);
+        await search.fill("gpt-5.5");
+        await expect.poll(async () => (await visualOrder())[0]).toBe("openai/gpt-5.5");
+        await search.fill("openai/gpt-5.5-2026-04-23");
+        await expect
+          .poll(() => search.getAttribute("aria-activedescendant"))
+          .toBe(await option("openai/gpt-5.5-2026-04-23").getAttribute("id"));
+        await search.fill("5.5");
+        await search.press("Enter");
+        expect((await gateway.waitForRequest("sessions.patch")).params).toMatchObject({
+          model: opus,
+        });
+      },
+    );
+  });
+
+  it("selects the exact qualified model before another provider's favorited local ID", async () => {
+    await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
+      const direct = "openai/gpt-5.5";
+      const routed = "clawrouter/openai/gpt-5.5";
+      const gateway = await installMockGateway(page, {
+        agentModel: "openai/current",
+        models: [
+          { provider: "openai", id: "current", name: "Current" },
+          { provider: "openai", id: "gpt-5.5", name: "GPT-5.5" },
+          { provider: "clawrouter", id: direct, name: "GPT-5.5" },
+        ],
+        presenceUsers: [{ id: "synthetic-operator", self: true }],
+        featureMethods: [...defaultControlUiFeatureMethods, "users.prefs.get", "users.prefs.set"],
+        bootstrapPreferences: {
+          profileId: "synthetic-operator",
+          entries: { "ui.modelFavorites:main": [routed] },
+        },
+      });
+      await page.goto(new URL("chat", suite.server.baseUrl).href);
+      const { picker, trigger, search } = modelPicker(page);
+      await trigger.click();
+      await picker.getByRole("tab", { name: "Favorites" }).waitFor();
+      await search.fill(direct);
+      await expect.poll(() => visualModelOrder(picker)).toHaveLength(2);
+      await search.press("Enter");
+      expect((await gateway.waitForRequest("sessions.patch")).params).toMatchObject({
+        model: direct,
+      });
+    });
+  });
+
+  it("finds an exact catalog name even when the provider heading shortens the model label", async () => {
+    await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
+      const model = "minimax/MiniMax-M3.1-Flash";
+      const gateway = await installMockGateway(page, {
+        agentModel: "openai/current",
+        models: [
+          { provider: "openai", id: "current", name: "Current" },
+          { provider: "minimax", id: "MiniMax-M3.1-Flash", name: "MiniMax M3.1 Flash" },
+        ],
+      });
+      await page.goto(new URL("chat", suite.server.baseUrl).href);
+      const { picker, trigger, search, option } = modelPicker(page);
+      await trigger.click();
+      await picker.getByRole("tab", { name: "MiniMax", exact: true }).click();
+      await option(model).getByText("M3.1 Flash", { exact: true }).waitFor();
+      const rowId = await option(model).getAttribute("id");
+      for (const query of ["M3.1 Flash", "MiniMax M3.1 Flash"]) {
+        await search.fill(query);
+        await polledAttribute(search, "aria-activedescendant").toBe(rowId);
+      }
+      await search.press("Enter");
+      expect((await gateway.waitForRequest("sessions.patch")).params).toMatchObject({ model });
+    });
+  });
+
+  it("does not treat synthetic Default or pinned-current rows as catalog snapshot aliases", async () => {
+    await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
+      const key = "agent:main:snapshot-alias-proof";
+      const row = {
+        key,
+        sessionId: "synthetic-snapshot-alias",
+        kind: "direct",
+        model: "gpt-5.5-pro",
+        modelProvider: "openai",
+        modelOverrideSource: "user",
+        updatedAt: 1,
+      };
+      const catalogIds = ["gpt-5.5-2026-04-23", "gpt-5.5-pro-20260423", "gpt-5.5-other"];
+      await installMockGateway(page, {
+        agentModel: "openai/gpt-5.5",
+        sessionKey: key,
+        sessionInfo: row,
+        sessions: [row],
+        models: catalogIds.map((id) => ({ provider: "openai", id, name: id })),
+        methodResponses: {
+          "sessions.list": {
+            ts: 1,
+            path: "",
+            count: 1,
+            defaults: { model: "gpt-5.5", modelProvider: "openai", contextTokens: 128_000 },
+            sessions: [row],
+          },
+        },
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, key));
+      const { picker, trigger, search, option } = modelPicker(page);
+      await trigger.click();
+      await polledVisible(option("openai/gpt-5.5")).toBe(true);
+      await polledVisible(option("openai/gpt-5.5-pro")).toBe(true);
+      await search.fill("gpt-5.5-");
+      const catalogRefs = catalogIds.map((id) => `openai/${id}`);
+      await expect
+        .poll(async () =>
+          (await visualModelOrder(picker)).filter(
+            (ref) => ref !== null && catalogRefs.includes(ref),
+          ),
+        )
+        .toEqual(catalogRefs);
+    });
+  });
+
   it("refreshes the mounted composer's account identity after an auth publication", async () => {
     await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
       const models = [{ id: "shared-alpha", name: "Shared Alpha", provider: "openai" }];
@@ -165,11 +358,11 @@ suite.define(() => {
   });
 
   it.each([
-    { width: 1280, height: 900 },
-    { width: 390, height: 844 },
+    { width: 1280, height: 900, mobile: false },
+    { width: 390, height: 844, mobile: true },
   ])(
     "switches provider tabs and searches across all models at $width pixels",
-    async ({ width, height }) => {
+    async ({ width, height, mobile }) => {
       await suite.withPage({ viewport: { width, height } }, async ({ page }) => {
         const models = [
           { id: "shared-alpha", name: "Shared Alpha", provider: "openai" },
@@ -188,6 +381,7 @@ suite.define(() => {
         });
         await page.goto(`${suite.server.baseUrl}chat`);
         const { picker, trigger, search, option } = modelPicker(page);
+        const searchButton = picker.getByRole("button", { name: "Search models", exact: true });
         const alpha = option("openai/shared-alpha");
         const beta = option("anthropic/shared-beta");
         const openai = picker.locator('[data-chat-model-provider-toggle="openai"]');
@@ -212,7 +406,7 @@ suite.define(() => {
         await expect.poll(favoriteIconFill).not.toBe("none");
         await favorites.click();
         await expect.poll(favoriteIconFill).not.toBe("none");
-        await search.press("Escape");
+        await favorites.press("Escape");
         await polledAttribute(picker, "open").toBeNull();
         await trigger.click();
         await polledAttribute(favorites, "aria-selected").toBe("true");
@@ -225,12 +419,15 @@ suite.define(() => {
         expect(await beta.isVisible()).toBe(false);
         expect(await openai.getAttribute("aria-selected")).toBe("true");
         await openai.focus();
-        await page.keyboard.press("ArrowDown");
+        await page.keyboard.press(mobile ? "ArrowRight" : "ArrowDown");
         await polledVisible(beta).toBe(true);
         await polledVisible(alpha).toBe(false);
-        await page.keyboard.press("ArrowUp");
+        await page.keyboard.press(mobile ? "ArrowLeft" : "ArrowUp");
         await polledVisible(alpha).toBe(true);
         expect(await beta.isVisible()).toBe(false);
+        if (!(await search.isVisible())) {
+          await searchButton.click();
+        }
         await search.fill("shared");
         await polledVisible(beta).toBe(true);
         for (const query of ["shared-beta", "ANTHROPIC/SHARED-BETA"]) {
@@ -259,9 +456,13 @@ suite.define(() => {
         // A browsed provider without the selected model never survives closing.
         await polledVisible(alpha).toBe(true);
         expect(await openai.getAttribute("aria-selected")).toBe("true");
+        if (!(await search.isVisible())) {
+          await polledAttribute(searchButton, "aria-expanded").toBe("false");
+          await searchButton.click();
+        }
         expect(await search.inputValue()).toBe("");
         await search.fill("shared");
-        if (width === 1280) {
+        if (!mobile) {
           const highlighted = await search.getAttribute("aria-activedescendant");
           expect(highlighted).toBeTruthy();
           // Keep app-level key ownership and RPC admission alongside the component matrix.
@@ -295,6 +496,10 @@ suite.define(() => {
         await search.press("Enter");
         const patch = await gateway.waitForRequest("sessions.patch");
         expect(patch.params).toMatchObject({ model: "anthropic/shared-beta" });
+        if (mobile) {
+          await polledAttribute(picker, "open").not.toBeNull();
+          await searchButton.press("Escape");
+        }
         await polledAttribute(picker, "open").toBeNull();
         await trigger.click();
         await polledVisible(beta).toBe(true);

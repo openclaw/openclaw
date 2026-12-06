@@ -1253,5 +1253,3 @@ it.each([
 ])("strips only a leading mention from $text", ({ expected, ...params }) => {
   expect(stripMatrixMentionPrefix(params)).toBe(expected);
 });
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

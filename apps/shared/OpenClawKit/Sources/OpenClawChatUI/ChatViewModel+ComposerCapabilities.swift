@@ -2,10 +2,12 @@ import Foundation
 import OpenClawKit
 
 extension OpenClawChatViewModel {
+    #if !os(iOS) && !os(macOS)
     var hasActiveRunForComposerSettings: Bool {
         self.pendingRunCount > 0 || self.hasAdvertisedLiveRun ||
             self.hasActiveSessionRunWithoutChatSnapshot
     }
+    #endif
 
     public func selectThinkingLevel(_ level: String) {
         guard self.composerEffortMutationAvailable else { return }
@@ -28,11 +30,15 @@ extension OpenClawChatViewModel {
 
     var composerCapabilityOwnerID: String {
         let target = self.currentModelPatchTarget()
-        return [
+        return Self.composerCapabilityOwnerID(target: target, sessionID: self.composerCapabilitySessionID)
+    }
+
+    private static func composerCapabilityOwnerID(target: ModelPatchTarget, sessionID: String?) -> String {
+        [
             target.canonicalSessionKey,
             target.agentID ?? "",
             target.sessionRoutingContract ?? "",
-            self.composerCapabilitySessionID ?? "",
+            sessionID ?? "",
         ].joined(separator: "\u{1f}")
     }
 
@@ -45,6 +51,12 @@ extension OpenClawChatViewModel {
     }
 
     var composerCapabilityCatalog: OpenClawChatComposerCapabilityCatalog {
+        guard self.composerCapabilityState.phase != .loading else { return OpenClawChatComposerCapabilityCatalog() }
+        return self.composerAddCatalog
+    }
+
+    /// The last read for this chat. Add can display it during a refresh, but it cannot authorize a change.
+    var composerAddCatalog: OpenClawChatComposerCapabilityCatalog {
         self.composerCapabilityOwnerMatches
             ? self.composerCapabilityState.catalog
             : OpenClawChatComposerCapabilityCatalog()
@@ -55,23 +67,59 @@ extension OpenClawChatViewModel {
     }
 
     var composerModelMutationAvailable: Bool {
-        !self.supportsComposerCapabilities || self.composerCapabilityCatalog.modelMutationAvailable
+        guard !self.isSubmittingDraft || self.newChatDraft?.key != self.sessionKey else { return false }
+        return !self.supportsComposerCapabilities || self.composerCapabilityCatalog.modelMutationAvailable
     }
 
     var composerEffortMutationAvailable: Bool {
-        !self.supportsComposerCapabilities || self.composerCapabilityCatalog.effortMutationAvailable
+        guard !self.isSubmittingDraft || self.newChatDraft?.key != self.sessionKey else { return false }
+        return !self.supportsComposerCapabilities || self.composerCapabilityCatalog.effortMutationAvailable
+    }
+
+    /// Why the phone's effort controls are locked: shown under them in the bar and read as the chip's hint.
+    /// Nil while they can change, including the moment a change saves, so the bar does not grow and shrink
+    /// on every pick. A running reply does not lock them: a change applies from the next message.
+    var composerPhoneEffortLockReason: String? {
+        if !self.composerEffortMutationAvailable {
+            return String(localized: "You don’t have permission to change this.")
+        }
+        return nil
+    }
+
+    /// Whether the effort control has anything to offer: levels to choose, or speed options.
+    var composerOffersEffortChoices: Bool {
+        self.showsThinkingPicker || self.selectedModelSupportsFastMode
     }
 
     public var composerVerboseMutationAvailable: Bool {
-        !self.supportsComposerCapabilities || self.composerCapabilityCatalog.verboseMutationAvailable
+        guard !self.isSubmittingDraft || self.newChatDraft?.key != self.sessionKey else { return false }
+        return !self.supportsComposerCapabilities || self.composerCapabilityCatalog.verboseMutationAvailable
     }
 
     var composerCapabilitiesLoading: Bool {
         self.composerCapabilityOwnerMatches && self.composerCapabilityState.phase == .loading
     }
 
+    /// A switch keeps its pending value until the patch and its catalog refresh finish.
+    var composerCapabilitiesBusy: Bool {
+        self.composerCapabilitiesBusy(ownerMatches: self.composerCapabilityOwnerMatches)
+    }
+
+    private func composerCapabilitiesBusy(ownerMatches: Bool) -> Bool {
+        ownerMatches &&
+            (self.composerCapabilityState.phase == .loading || self.composerCapabilityState.isMutating)
+    }
+
     var composerCapabilityMutationDisabled: Bool {
-        !self.composerCapabilityOwnerMatches || !self.composerCapabilityControlsAvailable ||
+        self.composerCapabilityMutationDisabled(
+            ownerMatches: self.composerCapabilityOwnerMatches, catalog: self.composerCapabilityState.catalog)
+    }
+
+    private func composerCapabilityMutationDisabled(
+        ownerMatches: Bool,
+        catalog: OpenClawChatComposerCapabilityCatalog) -> Bool
+    {
+        !ownerMatches || !catalog.sessionSettingsAvailable ||
             self.composerCapabilityState.phase != .loaded ||
             self.composerCapabilityState.isMutating || self.isUpdatingSessionSettings
     }
@@ -105,7 +153,8 @@ extension OpenClawChatViewModel {
         in sessionKey: String,
         canonicalSessionKey: String? = nil,
         agentID: String? = nil,
-        sessionRoutingContract: String? = nil) async -> String?
+        sessionRoutingContract: String? = nil,
+        preferenceWaitLimit: Duration? = nil) async -> String?
     {
         let target = self.sessionSettingsPatchTarget(
             in: sessionKey,
@@ -114,7 +163,7 @@ extension OpenClawChatViewModel {
             sessionRoutingContract: sessionRoutingContract)
         let hadPendingMutation = (self.inFlightSettingsPatchCountsByTarget[target] ?? 0) > 0
         let failureRevision = self.capabilityPatchFailureRevisionsByTarget[target, default: 0]
-        await self.waitForPendingSessionSettings(for: target)
+        await self.waitForPendingSessionSettings(for: target, atMost: preferenceWaitLimit)
         guard hadPendingMutation,
               self.capabilityPatchFailureRevisionsByTarget[target, default: 0] != failureRevision
         else { return nil }
@@ -123,61 +172,62 @@ extension OpenClawChatViewModel {
 
     var composerPermissionMutationDisabledReason: String? {
         if !self.composerCapabilityOwnerMatches || self.composerCapabilitiesLoading {
-            return String(localized: "Loading composer capabilities.")
+            return String(localized: "Loading chat settings…")
         }
         if !self.composerCapabilityControlsAvailable {
-            return String(localized: "Session capability controls require a newer Gateway.")
+            return String(localized: "Update OpenClaw to change chat settings.")
         }
         if !self.composerCapabilityCatalog.sessionSettingsCASAvailable {
-            return String(localized: "Session permission controls require a newer Gateway.")
+            return String(localized: "Update the Gateway to change permissions.")
         }
-        if self.composerCapabilityMutationDisabled {
-            return String(localized: "Saving session settings.")
+        if self.composerCapabilityState.isMutating || self.isUpdatingSessionSettings {
+            return String(localized: "Saving chat settings…")
         }
         if !self.composerCapabilityCatalog.permissionMutationAvailable {
-            return String(localized: "Changing permissions requires operator.write or operator.admin access.")
+            return String(localized: "You need write access to change permissions.")
         }
         return nil
     }
 
     var composerToolOverrideMutationDisabledReason: String? {
-        if !self.composerCapabilityOwnerMatches || self.composerCapabilitiesLoading {
-            return String(localized: "Loading composer capabilities.")
+        self.composerToolOverrideMutationDisabledReason(
+            ownerMatches: self.composerCapabilityOwnerMatches, catalog: self.composerCapabilityState.catalog)
+    }
+
+    private func composerToolOverrideMutationDisabledReason(
+        ownerMatches: Bool,
+        catalog: OpenClawChatComposerCapabilityCatalog) -> String?
+    {
+        if !ownerMatches || self.composerCapabilityState.phase == .loading {
+            return String(localized: "Loading chat settings…")
         }
-        if !self.composerCapabilityControlsAvailable {
-            return String(localized: "Session capability controls require a newer Gateway.")
+        if !catalog.sessionSettingsAvailable {
+            return String(localized: "Update OpenClaw to change chat settings.")
         }
-        if self.composerCapabilityCatalog.toolOverrideMutationRequiresGatewayUpgrade {
-            return String(localized: "Session tool controls require a newer Gateway.")
+        if catalog.toolOverrideMutationRequiresGatewayUpgrade {
+            return String(localized: "Update OpenClaw to change tools.")
         }
-        if self.composerCapabilityMutationDisabled {
-            return String(localized: "Saving session settings.")
+        if self.composerCapabilityState.isMutating || self.isUpdatingSessionSettings {
+            return String(localized: "Saving chat settings…")
         }
-        if !self.composerCapabilityCatalog.toolOverrideMutationAvailable {
-            return String(localized: "Session tool controls require operator.admin access.")
+        if !catalog.toolOverrideMutationAvailable {
+            return String(localized: "You need admin access to change tools.")
         }
         return nil
     }
 
     var composerWebSearchMutationDisabledReason: String? {
         if self.composerCapabilitiesLoading {
-            return String(localized: "Loading composer capabilities.")
+            return String(localized: "Loading chat settings…")
         }
         if !self.composerCapabilityCatalog.webSearchAvailable {
             return self
-                .composerCapabilityErrorMessage ?? String(localized: "Web Search is unavailable on this Gateway.")
+                .composerCapabilityErrorMessage ?? String(localized: "Web search is unavailable on this Gateway.")
         }
         if !self.composerCapabilityCatalog.webSearchBaseEnabled {
-            return String(localized: "Web Search is disabled in the Gateway configuration.")
+            return String(localized: "Web search is off in the Gateway configuration.")
         }
         return self.composerToolOverrideMutationDisabledReason
-    }
-
-    func composerPermissionDisabledReason(_ mode: OpenClawChatPermissionMode?) -> String? {
-        if mode == .full, !self.composerCapabilityCatalog.canSelectFullPermission {
-            return String(localized: "You don’t have permission to turn on Full access.")
-        }
-        return self.composerPermissionMutationDisabledReason
     }
 
     func composerSkillDisabledReason(_ skill: OpenClawChatComposerSkill) -> String? {
@@ -198,7 +248,7 @@ extension OpenClawChatViewModel {
             return disabledReason
         }
         if skill.agentFiltered, self.composerToolOverrides.skills[skill.key] == nil {
-            return String(localized: "Not enabled for this agent. Enable for this session.")
+            return String(localized: "Off for this agent. Turn it on for this chat.")
         }
         return nil
     }
@@ -218,8 +268,45 @@ extension OpenClawChatViewModel {
     }
 
     var composerToolOverrides: OpenClawChatSessionToolOverrides {
-        self.confirmedCapabilityToolOverridesByTarget[self.currentModelPatchTarget()]?.overrides ??
-            self.currentSessionEntry()?.toolOverrides ?? OpenClawChatSessionToolOverrides()
+        self.composerCapabilitySwitches.overrides
+    }
+
+    var composerCapabilitySwitches: ChatComposerCapabilitySwitches {
+        let entry = self.currentSessionEntry()
+        return self.composerCapabilitySwitches(entry: entry, target: self.currentModelPatchTarget(entry: entry))
+    }
+
+    private func composerCapabilitySwitches(
+        entry: OpenClawChatSessionEntry?,
+        target: ModelPatchTarget) -> ChatComposerCapabilitySwitches
+    {
+        let confirmed = self.confirmedCapabilityToolOverridesByTarget[target]
+        return ChatComposerCapabilitySwitches(
+            overrides: confirmed?.overrides ?? entry?.toolOverrides ?? .init(),
+            confirmed: confirmed)
+    }
+
+    func composerAddCapabilities(entry: OpenClawChatSessionEntry?) -> ChatComposerAddCapabilities {
+        let target = self.currentModelPatchTarget(entry: entry)
+        let ownerID = Self.composerCapabilityOwnerID(
+            target: target, sessionID: self.sessionId?.trimmedNonEmpty ?? entry?.sessionId?.trimmedNonEmpty)
+        let ownerMatches = self.composerCapabilityState.ownerID == ownerID
+        let catalog = ownerMatches ? self.composerCapabilityState.catalog : .init()
+        let rows = ownerMatches ? self.composerCapabilityState.addRows : nil
+        let switches = self.composerCapabilitySwitches(entry: entry, target: target)
+        let showsReset = (rows?.settings ?? self.supportsComposerCapabilities) && switches.overrides.overrideCount > 0
+        return ChatComposerAddCapabilities(
+            catalog: catalog,
+            switches: switches,
+            ownerID: ownerID,
+            rows: rows,
+            busy: self.composerCapabilitiesBusy(ownerMatches: ownerMatches),
+            loading: ownerMatches && self.composerCapabilityState.phase == .loading,
+            showsReset: showsReset,
+            resetDisabled: showsReset && (self.composerCapabilityMutationDisabled(
+                ownerMatches: ownerMatches, catalog: catalog) || !catalog.toolOverrideMutationAvailable),
+            resetHint: showsReset
+                ? self.composerToolOverrideMutationDisabledReason(ownerMatches: ownerMatches, catalog: catalog) : nil)
     }
 
     var composerWebSearchEnabled: Bool {
@@ -228,23 +315,11 @@ extension OpenClawChatViewModel {
     }
 
     func composerSkillEnabled(_ skill: OpenClawChatComposerSkill) -> Bool {
-        guard skill.baseEnabled, !skill.missingDependencies, !skill.blocked else { return false }
-        return self.composerToolOverrides.skills[skill.key] ?? !skill.agentFiltered
+        self.composerCapabilitySwitches.skillEnabled(skill)
     }
 
     func composerConnectorEnabled(_ connector: OpenClawChatComposerConnector) -> Bool {
-        self.composerToolOverrides.mcpServers[connector.name] ?? connector.baseEnabled
-    }
-
-    func composerToolEnabled(server: String, tool: String) -> Bool {
-        let catalogTool = self.composerCapabilityCatalog.connectors
-            .first(where: { $0.name == server })?.tools
-            .first(where: { $0.name == tool })
-        guard let catalogTool, catalogTool.baseEnabled else { return false }
-        if let confirmed = self.confirmedCapabilityToolOverridesByTarget[self.currentModelPatchTarget()] {
-            return confirmed.overrides?.mcpToolsDeny[server]?.contains(tool) != true
-        }
-        return !catalogTool.sessionDenied
+        self.composerCapabilitySwitches.connectorEnabled(connector)
     }
 
     func loadComposerCapabilities(force: Bool = false) async {
@@ -258,9 +333,12 @@ extension OpenClawChatViewModel {
         }
         self.composerCapabilityState.loadGeneration &+= 1
         let loadGeneration = self.composerCapabilityState.loadGeneration
+        if !self.composerCapabilityOwnerMatches {
+            self.composerCapabilityState.addRows = nil
+            self.composerCapabilityState.catalog = OpenClawChatComposerCapabilityCatalog()
+        }
         self.composerCapabilityState.ownerID = ownerID
         self.composerCapabilityState.phase = .loading
-        self.composerCapabilityState.catalog = OpenClawChatComposerCapabilityCatalog()
         self.composerCapabilityState.notice = nil
         self.composerCapabilityState.errorMessage = nil
         let target = self.currentModelPatchTarget()
@@ -272,6 +350,7 @@ extension OpenClawChatViewModel {
               self.currentModelPatchTarget() == target
         else { return }
         self.composerCapabilityState.catalog = catalog
+        self.composerCapabilityState.addRows = ChatComposerAddRows(catalog)
         self.composerCapabilityState.phase = catalog.permissionMutationAvailable ||
             catalog.skillsAvailable || catalog.connectorsAvailable || catalog.toolAccessAvailable
             ? .loaded
@@ -305,6 +384,7 @@ extension OpenClawChatViewModel {
         self.composerCapabilityState.mutationGeneration &+= 1
         self.composerCapabilityState.ownerID = ""
         self.composerCapabilityState.phase = .idle
+        self.composerCapabilityState.addRows = nil
         self.composerCapabilityState.catalog = OpenClawChatComposerCapabilityCatalog()
         self.composerCapabilityState.isMutating = false
         self.composerCapabilityState.notice = nil
@@ -319,7 +399,7 @@ extension OpenClawChatViewModel {
         guard mode != self.composerPermissionMode else { return }
         self.performComposerCapabilityPatch(
             OpenClawChatSessionSettingsPatch(permissionMode: .some(mode)),
-            notice: String(localized: "New permissions apply to the next run."))
+            notice: Self.permissionsNextRunNotice)
     }
 
     func toggleComposerWebSearch() {
@@ -384,14 +464,26 @@ extension OpenClawChatViewModel {
         guard !self.composerClearToolOverridesDisabled else { return }
         self.performComposerCapabilityPatch(
             OpenClawChatSessionSettingsPatch(toolOverrides: .some(nil)),
-            notice: String(localized: "Tool overrides will be cleared for the next run."))
+            notice: Self.toolOverridesClearedNextRunNotice)
     }
 
-    private func patchComposerToolOverrides(_ overrides: OpenClawChatSessionToolOverrides) {
+    static var toolOverridesClearedNextRunNotice: String {
+        String(localized: "Tool overrides will be cleared for the next reply.")
+    }
+
+    static var permissionsNextRunNotice: String {
+        String(localized: "New permissions apply to the next reply.")
+    }
+
+    static var toolChangesNextRunNotice: String {
+        String(localized: "Tool changes apply to the next reply.")
+    }
+
+    func patchComposerToolOverrides(_ overrides: OpenClawChatSessionToolOverrides) {
         let normalized = overrides.isEmpty ? nil : overrides
         self.performComposerCapabilityPatch(
             OpenClawChatSessionSettingsPatch(toolOverrides: .some(normalized)),
-            notice: String(localized: "Tool changes apply to the next run."))
+            notice: Self.toolChangesNextRunNotice)
     }
 
     private func performComposerCapabilityPatch(
@@ -403,9 +495,15 @@ extension OpenClawChatViewModel {
               self.composerCapabilityState.phase == .loaded,
               !self.composerCapabilityState.isMutating
         else { return }
+        if self.isNewChatDraft {
+            guard !self.isSubmittingDraft else { return }
+            _ = self.stageNewChatDraftSettings(patch)
+            self.composerCapabilityState.notice = notice
+            return
+        }
         guard let expectedSessionID = self.composerCapabilitySessionID else {
             self.composerCapabilityState.errorMessage = String(
-                localized: "Refresh this thread before changing its capabilities.")
+                localized: "Reload this chat before changing its tools.")
             return
         }
         let target = self.currentModelPatchTarget()
@@ -491,7 +589,12 @@ extension OpenClawChatViewModel {
                 }
                 guard isCurrentMutation() else { return }
                 self.composerCapabilityState.errorMessage = error.localizedDescription
-                self.errorText = error.localizedDescription
+                self.postSettingChangeFailure(patch) {
+                    self.reportFailure(
+                        String(localized: "Couldn’t update this chat’s settings."),
+                        error,
+                        while: "update chat capabilities")
+                }
             }
         }
     }

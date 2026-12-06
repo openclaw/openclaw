@@ -9,6 +9,52 @@ import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 it.skipIf(process.platform === "win32")(
+  "excludes incompatible generator inputs from compiled worker archive lookup",
+  () => {
+    const action = parse(readFileSync(".github/actions/setup-node-env/action.yml", "utf8"));
+    const step = action.runs.steps.find(
+      (candidate: { name: string }) => candidate.name === "Resolve compiled worker archive",
+    );
+    const root = tempDirs.make("openclaw-worker-archive-");
+    const output = path.join(root, "output");
+    const manifest = path.join(root, "package.json");
+    const lock = path.join(root, "pnpm-lock.yaml");
+    writeFileSync(manifest, '{"name":"fixture"}\n');
+    writeFileSync(lock, "lockfileVersion: '9.0'\n");
+    const resolve = (preset = "full") => {
+      const result = spawnSync("/bin/bash", ["-e", "-c", step.run], {
+        cwd: root,
+        encoding: "utf8",
+        env: { PATH: process.env.PATH, GITHUB_OUTPUT: output, PREFIX: "worker", PRESET: preset },
+      });
+      expect(result.status, result.stderr).toBe(0);
+      return Object.fromEntries(
+        readFileSync(output, "utf8")
+          .trim()
+          .split("\n")
+          .map((line) => line.split("=")),
+      );
+    };
+    const baseline = resolve();
+    writeFileSync(path.join(root, "unrelated.ts"), "export const changed = true;\n");
+    expect(resolve()).toEqual(baseline);
+    writeFileSync(manifest, '{"name":"fixture","version":"2.0.0"}\n');
+    const changedManifest = resolve();
+    expect(changedManifest.prefix).not.toBe(baseline.prefix);
+    writeFileSync(lock, "lockfileVersion: '9.0'\nimporters: {}\n");
+    const changedLock = resolve();
+    expect(changedLock.prefix).not.toBe(changedManifest.prefix);
+    for (const preset of ["runtime", "tooling"]) {
+      expect(resolve(preset)).toEqual({
+        prefix: changedLock.prefix,
+        preset,
+        path: `.artifacts/vitest-worker-cache/run-cache-${preset}-0`,
+      });
+    }
+  },
+);
+
+it.skipIf(process.platform === "win32")(
   "preserves the transform generation through the setup action",
   () => {
     const action = parse(readFileSync(".github/actions/setup-node-env/action.yml", "utf8"));

@@ -15,9 +15,8 @@ OpenClaw assembles its own system prompt on every run. It includes:
 
 - Tool list + short descriptions
 - Skills list (metadata only; instructions load on demand with `read`). Native
-  Codex turns on the managed bundled app-server get the compact skills block
-  in parent-local model request instructions. Connections without that relay use
-  thread developer instructions; other harnesses get it in the normal prompt surface.
+  Codex turns get the compact skills block in thread developer instructions,
+  inside the cached prompt prefix; other harnesses get it in the normal prompt surface.
   Bounded by `skills.limits.maxSkillsPromptChars`, with optional per-agent
   override at `agents.entries.*.skillsLimits.maxSkillsPromptChars`.
 - Self-update instructions
@@ -29,7 +28,7 @@ OpenClaw assembles its own system prompt on every run. It includes:
   `60000`).
   - Native Codex turns do not paste raw `MEMORY.md` when memory tools are
     available for that workspace; they get a small memory pointer in
-    parent-local request instructions instead and use memory
+    thread developer instructions instead and use memory
     tools on demand. If tools are disabled, memory search is unavailable, or
     the active workspace differs from the agent memory workspace, `MEMORY.md`
     falls back to the normal bounded turn-context path.
@@ -41,9 +40,7 @@ OpenClaw assembles its own system prompt on every run. It includes:
     daily memory for that first turn, controlled by
     `agents.defaults.startupContext`. Bare chat `/new` and `/reset` are
     acknowledged without invoking the model.
-  - Post-compaction `AGENTS.md` excerpts require explicit
-    `agents.defaults.compaction.postCompactionSections` opt-in; plugins can add
-    other context through `before_prompt_build`.
+  - Plugins can add context after compaction through `before_prompt_build`.
 - Time (UTC + user timezone)
 - Reply tags + heartbeat behavior
 - Runtime metadata (host/OS/model/thinking)
@@ -69,10 +66,9 @@ Runtime-heavy surfaces have their own explicit caps under
 `agents.defaults.contextLimits` (per-agent overrides under
 `agents.entries.*.contextLimits`):
 
-| Key                      | Purpose                                                                  |
-| ------------------------ | ------------------------------------------------------------------------ |
-| `memoryGetMaxChars`      | Max characters `memory_get` returns before truncation.                   |
-| `postCompactionMaxChars` | Max characters retained from `AGENTS.md` during post-compaction refresh. |
+| Key                 | Purpose                                                |
+| ------------------- | ------------------------------------------------------ |
+| `memoryGetMaxChars` | Max characters `memory_get` returns before truncation. |
 
 These are bounded runtime excerpts and injected runtime-owned blocks,
 separate from bootstrap limits, startup-context limits, and skills prompt

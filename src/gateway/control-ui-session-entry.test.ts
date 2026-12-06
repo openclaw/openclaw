@@ -20,6 +20,7 @@ import {
 } from "./control-ui-session-entry-path.js";
 import { serveControlUiSessionEntry } from "./control-ui-session-entry.js";
 import { AUTH_TOKEN, createRequest, createResponse } from "./server-http.test-harness.js";
+import { sessionProjectionNotReady } from "./session-projection-work.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
 import { createSessionRowProjectionFixture } from "./session-row-projection.test-support.js";
 
@@ -37,6 +38,14 @@ vi.mock(import("./control-ui-session-path-resolve.js"), async (importOriginal) =
   resolveControlUiSessionPath: resolveSession,
 }));
 const canonical = "/control/chat/main/launch-12345678aaaa40008000000000000001";
+const expectedTarget = {
+  namespace: "chat",
+  kind: "short",
+  agentId: "main",
+  shortId: "12345678aaaa40008000000000000001",
+  slugHint: "launch",
+  literalSessionKey: "agent:main:launch-12345678aaaa40008000000000000001",
+};
 const entry = entryUrl(canonical, "/control");
 const profile = { profileId: "viewer", displayName: "Viewer", hasAvatar: false, updatedAt: 1 };
 const projection = {} as SessionRowProjection;
@@ -183,25 +192,48 @@ describe("protected canonical session handoff", () => {
     expect(parseReturn(`${path}&${duplicate}`, "/control")).toBeNull();
   });
 
-  it.each([
-    "__openclawSessionFacePreference=1",
-    "__openclawSessionKey=agent%3Aother%3Adashboard%3A11111111-2222-3333-4444-555555555555",
-    "__openclawSessionKey=agent%3Amain%3Adashboard%3A11111111-2222-3333-4444-555555555555&__openclawComposerFocus=1",
-  ])("preserves navigation hints %s without changing the authenticated target", async (query) => {
-    const path = `${canonical}?${query}`;
+  const navigationHints: Array<[string, string]> = [
+    ["__openclawSessionKey", "agent:other:dashboard:11111111-2222-3333-4444-555555555555"],
+    ["__openclawComposerFocus", "1"],
+    ["draft", "follow up & = 雪"],
+  ];
+  const hintOrders: Array<Array<[string, string]>> = [
+    [],
+    ...navigationHints.flatMap((first) =>
+      navigationHints.flatMap((second) =>
+        first === second
+          ? [[first]]
+          : [
+              [first, second],
+              [first, second].concat(
+                navigationHints.filter((third) => third !== first && third !== second),
+              ),
+            ],
+      ),
+    ),
+  ];
+  it.each(
+    hintOrders.map((hints) => ({ hints, order: hints.map(([key]) => key).join(",") || "none" })),
+  )("keeps pathname identity with navigation hints $order", async ({ hints }) => {
+    const query = new URLSearchParams(hints).toString();
+    const path = query ? `${canonical}?${query}` : canonical;
+    expect(parseReturn(path, "/control")).toEqual(expectedTarget);
+
+    const opened = await request(entryUrl(path, "/control"));
+
+    expect(opened.res.statusCode).toBe(200);
+    expect(opened.serveApp).toHaveBeenCalledExactlyOnceWith(path, expect.any(Function));
+    expect(resolveSession).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ target: expectedTarget }),
+    );
+  });
+
+  it("preserves face preference without changing the authenticated target", async () => {
+    const path = `${canonical}?__openclawSessionFacePreference=1`;
     const opened = await request(entryUrl(path, "/control"));
     expect(opened.serveApp).toHaveBeenCalledWith(path, expect.any(Function));
     expect(resolveSession).toHaveBeenCalledWith(
-      expect.objectContaining({
-        target: {
-          namespace: "chat",
-          kind: "short",
-          agentId: "main",
-          shortId: "12345678aaaa40008000000000000001",
-          slugHint: "launch",
-          literalSessionKey: "agent:main:launch-12345678aaaa40008000000000000001",
-        },
-      }),
+      expect.objectContaining({ target: expectedTarget }),
     );
   });
 
@@ -217,6 +249,15 @@ describe("protected canonical session handoff", () => {
     expect(opened.setHeader).toHaveBeenCalledWith("X-OpenClaw-Session-Entry", "1");
     current.mockReturnValue(false);
     expect(opened.serveApp.mock.calls[0]?.[1]?.()).toBe(false);
+  });
+  it("answers still-loading sessions with a retryable 503, never a denial", async () => {
+    resolveSession.mockRejectedValue(sessionProjectionNotReady());
+    for (const path of [`${entry}&probe=1`, entry]) {
+      const result = await request(path);
+      expect(result.res.statusCode).toBe(503);
+      expect(result.setHeader).toHaveBeenCalledWith("Retry-After", "1");
+      expect(result.serveApp).not.toHaveBeenCalled();
+    }
   });
   it("ends a denied handoff without redirecting into another reader probe", async () => {
     resolveSession.mockResolvedValue(null);

@@ -19,6 +19,7 @@ import {
   assertCodexBindingMayBeReplaced,
   type CodexAppServerPendingSupervisionBranch,
   type CodexAppServerThreadBinding,
+  sessionBindingIdentity,
 } from "./session-binding.js";
 import {
   isTransientWebSearchRestriction,
@@ -58,7 +59,9 @@ import {
   throwIfCodexThreadLifecycleAborted,
   tryReuseCodexLiveThread,
 } from "./thread-lifecycle-warm.js";
+import { assertCodexNativeContextFallbackAllowed, assertReviewedThread } from "./thread-policy.js";
 import { splitCodexExtraSystemPrompt } from "./thread-prompt.js";
+import { matchCodexRemoteResumeRuntimeFingerprint } from "./thread-remote-runtime.js";
 import { isTransientCodexRestrictedTurn } from "./thread-restricted-resume.js";
 import { materializePendingSupervisionBranch } from "./thread-supervision.js";
 
@@ -76,7 +79,7 @@ export async function startOrResumeThread(
     const assert = authority.assertCurrent;
     const params: CodexStartOrResumeThreadParams = { ...input, assertCurrent: assert, authority };
     const expectedOwnership = params.params.expectedSessionRuntimeOwnership;
-    let binding = saved;
+    let binding = assertReviewedThread(params.params.providerReviewAcknowledgment, saved);
     const assertReplacementAllowed = (operation: string) => {
       // Review validation runs after preparation; never replace its native history first.
       if (params.params.providerReviewAcknowledgment) {
@@ -148,6 +151,7 @@ export async function startOrResumeThread(
     const initialBoundClientId = binding?.clientId;
     const initialBoundRestrictedThread = Boolean(binding?.restrictedThreadConfigFingerprint);
     const throwIfAborted = () => throwIfCodexThreadLifecycleAborted(params.signal);
+    const turnContext = splitCodexExtraSystemPrompt(params.params).turn;
     // Rotation changes the physical binding, not this attempt's admitted tier.
     let serviceTierAdmission: CodexThreadRequestContext["serviceTierAdmission"] | undefined;
     const prepareRequestContext = async () => {
@@ -163,19 +167,20 @@ export async function startOrResumeThread(
         throwIfAborted,
       });
       serviceTierAdmission = context.serviceTierAdmission;
-      // Managed requests own a parent-local carrier. Only uncovered connections
-      // put refreshable instructions in native thread state; recompute after route changes.
+      if (!params.inferenceRoute) {
+        assertCodexNativeContextFallbackAllowed(params.client, binding?.threadId, turnContext);
+      }
+      // Stable context always uses the cached native thread carrier. A relay carries
+      // per-turn plugin context for this request only; recompute after route changes.
       params.refreshableInstructions = params.inferenceRoute
-        ? undefined
-        : input.refreshableInstructions;
+        ? input.refreshableInstructions
+        : joinPresentSections(input.refreshableInstructions, input.turnRefreshableInstructions) ||
+          undefined;
       // Only an actual relay can preserve current context through native compaction.
       params.developerInstructions =
         params.inferenceRoute || input.developerInstructions === undefined
           ? input.developerInstructions
-          : joinPresentSections(
-              input.developerInstructions,
-              splitCodexExtraSystemPrompt(params.params).turn,
-            );
+          : joinPresentSections(input.developerInstructions, turnContext);
       return context;
     };
     const releaseRetainedThread = (
@@ -306,6 +311,7 @@ export async function startOrResumeThread(
       !ringZeroActive && isTransientWebSearchRestriction(params);
     // A temporary first turn must not establish the conversation's durable policy.
     let preserveExistingBinding =
+      params.ephemeral === true ||
       transientNativeToolRestriction ||
       transientWebSearchRestriction ||
       transientDelegationRestriction ||
@@ -329,6 +335,12 @@ export async function startOrResumeThread(
     }
 
     if (binding?.threadId) {
+      // Preserve pending worker ownership across resume and durable parent rotation.
+      if (!incognito && !preserveExistingBinding) {
+        params.appServerRuntimeFingerprint =
+          matchCodexRemoteResumeRuntimeFingerprint(params, binding) ??
+          params.appServerRuntimeFingerprint;
+      }
       if (binding.nativeSkillIsolationFingerprint !== nativeSkillIsolationFingerprint) {
         embeddedAgentLog.debug(
           "codex app-server native skill isolation changed; starting a new thread",
@@ -529,6 +541,15 @@ export async function startOrResumeThread(
     }
     if (binding?.threadId) {
       if (
+        // A fork stores no MCP projection: its first turn resumes the same supervised
+        // thread with that turn's filtered servers, and the binding records them.
+        // Accepted: a supervised thread whose first projection was empty adopts a later
+        // addition once, filtered by the same policy. If another subscriber keeps the
+        // thread loaded, Codex ignores the resume override, so it gets fewer tools.
+        !(
+          binding.connectionScope === "supervision" &&
+          binding.userMcpServersFingerprint === undefined
+        ) &&
         !areUserMcpServersFingerprintsCompatible({
           previous: binding.userMcpServersFingerprint,
           next: userMcpServersFingerprint,
@@ -657,12 +678,13 @@ export async function startOrResumeThread(
             buildLoadedPluginThreadConfig,
             prepareResume: () => prepareCodexThreadResume(params, resumeBinding, requestContext),
             releaseRetainedThread: async (assertCurrent) => {
-              await releaseRetainedThread(
+              const released = await releaseRetainedThread(
                 resumeBinding.threadId,
                 resumeBinding.clientId,
                 assertCurrent,
                 { waitForBackgroundCleanup: true },
               );
+              return released && (!resumeBinding.clientId || resumeBinding.clientId === clientId);
             },
           });
           if (resumed) {
@@ -706,6 +728,10 @@ export async function startOrResumeThread(
         await releaseRetainedThread(initialBoundThreadId);
       }
     }
+    // A transient thread does not inherit custody from the saved binding.
+    if (preserveExistingBinding || restrictedToolSurface || ringZeroActive) {
+      params.appServerRuntimeFingerprint = input.appServerRuntimeFingerprint;
+    }
     const started = await startFreshCodexThread(params, {
       ...requestContext,
       prebuiltPluginThreadConfig,
@@ -725,6 +751,22 @@ export async function startOrResumeThread(
     }
     return publishCodexThreadInferenceBinding(params, started);
   };
+  if (input.ephemeral) {
+    // Not the session's thread: no binding read, lease or write.
+    if (!input.authority) {
+      throw new Error("An ephemeral Codex thread needs the caller's admitted authority");
+    }
+    return await prepare(
+      sessionBindingIdentity({
+        sessionId: input.params.sessionId,
+        sessionKey: input.params.sessionKey,
+        agentId: input.agentId ?? input.params.agentId,
+        config: input.params.config,
+      }),
+      undefined,
+      input.authority,
+    );
+  }
   return withCodexThreadLifecycleBinding(input, prepare, async (error) => {
     // Warm reuse transfers its claim before publication and lease settlement.
     // Until this function returns, a rejected preparation still owns cleanup.

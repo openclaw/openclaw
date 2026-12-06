@@ -1,6 +1,7 @@
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
+import { omitPendingSessionFailure } from "../../config/sessions/session-entry-view.js";
 import type {
   ChatHistoryPage,
   ChatHistoryPageParams,
@@ -15,8 +16,11 @@ import { registerDeflatedSegment } from "../server/ws-compression.js";
 import { prepareSessionFastModePresentation } from "../session-fast-mode-presentation.js";
 import { presentSessionPin, usesLegacySessionPins } from "../session-pin-compatibility.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
-import { withReadySessionRows, type SessionRowReadView } from "../session-row-prepared-read.js";
-import { prepareProjectedSessionPresentation } from "../session-row-presentation.js";
+import {
+  prepareSessionRowSharing,
+  withReadySessionRows,
+  type SessionRowReadView,
+} from "../session-row-prepared-read.js";
 import { getSessionRowProjection } from "../session-row-projection-access.js";
 import {
   hiddenSessionNotFound,
@@ -24,6 +28,8 @@ import {
 } from "../session-sharing-policy.js";
 import {
   prepareSessionMutationFacts,
+  type PreparedSessionSourceFacts,
+  type SessionFactsRead,
   SessionMutationFactsUnavailableError,
 } from "../session-sharing-preparation.js";
 import {
@@ -63,6 +69,7 @@ export async function readChatHistoryRequestPage(
     cfg: OpenClawConfig;
     method: ChatHistoryMethod;
     deltaCursor?: string;
+    pendingFailure?: { runId: string };
     projectMentions: ChatHistoryMessageProjector;
   },
 ) {
@@ -91,6 +98,13 @@ export async function readChatHistoryRequestPage(
   }
   const { encodedResponse, encodedMessagesDeflate, messageModelIndex } = historyPage;
   if (!encodedResponse) {
+    // Held pages use the ordinary unencoded path; remove the receipt before budgeting it.
+    if (request.pendingFailure) {
+      historyPage.messages = omitPendingSessionFailure(
+        historyPage.messages,
+        request.pendingFailure,
+      );
+    }
     return { historyPage, responsePage: prepareChatHistoryResponsePage(historyPage, params) };
   }
   if (encodedMessagesDeflate) {
@@ -119,6 +133,7 @@ export async function prepareChatHistorySessionRead({
   sessionKey,
   agentIdOverride,
   requestedSessionId,
+  controlUiMessageAnchor,
   retainedSessionId,
 }: Pick<
   GatewayRequestHandlerOptions,
@@ -128,6 +143,7 @@ export async function prepareChatHistorySessionRead({
   sessionKey: string;
   agentIdOverride?: string;
   requestedSessionId?: string;
+  controlUiMessageAnchor?: boolean;
   retainedSessionId?: string;
 }) {
   const unavailable = (message: string) => respondChatHistoryUnavailable(method, respond, message);
@@ -211,7 +227,7 @@ export async function prepareChatHistorySessionRead({
   const authorizeSharing = (
     current: NonNullable<ReturnType<typeof selectSession>>,
     read: SessionRowReadView,
-  ) => authorizeSharingFacts(current, prepareProjectedSessionPresentation(read, client).sharing);
+  ) => authorizeSharingFacts(current, prepareSessionRowSharing(read, client).sharing);
   const selectedSession = await measureDiagnosticsTimelineSpan(
     `gateway.${method}.session_entry`,
     () =>
@@ -235,6 +251,8 @@ export async function prepareChatHistorySessionRead({
         kind: "transcript-binding",
         params: {
           target: { agentId: sessionAgentId, sessionId: requestedSessionId, storePath },
+          // Search links select an original in this chat's history, even across idle resets.
+          ancestorOfSessionId: controlUiMessageAnchor ? entry?.sessionId : undefined,
         },
       },
       signal,
@@ -278,6 +296,7 @@ export async function prepareChatHistorySessionRead({
       });
       signal?.throwIfAborted();
     }
+    let currentRecord = selectedSession.record;
     const readCurrentSharing = (read: SessionRowReadView) => {
       const current = selectSession(read);
       if (!current) {
@@ -332,6 +351,7 @@ export async function prepareChatHistorySessionRead({
       if (!sharing) {
         return undefined;
       }
+      currentRecord = current.record;
       return currentEntry
         ? {
             visibility: resolveSessionVisibility(currentEntry),
@@ -350,6 +370,9 @@ export async function prepareChatHistorySessionRead({
     signal?.throwIfAborted();
     return {
       selectedSession,
+      get currentRecord() {
+        return currentRecord;
+      },
       entry,
       queries,
       readCurrentSharing,
@@ -364,15 +387,14 @@ export async function prepareChatHistorySessionRead({
         // A queued successor may rotate the current row while sharing preparation or retained binding checks await.
         // Reacquire sharing once and repeat every transcript and authority check.
         for (let attempt = 0; attempt < 2; attempt += 1) {
-          let releaseFacts: (() => void) | undefined;
+          let facts: SessionFactsRead<PreparedSessionSourceFacts> | undefined;
           try {
-            const facts = await prepareSessionMutationFacts({
+            facts = await prepareSessionMutationFacts({
               cfg: context.getRuntimeConfig(),
               sessionKey: canonicalKey,
               agentId: sessionAgentId,
               allowMissing: true,
             });
-            releaseFacts = facts.release;
             if (!(await publication.verify())) {
               unavailable("retained chat history changed while reading");
               return;
@@ -430,8 +452,11 @@ export async function prepareChatHistorySessionRead({
             if (!(error instanceof SessionMutationFactsUnavailableError) || attempt === 1) {
               throw error;
             }
+            // A pending replacement can hide the old facts before its commit changes the root identity.
+            // Join that publication before reacquiring, so both sides of one write use only one retry.
+            await facts?.prepareRead();
           } finally {
-            releaseFacts?.();
+            facts?.release();
           }
         }
       },

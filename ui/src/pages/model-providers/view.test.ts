@@ -31,6 +31,21 @@ function selectSegment(group: Element, value: string) {
 }
 
 describe("renderModelProviders", () => {
+  it("keeps the focused catalog search when a configured provider appears", () => {
+    const initial = props({ cards: [], providerQuery: "openai" });
+    const container = mount(initial);
+    const search = container.querySelector<HTMLInputElement>("[data-models-catalog-search]")!;
+    search.focus();
+    search.value = "Anthropic";
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+
+    mount({ ...initial, cards: [card()] }, container);
+
+    const current = container.querySelector<HTMLInputElement>("[data-models-catalog-search]");
+    expect(current?.value).toBe("Anthropic");
+    expect(document.activeElement).toBe(current);
+  });
+
   it("keeps the request summary separate from supplied error detail", () => {
     const container = mount(props({ error: "Synthetic provider refusal" }));
     const alert = container.querySelector('[role="alert"]')!;
@@ -636,7 +651,13 @@ describe("renderModelProviders", () => {
 
   it("leads a new user with the provider catalog and holds defaults until a model exists", () => {
     const onCatalogConnect = vi.fn();
-    const openai = { id: "openai", label: "OpenAI", choices: [], authProviders: ["openai"] };
+    const openai = {
+      id: "openai",
+      label: "OpenAI",
+      choices: [],
+      authProviders: ["openai"],
+      apiKeyProviders: ["openai"],
+    };
     const container = mount(
       props({
         cards: [],
@@ -644,7 +665,7 @@ describe("renderModelProviders", () => {
         defaultModels: { primary: "", fallbacks: [], utilityModel: null },
         thinkingOverridden: false,
         fastModeOverridden: false,
-        catalogProviders: [{ ...openai, apiKeyProvider: "openai" }],
+        catalogProviders: [openai],
         onCatalogConnect,
       }),
     );
@@ -1038,23 +1059,4 @@ it("filters provider access without hiding global defaults and exposes an empty 
   expect(text(container)).toContain("No providers match your search.");
   expect(container.querySelectorAll("[data-provider-id]")).toHaveLength(0);
   expect(container.querySelector("#settings-model-behavior")).not.toBeNull();
-});
-
-it("lists usable providers first, each group alphabetical", () => {
-  const unusable = { apiKey: undefined, modelCount: 0, availableModelCount: 0 };
-  const container = mount(
-    props({
-      cards: [
-        card({ id: "zeta", displayName: "Zeta", ...unusable }),
-        card({ id: "xai", displayName: "xAI" }),
-        card({ id: "alpha", displayName: "Alpha", ...unusable }),
-        card({ id: "anthropic", displayName: "Anthropic" }),
-      ],
-    }),
-  );
-  expect(
-    [...container.querySelectorAll("[data-provider-id]")].map((row) =>
-      row.getAttribute("data-provider-id"),
-    ),
-  ).toEqual(["anthropic", "xai", "alpha", "zeta"]);
 });

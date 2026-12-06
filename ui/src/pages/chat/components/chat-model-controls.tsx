@@ -60,6 +60,7 @@ function resolveCatalogTriggerStatus(
 
 type ModelControlsViewProps = ChatModelControlsProps & {
   showEffort?: boolean;
+  mobileComposer?: boolean;
   initialDefaultsPending?: boolean;
 };
 
@@ -148,6 +149,7 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
       currentOverride: rawCurrentOverride,
       defaultModel,
       defaultLabel,
+      brandedLabel,
       modelOverrideSource,
       options: selectOptions,
     } = resolveChatModelSelectState(
@@ -217,6 +219,8 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
         ...(catalogEntry?.runtimeChoices?.length && !runtimeSelectionLocked
           ? { agentRuntime: agentRuntime?.id ?? null, agentRuntimeId: agentRuntime?.id }
           : {}),
+        catalogBacked: true,
+        catalogName: catalogEntry?.name.trim(),
         commitValue: isDefault ? "" : option.value,
         isDefault,
         value: option.value,
@@ -253,6 +257,8 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
           continue;
         }
         options.push({
+          catalogBacked: true,
+          catalogName: pickerOption.catalogName,
           value: option.value,
           commitValue: option.value,
           isDefault: false,
@@ -389,6 +395,10 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
       selectedAgentRuntime,
       sessionModelPinned,
       committedModelLabel,
+      triggerBrandedLabel:
+        brandedLabel && selectedEntry && (!modelSelectionLocked || currentOverride)
+          ? resolveChatModelPickerLabel(selectedEntry, brandedLabel, triggerRuntime)
+          : undefined,
       triggerRuntime,
     };
   });
@@ -461,6 +471,7 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
       selectedAgentRuntime,
       sessionModelPinned,
       committedModelLabel,
+      triggerBrandedLabel,
       triggerRuntime,
     } = selection();
     const catalogState = props.modelCatalogState;
@@ -619,6 +630,7 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
           !props.modelSelectionLocked
             ? ""
             : formatPickerModelLabel(committedModelLabel),
+        triggerBrandedLabel,
         triggerModelValue: currentOverride || undefined,
         triggerStatusLabel: props.modelSelectionLocked
           ? undefined
@@ -667,6 +679,7 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
 
 export function ChatModelControls(props: ModelControlsViewProps) {
   const controls = createChatModelControls(props);
+  const showEffort = () => props.showEffort !== false && controls().showEffort;
   return (
     <div
       class="chat-controls__session chat-controls__model chat-controls__model-settings"
@@ -674,8 +687,12 @@ export function ChatModelControls(props: ModelControlsViewProps) {
         !(controls().model.triggerStatusLabel ?? controls().model.triggerModelLabel) || undefined
       }
     >
-      <ChatModelPicker {...controls().model} />
-      {props.showEffort !== false && controls().showEffort ? (
+      <ChatModelPicker
+        {...controls().model}
+        mobileSheet={props.mobileComposer}
+        sessionPreferences={props.mobileComposer && showEffort() ? controls().effort : undefined}
+      />
+      {!props.mobileComposer && showEffort() ? (
         <ChatEffortPicker {...controls().effort} />
       ) : undefined}
     </div>

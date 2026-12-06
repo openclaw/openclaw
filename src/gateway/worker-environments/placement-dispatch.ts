@@ -166,6 +166,8 @@ export function createWorkerPlacementDispatchService(options: WorkerPlacementDis
       "slow placement dispatch",
       "sessions.dispatch",
       "admission",
+      undefined,
+      ["workspaceResolution", "projectIntentPreparation"],
     );
     let dispatchActive = true;
     const assertCurrent = composePlacementAuthorization(authorize, () => {
@@ -242,7 +244,9 @@ export function createWorkerPlacementDispatchService(options: WorkerPlacementDis
         }
       }
       diagnostics?.mark("workspacePreparation");
+      const resolvedWorkspace = diagnostics?.observeSpan("workspaceResolution");
       const workspace = await options.resolveWorkspace(request);
+      resolvedWorkspace?.();
       if (workspace.kind === "repository" && workspace.repository.diskAuthority) {
         throw new Error(
           "Repository disk is already authoritative; resume the original resource instead of allocating a replacement",
@@ -294,6 +298,7 @@ export function createWorkerPlacementDispatchService(options: WorkerPlacementDis
       // Workspace preparation yields; fence the current paired node again before durable provision.
       await startup.validateDevicePlacement(request);
       assertCurrent();
+      const preparedProjectIntent = diagnostics?.observeSpan("projectIntentPreparation");
       const preparedIntent = !request.deviceId
         ? await environments.prepareProjectIntent(request.profileId, {
             machineClass: request.machineClass,
@@ -327,6 +332,7 @@ export function createWorkerPlacementDispatchService(options: WorkerPlacementDis
                 }),
           })
         : undefined;
+      preparedProjectIntent?.();
       assertCurrent();
       diagnostics?.mark("reserveClaim");
       const prepared =
@@ -391,6 +397,7 @@ export function createWorkerPlacementDispatchService(options: WorkerPlacementDis
         placement,
         environment,
         expectedEnvironmentId,
+        admittedIntent: preparedIntent,
         workspace,
         onTransition,
         authorize: assertCurrent,
@@ -418,7 +425,6 @@ export function createWorkerPlacementDispatchService(options: WorkerPlacementDis
             await failure.teardownEnvironment({
               placement: current,
               environmentId: ownedEnvironment?.environmentId ?? null,
-              ownerEpoch: ownedEnvironment?.ownerEpoch ?? null,
               primaryError: error,
             });
           }

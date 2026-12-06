@@ -78,9 +78,15 @@ the Gateway; use the [Git installer](/install/installer) when changing that
 installation's owner. Normal package-to-package updates keep using pnpm or Bun.
 
 Git updates build the complete runtime, including plugins and the Control UI,
-in a detached release worktree at the path it serves from. Dev updates preserve local
-commits by rebasing the candidate before its build. After validation, the updater
-publishes a release link.
+in a detached release worktree at the path it serves from. Dev updates rebase
+linear local commits before the build. If local `main` contains a merge that
+upstream does not, the updater merges local `main` into the candidate so edits
+made while resolving the original merge are preserved. If the upstream tip
+conflicts, the updater tries older candidates, up to ten commits including the
+tip. You do not need to configure a Git name or email for the update. The
+updater supplies missing identity fields only for the command that creates the
+candidate commit; it does not change your Git configuration. After validation,
+it publishes a release link.
 It does not move the source checkout's `HEAD` or replace its built runtime.
 The running Gateway keeps its release; the next start loads the selected one.
 Candidate installs and nested build commands use a private pnpm virtual store,

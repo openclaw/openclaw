@@ -327,14 +327,26 @@ export function mergeOrphanedTrailingUserPrompt(params: {
   };
 }
 
+/**
+ * Whether an attempt's file and media reads stay inside its workspace: a participation ceiling, a
+ * required workspace or configured `tools.fs.workspaceOnly`.
+ */
 export function resolveAttemptFsWorkspaceOnly(params: {
   config?: OpenClawConfig;
-  sessionAgentId: string;
+  sessionAgentId?: string;
+  requireWorkspaceOnly?: boolean;
+  thinkLevel?: EmbeddedRunAttemptParams["thinkLevel"];
+  admittedRunContext?: EmbeddedRunAttemptParams["admittedRunContext"];
 }): boolean {
-  return resolveEffectiveToolFsWorkspaceOnly({
-    cfg: params.config,
-    agentId: params.sessionAgentId,
-  });
+  return (
+    params.requireWorkspaceOnly === true ||
+    readAdmittedRunOperatorAuthority(params.admittedRunContext)?.participationCeiling !==
+      undefined ||
+    resolveEffectiveToolFsWorkspaceOnly({
+      cfg: params.config,
+      agentId: params.sessionAgentId,
+    })
+  );
 }
 
 type AfterTurnRuntimeContextAttempt = Pick<
@@ -364,7 +376,6 @@ type AfterTurnRuntimeContextAttempt = Pick<
   | "modelId"
   | "agentHarnessId"
   | "modelSelectionLocked"
-  | "thinkLevel"
   | "reasoningLevel"
   | "bashElevated"
   | "extraSystemPrompt"
@@ -374,6 +385,7 @@ type AfterTurnRuntimeContextAttempt = Pick<
   | "runtimePlan"
   | "userTurnTranscriptRecorder"
 > & {
+  thinkLevel?: EmbeddedRunAttemptParams["thinkLevel"];
   admittedRunContext?: EmbeddedRunAttemptParams["admittedRunContext"];
   sessionId?: EmbeddedRunAttemptParams["sessionId"];
 };
