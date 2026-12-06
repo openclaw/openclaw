@@ -8,11 +8,11 @@ const ERROR_PAYLOAD_PREFIX_RE =
   /^(?:error|(?:[a-z][\w-]*\s+)?api\s*error|apierror|openai\s*error|anthropic\s*error|gateway\s*error|codex\s*error)(?:\s+\d{3})?[:\s-]+/i;
 const HTTP_STATUS_DELIMITER_RE = /(?:\s*:\s*|\s+)/;
 const HTTP_STATUS_PREFIX_RE = new RegExp(
-  `^(?:http\\s*)?(\\d{3})${HTTP_STATUS_DELIMITER_RE.source}(.+)$`,
+  `^(?:http(?:\\/\\d(?:\\.\\d)?)?\\s*)?(\\d{3})${HTTP_STATUS_DELIMITER_RE.source}(.+)$`,
   "i",
 );
 const HTTP_STATUS_CODE_PREFIX_RE = new RegExp(
-  `^(?:http\\s*)?(\\d{3})(?:${HTTP_STATUS_DELIMITER_RE.source}([\\s\\S]+))?$`,
+  `^(?:http(?:\\/\\d(?:\\.\\d)?)?\\s*)?(\\d{3})(?:${HTTP_STATUS_DELIMITER_RE.source}([\\s\\S]+))?$`,
   "i",
 );
 // Built-in provider adapters format status as `OpenAI API error (500): ...` (also

@@ -185,6 +185,15 @@ describe("resolveTransientCronRetryDecision", () => {
     },
   );
 
+  it("retries a one-shot whose unattributed failure is a versioned HTTP 5xx (#197710)", async () => {
+    const job = makeJob("at");
+    await executeAndApply(job, {
+      runIsolatedAgentJob: vi.fn(async () => ({ status: "error" as const, error: "HTTP/2 502" })),
+    });
+    expect(job.enabled).toBe(true);
+    expect(job.state.nextRunAtMs).toBe(endedAt + 30_000);
+  });
+
   it.each([
     { reason: "auth_permanent", consecutiveErrors: 1, expected: "permanent error" },
     { reason: "server_error", consecutiveErrors: 4, expected: "max retries exhausted" },
