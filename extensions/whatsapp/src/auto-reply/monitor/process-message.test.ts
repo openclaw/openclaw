@@ -355,6 +355,31 @@ describe("processMessage inbound context", () => {
     expect(groupHistories.get(historyKey)).toEqual([later]);
   });
 
+  it("keeps a failed turn's history without replaying it to an overlapping mention", async () => {
+    const key = "whatsapp:default:group:123@g.us";
+    const first = { sender: "Alice", body: "first quiet marker" };
+    const later = { sender: "Alice", body: "later quiet marker" };
+    const entries = [first];
+    const groupHistories = new Map([[key, entries]]);
+    await expect(
+      callProcessMessage({
+        groupHistories,
+        dispatchReplyFromConfig: async () => {
+          entries.push(later);
+          await callProcessMessage({ groupHistories });
+          throw new Error("first dispatch failed");
+        },
+      }),
+    ).rejects.toThrow("first dispatch failed");
+    const overlap = buildContextMock.mock.lastCall?.[0].combinedBody;
+    expect(overlap).toContain(later.body);
+    expect(overlap).not.toContain(first.body);
+    await callProcessMessage({ groupHistories });
+    const retry = buildContextMock.mock.lastCall?.[0].combinedBody;
+    expect(retry).toContain(first.body);
+    expect(retry).not.toContain(later.body);
+  });
+
   it.each([
     ["a command reply", "/help", { commandReply: true }],
     ["a full queue", "@bot follow up", { queueCapRejected: true }],
