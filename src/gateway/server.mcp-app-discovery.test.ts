@@ -105,7 +105,7 @@ test.each([
   const { discover, create } = await prepareDiscovery(tools);
   const created = await create();
   expect(created.ok, JSON.stringify(created.error)).toBe(true);
-  const [[ok, result]] = await discover();
+  const [ok, result] = (await discover()).at(0) ?? [];
   expect(ok).toBe(true);
   expect(
     result.servers.flatMap((server: { entrypoints: Array<{ toolName: string }> }) =>
