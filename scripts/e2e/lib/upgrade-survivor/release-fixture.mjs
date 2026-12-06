@@ -163,7 +163,7 @@ patch(
         const prefix = path.join(stateDir, "git-install");
         const trial = JSON.parse(fs.readFileSync(path.join(prefix, "releases", ".trial"), "utf8"));
         const restore = JSON.parse(fs.readFileSync(path.join(path.dirname(path.resolve(prefix, trial.target)), ".restore"), "utf8"));
-        const restoreEntries = restore.files.filter(({ live }) => live === agentPath || live.startsWith(agentPath + "-"));
+        const restoreEntries = restore.files.filter(({ live }: { live: string }) => live === agentPath || live.startsWith(agentPath + "-"));
         fs.writeFileSync(marker, JSON.stringify({ schema, rows, pid: process.pid,
           agent: { schema: agentSchema, added, dev, ino, images, restoreEntries } }));
         process.exit(1);

@@ -526,7 +526,7 @@ try {
     );
     assert.deepEqual(agentIdentity(), { dev, ino }, "Rollback replaced the live agent file");
     assert.deepEqual(
-      agentSchema(),
+      { ...agentSchema() },
       expectedSchema,
       "Rollback did not retain the candidate agent schema",
     );
