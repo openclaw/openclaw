@@ -1,3 +1,4 @@
+import { mimeTypeFromFilePath } from "@openclaw/media-core/mime";
 import type { Command } from "commander";
 import { findDecisionReason } from "../../../packages/media-understanding-common/src/format.js";
 import { resolveFilesystemPath } from "../../infra/home-dir.js";
@@ -49,9 +50,16 @@ export function registerMediaUnderstandingCommand(parent: Command, kind: "audio"
         });
         const modelOverride = requireProviderModelOverride(opts.model);
         const filePath = resolveFilesystemPath(file);
+        const mime =
+          audio &&
+          cfg.tools?.media?.audio?.enabled !== false &&
+          mimeTypeFromFilePath(filePath) === "video/webm"
+            ? await (await import("../../media/media-probe.js")).probeAudioWebmMime(filePath)
+            : undefined;
         // Video registers no --language/--prompt, so these stay undefined there.
         const input = {
           filePath,
+          mime,
           cfg,
           agentId,
           agentDir,
