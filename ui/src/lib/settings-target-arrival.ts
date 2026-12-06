@@ -4,14 +4,6 @@ import { listen } from "./reactive/listener.ts";
 import { resolveScrollBehavior } from "./scroll-behavior.ts";
 import { SETTINGS_ROW_SELECTOR } from "./settings-row-classes.ts";
 
-/** Only the desktop task-progress command requests keyboard editing on arrival. */
-export function isTaskProgressSettingsShortcut(location: Pick<Location, "hash" | "search">) {
-  return (
-    location.hash === "#local.chatShowTaskProgress" &&
-    new URLSearchParams(location.search).get("from") === "task-progress"
-  );
-}
-
 /** Marks the setting a link brought the reader to. */
 const SETTINGS_ARRIVAL_ATTRIBUTE = "data-settings-arrival";
 const ARRIVAL_WASH = "var(--accent-subtle)";
@@ -200,13 +192,7 @@ function arriveAtSettingsTarget(target: HTMLElement, finish: () => void): (() =>
       }
       target.tabIndex = -1;
     }
-    // The desktop progress menu opens its switch for immediate keyboard use.
-    const focusTarget =
-      target.id === "local.chatShowTaskProgress" &&
-      isTaskProgressSettingsShortcut(target.ownerDocument.location)
-        ? target.querySelector<HTMLInputElement>('input[role="switch"]')
-        : null;
-    (focusTarget ?? target).focus({ preventScroll: true });
+    target.focus({ preventScroll: true });
   };
   // A fading mark is wasted while the row is still moving, so it waits for the scroll to end.
   let settledFrames = 0;
