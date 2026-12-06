@@ -5,6 +5,8 @@ import {
   isChannelProgressDraftWorkToolName,
   resolveChannelProgressDraftMaxLineChars,
   resolveChannelProgressDraftMaxLines,
+  resolveChannelStreamingPreviewCommandText,
+  resolveChannelStreamingProgressNarration,
   type ChannelProgressDraftLine,
 } from "openclaw/plugin-sdk/channel-outbound";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
@@ -116,6 +118,16 @@ export function createProgressState(
     deleteCurrent: async () => await retireAnswerLane(getTurn(), "clear"),
   });
   const draftLanes = [draftState.answerLane, draftState.reasoningLane];
+  // Narration parity with Discord: the utility model may only narrate a turn
+  // whose progress draft is the visible status owner.
+  const narrationProgressEnabled =
+    config.streamMode === "progress" &&
+    Boolean(draftState.answerLane.stream) &&
+    resolveChannelStreamingProgressNarration(config.telegramCfg);
+  const narrationHideCommandText = narrationProgressEnabled
+    ? resolveChannelStreamingPreviewCommandText(config.telegramCfg) === "status"
+    : false;
+  let narratorLifecycle: { beginTurn: () => void; stopTurn: () => void } | undefined;
   const settleDraftLanes = async (method: "flush" | "discard" | "clear") => {
     for (const lane of draftLanes) {
       // Accepted blocks and pagination pages retain custody during cleanup.
@@ -136,7 +148,12 @@ export function createProgressState(
         }
       : undefined,
     cleanupUndelivered: true,
-    onFinalStarted: () => progressCompositor.markFinalReplyStarted(),
+    onFinalStarted: () => {
+      progressCompositor.markFinalReplyStarted();
+      // The final answer owns the card now; retiring narration fences any
+      // continuation that would otherwise edit the finished draft.
+      narratorLifecycle?.stopTurn();
+    },
     onFinalDelivered: () => progressCompositor.markFinalReplyDelivered(),
     onCleanupFailure: (error) =>
       config.runtime.error?.(`telegram preview cleanup failed: ${formatErrorMessage(error)}`),
@@ -148,6 +165,15 @@ export function createProgressState(
     commentaryProgressEnabled: progressCompositor.commentaryProgressEnabled,
     progressPreambleEnabled:
       config.streamMode === "progress" && draftState.answerLane.stream ? true : undefined,
+    narrationProgressEnabled,
+    narrationHideCommandText: narrationHideCommandText ? true : undefined,
+    pushNarrationProgress: (text?: string) => progressCompositor.pushNarrationProgress(text),
+    isProgressDraftVisible: () => progressCompositor.isVisible,
+    setProgressNarratorLifecycle: (lifecycle) => {
+      narratorLifecycle = lifecycle;
+    },
+    beginProgressNarratorTurn: () => narratorLifecycle?.beginTurn(),
+    stopProgressNarratorTurn: () => narratorLifecycle?.stopTurn(),
   };
 }
 
