@@ -55,7 +55,7 @@ export function PortalPinLink(props: {
               src={src()}
               alt=""
               aria-hidden="true"
-              draggable={false}
+              draggable="false"
             />
           )}
         </Show>
