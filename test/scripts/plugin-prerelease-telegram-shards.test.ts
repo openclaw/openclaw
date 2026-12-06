@@ -201,6 +201,14 @@ export const collectBundledPluginSources=()=>[{dirName:'source-only',manifestPat
     ].toSorted();
 
     expect(genericRows).toHaveLength(DEFAULT_EXTENSION_TEST_SHARD_COUNT);
+    // Co-locating Discord with Knowledge delayed the Knowledge group past the release job limit.
+    const discordRow = genericRows.find((row) => row.extensions_csv.split(",").includes("discord"));
+    const knowledgeRow = genericRows.find((row) =>
+      row.extensions_csv.split(",").includes("knowledge"),
+    );
+    expect(discordRow).toBeDefined();
+    expect(knowledgeRow).toBeDefined();
+    expect(discordRow).not.toBe(knowledgeRow);
     expect(genericRows.some((row) => row.extensions_csv.split(",").includes("telegram"))).toBe(
       false,
     );
