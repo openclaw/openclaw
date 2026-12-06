@@ -690,8 +690,11 @@ export function applyToolCatalogCompaction(
       continue;
     }
     if (catalogsTool(tool)) {
+      // MCP visibility follows the configured selectors in applyToolSearchCatalog.
       const directVisible =
-        isDirectVisible(tool) || catalogRef.sessionPinnedToolNames?.has(tool.name) === true;
+        isDirectVisible(tool) ||
+        (catalogRef.sessionPinnedToolNames?.has(tool.name) === true &&
+          classifyAgentToolSource(tool).source !== "mcp");
       const entry = toCatalogEntry(tool);
       if (entry.source !== "client" && toolHookContext) {
         // Availability owners can mutate the catalog view. Keep it independent
