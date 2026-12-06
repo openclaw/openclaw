@@ -53,7 +53,11 @@ it("keeps the auth reader alive across committed writes until owner disposal", (
     writer.exec(`UPDATE auth_profile_state SET state_json = '{"lastGood":{"fixture":"new"}}'`);
     const committed = readable({ lastGood: { fixture: "new" } });
     expect(read(databasePath).state).toEqual(committed);
-    expect(acquireReader(databasePath, openReader)).toEqual({ status: "readable", db: reader });
+    expect(acquireReader(databasePath, openReader)).toEqual({
+      status: "readable",
+      db: reader,
+      pooled: true,
+    });
 
     closeAuthProfileReadPool({ kind: "database", databasePath });
     expect(reader.isOpen).toBe(false);

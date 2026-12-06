@@ -18,7 +18,6 @@ import { stageSqliteTransactionState } from "../../infra/sqlite-post-commit.js";
 import { openSqliteReadOnlyDatabase } from "../../infra/sqlite-snapshot-source.js";
 import type { DatabaseFileIdentity } from "../../infra/sqlite-worker-identity.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
-import { isArtifactPreservingStateRead } from "../../state/artifact-preserving-state-reads.js";
 import { openAgentEngineStore } from "../../state/openclaw-agent-db-engine.js";
 import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
 import { agentDatabaseLifecycle } from "../../state/openclaw-agent-db-lifecycle.js";
@@ -252,7 +251,7 @@ export function assertAuthProfileStoreAgentOwner(agentDir: string, agentId: stri
       pathname,
     );
   } finally {
-    if (isArtifactPreservingStateRead("agent", pathname)) {
+    if (!acquired.pooled) {
       acquired.db.close();
     }
   }
@@ -379,7 +378,7 @@ export function readAuthProfileStateJsonTextReadOnly(
   try {
     return readAuthProfileJsonCellText(acquired.db, "state", "agent");
   } finally {
-    if (isArtifactPreservingStateRead("agent", target.path)) {
+    if (!acquired.pooled) {
       acquired.db.close();
     }
   }

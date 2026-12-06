@@ -20,6 +20,10 @@ import { runInDetachedAsyncContext } from "../../shared/detached-async-context.j
 import { isArtifactPreservingStateRead } from "../../state/artifact-preserving-state-reads.js";
 import { assertSupportedAgentSchemaVersion } from "../../state/openclaw-agent-db-schema-read.js";
 import { OPENCLAW_SQLITE_BUSY_TIMEOUT_MS } from "../../state/openclaw-state-db-contract.js";
+import {
+  getOpenClawDatabaseMaintenanceScope,
+  maintenanceOwnerHasSourceCustody,
+} from "../../state/openclaw-state-maintenance-context.js";
 
 export type AuthProfileReadDatabaseOpener = (
   pathname: string,
@@ -128,12 +132,19 @@ export function acquireAuthProfileReadDatabase(
   openReadOnlyDatabase: AuthProfileReadDatabaseOpener,
   schema?: SqliteAuthSchema,
   expectedIdentity?: string,
-): { status: "missing" } | { status: "unreadable" } | { status: "readable"; db: DatabaseSync } {
+):
+  | { status: "missing" }
+  | { status: "unreadable" }
+  | { status: "readable"; db: DatabaseSync; pooled: boolean } {
   const resolvedPath = path.resolve(pathname);
   if (isDeletedAgentDatabasePath(resolvedPath)) {
     return { status: "missing" };
   }
-  const inspection = isArtifactPreservingStateRead("agent", resolvedPath);
+  // A custodied source may open immutable while its custodian writes it during the same
+  // maintenance, so its reader closes after each read instead of staying pooled.
+  const inspection =
+    isArtifactPreservingStateRead("agent", resolvedPath) ||
+    maintenanceOwnerHasSourceCustody(getOpenClawDatabaseMaintenanceScope(), resolvedPath);
   const cached = inspection ? undefined : authProfileReadDatabases.get(resolvedPath);
   if (
     cached?.ready &&
@@ -159,7 +170,7 @@ export function acquireAuthProfileReadDatabase(
     authProfileReadDatabases.delete(resolvedPath);
     authProfileReadDatabases.set(resolvedPath, cached);
     armReadHandleIdleClose(resolvedPath, cached);
-    return { status: "readable", db: cached.db };
+    return { status: "readable", db: cached.db, pooled: true };
   }
   if (cached) {
     closeAuthProfileReadDatabase(resolvedPath);
@@ -213,7 +224,7 @@ export function acquireAuthProfileReadDatabase(
     return { status: "unreadable" };
   }
   if (inspection) {
-    return { status: "readable", db };
+    return { status: "readable", db, pooled: false };
   }
   try {
     while (authProfileReadDatabases.size > AUTH_PROFILE_READ_HANDLE_CAP) {
@@ -234,5 +245,5 @@ export function acquireAuthProfileReadDatabase(
     throw error;
   }
   candidate.ready = true;
-  return { status: "readable", db };
+  return { status: "readable", db, pooled: true };
 }

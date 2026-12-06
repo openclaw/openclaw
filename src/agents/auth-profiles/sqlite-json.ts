@@ -14,7 +14,6 @@ import {
   type SqliteSchemaFacts,
 } from "../../infra/sqlite-schema-facts.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
-import { isArtifactPreservingStateRead } from "../../state/artifact-preserving-state-reads.js";
 import type { DB as OpenClawAgentKyselyDatabase } from "../../state/openclaw-agent-db.generated.js";
 import type { DB as OpenClawStateKyselyDatabase } from "../../state/openclaw-state-db.generated.js";
 import {
@@ -203,7 +202,7 @@ export function inspectAgentAuthProfileJsonCellReadOnly(
     closeAuthProfileReadDatabase(databasePath);
     return { status: "unreadable" };
   } finally {
-    if (isArtifactPreservingStateRead("agent", databasePath)) {
+    if (!acquired.pooled) {
       acquired.db.close();
     }
   }
@@ -250,7 +249,7 @@ export function readAuthProfileRowsReadOnly(
     closeAuthProfileReadDatabase(databasePath);
     return { store: { status: "unreadable" }, state: { status: "unreadable" }, cacheable: false };
   } finally {
-    if (isArtifactPreservingStateRead("agent", databasePath)) {
+    if (!acquired.pooled) {
       acquired.db.close();
     } else if (!keepReader) {
       closeAuthProfileReadDatabase(databasePath);
