@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { X509Certificate } from "node:crypto";
+import { randomUUID, X509Certificate } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { rootCertificates } from "node:tls";
@@ -25,11 +25,14 @@ it.skipIf(process.platform === "win32")(
         mode: 0o700,
       },
     );
+    const proxy = new URL("http://127.0.0.1:3128");
+    proxy.username = "openclaw";
+    proxy.password = randomUUID();
     const run = (credential: string) =>
       spawnSync("bash", ["scripts/qa/pond-convex.sh", "test-lease", "slack", "--doctor"], {
         env: {
           PATH: dir + ":" + process.env.PATH,
-          HTTPS_PROXY: "http://openclaw:host-only@127.0.0.1:3128",
+          HTTPS_PROXY: proxy.href,
           NODE_EXTRA_CA_CERTS: ca,
           OPENCLAW_QA_CONVEX_SITE_URL: "https://example.convex.site",
           OPENCLAW_QA_CONVEX_SECRET_CI: credential,
@@ -44,7 +47,8 @@ it.skipIf(process.platform === "win32")(
     expect(new X509Certificate(protectedRun.stdout).raw).toEqual(
       new X509Certificate(certificate).raw,
     );
-    expect(protectedRun.stdout).not.toMatch(/host-only|private-file-trailer|oc-sent-v2/);
+    expect(protectedRun.stdout + protectedRun.stderr).not.toContain(proxy.password);
+    expect(protectedRun.stdout).not.toMatch(/private-file-trailer|oc-sent-v2/);
     const plaintext = run("raw-fixture");
     expect(plaintext.status).toBe(2);
     expect(plaintext.stdout).toBe("");
