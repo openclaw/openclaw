@@ -15,7 +15,7 @@ import {
   type SessionCostUsageRollupRow,
 } from "./session-cost-usage-cache.kernel.js";
 import {
-  hasUsageCountedTranscriptFiles,
+  listUsageCountedTranscriptFiles,
   listUsageCountedTranscriptSources,
   readUsageCostTranscriptSourceStats,
   resolveUsageCostTranscriptFiles,
@@ -291,8 +291,8 @@ export async function executeUsageCostWorker(
     return readUsageOverviewSqlInWorker({
       operation,
       agentId: location.agentId,
-      hasFileSources: () =>
-        hasUsageCountedTranscriptFiles(location.agentId, {
+      listFiles: () =>
+        listUsageCountedTranscriptFiles(location.agentId, {
           ...access,
           storePath: location.storePath,
           minMtimeMs: operation.startMs,

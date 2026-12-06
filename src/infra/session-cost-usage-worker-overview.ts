@@ -11,6 +11,7 @@ import {
 } from "./session-cost-usage-collection.js";
 import { createUsageOverviewBatchBuilder } from "./session-cost-usage-overview-batch.js";
 import { expandUsageOverviewFamilies } from "./session-cost-usage-overview-load.js";
+import { readKeptUsageSourcesInDatabase } from "./session-cost-usage-overview-sql.worker.js";
 import {
   readSessionUsageMissingCostInDatabase,
   readSessionUsageQuarterTotalsInDatabase,
@@ -457,6 +458,10 @@ export async function projectUsageCostQuartersInWorker(params: {
           const reportSources = isPostgresSqlConnection(db)
             ? undefined
             : readSessionUsageSourcesInDatabase(db);
+          // Deleted sessions keep their usage rows; an archived transcript of one never counts
+          // a second time.
+          const kept = reportSources ? readKeptUsageSourcesInDatabase(db, operation) : [];
+          const keptSessions = new Set(kept.map((source) => source.session_id));
           const entries = readUsageCostQuarterSnapshotInDatabase(db, {
             filePaths: [...new Set(paths.filter((path) => path !== undefined))],
             startMs: operation.startMs,
@@ -466,12 +471,14 @@ export async function projectUsageCostQuartersInWorker(params: {
             reportSources,
             throwIfCancelled: params.throwIfCancelled,
           });
-          const states = instances.map((_, index) =>
-            evaluateInstance({
-              path: paths[index],
-              file: files[index],
-              entry: paths[index] === undefined ? undefined : entries.get(paths[index]),
-            }),
+          const states = instances.map((instance, index): InstanceState | { state: "kept" } =>
+            instance.sessionId !== undefined && keptSessions.has(instance.sessionId)
+              ? { state: "kept" }
+              : evaluateInstance({
+                  path: paths[index],
+                  file: files[index],
+                  entry: paths[index] === undefined ? undefined : entries.get(paths[index]),
+                }),
           );
           const included = new Map<number, { key: string; updatedAt: number }>();
           for (const [index, state] of states.entries()) {
@@ -479,6 +486,12 @@ export async function projectUsageCostQuartersInWorker(params: {
             if (state.state === "covered" && entry?.sourceId !== undefined) {
               included.set(entry.sourceId, { key: entry.row.key, updatedAt: entry.row.updatedAt });
             }
+          }
+          for (const source of kept) {
+            included.set(source.source_id, {
+              key: source.rollup_key,
+              updatedAt: source.rollup_updated_at,
+            });
           }
           const rowTotals =
             included.size > 0
@@ -501,6 +514,9 @@ export async function projectUsageCostQuartersInWorker(params: {
       const file = files[index];
       const entry = paths[index] === undefined ? undefined : read?.entries.get(paths[index]);
       const instance = read?.states[index] ?? { state: "pending" as const };
+      if (instance.state === "kept") {
+        continue;
+      }
       if (instance.state === "pending") {
         counts.stale += 1;
         staleSessionFiles.add(source.sessionFile);

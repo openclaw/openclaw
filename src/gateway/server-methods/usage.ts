@@ -35,6 +35,7 @@ import type {
   UsageOverviewOptions,
   UsageOverviewSlice,
 } from "../../shared/usage-types.js";
+import { readResidentUserProfileAliases } from "../../state/user-profile-list.js";
 import {
   sessionDeliveryChannel,
   sessionDeliveryOrigin,
@@ -83,6 +84,7 @@ import {
 } from "./usage-session-loading.js";
 import {
   hasIncognitoUsageSessions,
+  listVisibleUsageSessionKeys,
   loadUsageSessionContext,
   projectUsageCreator,
   selectUsageSessions,
@@ -135,7 +137,7 @@ export const usageHandlers: GatewayRequestHandlers = {
     const config = context.getRuntimeConfig();
     const sessionCap = operatorSessionCap(client ?? null, config);
     const visibilityFilter: Parameters<typeof selectUsageSessions>[0]["visibilityFilter"] =
-      sessionCap === "none" || sessionCap === "invited"
+      sessionCap !== undefined
         ? (key, entry, target) =>
             createSessionListEntryFilter({
               client: client ?? null,
@@ -224,7 +226,6 @@ export const usageHandlers: GatewayRequestHandlers = {
       !includeUntimestamped &&
       !specificKey &&
       !creatorKey &&
-      !visibilityFilter &&
       !p.query?.trim() &&
       !p.selectedDays?.length &&
       !p.selectedHours?.length &&
@@ -262,7 +263,7 @@ export const usageHandlers: GatewayRequestHandlers = {
           const summedAgents =
             sqlOverview && !hasIncognitoUsageSessions(effectiveAgentId)
               ? await budget.read(
-                  () =>
+                  async () =>
                     loadUsageOverviewSqlAgents({
                       config,
                       agentId: effectiveAgentId,
@@ -271,6 +272,21 @@ export const usageHandlers: GatewayRequestHandlers = {
                       dayBucket,
                       grouping: groupingMode,
                       page: sqlOverview,
+                      ...(visibilityFilter
+                        ? {
+                            viewer: {
+                              creatorIds: profileId
+                                ? [profileId, ...readResidentUserProfileAliases(profileId)]
+                                : [],
+                              shared: sessionCap !== "none" && sessionCap !== "invited",
+                              visibleKeys: await listVisibleUsageSessionKeys({
+                                projection: requireSessionRowProjection(context),
+                                agentId: effectiveAgentId,
+                                visibilityFilter,
+                              }),
+                            },
+                          }
+                        : {}),
                     }),
                   () => undefined,
                 )
@@ -297,6 +313,7 @@ export const usageHandlers: GatewayRequestHandlers = {
                             sessionId: row.sessionId,
                             mtime: row.mtimeMs,
                             key: row.sessionKey,
+                            ...(row.sessionFile ? { sessionFile: row.sessionFile } : {}),
                           })),
                         ),
                         keys: new Set(
