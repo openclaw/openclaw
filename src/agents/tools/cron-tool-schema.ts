@@ -267,7 +267,7 @@ function createCronPayloadSchema(params: {
         timeoutSeconds: Type.Optional(
           Type.Union([Type.Number({ minimum: 0 }), Type.Null()], {
             description:
-              "Timeout seconds; null restores the default on update (omission preserves it)",
+              "Timeout seconds (0 = none); null restores the default on update (omission preserves it)",
           }),
         ),
         ...(params.triggersEnabled
@@ -285,7 +285,11 @@ function createCronPayloadSchema(params: {
         includeReasoning: Type.Optional(
           Type.Boolean({ description: "Include reasoning with a meaningful delivered result" }),
         ),
-        skipIfScratchEmpty: Type.Optional(Type.Boolean()),
+        skipIfScratchEmpty: Type.Optional(
+          Type.Boolean({
+            description: "agentTurn: skip a run whose scratch checklist is explicitly empty",
+          }),
+        ),
         allowUnsafeExternalContent: Type.Optional(
           Type.Boolean({ description: "Allow untrusted external content in prompt" }),
         ),
@@ -335,8 +339,16 @@ function createCronDeliverySchema(): TSchema {
     Type.Object(
       {
         mode: optionalStringEnum(CRON_DELIVERY_MODES, { description: "Delivery mode" }),
-        target: Type.Optional(Type.Union([Type.Literal("owner"), Type.Null()])),
-        directPolicy: Type.Optional(Type.Union([stringEnum(["allow", "block"]), Type.Null()])),
+        target: Type.Optional(
+          Type.Union([Type.Literal("owner"), Type.Null()], {
+            description: "owner: resolve the owner's direct message at delivery, never a group",
+          }),
+        ),
+        directPolicy: Type.Optional(
+          Type.Union([stringEnum(["allow", "block"]), Type.Null()], {
+            description: "block: never deliver to a direct message",
+          }),
+        ),
         channel: deliveryStringSchema("Delivery channel"),
         to: deliveryStringSchema("Delivery target"),
         threadId: Type.Optional(
@@ -453,17 +465,20 @@ function buildCronToolSchema(options?: CronToolSchemaOptions): TSchema {
         }),
         pacing: createCronPacingSchema(),
         activeHours: Type.Optional(
-          Type.Union([
-            Type.Object(
-              {
-                start: Type.String(),
-                end: Type.String(),
-                timezone: Type.Optional(Type.String()),
-              },
-              { additionalProperties: false },
-            ),
-            Type.Null(),
-          ]),
+          Type.Union(
+            [
+              Type.Object(
+                {
+                  start: Type.String(),
+                  end: Type.String(),
+                  timezone: Type.Optional(Type.String()),
+                },
+                { additionalProperties: false },
+              ),
+              Type.Null(),
+            ],
+            { description: "End-exclusive execution window, manual runs included" },
+          ),
         ),
         cyberAccessProgram: Type.Optional(
           Type.Union([CyberAccessProgramSchema, Type.Null()], {
@@ -480,10 +495,13 @@ function buildCronToolSchema(options?: CronToolSchemaOptions): TSchema {
         ...(triggersEnabled ? { trigger: createCronTriggerSchema() } : {}),
         sessionTarget: Type.Optional(
           Type.String({
-            description: "main | isolated | current (agentTurn default) | session:<id>",
+            description:
+              "current | isolated | main | session:<key>; omitted = current for agentTurn, main for systemEvent",
           }),
         ),
-        wakeMode: optionalStringEnum(CRON_WAKE_MODES, { description: "Wake timing" }),
+        wakeMode: optionalStringEnum(CRON_WAKE_MODES, {
+          description: 'main jobs: "now" (default) or "next-heartbeat"',
+        }),
         payload: createCronPayloadSchema({
           triggersEnabled,
           management: management && options?.allowCommandJobs !== false,
@@ -603,7 +621,11 @@ function buildCronToolSchema(options?: CronToolSchemaOptions): TSchema {
         Type.String({ description: 'Run id from action="run" to read with action="runs"' }),
       ),
       contextMessages: Type.Optional(
-        Type.Integer({ minimum: 0, maximum: REMINDER_CONTEXT_MESSAGES_MAX }),
+        Type.Integer({
+          minimum: 0,
+          maximum: REMINDER_CONTEXT_MESSAGES_MAX,
+          description: "Embed this many recent chat lines in reminder text",
+        }),
       ),
       agentId: Type.Optional(
         Type.String({

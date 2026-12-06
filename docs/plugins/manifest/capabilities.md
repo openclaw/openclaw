@@ -204,6 +204,8 @@ model descriptor.
 
 ## Tool metadata reference
 
+For a [grouped feature tool](/plugins/feature-plugins#define-operations-once), `policyOperations` lists its additional plugin-local operation IDs. Profiles and plugin groups include those operations; an exact tool-name policy still grants only the matching operation.
+
 `toolMetadata` uses the same `configSignals` and `authSignals` shapes as generation provider metadata, keyed by tool name. `contracts.tools` declares ownership. `toolMetadata` declares cheap availability evidence so OpenClaw can avoid importing a plugin runtime just to have its tool factory return `null`.
 
 ```json

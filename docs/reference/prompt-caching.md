@@ -99,8 +99,16 @@ that list is the boundary between two people, so each switch between the owner a
 a participant starts the prompt cache again while every owner turn shares one list.
 
 An isolated cron run and a Side chat question each start their own request series.
-They list only the tools allowed for that run. On-demand promotion of a tool found
-through the catalog is the one way a tool joins a series after its first request.
+They list only the tools allowed for that run. On-demand promotion can add a tool
+found through the catalog after the first request.
+
+With Tool Search and Code Mode off, the direct-tool list refreshes when the requester
+or their set of signed-in MCP servers changes. After sign-in, the account tools
+replace the sign-in action; in a shared chat, each person sees their own account's
+tool descriptions. Token refreshes and ordinary tool discovery do not restart the
+list. Internal continuations keep the same definitions but cannot use a person's
+account.
+
 A memory flush reuses matching session prompts and tools without widening what it
 can execute; overflow recovery and flushes without a usable pin keep their smaller
 request.
