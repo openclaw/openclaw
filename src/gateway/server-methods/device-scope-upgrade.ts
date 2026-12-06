@@ -10,6 +10,7 @@ import { roleScopesAllow } from "../../shared/operator-scope-compat.js";
 import { resolveOperatorRolePolicy } from "../operator-role-policy.js";
 import { isOperatorScope } from "../operator-scopes.js";
 import { broadcastRejectedDevicePairing } from "../pairing-events.js";
+import { isPublicationTransportScope } from "../publication-reader.js";
 import { respondError } from "./response.js";
 import type { GatewayClient, GatewayRequestHandlers, RespondFn } from "./types.js";
 import { defineValidatedGatewayHandler } from "./validation.js";
@@ -59,6 +60,14 @@ export const scopeUpgradeHandlers: GatewayRequestHandlers = {
           respond,
           ErrorCodes.INVALID_REQUEST,
           "requested scopes contain an unknown operator scope",
+        );
+        return;
+      }
+      if (requestedScopes.some(isPublicationTransportScope)) {
+        respondError(
+          respond,
+          ErrorCodes.INVALID_REQUEST,
+          "Session sharing needs a separate device pairing.",
         );
         return;
       }

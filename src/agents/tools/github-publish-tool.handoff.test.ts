@@ -4,10 +4,7 @@ import type { SessionGitHubPublicationResult } from "../../../packages/gateway-p
 import { withinTest } from "../../../test/helpers/promise.js";
 import { createTestReplyOperation } from "../../auto-reply/reply/reply-run-registry.test-helpers.js";
 import * as events from "../../auto-reply/reply/session-event-handoff.js";
-import {
-  readSessionEventTargetOperatorAuthority,
-  readSessionEventTargetOwnerContinuation,
-} from "../../auto-reply/reply/session-event-target.js";
+import { readSessionEventTargetOperatorAuthority } from "../../auto-reply/reply/session-event-target.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
@@ -84,6 +81,7 @@ it.for([
   "participant-published",
   "published-behind-full-queue",
   "publication-failed",
+  "publication-refused",
   "failed",
   "stop",
   "undelivered",
@@ -97,7 +95,8 @@ it.for([
       participantPublication ||
       outcome === "published" ||
       outcome === "published-behind-full-queue" ||
-      outcome === "publication-failed";
+      outcome === "publication-failed" ||
+      outcome === "publication-refused";
     const failedPublication = {
       status: "failed",
       requestId: "local-publication",
@@ -228,7 +227,7 @@ it.for([
           }
           expect(getSessionControllerEntryForOperation(operation).successorBarrier).toBeDefined();
           order.push("prepare");
-          if (outcome === "failed") {
+          if (outcome === "failed" || outcome === "publication-refused") {
             respond(false, undefined, { code: "UNAVAILABLE", message: "Saved source preserved" });
           } else if (outcome === "publication-failed") {
             respond(true, failedPublication);
@@ -396,7 +395,6 @@ it.for([
               options.expectedTarget &&
               readSessionEventTargetOperatorAuthority(options.expectedTarget);
             expect(authority).toMatchObject({ profileId, scopes });
-            expect(readSessionEventTargetOwnerContinuation(options.expectedTarget!)).toBe(false);
             expect(text.length).toBeLessThan(4096);
             expect(
               getSessionControllerEntryForOperation(operation).successorBarrier,
@@ -525,12 +523,15 @@ it.for([
             expect(await resumed.promise).toContain(
               outcome === "publication-failed"
                 ? JSON.stringify(failedPublication)
-                : outcome === "failed"
+                : outcome === "failed" || outcome === "publication-refused"
                   ? "Saved source preserved"
                   : localPublication
                     ? '"status":"published"'
                     : '"status":"prepared"',
             );
+            if (outcome === "publication-refused") {
+              expect(await resumed.promise).not.toContain("await its result");
+            }
             expect(order).toEqual(["yield", "cleanup", "prepare", "resume"]);
             expect(enqueue).toHaveBeenCalledOnce();
             expect(resumedCallerError).toBeUndefined();

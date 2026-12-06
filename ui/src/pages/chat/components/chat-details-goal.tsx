@@ -12,14 +12,15 @@ import type { SessionGoal } from "../../../api/types.ts";
 import { withPromiseModalHost } from "../../../components/promise-modal-host.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { PanelEmptyState } from "../../../components/solid/panel-empty-state.tsx";
+import { registerChatGoalsOptionalEnglish } from "../../../i18n/locales/en-chat-goals-optional.ts";
 import type {
-  ChatGoalAction,
+  ChatGoalActionHandler,
   ChatGoalDraft,
   ChatGoalRecovery,
 } from "../../../lib/chat/chat-types.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
 import { elementRef } from "../../../lib/reactive/element-ref.ts";
-import { t } from "../../../lib/reactive/i18n.ts";
+import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import "../../../styles/chat/details-goal.css";
 import {
   ChatGoalActions,
@@ -28,6 +29,8 @@ import {
   ChatGoalRecoveryAction,
   ChatGoalRecoveryMessage,
 } from "./chat-composer-goal.tsx";
+
+registerEnglishCatalog(registerChatGoalsOptionalEnglish);
 
 export type ChatDetailsGoalProps = {
   goal?: SessionGoal;
@@ -38,7 +41,7 @@ export type ChatDetailsGoalProps = {
   canAct: boolean;
   resumeBusy?: boolean;
   recovery?: ChatGoalRecovery;
-  onGoalAction?: (goalId: string, action: ChatGoalAction) => void;
+  onGoalAction?: ChatGoalActionHandler;
   onGoalSubmit?: (draft: ChatGoalDraft, submissionAction?: Event) => Promise<boolean>;
   /** Reads the native owner's failure after submission settles. */
   getGoalSubmitError?: () => string | null | undefined;
@@ -317,6 +320,7 @@ export function ChatDetailsGoal(props: ChatDetailsGoalProps) {
             <Show when={props.goal}>
               <ChatGoalActions
                 goal={props.goal!}
+                sessionId={props.sessionId}
                 canAct={canAct()}
                 resumeBusy={props.resumeBusy}
                 connected={props.connected && props.presented}

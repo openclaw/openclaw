@@ -3,6 +3,7 @@ import {
   countCurrentToolOutputs,
   extractAllToolOutputText,
   extractFollowthroughEvidenceText,
+  extractLastUserText,
   extractLatestToolOutput,
   extractToolOutput,
   extractToolOutputCallId,
@@ -68,6 +69,19 @@ const settled =
   "[Subagent Context] Every subagent in this batch has now settled, including its descendants.";
 
 describe("terminal requester input", () => {
+  it("keeps the fallback kickoff active after replay of the silent result", () => {
+    const input = [
+      kickoff,
+      {
+        role: "user",
+        content:
+          '[Sat 2026-12-05 05:31 UTC] [OpenClaw background result] You sent the message below to the user in this chat from a separate background run (session "agent:qa:silent"). It is a record of what they saw, not a new request.\n\nQA-SUBAGENT-TERMINAL-SILENT-REPRESENTED',
+      },
+    ];
+    expect(extractLastUserText(input)).toBe(kickoff.content);
+    expect(resolveMockSubagentTurn(input)).toMatchObject({ kind: "kickoff", caseName: "fallback" });
+  });
+
   it("recognizes the timestamped all-settled wake", () => {
     expect(
       resolveMockSubagentTurn([

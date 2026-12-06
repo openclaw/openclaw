@@ -1,5 +1,6 @@
 import { isSenderIdAllowed } from "openclaw/plugin-sdk/allow-from";
 import {
+  projectChannelCommandText,
   type BuildChannelInboundEventContextAsyncParams,
   type BuiltChannelInboundEventContext,
   formatMediaPlaceholderText,
@@ -57,12 +58,6 @@ type TelegramInboundContextPayload = BuiltChannelInboundEventContext & {
   ReplyToQuoteSourceText?: string;
   ReplyToQuoteSourceEntities?: TelegramReplyTarget["quoteSourceEntities"];
 };
-
-export async function loadTelegramMessageContextSessionRuntime(
-  runtime: TelegramMessageContextSessionRuntime | undefined,
-): Promise<TelegramMessageContextSessionRuntime> {
-  return runtime ?? import("./bot-message-context.session.runtime.js");
-}
 
 function replyTargetToChainEntry(
   replyTarget: TelegramReplyTarget,
@@ -169,6 +164,7 @@ export async function buildTelegramInboundContextPayload(
     senderUsername,
     resolvedThreadId,
     dmThreadId,
+    dmThreadHasOwnSession,
     threadSpec,
     route,
     historyLimit,
@@ -192,6 +188,7 @@ export async function buildTelegramInboundContextPayload(
     groupThread,
     commandSource,
     nativeCommandBody,
+    executableSource,
     stickerCacheHit,
     audioTranscribedMediaIndex,
     commandAuthorized,
@@ -370,7 +367,7 @@ export async function buildTelegramInboundContextPayload(
   const conversationLabel = isGroup
     ? buildGroupLabel(msg, chatId, resolvedThreadId)
     : buildSenderLabel(msg, senderId || chatId);
-  const sessionRuntime = await loadTelegramMessageContextSessionRuntime(sessionRuntimeOverride);
+  const sessionRuntime = sessionRuntimeOverride;
   const storePath = sessionRuntime.resolveStorePath(cfg.session?.store, {
     agentId: route.agentId,
   });
@@ -400,10 +397,12 @@ export async function buildTelegramInboundContextPayload(
   // Fresh sessions and explicit replies keep the full transcript window.
   const replaysPersistedSessionTurns =
     previousTimestamp !== undefined && visibleReplyChain.length === 0 && !visibleReplyTarget;
-  // Plain DMs also drop Telegram's native window: it holds only the same private
-  // turns. Group windows carry room messages that never became turns, so they stay.
+  // Plain DMs and DM threads with a session of their own also drop Telegram's native
+  // window: it holds only the same private turns. A DM thread whose session is bound or
+  // shared keeps it to tell its messages apart, and group windows carry room messages
+  // that never became turns, so they stay.
   const shouldSuppressPersistedDmChatWindowContext =
-    !isGroup && dmThreadId == null && replaysPersistedSessionTurns;
+    !isGroup && (dmThreadId == null || dmThreadHasOwnSession) && replaysPersistedSessionTurns;
   const sessionTranscriptDeliveryOnly =
     shouldSuppressPersistedDmChatWindowContext || (isGroup && replaysPersistedSessionTurns);
   const baseVisiblePromptContext = shouldSuppressPersistedDmChatWindowContext
@@ -423,12 +422,17 @@ export async function buildTelegramInboundContextPayload(
     previousTimestamp,
     envelope: envelopeOptions,
   });
-  const commandBody = normalizeCommandBody(nativeCommandBody ?? rawBody, {
-    botUsername: normalizeOptionalLowercaseString(primaryCtx.me?.username),
-    // Preserve multiline text-directive arguments for the core boundary (#138545);
-    // native strictness is re-derived core-side from the same text.
-    preserveArguments: true,
-  });
+  const commandBody = normalizeCommandBody(
+    commandSource === "native"
+      ? (nativeCommandBody ?? rawBody)
+      : projectChannelCommandText(executableSource),
+    {
+      botUsername: normalizeOptionalLowercaseString(primaryCtx.me?.username),
+      // Preserve multiline text-directive arguments for the core boundary;
+      // native strictness is re-derived core-side from the same text.
+      preserveArguments: true,
+    },
+  );
 
   const conversationKind = isGroup ? "group" : "direct";
   const visiblePromptContext = isGroup
@@ -560,6 +564,15 @@ export async function buildTelegramInboundContextPayload(
       commandBody,
       inboundHistory,
       sourceModality: msg.voice ? "voice" : undefined,
+    },
+    channelContext: {
+      chat: {
+        commandSource: executableSource,
+        commandInvocationText: normalizeCommandBody(nativeCommandBody ?? executableSource.text, {
+          botUsername: normalizeOptionalLowercaseString(primaryCtx.me?.username),
+          preserveArguments: true,
+        }),
+      },
     },
     sessionTranscript: {
       chatWindow: true,

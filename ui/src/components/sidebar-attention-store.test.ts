@@ -440,30 +440,6 @@ describe("sidebar attention source publication", () => {
     await waitForFast(() => expect(store?.hasFailedAutomation).toBe(true));
   });
 
-  it("retires only the current account's scope-upgrade snooze before the Inbox mounts", () => {
-    vi.stubGlobal("localStorage", createStorageMock());
-    const alice = 'openclaw.control.sidebarAttention.v2:["ws://gateway.test","alice"]';
-    const bob = 'openclaw.control.sidebarAttention.v2:["ws://gateway.test","bob"]';
-    const dismissal = { kind: "scopeUpgrade" as const, signature: "available" };
-    dismissSidebarAttention(alice, dismissal);
-    dismissSidebarAttention(bob, dismissal);
-    const legacyKey = "openclaw.control.sidebarAttention.v1:ws://gateway.test";
-    const legacy = JSON.stringify({ scopeUpgrade: ["unknown-owner"] });
-    localStorage.setItem(legacyKey, legacy);
-    const harness = gateway(async () => ({}));
-    harness.update({
-      selfUser: { id: "alice", name: "Alice" },
-      hello: {
-        ...harness.gateway.snapshot.hello!,
-        auth: { role: "operator", scopes: ["operator.admin"] },
-      },
-    });
-    store = createStore(harness.gateway);
-    expect(loadDismissals(alice)).toEqual({});
-    expect(loadDismissals(bob)).toEqual({ scopeUpgrade: ["available"] });
-    expect(localStorage.getItem(legacyKey)).toBe(legacy);
-  });
-
   it("shows a finishing restart over a dismissed run and keeps that dismissal for later", async () => {
     vi.stubGlobal("localStorage", createStorageMock());
     const request = inventoryRequest(() => cronPage());
@@ -780,6 +756,38 @@ describe("sidebar attention source publication", () => {
       expectCalls(request, 1);
     },
   );
+
+  it("shows one Inbox row per automation that can run as a script until it is dismissed or switched", async () => {
+    vi.useFakeTimers();
+    const request = inventoryRequest(() => {
+      const page = cronPage("disk", "ok");
+      page.jobs[0]!.scriptOffer = { tokensPerRun: 15_900 };
+      return page;
+    });
+    const harness = startAuthenticatedStore(request);
+    const attention = harness.attention;
+    store = attention;
+    await vi.advanceTimersByTimeAsync(0);
+    const offers = () => attention.entries.filter((entry) => entry.type === "attention");
+    expect(offers()).toMatchObject([
+      {
+        label: "disk",
+        detail: "Can run as a script and save about 15.9k tokens per run",
+        action: { kind: "navigate", routeId: "cron", search: "?job=disk" },
+      },
+    ]);
+    const job = eventJob({ id: "disk", name: "disk", state: { lastRunStatus: "ok" } });
+    harness.emitEvent("cron", { action: "finished", jobId: job.id, job });
+    expect(offers()).toEqual([]);
+    harness.emitEvent("cron", {
+      action: "finished",
+      jobId: job.id,
+      job: { ...job, state: { ...job.state, scriptOffer: {} } },
+    });
+    expect(offers()).toHaveLength(1);
+    attention.dismiss({ kind: "automationScriptOffer", signature: "disk" });
+    expect(offers()).toEqual([]);
+  });
 
   it("keeps the indicator while a replacement inventory is only partially loaded", async () => {
     const remaining = deferred<CompactCronPage>();

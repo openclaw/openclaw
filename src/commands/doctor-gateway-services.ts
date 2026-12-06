@@ -75,6 +75,7 @@ import * as auditUi from "./doctor-service-audit.js";
 import {
   confirmDoctorServiceRepair,
   formatServiceRepairDeferredNote,
+  hasOperatorDisabledGateway,
   isServiceRepairDeferred,
   resolveServiceRepairPolicy,
   shouldManageGatewayService,
@@ -243,8 +244,10 @@ export async function maybeRepairGatewayServiceConfig(
     return cfg;
   }
 
-  const serviceRepairPolicy = resolveServiceRepairPolicy();
-  const serviceRepairDeferred = isServiceRepairDeferred(serviceRepairPolicy);
+  if (!options.serviceMaintenance && (await hasOperatorDisabledGateway(process.env))) {
+    return cfg;
+  }
+  const serviceRepairDeferred = isServiceRepairDeferred();
 
   const platform = process.platform;
   const service = resolveGatewayService();

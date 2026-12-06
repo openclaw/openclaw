@@ -88,6 +88,7 @@ function TranscriptEntry(props: {
   actions: CustodianActions["session"];
   message: CustodianMessage;
   activeWizardMessage: CustodianMessage | undefined;
+  onSkip: (message: CustodianMessage) => void;
 }) {
   const question = () => props.message.question;
   const questionKey = () => `${props.message.id}:${question()?.id}`;
@@ -131,7 +132,7 @@ function TranscriptEntry(props: {
                 !props.store().canSend ||
                 props.store().answeredQuestions.has(questionKey()),
               onSelect: (label: string) => props.actions.answerQuestion(props.message, label),
-              onSkip: () => props.actions.dismissQuestion(props.message),
+              onSkip: () => props.onSkip(props.message),
             }}
           />
         </div>
@@ -196,6 +197,7 @@ function CustodianSurfaceView(props: CustodianSurfaceProps, host: CustodianSurfa
   const actions = () => props.actions ?? presentation.actions;
   const ownerSending = createMemo(() => store().sending);
   const sending = () => actions().session.sending || ownerSending();
+  const startupError = () => (store().messages.length === 0 && !sending() ? store().error : null);
   const eventNudge = createMemo(() => {
     const source = store();
     return source.eventNudgePending ? null : source.eventNudge;
@@ -368,6 +370,16 @@ function CustodianSurfaceView(props: CustodianSurfaceProps, host: CustodianSurfa
       className="custodian__transcript-status"
     />
   );
+  const errorNotice = (message: () => string, startup = false) => (
+    <div class={["custodian__error", { "custodian__startup-error": startup }]} role="alert">
+      <span>{message()}</span>
+      <Show when={store().activeClient && store().chatAvailable && store().canRetry()}>
+        <button class="btn btn--sm" type="button" onClick={() => actions().session.retry()}>
+          {t("common.retry")}
+        </button>
+      </Show>
+    </div>
+  );
   return (
     <Show
       when={!store().setupRequired && !store().autoSetup.blocksGreeting}
@@ -404,8 +416,7 @@ function CustodianSurfaceView(props: CustodianSurfaceProps, host: CustodianSurfa
           "custodian-surface",
           {
             "custodian-surface--panel": props.compact,
-            "custodian-surface--empty-error":
-              store().messages.length === 0 && store().error !== null && !sending(),
+            "custodian-surface--empty-error": Boolean(startupError()),
           },
         ]}
       >
@@ -475,6 +486,12 @@ function CustodianSurfaceView(props: CustodianSurfaceProps, host: CustodianSurfa
                 actions={actions().session}
                 message={message()}
                 activeWizardMessage={activeWizardMessage()}
+                onSkip={(entry) => {
+                  if (entry.question?.skipAction !== "exit") {
+                    textarea?.focus({ preventScroll: true });
+                  }
+                  actions().session.dismissQuestion(entry);
+                }}
               />
             )}
           </For>
@@ -508,18 +525,10 @@ function CustodianSurfaceView(props: CustodianSurfaceProps, host: CustodianSurfa
               {transcriptNotice(transcriptStatus())}
             </Errored>
           </Loading>
-          <Show when={store().error}>
-            <div class="custodian__error" role="alert">
-              <span>{store().error}</span>
-              <Show when={store().activeClient && store().chatAvailable && store().canRetry()}>
-                <button class="btn btn--sm" type="button" onClick={() => actions().session.retry()}>
-                  {t("common.retry")}
-                </button>
-              </Show>
-            </div>
-          </Show>
+          <Show when={!startupError() && store().error}>{(message) => errorNotice(message)}</Show>
         </div>
         {props.historyContent}
+        <Show when={startupError()}>{(message) => errorNotice(message, true)}</Show>
         <Show when={!activeWizardMessage()}>
           <div class="agent-chat__composer-shell">
             <div class="agent-chat__input">

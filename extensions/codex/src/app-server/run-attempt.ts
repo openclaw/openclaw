@@ -1,5 +1,5 @@
-import type { EmbeddedRunAttemptParamsV2 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { DEFAULT_CONTEXT_TOKENS } from "openclaw/plugin-sdk/provider-model-metadata";
+import type { CodexRunAttemptParams } from "./attempt-params.js";
 import { createCodexAttemptPreparationTiming } from "./attempt-preparation-timing.js";
 import { attemptTerminal, type EmbeddedRunAttemptResult } from "./attempt-terminal.js";
 import { CODEX_TURN_START_TEXT_INPUT_MAX_CHARS } from "./context-engine-projection.js";
@@ -27,7 +27,7 @@ import { collectCodexDeferredToolNames } from "./thread-prompt.js";
 import { assertDeferredToolInventoryFits } from "./tool-inventory-budget.js";
 
 export async function runCodexAppServerAttempt(
-  params: EmbeddedRunAttemptParamsV2,
+  params: CodexRunAttemptParams,
   options: CodexRunAttemptOptions,
 ): Promise<EmbeddedRunAttemptResult> {
   const replacement = { requested: false };
@@ -45,7 +45,7 @@ export async function runCodexAppServerAttempt(
 }
 
 async function runCodexAppServerAttemptOnce(
-  params: EmbeddedRunAttemptParamsV2,
+  params: CodexRunAttemptParams,
   options: CodexRunAttemptOptions,
   replacement: { requested: boolean },
   assembly: CodexAttemptAssembly,

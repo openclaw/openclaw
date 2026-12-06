@@ -120,8 +120,10 @@ it("keeps catalog preview targets without connection credentials", async () => {
 });
 
 it.each(["open-new-tab", "open-new-window"] as const)(
-  "opens %s with a detached opener",
+  "opens an off-page Dashboard in %s with a detached opener",
   async (kind) => {
+    params.session = { ...session, boardFace: "dashboard" };
+    params.context.sessions.state.result!.sessions = [];
     const opened = { opener: window, location: { replace: vi.fn() } };
     opened.location.replace.mockImplementation(() => expect(opened.opener).toBeNull());
     vi.spyOn(window, "open").mockReturnValue(opened as unknown as Window);

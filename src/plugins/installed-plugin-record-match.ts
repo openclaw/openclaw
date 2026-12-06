@@ -6,7 +6,7 @@ import {
   isPluginCandidateInstallOwnerAmbiguous,
   resolvePluginCandidateInstallOwner,
 } from "./candidate-install-owner.js";
-import { isConversationAccessAccepted } from "./capability-summary.js";
+import { isConversationAccessAccepted } from "./declared-surface-hash.js";
 import type { PluginCandidate } from "./discovery.js";
 import { isImmutableGitCommitRef, parseGitPluginSpec } from "./git-source-spec.js";
 import {
@@ -101,6 +101,12 @@ export function resolvePluginTrust(params: {
     reason = "record-missing";
   } else if (!matchesInstalledPluginRecord({ ...params, installPathOnly: true })) {
     reason = "install-path-mismatch";
+  } else if (record.source === "archive") {
+    // A matching local archive is a documented local override (origin-path), not
+    // invalid provenance. Placed after install-path-mismatch so a loaded path that
+    // diverges from the installed archive still warns, and after owner-ambiguous /
+    // record-missing so ownership and record checks are preserved.
+    reason = "origin-path";
   } else if (
     isTrustedOfficialPluginInstallRecord({
       pluginId: installOwner,

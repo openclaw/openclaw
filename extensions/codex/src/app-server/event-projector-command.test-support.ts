@@ -1,7 +1,13 @@
 import type { CodexThreadItem } from "./protocol.js";
 
 export function createNativeCommandItem(
-  overrides: Pick<CodexThreadItem, "id"> & Partial<CodexThreadItem>,
+  overrides: Pick<CodexThreadItem, "id"> &
+    Partial<
+      Pick<
+        CodexThreadItem,
+        "command" | "cwd" | "status" | "aggregatedOutput" | "exitCode" | "durationMs"
+      >
+    >,
 ) {
   return {
     type: "commandExecution",

@@ -1,5 +1,6 @@
 import { createMemo } from "@solidjs/signals";
 import { createSignal, onSettled, Show } from "solid-js";
+import { hasNativeBrowserBridge } from "../../app/native-browser-bridge.ts";
 import { registerBrowserEnglish } from "../../i18n/locales/en-browser.ts";
 import { copyToClipboard } from "../../lib/clipboard.ts";
 import {
@@ -20,6 +21,7 @@ import { Icon } from "../solid/icon.tsx";
 import { Menu, type MenuItem } from "../solid/menu.tsx";
 import { PanelIconButton } from "../solid/panel-icon-button.tsx";
 import { StrokeIcon } from "../solid/stroke-icon.tsx";
+import { startBrowser } from "./browser-client.ts";
 import type { BrowserPanel } from "./browser-panel-owner.ts";
 import { bareNameAddress } from "./browser-url.ts";
 
@@ -46,6 +48,7 @@ export function BrowserToolbar(
     };
   });
   const nativeTab = createMemo(() => props.controller.native.activeTab);
+  const stopping = () => (nativeTab() ? nativeTab()!.loading : props.controller.passkeyPending);
   const hasView = createMemo(() => Boolean(nativeTab() || props.controller.view));
   const activeUrl = createMemo(
     () =>
@@ -338,7 +341,22 @@ export function BrowserToolbar(
             }}
             onInput={(event) => {
               setInvalid(false);
-              props.controller.setState("urlDraft", event.currentTarget.value);
+              const panel = props.controller;
+              const value = event.currentTarget.value;
+              if (
+                panel.running === false &&
+                !panel.urlDraft.trim() &&
+                value.trim() &&
+                !panel.host.fixedTab &&
+                !panel.host.dashboardTarget &&
+                !hasNativeBrowserBridge()
+              ) {
+                const client = panel.operations.captureClient();
+                if (client) {
+                  void startBrowser(client, "/prewarm").catch(() => {});
+                }
+              }
+              panel.setState("urlDraft", value);
             }}
             onCompositionEnd={recordCompositionEnd}
             onKeyUp={clearCompositionEnd}
@@ -377,6 +395,7 @@ export function BrowserToolbar(
             <button
               type="button"
               class="bp-toolbar-go"
+              title={url}
               // Keep focus in the field so the option stays open while it is clicked.
               onMouseDown={(event) => event.preventDefault()}
               onClick={(event) => {
@@ -398,17 +417,9 @@ export function BrowserToolbar(
       >
         <PanelIconButton
           class={["bp-icon", { "session-panel-rail__button": !props.mobilePresentation }]}
-          label={t(
-            addressEdited()
-              ? "browser.go"
-              : nativeTab()?.loading
-                ? "browser.stop"
-                : "browser.reload",
-          )}
+          label={t(addressEdited() ? "browser.go" : stopping() ? "browser.stop" : "browser.reload")}
           title={false}
-          icon={
-            <Icon name={addressEdited() ? "arrowRight" : nativeTab()?.loading ? "x" : "refresh"} />
-          }
+          icon={<Icon name={addressEdited() ? "arrowRight" : stopping() ? "x" : "refresh"} />}
           busy={!addressEdited() && !nativeTab() && props.controller.loading}
           disabled={!addressEdited() && !props.controller.activeTargetId}
           onClick={() => {
@@ -417,6 +428,8 @@ export function BrowserToolbar(
               if (!commitAddress()) {
                 props.controller.addressInput?.focus();
               }
+            } else if (!nativeTab() && props.controller.passkeyPending) {
+              props.controller.input.dismissPasskey();
             } else {
               props.controller.reloadPage();
             }

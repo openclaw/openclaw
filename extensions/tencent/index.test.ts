@@ -162,7 +162,7 @@ describe("tencent provider plugin", () => {
 
   it("keeps listed ids the catalog does not describe out of default pickers", async () => {
     const provider = await getProvider();
-    // Shape of the incident listing (#198288): ids only, a speech model among chat models.
+    // Shape of the incident listing: ids only, a speech model among chat models.
     const rows = ["hy3", "VendorSpeech-2", "hy-next"].map((id) => ({ id, object: "model" }));
     const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ data: rows }));
     try {

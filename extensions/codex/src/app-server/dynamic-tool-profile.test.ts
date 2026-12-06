@@ -1,9 +1,9 @@
 import { afterEach, expect, it, vi } from "vitest";
 import {
-  filterCodexDynamicTools,
   resolveCodexDynamicToolsLoading,
   resolveCodexDynamicToolsLoadingForRuntime,
 } from "./dynamic-tool-profile.js";
+import { filterCodexDynamicTools } from "./filter-dynamic-tools.js";
 
 afterEach(() => vi.unstubAllEnvs());
 

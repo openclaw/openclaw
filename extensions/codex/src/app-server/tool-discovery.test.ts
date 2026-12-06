@@ -12,7 +12,7 @@ afterEach(() => vi.useRealTimers());
 
 function createDiscoveryClient() {
   const fixture = createFakeCodexAppServerClient(async () => ({}));
-  fixture.client.close = vi.fn(fixture.close);
+  fixture.client.close = vi.fn(() => fixture.close());
   return fixture;
 }
 

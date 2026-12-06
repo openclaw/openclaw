@@ -88,6 +88,20 @@ it("never reuses program entitlement across accounts, models, runtimes, routes o
   ).toEqual([]);
 });
 
+it("ignores another provider's failed refresh but never grants on this provider's stale rows", () => {
+  const failed = (failures: ModelCatalogSnapshot["refreshFailures"]) =>
+    resolve({ snapshot: { ...snapshot, refreshFailed: true, refreshFailures: failures } });
+  // An unrelated provider with a bad key or unreachable host leaves this account's facts intact.
+  expect(failed([{ acquisition: "provider", provider: "anthropic" }])).toEqual([
+    "standard",
+    "daybreak_blue",
+  ]);
+  expect(failed([{ acquisition: "provider", provider: "OpenAI" }])).toBeUndefined();
+  expect(failed([{ acquisition: "native", provider: "openai" }])).toBeUndefined();
+  // A failure that names no provider could be this one.
+  expect(failed([{ acquisition: "provider" }])).toBeUndefined();
+});
+
 it("uses native-owned observations only while native account ownership is current", () => {
   const nativeSnapshot = {
     ...snapshot,

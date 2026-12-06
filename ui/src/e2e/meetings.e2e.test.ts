@@ -5,6 +5,7 @@ import type {
 } from "@openclaw/gateway-protocol";
 import type { Locator } from "playwright";
 import { expect, it } from "vitest";
+import { rethrowWithControlUiE2eFailureFacts } from "../test-helpers/control-ui-e2e-diagnostics.ts";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
@@ -52,6 +53,55 @@ async function expectVisible(locator: Locator) {
 async function expectAbsent(locator: Locator) {
   expect(await locator.count()).toBe(0);
 }
+
+function traceNextSheetAction(trigger: Element) {
+  const delegatedClick = "_$$click";
+  const facts: { targets: Record<string, string>; clearHandlerEntered: boolean | null } = {
+    targets: {},
+    clearHandlerEntered: null,
+  };
+  const observe = (event: Event) => {
+    const target = event.target instanceof Element ? event.target : null;
+    const clear = target?.closest<
+      HTMLButtonElement & { [delegatedClick]?: (event: Event) => void }
+    >('.transcripts-filter-popover__actions button[type="button"]');
+    facts.targets[event.type] = clear
+      ? "clear"
+      : ([
+          ".oc-sheet__backdrop",
+          ".oc-sheet__close",
+          'button[type="submit"]',
+          ".transcripts-filters__trigger",
+          "input",
+          ".oc-sheet__panel",
+        ].find((selector) => target?.closest(selector)) ?? "other");
+    if (event.type === "click" && clear) {
+      // A DOM click can reach the button without invoking Solid's delegated handler.
+      const handler = clear[delegatedClick];
+      if (typeof handler !== "function") {
+        facts.clearHandlerEntered = null;
+        return;
+      }
+      clear[delegatedClick] = function (e) {
+        facts.clearHandlerEntered = true;
+        clear[delegatedClick] = handler;
+        return handler.call(this, e);
+      };
+    }
+  };
+  trigger.addEventListener(
+    "click",
+    () => {
+      facts.clearHandlerEntered = false;
+      for (const type of ["pointerdown", "pointerup", "click"]) {
+        window.addEventListener(type, observe, { capture: true, once: true, passive: true });
+      }
+    },
+    { once: true },
+  );
+  return facts;
+}
+
 async function expectSummarySelected(view: Locator, name = "Summary") {
   expect(await view.getByRole("tab", { name }).getAttribute("aria-selected")).toBe("true");
 }
@@ -443,7 +493,7 @@ suite.define(() => {
       await expectDetailRequests(gateway);
     }));
 
-  it("keeps a toggled desktop filter disclosure open while the route settles", () =>
+  it("searches on Enter and keeps other filters behind one desktop button", () =>
     suite.withPage(
       { viewport: { width: 1440, height: 900 }, locale: "en-US" },
       async ({ page }) => {
@@ -453,15 +503,19 @@ suite.define(() => {
         await page.goto(`${suite.server.baseUrl}meetings`);
         const view = page.locator("openclaw-meetings-page");
         await view.getByRole("link", { name: /Design review/ }).waitFor();
-        const disclosure = view.locator(".transcripts-filters details");
-        await disclosure.locator("summary").click();
+        await expectAbsent(view.locator(".transcripts-filters details"));
         const search = view.getByRole("searchbox", { name: "Search meetings", exact: true });
         await search.fill("design");
         await search.press("Enter");
         await page.waitForURL(/query=design/u);
-        await view.getByRole("link", { name: /Design review/ }).waitFor();
-        await page.waitForTimeout(500);
-        expect(await disclosure.evaluate((element) => (element as HTMLDetailsElement).open)).toBe(
+        const trigger = view.getByRole("button", { name: "Filters", exact: true });
+        await trigger.click();
+        const provider = page.getByRole("searchbox", { name: "Provider", exact: true });
+        await provider.fill("discord-voice");
+        await page.getByRole("button", { name: "Filter", exact: true }).click();
+        await page.waitForURL(/providerId=discord-voice/u);
+        expect(new URL(page.url()).searchParams.get("query")).toBe("design");
+        expect(await trigger.evaluate((element) => element.classList.contains("active"))).toBe(
           true,
         );
       },
@@ -496,6 +550,15 @@ suite.define(() => {
 
       await trigger.click();
       await panel.waitFor();
+      // The modal backdrop must also intercept taps at the outer edge of its trigger.
+      await expect
+        .poll(() =>
+          trigger.evaluate((button) => {
+            const { right, top, height } = button.getBoundingClientRect();
+            return document.elementFromPoint(right - 1, top + height / 2)?.className;
+          }),
+        )
+        .toContain("oc-sheet__backdrop");
       await panel.getByRole("searchbox", { name: "Provider", exact: true }).fill("discord-voice");
       await panel.getByLabel("Started on or after", { exact: true }).fill("2026-08-01");
       await panel.getByRole("button", { name: "Filter", exact: true }).click();
@@ -505,13 +568,22 @@ suite.define(() => {
       await expect.poll(() => panel.isVisible()).toBe(false);
       expect(await trigger.evaluate((element) => element.classList.contains("active"))).toBe(true);
 
-      await trigger.click();
-      await panel.getByRole("button", { name: "Clear filters", exact: true }).click();
-      await page.waitForURL((url) => url.search === "");
-      await expect.poll(() => panel.isVisible()).toBe(false);
-      expect(await trigger.evaluate((element) => element.classList.contains("active"))).toBe(false);
-      expect(await search.inputValue()).toBe("");
-      expect(await filters.locator('[name="providerId"]').inputValue()).toBe("");
+      const trace = await trigger.evaluateHandle(traceNextSheetAction);
+      try {
+        await trigger.click();
+        await panel.getByRole("button", { name: "Clear filters", exact: true }).click();
+        await page.waitForURL((url) => url.search === "");
+        await expect.poll(() => panel.isVisible()).toBe(false);
+        expect(await trigger.evaluate((element) => element.classList.contains("active"))).toBe(
+          false,
+        );
+        expect(await search.inputValue()).toBe("");
+        expect(await filters.locator('[name="providerId"]').inputValue()).toBe("");
+      } catch (error) {
+        await rethrowWithControlUiE2eFailureFacts(page, error, "clearFilterFactsRead", () =>
+          trace.jsonValue(),
+        );
+      }
 
       const listRequests = (await gateway.getRequests("transcripts.list")).length;
       // The floating header hosts the page's actions outside the page element.
