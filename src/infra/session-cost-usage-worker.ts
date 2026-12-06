@@ -15,12 +15,14 @@ import {
   type SessionCostUsageRollupRow,
 } from "./session-cost-usage-cache.kernel.js";
 import {
+  hasUsageCountedTranscriptFiles,
   listUsageCountedTranscriptSources,
   readUsageCostTranscriptSourceStats,
   resolveUsageCostTranscriptFiles,
   resolveUsageCostTranscriptPaths,
   resolveUsageCostTranscriptSourcePath,
 } from "./session-cost-usage-collection.js";
+import { readUsageOverviewSqlInWorker } from "./session-cost-usage-overview-sql.worker.js";
 import {
   partitionUsageCostRollup,
   type UsageCostPartition,
@@ -248,18 +250,6 @@ export async function executeUsageCostWorker(
     }
     return body;
   };
-  const loadRollupEntry = (row: SessionCostUsageRollupRow, envelope: UsageCostRollupEnvelope) =>
-    loadUsageCostRollupEntry(row, envelope, {
-      pricingFingerprint: operation.pricingFingerprint,
-      readPartitionedBody,
-      readBody: (key) =>
-        control.runNativeSection(() =>
-          readDatabase(cacheDatabase, () =>
-            readCache((db) => readSessionCostUsageRollupBodyInDatabase(db, key), undefined),
-          ),
-        ),
-    });
-
   const resolveCosts = createUsageCostWorkerPriceResolver((pairs) => host("pricing", pairs));
   const readGeneration = async (marker: SqliteSessionFileMarker) => readFacts(marker)?.generation;
   // A busy cache reads as not yet summarized; reports stay partial and refreshes retry.
@@ -276,6 +266,34 @@ export async function executeUsageCostWorker(
         }
       }),
     );
+  if (operation.kind === "overview-sql") {
+    const storePath = access.resolveSqliteStorePath(location.agentId, location.storePath);
+    return readUsageOverviewSqlInWorker({
+      operation,
+      agentId: location.agentId,
+      hasFileSources: () =>
+        hasUsageCountedTranscriptFiles(location.agentId, {
+          ...access,
+          storePath: location.storePath,
+          minMtimeMs: operation.startMs,
+        }),
+      sessionFileOf: (sessionId) =>
+        formatSqliteSessionFileMarker({ agentId: location.agentId, sessionId, storePath }),
+      readCache: readCacheOrEmpty,
+    });
+  }
+  const loadRollupEntry = (row: SessionCostUsageRollupRow, envelope: UsageCostRollupEnvelope) =>
+    loadUsageCostRollupEntry(row, envelope, {
+      pricingFingerprint: operation.pricingFingerprint,
+      readPartitionedBody,
+      readBody: (key) =>
+        control.runNativeSection(() =>
+          readDatabase(cacheDatabase, () =>
+            readCache((db) => readSessionCostUsageRollupBodyInDatabase(db, key), undefined),
+          ),
+        ),
+    });
+
   if (operation.kind === "summary" || operation.kind === "overview") {
     return projectUsageCostQuartersInWorker({
       operation,

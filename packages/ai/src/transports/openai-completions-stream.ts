@@ -27,6 +27,7 @@ import { mapOpenAIStopReason } from "../providers/openai-stop-reason.js";
 import {
   appendAssistantMessageDiagnostic,
   recordSuppressedReasoning,
+  REASONING_DISABLED_ERROR_CODE,
 } from "../utils/diagnostics.js";
 import {
   createToolArgumentPreviewSchedule,
@@ -356,6 +357,9 @@ export async function processCompletionsStream(
       appendRecoveredParts(
         deepSeekToolCallRecoverer?.push(delta.text) ?? [{ kind: "text", text: delta.text }],
       );
+    } else if (delta.text) {
+      // Inline tags stay hidden even on non-thinking rows, but retain their presence.
+      recordSuppressedReasoning(output);
     }
   };
   const emitReasoningUsageActivity = (hasReasoningUsageActivity: boolean) => {
@@ -529,7 +533,7 @@ export async function processCompletionsStream(
       );
       const reasoningDeltas = reasoningBatch.deltas;
       const hasReasoningThinking = reasoningBatch.hasThinking;
-      if (hasReasoningThinking && !model.reasoning && !emitReasoning && !suppressedReasoning) {
+      if (hasReasoningThinking && !emitReasoning && !suppressedReasoning) {
         suppressedReasoning = true;
         recordSuppressedReasoning(output);
       }
@@ -556,6 +560,10 @@ export async function processCompletionsStream(
         } else {
           const hasLaterVisibleText = contentDeltaIndex < lastVisibleTextIndex;
           beginReasoning(hasLaterVisibleText);
+          if (!emitReasoning && !suppressedReasoning) {
+            suppressedReasoning = true;
+            recordSuppressedReasoning(output);
+          }
           if (emitReasoning) {
             if (currentBlock?.type === "toolCall" && !directMode) {
               queuePostToolCallDelta(contentDelta);
@@ -718,9 +726,14 @@ export async function processCompletionsStream(
   ) {
     output.usage.generationTokensPerSecond = generationTokensPerSecond;
   }
-  if (suppressedReasoning) {
+  if (suppressedReasoning && !model.reasoning) {
     const error = recordSuppressedReasoning(output);
     if (error) {
+      // A normal reasoning-only stop cannot recover without changing this model row.
+      // Preserve the existing length-stop handling and its output-limit guidance.
+      if (output.stopReason === "stop") {
+        Object.assign(error, { code: REASONING_DISABLED_ERROR_CODE });
+      }
       throw error;
     }
   }

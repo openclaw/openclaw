@@ -51,10 +51,8 @@ vi.mock("./notify.js", () => ({
 import { approveDevicePairing, listDevicePairing, runPluginCommandWithTimeout } from "./api.js";
 import registerDevicePair from "./index.js";
 
-type ApproveDevicePairingResolved = Awaited<ReturnType<typeof approveDevicePairing>>;
-type ApprovedPairingResult = Extract<
-  NonNullable<ApproveDevicePairingResolved>,
-  { status: "approved" }
+type ManualPairing = NonNullable<
+  NonNullable<PluginCommandContext["runtimeContext"]>["devicePairingV1"]
 >;
 type RegisterPairOptions = {
   config?: OpenClawPluginApi["config"];
@@ -181,27 +179,15 @@ const device = {
   displayName: "Victim Phone",
   platform: "ios",
 };
-function makeApprovedPairingResult(): ApprovedPairingResult {
+function manualPairing(): ManualPairing {
   return {
-    status: "approved",
-    requestId: "req-1",
-    device: { ...device, createdAtMs: Date.now(), approvedAtMs: Date.now() },
+    list: vi.fn(async () => ({
+      pending: [{ ...device, requestId: "req-1", ts: Date.now() }],
+      paired: [],
+    })),
+    approve: vi.fn(async (requestId) => ({ requestId, device })),
+    reject: vi.fn(async (requestId) => ({ requestId, deviceId: device.deviceId })),
   };
-}
-
-function makeForbiddenPairingResult(): ApproveDevicePairingResolved {
-  return {
-    status: "forbidden",
-    reason: "caller-missing-scope",
-    scope: "operator.admin",
-  };
-}
-
-function mockPendingPairingList() {
-  vi.mocked(listDevicePairing).mockResolvedValueOnce({
-    pending: [{ ...device, requestId: "req-1", ts: Date.now() }],
-    paired: [],
-  });
 }
 
 beforeEach(async () => {
@@ -590,22 +576,66 @@ describe("device-pair notify pending formatting", () => {
 });
 
 describe("device-pair /pair approve", () => {
-  it.each`
-    name                                                                    | context                                                                                       | approved                      | expectedCall               | expectedText
-    ${"allows internal gateway callers with operator.pairing"}              | ${{ channel: "webchat", gatewayClientScopes: INTERNAL_PAIRING_SCOPES }}                       | ${makeApprovedPairingResult}  | ${INTERNAL_PAIRING_SCOPES} | ${"✅ Paired Victim Phone (ios)."}
-    ${"allows command owners to approve from non-gateway command surfaces"} | ${{ channel: "telegram", gatewayClientScopes: undefined, senderIsOwner: true }}               | ${makeApprovedPairingResult}  | ${["operator.pairing"]}    | ${"✅ Paired Victim Phone (ios)."}
-    ${"preserves gateway caller scopes for command-owner approvals"}        | ${{ channel: "telegram", gatewayClientScopes: INTERNAL_PAIRING_SCOPES, senderIsOwner: true }} | ${makeApprovedPairingResult}  | ${INTERNAL_PAIRING_SCOPES} | ${"✅ Paired Victim Phone (ios)."}
-    ${"rejects approvals that request scopes above the caller session"}     | ${{ channel: "webchat", gatewayClientScopes: INTERNAL_PAIRING_SCOPES }}                       | ${makeForbiddenPairingResult} | ${INTERNAL_PAIRING_SCOPES} | ${"⚠️ This command requires operator.admin to approve this pairing request."}
-  `("$name", async ({ context, approved, expectedCall, expectedText }) => {
-    mockPendingPairingList();
-    vi.mocked(approveDevicePairing).mockResolvedValueOnce(approved());
+  it.each([
+    { channel: "webchat", gatewayClientScopes: INTERNAL_PAIRING_SCOPES },
+    { channel: "telegram", gatewayClientScopes: undefined, senderIsOwner: true },
+    { channel: "telegram", gatewayClientScopes: INTERNAL_PAIRING_SCOPES, senderIsOwner: true },
+  ])("uses the host's manual pairing capability for $channel", async (context) => {
+    const pairing = manualPairing();
     const result = await runPair({
       ...context,
       args: "approve latest",
+      runtimeContext: { devicePairingV1: pairing },
     });
-    expect(approveDevicePairing).toHaveBeenCalledWith("req-1", {
-      callerScopes: expectedCall,
+    expect(pairing.approve).toHaveBeenCalledExactlyOnceWith("req-1");
+    expect(listDevicePairing).not.toHaveBeenCalled();
+    expect(approveDevicePairing).not.toHaveBeenCalled();
+    expect(result).toEqual({ text: "✅ Paired Victim Phone (ios)." });
+  });
+
+  it("preserves filtered pending results for both selection and listing", async () => {
+    const pairing = manualPairing();
+    vi.mocked(pairing.list).mockResolvedValue({ pending: [], paired: [] });
+    for (const args of ["pending", "approve req-1", "approve latest"]) {
+      const result = await runPair({
+        args,
+        gatewayClientScopes: INTERNAL_PAIRING_SCOPES,
+        runtimeContext: { devicePairingV1: pairing },
+      });
+      expect(result).toEqual({ text: "No pending device pairing requests." });
+    }
+    expect(pairing.approve).not.toHaveBeenCalled();
+    expect(listDevicePairing).not.toHaveBeenCalled();
+  });
+
+  it("does not fall back to raw pairing storage without a host capability", async () => {
+    for (const args of ["pending", "approve latest"]) {
+      expect(await runPair({ args, gatewayClientScopes: ["operator.admin"] })).toEqual({
+        text: "Device pairing is unavailable for this command.",
+      });
+    }
+    expect(listDevicePairing).not.toHaveBeenCalled();
+    expect(approveDevicePairing).not.toHaveBeenCalled();
+  });
+
+  it("preserves the manual owner's refusal", async () => {
+    const pairing = manualPairing();
+    vi.mocked(pairing.approve).mockRejectedValue(
+      Object.assign(new Error("device pairing approval denied"), {
+        name: "GatewayClientRequestError",
+        gatewayCode: "INVALID_REQUEST",
+        retryable: false,
+      }),
+    );
+    await expect(
+      runPair({
+        args: "approve latest",
+        gatewayClientScopes: INTERNAL_PAIRING_SCOPES,
+        runtimeContext: { devicePairingV1: pairing },
+      }),
+    ).resolves.toEqual({
+      text: "⚠️ Device pairing approval was denied. Ask an administrator to review the pending request.",
     });
-    expect(result).toEqual({ text: expectedText });
+    expect(approveDevicePairing).not.toHaveBeenCalled();
   });
 });

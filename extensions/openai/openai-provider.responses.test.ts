@@ -232,13 +232,11 @@ describe("configured speed defaults", () => {
     expect((await first.result()).errorMessage).toBe("captured before sending");
     expect(params.at(-1)).toMatchObject({
       service_tier: "ultrafast",
-      context_management: [{ type: "compaction", compact_threshold: 260_000 }],
     });
     const next = await stream(model, context, { apiKey: "synthetic-test-key" });
     expect((await next.result()).errorMessage).toBe("captured before sending");
     expect(params.at(-1)).toMatchObject({
       service_tier: "default",
-      context_management: [{ type: "compaction", compact_threshold: 892_500 }],
     });
   });
 

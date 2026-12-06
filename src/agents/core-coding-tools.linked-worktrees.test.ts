@@ -1,21 +1,19 @@
 import syncFs from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { __setFsSafeTestHooksForTest } from "@openclaw/fs-safe/test-hooks";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { root as fsRoot } from "../infra/fs-safe.js";
 import { createCanonicalFixtureSkill } from "../skills/test-support/test-helpers.js";
 import { createHostWorkspaceEditTool, createHostWorkspaceWriteTool } from "./agent-tools.read.js";
 import { resolvePatchFileOps } from "./apply-patch-file-ops.js";
 import { createCoreCodingTools } from "./core-coding-tools.js";
+import type { HostFileMutationPreparer } from "./host-file-write.js";
 import { prepareParticipationTestRun } from "./participation-ceiling.test-support.js";
 import { prepareCoreToolPolicy } from "./prepared-tool-surface.js";
-import { writeHostWorkspaceFile } from "./workspace-file-ops.js";
+import { prepareWorkspaceToolRoot, writeHostWorkspaceFile } from "./workspace-file-ops.js";
 import { git, initializeGitFixture } from "./worktrees/git-fixture.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-afterEach(() => __setFsSafeTestHooksForTest());
 
 const repository = (parent: string, name: string) =>
   initializeGitFixture(parent, name, "seed.txt", "fixture\n");
@@ -124,7 +122,7 @@ it("contains participant file tools to the invited worktree and read-only sessio
   await expect(
     writeHostWorkspaceFile(
       invited,
-      fsRoot,
+      prepareWorkspaceToolRoot,
       target,
       "changed\n",
       undefined,
@@ -141,11 +139,16 @@ it("contains participant file tools to the invited worktree and read-only sessio
   expect((await fs.readdir(unrelated)).toSorted()).toEqual([".git", "seed.txt"]);
 });
 
-function fileTools(root: string, attachmentReadRoot?: string) {
+function fileTools(
+  root: string,
+  attachmentReadRoot?: string,
+  prepareHostFileMutation?: HostFileMutationPreparer,
+) {
   const tools = createCoreCodingTools({
     codingRoot: root,
     containmentRoot: root,
     attachmentReadRoot,
+    prepareHostFileMutation,
     includeBaseCodingTools: true,
     shellTools: "patch-only",
     readOnly: false,
@@ -159,6 +162,21 @@ function fileTools(root: string, attachmentReadRoot?: string) {
   return async (name: string, args: Record<string, unknown>) =>
     tools.find((entry) => entry.name === name)!.execute(name, args);
 }
+
+it("writes and patches workspace files without inspecting Git metadata on the host", async () => {
+  const fixture = await fs.realpath(tempDirs.make("openclaw-workspace-file-effects-"));
+  const root = await repository(fixture, "repo");
+  const target = path.join(root, "seed.txt");
+  const execute = fileTools(root);
+  await execute("write", { path: target, content: "warm\n" });
+  using metadata = vi.spyOn(syncFs, "lstatSync");
+  await execute("write", { path: target, content: "written\n" });
+  await execute("apply_patch", {
+    input: `*** Begin Patch\n*** Update File: ${target}\n@@\n-written\n+patched\n*** End Patch`,
+  });
+  expect(await fs.readFile(target, "utf8")).toBe("patched\n");
+  expect(metadata.mock.calls.map(([file]) => file)).not.toContain(path.join(root, ".git"));
+});
 
 it("explains how to bind file tools before accessing another repository's linked worktree", async () => {
   const fixture = await fs.realpath(tempDirs.make("openclaw-worker-worktree-"));
@@ -245,20 +263,19 @@ it("uses newly registered linked worktrees for host file tools and observes unre
   await fileTools(linked)("write", { path: path.join(sibling, "note.txt"), content: "created\n" });
 
   const gitDir = await git(linked, "rev-parse", "--absolute-git-dir");
-  let prepared = false;
-  __setFsSafeTestHooksForTest({
-    beforePinnedWriteParentAdmission: async (preparedPath) => {
-      if (preparedPath === target) {
-        prepared = true;
-        await fs.rm(path.join(gitDir, "gitdir"));
+  let revoked = false;
+  const executeWithRevocation = fileTools(root, attachmentReadRoot, async () => ({
+    assertCurrent() {
+      if (!revoked) {
+        syncFs.rmSync(path.join(gitDir, "gitdir"));
+        revoked = true;
       }
     },
-  });
-  await expect(execute("write", { path: target, content: "denied\n" })).rejects.toThrow(
-    /escapes .*root/,
-  );
-  expect(prepared).toBe(true);
-  __setFsSafeTestHooksForTest();
+  }));
+  await expect(
+    executeWithRevocation("write", { path: target, content: "denied\n" }),
+  ).rejects.toThrow(/escapes .*root/);
+  expect(revoked).toBe(true);
   await expect(execute("write", { path: target, content: "still denied\n" })).rejects.toThrow(
     /escapes .*root/,
   );

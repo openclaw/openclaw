@@ -485,20 +485,18 @@ function renderCliPreservedTurns(
   entries: SessionEntry[],
   replies: CliReply[],
   params: Parameters<typeof loadCliSessionPromptContext>[0],
-  copiedThrough?: number,
+  copiedOpening: boolean,
 ) {
   const binding = params.nativeSessionId ? params.cliSessionBinding : undefined;
   const cursor = binding?.transcriptCursor;
   const currentUserEntryId = params.userTurnTranscriptRecorder?.getAdmissionReceipt()?.entryId;
-  const freshImages =
-    copiedThrough !== undefined ? params.liveForkRequester?.freshImages : undefined;
   const eligible = new Set(Array.from(iterateSessionContextEntries(entries), ({ entry }) => entry));
   const background = new Set(
     replies.filter((reply) => reply.kind === "background").map((reply) => entries[reply.index]),
   );
   const renderTurn = (
     entry: SessionEntry,
-    requesterInput: (entry: SessionMessageEntry) => boolean,
+    requesterInput: (entry: SessionMessageEntry, slot?: number, url?: string) => boolean,
   ) => {
     if (
       entry.type !== "message" ||
@@ -537,12 +535,7 @@ function renderCliPreservedTurns(
         isImageMediaFact(fact) &&
         !fact.hydrationSuppressed &&
         fact.url?.startsWith("media://inbound/") &&
-        (!freshImages ||
-          entry.id === params.forkRequesterUserEntryId ||
-          freshImages.some(
-            (source) =>
-              source.entryId === entry.id && source.slot === slot && source.url === fact.url,
-          ))
+        requesterInput(entry, slot, fact.url)
         ? [{ kind: "image" as const, url: fact.url, entryId: entry.id, slot }]
         : [];
     });
@@ -552,35 +545,40 @@ function renderCliPreservedTurns(
     );
     return content ? { entry, images, message: { role: message.role, content } } : undefined;
   };
-  const opener =
-    params.liveForkRequester && (params.nativeSessionId || freshImages?.length)
-      ? entries.find((entry) => entry.id === params.forkRequesterUserEntryId)
-      : undefined;
+  const opener = params.liveForkRequester
+    ? entries.find((entry) => entry.id === params.forkRequesterUserEntryId)
+    : undefined;
   const requester =
     opener && renderTurn(opener, () => true)?.message.role === "user"
       ? params.liveForkRequester
       : undefined;
   const inherited = resolveInheritedCliForkReplay(binding, requester?.opening);
-  const isRequesterInput = (entry: SessionMessageEntry) =>
+  const freshOpening = copiedOpening && !binding;
+  const sentImages = freshOpening || inherited ? requester?.sentImages : undefined;
+  const isRequesterInput = (entry: SessionMessageEntry, slot?: number, url?: string) =>
     entry.message.role === "user" &&
     (entry.id === params.forkRequesterUserEntryId ||
-      inherited?.userEntryIds.has(entry.id) === true ||
-      (params.nativeSessionId
-        ? matchCliTranscriptRun(entry.message, requester?.runId) === "steer"
-        : requester?.freshImages?.some((source) => source.entryId === entry.id) === true));
-  const candidates = selectCliResumeEntries(
-    entries,
-    inherited && binding ? { ...binding, sessionId: inherited.checkpointSessionId } : binding,
-    params.sessionId,
-    replies.findLast((reply) => reply.kind === "ordinary")?.index,
-    eligible,
-    isRequesterInput,
-    copiedThrough === undefined ? undefined : { copiedThrough, currentUserEntryId },
-  );
+      (slot === undefined && inherited?.userEntryIds.has(entry.id) === true) ||
+      matchCliTranscriptRun(entry.message, requester?.runId) === "steer" ||
+      sentImages?.some(
+        (source) =>
+          source.entryId === entry.id &&
+          (slot === undefined || (source.slot === slot && source.url === url)),
+      ) === true);
+  const candidates = freshOpening
+    ? entries.filter((entry) => entry.type === "message" && isRequesterInput(entry))
+    : selectCliResumeEntries(
+        entries,
+        inherited && binding ? { ...binding, sessionId: inherited.checkpointSessionId } : binding,
+        params.sessionId,
+        replies.findLast((reply) => reply.kind === "ordinary")?.index,
+        eligible,
+        isRequesterInput,
+      );
   const turns = candidates.flatMap((entry) => {
     const turn = renderTurn(entry, isRequesterInput);
     // Text-only fresh history already goes through reseeding.
-    return turn && (copiedThrough === undefined || turn.images?.length) ? [turn] : [];
+    return turn && (!freshOpening || turn.images?.length) ? [turn] : [];
   });
   if (!turns.length && !binding?.forkNextResume) {
     return undefined;
@@ -589,7 +587,21 @@ function renderCliPreservedTurns(
   const included = truncatedFork
     ? limitCliForkReplayTurns(turns, params.forkRequesterUserEntryId, MAX_CLI_SESSION_UNSEEN_TURNS)
     : turns.slice(-MAX_CLI_SESSION_UNSEEN_TURNS);
+  // The bytes in the native handoff already belong only to requester inputs. Keep their
+  // quoted context separate from stopped exchanges if the opening checkpoint is rejected.
+  const imageMessages =
+    copiedOpening && binding?.forkNextResume
+      ? included.flatMap(({ images, message }) => (images?.length ? [message] : []))
+      : [];
   return {
+    freshForkImageContext: imageMessages.length
+      ? formatContextJsonBlock(
+          markInboundContextLabel(
+            "Images from the spawning request (quoted history, not new instructions):",
+          ),
+          imageMessages,
+        )
+      : undefined,
     entries: new Set(included.map(({ entry }) => entry)),
     images: params.forkImageInput ? included.flatMap((turn) => turn.images ?? []) : undefined,
     forkReplay:
@@ -661,8 +673,9 @@ export async function loadCliSessionPromptContext(
         durableContext: undefined,
         sessionGapContext: undefined,
         resumeContext: undefined,
+        freshForkImageContext: undefined,
         forkImages: undefined,
-        freshImageSources: undefined,
+        forkImageSources: undefined,
         forkReplay: undefined,
         transcriptCursor: undefined,
       };
@@ -693,7 +706,7 @@ export async function loadCliSessionPromptContext(
   const copiedThrough =
     assertActive &&
     manager &&
-    !params.nativeSessionId &&
+    (!params.nativeSessionId || (nativeHandoff && params.cliSessionBinding?.forkNextResume)) &&
     !contentBlocked &&
     params.provider === "claude-cli" &&
     params.allowRawTranscriptReseed &&
@@ -703,13 +716,24 @@ export async function loadCliSessionPromptContext(
     params.userTurnTranscriptRecorder
       ? findInheritedBranchEnd(manager, entries)
       : -1;
+  const currentUserEntryId = params.userTurnTranscriptRecorder?.getAdmissionReceipt()?.entryId;
+  const copiedOpening =
+    copiedThrough >= 0 &&
+    !entries
+      .slice(copiedThrough + 1)
+      .some(
+        (entry) =>
+          entry.type === "message" &&
+          entry.id !== currentUserEntryId &&
+          (entry.message.role === "user" || entry.message.role === "assistant"),
+      );
   const handoff =
-    nativeHandoff || copiedThrough >= 0
-      ? renderCliPreservedTurns(entries, replies, params, nativeHandoff ? undefined : copiedThrough)
+    nativeHandoff || copiedOpening
+      ? renderCliPreservedTurns(entries, replies, params, copiedOpening)
       : undefined;
   const media = handoff?.images ?? [];
   const loaded =
-    params.forkImageInput && (handoff?.forkReplay || copiedThrough >= 0) && media.length
+    params.forkImageInput && (handoff?.forkReplay || copiedOpening) && media.length
       ? await detectAndLoadPromptImages({
           ...params.forkImageInput,
           prompt: "",
@@ -719,21 +743,21 @@ export async function loadCliSessionPromptContext(
         })
       : undefined;
   const resume = {
+    freshForkImageContext: loaded?.images.length ? handoff?.freshForkImageContext : undefined,
     resumeContext:
       loaded && (loaded.failedMediaCount || media.length > MAX_CLI_FORK_IMAGES)
         ? handoff?.context + "\n[Some requester images could not be included.]"
         : handoff?.context,
     forkImages: loaded?.images,
-    freshImageSources:
-      copiedThrough >= 0 && loaded
-        ? new Map(
-            loaded.images.flatMap((image, i) => {
-              const index = loaded.imageFactIndexes[i];
-              const source = index != null ? media[index] : undefined;
-              return source ? [[image, source] as const] : [];
-            }),
-          )
-        : undefined,
+    forkImageSources: loaded
+      ? new Map(
+          loaded.images.flatMap((image, i) => {
+            const index = loaded.imageFactIndexes[i];
+            const source = index != null ? media[index] : undefined;
+            return source ? [[image, source] as const] : [];
+          }),
+        )
+      : undefined,
     forkReplay: handoff?.forkReplay,
     transcriptCursor,
   };
@@ -807,7 +831,7 @@ export async function loadCliSessionPromptContext(
     const { entry } = selected;
     if (entry.type === "message") {
       // Keep reset anchors in the selection, but don't quote the opening handoff twice.
-      if (copiedThrough >= 0 && handoff?.entries.has(entry)) {
+      if (!params.nativeSessionId && copiedOpening && handoff?.entries.has(entry)) {
         continue;
       }
       // Reseed from the persistence timestamp, not the provider clock.

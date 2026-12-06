@@ -50,9 +50,11 @@ updates still in progress do not start triage.
 Below it, **Update history** shows the last 10 runs with their total time and,
 when the updater measured it, the Gateway downtime. Select a run to see how long
 each phase and step took, its admission checks and, for a failed run, the error
-output. **Copy debug report** shows a redacted Markdown report to review and copy
-into a bug report. Over plain `http://` on a LAN, where the browser blocks the
-clipboard, select the report text and copy it.
+output. When OpenClaw updated but its plugin step failed, the latest run shows
+the plugin retry command instead of **Retry update**. **Copy debug report**
+shows a redacted Markdown report to review and copy into a bug report. Over
+plain `http://` on a LAN, where the browser blocks the clipboard, select the
+report text and copy it.
 
 If a package update reports `missing-tool` for npm, the Gateway service may not
 see the npm executable your shell uses. Install npm alongside the Node.js

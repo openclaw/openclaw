@@ -382,23 +382,29 @@ describe("media-understanding runtime", () => {
     expect(mocks.cleanup).toHaveBeenCalledOnce();
   });
 
-  it("uses the matching image model's endpoint, headers, and auth profiles for an explicit description", async () => {
+  it.each([false, true])("pins image headers and profiles (separate: %s)", async (separate) => {
     const profiles = { profile: "ollama:vision", preferredProfile: "ollama:backup" };
-    const endpoint = { baseUrl: "http://selected.test", headers: { "X-Vision": "selected" } };
+    const baseUrl = separate ? "http://selected.test" : "http://default.test";
     await describeImageFileWithModel({
       ...IMAGE_MODEL_DEFAULTS,
       filePath: "/tmp/photo.png",
       cfg: {
         tools: {
           media: {
-            image: { baseUrl: "http://default.test", headers: { Authorization: "default" } },
+            image: {
+              baseUrl: "http://default.test",
+              headers: { Authorization: "default" },
+              request: { headers: { "X-Default-Only": "private" } },
+            },
             models: [
               { provider: "other", model: "selected", capabilities: ["image"] },
               {
                 provider: "ollama",
                 model: "selected",
                 capabilities: ["image"],
-                ...endpoint,
+                baseUrl,
+                headers: { "X-Vision": "selected", authorization: "old" },
+                request: { headers: { Authorization: "selected" } },
                 ...profiles,
               },
             ],
@@ -409,7 +415,17 @@ describe("media-understanding runtime", () => {
       model: "selected",
     });
     expect(mocks.describeImageWithModel).toHaveBeenCalledWith(
-      expect.objectContaining({ requestEndpoint: endpoint, ...profiles }),
+      expect.objectContaining({
+        requestEndpoint: {
+          baseUrl,
+          headers: {
+            ...(separate ? {} : { "X-Default-Only": "private" }),
+            "X-Vision": "selected",
+            Authorization: "selected",
+          },
+        },
+        ...profiles,
+      }),
     );
   });
 

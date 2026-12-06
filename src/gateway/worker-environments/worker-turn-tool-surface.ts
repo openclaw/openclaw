@@ -46,18 +46,21 @@ export function retainWorkerTurnTools(
   options: {
     localMcpNodeId?: string;
     config?: OpenClawConfig;
-    agentId: string;
     runPrepared: <T>(run: () => T) => T;
   },
 ): AnyAgentTool[] {
   const canPlace =
     options.localMcpNodeId &&
     options.runPrepared(() => !hasBeforeToolCallPolicy() && !hasGlobalHooks("after_tool_call"));
-  return tools.map((tool) => {
-    const retained = copyAgentToolMetadata(tool, {
-      ...tool,
-      execute: (...args) => options.runPrepared(() => tool.execute(...args)),
-    });
+  return tools.map(function retain(tool): AnyAgentTool {
+    const retained = copyAgentToolMetadata(
+      tool,
+      {
+        ...tool,
+        execute: (...args) => options.runPrepared(() => tool.execute(...args)),
+      },
+      retain,
+    );
     if (!isAgentToolExecutionAvailable(tool)) {
       bindAgentToolExecutionLocation(retained, { kind: "gateway" });
       return retained;

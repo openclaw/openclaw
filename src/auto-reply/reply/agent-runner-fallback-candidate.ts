@@ -113,18 +113,6 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
   });
   const selection = resolveModelFallbackOptions(params.effectiveRun, params.runtimeConfig);
   const sessionThinkLevel = turn.getActiveSessionEntry()?.thinkingLevel;
-  // A scheduled run resolves candidates on the runtime its account was captured for.
-  // The recorded provider runs on its account; other providers select one live.
-  const scheduledAuthProfileId = (provider: string) => {
-    const scheduled = params.scheduledInference?.runParams(provider);
-    return scheduled && "authProfileId" in scheduled ? scheduled.authProfileId : undefined;
-  };
-  const runtimeSessionEntry = (provider: string) => {
-    const entry = params.liveModelSwitchRuntimeEntry ?? turn.getActiveSessionEntry();
-    return entry && params.scheduledInference
-      ? params.scheduledInference.runtimeSessionEntry(entry, provider)
-      : entry;
-  };
   const resolveCandidateRuntime = (
     provider: string,
     model: string,
@@ -142,7 +130,7 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
         provider,
         model,
         agentId: turn.followupRun.run.agentId,
-        authProfileId: scheduledAuthProfileId(provider) ?? selectedAuthProfile.authProfileId,
+        authProfileId: selectedAuthProfile.authProfileId,
         sessionRuntimeOverride,
         pinnedHarnessId: resolveSessionPinnedHarnessId(activeEntry),
       }),
@@ -186,7 +174,7 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
         resolveRuntimeOverride: (provider) =>
           resolveSessionRuntimeOverrideForProvider({
             provider,
-            entry: runtimeSessionEntry(provider),
+            entry: params.liveModelSwitchRuntimeEntry ?? turn.getActiveSessionEntry(),
             cfg: params.runtimeConfig,
           }),
         resolveContextEngineHost: (provider, model, runtimeOverride) => {
@@ -249,7 +237,6 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
           workspaceDir: turn.followupRun.run.workspaceDir,
         });
         params.state.maintenanceAuthProfile = undefined;
-        params.state.compactionRequestBudget = undefined;
         invalidateTurnCompactionContext(params.state.compaction);
         params.state.attemptedRuntimeProvider = provider;
         params.state.attemptedRuntimeModel = model;
@@ -275,14 +262,9 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
           modelId: model,
           agentId: turn.followupRun.run.agentId,
           sessionKey: turn.followupRun.run.runtimePolicySessionKey ?? turn.sessionKey,
-          sessionEntry: runtimeSessionEntry(provider),
+          sessionEntry: params.liveModelSwitchRuntimeEntry ?? turn.getActiveSessionEntry(),
           agentRuntime: runOptions.agentHarnessRuntimeOverride,
         });
-        params.scheduledInference?.assertCandidate(
-          provider,
-          runtime.useCliExecution,
-          candidateAgentRuntime,
-        );
         assertCronRuntimeAuthorityCandidate({
           authority: candidateRun.scheduledAutomation?.job.runtimeAuthority,
           candidateRuntime: candidateAgentRuntime,
@@ -463,7 +445,6 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
               },
             });
             params.state.maintenanceAuthProfile = candidate.maintenanceAuthProfile;
-            params.state.compactionRequestBudget = candidate.compactionRequestBudget;
             result = candidate.result;
           }
           const thinking = result.meta.requestShaping?.thinking ?? candidateThinkLevel;

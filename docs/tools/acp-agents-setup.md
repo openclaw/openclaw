@@ -181,7 +181,7 @@ so a conversation continues after a Gateway restart.
 Set `plugins.entries.acpx.config.nativeAgents.antigravity` to `false` to
 disable new native Antigravity turns and catalog discovery. Classic
 `/acp spawn antigravity` sessions and `acp.allowedAgents` keep their existing
-behavior. Installation detection does not prove sign-in.
+behavior; those sessions also launch `agy acp` when `agy` is on `PATH`. Installation detection does not prove sign-in.
 
 Antigravity asks some fixed-choice questions through ACP permission requests.
 acpx cancels those questions and reports that the answer needs an interactive
