@@ -9,6 +9,10 @@ import {
 import { bindWorkerToolPreparation } from "../../agents/harness/host-private-capabilities.js";
 import { bindPreparedToolAuthority } from "../../agents/harness/tool-authority-preparation.js";
 import { resolveModelFallbackAvailability } from "../../agents/model-selection-config.js";
+import {
+  resolveRequesterPrincipalKey,
+  type RequesterOrigin,
+} from "../../agents/requester-origin.js";
 import { resolveCommandAuthorizationAsync } from "../../auto-reply/command-auth.js";
 import { resolveEnvelopeFormatOptions } from "../../auto-reply/envelope.js";
 import type { GetReplyOptions } from "../../auto-reply/get-reply-options.types.js";
@@ -36,6 +40,7 @@ import type { InboundDocumentContext } from "../../media-understanding/file-cont
 import { hasStagedMediaFacts } from "../../media/media-facts.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import { isProgressCardRefreshInputProvenance } from "../../sessions/input-provenance.js";
+import type { ReplyToolAuthorityOverlay } from "../../sessions/session-controller.contracts.js";
 import { captureReplySessionExecutionSelection } from "../../sessions/session-controller.execution-selection.js";
 import {
   beginSessionControllerSteer,
@@ -90,6 +95,27 @@ export async function prepareChatSendSteerDocumentContext(input: {
     });
 }
 
+/**
+ * chat.send carries no channel sender, so a connection without operator authority would
+ * steer as nobody. Name it only as the turn recorder captured it for the run it starts.
+ */
+function nameCapturedRequester(
+  inbound: ReplyToolAuthorityOverlay,
+  origin: RequesterOrigin | undefined,
+): ReplyToolAuthorityOverlay {
+  const principal = (overlay: ReplyToolAuthorityOverlay) =>
+    resolveRequesterPrincipalKey({ ...overlay, messageChannel: overlay.originatingChannel });
+  const senderId = origin?.senderId?.trim();
+  if (!senderId || principal(inbound)) {
+    return inbound;
+  }
+  const named = { ...inbound, senderId };
+  // The same sender on another channel or account is a different requester.
+  return principal(named) === resolveRequesterPrincipalKey({ requesterOrigin: origin })
+    ? named
+    : inbound;
+}
+
 /** Captures admitted request data for the detached injection attempt. */
 export function createChatSendMessageInjectionStarter(params: {
   target: ReplyMessageInjectionTarget | undefined;
@@ -123,6 +149,8 @@ export function createChatSendMessageInjectionStarter(params: {
   logGateway: GatewayRequestContext["logGateway"];
   assertCurrent?: () => void;
   operatorAuthority?: AdmittedRunOperatorAuthority;
+  /** Requester the turn recorder captured for this input; a run records the same facts. */
+  requesterOrigin?: RequesterOrigin;
   diagnostics?: ChatSendDiagnostics;
 }) {
   const { p, rawMessage, supportsTaskSuggestions, activeSteer } = params.request;
@@ -207,7 +235,7 @@ export function createChatSendMessageInjectionStarter(params: {
         cfg,
         commandAuthorized: ctx.CommandAuthorized === true,
       });
-      const overlay = resolveInboundReplyToolAuthorityOverlay({
+      const inbound = resolveInboundReplyToolAuthorityOverlay({
         ctx,
         sessionEntry: {
           spawnedBy: entry?.spawnedBy,
@@ -218,6 +246,7 @@ export function createChatSendMessageInjectionStarter(params: {
         operatorAuthority: params.operatorAuthority,
         disableTools: false,
       });
+      const overlay = nameCapturedRequester(inbound, params.requesterOrigin);
       const {
         traceAuthorized: _trace,
         allowCollaborativeSteering: _collaboration,

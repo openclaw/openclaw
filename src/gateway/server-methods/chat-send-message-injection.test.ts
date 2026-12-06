@@ -8,7 +8,10 @@ import {
 } from "../../../test/helpers/promise.js";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { bindReplyInputChannel } from "../../agents/harness/host-private-capabilities.js";
-import { resolveRequesterPrincipalKey } from "../../agents/requester-origin.js";
+import {
+  captureRequesterOrigin,
+  resolveRequesterPrincipalKey,
+} from "../../agents/requester-origin.js";
 import { emitInboundMessageAuditTerminal } from "../../auto-reply/reply/dispatch-from-config.audit.js";
 import { createQueueTestRun } from "../../auto-reply/reply/queue.test-helpers.js";
 import { resolveInboundReplyToolAuthorityOverlay } from "../../auto-reply/reply/reply-tool-authority.js";
@@ -855,6 +858,50 @@ describe("createChatSendMessageInjectionStarter", () => {
       )(),
     ).toBeUndefined();
     expect(beginReplyMessageInjectionTarget).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {
+      label: "names an unnamed caller as its captured requester",
+      messageProvider: "webchat",
+      ctxSenderId: undefined,
+      expected: "gateway-owner",
+    },
+    {
+      label: "keeps a caller the channel already named",
+      messageProvider: "webchat",
+      ctxSenderId: "channel-user",
+      expected: "channel-user",
+    },
+    {
+      label: "leaves the caller unnamed when its captured requester is on another channel",
+      messageProvider: "telegram",
+      ctxSenderId: undefined,
+      expected: undefined,
+    },
+  ])("$label", async ({ messageProvider, ctxSenderId, expected }) => {
+    const params = makeSteerStarterParams({ body: "plain steer" });
+    params.turn.ctx = {
+      ...params.turn.ctx,
+      Provider: "webchat",
+      OriginatingChannel: "webchat",
+      ...(ctxSenderId ? { SenderId: ctxSenderId } : {}),
+    };
+    params.requesterOrigin = captureRequesterOrigin({
+      sessionKey: params.session.sessionKey,
+      messageProvider,
+      senderId: "gateway-owner",
+    });
+
+    vi.mocked(resolveInboundReplyToolAuthorityOverlay).mockImplementationOnce(
+      actualToolAuthority.resolveInboundReplyToolAuthorityOverlay,
+    );
+
+    await createChatSendMessageInjectionStarter(params)();
+
+    expect(
+      vi.mocked(prepareReplyMessageContinuation).mock.calls.at(-1)?.[0].input.caller.senderId,
+    ).toBe(expected);
   });
 });
 
