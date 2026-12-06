@@ -1,6 +1,5 @@
 import { channel } from "node:diagnostics_channel";
 import { once } from "node:events";
-import { writeFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { setImmediate as nextImmediate } from "node:timers/promises";
@@ -71,29 +70,10 @@ const descriptions = async (input = request(), watch = true) =>
   );
 const write = (description: string, dir = workspace, relative = "skills/guide") =>
   writeSkill({ dir: path.join(dir, relative), name: path.basename(relative), description });
-async function waitForLiveWatch(directory: string, workspaceDir = workspace) {
-  const tasks = vi.spyOn(WorkerTaskPool.prototype, "run");
-  const marker = path.join(directory, ".watch-ready");
-  // Native registration can miss startup writes. Establish the live stream before
-  // the single edit under test; missed events are covered by safety reconciliation.
-  // A marker changes no synced skill bytes, so wait for this workspace's passive scan.
-  const scanned = () =>
-    tasks.mock.calls.some(([input]) => {
-      const serialized = JSON.stringify(input);
-      return (
-        serialized.includes('"kind":"scan"') && serialized.includes(JSON.stringify(workspaceDir))
-      );
-    });
-  const pulse = setInterval(() => writeFileSync(marker, "ready"), 100);
-  try {
-    await expect.poll(scanned, { timeout: 10_000 }).toBe(true);
-  } finally {
-    clearInterval(pulse);
-    tasks.mockRestore();
-    await fs.rm(marker, { force: true });
-  }
-}
-function observeWatchAdmission() {
+const workspaceWatchRoot = (dir: string) =>
+  process.platform === "win32" ? dir : path.join(dir, "skills");
+function observeWatchAdmission(...directories: string[]) {
+  const pending = new Set(directories);
   const admitted = Promise.withResolvers<void>();
   const open = directoryWatch.watchDirectory;
   const watch = vi
@@ -104,7 +84,10 @@ function observeWatchAdmission() {
         (event, filename) => {
           listener(event, filename);
           if (event === "change" && filename === undefined) {
-            admitted.resolve();
+            pending.delete(dir);
+            if (pending.size === 0) {
+              admitted.resolve();
+            }
           }
         },
         recursive,
@@ -209,10 +192,11 @@ it("discovers external edits without waiting for a periodic scan and shares one 
   const other = temporary.make("skills-discovery-other-");
   await write("Original");
   await write("Other original", other);
+  const { ready } = observeWatchAdmission(workspaceWatchRoot(workspace), workspaceWatchRoot(other));
   expect(await descriptions()).toEqual(["Original"]);
   expect(await descriptions(request(other))).toEqual(["Other original"]);
-  await waitForLiveWatch(path.join(workspace, "skills"));
-  await waitForLiveWatch(path.join(other, "skills"), other);
+  await withinTest(ready, AbortSignal.timeout(10_000));
+  await refreshSkillsDiscovery();
   expect(discoveryPools()).toEqual([expect.objectContaining({ workerCount: 1 })]);
   await write("First");
   await write("Final");
@@ -276,8 +260,11 @@ it("observes edits inside an admitted external symlink target", async () => {
   await fs.symlink(target, path.join(workspace, "skills", "guide"), "junction");
   const input = request();
   input.sourcePlan.allowSymlinkTargets = [external];
+  const { ready } = observeWatchAdmission(workspaceWatchRoot(workspace), await fs.realpath(target));
   expect(await descriptions(input)).toEqual(["Original target"]);
-  await waitForLiveWatch(target);
+  await withinTest(ready, AbortSignal.timeout(10_000));
+  // Publish the startup invalidations before testing a single native edit.
+  await refreshSkillsDiscovery();
   await writeSkill({ dir: target, name: "guide", description: "Edited target" });
   await expect.poll(() => descriptions(input), { timeout: 10_000 }).toEqual(["Edited target"]);
 });
