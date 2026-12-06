@@ -1424,10 +1424,11 @@ EOF
     }
   });
 
-  it("does not report npm owner retirement when uninstall fails", () => {
+  it.each([true, false])("keeps npm if the macOS Gateway uses it (%s)", (inUse) => {
     const result = runInstallShell(`
       source "${SCRIPT_PATH}"
-      root="$(mktemp -d)/node_modules"
+      OS=macos
+      root="$(cd "$HOME" && pwd -P)/node_modules"
       mkdir -p "$root/openclaw"
       printf '{"name":"openclaw"}\n' > "$root/openclaw/package.json"
       fake_npm="$root/npm"
@@ -1436,6 +1437,7 @@ EOF
       export NPM_ROOT="$root"
       npm_command_path() { printf '%s\n' "$fake_npm"; }
       npm_global_bin_dir() { printf '/different/bin\n'; }
+      gateway_service_status_json() { printf '{"service":{"loaded":true,"command":{},"layout":{"packageRootReal":"%s"}}}\n' "${inUse ? "$root/openclaw" : "$HOME/checkout"}"; }
       set +e
       retire_npm_owner_after_git_install
       status=$?
@@ -1443,7 +1445,7 @@ EOF
       printf 'status=%s\n' "$status"
     `);
     expect(result.status).toBe(0);
-    expect(result.stdout).toContain("status=1");
+    expect(result.stdout).toContain(`status=${inUse ? 0 : 1}`);
     expect(result.stdout).not.toContain("Previous npm install retired");
   });
 

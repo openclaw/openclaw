@@ -3595,6 +3595,16 @@ retire_npm_owner_after_git_install() {
         ui_error "Could not retire the previous npm install: ${package_root} contains package '${package_name:-unknown}', not openclaw"
         return 1
     fi
+    if [[ "${OS:-}" == macos ]] && ! gateway_service_status_json "$wrapper" | node -e '
+        const fs = require("node:fs");
+        const { service } = JSON.parse(fs.readFileSync(0, "utf8"));
+        if (service.loaded === false && !service.command) process.exit(0);
+        const root = service.layout?.packageRootReal;
+        process.exitCode = root && root !== fs.realpathSync(process.argv[1]) ? 0 : 1;
+    ' "$package_root" 2>/dev/null; then
+        ui_info "Keeping the previous npm installation so the Gateway service can still start."
+        return 0
+    fi
     npm_bin="$(npm_global_bin_dir "$npm_cmd" || true)"
     if [[ "${npm_bin%/}/openclaw" == "$wrapper" ]]; then
         if ! rm -rf "$package_root"; then
@@ -4257,9 +4267,6 @@ main() {
             final_git_dir="$detected_checkout"
         fi
         install_openclaw_from_git "$final_git_dir"
-        if npm list -g openclaw &>/dev/null; then
-            retire_npm_owner_after_git_install || return $?
-        fi
     else
         # Step 3: Git (required for npm installs that may fetch from git or apply patches)
         if ! check_git; then
@@ -4377,6 +4384,10 @@ main() {
             ui_info "No TTY; run ${user_claw} onboard to finish setup"
         fi
         return 1
+    fi
+
+    if [[ "$INSTALL_METHOD" == git ]] && npm list -g openclaw &>/dev/null; then
+        retire_npm_owner_after_git_install || return $?
     fi
 
     # Keep caller-shell setup separate from PATH changes in this child process.
