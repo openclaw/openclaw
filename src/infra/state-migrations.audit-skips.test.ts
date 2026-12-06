@@ -65,6 +65,8 @@ it.each([
   ["hard links unavailable", "filesystem rejects native no-replace rename and hard links"],
   ["missing companion, empty", "sanitized companion is missing"],
   ["missing companion, imported", "sanitized companion is missing"],
+  ["truncated companion, empty", "sanitized companion is truncated"],
+  ["truncated companion, imported", "sanitized companion is truncated"],
 ])("continues later repairs after %s and preserves recovery inputs", (shape, warning) =>
   withDoctorAudit(async (state, audit, migrate) => {
     const { source, raw, sanitized } = audit.config;
@@ -98,7 +100,12 @@ it.each([
           // Revisit unchanged content after a backup restore changes file metadata.
           await fs.utimes(raw, 1, 1);
         }
-        await fs.rm(sanitized);
+        if (shape.startsWith("truncated")) {
+          const original = await fs.readFile(sanitized);
+          await fs.writeFile(sanitized, original.subarray(0, -12));
+        } else {
+          await fs.rm(sanitized);
+        }
       }
     } else {
       await audit.writeJsonLines(source, [record]);
@@ -223,3 +230,86 @@ it("keeps an unsafe interrupted recovery refusing alongside an independent skip"
     await expect(fs.readFile(audit.system.raw, "utf8")).resolves.toBe(changed);
     await fs.access(audit.system.restore);
   }));
+
+it("skips a truncated Crestodian sanitized companion with no remaining imports and preserves evidence", () =>
+  withDoctorAudit(async (state, audit, migrate) => {
+    const crestodianSource = path.join(state.stateDir, "audit", "crestodian.jsonl");
+    const crestodianRaw = `${crestodianSource}.migrated.raw`;
+    const crestodianSanitized = `${crestodianSource}.migrated`;
+    await audit.writeJsonLines(crestodianSource, [
+      systemAuditEvent("Restarted gateway"),
+      systemAuditEvent("Updated config"),
+    ]);
+    expect((await audit.migrate()).warnings).toEqual([]);
+    const store = openLegacyAuditRawCheckpointStore(state.stateDir);
+    const checkpointBefore = store.entries();
+    const originalSanitized = await fs.readFile(crestodianSanitized);
+    const truncatedSanitized = originalSanitized.subarray(0, -18);
+    await fs.writeFile(crestodianSanitized, truncatedSanitized);
+    await fs.utimes(crestodianRaw, 1, 1);
+    const rawBytes = await fs.readFile(crestodianRaw);
+    const execPath = await seedApprovals(state);
+
+    const result = await migrate();
+
+    expect(receipt(result, "audit-logs")).toMatchObject({
+      outcome: "skipped",
+      changes: [],
+      warnings: [
+        expect.stringContaining(
+          "Crestodian audit log recovery because its sanitized companion is truncated",
+        ),
+      ],
+    });
+    await expectContinued(result, execPath);
+    await expect(fs.readFile(crestodianSanitized)).resolves.toEqual(truncatedSanitized);
+    await expect(fs.readFile(crestodianRaw)).resolves.toEqual(rawBytes);
+    expect(openLegacyAuditRawCheckpointStore(state.stateDir).entries()).toEqual(checkpointBefore);
+  }));
+
+it.each(["unimported", "modified"] as const)(
+  "still refuses when a %s sanitized companion cannot be safely skipped",
+  (mode) =>
+    withDoctorAudit(async (state, audit, migrate) => {
+      const { source, raw, sanitized } = audit.config;
+      await audit.writeJsonLines(source, [
+        configAuditRecord("***", { ts: "2026-07-01T00:00:01.000Z" }),
+      ]);
+      expect((await audit.migrate()).warnings).toEqual([]);
+      const checkpointBefore = openLegacyAuditRawCheckpointStore(state.stateDir).entries();
+      const retainedCount = audit.configRecords().length;
+      const originalSanitized = await fs.readFile(sanitized);
+      if (mode === "unimported") {
+        await fs.writeFile(sanitized, originalSanitized.subarray(0, -12));
+        await audit.appendJsonLines(raw, [
+          configAuditRecord("***", { ts: "2026-07-01T00:00:02.000Z" }),
+        ]);
+      } else {
+        const modified = Buffer.from(originalSanitized);
+        modified[0] = modified[0] === 0x7b ? 0x5b : 0x7b;
+        await fs.writeFile(sanitized, modified);
+        await fs.utimes(raw, 1, 1);
+      }
+      const sanitizedBytes = await fs.readFile(sanitized);
+      const rawBytes = await fs.readFile(raw);
+      const execPath = await seedApprovals(state);
+
+      const result = await migrate();
+
+      expect(receipt(result, "audit-logs")?.outcome).toBe("refused");
+      expect(receipt(result, "exec-approvals")?.outcome).toBe("refused");
+      expect(() => throwIfDoctorStateMigrationRefused(result.stepReceipts)).toThrow(
+        "Doctor stopped",
+      );
+      expect(result.warnings.join("\n")).toContain(
+        mode === "unimported"
+          ? "sanitized companion is truncated and the raw archive contains unimported records"
+          : "sanitized archive changed after checkpoint",
+      );
+      await fs.access(execPath);
+      expect(audit.configRecords()).toHaveLength(retainedCount);
+      await expect(fs.readFile(sanitized)).resolves.toEqual(sanitizedBytes);
+      await expect(fs.readFile(raw)).resolves.toEqual(rawBytes);
+      expect(openLegacyAuditRawCheckpointStore(state.stateDir).entries()).toEqual(checkpointBefore);
+    }),
+);
