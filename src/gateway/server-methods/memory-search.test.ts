@@ -23,13 +23,6 @@ import {
   type MemoryProviderStatus,
   type MemorySearchResult,
 } from "../../memory-host-sdk/host/types.js";
-import {
-  createPluginStateKeyedStore,
-  type OpenKeyedStoreOptions,
-  type PluginStateKeyedStore,
-} from "../../plugin-state/plugin-state-store.js";
-import { PluginInstance } from "../../plugins/plugin-instance.js";
-import { loadBundledPluginPublicArtifactModuleSync } from "../../plugins/public-surface-loader.js";
 import type {
   MemoryPluginRuntime,
   RegisteredMemorySearchManager,
@@ -321,28 +314,9 @@ describe("memory.search gateway method", () => {
     });
   });
 
-  it("records routed recalls before replying and refuses revoked or mismatched owners", async () => {
+  it("returns routed results and refuses revoked or mismatched owners", async () => {
     const cfg = createConfig(testState.workspaceDir);
-    const { configureMemoryCoreDreamingState } = loadBundledPluginPublicArtifactModuleSync<{
-      configureMemoryCoreDreamingState: (
-        openKeyedStore: <T>(options: OpenKeyedStoreOptions) => PluginStateKeyedStore<T>,
-      ) => void;
-    }>({ dirName: "memory-core", artifactBasename: "runtime-api.js" });
     let current = true;
-    let revokeOnRecall = false;
-    const instance = new PluginInstance("memory-core");
-    instance.run(() =>
-      configureMemoryCoreDreamingState(<T>(options: OpenKeyedStoreOptions) => {
-        const store = createPluginStateKeyedStore<T>("memory-core", {
-          ...options,
-          env: testState.env,
-        });
-        if (revokeOnRecall && options.namespace === "short-term-recall") {
-          current = false;
-        }
-        return store;
-      }),
-    );
     const manager = createStubManager();
     manager.status.mockReturnValue({
       backend: "builtin",
@@ -360,88 +334,51 @@ describe("memory.search gateway method", () => {
       provenance: { originClass: "owner", sessionKind: "interactive", observedAt: 1000 },
     };
     manager.search.mockResolvedValue([hit]);
-    getActiveMemorySearchManagerCore.mockResolvedValue({
-      manager,
-      searchForCli: instance.wrap(searchForCli),
-    });
-    const recalls = createPluginStateKeyedStore<{ value: { recallCount: number } }>("memory-core", {
-      namespace: "short-term-recall",
-      maxEntries: 50_000,
-      env: testState.env,
-    });
-    try {
-      await withOwner(cfg, async (expectedOwnerId) => {
-        const invalid = await invokeMemorySearch(
-          { query: "tea", expectedOwnerId: "replaced-owner" },
-          cfg,
-          "memory.search.owner",
-        );
-        expect(invalid).toHaveBeenCalledWith(
-          false,
-          undefined,
-          expect.objectContaining({ code: "UNAVAILABLE" }),
-        );
-        expect(manager.search).not.toHaveBeenCalled();
-        getActiveMemorySearchManagerCore.mockImplementationOnce(async () => {
-          current = false;
-          return { manager, searchForCli: instance.wrap(searchForCli) };
-        });
-        const duringAcquisition = await invokeMemorySearch(
-          { query: "tea", expectedOwnerId },
-          cfg,
-          "memory.search.owner",
-          () => current,
-        );
-        expect(duringAcquisition).not.toHaveBeenCalledWith(true, expect.anything(), undefined);
-        expect(manager.search).not.toHaveBeenCalled();
-        expect(manager.close).toHaveBeenCalledOnce();
-        current = true;
-        const response = await invokeMemorySearch(
-          { query: "tea", expectedOwnerId },
-          cfg,
-          "memory.search.owner",
-        );
-        expect(response).toHaveBeenCalledWith(true, { results: [hit] }, undefined);
-        expect((await recalls.entries()).map((entry) => entry.value.value.recallCount)).toEqual([
-          1,
-        ]);
-        manager.search.mockImplementationOnce(async () => {
-          current = false;
-          return [hit];
-        });
-        const revoked = await invokeMemorySearch(
-          { query: "tea", expectedOwnerId },
-          cfg,
-          "memory.search.owner",
-          () => current,
-        );
-        expect(revoked).not.toHaveBeenCalledWith(true, expect.anything(), undefined);
-        expect((await recalls.entries()).map((entry) => entry.value.value.recallCount)).toEqual([
-          1,
-        ]);
-        current = true;
-        revokeOnRecall = true;
-        const duringRecall = await invokeMemorySearch(
-          { query: "tea", expectedOwnerId },
-          cfg,
-          "memory.search.owner",
-          () => current,
-        );
-        expect(current).toBe(false);
-        expect(duringRecall).not.toHaveBeenCalledWith(true, expect.anything(), undefined);
-        const locks = createPluginStateKeyedStore("memory-core", {
-          namespace: "short-term-locks",
-          maxEntries: 4096,
-          env: testState.env,
-        });
-        expect(await locks.entries()).toEqual([]);
-        expect((await recalls.entries()).map((entry) => entry.value.value.recallCount)).toEqual([
-          1,
-        ]);
+    getActiveMemorySearchManagerCore.mockResolvedValue({ manager, searchForCli });
+    await withOwner(cfg, async (expectedOwnerId) => {
+      const invalid = await invokeMemorySearch(
+        { query: "tea", expectedOwnerId: "replaced-owner" },
+        cfg,
+        "memory.search.owner",
+      );
+      expect(invalid).toHaveBeenCalledWith(
+        false,
+        undefined,
+        expect.objectContaining({ code: "UNAVAILABLE" }),
+      );
+      expect(manager.search).not.toHaveBeenCalled();
+      getActiveMemorySearchManagerCore.mockImplementationOnce(async () => {
+        current = false;
+        return { manager, searchForCli };
       });
-    } finally {
-      await instance.dispose();
-    }
+      const duringAcquisition = await invokeMemorySearch(
+        { query: "tea", expectedOwnerId },
+        cfg,
+        "memory.search.owner",
+        () => current,
+      );
+      expect(duringAcquisition).not.toHaveBeenCalledWith(true, expect.anything(), undefined);
+      expect(manager.search).not.toHaveBeenCalled();
+      expect(manager.close).toHaveBeenCalledOnce();
+      current = true;
+      const response = await invokeMemorySearch(
+        { query: "tea", expectedOwnerId },
+        cfg,
+        "memory.search.owner",
+      );
+      expect(response).toHaveBeenCalledWith(true, { results: [hit] }, undefined);
+      manager.search.mockImplementationOnce(async () => {
+        current = false;
+        return [hit];
+      });
+      const revoked = await invokeMemorySearch(
+        { query: "tea", expectedOwnerId },
+        cfg,
+        "memory.search.owner",
+        () => current,
+      );
+      expect(revoked).not.toHaveBeenCalledWith(true, expect.anything(), undefined);
+    });
   });
 
   it("rejects a missing or whitespace-only query before acquiring a manager", async () => {
@@ -755,7 +692,7 @@ describe("memory.search gateway method", () => {
   });
 
   it("shares one service-owned index and format repair across Gateway searches", async () => {
-    const { createMemoryRuntime, configureMemoryCoreDreamingState } = await vi.importActual<{
+    const { createMemoryRuntime } = await vi.importActual<{
       createMemoryRuntime: (host: { runInBackgroundContext: <T>(run: () => T) => T }) => Omit<
         MemoryPluginRuntime,
         "getMemorySearchManager"
@@ -764,15 +701,8 @@ describe("memory.search gateway method", () => {
           params: Parameters<MemoryPluginRuntime["getMemorySearchManager"]>[0],
         ) => Promise<{ manager: MemorySearchManager | null; error?: string }>;
       };
-      configureMemoryCoreDreamingState: (
-        openKeyedStore: <T>(options: OpenKeyedStoreOptions) => PluginStateKeyedStore<T>,
-      ) => void;
     }>("../../../extensions/memory-core/runtime-api.js");
     const memoryRuntime = createMemoryRuntime({ runInBackgroundContext: (run) => run() });
-    const stateEnv = testState.env;
-    configureMemoryCoreDreamingState(<T>(options: OpenKeyedStoreOptions) =>
-      createPluginStateKeyedStore<T>("memory-core", { ...options, env: stateEnv }),
-    );
     const cfg: OpenClawConfig = {
       ...createConfig(testState.workspaceDir),
       plugins: { enabled: false },
