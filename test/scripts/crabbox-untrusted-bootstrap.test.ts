@@ -247,7 +247,13 @@ describe("scripts/crabbox-untrusted-bootstrap.sh", () => {
       const result = f.run();
       expect(result.status).toBe(1);
       expect(result.stderr).toContain("packageManager pin differs from trusted main");
+      expect(result.stderr).toContain("Preserve existing work; do not reset or rebase");
+      expect(result.stderr).toContain(`set package.json packageManager to ${f.spec}`);
       expect(result.stderr).toContain("regenerate pnpm-lock.yaml");
+      expect(result.stderr).toContain("Limit the recovery change to those two files");
+      expect(result.stderr).toContain("commit and push it when authorized");
+      expect(result.stderr).toContain("stop the old untrusted lease");
+      expect(result.stderr).toContain("fresh lease bound to the full new head SHA");
       expect(f.downloads()).toBe("");
       expect(["corepack-log", "ran", "install-log"].map(f.exists)).toEqual([false, false, false]);
     },
