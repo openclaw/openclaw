@@ -1,5 +1,9 @@
 import { sql, type RawBuilder } from "kysely";
 import { INTERNAL_SESSION_EFFECTS_SEGMENT } from "../config/sessions/internal-session-key.js";
+import {
+  parseSqliteSessionFileMarker,
+  type SqliteSessionFileMarker,
+} from "../config/sessions/legacy-sqlite-marker.js";
 import { parseCanonicalSqliteSessionEntry } from "../config/sessions/session-entry-json.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import { buildUsageSessionOwners, usageSessionIdentity } from "../sessions/usage-session-owners.js";
@@ -212,6 +216,8 @@ function readUsageOverviewSqlInDatabase(
     /** Retained transcript files beside the store since the range start, from usage discovery. */
     files: readonly UsageOverviewSqlFile[];
     viewer?: UsageOverviewSqlViewer;
+    /** Whether a session marker's store is this database, so its window lives here. */
+    isCacheStore: (marker: SqliteSessionFileMarker) => boolean;
   },
 ):
   | { report: UsageOverviewSqlReport; sources: SessionUsageSourceSelection }
@@ -297,18 +303,20 @@ function readUsageOverviewSqlInDatabase(
       memberRows.set(session_id, rowOf(owner.key));
     }
   }
+  // Sources of deleted sessions with usage in the range.
+  const keptSources = readKeptUsageSourcesInDatabase(db, params, params.isCacheStore);
   // Discovery drops a file whose session has a SQLite transcript. The kept SQLite rows of a
   // session (a deleted session keeps its own) cover its archive too, so that archive never
   // counts a second time.
   const fileIds = params.files.flatMap((file) => (file.sessionId ? [file.sessionId] : []));
-  const covered = new Set(
-    fileIds.length === 0
+  const covered = new Set([
+    ...keptSources.map((source) => source.session_id),
+    ...(fileIds.length === 0
       ? []
       : run<{ value: string }>(
-          sql`SELECT value FROM ${sqliteStringSet(fileIds)} WHERE value IN (SELECT session_id FROM session_windows)
-            OR value IN (SELECT session_id FROM session_usage_sources WHERE session_id IS NOT NULL)`,
-        ).map((row) => row.value),
-  );
+          sql`SELECT value FROM ${sqliteStringSet(fileIds)} WHERE value IN (SELECT session_id FROM session_windows)`,
+        ).map((row) => row.value)),
+  ]);
   const files = params.files.filter((file) => !file.sessionId || !covered.has(file.sessionId));
   // A counted file joins the row of the session that owns its id (`null` when the operator
   // may not see that row); an ownerless file counts like a deleted session.
@@ -320,9 +328,7 @@ function readUsageOverviewSqlInDatabase(
     return !visible || visible.has(owner.key) ? rowOf(owner.key) : null;
   };
   const fileRows = files.map((file) => ownerRowOf(file.sessionId));
-  // Sources of deleted sessions with usage in the range. Recorded history a live family still
-  // claims joins that family's row.
-  const keptSources = readKeptUsageSourcesInDatabase(db, params);
+  // Recorded history a live family still claims joins that family's row.
   const keptSourceRows = keptSources.map((source) => ownerRowOf(source.session_id));
   if (params.grouping === "family") {
     // A family row always folds its owner's current session.
@@ -839,11 +845,12 @@ function currentRollupVersion() {
 
 /**
  * Sources of deleted sessions with usage in the range, with their stored creator and privacy:
- * the session's window is gone, its usage rows stay and count.
+ * a session of this database whose window is gone keeps its usage rows, and they count.
  */
 export function readKeptUsageSourcesInDatabase(
   db: EngineConnection,
   range: { startMs: number; endMs: number },
+  isCacheStore: (marker: SqliteSessionFileMarker) => boolean,
 ): Array<
   KeptFacts & {
     source_id: number;
@@ -852,7 +859,11 @@ export function readKeptUsageSourcesInDatabase(
     rollup_updated_at: number;
   }
 > {
-  if (!hasSessionUsageTables(db) || !tableHasColumn(db, "session_usage_sources", "applied_seq")) {
+  if (
+    !hasSessionUsageTables(db) ||
+    !tableHasColumn(db, "session_usage_sources", "applied_seq") ||
+    !tableHasColumn(db, "session_windows", "session_id")
+  ) {
     return [];
   }
   /* kysely-allow-raw: one anti-join over the usage sources. */
@@ -868,11 +879,14 @@ export function readKeptUsageSourcesInDatabase(
     >`SELECT s.source_id, s.session_id, s.rollup_key, s.rollup_updated_at,
         s.created_actor_type, s.created_actor_id, s.private
       FROM session_usage_sources s
-      WHERE s.session_id IS NOT NULL AND ${currentRollupVersion()}
+      WHERE s.session_id IS NOT NULL AND s.rollup_key LIKE 'sqlite:%' AND ${currentRollupVersion()}
         AND NOT EXISTS (SELECT 1 FROM session_windows w WHERE w.session_id = s.session_id)
         AND EXISTS (SELECT 1 FROM session_usage_quarters q WHERE q.source_id = s.source_id
           AND q.quarter_time BETWEEN ${range.startMs} AND ${range.endMs})`,
-  );
+  ).filter((source) => {
+    const marker = parseSqliteSessionFileMarker(source.rollup_key);
+    return marker !== undefined && isCacheStore(marker);
+  });
 }
 
 /** Table order of the overview page: the row metric, then `updated_at`, in one direction. */
@@ -967,6 +981,8 @@ export async function readUsageOverviewSqlInWorker(params: {
   /** The transcript marker of a session in this database. */
   sessionFileOf: (sessionId: string) => string;
   readCache: <T>(read: (db: EngineConnection) => T, empty: () => T) => Promise<T>;
+  /** Whether a session marker's store is the cache database, so its window lives there. */
+  isCacheStore: (marker: SqliteSessionFileMarker) => boolean;
 }): Promise<UsageOverviewSqlResult> {
   const { operation } = params;
   const calendar = createUsageCalendar(operation.dayBucket);
@@ -993,6 +1009,7 @@ export async function readUsageOverviewSqlInWorker(params: {
           page: operation.page,
           files,
           ...(operation.viewer ? { viewer: operation.viewer } : {}),
+          isCacheStore: params.isCacheStore,
         });
         if (typeof overview === "string") {
           return overview;

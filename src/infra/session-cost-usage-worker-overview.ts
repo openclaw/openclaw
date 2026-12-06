@@ -458,9 +458,11 @@ export async function projectUsageCostQuartersInWorker(params: {
           const reportSources = isPostgresSqlConnection(db)
             ? undefined
             : readSessionUsageSourcesInDatabase(db);
-          // Deleted sessions keep their usage rows; an archived transcript of one never counts
-          // a second time.
-          const kept = reportSources ? readKeptUsageSourcesInDatabase(db, operation) : [];
+          // Deleted sessions of this database keep their usage rows; an archived transcript of
+          // one never counts a second time.
+          const kept = reportSources
+            ? readKeptUsageSourcesInDatabase(db, operation, params.isCacheStore)
+            : [];
           const keptSessions = new Set(kept.map((source) => source.session_id));
           const entries = readUsageCostQuarterSnapshotInDatabase(db, {
             filePaths: [...new Set(paths.filter((path) => path !== undefined))],
