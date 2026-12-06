@@ -485,17 +485,25 @@ describe("createOllamaStreamFn thinking events", () => {
     );
   });
 
-  it("keeps request credentials out of streamed error messages and bodies", async () => {
-    const credential = "fixture-credential-tail";
+  it("redacts reflected request headers from streamed Ollama errors", async () => {
+    const bearer = "review-test-value";
+    const custom = "custom-test-value-with-tail";
     await withNativeServer(
       (req, res) => {
-        const token = req.headers.authorization?.slice("Bearer ".length) ?? "";
-        const error = `request abc123: ${Buffer.from(token).toString("base64")} (${token.slice(0, 18)}...)`;
-        res.end(JSON.stringify({ error, status: 503 }));
+        const proxyAuth = req.headers["x-proxy-auth"];
+        if (req.headers.authorization !== `Bearer ${bearer}` || proxyAuth !== custom) {
+          res.writeHead(401).end();
+          return;
+        }
+        res.writeHead(200, { "content-type": "application/x-ndjson" });
+        const encoded = Buffer.from(bearer).toString("base64");
+        const error = `stream echoed ${req.headers.authorization} ${proxyAuth}: ${encoded} (${proxyAuth.slice(0, 18)}...)`;
+        res.end(`${JSON.stringify({ error, status: 503 })}\n`);
       },
       async (streamFn) => {
-        const error = "request abc123: *** (***...)";
-        expect(await requestEvents(streamFn, { apiKey: credential })).toMatchObject([
+        const events = await requestEvents(streamFn, { apiKey: bearer });
+        const error = "stream echoed *** ***: *** (***...)";
+        expect(events).toMatchObject([
           {
             type: "error",
             error: {
@@ -504,7 +512,11 @@ describe("createOllamaStreamFn thinking events", () => {
             },
           },
         ]);
+        const surfaced = JSON.stringify(events);
+        expect(surfaced.includes(bearer)).toBe(false);
+        expect(surfaced.includes(custom)).toBe(false);
       },
+      { "X-Proxy-Auth": custom },
     );
   });
 
