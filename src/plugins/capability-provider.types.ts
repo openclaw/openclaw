@@ -5,6 +5,7 @@ import type {
   WorkerOperatingSystem as ProtocolWorkerOperatingSystem,
   WorkerEnvironmentStartStatus,
 } from "../../packages/gateway-protocol/src/schema/environments.js";
+import type { WorkerAdmissionHandshake } from "../../packages/gateway-protocol/src/schema/worker-admission.js";
 import type { SecretRef } from "../config/types.secrets.js";
 import type { ImageGenerationProvider } from "../image-generation/provider-types.js";
 import type { MediaUnderstandingProvider } from "../media-understanding/provider-types.js";
@@ -191,6 +192,8 @@ export type WorkerNodeRuntimePreparation = WorkerNodeBootstrapAccess & {
     tlsFingerprint?: string;
     /** Core-owned location within the installed node package, outside dist and enrollment state. */
     packageRelativePath: string;
+    /** Identity-free installation captured before enrollment; uses the node's existing installer. */
+    installation?: { gatewayNamespace: string; build: WorkerAdmissionHandshake; prewarm: boolean };
   };
 };
 

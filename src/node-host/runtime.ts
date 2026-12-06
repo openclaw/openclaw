@@ -1,6 +1,10 @@
+import fs from "node:fs/promises";
+import path from "node:path";
 import type { OpenClawConfig } from "../config/config.js";
 import { captureRuntimeConfigAsyncReader } from "../config/config.js";
+import { resolveStateDir } from "../config/paths.js";
 import { throwCollectedErrors } from "../infra/error-graph-internal.js";
+import { isMissingPathError } from "../infra/errors.js";
 import { NODE_CLAUDE_SKILLS_MESSAGE_BYTES } from "../infra/node-claude-skill-protocol.js";
 import {
   NODE_AGENT_CLI_CLAUDE_RUN_COMMAND,
@@ -34,12 +38,16 @@ import {
   type NodeInvokeInputTarget,
 } from "./node-invoke-input.js";
 import { createNodeInvokeProgressWriter } from "./node-invoke-progress.js";
-import { NodeWorkerBundleInstaller } from "./node-worker-bundle-installer.js";
+import {
+  NodeWorkerBundleInstaller,
+  preparedNodeWorkerBundleRoot,
+} from "./node-worker-bundle-installer.js";
 import { resolveNodeWorkerContainerEngine } from "./node-worker-container-engine.js";
 import { NodeWorkerContainerContextMismatchError } from "./node-worker-container-lifecycle.js";
 import {
   captureNodeWorkerManagedIdentityTransport,
   captureNodeWorkerPlatformTrust,
+  snapshotNodeWorkerEnv,
 } from "./node-worker-environment.js";
 import { NodeWorkerMcpPolicy } from "./node-worker-mcp.js";
 import { snapshotNodeWorkerNativeInference } from "./node-worker-native-inference.js";
@@ -299,6 +307,30 @@ export async function prepareNodeHostRuntime(params?: {
       pathEnv,
     });
   const manifest = requireRequestedCommands(buildManifest(pluginNodeHost), commandAllowlist);
+  const bundleRoot = dedicatedNodeExecution ? preparedNodeWorkerBundleRoot(env) : undefined;
+  const privateCompileCache = path.join(resolveStateDir(env), "worker-compile-cache");
+  const bundleEnv = bundleRoot ? { ...env, NODE_COMPILE_CACHE: privateCompileCache } : env;
+  if (bundleRoot && snapshotNodeWorkerEnv(env).NODE_COMPILE_CACHE) {
+    // The captured cache contains only prewarmed runtime code. Session imports write
+    // to the lease-private copy, which the existing state scrub removes before capture.
+    delete bundleEnv.NODE_DISABLE_COMPILE_CACHE;
+    try {
+      await fs.access(privateCompileCache);
+    } catch (error) {
+      if (!isMissingPathError(error)) {
+        throw error;
+      }
+      try {
+        await fs.cp(path.join(bundleRoot, "compile-cache"), privateCompileCache, {
+          recursive: true,
+        });
+      } catch (copyError) {
+        if (!isMissingPathError(copyError)) {
+          throw copyError;
+        }
+      }
+    }
+  }
 
   return {
     manifest,
@@ -337,7 +369,11 @@ export async function prepareNodeHostRuntime(params?: {
       publishProcessChanges = onProcessesChanged;
       const workerWorkspace = preparedWorkerWorkspace;
       const workerBundleInstaller = workerRunsEnabled
-        ? new NodeWorkerBundleInstaller({ env })
+        ? new NodeWorkerBundleInstaller({
+            env: bundleEnv,
+            root: bundleRoot,
+            reusePreparedPrewarm: dedicatedNodeExecution,
+          })
         : undefined;
       let manager: NodeHostMcpManager | undefined;
       const localMcpPolicy = localMcpEnabled ? new NodeWorkerMcpPolicy() : undefined;
@@ -345,7 +381,8 @@ export async function prepareNodeHostRuntime(params?: {
         preparedContainerSupervisor ??
         (workerRunsEnabled
           ? createNodeWorkerSupervisor({
-              env,
+              env: bundleEnv,
+              bundleRoot,
               capacity: config.nodeHost?.workerRuns?.capacity,
               nativeInferenceSnapshot,
               gatewayProxyEnv: params?.ephemeral ? undefined : env,

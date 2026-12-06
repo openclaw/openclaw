@@ -14,6 +14,7 @@ import { reserveTestPortListener } from "../test-utils/port-claims.js";
 import { useStateDatabaseTempDirs } from "../test-utils/state-database-temp-dirs.js";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
 import type { NodeHostClient } from "./client.js";
+import { preparedNodeWorkerBundleRoot } from "./node-worker-bundle-installer.js";
 import { NodeWorkerJournalWorker } from "./node-worker-journal-worker.js";
 import { NodeWorkerLaunchStore } from "./node-worker-launch-store.js";
 import * as worker from "./node-worker-supervisor.test-support.js";
@@ -169,7 +170,6 @@ describe("dedicated worker provider identity transport", () => {
     async ({ ephemeral, preparedHome }) => {
       const fixture = worker.writeNodeWorkerFixture(tempDirs.make("worker-turn-provider-"));
       fs.mkdirSync(fixture.stateDir, { recursive: true, mode: 0o700 });
-      fs.renameSync(fixture.bundleRoot, path.join(fixture.stateDir, "node-host"));
       const homeDir = path.join(fixture.root, preparedHome ? "prepared-home" : "node-home");
       fs.mkdirSync(homeDir);
       const env = {
@@ -183,6 +183,14 @@ describe("dedicated worker provider identity transport", () => {
         OPENCLAW_GATEWAY_TOKEN: "synthetic-gateway-secret",
         GITHUB_TOKEN: "synthetic-device-secret",
       };
+      const bundleRoot = ephemeral
+        ? preparedNodeWorkerBundleRoot(env)
+        : path.join(fixture.stateDir, "node-host");
+      fs.mkdirSync(path.dirname(bundleRoot), { recursive: true });
+      fs.renameSync(fixture.bundleRoot, bundleRoot);
+      const capturedCache = path.join(bundleRoot, "compile-cache");
+      fs.mkdirSync(capturedCache);
+      fs.writeFileSync(path.join(capturedCache, "runtime-only"), "prepared");
       const prepared = await prepareNodeHostRuntime({
         config: {
           nodeHost: {
@@ -308,6 +316,17 @@ describe("dedicated worker provider identity transport", () => {
         const childEnv = JSON.parse(
           fs.readFileSync(path.join(fixture.workspaceDir, "identity-turn.env.json"), "utf8"),
         );
+        if (ephemeral) {
+          expect(childEnv.NODE_COMPILE_CACHE).toBe(
+            path.join(fixture.stateDir, "worker-compile-cache"),
+          );
+          const privateCacheFile = path.join(childEnv.NODE_COMPILE_CACHE, "runtime-only");
+          expect(fs.readFileSync(privateCacheFile, "utf8")).toBe("prepared");
+          fs.writeFileSync(privateCacheFile, "session");
+          expect(fs.readFileSync(path.join(capturedCache, "runtime-only"), "utf8")).toBe(
+            "prepared",
+          );
+        }
         expect(childEnv.REQUESTS_CA_BUNDLE).toBe(ephemeral ? env.REQUESTS_CA_BUNDLE : undefined);
         expect(childEnv.SSL_CERT_FILE).toBe(ephemeral ? env.SSL_CERT_FILE : undefined);
         expect(requests).toEqual(

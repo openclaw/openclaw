@@ -3,10 +3,12 @@ import { createHash } from "node:crypto";
 import { createReadStream, type Dirent } from "node:fs";
 import fsp from "node:fs/promises";
 import type { IncomingMessage } from "node:http";
+import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { cachedDataVersionTag } from "node:v8";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { CloudflareAccessCredentials } from "../../packages/gateway-client/src/cloudflare-access.js";
@@ -75,6 +77,16 @@ const DOWNLOAD_TRANSIENT_CODES = new Set([
 ]);
 const execFileAsync = promisify(execFile);
 const log = createSubsystemLogger("node/worker-bundle");
+
+/** Only immutable runtime code and its compile cache survive the lease-state scrub. */
+export function preparedNodeWorkerBundleRoot(env: NodeJS.ProcessEnv): string {
+  return path.join(
+    env.HOME ?? env.USERPROFILE ?? os.homedir(),
+    ".openclaw-worker",
+    "bundle-runtimes",
+    `${process.version}-${cachedDataVersionTag()}`,
+  );
+}
 
 async function readErrorResponseCode(response: IncomingMessage): Promise<string> {
   const chunks: Buffer[] | undefined = response.statusCode === 503 ? [] : undefined;
@@ -148,7 +160,7 @@ async function verifyBundleArchive(params: {
 
 async function acquireBundle(params: {
   packageRoot: string | null;
-  gatewayUrl: string;
+  gatewayUrl?: string;
   gatewayTlsFingerprint?: string;
   gatewayCloudflareAccess?: CloudflareAccessCredentials;
   input: NodeWorkerBundleInstallInput;
@@ -187,6 +199,9 @@ async function acquireBundle(params: {
       log.info(`Worker bundle already prepared locally: ${params.input.archive.sha256}`);
       return;
     }
+  }
+  if (!params.gatewayUrl) {
+    throw new Error("Prepared worker bundle archive is missing; rebuild the cloud worker snapshot");
   }
   const archive = params.input.archive;
   let offset = 0;
@@ -303,6 +318,7 @@ async function validateInstalledBundle(
   bundleDir: string,
   expected: WorkerAdmissionHandshake,
 ): Promise<boolean> {
+  const started = performance.now();
   try {
     const rootStats = await fsp.lstat(bundleDir);
     if (rootStats.isSymbolicLink() || !rootStats.isDirectory()) {
@@ -333,6 +349,8 @@ async function validateInstalledBundle(
       );
     }
     return false;
+  } finally {
+    log.info(`Worker bundle verification ${Math.round(performance.now() - started)}ms`);
   }
 }
 
@@ -358,14 +376,18 @@ export class NodeWorkerBundleInstaller {
     { build: WorkerAdmissionHandshake; result: Promise<boolean> }
   >();
   readonly #workerEnv: NodeJS.ProcessEnv;
+  readonly #reusePreparedPrewarm: boolean;
   #prefetch: AbortController | undefined;
   #foreground = 0;
 
-  constructor(options: { root?: string; env?: NodeJS.ProcessEnv } = {}) {
+  constructor(
+    options: { root?: string; env?: NodeJS.ProcessEnv; reusePreparedPrewarm?: boolean } = {},
+  ) {
     const env = options.env ?? process.env;
     this.#root = path.resolve(options.root ?? path.join(resolveStateDir(env), "node-host"));
     this.#packageRoot = resolveOpenClawPackageRootSync({ moduleUrl: import.meta.url });
     this.#workerEnv = snapshotNodeWorkerEnv(env);
+    this.#reusePreparedPrewarm = options.reusePreparedPrewarm === true;
   }
 
   #recordInstall(gatewayNamespace: string): void {
@@ -375,7 +397,7 @@ export class NodeWorkerBundleInstaller {
 
   async ensure(request: {
     input: NodeWorkerBundleInstallInput;
-    gatewayUrl: string;
+    gatewayUrl?: string;
     gatewayTlsFingerprint?: string;
     gatewayCloudflareAccess?: CloudflareAccessCredentials;
     signal?: AbortSignal;
@@ -452,6 +474,7 @@ export class NodeWorkerBundleInstaller {
           !input.prefetch && (await validateInstalledBundle(destination, input.build));
         params.signal?.throwIfAborted();
         if (!installed) {
+          this.#prewarmedBundles.delete(destination);
           await fsp.mkdir(bundlesRoot, { recursive: true, mode: 0o700 });
           await removeStaleInstallStaging(bundlesRoot);
           const operationRoot = await fsp.mkdtemp(
@@ -497,17 +520,22 @@ export class NodeWorkerBundleInstaller {
               await replaceNodeWorkerDirectory(destination, operationRoot, "bundle", params.signal);
               return input.build;
             }
+            const extractionStarted = performance.now();
             await extractWorkerBundleArchive({
               tarballPath: archivePath,
               destination: staging,
               expectedBundleHash: input.build.bundleHash,
               limits: DEFAULT_WORKER_BUNDLE_ARCHIVE_LIMITS,
             });
+            log.info(
+              `Worker bundle extraction ${Math.round(performance.now() - extractionStarted)}ms`,
+            );
             params.signal?.throwIfAborted();
             const receipt = await fsp.open(path.join(staging, INSTALL_RECEIPT), "wx", 0o600);
             try {
               params.signal?.throwIfAborted();
-              await receipt.writeFile(`${JSON.stringify(input.build)}\n`);
+              const { bundlePrewarm: _prewarm, ...build } = input.build;
+              await receipt.writeFile(`${JSON.stringify(build)}\n`);
               await receipt.sync();
             } finally {
               await receipt.close();
@@ -523,8 +551,26 @@ export class NodeWorkerBundleInstaller {
         params.signal?.throwIfAborted();
         if (input.bundlePrewarm) {
           const prewarmSignal = params.signal;
+          const compileCache = this.#workerEnv.NODE_COMPILE_CACHE;
+          if (
+            this.#reusePreparedPrewarm &&
+            installed &&
+            compileCache &&
+            (await readReceipt(destination))?.bundlePrewarm === input.bundlePrewarm &&
+            (
+              await fsp.stat(compileCache).catch((error: unknown) => {
+                if (!isMissingPathError(error)) {
+                  throw error;
+                }
+                return undefined;
+              })
+            )?.isDirectory()
+          ) {
+            this.#prewarmedBundles.add(destination);
+          }
           if (!this.#prewarmedBundles.has(destination)) {
             const entry = resolveRuntimeDeployEntrypointUrl("worker", destination);
+            const prewarmStarted = performance.now();
             try {
               await execFileAsync(
                 process.execPath,
@@ -542,6 +588,15 @@ export class NodeWorkerBundleInstaller {
                 throw prewarmSignal.reason ?? error;
               }
               throw error;
+            }
+            log.info(`Worker bundle prewarm ${Math.round(performance.now() - prewarmStarted)}ms`);
+            // This existing receipt field records completed prewarm, never just a request.
+            if (compileCache) {
+              await fsp.writeFile(
+                path.join(destination, INSTALL_RECEIPT),
+                `${JSON.stringify({ ...input.build, bundlePrewarm: input.bundlePrewarm })}\n`,
+                { mode: 0o600 },
+              );
             }
             this.#prewarmedBundles.add(destination);
           }

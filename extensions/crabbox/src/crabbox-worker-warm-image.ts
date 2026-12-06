@@ -10,7 +10,10 @@ import {
   createCrabboxWarmImageStartContext,
   type AllocationContext,
 } from "./crabbox-worker-warm-image-allocation.js";
-import { createCrabboxWarmImageCapture } from "./crabbox-worker-warm-image-capture.js";
+import {
+  createCrabboxWarmImageCapture,
+  skipsCrabboxForkCapture,
+} from "./crabbox-worker-warm-image-capture.js";
 import {
   checkpointCommand,
   parseCheckpointAvailability,
@@ -613,6 +616,26 @@ export function createCrabboxWarmImageManager(dependencies: {
       );
     },
     lookupLease,
+    async canRefreshDuringEnrollment(leaseId: string, baseCommit: string) {
+      const owner = await lookupLease(leaseId);
+      if (!owner || owner.demandAtMs === null || owner.choice.kind !== "checkpoint") {
+        return false;
+      }
+      const image = (await openStore().lookup(owner.key))?.image;
+      // Exact-commit setup repair can require capture. An advanced commit is skipped even
+      // when refresh reports captureRequired; freeze that decision before credentials exist.
+      return Boolean(
+        image &&
+        skipsCrabboxForkCapture({
+          owner,
+          image,
+          baseCommit,
+          captureRequired: true,
+          forkedCheckpointId: owner.choice.checkpointId,
+          refreshAfterMs: policy.refreshAfterMs,
+        }),
+      );
+    },
     /** Runtime attested when this checkpoint was captured; undefined once its record is gone. */
     checkpointRuntimes: async (checkpointId: string) => {
       const images = new Map<string, WarmImageRecord["runtimeIdentity"]>();

@@ -673,6 +673,41 @@ setPhase("preparation");
   installRuntimePrefetch();
   // A project snapshot contains only verified runtime bytes, never enrollment state.
   if (!mode) {
+    if (workerBundle?.installation) {
+      setPhase("worker bundle preparation");
+      const { gatewayNamespace, build, prewarm } = workerBundle.installation;
+      const request = JSON.stringify({
+        gatewayNamespace, build, ...(prewarm ? { bundlePrewarm: 1 } : {}),
+        // Local-only installation has no HTTP authority.
+        archive: { sha256: workerBundle.sha256, bytes: workerBundle.bytes, token: "A".repeat(43) },
+      });
+      await new Promise((resolve, reject) => {
+        const child = spawn(process.execPath, [cli, "node", "prepare-bundle", request], {
+          cwd: runtimeDir, env: nodeEnv, detached: process.platform !== "win32",
+          windowsHide: true, stdio: ["ignore", "ignore", "pipe"],
+        });
+        const stderr = Buffer.alloc(8192); let captured = 0; let failure;
+        child.stderr.on("data", (chunk) => { captured += chunk.copy(stderr, captured); });
+        const stop = () => {
+          failure ||= new Error("Cloud worker bundle preparation cancelled");
+          if (!child.pid) return;
+          try {
+            if (process.platform === "win32") spawnSync("taskkill.exe", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true, timeout: 10000 });
+            else process.kill(-child.pid, "SIGKILL");
+          } catch (error) { if (error.code !== "ESRCH") failure = error; }
+        };
+        const timeout = setTimeout(() => { failure = new Error("Cloud worker bundle preparation timed out"); stop(); }, 600000);
+        process.once("SIGTERM", stop); process.once("SIGINT", stop);
+        child.once("error", (error) => { failure = error; });
+        child.once("close", (status, signal) => {
+          clearTimeout(timeout); process.removeListener("SIGTERM", stop); process.removeListener("SIGINT", stop);
+          if (failure) return reject(failure);
+          const end = captured < stderr.length ? captured : Math.max(0, stderr.lastIndexOf("\\n"));
+          if (status !== 0) return reject(subprocessError("Cloud worker bundle preparation failed; rebuild the cloud worker snapshot", { status, signal, stderr: stderr.toString("utf8", 0, end) }));
+          resolve();
+        });
+      });
+    }
     // npm installations do not carry the manifest/build identity this receipt certifies.
     if (workerBundle && bootstrap.install !== "npm") reportRuntimeInstallation(reusedRuntime ? "existing-verified" : "installed");
     setPhase("complete");

@@ -429,6 +429,7 @@ export async function createGatewayWorkerEnvironmentRuntime(params: {
     },
   };
   const nodeEnrollment = createWorkerNodeEnrollmentManager({
+    gatewayNamespace: nodeWorkerGatewayNamespace,
     store: params.startup.store,
     getConfig: getRuntimeConfig,
     getLocalTlsFingerprint: () => params.resolveGatewayContext()?.gatewayTlsFingerprint,

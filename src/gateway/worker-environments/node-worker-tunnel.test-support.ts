@@ -183,6 +183,7 @@ export function workspaceTransfer(
     takeUpload: unconfigured,
     discardUpload: unconfigured,
     getSnapshot: unconfigured,
+    getBaseCommit: unconfigured,
     publishSnapshot: unconfigured,
     authorize: unconfigured,
     isAuthorizationCurrent: unconfigured,
