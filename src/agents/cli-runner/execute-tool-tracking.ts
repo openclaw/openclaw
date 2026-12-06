@@ -74,6 +74,8 @@ type ActiveCliTool = Deadline.ActiveCliTool;
 type CliLoopbackCall = Deadline.CliLoopbackCall;
 
 export function createCliToolTracking(context: PreparedCliRunContext) {
+  // A retired attempt's callbacks never acquire the replacement process's capture.
+  const { mcpClientGrantCapture } = context.preparedBackend;
   let gatewayCaptureKey: string | undefined;
   let bindStartup: ReturnType<typeof captureCliMcpStartup>;
   let yieldAcknowledgment: string | undefined;
@@ -341,7 +343,7 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
     if (gatewayCaptureKey) {
       throw new Error("CLI MCP capture key changed during an active attempt");
     }
-    context.preparedBackend.mcpClientGrantCapture?.activate(captureKey, assertCurrent);
+    mcpClientGrantCapture?.activate(captureKey, assertCurrent);
     gatewayCaptureKey = captureKey;
     const isPotentialDelivery = (toolName: string) =>
       isMessagingTool(stripOpenClawMcpToolPrefix(toolName));
@@ -660,7 +662,7 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
         // Fence this exact grant generation before clearing observers; otherwise
         // a late request escapes accounting.
         try {
-          context.preparedBackend.mcpClientGrantCapture?.deactivate(gatewayCaptureKey);
+          mcpClientGrantCapture?.deactivate(gatewayCaptureKey);
         } finally {
           clearMcpLoopbackToolCallCapture(gatewayCaptureKey);
         }
@@ -686,7 +688,7 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
   return {
     beginGatewayCapture,
     onNativeTools(this: void, tools: unknown, sessionId?: string) {
-      context.preparedBackend.mcpClientGrantCapture?.captureNativeTools?.(tools);
+      mcpClientGrantCapture?.captureNativeTools?.(tools);
       bindStartup = captureCliMcpStartup(context, tools, sessionId);
     },
     registerTurnInterrupt(this: void, interrupt: CliBackendTurnInterrupt | undefined) {
