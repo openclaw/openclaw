@@ -55,7 +55,7 @@ export function registerControlUiTrustedProxySuite(): void {
         expect(res.ok).toBe(false);
         expect(res.error?.details).toMatchObject({
           code: ConnectErrorDetailCodes.CONTROL_UI_DEVICE_IDENTITY_REQUIRED,
-          authReason: "trusted_proxy_missing_header_x-forwarded-proto",
+          authReason: "trusted_proxy_missing_header",
         });
       } finally {
         ws.close();
