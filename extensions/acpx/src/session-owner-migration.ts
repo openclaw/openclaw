@@ -69,6 +69,19 @@ async function hasSessionData(directory: string): Promise<boolean> {
   );
 }
 
+function foreignStateEntries(entries: string[]): string[] {
+  return entries.filter((name) => name !== "sessions").toSorted();
+}
+
+function formatForeignEntriesPreview(entries: string[]): string {
+  const preview = entries.slice(0, 3).join(", ");
+  return entries.length > 3 ? `${preview} (+${entries.length - 3} more)` : preview;
+}
+
+function formatMixedLegacyStateWarning(source: string, foreign: string[]): string {
+  return `Skipped automatic ACPX state migration from ${source} because it also contains non-ACPX entries (${formatForeignEntriesPreview(foreign)}). Using ${source} for this process; set plugins.entries.acpx.config.stateDir to ${JSON.stringify(source)} to keep this location, or move non-ACPX entries out before restarting.`;
+}
+
 /** Startup and offline Doctor share this one-time relocation of the former default. */
 export async function adoptAcpxStateDirectory(input: StateDirectoryInput) {
   const result: { stateDir: string; changes: string[]; warnings: string[] } = {
@@ -113,6 +126,14 @@ export async function adoptAcpxStateDirectory(input: StateDirectoryInput) {
       if (!destinationEmpty) {
         legacyFallback = true;
         legacyFallback = await hasSessionData(source);
+        if (legacyFallback) {
+          const foreign = foreignStateEntries(await directoryEntries(source));
+          if (foreign.length > 0) {
+            result.stateDir = source;
+            result.warnings.push(formatMixedLegacyStateWarning(source, foreign));
+            return result;
+          }
+        }
         throw new Error("Destination became occupied before ACPX state adoption completed");
       }
     }
@@ -124,6 +145,18 @@ export async function adoptAcpxStateDirectory(input: StateDirectoryInput) {
       input.stateDir.startsWith(`${source}${path.sep}`)
     ) {
       throw new Error("Legacy state must be a directory outside the new state directory");
+    }
+    const foreign = foreignStateEntries(await directoryEntries(source));
+    if (foreign.length > 0) {
+      input.assertCurrent?.();
+      await marker.register(
+        "workspace-state-v1",
+        { destination: input.stateDir, completed: false },
+        { assertCurrent: input.assertCurrent },
+      );
+      result.stateDir = source;
+      result.warnings.push(formatMixedLegacyStateWarning(source, foreign));
+      return result;
     }
     input.assertCurrent?.();
     await fs.mkdir(path.dirname(input.stateDir), { recursive: true });
@@ -506,7 +539,7 @@ export const acpxSessionOwnerMigration: PluginDoctorStateMigration = {
     return [
       path.dirname(destination),
       ...(!explicit && input.serviceWorkspaceDir
-        ? [path.join(input.serviceWorkspaceDir, "state")]
+        ? [path.join(input.serviceWorkspaceDir, "state", "sessions")]
         : []),
     ].map((directory) => ({ path: directory, kind: "directory" as const }));
   },
@@ -522,6 +555,17 @@ export const acpxSessionOwnerMigration: PluginDoctorStateMigration = {
         !(matchingMarker && marker.completed) &&
         ((matchingMarker && !marker.completed) || (await hasLegacyState(directoryInput)))
       ) {
+        const foreign =
+          source && (await hasSessionData(source))
+            ? foreignStateEntries(await directoryEntries(source))
+            : [];
+        if (foreign.length > 0) {
+          return {
+            preview: [
+              `ACPX session state in ${source} will not be migrated automatically because it also contains non-ACPX entries (${formatForeignEntriesPreview(foreign)}). Set plugins.entries.acpx.config.stateDir or move non-ACPX entries out before migrating.`,
+            ],
+          };
+        }
         return {
           preview: [
             "ACPX session state in <workspace>/state will be migrated automatically to the OpenClaw state directory.",

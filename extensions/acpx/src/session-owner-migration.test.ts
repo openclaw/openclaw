@@ -324,3 +324,89 @@ it("keeps oneshot physical IDs and bytes while repairing the canonical locator",
   );
   expect(await acpxSessionOwnerMigration.detectLegacyState(f.input)).toBeNull();
 });
+
+it("keeps mixed legacy workspace/state directories intact during Doctor detection and migration", async () => {
+  const root = directories.make("acpx-mixed-doctor-");
+  const workspaceDir = path.join(root, "workspace");
+  const stateDir = path.join(root, "openclaw-state");
+  const legacyDir = path.join(workspaceDir, "state");
+  const destDir = path.join(stateDir, "acpx");
+  const recordId = "agent:main:acp:doctor-mixed";
+  const recordPath = path.join(legacyDir, "sessions", `${encodeURIComponent(recordId)}.json`);
+  const cursorPath = path.join(legacyDir, "my-job", "cursor.json");
+  const cursorContent = JSON.stringify({ cursor: 7, job: "nightly" });
+  await fs.mkdir(path.dirname(recordPath), { recursive: true });
+  await fs.mkdir(path.dirname(cursorPath), { recursive: true });
+  await fs.writeFile(
+    recordPath,
+    JSON.stringify({
+      schema: "acpx.session.v1",
+      acpx_record_id: recordId,
+      acp_session_id: "upstream-doctor-mixed",
+      agent_command: "fixture",
+      cwd: workspaceDir,
+      name: recordId,
+      created_at: "2026-12-01T00:00:00.000Z",
+      last_used_at: "2026-12-01T00:00:00.000Z",
+      last_seq: 0,
+      messages: [],
+      updated_at: "2026-12-01T00:00:00.000Z",
+    }),
+  );
+  await fs.writeFile(cursorPath, cursorContent);
+  for (const extra of ["alpha.sqlite", "beta.json", "gamma-dir"]) {
+    await fs.writeFile(path.join(legacyDir, extra), "foreign");
+  }
+
+  const env = { ...process.env, OPENCLAW_STATE_DIR: stateDir };
+  const input = {
+    config: {},
+    env,
+    stateDir,
+    oauthDir: path.join(stateDir, "oauth"),
+    serviceWorkspaceDir: workspaceDir,
+    context: {
+      openPluginStateKeyedStore: (options) =>
+        createPluginStateKeyedStoreForTests("acpx", { ...options, env }),
+      inspectAcpSessionClaims: async () => ({ claims: [], incomplete: [] }),
+      updateAcpSessionIdentity: () => {},
+    } satisfies PluginDoctorStateMigrationContext,
+  };
+
+  const backup = acpxSessionOwnerMigration.collectBackupResources?.(input);
+  expect(backup).toEqual([
+    { path: destDir, kind: "directory" },
+    { path: path.join(legacyDir, "sessions"), kind: "directory" },
+  ]);
+
+  const detected = await acpxSessionOwnerMigration.detectLegacyState(input);
+  expect(detected?.preview).toEqual([
+    expect.stringContaining("non-ACPX entries (alpha.sqlite, beta.json, gamma-dir (+1 more))"),
+  ]);
+
+  const migrated = await acpxSessionOwnerMigration.migrateLegacyState(input);
+  expect(migrated.changes).toEqual([]);
+  expect(migrated.warningDisposition).toBe("recoverable");
+  expect(migrated.warnings).toEqual([
+    expect.stringContaining("Skipped automatic ACPX state migration"),
+  ]);
+  expect(await fs.readFile(cursorPath, "utf8")).toBe(cursorContent);
+  await expect(fs.stat(path.join(destDir, "my-job"))).rejects.toMatchObject({ code: "ENOENT" });
+  expect(await createFileSessionStore({ stateDir: legacyDir }).load(recordId)).toMatchObject({
+    acpSessionId: "upstream-doctor-mixed",
+  });
+
+  // Once non-ACPX entries are moved out and destination is still empty, Doctor migrates cleanly.
+  for (const extra of ["my-job", "alpha.sqlite", "beta.json", "gamma-dir"]) {
+    await fs.rm(path.join(legacyDir, extra), { recursive: true, force: true });
+  }
+  const afterCleanup = await acpxSessionOwnerMigration.migrateLegacyState(input);
+  expect(afterCleanup.warnings).toEqual([]);
+  expect(afterCleanup.changes).toContainEqual(
+    expect.stringContaining("Migrated ACPX session state"),
+  );
+  await expect(fs.stat(legacyDir)).rejects.toMatchObject({ code: "ENOENT" });
+  expect(await createFileSessionStore({ stateDir: destDir }).load(recordId)).toMatchObject({
+    acpSessionId: "upstream-doctor-mixed",
+  });
+});

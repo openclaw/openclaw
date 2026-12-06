@@ -271,7 +271,7 @@ describe("createAcpxRuntimeService", () => {
           updated_at: "2026-09-01T00:00:00.000Z",
         }),
       );
-      await fs.writeFile(path.join(legacy, "retained-history.bin"), "opaque history");
+      await fs.writeFile(path.join(legacy, "sessions", "retained-history.bin"), "opaque history");
       const original = await createFileSessionStore({ stateDir: legacy }).load(recordId);
       expect(original?.acpSessionId).toBe("upstream-retained");
       if (scenario === "occupied") {
@@ -342,9 +342,9 @@ describe("createAcpxRuntimeService", () => {
           expect(await createFileSessionStore({ stateDir: selected() }).load(recordId)).toEqual(
             original,
           );
-          expect(await fs.readFile(path.join(selected(), "retained-history.bin"), "utf8")).toBe(
-            "opaque history",
-          );
+          expect(
+            await fs.readFile(path.join(selected(), "sessions", "retained-history.bin"), "utf8"),
+          ).toBe("opaque history");
         }
         if (!retained && scenario !== "occupied" && scenario !== "destination-unreadable") {
           await expect(fs.stat(legacy)).rejects.toMatchObject({ code: "ENOENT" });
@@ -414,6 +414,81 @@ describe("createAcpxRuntimeService", () => {
       }
     },
   );
+
+  it("refuses automatic relocation when legacy workspace/state contains non-ACPX entries", async () => {
+    const ctx = createServiceContext(testWorkspace.dir);
+    const legacy = path.join(testWorkspace.dir, "state");
+    const destination = path.join(ctx.stateDir, "acpx");
+    const recordId = "agent:main:acp:mixed-retained";
+    const recordPath = path.join(legacy, "sessions", `${encodeURIComponent(recordId)}.json`);
+    const cursorPath = path.join(legacy, "my-job", "cursor.json");
+    const cursorContent = JSON.stringify({ cursor: 42, job: "daily-sync" });
+    await fs.mkdir(path.dirname(recordPath), { recursive: true });
+    await fs.mkdir(path.dirname(cursorPath), { recursive: true });
+    await fs.writeFile(
+      recordPath,
+      JSON.stringify({
+        schema: "acpx.session.v1",
+        acpx_record_id: recordId,
+        acp_session_id: "upstream-mixed",
+        agent_command: "fixture",
+        cwd: testWorkspace.dir,
+        name: recordId,
+        created_at: "2026-09-01T00:00:00.000Z",
+        last_used_at: "2026-09-01T00:00:00.000Z",
+        last_seq: 0,
+        messages: [],
+        updated_at: "2026-09-01T00:00:00.000Z",
+      }),
+    );
+    await fs.writeFile(cursorPath, cursorContent);
+    await fs.writeFile(path.join(legacy, ".env"), "KEEP=1");
+    const original = await createFileSessionStore({ stateDir: legacy }).load(recordId);
+    expect(original?.acpSessionId).toBe("upstream-mixed");
+
+    const runtime = createMockRuntime();
+    const sessionStores = vi.mocked(createFileSessionStore);
+    const selected = () => sessionStores.mock.calls.at(-1)![0].stateDir;
+    acpxRuntimeConstructorMock.mockImplementation(function MockAcpxRuntime() {
+      return runtime;
+    });
+    const openKeyedStore = createOpenKeyedStore(ctx);
+    const service = createAcpxRuntimeService(ctx, {
+      pluginConfig: {},
+      openKeyedStore,
+      probeAtStartup: false,
+    });
+    try {
+      await service.start(ctx);
+      expect(selected()).toBe(legacy);
+      expect(await fs.readFile(cursorPath, "utf8")).toBe(cursorContent);
+      expect(await fs.readFile(path.join(legacy, ".env"), "utf8")).toBe("KEEP=1");
+      await expect(fs.stat(path.join(destination, "my-job"))).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+      expect(await createFileSessionStore({ stateDir: selected() }).load(recordId)).toEqual(
+        original,
+      );
+      expect(ctx.logger.warn).toHaveBeenCalledWith(
+        expect.stringContaining("non-ACPX entries (.env, my-job)"),
+      );
+      expect(ctx.logger.warn).toHaveBeenCalledWith(
+        expect.stringContaining("plugins.entries.acpx.config.stateDir"),
+      );
+
+      // Repeated startup stays on legacy even after wrappers are created under destination.
+      await service.stop?.(ctx);
+      await fs.writeFile(path.join(destination, "adapter-wrapper.mjs"), "// generated wrapper");
+      await service.start(ctx);
+      expect(selected()).toBe(legacy);
+      expect(await fs.readFile(cursorPath, "utf8")).toBe(cursorContent);
+      expect(await createFileSessionStore({ stateDir: selected() }).load(recordId)).toEqual(
+        original,
+      );
+    } finally {
+      await service.stop?.(ctx);
+    }
+  });
 
   it("publishes before probing and retracts the exact runtime through the injected lifecycle", async () => {
     vi.stubEnv("OPENCLAW_ACPX_RUNTIME_STARTUP_PROBE", undefined);
