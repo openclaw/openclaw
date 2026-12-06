@@ -11,6 +11,7 @@ import { sessionLog } from "../session-log.js";
 import { FEATURES, preparedHarness } from "./placement-dispatch-prepared.test-support.js";
 import { createWorkerPreparationIdentity } from "./preparation-identity.js";
 import type { WorkerProjectPreparationIdentity } from "./preparation-identity.schema.js";
+import { preparedRepositoryArtifactPath } from "./prepared-repository-checkpoint.js";
 import { createProjectPreparationFixture } from "./project-preparation.test-support.js";
 import * as support from "./service.test-support.js";
 import { prepareWorkerProjectSnapshot, type WorkerProjectSnapshot } from "./workspace-git-base.js";
@@ -232,6 +233,12 @@ describe("ready reserve refresh during dispatch", () => {
 
   it("refreshes an idle reserve before dispatch so adoption is exact", async () => {
     const f = await refreshFixture();
+    const obsolete = path.join(
+      preparedRepositoryArtifactPath(f.ready.environmentId),
+      "obsolete.git",
+    );
+    await fs.mkdir(obsolete, { recursive: true });
+    await fs.writeFile(path.join(obsolete, "setup-output"), "superseded preparation artifacts");
     await f.workerService.refreshPreparedEnvironment({
       environmentId: f.ready.environmentId,
       ownerEpoch: f.ready.ownerEpoch,
@@ -240,6 +247,7 @@ describe("ready reserve refresh during dispatch", () => {
       assertCurrent: () => {},
     });
     expect(f.refresh).toHaveBeenCalledOnce();
+    await expect(fs.access(obsolete)).rejects.toMatchObject({ code: "ENOENT" });
     expect(f.store.get(f.ready.environmentId)).toMatchObject({
       state: "ready",
       preparation: { consumedAtMs: null },

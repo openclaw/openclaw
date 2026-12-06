@@ -1,6 +1,8 @@
+import fs from "node:fs/promises";
 import type { GitHubCredentialReader } from "../../agents/github-credential-reader.js";
 import type { WorkerProviderPreparedIntent } from "./preparation-identity.js";
 import { readWorkerProjectPreparation } from "./preparation-identity.schema.js";
+import { preparedRepositoryArtifactPath } from "./prepared-repository-checkpoint.js";
 import { readWorkerProjectSnapshot } from "./project-preparation.js";
 import type { WorkerProviderLifecycleInputOptions } from "./provider-lifecycle.types.js";
 import { prepareWorkerProviderProject } from "./provider-project-preparation.js";
@@ -126,6 +128,11 @@ export function createPreparedWorkerRefresh(
           }
           record = refreshing;
           idleRefreshing = true;
+          // Only the unclaimed baseline is retired; accepted sessions own independent copies.
+          await fs.rm(preparedRepositoryArtifactPath(record.environmentId), {
+            recursive: true,
+            force: true,
+          });
         }
         await provider.refreshPreparedProject(
           {
