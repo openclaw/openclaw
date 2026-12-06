@@ -23,6 +23,10 @@ import { captureSessionNoticeOwner, openSessionNoticeTarget } from "./session-no
 
 const RETRY_DELAY_MS = 1_000;
 
+function isRetryingConnection(phase: ApplicationContext["gateway"]["snapshot"]["phase"]) {
+  return phase === "connecting" || phase === "starting" || phase === "reconnecting";
+}
+
 /** Both launchers use the same accepted-session notice and recovery destination. */
 export function showBackgroundSessionCreated(
   readContext: () => ApplicationContext | undefined,
@@ -90,24 +94,54 @@ async function waitForResumedSessionRun(
       terminal.resolve(runId);
     }
   });
-  const stopConnection = context.gateway.subscribe((snapshot) => {
-    if (snapshot.client !== client || snapshot.phase !== "connected") {
-      terminal.resolve(undefined);
-    }
-  });
-  try {
-    const { session } = await context.sessions.describe({ key, agentId }, { client });
-    if (!session || context.gateway.snapshot.client !== client) {
-      return undefined;
-    }
+  let connected = false;
+  // Ignore the answer from a transport that dropped while its description was in flight.
+  let currentRead: ReturnType<typeof context.sessions.describe> | undefined;
+  const observeConnection = (snapshot: ApplicationContext["gateway"]["snapshot"]) => {
     if (
-      session.lastRunId &&
-      session.endedAt !== undefined &&
-      (yieldedAt === undefined || session.endedAt >= yieldedAt) &&
-      (session.lastRunId !== yieldedRunId || session.status === "killed")
+      snapshot.client !== client ||
+      (!isRetryingConnection(snapshot.phase) && snapshot.phase !== "connected")
     ) {
-      terminal.resolve(session.lastRunId);
+      terminal.resolve(undefined);
+      return;
     }
+    if (snapshot.phase !== "connected") {
+      connected = false;
+      currentRead = undefined;
+      return;
+    }
+    if (connected) {
+      return;
+    }
+    connected = true;
+    const request = context.sessions.describe({ key, agentId }, { client, refresh: true });
+    currentRead = request;
+    void request.then(
+      ({ session }) => {
+        if (currentRead !== request) {
+          return;
+        }
+        if (!session) {
+          terminal.resolve(undefined);
+        } else if (
+          session.lastRunId &&
+          session.endedAt !== undefined &&
+          (yieldedAt === undefined || session.endedAt >= yieldedAt) &&
+          (session.lastRunId !== yieldedRunId || session.status === "killed")
+        ) {
+          terminal.resolve(session.lastRunId);
+        }
+      },
+      () => {
+        if (currentRead === request) {
+          terminal.resolve(undefined);
+        }
+      },
+    );
+  };
+  const stopConnection = context.gateway.subscribe(observeConnection);
+  try {
+    observeConnection(context.gateway.snapshot);
     return await terminal.promise;
   } finally {
     stopEvents();
@@ -180,11 +214,7 @@ export function prepareBackgroundSessionCompletion(params: {
           }
         } catch {
           const gateway = context.gateway.snapshot;
-          const reconnecting =
-            gateway.phase === "connecting" ||
-            gateway.phase === "starting" ||
-            gateway.phase === "reconnecting";
-          if (gateway.client !== client || !reconnecting) {
+          if (gateway.client !== client || !isRetryingConnection(gateway.phase)) {
             return;
           }
           await sleepWithAbort(RETRY_DELAY_MS);
