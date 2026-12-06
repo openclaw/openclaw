@@ -15,9 +15,7 @@ const FAKE_TRANSPORTS = [
 ] as const;
 export type FakeTransport = (typeof FAKE_TRANSPORTS)[number];
 export type FakeReply =
-  // `compaction`: the provider compacted the request (Responses server-side compaction) and
-  // returns its checkpoint before the reply.
-  | { text: string; thinking?: string; compaction?: true }
+  | { text: string; thinking?: string }
   | { tool: string; args: Record<string, unknown> }
   | { calls: Array<{ tool: string; args: Record<string, unknown> }>; thinking?: string };
 /** Canonical JSON of the cache-relevant request parts; `text` joins them for searching. */
@@ -107,12 +105,7 @@ export function requestSession(request: WireRequest): string | undefined {
 export function latestInput(request: WireRequest): string {
   const reply = request.messages.findLastIndex((message) => {
     const item = JSON.parse(message) as { role?: unknown; type?: unknown };
-    return (
-      item.role === "assistant" ||
-      item.role === "model" ||
-      item.type === "function_call" ||
-      item.type === "compaction"
-    );
+    return item.role === "assistant" || item.role === "model" || item.type === "function_call";
   });
   return request.messages.slice(reply + 1).join("\n");
 }
@@ -316,13 +309,8 @@ export function writeReply(
         };
     sse(response, [chunk(delta, null), chunk({}, isText ? "stop" : "tool_calls")], true);
   } else if (api === "openai-responses") {
-    const checkpoint =
-      "compaction" in reply && reply.compaction
-        ? [{ type: "compaction", id: `cmp_${n}`, encrypted_content: `checkpoint-${n}` }]
-        : [];
     const items = isText
       ? [
-          ...checkpoint,
           {
             type: "message",
             id: `msg_${n}`,

@@ -45,10 +45,6 @@ import {
   withGatewayToolCallerIdentity,
 } from "./tools/gateway-caller-context.js";
 
-function isCallableSpawnTool(tool: AnyAgentTool): boolean {
-  return tool.name === "sessions_spawn" && isAgentToolExecutionAvailable(tool);
-}
-
 /** Resolve only in the admitted request's registry; no global or cross-plugin fallback. */
 function captureNativeSubagentProfile(pluginId: string, id: string) {
   const registry = getPluginRuntimeGatewayRequestScope()?.pluginRegistry;
@@ -204,7 +200,7 @@ export function createRequestNativeSubagentRuntime(
             ? await source.prepareCurrentCapabilityProfile(currentConfig)
             : undefined;
         assertCurrent();
-        return createOpenClawCodingToolsInternalAsync(
+        const surface = await createOpenClawCodingToolsInternalAsync(
           {
             ...source.options,
             ...(currentConfig
@@ -218,6 +214,8 @@ export function createRequestNativeSubagentRuntime(
           undefined,
           { assertCurrent },
         );
+        // Every facade reader acts on the tools this turn may call, not on every listed definition.
+        return surface.filter(isAgentToolExecutionAvailable);
       });
     const result = await (currentConfig ? prepare() : (preparedTools ??= prepare()));
     assertCurrent();
@@ -241,7 +239,7 @@ export function createRequestNativeSubagentRuntime(
     async prepareCommand() {
       const surface = await tools();
       if (
-        !surface.some(isCallableSpawnTool) ||
+        !surface.some((tool) => tool.name === "sessions_spawn") ||
         !isCallableCollectorReader(surface.find((tool) => tool.name === "agents_wait"))
       ) {
         return false;
@@ -269,7 +267,7 @@ export function createRequestNativeSubagentRuntime(
       }
       const surface = await tools();
       assertSpawnCurrent();
-      const spawn = surface.find(isCallableSpawnTool);
+      const spawn = surface.find((tool) => tool.name === "sessions_spawn");
       if (!spawn) {
         throw new Error("sessions_spawn is not available to the current requester.");
       }

@@ -52,6 +52,10 @@ export async function dispatchPreparedSlackMessage(prepared: PreparedSlackMessag
         channelId: prepared.message.channel,
         // First-mode roots publish in a thread even without a status target.
         threadTs: setup.streamThreadHint,
+        requestRootTs:
+          prepared.ctxPayload.ChatType === "group" && !setup.isThreadReply
+            ? prepared.message.ts
+            : undefined,
         eventScope: prepared.eventScope,
       },
       {
@@ -375,8 +379,7 @@ async function dispatchSlackMessageWithSetup(
     });
     return result.deliveryResult ?? { visibleReplySent: false };
   };
-  let agentRunFailed = false;
-  let agentRunStopped = false;
+  let agentRunOutcome: ReturnType<typeof readAgentRunTerminalOutcome>;
   let settledDispatchResult: Parameters<typeof hasVisibleInboundReplyDispatch>[0];
   try {
     const turnResult = await dispatchChannelInboundTurn({
@@ -516,9 +519,7 @@ async function dispatchSlackMessageWithSetup(
     if (turnResult.dispatched) {
       const result = turnResult.dispatchResult;
       settledDispatchResult = result;
-      const agentRunOutcome = readAgentRunTerminalOutcome(result);
-      agentRunFailed = agentRunOutcome === "failed";
-      agentRunStopped = agentRunOutcome === "aborted";
+      agentRunOutcome = readAgentRunTerminalOutcome(result);
       if (agentRunOutcome === "completed") {
         failurePolicy.complete();
       }
@@ -528,25 +529,19 @@ async function dispatchSlackMessageWithSetup(
   } finally {
     await progress.cancel();
     if (!progress.useDraftProgressCard) {
-      await draftStream?.discardPending();
+      await draftStream?.stop();
     }
   }
 
   await progress.drainNativeProgressBeforeClose();
-  const completionChunks =
-    progress.useNativeProgressStreaming && !progress.nativeProgressCompletionSent
-      ? progress.buildNativeProgressCompletionChunks(
-          dispatchError || agentRunFailed
-            ? "error"
-            : agentRunStopped
-              ? "stopped"
-              : progress.nativeProgressTerminalStatus,
-        )
-      : undefined;
+  const agentRunFailed = agentRunOutcome === "failed";
+  const completionChunks = progress.useNativeProgressStreaming
+    ? progress.terminalChunks(dispatchError ? "failed" : agentRunOutcome)
+    : undefined;
   const closedSession = delivery.streamSession;
   const closeout = await delivery.finishStream(completionChunks);
   if (completionChunks?.length && closeout.landed) {
-    progress.nativeProgressCompletionSent = true;
+    progress.markNativeProgressCompletionSent();
   }
   // Slack ended the stream before its closeout (or refused it): the card still
   // shows its last running state. Slack's own Stop already shows the stop.

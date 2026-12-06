@@ -8,6 +8,7 @@ import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { resolveSlackAccount } from "../accounts.js";
+import { draftReplySession, noteSlackDraftReply } from "../draft-message-boundaries.js";
 import type { SlackMessageEvent } from "../types.js";
 import { hasSlackMessageTableBlock } from "./block-text.js";
 import { stripSlackMentionsForCommandDetection } from "./commands.js";
@@ -26,6 +27,7 @@ import {
   buildTopLevelSlackConversationKey,
 } from "./message-handler/debounce-key.js";
 import type { PreparedSlackMessage, SlackMessageSourceOptions } from "./message-handler/types.js";
+import { getSlackThreadReplySessionKey } from "./session-run-targets.js";
 import { createSlackThreadTsResolver } from "./thread-resolution.js";
 
 const loadSlackMessagePipeline = createLazyRuntimeModule(
@@ -82,12 +84,14 @@ export function createSlackMessageHandler(params: {
     message: SlackMessageEvent;
     opts: QueuedSlackMessageOptions;
     debounceMs: number;
+    replyRootSessionKey?: string;
     retry?: { attempt: number; runtimeContext: SlackMonitorContext };
   }>({
     cfg: ctx.cfg,
     channel: "slack",
     serializeImmediate: true,
     resolveDebounceMs: (entry) => entry.debounceMs,
+    canAppend: (entry, pending) => entry.replyRootSessionKey === pending[0]?.replyRootSessionKey,
     buildKey: (entry) =>
       buildSlackDebounceKey(entry.message, ctx.accountId, entry.opts.eventScope?.teamId),
     // A tap's button acknowledgement belongs to its own flush, so taps never join a batch.
@@ -169,6 +173,7 @@ export function createSlackMessageHandler(params: {
                   const existing = surviving[existingIndex];
                   const merged = {
                     ...entry,
+                    replyRootSessionKey: entry.replyRootSessionKey ?? existing?.replyRootSessionKey,
                     opts: {
                       ...entry.opts,
                       ...(existing?.opts.source === "app_mention"
@@ -219,9 +224,10 @@ export function createSlackMessageHandler(params: {
                       .filter(Boolean)
                       .join("\n");
               const combinedMentioned = surviving.some((entry) => Boolean(entry.opts.wasMentioned));
-              const syntheticMessage: SlackMessageEvent = {
+              const syntheticMessage = {
                 ...last.message,
                 text: combinedText,
+                [draftReplySession]: last.replyRootSessionKey,
               };
               const sourceMessageIds = surviving.flatMap((entry) =>
                 entry.message.ts ? [entry.message.ts] : [],
@@ -433,6 +439,21 @@ export function createSlackMessageHandler(params: {
       ...(opts.turnAdoptionLifecycle ? { turnAdoptionLifecycle: opts.turnAdoptionLifecycle } : {}),
     });
     const teamId = opts.eventScope?.teamId;
+    let replyRootSessionKey = noteSlackDraftReply(ctx, resolvedMessage, teamId);
+    const { channel, channel_type, thread_ts, ts } = resolvedMessage;
+    if (
+      !replyRootSessionKey &&
+      thread_ts &&
+      thread_ts !== ts &&
+      (channel_type ?? ctx.recallSlackChannelType(channel, opts.eventScope)) === "mpim"
+    ) {
+      // Capture the active turn before debounce: it can finish before this reply flushes.
+      replyRootSessionKey = getSlackThreadReplySessionKey(ctx, {
+        channelId: channel,
+        threadTs: thread_ts,
+        eventScope: opts.eventScope,
+      });
+    }
     const debounceKey = buildSlackDebounceKey(resolvedMessage, ctx.accountId, teamId);
     const conversationKey = buildTopLevelSlackConversationKey(
       resolvedMessage,
@@ -464,6 +485,7 @@ export function createSlackMessageHandler(params: {
     await debouncer.enqueue({
       debounceMs,
       message: resolvedMessage,
+      replyRootSessionKey,
       opts: {
         ...opts,
         ...(dispatchCompletion

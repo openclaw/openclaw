@@ -29,6 +29,7 @@ type Props = {
   agentId: string;
   homeDock?: boolean;
   workContext: ChatWorkContext;
+  workContextAttachment?: ChatWorkContext;
 };
 
 function HomeSelectionTargetRegistration(props: {
@@ -72,11 +73,16 @@ export function HomeSession(input: Partial<Props>) {
         })
       : true;
   });
-  const [includeContext, setIncludeContext] = createSignal(true);
+  // Reset the context controls when the dock switches between Home and a plugin.
+  const [includeContext, setIncludeContext] = createSignal(() => {
+    void input.homeDock;
+    return true;
+  });
   const [selectionAvailable, setSelectionAvailable] = createSignal(false);
   const scope = createMemo(() =>
     JSON.stringify([
       app.gateway.connection.gatewayUrl,
+      input.homeDock,
       sessionKey(),
       agentId(),
       workContext().page,
@@ -132,28 +138,30 @@ export function HomeSession(input: Partial<Props>) {
   return (
     <openclaw-home-session ref={(element) => (host = element)}>
       <div class="assistant-panel-context">
-        <Show
-          when={includeContext()}
-          fallback={
-            <button type="button" class="btn btn--sm" onClick={() => setIncludeContext(true)}>
-              {t("assistantPanel.includeContext")}
-            </button>
-          }
-        >
-          <details>
-            <summary>
-              {t("assistantPanel.context", { context: context().title || context().page })}
-            </summary>
-            <pre>{formatChatWorkContext(context())}</pre>
-          </details>
-          <button
-            type="button"
-            class="oc-icon-button oc-icon-button--28 rail-header__action"
-            aria-label={t("assistantPanel.removeContext")}
-            onClick={() => setIncludeContext(false)}
+        <Show when={!input.workContextAttachment}>
+          <Show
+            when={includeContext()}
+            fallback={
+              <button type="button" class="btn btn--sm" onClick={() => setIncludeContext(true)}>
+                {t("assistantPanel.includeContext")}
+              </button>
+            }
           >
-            <Icon name="x" />
-          </button>
+            <details>
+              <summary>
+                {t("assistantPanel.context", { context: context().title || context().page })}
+              </summary>
+              <pre>{formatChatWorkContext(context())}</pre>
+            </details>
+            <button
+              type="button"
+              class="oc-icon-button oc-icon-button--28 rail-header__action"
+              aria-label={t("assistantPanel.removeContext")}
+              onClick={() => setIncludeContext(false)}
+            >
+              <Icon name="x" />
+            </button>
+          </Show>
         </Show>
         <button
           type="button"
@@ -204,7 +212,12 @@ export function HomeSession(input: Partial<Props>) {
                 prop:active={true}
                 prop:compact={true}
                 prop:viewport={{ narrow: true }}
-                prop:workContext={includeContext() ? context() : undefined}
+                prop:workContext={
+                  includeContext() && (!input.workContextAttachment || selection())
+                    ? context()
+                    : undefined
+                }
+                prop:workContextAttachment={input.workContextAttachment}
               />
             )}
           </Show>

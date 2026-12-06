@@ -59,8 +59,7 @@ import { openOllamaChatResponse } from "./stream-chat-http.js";
 import {
   type OllamaThinkValue,
   resolveOllamaConfiguredNumCtx,
-  resolveOllamaConfiguredThink,
-  supportsNativeOllamaMax,
+  resolveOllamaThink,
 } from "./stream-compat.js";
 import { OLLAMA_INCOMPLETE_STREAM_ERROR, resolveOllamaStopReason } from "./stream-contract.js";
 import {
@@ -482,10 +481,7 @@ function createRawOllamaStreamFn(
                 baseUrl,
                 modelId: model.id,
               }) ?? model.params?.format);
-        // Direct completions skip the agent wrapper; configured thinking still wins over off.
-        const think =
-          resolveOllamaConfiguredThink(model, supportsNativeOllamaMax(model, baseUrl)) ??
-          (options?.reasoning === "off" ? false : undefined);
+        const think = resolveOllamaThink(model, baseUrl, options?.reasoning);
         const requestParams = {
           // OpenClaw owns history compaction. Ask local servers to reject overflow
           // instead of silently discarding messages or shifting the context window.
@@ -550,6 +546,12 @@ function createRawOllamaStreamFn(
           request: {
             url: chatUrl,
             init: { method: "POST", headers },
+            capture: {
+              sensitiveRequestHeaderNames: Object.keys(headers).filter(
+                (name) =>
+                  name.toLowerCase() !== "content-type" || headers[name] !== "application/json",
+              ),
+            },
             policy: buildOllamaBaseUrlSsrFPolicy(chatUrl),
             ...(options?.signal ? { signal: options.signal } : {}),
             timeoutMs: requestTimeoutMs,
@@ -721,7 +723,7 @@ function createRawOllamaStreamFn(
               : accumulatedRawContent;
           };
 
-          for await (const chunk of parseNdjsonStream(reader)) {
+          for await (const chunk of parseNdjsonStream(reader, headers)) {
             wait.stop();
             throwIfOllamaStreamAborted(options?.signal);
             notifyLlmRequestActivity(options?.signal);

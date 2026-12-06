@@ -113,7 +113,7 @@ export const CORE_GATEWAY_METHOD_SPECS = [
   ["models.authLogout", "models-auth-status", "operator.admin", "<=2026.7", CONTROL_PLANE_WRITE],
   ["tools.catalog", "tools-catalog", "operator.read", "<=2026.7"],
   ["tools.effective", "tools-effective", "operator.read", "<=2026.7", { startup: true }],
-  ["tools.invoke", "tools-invoke", "operator.write", "<=2026.7"],
+  ["tools.invoke", "tools-invoke", "operator.write", "<=2026.7", { startup: true }],
   ["mcp.app.view", "mcp-app", "operator.read", "<=2026.7"],
   ["mcp.app.listTools", "mcp-app", "operator.read", "<=2026.7"],
   ["mcp.app.listResources", "mcp-app", "operator.read", "<=2026.7"],
@@ -385,8 +385,9 @@ export const CORE_GATEWAY_METHOD_SPECS = [
   ["connect", "connect", "operator.admin", "<=2026.7", UNADVERTISED],
   ["chat.inject", "chat", "operator.admin", "<=2026.7", UNADVERTISED],
   ["nativeHook.invoke", "native-hook-relay", "operator.admin", "<=2026.7", UNADVERTISED],
-  ["web.login.start", "web", "operator.admin", "<=2026.7", UNADVERTISED],
-  ["web.login.wait", "web", "operator.admin", "<=2026.7", UNADVERTISED],
+  // The connection accepts requests before the channel plugin registry is published.
+  ["web.login.start", "web", "operator.admin", "<=2026.7", { ...UNADVERTISED, startup: true }],
+  ["web.login.wait", "web", "operator.admin", "<=2026.7", { ...UNADVERTISED, startup: true }],
   // Terminal detach/reattach surface. Kept together near the end so previously
   // advertised method indices stay stable for older clients; new methods append.
   ["terminal.attach", "terminal", "operator.admin", "2026.7"],

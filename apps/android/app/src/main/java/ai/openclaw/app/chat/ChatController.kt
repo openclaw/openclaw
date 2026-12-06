@@ -1045,6 +1045,7 @@ class ChatController internal constructor(
       gatewayClockSample = null
       historyLoadGeneration.incrementAndGet()
       clearHistoryWindow()
+      _messages.value = _messages.value.map { it.retiringPrivateCommandDisplay() }
       restoreRunStateOnReconnect = true
       progressCardNeedsRetry = true
       pendingHealthRefresh = null
@@ -3870,12 +3871,11 @@ class ChatController internal constructor(
   private suspend fun sessionHasDurableBacklog(row: ChatOutboxItem): Boolean {
     val outboxScope = currentCacheScope() ?: return false
     val rows = runCatching { commandOutbox.load(outboxScope.gatewayId) }.getOrDefault(emptyList())
-    return rows.any { other ->
-      other.id != row.id &&
-        other.createdAtMs < row.createdAtMs &&
-        other.outboxScope() == row.outboxScope() &&
-        outboxRowUnresolved(other)
+    for (other in rows) {
+      if (other.id == row.id) break
+      if (other.outboxScope() == row.outboxScope() && outboxRowUnresolved(other)) return true
     }
+    return false
   }
 
   // Queued/sending rows are still ahead in FIFO order, and an orphaned accepted row holds its
@@ -5138,7 +5138,7 @@ class ChatController internal constructor(
     scope.launch(start = CoroutineStart.UNDISPATCHED) {
       cacheMutationMutex.withLock {
         if (capturedScope != currentCacheScope()) return@withLock
-        runCatching { cache.saveTranscript(capturedScope.gatewayId, agentId, sessionKey, messages, sessionInfo) }
+        runCatching { cache.saveTranscript(capturedScope.gatewayId, agentId, sessionKey, messages.map { it.retiringPrivateCommandDisplay() }, sessionInfo) }
       }
     }
   }
@@ -5962,7 +5962,7 @@ class ChatController internal constructor(
   }
 
   /**
-   * Sends queued outbox rows strictly createdAt-ordered. Single-flight: health events can fire
+   * Sends queued outbox rows in dispatch order. Single-flight: health events can fire
    * repeatedly while a flush is already draining the queue.
    */
   private fun requestOutboxFlush() {
@@ -6086,7 +6086,7 @@ class ChatController internal constructor(
   }
 
   /**
-   * First queued row whose session has no earlier unresolved row. Rows are createdAt-ordered, so
+   * First queued row whose session has no earlier unresolved row. Rows are in dispatch order, so
    * an unresolved row (queued behind a dispatch, ambiguous, or awaiting proof) holds only its own
    * session while other sessions keep flushing.
    */
@@ -6759,6 +6759,20 @@ class ChatController internal constructor(
         }
 
         "final", "aborted", "error" -> {
+          if (state == "final") {
+            val privateMessage =
+              payload["message"]
+                .asObjectOrNull()
+                ?.let { parseMessage(it) }
+                ?.takeIf { it.privateCommandRedactedContent != null }
+                ?.let { it.copy(runId = it.runId ?: runId) }
+            if (privateMessage != null) {
+              _messages.value = mergeHistoryMessages(_messages.value, listOf(privateMessage))
+              historyWindow?.takeIf { it.owner == currentHistoryOwner() }?.let { window ->
+                historyWindow = window.copy(liveMessages = mergeHistoryMessages(window.liveMessages, listOf(privateMessage)))
+              }
+            }
+          }
           val terminalHasAssistantMessage =
             state == "final" && payload["message"].asObjectOrNull()?.get("role").asStringOrNull() == "assistant"
           val resolvesWithoutReply = state != "final" || !terminalHasAssistantMessage
@@ -7349,7 +7363,12 @@ class ChatController internal constructor(
     if (payload["state"].asStringOrNull() != "final") return
     val normalizedRunId = runId?.trim()?.takeIf(String::isNotEmpty) ?: return
     val verifiedOwner = owner?.takeIf { it.routingVerified } ?: return
-    val text = parseAssistantDeltaText(payload)?.trim()?.takeIf(String::isNotEmpty) ?: return
+    val message = payload["message"].asObjectOrNull()
+    val canonical = message?.get("openclawPrivateCommand").asObjectOrNull()
+    val text =
+      (canonical?.get("text").asStringOrNull() ?: parseAssistantDeltaText(payload))
+        ?.trim()
+        ?.takeIf(String::isNotEmpty) ?: return
     runCatching { onAssistantReplyFinalized(verifiedOwner, normalizedRunId, text) }
   }
 
@@ -8280,8 +8299,15 @@ class ChatController internal constructor(
     val canonical = previous.filter { it.entryId != null }.associateBy { it.entryId }
     val reconciled =
       incoming.map { message ->
-        val old = canonical[message.entryId]
-        if (old == null) message else message.copy(id = old.id, content = preserveOptimisticAudioDuration(old, message))
+        val old =
+          canonical[message.entryId] ?: previous.firstOrNull {
+            (it.privateCommandRedactedContent != null || message.privateCommandRedactedContent != null) &&
+              it.role == "assistant" && message.role == "assistant" &&
+              it.phase != "commentary" && message.phase != "commentary" &&
+              !it.isSyntheticDisplay && !message.isSyntheticDisplay &&
+              message.runId != null && it.runId == message.runId
+          }
+        if (old == null) message else adoptCanonicalChatMessage(old, message)
       }
     val replacements = reconciled.associateBy { it.id }
     val existingIds = previous.mapTo(mutableSetOf()) { it.id }
@@ -8311,6 +8337,7 @@ class ChatController internal constructor(
       id = UUID.randomUUID().toString(),
       role = role,
       content = content,
+      privateCommandRedactedContent = obj["openclawPrivateCommand"].asObjectOrNull()?.let(::parseChatMessageContents),
       timestampMs = obj["timestamp"].asLongOrNull(),
       idempotencyKey = obj["idempotencyKey"].asStringOrNull(),
       runId =
@@ -9594,6 +9621,7 @@ internal fun reconcileMessageIds(
   if (previous.isEmpty() || incoming.isEmpty()) return incoming
 
   val previousByEntry = previous.filter { it.entryId != null }.associateBy { it.entryId }
+  val privateByRun = previous.filter { it.privateCommandRedactedContent != null && it.runId != null }.associateBy { it.runId }
   val messagesByKey = LinkedHashMap<String, ArrayDeque<ChatMessage>>()
   for (message in previous) {
     val key = messageIdentityKey(message) ?: continue
@@ -9601,9 +9629,13 @@ internal fun reconcileMessageIds(
   }
 
   return incoming.map { message ->
-    previousByEntry[message.entryId]?.let { canonical ->
+    (
+      previousByEntry[message.entryId] ?: privateByRun[message.runId]?.takeIf {
+        message.role == "assistant" && message.phase != "commentary" && !message.isSyntheticDisplay
+      }
+    )?.let { canonical ->
       messageIdentityKey(canonical)?.let { messagesByKey[it]?.remove(canonical) }
-      return@map message.copy(id = canonical.id, content = preserveOptimisticAudioDuration(canonical, message))
+      return@map adoptCanonicalChatMessage(canonical, message)
     }
     val key = messageIdentityKey(message) ?: return@map message
     val matches = messagesByKey[key]?.takeIf { it.isNotEmpty() } ?: return@map message
@@ -9616,11 +9648,28 @@ internal fun reconcileMessageIds(
     if (matches.isEmpty()) {
       messagesByKey.remove(key)
     }
-    message.copy(
-      id = previousMessage.id,
-      content = preserveOptimisticAudioDuration(previous = previousMessage, incoming = message),
-    )
+    adoptCanonicalChatMessage(previousMessage, message)
   }
+}
+
+private fun adoptCanonicalChatMessage(
+  previous: ChatMessage,
+  incoming: ChatMessage,
+): ChatMessage {
+  val retainPrivate =
+    previous.privateCommandRedactedContent != null && incoming.privateCommandRedactedContent == null &&
+      (
+        (incoming.entryId != null && incoming.entryId == previous.entryId) ||
+          (
+            incoming.role == "assistant" && incoming.phase != "commentary" && !incoming.isSyntheticDisplay &&
+              incoming.runId != null && incoming.runId == previous.runId
+          )
+      )
+  return incoming.copy(
+    id = previous.id,
+    content = if (retainPrivate) previous.content else preserveOptimisticAudioDuration(previous, incoming),
+    privateCommandRedactedContent = if (retainPrivate) incoming.content else incoming.privateCommandRedactedContent,
+  )
 }
 
 private fun preserveOptimisticAudioDuration(

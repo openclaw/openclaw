@@ -627,7 +627,7 @@ export function createWebFetchTool(options?: {
             try {
               rawPayload = await providerFallback.definition.execute(
                 { url: urlToFetch, extractMode, maxChars: fetchMaxChars },
-                { signal },
+                { signal, sourceMaxChars: Math.max(fetchMaxChars, WEB_FETCH_SPILL_MAX_CHARS) },
               );
             } catch (error) {
               // Cancellation wins over a provider failure arriving after the caller abandoned it.
@@ -730,7 +730,15 @@ export function createWebFetchTool(options?: {
               const fileName = disposition
                 ? (await loadMediaFetch()).parseContentDispositionFileName(disposition)
                 : undefined;
-              extension = getFileExtension(fileName) ?? getFileExtension(finalUrl);
+              extension =
+                getFileExtension(fileName) ?? getFileExtension(finalUrl) ?? getFileExtension(url);
+            } else if (extension === ".xls") {
+              // CSV exports share this MIME type. BIFF and OLE workbook headers contain
+              // non-whitespace controls, even if the download is named .csv.
+              const { text } = await readResponseText(res.clone(), { maxBytes: 512 });
+              if (!containsAsciiControlCharacter(text.replace(/[\t\r\n]/g, ""))) {
+                extension = undefined;
+              }
             }
             if (extension && DOCUMENT_EXTENSIONS.has(extension)) {
               const payload = await fetchProviderPayload(url);
@@ -871,7 +879,7 @@ export function createWebFetchTool(options?: {
           ].filter(Boolean);
           const cacheKey = normalizeCacheKey(
             [
-              `fetch:${parsedUrl.href}:${extractMode}:${fetchMaxChars}`,
+              `fetch:${parsedUrl.href}:${extractMode}:${fetchMaxChars}:${maxResponseBytes}`,
               ...cacheDiscriminators,
             ].join(":"),
           );

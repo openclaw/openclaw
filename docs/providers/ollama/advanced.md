@@ -193,8 +193,7 @@ Other balance failures include guidance for checking the server or its access pe
     Native local Ollama compaction summaries default to thinking off. This keeps
     summarization from using its default three-minute request window for reasoning;
     Qwen3.5 treats `low` as thinking enabled rather than a reduced thinking budget.
-    An explicit `agents.defaults.compaction.thinkingLevel` overrides this
-    preference. Existing per-model `params.think`/`params.thinking` settings
+    Existing per-model `params.think`/`params.thinking` settings
     keep their normal precedence. Hosted routes keep their compaction defaults.
 
     OpenClaw forwards thinking as Ollama expects it: top-level `think`, not
@@ -367,7 +366,8 @@ Other balance failures include guidance for checking the server or its access pe
     `api.runtime.llm.complete({ reasoning: "off" })` calls send top-level
     `think: false` unless an explicit `params.think`/`params.thinking` is
     configured or discovery reports a model that cannot disable thinking.
-    Direct completions that omit `reasoning` keep the model default.
+    Direct completions use the same native effort mapping for enabled thinking
+    levels. Omitting `reasoning` keeps the configured or model default.
     Without a discovered thinking descriptor, `/think low|medium|high` send
     the matching effort string. Verified full-effort
     Ollama Cloud families such as GLM 5.2, GLM 5.3, GLM 5.3 Flash, Kimi K3,

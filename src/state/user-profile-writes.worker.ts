@@ -40,6 +40,7 @@ import {
   selectUserProfileGitHubIdentities,
 } from "./user-profile-github-identity.js";
 import { readUserProfileEmailBindings } from "./user-profile-identity.read.js";
+import { assertProfilesAreNotInvitePlaceholders } from "./user-profile-invite-placeholder.js";
 import { projectUserProfileDisplay, publishUserProfilesChange } from "./user-profile-list.js";
 import {
   runUserProfileWriteTransaction,
@@ -483,6 +484,7 @@ export function linkEmail(
       }
       const changedIds = [target.id, ...(existingAlias ? [existingAlias.profile_id] : [])];
       assertProfilesAreNotDelegated(db, changedIds);
+      assertProfilesAreNotInvitePlaceholders(db, [target.id]);
       options.mutation?.before(db, ...changedIds);
       setUserProfileEmailBinding(db, normalizedEmail, target.id, now);
       const remainingAliases = existingAlias
