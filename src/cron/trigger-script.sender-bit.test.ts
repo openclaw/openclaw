@@ -24,6 +24,7 @@ import {
   installRequesterCronAuthorityTestHooks,
   stateDir,
 } from "../gateway/server-methods/requester-cron-authority.test-support.js";
+import { dispatchGatewayMethodInProcess } from "../gateway/server-plugin-in-process-dispatch.js";
 import { createOperatorClient } from "../gateway/server-plugin-in-process-dispatch.test-support.js";
 import {
   bindGatewayContextResolver,
@@ -160,11 +161,12 @@ type Case = {
 };
 
 // Creates the job as the creator's agent turn would, through the embedded automations tool.
+// Control: a member's own sessions.patch on another person's session, under the member's client.
 async function createJob(
   testCase: Case,
   config: OpenClawConfig,
   fixture: ReturnType<typeof createCronFixture>,
-): Promise<string> {
+): Promise<{ jobId: string; direct?: string }> {
   const { creator } = testCase;
   const profileId = profileOf(creator === "member" ? MEMBER_EMAIL : OWNER_EMAIL);
   const client = createOperatorClient({
@@ -182,6 +184,20 @@ async function createJob(
     }),
     "signed-in operator",
   );
+  const direct =
+    creator === "member"
+      ? await withPluginRuntimeGatewayRequestScope(
+          { client, context: fixture.context, isWebchatConnect: () => false },
+          () =>
+            dispatchGatewayMethodInProcess("sessions.patch", {
+              key: OTHER_KEY,
+              model: "openai/gpt-4.1",
+            }).then(
+              () => "accepted",
+              (error: unknown) => `refused: ${String(error)}`,
+            ),
+        )
+      : undefined;
   let session = { sessionKey: SESSION, sessionId: SESSION_ID };
   if (testCase.session === "no-row") {
     session = NO_ROW;
@@ -255,7 +271,7 @@ async function createJob(
   } finally {
     source.release();
   }
-  return expectDefined((await fixture.read()).at(0), "created job").id;
+  return { jobId: expectDefined((await fixture.read()).at(0), "created job").id, direct };
 }
 
 // One forced occurrence through the real script runtime and code-mode engine.
@@ -306,6 +322,7 @@ async function runJob(
 }
 
 const SESSIONS_REFUSED = "Only assign_owner is available to non-owner callers";
+const DIRECT_REFUSED = "session is shared for this connection";
 const ROWS: Array<{ name: string; testCase: Case; expected: Record<string, unknown> }> = [
   {
     name: "member script isolated, creator row missing: sessions refused",
@@ -322,6 +339,7 @@ const ROWS: Array<{ name: string; testCase: Case; expected: Record<string, unkno
       lastError: expect.stringContaining(SESSIONS_REFUSED),
       dispatched: [],
       otherSession: "kept",
+      direct: expect.stringContaining(DIRECT_REFUSED),
     },
   },
   {
@@ -339,6 +357,7 @@ const ROWS: Array<{ name: string; testCase: Case; expected: Record<string, unkno
       lastError: expect.stringContaining('"gated":true'),
       dispatched: [],
       otherSession: "kept",
+      direct: expect.stringContaining(DIRECT_REFUSED),
     },
   },
   {
@@ -356,6 +375,7 @@ const ROWS: Array<{ name: string; testCase: Case; expected: Record<string, unkno
       lastError: expect.stringContaining(SESSIONS_REFUSED),
       dispatched: [],
       otherSession: "kept",
+      direct: expect.stringContaining(DIRECT_REFUSED),
     },
   },
   // Remaining edge: the member's own main-session script still resolves the legacy owner grant.
@@ -374,6 +394,7 @@ const ROWS: Array<{ name: string; testCase: Case; expected: Record<string, unkno
       lastError: undefined,
       dispatched: ACCEPTED,
       otherSession: "deleted",
+      direct: expect.stringContaining(DIRECT_REFUSED),
     },
   },
   {
@@ -416,9 +437,9 @@ it.each(ROWS)("$name", async ({ testCase, expected }) => {
   const config = await prepareConfig(true);
   const fixture = createCronFixture(undefined, config);
   await fixture.context.ensureSessionRowProjection?.();
-  const jobId = await createJob(testCase, config, fixture);
+  const { jobId, direct } = await createJob(testCase, config, fixture);
   dispatched.length = 0;
-  const row = await runJob(jobId, config, fixture);
+  const row = { ...(await runJob(jobId, config, fixture)), direct };
   console.log(`SCRIPT_SENDER_BIT_ROW ${JSON.stringify(row)}`);
   expect(row).toEqual(expected);
 });
