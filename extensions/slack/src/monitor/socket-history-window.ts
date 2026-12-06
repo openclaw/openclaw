@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { WebClient } from "@slack/web-api";
+import { WebAPIPlatformError, type WebClient } from "@slack/web-api";
 import type { PluginJsonValue } from "openclaw/plugin-sdk/plugin-entry";
 import { parseSlackTarget } from "../target-parsing.js";
 import { resolveSlackChannelConfig } from "./channel-config.js";
@@ -137,6 +137,7 @@ export async function recoverSlackHistoryWindow(params: {
   const oldest = stamp(from);
   const latest = stamp(until);
   const messages: PluginJsonValue[] = [];
+  const humanSenders = new Map<string, boolean>();
   let cursor: string | undefined;
   // Never feed truncated history in reverse order or advance past an unscanned page.
   for (let page = 0; page < 3; page++) {
@@ -161,7 +162,6 @@ export async function recoverSlackHistoryWindow(params: {
         (item.subtype && item.subtype !== "file_share") ||
         item.bot_id ||
         item.bot_profile ||
-        ("app_id" in item && item.app_id) ||
         item.edited ||
         !item.user ||
         !/^[UW][A-Z0-9]+$/.test(item.user) ||
@@ -173,6 +173,41 @@ export async function recoverSlackHistoryWindow(params: {
         (target.requireMention && !item.text?.includes("<@" + bot + ">"))
       ) {
         continue;
+      }
+      // Slack also sets app_id on a post sent on behalf of a human. Never
+      // replay an unsolicited integration post. For an explicitly addressed
+      // request, confirm the real user via this installation before admission.
+      if ("app_id" in item && item.app_id) {
+        if (!item.text?.includes("<@" + bot + ">") || item.team !== target.team) {
+          continue;
+        }
+        if (!humanSenders.has(item.user) && humanSenders.size < 10) {
+          signal.throwIfAborted();
+          const { user } = await client.users.info({ user: item.user }).catch((error: unknown) => {
+            // Missing access to one profile must not strand unrelated channel
+            // posts. A transient error should still retry the checkpoint.
+            if (
+              error instanceof WebAPIPlatformError &&
+              (error.data.error === "missing_scope" || error.data.error === "user_not_found")
+            ) {
+              return { user: undefined };
+            }
+            throw error;
+          });
+          humanSenders.set(
+            item.user,
+            user?.id === item.user &&
+              user.is_bot === false &&
+              !user.is_app_user &&
+              !user.deleted &&
+              !user.is_stranger &&
+              (user.team_id === target.team ||
+                (!!target.enterprise && user.enterprise_user?.enterprise_id === target.enterprise)),
+          );
+        }
+        if (!humanSenders.get(item.user)) {
+          continue;
+        }
       }
       // Never copy event/assistant metadata into the trusted transport envelope.
       // Native and recovered copies meet at the same (account, team, channel, ts)

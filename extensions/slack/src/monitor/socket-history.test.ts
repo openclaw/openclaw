@@ -33,7 +33,11 @@ function fixture() {
       response_metadata?: { next_cursor: string };
     }>
   >(async () => ({ messages: [human] }));
-  const client = { conversations: { info, history } } as unknown as WebClient;
+  const profile = vi.fn<() => Promise<{ user: Record<string, unknown> }>>();
+  const client = {
+    conversations: { info, history },
+    users: { info: profile },
+  } as unknown as WebClient;
   const accept = vi.fn(async () => {});
   const connection = new AbortController();
   const scan = (overrides: Partial<Parameters<typeof recoverSlackHistoryWindow>[0]> = {}) =>
@@ -47,7 +51,7 @@ function fixture() {
       accept,
       ...overrides,
     });
-  return { info, history, client, accept, connection, scan };
+  return { info, history, profile, client, accept, connection, scan };
 }
 
 describe("Socket Mode history recovery", () => {
@@ -120,6 +124,24 @@ describe("Socket Mode history recovery", () => {
       2,
       target?.scope,
       expect.objectContaining({ files: [{ id: "F999" }] }),
+    );
+  });
+
+  it("distinguishes a user explicitly addressing the bot via an app from a bot post", async () => {
+    const { scan, history, profile, accept } = fixture();
+    const viaApp = { ...human, app_id: "A11111111", text: "<@" + bot + "> help" };
+    history.mockResolvedValue({ messages: [viaApp, { ...viaApp, bot_id: "B11111111" }] });
+    const person = { id: human.user, is_bot: false, team_id: team };
+    for (const rejected of [{ is_bot: true }, { is_app_user: true }, { team_id: "T00000000" }]) {
+      profile.mockResolvedValueOnce({ user: { ...person, ...rejected } });
+      expect(await scan()).toBe(0);
+    }
+    profile.mockResolvedValueOnce({ user: person });
+    expect(await scan()).toBe(1);
+    expect(accept).toHaveBeenCalledTimes(1);
+    expect(accept).toHaveBeenCalledWith(
+      target?.scope,
+      expect.objectContaining({ user: human.user }),
     );
   });
 
