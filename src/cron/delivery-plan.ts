@@ -8,13 +8,13 @@ import {
 import type { CronFailureDestinationConfig } from "../config/types.cron.js";
 import { resolveTargetPrefixedChannel } from "../infra/outbound/channel-target-prefix.js";
 import { normalizeMessageChannel } from "../utils/message-channel-core.js";
+import { resolveAnnounceChannel } from "./announce-channel.js";
 import {
   cronDeliveryUsesDefaultDestination,
   resolveCronDefaultDeliveryDestination,
   resolveCronDeliveryMode,
   type CronDeliveryDefaultsScope,
 } from "./delivery-defaults.js";
-import { resolveAnnounceChannel } from "./delivery-target-validation.js";
 import { hasCanonicalCronDeliveryMode } from "./store/delivery-codec.js";
 import type { CronDelivery, CronJob, CronMessageChannel } from "./types.js";
 

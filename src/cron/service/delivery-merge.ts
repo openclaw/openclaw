@@ -5,7 +5,7 @@ import {
 import { deliveryRoutesShareConversation } from "../../channels/conversation-resolution.js";
 import { resolveBaseConversationId } from "../../channels/plugins/session-conversation.js";
 import { normalizeTargetForProvider } from "../../infra/outbound/target-normalization.js";
-import { resolveAnnounceChannel } from "../delivery-target-validation.js";
+import { resolveAnnounceChannel } from "../announce-channel.js";
 import type {
   CronDelivery,
   CronDeliveryPatch,
