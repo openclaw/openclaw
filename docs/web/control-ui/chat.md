@@ -155,6 +155,10 @@ that subagent in the **Subagents** panel, or its session when the panel does not
 list it. The rows reuse the chat's loaded subagent list; they do not load each
 child's transcript.
 
+If a subagent may be stuck, chat shows a **Possible subagent stall** notice instead
+of a message from you. Expand it to see which runs were flagged and why. The
+notice does not stop them.
+
 When a direct child session, such as a visible session started with
 `sessions_spawn`, asks with `ask_user`, its pending question also docks above
 this chat's composer, marked **Asked by** with a link to the child's session.

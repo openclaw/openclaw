@@ -288,6 +288,23 @@ describe("visible system status contract", () => {
   });
 });
 
+it("keeps pending and saved stall warnings in the current turn, without reclassifying human text", () => {
+  const content = "A subagent run may be stalled. Nothing was stopped.";
+  const stall = {
+    ...baseMessage,
+    content,
+    provenance: { kind: "inter_session", sourceTool: "subagent_stall" },
+  };
+  for (const items of [render([stall], []), render([], pending(stall))]) {
+    const notice = items.find((item) => item.kind === "notice" && item.text === content);
+    expect(notice).toMatchObject({ kind: "notice", collapsedBody: true });
+    expect(notice && chatItemStartsUserTurn(notice)).toBe(false);
+    expect(items.some((item) => item.kind === "group" && item.role === "user")).toBe(false);
+  }
+  const human = render([{ ...baseMessage, content }], []);
+  expect(human.some((item) => item.kind === "group" && item.role === "user")).toBe(true);
+});
+
 describe("plugin steering notices", () => {
   it.each([
     [{ pluginId: "release-helper", pluginName: "Release Helper" }, "Release Helper"],

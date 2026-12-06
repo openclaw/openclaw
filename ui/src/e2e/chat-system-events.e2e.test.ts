@@ -50,6 +50,49 @@ const history = [
 ];
 
 suite.define(() => {
+  it("keeps a subagent stall warning outside user bubbles", async () => {
+    const warning =
+      "A subagent run may be stalled. Nothing was stopped.\n- Verify the release checklist (run demo-check): no session activity for 15m32s, running 15m32s.\nInspect: subagents list. Stop: subagents cancel <runId>. This notice is sent once per run.";
+    await suite.withPage(
+      { viewport: { width: 1024, height: 700 }, colorScheme: "dark" },
+      async ({ page }) => {
+        await installMockGateway(page, {
+          historyMessages: [
+            message("user", "Check the release checklist for missing steps.", "user-checklist"),
+            message(
+              "assistant",
+              "I’ve asked a subagent to verify the checklist.",
+              "assistant-checklist",
+            ),
+            {
+              ...message("user", warning, "stall-warning"),
+              provenance: {
+                kind: "inter_session",
+                sourceTool: "subagent_stall",
+                sourceSessionKey: "agent:main:subagent:demo-check",
+              },
+            },
+          ],
+        });
+        await page.goto(suite.server.baseUrl + "chat");
+        const thread = page.locator(".chat-thread");
+        await thread.getByText("I’ve asked a subagent to verify the checklist.").waitFor();
+        const bubble = thread
+          .locator(".chat-group.user .chat-bubble")
+          .filter({ hasText: "A subagent run may be stalled" });
+        const notice = thread.locator("summary").filter({ hasText: "Possible subagent stall" });
+        expect(await bubble.count()).toBe(0);
+        await notice.click();
+        expect(
+          await thread
+            .locator(".chat-notice-inline[open]")
+            .getByText(/no session activity for 15m32s/u)
+            .isVisible(),
+        ).toBe(true);
+      },
+    );
+  });
+
   it.each([false, true])(
     "appends events without losing disclosure state (grouped=%s)",
     async (grouped) => {

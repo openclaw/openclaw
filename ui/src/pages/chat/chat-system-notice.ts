@@ -261,7 +261,10 @@ export function projectChatSystemNotice(
       ];
     }
   }
-  if (provenance?.kind !== "internal_system") {
+  if (
+    provenance?.kind !== "internal_system" &&
+    !(agentUpdate && provenance.sourceTool === "subagent_stall")
+  ) {
     return [item, ...pendingItems];
   }
   const message = normalized ?? safeNormalizeMessage(item.message);
