@@ -224,6 +224,7 @@ scripts/crabbox-untrusted-bootstrap.sh
 scripts/generate-kysely-types.mts
 scripts/lib/arg-utils.mts
 scripts/lib/arg-utils.runtime.mjs
+scripts/lib/bounded-test-process-plan.mts
 scripts/lib/bundled-plugin-paths.mjs
 scripts/lib/changed-extensions.mts
 scripts/lib/changed-path-facts.mjs
@@ -235,7 +236,6 @@ scripts/lib/error-format.mts
 scripts/lib/extension-test-plan.mts
 scripts/lib/failed-trailer.mts
 scripts/lib/format-duration.mts
-scripts/lib/gateway-server-test-plan.mts
 scripts/lib/hosted-workflow-discovery.mts
 scripts/lib/list-test-files.mts
 scripts/lib/local-check-runtime.mts

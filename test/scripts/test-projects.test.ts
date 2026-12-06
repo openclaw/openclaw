@@ -2909,14 +2909,16 @@ describe("scripts/test-projects bounded auto-reply processes", () => {
     expect(folderFiles.toSorted()).toEqual(listReplyTestFiles());
   });
 
-  it.each([["src/auto-reply/reply/commands.test.ts:3"], ["--reporter=json"]])(
+  // The whole reply folder is selected, so only the guard keeps these runs in one process.
+  it.each([["src/auto-reply/reply/abort.test.ts:3"], ["--reporter=json"]])(
     "keeps one native reply invocation for %s",
     (flag) => {
-      const specs = runSpecs([replyConfig, "--", flag], { baseEnv: {} });
+      const args = ["src/auto-reply/reply", flag];
+      const specs = runSpecs([replyConfig, "--", ...args], { baseEnv: {} });
       expect(specs.map((spec) => spec.pnpmArgs.slice(spec.pnpmArgs.indexOf("--config")))).toEqual([
-        ["--config", replyConfig, flag],
+        ["--config", replyConfig, ...args],
       ]);
-      const argv = ["run", "--config", replyConfig, flag];
+      const argv = ["run", "--config", replyConfig, ...args];
       expect(resolveBoundedVitestInvocations(argv, { env: {} })).toEqual([argv]);
     },
   );
