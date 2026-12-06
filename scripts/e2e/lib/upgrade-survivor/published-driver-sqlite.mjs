@@ -68,6 +68,26 @@ export function seedPublishedDriverSessionSources(state) {
   }
 }
 
+/**
+ * Mark a raw seeded session row valid the way the product's validity projection does.
+ * Raw inserts leave entry_valid at 0 (column default and the shipped after-insert trigger),
+ * and released Gateways admit only rows marked 1. Doctor cannot run again after the seed
+ * without converting the reclamation mode under test.
+ */
+export function markPublishedDriverSessionEntryValid(database, sessionKey) {
+  const columns = database.prepare("PRAGMA table_info(session_nodes)").all();
+  if (!columns.some((column) => column.name === "entry_valid")) {
+    return;
+  }
+  const marked = database
+    .prepare(`UPDATE session_nodes SET entry_valid = 1
+      WHERE session_key = ? AND entry_valid = 0
+        AND json_extract(entry_json, '$.sessionId') = current_session_id
+        AND json_extract(entry_json, '$.updatedAt') = updated_at`)
+    .run(sessionKey);
+  assert.equal(marked.changes, 1, `${sessionKey} entry validity`);
+}
+
 function readTranscript(database, id) {
   const rows = database
     .prepare(`SELECT seq,${sqliteTranscriptPayloadColumns(database)}
@@ -141,6 +161,7 @@ export function seedPublishedDriverLegacySqlite(state) {
           .prepare(`INSERT INTO session_nodes(session_key,current_session_id,entry_json,updated_at)
           VALUES(?,?,?,?)`)
           .run(key, sessionId, JSON.stringify({ sessionId, updatedAt: seededAt }), seededAt);
+        markPublishedDriverSessionEntryValid(database, key);
         database
           .prepare(`INSERT INTO session_windows(session_id,session_key,created_at,updated_at)
           VALUES(?,?,?,?)`)

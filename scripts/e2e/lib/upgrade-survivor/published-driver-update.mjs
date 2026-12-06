@@ -48,6 +48,29 @@ export function assertPublishedDriverResidentVerification(verification, build) {
   );
 }
 
+const candidateDoctorWorker = /(?:^|\/)update-migrated-finalize\.worker\.js\s+--doctor(?:\s|$)/u;
+
+/**
+ * Name the activation path an update actually ran. Only the candidate's Doctor converts
+ * SQLite reclamation; resident activation of a prepared release runs no Doctor.
+ * @param {{updateSteps?: Array<{command?: string, exitCode?: number}>, recordedSteps?: Array<{step?: string}>, selectedRelease?: {leased?: boolean}}} update
+ * @returns {"candidate-doctor" | "resident"}
+ */
+export function publishedDriverActivationPath({
+  updateSteps = [],
+  recordedSteps = [],
+  selectedRelease,
+}) {
+  const candidateDoctor = updateSteps.some(
+    (step) => step.exitCode === 0 && candidateDoctorWorker.test(step.command ?? ""),
+  );
+  const resident =
+    selectedRelease?.leased === true &&
+    !recordedSteps.some((step) => /doctor/iu.test(step.step ?? ""));
+  assert.notEqual(candidateDoctor, resident, "Ambiguous update activation path");
+  return candidateDoctor ? "candidate-doctor" : "resident";
+}
+
 export function readPublishedDriverConfigBackup({ configPath, packageRoot, reportsRun }) {
   let backupPath = configPath + ".pre-update";
   if (reportsRun) {
