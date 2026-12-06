@@ -124,7 +124,7 @@ async function connectNodeClient(
     permissions?: Record<string, boolean>;
     onHelloOk?: (hello: HelloOk) => void;
     protocol?: "current" | "legacy";
-  } = {},
+  },
 ) {
   return await connectGatewayClient({
     url: `ws://127.0.0.1:${port}`,
