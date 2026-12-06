@@ -153,8 +153,13 @@ export function typesetMarkdownMath(element: HTMLElement, literal: string, displ
   if (!fragment.childNodes.length) {
     return;
   }
-  if (!displayMode) {
-    for (const group of fragment.querySelectorAll(".katex-html > .katex-base")) {
+  // KaTeX's htmlAndMathml output puts the visual branch after the accessible MathML.
+  const html = fragment.firstElementChild?.lastElementChild;
+  if (!displayMode && html?.classList.contains("katex-html")) {
+    for (const group of Array.from(html.children)) {
+      if (!group.classList.contains("katex-base")) {
+        continue;
+      }
       const viewport = document.createElement("span");
       viewport.className = "markdown-math-inline-group";
       group.replaceWith(viewport);
