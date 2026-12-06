@@ -188,7 +188,7 @@ it.runIf(process.platform === "linux")(
     expect(result).toMatchObject({
       error: {
         message: expect.stringMatching(
-          /Ctrl\+C.*retry the same update.*on success, run openclaw gateway/i,
+          /keep the Gateway stopped.*retry the same update.*when it succeeds, start the Gateway with openclaw gateway/i,
         ),
       },
     });

@@ -395,7 +395,7 @@ export async function beginDoctorMaintenance(params: DoctorMaintenanceParams) {
       error.cause.legacyLock;
     const updateHint =
       legacyLock && updateRepair
-        ? `After this update exits, press Ctrl+C in the Gateway terminal if still running. Retry the same update. On success, run ${formatCliCommand("openclaw gateway", env)}. `
+        ? `The update didn't finish. Keep the Gateway stopped and retry the same update. When it succeeds, start the Gateway with ${formatCliCommand("openclaw gateway", env)}.\n`
         : "";
     // Released Git drivers consume the original refusal prefix and recovery tail.
     const refusal =
