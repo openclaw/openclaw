@@ -348,7 +348,8 @@ export function readPluginSdkSurfaceBudgets(env: NodeJS.ProcessEnv = process.env
       // +1: hasReplyRestartResume, so channels report a restart-owned reply instead of a failure (#206839).
       // +1: compactCatalogForSkillRead, the Codex harness's names-only skills catalog (#206995).
       // +20: shared native embedding codecs expose 15 functions, two constants, and three types (#191874).
-      3952,
+      // +1: required-caller question resolver V2 type; legacy operator/reaction contracts stay public.
+      3953,
       env,
     ),
     publicFunctionExports: readPluginSdkSurfaceBudgetEnv(
