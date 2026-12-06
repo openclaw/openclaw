@@ -1,5 +1,6 @@
 import { randomInt } from "node:crypto";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
+import { clampPositiveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { FailoverError } from "../agents/failover/error.js";
 import { isRateLimitErrorMessage } from "../agents/failover/message-patterns.js";
 import {
@@ -11,21 +12,28 @@ import { AsyncContext } from "../shared/async-context.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { monotonicNow } from "../shared/monotonic-time.js";
+import { getModelTransportContext } from "./model-transport-context.js";
 import type { AssistantMessage, Model, SimpleStreamOptions } from "./types.js";
 
-type Waiter = {
-  order: number;
+const DEFAULT_MAX_RETRY_DELAY_MS = 60_000;
+
+type WaitOptions = {
   priority: "interactive" | "background";
   maxRetryDelayMs: number;
   provider: string;
   model: string;
   retryDeadline?: number;
-  gate: Gate;
   signal?: AbortSignal;
+  onWait?: (retryAt: number) => () => void;
+  physicalSend?: boolean;
+};
+
+type Waiter = WaitOptions & {
+  order: number;
+  gate: Gate;
   abort: () => void;
   resolve: () => void;
   reject: (error: unknown) => void;
-  onWait?: (retryAt: number) => () => void;
   stopWaiting?: () => void;
   done: boolean;
 };
@@ -59,6 +67,27 @@ const admittedAccount = Symbol.for("openclaw.providerRateLimit.admittedAccount")
 const admissionContext = new AsyncContext<{ pendingUntil?: number; probe?: TargetedProbe }>(
   Symbol.for("openclaw.providerRateLimit.retryDeadline"),
 );
+
+// Direct provider calls do not necessarily have an embedded diagnostic context.
+// Retain just their numeric ceiling, never the stream options (key, signal, callbacks).
+const admittedSendLimit = new AsyncContext<number>(
+  Symbol.for("openclaw.providerRateLimit.sendLimit"),
+);
+
+function sendWaitLimit(
+  callCap: number | undefined,
+  timeoutMs: number | undefined,
+  context: ReturnType<typeof getModelTransportContext>,
+) {
+  const enclosingCap = context?.maxRetryDelayMs;
+  const cap = callCap ?? enclosingCap ?? DEFAULT_MAX_RETRY_DELAY_MS;
+  return Math.min(
+    cap > 0 ? cap : Infinity,
+    enclosingCap !== undefined && enclosingCap > 0 ? enclosingCap : Infinity,
+    timeoutMs ?? Infinity,
+    context?.timeoutMs ?? Infinity,
+  );
+}
 
 function hasActiveQueue(gate: Gate): boolean {
   return gate.queue.length > 0 || gate.nextAt > monotonicNow();
@@ -147,6 +176,11 @@ function notify(waiter: Waiter) {
   const floorMs = waiter.gate.retryAt - now;
   if (waiter.maxRetryDelayMs > 0 && floorMs > waiter.maxRetryDelayMs) {
     waiter.gate.queue.splice(waiter.gate.queue.indexOf(waiter), 1);
+    // An excessive resend wait must yield the provider response, not an SDK connection error.
+    if (waiter.physicalSend) {
+      finish(waiter);
+      return;
+    }
     finish(
       waiter,
       new FailoverError(
@@ -272,6 +306,19 @@ export function claimTargetedProbeFetch(
   }
 }
 
+function rateLimitKey(
+  scope: string,
+  organization: string | null | undefined,
+  credential: string | null | undefined,
+) {
+  // Explicit organization selection can put the same credential in different buckets.
+  return organization
+    ? `${scope}:org:${sha256Hex(organization)}`
+    : credential
+      ? `${scope}:credential:${sha256Hex(credential.replace(/^Bearer\s+/i, ""))}`
+      : undefined;
+}
+
 function requestIdentity(
   model: Pick<Model, "id" | "provider" | "baseUrl" | "headers">,
   options?: Pick<SimpleStreamOptions, "apiKey" | "headers">,
@@ -284,12 +331,7 @@ function requestIdentity(
   const scope = requestScope(model);
   const organization = headers.get("openai-organization");
   const credential = headers.get("authorization") ?? options?.apiKey;
-  // Explicit organization selection can put the same credential in different buckets.
-  const key = organization
-    ? `${scope}:org:${sha256Hex(organization)}`
-    : credential
-      ? `${scope}:credential:${sha256Hex(credential.replace(/^Bearer\s+/i, ""))}`
-      : undefined;
+  const key = rateLimitKey(scope, organization, credential);
   return { scope, key, organization };
 }
 
@@ -314,6 +356,67 @@ export function getProviderRateLimitState(
   };
 }
 
+function waitAtGate(gate: Gate, options: WaitOptions): Promise<void> {
+  const { signal } = options;
+  return new Promise<void>((resolve, reject) => {
+    signal?.throwIfAborted();
+    const waiter: Waiter = {
+      ...options,
+      gate,
+      order: state.waiterOrder++,
+      resolve,
+      reject,
+      done: false,
+      abort() {
+        const queue = waiter.gate.queue;
+        queue.splice(queue.indexOf(waiter), 1);
+        finish(waiter, signal?.reason);
+        schedule(waiter.gate);
+      },
+    };
+    gate.queue.push(waiter);
+    signal?.addEventListener("abort", waiter.abort, { once: true });
+    notify(waiter);
+    if (!waiter.done) {
+      schedule(gate);
+    }
+  });
+}
+
+/** An internal HTTP replay can outlive admission and a peer can learn a new floor. */
+export function waitForOrdinaryProviderSend(
+  model: Pick<Model, "id" | "provider" | "baseUrl">,
+  headers: HeadersInit | undefined,
+  signal: AbortSignal | undefined,
+  timeoutMs: number | undefined,
+): Promise<void> | undefined {
+  // Targeted checks have their own one-shot physical claim, including redirects.
+  if (!gates.size || !headers || admissionContext.getStore()?.probe) {
+    return undefined;
+  }
+  const physical = headers instanceof Headers ? headers : new Headers(headers);
+  const key = rateLimitKey(
+    requestScope(model),
+    physical.get("openai-organization"),
+    physical.get("authorization"),
+  );
+  const gate = key ? gates.get(key) : undefined;
+  // Do not enter pacing a second time after stream admission already released us.
+  if (!gate || gate.retryAt <= monotonicNow()) {
+    return undefined;
+  }
+  const context = getModelTransportContext();
+  return waitAtGate(gate, {
+    physicalSend: true,
+    provider: model.provider,
+    model: model.id,
+    signal,
+    priority: context?.priority ?? "background",
+    onWait: context?.onRateLimitWait,
+    maxRetryDelayMs: sendWaitLimit(admittedSendLimit.getStore(), timeoutMs, context),
+  });
+}
+
 /** Coordinates known shared rate limits; the caller remains the sole retry owner. */
 export function createProviderRateLimitRequest<T extends SimpleStreamOptions>(
   model: Pick<Model, "id" | "provider" | "baseUrl" | "headers">,
@@ -323,11 +426,22 @@ export function createProviderRateLimitRequest<T extends SimpleStreamOptions>(
   const signal = options?.signal;
   const inherited = key !== undefined && options?.[admittedAccount] === key;
   const retryDeadline = admissionContext.getStore();
+  const admittedOptions = key && !inherited ? { ...options, [admittedAccount]: key } : options;
 
   return {
     // Delegating transports carry one admission to the physical request. A different
     // account or model must enter its own gate; unrelated calls do not inherit admission.
-    options: key && !inherited ? { ...options, [admittedAccount]: key } : options,
+    runWithSendLimit<R>(run: (options: T) => R): R {
+      const inheritedLimit = inherited ? admittedSendLimit.getStore() : undefined;
+      const limit = sendWaitLimit(
+        options.maxRetryDelayMs ?? inheritedLimit,
+        clampPositiveTimerTimeoutMs(options.timeoutMs),
+        getModelTransportContext(),
+      );
+      return admittedSendLimit.run(Math.min(limit, inheritedLimit ?? Infinity), () =>
+        run(admittedOptions),
+      );
+    },
     async wait(
       onWait?: (retryAt: number) => () => void,
       priority: "interactive" | "background" = "background",
@@ -361,33 +475,14 @@ export function createProviderRateLimitRequest<T extends SimpleStreamOptions>(
         }
         return;
       }
-      await new Promise<void>((resolve, reject) => {
-        const waiter: Waiter = {
-          order: state.waiterOrder++,
-          priority,
-          maxRetryDelayMs: options.maxRetryDelayMs ?? 60_000,
-          provider: model.provider,
-          model: model.id,
-          retryDeadline: retryDeadline?.pendingUntil,
-          gate,
-          signal,
-          resolve,
-          reject,
-          onWait,
-          done: false,
-          abort() {
-            const queue = waiter.gate.queue;
-            queue.splice(queue.indexOf(waiter), 1);
-            finish(waiter, signal?.reason);
-            schedule(waiter.gate);
-          },
-        };
-        gate.queue.push(waiter);
-        signal?.addEventListener("abort", waiter.abort, { once: true });
-        notify(waiter);
-        if (!waiter.done) {
-          schedule(gate);
-        }
+      await waitAtGate(gate, {
+        priority,
+        maxRetryDelayMs: options.maxRetryDelayMs ?? DEFAULT_MAX_RETRY_DELAY_MS,
+        provider: model.provider,
+        model: model.id,
+        retryDeadline: retryDeadline?.pendingUntil,
+        signal,
+        onWait,
       });
       if (probe?.admission === "waiting") {
         probe.admission = { scope };
