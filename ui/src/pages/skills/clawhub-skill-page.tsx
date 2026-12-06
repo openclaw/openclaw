@@ -40,32 +40,39 @@ export function ClawHubSkillPage(props: { view: SkillsProps; installLocked: bool
     return skillIconUrl() || !image ? undefined : props.view.state.clawhubIconUrls?.[image];
   };
   const detailImageUrl = () => skillIconUrl() ?? profileImageUrl();
+  const showWorkspaceStatus = () =>
+    props.view.showInventory !== false && props.view.workspaceInventoryVisible;
   const installResult = createMemo(() => {
     const result = props.view.state.clawhubInstallMessage;
-    return props.view.showInventory !== false && result?.ref === reference() ? result : null;
+    return showWorkspaceStatus() && result?.ref === reference() ? result : null;
   });
-  const installed = () => installResult()?.kind === "success";
+  const installSucceeded = () => installResult()?.kind === "success";
   const adding = () =>
     props.view.state.skillOperation?.kind === "clawhub" &&
     props.view.state.skillOperation.ref === (reference() ?? "");
-  // After Add, the refreshed inventory names the new skill by the same registry and reference.
-  const addedSkill = createMemo(() => {
+  // A missing report is not an empty inventory. Personal-library views do not
+  // show workspace status, and the Skills owner scopes the report to the agent.
+  const workspaceReport = () =>
+    showWorkspaceStatus() && props.view.state.connected && !props.view.state.skillsError
+      ? props.view.state.skillsReport
+      : null;
+  const matchesListing = (skill: SkillsProps["mutationSkills"][number]) => {
     const ref = reference();
-    const registry = props.view.state.clawhubDetail?.registry;
-    if (!ref || !registry) {
-      return null;
-    }
-    return (
-      props.view.mutationSkills.find(
-        (skill) =>
-          skill.clawhub?.valid &&
-          skill.clawhub.registry === registry &&
-          installedReference(skill) === ref,
-      ) ?? null
+    const registry = detail()?.registry;
+    return Boolean(
+      ref && registry && skill.clawhub?.registry === registry && installedReference(skill) === ref,
     );
-  });
+  };
+  const installed = createMemo(
+    () => installSucceeded() || Boolean(workspaceReport()?.skills.some(matchesListing)),
+  );
+  const inventoryUnknown = () => props.view.showInventory !== false && !workspaceReport();
+  // Only a fresh install keeps the existing switch and its optimistic row.
+  const addedSkill = createMemo(() =>
+    installSucceeded() ? props.view.mutationSkills.find(matchesListing) : undefined,
+  );
   const toggleError = () => {
-    const skill = installed() && addedSkill();
+    const skill = addedSkill();
     const message = skill ? props.view.state.skillMessages[skill.skillKey] : undefined;
     return message?.kind === "error" ? message.message : null;
   };
@@ -155,13 +162,19 @@ export function ClawHubSkillPage(props: { view: SkillsProps; installLocked: bool
               }
               actions={
                 <Show
-                  when={installed() ? addedSkill() : null}
+                  when={addedSkill()}
                   fallback={
                     <button
-                      class={["btn oc-action skill-page__cta", { primary: !installed() }]}
-                      disabled={props.installLocked || installed()}
+                      class={[
+                        "btn oc-action skill-page__cta",
+                        { primary: !installed() && !inventoryUnknown() },
+                      ]}
+                      disabled={props.installLocked || installed() || inventoryUnknown()}
                       aria-label={
-                        props.view.showInventory === false || adding() || installed()
+                        props.view.showInventory === false ||
+                        adding() ||
+                        installed() ||
+                        inventoryUnknown()
                           ? undefined
                           : t("skillsPage.addNamed", { name: skill().displayName })
                       }
@@ -181,7 +194,13 @@ export function ClawHubSkillPage(props: { view: SkillsProps; installLocked: bool
                           ? t("skillsPage.installed")
                           : props.view.showInventory === false
                             ? t("skillLibrary.import")
-                            : t("skillsPage.add")}
+                            : inventoryUnknown()
+                              ? t(
+                                  props.view.state.skillsLoading
+                                    ? "common.loading"
+                                    : "skillsPage.installStatusUnavailable",
+                                )
+                              : t("skillsPage.add")}
                     </button>
                   }
                 >

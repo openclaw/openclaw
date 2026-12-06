@@ -634,6 +634,7 @@ export function SkillsPage(props: SkillsPageProps) {
             }
             pageMenu={surface() === "discovery" ? undefined : libraryPageMenu}
             showInventory={library.showWorkspace()}
+            workspaceInventoryVisible={library.state.list?.canManageWorkspace === true}
             canUpdate={canUpdateSkills()}
             canInstall={canInstallFromClawHub()}
             loading={
