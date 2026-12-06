@@ -351,8 +351,7 @@ A session gets prewarms only when all of these hold:
 
 Prewarms stop when the user sends a message (the next turn re-anchors the
 schedule), after a miss (the prewarm read less than half the prompt or wrote
-more than it read; five consecutive misses on the same route pause that route
-for 60 minutes), after an error (the provider pauses for 15 minutes), after
+more than it read), after an error (the provider pauses for 15 minutes), after
 12 hours, and after a budget that keeps all prewarms below half the cost of
 one cache rewrite: `(write − read) / (2 × read)` prices relative to input, at
 most 24, or 3 when the route has no prices. A wake that arrives after the cache

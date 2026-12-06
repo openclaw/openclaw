@@ -65,9 +65,6 @@ const MAX_PINGS = 24;
 const UNPRICED_PINGS = 3;
 /** A failed ping (often a rate limit) pauses the whole provider. */
 const PROVIDER_BACKOFF_MS = 15 * 60_000;
-/** Repeated consecutive cold misses on one route pause pings on that route. */
-const ROUTE_MISS_STREAK_LIMIT = 5;
-const ROUTE_MISS_BACKOFF_MS = 60 * 60_000;
 /** The request must reach the provider this long before expiry. */
 const EGRESS_MARGIN_MS = 10_000;
 const PING_TIMEOUT_MS = 60_000;
@@ -387,10 +384,6 @@ async function processCandidate(
   if (model?.provider !== series.route.provider || model.model !== series.route.model) {
     return undefined;
   }
-  const routeKey = `${candidate.agentId}\u0000${model.authProfileId ?? ""}\u0000${series.route.provider}/${series.route.model}`;
-  if ((state.routeBackoffUntil.get(routeKey) ?? 0) > now) {
-    return undefined;
-  }
   // A prewarm has no caller and runs no tools, so it never holds owner authority.
   const requester = { ...turn?.requester, senderIsOwner: false };
   const prepared = await prepareSessionFork({
@@ -454,19 +447,8 @@ async function processCandidate(
   // A miss means the cache was already gone or the request no longer matches it: the ping
   // just paid a write, and the next one would too.
   if (read === 0 || written > read || read < series.promptTokens / 2) {
-    const streak = (state.routeMissStreaks.get(routeKey) ?? 0) + 1;
-    if (streak >= ROUTE_MISS_STREAK_LIMIT) {
-      state.routeMissStreaks.delete(routeKey);
-      state.routeBackoffUntil.set(routeKey, Date.now() + ROUTE_MISS_BACKOFF_MS);
-      log.warn(
-        `Prompt cache keep-warm paused for ${series.route.provider}/${series.route.model} (agent=${candidate.agentId}) for 60m after ${streak} consecutive misses.`,
-      );
-    } else {
-      state.routeMissStreaks.set(routeKey, streak);
-    }
     return undefined;
   }
-  state.routeMissStreaks.delete(routeKey);
   const pings = series.pings + 1;
   await applySessionEntryOperation(
     {

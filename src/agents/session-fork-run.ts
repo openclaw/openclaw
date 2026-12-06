@@ -300,17 +300,11 @@ async function readSessionForkPin(
   }
   // SAFETY: the session prompt owner alone writes the checkpoint's tool definitions.
   const tools = data.tools as SessionForkPin["tools"];
-  const boundaryCount =
-    typeof data.boundaryCount === "number" &&
-    Number.isInteger(data.boundaryCount) &&
-    data.boundaryCount >= 0
-      ? data.boundaryCount
-      : undefined;
   return {
     prefix: data.prefix,
     tools,
     sessionId: scope.sessionId,
-    ...(boundaryCount !== undefined ? { boundaryCount } : {}),
+    boundaryCount: typeof data.boundaryCount === "number" ? data.boundaryCount : undefined,
   };
 }
 
@@ -597,6 +591,13 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
         }) ?? workspaceDir)
       : workspaceDir;
 
+  const fastModeState = resolveFastModeState({
+    cfg: config,
+    provider: params.model.provider,
+    model: params.model.model,
+    agentId,
+    sessionEntry: entry,
+  });
   const live = readLiveSessionForkRequest({ sessionKey, model: params.model });
   // A live parent's request is replayed byte for byte; the pin makes the fork's own rebuilt
   // request carry the session's system prompt and tool definitions too.
@@ -681,23 +682,8 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
       ...(params.maxTokens !== undefined ? { streamParams: { maxTokens: params.maxTokens } } : {}),
       // Thinking and fast-mode service tier affect prompt-cache routing; follow the session.
       thinkLevel: normalizeThinkLevel(entry?.thinkingLevel),
-      ...(() => {
-        const fastModeState = resolveFastModeState({
-          cfg: config,
-          provider: params.model.provider,
-          model: params.model.model,
-          agentId,
-          sessionEntry: entry,
-        });
-        return {
-          ...(fastModeState.requestMode !== undefined
-            ? { fastMode: fastModeState.requestMode }
-            : {}),
-          ...(fastModeState.fastAutoOnSeconds !== undefined
-            ? { fastModeAutoOnSeconds: fastModeState.fastAutoOnSeconds }
-            : {}),
-        };
-      })(),
+      fastMode: fastModeState.requestMode,
+      fastModeAutoOnSeconds: fastModeState.fastAutoOnSeconds,
       timeoutMs: params.timeoutMs,
       disableTrajectory: true,
       silentExpected: true,

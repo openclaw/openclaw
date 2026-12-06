@@ -25,8 +25,6 @@ export const promptCacheKeepWarmState = resolveGlobalSingleton(
   () => ({
     candidates: new Map<string, PromptCacheKeepWarmCandidate>(),
     providerBackoffUntil: new Map<string, number>(),
-    routeMissStreaks: new Map<string, number>(),
-    routeBackoffUntil: new Map<string, number>(),
     recovered: false,
   }),
 );

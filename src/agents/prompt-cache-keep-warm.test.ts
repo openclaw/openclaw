@@ -204,7 +204,7 @@ it.skipIf(Boolean(process.versions.bun))(
   },
 );
 
-describe("keep-warm eligibility and route miss circuit breaker", () => {
+describe("keep-warm eligibility", () => {
   async function seedKeepWarmCandidate(params: {
     storePath: string;
     sessionKey: string;
@@ -268,8 +268,6 @@ describe("keep-warm eligibility and route miss circuit breaker", () => {
       promptCacheKeepWarmState.recovered = true;
       promptCacheKeepWarmState.candidates.clear();
       promptCacheKeepWarmState.providerBackoffUntil.clear();
-      promptCacheKeepWarmState.routeMissStreaks.clear();
-      promptCacheKeepWarmState.routeBackoffUntil.clear();
       const replyTs = 1_700_000_000_000;
       const dueNow = replyTs + 28 * 60_000 + 1_000;
       try {
@@ -317,76 +315,6 @@ describe("keep-warm eligibility and route miss circuit breaker", () => {
       } finally {
         promptCacheKeepWarmState.candidates.clear();
         promptCacheKeepWarmState.providerBackoffUntil.clear();
-        promptCacheKeepWarmState.routeMissStreaks.clear();
-        promptCacheKeepWarmState.routeBackoffUntil.clear();
-        promptCacheKeepWarmState.recovered = recovered;
-        vi.restoreAllMocks();
-      }
-    });
-  });
-
-  it("pauses a route for 60m after 5 consecutive cold misses", async () => {
-    await withSessionState("keep-warm-breaker", async ({ scope, state: fixtureState }) => {
-      const recovered = promptCacheKeepWarmState.recovered;
-      promptCacheKeepWarmState.recovered = true;
-      promptCacheKeepWarmState.candidates.clear();
-      promptCacheKeepWarmState.providerBackoffUntil.clear();
-      promptCacheKeepWarmState.routeMissStreaks.clear();
-      promptCacheKeepWarmState.routeBackoffUntil.clear();
-      const replyTs = 1_700_000_000_000;
-      const dueNow = replyTs + 28 * 60_000 + 1_000;
-      try {
-        for (let i = 1; i <= 6; i += 1) {
-          await seedKeepWarmCandidate({
-            storePath: scope.storePath,
-            sessionKey: `agent:main:dashboard:miss-${i}`,
-            sessionId: `miss-sid-${i}`,
-            promptTokens: 80_000,
-            agentHarnessId: "openclaw",
-            replyTimestamp: replyTs,
-          });
-        }
-
-        vi.spyOn(runtimeConfig, "getRuntimeConfig").mockReturnValue({
-          agents: { defaults: { model: { primary: "openai/gpt-5.6" } } },
-        });
-        vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
-        vi.spyOn(Date, "now").mockReturnValue(dueNow);
-        const modelResolver = await import("./embedded-agent-runner/model.js");
-        vi.spyOn(modelResolver, "resolveModelAsync").mockResolvedValue(resolvedTestModel(400_000));
-        vi.spyOn(sessionForkRun, "prepareSessionFork").mockResolvedValue({
-          workspaceDir: fixtureState.workspaceDir,
-        });
-        const forkSpy = vi
-          .spyOn(sessionForkRun, "runSessionFork")
-          .mockImplementation(async (_params, settle) =>
-            settle({
-              ok: true,
-              result: {
-                payloads: [],
-                meta: {
-                  durationMs: 1,
-                  agentMeta: {
-                    sessionId: "fork",
-                    provider: "openai",
-                    model: "gpt-5.6",
-                    lastCallUsage: { cacheRead: 0, cacheWrite: 80_000, output: 0 },
-                  },
-                },
-              },
-            }),
-          );
-
-        await runPromptCacheKeepWarm(new AbortController().signal);
-        expect(forkSpy).toHaveBeenCalledTimes(5);
-        expect(
-          promptCacheKeepWarmState.routeBackoffUntil.get("main\u0000\u0000openai/gpt-5.6"),
-        ).toBe(dueNow + 60 * 60_000);
-      } finally {
-        promptCacheKeepWarmState.candidates.clear();
-        promptCacheKeepWarmState.providerBackoffUntil.clear();
-        promptCacheKeepWarmState.routeMissStreaks.clear();
-        promptCacheKeepWarmState.routeBackoffUntil.clear();
         promptCacheKeepWarmState.recovered = recovered;
         vi.restoreAllMocks();
       }
