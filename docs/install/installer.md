@@ -150,9 +150,11 @@ transfer. Installer-managed downloads can take longer while data continues
 arriving; they do not have a fixed total download deadline. Registry metadata
 checks also default to five minutes.
 
-On macOS, a stopped Gateway configured for manual startup stays stopped during
-a reinstall. A running Gateway resumes after installation. If refreshing an idle
-service would start it, the installer leaves its service files in place.
+On macOS, a stopped Gateway configured for manual startup stays stopped when
+the selected OpenClaw version can identify an idle service. A running Gateway
+resumes after installation. If refreshing an idle service would start it, the
+installer leaves its service files in place. Pinning an older OpenClaw version
+can still start a stopped Gateway during Doctor repairs or the final restart.
 
 <Steps>
   <Step title="Detect OS">
