@@ -2,7 +2,6 @@ import type { AgentContext, SessionUpdate } from "@agentclientprotocol/sdk";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { mergeChatStreamMessage } from "../../packages/gateway-client/src/chat-stream-message.js";
-import type { EventFrame } from "../../packages/gateway-protocol/src/index.js";
 import type { GatewayClient } from "../gateway/client.js";
 import { isApprovalStaleError } from "../infra/approval-errors.js";
 import type { ExecApprovalRequest } from "../infra/exec-approvals-core.js";
@@ -38,9 +37,8 @@ export class AcpTranslatorAgentEvents {
     private readonly log: (msg: string) => void,
   ) {}
 
-  async handleAgentEvent(evt: EventFrame): Promise<void> {
-    const payload = evt.payload as Record<string, unknown> | undefined;
-    if (!payload) {
+  async handleAgentEvent(payload: unknown): Promise<void> {
+    if (!isRecord(payload)) {
       return;
     }
     const stream = payload.stream as string | undefined;
@@ -148,6 +146,24 @@ export class AcpTranslatorAgentEvents {
       const toolCallId = data.toolCallId as string | undefined;
       if (!toolCallId) {
         return;
+      }
+      // A replacement socket can deliver an update before history restores its start.
+      if (
+        (phase === "result" || phase === "update") &&
+        pending.recoverToolResults &&
+        !pending.toolCalls?.has(toolCallId)
+      ) {
+        await pending.recoverToolResults;
+        if (this.findPendingBySessionKey(sessionKey, runId) !== pending) {
+          return;
+        }
+      }
+      if ((phase === "start" || phase === "result") && typeof payload.seq === "number") {
+        const seen = (pending.toolEventSeq ??= new Map());
+        if (payload.seq <= (seen.get(toolCallId) ?? 0)) {
+          return;
+        }
+        seen.set(toolCallId, payload.seq);
       }
 
       if (phase === "start") {

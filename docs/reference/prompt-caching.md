@@ -99,19 +99,16 @@ that list is the boundary between two people, so each switch between the owner a
 a participant starts the prompt cache again while every owner turn shares one list.
 
 An isolated cron run and a Side chat question each start their own request series.
-They list only the tools allowed for that run. On-demand promotion can add a tool
-found through the catalog after the first request.
+They list only the tools allowed for that run. A memory flush reuses matching
+session prompts and tools without widening what it can execute; overflow recovery
+and flushes without a usable pin keep their smaller request.
 
-With Tool Search and Code Mode off, the direct-tool list refreshes when the requester
-or their set of signed-in MCP servers changes. After sign-in, the account tools
+A change to a requester's MCP listing starts a new series on every tool surface.
+After sign-in, the account tools
 replace the sign-in action; in a shared chat, each person sees their own account's
 tool descriptions. Token refreshes and ordinary tool discovery do not restart the
 list. Internal continuations keep the same definitions but cannot use a person's
 account.
-
-A memory flush reuses matching session prompts and tools without widening what it
-can execute; overflow recovery and flushes without a usable pin keep their smaller
-request.
 
 A tool already in the pinned list keeps its pinned definition. A turn that builds
 it with a different description or schema
@@ -172,12 +169,9 @@ channel, scheduled, heartbeat, and senderless wake turns retain the same
 Gateway checks current identity, target access, and full operator write authority
 for privileged PR actions when called. Listing an action does not grant it.
 
-With Tool Search or Code Mode active, `computer` and the yielding
-`github_publish` listing are [on-demand](/tools/tool-search#on-demand-tools):
-they stay out of the provider tool list until the model first looks one up or
-calls it. Loading appends that definition, so the tool list changes once, on
-the next request, and the session pin keeps it fixed for the rest of the
-series.
+With Tool Search or Code Mode active, `computer` and `github_publish` can stay
+deferred for the full prompt series. Looking up or calling them does not add
+their definitions to the provider tool list.
 
 The `message` description and schema use the session's channel, bound account,
 and configured bindings, not the current turn's source. CLI, restart recovery, and subagent
@@ -312,8 +306,9 @@ recovery send a separate summary request that carries the full history. See
 When an interactive session goes idle with a large cached prompt, the Gateway
 sends one read-only prewarm request shortly before the provider's cache lifetime
 ends. The prewarm is the session's own next request (pinned system prompt and
-tool definitions, history, cache markers, cache key, thinking settings and
-`tool_choice`) with one trailing placeholder item that is never cached or
+tool definitions, history, cache markers, cache key with the session's
+authoritative compaction boundary count, thinking settings, fast-mode
+`service_tier`, and `tool_choice`) with one trailing placeholder item that is never cached or
 answered, sent so that the provider generates no output:
 
 - Anthropic Messages (direct API, setup-token, compatible proxies, GitHub
@@ -335,8 +330,13 @@ A session gets prewarms only when all of these hold:
   Routes with an undocumented or no lifetime (ChatGPT sign-in, xAI, Gemini, Chat
   Completions, local models) get none. A 12-hour lifetime gets none: a read
   does not restart it.
+- The session runs on the embedded OpenClaw runtime (non-embedded harnesses
+  such as Codex or Agents API get none).
+- Fast mode is not `auto`: auto mode picks the service tier from each run's own
+  clock, so a prewarm cannot match the tier of the session's last request.
 - The last reply settled on the session's current route, with no compaction,
-  reset or model change after it, and its prompt was at least 50,000 tokens.
+  reset or model change after it, its prompt was at least 50,000 tokens, and it
+  still has headroom below the model's compaction threshold.
 - A person used the session within one cache lifetime of its last request.
   Automation runs, subagents and ACP sessions get none.
 - The request does not use Anthropic budget thinking, a forced tool or

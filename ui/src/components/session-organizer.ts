@@ -456,7 +456,8 @@ export class SessionOrganizer {
           !(
             canWriteGroups &&
             grouping === "category" &&
-            (groupsReturn || category || sectionId === "ungrouped")
+            (category ||
+              ((!fromPinned || session?.category) && (groupsReturn || sectionId === "ungrouped")))
           )
     ) {
       return;

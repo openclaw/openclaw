@@ -801,9 +801,12 @@ describe("cron trigger save checks", () => {
       expect(sendCronFailureAlert).not.toHaveBeenCalled();
 
       // An edited trigger gets the same first check.
-      const editedAt = Date.now();
+      vi.setSystemTime(savedAt + 5_000);
+      evaluateCronTrigger.mockResolvedValue(evaluated(false, { state: "repaired" }));
       const edited = await s.cron.update(job.id, { trigger: { script: "return {fire: false}" } });
-      expect(edited.state.nextRunAtMs).toBe(editedAt);
+      expect(edited.state.nextRunAtMs).toBe(Date.now());
+      await s.tick();
+      expect(s.cron.getJob(job.id)?.state.triggerState).toBe("repaired");
     } finally {
       await s.stop();
     }

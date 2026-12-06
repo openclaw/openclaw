@@ -21,12 +21,14 @@ export type AcpPendingPrompt = {
   reject: (err: Error) => void;
   sentText?: string;
   textLengthBeforeTool?: number | Promise<number | string | undefined>;
+  recoverToolResults?: Promise<void>;
   sentPreambles?: Map<string, string>;
   preambleNeedsSeparator?: boolean;
   preamblePreview?: { itemId: string; text: string; sent: string };
   sentThought?: string;
   streamMessage?: unknown;
   toolCalls?: Map<string, AcpPendingToolCall>;
+  toolEventSeq?: Map<string, number>;
 };
 
 export type AcpPendingApprovalRelay = {

@@ -1,4 +1,5 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import * as replyMediaPaths from "../../../auto-reply/reply/reply-media-paths.js";
 import { OutboundDeliveryError } from "../../../infra/outbound/deliver-types.js";
 import { captureSessionTarget } from "../../../sessions/session-controller.target.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
@@ -77,7 +78,16 @@ async function deliver(
   return { result, sendMessage: vi.mocked(sendMessage) };
 }
 
-afterEach(() => testing.setDepsForTest());
+beforeEach(() => {
+  // These cases cover completion parsing and settlement; the source-reader contract has its own real-file regression.
+  vi.spyOn(replyMediaPaths, "createReplyMediaPathNormalizer").mockImplementation(
+    () => async (payload) => payload,
+  );
+});
+afterEach(() => {
+  testing.setDepsForTest();
+  vi.mocked(replyMediaPaths.createReplyMediaPathNormalizer).mockRestore();
+});
 
 it("retains the original failed text fallback error", async () => {
   const failure = Object.assign(new Error("synthetic channel failure"), { code: "ECONNRESET" });

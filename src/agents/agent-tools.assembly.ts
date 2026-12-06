@@ -417,18 +417,6 @@ export function* assembleOpenClawCodingTools(
       options?.swarmCollector || (options?.disableMessageTool === true && !fixedListing),
     requesterAgentIdOverride: executionAgentId,
   };
-  const pluginToolsOnly = gateToolsByClientCaps(
-    skipOrdinaryToolConstruction || includeOpenClawTools || !includePluginTools
-      ? []
-      : yield {
-          pluginTools: {
-            options: pluginToolOptions,
-            resolvedConfig: options?.config,
-          },
-        },
-    options?.clientCaps,
-    fixedListing ? undefined : (listingClientCaps ?? []),
-  );
   // Neither flush arm may regain execution tools outside its persistence projection.
   const ringZeroTools =
     includeOpenClawTools && !isMemoryFlushRun ? getActiveAgentRingZeroTools() : [];
@@ -450,6 +438,28 @@ export function* assembleOpenClawCodingTools(
           : tool,
       )
     : coreTools;
+  const channelTools =
+    !skipOrdinaryToolConstruction && includeChannelTools
+      ? yield { channelTools: { cfg: options?.config } }
+      : [];
+  const existingToolNames = new Set(
+    [...scheduledCoreTools, ...channelTools, ...ringZeroTools, ...toolSearchTools].map(
+      (tool) => tool.name,
+    ),
+  );
+  const pluginToolsOnly = gateToolsByClientCaps(
+    skipOrdinaryToolConstruction || includeOpenClawTools || !includePluginTools
+      ? []
+      : yield {
+          pluginTools: {
+            options: pluginToolOptions,
+            resolvedConfig: options?.config,
+            existingToolNames,
+          },
+        },
+    options?.clientCaps,
+    fixedListing ? undefined : (listingClientCaps ?? []),
+  );
   const messageInvocationPolicy = createEmbeddedMessageInvocationPolicy({
     config: options?.config,
     capabilityProfile,
@@ -466,14 +476,13 @@ export function* assembleOpenClawCodingTools(
   });
   const assembledTools: AnyAgentTool[] = [
     ...scheduledCoreTools,
-    ...(!skipOrdinaryToolConstruction && includeChannelTools
-      ? yield { channelTools: { cfg: options?.config } }
-      : []),
+    ...channelTools,
     ...(!skipOrdinaryToolConstruction && includeOpenClawTools
       ? mergeAgentRingZeroTools(
           ringZeroTools,
           yield {
             ...pluginToolOptions,
+            existingToolNames,
             // The planning receipt belongs to a user conversation, not to scheduler or SDK calls.
             requireCronCreationPlan:
               options?.trigger === "user" && Boolean(options.sessionKey) && !options.jobId,

@@ -48,12 +48,14 @@ export async function runDevicesJoinCodeCommand(opts: GatewayRpcOpts): Promise<v
     });
     return;
   }
-  defaultRuntime.log(terminalText`${joinUrl}`);
-  defaultRuntime.log(terminalText`${command}`);
-  defaultRuntime.log("Installs a background node service that can run agent sessions.");
-  defaultRuntime.log(terminalText`Command-only node: ${serviceCommand}`);
-  defaultRuntime.log(terminalText`Already have OpenClaw installed? Run: ${installedCommand}`);
+  defaultRuntime.writeStdout(terminalText`${joinUrl}`);
+  defaultRuntime.writeStdout(terminalText`${command}`);
+  defaultRuntime.writeStdout("Installs a background node service that can run agent sessions.");
+  defaultRuntime.writeStdout(terminalText`Command-only node: ${serviceCommand}`);
+  defaultRuntime.writeStdout(
+    terminalText`Already have OpenClaw installed? Run: ${installedCommand}`,
+  );
   if (versionNote) {
-    defaultRuntime.log(terminalText`${versionNote}`);
+    defaultRuntime.writeStdout(terminalText`${versionNote}`);
   }
 }

@@ -109,12 +109,14 @@ from the transcript no longer counts.
 
 On SQLite agent databases, the Usage overview keeps a session's counted usage while
 it is recounted and shows that totals are still updating. Deleting a session does
-not remove its spend from the overview totals and its agent; it leaves the
-channel and **Started by** groups. Two reports still drop a deleted session's
-spend: the overview of an agent that also keeps transcript files (archived or
-imported sessions), which reads usage per session and counts a deleted session
-only through its archived transcript, and the `usage.cost` summary on any agent.
-Neither counts deleted spend twice.
+not remove its spend from the overview totals, its agent, its **Started by** group
+or the `usage.cost` summary; it leaves the session table and the channel groups,
+because the channel is not stored. An archived transcript of a session never
+counts its spend a second time. A deleted session's spend is visible to the
+operator who started it and to roles that see every shared session, unless it was
+a draft or its visibility was never recorded; invited viewers do not see it, because a deleted session has no members.
+Roles that see every shared session do not see other operators' draft sessions in
+Usage.
 
 On SQLite agent databases, the report's turn latency p95 (`aggregates.latency.p95Ms`
 in the `sessions.usage` reply) is the p95 of 10,000 timed turns from the most recently

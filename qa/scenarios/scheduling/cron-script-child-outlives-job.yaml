@@ -1,0 +1,28 @@
+title: Headless cron script leaves its background child running
+
+scenario:
+  id: cron-script-child-outlives-job
+  surface: cron
+  coverage:
+    primary:
+      - automation.manual-cron-runs
+      - automation.run-history-cron
+  objective: Verify a headless script can finish successfully before the background work it starts.
+  successCriteria:
+    - The CLI adds and runs a disabled script job with exec and process available.
+    - The CLI reads terminal OK run history while the child is alive and has not written its finish marker.
+    - The same child writes its finish marker afterward without another turn.
+  docsRefs:
+    - docs/automation/cron-jobs.md
+    - docs/cli/cron.md
+  codeRefs:
+    - scripts/e2e/cron-script-child-outlives-job.sh
+    - src/cron/trigger-script.ts
+    - src/agents/bash-tools.exec-run.ts
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/cron-script-child-outlives-job.mts
+    summary: Start an isolated Gateway from the built or installed CLI and check cron history before releasing the background child to finish.
+    args:
+      - --artifact-base
+      - ${outputDir}

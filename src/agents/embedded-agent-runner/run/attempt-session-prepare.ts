@@ -32,10 +32,7 @@ import { log } from "../logger.js";
 import { projectCompletedProjectMoves } from "../project-move-replay.js";
 import { prepareEmbeddedAttemptClientTools } from "./attempt-client-tools.js";
 import { createAttemptCompactionThinkingResolver } from "./attempt-compaction-thinking.js";
-import {
-  createAttemptDeferredToolResolver,
-  installAttemptOnDemandToolLoader,
-} from "./attempt-deferred-tool-resolver.js";
+import { createAttemptDeferredToolResolver } from "./attempt-deferred-tool-resolver.js";
 import { contentMatchesTimestampOverride, findActiveUserMessageIndex } from "./attempt-history.js";
 import { createLlmBoundaryMessageNormalizer } from "./attempt-llm-boundary.js";
 import type { LlmBoundaryOptions } from "./attempt-llm-boundary.types.js";
@@ -61,7 +58,6 @@ import { installMessageToolTerminalHook } from "./message-tool-terminal.js";
 import {
   type InitialUserTurnReplayPreparation,
   prepareInitialPersistedUserTurnCohort,
-  persistCompactedCurrentUserTurnReplay,
   prepareForeignPendingUserTurns,
   preparePersistedCurrentUserTurn,
   reconcilePrePersistedCurrentUserTurn,
@@ -135,7 +131,6 @@ export async function prepareEmbeddedAttemptAgentSession(input: {
     runAbortSignal: input.runAbortSignal,
     sessionAgentId: input.sessionAgentId,
   };
-  installAttemptOnDemandToolLoader(deferredToolInput);
 
   const { session: activeSession } = await createAgentSession({
     systemPrompt: input.initialSystemPrompt.trim(),
@@ -268,11 +263,6 @@ export async function prepareEmbeddedAttemptSessionBoundary(
         // A recovery resumes its admitted history, including accepted steering.
         // Its newer user tail is not an orphan to replace with the original input.
         if (attempt.replayCurrentTranscript) {
-          await persistCompactedCurrentUserTurnReplay({
-            activeSession,
-            sessionManager,
-            currentUserTurnMessage,
-          });
           return undefined;
         }
         // An adopted current user needs no orphan repair. Replay still refreshes at core entry.
@@ -613,17 +603,19 @@ export async function prepareEmbeddedAttemptSessionManager(
       attempt.userTurnTranscriptRecorder?.markBlocked();
     },
   });
+  const forkPin = attempt.memoryFlushPin ?? attempt.sessionForkRequest?.pin;
+  const detachedSourceSessionId =
+    attempt.sessionPersistence === "detached" &&
+    attempt.sessionManager &&
+    !attempt.sessionManager.getSessionTarget()
+      ? (forkPin?.sessionId ?? attempt.sessionManager.getSessionId())
+      : attempt.sessionId;
   attempt.promptCacheKey = resolveSessionBoundaryPromptCacheKey({
     api: attempt.model.api,
-    boundaryCount: sessionManager.getBoundaryCount(),
+    boundaryCount: forkPin?.boundaryCount ?? sessionManager.getBoundaryCount(),
     promptCacheKey: attempt.promptCacheKey,
     // A detached helper routes under its private identity but reads the caller's prompt bytes.
-    sessionId:
-      attempt.sessionPersistence === "detached" &&
-      attempt.sessionManager &&
-      !attempt.sessionManager.getSessionTarget()
-        ? attempt.sessionManager.getSessionId()
-        : attempt.sessionId,
+    sessionId: detachedSourceSessionId,
   });
 
   await input.withOwnedTranscriptWrite(async () => {

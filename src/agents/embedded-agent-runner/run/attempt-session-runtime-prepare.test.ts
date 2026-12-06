@@ -45,6 +45,7 @@ import {
   applyToolSearchCatalog,
   resolveToolSearchConfig,
 } from "../../tool-search.js";
+import type { AnyAgentTool } from "../../tools/common.js";
 import { createGitHubPublishTool } from "../../tools/github-publish-tool.js";
 import { prepareEmbeddedAttemptClientTools } from "./attempt-client-tools.js";
 import { createAttemptSetupFixture } from "./attempt-setup.test-support.js";
@@ -327,38 +328,52 @@ afterEach(async () => {
 });
 
 describe("prepareEmbeddedAttemptSessionRuntime", () => {
-  it("keeps a signed-in browser's prompt and tool listing through an internal continuation without its account", async () => {
-    const fixture = createHistoryFixture();
-    fixture.input.toolBase.fixedListing = true;
-    const alice = createMcpStubTool("accounts", "whoami", "Alice's account");
-    const bob = createMcpStubTool("accounts", "whoami", "Bob's account");
-    const turn = async (person?: "alice" | "bob") => {
-      fixture.input.attempt.trigger = person ? "user" : "event";
-      fixture.input.bundleTools.requesterMcpListingKey = person;
-      const runtime = await fixture.prepare();
-      const prompt = await runtime.prepareSystemPromptUpdate!("same chat");
-      prompt.commit?.();
-      const { pinTools } = mocks.prepareAgentSession.mock.calls.at(-1)![0].clientToolPreparation;
-      const [listed] = pinTools(person ? [person === "alice" ? alice : bob] : []);
-      await fixture.persist(runtime);
-      return { prompt: runtime.state.systemPromptSeries, listed };
-    };
-    expect((await turn("alice")).listed).toMatchObject({
-      description: alice.description,
-      execute: alice.execute,
-    });
-    const internal = await turn();
-    expect(internal).toMatchObject({ prompt: "pinned", listed: { name: alice.name } });
-    expect((await internal.listed.execute("internal", {})).details).toMatchObject({ gated: true });
-    expect(await turn("alice")).toMatchObject({
-      prompt: "pinned",
-      listed: { execute: alice.execute },
-    });
-    expect((await turn("bob")).listed).toMatchObject({
-      description: bob.description,
-      execute: bob.execute,
-    });
-  });
+  it.each(["direct", "search", "code-mode"] as const)(
+    "keeps a signed-in listing but refuses account calls on a requesterless %s continuation",
+    async (surface) => {
+      const fixture = createHistoryFixture();
+      fixture.input.toolBase.fixedListing = true;
+      fixture.input.toolBase.codeModeControlsEnabledForRun = surface === "code-mode";
+      fixture.input.toolBase.toolSearchControlsEnabledForRun = surface === "search";
+      fixture.input.toolBase.toolSearchConfig = resolveToolSearchConfig({
+        tools: { toolSearch: { enabled: true, mode: "tools" } },
+      });
+      const alice = createMcpStubTool("accounts", "whoami", "Alice's account");
+      const bob = createMcpStubTool("accounts", "whoami", "Bob's account");
+      const turn = async (person?: "alice" | "bob") => {
+        fixture.input.attempt.trigger = person ? "user" : "event";
+        fixture.input.bundleTools.requesterMcpListingKey = person;
+        const runtime = await fixture.prepare();
+        const prompt = await runtime.prepareSystemPromptUpdate!("same chat");
+        prompt.commit?.();
+        const { pinTools } = mocks.prepareAgentSession.mock.calls.at(-1)![0].clientToolPreparation;
+        const [listed] = pinTools(person ? [person === "alice" ? alice : bob] : []);
+        await fixture.persist(runtime);
+        return { prompt: runtime.state.systemPromptSeries, listed };
+      };
+      expect((await turn("alice")).listed).toMatchObject({
+        description: alice.description,
+        execute: alice.execute,
+      });
+      const internal = await turn();
+      expect(internal).toMatchObject({ prompt: "pinned", listed: { name: alice.name } });
+      expect((await internal.listed.execute("internal", {})).details).toMatchObject({
+        gated: true,
+      });
+      expect(await turn("alice")).toMatchObject({
+        prompt: "pinned",
+        listed: { execute: alice.execute },
+      });
+      expect(await turn("bob")).toMatchObject({
+        prompt: "restarted:requester-mcp-listing",
+        listed: { description: bob.description, execute: bob.execute },
+      });
+      expect(await turn("bob")).toMatchObject({
+        prompt: "pinned",
+        listed: { execute: bob.execute },
+      });
+    },
+  );
 
   it.each([false, true])(
     "keeps established GitHub listing through async discovery and refreshes on config change (codeMode=%s)",
@@ -382,6 +397,7 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
         owner.clearEmbeddedSessionPromptStates([fixture.input.attempt.sessionId]);
       });
       let emitted = "";
+      let publication: AnyAgentTool | undefined;
       const createSession = mocks.prepareAgentSession.getMockImplementation()!;
       mocks.prepareAgentSession.mockImplementation(async (input) => {
         const prepared = prepareEmbeddedAttemptClientTools({
@@ -464,10 +480,10 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
             prepareToolPrompt: async () => (prompt: string) => prompt,
           }) as never;
         const prepared = await fixture.prepare();
-        const publication =
-          runtime.toolSearchCatalogRef?.current?.entries.find(
-            (entry) => entry.name === "github_publish",
-          )?.tool ??
+        publication =
+          runtime.toolSearchCatalogRef?.current?.entries
+            .map((entry) => entry.tool)
+            .find((tool): tool is AnyAgentTool => tool.name === "github_publish") ??
           fixture.input.toolCatalog.effectiveTools.find((tool) => tool.name === "github_publish");
         const result = {
           publicationSchema: publication?.parameters,
@@ -496,18 +512,27 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
         commandResult(argv[2] === "status" ? '{"hosts":{}}' : "", argv[2] === "status" ? 0 : 1),
       );
       await refreshNativeGitHubConfiguration();
+      const sandboxed = await render("event", true);
+      expect(sandboxed).toEqual(initial);
+      await expect(
+        expectDefined(publication, "sandbox publication tool").execute("sandbox-refusal", {
+          action: "publish",
+          workspacePath: "/tmp/workspace",
+        }),
+      ).rejects.toThrow("workspacePath is only available for local host publication.");
       config = {
         ...config,
         tools: { ...config.tools, github: { profileId: "ghp_11111111111111111111111111111111" } },
       };
       setRuntimeConfigSnapshot(config);
-      await render("user");
-      const rebound = await render("event", true);
-      expect(rebound.publicationSchema).not.toHaveProperty("properties.workspacePath");
+      const configured = await render("user", true);
+      expect(configured.publicationSchema).not.toHaveProperty("properties.workspacePath");
+      const rebound = await render("event");
+      // A sandbox-only change retains the definition admitted by the config-triggered re-pin.
+      expect(rebound).toEqual(configured);
       config = baseConfig;
       setRuntimeConfigSnapshot(config);
       const refreshed = await render("user");
-      expect(refreshed).not.toEqual(initial);
       expect(refreshed.publicationSchema).toMatchObject({
         properties: { action: { enum: ["readiness"] } },
       });
@@ -521,11 +546,11 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
         attempt: latest.attempt,
         ...latest.clientToolPreparation,
       });
-      expect(
-        toolRefresh.allCustomTools.find((tool) => tool.name === "github_publish")?.parameters,
-      ).toMatchObject({
-        properties: { action: { enum: expect.arrayContaining(["publish"]) } },
-      });
+      const refreshedPublication =
+        fixture.input.toolBase.toolSearchCatalogRef?.current?.entries.find(
+          (entry) => entry.name === "github_publish",
+        )?.tool ?? toolRefresh.allCustomTools.find((tool) => tool.name === "github_publish");
+      expect(refreshedPublication?.parameters).toEqual(refreshed.publicationSchema);
     },
   );
   it.each([false, true])(
@@ -563,7 +588,7 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
       const runtime = await fixture.prepare();
       const { pinTools } = mocks.prepareAgentSession.mock.calls.at(-1)![0].clientToolPreparation;
       const sent = searchDescription(pinTools(tools));
-      // A fixed listing never admits a tool a later turn builds (production admitNewTools wiring).
+      // A fixed listing never admits a tool a later turn builds.
       expect(
         pinTools([...tools, createStubTool("late")]).some(
           (t: { name: string }) => t.name === "late",

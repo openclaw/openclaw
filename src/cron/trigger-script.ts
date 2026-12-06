@@ -491,7 +491,11 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
       label: string;
     },
   ): Promise<
-    | { kind: "completed"; result: Extract<CodeModeHeadlessResult, { status: "completed" }> }
+    | {
+        kind: "completed";
+        result: Extract<CodeModeHeadlessResult, { status: "completed" }>;
+        sessionKey: string;
+      }
     | { kind: "error"; code: CronTriggerFailureCode; error: string }
   > {
     const evaluationScope = createHeadlessDeadlineScope(
@@ -543,15 +547,28 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
         wallClockMs: params.wallClockMs,
       });
       releaseRuntime = release;
+      const scheduledExecution = await params.occurrence.mint({
+        cfg: runtime.context.config,
+        agentId: runtime.context.agentId,
+        runId,
+        runSessionKey: runtime.context.sessionKey,
+        toolsAllow: request.toolsAllow,
+        operatorAuthority: operator?.authority,
+      });
+      // The runtime can honor its agent's sandbox, but it has no per-requester placement.
+      if (
+        scheduledExecution.result.status === "ready" &&
+        scheduledExecution.result.facts.resources.sandbox.basis.some(
+          (basis) => basis !== "agent-config",
+        )
+      ) {
+        scheduledExecution.release();
+        throw new TypeError(
+          operatorRefusalText("automation-script-source-unsupported", "authorize this script"),
+        );
+      }
       admission = prepareCronRunAdmission({
-        scheduledExecution: await params.occurrence.mint({
-          cfg: runtime.context.config,
-          agentId: runtime.context.agentId,
-          runId,
-          runSessionKey: runtime.context.sessionKey,
-          toolsAllow: request.toolsAllow,
-          operatorAuthority: operator?.authority,
-        }),
+        scheduledExecution,
         operatorAuthority: operator?.authority,
         cfg: runtime.context.config,
         runId,
@@ -654,7 +671,7 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
           );
         }
         assertActive();
-        return { kind: "completed" as const, result };
+        return { kind: "completed" as const, result, sessionKey: runtime.context.sessionKey };
       });
     } catch (error) {
       // A refused or unavailable operator source is not a script failure; the caller owns it.
@@ -726,7 +743,9 @@ export function createCronScriptRuntime(deps: CronTriggerEvaluatorDeps) {
         maxToolCalls: toolBudget,
         label: "cron script payload",
       });
-      return outcome.kind === "completed" ? parseScriptPayloadResult(outcome.result) : outcome;
+      return outcome.kind === "completed"
+        ? parseScriptPayloadResult(outcome.result, outcome.sessionKey)
+        : outcome;
     },
   };
 }

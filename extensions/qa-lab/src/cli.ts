@@ -428,7 +428,7 @@ export function registerQaLabCli(program: Command) {
     );
 
   qa.command("jsonl-replay")
-    .description("Replay curated JSONL transcripts through the runtime parity replay harness")
+    .description("List curated JSONL transcripts and user turns without running either runtime")
     .option("--repo-root <path>", "Repository root to target when running from a neutral cwd")
     .option(
       "--transcripts <path>",

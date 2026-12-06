@@ -210,6 +210,7 @@ export function finalizeUpdatedJob(params: {
     ? undefined
     : resolveFirstTriggerCheckAtMs(nextJob, now, params.userTimezone);
   if (firstCheckAtMs !== undefined) {
+    nextJob.state.scheduleActivatedAtMs = firstCheckAtMs;
     nextJob.state.nextRunAtMs = firstCheckAtMs;
   }
   if (nextJob.state.runningAtMs !== job.state.runningAtMs) {

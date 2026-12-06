@@ -40,6 +40,7 @@ import type {
   CronRunDeliveryResult,
   CronMessageChannel,
   CronRunOutcome,
+  CronJobExecutionResult,
   CronRunTelemetry,
   CronStoredJob,
   CronStoreFile,
@@ -214,6 +215,12 @@ export type CronServiceDeps = {
       jobId?: string;
     },
   ) => void | Promise<{ ok: true } | { ok: false; error: string }>;
+  /** Post a script's passive notification without making it another requester's model input. */
+  postScriptNotice?: (
+    text: string,
+    target: SessionEventTarget,
+    assertCurrent: () => void,
+  ) => Promise<void>;
   deferSessionEvent?: (
     text: string,
     job: CronJob,
@@ -267,6 +274,7 @@ export type CronServiceDeps = {
   >;
   /** Shared-conversation work settles through the session controller's ordinary turn owner. */
   runSessionEvent?: (params: {
+    onReplyCommitted?: (result: CronJobExecutionResult) => void;
     occurrence: ScheduledOccurrence;
     waitForIdle?: CronIdleAdmissionWait;
     sessionPreparation?: CronSessionRunPreparation;

@@ -376,6 +376,23 @@ it("auto-reviews an absolute direct command through real node preparation and ex
   expect(invokeCount).toBe(1);
 });
 
+it("lets a human make a reviewer-ineligible bare command durable", async () => {
+  resolveDecision({ decision: "allow-always" });
+  savePolicy({ security: "allowlist", ask: "on-miss" });
+  const autoReviewer = makeAutoReviewer();
+  const run = () =>
+    executeWithApproval({ command: "printf node-policy-proof", autoReview: true, autoReviewer });
+
+  expect((await run()).details).toMatchObject({ status: "completed" });
+  const approval = rpc.mock.calls.find(([method]) => method === "exec.approval.request")?.[2];
+  expect(approval?.unavailableDecisions).toBeUndefined();
+  rpc.mockClear();
+  expect((await run()).details).toMatchObject({ status: "completed" });
+  expect(calledRpc("exec.approval.request")).toBe(false);
+  expect(autoReviewer).not.toHaveBeenCalled();
+  expect(invokeCount).toBe(2);
+});
+
 it("honors a retained policy-owner deny when another agent is permissive", async () => {
   saveExecApprovals({
     version: 1,
