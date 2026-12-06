@@ -183,6 +183,7 @@ async function fetchGoogleCalendarEvents(params: GoogleMeetCalendarQuery) {
   const defaultTimeMax = new Date(now);
   defaultTimeMax.setDate(defaultTimeMax.getDate() + 7);
   const events: GoogleMeetCalendarEvent[] = [];
+  const seenPageTokens = new Set<string>();
   let timeZone: string | undefined;
   let pageToken: string | undefined;
   do {
@@ -208,7 +209,7 @@ async function fetchGoogleCalendarEvents(params: GoogleMeetCalendarQuery) {
       async (response) => {
         const payload = await readProviderJsonResponse<{
           items?: unknown;
-          nextPageToken?: string;
+          nextPageToken?: unknown;
           timeZone?: string;
         }>(response, "Google Calendar events.list");
         if (payload.items !== undefined && !Array.isArray(payload.items)) {
@@ -216,9 +217,15 @@ async function fetchGoogleCalendarEvents(params: GoogleMeetCalendarQuery) {
         }
         events.push(...((payload.items ?? []) as GoogleMeetCalendarEvent[]));
         timeZone ??= payload.timeZone;
-        return payload.nextPageToken;
+        return typeof payload.nextPageToken === "string" ? payload.nextPageToken : undefined;
       },
     );
+    if (pageToken && seenPageTokens.has(pageToken)) {
+      throw new Error("Google Calendar events.list repeated nextPageToken; retry later.");
+    }
+    if (pageToken) {
+      seenPageTokens.add(pageToken);
+    }
   } while (pageToken);
   return { calendarId, events, now, timeZone };
 }
