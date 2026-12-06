@@ -1,6 +1,8 @@
 package ai.openclaw.app
 
+import ai.openclaw.app.gateway.ErrorShape
 import ai.openclaw.app.gateway.GatewayEndpoint
+import ai.openclaw.app.gateway.GatewayRequestRejected
 import ai.openclaw.app.voice.TalkModeManager
 import android.Manifest
 import android.content.Context
@@ -10,6 +12,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
@@ -24,15 +27,20 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
 import java.util.UUID
 
 @RunWith(RobolectricTestRunner::class)
 class VoiceWakeRuntimeTest {
   private var runtimeUnderTest: NodeRuntime? = null
+  private var gatewayUnderTest: NodeRuntimeGatewayTestFixture? = null
 
   @After
   fun closeRuntime() {
-    runtimeUnderTest?.let(::closeNodeRuntimeTestFixture)
+    runBlocking {
+      val gateway = gatewayUnderTest
+      if (gateway != null) gateway.close() else runtimeUnderTest?.let(::closeNodeRuntimeTestFixture)
+    }
   }
 
   @Test
@@ -49,14 +57,14 @@ class VoiceWakeRuntimeTest {
   @Test
   fun successfulSaveCommitsGatewayCanonicalWords() =
     runBlocking {
-      val runtime = createTestRuntime()
-      seedConnectedRuntime(runtime)
-      runtime.gatewayDataRequestOverrideForTests = { _, method, _ ->
-        assertEquals("voicewake.set", method)
-        """{"triggers":[" gateway claw "]}"""
+      val gateway = createGateway()
+      val runtime = gateway.runtime
+      gateway.respond = { request ->
+        if (request.method == "voicewake.set") """{"triggers":[" gateway claw "]}""" else null
       }
 
       runtime.setVoiceWakeWords(listOf("local draft"))
+      gateway.request("voicewake.set")
       withTimeout(5_000) {
         while (runtime.voiceWakeWordsSaving.value || runtime.voiceWakeWordsNoticeText.value == null) delay(10)
       }
@@ -68,11 +76,15 @@ class VoiceWakeRuntimeTest {
   @Test
   fun failedGatewaySaveKeepsAuthoritativeWords() =
     runBlocking {
-      val runtime = createTestRuntime()
-      seedConnectedRuntime(runtime)
-      runtime.gatewayDataRequestOverrideForTests = { _, _, _ -> error("write rejected") }
+      val gateway = createGateway()
+      val runtime = gateway.runtime
+      gateway.respond = { request ->
+        if (request.method == "voicewake.set") throw GatewayRequestRejected(ErrorShape("UNAVAILABLE", "write rejected"))
+        null
+      }
 
       runtime.setVoiceWakeWords(listOf("local draft"))
+      gateway.request("voicewake.set")
       withTimeout(5_000) {
         while (runtime.voiceWakeWordsSaving.value || runtime.voiceWakeWordsNoticeText.value == null) delay(10)
       }
@@ -84,16 +96,19 @@ class VoiceWakeRuntimeTest {
   @Test
   fun responseFromRetiredGatewayDoesNotPublish() =
     runBlocking {
-      val runtime = createTestRuntime()
-      seedConnectedRuntime(runtime)
+      val gateway = createGateway()
+      val runtime = gateway.runtime
       val response = CompletableDeferred<String>()
-      runtime.gatewayDataRequestOverrideForTests = { _, _, _ -> response.await() }
+      gateway.respond = { request ->
+        if (request.method == "voicewake.set") response.await() else null
+      }
 
       runtime.setVoiceWakeWords(listOf("stale words"))
+      gateway.request("voicewake.set")
       withTimeout(5_000) {
         while (!runtime.voiceWakeWordsSaving.value) delay(10)
       }
-      writeField(runtime, "gatewayDataGeneration", 1L)
+      writeField(runtime, "gatewayDataGeneration", readField<Long>(runtime, "gatewayDataGeneration") + 1)
       response.complete("""{"triggers":["stale words"]}""")
       withTimeout(5_000) {
         while (runtime.voiceWakeWordsSaving.value) delay(10)
@@ -106,12 +121,16 @@ class VoiceWakeRuntimeTest {
   @Test
   fun delayedSaveResponseCannotOverwriteNewerGatewayEvent() =
     runBlocking {
-      val runtime = createTestRuntime()
-      val endpoint = seedConnectedRuntime(runtime)
+      val gateway = createGateway()
+      val runtime = gateway.runtime
+      val endpoint = gateway.endpoint
       val response = CompletableDeferred<String>()
-      runtime.gatewayDataRequestOverrideForTests = { _, _, _ -> response.await() }
+      gateway.respond = { request ->
+        if (request.method == "voicewake.set") response.await() else null
+      }
 
       runtime.setVoiceWakeWords(listOf("local draft"))
+      gateway.request("voicewake.set")
       withTimeout(5_000) {
         while (!runtime.voiceWakeWordsSaving.value) delay(10)
       }
@@ -200,6 +219,33 @@ class VoiceWakeRuntimeTest {
   }
 
   @Test
+  @Config(sdk = [34])
+  fun permissionSurfaceRefreshUpdatesVoiceWakeAfterMicrophoneGrantAndRevoke() =
+    runBlocking {
+      val app = RuntimeEnvironment.getApplication()
+      shadowOf(app).denyPermissions(Manifest.permission.RECORD_AUDIO)
+      val runtime = createTestRuntime()
+      // Retire background collectors so only the permission callback can refresh this state.
+      readField<CoroutineScope>(runtime, "scope").coroutineContext[Job]?.cancelAndJoin()
+      assertTrue(runtime.voiceWakeAvailable.value)
+      runtime.setVoiceWakeEnabled(true)
+      assertEquals("Microphone permission required", runtime.voiceWakeStatusText.value)
+
+      shadowOf(app).grantPermissions(Manifest.permission.RECORD_AUDIO)
+      runtime.refreshNodePermissionSurface()
+
+      // No Gateway is connected, so permission recovery must still respect wake-word readiness.
+      assertEquals("Paused", runtime.voiceWakeStatusText.value)
+      assertFalse(runtime.voiceWakeIsListening.value)
+
+      shadowOf(app).denyPermissions(Manifest.permission.RECORD_AUDIO)
+      runtime.refreshNodePermissionSurface()
+
+      assertEquals("Microphone permission required", runtime.voiceWakeStatusText.value)
+      assertTrue(runtime.voiceWakeEnabled.value)
+    }
+
+  @Test
   fun cameraAudioOwnershipBlocksVoiceNoteUntilRelease() {
     val runtime = createTestRuntime()
 
@@ -277,6 +323,15 @@ class VoiceWakeRuntimeTest {
         Context.MODE_PRIVATE,
       )
     return NodeRuntime(app, SecurePrefs(app, securePrefsOverride = securePrefs)).also { runtimeUnderTest = it }
+  }
+
+  private suspend fun createGateway(): NodeRuntimeGatewayTestFixture {
+    val runtime = createTestRuntime()
+    return NodeRuntimeGatewayTestFixture(runtime).also {
+      gatewayUnderTest = it
+      it.connect()
+      it.await { readField<String?>(runtime, "voiceWakeWordsGatewayStableId") == it.endpoint.stableId }
+    }
   }
 
   private fun seedConnectedRuntime(runtime: NodeRuntime): GatewayEndpoint {

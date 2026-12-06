@@ -1,19 +1,17 @@
 import { pruneMapToMaxSize } from "../../../../src/infra/map-size.ts";
 import { resolveScrollBehavior } from "../../lib/scroll-behavior.ts";
-import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
+import { normalizeDefaultMainSessionAliasForUi } from "../../lib/sessions/session-key.ts";
+import {
+  CHAT_TRANSCRIPT_END_THRESHOLD_PX,
+  type ChatSessionScrollPosition,
+} from "./components/chat-transcript-scroll-events.ts";
 import type { RenderLifecycle } from "./render-lifecycle.ts";
 import { getSessionCacheValue, setSessionCacheValue } from "./session-cache.ts";
 
 const NEAR_BOTTOM_THRESHOLD = 450;
-/** Shared semantic boundary for treating the transcript as settled at its end. */
-export const CHAT_TRANSCRIPT_END_THRESHOLD_PX = 8;
 // Route navigation may replace a pane element while retaining its logical id.
 // Bound both dimensions so those short-lived owners cannot leak scroll state.
 const MAX_CACHED_TRANSCRIPT_SCROLL_PANES = 8;
-export type ChatSessionScrollPosition = {
-  scrollTop: number;
-  anchorToEnd: boolean;
-};
 
 const transcriptScrollTopByPane = new Map<string, Map<string, ChatSessionScrollPosition>>();
 
@@ -32,20 +30,10 @@ export function getChatSessionScrollPosition(
   paneId: string,
   sessionKey: string,
 ): ChatSessionScrollPosition | undefined {
-  const scrollTops = getPaneScrollTops(paneId);
-  const exact = getSessionCacheValue(scrollTops, sessionKey);
-  if (exact !== undefined) {
-    return exact;
-  }
-  for (const [cachedKey, position] of scrollTops) {
-    if (!areUiSessionKeysEquivalent(cachedKey, sessionKey)) {
-      continue;
-    }
-    scrollTops.delete(cachedKey);
-    setSessionCacheValue(scrollTops, sessionKey, position);
-    return position;
-  }
-  return undefined;
+  return getSessionCacheValue(
+    getPaneScrollTops(paneId),
+    normalizeDefaultMainSessionAliasForUi(sessionKey) || sessionKey,
+  );
 }
 
 export function saveChatSessionScrollPosition(
@@ -53,29 +41,14 @@ export function saveChatSessionScrollPosition(
   sessionKey: string,
   position: ChatSessionScrollPosition,
 ): void {
-  const scrollTops = getPaneScrollTops(paneId);
-  for (const cachedKey of scrollTops.keys()) {
-    if (areUiSessionKeysEquivalent(cachedKey, sessionKey)) {
-      scrollTops.delete(cachedKey);
-    }
-  }
-  setSessionCacheValue(scrollTops, sessionKey, {
-    scrollTop: Math.max(0, position.scrollTop),
-    anchorToEnd: position.anchorToEnd,
-  });
-}
-
-export function captureChatSessionScrollPosition(target: {
-  scrollHeight: number;
-  scrollTop: number;
-  clientHeight: number;
-}): ChatSessionScrollPosition {
-  const maxScrollTop = Math.max(0, target.scrollHeight - target.clientHeight);
-  const scrollTop = Math.min(Math.max(0, target.scrollTop), maxScrollTop);
-  return {
-    scrollTop,
-    anchorToEnd: maxScrollTop - scrollTop <= CHAT_TRANSCRIPT_END_THRESHOLD_PX,
-  };
+  setSessionCacheValue(
+    getPaneScrollTops(paneId),
+    normalizeDefaultMainSessionAliasForUi(sessionKey) || sessionKey,
+    {
+      scrollTop: Math.max(0, position.scrollTop),
+      anchorToEnd: position.anchorToEnd,
+    },
+  );
 }
 
 export type ChatScrollHost = {
@@ -89,6 +62,7 @@ export type ChatScrollHost = {
   chatNewMessagesBelow: boolean;
   chatIsProgrammaticScroll?: () => boolean;
   chatIsMaintenanceScroll?: () => boolean;
+  chatIsTranscriptFiltered?: () => boolean;
   chatScrollElement?: () => HTMLElement | null;
   chatScrollToEnd?: (options: ChatScrollToEndOptions) => boolean;
   chatCancelScroll?: () => void;
@@ -296,20 +270,24 @@ function updateChatScrollPosition(
     return;
   }
   if (
-    takeover === false ||
+    (takeover === false && scrollTop > 0) ||
     (isUserScrollUp && distanceFromBottom > CHAT_TRANSCRIPT_END_THRESHOLD_PX)
   ) {
     // An upward key owns the viewport before its native movement. Otherwise
     // incoming content can restart following between keydown and that movement.
     // Taking control before initial history settles must retire its queued
     // force-scroll. Otherwise that delayed commit can overwrite the viewport.
+    // The native wheel movement may arrive after adjacent composer input; its
+    // resize correction must already see that the reader owns this viewport.
     host.chatHasAutoScrolled = true;
     host.chatFollowLocked = true;
     host.chatReadingHistory = true;
   } else if (
     distanceFromBottom <= CHAT_TRANSCRIPT_END_THRESHOLD_PX &&
-    (delta > 0 || takeover === true)
+    (delta > 0 || takeover === true) &&
+    !host.chatIsTranscriptFiltered?.()
   ) {
+    // The end of search results is not a return to the live transcript.
     // A shrinking dock can clamp scrollTop backwards to the new end. Only
     // reader movement toward the end or fresh input resumes following.
     host.chatFollowLocked = false;

@@ -19,23 +19,17 @@ import { classifySystemdUnavailableDetail } from "../daemon/systemd-unavailable.
 import { isWSLEnv } from "../infra/wsl.js";
 import { getResolvedLoggerSettings } from "../logging.js";
 
-export function buildGatewayRuntimeHints(
+export async function buildGatewayRuntimeHints(
   runtime: GatewayServiceRuntime | undefined,
   options: { platform?: NodeJS.Platform; env?: Record<string, string | undefined> } = {},
-): string[] {
+): Promise<string[]> {
   const hints: string[] = [];
   if (!runtime) {
     return hints;
   }
   const platform = options.platform ?? process.platform;
   const env = options.env ?? process.env;
-  const fileLog = (() => {
-    try {
-      return getResolvedLoggerSettings().file;
-    } catch {
-      return null;
-    }
-  })();
+  const fileLog = (await getResolvedLoggerSettings()).file;
   const fileLogHints = fileLog ? [`File logs: ${fileLog}`] : [];
   const systemdDetail = runtime.inspectionFailure?.detail ?? runtime.detail;
   if (platform === "linux" && isSystemdUnavailableDetail(systemdDetail)) {

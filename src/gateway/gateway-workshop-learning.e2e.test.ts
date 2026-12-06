@@ -17,6 +17,7 @@ import { createExperienceReviewCandidate } from "../skills/test-support/workshop
 import { listWorkshopChanges } from "../skills/workshop-changes/changes.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
+import { TINY_PNG_BASE64 } from "./server-methods/chat-message.test-fixtures.js";
 import { createStartupGate } from "./server-startup-state.test-support.js";
 import { captureGatewayKernel } from "./server.capture-kernel.test-support.js";
 import { disconnectGatewayClient, startGatewayWithClient } from "./test-helpers.e2e.js";
@@ -24,7 +25,6 @@ import { createTrackedProvider } from "./test-helpers.tracked-provider.js";
 import { buildMockOpenAiResponsesProvider } from "./test-openai-responses-model.js";
 
 type ProviderRequest = {
-  max_output_tokens?: number;
   tools?: Array<{ name?: string }>;
 };
 
@@ -80,7 +80,7 @@ beforeAll(shareCoreWithWorkshopPluginForTest);
 
 describe("Gateway automatic Workshop learning", () => {
   it(
-    "sends one bounded review request and stops on a provider TPM rate limit",
+    "sends one review request and stops on a provider TPM rate limit",
     { timeout: 60_000 },
     async () => {
       const state = await createOpenClawTestState({
@@ -89,8 +89,6 @@ describe("Gateway automatic Workshop learning", () => {
       });
       let gateway: Awaited<ReturnType<typeof startGatewayWithClient>> | undefined;
       const requests: string[] = [];
-      const oldHistory = "OLD_HISTORY_NOT_NEEDED_FOR_REVIEW ".repeat(20_000);
-      const workspaceInstructions = "WORKSPACE_INSTRUCTIONS_NOT_NEEDED_FOR_REVIEW";
       const recentEvidence =
         "RECENT_VERIFIED_PROCEDURE: confirm the public generation matches the release.";
       const startup = createStartupGate();
@@ -98,10 +96,9 @@ describe("Gateway automatic Workshop learning", () => {
       using recoverySpy = vi.spyOn(recovery, "resumeMarkedSessions");
       recoverySpy.mockImplementation(async ({ onPrepared }) => {
         await startup.run();
-        onPrepared?.();
+        await onPrepared?.();
       });
       try {
-        await fs.writeFile(path.join(state.workspaceDir, "AGENTS.md"), workspaceInstructions);
         await withResponsesProvider(
           (body, response) => {
             requests.push(body);
@@ -119,10 +116,7 @@ describe("Gateway automatic Workshop learning", () => {
           async (baseUrl, providerErrors) => {
             const candidate = await createExperienceReviewCandidate(
               "http-tpm-limit",
-              [
-                { role: "user", content: oldHistory, timestamp: 1 },
-                { role: "user", content: recentEvidence, timestamp: 2 },
-              ],
+              [{ role: "user", content: recentEvidence, timestamp: 1 }],
               {
                 workspaceDir: state.workspaceDir,
                 modelId: "gpt-workshop-rate-limit-test",
@@ -130,11 +124,9 @@ describe("Gateway automatic Workshop learning", () => {
                 apiKey: "synthetic-workshop-provider-key",
               },
             );
-            candidate.config.models!.providers!.openai!.models[0]!.maxTokens = 128_000;
             candidate.config.agents!.defaults!.models![
               "openai/gpt-workshop-rate-limit-test"
             ]!.params = {
-              maxTokens: 128_000,
               transport: "sse",
               openaiWsWarmup: false,
             };
@@ -160,17 +152,11 @@ describe("Gateway automatic Workshop learning", () => {
             await kernel.startupMethodsReady;
             await expect(runLoadedWorkshopReview(candidate)).rejects.toThrow(/rate limit/i);
 
+            // The review sends the conversation as the session's own request and
+            // makes no retry after the provider's rate limit.
             expect(providerErrors).toEqual([]);
             expect(requests).toHaveLength(1);
-            const serialized = requests[0]!;
-            expect(Buffer.byteLength(serialized)).toBeLessThan(64 * 1024);
-            expect(serialized).toContain(recentEvidence);
-            for (const excluded of ["OLD_HISTORY_NOT_NEEDED_FOR_REVIEW", workspaceInstructions]) {
-              expect(serialized).not.toContain(excluded);
-            }
-            const payload = JSON.parse(serialized) as ProviderRequest;
-            expect(payload.max_output_tokens).toBe(2_048);
-            expect(payload.tools?.map((tool) => tool.name)).toEqual(["skill_workshop"]);
+            expect(requests[0]).toContain(recentEvidence);
           },
         );
       } finally {
@@ -218,6 +204,10 @@ Retain the distinct rollback procedure after verifying the previous public gener
       const originalSupport = `# Activation\n\n${oldRule}\nKeep the activation receipt until verification completes.\n`;
       try {
         await fs.writeFile(outsideFile, outsideContent);
+        await fs.writeFile(
+          path.join(state.workspaceDir, "chart.png"),
+          Buffer.from(TINY_PNG_BASE64, "base64"),
+        );
         await Promise.all(
           Array.from({ length: 9 }, (_, index) =>
             fs.writeFile(
@@ -248,6 +238,14 @@ Retain the distinct rollback procedure after verifying the previous public gener
                   responseId: "foreground_done",
                 });
               }
+              return;
+            }
+            if (body.includes("Show the publication chart.")) {
+              writeOpenAiResponsesText(response, {
+                text: "Here is the chart.\nMEDIA:./chart.png",
+                messageId: "chart",
+                responseId: "chart",
+              });
               return;
             }
             reviewRequests.push(payload);
@@ -303,9 +301,11 @@ Retain the distinct rollback procedure after verifying the previous public gener
             await fs.writeFile(skillFile, originalSkill);
             await fs.writeFile(supportFile, originalSupport);
             const reason = "require the public generation to match the release";
+            // The review sends the session's tool list, where skill_workshop sits behind the
+            // tool catalog.
             const workshopCall = (action: string, args: Record<string, unknown> = {}) => ({
-              name: "skill_workshop",
-              args: { action, name: "map-publication", ...args },
+              name: "dispatch_action",
+              args: { id: "skill_workshop", args: { action, name: "map-publication", ...args } },
             });
             const patch = { old_text: oldRule, new_text: newRule, reason };
             reviewActions = [
@@ -357,7 +357,28 @@ Retain the distinct rollback procedure after verifying the previous public gener
               45_000,
               "The idle Workshop review did not reach the provider.",
             );
-            releaseReview.resolve();
+            try {
+              await gateway!.client.request("chat.send", {
+                sessionKey,
+                message: "Show the publication chart.",
+                idempotencyKey: randomUUID(),
+              });
+              await expect
+                .poll(() => loadTranscriptEventsSync(source), { timeout: 30_000 })
+                .toEqual(
+                  expect.arrayContaining([
+                    expect.objectContaining({
+                      message: expect.objectContaining({
+                        openclawDisplayContent: expect.arrayContaining([
+                          expect.objectContaining({ type: "image" }),
+                        ]),
+                      }),
+                    }),
+                  ]),
+                );
+            } finally {
+              releaseReview.resolve();
+            }
             await expect
               .poll(() => JSON.stringify(loadTranscriptEventsSync(source)), {
                 timeout: 80_000,

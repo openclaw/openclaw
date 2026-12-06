@@ -1,5 +1,6 @@
 import type { ExecApprovalStandingGrant } from "../../../../packages/gateway-protocol/src/schema/exec-approvals.js";
 import { t } from "../../lib/reactive/i18n.ts";
+import { ApprovalErrorNotice } from "./approval-error-notice.tsx";
 
 function grantStateLabel(grant: ExecApprovalStandingGrant, nowMs: number): string {
   if (grant.revokedAtMs !== null) {
@@ -18,6 +19,7 @@ function grantStateLabel(grant: ExecApprovalStandingGrant, nowMs: number): strin
 export function GrantRow(props: {
   grant: ExecApprovalStandingGrant;
   revoking: boolean;
+  error: string | null;
   disabled: boolean;
   onRevoke: () => void;
 }) {
@@ -39,12 +41,16 @@ export function GrantRow(props: {
         <button
           class="btn btn--sm standing-grants__revoke"
           aria-label={`${revokeLabel()}: ${props.grant.cronJobName ?? props.grant.cronJobId} — ${props.grant.command}`}
-          disabled={props.disabled}
+          data-alternate-label={t(
+            props.revoking ? "standingGrants.revoke" : "standingGrants.revoking",
+          )}
+          disabled={props.disabled || props.revoking}
           onClick={props.onRevoke}
         >
-          {revokeLabel()}
+          <span>{revokeLabel()}</span>
         </button>
       ) : null}
+      <ApprovalErrorNotice error={props.error} />
     </li>
   );
 }

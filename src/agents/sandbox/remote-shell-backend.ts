@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { enqueueKeyedTask } from "../../plugin-sdk/keyed-async-queue.js";
 import type {
   SandboxBackendCommandParams,
   SandboxBackendCommandResult,
@@ -12,6 +13,7 @@ import {
   type RemoteShellSandboxHandle,
 } from "./remote-fs-bridge.js";
 import {
+  ADMIT_REMOTE_WORKSPACE_ROOT,
   PUBLISH_REMOTE_WORKSPACE,
   CLEANUP_REMOTE_WORKSPACE_STAGE,
 } from "./remote-shell-bootstrap-python.js";
@@ -25,6 +27,8 @@ import type { RemoteShellSandboxSession } from "./remote-shell-transport.js";
 
 type PendingExec = { session: RemoteShellSandboxSession; cleanup: () => Promise<void> };
 
+const remoteSkillsRefreshTails = new Map<string, Promise<void>>();
+
 type PreprovisionedRemoteWorkdir = { runtimeId: string; remoteWorkspaceDir: string };
 type ResolvedRemoteRuntimePaths = {
   runtimeId: string;
@@ -35,6 +39,7 @@ type ResolvedRemoteRuntimePaths = {
 };
 export type RemoteShellSandboxBackendOptions = {
   createSession: () => Promise<RemoteShellSandboxSession>;
+  prepareCurrent?: () => Promise<void>;
   backendId?: string;
   runtimeId?: string;
   configLabel?: string;
@@ -125,6 +130,7 @@ class RemoteShellSandboxBackendImpl {
             env: prepared.env,
             cwd: prepared.cwd,
             stdinMode: "pipe-open",
+            prepareCurrent: this.params.prepareCurrent,
             assertCurrent: this.params.createParams.assertRuntimeCurrent,
             finalizeToken,
           };
@@ -197,10 +203,9 @@ class RemoteShellSandboxBackendImpl {
       this.params.createParams.assertRuntimeCurrent?.();
       const exists = await session.runCommand({
         remoteCommand: buildRemoteCommand([
-          "/bin/sh",
+          "python3",
           "-c",
-          'if [ -d "$1" ]; then printf "1\\n"; else printf "0\\n"; fi',
-          "openclaw-sandbox-check",
+          ADMIT_REMOTE_WORKSPACE_ROOT,
           this.params.runtimePaths.runtimeRootDir,
         ]),
       });
@@ -213,9 +218,8 @@ class RemoteShellSandboxBackendImpl {
         remoteCommand: buildRemoteCommand([
           "/bin/sh",
           "-c",
-          'mkdir -p -- "$1" && (umask 077; mkdir -- "$2")',
+          'umask 077; mkdir -- "$1"',
           "openclaw-sandbox-stage",
-          path.posix.dirname(candidate),
           candidate,
         ]),
       });
@@ -332,29 +336,36 @@ class RemoteShellSandboxBackendImpl {
     session: RemoteShellSandboxSession,
     signal?: AbortSignal,
   ): Promise<void> {
-    if (
-      this.params.preprovisionedWorkdir ||
-      this.params.createParams.cfg.workspaceAccess !== "rw" ||
-      !this.params.createParams.skillsWorkspaceDir
-    ) {
+    const { cfg, skillsWorkspaceDir } = this.params.createParams;
+    if (this.params.preprovisionedWorkdir || cfg.workspaceAccess !== "rw" || !skillsWorkspaceDir) {
       return;
     }
-    await this.clearRemoteDirectory(
-      session,
-      this.params.runtimePaths.remoteSkillsWorkspaceDir,
+    const { remoteSkillsWorkspaceDir, runtimeRootDir } = this.params.runtimePaths;
+    // Session handles may share a destination. Keep a clear from deleting files
+    // another handle is extracting, while keeping distinct provider leases independent.
+    await enqueueKeyedTask({
+      tails: remoteSkillsRefreshTails,
+      key: JSON.stringify([
+        this.params.backendId,
+        this.params.runtimeId ?? this.params.configLabel ?? cfg.ssh.target,
+        remoteSkillsWorkspaceDir,
+      ]),
       signal,
-    );
-    const hasSkills = await isExistingDirectory(this.params.createParams.skillsWorkspaceDir);
-    signal?.throwIfAborted();
-    if (!hasSkills) {
-      return;
-    }
-    this.params.createParams.assertRuntimeCurrent?.();
-    await session.uploadDirectory({
-      localDir: this.params.createParams.skillsWorkspaceDir,
-      remoteDir: this.params.runtimePaths.remoteSkillsWorkspaceDir,
-      remoteRootDir: this.params.runtimePaths.runtimeRootDir,
-      signal,
+      task: async () => {
+        await this.clearRemoteDirectory(session, remoteSkillsWorkspaceDir, signal);
+        const hasSkills = await isExistingDirectory(skillsWorkspaceDir);
+        signal?.throwIfAborted();
+        if (!hasSkills) {
+          return;
+        }
+        this.params.createParams.assertRuntimeCurrent?.();
+        await session.uploadDirectory({
+          localDir: skillsWorkspaceDir,
+          remoteDir: remoteSkillsWorkspaceDir,
+          remoteRootDir: runtimeRootDir,
+          signal,
+        });
+      },
     });
   }
 

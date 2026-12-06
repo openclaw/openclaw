@@ -58,6 +58,8 @@ import {
 } from "../worker/node-workspace-retain-protocol.js";
 import {
   NODE_WORKSPACE_TRANSFER_ERROR_CODE,
+  NODE_WORKSPACE_PUBLICATION_CONFLICT_CODE,
+  NodeWorkerPublicationConflictError,
   NodeWorkerWorkspaceTransferError,
 } from "../worker/node-workspace-transfer-protocol.js";
 import { decodeWorkerRequest } from "../worker/protocol-record.js";
@@ -65,7 +67,10 @@ import {
   parseWorkerConnectionEndpoint,
   type WorkerConnectionEndpoint,
 } from "../worker/worker-connection-endpoint.js";
-import { parseNodeWorkerProcessInput } from "../worker/worker-process-observation.js";
+import {
+  parseNodeWorkerProcessInput,
+  type WorkerProcessRequestersResult,
+} from "../worker/worker-process-observation.js";
 import { invokeNodeWorkerDesktopStream } from "./desktop-stream-command.js";
 import { runNodeStreamTransport } from "./node-stream-transport.js";
 import type { NodeWorkerBundleInstallerControl } from "./node-worker-bundle-installer.js";
@@ -84,6 +89,7 @@ const DESKTOP_LAUNCH_TIMEOUT_MS = 30_000;
 type NodeWorkerSupervisorCommandPayload =
   | SessionsProcessesListResult
   | SessionsProcessesStopResult
+  | WorkerProcessRequestersResult
   | NodeWorkerBundleInstallResult
   | NodeWorkerSupervisorReceipt
   | NodeWorkerWorkspaceExecResult
@@ -367,9 +373,11 @@ export async function invokeNodeWorkerSupervisorCommand(params: {
         ? NODE_WORKER_BUNDLE_INSTALL_ERROR_CODE
         : capacityFailure
           ? NODE_WORKER_CAPACITY_EXHAUSTED_ERROR_CODE
-          : transferFailure
-            ? NODE_WORKSPACE_TRANSFER_ERROR_CODE
-            : ("UNAVAILABLE" as const);
+          : error instanceof NodeWorkerPublicationConflictError
+            ? NODE_WORKSPACE_PUBLICATION_CONFLICT_CODE
+            : transferFailure
+              ? NODE_WORKSPACE_TRANSFER_ERROR_CODE
+              : ("UNAVAILABLE" as const);
     const message = transferFailure
       ? workspaceTransferDiagnostic(error)
       : workspaceCommand

@@ -6,6 +6,7 @@ import type { SessionPreviewItem, SessionTitleFields } from "../../gateway/sessi
 import type { SessionMemoryTranscript } from "../../hooks/bundled/session-memory/capture.types.js";
 import type { UserTurnTranscriptAdmissionReceipt } from "../../sessions/user-turn-transcript.types.js";
 import type { SkillCommandSpec } from "../../skills/types.js";
+import type { AgentCreationClaimWitness } from "../../state/agent-creation-claim.js";
 import type { OpenClawAgentDatabaseReadValidation } from "../../state/openclaw-agent-db-validation-cache.js";
 import type { VoiceSessionMatch } from "../../talk/client-voice-session-store.js";
 import type {
@@ -66,6 +67,11 @@ import type { SessionTranscriptWatermark } from "./session-accessor.sqlite-trans
 import type { SessionTranscriptReadScope } from "./session-accessor.types.js";
 import type { CanonicalSessionReaderContinuation } from "./session-canonical-key.js";
 import type {
+  SessionPreparedCompactionInput,
+  SessionPreparedCompactionValue,
+  SessionPreparedCompactionWireValue,
+} from "./session-compaction-prepared.types.js";
+import type {
   SessionEntryListWorkerInput,
   SessionEntryListWorkerResult,
   SessionEntryReadWorkerInput,
@@ -116,13 +122,19 @@ import type {
   SessionStoreProjectionWorkerInput,
   SessionStoreProjectionWorkerResult,
 } from "./session-store-projection.types.js";
+import type { SessionStoreReadCustody } from "./session-store-read-candidates.js";
 import type {
   SessionStoreTargetPreparationRequest,
-  SessionStoreTargetInventoryRequest,
   SessionStoreTargetInventoryResult,
   SessionStoreTargetReadRequest,
   SessionStoreTargetReadResult,
 } from "./session-store-target-inventory.js";
+import type { SessionStoreTargetInventoryRequest } from "./session-store-target-routing.js";
+import type {
+  TranscriptActiveFactsBackfillCursor,
+  TranscriptActiveFactsBackfillProbe,
+  TranscriptActiveFactsBackfillSession,
+} from "./session-transcript-active-facts-backfill.worker.js";
 import type { SessionTranscriptAnchorFacts } from "./session-transcript-anchor-read.types.js";
 import type {
   SessionTranscriptHydrationWorkerInput,
@@ -174,12 +186,17 @@ import type {
   SessionGoalOperationReceiptWorkerInput,
   SessionPendingInputReceiptsWorkerInput,
 } from "./session-transcript-worker-receipts.types.js";
+import type {
+  AgentToolUsageReadInput,
+  AgentToolUsageImportReadInput,
+  AgentToolUsageStatus,
+  AgentToolUsageImportScan,
+} from "./tool-usage.types.js";
 
 export type {
   PreparedSessionTranscriptHydration,
   SessionTranscriptCurrentTurnEntryRead,
   SessionTranscriptCurrentTurnEntryRequest,
-  SessionTranscriptHydrationChunk,
   SessionTranscriptHydrationWorkerResult,
 } from "./session-transcript-hydration.types.js";
 
@@ -213,6 +230,13 @@ type SessionTitleFieldsWorkerInput = {
   scope: SessionTranscriptReadScope;
   includeInterSession?: boolean;
   admission?: UserTurnTranscriptAdmissionReceipt;
+};
+
+type SessionSearchTitlesWorkerInput = {
+  kind: "session-search-titles";
+  database: { agentId: string; path: string };
+  env: NodeJS.ProcessEnv;
+  sessions: readonly { sessionKey: string; sessionId: string }[];
 };
 
 type SessionActivitySummarySourceWorkerInput = SessionActivitySummaryBatchInput & {
@@ -274,6 +298,19 @@ type TrajectoryEventsWorkerInput = {
 };
 
 export type SessionHistoryWorkerInput =
+  | {
+      kind: "transcript-facts-discover";
+      database: { agentId: string; path: string };
+      env: NodeJS.ProcessEnv;
+    }
+  | {
+      kind: "transcript-facts-probe";
+      database: { agentId: string; path: string };
+      env: NodeJS.ProcessEnv;
+      cursor: TranscriptActiveFactsBackfillCursor;
+    }
+  | AgentToolUsageReadInput
+  | AgentToolUsageImportReadInput
   | SessionRetirementReadWorkerInput
   | TrajectoryRetentionWorkerInput
   | TrajectoryEventsWorkerInput
@@ -297,6 +334,7 @@ export type SessionHistoryWorkerInput =
   | SessionColdMetadataWorkerInput
   | SessionColdStorageInventoryWorkerInput
   | SessionTranscriptHydrationWorkerInput
+  | SessionPreparedCompactionInput
   | SessionTranscriptMaintenanceWorkerInput
   | SessionTranscriptCurrentTurnEntryWorkerInput
   | SessionTranscriptRecentActiveEventsWorkerInput
@@ -304,6 +342,7 @@ export type SessionHistoryWorkerInput =
   | SessionTranscriptHistoryWorkerInput
   | SessionPreviewWorkerInput
   | SessionTitleFieldsWorkerInput
+  | SessionSearchTitlesWorkerInput
   | SessionTranscriptWatermarkWorkerInput
   | SessionTranscriptStatsWorkerInput
   | SessionTranscriptMessagePresenceWorkerInput
@@ -353,18 +392,32 @@ export type SessionTranscriptWorkerInput =
 
 /** Only the dispatch owner attaches live physical proof; caller-prepared inputs cannot supply it. */
 export type SessionTranscriptWorkerRequest = SessionTranscriptWorkerInput & {
+  creationClaim?: AgentCreationClaimWitness;
   validation?: OpenClawAgentDatabaseReadValidation;
+  readCustody?: readonly SessionStoreReadCustody[];
   projectionReceipt?: SessionTranscriptProjectionReceipt;
 };
 
 type SessionHistoryDatabaseWorkerInput = Extract<SessionHistoryWorkerInput, { database: unknown }>;
 
 type PreparedHistoryInput<Input> = Input extends unknown ? Omit<Input, "database"> : never;
+/** `pointRead` places an access check on the worker pool's reserved class-0 lane. */
+export type SessionHistoryWorkerRequestOptions = { timeoutMs?: number; pointRead?: true };
+
 export type SessionHistoryWorkerPreparedInput =
   PreparedHistoryInput<SessionHistoryDatabaseWorkerInput>;
 
 export type SessionTranscriptWorkerValues = SessionTranscriptInventoryWorkerValues &
   SessionTranscriptHydrationWorkerValues & {
+    "transcript-facts-discover": {
+      kind: "transcript-facts-discover";
+      result: { supported: boolean; sessions: TranscriptActiveFactsBackfillSession[] };
+    };
+    "transcript-facts-probe": {
+      kind: "transcript-facts-probe";
+      result: TranscriptActiveFactsBackfillProbe;
+    };
+    "compaction-preparation": SessionPreparedCompactionWireValue;
     "session-retirement-read": {
       kind: "session-retirement-read";
       result: SessionRetirementReadResult;
@@ -435,6 +488,7 @@ export type SessionTranscriptWorkerValues = SessionTranscriptInventoryWorkerValu
     "history-page": SessionHistoryWorkerResult;
     "session-preview": { kind: "session-preview"; items: SessionPreviewItem[] };
     "session-title-fields": { kind: "session-title-fields"; fields: SessionTitleFields };
+    "session-search-titles": { kind: "session-search-titles"; titles: (string | undefined)[] };
     "transcript-watermark": { kind: "transcript-watermark"; watermark: SessionTranscriptWatermark };
     "transcript-stats": { kind: "transcript-stats"; stats: SessionTranscriptStats };
     "transcript-message-presence": { kind: "transcript-message-presence"; present: boolean };
@@ -495,6 +549,8 @@ export type SessionTranscriptWorkerValues = SessionTranscriptInventoryWorkerValu
       kind: "session-identity-evidence";
       evidence: SessionIdentityEvidenceResult[];
     };
+    "agent-tool-usage": { kind: "agent-tool-usage"; status: AgentToolUsageStatus };
+    "agent-tool-usage-import": { kind: "agent-tool-usage-import"; scan: AgentToolUsageImportScan };
     "voice-sessions": { kind: "voice-sessions"; matches: VoiceSessionMatch[] };
     "model-context": ReturnType<typeof readSessionTranscriptModelContext>;
     "context-messages": import("./session-history-read.types.js").SessionTranscriptContextSnapshot;
@@ -542,6 +598,15 @@ type CancellableSessionHistoryReader<
 
 export type SessionHistoryWorkerDatabase = SessionTranscriptInventoryReaders &
   SessionTranscriptHydrationReaders & {
+    readPreparedCompaction: (
+      input: Omit<SessionPreparedCompactionInput, "kind" | "database">,
+      signal?: AbortSignal,
+      options?: { timeoutMs?: number },
+    ) => Promise<SessionPreparedCompactionValue>;
+    readAgentToolUsage: SessionHistoryReader<"agent-tool-usage", "status">;
+    discoverTranscriptFacts: CancellableSessionHistoryReader<"transcript-facts-discover", "result">;
+    probeTranscriptFacts: CancellableSessionHistoryReader<"transcript-facts-probe", "result">;
+    readAgentToolUsageImport: SessionHistoryReader<"agent-tool-usage-import", "scan">;
     readRetirement: CancellableSessionHistoryReader<"session-retirement-read", "result">;
     readTrajectoryEvents: CancellableSessionHistoryReader<"trajectory-events", "events">;
     readTrajectoryRetention: (
@@ -581,6 +646,7 @@ export type SessionHistoryWorkerDatabase = SessionTranscriptInventoryReaders &
     searchTranscripts: (
       params: SessionTranscriptSearchWorkerInput["params"],
       readIndexStatus: (signal: AbortSignal) => Promise<boolean>,
+      filterCandidates?: import("./session-transcript-search.types.js").SessionTranscriptSearchFilter,
     ) => Promise<SessionTranscriptSearchResult>;
     assertCurrent: () => void;
     run: (
@@ -589,6 +655,7 @@ export type SessionHistoryWorkerDatabase = SessionTranscriptInventoryReaders &
     ) => Promise<SessionHistoryWorkerResult>;
     readPreview: SessionHistoryReader<"session-preview", "items">;
     readTitleFields: SessionHistoryReader<"session-title-fields", "fields">;
+    readSearchTitles: CancellableSessionHistoryReader<"session-search-titles", "titles">;
     readWatermark: SessionHistoryReader<"transcript-watermark", "watermark">;
     readStats: SessionHistoryReader<"transcript-stats", "stats">;
     readActivitySummarySource: SessionHistoryReader<"session-activity-summary-source", "source">;

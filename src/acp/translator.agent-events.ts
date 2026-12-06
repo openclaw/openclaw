@@ -155,6 +155,9 @@ export class AcpTranslatorAgentEvents {
         if (pending.toolCalls.has(toolCallId)) {
           return;
         }
+        if (typeof data.textLengthBeforeTool === "number") {
+          pending.textLengthBeforeTool = data.textLengthBeforeTool;
+        }
         const args = data.args as Record<string, unknown> | undefined;
         const title = formatToolTitle(name, args);
         const kind = inferToolKind(name);
@@ -191,6 +194,9 @@ export class AcpTranslatorAgentEvents {
         return;
       }
       pending.preambleNeedsSeparator = false;
+    }
+    if (runId) {
+      void pending.confirmAcceptance?.();
     }
     await this.sessionUpdates.emit({
       sessionId: pending.sessionId,
@@ -273,12 +279,14 @@ export class AcpTranslatorAgentEvents {
     if (params.runId) {
       return this.findPendingBySessionKey(params.sessionKey, params.runId);
     }
-    const toolCallId = params.approvalEvent.toolCallId;
+    const { runId, toolCallId } = params.approvalEvent;
     let match: AcpPendingPrompt | undefined;
     for (const pending of this.pendingPrompts.values()) {
       if (
         pending.sessionKey !== params.sessionKey ||
-        (toolCallId && pending.toolCalls?.get(toolCallId)?.kind !== "execute")
+        (runId
+          ? pending.idempotencyKey !== runId
+          : toolCallId && pending.toolCalls?.get(toolCallId)?.kind !== "execute")
       ) {
         continue;
       }

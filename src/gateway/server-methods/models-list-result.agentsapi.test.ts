@@ -1,6 +1,5 @@
 import { expect, it, onTestFinished, vi } from "vitest";
 import { resolveAgentHarnessSelectionDecision } from "../../agents/harness/selection-decision.js";
-import type { AgentHarness } from "../../agents/harness/types.js";
 import { modelDefinition } from "../../agents/model-auth.fixtures.test-support.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createTestPluginApi } from "../../plugin-sdk/plugin-test-api.js";
@@ -60,7 +59,7 @@ it("accepts shared host tuning without changing normal OpenClaw selection", asyn
     async (state) => {
       const cfg = configuration();
       const original = structuredClone(cfg);
-      const registered = vi.fn<(harness: AgentHarness) => void>();
+      const registered = vi.fn<ReturnType<typeof createTestPluginApi>["registerAgentHarness"]>();
       if (!plugin.register) {
         throw new Error("Agents API public entry has no registration function");
       }

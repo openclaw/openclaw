@@ -7,6 +7,7 @@ import {
   createGateway,
   createRequest,
   cronListResponse,
+  openJob,
   operatorHello,
   waitForCronPage,
 } from "./cron-page.test-support.tsx";
@@ -41,7 +42,7 @@ it("retains the editor draft, filters and loaded jobs through reconnect while fe
   page.selectJob(job);
   page.patchForm({ name: "Unsaved name", payloadText: "Unsaved prompt" });
   page.cron.cronJobsQuery = "saved";
-  gateway.emitRetiredEvent({ type: "event", event: "cron", payload: {} });
+  gateway.emitRetiredEvent({ type: "event", event: "cron.inventory.changed", payload: {} });
   await waitForCronPage(() => expect(lists).toBe(2));
   gateway.emitSnapshot({ phase: "reconnecting", hello: null });
   await page.settle();
@@ -91,7 +92,7 @@ it.each([
       "cron.get": (params) => {
         const id = (params as { id: string }).id;
         const job = id === linked.id ? linked : other;
-        return refreshed ? { ...job, name: `Fresh ${job.name}` } : job;
+        return refreshed ? { ...job, name: `Fresh ${job.name}`, configRevision: "refreshed" } : job;
       },
       "cron.runs": (params) => {
         runRequests.push(params);
@@ -123,13 +124,12 @@ it.each([
     );
     expect(runRequests.at(-1)).toMatchObject({ id: linked.id, runId: undefined });
   } else if (intent === "close" || intent === "another job") {
-    page.querySelector<HTMLButtonElement>('[data-test-id="cron-back"]')!.click();
+    page.closePanel();
     await page.settle();
     expected = null;
     if (intent === "another job") {
-      page.querySelector<HTMLElement>('[data-test-id="cron-row-other"]')!.click();
-      await page.settle();
-      page.querySelector<HTMLButtonElement>('[data-test-id="cron-detail-tab-history"]')!.click();
+      // The automation opens on its history.
+      await openJob(page, other.id);
       await page.settle();
       expected = other;
     }
@@ -167,7 +167,7 @@ it.each([
     expect(page.cron.cronJobsSnapshotRevision).not.toBeNull();
     expect(page.cron.cronEditingJob?.id ?? null).toBe(expected?.id ?? null);
     expect(page.querySelector(".cron-detail-title")?.textContent ?? null).toBe(
-      expected ? expected.name : null,
+      expected ? `Fresh ${expected.name}` : null,
     );
   });
   if (expected) {

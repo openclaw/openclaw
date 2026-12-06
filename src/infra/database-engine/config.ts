@@ -56,12 +56,20 @@ async function resolveDatabasePostgresInput(
   });
   if (!value) {
     throw new Error(
-      `${unresolvedRefReason ?? "A postgres database family requires database.postgres.connection."} Configure a resolvable PostgreSQL DSN (prefer a SecretRef).`,
+      unresolvedRefReason
+        ? `${unresolvedRefReason} Configure a resolvable PostgreSQL DSN (prefer a SecretRef).`
+        : "The PostgreSQL connection is missing. Set database.postgres.connection to your database address.",
     );
   }
   return Object.freeze({
     connection: value,
     schemaPrefix: config.database?.postgres?.schemaPrefix ?? "openclaw",
     ...(ref?.source === "env" ? { connectionEnvKey: ref.id } : {}),
+    ...(config.database?.postgres?.recoveryCaptures === "server"
+      ? { serverRecoveryCaptures: true as const }
+      : {}),
+    ...(config.database?.postgres?.ownership === "installation"
+      ? { ownership: "installation" as const }
+      : {}),
   });
 }

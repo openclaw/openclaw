@@ -92,6 +92,48 @@ export const pluginInstanceInvocation = pluginExecutionContext.invocation;
 export const getPluginExecutionFrame = pluginExecutionContext.getFrame;
 export const runWithPluginExecutionFrame = pluginExecutionContext.runFrame;
 
+const expiredInspectionTokens = resolveGlobalSingleton(
+  Symbol.for("openclaw.expiredCliPluginInspectionTokens"),
+  () => new WeakSet<object>(),
+);
+
+/** A late continuation cannot reenter managed plugin work under a timed-out inspection. */
+export function assertPluginInspectionAdmission(
+  current = pluginInstanceInvocation.getStore(),
+): void {
+  if (current && expiredInspectionTokens.has(current.token)) {
+    throw new PluginInstanceUnavailableError(current.instance.pluginId);
+  }
+}
+
+/** The terminal CLI owns the deadline of a read-only inspection, not its raw callback promise. */
+export function runCliPluginInspection<T>(
+  instance: {
+    readonly hasActiveCall: boolean;
+    runInRegistry<T>(registry: undefined, run: () => T): T;
+  },
+  run: (expire: () => void) => Promise<T>,
+): Promise<T> {
+  if (instance.hasActiveCall) {
+    // A nested inspection may observe, but not revoke, an existing admission.
+    return run(() => {});
+  }
+  // Bound the operation inside the lease so its wrapped method reuses this
+  // token. Independently admitted work and disposers keep their normal owners.
+  return instance.runInRegistry(undefined, () => {
+    const current = pluginInstanceInvocation.getStore()!;
+    return run(() => void expiredInspectionTokens.add(current.token));
+  });
+}
+
+/** Background runner of the active plugin call, for work that outlives the request that started it. */
+export function captureCurrentPluginBackgroundRunner(): <T>(run: () => T) => T {
+  return (
+    pluginInstanceInvocation.getStore()?.instance.lifecycle.runInBackgroundContext ??
+    ((run) => run())
+  );
+}
+
 /** Retain admission independently; each operation still owns its physical call settlement. */
 export function retainPluginOwnerWork(owner: {
   instance: PluginInvocationInstance;

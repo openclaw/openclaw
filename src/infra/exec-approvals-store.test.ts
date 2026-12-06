@@ -200,9 +200,9 @@ describe("exec approvals SQLite store", () => {
     for (const { load } of readOnlyLoaders) {
       expect(await load()).toEqual(canonical.file);
     }
-    const allowed = await commitExecAuthorizations(input);
-    expect(allowed.readCurrent).not.toThrow();
-    expect(allowed.file.agents?.main?.allowlist?.[0]?.lastUsedCommand).toBe("echo before");
+    const assertLaunchLive = await commitExecAuthorizations(input);
+    expect(assertLaunchLive).not.toThrow();
+    expect(loadExecApprovals().agents?.main?.allowlist?.[0]?.lastUsedCommand).toBe("echo before");
     await updateExecApprovals({
       update: { kind: "ensure-agent", agentId: "*", policy: { security: "deny" } },
     });
@@ -210,6 +210,10 @@ describe("exec approvals SQLite store", () => {
       "Exec approval changed before execution",
     );
     expect(loadExecApprovals().agents?.["*"]?.security).toBe("deny");
+    await replacePolicy(canonical.file);
+    const restored = await commitExecAuthorizations({ ...input, command: "echo restored" });
+    expect(restored).not.toThrow();
+    expect(loadExecApprovals().agents?.main?.allowlist?.[0]?.lastUsedCommand).toBe("echo restored");
     expect(fs.readFileSync(legacyPath, "utf8")).toBe(legacy);
   });
 
@@ -551,7 +555,7 @@ describe("exec approvals SQLite store", () => {
   });
 
   it.each(["usage", "one-shot", "allow-always"] as const)(
-    "fences concurrent %s writes only when they can change policy",
+    "keeps an admitted launch guard usable during a concurrent %s write",
     async (kind) => {
       const input = authorizeEcho();
       const assertCurrent = await commitExecAuthorizationLocked(input);
@@ -589,10 +593,7 @@ describe("exec approvals SQLite store", () => {
       }
       const next = await Promise.all(requests);
       expect(stages).toEqual(["transaction", "commit"]);
-      const changing = expect.objectContaining({
-        message: "Exec approval policy is unavailable or changing before execution",
-      });
-      expect(failures).toEqual(kind === "allow-always" ? [changing, changing] : []);
+      expect(failures).toEqual([]);
       expect(assertCurrent).not.toThrow();
       for (const guard of next) {
         expect(guard).not.toThrow();

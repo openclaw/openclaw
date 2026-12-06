@@ -16,18 +16,21 @@ it("generates identical executable assets across dependency store locations", as
   const root = tempDirs.make("runtime-script-assets-");
   const checkout = path.join(root, "checkout");
   fs.mkdirSync(path.join(checkout, "src/node-host"), { recursive: true });
+  fs.mkdirSync(path.join(checkout, "apps/linux/ui"), { recursive: true });
   const put = (file: string, contents: string) => {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, contents);
   };
   const source = 'import { value } from "fixture-dependency"; console.log(value);';
   for (const [entry, exportName] of [
+    ["src/shared/provider-rejection-text.ts", "plainTextProviderRejection"],
     ["src/shared/keyboard-shortcuts.ts", "createKeyboardShortcutMatcher"],
     ["src/gateway/mcp-app-standalone-host.ts", "runStandaloneMcpAppHost"],
     [
       "src/gateway/worker-environments/repository-node-requirement.ts",
       "resolveRepositoryNodeRequirement",
     ],
+    ["src/update/launcher-config.ts", "resolveLauncherConfig"],
   ] as const) {
     put(path.join(checkout, entry), `${source} export function ${exportName}() { return value; }`);
   }
@@ -47,7 +50,9 @@ it("generates identical executable assets across dependency store locations", as
   }
   put(
     path.join(checkout, "src/infra/runtime-process-script-file.ts"),
-    `${source} export function materializeRuntimeProcessScriptFile() { return value; }`,
+    `${source}
+export function materializeRuntimeProcessScriptFile() { return value; }
+export async function materializeRuntimeProcessScriptFileAsync() { return value; }`,
   );
   const link = path.join(checkout, "node_modules/fixture-dependency");
   fs.mkdirSync(path.dirname(link), { recursive: true });

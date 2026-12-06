@@ -53,6 +53,8 @@ export type ChatAttachment = {
   /** UI-local context that must remain coupled to its annotated screenshot. */
   browserAnnotation?: BrowserAnnotationAttachment;
   selectionAnnotation?: ChatSelectionAnnotation;
+  /** Context-only plugin reference; sends carry it as work context, never as a file. */
+  workContext?: ChatWorkContext;
 };
 
 // Shared payload contract: draft and outbox storage must not import each other's runtime.
@@ -86,11 +88,12 @@ export type DurableDraftModelSelection = {
   agentRuntime?: string;
   thinkingLevel: string;
   cyberAccessProgram?: CyberAccessProgram;
-  daybreakAccessProgram?: Exclude<CyberAccessProgram, "standard">;
 };
 
 export type DurableComposerDraft = {
   revision: number;
+  /** Unchanged attachments keep their identity across caption edits. */
+  attachmentVersion?: string;
   text: string;
   mentions?: readonly HumanMention[];
   goalMode?: ChatGoalDraftMode;
@@ -125,7 +128,8 @@ export type ChatGoalDraft = { sessionId?: string } & (
   | { action: "edit"; goalId: string; objective: string }
 );
 
-export type ChatGoalAction = "pause" | "resume" | "clear";
+type ChatGoalAction = "pause" | "resume" | "clear";
+export type ChatGoalActionHandler = (goalId: string, action: ChatGoalAction, note?: string) => void;
 
 export type ChatGoalRecovery = {
   pending: boolean;
@@ -163,7 +167,11 @@ export type ChatGuardianNotice = {
 
 export type { ToolApprovalReview } from "../../../../src/shared/tool-approval-reviews.js";
 
-export type ChatQueueDisplayItem = ChatQueueItem & { serverQueued?: true };
+export type ChatQueueDisplayItem = ChatQueueItem & {
+  serverQueued?: true;
+  removing?: boolean;
+  cancelled?: true;
+};
 
 export type ChatQueueItem = {
   id: string;
@@ -188,6 +196,8 @@ export type ChatQueueItem = {
   replyToId?: string;
   localCommandArgs?: string;
   localCommandName?: string;
+  /** Text came from an agent-authored widget prompt; commands are never interpreted. */
+  widgetPrompt?: true;
   pendingRunId?: string;
   sendAttempts?: number;
   sendError?: string;
@@ -217,7 +227,22 @@ export type ChatQueueItem = {
   sender?: SenderIdentity;
 };
 
+export type ChatCompaction = {
+  kind: "compaction";
+  key: string;
+  compactionId?: string;
+  phase: "active" | "complete";
+  label: string;
+  tokensBefore?: number;
+  tokensAfter?: number;
+  durationMs?: number;
+  timestamp: number;
+  /** An actual agent run, never the standalone manual operation ID. */
+  runId?: string;
+};
+
 export type ChatItem =
+  | ChatCompaction
   | {
       kind: "message";
       key: string;
@@ -233,6 +258,7 @@ export type ChatItem =
       icon?: IconName;
       label?: string;
       modelChange?: { from: string; to: string };
+      sentenceCase?: true;
       startsTurn?: true;
       boundaryId?: string;
       tone?: "danger";
@@ -243,8 +269,17 @@ export type ChatItem =
       showTimestamp?: true;
       /** Structural only: separates a handed-off run from its resumption. Never rendered. */
       handoffBoundary?: true;
+      /** Invisible narration boundary, consumed before rendered rows are built. */
+      activityBoundary?: true;
       /** A background skill review's changes; rendered as a native row instead of `text`. */
       skillChanges?: SkillWorkshopChangeNotice;
+      pluginNotice?: {
+        pluginId: string;
+        type: string;
+        version: number;
+        messageId: string;
+        data: Record<string, unknown>;
+      };
       runError?: RunFailureNotice;
       /** Total identical failures represented by the latest display notice. */
       repeatCount?: number;
@@ -255,8 +290,6 @@ export type ChatItem =
   | {
       kind: "divider";
       key: string;
-      compaction?: "active" | "complete";
-      compactionId?: string;
       systemEvent?: "info";
       label: string;
       icon?: IconName;
@@ -360,12 +393,18 @@ export function accumulatedStreamText(
 
 /** A group of consecutive messages from the same role (Slack-style layout) */
 export type MessageGroup = {
+  /** Presentation of a real compaction event; no synthetic message or model call. */
+  compaction?: ChatCompaction;
+  /** Keep this activity separate after hidden narration or beside its own inline view. */
+  startsActivityGroup?: true;
   kind: "group";
   key: string;
   role: string;
   senderLabel?: string | null;
   senderSession?: { sessionKey?: string; agentId?: string; label?: string } | null;
   sender?: SenderIdentity;
+  /** Author credited on an approved suggestion; the sender is the approver. */
+  suggestedBy?: SenderIdentity;
   sourceClients?: MessageClientSource[];
   replyToSender?: SenderIdentity;
   replyToMessage?: { message: unknown; key: string };
@@ -405,6 +444,7 @@ export type MessageImageSource = {
 };
 
 export type MessageContentItem =
+  | import("./automation-creation-card.ts").AutomationCreationCardBlock
   | import("../../../../src/shared/plugin-inline-view.js").PluginInlineViewBlock
   | import("../../../../src/shared/template-install-notice.js").TemplatePluginInstallNotice
   | ClawHubRecommendation
@@ -477,6 +517,8 @@ export type NormalizedMessage = {
   senderLabel?: string | null;
   senderSession?: { sessionKey?: string; agentId?: string; label?: string } | null;
   sender?: SenderIdentity;
+  /** Author credited on an approved suggestion; the sender is the approver. */
+  suggestedBy?: SenderIdentity;
   sourceClients?: MessageClientSource[];
   audioAsVoice?: boolean;
   replyPreview?: { text: string; senderLabel?: string | null };
@@ -498,6 +540,8 @@ export type ToolOutputMetadata = {
   captureTruncated?: true;
 };
 
+export type LiveToolOutput = { text: string; omittedChars: number };
+
 export type ToolCard = {
   id: string;
   callId?: string;
@@ -507,8 +551,14 @@ export type ToolCard = {
   args?: unknown;
   inputText?: string;
   outputText?: string;
+  /** Transient newest stdout after captured output fills; never transcript output. */
+  liveOutput?: LiveToolOutput;
   /** Result identity stays distinct from the assistant call after presentation grouping. */
   resultMessageId?: string;
+  /** agents_wait per-ID errors recorded before the output cap; they have no completion row. */
+  subagentCollectionErrors?: number;
+  /** Name from a matching stop notice folded into this chat row. */
+  recordedStopName?: string;
   /** Gateway display projection omitted content; the durable result may still be complete. */
   outputTruncated?: boolean;
   /** Bounded external preview; does not authorize full-message recovery. */
@@ -520,6 +570,8 @@ export type ToolCard = {
   liveDiffStat?: { added: number; removed: number };
   /** Producer-reported process exit code, when the result supplies one. */
   exitCode?: number;
+  /** Code-mode receipt confirms dispatch began, even when the execution failed. */
+  bridgeDispatchStarted?: boolean;
   isError?: boolean;
   /** Prepared presentation facts; never replace the raw execution fields above. */
   activity?: AgentActivityItem;
@@ -532,9 +584,9 @@ export type ToolCard = {
   previewRevision?: string;
   /** Tab actions can identify a route without a previewable page URL. */
   browserTab?: BrowserTabTarget;
-  preview?:
-    | (NonNullable<ReturnType<typeof extractCanvasFromText>> & { surface: "assistant_message" })
-    | (BrowserTabTarget & { kind: "browser-tab"; url: string; title?: string });
+  preview?: NonNullable<ReturnType<typeof extractCanvasFromText>> & {
+    surface: "assistant_message";
+  };
 };
 
 export type ToolCardOutcome =
@@ -547,7 +599,8 @@ export type ToolCardOutcome =
   | "unknown";
 
 export type ChatGoalMutationAction = { goalId: string } & (
-  | { action: ChatGoalAction }
+  | { action: Exclude<ChatGoalAction, "resume"> }
+  | { action: "resume"; note?: string }
   | { action: "edit"; objective: string }
   | { action: "replace"; objective: string; expectedRunId: string; expectedGoalUpdatedAt: number }
 );

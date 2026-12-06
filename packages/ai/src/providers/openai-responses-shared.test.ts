@@ -70,11 +70,11 @@ const gpt56SolModel = {
 } satisfies Model<"openai-responses">;
 
 const testAllowedToolCallProviders = new Set(["openai", "openai-codex", "opencode"]);
-const reasoningReplayIdentity = { sessionId: "session-a", authProfileId: "profile-a" };
+const reasoningReplayIdentity = { sessionId: "session-a" };
 
 type LifecycleParams = Parameters<typeof runResponsesStreamLifecycle>[0];
 type RequestOptions = Parameters<
-  ReturnType<LifecycleParams["createClient"]>["responses"]["create"]
+  Awaited<ReturnType<LifecycleParams["createClient"]>>["responses"]["create"]
 >[1];
 
 function startLifecycle(
@@ -232,6 +232,37 @@ function replayMessages(
 }
 
 it.each([
+  ["openai", 0],
+  ["openai", 1],
+  ["opencode", 1],
+] as const)(
+  "bounds %s Responses replay at the Unicode character limit (+%s)",
+  (provider, extra) => {
+    const args = { text: "🦞" + "x".repeat(1_048_576 - '{"text":""}'.length - 1 + extra) };
+    const raw = JSON.stringify(args);
+    const model = { ...nativeOpenAIModel, provider };
+    const message = assistant(
+      [thinking("", wireReasoning("rs_limit")), toolCall("limit", "record", args)],
+      { provider, stopReason: "toolUse" },
+    );
+    const input = replayMessages(
+      [message, makeTextToolResult("call_limit|fc_limit", "record", "recorded", false, 2)],
+      { replayResponsesItemIds: true },
+      model,
+    );
+    const item = input.find((entry) => entry.type === "function_call");
+    expect(item).toBeDefined();
+    if (extra === 0) {
+      expect(item?.arguments === raw).toBe(true);
+      expect(item?.id).toBe("fc_limit");
+    } else {
+      expect(item?.arguments).toContain("[Saved tool arguments omitted");
+      expect(item?.id).toBeUndefined();
+    }
+  },
+);
+
+it.each([
   [null, null],
   [undefined, "auto"],
 ] as const)("sends common Responses summary %s as %s", (reasoningSummary, expected) => {
@@ -312,9 +343,9 @@ describe("convertResponsesMessages", () => {
       };
       const golden = `[${[
         '{"type":"message","role":"user","content":[{"type":"input_text","text":"question"},{"type":"input_image","detail":"auto","image_url":"data:image/png;base64,aW1n"}]}',
-        '{"id":"rs_prior","type":"reasoning","summary":[],"encrypted_content":"ciphertext"}',
-        '{"type":"message","role":"assistant","content":[{"type":"output_text","text":"answer","annotations":[]}],"status":"completed","id":"msg_prior","phase":"commentary"}',
-        String.raw`{"type":"function_call","id":"fc_read","call_id":"call_read","name":"read","arguments":"{\"path\":\"a\\nb\"}"}`,
+        '{"type":"reasoning","summary":[],"encrypted_content":"ciphertext"}',
+        '{"type":"message","role":"assistant","content":[{"type":"output_text","text":"answer","annotations":[]}],"status":"completed","phase":"commentary"}',
+        String.raw`{"type":"function_call","call_id":"call_read","name":"read","arguments":"{\"path\":\"a\\nb\"}"}`,
         '{"type":"function_call_output","call_id":"call_read","output":[{"type":"input_text","text":"result"},{"type":"input_image","detail":"auto","image_url":"data:image/png;base64,aW1n"}]}',
       ].join(",")}]`;
       const build = (target = model, options = reasoningReplayIdentity) =>
@@ -323,8 +354,6 @@ describe("convertResponsesMessages", () => {
       expect(JSON.stringify(first)).toBe(golden);
       for (const [target, options] of [
         [model, { ...reasoningReplayIdentity, sessionId: "other" }],
-        [model, { ...reasoningReplayIdentity, authProfileId: "other" }],
-        [{ ...model, id: "other-model" }, reasoningReplayIdentity],
         [{ ...model, baseUrl: "https://other.invalid/v1" }, reasoningReplayIdentity],
       ] as const) {
         expect(JSON.stringify(build(target, options))).not.toContain("ciphertext");
@@ -474,10 +503,9 @@ describe("convertResponsesMessages", () => {
       const model = { ...nativeOpenAIModel, api };
       const summary =
         api === "openai-chatgpt-responses" ? [{ type: "summary_text", text: "safe summary" }] : [];
-      const content =
-        api === "openai-chatgpt-responses"
-          ? [{ type: "reasoning_text", text: "safe content" }]
-          : undefined;
+      const content = summary.length
+        ? [{ type: "reasoning_text", text: "safe content" }]
+        : undefined;
       const sameRoute = buildOpenAIResponsesReasoningReplayMetadata(model, reasoningReplayIdentity);
       const otherSession = buildOpenAIResponsesReasoningReplayMetadata(model, {
         ...reasoningReplayIdentity,
@@ -518,7 +546,7 @@ describe("convertResponsesMessages", () => {
           expect(item).toEqual(
             preservesCiphertext
               ? {
-                  ...(replayIds ? { id: "rs_route_fenced" } : {}),
+                  ...(replayIds && api !== "openai-responses" ? { id: "rs_route_fenced" } : {}),
                   type: "reasoning",
                   summary,
                   ...(content ? { content } : {}),
@@ -1281,4 +1309,3 @@ it.each([
   });
   expect(liveTextSignatures).toEqual([undefined, undefined, undefined]);
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -10,7 +10,7 @@ import { SettingsRow, SettingsStatus } from "./components.tsx";
 import type { createProfileController } from "./controller.ts";
 import { createTranslator } from "./i18n/index.ts";
 import { createNostrProfileForm } from "./profile-form.tsx";
-import type { NostrProfile, NostrStatus } from "./types.ts";
+import type { NostrProfile } from "./types.ts";
 
 type ChannelAccountSnapshot = ControlUiChannelSettingsSnapshot["accounts"][number];
 type Controller = ReturnType<typeof createProfileController>;
@@ -42,7 +42,7 @@ export function createProfileCard(
     lastError?: string | null;
   }) {
     return (
-      <div class="settings-row">
+      <div class="settings-row" data-settings-info>
         <div class="settings-row__text">
           <span class="settings-row__title">{props.title}</span>
           <span class="settings-row__desc">
@@ -78,7 +78,7 @@ export function createProfileCard(
     if (!pubkey) {
       return t("common.na");
     }
-    return pubkey.length <= 20 ? pubkey : `${pubkey.slice(0, 8)}...${pubkey.slice(-8)}`;
+    return pubkey.length <= 20 ? pubkey : `${pubkey.slice(0, 8)}…${pubkey.slice(-8)}`;
   }
 
   function NostrAccount(props: { account: ChannelAccountSnapshot }) {
@@ -96,7 +96,7 @@ export function createProfileCard(
         accountId={account().accountId}
         facts={[
           `${t("common.configured")}: ${account().configured ? t("common.yes") : t("common.no")}`,
-          `${t("common.publicKey")}: ${truncatePubkey(publicKey())}`,
+          `${t("channels.nostr.publicKey")}: ${truncatePubkey(publicKey())}`,
         ]}
         status={{
           kind: boolStatusKind(account().running),
@@ -110,51 +110,44 @@ export function createProfileCard(
 
   function NostrCard() {
     const accounts = () => state().snapshot.accounts;
-    const nostr = createMemo(() => {
-      // SAFETY: The bundled Nostr plugin owns the channels.nostr status payload.
-      return state().snapshot.status as NostrStatus | undefined;
-    });
-    const accountId = () => accounts()[0]?.accountId ?? "default";
-    const form = createMemo(() => (state().accountId === accountId() ? state().form : null));
+    const nostr = () => state().primary.status;
     const primaryAccount = () => accounts()[0];
-    const configured = () => nostr()?.configured ?? primaryAccount()?.configured ?? false;
+    const configured = () => state().primary.configured;
     const publicKey = () =>
       nostr()?.publicKey ?? readStringField(asNullableRecord(primaryAccount()), "publicKey");
     const lastStart = () => nostr()?.lastStartAt ?? primaryAccount()?.lastStartAt;
     const lastError = () => nostr()?.lastError ?? primaryAccount()?.lastError;
 
-    const profile = createMemo(() => {
-      // SAFETY: Nostr account profile metadata comes from the plugin's schema-validated config.
-      const accountProfile = asNullableRecord(primaryAccount())?.profile as
-        | NostrProfile
-        | null
-        | undefined;
-      return accountProfile ?? nostr()?.profile ?? null;
-    });
+    const profile = () => state().primary.profile;
     function ProfileSection() {
-      const hasAnyProfileData = () =>
+      const hasDisplayedProfileData = () =>
         profile()?.picture || PROFILE_FIELDS.some((field) => profile()?.[field]);
 
       return (
         <>
           <SettingsRow
+            setting="plugin.nostr.profile"
             title={t("channels.nostr.profile")}
             description={
-              hasAnyProfileData() ? undefined : (
-                <>
-                  {t("channels.nostr.noProfile")} {t("channels.nostr.noProfileHint")}
-                </>
-              )
+              !state().snapshot.canAdmin
+                ? t("channels.nostr.readOnlyProfile")
+                : hasDisplayedProfileData()
+                  ? undefined
+                  : t(configured() ? "channels.nostr.noProfileHint" : "channels.nostr.setupProfile")
             }
             control={
               configured() ? (
-                <button class="btn btn--sm" onClick={() => controller.edit(accountId(), profile())}>
+                <button
+                  class="btn btn--sm"
+                  disabled={!state().snapshot.canAdmin}
+                  onClick={() => controller.edit()}
+                >
                   {t("channels.nostr.editProfile")}
                 </button>
               ) : undefined
             }
           />
-          <Show when={hasAnyProfileData()}>
+          <Show when={hasDisplayedProfileData()}>
             <dl class="settings-kv">
               <Show when={profile()?.picture} keyed>
                 {(picture) => (
@@ -183,7 +176,7 @@ export function createProfileCard(
                   <Show when={profile()?.[field]}>
                     {(value) => (
                       <>
-                        <dt>{field === "nip05" ? "NIP-05" : t(`channels.nostr.${field}`)}</dt>
+                        <dt>{t(`channels.nostr.${field}`)}</dt>
                         <dd>{value()}</dd>
                       </>
                     )}
@@ -208,7 +201,7 @@ export function createProfileCard(
             <Show when={publicKey() || lastStart()}>
               <dl class="settings-kv">
                 <Show when={publicKey()}>
-                  <dt>{t("common.publicKey")}</dt>
+                  <dt>{t("channels.nostr.publicKey")}</dt>
                   <dd>
                     <code title={publicKey() ?? ""}>{truncatePubkey(publicKey())}</code>
                   </dd>
@@ -220,12 +213,12 @@ export function createProfileCard(
               </dl>
             </Show>
           )}
-          <Show when={form()} fallback={<ProfileSection />}>
+          <Show when={state().form} fallback={<ProfileSection />}>
             {(formState) => (
               <NostrProfileForm
                 state={formState()}
                 connected={state().snapshot.connected}
-                accountId={accountId()}
+                accountId={state().primary.accountId}
                 callbacks={{
                   onFieldChange: (field, value) => controller.field(field, value),
                   onSave: () => void controller.save(),

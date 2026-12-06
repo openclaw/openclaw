@@ -149,10 +149,12 @@ it("total partition size does not cap a scan; every record is cataloged", async 
   const original = await readFile(path.join(root, "people/alex-rivera.md"), "utf8");
   const before = (await vault.scan()).records.length;
   // ~8.5 MB: past the retired 8 MiB whole-scan budget; each file stays under 64 KiB.
+  // Separate paragraphs keep this volume check from benchmarking Markdown parsing.
+  const padding = `${"x".repeat(98)}\n\n`.repeat(630);
   for (let i = 0; i < 135; i++) {
     await writeFile(
       path.join(root, `notes/budget-${i}.md`),
-      original.replace("sample_person_alex", `sample_budget_${i}`) + "x".repeat(63000),
+      original.replace("sample_person_alex", `sample_budget_${i}`) + padding,
     );
   }
   const data = await vault.scan();

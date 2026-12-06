@@ -109,6 +109,20 @@ describe("chat composer suggestion accessibility", () => {
     }
   });
 
+  it("does not offer another pane's skill when its own empty catalog settles", async () => {
+    const refresh = createDeferred();
+    const { container } = createReactiveDraftHarness({
+      getSkillCommands: () => [],
+      onSlashIntent: () => refresh.promise,
+    });
+    inputDraftAtEnd(container, "Use $hea");
+    await waitForSolid(() => expect(menu(container, "skill-menu-listbox")).not.toBeNull());
+    replaceSkillCommands({ key: "healthcheck", description: "Check host health" });
+    refresh.resolve();
+    await waitForSolid(() => expect(menu(container, "skill-menu-listbox")).toBeNull());
+    expect(getComposerTextarea(container).value).toBe("Use $hea");
+  });
+
   it.each(["/", "/tools "])(
     "keeps %s options accessible while navigating and closing",
     async (draft) => {
@@ -147,21 +161,14 @@ describe("chat composer suggestion accessibility", () => {
       const activeOption = container.querySelector(`#${nextActiveId}`);
       const status = menu(container, "slash-active-announcement");
 
-      expect(nextActiveId).not.toBe("");
       expect(nextActiveId).not.toBe(initialActiveId);
       expect(activeOption?.getAttribute("aria-selected")).toBe("true");
       expect(status?.getAttribute("aria-live")).toBe("polite");
       const announcementText = expectDefined(status?.textContent?.trim(), "announcement");
-      expect(announcementText).not.toBe("");
-      const expectedAnnouncement =
+      expect(announcementText).toBe(
         draft === "/tools "
           ? `/tools ${text(activeOption, ".slash-menu-name")}`
-          : [".slash-menu-name", ".slash-menu-args", ".slash-menu-desc"]
-              .map((selector) => text(activeOption, selector))
-              .filter(Boolean)
-              .join(" ");
-      expect(announcementText).toBe(
-        draft === "/" ? `${expectedAnnouncement}.` : expectedAnnouncement,
+          : "/reset Reset the current session.",
       );
 
       inputDraft(container, "plain message");
@@ -353,7 +360,7 @@ it("starts Goal mode with the prose behind a leading /goal token as its objectiv
 
   await import("./components/chat-composer-slash-menu.tsx");
   await waitForSolid(() =>
-    expect(container.querySelector(".slash-menu-name")?.textContent?.trim()).toContain("/goal"),
+    expect(container.querySelector(".slash-menu-name")?.textContent?.trim()).toContain("Goal"),
   );
   keydownComposer(container, "Enter");
 

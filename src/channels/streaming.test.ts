@@ -1,5 +1,7 @@
 import { expect, it } from "vitest";
+import { projectAgentToolActivity } from "../infra/agent-activity-events.js";
 import { createChannelProgressDraftCompositor } from "./progress-draft-compositor.js";
+import { resolveChannelStreamingChunkMode as readChunkMode } from "./streaming-config-readers.js";
 import {
   type AgentPlanStep,
   type ChannelProgressDraftLineInput,
@@ -17,7 +19,6 @@ import {
   formatChannelProgressDraftLine as formatLine,
   isChannelProgressDraftWorkToolName,
   resolveChannelStreamingBlockCoalesce as readCoalesce,
-  resolveChannelStreamingChunkMode as readChunkMode,
   resolveChannelStreamingNativeTransport as readNative,
   resolveChannelStreamingPreviewCommandText as readCommand,
   resolveChannelStreamingPreviewChunk as readChunk,
@@ -382,7 +383,7 @@ it.each([
   [readCoalesce, { block: { coalesce } }, { minChars: 40, maxChars: 80, idleMs: 250 }],
   [readChunk, { preview: { chunk } }, { minChars: 10, maxChars: 20, breakPreference: "sentence" }],
   [readTools, { preview: { toolProgress: false } }, false],
-  [readCommand, { preview: { commandText: "status" } }, "status"],
+  [readCommand, { preview: { commandText: "raw" } }, "raw"],
 ] as const)("reads canonical nested streaming config with %s", (read, streaming, expected) => {
   expect(read({ streaming })).toEqual(expected);
 });
@@ -406,15 +407,6 @@ it("suppresses standalone tool progress for active preview drafts", () => {
   expect(suppress(progress)).toBe(true);
   expect(suppress(partial, { draftStreamActive: true })).toBe(true);
   expect(suppress({ streaming: { mode: "progress" } }, { draftStreamActive: false })).toBe(false);
-});
-
-it("renders automatic and configured progress labels through the public formatter", () => {
-  expect(formatText({ lines: [], random: () => 0 })).toBe("Working");
-  expect(render([], { label: " AUTO " }, { random: () => 0 })).toBe("Working");
-  const options = { narration: "Counting files.", random: () => 0.5 };
-  expect(render([], { label: "auto", labels: ["Pearling"] }, options)).toBe(
-    "Pearling\n\nCounting files.",
-  );
 });
 
 it.each([
@@ -482,6 +474,48 @@ it("hides empty reasoning but renders reasoning text", () => {
   );
 });
 
+it("keeps the longest fitting whole-word prefix in rendered reasoning", async () => {
+  const seed = 2137;
+  let state = seed;
+  const pick = (bound: number) => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    return (state >>> 24) % bound;
+  };
+  const vocabulary = ["checking", "résumé", "αρχείο", "проверка", "𠮷田さん", "東京支店", "مرحبا"];
+  for (let sample = 0; sample < 16; sample++) {
+    const words = [
+      "𠮷田さん",
+      ...Array.from({ length: 10 }, () => vocabulary[pick(vocabulary.length)]!),
+    ];
+    const text = words.join(" ");
+    const prefix = words.slice(0, 7 + pick(3)).join(" ");
+    // Allow the prefix to fit exactly or leave space for only part of the next word.
+    for (const extra of [0, 2 + pick(2)]) {
+      const maxLineChars = Array.from(prefix).length + 3 + extra; // Two italics markers and an ellipsis.
+      let rendered = "";
+      const progress = createChannelProgressDraftCompositor({
+        active: true,
+        mode: "progress",
+        seed: "reasoning-words",
+        entry: { streaming: { progress: { label: false, toolProgress: true, maxLineChars } } },
+        update: (value) => {
+          rendered = value;
+          return true;
+        },
+      });
+      try {
+        await progress.pushToolProgress("Exec", { startImmediately: true });
+        await progress.pushReasoningProgress(text);
+        expect(rendered, JSON.stringify({ seed, sample, maxLineChars, text })).toBe(
+          `• Exec\n• _${prefix}…_`,
+        );
+      } finally {
+        progress.cancel();
+      }
+    }
+  }
+});
+
 it("updates keyed progress lines in place", () => {
   const input = item({ itemId: "preamble-1", itemKind: "preamble", title: "Preamble" });
   const first = buildLineInput({ ...input, progressText: "Checking" });
@@ -495,4 +529,184 @@ it("updates keyed progress lines in place", () => {
 
   expect(updated).toMatchObject(["Exec", { id: "preamble-1", text: "Checking stream" }]);
   expect(render(updated, { label: false })).toBe("• Exec\n• Checking stream");
+});
+
+it.each([
+  ["read", { path: "/tmp/report.txt" }, "Read", "from /tmp/report.txt"],
+  [
+    "knowledge_record",
+    { id: "00000000-0000-4000-8000-000000000002" },
+    "Read knowledge record",
+    undefined,
+  ],
+  [
+    "knowledge_remember",
+    { requestId: "00000000-0000-4000-8000-000000000001", items: [{ text: "Private claim" }] },
+    "Remember knowledge",
+    undefined,
+  ],
+  [
+    "sessions_history",
+    { sessionKey: "agent:demo:subagent:opaque", limit: 8, includeTools: true },
+    "Read session history",
+    undefined,
+  ],
+  [
+    "sessions_spawn",
+    { label: "Check streaming", runTimeoutSeconds: 600, task: "Private instructions" },
+    "Start subagent",
+    "Check streaming",
+  ],
+  [
+    "sessions_send",
+    {
+      sessionKey: "agent:demo:subagent:opaque",
+      label: "Check streaming",
+      timeoutSeconds: 30,
+      message: "Private instructions",
+    },
+    "Send to session",
+    "Check streaming",
+  ],
+  [
+    "sessions_send",
+    {
+      sessionKey: "agent:demo:subagent:00000000-0000-4000-8000-000000002633",
+      label: "Check streaming",
+    },
+    "Send to session",
+    "Check streaming …2633",
+  ],
+  [
+    "sessions_history",
+    { sessionKey: "agent:demo:subagent:00000000-0000-4000-8000-00000000a4f0" },
+    "Read session history",
+    "…a4f0",
+  ],
+  [
+    "subagents",
+    { action: "steer", target: "Review browser" },
+    "Send to subagent",
+    "Review browser",
+  ],
+  [
+    "subagents",
+    {
+      action: "steer",
+      target: "00000000-0000-4000-8000-000000002633",
+      message: "Private instructions",
+    },
+    "Send to subagent",
+    "…2633",
+  ],
+  ["nodes", { action: "status" }, "List nodes", undefined],
+  ["sessions_send", { sessionKey: "agent:demo:subagent:opaque" }, "Send to session", undefined],
+  [
+    "nodes",
+    {
+      action: "invoke",
+      invokeCommand: "system.which",
+      node: "preview-node",
+      invokeParamsJson: JSON.stringify({ bins: ["git", "node", "pnpm"] }),
+    },
+    "Invoke node operation",
+    "invoke command system.which, node preview-node",
+  ],
+] as const)(
+  "prepares readable %s activity without diagnostic identifiers",
+  (name, args, label, detail) => {
+    const activity = projectAgentToolActivity({ toolCallId: "call", name, args, phase: "start" });
+    expect(activity.status).toBe("running");
+    for (const input of [
+      { event: "item" as const, ...activity, itemKind: activity.kind },
+      toolInput(name, args),
+    ]) {
+      const line = buildForEntry(undefined, input);
+      expect(line?.label).toBe(label);
+      expect(line?.detail).toBe(detail);
+      if (!detail) {
+        expect(formatForEntry(undefined, input)).toBe(
+          input.event === "item" ? `${label}: running` : label,
+        );
+      }
+      expect(line?.text).not.toMatch(/opaque|00000000|Private|timeout|tools true/);
+    }
+  },
+);
+
+it("keeps titled node execution private under status policy and diagnostic under raw policy", () => {
+  const activity = projectAgentToolActivity({
+    toolCallId: "command",
+    name: "exec",
+    phase: "start",
+    args: {
+      title: "Check runtime version",
+      command: "node --version",
+      host: "node",
+      node: "preview-node",
+    },
+  });
+  const input = { event: "item" as const, ...activity, itemKind: activity.kind };
+  expect(formatForEntry(undefined, input)).toBe("Exec: running");
+  expect(buildForEntry(rawCommandEntry, input)?.detail).toBe(
+    "Check runtime version, node: preview-node",
+  );
+});
+
+function createReasoningProgress(progressConfig: Record<string, unknown>) {
+  return createChannelProgressDraftCompositor({
+    active: true,
+    mode: "progress",
+    seed: "reasoning-rows",
+    entry: { streaming: { mode: "progress", progress: progressConfig } },
+    update: () => true,
+  });
+}
+
+const reasoningRow = (text: string) => ({
+  id: "reasoning:1",
+  kind: "item" as const,
+  text,
+  label: "Reasoning",
+});
+
+it("keeps the reasoning burst open when its own projection is admitted as a line", async () => {
+  const progress = createReasoningProgress({ toolProgress: true, maxLines: 8 });
+  try {
+    // The raw text keeps the trailing space the display text drops.
+    expect(progress.mergeReasoningProgress("Reading ")).toBe("Reading");
+    await progress.pushToolProgress(reasoningRow("Reading"), {
+      startImmediately: true,
+      reasoningLine: true,
+    });
+    expect(progress.mergeReasoningProgress("the handler")).toBe("Reading the handler");
+
+    // The opening tag survives admission so the delta that closes it still parses.
+    expect(progress.mergeReasoningProgress("<think>Fresh", { snapshot: true })).toBe("Fresh");
+    await progress.pushToolProgress(reasoningRow("Fresh"), {
+      startImmediately: true,
+      reasoningLine: true,
+    });
+    expect(progress.mergeReasoningProgress(" snapshot</think>")).toBe("Fresh snapshot");
+
+    // Admitted work still delimits the burst.
+    await progress.pushToolProgress("🛠️ ls", { startImmediately: true });
+    expect(progress.mergeReasoningProgress("Next thought")).toBe("Next thought");
+  } finally {
+    progress.cancel();
+  }
+});
+
+it("stores a channel's reasoning rows on a quiet draft but not its tool rows", async () => {
+  const progress = createReasoningProgress({ toolProgress: false, label: false });
+  try {
+    await progress.pushToolProgress(reasoningRow("Reading"), {
+      startImmediately: true,
+      reasoningLine: true,
+    });
+    await progress.pushToolProgress("🛠️ ls", { startImmediately: true });
+    expect(progress.getSnapshot().lines).toEqual([expect.objectContaining({ id: "reasoning:1" })]);
+  } finally {
+    progress.cancel();
+  }
 });

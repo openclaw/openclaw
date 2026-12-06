@@ -1,12 +1,22 @@
 import { lazy, Repeat, Show } from "solid-js";
+import { Icon } from "../../../components/solid/icon.tsx";
 import { MenuHeading } from "../../../components/solid/menu-heading.tsx";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
 import { MAX_HUMAN_MENTIONS } from "../../../lib/chat/human-mentions.ts";
+import { focusComposerInput } from "../../../lib/composer-input.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { paneDomId } from "./chat-composer-dom.ts";
-import type { HumanMentionMenu, HumanMentionMenuHost } from "./chat-composer-mention-menu-state.ts";
+import {
+  mentionPersonStatus,
+  type HumanMentionMenu,
+  type HumanMentionMenuHost,
+} from "./chat-composer-mention-menu-state.ts";
 import "../../../styles/chat/mention-menu.css";
-import { ComposerMenu, ComposerMenuLoadingRows } from "./chat-composer-menu.tsx";
+import {
+  ComposerMenu,
+  ComposerMenuLoadingRows,
+  renderComposerMenuOption as ComposerMenuOption,
+} from "./chat-composer-menu.tsx";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 
 const HumanMentionMenuOptions = lazy(() => import("./chat-composer-mention-menu-options.tsx"), {
@@ -56,7 +66,7 @@ export function HumanMentionMenuView(props: { args: [HumanMentionMenu, HumanMent
               class="btn btn--sm mention-menu__retry"
               onClick={() => {
                 menu().retry();
-                host().getTextarea()?.focus({ preventScroll: true });
+                focusComposerInput(host().getTextarea(), { preventScroll: true });
               }}
             >
               {t("common.retry")}
@@ -71,7 +81,7 @@ export function HumanMentionMenuView(props: { args: [HumanMentionMenu, HumanMent
                     result()?.users.map((person, index) => ({
                       id: paneDomId(host().paneId, `mention-option-${index}`),
                       name: person.displayName,
-                      description: person.online ? t("chat.mentions.online") : undefined,
+                      description: mentionPersonStatus(person),
                       select: () => menu().select(person, host()),
                       hover: () => menu().hover(index, person.profileId),
                     })) ?? []
@@ -82,6 +92,18 @@ export function HumanMentionMenuView(props: { args: [HumanMentionMenu, HumanMent
             >
               <HumanMentionMenuOptions args={props.args} />
             </ChatLazyBoundary>
+          </Show>
+          <Show when={!limited() && menu().canInviteNew(host())}>
+            <ComposerMenuOption
+              id={paneDomId(host().paneId, "mention-option-invite")}
+              active={
+                menu().activeId(host().paneId) === paneDomId(host().paneId, "mention-option-invite")
+              }
+              select={() => menu().inviteNew(host())}
+              hover={() => menu().hoverInvite()}
+              icon={<Icon name="userPlus" />}
+              name={t("chat.mentions.inviteNew")}
+            />
           </Show>
           <Show when={!message() && loading()}>
             <Repeat count={3}>

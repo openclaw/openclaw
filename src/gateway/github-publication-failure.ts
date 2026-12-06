@@ -4,6 +4,16 @@ import {
   type GitHubPublicationSelectionRejectedErrorDetails,
 } from "../../packages/gateway-protocol/src/gateway-error-details.js";
 import type { SessionGitHubPublicationResult } from "../../packages/gateway-protocol/src/schema/session-github-publication.js";
+import { extractErrorCode } from "../infra/errors.js";
+import { readPublicSupportCauses } from "../logging/diagnostic-support-causes.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
+import { createCommandError } from "../process/command-error.js";
+import type { BufferedCommandResult } from "../process/exec.js";
+import {
+  NodeWorkerWorkspaceTransferError,
+  NODE_WORKSPACE_PUBLICATION_CONFLICT_CODE,
+} from "../worker/node-workspace-transfer-protocol.js";
+import { operatorRefusalText } from "./operator-refusal.js";
 import { WORKSPACE_RESULT_LIMIT_ERROR_CODE } from "./worker-environments/workspace-inventory-limits.js";
 
 type PublicationFailure = Pick<
@@ -16,7 +26,7 @@ export type GitHubPublicationPreparation = {
   hasRequest: () => boolean;
 };
 const identityNextAction =
-  "Reconnect My GitHub or System GitHub in Settings → Profile → GitHub connections (agent overrides: Agents → Tools), then request publication again.";
+  "Reconnect My GitHub, the shared agent account, or the agent’s own account in Settings → Profile → GitHub accounts, then request publication again.";
 
 /** An owner observed a definitive outcome; an unavailable probe is not this failure. */
 export class GitHubPublicationKnownFailure extends Error {
@@ -27,6 +37,47 @@ export class GitHubPublicationKnownFailure extends Error {
   ) {
     super(message);
   }
+}
+
+/** Only transport outcome facts cross into a public receipt, never command output. */
+export class GitHubPublicationApiError extends Error {
+  constructor(result: BufferedCommandResult, timeoutMs: number) {
+    const reason = createCommandError(
+      "GitHub API command",
+      {
+        ...result,
+        stdout: Buffer.alloc(0),
+        stderr: Buffer.alloc(0),
+        error: undefined,
+      },
+      { timeoutMs },
+    ).message;
+    const status = /\(HTTP ([1-5]\d{2})\)/u.exec(result.stderr.toString("utf8"))?.[1];
+    super(`${reason}${status ? `; HTTP ${status}` : ""}.`);
+  }
+}
+
+/** Shared Git reads and personal publication can have different repository permissions. */
+export function gitHubPublicationWorkerReadFailure(error: unknown): unknown {
+  // GitHub also uses 403 for throttling; status alone cannot prove access was lost.
+  if (error instanceof GitHubPublicationApiError && /HTTP 403/u.test(error.message)) {
+    return new GitHubPublicationKnownFailure("Worker repository read is unavailable (HTTP 403).", {
+      code: "unavailable",
+      nextAction:
+        "GitHub may be rate-limiting this read. Wait before retrying; if the refusal persists, verify the normal worker execution account's repository access. The personal publisher connection is separate.",
+    });
+  }
+  if (error instanceof GitHubPublicationApiError && /HTTP 404/u.test(error.message)) {
+    return new GitHubPublicationKnownFailure(
+      "Worker execution identity cannot read the publication repositories.",
+      {
+        code: "identity_unavailable",
+        nextAction:
+          "The normal worker GitHub execution account could not read the source or target repository. Review its existing access, then explicitly request publication again. This failed request and checkpoint remain saved; the personal publisher connection is separate.",
+      },
+    );
+  }
+  return error;
 }
 
 export function rejectGitHubPublicationSelection(
@@ -93,7 +144,7 @@ export class GitHubPublicationBranchChangedError extends GitHubPublicationKnownF
  * killed or signalled push, or a moved remote) stays unconfirmed for recovery to settle.
  */
 export function gitHubPublicationPushFailure(
-  pushed: { code: number | null; signal: unknown; killed: boolean },
+  pushed: Pick<BufferedCommandResult, "code" | "signal" | "killed" | "stderr" | "stdout">,
   remoteUnchanged: boolean,
   { login, pushRepository }: { login: string; pushRepository: string },
 ): Error {
@@ -102,10 +153,82 @@ export function gitHubPublicationPushFailure(
       pushed.code === 0 ? "GitHub push verification failed." : "GitHub push was rejected.",
     );
   }
-  return new GitHubPublicationKnownFailure(`GitHub rejected the push to ${pushRepository}.`, {
-    code: "push_rejected",
-    nextAction: `Nothing was pushed as @${login}. Give @${login} write access (or point the worktree's origin at a fork it owns) and check the repository's branch rules, then request publication again.`,
-  });
+  // Only our guidance is persisted. Even an abbreviated token in a hook message is private.
+  const stderr = pushed.stderr.toString("utf8");
+  const rejection = /^!\t[^\t\r\n]+\t\[(?:remote )?rejected\] \(([^\r\n]+)\)\r?$/mu.exec(
+    pushed.stdout.toString("utf8"),
+  )?.[1];
+  let nextAction: string;
+  if (/^remote:\s*missing release note\b/imu.test(stderr)) {
+    nextAction = "The repository requires a release note. Add one and publish again.";
+  } else if (
+    /^remote:\s*(?:error:\s*)?(?:GH006:|protected branch)/imu.test(stderr) ||
+    rejection === "protected branch hook declined"
+  ) {
+    nextAction = "The target branch is protected. Follow its update rules, then publish again.";
+  } else if (
+    /^remote:\s*(?:error:\s*)?GH013:/imu.test(stderr) ||
+    rejection === "push declined due to repository rule violations"
+  ) {
+    nextAction =
+      "A repository rule rejected the push. Check the rules for the target branch before publishing again.";
+  } else if (rejection === "pre-receive hook declined" || rejection === "hook declined") {
+    nextAction =
+      "The remote hook rejected the push. Check the repository’s push requirements before publishing again.";
+  } else if (
+    rejection === "reference already exists" ||
+    rejection === "failed to update ref" ||
+    rejection === "failed to update refs"
+  ) {
+    const lock = /^remote: error: [^\r\n]*\bcannot lock ref /mu.test(stderr)
+      ? " (cannot lock ref)"
+      : "";
+    nextAction = `Git rejected the branch update: ${rejection}${lock}. Start a new publication; if it still fails, ask the repository administrator to check for a branch lock.`;
+  } else if (
+    rejection === "non-fast-forward" ||
+    rejection === "fetch first" ||
+    rejection === "stale info"
+  ) {
+    nextAction =
+      "The remote branch differs from the expected head. Reconcile it with your saved work, then publish again without force-pushing.";
+  } else if (
+    /^error: (?:src refspec .* does not match any|invalid refspec)|^fatal: invalid refspec/imu.test(
+      stderr,
+    )
+  ) {
+    nextAction =
+      "Git could not resolve the source ref. Verify that the local publication branch points to a commit before publishing again.";
+  } else if (
+    /^fatal: .*?(?:could not resolve host|failed to connect|connection (?:reset|timed out))/imu.test(
+      stderr,
+    )
+  ) {
+    nextAction =
+      "Git could not connect to the remote. Check connectivity from the Gateway to the Git host before publishing again.";
+  } else if (
+    /^fatal: (?:authentication failed|.*returned error: 40[13])|^remote: (?:permission .* denied|write access .*not granted)/imu.test(
+      stderr,
+    )
+  ) {
+    nextAction =
+      "Git reported an access failure. Verify the connected publishing account and its write access, or publish to a writable fork.";
+  } else {
+    // Git can print private URLs or credentials alongside a useful transport error.
+    // Extract only closed causes from Git's diagnostics, not remote hook output.
+    const diagnostics = stderr.match(/^(?:fatal|error): [^\r\n]+/gmu) ?? [];
+    const causes = [...new Set(readPublicSupportCauses(diagnostics.join("\n")))].slice(0, 4);
+    const exit = pushed.code === null ? "" : ` (exit code ${pushed.code})`;
+    nextAction = causes.length
+      ? `Git push failed${exit}: ${causes.join("; ")}. Resolve the reported problem, then publish again.`
+      : `Git push failed${exit} without a recognized reason. If it persists, ask the repository administrator to inspect the failed push.`;
+  }
+  return new GitHubPublicationKnownFailure(
+    `Nothing was pushed to ${pushRepository} as @${login}.`,
+    {
+      code: "push_rejected",
+      nextAction,
+    },
+  );
 }
 
 export class GitHubPublicationSessionChangedError extends GitHubPublicationKnownFailure {
@@ -120,10 +243,10 @@ export class GitHubPublicationSessionChangedError extends GitHubPublicationKnown
 
 export class GitHubPublicationRequesterUnavailableError extends GitHubPublicationKnownFailure {
   constructor() {
-    super("The original GitHub publication requester is no longer authorized.", {
+    super("This requester is not authorized to publish from this conversation.", {
       code: "identity_changed",
       nextAction:
-        "Review any recorded or unconfirmed GitHub effects, then request publication again from an authorized session. Saved work and existing pull requests are retained.",
+        "Publish from a conversation you started and can write to, or ask a Gateway admin to do it. Review any recorded or unconfirmed GitHub effects first; saved work and existing pull requests are retained.",
     });
   }
 }
@@ -140,12 +263,33 @@ export class GitHubPublicationCreditChangedError extends GitHubPublicationKnownF
 
 export class GitHubPublicationWorkflowChangesError extends GitHubPublicationKnownFailure {
   constructor() {
-    super("Publishing GitHub workflow changes requires full operator write permission.", {
+    super(operatorRefusalText("role-denies", "publish these GitHub workflow changes"), {
       code: "github_rejected",
       nextAction:
-        "OpenClaw requires the requester's full operator write authority for these workflow changes; this is not a GitHub token scope failure. Your saved changes are intact. Ask a maintainer with full write access to publish, or remove only unintended workflow edits after reviewing the accepted diff.",
+        "This is not a GitHub token scope failure, and your saved changes are intact. You can also remove only unintended workflow edits after reviewing the accepted diff.",
     });
   }
+}
+
+/** Diagnostic bookkeeping must not replace the original outcome or record tool output. */
+export function recordGitHubPublicationFailure(
+  error: unknown,
+  row: { request_id: string; session_id: string },
+): PublicationFailure {
+  const failure = resolveGitHubPublicationFailure(error);
+  if (!(error instanceof GitHubPublicationKnownFailure)) {
+    try {
+      createSubsystemLogger("gateway/github-publication").warn("Repository publication failed", {
+        requestId: row.request_id,
+        sessionId: row.session_id,
+        failureCode: failure.code,
+        errorCode: extractErrorCode(error),
+      });
+    } catch {
+      // A diagnostic sink cannot change publication settlement.
+    }
+  }
+  return failure;
 }
 
 /**
@@ -154,6 +298,32 @@ export class GitHubPublicationWorkflowChangesError extends GitHubPublicationKnow
  * and only select generic guidance.
  */
 export function resolveGitHubPublicationFailure(error: unknown): PublicationFailure {
+  if (extractErrorCode(error) === NODE_WORKSPACE_PUBLICATION_CONFLICT_CODE) {
+    return {
+      code: "workspace_changed",
+      nextAction:
+        "The accepted checkpoint conflicts with the current publication base. Your saved work is retained; resolve the conflicts before requesting a new publication.",
+    };
+  }
+  if (error instanceof NodeWorkerWorkspaceTransferError) {
+    const reason =
+      /Publication integration [a-z-]{1,48} failed \((?:exit|error|timeout|signal|no-output-timeout|output-limit); exit (?:null|-?\d+)\)\./u.exec(
+        error.message,
+      )?.[0] ??
+      /\b(?:ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|HTTP [1-5]\d{2}|gateway returned [1-5]\d{2})\b/u.exec(
+        error.message,
+      )?.[0];
+    return {
+      code: "unavailable",
+      nextAction: `${reason ? `${reason} ` : ""}Worker publication transfer failed. Restore worker and repository connectivity, then retry the same request.`,
+    };
+  }
+  if (error instanceof GitHubPublicationApiError) {
+    return {
+      code: "unavailable",
+      nextAction: `${error.message} Retry after the Gateway and GitHub are available.`,
+    };
+  }
   if (error instanceof GitHubPublicationKnownFailure) {
     const reason = /[.!?]$/u.test(error.message) ? error.message : `${error.message}.`;
     return { code: error.failure.code, nextAction: `${reason} ${error.failure.nextAction}` };

@@ -1,8 +1,13 @@
+import { readFile } from "node:fs/promises";
+import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { flushLogger, setLoggerOverride } from "../logging/logger.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { withTestDir } from "../test-helpers/temp-dir.js";
 import {
   consumeSelectedSystemEventEntries,
   enqueueAutomationSystemEvent,
+  enqueueRequiredSystemEventEntry,
   prepareAutomationSystemEvents,
   enqueueSystemEvent,
   enqueueSystemEventEntry,
@@ -67,6 +72,52 @@ it("refuses overflow without invalidating pending occurrences or removal receipt
     Array.from({ length: 18 }, (_, index) => `Reminder ${index + 1}`),
   );
   expect(texts(sessionKey)).toEqual(["Revised reminder", "Admitted after consumption"]);
+});
+
+it("reports the sources in the full pool separately from the refused source", async () => {
+  const sessionKey = "agent:main:slack:channel:synthetic";
+  await withTestDir({ prefix: "system-event-sources-" }, async (dir) => {
+    const file = path.join(dir, "queue.log");
+    setLoggerOverride({ level: "warn", consoleLevel: "silent", file });
+    try {
+      enqueueRequiredSystemEventEntry("Wake", { sessionKey, contextKey: "cron:qa-id" });
+      for (let i = 0; i < 18; i++) {
+        enqueueSystemEvent("Notice", { sessionKey, contextKey: `slack:reaction:qa-id:${i}` });
+      }
+      enqueueSystemEvent("Notice", { sessionKey, contextKey: "slack:message:qa-id" });
+      enqueueSystemEvent("Notice", { sessionKey, contextKey: "qa-id:custom" });
+      const accepted = enqueueSystemEvent("Notice", { sessionKey, contextKey: "slack:pin:qa-id" });
+      expect(accepted).toBe(false);
+      await flushLogger();
+      const warning = await readFile(file, "utf8");
+      expect(JSON.parse(warning)["1"]).toEqual({
+        sessionKey,
+        pool: "passive",
+        refusedSource: "slack:pin",
+        queuedSources: { "slack:reaction": 18, "slack:message": 1, unknown: 1 },
+      });
+      expect(warning).not.toContain("qa-id");
+    } finally {
+      setLoggerOverride(null);
+    }
+  });
+});
+
+it("bounds passive notices separately from the turn-owned occurrences that resume a session", () => {
+  const sessionKey = "agent:main:capacity-pools";
+  for (let index = 0; index < 20; index++) {
+    enqueueSystemEvent(`Exec completed ${index}`, { sessionKey, contextKey: `exec:${index}` });
+  }
+  expect(enqueueSystemEvent("Unadmitted notice", { sessionKey, contextKey: "exec:20" })).toBe(
+    false,
+  );
+  for (let index = 0; index < 20; index++) {
+    expect(enqueueRequiredSystemEventEntry(`Resume ${index}`, { sessionKey })).not.toBeNull();
+  }
+  expect(() => enqueueRequiredSystemEventEntry("Unadmitted resume", { sessionKey })).toThrow(
+    "queue is full",
+  );
+  expect(texts(sessionKey)).toHaveLength(40);
 });
 
 it("coalesces deferred duplicates only within the same selected scheduled slot", async () => {

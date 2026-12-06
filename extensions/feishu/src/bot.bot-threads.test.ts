@@ -39,7 +39,8 @@ vi.mock("./reply-dispatcher.js", () => ({
 vi.mock("./reasoning-preview.js", () => ({
   resolveFeishuReasoningPreviewEnabled: vi.fn(async () => false),
 }));
-vi.mock("./bot-group-name.js", () => ({ resolveGroupName: vi.fn(async () => undefined) }));
+// mock-isolation: thread admission keeps chat metadata lookups off the Feishu API.
+vi.mock("./bot-group-name.js", () => ({ resolveGroupMetadata: vi.fn(async () => ({})) }));
 vi.mock("openclaw/plugin-sdk/conversation-runtime", async () => {
   const actual = await vi.importActual<typeof import("openclaw/plugin-sdk/conversation-runtime")>(
     "openclaw/plugin-sdk/conversation-runtime",

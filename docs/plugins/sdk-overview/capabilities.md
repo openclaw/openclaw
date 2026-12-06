@@ -44,6 +44,20 @@ preserves `only_audio: true`, the native voice and output format, and encoded
 padding settings. Direct and catalog-scoped proxy providers share this payload;
 each transport retains its own credential and destination policy.
 
+Music generation mode capabilities can declare `durationConstraintsByModel`:
+`false` rejects an explicit duration; `{ minSeconds, maxSeconds, integer? }`
+requires an exact value within inclusive bounds. The runtime preserves accepted
+values instead of rounding or clamping them. Models without an entry keep the
+existing normalization behavior. Providers can use
+`validateMusicGenerationDuration` from `openclaw/plugin-sdk/music-generation`
+to enforce the same constraint for direct calls before network I/O; its return
+value indicates whether the model has an exact constraint.
+
+Image generation mode capabilities can set `supportsGeometryByModel[model]` to
+`false` to reject explicit size, aspect-ratio, and resolution overrides before
+normalization. The runtime also omits inferred resolution for those models.
+Other models retain the mode's existing geometry behavior.
+
 Transcript source providers that share an account namespace with an inbound
 channel declare an `accountOwnership` descriptor with that channel id and a
 shared account resolver. OpenClaw then
@@ -170,6 +184,8 @@ Providers may implement optional `resumeNode({ leaseId, profile, deviceId, nodeB
 Providers that capture reusable project images can declare `supportsProjectPreparation(profile, machineClass?, os?)`. The optional placement overrides are strings; the machine-class argument retains its existing position so older providers remain compatible. Use those overrides when deciding whether preparation is supported. For eligible Git placements, core persists a project identity and pinned base commit before allocation, then supplies `options.project`. Call its `prepare({ runScript, upload })` adapter on the allocated machine; core owns the bounded Git transfer, clean checkout verification, and cache layout, while the provider owns command and file transport. Honor `project.signal` and call `project.assertCurrent()` around awaited provider work. Retained callbacks reject after the provision attempt closes. Project keys are scoped to the Gateway and repository, including linked worktrees. Repository-only sources also bind the repository instance and current shared read identity; core revalidates visibility and access. Public sources fetch without worker credentials. Private sources use a Gateway-owned authenticated temporary object store and transfer only a verified Git pack through the same adapter; provider scripts and uploads never receive the GitHub credential. Public and private sources have separate project keys without changing their persisted source fields. Providers without project preparation retain ordinary checkout after enrollment. Session edits and Git credentials are excluded from the prepared base.
 
 The optional `project.label` is display metadata and does not affect the project key. Local snapshots preserve the normalized `host/owner/repo` from their `origin` remote, or the project root basename when no repository label can be resolved; this label is preserved on replay. Repository projects derive the same normalized label from their admitted normalized URL when core passes the project to the provider.
+
+Node providers can implement synchronous `resolveNodeRuntimeTarget(profile, machineClass?, os?)` to return known Node.js target facts: `platform` (`linux`, `darwin`, or `win32`) and optional `arch` (`x64` or `arm64`). Derive these facts locally without commands, network calls, or credential reads. The Gateway rejects bundle provisioning when the prepared archive cannot satisfy those facts. Omit unknown CPU architecture rather than assuming the Gateway's architecture. Crabbox resolves the selected OS this way, including placement overrides and WSL2, independently of project-image support. Explicit npm profiles retain target-native dependency installation.
 
 Providers that can retain completed setup on dedicated nodes also implement `resolvePreparationTarget(profile, machineClass?, os?)`, returning the effective machine class and platform, plus architecture when known. Providers can also return `profileKey`, a SHA-256 digest of their resolved disk and boot settings, excluding runtime artifacts and lease policy. Core uses that fingerprint for snapshot compatibility; providers that omit it retain conservative settings-based compatibility. Core combines the target facts with the project identity, setup recipe, workspace protocol, and preparation contract version. The separate ready-worker key also binds the profile and current runtime artifacts before allocation; an unbound checkout can be refreshed to a different commit. When `options.project.preparation` is present, call `prepare` with `runScriptWithBudget(createScript, signal)` as well as the existing transport methods; pass the command's remaining millisecond budget to the renderer before running repository code. Honor a returned `captureRequired: true` even when an older image has the same commit and runtime, while preserving the selected image generation's capture authority. The node lease returned by `provision` must include `sharedHost: false` to attest dedicated ownership; `true` or an omitted field is rejected before prepared-workspace registration. Core preserves the supplied boolean through lease validation. Core registers the returned workspace and manifest identities after enrollment, then binds them once to the exact session. On an already enrolled provision retry, call `project.inspectPreparedWorkspace({ runScript })` to recover the existing completion facts without transferring, executing setup, or capturing. Missing or changed completion fails visibly; it cannot become a new pristine baseline.
 
@@ -335,9 +351,10 @@ route. An explicit `@profile` selection is locked; it cannot fall through to
 another account. Credentials resolve for the selected agent/profile during preparation;
 provider status makes no global V2 credential-readiness claim.
 V2 providers receive private prepared model/auth facts and a
-required `isAdmissible()` predicate. Check it immediately before physical I/O,
-including after DNS or a worker queue wait. False closes the request; do not
-swallow an authority assertion to continue inference.
+required `isAdmissible()` predicate. Check it one time, when the provider starts
+the request, and again after a worker queue wait or before a retry. False closes
+the request. A request that passed the check may finish; revocation, deselection
+and reload apply to the next request.
 
 The host retains the request until physical provider cleanup settles, even when
 cancellation or plugin reload has already revoked dispatch authority. It validates
@@ -397,9 +414,9 @@ For HTTP adapters, retain complete prepared request metadata when checking
 responses for reflected credentials. The existing
 `createProviderCredentialMatcher` helper from `openclaw/plugin-sdk/provider-http`
 can account for replacement-auth headers and prefixes, plus configured header
-names. Structural result validation cannot detect leaked credentials. Preserve
-live admission checks after DNS or queue waits, and await response/transport
-release before settling the operation.
+names. Structural result validation cannot detect leaked credentials. Check
+admission when the request starts and after a queue wait. Await
+response/transport release before settling the operation.
 
 ## Decision models (contract version 1)
 
@@ -522,13 +539,13 @@ stops future evaluations, not already-dispatched work or use of its result. The
 host supplies `context.isAdmissible()` for ongoing consumer authority, model
 selection, and provider configuration/credential generation checks; the Labs
 toggle is not part of those ongoing checks. Providers performing external I/O
-must call it synchronously immediately before sending,
-after any lazy loading, DNS, or other awaited preparation. A false result closes
+call it when the request starts, and again after a queue wait or before a retry.
+A request that passed the check may finish. A false result closes
 that evaluation; a thrown authority assertion is terminal. The host remembers
 either observation across provider cleanup, so revocation cannot become a provider
 health failure or a later successful result. Omission preserves explicit
 `decision_evaluate` calls and older-host compatibility; it is not a Labs check for
-explicit calls. TypeSafe uses its guarded transport’s final `beforeRequest` hook.
+explicit calls. The shared Decision HTTP executor makes this check for each request.
 The host still checks before provider dispatch and before returning results, but
 cannot prevent I/O in third-party providers that ignore this callback. Local ONNX
 inference retains its existing signal-controlled worker lifecycle; it does not

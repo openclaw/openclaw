@@ -12,9 +12,11 @@ import type { resolveAgentRoute } from "openclaw/plugin-sdk/routing";
 import type { ChannelType, Client, User } from "../internal/discord.js";
 import type { DiscordChannelConfigResolved, DiscordGuildEntryResolved } from "./allow-list.js";
 import type { DiscordIngressLifecycle } from "./ingress.js";
+import type { DiscordLivePolicyReader } from "./live-policy.js";
 import type { DiscordAvatarResolver } from "./message-avatar.js";
 import type { DiscordChannelInfo } from "./message-channel-info.js";
 import type { DiscordHistoryEntry } from "./message-handler.history.js";
+import type { DiscordMessageHydrationOutcome } from "./message-handler.hydration.js";
 import type { DiscordMediaInfo } from "./message-media.js";
 import type { DiscordThreadBindingLookup } from "./reply-delivery.js";
 import type { DiscordSenderIdentity } from "./sender-identity.js";
@@ -34,7 +36,7 @@ type DiscordMessagePreflightSharedFields = {
   accountId: string;
   token: string;
   runtime: RuntimeEnv;
-  buildContext?: BuildChannelInboundContext;
+  buildContext: BuildChannelInboundContext;
   botUserId?: string;
   abortSignal?: AbortSignal;
   isPolicyCurrent?: () => boolean;
@@ -118,5 +120,9 @@ export type DiscordMessagePreflightParams = DiscordMessagePreflightSharedFields 
   allowFrom?: string[];
   guildEntries?: Record<string, DiscordGuildEntryResolved>;
   avatarResolver?: DiscordAvatarResolver;
-  precedingMessages?: readonly DiscordMessageEvent["message"][];
+  readPolicy?: DiscordLivePolicyReader;
+  batch?: readonly (
+    | DiscordMessageHydrationOutcome
+    | { message: DiscordMessageEvent["message"]; kind?: undefined }
+  )[];
 };

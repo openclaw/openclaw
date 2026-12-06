@@ -27,7 +27,8 @@ query; omitting both keeps local timestamps.
 
 `--limit`, `--max-bytes`, and `--interval` require positive integers. Invalid
 values exit with status `1` and name the option and accepted values on stderr,
-without requiring debug mode.
+without requiring debug mode. The CLI caps larger requests at 5,000 lines and
+1,000,000 bytes per request.
 
 Polling intervals larger than 2,147,000,000 ms are capped at that value to avoid timer overflow.
 
@@ -63,6 +64,12 @@ openclaw logs --url ws://127.0.0.1:18789 --token "$OPENCLAW_GATEWAY_TOKEN"
 openclaw logs --url ws://127.0.0.1:18789 --password "$OPENCLAW_GATEWAY_PASSWORD"
 ```
 
+In text output (default and `--plain`), terminal control characters inside log text, such as ANSI escape sequences, are removed, and embedded line breaks and tabs print as `\n`, `\r`, and `\t` so one record stays on one line. `--json` output is unchanged.
+
+The command discovers the active file through the Gateway; local recovery uses
+the same log-path resolver. Default files live under the selected state
+directory's `logs/` directory, so `OPENCLAW_STATE_DIR` also isolates logs.
+See [log locations and upgrade guidance](/logging#where-logs-live).
 The selected root profile matches the Gateway's rolling file: the default
 profile uses `openclaw-YYYY-MM-DD.log`, while named profiles use
 `openclaw-<profile>-YYYY-MM-DD.log` (for example,

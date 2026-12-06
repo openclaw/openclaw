@@ -1,5 +1,8 @@
 // Build qaRuntime first. Synthetic localhost chat.send proof; never operator state.
 // node --import ./scripts/tsx.mjs scripts/perf/transcript-turn-gateway.mts --root <new-dir>
+// Warm census: --entry src/entry.ts --sync-fs --turns 7 --settle-ms 30000 --steady-ms 60000 --windows 5.
+// Directory regression: --exec --sync-fs --directory-census --require-no-sync-directories --turns 4.
+// Run --timings separately: CPU and V8 allocation counters exclude census overhead.
 import assert from "node:assert/strict";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -14,6 +17,7 @@ import {
 } from "node:fs";
 import { loadavg, tmpdir } from "node:os";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { PROTOCOL_VERSION } from "../../packages/gateway-protocol/src/version.ts";
 import { isRecord } from "../../packages/normalization-core/src/record-coerce.ts";
@@ -36,6 +40,11 @@ const { values } = parseArgs({
     connection: { type: "string" },
     prefix: { type: "string", default: "turn_gateway" },
     "sync-fs": { type: "boolean", default: false },
+    "directory-census": { type: "boolean", default: false },
+    "require-no-sync-directories": { type: "boolean", default: false },
+    "global-session": { type: "boolean", default: false },
+    exec: { type: "boolean", default: false },
+    "workspace-write": { type: "boolean", default: false },
     "state-fixture": { type: "string" },
     turns: { type: "string", default: "3" },
     live: { type: "boolean", default: false },
@@ -45,11 +54,29 @@ const { values } = parseArgs({
     timings: { type: "boolean", default: false },
     allocations: { type: "boolean", default: false },
     profile: { type: "boolean", default: false },
+    entry: { type: "string", default: "openclaw.mjs" },
+    "steady-ms": { type: "string", default: "0" },
+    "settle-ms": { type: "string", default: "0" },
+    windows: { type: "string", default: "1" },
   },
 });
 assert(values.root, "--root must name a new synthetic directory");
 assert(values.engine === "sqlite" || values.engine === "postgres");
 assert(values.engine !== "postgres" || values.connection, "PostgreSQL needs --connection");
+const workspaceWrite = values["workspace-write"];
+assert(!values.exec || !workspaceWrite, "Select one synthetic tool");
+assert(
+  !(values.exec || workspaceWrite) || !values.live,
+  "Synthetic tools require a loopback model",
+);
+assert(!values["directory-census"] || values["sync-fs"]);
+assert(
+  !values["require-no-sync-directories"] ||
+    (values["directory-census"] &&
+      !values.timings &&
+      !Number(values["steady-ms"]) &&
+      Number(values.turns) > 1),
+);
 const root = path.resolve(values.root);
 mkdirSync(root);
 const fixture = values["state-fixture"] && path.resolve(values["state-fixture"]);
@@ -59,19 +86,53 @@ if (!fixture) {
 }
 const turnCount = Number(values.turns);
 assert(Number.isSafeInteger(turnCount) && turnCount > 0 && turnCount <= 30);
+const steadyMs = Number(values["steady-ms"]);
+assert(Number.isSafeInteger(steadyMs) && steadyMs >= 0);
+assert(!steadyMs || (values["sync-fs"] && turnCount > 1));
+const windows = Number(values.windows);
+assert(Number.isSafeInteger(windows) && windows >= 1 && windows <= 10);
+assert(windows === 1 || steadyMs > 0);
+const steadyTurns = turnCount - 1;
+const totalTurns = turnCount * windows;
+const settleMs = Number(values["settle-ms"]);
+assert(Number.isSafeInteger(settleMs) && settleMs >= 0);
+const probeFetch = (url: string | URL) => fetch(url, { headers: { connection: "close" } });
+const sourceEntry = values.entry!.endsWith(".ts");
+const entryArgs = sourceEntry ? ["--import", "./scripts/tsx.mjs", values.entry!] : [values.entry!];
 const delayMs = Number(values["delay-ms"]);
 assert(Number.isSafeInteger(delayMs) && delayMs >= 0 && delayMs <= 1000);
 const port = await getFreePort();
 const mockPort = await getFreePort();
 const probePort = values["sync-fs"] ? await getFreePort() : undefined;
+const tracePreload = new URL(
+  probePort ? "./sync-fs-turn-preload.mjs" : "../bench-transcript-turn-preload.mjs",
+  import.meta.url,
+).href;
 const config: OpenClawConfig = {
   ...structuredClone(BASE_GATEWAY_BENCH_CONFIG),
-  tools: { codeMode: false },
+  tools: { codeMode: false, ...(workspaceWrite ? { fs: { workspaceOnly: true } } : {}) },
   agents: { defaults: { skipBootstrap: true } },
   cron: { enabled: false },
-  session: { maintenance: { mode: "warn", maxDiskBytes: false } },
+  session: {
+    ...(values["global-session"] ? { scope: "global" } : {}),
+    maintenance: { mode: "warn", maxDiskBytes: false },
+  },
 };
 applyMockOpenAiModelConfig(config, { mockPort, modelRef: "openai/gpt-4.1" });
+if (values.exec || workspaceWrite) {
+  const provider = config.models!.providers!.openai!;
+  provider.api = "openai-completions";
+  for (const model of provider.models) {
+    model.api = "openai-completions";
+  }
+}
+if (values.exec) {
+  config.tools!.exec = {
+    host: values.sandbox ? "sandbox" : "gateway",
+    security: "full",
+    ask: "off",
+  };
+}
 if (values.live) {
   assert(process.env.OPENAI_API_KEY, "Live proof requires a task-scoped OpenAI key");
   config.models!.providers!.openai!.baseUrl = "https://api.openai.com/v1";
@@ -112,6 +173,10 @@ const env = createGatewayBenchEnv(root, configPath, {
     XDG_CACHE_HOME: cacheRoot,
     OPENAI_API_KEY: values.live ? process.env.OPENAI_API_KEY! : "synthetic-localhost-fixture",
     ...(fixture ? { OPENCLAW_STATE_DIR: fixture } : {}),
+    ...(values.sandbox && process.env.DOCKER_HOST ? { DOCKER_HOST: process.env.DOCKER_HOST } : {}),
+    ...(values.sandbox && process.env.DOCKER_CONFIG
+      ? { DOCKER_CONFIG: process.env.DOCKER_CONFIG }
+      : {}),
     ...(process.env.BUN_RUNTIME_TRANSPILER_CACHE_PATH
       ? { BUN_RUNTIME_TRANSPILER_CACHE_PATH: process.env.BUN_RUNTIME_TRANSPILER_CACHE_PATH }
       : {}),
@@ -175,7 +240,7 @@ const turns: Array<{ turn: number; start: number; end: number; elapsedMs: number
 const filesystem: unknown[] = [];
 let history: Array<{ role: string; text: string }> = [];
 try {
-  const validation = spawnSync(process.execPath, ["openclaw.mjs", "config", "validate", "--json"], {
+  const validation = spawnSync(process.execPath, [...entryArgs, "config", "validate", "--json"], {
     env,
     encoding: "utf8",
     timeout: 120_000,
@@ -210,7 +275,9 @@ try {
   gateway = launch(
     [
       ...(values.profile ? ["--cpu-prof", `--cpu-prof-dir=${root}`] : []),
-      "openclaw.mjs",
+      ...entryArgs.slice(0, -1),
+      ...(sourceEntry ? ["--import", tracePreload] : []),
+      entryArgs.at(-1)!,
       "gateway",
       "run",
       "--port",
@@ -228,14 +295,10 @@ try {
         ? {
             OPENCLAW_SYNC_FS_PROBE_PORT: String(probePort),
             OPENCLAW_SYNC_FS_PROBE_MODE: values.timings ? "timing" : "trace",
+            ...(values["directory-census"] ? { OPENCLAW_SYNC_FS_DIRECTORY_CENSUS: "1" } : {}),
           }
         : { OPENCLAW_TURN_TRACE: trace }),
-      NODE_OPTIONS: `--enable-source-maps --import=${
-        new URL(
-          probePort ? "./sync-fs-turn-preload.mjs" : "../bench-transcript-turn-preload.mjs",
-          import.meta.url,
-        ).href
-      }`,
+      NODE_OPTIONS: `--enable-source-maps${sourceEntry ? "" : ` --import=${tracePreload}`}`,
     },
     "gateway",
   );
@@ -256,27 +319,53 @@ try {
     scopes: ["operator.read", "operator.write", "operator.admin"],
     caps: [],
   });
-  const sessionKey = `agent:main:transcript-turn-proof-${path.basename(root)}`;
+  const sessionKey = values["global-session"]
+    ? "global"
+    : `agent:main:transcript-turn-proof-${path.basename(root)}`;
+  if (steadyMs) {
+    await rpc("sessions.create", { key: sessionKey, agentId: "main" });
+  }
   const expected: typeof history = [];
-  for (let turn = 1; turn <= turnCount; turn++) {
-    const liveFile = `lane2113-payload-${turn}.txt`;
-    const liveContent = `SYNTHETIC_FS_TURN_OK_${turn}`;
+  let steadyStarted = 0;
+  for (let turn = 1; turn <= totalTurns; turn++) {
+    const windowTurn = ((turn - 1) % turnCount) + 1;
+    if (steadyMs && windowTurn === 1) {
+      await rpc("sessions.reset", { key: sessionKey });
+      expected.length = 0;
+      expected.push({ role: "system", text: "Reset" });
+      history = [];
+    }
+    if (windowTurn === 2 && settleMs) {
+      await delay(settleMs);
+    }
+    const liveFile = `lane2113-payload-${windowTurn}.txt`;
+    const liveContent = `SYNTHETIC_FS_TURN_OK_${windowTurn}`;
     if (values.live) {
       writeFileSync(path.join(workspace, liveFile), `${liveContent}\n`);
     }
     const message = values.live
-      ? `Turn ${turn}: I just created ${liveFile} in the workspace. Use the read tool to inspect this new file and reply with its exact contents.`
-      : `Synthetic prompt ${turn}.`;
-    const answer = `Synthetic answer ${turn}.`;
-    writeFileSync(control, JSON.stringify({ text: answer }));
-    if (probePort) {
+      ? `Turn ${windowTurn}: I just created ${liveFile} in the workspace. Use the read tool to inspect this new file and reply with its exact contents.`
+      : `Synthetic prompt ${windowTurn}.`;
+    const answer = `Synthetic answer ${windowTurn}.`;
+    const execMarker = `SYNTHETIC_EXEC_${windowTurn}`;
+    const writeFile = `fixture-${windowTurn}.txt`;
+    const toolCall = values.exec
+      ? { name: "exec", arguments: { command: `printf '%s\\n' ${execMarker}` } }
+      : workspaceWrite
+        ? { name: "write", arguments: { path: writeFile, content: execMarker } }
+        : undefined;
+    writeFileSync(control, JSON.stringify({ text: answer, toolCall }));
+    if (probePort && (!steadyMs || windowTurn === 2)) {
       const probe = new URL(`http://127.0.0.1:${probePort}/start`);
       probe.searchParams.set("delayMs", String(turn > 1 ? delayMs : 0));
       probe.searchParams.set("match", values["delay-match"]!);
       if (values.allocations) {
         probe.searchParams.set("allocations", "1");
       }
-      await fetch(probe);
+      await probeFetch(probe);
+      if (steadyMs) {
+        steadyStarted = performance.now();
+      }
     }
     const start = performance.timeOrigin + performance.now();
     const started = await rpc("chat.send", {
@@ -290,11 +379,14 @@ try {
     assert(isRecord(started) && started.status === "started" && typeof started.runId === "string");
     const settled = await rpc("agent.wait", { runId: started.runId, timeoutMs: 100_000 });
     const end = performance.timeOrigin + performance.now();
-    assert(isRecord(settled) && settled.status === "ok");
-    if (probePort) {
+    assert(
+      isRecord(settled) && settled.status === "ok",
+      `Turn ${turn} returned agent.wait status ${isRecord(settled) ? String(settled.status) : "missing"}`,
+    );
+    if (probePort && !steadyMs) {
       filesystem.push({
         turn,
-        ...(await (await fetch(`http://127.0.0.1:${probePort}/stop`)).json()),
+        ...(await (await probeFetch(`http://127.0.0.1:${probePort}/stop`)).json()),
       });
     }
     turns.push({ turn, start, end, elapsedMs: end - start });
@@ -325,16 +417,68 @@ try {
       );
       assert.equal(history.at(-1)?.role, "assistant");
       assert(history.at(-1)?.text.trim(), "The live turn must produce a final answer");
+    } else if (values.exec || workspaceWrite) {
+      assert(
+        history
+          .slice(previousHistoryLength)
+          .some(
+            (item) =>
+              item.role === "toolResult" && (workspaceWrite || item.text.includes(execMarker)),
+          ),
+        "Each synthetic tool turn must return a tool result",
+      );
+      if (workspaceWrite) {
+        assert.equal(readFileSync(path.join(workspace, writeFile), "utf8"), execMarker);
+      }
+      assert.deepEqual(history.at(-1), { role: "assistant", text: answer });
     } else {
       assert.deepEqual(history, expected);
     }
     if (probePort) {
-      await fetch(`http://127.0.0.1:${probePort}/start`);
+      if (!steadyMs) {
+        await probeFetch(`http://127.0.0.1:${probePort}/start`);
+      }
       await rpc("sessions.list", { limit: 50, includeActivitySummary: true });
-      filesystem.push({
-        rowsAfterTurn: turn,
-        ...(await (await fetch(`http://127.0.0.1:${probePort}/stop`)).json()),
-      });
+      if (!steadyMs) {
+        filesystem.push({
+          rowsAfterTurn: turn,
+          ...(await (await probeFetch(`http://127.0.0.1:${probePort}/stop`)).json()),
+        });
+      }
+    }
+    if (steadyMs && windowTurn > 1) {
+      const until = steadyStarted + ((windowTurn - 1) * steadyMs) / steadyTurns;
+      await delay(Math.max(0, until - performance.now()));
+      if (windowTurn === turnCount) {
+        filesystem.push({
+          window: Math.floor((turn - 1) / turnCount) + 1,
+          steadyTurns,
+          ...(await (await probeFetch(`http://127.0.0.1:${probePort}/stop`)).json()),
+        });
+        writeFileSync(path.join(root, "filesystem.json"), JSON.stringify(filesystem, null, 2));
+      }
+    }
+  }
+  if (values["require-no-sync-directories"]) {
+    const warmSamples = filesystem.filter(
+      (sample) => isRecord(sample) && typeof sample.turn === "number" && sample.turn > 1,
+    );
+    assert.equal(warmSamples.length, turnCount - 1);
+    for (const sample of warmSamples) {
+      assert(isRecord(sample) && typeof sample.turn === "number" && Array.isArray(sample.records));
+      assert.equal(sample.sawAgentTurn, true, `Warm turn ${sample.turn} was not observed`);
+      const offenders = sample.records.filter(
+        (record: unknown) =>
+          isRecord(record) &&
+          typeof record.directoryCount === "number" &&
+          typeof record.task === "string" &&
+          record.task.startsWith("reply.run_agent_turn"),
+      );
+      assert.equal(
+        offenders.length,
+        0,
+        `Warm turn ${sample.turn} touched directories synchronously inside reply.run_agent_turn. See evidence.json for call counts and stacks.`,
+      );
     }
   }
 } catch (error) {
@@ -384,8 +528,10 @@ try {
     };
   });
   const evidence = {
-    scope:
-      "wall-window SQL from chat.send through agent.wait; history reads excluded; background work may overlap",
+    scope: steadyMs
+      ? "warm fixed windows: chat.send through agent.wait, history and list reads, plus background work"
+      : "wall-window SQL from chat.send through agent.wait; history reads excluded; background work may overlap",
+    workload: { entry: values.entry, steadyMs, windows, steadyTurns, settleMs },
     engine: values.engine,
     runtime: process.version,
     load: loadavg(),

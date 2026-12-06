@@ -7,12 +7,15 @@ import {
   WORKER_PROTOCOL_MAX_MEDIA_PAYLOAD_BYTES,
   WORKER_PROTOCOL_MAX_PAYLOAD_BYTES,
   WorkerIdentifierSchema,
+  WorkerProviderIdSchema,
   LiveTextSchema,
   workerContentSchemas,
   workerResponseSchema,
 } from "./worker-protocol-primitives.js";
 
 export const WORKER_GATEWAY_TOOLS_PROTOCOL_FEATURE = "worker-gateway-tools-v1";
+export const WORKER_PLUGIN_TOOL_RANK_PROTOCOL_FEATURE = "worker-plugin-tool-rank-v1";
+export const WORKER_EXEC_DEFAULTS_PROTOCOL_FEATURE = "worker-exec-defaults-v1";
 export const WORKER_GATEWAY_MCP_GUEST_RESULT_PROTOCOL_FEATURE =
   "worker-gateway-mcp-guest-result-v1";
 export const WORKER_GATEWAY_TOOL_METHODS = {
@@ -72,6 +75,7 @@ export const WorkerToolSurfaceSchema = closedObject({
         closedObject({
           pluginId: WorkerIdentifierSchema,
           optional: Type.Boolean(),
+          alwaysLoadedRank: Type.Optional(Type.Integer()),
           replaySafe: Type.Optional(Type.Boolean()),
           sideEffecting: Type.Optional(Type.Boolean()),
           mcp: Type.Optional(
@@ -115,11 +119,31 @@ export const WorkerToolSurfaceSchema = closedObject({
         executionMode: Type.Optional(Type.Enum(["sequential", "parallel"])),
         catalogMode: Type.Optional(Type.Literal("direct-only")),
         async: Type.Optional(Type.Literal(false)),
+        // Tool-owned repeat-guard exemption: always, or only for the listed `action` values.
+        repeatable: Type.Optional(
+          Type.Union([
+            Type.Literal(true),
+            closedObject({
+              actions: Type.Array(Type.String({ minLength: 1, maxLength: 64 }), {
+                minItems: 1,
+                maxItems: 16,
+              }),
+            }),
+          ]),
+        ),
       }),
     }),
     { maxItems: 256 },
   ),
   policy: closedObject({
+    execDefaults: Type.Optional(
+      closedObject({
+        backgroundMs: Type.Optional(Type.Integer({ minimum: 1 })),
+        timeoutSec: Type.Optional(Type.Integer({ minimum: 1 })),
+        cleanupMs: Type.Optional(Type.Integer({ minimum: 1 })),
+        pathPrepend: Type.Optional(Type.Array(Type.String())),
+      }),
+    ),
     workspaceOnly: Type.Boolean(),
     readOnly: Type.Boolean(),
     applyPatchEnabled: Type.Boolean(),
@@ -127,6 +151,8 @@ export const WorkerToolSurfaceSchema = closedObject({
     applyPatchContainmentSource: Type.Optional(Type.Enum(["config", "session", "required-root"])),
     modelContextWindowTokens: Type.Optional(Type.Integer({ minimum: 1 })),
     modelHasVision: Type.Optional(Type.Boolean()),
+    // Resolved `tools.loopDetection.enabled`; only `false` turns the repeat guard off.
+    toolRepeatGuard: Type.Optional(Type.Boolean()),
     memoryFlushWritePath: Type.Optional(Type.String({ minLength: 1, maxLength: 4_096 })),
     imageSanitization: closedObject({
       maxBytes: Type.Optional(Type.Integer({ minimum: 1 })),
@@ -138,12 +164,12 @@ export const WorkerToolSurfaceSchema = closedObject({
 export const WorkerGatewayToolInvokeParamsSchema = closedObject({
   generation: WorkerIdentifierSchema,
   toolId: WorkerIdentifierSchema,
-  toolCallId: WorkerIdentifierSchema,
+  toolCallId: WorkerProviderIdSchema,
   arguments: JsonObjectSchema,
 });
 export const WorkerGatewayToolCancelParamsSchema = closedObject({
   generation: WorkerIdentifierSchema,
-  toolCallId: WorkerIdentifierSchema,
+  toolCallId: WorkerProviderIdSchema,
 });
 const toolContent = workerContentSchemas(
   LiveTextSchema,
@@ -182,7 +208,7 @@ export const WorkerGatewayToolUpdateFrameSchema = closedObject({
   event: Type.Literal("worker.gatewayTool.update"),
   payload: closedObject({
     generation: WorkerIdentifierSchema,
-    toolCallId: WorkerIdentifierSchema,
+    toolCallId: WorkerProviderIdSchema,
     seq: Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }),
     result: WorkerGatewayToolResultSchema,
   }),
