@@ -16,6 +16,15 @@ export type SandboxRegistryCleanupOperations = {
   "sandboxRegistry.finishRemoval": { input: SandboxRegistryEntry; output: void };
 };
 type SandboxStatePathGuard = { stateOwnerPath?: SandboxStateOwnerPath };
+/**
+ * The live row a removal began on, with the runtime state that row held before the removal fence.
+ * `fenced` is true only when the begin step wrote the removal fence onto the row.
+ */
+export type SandboxRegistryRemovalStart = {
+  entry: SandboxRegistryEntry;
+  priorRuntimeState: SandboxRegistryEntry["runtimeState"];
+  fenced: boolean;
+};
 export type SandboxRegistryOperations = {
   "sandboxRegistry.write": { input: SandboxRegistryWrite & SandboxStatePathGuard; output: void };
   "sandboxRegistry.reserve": {
@@ -29,11 +38,12 @@ export type SandboxRegistryOperations = {
       prune?: SandboxRegistryPrune;
       preservePersistentExecs?: boolean;
     } & SandboxStatePathGuard;
-    output: SandboxRegistryEntry | null;
+    output: SandboxRegistryRemovalStart | null;
   };
 };
 export type SandboxRegistryWrite =
   | { operation: "update"; entry: SandboxRegistryEntry }
+  | { operation: "restoreRemoval"; entry: SandboxRegistryEntry }
   | { operation: "updateBrowser"; entry: SandboxBrowserRegistryEntry }
   | { operation: "removeBrowser"; containerName: string }
   | {
@@ -101,7 +111,7 @@ export function beginSandboxRegistryRemovalInDatabase(
     reserveRuntime,
     prune,
   }: SandboxRegistryOperations["sandboxRegistry.beginRemoval"]["input"],
-): SandboxRegistryEntry | null {
+): SandboxRegistryRemovalStart | null {
   const current = readSandboxRegistryEntryInDatabase(db, entry.containerName);
   if (
     !current ||
@@ -113,7 +123,7 @@ export function beginSandboxRegistryRemovalInDatabase(
     return null;
   }
   if (!current.runtimeState && !reserveRuntime) {
-    return current;
+    return { entry: current, priorRuntimeState: current.runtimeState, fenced: false };
   }
   const next: SandboxRegistryEntry = {
     ...current,
@@ -123,7 +133,7 @@ export function beginSandboxRegistryRemovalInDatabase(
         : "removing",
   };
   insertSandboxRegistryRowInDatabase(db, containerEntryToRow(next, current));
-  return next;
+  return { entry: next, priorRuntimeState: current.runtimeState, fenced: true };
 }
 
 function insertSandboxRegistryRowInDatabase(
@@ -251,6 +261,28 @@ export function writeSandboxRegistryInDatabase(
   }
   if (write.operation === "removeBrowser") {
     removeRegistryRowInDatabase(db, "browser", write.containerName);
+    return;
+  }
+  if (write.operation === "restoreRemoval") {
+    // Undoes a refused removal only while the stored row is still the generation that removal fenced
+    // and still in a removing state. Otherwise a newer generation or a settled row keeps its own state.
+    const row = readSandboxRegistryRowInDatabase(db, "container", write.entry.containerName);
+    const stored = row ? rowToContainerEntry(row) : null;
+    if (
+      !stored ||
+      stored.backendId !== write.entry.backendId ||
+      stored.sessionKey !== write.entry.sessionKey ||
+      stored.createdAtMs !== write.entry.createdAtMs ||
+      (stored.runtimeState !== "removing" && stored.runtimeState !== "removing-pending")
+    ) {
+      return;
+    }
+    // The prior state is written exactly, absence included, and the removal fence is not asserted.
+    const { runtimeState, ...rest } = write.entry;
+    insertSandboxRegistryRowInDatabase(
+      db,
+      containerEntryToRow(runtimeState === undefined ? rest : { ...rest, runtimeState }),
+    );
     return;
   }
   if (write.operation === "remove") {

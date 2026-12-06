@@ -83,6 +83,8 @@ export type SandboxBackendHandle = {
     usePty: boolean;
     /** Request piped input without a PTY; callers must honor the returned stdinMode. */
     stdin?: boolean;
+    /** The caller's abort; an exec still queued behind a container lifecycle rejects when it aborts. */
+    signal?: AbortSignal;
   }): Promise<SandboxBackendExecSpec>;
   finalizeExec?: (params: {
     status: "completed" | "failed";

@@ -20,9 +20,13 @@ function freshSpawnState() {
   return {
     calls: [] as SpawnCall[],
     containerExists: true,
+    containerId: "c".repeat(64),
+    beforeRemove: undefined as (() => Promise<void>) | undefined,
     inspectRunning: true,
     readOnlyRoot: true,
     inspectError: "",
+    idInspectError: "",
+    idInspectStall: undefined as (() => void) | undefined,
     createError: "",
     imageError: "",
     labelHash: "",
@@ -76,7 +80,10 @@ async function createNamespaceMock() {
   };
 }
 
-async function spawnDockerProcess(commandAndArgs: string[]) {
+async function spawnDockerProcess(
+  commandAndArgs: string[],
+  options?: { cancelSignal?: AbortSignal },
+) {
   const [command = "", ...rawArgs] = commandAndArgs;
   const globalArgs: string[] = [];
   let args = rawArgs;
@@ -122,7 +129,7 @@ async function spawnDockerProcess(commandAndArgs: string[]) {
         ? result(
             0,
             JSON.stringify({
-              Id: "c".repeat(64),
+              Id: spawnState.containerId,
               State: { Running: spawnState.inspectRunning, Paused: false },
               ReadonlyRootfs: spawnState.readOnlyRoot,
               Labels: { "openclaw.configHash": spawnState.labelHash },
@@ -133,7 +140,23 @@ async function spawnDockerProcess(commandAndArgs: string[]) {
         : missing();
     }
     if (format === "{{.Id}}") {
-      return result(0, "c".repeat(64));
+      const onStall = spawnState.idInspectStall;
+      if (onStall) {
+        // A stalled engine call reports that it started, then ends only when its caller cancels it.
+        onStall();
+        return await new Promise<never>((_resolve, reject) => {
+          const cancel = () => reject(new Error("inspect cancelled"));
+          if (options?.cancelSignal?.aborted) {
+            cancel();
+          } else {
+            options?.cancelSignal?.addEventListener("abort", cancel, { once: true });
+          }
+        });
+      }
+      if (spawnState.idInspectError) {
+        return result(125, "", spawnState.idInspectError);
+      }
+      return result(0, spawnState.containerId);
     }
     if (format === '{"Mounts":{{json .Mounts}},"Tmpfs":{{json .HostConfig.Tmpfs}}}') {
       return result(
@@ -159,6 +182,7 @@ async function spawnDockerProcess(commandAndArgs: string[]) {
     return result(0, "1 0 8:1 / / rw - ext4 /dev/synthetic rw\n");
   }
   if (args[0] === "rm" && args[1] === "-f") {
+    await spawnState.beforeRemove?.();
     spawnState.containerExists = spawnState.inspectRunning = false;
   } else if (args[0] === "create") {
     if (spawnState.createError) {
@@ -171,7 +195,7 @@ async function spawnDockerProcess(commandAndArgs: string[]) {
     spawnState.inspectRunning = false;
     const label = args.find((arg) => arg.startsWith("openclaw.configHash="));
     spawnState.labelHash = label?.slice("openclaw.configHash=".length) ?? "";
-    return result(0, "c".repeat(64));
+    return result(0, spawnState.containerId);
   } else if (args[0] === "start") {
     spawnState.inspectRunning = true;
   } else if (args[0] !== "exec" && !(args[0] === "image" && args[1] === "inspect")) {

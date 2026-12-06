@@ -14,6 +14,7 @@ import {
 } from "../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.types.js";
 import type { WorkspaceStateGuard } from "../workspace-state-store.worker-contract.js";
+import { SandboxRuntimeRemovalRefusedError } from "./container-lifecycle.js";
 import {
   assertSandboxRegistryFactsCurrent,
   captureSandboxRegistryFacts,
@@ -215,10 +216,11 @@ export async function beginSandboxRegistryRemoval(
   entry: SandboxRegistryEntry,
   guard: WorkspaceStateGuard,
 ): Promise<SandboxRegistryEntry | null> {
-  return executeRegistry(
+  const started = await executeRegistry(
     { type: "sandboxRegistry.beginRemoval", input: { entry, reserveRuntime: true } },
     guard,
   );
+  return started?.entry ?? null;
 }
 
 export async function removeSandboxRegistryRuntime(
@@ -245,22 +247,46 @@ export async function removeSandboxRegistryRuntime(
     prune: options.prune,
   };
   return withSandboxRegistrySettlement(context, async () => {
-    const selected = await executeRegistry(
+    const started = await executeRegistry(
       { type: "sandboxRegistry.beginRemoval", input },
       options.guard,
       undefined,
       context,
     );
     assertCurrent();
-    if (!selected) {
+    if (!started) {
       return;
     }
+    const selected = started.entry;
+    // The state the live row held when this removal began, not the caller's snapshot.
+    const priorRuntimeState = started.priorRuntimeState;
     const remove = async (current: SandboxRegistryEntry) => {
       assertCurrent();
       const identity = { ...context.admission.identity };
       const generation = structuredClone(current);
       const finish = async () => {
-        await removeRuntime(current);
+        try {
+          await removeRuntime(current);
+        } catch (error) {
+          // Only a removal that fenced the row may restore it: an unfenced removal's restore could clear
+          // a fence a concurrent removal set on the same generation.
+          if (error instanceof SandboxRuntimeRemovalRefusedError && started.fenced) {
+            // A refused removal removed nothing, so the row goes back to the state its removal read.
+            await executeRegistry(
+              {
+                type: "sandboxRegistry.write",
+                input: {
+                  operation: "restoreRemoval",
+                  entry: { ...generation, runtimeState: priorRuntimeState },
+                },
+              },
+              options.guard,
+              undefined,
+              context,
+            );
+          }
+          throw error;
+        }
         await finishSandboxRegistryRemoval(context, identity, generation, options.guard);
       };
       if ((current.backendId ?? "docker") !== "docker") {
