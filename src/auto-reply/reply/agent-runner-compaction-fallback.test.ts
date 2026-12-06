@@ -3,7 +3,6 @@ import { writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
-import { resolveCompactionThreshold } from "@openclaw/ai/internal/shared";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it } from "vitest";
 import { isCompactionSummaryRequest } from "../../../test/helpers/compaction-summary-request.js";
@@ -39,9 +38,8 @@ it("answers after compaction without repeating it next turn", async () => {
     let summaryRequests = 0;
     let answers = 0;
     let toolRounds = 0;
-    let overWindow = 0;
+    const invalidBudgets: Array<{ input: number; output?: number }> = [];
     let summariesBeforeAnswer = 0;
-    let largestPrompt = 0;
     let publishedBeforeSummary = 0;
     let rateLimitedAfterSummary = false;
     const requests: Array<{ body: string; input: unknown[]; tokens: number }> = [];
@@ -68,15 +66,15 @@ it("answers after compaction without repeating it next turn", async () => {
             tools: wire.tools,
           }).length / 4,
         );
+        const output = wire.max_output_tokens;
         if (summaryRequests === 0) {
           publishedBeforeSummary = Math.max(
             publishedBeforeSummary,
             loadSessionEntry(scope)?.totalTokens ?? 0,
           );
         }
-        largestPrompt = Math.max(largestPrompt, tokens);
-        if (tokens + (wire.max_output_tokens ?? 4_096) > contextWindow) {
-          overWindow += 1;
+        if (typeof output !== "number" || output <= 0 || tokens + output > contextWindow) {
+          invalidBudgets.push({ input: tokens, output });
           response.writeHead(400, { "content-type": "application/json" });
           response.end(
             JSON.stringify({
@@ -251,7 +249,11 @@ it("answers after compaction without repeating it next turn", async () => {
       const summaryIndex = requests.findIndex((request) =>
         isCompactionSummaryRequest(request.body),
       );
+      expect(summaryIndex).toBeGreaterThan(0);
       const [previous, summary] = [requests[summaryIndex - 1]!, requests[summaryIndex]!];
+      // The first settled tool result over the threshold gets one chance to answer.
+      const firstCrossing = requests.findIndex((request) => request.tokens >= contextWindow * 0.85);
+      expect(firstCrossing).toBe(summaryIndex - 1);
       const previousItems = JSON.stringify(previous.input).slice(0, -1);
       expect(JSON.stringify(summary.input).startsWith(previousItems)).toBe(true);
       const added = summary.input.slice(previous.input.length) as Array<Record<string, unknown>>;
@@ -274,7 +276,6 @@ it("answers after compaction without repeating it next turn", async () => {
       expect(turnOneResult).toMatchObject({
         text: "ANSWER-1",
       });
-      expect(overWindow, "the provider received an over-window request").toBe(0);
       expect(summaryRequests).toBeGreaterThan(0);
       expect(toolRounds).toBeGreaterThan(1);
       expect(summariesBeforeAnswer).toBeGreaterThan(0);
@@ -300,23 +301,7 @@ it("answers after compaction without repeating it next turn", async () => {
       ).toHaveLength(1);
       expect(summaryRequests).toBe(summariesAfterFirstTurn);
       expect(loadSessionEntry(scope)?.compactionCount).toBe(1);
-      // The warm summary request is the request that crossed the shared trigger plus one
-      // instruction: it exceeds the trigger by at most one tool round and that instruction.
-      const trigger = resolveCompactionThreshold({
-        contextWindowTokens: contextWindow,
-        reserveTokensFloor: 0,
-      });
-      const summaryAt = requests.findIndex((request) => isCompactionSummaryRequest(request.body));
-      const beforeSummary = requests.slice(0, summaryAt);
-      const toolRound = Math.max(
-        ...beforeSummary
-          .slice(1)
-          .map((request, index) => request.tokens - beforeSummary[index]!.tokens),
-      );
-      const instruction = Math.ceil(JSON.stringify(requests[summaryAt]!.input.at(-1)).length / 4);
-      expect(largestPrompt).toBeLessThan(
-        Math.min(contextWindow, trigger + toolRound + instruction),
-      );
+      expect(invalidBudgets).toEqual([]);
     } finally {
       await waitForSessionMaintenance(sessionKey);
       const mcpManager = getSessionMcpRuntimeTestManager();

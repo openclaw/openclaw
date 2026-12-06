@@ -12,6 +12,7 @@ import { CODE_MODE_EXEC_TOOL_NAME, CODE_MODE_WAIT_TOOL_NAME } from "../code-mode
 import { buildCodeModeCatalogPrompt } from "../code-mode.js";
 import {
   applyEmbeddedAttemptToolsAllow,
+  applyEmbeddedToolEntryCap,
   mergeForcedEmbeddedAttemptToolsAllow,
 } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { normalizeToolPolicyName } from "../tool-policy.js";
@@ -126,8 +127,12 @@ export function createAgentHarnessPromptToolPolicy<T extends NamedTool>(params: 
           ),
         };
       }
-      const allowedEntries = filterTools(catalog.entries, toolsAllow, (entry) =>
-        isAgentTool(entry.tool) ? getPluginToolMeta(entry.tool) : undefined,
+      const allowedEntries = applyEmbeddedToolEntryCap(
+        catalog.entries,
+        toolsAllow,
+        (entry) => entry.tool,
+        (entry, tool) => ({ ...entry, tool }),
+        { toolMeta: getPluginToolMeta },
       );
       const catalogCount = restrictToolSearchCatalog({
         catalogRef: catalog.ref,
@@ -135,11 +140,15 @@ export function createAgentHarnessPromptToolPolicy<T extends NamedTool>(params: 
         allowedDirectToolNames: new Set(allowedTools.map((tool) => tool.name)),
         baselineEntries: allowedEntries,
       });
-      const allowedNames = new Set(allowedTools.map((tool) => normalizeToolPolicyName(tool.name)));
-      const tools = baselineTools.filter((tool) => {
-        const name = normalizeToolPolicyName(tool.name);
-        return allowedNames.has(name) || (catalogCount > 0 && catalog.controlNames.has(name));
-      });
+      const tools =
+        catalogCount && toolsAllow
+          ? filterTools(
+              baselineTools,
+              mergeForcedEmbeddedAttemptToolsAllow(toolsAllow, {
+                forceToolNames: [...catalog.controlNames],
+              }),
+            )
+          : allowedTools;
       catalog.ref.directOnlyToolNames = new Set(
         tools
           .filter((tool) => catalog.directOnlyToolNames?.has(tool.name))

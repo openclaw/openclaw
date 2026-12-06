@@ -347,6 +347,10 @@ export class ComposerDictationSession {
     }
   }
 
+  hasEchoCancellation(): boolean {
+    return this.input.hasEchoCancellation();
+  }
+
   transcriptSnapshot(): string {
     return [...this.finalTranscripts, this.currentPartial].filter(Boolean).join(" ").trim();
   }
