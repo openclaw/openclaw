@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createWizardPrompter } from "../../test/helpers/wizard-prompter.js";
 import { promptCustomApiConfig } from "./onboard-custom.js";
-import { createTestRuntime } from "./test-runtime-config-helpers.js";
+import { createTestModelDefinition, createTestRuntime } from "./test-runtime-config-helpers.js";
 
 const loadManifestMetadataSnapshot = vi.hoisted(() => vi.fn(() => ({ plugins: [] })));
 const discoveryFetch = vi.hoisted(() => vi.fn());
@@ -101,6 +101,36 @@ describe("promptCustomApiConfig", () => {
     vi.unstubAllEnvs();
     vi.useRealTimers();
   });
+
+  it.each([
+    ["gpt-4o", true, false, ["text"]],
+    ["gpt-4.1", false, false, ["text", "image"]],
+    ["deployment-x", true, true, ["text", "image"]],
+  ] as const)(
+    "keeps authored input unless the wizard asks on suffix reuse: %s",
+    async (id, authored, asks, input) => {
+      const baseUrl = "http://localhost:1234/v1";
+      const prompter = createTestPrompter({
+        text: [baseUrl, "", id, "local", ""],
+        confirm: [true],
+      });
+      const model = createTestModelDefinition(id, { input: authored ? ["text"] : undefined });
+      const { config, providerId } = await runPromptCustomApi(prompter, {
+        verification: "deferred",
+        config: {
+          models: {
+            providers: {
+              local: { baseUrl: "http://localhost:2345/v1", models: [] },
+              "local-2": { baseUrl, models: [model] },
+            },
+          },
+        },
+      });
+      expect(providerId).toBe("local-2");
+      expect(prompter.confirm).toHaveBeenCalledTimes(asks ? 1 : 0);
+      expect(config.models?.providers?.[providerId]?.models[0]?.input).toEqual(input);
+    },
+  );
 
   it.each([
     ["mistral-small-3.2-24b-instruct-2506", true, ["text", "image"]],
@@ -332,9 +362,7 @@ describe("promptCustomApiConfig", () => {
     expect(loadManifestMetadataSnapshot).toHaveBeenCalledWith(
       expect.objectContaining({ workspaceDir: target.workspaceDir }),
     );
-    const aliasPrompt = prompter.text.mock.calls.find(
-      ([options]) => options.message === "Model alias (optional)",
-    );
+    const aliasPrompt = prompter.text.mock.calls.at(-1);
     expect(aliasPrompt?.[0].validate("Operations")).toBe(
       "Alias Operations already points to openai/ops.",
     );

@@ -434,6 +434,8 @@ permissions:
   packages: read
   pull-requests: read
 
+cache-mode: read
+
 concurrency:
   group: package-acceptance-${{ github.run_id }}
   cancel-in-progress: false
@@ -1402,6 +1404,10 @@ jobs:
           path: ${{ runner.temp }}/npm12-installed-tree.jsonl
           if-no-files-found: error
           retention-days: 7
+
+      - name: Check packaged 1Password SecretRef resolver in managed layout
+        shell: bash
+        run: node scripts/check-managed-onepassword-resolver.mjs "$RUNNER_TEMP/openclaw-npm12-prefix"
 
   docker_acceptance:
     name: Docker product acceptance (artifact-only)

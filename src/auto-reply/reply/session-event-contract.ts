@@ -17,6 +17,7 @@ import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type {
   CronAgentExecutionPhaseUpdate,
+  CronJobExecutionResult,
   CronRunOutcome,
   CronRunTelemetry,
   CronStoredJob,
@@ -202,6 +203,7 @@ export type ScheduledSessionAutomation = {
     isFallback?: boolean;
   }) => void;
   onExecutionPhase?: (info: CronAgentExecutionPhaseUpdate) => void;
+  onReplyCommitted?: (result: CronJobExecutionResult) => void;
   beforeDeliver?: () => Promise<void>;
   assertDeliveryCurrent?: () => void;
   sourceDelivery?: SourceDeliveryPlan;
@@ -218,7 +220,10 @@ export type SessionEventExecution = {
   /** Admitted restart continuations can pin without an inline renderer. */
   pinnedWidgetAuthoring?: true;
   /** Admit the prepared input to the occurrence's durable custody before queueing. */
-  prepareInput?: (recorder: UserTurnTranscriptRecorder) => Promise<void>;
+  prepareInput?: (
+    recorder: UserTurnTranscriptRecorder,
+    sourceSignal?: AbortSignal,
+  ) => Promise<void>;
   /** Original command custody survives process eviction and deferred reply execution. */
   execRequestOwners?: readonly ExecRequestOwner[];
   /** Background producers inherit this turn's automatic-delivery restriction. */

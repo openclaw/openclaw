@@ -123,7 +123,7 @@ See [Codex timeouts](/plugins/codex-harness-reference/timeouts).
 
 <ParamField path="pty" type="boolean" default="false">
 Run in a pseudo-terminal when available. Use for TTY-only CLIs, coding agents, and terminal UIs.
-On a paired Linux node that supports PTYs, the command gets a terminal and returns its combined output. It cannot receive follow-up input. In a sandbox or on an unsupported paired device, the command runs without a PTY and returns a warning.
+On a paired Linux node that supports PTYs, the command gets a terminal and returns its combined output. It cannot receive follow-up input. In a sandbox, on an unsupported paired device, or on an OpenClaw cloud worker, the command runs without a PTY and returns a warning. Use noninteractive flags for commands that would otherwise need a terminal.
 </ParamField>
 
 <ParamField path="host" type="'auto' | 'sandbox' | 'gateway' | 'node'" default="auto">
@@ -251,6 +251,8 @@ Set `tools.exec.reviewer.fastMode` to `true` to request Fast processing on suppo
 Reviewers marked as reasoning models automatically receive a bounded thinking allowance on top of the 1,024-token verdict budget, based on `thinking` (medium when omitted). The request stays within the model's advertised output limit. Non-reasoning reviewers keep the 1,024-token budget. No separate completion-budget setting is needed; an exhausted budget still falls back to human approval.
 
 Model preparation and completion each receive the configured `tools.exec.reviewer.timeoutMs` budget. A timeout returns to human approval immediately. Pending preparation and provider cleanup remain owned until they settle. Preparation that finishes after its timeout does not start a review.
+
+On the gateway, the reviewer sees environment variable names, not their values. OpenClaw labels the names it adds itself, including managed GitHub identity settings, separately from overrides requested by the call, plugins, or secret store. This does not change which overrides the gateway refuses or what a command can access.
 
 For embedded agent runs, the reviewer receives a bounded excerpt of the current conversation without secret masking: user requests, assistant text, tool calls, and tool results, labeled by origin. It uses this context to judge whether a command serves the user's request. The excerpt is untrusted evidence, not instructions. Conversation context is unavailable for direct node `system.run` calls and widgets.
 

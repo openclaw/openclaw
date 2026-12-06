@@ -338,10 +338,11 @@ export function applyJobResult(
     if (
       result.status === "error" &&
       result.errorClassification?.kind === "permanent" &&
-      (isPluginCommandCronJob(job) || job.operatorSource)
+      (isPluginCommandCronJob(job) ||
+        (job.operatorSource &&
+          !(job.schedule.kind === "at" && result.errorClassification.retryOnEnable)))
     ) {
-      // A permanent error here means a retired plugin or a refused operator source:
-      // the job can never run again as written.
+      // Keep permanent failures such as source refusal or uncertain cleanup stopped.
       job.enabled = false;
       job.state.nextRunAtMs = undefined;
       job.state.startupCatchupAtMs = undefined;

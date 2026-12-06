@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { createSessionCostSummaryAccumulator } from "../infra/session-cost-usage-rollup.js";
 import { createEmptyCostUsageTotals } from "../infra/session-cost-usage-totals.js";
 import type { SessionCostSummary, UsageDailyBucket } from "../infra/session-cost-usage.types.js";
 import { createUsageAggregateAccumulator, usageModelIdentity } from "./usage-aggregates.js";
@@ -482,17 +483,33 @@ it.each(["tokens", "cost"] as const)(
   },
 );
 
-it("weights overall and daily latency by unequal reply counts", () => {
+it("weights overall and daily latency by unequal reply counts; days carry no p95", () => {
   const date = "2026-03-12";
-  const quick = { count: 2, avgMs: 50, minMs: 20, maxMs: 90, p95Ms: 80 };
-  const slow = { count: 1, avgMs: 120, minMs: 120, maxMs: 120, p95Ms: 120 };
+  const quick = { count: 2, avgMs: 50, minMs: 20, maxMs: 90 };
+  const slow = { count: 1, avgMs: 120, minMs: 120, maxMs: 120 };
   const result = aggregate(
-    { latency: quick, dailyLatency: [{ date, ...quick }] },
-    { latency: slow, dailyLatency: [{ date, ...slow }] },
+    { latency: { ...quick, p95Ms: 80 }, dailyLatency: [{ date, ...quick }] },
+    { latency: { ...slow, p95Ms: 120 }, dailyLatency: [{ date, ...slow }] },
   );
-  const weighted = { count: 3, avgMs: 220 / 3, minMs: 20, maxMs: 120, p95Ms: 120 };
-  expect(result.latency).toEqual(weighted);
+  const weighted = { count: 3, avgMs: 220 / 3, minMs: 20, maxMs: 120 };
+  expect(result.latency).toEqual({ ...weighted, p95Ms: 120 });
   expect(result.dailyLatency).toEqual([{ date, ...weighted }]);
+  expect(result.dailyLatency?.[0]).not.toHaveProperty("p95Ms");
+
+  // Instances of one family merge their daily latency the same way.
+  const family = createSessionCostSummaryAccumulator({ sessionId: "a", sessionFile: "a" });
+  for (const stats of [quick, slow]) {
+    family.add({
+      ...createEmptyCostUsageTotals(),
+      sessionId: "a",
+      latency: { ...stats, p95Ms: stats.maxMs },
+      dailyLatency: [{ date, ...stats }],
+    });
+  }
+  const merged = family.finish();
+  expect(merged.latency).toEqual({ ...weighted, p95Ms: 120 });
+  expect(merged.dailyLatency?.[0]).toEqual({ date, ...weighted });
+  expect(merged.dailyLatency?.[0]).not.toHaveProperty("p95Ms");
 });
 
 it("retains creator daily amounts and counts each multi-day session once", () => {

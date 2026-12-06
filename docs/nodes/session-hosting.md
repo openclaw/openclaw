@@ -55,8 +55,9 @@ publishes the artifact atomically, and prewarms it when supported by the executi
 The artifact contains its complete JavaScript dependency closure; the node does
 not install packages or execute lifecycle scripts. Runtime chunks are sealed and
 verified with the artifact, and cold workers complete admission before loading
-the turn runtime. Installation belongs to the session request and receives its
-cancellation signal.
+the turn runtime. Bootstrap and first-turn code use grouped chunks to reduce module
+loading, while optional runtimes stay lazy. Installation belongs to the session
+request and receives its cancellation signal.
 
 If the node reaches the Gateway through an HTTP or HTTPS forward proxy, native worker processes use the node’s route for their Gateway WebSocket. Proxy credentials stay on the node host. The node verifies the Gateway certificate or configured fingerprint before sending the worker upgrade. This does not proxy worker tools or change networking inside container-isolated workers.
 
@@ -609,7 +610,8 @@ remove the user-owned existing folder.
 These directories are mounted at their original absolute host paths so the
 sealed bundle and workspace descriptor remain valid; the session workspace is
 also the container working directory. OpenClaw passes only the existing frozen,
-non-secret worker environment allowlist and adds no other host mounts.
+non-secret worker environment allowlist. On Linux, it can also mount the system CA
+bundle described below read-only. OpenClaw adds no other host mounts.
 Container isolation protects the rest of the host filesystem and separates
 the worker process, but the worker can still modify its assigned workspace
 and private HOME and connect to the Gateway.
@@ -618,10 +620,19 @@ The container uses the engine's normal outbound networking and must be able
 to reach the Gateway worker WebSocket endpoint. A Gateway address such as
 `127.0.0.1` or `localhost` that works on the node host points back into the
 container when used by the worker; configure a Gateway address reachable from
-the container network instead. If a Gateway requires a custom certificate
-authority, `NODE_EXTRA_CA_CERTS` must point to a certificate already inside
-the mounted bundle or session workspace; OpenClaw will not mount another host
-path for it. Browser assignments that require access to host-only browser
+the container network instead.
+
+On Linux, OpenClaw mounts the selected system CA bundle read-only when
+`NODE_EXTRA_CA_CERTS` names `/etc/ssl/certs/ca-certificates.crt`,
+`/etc/pki/tls/certs/ca-bundle.crt`, or `/etc/ssl/ca-bundle.pem`.
+This covers automatic selection for version-manager Node installations, including
+Mise, and values already saved in installed services. OpenClaw mounts only the
+resolved bundle file, never its containing directory.
+
+If a Gateway requires another custom certificate authority, `NODE_EXTRA_CA_CERTS`
+must point to a certificate already inside the mounted bundle or session workspace.
+OpenClaw won't mount another host path for it.
+Browser assignments that require access to host-only browser
 state are not supported in container-isolated sessions.
 
 Cancellation and fencing terminate the container itself rather than only the

@@ -207,7 +207,7 @@ export async function promptCustomApiConfig(params: {
   const selectModel = async (): Promise<string> => {
     if (compatibilityChoice !== "anthropic") {
       const modelIds = await discoverCustomApiModelIds({ baseUrl, apiKey: resolvedApiKey });
-      if (modelIds.length > 0) {
+      if (modelIds?.length) {
         const selected = await prompter.select({
           message: t("wizard.customProvider.modelId"),
           options: [
@@ -359,7 +359,7 @@ export async function promptCustomApiConfig(params: {
   const imageInputInference = resolveCustomModelImageInputInference(modelId);
   const supportsImageInput =
     imageInputInference.confidence === "known"
-      ? imageInputInference.supportsImageInput
+      ? "infer"
       : await prompter.confirm({
           message: t("wizard.customProvider.imageInput"),
           initialValue: imageInputInference.supportsImageInput,

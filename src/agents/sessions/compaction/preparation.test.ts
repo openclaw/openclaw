@@ -1,26 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { getMessageFromEntryForCompaction } from "../../../../packages/agent-core/src/harness/compaction/compaction-cut-point.js";
-import { collectCompactionPreparationEntryFact } from "../../../../packages/agent-core/src/harness/compaction/compaction-preparation.js";
-import { MAX_COMPACTION_SUMMARY_CHARS } from "../../../../packages/agent-core/src/harness/compaction/compaction.js";
 import { convertToLlm } from "../../../../packages/agent-core/src/harness/messages.js";
-import { projectSessionContextMessage } from "../../../../packages/agent-core/src/harness/session/session.js";
 import type { PersistedUserTurnMessage } from "../../../sessions/user-turn-input.types.js";
 import { resolveProjectedRequestPressure } from "../../embedded-agent-runner/run/preemptive-compaction.js";
 import { createZeroUsageFixture } from "../../test-helpers/usage-fixtures.js";
-import {
-  collectMessageTokenPressureFact,
-  createFixedRequestTokenEstimator,
-} from "../context-token-pressure.js";
 import type { SessionEntry, SessionMessageEntry } from "../session-manager-types.js";
-import {
-  createCompactionReplacementProjector,
-  prepareAgentCompactionWork,
-  prepareAgentCompactionWorkFromFacts,
-} from "./preparation.js";
-import type {
-  AgentCompactionPreparationOptions,
-  AgentCompactionPreparationEntryFact,
-} from "./preparation.types.js";
+import { prepareAgentCompactionWork } from "./preparation.js";
+import type { AgentCompactionPreparationOptions } from "./preparation.types.js";
 import { createCompactionRequestBudget, estimateCompactedRequestTokens } from "./request-budget.js";
 
 function userEntry(
@@ -47,7 +32,6 @@ function options() {
   return {
     itemId: "planned-compaction",
     mode: "manual",
-    summaryOutputPolicy: "none",
     settings: { enabled: true, reserveTokens: 1_000, keepRecentTokens: 1 },
     requestBudget: {
       contextWindow: 10_000,
@@ -57,81 +41,6 @@ function options() {
       pendingUserIdempotencyKey: "pending",
     },
   } satisfies AgentCompactionPreparationOptions;
-}
-
-function prepareWithFactParity(entries: SessionEntry[], input: AgentCompactionPreparationOptions) {
-  const facts = entries.map((entry, index): AgentCompactionPreparationEntryFact => {
-    const fact = collectCompactionPreparationEntryFact(entry, index);
-    return {
-      ...fact,
-      idempotencyKey:
-        entry.type === "message" &&
-        "idempotencyKey" in entry.message &&
-        typeof entry.message.idempotencyKey === "string"
-          ? entry.message.idempotencyKey
-          : undefined,
-    };
-  });
-  const { systemPrompt, tools, ...scalarInput } = input;
-  let replacementCalls = 0;
-  const fromFacts = () =>
-    prepareAgentCompactionWorkFromFacts(
-      facts,
-      {
-        ...scalarInput,
-        fixedTokenPressure: createFixedRequestTokenEstimator()({ systemPrompt, tools }),
-      },
-      (preparation, budget) => {
-        replacementCalls += 1;
-        return estimateCompactedRequestTokens(
-          createCompactionReplacementProjector(entries, input.itemId)(preparation, ""),
-          budget,
-        );
-      },
-      (fact, context) => {
-        const entry = entries[fact.sourceIndex]!;
-        const message =
-          context === "message"
-            ? getMessageFromEntryForCompaction(entry)
-            : projectSessionContextMessage({
-                entry,
-                context,
-                placement: fact.pendingBackground ? entry : undefined,
-              });
-        return message ? collectMessageTokenPressureFact(message) : undefined;
-      },
-    );
-  let expected: ReturnType<typeof prepareAgentCompactionWork>;
-  try {
-    expected = prepareAgentCompactionWork(entries, input);
-  } catch (error) {
-    expect(fromFacts).toThrow(error instanceof Error ? error.message : String(error));
-    expect(replacementCalls).toBe(0);
-    throw error;
-  }
-  const actual = fromFacts();
-  expect(replacementCalls).toBe(expected.status === "prepared" && expected.requestBudget ? 1 : 0);
-  if (expected.status === "prepared" && actual.status === "prepared") {
-    const {
-      contextMessages: _context,
-      projectReplacement: _project,
-      preparation,
-      ...metadata
-    } = expected;
-    const { messagesToSummarize, turnPrefixMessages, ...details } = preparation;
-    const { historyEntryIndexes, turnPrefixEntryIndexes, ...actualDetails } = actual.preparation;
-    expect(actual).toEqual({ ...metadata, preparation: actual.preparation });
-    expect(actualDetails).toEqual({
-      ...details,
-      firstKeptEntryIndex: entries.findIndex((entry) => entry.id === preparation.firstKeptEntryId),
-    });
-    const project = (index: number) => getMessageFromEntryForCompaction(entries[index]!);
-    expect(historyEntryIndexes.map(project)).toEqual(messagesToSummarize);
-    expect(turnPrefixEntryIndexes.map(project)).toEqual(turnPrefixMessages);
-  } else {
-    expect(actual).toEqual(expected);
-  }
-  return expected;
 }
 
 describe("prepareAgentCompactionWork", () => {
@@ -157,10 +66,9 @@ describe("prepareAgentCompactionWork", () => {
       pendingUserIdempotencyKey: pending.id,
     });
     expect(requestBudget.fixedTokens + reserveTokens).toBeGreaterThan(contextWindow);
-    const work = prepareWithFactParity([...archive, pending], {
+    const work = prepareAgentCompactionWork([...archive, pending], {
       ...options(),
       mode: "auto",
-      systemPrompt,
       settings: { enabled: true, keepRecentTokens: 20_000, reserveTokens },
       requestBudget,
       pendingUserEntryId: pending.id,
@@ -170,7 +78,6 @@ describe("prepareAgentCompactionWork", () => {
       throw new Error("Expected the archive to be compacted");
     }
     const retained = work.projectReplacement(work.preparation, "The archive code is copper.");
-    expect(retained).toContainEqual(latest.message);
     expect(retained).toContainEqual(pending.message);
     const next = resolveProjectedRequestPressure({
       context: { systemPrompt, messages: convertToLlm(retained) },
@@ -202,7 +109,7 @@ describe("prepareAgentCompactionWork", () => {
     const entries: SessionEntry[] = [history, pending, answer];
     const before = structuredClone(entries);
     const input = { ...options(), requestState: "unresolved" as const };
-    const planned = prepareWithFactParity(entries, input);
+    const planned = prepareAgentCompactionWork(entries, input);
     expect(planned.status).toBe("prepared");
     if (planned.status !== "prepared" || !planned.requestBudget) {
       throw new Error("Expected budgeted preparation");
@@ -231,19 +138,19 @@ describe("prepareAgentCompactionWork", () => {
       Math.floor((9_000 - retainedTokens) / 1.2) - 1,
     );
     expect(
-      prepareWithFactParity(entries, { ...input, pendingUserEntryId: pending.id }),
+      prepareAgentCompactionWork(entries, { ...input, pendingUserEntryId: pending.id }),
     ).toMatchObject({ pendingEntryId: pending.id, preparation: { firstKeptEntryId: pending.id } });
     expect(() =>
-      prepareWithFactParity(entries, { ...input, pendingUserEntryId: "missing-admission" }),
+      prepareAgentCompactionWork(entries, { ...input, pendingUserEntryId: "missing-admission" }),
     ).toThrow("find the admitted pending user request");
     expect(() =>
-      prepareWithFactParity(entries, {
+      prepareAgentCompactionWork(entries, {
         ...input,
         requestBudget: { ...input.requestBudget, fixedTokens: 12_001 },
       }),
     ).toThrow("No further history compaction can make this request fit");
 
-    const queued = prepareWithFactParity(entries, {
+    const queued = prepareAgentCompactionWork(entries, {
       ...input,
       requestBudget: { ...planned.requestBudget, pendingUserIdempotencyKey: "not-recorded-yet" },
     });
@@ -255,38 +162,6 @@ describe("prepareAgentCompactionWork", () => {
     expect(queued.preparation.requestSelection).toBeUndefined();
     expect(queued.preparation.latestUnresolvedUserRequest).toBeUndefined();
     expect(entries).toEqual(before);
-  });
-
-  it("keeps the SDK manual minimum-tail fallback for budgeted none-policy work", () => {
-    const entries = [
-      userEntry("history", "Earlier work."),
-      userEntry("recent", "Recent work.", "history"),
-    ];
-    const input = options();
-    const requestBudget = { ...input.requestBudget, pendingTokens: 0 };
-    const configured = {
-      ...input,
-      requestBudget,
-      settings: { ...input.settings, keepRecentTokens: 10_000 },
-    };
-    const planned = prepareWithFactParity(entries, configured);
-    expect(planned.status).toBe("prepared");
-    if (planned.status !== "prepared") {
-      throw new Error("Expected manual minimum-tail preparation");
-    }
-    expect(planned.preparation.firstKeptEntryId).toBe("recent");
-    expect(planned.preparation.settings.keepRecentTokens).toBe(0);
-    expect(configured.settings.keepRecentTokens).toBe(10_000);
-    expect(prepareWithFactParity(entries, { ...configured, mode: "auto" })).toEqual({
-      status: "skipped",
-      reason: "Nothing to compact (session too small)",
-    });
-    expect(
-      prepareWithFactParity(entries, {
-        ...configured,
-        summaryOutputPolicy: "retry-invalid-once",
-      }),
-    ).toEqual({ status: "skipped", reason: "Nothing to compact (session too small)" });
   });
 
   it("shares fallback pressure, reset selection, manual errors and scalar standalone costs", () => {
@@ -303,16 +178,11 @@ describe("prepareAgentCompactionWork", () => {
         reserveTokens: 20_000,
       },
     };
-    expect(prepareWithFactParity(entries, fallback).status).toBe("prepared");
+    expect(prepareAgentCompactionWork(entries, fallback).status).toBe("prepared");
     expect(
-      prepareWithFactParity(entries, {
+      prepareAgentCompactionWork(entries, {
         ...base,
         requestBudget: undefined,
-        summaryOutputPolicy: "deterministic",
-        contextWindow: 100_000,
-        systemPrompt: "Fixed instructions",
-        tools: [{ name: "read", description: "Read a file", parameters: {} }],
-        settings: { ...base.settings, maxSummaryChars: MAX_COMPACTION_SUMMARY_CHARS + 1 },
       }).status,
     ).toBe("prepared");
     const reset: SessionEntry = {
@@ -325,16 +195,16 @@ describe("prepareAgentCompactionWork", () => {
     };
     const after = userEntry("after", "Post-reset history.", reset.id);
     expect(
-      prepareWithFactParity(
+      prepareAgentCompactionWork(
         [...entries, reset, after, userEntry("latest", "Newest request.", after.id)],
         fallback,
       ).status,
     ).toBe("prepared");
-    expect(() => prepareWithFactParity([], { ...base, requestBudget: undefined })).toThrow(
+    expect(() => prepareAgentCompactionWork([], { ...base, requestBudget: undefined })).toThrow(
       "Nothing to compact (session too small)",
     );
     expect(() =>
-      prepareWithFactParity(
+      prepareAgentCompactionWork(
         [
           {
             type: "compaction",
@@ -351,17 +221,37 @@ describe("prepareAgentCompactionWork", () => {
       ),
     ).toThrow("Already compacted");
     expect(() =>
-      prepareWithFactParity([recent], {
+      prepareAgentCompactionWork([recent], {
         ...fallback,
         requestBudget: { ...fallback.requestBudget, contextWindow: 20 },
       }),
     ).toThrow("No further history compaction can make this request fit");
     expect(() =>
-      prepareWithFactParity(entries, {
+      prepareAgentCompactionWork(entries, {
         ...fallback,
         requestFromEntryId: "missing-request",
         requestState: "unresolved",
       }),
     ).toThrow("Compaction cannot find the admitted request");
+  });
+
+  it("summarizes the configured recent tail when recovery asks for the minimum tail", () => {
+    const entries = ["first", "second", "third"].map((id, index, ids) =>
+      userEntry(id, `Turn ${id}.`, index ? ids[index - 1] : null),
+    );
+    const settings = { enabled: true, reserveTokens: 1_000, keepRecentTokens: 20_000 };
+    const work = (minimumTail?: true) =>
+      prepareAgentCompactionWork(entries, {
+        itemId: "recovery",
+        mode: "auto",
+        settings,
+        ...(minimumTail ? { minimumTail } : {}),
+      });
+
+    expect(work()).toMatchObject({ status: "skipped" });
+    expect(work(true)).toMatchObject({
+      status: "prepared",
+      preparation: { firstKeptEntryId: "third" },
+    });
   });
 });

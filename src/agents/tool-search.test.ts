@@ -23,8 +23,8 @@ import { createPromptBuildToolPolicy } from "./embedded-agent-runner/run/attempt
 import { normalizeAgentRuntimeTools } from "./runtime-plan/tools.js";
 import { fakeTool } from "./test-helpers/fake-tool.js";
 import { formatToolExecutionErrorMessage } from "./tool-execution-error.js";
+import { filterToolsByPolicy } from "./tool-operation-policy.js";
 import type { ToolOutcomeObservation } from "./tool-outcome-observation.js";
-import { filterToolsByPolicy } from "./tool-policy-match.js";
 import { addClientToolsToToolCatalog } from "./tool-search-catalog.js";
 import { ToolSearchRuntime } from "./tool-search-runtime.js";
 import {

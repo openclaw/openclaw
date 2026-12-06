@@ -68,6 +68,8 @@ export async function checkNodeNpm(npm: string, env: NodeJS.ProcessEnv, timeoutM
 export async function preflight(params: {
   target: UpdateTarget;
   runningRoot: string;
+  /** On the first package-to-Git switch, local edits belong to the source checkout. */
+  checkoutToCheck?: string;
   prefix: string;
   node?: string;
   env?: NodeJS.ProcessEnv;
@@ -133,7 +135,8 @@ export async function preflight(params: {
     if (params.target.kind === "git") {
       // The release builds from the commit; local edits would silently stop running.
       reason = "dirty";
-      const status = await runCommandWithTimeout(gitCleanCheckArgs(params.runningRoot), {
+      const checkout = params.checkoutToCheck ?? params.runningRoot;
+      const status = await runCommandWithTimeout(gitCleanCheckArgs(checkout), {
         env,
         timeoutMs: 30_000,
         killProcessTree: true,
@@ -141,7 +144,7 @@ export async function preflight(params: {
       let changes = status.stdout.trim().split("\n").filter(Boolean);
       if (changes.includes("?? .openclaw-launcher")) {
         const marker = await fs
-          .readFile(path.join(params.runningRoot, ".openclaw-launcher"), "utf8")
+          .readFile(path.join(checkout, ".openclaw-launcher"), "utf8")
           .catch(ignoreMissingPath);
         // A rolled-back linked source keeps the forwarding marker written by this owner.
         // Never exempt a tracked edit or a marker naming another installation.

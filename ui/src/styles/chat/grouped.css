@@ -152,7 +152,8 @@
   }
 }
 
-/* Without a reply line the avatar starts at the row's top edge. */
+/* Align with the leading avatar when present. An avatar-less row keeps the
+   ordinary activity inset instead of crossing its virtual row's paint edge. */
 :is(.chat-avatar, .chat-avatar-slot)
   + .chat-group-messages
   > .chat-agent-run-body:first-child
@@ -162,7 +163,7 @@
   ):first-child {
   margin-block-start: var(
     --chat-opening-activity-inset,
-    calc((var(--chat-avatar-column) - var(--chat-text-size) * 1.5) / 2)
+    max(4px, (var(--chat-avatar-column) - var(--chat-text-size) * 1.5) / 2)
   );
 }
 
@@ -350,7 +351,8 @@
 }
 
 .chat-group-footer:has(> .chat-message-reactions) > .chat-group-footer__meta,
-.chat-group-footer:has(> .chat-message-reactions) > .chat-group-footer-actions {
+.chat-group-footer:has(> .chat-message-reactions) > .chat-group-footer-actions,
+.chat-inter-session-message > .chat-session-activity__meta .chat-group-timestamp {
   opacity: var(--chat-footer-disclosure-opacity, 0);
   pointer-events: var(--chat-footer-disclosure-pointer-events, none);
   transition: opacity 120ms ease-out;
@@ -2115,22 +2117,6 @@ button.chat-reply-attribution__target:disabled {
   .chat-group.user.chat-group--peer {
     --chat-persistent-footer-opacity: 1;
   }
-}
-
-/* Only the open entry fills the incoming column, including on narrow screens.
-   Other entries in the same sender group keep their compact forwarded width. */
-.chat-inter-session-message:has(
-  > .chat-bubble > .chat-message-disclosure--description.is-expanded
-) {
-  align-self: stretch;
-}
-
-.chat-group--inter-session
-  > .chat-group-messages
-  > .chat-inter-session-message
-  > .chat-bubble:has(> .chat-message-disclosure--description.is-expanded) {
-  width: 100%;
-  max-width: 100%;
 }
 
 /* Optional two-sided conversation skin. Keep activity/tool surfaces and

@@ -162,7 +162,7 @@ function sessionDetailItems(
     }
   };
   add("sessionsView.group", row.category);
-  add("sessionsView.status", row.status);
+  add("sessionsView.status", row.status && t(SESSION_RUN_STATUS_LABELS[row.status]));
   if (row.goal) {
     details.push({ key: "sessionsView.goal", value: formatGoalDetail(row.goal) });
   }

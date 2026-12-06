@@ -4,6 +4,7 @@ import {
   isWorkerGatewayToolFrameWithinBudget,
   WORKER_EXEC_DEFAULTS_PROTOCOL_FEATURE,
   WORKER_GATEWAY_MCP_GUEST_RESULT_PROTOCOL_FEATURE,
+  WORKER_PLUGIN_TOOL_RANK_PROTOCOL_FEATURE,
   WorkerToolSurfaceSchema,
   type WorkerGatewayToolInvokeResult,
   type WorkerGatewayToolUpdateFrame,
@@ -21,11 +22,15 @@ import {
   copyAgentToolMetadata,
   getAgentToolExecutionLocation,
 } from "../../agents/agent-tool-metadata.js";
-import { applyEmbeddedAttemptToolsAllow } from "../../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
+import {
+  applyEmbeddedAttemptToolsAllow,
+  applyEmbeddedToolEntryCap,
+} from "../../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "../../agents/harness/tool-surface-bridge.js";
 import { consumeMcpCodeModeGuestResult } from "../../agents/mcp-content.js";
 import { projectAgentToolDefinition } from "../../agents/prepared-tool-definition.js";
 import { readToolExecutionRefusal } from "../../agents/tool-effect-receipt.js";
+import { toolPolicyNames } from "../../agents/tool-operation-identity.js";
 import { buildRunGrantedToolDirectory } from "../../agents/tool-search.js";
 import type { AnyAgentTool } from "../../agents/tools/common.js";
 import { getPluginToolMeta, setPluginToolMeta } from "../../plugins/tool-metadata.js";
@@ -85,8 +90,12 @@ export function createWorkerGatewayToolRuntime(params: {
       if (toolsAllow === undefined) {
         return [...handles.values()].filter(isAgentToolExecutionAvailable).map((tool) => tool.name);
       }
-      const allowed = new Set(
-        applyEmbeddedAttemptToolsAllow([...handles.values()], toolsAllow).map((tool) => tool.name),
+      const admitted = applyEmbeddedToolEntryCap(
+        [...handles],
+        toolsAllow,
+        ([, tool]) => tool,
+        ([id], tool): [string, AnyAgentTool] => [id, tool],
+        { toolMeta: getPluginToolMeta },
       );
       additionalInheritedToolNames = applyEmbeddedAttemptToolsAllow(
         additionalInheritedToolNames.map((name) => ({ name })),
@@ -94,11 +103,12 @@ export function createWorkerGatewayToolRuntime(params: {
       ).map((tool) => tool.name);
       // Prompt-hook restrictions gate execution and keep the session's definitions; a
       // refused tool answers at the Gateway, never at the placement.
-      const callableNames = new Set<string>();
-      const refusedIds = new Set<string>();
+      const allowedById = new Map(admitted);
       for (const [id, tool] of handles) {
-        if (!allowed.has(tool.name)) {
-          refusedIds.add(id);
+        const allowed = allowedById.get(id);
+        if (allowed) {
+          handles.set(id, allowed);
+        } else {
           // Refuse whatever the handle was: an unavailable tool can still run part of its work.
           const refused = markAgentToolExecutionUnavailable(
             copyAgentToolMetadata(
@@ -112,21 +122,30 @@ export function createWorkerGatewayToolRuntime(params: {
           // The refusal answers at the Gateway, whatever the tool's own placement.
           bindAgentToolExecutionLocation(refused, { kind: "gateway" });
           handles.set(id, refused);
-        } else if (isAgentToolExecutionAvailable(tool)) {
-          callableNames.add(tool.name);
         }
       }
       for (const tool of preparedSurface.tools) {
-        if (refusedIds.has(tool.id)) {
+        if (!allowedById.has(tool.id)) {
           tool.execution = "gateway";
         }
       }
       modelTools = undefined;
-      return [...callableNames];
+      return [
+        ...new Set(
+          admitted
+            .filter(([, tool]) => isAgentToolExecutionAvailable(tool))
+            .map(([, tool]) => tool.name),
+        ),
+      ];
     },
-    getAdditionalInheritedToolNames() {
+    getInheritedToolNames(authorized) {
       assertCurrent();
-      return additionalInheritedToolNames;
+      return [
+        ...Array.from(issuedTools?.values() ?? [])
+          .filter((tool) => authorized(tool.name) && isAgentToolExecutionAvailable(tool))
+          .flatMap(toolPolicyNames),
+        ...additionalInheritedToolNames,
+      ];
     },
     isToolCallable(name) {
       assertCurrent();
@@ -141,13 +160,20 @@ export function createWorkerGatewayToolRuntime(params: {
         .then(({ tools, policy, presentation, additionalInheritedToolNames: names = [] }) => {
           assertCurrent();
           const handles = new Map<string, AnyAgentTool>();
+          const supportsRank = identity.protocolFeatures.includes(
+            WORKER_PLUGIN_TOOL_RANK_PROTOCOL_FEATURE,
+          );
           const catalog = {
             generation,
             policy,
             presentation,
             tools: tools.map((tool, index) => {
               const location = getAgentToolExecutionLocation(tool);
-              const plugin = getPluginToolMeta(tool);
+              const metadata = getPluginToolMeta(tool);
+              const plugin = metadata && structuredClone(metadata);
+              if (plugin && !supportsRank) {
+                delete plugin.alwaysLoadedRank;
+              }
               // Local MCP handles also cross the node supervisor. Keep them distinct
               // across turns on a retained worker even when catalog indices repeat.
               const id =
@@ -161,7 +187,7 @@ export function createWorkerGatewayToolRuntime(params: {
                 plugin: plugin
                   ? Value.Clean(
                       WorkerToolSurfaceSchema.properties.tools.items.properties.plugin,
-                      structuredClone(plugin),
+                      plugin,
                     )
                   : undefined,
                 ...(location.kind === "gateway" && location.replay
@@ -173,8 +199,7 @@ export function createWorkerGatewayToolRuntime(params: {
                 definition: {
                   ...projectAgentToolDefinition(tool),
                   outputSchema: tool.outputSchema,
-                  // Workers have no on-demand promotion; on-demand tools keep the direct contract.
-                  catalogMode: tool.catalogMode ? "direct-only" : undefined,
+                  catalogMode: tool.catalogMode === "direct-only" ? "direct-only" : undefined,
                 },
               };
             }),

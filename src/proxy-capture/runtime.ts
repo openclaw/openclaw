@@ -7,7 +7,7 @@ import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { resolveEnabledDebugProxySettings, type DebugProxySettings } from "./env.js";
 import {
-  type CaptureShortValueRedactor,
+  type CaptureHeaderValueRedactor,
   prepareCaptureRequestHeaders,
   redactCaptureText,
   redactedCaptureHeaders,
@@ -66,12 +66,15 @@ function protocolFromUrl(url: URL): CaptureProtocol {
   }
 }
 
-function redactCaptureUrl(rawUrl: string): string {
+function redactCaptureUrl(rawUrl: string): URL {
   let url: URL;
   try {
     url = new URL(rawUrl);
   } catch {
-    return "https://redacted.invalid/%5BREDACTED%5D";
+    return new URL("https://redacted.invalid/%5BREDACTED%5D");
+  }
+  if (!hasRegisteredSecretValuesForRedaction()) {
+    return url;
   }
   const decodeComponent = (value: string) => {
     try {
@@ -122,13 +125,23 @@ function redactCaptureUrl(rawUrl: string): string {
   }
   const serialized = url.toString();
   return redactCaptureText(serialized) === serialized
-    ? serialized
-    : `${url.protocol}//redacted.invalid/%5BREDACTED%5D`;
+    ? url
+    : new URL(`${url.protocol}//redacted.invalid/%5BREDACTED%5D`);
+}
+
+function captureUrlFields(rawUrl: string, redactHeaderValues?: CaptureHeaderValueRedactor) {
+  const url = redactCaptureUrl(rawUrl);
+  const path = url.pathname + url.search;
+  return {
+    protocol: protocolFromUrl(url),
+    host: redactHeaderValues?.(url.host, false) ?? url.host,
+    path: redactHeaderValues?.(path, false) ?? path,
+  };
 }
 
 function redactCapturePayload(
   value: string | Buffer | null | undefined,
-  redactShort?: CaptureShortValueRedactor,
+  redactHeaderValues?: CaptureHeaderValueRedactor,
   truncated = false,
 ): string | Buffer | null {
   if (value == null) {
@@ -136,12 +149,12 @@ function redactCapturePayload(
   }
   if (Buffer.isBuffer(value) && !isUtf8(value)) {
     // Binary frames can mix arbitrary bytes with credential text.
-    return redactShort || hasRegisteredSecretValuesForRedaction()
+    return redactHeaderValues || hasRegisteredSecretValuesForRedaction()
       ? REDACTED_CAPTURE_BINARY_PAYLOAD
       : value;
   }
   const text = typeof value === "string" ? value : value.toString("utf8");
-  const redacted = redactCaptureText(text, redactShort, truncated);
+  const redacted = redactCaptureText(text, redactHeaderValues, truncated);
   if (redacted === text) {
     return value;
   }
@@ -151,14 +164,23 @@ function redactCapturePayload(
 function redactedCaptureJson(
   value: unknown,
   stringify: typeof safeJsonString = safeJsonString,
+  redactHeaderValues?: CaptureHeaderValueRedactor,
 ): string | undefined {
   const serialized = stringify(value);
-  return serialized === undefined ? undefined : redactCaptureText(serialized);
+  if (!serialized || (!redactHeaderValues && !hasRegisteredSecretValuesForRedaction())) {
+    return serialized;
+  }
+  // Redact keys and string values without treating JSON syntax or numbers as credentials.
+  return serialized.replace(/"(?:\\.|[^"\\])*"/gu, (token) => {
+    const content: string = JSON.parse(token);
+    const redacted = redactCaptureText(content, redactHeaderValues);
+    return redacted === content ? token : JSON.stringify(redacted);
+  });
 }
 
 function createHttpCaptureEventBase(params: {
   settings: DebugProxySettings;
-  url: URL;
+  url: ReturnType<typeof captureUrlFields>;
   transport?: "http" | "sse";
   direction: CaptureDirection;
   kind: CaptureEventKind;
@@ -170,13 +192,13 @@ function createHttpCaptureEventBase(params: {
     ts: Date.now(),
     sourceScope: "openclaw",
     sourceProcess: params.settings.sourceProcess,
-    protocol: params.transport ?? protocolFromUrl(params.url),
+    protocol: params.transport ?? params.url.protocol,
     direction: params.direction,
     kind: params.kind,
     flowId: params.flowId,
     method: params.method,
     host: params.url.host,
-    path: `${params.url.pathname}${params.url.search}`,
+    path: params.url.path,
   };
 }
 
@@ -298,6 +320,17 @@ function writeCaptureEvent(
   store.recordEvent({ ...event, ...fields });
 }
 
+function prepareHttpCaptureHeaders(params: HttpCaptureParams | HttpCaptureErrorParams) {
+  return prepareCaptureRequestHeaders(
+    params.requestHeaders,
+    Array.isArray(params.meta?.sensitiveRequestHeaderNames)
+      ? params.meta.sensitiveRequestHeaderNames.filter(
+          (name): name is string => typeof name === "string",
+        )
+      : undefined,
+  );
+}
+
 function captureOwnedHttpError(
   params: HttpCaptureErrorParams,
   owner: CaptureOwner,
@@ -305,13 +338,13 @@ function captureOwnedHttpError(
 ): void | Promise<void> {
   const asynchronous = execution.asynchronous;
   try {
-    const captureUrl = redactCaptureUrl(params.url);
+    const { redactHeaderValues } = prepareHttpCaptureHeaders(params);
     return writeCaptureEvent(
       owner,
       {
         ...createHttpCaptureEventBase({
           settings: owner.settings,
-          url: new URL(captureUrl),
+          url: captureUrlFields(params.url, redactHeaderValues),
           transport: params.transport,
           direction: "local",
           kind: "error",
@@ -320,8 +353,13 @@ function captureOwnedHttpError(
         }),
         errorText: redactCaptureText(
           params.error instanceof Error ? params.error.message : String(params.error),
+          redactHeaderValues,
         ),
-        metaJson: redactedCaptureJson(params.meta, owner.runtime.safeJsonString),
+        metaJson: redactedCaptureJson(
+          params.meta,
+          owner.runtime.safeJsonString,
+          redactHeaderValues,
+        ),
       },
       undefined,
       execution,
@@ -343,8 +381,7 @@ function captureOwnedHttpExchange(
   const asynchronous = execution.asynchronous;
   const { settings, runtime } = owner;
   const flowId = params.flowId ?? randomUUID();
-  const captureUrl = redactCaptureUrl(params.url);
-  const url = new URL(captureUrl);
+  let url: ReturnType<typeof captureUrlFields>;
   const method = params.method;
   const transport = params.transport;
   const responseStatus = params.response.status;
@@ -353,7 +390,7 @@ function captureOwnedHttpExchange(
   let metaJson: string | undefined;
   let meta: unknown;
   let requestWrite: void | Promise<void>;
-  let redactShort: CaptureShortValueRedactor | undefined;
+  let redactHeaderValues: CaptureHeaderValueRedactor | undefined;
   try {
     const body = params.requestBody;
     const requestBody =
@@ -363,26 +400,20 @@ function captureOwnedHttpExchange(
           ? Buffer.from(body.buffer, body.byteOffset, body.byteLength)
           : null;
     // Metadata must not change while response reading or cold worker admission awaits.
-    metaJson = redactedCaptureJson(params.meta, runtime.safeJsonString);
+    const request = prepareHttpCaptureHeaders(params);
+    redactHeaderValues = request.redactHeaderValues;
+    url = captureUrlFields(params.url, redactHeaderValues);
+    metaJson = redactedCaptureJson(params.meta, runtime.safeJsonString, redactHeaderValues);
     meta = metaJson === undefined ? undefined : JSON.parse(metaJson);
-    const request = prepareCaptureRequestHeaders(
-      params.requestHeaders,
-      Array.isArray(params.meta?.sensitiveRequestHeaderNames)
-        ? params.meta.sensitiveRequestHeaderNames.filter(
-            (name): name is string => typeof name === "string",
-          )
-        : undefined,
-    );
-    redactShort = request.redactShort;
     const headers = params.response.headers;
     responseHeadersJson =
       typeof headers?.entries === "function"
-        ? runtime.safeJsonString(redactedCaptureHeaders(headers, redactShort))
+        ? runtime.safeJsonString(redactedCaptureHeaders(headers, redactHeaderValues))
         : undefined;
     const contentType =
       typeof headers?.get === "function" ? headers.get("content-type") : undefined;
     responseContentType =
-      contentType == null ? undefined : redactCaptureText(contentType, redactShort);
+      contentType == null ? undefined : redactCaptureText(contentType, redactHeaderValues);
     requestWrite = writeCaptureEvent(
       owner,
       {
@@ -399,7 +430,10 @@ function captureOwnedHttpExchange(
         headersJson: runtime.safeJsonString(request.headers),
         metaJson,
       },
-      { data: redactCapturePayload(requestBody, redactShort), contentType: request.contentType },
+      {
+        data: redactCapturePayload(requestBody, redactHeaderValues),
+        contentType: request.contentType,
+      },
       execution,
     );
   } catch (error) {
@@ -433,6 +467,7 @@ function captureOwnedHttpExchange(
         errorText: failed
           ? redactCaptureText(
               result.error instanceof Error ? result.error.message : String(result.error),
+              redactHeaderValues,
             )
           : undefined,
         metaJson:
@@ -450,7 +485,11 @@ function captureOwnedHttpExchange(
       const payload =
         "buffer" in result
           ? {
-              data: redactCapturePayload(result.buffer, redactShort, result.status !== "captured"),
+              data: redactCapturePayload(
+                result.buffer,
+                redactHeaderValues,
+                result.status !== "captured",
+              ),
               contentType: responseContentType,
             }
           : undefined;
@@ -499,8 +538,7 @@ function captureOwnedWsEvent(
   execution: CaptureExecution,
 ): void | Promise<void> {
   const { settings, runtime } = owner;
-  const captureUrl = redactCaptureUrl(params.url);
-  const url = new URL(captureUrl);
+  const url = captureUrlFields(params.url);
   return writeCaptureEvent(
     owner,
     {
@@ -508,12 +546,10 @@ function captureOwnedWsEvent(
       ts: Date.now(),
       sourceScope: "openclaw",
       sourceProcess: settings.sourceProcess,
-      protocol: protocolFromUrl(url),
+      ...url,
       direction: params.direction,
       kind: params.kind,
       flowId: params.flowId,
-      host: url.host,
-      path: `${url.pathname}${url.search}`,
       closeCode: params.closeCode,
       errorText: params.errorText === undefined ? undefined : redactCaptureText(params.errorText),
       metaJson: redactedCaptureJson(params.meta, runtime.safeJsonString),
