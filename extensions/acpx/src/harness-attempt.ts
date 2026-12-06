@@ -33,6 +33,10 @@ import { appendSessionTranscriptMessageByIdentityStrict } from "openclaw/plugin-
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { AcpRuntimeHandle, AcpRuntimeTurnInput } from "../runtime-api.js";
 import { readAcpSelectOption } from "./harness-config-option.js";
+import {
+  createAcpHarnessToolProjector,
+  type AcpToolStreamEvent,
+} from "./harness-tool-projection.js";
 import type { CompleteAcpRuntime } from "./runtime-proxy.js";
 
 export async function runAcpHarnessAttempt(params: {
@@ -114,6 +118,44 @@ export async function runAcpHarnessAttempt(params: {
   let assistantIdempotencyKey: string | undefined;
   const toolMetas: EmbeddedRunAttemptResult["toolMetas"] = [];
   let messages: AgentMessage[] = [];
+  let activeRequestId: string | undefined;
+  let toolProjector: ReturnType<typeof createAcpHarnessToolProjector> | undefined;
+  let toolsPersisted = false;
+  const transcriptPreparation = {
+    source: createNativeSessionBindingScope(input.hostCapabilities.assertActive)
+      .assertLegacyCurrent,
+  };
+  const persistToolMessages = async (options: {
+    onlyObservedTerminal: boolean;
+  }): Promise<EmbeddedRunAttemptResult["contextEngineTerminalAnchor"] | undefined> => {
+    if (!activeRequestId || !toolProjector) {
+      return undefined;
+    }
+    const toolMessages = toolProjector.buildTranscriptMessages({
+      requestId: activeRequestId,
+      model: {
+        api: input.model.api,
+        provider: input.provider,
+        modelId: input.modelId,
+      },
+      onlyObservedTerminal: options.onlyObservedTerminal,
+    });
+    let lastAnchor: EmbeddedRunAttemptResult["contextEngineTerminalAnchor"];
+    for (const item of toolMessages) {
+      const toolWritten = await appendSessionTranscriptMessageByIdentityStrict({
+        ...transcript,
+        config: input.config,
+        runId: input.runId,
+        message: { ...item.message, idempotencyKey: item.idempotencyKey },
+        preparation: transcriptPreparation,
+      });
+      if (toolWritten.kind !== "result") {
+        throw new Error("ACP tool transcript was not committed");
+      }
+      lastAnchor = toolWritten.result.anchor;
+    }
+    return lastAnchor;
+  };
   const activeRun = {
     kind: "embedded" as const,
     runId: input.runId,
@@ -219,7 +261,9 @@ export async function runAcpHarnessAttempt(params: {
           (entry) =>
             entry.type === "message" &&
             "idempotencyKey" in entry.message &&
-            entry.message.idempotencyKey === `${lastRequestId}:acp:assistant`,
+            (entry.message.idempotencyKey === `${lastRequestId}:acp:assistant` ||
+              (typeof entry.message.idempotencyKey === "string" &&
+                entry.message.idempotencyKey.startsWith(`${lastRequestId}:acp:tool:`))),
         )
       : -1;
     const previousUserIndex =
@@ -386,6 +430,7 @@ export async function runAcpHarnessAttempt(params: {
       }
     };
     const requestId = `${admission.entryId}:acp:${randomUUID()}`;
+    activeRequestId = requestId;
     const assistantItemId = `${requestId}:acp:assistant`;
     const publishText = async (next: string) => {
       if (next === streamedText) {
@@ -394,19 +439,53 @@ export async function runAcpHarnessAttempt(params: {
       const delta = next.slice(streamedText.length);
       streamedText = next;
       const update = {
-        stream: "assistant",
+        stream: "assistant" as const,
         data: { text: next, delta, itemId: assistantItemId },
       };
       emitAgentEvent({
         runId: input.runId,
         sessionKey,
         sessionId: input.sessionId,
+        agentId,
         ...update,
       });
       await input.onAgentEvent?.(update);
       assertActive();
       await input.onPartialReply?.({ text: next });
     };
+    const emitLiveTurnEvent = async (update: AcpToolStreamEvent): Promise<void> => {
+      if (!eventGate.open || signal.aborted) {
+        return;
+      }
+      input.hostCapabilities.assertActive();
+      emitAgentEvent({
+        runId: input.runId,
+        sessionKey,
+        sessionId: input.sessionId,
+        agentId,
+        ...update,
+      });
+      await input.onAgentEvent?.(update);
+    };
+    const syncToolMeta = (metadata: EmbeddedRunAttemptResult["toolMetas"][number]) => {
+      const existing = metadata.toolCallId
+        ? toolMetas.find((tool) => tool.toolCallId === metadata.toolCallId)
+        : undefined;
+      if (existing) {
+        Object.assign(existing, metadata);
+        if (metadata.isError === undefined) {
+          delete existing.isError;
+        }
+      } else {
+        toolMetas.push(metadata);
+      }
+    };
+    const activeToolProjector = createAcpHarnessToolProjector({
+      label: params.label,
+      emitEvent: emitLiveTurnEvent,
+      syncToolMeta,
+    });
+    toolProjector = activeToolProjector;
     // Prose labels keep file paths and literal user text out of native slash-command dispatch.
     const turn: AcpRuntimeTurnInput &
       Pick<AcpxRuntimeTurnInput, "onPermissionRequest" | "assertActive"> = {
@@ -480,20 +559,8 @@ export async function runAcpHarnessAttempt(params: {
           }
         } else {
           toolBoundary = true;
-          const existing = event.toolCallId
-            ? toolMetas.find((tool) => tool.toolCallId === event.toolCallId)
-            : undefined;
-          const metadata = {
-            toolName: event.title ?? event.kind ?? "tool",
-            toolCallId: event.toolCallId,
-            meta: event.text,
-            isError: event.status === "failed",
-          };
-          if (existing) {
-            Object.assign(existing, metadata);
-          } else {
-            toolMetas.push(metadata);
-          }
+          await activeToolProjector.observeToolCall(event);
+          assertActive();
           await input.onToolResult?.({ text: event.text });
         }
       },
@@ -509,12 +576,18 @@ export async function runAcpHarnessAttempt(params: {
       throw approvalFailure;
     }
     cancelled = outcome.terminalStatus === "cancelled";
+    await activeToolProjector.reconcileRemaining({
+      cancelled: cancelled || signal.aborted,
+      denied,
+    });
     if (!text.trim() && denied) {
       text = `${params.label} could not complete this turn because permission was not granted.`;
     } else if (!text.trim() && toolMetas.some((tool) => tool.isError)) {
       text = `${params.label} reported a failed tool operation and did not return an answer.`;
     }
     const usage = (await runtime.getStatus({ handle })).usage?.perRequest?.[requestId];
+    await persistToolMessages({ onlyObservedTerminal: false });
+    toolsPersisted = true;
     assistant = {
       role: "assistant",
       provider: input.provider,
@@ -541,10 +614,7 @@ export async function runAcpHarnessAttempt(params: {
       runId: input.runId,
       updateMode: "inline",
       message: { ...assistant, idempotencyKey: assistantItemId },
-      preparation: {
-        source: createNativeSessionBindingScope(input.hostCapabilities.assertActive)
-          .assertLegacyCurrent,
-      },
+      preparation: transcriptPreparation,
     });
     if (written.kind !== "result") {
       throw new Error("ACP assistant transcript was not committed");
@@ -560,6 +630,27 @@ export async function runAcpHarnessAttempt(params: {
     ).buildSessionContext().messages;
   } catch (error) {
     failure = error;
+    if (!toolsPersisted && activeRequestId && toolProjector && !params.generationSignal.aborted) {
+      try {
+        input.hostCapabilities.assertActive();
+        const lastToolAnchor = await persistToolMessages({ onlyObservedTerminal: true });
+        toolsPersisted = true;
+        if (lastToolAnchor) {
+          messages = (
+            await SessionManager.openModelContextAsync(transcript, {
+              cwd: input.workspaceDir,
+              through: lastToolAnchor,
+            })
+          ).buildSessionContext().messages;
+        }
+        try {
+          await toolProjector.reconcileRemaining({
+            cancelled: cancelled || signal.aborted,
+            denied,
+          });
+        } catch {}
+      } catch {}
+    }
   } finally {
     settled = true;
     clearTimeout(timer);
@@ -606,8 +697,8 @@ export async function runAcpHarnessAttempt(params: {
     cloudCodeAssistFormatError: false,
     replayMetadata: { hadPotentialSideEffects: toolMetas.length > 0, replaySafe: !started },
     itemLifecycle: {
-      startedCount: toolMetas.length,
-      completedCount: failure ? 0 : toolMetas.length,
+      startedCount: toolProjector?.getCount() ?? toolMetas.length,
+      completedCount: toolProjector?.getObservedTerminalCount() ?? (failure ? 0 : toolMetas.length),
       activeCount: 0,
     },
   };
