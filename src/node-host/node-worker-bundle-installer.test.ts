@@ -285,7 +285,7 @@ describe("node worker bundle installer", () => {
     }
     await expect(ensure()).resolves.toEqual(fixture.input.build);
     await expect(inspect()).resolves.toEqual(status(fixture, "installed"));
-    if (retained !== "unreadable archive")
+    if (retained !== "unreadable archive") {
       expect(selectionBits).toEqual(
         Buffer.from([
           retained === "corrupt archive"
@@ -295,6 +295,7 @@ describe("node worker bundle installer", () => {
               : 2,
         ]),
       );
+    }
     await expectText(
       path.join(bundleDirectory(fixture), "worker.mjs"),
       "export const next = true;\n",
