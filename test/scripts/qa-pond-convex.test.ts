@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { X509Certificate } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { rootCertificates } from "node:tls";
@@ -40,7 +41,9 @@ it.skipIf(process.platform === "win32")(
     expect(protectedRun.stdout.split("\n")[0]).toBe(
       "OPENCLAW_QA_CONVEX_SITE_URL,OPENCLAW_QA_CONVEX_SECRET_CI",
     );
-    expect(protectedRun.stdout).toContain(certificate.trim());
+    expect(new X509Certificate(protectedRun.stdout).raw).toEqual(
+      new X509Certificate(certificate).raw,
+    );
     expect(protectedRun.stdout).not.toMatch(/host-only|private-file-trailer|oc-sent-v2/);
     const plaintext = run("raw-fixture");
     expect(plaintext.status).toBe(2);
