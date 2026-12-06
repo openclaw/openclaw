@@ -10,6 +10,7 @@ import {
   type SkillMenuState,
 } from "./chat-composer-skill-menu-state.ts";
 import {
+  SLASH_BARE_ACTION_ARG,
   getActiveSlashMenuOptionId,
   getActiveSlashMenuOptionLabel,
   isSlashMenuVisible,
@@ -22,7 +23,13 @@ export function resolveChatSlashCommandArgOptions(
   props: ChatComposerProps,
 ): string[] {
   if (command.key !== "think") {
-    return command.argOptions ?? [];
+    const argOptions = command.argOptions ?? [];
+    if (command.key === "usage" && argOptions.length > 0) {
+      // Expose the bare usage card as an explicit menu action instead of
+      // relying on an unhighlighted Enter (#214290).
+      return [SLASH_BARE_ACTION_ARG, ...argOptions];
+    }
+    return argOptions;
   }
   if (props.modelSwitching) {
     return [];

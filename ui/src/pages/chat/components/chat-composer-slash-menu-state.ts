@@ -20,6 +20,14 @@ import {
 } from "./chat-composer-inline-slash.ts";
 import type { SkillMenuHost } from "./chat-composer-skill-menu-state.ts";
 
+/**
+ * Synthetic argument-menu entry that runs a command's bare form (no argument).
+ * Injected for commands whose bare invocation is a first-class action (e.g.
+ * `/usage` shows the usage card); selecting it dispatches the bare command
+ * instead of appending an argument (#214290).
+ */
+export const SLASH_BARE_ACTION_ARG = "__slash_bare__";
+
 function slashOptionIdSegment(value: string): string {
   return (
     value
@@ -385,33 +393,39 @@ export function createSlashMenu() {
     run: boolean,
   ): void {
     const { slashMenuCommand: command, slashMenuCompletion: completion } = state;
+    const cmdName = command?.name ?? "";
+    // The synthetic bare-action entry runs the command's bare form (no argument);
+    // every branch below keeps its normal semantics for that invocation, so the
+    // inline path still preserves surrounding draft prose (#214290).
+    const bare = arg === SLASH_BARE_ACTION_ARG;
+    const runnableArg = bare ? "" : arg;
+    const invocation = bare ? `/${cmdName}` : `/${cmdName} ${arg}`;
     if (
       command?.source !== "skill" &&
-      !host.canRun(completion?.inline === true, command ?? undefined, arg)
+      !host.canRun(completion?.inline === true, command ?? undefined, runnableArg)
     ) {
       return;
     }
-    const cmdName = command?.name ?? "";
     if (
       run &&
       state.slashMenuCompletion?.inline &&
       command &&
       executesInlineImmediately(command) &&
-      host.canRun(true, command, arg) &&
+      host.canRun(true, command, runnableArg) &&
       host.runInlineCommand
     ) {
       resetSlashMenuState(state);
       removeInlineSlashSelection(completion, host);
-      host.runInlineCommand(`/${cmdName} ${arg}`);
+      host.runInlineCommand(invocation);
       return;
     }
     if (completion?.inline && (!run || !command || !executesInlineImmediately(command))) {
       resetSlashMenuState(state);
-      replaceSlashToken(`/${cmdName} ${arg}`, completion, host);
+      replaceSlashToken(invocation, completion, host);
       return;
     }
     resetSlashMenuState(state);
-    host.commitDraft(`/${cmdName} ${arg}`);
+    host.commitDraft(invocation);
     if (run) {
       host.runCommand();
     }

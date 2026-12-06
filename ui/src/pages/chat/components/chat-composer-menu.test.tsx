@@ -3,6 +3,7 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../../api/gateway.ts";
 import { i18n } from "../../../i18n/index.ts";
+import { SLASH_COMMANDS } from "../../../lib/chat/commands.ts";
 import { projectMutableSource } from "../../../lib/reactive/projection.ts";
 import type { SessionToolOverrides } from "../../../lib/sessions/patch.ts";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
@@ -20,10 +21,16 @@ import {
   ComposerMenuLoadingRows,
   renderComposerMenuOption as ComposerMenuOption,
 } from "./chat-composer-menu.tsx";
+import { resolveChatSlashCommandArgOptions } from "./chat-composer-menus.ts";
 import { ChatComposerPlusMenu } from "./chat-composer-plus-menu.tsx";
 import type { ChatComposerPlusMenuProps as Menu } from "./chat-composer-plus-menu.types.ts";
-import { createSlashMenu, type SlashMenuHost } from "./chat-composer-slash-menu-state.ts";
+import {
+  SLASH_BARE_ACTION_ARG,
+  createSlashMenu,
+  type SlashMenuHost,
+} from "./chat-composer-slash-menu-state.ts";
 import { SlashMenu } from "./chat-composer-slash-menu.tsx";
+import type { ChatComposerProps } from "./chat-composer-types.ts";
 
 function mountSlashMenu(paneId: string) {
   const host: SlashMenuHost = {
@@ -149,6 +156,106 @@ it("marks the current argument separately from keyboard selection and keeps slas
   flush();
   expect(draft).toBe("/think low");
   expect(host.runCommand).toHaveBeenCalledOnce();
+});
+
+it("runs the bare command when the explicit bare action is selected (#214290)", async () => {
+  let draft = "/usage";
+  const host: SlashMenuHost = {
+    paneId: "bare-arg-action",
+    getDraft: () => draft,
+    commitDraft: (next) => {
+      draft = next;
+    },
+    getTextarea: () => null,
+    resolveArgOptions: () => ["off", "tokens", "full", "cost"],
+    runCommand: vi.fn(),
+    canRun: () => true,
+  };
+  let menu!: ReturnType<typeof createSlashMenu>;
+  mountSolid(() => {
+    menu = createSlashMenu();
+    return <SlashMenu menu={menu} host={host} draft={draft} />;
+  });
+  menu.update(draft, host);
+  flush();
+  menu.handleKeydown(new KeyboardEvent("keydown", { key: "Tab" }), host);
+  flush();
+  expect(draft).toBe("/usage ");
+  menu.selectArg(SLASH_BARE_ACTION_ARG, host);
+  flush();
+  expect(draft).toBe("/usage");
+  expect(host.runCommand).toHaveBeenCalledOnce();
+});
+
+it("still appends ordinary argument selections (#214290)", async () => {
+  let draft = "/usage";
+  const host: SlashMenuHost = {
+    paneId: "normal-arg-action",
+    getDraft: () => draft,
+    commitDraft: (next) => {
+      draft = next;
+    },
+    getTextarea: () => null,
+    resolveArgOptions: () => ["off", "tokens", "full", "cost"],
+    runCommand: vi.fn(),
+    canRun: () => true,
+  };
+  let menu!: ReturnType<typeof createSlashMenu>;
+  mountSolid(() => {
+    menu = createSlashMenu();
+    return <SlashMenu menu={menu} host={host} draft={draft} />;
+  });
+  menu.update(draft, host);
+  flush();
+  menu.handleKeydown(new KeyboardEvent("keydown", { key: "Tab" }), host);
+  flush();
+  menu.selectArg("tokens", host);
+  flush();
+  expect(draft).toBe("/usage tokens");
+  expect(host.runCommand).toHaveBeenCalledOnce();
+});
+
+it("preserves surrounding prose when the bare action runs inline (#214290)", async () => {
+  let draft = "Keep this /usage";
+  const host: SlashMenuHost = {
+    paneId: "bare-inline-prose",
+    getDraft: () => draft,
+    commitDraft: (next) => {
+      draft = next;
+    },
+    getTextarea: () => null,
+    resolveArgOptions: () => ["off", "tokens", "full", "cost"],
+    runCommand: vi.fn(),
+    runInlineCommand: vi.fn(),
+    canRun: () => true,
+  };
+  let menu!: ReturnType<typeof createSlashMenu>;
+  mountSolid(() => {
+    menu = createSlashMenu();
+    return <SlashMenu menu={menu} host={host} draft={draft} />;
+  });
+  menu.update(draft, host);
+  flush();
+  // Tab confirms the inline token and opens its argument menu.
+  menu.handleKeydown(new KeyboardEvent("keydown", { key: "Tab" }), host);
+  flush();
+  expect(menu.state.slashMenuMode).toBe("args");
+  menu.selectArg(SLASH_BARE_ACTION_ARG, host);
+  flush();
+  expect(draft).toBe("Keep this ");
+  expect(host.runInlineCommand).toHaveBeenCalledWith("/usage");
+  expect(host.runCommand).not.toHaveBeenCalled();
+});
+
+it("exposes the bare usage action first in the usage argument menu", () => {
+  const usageCommand = SLASH_COMMANDS.find((command) => command.key === "usage");
+  expect(usageCommand).toBeTruthy();
+  const options = resolveChatSlashCommandArgOptions(
+    usageCommand!,
+    {} as unknown as ChatComposerProps,
+  );
+  expect(options[0]).toBe(SLASH_BARE_ACTION_ARG);
+  expect(options.slice(1)).toEqual(usageCommand!.argOptions ?? []);
 });
 
 it("keeps loading suggestions named, selected and actionable", () => {
