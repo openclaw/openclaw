@@ -18,10 +18,7 @@ import { flushDiagnosticsTimeline } from "../../../infra/diagnostics-timeline.js
 import { withEnvAsync } from "../../../test-utils/env.js";
 import { forceFullGc } from "../../../test-utils/retention.js";
 import type { PreparedProviderFailoverOwner } from "../../failover/provider-patterns.js";
-import {
-  PREPARED_MODEL_RUNTIME_PUBLICATION_SUPERSEDED_CODE,
-  PreparedModelRuntimePublicationSupersededError,
-} from "../../prepared-model-runtime-admission-errors.js";
+import { PreparedModelRuntimePublicationSupersededError } from "../../prepared-model-runtime.errors.js";
 import {
   buildEmbeddedRunnerAssistant,
   createMockUsage,
@@ -51,6 +48,8 @@ vi.mock("../../../infra/backoff.js", async (importOriginal) => ({
   sleepWithAbort: vi.fn(async () => {}),
 }));
 
+const PREPARED_MODEL_RUNTIME_PUBLICATION_SUPERSEDED_CODE =
+  "PREPARED_MODEL_RUNTIME_PUBLICATION_SUPERSEDED";
 const tempDirs = createTempDirTracker();
 const requireRecord = createRequireRecord("record", "expected-label-object-capitalized");
 beforeEach(() => vi.mocked(sleepWithAbort).mockClear());

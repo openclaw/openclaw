@@ -507,11 +507,8 @@ suite.define(() => {
         const terminal = await wait(runId!);
         expect(["ok", "error"]).toContain(terminal.status);
         const history = await call("chat.history", { sessionKey: key, limit: 20 });
-        // Replacement retires the prepared runtime before transport; a fresh run reaches Access.
-        const rejection =
-          phase === "during-preparation"
-            ? "prepared model runtime publication was superseded"
-            : "not advertised for the current account";
+        // Recovery refreshes the runtime; both paths must reject the replacement account.
+        const rejection = "not advertised for the current account";
         expect(JSON.stringify({ terminal, history })).toContain(rejection);
         expect(receipts).toHaveLength(before);
         trace.push({

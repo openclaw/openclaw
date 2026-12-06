@@ -9,7 +9,6 @@ import {
   captureAgentPluginRuntimeRefresh,
   createAgentPluginRuntimeRefresh,
 } from "../../plugin-runtime-refresh.js";
-import { PREPARED_MODEL_RUNTIME_PUBLICATION_SUPERSEDED_CODE } from "../../prepared-model-runtime-admission-errors.js";
 import { makeAssistantMessageFixture } from "../../test-helpers/assistant-message-fixtures.js";
 import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
 import { textToolResult } from "../../test-helpers/sparse-transcript.test-support.js";
@@ -471,7 +470,7 @@ describe("attempt result projection", () => {
       const supersededAssistant = makeAssistantMessageFixture({
         stopReason: "error",
         content: [],
-        errorCode: PREPARED_MODEL_RUNTIME_PUBLICATION_SUPERSEDED_CODE,
+        errorCode: "PREPARED_MODEL_RUNTIME_PUBLICATION_SUPERSEDED",
         errorMessage: "prepared model runtime publication was superseded for /tmp/agent",
       });
       const fixture = createResultFixture({
