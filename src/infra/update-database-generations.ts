@@ -223,6 +223,7 @@ function verifyGenerationFamily(
   ) {
     throw new Error(`SQLite file generation changed while reading: ${pathname}`);
   }
+  return after;
 }
 
 function serializePhysicalGeneration(generation: SqliteFileGeneration, header: Buffer | null) {
@@ -305,17 +306,29 @@ export function readUpdateDatabaseGeneration(
   ): { observation: DatabaseGenerationObservation; retained: boolean } => {
     // Do not seed the final check from this observation’s provisional hash.
     const final = new Map<string, SqliteFileGeneration["database"]>();
-    const current = readStableSqliteFileGeneration(
-      pathname,
+    let bareThroughout = bare && !generation.journal && !generation.wal;
+    const verifyFinal = (read = createSqliteFileGenerationReader()) => {
+      const current = readStableSqliteFileGeneration(pathname, (file) => {
+        const next = read(file);
+        bareThroughout &&= !next.journal && !next.wal;
+        return next;
+      });
+      const after = readWalIndexHeader(pathname);
+      const family = verifyGenerationFamily(pathname, entries, current);
+      bareThroughout &&= !family[1] && !family[2];
+      return { current, after };
+    };
+    let verified = verifyFinal(
       prepared
         ? readGeneration
-        : createSqliteFileGenerationReader(
-            final,
-            !generation.wal && !generation.journal ? seed : undefined,
-          ),
+        : createSqliteFileGenerationReader(final, bareThroughout ? seed : undefined),
     );
-    const after = readWalIndexHeader(pathname);
-    verifyGenerationFamily(pathname, entries, current);
+    if (!bareThroughout && verified.current.database === seed) {
+      // An empty WAL first seen by the final stat is generation-equivalent, not digest-eligible.
+      // Recheck fresh bytes and their complete family before accepting this observation.
+      verified = verifyFinal();
+    }
+    const { current, after } = verified;
     if (
       !sameSqliteFileGeneration(generation, current) ||
       !sameWalCommitPublication(before, after, current) ||
@@ -352,12 +365,8 @@ export function readUpdateDatabaseGeneration(
     }
     if (
       digests &&
-      bare &&
+      bareThroughout &&
       !prepared &&
-      !generation.wal &&
-      !generation.journal &&
-      !current.wal &&
-      !current.journal &&
       (current.database === seed || current.database === final.get(pathname))
     ) {
       digests[pathname] = serializeSqliteFileGeneration({ database: current.database });

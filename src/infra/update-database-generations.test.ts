@@ -805,6 +805,12 @@ it("reuses only a bare, unchanged database from an earlier Doctor observation", 
   expect(observe()).toBe(original.size * 2);
   fs.unlinkSync(file + "-wal");
   expect(observe()).toBe(original.size * 2);
+  // SQLite may open an empty WAL after both stable reads but before the last family stat.
+  duringGenerationRead(() => fs.writeFileSync(file + "-wal", ""));
+  expect(observe()).toBe(original.size);
+  fs.unlinkSync(file + "-wal");
+  expect(observe()).toBe(original.size * 2);
+  expect(observe()).toBe(0);
   fs.utimesSync(file, 1, 1);
   expect(observe()).toBe(original.size * 2);
   fs.copyFileSync(file, file + ".new");
