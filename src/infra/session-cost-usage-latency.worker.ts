@@ -2,12 +2,20 @@ import { sql } from "kysely";
 import { transcriptEventJsonSql } from "../config/sessions/transcript-payload.js";
 import type { DB } from "../state/openclaw-agent-db.generated.js";
 import { engineGreatest } from "./database-engine/scalar.js";
-import { getNodeSqliteKysely, iterateSqliteQuerySync, sqliteStringSet } from "./kysely-sync.js";
+import {
+  getNodeSqliteKysely,
+  iterateSqliteQuerySync,
+  prepareSqliteQueryTakeFirstSync,
+  sqliteStringSet,
+} from "./kysely-sync.js";
 import { internalKey } from "./session-cost-usage-overview-sql.worker.js";
 import { MAX_LATENCY_MS } from "./session-cost-usage-rollup.js";
 import { isPostgresSqlConnection, type EngineConnection } from "./sql-connection.js";
 
-type LatencyDatabase = Pick<DB, "transcript_events" | "session_windows">;
+type LatencyDatabase = Pick<
+  DB,
+  "transcript_events" | "transcript_event_identities" | "session_windows"
+>;
 
 /** Timed turns a range p95 reads at most; a range with fewer is exact. */
 const USAGE_LATENCY_P95_SAMPLE = 10_000;
@@ -29,11 +37,66 @@ export type UsageLatencyResult = {
 };
 
 /**
+ * Seq of the last event a fork or message cut copied from its source transcript, which already
+ * counts those turns. The cut is exact because both writers copy the prefix to the front of the
+ * transcript, right after the header; a copy that is not front-loaded would be mis-cut.
+ */
+function inheritedCuts(db: EngineConnection): (sessionId: string) => number | undefined {
+  const kysely = getNodeSqliteKysely<LatencyDatabase>(db);
+  const through = prepareSqliteQueryTakeFirstSync<string, { id: string | null }>(db, (parameter) =>
+    kysely
+      .selectFrom("transcript_events as parent")
+      .select((eb) =>
+        eb
+          .fn<string | null>("json_extract", [
+            transcriptEventJsonSql(db, "parent"),
+            eb.val("$.inheritedThrough[0]"),
+          ])
+          .as("id"),
+      )
+      .where(
+        "parent.session_id",
+        "=",
+        parameter((sessionId) => sessionId),
+      )
+      .orderBy("parent.seq")
+      .limit(1),
+  );
+  const seqOf = prepareSqliteQueryTakeFirstSync<{ sessionId: string; id: string }, { seq: number }>(
+    db,
+    (parameter) =>
+      kysely
+        .selectFrom("transcript_event_identities")
+        .select("seq")
+        .where(
+          "session_id",
+          "=",
+          parameter(({ sessionId }) => sessionId),
+        )
+        .where(
+          "event_id",
+          "=",
+          parameter(({ id }) => id),
+        ),
+  );
+  const cuts = new Map<string, number | undefined>();
+  return (sessionId) => {
+    if (!cuts.has(sessionId)) {
+      const id = through(sessionId)?.id;
+      cuts.set(sessionId, id ? seqOf({ sessionId, id })?.seq : undefined);
+    }
+    return cuts.get(sessionId);
+  };
+}
+
+/**
  * Turn latency read from the transcript, by the scanner rule: an assistant event's
  * `durationMs`, else its time since the previous user event; at most `MAX_LATENCY_MS`.
+ * Turns billing does not count are left out: rewrite copies and inherited history.
  */
 function timedTurns(
   db: EngineConnection,
+  inheritedCut: (sessionId: string) => number | undefined,
   params: { startMs?: number; endMs?: number; sessionIds?: string[]; sample?: number },
 ): number[] {
   if (params.sessionIds?.length === 0) {
@@ -44,6 +107,7 @@ function timedTurns(
   let query = getNodeSqliteKysely<LatencyDatabase>(db)
     .selectFrom("session_windows as w")
     .crossJoin("transcript_events as event")
+    .select(["event.session_id as sessionId", "event.seq as seq"])
     .select((eb) => {
       const field = (path: string) => eb.fn<number | null>("json_extract", [payload, eb.val(path)]);
       const previousUser = eb
@@ -69,6 +133,8 @@ function timedTurns(
     .where((eb) =>
       eb.or([eb("event.event_json", "is not", null), eb("event.event_zstd", "is not", null)]),
     )
+    // A rewrite copy carries `supersedesEntryId`; the turn it copies is already sampled.
+    .where((eb) => eb(eb.fn("json_extract", [payload, eb.val("$.supersedesEntryId")]), "is", null))
     .where(
       /* kysely-allow-raw: the overview's internal-session predicate. */ sql<boolean>`NOT ${internalKey()}`,
     );
@@ -100,8 +166,11 @@ function timedTurns(
     query = query.orderBy("w.updated_at", "desc").orderBy("event.seq", "desc");
   }
   const samples: number[] = [];
-  for (const { ms } of iterateSqliteQuerySync(db, query)) {
+  for (const { ms, sessionId, seq } of iterateSqliteQuerySync(db, query)) {
     if (typeof ms === "number" && Number.isFinite(ms) && ms <= MAX_LATENCY_MS) {
+      if (seq <= (inheritedCut(sessionId) ?? -1)) {
+        continue;
+      }
       samples.push(ms);
       if (samples.length === params.sample) {
         break;
@@ -133,8 +202,9 @@ export function readUsageLatencyInDatabase(
   if (isPostgresSqlConnection(db)) {
     return { kind: "latency", rows: [] };
   }
+  const inheritedCut = inheritedCuts(db);
   const range = p95(
-    timedTurns(db, {
+    timedTurns(db, inheritedCut, {
       startMs: operation.startMs,
       endMs: operation.endMs,
       sessionIds: operation.population,
@@ -145,7 +215,13 @@ export function readUsageLatencyInDatabase(
     kind: "latency",
     ...(range === undefined ? {} : { range }),
     rows: operation.rows.map((sessionIds) =>
-      p95(timedTurns(db, { startMs: operation.startMs, endMs: operation.endMs, sessionIds })),
+      p95(
+        timedTurns(db, inheritedCut, {
+          startMs: operation.startMs,
+          endMs: operation.endMs,
+          sessionIds,
+        }),
+      ),
     ),
   };
 }

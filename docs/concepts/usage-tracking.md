@@ -122,6 +122,8 @@ active sessions in the range: sessions newest first, each session's newest turns
 When the range has 10,000 or fewer timed turns, it is exact. A session selection narrows
 it to the selected sessions; other filters do not. With more than one agent, the report
 shows the highest per-agent p95. Each session row's p95 is exact for its turns in the range.
+Like spend, p95 leaves out history a fork copied from its source session and rewritten
+copies of a turn.
 Turns of deleted or cold-stored sessions have no transcript to read and are outside p95;
 the count, average, minimum and maximum still include them. When none of a range's (or
 a session row's) timed turns has a transcript, the p95 is the largest stored
