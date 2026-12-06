@@ -16,6 +16,7 @@ import {
 } from "../embedded-agent-tool-media.js";
 import { readMcpConnectAction, type McpConnectAction } from "../mcp-connect-action.js";
 import { resolveToolResultFailureKind, type ToolResultFailureKind } from "../tool-result-error.js";
+import { isAutomationsToolName } from "../tools/automations-tool-name.js";
 
 export function recordAgentHarnessToolResultTelemetry(params: {
   toolName: string;
@@ -38,7 +39,7 @@ export function recordAgentHarnessToolResultTelemetry(params: {
   sourceReplyFinal?: boolean;
   trustedLocalMediaToolNames?: ReadonlySet<string>;
 }): MessagingToolSend | MessagingToolSourceReplyPayload | undefined {
-  if (!params.isError && params.toolName === "cron" && isCronAddAction(params.args)) {
+  if (!params.isError && isAutomationsToolName(params.toolName) && isCronAddAction(params.args)) {
     params.telemetry.successfulCronAdds = (params.telemetry.successfulCronAdds ?? 0) + 1;
   }
   // The reply's sign-in button; the address never enters model text.
