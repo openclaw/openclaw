@@ -201,10 +201,15 @@ export async function settleRestartInterruptedSubagentRun(params: {
   ) {
     return false;
   }
+  // A recovery claim precedes its transcript write. If only that write committed,
+  // the recovery owner must still check the original writer at registry commit.
+  const claimed = Boolean(entry.execution.replyRecoveryHarness);
   let answer;
-  if (entry.expectsCompletionMessage === true && !entry.completion?.terminalReply) {
+  let checkedTranscript = false;
+  if (!claimed && entry.expectsCompletionMessage === true && !entry.completion?.terminalReply) {
     try {
       answer = await retryAsync(() => readSubagentRunFinalAnswerEvidence(entry), { attempts: 2 });
+      checkedTranscript = true;
     } catch (error) {
       if (isStateDatabaseAdmissionClosedError(error)) {
         return false;
@@ -216,6 +221,21 @@ export async function settleRestartInterruptedSubagentRun(params: {
     }
   }
   const saved = answer?.completedAt !== undefined ? answer : undefined;
+  if (!saved && (claimed || checkedTranscript)) {
+    if (readScope && entry.expectsCompletionMessage && !entry.nativePluginOwner && !entry.collect) {
+      const { recoverInterruptedSubagentReply } = await import("./subagent-restart-reply.js");
+      const status = await recoverInterruptedSubagentReply(
+        entry,
+        readScope.completionCurrent,
+        complete,
+      );
+      if (status) {
+        return status === "published";
+      }
+    } else if (claimed) {
+      return false;
+    }
+  }
   if (!saved) {
     subagentRegistryLog.warn("Settling subagent interrupted by Gateway restart", {
       runId,

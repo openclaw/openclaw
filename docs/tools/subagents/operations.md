@@ -158,7 +158,8 @@ saved answer as final for that run before the crash, the Gateway marks the run
 complete and delivers the answer to its waiting parent. If reading the child's
 transcript fails, the Gateway retries the read once.
 
-Without a confirmed answer, the Gateway closes its local run and wakes the parent
+If neither the transcript nor a supported remote recovery can supply the answer,
+the Gateway closes an unclaimed run and wakes the parent
 with an interruption notice. The parent's status line shows
 `status=interrupted; execution=unknown`. For a collector, `agents_wait` returns
 `interrupted`. The parent chat identifies the affected child even when the tool
@@ -173,6 +174,27 @@ The terminal notice waits for fresh requester authority after startup; it cannot
 use the previous Gateway's retired custody.
 
 An external worker can keep running or finish while the Gateway is down.
+If the local transcript has no confirmed answer, a new managed Codex worker
+on a configured remote WebSocket with server-owned authentication can recover
+the original turn. The Gateway verifies the launch and connection. The history
+must show one turn with one final text answer. Reasoning, labeled commentary
+and successful dynamic tool calls may precede it. Native shell commands and
+other unsupported items can prevent verification. The Gateway saves only
+the verified answer locally and checks the original writer before completing
+the run. The task is never repeated. Older launches without a recovery record
+follow the ordinary interruption path.
+
+Once remote recovery claims a launch, an unverifiable result leaves the worker
+pending indefinitely, even when deletion was requested. While recovery is pending,
+`/subagents info <runId>` shows `Result recovery pending after restart` and asks
+you to check the original worker and connection before retrying. After three checks,
+further remote checks wait at least five minutes between attempts until the
+next restart. Restore access to the original connection. Settle pending
+workers before rolling back. After a restart, an idle Gateway can still
+have a remote worker running. Check its result before stopping the remote
+Codex server or replacing its storage. Older Gateways can lose the recovery record
+when rewriting a session.
+
 In the parent chat, check `/subagents info <runId>` and
 `/subagents log <runId> 20`. If the result is missing, check the original
 worker and any changes it made before repeating the task. A stopped
