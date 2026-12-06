@@ -31,6 +31,15 @@ describe("401 responses that embed a transient upstream status", () => {
     ).toEqual({ kind: "reason", reason: "overloaded" });
   });
 
+  it("keeps billing ahead of an embedded upstream status", () => {
+    expect(
+      classifyFailoverSignal({
+        ...embeddedOverload,
+        message: '401: authentication failed (status=503): {"error":"insufficient credits"}',
+      }),
+    ).toEqual({ kind: "reason", reason: "billing" });
+  });
+
   it("keeps ordinary 401 sign-in failures as auth", () => {
     for (const message of [
       "401: authentication failed",

@@ -263,14 +263,14 @@ export function classifyFailoverClassificationFromHttpStatus(
     if (message && isAuthPermanentErrorMessage(message)) {
       return toReasonClassification("auth_permanent");
     }
-    const embeddedTransient = classifyEmbeddedTransientStatus(message);
-    if (embeddedTransient) {
-      return embeddedTransient;
-    }
     // Provider-owned billing classifications on ambiguous 401/403 responses
     // take precedence over generic auth.
     if (messageReason === "billing") {
       return toReasonClassification("billing");
+    }
+    const embeddedTransient = classifyEmbeddedTransientStatus(message);
+    if (embeddedTransient) {
+      return embeddedTransient;
     }
     return toReasonClassification("auth");
   }
