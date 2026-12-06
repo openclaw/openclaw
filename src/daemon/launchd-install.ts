@@ -160,7 +160,7 @@ export async function installLaunchAgent(
         }
         const wasLoaded = probe.state !== "not-loaded";
         const wasRestorable = wasLoaded && previous !== null;
-        let startAfterBootstrap = false;
+        let customRunAtLoad = false;
         if (
           wasRestorable &&
           captured.kind === "local" &&
@@ -172,7 +172,7 @@ export async function installLaunchAgent(
           );
           const keys = launchAgentStartupPolicyKeys(plist ?? undefined);
           captured.files.hooks.preservePolicy = keys;
-          startAfterBootstrap = probe.state === "running" && keys.includes("RunAtLoad");
+          customRunAtLoad = keys.includes("RunAtLoad");
         }
         if (wasLoaded && !wasRestorable) {
           args.warn?.(
@@ -185,7 +185,7 @@ export async function installLaunchAgent(
           previousPid: probe.state === "running" ? probe.runtime.pid : undefined,
           restoreLoaded: wasRestorable,
           enabled: wasEnabled,
-          startAfterBootstrap,
+          startAfterBootstrap: probe.state === "running" && customRunAtLoad,
         };
       },
       async () => false,
