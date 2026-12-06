@@ -194,6 +194,11 @@ export function createWorkerPlacementDispatchStartup(options: {
         }),
       });
       if (placement) {
+        try {
+          environments.schedulePreparedRefill(environment.environmentId, params.intent);
+        } catch {
+          // Refill cannot overturn a durable claim; activation schedules maintenance again.
+        }
         const startedAt = performance.now();
         const refreshed =
           readWorkerProjectSnapshot(environment.profileSnapshot.project)?.baseCommit !==
