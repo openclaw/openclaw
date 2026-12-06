@@ -199,6 +199,7 @@ async function exercisePhoneRecording(
     await page.keyboard.press("Escape");
     await systemDefault.waitFor({ state: "hidden" });
     expect(await isFocused(plus)).toBe(true);
+    expect(await gateway.getRequests("talk.session.create")).toHaveLength(0);
     await mic.tap();
     await admit();
     await stop.waitFor();
@@ -209,7 +210,7 @@ async function exercisePhoneRecording(
     await abort.tap();
     await gateway.waitForRequest("chat.abort");
     expect(await gateway.getRequests("chat.abort")).toHaveLength(1);
-    expect(await gateway.getRequests("talk.session.create")).toHaveLength(0);
+    expect(await gateway.getRequests("talk.session.create")).toHaveLength(1);
     expect(await gateway.getRequests("talk.client.create")).toHaveLength(0);
     expect(await gateway.getRequests("chat.send")).toHaveLength(0);
     await mic.focus();
