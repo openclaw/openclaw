@@ -222,6 +222,7 @@ export async function withPreparedSessionResolve<T>(
           resolve,
           // Discovery needs current selection metadata, not every session's display row.
           {
+            committedAccess: access !== undefined,
             selection:
               !key && !p.reference && !p.shortId && candidateKeys === undefined
                 ? { metadataOnly: true }

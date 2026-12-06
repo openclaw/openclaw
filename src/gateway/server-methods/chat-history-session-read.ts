@@ -278,10 +278,15 @@ export async function prepareChatHistorySessionRead({
     selectedSession = await measureDiagnosticsTimelineSpan(
       `gateway.${method}.session_entry`,
       () =>
-        withReadySessionRows(rowProjection, queries, (read) => {
-          const selected = selectSession(read);
-          return selected && authorizeSharing(selected, read) ? selected : undefined;
-        }),
+        withReadySessionRows(
+          rowProjection,
+          queries,
+          (read) => {
+            const selected = selectSession(read);
+            return selected && authorizeSharing(selected, read) ? selected : undefined;
+          },
+          { committedAccess: true },
+        ),
       { config: context.getRuntimeConfig(), phase: method },
     );
     signal?.throwIfAborted();
@@ -424,7 +429,12 @@ export async function prepareChatHistorySessionRead({
           }
         : {};
     };
-    if (excluded && !(await withReadySessionRows(rowProjection, queries, readCurrentSharing))) {
+    if (
+      excluded &&
+      !(await withReadySessionRows(rowProjection, queries, readCurrentSharing, {
+        committedAccess: true,
+      }))
+    ) {
       release();
       return undefined;
     }
@@ -436,6 +446,9 @@ export async function prepareChatHistorySessionRead({
       },
       entry,
       queries,
+      /** Follow-up row reads authorize through `readCurrentSharing`, never projected membership. */
+      readRows: <T>(consume: (read: SessionRowReadView) => T) =>
+        withReadySessionRows(rowProjection, queries, consume, { committedAccess: true }),
       readCurrentSharing,
       readTranscriptOwner,
       rowProjection,

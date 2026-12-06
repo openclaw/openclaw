@@ -310,7 +310,11 @@ export function createSessionRowAncestorReads(owner: {
                     return row?.entry?.archivedAt !== undefined ? [records.identity(row)] : [];
                   }),
                 );
-                if (!membershipPrepared && owner.membership.needsPreparation(() => targets)) {
+                if (
+                  !membershipPrepared &&
+                  !options?.committedAccess &&
+                  owner.membership.needsPreparation(() => targets)
+                ) {
                   membershipPrepared = true;
                   return awaitSessionProjectionPreparation(
                     owner.membership.prepare(),
