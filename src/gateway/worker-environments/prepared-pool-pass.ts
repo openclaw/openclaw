@@ -52,7 +52,7 @@ function reconcileAll(ctx: PassContext, eligible: Generations, records: Environm
     limit: PREPARATION_CONCURRENCY,
     onTaskError: () => {
       if (!ctx.options.signal.aborted) {
-        ctx.options.warn(
+        ctx.reportRefill(
           "Prepared worker maintenance failed; inspect the recorded environment failure and cleanup state",
         );
       }
