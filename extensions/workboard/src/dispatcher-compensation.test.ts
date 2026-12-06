@@ -119,8 +119,19 @@ describe("Workboard dispatcher compensation", () => {
           error: expect.stringContaining("workspace directory does not exist:"),
         }),
       ]);
+      expect(result.startFailures[0]?.error).toContain("unblock and requeue the card");
+      expect(result.startFailures[0]?.error).not.toContain("| ENOENT");
       const persisted = await store.get(card.id);
       expect(persisted?.status).toBe("blocked");
+      expect(persisted?.metadata?.claim).toBeUndefined();
+      expect(persisted?.metadata?.attempts).toEqual([
+        expect.objectContaining({
+          status: "blocked",
+          error: expect.stringContaining("workspace directory does not exist:"),
+        }),
+      ]);
+      expect(persisted?.metadata?.attempts?.[0]?.error).toContain("unblock and requeue the card");
+      expect(persisted?.metadata?.attempts?.[0]?.error).not.toContain("| ENOENT");
       expect(persisted?.metadata?.notifications).toContainEqual(
         expect.objectContaining({
           kind: "failed",
@@ -130,6 +141,11 @@ describe("Workboard dispatcher compensation", () => {
       expect(persisted?.metadata?.comments).toContainEqual(
         expect.objectContaining({
           body: expect.stringContaining("workspace directory does not exist:"),
+        }),
+      );
+      expect(persisted?.metadata?.comments).toContainEqual(
+        expect.objectContaining({
+          body: expect.stringContaining("unblock and requeue the card"),
         }),
       );
     } finally {
@@ -167,12 +183,26 @@ describe("Workboard dispatcher compensation", () => {
           error: expect.stringContaining("workspace path is not a directory:"),
         }),
       ]);
+      expect(result.startFailures[0]?.error).toContain("unblock and requeue the card");
       const persisted = await store.get(card.id);
       expect(persisted?.status).toBe("blocked");
+      expect(persisted?.metadata?.claim).toBeUndefined();
+      expect(persisted?.metadata?.attempts).toEqual([
+        expect.objectContaining({
+          status: "blocked",
+          error: expect.stringContaining("workspace path is not a directory:"),
+        }),
+      ]);
+      expect(persisted?.metadata?.attempts?.[0]?.error).toContain("unblock and requeue the card");
       expect(persisted?.metadata?.notifications).toContainEqual(
         expect.objectContaining({
           kind: "failed",
           message: expect.stringContaining("workspace path is not a directory:"),
+        }),
+      );
+      expect(persisted?.metadata?.comments).toContainEqual(
+        expect.objectContaining({
+          body: expect.stringContaining("unblock and requeue the card"),
         }),
       );
     } finally {

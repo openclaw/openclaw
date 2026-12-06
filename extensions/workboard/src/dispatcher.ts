@@ -94,22 +94,36 @@ function cardHasActiveClaim(card: WorkboardCard, now: number): boolean {
   return Boolean(claim && isFutureDateTimestampMs(claim.expiresAt, { nowMs: now }));
 }
 
-async function assertExistingWorkboardWorkspaceDir(dirPath: string): Promise<void> {
-  let stats: Awaited<ReturnType<typeof fs.stat>>;
+async function statWorkspaceDir(
+  dirPath: string,
+): Promise<{ stats: Awaited<ReturnType<typeof fs.stat>> } | { missing: boolean; detail: string }> {
   try {
-    stats = await fs.stat(dirPath);
+    return { stats: await fs.stat(dirPath) };
   } catch (error) {
     const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
-    if (code === "ENOENT" || code === "ENOTDIR") {
-      throw new Error(`workspace directory does not exist: ${dirPath}`, { cause: error });
+    return {
+      missing: code === "ENOENT" || code === "ENOTDIR",
+      detail: formatErrorMessage(error),
+    };
+  }
+}
+
+async function assertExistingWorkboardWorkspaceDir(dirPath: string): Promise<void> {
+  const probe = await statWorkspaceDir(dirPath);
+  if (!("stats" in probe)) {
+    if (probe.missing) {
+      throw new Error(
+        `workspace directory does not exist: ${dirPath}. Create or update the workspace directory, then unblock and requeue the card.`,
+      );
     }
     throw new Error(
-      `workspace directory is not accessible: ${dirPath} (${formatErrorMessage(error)})`,
-      { cause: error },
+      `workspace directory is not accessible: ${dirPath} (${probe.detail}). Fix workspace directory access or update its path, then unblock and requeue the card.`,
     );
   }
-  if (!stats.isDirectory()) {
-    throw new Error(`workspace path is not a directory: ${dirPath}`);
+  if (!probe.stats.isDirectory()) {
+    throw new Error(
+      `workspace path is not a directory: ${dirPath}. Point workspace.path to a directory or remove the file and create the directory, then unblock and requeue the card.`,
+    );
   }
 }
 
@@ -401,6 +415,7 @@ async function runWorkboardDispatch(
       const materialized = await (async (): Promise<{
         workspace?: WorkboardWorkspace;
         cwd?: string;
+        existingDirPath?: string;
       }> => {
         const workspace = materializeCard.metadata?.automation?.workspace;
         if (!workspace || workspace.kind === "scratch") {
@@ -422,12 +437,9 @@ async function runWorkboardDispatch(
         }
         if (workspace.kind === "dir" || !materializationAccess.unrestricted) {
           await assertCanonicalWorkboardRootAccess(canonicalSourcePath, materializationAccess);
-          if (workspace.kind === "dir") {
-            await assertExistingWorkboardWorkspaceDir(canonicalSourcePath);
-          }
           return workspace.kind === "worktree"
             ? { cwd: canonicalSourcePath, workspace: { kind: "dir", path: canonicalSourcePath } }
-            : { cwd: canonicalSourcePath };
+            : { cwd: canonicalSourcePath, existingDirPath: canonicalSourcePath };
         }
         if (!materializeWorktree) {
           throw new Error("managed worktree materialization was not explicitly authorized");
@@ -498,6 +510,9 @@ async function runWorkboardDispatch(
       });
       const launched = prepared.card;
       preparedLaunch = prepared.launch;
+      if (materialized.existingDirPath) {
+        await assertExistingWorkboardWorkspaceDir(materialized.existingDirPath);
+      }
       const runId = prepared.launch.provisionalRunId;
       assertOwnerCurrent?.();
       const run = await params.subagent.run({
