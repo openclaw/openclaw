@@ -37,7 +37,7 @@ import { createChatPickerOverlay } from "./chat-picker-overlay.ts";
 registerEnglishCatalog(registerModelControlsEnglish);
 
 const ChatModelPickerPanel = lazy(() => import("./chat-model-picker-panel.tsx"), {
-  export: "ChatModelPickerScreen",
+  export: "ChatModelPickerPanel",
 });
 
 export type ChatModelPickerParams = {
@@ -114,13 +114,10 @@ function ModelPickerPopover(params: ChatModelPickerParams) {
   const search = createChatModelSearch();
   // Retain the panel after first use so expanded model lists survive dismissal.
   const [choicesMounted, mountChoices] = createSignal(false);
-  const [screen, setScreen] = createSignal<"standard" | "settings" | "models">("standard");
   const pickerOverlay = createChatPickerOverlay((target) => {
     search.setOpen(target.open);
     if (target.open) {
       mountChoices(true);
-      // Search focus can bring up the keyboard; don't replace the current screen mid-visit.
-      setScreen(params.preserveComposerFocus ? "settings" : "standard");
     }
     params.onOpenChange?.(target.open);
     if (!target.open) {
@@ -197,7 +194,7 @@ function ModelPickerPopover(params: ChatModelPickerParams) {
         onClick={pickerOverlay.onClick}
         onMouseDown={(event) => {
           if (
-            (event.currentTarget.open ? screen() !== "standard" : params.preserveComposerFocus) &&
+            params.preserveComposerFocus &&
             event.button === 0 &&
             event.target instanceof Element &&
             !event.target.closest("[data-chat-model-search]")
@@ -271,18 +268,7 @@ function ModelPickerPopover(params: ChatModelPickerParams) {
               )}
             >
               <Loading>
-                <ChatModelPickerPanel
-                  params={params}
-                  mobileNavigation={
-                    screen() !== "standard"
-                      ? {
-                          showModels: screen() === "models",
-                          onNavigate: () => setScreen("models"),
-                          onBack: () => setScreen("settings"),
-                        }
-                      : undefined
-                  }
-                />
+                <ChatModelPickerPanel params={params} />
               </Loading>
             </Errored>
           </Show>

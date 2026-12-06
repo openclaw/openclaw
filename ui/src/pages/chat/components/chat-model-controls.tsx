@@ -690,7 +690,9 @@ export function ChatModelControls(props: ModelControlsViewProps) {
       <ChatModelPicker
         {...controls().model}
         preserveComposerFocus={props.settingsInModelPicker}
-        sessionPreferences={controls().effort}
+        sessionPreferences={
+          props.settingsInModelPicker && showEffort() ? controls().effort : undefined
+        }
       />
       {!props.settingsInModelPicker && showEffort() ? (
         <ChatEffortPicker {...controls().effort} />

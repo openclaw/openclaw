@@ -62,40 +62,7 @@ registerModelProviderAuthEnglish();
 
 type ChatModelPickerPanelProps = {
   params: ChatModelPickerParams;
-  onBack?: () => void;
 };
-
-export function ChatModelPickerScreen(props: {
-  params: ChatModelPickerParams;
-  mobileNavigation?: { showModels: boolean; onNavigate: () => void; onBack: () => void };
-}) {
-  return (
-    <Show
-      when={
-        props.mobileNavigation &&
-        !props.mobileNavigation.showModels &&
-        props.params.sessionPreferences
-      }
-      fallback={
-        <ChatModelPickerPanel params={props.params} onBack={props.mobileNavigation?.onBack} />
-      }
-    >
-      {(preferences) => {
-        const view = createChatEffortPickerView(preferences);
-        return (
-          <ChatEffortPickerPanel
-            {...preferences()}
-            view={view()}
-            modelSummary={{
-              label: props.params.triggerModelLabel,
-              onNavigate: () => props.mobileNavigation?.onNavigate(),
-            }}
-          />
-        );
-      }}
-    </Show>
-  );
-}
 
 export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
   const modelAuthStatus = createMemo(() => panel.params.modelAuthStatusResult);
@@ -339,9 +306,7 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
       entry.runtimeOverride ??
         (entry.isDefault || entry.agentRuntime !== undefined ? null : undefined),
     );
-    if (panel.onBack) {
-      panel.onBack();
-    } else {
+    if (!panel.params.preserveComposerFocus) {
       searchView?.closeAfterSelection(event);
     }
   };
@@ -352,11 +317,7 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
       return;
     }
     panel.params.onTargetSelect?.(groupId, value);
-    if (panel.onBack) {
-      panel.onBack();
-    } else {
-      searchView?.closeAfterSelection(event);
-    }
+    searchView?.closeAfterSelection(event);
   };
   // Retain the route boundary across unrelated owner publications.
   const renderDirect = (render: () => JSX.Element) => render();
@@ -544,16 +505,6 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
           : undefined
       }
     >
-      {panel.onBack && (
-        <button
-          class="chat-controls__model-screen-back"
-          type="button"
-          onClick={() => panel.onBack?.()}
-        >
-          <Icon name="arrowLeft" />
-          {t("common.back")}
-        </button>
-      )}
       <Show when={prefetchAccounts()} keyed>
         {(prefetch) => {
           onSettled(() => prefetch());
@@ -744,6 +695,12 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
           ) : undefined}
         </>
       )}
+      <Show when={panel.params.sessionPreferences}>
+        {(preferences) => {
+          const view = createChatEffortPickerView(preferences);
+          return <ChatEffortPickerPanel {...preferences()} view={view()} embedded />;
+        }}
+      </Show>
       {modelSelectionLocked() && panel.params.accountSection ? (
         <div class="chat-controls__model-settings-block">
           <ChatModelAccountSectionView {...accounts()!} startIndex={0} />
