@@ -281,6 +281,10 @@ export function createGatewayReloadHandlers(
             "prepared model runtime owner is stale before config publication",
             { waitForReplacement: true, ...modelRuntime.scope },
           );
+        } else if (modelRuntime.removedAgentIds.size > 0) {
+          advancePreparedModelRuntimeConfig(nextConfig, {
+            retireAgentIds: modelRuntime.removedAgentIds,
+          });
         } else {
           advancePreparedModelRuntimeConfig(nextConfig);
         }

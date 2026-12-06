@@ -63,6 +63,7 @@ const PROVIDER_AUTH_RELEVANT_CONFIG_ROOTS = new Set([
 const PROVIDER_AUTH_RELEVANT_AGENT_SUBFIELDS = new Set([
   "agentDir",
   "agentRuntime",
+  "authInheritance",
   "default",
   "id",
   "imageModel",

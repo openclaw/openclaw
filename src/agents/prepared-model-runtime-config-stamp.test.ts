@@ -394,4 +394,30 @@ describe("prepared model runtime config stamps", () => {
       await Promise.allSettled([dispatch()]);
     }
   });
+
+  it("retires removed agent owners while advancing surviving bystanders without rebuilding", async () => {
+    mocks.configuredAgentIds = ["default", "removed"];
+    const initial: OpenClawConfig = {
+      agents: { ownership: "explicit", entries: { default: {}, removed: {} } },
+    };
+    const next: OpenClawConfig = {
+      agents: { ownership: "explicit", entries: { default: {} } },
+    };
+    await publish(initial, { catalogMode: "static" });
+    const buildCountAfterStartup = mocks.ensureOpenClawModelsJson.mock.calls.length;
+    await expect(
+      loadPublishedGatewayReplyDispatchRuntime({ agentId: "removed" }),
+    ).resolves.toMatchObject({ agentId: "removed", config: initial });
+
+    mocks.configuredAgentIds = ["default"];
+    advancePreparedModelRuntimeConfig(next, { retireAgentIds: new Set(["removed"]) });
+
+    expect(mocks.ensureOpenClawModelsJson).toHaveBeenCalledTimes(buildCountAfterStartup);
+    await expect(
+      loadPublishedGatewayReplyDispatchRuntime({ agentId: "default" }),
+    ).resolves.toMatchObject({ agentId: "default", config: next });
+    await expect(loadPublishedGatewayReplyDispatchRuntime({ agentId: "removed" })).rejects.toThrow(
+      "prepared reply dispatch runtime owner was not published",
+    );
+  });
 });

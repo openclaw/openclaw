@@ -11,6 +11,7 @@ import {
   type ActiveRemoteModelCatalog,
   type RemoteCatalogPublicationResult,
 } from "../model-catalog/remote-overlay.js";
+import { normalizeAgentId } from "../routing/session-key.js";
 import { prepareSharedAuthStoreOwnership } from "./auth-profiles/path-resolve.async.js";
 import { PreparedModelRuntimePublicationSupersededError } from "./prepared-model-runtime.errors.js";
 import {
@@ -68,7 +69,31 @@ export function createRemoteCatalogPublication(host: PreparedModelRuntimeCatalog
 function advancePreparedModelRuntimeConfigNow(
   host: PreparedModelRuntimeCatalogPublicationHost,
   config: OpenClawConfig,
+  options?: { retireAgentIds?: ReadonlySet<string> },
 ): void {
+  const retireAgentIds = options?.retireAgentIds;
+  if (retireAgentIds?.size) {
+    const retiredConfiguredIds = new Set<string>();
+    for (const [key, owner] of host.owners) {
+      if (owner.input.readOnly || owner.provenance === "ephemeral" || !owner.input.agentId) {
+        continue;
+      }
+      const normalizedId = normalizeAgentId(owner.input.agentId);
+      if (!retireAgentIds.has(normalizedId)) {
+        continue;
+      }
+      host.owners.delete(key);
+      owner.generation += 1;
+      retirePreparedModelRuntimeGeneration(owner);
+      releasePreparedPluginPublication(owner);
+      if (owner.provenance === "configured") {
+        retiredConfiguredIds.add(normalizedId);
+      }
+    }
+    if (retiredConfiguredIds.size > 0) {
+      host.replyDispatchPublication.remove(retiredConfiguredIds);
+    }
+  }
   for (const owner of host.owners.values()) {
     // Read-only owners include the config hash in their map key and remain bound to their lease.
     if (!owner.input.readOnly) {
