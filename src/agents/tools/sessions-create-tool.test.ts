@@ -3,14 +3,6 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { withPersonalToolTurn } from "../../auto-reply/reply/personal-tool-turn.test-support.js";
-import {
-  claimAgentRunDelegatedAuthority,
-  registerAgentRunContext,
-} from "../../infra/agent-run-registry.js";
-import {
-  recordWorkSessionMessageReceipt,
-  resolveWorkSessionOpeningState,
-} from "../../infra/work-session-open-guard.js";
 import { createTestOperatorAuthority } from "../admitted-run-context.test-support.js";
 import { SANDBOX_DEFAULT_TOOL_ALLOW, type SandboxToolPolicy } from "../sandbox/types.js";
 import { supportedSpawnModelChoice } from "../subagents/spawn/subagent-spawn.test-helpers.js";
@@ -87,68 +79,6 @@ describe("sessions_create", () => {
     });
     expect(creation).not.toHaveProperty("completionOwnerSessionKey");
     expect(registerRun).not.toHaveBeenCalled();
-  });
-
-  it("fails closed until the same Slack run proves root and first reply receipts", async () => {
-    const operationalRunInstance = {
-      instanceId: "work-session-instance",
-      runId: "work-session-run",
-    };
-    claimAgentRunDelegatedAuthority(operationalRunInstance);
-    registerAgentRunContext(operationalRunInstance.runId, {
-      workSessionOpening: resolveWorkSessionOpeningState({
-        provider: "slack",
-        inputProvenanceKind: "external_user",
-        body: "업무 세션 새로 열어줘",
-        sourceTarget: "C123",
-      }),
-    });
-    const tool = createSessionsCreateTool({
-      agentSessionKey: "agent:main:slack:channel:C123:thread:111.222",
-      config,
-      countActiveRuns: () => 0,
-    });
-    const execute = (args: Record<string, unknown>) =>
-      withGatewayToolCallerIdentity(
-        {
-          agentId: "main",
-          sessionKey: "agent:main:slack:channel:C123:thread:111.222",
-          operationalRunInstance,
-        },
-        () => tool.execute("create-call", args),
-      );
-
-    await expect(execute({ label: "간결한 제목", message: "맥락과 다음 행동" })).rejects.toThrow(
-      "top-level root receipt",
-    );
-    expect(hoisted.inProcessCreationMock).not.toHaveBeenCalled();
-
-    recordWorkSessionMessageReceipt({
-      operationalRunInstance,
-      receipt: {
-        channel: "slack",
-        target: "C123",
-        text: "간결한 제목",
-        messageId: "200.001",
-        threadIds: [],
-        topLevel: true,
-      },
-    });
-    recordWorkSessionMessageReceipt({
-      operationalRunInstance,
-      receipt: {
-        channel: "slack",
-        target: "C123",
-        text: "맥락과 다음 행동",
-        messageId: "200.002",
-        threadIds: ["200.001"],
-        threadId: "200.001",
-      },
-    });
-
-    await expect(
-      execute({ label: "간결한 제목", message: "맥락과 다음 행동" }),
-    ).resolves.toMatchObject({ details: { sessionId: "created-session" } });
   });
 
   it("keeps simultaneous Bob and Alice calls separate after collaborative steering", async () => {

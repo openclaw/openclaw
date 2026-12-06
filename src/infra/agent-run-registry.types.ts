@@ -13,19 +13,6 @@ export type RestartResumeNotice = (signal: AbortSignal) => Promise<void>;
 
 export type AgentRunEventState = { seq: number; terminalPublication?: symbol };
 
-export type WorkSessionOpeningState = {
-  version: 1;
-  intent: "slack-work-session";
-  sourceTarget?: string;
-  sourceAccountId?: string;
-  sourceThreadId?: string;
-  root?: { title: string; target: string; accountId?: string; messageId: string };
-  firstReply?: { messageId: string; threadId: string };
-  violation?: string;
-  creating?: boolean;
-  consumed?: boolean;
-};
-
 export type { AutomationResult } from "../../packages/gateway-protocol/src/schema/cron-automation-result.js";
 
 /** Per-run metadata used to stamp events and gate Control UI visibility. */
@@ -109,8 +96,6 @@ export type AgentRunContext = {
   /** Exact in-process source owner, intentionally absent from serialized authority. */
   assertSourceCurrent?: () => void;
   approvalLeases?: AgentRunApprovalLeases;
-  /** Exact-run receipts that gate the explicit Slack work-session opening workflow. */
-  workSessionOpening?: WorkSessionOpeningState;
 };
 
 export type AgentRunContextOwnership = {

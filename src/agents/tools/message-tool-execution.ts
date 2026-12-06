@@ -26,7 +26,6 @@ import { hasAcceptedMessageActionResult } from "../../infra/outbound/message-act
 import { getToolResult, runMessageAction } from "../../infra/outbound/message-action-runner.js";
 import { enforceMessageActionAllowlist } from "../../infra/outbound/outbound-policy.js";
 import { isDeliveredCurrentSourceReplyAsync } from "../../infra/outbound/source-reply-mirror.js";
-import { recordWorkSessionMessageReceipt } from "../../infra/work-session-open-guard.js";
 import { readBooleanParam } from "../../plugin-sdk/boolean-param.js";
 import { stringifyRouteThreadId } from "../../plugin-sdk/channel-route.js";
 import { getPreparedMessageToolCatalog } from "../../plugins/prepared-message-tool-catalog.js";
@@ -695,42 +694,6 @@ function* createMessageToolSteps(
             result,
             currentSourceReply,
           );
-          if (
-            result.kind === "send" &&
-            hasAcceptedMessageActionResult(
-              result,
-              messageActionAuthorization.scheduled !== undefined,
-            ) &&
-            messageDelivery?.status === "settled" &&
-            !messageDelivery.partialDelivery &&
-            messageDelivery.primaryPlatformMessageId
-          ) {
-            const deliveredText = embeddedMessageDelivery.readConfirmedDeliveredMessageText(
-              result,
-              messageDelivery,
-            );
-            if (deliveredText !== undefined) {
-              const caller = getGatewayToolCallerIdentity();
-              recordWorkSessionMessageReceipt({
-                operationalRunInstance: caller?.operationalRunInstance,
-                receipt: {
-                  channel: result.channel,
-                  target: result.to,
-                  accountId: result.accountId ?? accountId ?? undefined,
-                  text: deliveredText,
-                  messageId: messageDelivery.primaryPlatformMessageId,
-                  threadIds: messageDelivery.createdThreadIds,
-                  topLevel: actionParams.topLevel === true,
-                  threadId:
-                    actionParams.threadId === null
-                      ? null
-                      : typeof actionParams.threadId === "string"
-                        ? actionParams.threadId
-                        : undefined,
-                },
-              });
-            }
-          }
           groupThread.record(result, sourceReply, currentSourceReply, sourceReplyFinal);
           embeddedMessageDelivery.recordSourceReplySettlement({
             result,
