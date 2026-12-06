@@ -349,7 +349,7 @@ it(
         },
       });
       const client = gateway.client;
-      const createWorktree = <T>(name: string, params: Record<string, unknown> = {}) =>
+      const createWorktree = <T>(name: string, params: Record<string, unknown>) =>
         client.request<T>("sessions.create", {
           key: `agent:main:${name}`,
           agentId: "main",

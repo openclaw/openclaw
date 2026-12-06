@@ -161,7 +161,7 @@ it("resumes a stale native dashboard session once, then rolls over on an ordinar
 async function sendAndWait(
   client: Client,
   message: string,
-  reconnect: { sessionId?: string; __controlUiReconnectResume?: boolean } = {},
+  reconnect: { sessionId?: string; __controlUiReconnectResume?: boolean },
 ): Promise<Completion> {
   const { runId } = await client.request<{ runId: string }>("chat.send", {
     sessionKey,
