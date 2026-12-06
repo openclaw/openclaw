@@ -354,6 +354,7 @@ describe("prepared node workspace ownership", () => {
     const stats = path.join(f.root, "claim-stats");
     const workspaceUrl = resolveRuntimeWorkerUrl(workspaceProcessTestEntrypoints.nodeWorkspace);
     const stateUrl = resolveRuntimeWorkerUrl(stateNativeProcessEntrypoints.stateDatabase);
+    const ownedStdioUrl = resolveRuntimeWorkerUrl(workspaceProcessTestEntrypoints.ownedStdio);
     const result = await processExec.runCommandWithTimeout(
       [
         resolveTestNodeExecPath(),
@@ -403,7 +404,7 @@ describe("prepared node workspace ownership", () => {
                 await run.wait();
                 await run.waitForExtinction?.();
               } else if (mode === 'stdio') {
-                const { createOwnedStdioProcess } = await import('./src/process/owned-stdio.ts');
+                const { createOwnedStdioProcess } = await import(${JSON.stringify(ownedStdioUrl.href)});
                 const run = await createOwnedStdioProcess({ argv });
                 await run.wait();
                 await run.waitForExtinction?.();
