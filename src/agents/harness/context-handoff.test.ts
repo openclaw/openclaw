@@ -664,6 +664,40 @@ it("lets a later compaction summarize past a handoff boundary instead of updatin
   expect(branch[facts.value.historyEntryIndexes[0]!]!.id).toBe(goalId);
 });
 
+it("keeps the handoff as the summary when the session is hydrated from it", async () => {
+  const full = opusSession(30);
+  await switchTo(full, GPT);
+  await answerOn(full, GPT, "on gpt now");
+  await full.appendMessageAsync(makeUserMessage("next on gpt", 90));
+  const entries = full.getBranch();
+  const handoff = entries.findLast((entry) => readModelSwitchHandoffTarget(entry))!;
+  const kept = entries.findIndex(
+    (entry) => handoff.type === "compaction" && entry.id === handoff.firstKeptEntryId,
+  );
+  // What a reopened session loads: the window from the handoff's kept turn on.
+  const [first, ...rest] = entries.slice(kept);
+  const window = [{ ...first!, parentId: null }, ...rest];
+  const compaction = prepareCompactionEntries(window, {
+    enabled: true,
+    reserveTokens: 0,
+    keepRecentTokens: 0,
+  });
+  expect(compaction.ok && compaction.value?.previousSummary).toContain("GOAL_TOKEN aurora-7");
+
+  const bounded = SessionManager.fromEntries([
+    { type: "session", version: 3, id: "switch", cwd: "/synthetic" },
+    ...window,
+  ] as Parameters<typeof SessionManager.fromEntries>[0]);
+  for (let i = 0; i < 8; i += 1) {
+    await answerOn(bounded, GPT, `gpt step ${i} ${"g".repeat(3_000)}`);
+    await bounded.appendMessageAsync(makeUserMessage(`gpt ${i}`, 100 + i));
+  }
+  await switchTo(bounded, OPUS);
+  const summary = Reflect.get(bounded.buildSessionContext().messages[0]!, "summary") as string;
+  expect(summary).toMatch(/^\[OpenClaw context handoff\] Previous: openai\/gpt-5\.5\./);
+  expect(summary).toContain("GOAL_TOKEN aurora-7");
+});
+
 it("refuses once at start when the run authority is gone", async () => {
   await withOpenClawTestState({ label: "handoff-revoked" }, async (state) => {
     setRuntimeConfigSnapshot({});

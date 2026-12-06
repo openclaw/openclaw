@@ -229,17 +229,27 @@ export function bindHandoff(
 }
 
 /**
- * Bounded view for a direct model switch, selected from raw transcript entries. Earlier
- * switch boundaries are skipped, so a later switch never pins or nests a handoff summary
- * and omitted ids always name real transcript entries. Only the latest LLM compaction
- * summary is pinned. The latest user turn and everything after it stay intact.
+ * Bounded view for a direct model switch, selected from raw transcript entries. When the
+ * loaded branch holds the history before the latest switch boundary, switch boundaries are
+ * skipped, so a later switch never pins or nests a handoff summary and omitted ids always
+ * name real transcript entries. A branch hydrated from that boundary keeps it as the pinned
+ * summary, since it is the only loaded form of the older history. The latest user turn and
+ * everything after it stay intact.
  */
 function selectModelSwitchHandoff(
   sessionManager: SessionManager,
   sessionKey: string,
   maxBytes: number,
 ) {
-  const branch = sessionManager.getBranch().filter((entry) => !readModelSwitchHandoffTarget(entry));
+  const loaded = sessionManager.getBranch();
+  const handoff = loaded.findLast((entry) => readModelSwitchHandoffTarget(entry));
+  const keptIndex =
+    handoff?.type === "compaction"
+      ? loaded.findIndex((entry) => entry.id === handoff.firstKeptEntryId)
+      : -1;
+  const branch = loaded.slice(0, keptIndex).some((entry) => entry.type === "message")
+    ? loaded.filter((entry) => !readModelSwitchHandoffTarget(entry))
+    : loaded;
   const context = Array.from(iterateSessionContextEntries(branch)).flatMap((selection) => {
     const message = projectSessionContextMessage(selection);
     return message ? [{ id: selection.entry.id, message }] : [];
