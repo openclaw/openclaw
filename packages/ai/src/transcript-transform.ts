@@ -1,4 +1,10 @@
-import { DEFAULT_MISSING_TOOL_RESULT_TEXT } from "@openclaw/llm-core/types";
+import {
+  DEFAULT_MISSING_TOOL_RESULT_TEXT,
+  hasLegacyRuntimeContextEnvelope,
+  isRuntimeContextMessage,
+  labelRuntimeContextContent,
+  setRuntimeContextDataRanges,
+} from "@openclaw/llm-core/types";
 import { isImageWithMediaPayload } from "./media-payload.js";
 import { prepareModelBoundThinkingReplay } from "./providers/anthropic-model-contract.js";
 import {
@@ -15,10 +21,32 @@ import type {
   Model,
   TextContent,
   ToolCall,
+  UserMessage,
 } from "./types.js";
 
 const NON_VISION_USER_IMAGE_PLACEHOLDER = "(image omitted: model does not support images)";
 const NON_VISION_TOOL_IMAGE_PLACEHOLDER = "(tool image omitted: model does not support images)";
+
+/** Project saved runtime system updates with the common runtime-context framing. */
+export function projectLegacyRuntimeContextMessage(message: UserMessage): UserMessage {
+  if (!message.operatorMessage || !isRuntimeContextMessage(message)) {
+    return message;
+  }
+  const text =
+    typeof message.content === "string"
+      ? message.content
+      : message.content.map((block) => block.text).join("");
+  const projected = {
+    ...message,
+    content: hasLegacyRuntimeContextEnvelope(text)
+      ? message.content
+      : labelRuntimeContextContent(message.content),
+  };
+  delete projected.operatorMessage;
+  // The shipped fallback discarded unlabelled offsets before framing its user content.
+  setRuntimeContextDataRanges(projected, []);
+  return projected;
+}
 
 function replaceImagesWithPlaceholder(
   content: (TextContent | ImageContent)[],
@@ -192,6 +220,9 @@ export function transformMessages<TApi extends Api>(
   for (let message of source) {
     if (message.content == null) {
       message = { ...message, content: [] };
+    }
+    if (message.role === "user") {
+      message = projectLegacyRuntimeContextMessage(message);
     }
     if (message.role === "assistant") {
       const failedReplay = resolveFailedAssistantReplay(message, { pairingAware: false });
