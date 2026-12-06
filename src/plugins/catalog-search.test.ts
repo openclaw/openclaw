@@ -11,15 +11,25 @@ vi.mock("../infra/clawhub-packages.js", () => ({
 
 const { searchInstallablePluginPackages } = await import("./catalog-search.js");
 
-function searchResult(name: string, family: "code-plugin" | "bundle-plugin", score: number) {
+function searchResult(
+  name: string,
+  family: "code-plugin" | "bundle-plugin",
+  score: number,
+  overrides?: {
+    channel?: "official" | "community" | "private";
+    isOfficial?: boolean;
+    featuredAt?: number;
+  },
+) {
   return {
     score,
     package: {
       name,
       displayName: name,
       family,
-      channel: "community" as const,
-      isOfficial: false,
+      channel: overrides?.channel ?? ("community" as const),
+      isOfficial: overrides?.isOfficial ?? false,
+      featuredAt: overrides?.featuredAt,
       createdAt: 1,
       updatedAt: 1,
     },
@@ -67,5 +77,62 @@ describe("plugin catalog search", () => {
     expect(mocks.searchClawHubPackages.mock.calls).toEqual(
       ["code-plugin", "bundle-plugin"].map((family) => [{ ...normalized, family }]),
     );
+  });
+
+  it("keeps ClawHub's first result stable when limit increases from 1 to 2", async () => {
+    const official = searchResult("@openclaw/team-reports", "code-plugin", 20, {
+      channel: "official",
+      isOfficial: true,
+    });
+    const community = searchResult("discord-activity", "code-plugin", 510, {
+      channel: "community",
+      isOfficial: false,
+    });
+
+    mocks.searchClawHubPackages.mockResolvedValueOnce([official]).mockResolvedValueOnce([]);
+    const limitOne = await searchInstallablePluginPackages({ query: "discord-activity", limit: 1 });
+
+    mocks.searchClawHubPackages
+      .mockResolvedValueOnce([official, community])
+      .mockResolvedValueOnce([]);
+    const limitTwo = await searchInstallablePluginPackages({ query: "discord-activity", limit: 2 });
+
+    expect(limitOne.map((entry) => entry.package.name)).toEqual(["@openclaw/team-reports"]);
+    expect(limitTwo.map((entry) => entry.package.name)).toEqual([
+      "@openclaw/team-reports",
+      "discord-activity",
+    ]);
+  });
+
+  it("preserves official and featured priority across families ahead of higher-score community hits", async () => {
+    const communityCode = searchResult("community-code", "code-plugin", 510);
+    const featuredCode = searchResult("featured-code", "code-plugin", 30, { featuredAt: 1700000 });
+    const officialBundle = searchResult("@openclaw/official-bundle", "bundle-plugin", 20, {
+      channel: "official",
+      isOfficial: true,
+    });
+
+    mocks.searchClawHubPackages
+      .mockResolvedValueOnce([featuredCode, communityCode])
+      .mockResolvedValueOnce([officialBundle]);
+
+    const results = await searchInstallablePluginPackages({ query: "discord", limit: 3 });
+
+    expect(results.map((entry) => entry.package.name)).toEqual([
+      "@openclaw/official-bundle",
+      "featured-code",
+      "community-code",
+    ]);
+  });
+
+  it("preserves ClawHub's within-family order even when a later result has a higher raw score", async () => {
+    const first = searchResult("first-ranked", "code-plugin", 15);
+    const second = searchResult("second-ranked", "code-plugin", 300);
+
+    mocks.searchClawHubPackages.mockResolvedValueOnce([first, second]).mockResolvedValueOnce([]);
+
+    const results = await searchInstallablePluginPackages({ query: "ranked", limit: 2 });
+
+    expect(results.map((entry) => entry.package.name)).toEqual(["first-ranked", "second-ranked"]);
   });
 });
