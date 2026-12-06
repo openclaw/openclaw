@@ -411,7 +411,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         toolBindings: {
           ...attempt.toolBindings,
           knowledge_remember: knowledgeRememberCallKey,
-          ...(attempt.prompt?.includes("knowledge_plan_conversations") && completionCheck
+          ...(attempt.toolBindings?.knowledge_scribe === "conversations" && completionCheck
             ? {
                 knowledge_conversation_history_after: (key: string) =>
                   completionCheck.conversationScribe?.historyAfter(key),

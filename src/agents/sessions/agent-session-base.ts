@@ -16,6 +16,8 @@ import type {
   AgentTool,
   ThinkingLevel,
 } from "../runtime/index.js";
+import { boundToolOperations } from "../tool-operation-identity.js";
+import { restrictToolOperations } from "../tool-operation-policy.js";
 import { isToolResultError } from "../tool-result-error.js";
 import { persistAgentSessionMessage } from "./agent-session-transcript.js";
 import type {
@@ -597,20 +599,32 @@ export abstract class AgentSessionBase {
    * Refreshes extension prompt metadata while preserving the runtime-owned prompt.
    * Changes take effect on the next agent turn.
    */
-  setActiveToolsByName(toolNames: string[], callableToolNames?: readonly string[]): void {
+  setActiveToolsByName(
+    toolNames: string[],
+    callableToolNames?: readonly string[],
+    operationCaps?: ReadonlyMap<string, ReadonlySet<string>>,
+  ): void {
     const tools: AgentTool[] = [];
     const validToolNames: string[] = [];
     const callable = callableToolNames ? new Set(callableToolNames) : undefined;
     for (const name of toolNames) {
       const tool = this.toolRegistry.get(name);
       if (tool) {
-        tools.push(
+        const cap = operationCaps?.get(name);
+        const admitted =
           !callable || callable.has(name)
-            ? tool
-            : gateAgentToolExecution(
-                tool,
-                `${name} is not available in this turn. Do not retry ${name}.`,
-              ),
+            ? cap
+              ? boundToolOperations(tool)
+                ? restrictToolOperations(tool, (id) => cap.has(id))
+                : undefined
+              : tool
+            : undefined;
+        tools.push(
+          admitted ??
+            gateAgentToolExecution(
+              tool,
+              `${name} is not available in this turn. Do not retry ${name}.`,
+            ),
         );
         validToolNames.push(name);
       }

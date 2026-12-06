@@ -14,7 +14,7 @@ import {
   buildInterSessionPromptContext,
   readInterSessionPromptEnvelope,
 } from "../../../sessions/input-provenance.js";
-import { getUserTurnTranscriptAdmissionOwner } from "../../../sessions/user-turn-transcript-admission.js";
+import { isDispatchedUserTurnFallback } from "../../../sessions/user-turn-transcript-admission.js";
 import { joinPresentTextSegments } from "../../../shared/text/join-segments.js";
 import { resolveAdmittedRunActiveAssertion } from "../../admitted-run-context.js";
 import type { McpToolCatalogDiagnostic } from "../../agent-bundle-mcp-catalog.types.js";
@@ -405,10 +405,7 @@ export async function prepareEmbeddedAttemptPromptContext(input: {
   const isDispatchedCanonicalFallback =
     !input.isRawModelRun &&
     !attempt.skipPreparedUserTurnMessage &&
-    attempt.fallbackActive === true &&
-    attempt.userTurnTranscriptRecorder !== undefined &&
-    getUserTurnTranscriptAdmissionOwner(attempt.userTurnTranscriptRecorder)?.sentToProvider() ===
-      true;
+    isDispatchedUserTurnFallback(attempt);
   const preparedUserTurnTimestamp = (
     input.preparedUserTurnMessage as { timestamp?: unknown } | undefined
   )?.timestamp;
