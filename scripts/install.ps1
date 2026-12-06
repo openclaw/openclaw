@@ -2300,33 +2300,26 @@ function Run-Doctor {
     }
 }
 
-function Test-GatewayServiceLoaded {
-    try {
-        $statusJson = (Invoke-OpenClawCommand daemon status --json 2>$null)
-        if ([string]::IsNullOrWhiteSpace($statusJson)) {
-            return $false
-        }
-        $parsed = $statusJson | ConvertFrom-Json
-        if ($parsed -and $parsed.service -and $parsed.service.loaded) {
-            return $true
-        }
-    } catch {
-        return $false
-    }
-    return $false
-}
-
 function Refresh-GatewayServiceIfLoaded {
     if (-not (Get-OpenClawCommandPath)) {
         return
     }
-    if (-not (Test-GatewayServiceLoaded)) {
+    try {
+        $status = (Invoke-OpenClawCommand daemon status --json 2>$null) | ConvertFrom-Json
+    } catch {
+        return
+    }
+    if (-not $status.service.loaded) {
         return
     }
 
     Write-Host "[*] Refreshing loaded gateway service..." -ForegroundColor Yellow
     try {
-        Invoke-OpenClawCommand gateway install --force | Out-Null
+        $installArgs = @("gateway", "install", "--force")
+        if ($status.gateway.portSource -eq "service args") {
+            $installArgs += @("--port", [string]$status.gateway.port)
+        }
+        Invoke-OpenClawCommand @installArgs | Out-Null
     } catch {
         Write-Host "[!] Gateway service refresh failed; continuing." -ForegroundColor Yellow
         return
