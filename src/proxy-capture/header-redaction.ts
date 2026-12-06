@@ -94,7 +94,9 @@ export function prepareCaptureRequestHeaders(
       }
     }
   }
-  const values = collectRequestHeaderSecretValues(sensitiveHeaders);
+  const values = collectRequestHeaderSecretValues(sensitiveHeaders, {
+    includeCookieComponents: true,
+  });
   const redactHeaderValues = values.length ? createExactSecretValueRedactor(values) : undefined;
   return {
     ...redactHeaderEntries(entries, (name) => sensitiveNames.has(name), redactHeaderValues),

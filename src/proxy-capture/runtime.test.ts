@@ -286,6 +286,21 @@ it("masks a short request credential in both bodies and headers only for that ex
   }
 });
 
+it("redacts only stored URL fields, including values spanning path segments", async () => {
+  captureHttp({
+    url: "https://api.example/orders/north/west?keep=%2f",
+    method: "GET",
+    requestHeaders: { Cookie: "flag=t; region=north/west" },
+    response: new Response("ok"),
+  });
+  await vi.waitFor(() =>
+    expect(events.map((event) => event.kind)).toEqual(["request", "response"]),
+  );
+  for (const event of events) {
+    expect(event).toMatchObject({ host: "api.example", path: "/orders/***?keep=%2f" });
+  }
+});
+
 it("redacts registered values from every persisted WebSocket field", () => {
   const secret = 'mattermost-"capture\\secret\nline';
   registerSecretValueForRedaction(secret);

@@ -66,13 +66,15 @@ function protocolFromUrl(url: URL): CaptureProtocol {
   }
 }
 
-function redactCaptureUrl(rawUrl: string, redactHeaderValues?: CaptureHeaderValueRedactor): string {
-  const redact = (value: string) => redactCaptureText(value, redactHeaderValues);
+function redactCaptureUrl(rawUrl: string): URL {
   let url: URL;
   try {
     url = new URL(rawUrl);
   } catch {
-    return "https://redacted.invalid/%5BREDACTED%5D";
+    return new URL("https://redacted.invalid/%5BREDACTED%5D");
+  }
+  if (!hasRegisteredSecretValuesForRedaction()) {
+    return url;
   }
   const decodeComponent = (value: string) => {
     try {
@@ -81,12 +83,12 @@ function redactCaptureUrl(rawUrl: string, redactHeaderValues?: CaptureHeaderValu
       return value;
     }
   };
-  if (redact(url.hostname) !== url.hostname) {
+  if (redactCaptureText(url.hostname) !== url.hostname) {
     url.hostname = "redacted.invalid";
   }
   for (const key of ["username", "password"] as const) {
     const decoded = decodeComponent(url[key]);
-    const redacted = redact(decoded);
+    const redacted = redactCaptureText(decoded);
     if (redacted !== decoded) {
       url[key] = redacted;
     }
@@ -96,7 +98,7 @@ function redactCaptureUrl(rawUrl: string, redactHeaderValues?: CaptureHeaderValu
     .map((segment) => {
       try {
         const decoded = decodeURIComponent(segment);
-        const redacted = redact(decoded);
+        const redacted = redactCaptureText(decoded);
         return redacted === decoded ? segment : encodeURIComponent(redacted);
       } catch {
         return segment;
@@ -106,8 +108,8 @@ function redactCaptureUrl(rawUrl: string, redactHeaderValues?: CaptureHeaderValu
   const searchParams = new URLSearchParams();
   let searchChanged = false;
   for (const [name, value] of url.searchParams.entries()) {
-    const redactedName = redact(name);
-    const redactedValue = redact(value);
+    const redactedName = redactCaptureText(name);
+    const redactedValue = redactCaptureText(value);
     searchParams.append(redactedName, redactedValue);
     if (redactedName !== name || redactedValue !== value) {
       searchChanged = true;
@@ -117,14 +119,24 @@ function redactCaptureUrl(rawUrl: string, redactHeaderValues?: CaptureHeaderValu
     url.search = searchParams.toString();
   }
   const decodedHash = decodeComponent(url.hash.slice(1));
-  const redactedHash = redact(decodedHash);
+  const redactedHash = redactCaptureText(decodedHash);
   if (redactedHash !== decodedHash) {
     url.hash = redactedHash;
   }
   const serialized = url.toString();
-  return redact(serialized) === serialized
-    ? serialized
-    : `${url.protocol}//redacted.invalid/%5BREDACTED%5D`;
+  return redactCaptureText(serialized) === serialized
+    ? url
+    : new URL(`${url.protocol}//redacted.invalid/%5BREDACTED%5D`);
+}
+
+function captureUrlFields(rawUrl: string, redactHeaderValues?: CaptureHeaderValueRedactor) {
+  const url = redactCaptureUrl(rawUrl);
+  const path = url.pathname + url.search;
+  return {
+    protocol: protocolFromUrl(url),
+    host: redactHeaderValues?.(url.host, false) ?? url.host,
+    path: redactHeaderValues?.(path, false) ?? path,
+  };
 }
 
 function redactCapturePayload(
@@ -168,7 +180,7 @@ function redactedCaptureJson(
 
 function createHttpCaptureEventBase(params: {
   settings: DebugProxySettings;
-  url: URL;
+  url: ReturnType<typeof captureUrlFields>;
   transport?: "http" | "sse";
   direction: CaptureDirection;
   kind: CaptureEventKind;
@@ -180,13 +192,13 @@ function createHttpCaptureEventBase(params: {
     ts: Date.now(),
     sourceScope: "openclaw",
     sourceProcess: params.settings.sourceProcess,
-    protocol: params.transport ?? protocolFromUrl(params.url),
+    protocol: params.transport ?? params.url.protocol,
     direction: params.direction,
     kind: params.kind,
     flowId: params.flowId,
     method: params.method,
     host: params.url.host,
-    path: `${params.url.pathname}${params.url.search}`,
+    path: params.url.path,
   };
 }
 
@@ -327,13 +339,12 @@ function captureOwnedHttpError(
   const asynchronous = execution.asynchronous;
   try {
     const { redactHeaderValues } = prepareHttpCaptureHeaders(params);
-    const captureUrl = redactCaptureUrl(params.url, redactHeaderValues);
     return writeCaptureEvent(
       owner,
       {
         ...createHttpCaptureEventBase({
           settings: owner.settings,
-          url: new URL(captureUrl),
+          url: captureUrlFields(params.url, redactHeaderValues),
           transport: params.transport,
           direction: "local",
           kind: "error",
@@ -370,7 +381,7 @@ function captureOwnedHttpExchange(
   const asynchronous = execution.asynchronous;
   const { settings, runtime } = owner;
   const flowId = params.flowId ?? randomUUID();
-  let url: URL;
+  let url: ReturnType<typeof captureUrlFields>;
   const method = params.method;
   const transport = params.transport;
   const responseStatus = params.response.status;
@@ -391,7 +402,7 @@ function captureOwnedHttpExchange(
     // Metadata must not change while response reading or cold worker admission awaits.
     const request = prepareHttpCaptureHeaders(params);
     redactHeaderValues = request.redactHeaderValues;
-    url = new URL(redactCaptureUrl(params.url, redactHeaderValues));
+    url = captureUrlFields(params.url, redactHeaderValues);
     metaJson = redactedCaptureJson(params.meta, runtime.safeJsonString, redactHeaderValues);
     meta = metaJson === undefined ? undefined : JSON.parse(metaJson);
     const headers = params.response.headers;
@@ -527,8 +538,7 @@ function captureOwnedWsEvent(
   execution: CaptureExecution,
 ): void | Promise<void> {
   const { settings, runtime } = owner;
-  const captureUrl = redactCaptureUrl(params.url);
-  const url = new URL(captureUrl);
+  const url = captureUrlFields(params.url);
   return writeCaptureEvent(
     owner,
     {
@@ -536,12 +546,10 @@ function captureOwnedWsEvent(
       ts: Date.now(),
       sourceScope: "openclaw",
       sourceProcess: settings.sourceProcess,
-      protocol: protocolFromUrl(url),
+      ...url,
       direction: params.direction,
       kind: params.kind,
       flowId: params.flowId,
-      host: url.host,
-      path: `${url.pathname}${url.search}`,
       closeCode: params.closeCode,
       errorText: params.errorText === undefined ? undefined : redactCaptureText(params.errorText),
       metaJson: redactedCaptureJson(params.meta, runtime.safeJsonString),

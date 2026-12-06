@@ -188,14 +188,17 @@ describe("guarded capture ownership", () => {
 
   it("persists redacted JSON from a bounded Responses request byte view", async () => {
     const secret = "synthetic-responses-capture-secret";
-    const wire = JSON.stringify({ input: "synthetic 🦞", credential: secret });
-    const expected = '{"input":"synthetic 🦞","credential":"[REDACTED]"}';
+    const wire = JSON.stringify({ input: "synthetic 🦞", credential: secret, route: "mint" });
+    const expected = '{"input":"synthetic 🦞","credential":"[REDACTED]","route":"***"}';
     const bytes = new TextEncoder().encode(`!${wire}!`);
     const fixture = await captureRoots();
     registerSecretValueForRedaction(secret);
     try {
       await withServer(
-        (request, response) => request.pipe(response),
+        (request, response) => {
+          response.statusCode = request.headers.authorization === "Bearer mint" ? 200 : 401;
+          request.pipe(response);
+        },
         async (baseUrl) => {
           const result = await fetchWithSsrFGuard({
             url: `${baseUrl}/responses`,
@@ -203,7 +206,10 @@ describe("guarded capture ownership", () => {
             policy: { allowPrivateNetwork: true },
             init: {
               method: "POST",
-              headers: { "content-type": "application/json" },
+              headers: [
+                ["content-type", "application/json"],
+                ["Authorization", "Bearer mint"],
+              ],
               body: bytes.subarray(1, -1),
             },
           });
@@ -221,6 +227,9 @@ describe("guarded capture ownership", () => {
         .filter((event) => event.kind === "request");
       expect(requests).toHaveLength(1);
       const [request] = requests;
+      expect(JSON.parse(String(request?.headersJson))).toMatchObject({
+        authorization: "[REDACTED]",
+      });
       expect(request).toMatchObject({
         method: "POST",
         path: "/responses",
