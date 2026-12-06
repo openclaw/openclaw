@@ -178,6 +178,7 @@ type AdmittedGatewayToolCallerParams = {
   /** The admitted run's selected model; its follow-ups run on it instead of the agent default. */
   sessionEventModel?: ModelRef;
   sessionKey?: string;
+  userTurnEntryId?: string;
   runtimePolicySessionKey?: string;
   turnSourceChannel?: string;
   turnSourceLocal?: true;
@@ -213,6 +214,7 @@ export function createAdmittedGatewayToolCallerIdentity(
   return {
     agentId,
     sessionKey,
+    userTurnEntryId: params.userTurnEntryId,
     runtimePolicySessionKey: params.runtimePolicySessionKey,
     requesterOrigin: captureRequesterOrigin({ requesterOrigin: params.requesterOrigin }),
     operationalRunInstance: params.admittedRunContext.operationalRunInstance,

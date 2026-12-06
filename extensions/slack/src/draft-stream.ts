@@ -219,7 +219,7 @@ export function createSlackDraftStream(params: {
 
   const stop = async () => {
     await discardPending();
-    stopTrackingConversationBoundary();
+    streamMessage?.stopTracking?.();
   };
 
   const clear = async (options?: { preserveHumanReplies?: boolean }) => {

@@ -215,7 +215,10 @@ export async function backupDoctorMigrationDatabases(params: {
       invalidateOpenClawAgentDatabaseIntegrityBeforeMutation(pathname);
     }
     const integrity = migration
-      ? resolveSchemaMigrationIntegrityCheck(migration, params.check)
+      ? resolveSchemaMigrationIntegrityCheck(
+          { ...migration, versionMigrationOnly: params.versionMigrationsOnly },
+          params.check,
+        )
       : params.versionMigrationsOnly && !pending.has(pathname)
         ? { check: params.check ?? "quick" }
         : undefined;
