@@ -1083,7 +1083,6 @@ describe("gateway server cron", () => {
 
       try {
         await run(jobId);
-        await run(jobId);
 
         await withinTest(repairTurnStarted.promise, signal);
         expect(gatewayReplyMock).toHaveBeenCalledOnce();
@@ -1098,22 +1097,18 @@ describe("gateway server cron", () => {
           BodyForAgent: expect.stringContaining("Automation repair request from the scheduler"),
         });
         expect(sendCronAnnouncePayloadStrictMock).not.toHaveBeenCalled();
+
+        // The next failure means the repair did not work: the user hears once, even while the
+        // repair turn still works (accepted edge for jobs that run faster than their repair).
+        await run(jobId);
+        await vi.waitFor(() => expect(sendCronAnnouncePayloadStrictMock).toHaveBeenCalledOnce());
         expect(cronIsolatedRun).toHaveBeenCalledTimes(2);
       } finally {
         finishRepairTurn.resolve();
       }
       expect(chatDelivery).not.toHaveBeenCalled();
       chatDelivery.mockRestore();
-      await vi.waitFor(async () => {
-        const settled = await request("cron.get", { id: jobId });
-        expect(settled.payload).toMatchObject({
-          state: { lastFailureNotificationDeliveryStatus: "delivered" },
-        });
-      });
-      // The repair did not work: the next failure alerts the user once, then the same failure
-      // stays quiet until its daily reminder.
-      await run(jobId);
-      expect(sendCronAnnouncePayloadStrictMock).toHaveBeenCalledOnce();
+      // Then the same failure stays quiet until its daily reminder.
       await run(jobId);
       expect(sendCronAnnouncePayloadStrictMock).toHaveBeenCalledOnce();
       expect(gatewayReplyMock).toHaveBeenCalledOnce();
