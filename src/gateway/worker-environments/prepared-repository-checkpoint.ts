@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { isMissingPathError } from "../../infra/errors.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { getSessionRepositoryWorkspaceStore } from "../../state/session-repository-workspaces.js";
 import type { SessionRepositoryWorkspaceRecord } from "../../state/session-repository-workspaces.types.js";
@@ -22,6 +23,9 @@ import {
 } from "./workspace-result-staging.js";
 
 const workspaceLog = createSubsystemLogger("gateway/worker-workspace");
+export type PreparedRepositorySnapshot = { providerId: string; snapshotId: string };
+const ownerDigest = (value: string) => createHash("sha256").update(value).digest("hex");
+
 const initialCheckpointRef = workerWorkspaceResultRef("prepared-initial");
 
 export function preparedRepositoryArtifactPath(
@@ -30,12 +34,17 @@ export function preparedRepositoryArtifactPath(
     PreparedRepositoryWorkspace,
     "baseCommit" | "sourceManifestRef" | "preparedManifestRef"
   >,
+  snapshot?: PreparedRepositorySnapshot,
 ) {
-  const root = path.join(
-    path.dirname(getSessionRepositoryWorkspaceStore().path),
-    "prepared-repository-checkpoints",
-    createHash("sha256").update(environmentId).digest("hex"),
-  );
+  const state = path.dirname(getSessionRepositoryWorkspaceStore().path);
+  const root = snapshot
+    ? path.join(
+        state,
+        "prepared-repository-snapshots",
+        ownerDigest(snapshot.providerId),
+        ownerDigest(snapshot.snapshotId),
+      )
+    : path.join(state, "prepared-repository-checkpoints", ownerDigest(environmentId));
   return prepared
     ? path.join(
         root,
@@ -52,9 +61,38 @@ export function preparedRepositoryArtifactPath(
     : root;
 }
 
+/** The existing provider maintenance owner retires artifacts only after its snapshot/holds end. */
+export async function collectPreparedRepositorySnapshots(
+  providerId: string,
+  readRetained: () => Promise<string[]>,
+  assertCurrent: () => void,
+) {
+  const root = path.dirname(
+    preparedRepositoryArtifactPath("", undefined, { providerId, snapshotId: "" }),
+  );
+  let entries: string[];
+  try {
+    entries = await fs.readdir(root);
+  } catch (error) {
+    if (isMissingPathError(error)) {
+      return;
+    }
+    throw error;
+  }
+  const keep = new Set((await readRetained()).map(ownerDigest));
+  for (const entry of entries) {
+    if (keep.has(entry)) {
+      continue;
+    }
+    assertCurrent();
+    await fs.rm(path.join(root, entry), { recursive: true, force: true });
+  }
+}
+
 /** Provisioning owns these bytes until an adopting session has its independent copy. */
 export async function prepareRepositoryCheckpoint(params: {
   environmentId: string;
+  snapshot?: PreparedRepositorySnapshot;
   ownerEpoch: number;
   provisionOperationId: string;
   baseCommit: string;
@@ -80,7 +118,7 @@ async function capturePreparedRepositoryCheckpoint(
   params: Parameters<typeof prepareRepositoryCheckpoint>[0],
 ) {
   const { transfer, environmentId, assertCurrent } = params;
-  const root = preparedRepositoryArtifactPath(environmentId, params);
+  const root = preparedRepositoryArtifactPath(environmentId, params, params.snapshot);
   try {
     await transfer.prepareRepository({
       ...params,
@@ -169,7 +207,11 @@ export async function adoptPreparedRepositoryCheckpoint(params: {
   }
   const { environmentId } = prepared.initialCheckpoint;
   const checkpointRef = initialCheckpointRef;
-  const root = preparedRepositoryArtifactPath(environmentId, prepared);
+  const root = preparedRepositoryArtifactPath(
+    environmentId,
+    prepared,
+    prepared.initialCheckpoint.snapshot,
+  );
   const refs = [checkpointRef, publicationRef(checkpointRef)];
   // Older, refreshed, or incomplete reserves keep the ordinary capture path.
   let objects: Map<string, string>;
