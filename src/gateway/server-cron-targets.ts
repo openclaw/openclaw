@@ -22,6 +22,7 @@ import {
   resolveAgentMainSessionKey,
   resolveSystemMainSessionTarget,
 } from "../config/sessions.js";
+import { matchesSessionGeneration } from "../config/sessions/session-delivery-generation.types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
 import { STARTUP_INTERRUPTED_ERROR } from "../cron/execution-error-constants.js";
@@ -371,7 +372,13 @@ export function createGatewayCronTargetResolver(
               if (
                 !current ||
                 !params.generation.lifecycleRevision ||
-                current.lifecycleRevision !== params.generation.lifecycleRevision
+                !matchesSessionGeneration(
+                  { ...params.generation, exact: "lifecycle" },
+                  {
+                    sessionId: current.sessionId,
+                    lifecycleRevision: current.lifecycleRevision ?? undefined,
+                  },
+                )
               ) {
                 log.warn(
                   { jobId: job.id, noticeId: id },
@@ -441,7 +448,7 @@ export function createGatewayCronTargetResolver(
               expectedTarget: manualTarget,
               onAdopted: () => {
                 if (receiverCancelled) {
-                  throw new Error("Deferred system event receiver changed before adoption");
+                  throw new Error("Deferred system event receiver was cancelled before adoption");
                 }
                 wasAdopted = true;
                 dispatched.delete(id);
