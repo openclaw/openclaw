@@ -433,16 +433,6 @@ export async function executeMutableUpdate(
       originalServiceVerdict?.kind === "owned" && originalServiceVerdict.requiresInstallRootRefresh
         ? originalServiceVerdict.root
         : params.root;
-    const activationSchemas = await captureUpdateActivationSchemas({
-      root: previousRoot,
-      env,
-      config,
-      run: opts.run,
-      candidateSchemaVersions: candidateSchemaVersions ?? admittedTargetSchemaVersions,
-      gatewayRestartCompletion,
-      timeoutMs: params.updateStepTimeoutMs,
-    });
-    ({ previousSchemaVersions, schemaVersions } = activationSchemas);
     const stopNode = await prepareUpdateNodeStop({
       env,
       timeoutMs: params.updateStepTimeoutMs,
@@ -459,6 +449,17 @@ export async function executeMutableUpdate(
         stoppedNode = receipt;
       },
     });
+    const activationSchemas = await captureUpdateActivationSchemas({
+      root: previousRoot,
+      env,
+      config,
+      run: opts.run,
+      candidateSchemaVersions:
+        candidateSchemaVersions ?? (stopNode ? admittedTargetSchemaVersions : undefined),
+      gatewayRestartCompletion,
+      timeoutMs: params.updateStepTimeoutMs,
+    });
+    ({ previousSchemaVersions, schemaVersions } = activationSchemas);
     if (stopNode && activationSchemas.pendingMigrations.length && !nodeServiceCompletion) {
       throw new UpdatePreMutationError(
         "target-native-unsupported",
