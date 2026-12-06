@@ -2,6 +2,9 @@
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
+import { generate } from "@babel/generator";
+import { parse } from "@babel/parser";
+import { traverseFast } from "@babel/types";
 import type { DtsOptions, TsdownPlugin, UserConfig } from "tsdown";
 import {
   collectBundledPluginBuildEntries,
@@ -809,7 +812,7 @@ const bundledInventoryEntryNames = new Set(
 const bundledSdkTargets = new Map(
   productionPluginSdkEntrypoints.map((entry) => [
     `openclaw/plugin-sdk/${entry}`,
-    path.resolve(repoRoot, "dist/plugin-sdk", `${entry}.js`),
+    `plugin-sdk/${entry}.js`,
   ]),
 );
 
@@ -1045,17 +1048,51 @@ const configs: UserConfig[] = [
           createPluginInventoryModuleRefsPlugin(bundledPluginRoot(plugin.id)),
           {
             name: "openclaw:bundled-sdk-targets",
-            resolveId(id) {
-              const target = bundledSdkTargets.get(id);
-              return target ? { id: target, external: "relative" } : null;
+            renderChunk(code, chunk) {
+              if (!code.includes("openclaw/plugin-sdk/")) {
+                return null;
+              }
+              const ast = parse(code, { sourceType: "module", tokens: true });
+              let changed = false;
+              traverseFast(ast, (node) => {
+                if (
+                  node.type !== "ImportDeclaration" &&
+                  node.type !== "ExportNamedDeclaration" &&
+                  node.type !== "ExportAllDeclaration" &&
+                  node.type !== "ImportExpression"
+                ) {
+                  return;
+                }
+                const source = node.source;
+                if (source?.type !== "StringLiteral") {
+                  return;
+                }
+                const target = bundledSdkTargets.get(source.value);
+                if (target) {
+                  source.value = path.posix.relative(path.posix.dirname(chunk.fileName), target);
+                  changed = true;
+                }
+              });
+              if (!changed) {
+                return null;
+              }
+              const { code: output, map } = generate(
+                ast,
+                {
+                  retainLines: true,
+                  experimental_preserveFormat: true,
+                  sourceMaps: OUTPUT_SOURCE_MAPS,
+                  sourceFileName: chunk.fileName,
+                },
+                code,
+              );
+              return { code: output, map };
             },
           },
         ],
         deps: {
           ...unifiedDeps,
-          neverBundle: (id) =>
-            shouldNeverBundleDependency(id) ||
-            (/^openclaw(?:\/|$)/u.test(id) && !bundledSdkTargets.has(id)),
+          neverBundle: [...rootDependencyOptions.neverBundle, /^openclaw(?:\/|$)/u],
           alwaysBundle: (id) => !/^openclaw(?:\/|$)/u.test(id) && shouldAlwaysBundleDependency(id),
         },
         outputOptions: {
