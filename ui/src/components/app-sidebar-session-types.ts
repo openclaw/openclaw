@@ -144,6 +144,7 @@ export type SidebarRecentSession = Readonly<{
   visuallyActive: boolean;
   hasActiveRun: boolean;
   backgroundProcessCount?: number;
+  waitingForBackgroundProcess?: boolean;
   subagentRunState?: GatewaySessionRow["subagentRunState"];
   /** Defaults to logical activity for rows without a live activity projection. */
   isRunVisuallyActive?: boolean;

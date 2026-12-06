@@ -112,6 +112,13 @@ it("scopes the global goal to its resolved agent", () => {
   });
 });
 
+it("publishes and explicitly clears the background-process wait independently of run liveness", () => {
+  expectBoth(wire(snapshot({ waitingForBackgroundProcess: true })), {
+    waitingForBackgroundProcess: true,
+  });
+  expectBoth(wire(snapshot({})), { waitingForBackgroundProcess: null });
+});
+
 it("preserves active run id ownership across omitted, liveness, and exact states", () => {
   const build = (activeRunState?: { active: boolean; runIds?: string[] }) =>
     wire(snapshot({ kind: "global", updatedAt: 7 }, { activeRunState }));

@@ -194,6 +194,7 @@ export function buildGatewaySessionSnapshot(params: {
     lastRunId: sessionRow.lastRunId ?? null,
     hasAutomation: sessionRow.hasAutomation ?? false,
     backgroundProcessCount: sessionRow.backgroundProcessCount ?? null,
+    waitingForBackgroundProcess: sessionRow.waitingForBackgroundProcess ?? null,
     ...(params.activeRunState == null
       ? {}
       : {

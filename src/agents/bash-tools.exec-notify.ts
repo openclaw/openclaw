@@ -35,6 +35,7 @@ import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
 import {
   listFinishedSessions,
   listRunningSessions,
+  markProcessAwaitedByYield,
   processSessionInstanceId,
   recordNotifyOnExitRemoval,
   type ProcessSession,
@@ -146,7 +147,7 @@ export function hasExecYieldWake(chat: ExecChat): boolean {
 /** An accepted sessions_yield awaits these commands: each exit resumes the yielded chat. */
 export function awaitExecsForYield(sessions: readonly ProcessSession[]): void {
   for (const session of sessions) {
-    session.resumesYieldedRun = true;
+    markProcessAwaitedByYield(session);
     const chat = processChat(session);
     if (chat) {
       execYieldResumes.get(chat)?.awaited.add(session);

@@ -436,15 +436,18 @@ export function renderSessionLeadingState(props: {
       (session().subagentSummary?.runningChildCount ?? session().runningChildCount) > 0,
   );
   const ownRunActive = () => session().isRunVisuallyActive ?? session().hasActiveRun;
-  const running = createMemo(() => ownRunActive() || subagentsWorking());
+  const waitingForProcess = () => session().waitingForBackgroundProcess === true;
+  const running = createMemo(() => ownRunActive() || waitingForProcess() || subagentsWorking());
   const ownRunQueued = createMemo(() => ownRunActive() && session().status === "queued");
   const showRun = createMemo(
     () => running() && !props.trailingState && session().attention.kind !== "question",
   );
   const runningLabel = createMemo(() =>
-    subagentsWorking() && (!ownRunActive() || ownRunQueued())
-      ? t("sessionsView.subagentsWorking")
-      : undefined,
+    waitingForProcess() && !ownRunActive()
+      ? t("sessionsView.waitingForBackgroundProcess")
+      : subagentsWorking() && (!ownRunActive() || ownRunQueued())
+        ? t("sessionsView.subagentsWorking")
+        : undefined,
   );
   const icon = createMemo(() => session().icon);
   const attentionIcon = createMemo(

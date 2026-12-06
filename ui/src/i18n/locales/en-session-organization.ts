@@ -150,6 +150,7 @@ const enSessionOrganization = {
     space: "Space",
     sessionId: "Session ID",
     activeRun: en.sessionsView.activeRun,
+    waitingForBackgroundProcess: en.sessionsView.waitingForBackgroundProcess,
     subagentsWorking: en.sessionsView.subagentsWorking,
     showChildSessions: en.sessionsView.showChildSessions,
     hideChildSessions: en.sessionsView.hideChildSessions,
