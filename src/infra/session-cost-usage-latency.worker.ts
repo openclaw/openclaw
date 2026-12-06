@@ -1,6 +1,7 @@
 import { sql } from "kysely";
 import { transcriptEventJsonSql } from "../config/sessions/transcript-payload.js";
 import type { DB } from "../state/openclaw-agent-db.generated.js";
+import { engineGreatest } from "./database-engine/scalar.js";
 import { getNodeSqliteKysely, iterateSqliteQuerySync } from "./kysely-sync.js";
 import { internalKey } from "./session-cost-usage-overview-sql.worker.js";
 import { MAX_LATENCY_MS } from "./session-cost-usage-rollup.js";
