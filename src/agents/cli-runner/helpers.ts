@@ -101,6 +101,7 @@ export async function buildCliAgentSystemPrompt(params: {
   requireExplicitMessageTarget?: boolean;
   silentReplyPromptMode?: SilentReplyPromptMode;
   runtimeChannel?: string;
+  runtimeAccountId?: string | null;
   runtimeChatType?: ChatType;
   runtimeCapabilities?: string[];
   customInlineButtonHint?: boolean;
@@ -163,6 +164,8 @@ export async function buildCliAgentSystemPrompt(params: {
     prepareSessionProjectGuidance: params.prepareSessionProjectGuidance,
     preparedModelRuntime: params.preparedModelRuntime,
     preparedTtsPreferences: params.preparedTtsPreferences,
+    sessionPromptDelivery: params.preparedSessionEntry?.delivery,
+    runtimeAccountId: params.runtimeAccountId,
     agentId: params.agentId,
     workspaceDir: params.workspaceDir,
     runtimeCwd,

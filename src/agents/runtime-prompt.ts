@@ -41,10 +41,8 @@ export async function resolveAgentRuntimePrompt(params: {
   /** Blind spawned child: the rendered prompt omits its model, identity and workspace path. */
   blind?: boolean;
 }) {
-  const promptRoute = resolveSessionPromptRoute(
-    params.sessionPromptDelivery ?? params.preparedSessionEntry?.delivery,
-    params,
-  );
+  const delivery = params.sessionPromptDelivery ?? params.preparedSessionEntry?.delivery;
+  const promptRoute = resolveSessionPromptRoute(delivery, params);
   const channelPromptContext = resolveRuntimeChannelPromptContext({
     ...promptRoute,
     cfg: params.config,
@@ -111,6 +109,8 @@ export async function resolveAgentRuntimePrompt(params: {
   return {
     ...systemPromptParams,
     ...channelPromptContext,
+    sessionPromptDelivery: delivery,
+    runtimeAccountId: params.accountId,
     runtimeChannel: normalizeMessageChannel(params.channel),
   };
 }

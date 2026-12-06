@@ -1361,6 +1361,7 @@ async function prepareCliRunContextWithinReadFence(
             requireExplicitMessageTarget: bindingRequireExplicitMessageTarget,
             silentReplyPromptMode: params.silentReplyPromptMode,
             runtimeChannel,
+            runtimeAccountId: promptRoute.accountId,
             runtimeChatType: promptRoute.chatType,
             runtimeCapabilities,
             customInlineButtonHint,
