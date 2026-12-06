@@ -249,6 +249,10 @@ export type PreparedCliRunContext = {
   /** Host-minted memory audience for this turn's hooks; its leases release with run cleanup. */
   memoryAudience?: MemoryAudience;
   preparedBackend: CliPreparedBackend;
+  /** Rebuild only process-owned resources for an accepted same-turn recovery. */
+  prepareRecoveryProcess?: () => Promise<
+    Pick<PreparedCliRunContext, "preparedBackend" | "claudeSkillsPlugin">
+  >;
   /** Enforced timeout of this run's managed Claude MCP server, when present. */
   managedMcpToolTimeoutMs?: number;
   executionTarget: CliExecutionTarget;
