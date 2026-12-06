@@ -14,13 +14,18 @@ if [[ ${1:-} == --vm ]]; then
   uid=
   # shellcheck disable=SC2329 # Called by the EXIT trap.
   cleanup() {
+    local status=$? cleanup_status=0
+    trap - EXIT
     cd /
     if [[ -n "$uid" ]]; then
-      loginctl disable-linger openclaw-e2e
-      loginctl terminate-user openclaw-e2e || true
-      userdel -r openclaw-e2e
+      loginctl disable-linger openclaw-e2e || cleanup_status=1
+      # Wait for the user manager and its sessions to stop before userdel.
+      systemctl stop "user-$uid.slice" || cleanup_status=1
+      userdel -r openclaw-e2e || cleanup_status=1
     fi
-    rm -rf -- "$payload"
+    rm -rf -- "$payload" || cleanup_status=1
+    if (( status == 0 )); then status=$cleanup_status; fi
+    exit "$status"
   }
   trap 'cleanup' EXIT
   chmod 755 "$payload"
