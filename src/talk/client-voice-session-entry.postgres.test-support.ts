@@ -10,8 +10,12 @@ import { createEmbeddedRunHandle } from "../agents/embedded-agent-runner/runs.te
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import type { CapturedSessionEntryReadSource } from "../config/sessions/session-entry-read-source.types.js";
+import { createChatRunState } from "../gateway/server-chat-state.js";
+import type { GatewayRequestContext } from "../gateway/server-methods/types.js";
+import type { DedupeEntry } from "../gateway/server-shared.js";
 import { prepareTalkClientControlAuthority } from "../gateway/talk/client-agent-consult.js";
 import { resolveTalkAgentConsultAuthority } from "../gateway/talk/client-tool-authority.js";
+import { talkClientHandlers } from "../gateway/talk/handlers/client.js";
 import { prepareTalkSessionTarget } from "../gateway/talk/session-target.js";
 import {
   installDatabaseProcessRole,
@@ -26,6 +30,7 @@ import type { ReplyOperation } from "../sessions/session-controller.contracts.js
 import { createDeferredCore } from "../shared/deferred.js";
 import {
   closeOpenClawAgentDatabaseByPath,
+  getOpenClawAgentDatabaseIfOpen,
   openOpenClawAgentDatabase,
 } from "../state/openclaw-agent-db.js";
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
@@ -36,7 +41,11 @@ import { consultRealtimeVoiceAgent } from "./agent-consult-runtime.js";
 import { controlTalkAgentRun } from "./agent-run-control.js";
 import { assertClientVoiceSessionOpen } from "./client-voice-session-read.js";
 import { ensureClientVoiceAgentSessionEntry } from "./client-voice-session-write.js";
-import { createOrResumeClientVoiceSession } from "./client-voice-session.js";
+import {
+  createOrResumeClientVoiceSession,
+  registerClientVoiceConsultRun,
+  resolveClientVoiceRunBinding,
+} from "./client-voice-session.js";
 
 const engine = process.argv[2];
 Error.stackTraceLimit = 30;
@@ -105,6 +114,90 @@ try {
     );
     const runs: Array<{ sessionId: string; sessionKey?: string }> = [];
     const sessionTarget = await prepareTalkSessionTarget(config, sessionKey);
+    const method = "talk.client.toolCall";
+    const rpcCallId = `rpc-consult-${agentId}`;
+    const dedupe = new Map<string, DedupeEntry>();
+    const rawDedupeGet = dedupe.get.bind(dedupe);
+    // Replay the internal chat.send dedupe slot after prepareVoiceSession + prepareChatSendSession
+    // complete against real storage so no detached LLM turn starts in the probe child.
+    dedupe.get = (key) =>
+      rawDedupeGet(key) ??
+      (key.startsWith("chat:talk-")
+        ? {
+            ts: Date.now(),
+            ok: true,
+            payload: { runId: key.slice("chat:".length), status: "in_flight" },
+          }
+        : undefined);
+    const noopLog = () => {};
+    const context = {
+      getRuntimeConfig: () => config,
+      getCommittedRuntimeConfig: () => config,
+      resolveGatewayContext: undefined,
+      chatRunState: createChatRunState(),
+      dedupe,
+      logGateway: {
+        debug: noopLog,
+        info: noopLog,
+        warn: noopLog,
+        error: noopLog,
+      },
+    } as unknown as GatewayRequestContext;
+    let ackedRunId: string | undefined;
+    let releaseConsultRun: (() => void) | undefined;
+    try {
+      assert.equal(getOpenClawAgentDatabaseIfOpen({ agentId }), undefined);
+      await talkClientHandlers[method]!({
+        req: { type: "req", id: rpcCallId, method },
+        params: {
+          sessionKey,
+          ...(agentId === "warm" ? { voiceSessionId } : {}),
+          callId: rpcCallId,
+          name: "openclaw_agent_consult",
+          args: { question: "What is on my calendar?" },
+        },
+        context,
+        client: null,
+        isWebchatConnect: () => false,
+        sessionMutationAuthorization: {
+          talkSessionTarget: sessionTarget,
+          assertCurrent: () => sessionTarget.assertCurrent(config),
+          assertTargetCurrent: () => sessionTarget.assertCurrent(config),
+        },
+        respond(ok, result, error) {
+          assert.equal(ok, true, error && `${error.code}: ${error.message}`);
+          assert.partialDeepStrictEqual(result, {
+            agentId,
+            agentSessionKey: sessionKey,
+          });
+          ackedRunId = (result as { runId?: string }).runId;
+        },
+      });
+      assert.equal(getOpenClawAgentDatabaseIfOpen({ agentId }), undefined);
+      assert(
+        typeof ackedRunId === "string" && ackedRunId.startsWith("talk-"),
+        "talk.client.toolCall must acknowledge a runId",
+      );
+      releaseConsultRun = await registerClientVoiceConsultRun({
+        agentId,
+        sessionKey,
+        voiceSessionId,
+        runId: ackedRunId,
+        config,
+        source: {
+          storePath: sessionTarget.storePath,
+          assertCurrent: () => sessionTarget.assertCurrent(config),
+        },
+      });
+      assert.equal(getOpenClawAgentDatabaseIfOpen({ agentId }), undefined);
+      assert.deepEqual(resolveClientVoiceRunBinding(ackedRunId), {
+        agentId,
+        sessionKey,
+        voiceSessionId,
+      });
+    } finally {
+      releaseConsultRun?.();
+    }
     const started = createDeferredCore<{ runId: string; operation: ReplyOperation }>();
     const finish = createDeferredCore();
     const steered: string[] = [];
@@ -226,6 +319,14 @@ try {
           continue;
         }
         using anchor = openNodeSqliteDatabase(pathname, { readOnly: true });
+        const hasAnchor = anchor
+          .prepare(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'openclaw_engine_anchor'",
+          )
+          .get();
+        if (!hasAnchor) {
+          continue;
+        }
         const row = anchor.prepare("SELECT schema FROM openclaw_engine_anchor").get();
         if (typeof row?.schema === "string") {
           await client.query(
