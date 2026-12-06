@@ -189,7 +189,10 @@ The login is stored in the Keychain separately from Gateway credentials and
 is limited to the confirmed HTTPS authority and mount. iOS must trust the
 certificate and hostname; an existing certificate pin must also match.
 Changing the password preserves device pairing. To change the proxy username,
-forget the Gateway and add it again.
+forget the Gateway and add it again. Turning off proxy login removes its password
+but keeps that username binding. Videos use the regular WebSocket attachment
+size limit because the separate HTTP video upload needs its own Authorization
+header.
 
 Existing custom headers keep working. If you already use an
 `Authorization: Basic …` header, **Convert existing Basic header** moves it

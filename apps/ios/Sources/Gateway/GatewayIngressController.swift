@@ -194,7 +194,8 @@ final class GatewayIngressController {
         admissionCheckpoint: UInt64) async throws -> GatewayIngressAuthorization?
     {
         try Task.checkCancellation()
-        let basicLogin = GatewaySettingsStore.loadGatewayBasicProxyLogin(gatewayStableID: route.stableID)
+        let savedLogin = GatewaySettingsStore.loadGatewayBasicProxyLogin(gatewayStableID: route.stableID)
+        let basicLogin = savedLogin?.password == nil ? nil : savedLogin
         let route = Route(
             url: route.url,
             stableID: route.stableID,

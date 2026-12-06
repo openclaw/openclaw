@@ -1,5 +1,6 @@
 import Foundation
 import OpenClawKit
+import os
 import Testing
 @testable import OpenClaw
 
@@ -12,6 +13,99 @@ struct GatewayBasicProxySettingsTests {
         #expect(!NodeAppModel.shouldStartOperatorGatewayLoop(
             token: nil, bootstrapToken: "fresh-bootstrap-token", password: nil,
             hasStoredOperatorToken: false, hasBasicProxyLogin: true))
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func `source resources retain Basic authentication and videos use the WebSocket path`() async throws {
+        let owner = "resource-proxy-\(UUID().uuidString)"
+        let url = try #require(URL(string: "wss://resource-proxy.invalid/claw"))
+        let login = try GatewayBasicProxyLogin(url: url, username: "alice", password: "fixture")
+        let requests = OSAllocatedUnfairLock(initialState: [URLRequest]())
+        let authorization = try GatewayIngressAuthorization(
+            origin: CloudflareAccessOrigin(url), principal: nil, revision: 0, registrationID: UUID(),
+            headers: { try login.headers(for: $0, customHeaders: [:]) },
+            isCurrent: { true }, dashboardCookie: { _ in nil }, checkResponse: { _ in },
+            load: { request, _ in
+                requests.withLock { $0.append(request) }
+                let requestURL = try #require(request.url)
+                let response = try #require(HTTPURLResponse(
+                    url: requestURL, statusCode: 200, httpVersion: nil,
+                    headerFields: ["Content-Type": "image/png"]))
+                return (Data("png".utf8), response)
+            }, basicLogin: login)
+        let socket = GatewayTestWebSocketSession(taskFactory: {
+            GatewayTestWebSocketTask(sendHook: { task, message, index in
+                guard index > 0 else { return }
+                let data: Data = switch message {
+                case let .data(value): value
+                case let .string(value): Data(value.utf8)
+                @unknown default: throw URLError(.cannotParseResponse)
+                }
+                let frame = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+                let id = try #require(frame["id"] as? String)
+                task.emitReceiveSuccess(.data(Data(
+                    #"{"type":"res","id":"\#(id)","ok":true,"payload":{"runtimeConfig":{"gateway":{"controlUi":{"basePath":"/claw","automaticallyFetchFavicons":true}}}}}"#
+                        .utf8)))
+            }, receiveHook: { task, index in
+                if index == 0 { return .data(GatewayWebSocketTestSupport.connectChallengeData()) }
+                return .data(GatewayWebSocketTestSupport.connectOkData(
+                    id: task.snapshotConnectRequestID() ?? "connect", methods: ["config.get"]))
+            })
+        })
+        var options = GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions
+        options.allowStoredDeviceAuth = false
+        options.deviceAuthGatewayID = owner
+        let gateway = GatewayNodeSession()
+        try await gateway.connect(
+            url: url, credentials: .init(token: "synthetic-gateway-bearer"), connectOptions: options,
+            sessionBox: WebSocketSessionBox(session: socket), onConnected: {}, onDisconnected: { _ in },
+            onInvoke: { BridgeInvokeResponse(id: $0.id, ok: true) })
+        let route = try #require(await gateway.currentRoute())
+        let config = GatewayConnectConfig(
+            url: url, stableID: owner, nodeOptions: options,
+            ingressAuthorization: authorization)
+        let loader = IOSSourceResourceLoader(gateway: gateway, connectionProvider: {
+            .init(config: config, gatewayID: owner, customHeaders: [:])
+        })
+        #expect(await loader.loadFavicon(host: "docs.example.com", ifCurrentRoute: route) == Data("png".utf8))
+        #expect(requests.withLock { requests in
+            requests.count == 1 && requests[0].url?.path == "/claw/__openclaw__/link-favicon/docs.example.com" &&
+                requests[0].value(forHTTPHeaderField: "Authorization") == "Basic YWxpY2U6Zml4dHVyZQ=="
+        })
+        #expect(await loader.supportsVideoUpload(route) == false)
+        let ordinary = GatewayConnectConfig(url: url, stableID: owner, nodeOptions: options)
+        let ordinaryLoader = IOSSourceResourceLoader(gateway: gateway, connectionProvider: {
+            .init(config: ordinary, gatewayID: owner, customHeaders: [:])
+        })
+        #expect(await ordinaryLoader.supportsVideoUpload(route))
+        await gateway.disconnect()
+    }
+
+    @Test func `disabled login permits an ordinary connection and retains its account binding`() async throws {
+        let owner = "disabled-proxy-\(UUID().uuidString)"
+        let url = try #require(URL(string: "https://gateway.example/claw"))
+        let saved = try GatewayBasicProxyLogin(url: url, username: "alice", password: nil)
+        defer { GatewaySettingsStore.clearGatewayCustomHeaders(gatewayStableID: owner) }
+        try GatewaySettingsStore.saveGatewayBasicProxyLogin(saved, gatewayStableID: owner)
+        let requests = OSAllocatedUnfairLock(initialState: [URLRequest]())
+        let ingress = GatewayIngressController(
+            persistence: .init(load: { _ in nil }, save: { _, _ in true }, delete: { _ in true }),
+            requestFactory: { _ in
+                { request, _ in
+                    requests.withLock { $0.append(request) }
+                    let requestURL = try #require(request.url)
+                    let response = try #require(HTTPURLResponse(
+                        url: requestURL, statusCode: 200, httpVersion: nil, headerFields: nil))
+                    return (Data(), response)
+                }
+            },
+            profiles: { [] }, saveProfileOrigin: { _, _ in true }, retireTransports: { _ in })
+        let grant = try await ingress.prepare(
+            route: .init(url: url, stableID: owner, tls: nil), userInitiated: true,
+            admissionCheckpoint: ingress.admissionCheckpoint())
+        #expect(grant == nil)
+        #expect(requests.withLock { $0.count == 1 && $0[0].value(forHTTPHeaderField: "Authorization") == nil })
+        #expect(GatewaySettingsStore.loadGatewayBasicProxyLogin(gatewayStableID: owner) == saved)
     }
 
     @Test(.timeLimit(.minutes(1)))
@@ -44,7 +138,7 @@ struct GatewayBasicProxySettingsTests {
         defer { GatewaySettingsStore.clearGatewayCustomHeaders(service: service) }
         // v2026.12.3 writes the raw header map to this canonical Keychain account.
         let component = try #require(GatewayStableIdentifier.storageComponent(owner))
-        let releasedJSON = String(decoding: try JSONEncoder().encode(original), as: UTF8.self)
+        let releasedJSON = try String(decoding: JSONEncoder().encode(original), as: UTF8.self)
         try #require(GenericPasswordKeychainStore.saveString(
             releasedJSON, service: service, account: "customHeaders.v2.\(component)"))
         #expect(GatewaySettingsStore.loadGatewayCustomHeaders(gatewayStableID: owner, service: service) == original)
