@@ -9,6 +9,7 @@ export type PluginCapabilityCatalogContext = {
   isProviderAuthProfileConfigured: typeof import("./provider-auth-availability.js").isProviderAuthProfileConfigured;
   isProviderAuthProfileConfiguredAsync?: typeof import("./provider-auth-availability.js").isProviderAuthProfileConfiguredAsync;
   resolveAgentDir: typeof import("../agents/agent-scope-config.js").resolveAgentDir;
+  createFiniteRealtimeTranscriptionSession: typeof import("../realtime-transcription/finite-session.js").createFiniteRealtimeTranscriptionSession;
   createRealtimeTranscriptionWebSocketSession: typeof import("../realtime-transcription/websocket-session.js").createRealtimeTranscriptionWebSocketSession;
   resolveProviderRequestHeaders: typeof import("../agents/provider-request-config.js").resolveProviderRequestHeaders;
   resolveProviderAuthProfileApiKey: typeof import("./provider-auth-availability.js").resolveProviderAuthProfileApiKey;
