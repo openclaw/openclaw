@@ -38,6 +38,11 @@ const systemNoticeKinds: Readonly<Record<string, SystemNoticeKind>> = {
   "restart-sentinel": {
     labelKey: "chat.systemNotice.gatewayRestarted.label",
   },
+  subagent_stall: {
+    labelKey: "chat.systemNotice.subagentStall",
+    collapsedBody: true,
+    startsTurn: false,
+  },
   claude_cli_task_notification: {
     labelKey: "chat.systemNotice.claudeCliTaskNotification.label",
     collapsedBody: true,
