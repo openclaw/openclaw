@@ -2435,6 +2435,7 @@ openclaw-settings-save-indicator:empty {
 .settings-sidebar__footer .sidebar-footer-build {
   /* Keep each ASCII advance at the bundled mono face’s 0.6em while its font loads. */
   letter-spacing: calc(0.6em - 1ch);
+  max-inline-size: 100%;
   margin-left: auto;
   flex-shrink: 0;
   font-variant-numeric: tabular-nums;

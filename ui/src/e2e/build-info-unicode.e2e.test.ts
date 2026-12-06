@@ -28,6 +28,28 @@ const NORMALIZED_BRANCH = `${"a".repeat(12)}😀${"b".repeat(85)}`;
 const COMPACT_BRANCH = `${"a".repeat(12)}😀…`;
 
 suite.define(() => {
+  it("keeps a long Settings build link inside the footer at enlarged text size", () =>
+    suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      await installMockGateway(page, { serverBuildId: BUILD_ID });
+      await page.goto(`${suite.server.baseUrl}settings/appearance`);
+      const textSize = page.locator("#settings-appearance-text-size");
+      await textSize.locator(".settings-segmented__btn").filter({ hasText: "140%" }).click();
+      const footer = page.locator(".settings-sidebar__footer");
+      const link = footer.getByRole("link", { name: "Web app build details" });
+      await expect.poll(() => textSize.getByRole("radio", { name: "140%" }).isChecked()).toBe(true);
+      const trailingInset = await footer.evaluate((element) => {
+        const link = element.querySelector(".sidebar-footer-build")!;
+        return element.getBoundingClientRect().right - link.getBoundingClientRect().right;
+      });
+      const padding = await footer.evaluate((element) =>
+        parseFloat(getComputedStyle(element).paddingRight),
+      );
+      expect(trailingInset).toBeCloseTo(padding, 0);
+      await link.focus();
+      await page.keyboard.press("Enter");
+      await expect.poll(() => new URL(page.url()).pathname).toBe("/settings/about");
+    }));
+
   it("keeps slow build-link navigation intact across Unicode boundaries and reload", async () =>
     suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
       await installMockGateway(page, { serverBuildId: BUILD_ID, serverVersion: "2026.7.10" });
