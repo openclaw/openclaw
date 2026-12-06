@@ -340,6 +340,94 @@ function findWorkerBuildConfig(target: string) {
   return selected && configs.find((config) => hasWorkerEntry(config, selected[1], selected[2]));
 }
 
+it("keeps independent SQLite worker owners in separate sealed chunks", async () => {
+  const selected = findWorkerBuildConfig("sqlite-store");
+  expect(selected).toBeDefined();
+  const { bundles } = await build({
+    ...selected,
+    config: false,
+    outDir: createTempDir("openclaw-sqlite-chunks-"),
+    logLevel: "silent",
+  });
+  try {
+    const chunks = bundles.flatMap((bundle) =>
+      bundle.chunks.filter((chunk) => chunk.type === "chunk"),
+    );
+    const owners = [
+      "src/state/openclaw-state.worker.ts",
+      "src/state/openclaw-state-db.ts",
+      "src/cron/store/dispatch.worker.ts",
+      "src/infra/update-run-dispatch.worker.ts",
+      "src/plugin-state/plugin-state.worker.ts",
+      "src/proxy-capture/store.worker.ts",
+    ].map((owner) => {
+      const ownerChunk = chunks.find((chunk) =>
+        Object.entries(chunk.modules).some(
+          ([id, module]) => path.normalize(id) === path.resolve(owner) && module.renderedLength > 0,
+        ),
+      );
+      expect(ownerChunk, owner).toBeDefined();
+      return ownerChunk!.fileName;
+    });
+    expect(new Set(owners).size).toBe(owners.length);
+    expect(
+      chunks.find((chunk) => chunk.fileName === "worker/sqlite-store.worker.mjs")?.exports,
+    ).toEqual(
+      expect.arrayContaining(["createSqliteWorkerBackend", "openExistingSqliteWorkerBackend"]),
+    );
+    for (const chunk of chunks) {
+      expect(chunk.fileName.startsWith("worker/")).toBe(true);
+      expect(
+        chunk.fileName === "worker/sqlite-store.worker.mjs" ||
+          WORKER_BUNDLE_CHUNK_PATH_PATTERN.test(chunk.fileName.slice(7)),
+      ).toBe(true);
+    }
+  } finally {
+    for (const bundle of bundles) {
+      await bundle[Symbol.asyncDispose]();
+    }
+  }
+});
+
+it("rewrites only the changed backend inside the sealed SQLite graph", async () => {
+  const root = createTempDir("openclaw-sqlite-delta-");
+  const entry = path.join(root, "entry.ts");
+  const backend = path.join(root, "backend.ts");
+  fs.writeFileSync(entry, 'export const load = () => import("./backend.ts");\n');
+  const outputs: Array<Map<string, string>> = [];
+  for (const value of [41, 42]) {
+    fs.writeFileSync(backend, `export const value = ${value};\n`);
+    const { bundles } = await build({
+      ...findWorkerBuildConfig("sqlite-store"),
+      config: false,
+      entry: { "worker/sqlite-store.worker": entry },
+      outDir: path.join(root, `output-${value}`),
+      logLevel: "silent",
+    });
+    try {
+      outputs.push(
+        new Map(
+          bundles.flatMap((bundle) =>
+            bundle.chunks
+              .filter((chunk) => chunk.type === "chunk")
+              .map((chunk) => [chunk.fileName, chunk.code] as const),
+          ),
+        ),
+      );
+    } finally {
+      for (const bundle of bundles) {
+        await bundle[Symbol.asyncDispose]();
+      }
+    }
+  }
+  const [before, after] = outputs;
+  expect(after!.get("worker/sqlite-store.worker.mjs")).toBe(
+    before!.get("worker/sqlite-store.worker.mjs"),
+  );
+  expect([...after!.keys()].toSorted()).toEqual([...before!.keys()].toSorted());
+  expect([...after!].filter(([name, code]) => before!.get(name) !== code)).toHaveLength(1);
+});
+
 function listBindinglessPackageImports(source: string): string[] {
   const specifiers: string[] = [];
   visitJavaScriptStatements(source, { sourceType: "module", allowHashBang: true }, (statements) => {
