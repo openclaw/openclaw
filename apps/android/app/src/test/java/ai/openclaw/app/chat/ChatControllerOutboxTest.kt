@@ -1883,7 +1883,12 @@ class ChatControllerOutboxTest {
       chat.load(key)
       advanceUntilIdle()
       assertTrue(chat.send("/btw what changed?"))
-      val rowId = outbox.rows().values.single().id
+      val rowId =
+        outbox
+          .rows()
+          .values
+          .single()
+          .id
 
       epoch++
       gateway.online = true
@@ -1895,7 +1900,14 @@ class ChatControllerOutboxTest {
 
       chat.handleGatewayEvent("chat.side_result", """{"kind":"btw","sessionKey":"$key","runId":"$rowId","text":"The build passed."}""")
       advanceUntilIdle()
-      assertEquals("The build passed.", chat.sideAnswers.value[chat.messages.value.single().id])
+      assertEquals(
+        "The build passed.",
+        chat.sideAnswers.value[
+          chat.messages.value
+            .single()
+            .id,
+        ],
+      )
       assertTrue(outbox.rows().isEmpty())
       assertEquals(listOf(rowId), gateway.sentIdempotencyKeys)
     }
