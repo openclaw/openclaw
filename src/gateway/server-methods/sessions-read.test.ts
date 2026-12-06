@@ -331,7 +331,7 @@ afterEach(async () => {
   await closeSessionSqliteDatabasesForTest();
 });
 
-async function configureFixedSessionStore(label = "default"): Promise<string> {
+async function configureFixedSessionStore(label: string): Promise<string> {
   const storePath = path.join(requireStateDir(), `shared-sessions-${label}`, "sessions.json");
   fs.mkdirSync(path.dirname(storePath), { recursive: true });
   fs.writeFileSync(storePath, "{}\n", "utf8");
