@@ -83,7 +83,7 @@ export function parseFeishuMessageEvent(
   return ctx;
 }
 
-export function resolveFeishuMessageCommandSource(event: FeishuMessageLike): ChannelCommandSource {
+function resolveFeishuMessageCommandSource(event: FeishuMessageLike): ChannelCommandSource {
   const post =
     event.message.message_type === "post"
       ? parsePostContent(event.message.content, {
