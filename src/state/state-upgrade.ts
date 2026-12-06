@@ -2,7 +2,6 @@
 import fs from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { decodeMountInfoPath } from "@openclaw/normalization-core/mountinfo-path";
 import {
   hasPendingSharedAuthCleanup,
   inspectSharedAuthLegacySourceFile,
@@ -29,6 +28,7 @@ import {
   commitAutomaticConfigRepair,
   planAutomaticConfigRepair,
 } from "../commands/doctor/shared/automatic-config-repair.js";
+import { configRepairMountRefusal } from "../config/config-repair-mount.js";
 import { createConfigIO, readConfigSnapshotBeforeEngineSelection } from "../config/io.factory.js";
 import { resolveConfigIncludeWriteBoundary } from "../config/mutate.js";
 import { resolveStateDir } from "../config/paths.js";
@@ -129,8 +129,9 @@ export async function upgradeStateDirectory(params: {
   const includeBoundary = includeRepair
     ? resolveConfigIncludeWriteBoundary({ snapshot, nextConfig: includeRepair.nextConfig })
     : null;
-  const includeTarget =
-    includeBoundary && writeOptions.includeFileTargetsForWrite?.[includeBoundary.includePath];
+  const includeTarget = includeBoundary
+    ? writeOptions.includeFileTargetsForWrite?.[includeBoundary.includePath]
+    : undefined;
   if (snapshot.exists && !snapshot.valid && !configRepair && !includeRepair) {
     return {
       status: "refused",
@@ -225,22 +226,10 @@ export async function upgradeStateDirectory(params: {
           (await publishStateUpgradeRestore(restore, { targets: [], config }))?.();
           return { status: "current" };
         }
-        if (process.platform === "linux" && (configRepair || includeRepair)) {
-          const rootTarget = fs.realpathSync(snapshot.path);
-          if (
-            fs
-              .readFileSync("/proc/self/mountinfo", "utf8")
-              .split("\n")
-              .some((line) => {
-                const mounted = decodeMountInfoPath(line.split(" ")[4] ?? "");
-                return mounted === rootTarget || mounted === includeTarget;
-              })
-          ) {
-            return {
-              status: "refused",
-              reason:
-                "Changed config is a single-file mount and cannot be safely restored. Run openclaw doctor --fix before retrying the update. Nothing live was changed.",
-            };
+        if (configRepair || includeRepair) {
+          const reason = configRepairMountRefusal(snapshot.path, includeTarget);
+          if (reason) {
+            return { status: "refused", reason };
           }
         }
         if (restore) {

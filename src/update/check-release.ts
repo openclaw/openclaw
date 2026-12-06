@@ -2,6 +2,7 @@
 import path from "node:path";
 import { quietPluginJsonLogger } from "../cli/plugins-json-logger.js";
 import { planLegacyConfigForUpdateChannel } from "../commands/doctor/legacy-config-repair.js";
+import { configRepairMountRefusal } from "../config/config-repair-mount.js";
 import { createConfigIO } from "../config/io.factory.js";
 import {
   normalizeConfigIoDeps,
@@ -63,27 +64,40 @@ export async function checkRelease(
     if (validated.ok) {
       config = validated.config;
     } else {
-      // Admission projects the same captured include repair that startup commits;
-      // candidate checks never publish it or flatten the authored include graph.
+      // Project the repair startup can commit without writing or flattening authored config.
       const { snapshot, writeOptions } = await createConfigIO({
         env,
         configPath,
         observe: false,
         pluginValidation: "core-only",
       }).readConfigFileSnapshotForWrite();
-      const plan = snapshot.includedPaths?.length
-        ? withArtifactPreservingStateReads(() =>
-            planLegacyConfigForUpdateChannel(snapshot, writeOptions),
-          )
-        : undefined;
-      if (!plan?.changes.length) {
+      const repair = await withArtifactPreservingStateReads(async () => {
+        if (!snapshot.includedPaths?.length) {
+          const { projectLegacyConfigForUpdateAdmission } =
+            await import("../commands/doctor-automatic-heartbeat-repair.js");
+          const projected = await projectLegacyConfigForUpdateAdmission(snapshot, env, false);
+          return projected ? { config: projected, includeTarget: undefined } : undefined;
+        }
+        const plan = planLegacyConfigForUpdateChannel(snapshot, writeOptions);
+        if (!plan?.changes.length) {
+          return undefined;
+        }
+        const boundary = resolveConfigIncludeWriteBoundary({
+          snapshot,
+          nextConfig: plan.nextConfig,
+        });
+        const includeTarget = boundary
+          ? writeOptions.includeFileTargetsForWrite?.[boundary.includePath]
+          : undefined;
+        return { config: plan.config, includeTarget };
+      });
+      if (!repair) {
         return refuse(
           `config-invalid: ${validated.issues.map((issue) => `${issue.path}: ${issue.message}`).join("; ")}`,
         );
       }
-      const boundary = resolveConfigIncludeWriteBoundary({ snapshot, nextConfig: plan.nextConfig });
-      const includeTarget =
-        boundary && writeOptions.includeFileTargetsForWrite?.[boundary.includePath];
+      const { includeTarget } = repair;
+      // Restore scope already rejects a bind-mounted include; the root is tracked separately.
       if (
         includeTarget &&
         !isUpgradeRestorePath(path.resolve(resolveStateDir(env)), includeTarget)
@@ -92,7 +106,11 @@ export async function checkRelease(
           `The release trial cannot restore changed included config ${includeTarget}. Run openclaw doctor --fix before retrying the update. Nothing live was changed.`,
         );
       }
-      config = plan.config;
+      const mountRefusal = configRepairMountRefusal(snapshot.path);
+      if (mountRefusal) {
+        return refuse(mountRefusal);
+      }
+      config = repair.config;
     }
     const { metadataRows } = await preflightStateUpgrade(env, config);
     return await withPluginCache(createPluginCache(), async () => {
