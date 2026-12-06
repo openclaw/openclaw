@@ -179,12 +179,16 @@ export class NodeWorkerPreparedWorkspaceRuntime {
           this.manifestAdmissions.set(hashMemo, admission);
         }
         const baseCommit = admission.baseCommit;
-        const fallbackReason =
-          verification === "claim"
-            ? processExecutionWitnessFallbackReason(admission.readyExecution)
-            : undefined;
-        if (verification === "contents" || fallbackReason) {
-          if (fallbackReason) {
+        const readyExecution =
+          verification === "claim" ? captureIdleProcessExecutionWitness() : undefined;
+        if (
+          verification !== "manifests" &&
+          (!readyExecution || readyExecution !== admission.readyExecution)
+        ) {
+          if (verification === "claim") {
+            const fallbackReason =
+              processExecutionWitnessFallbackReason() ??
+              (admission.readyExecution ? "execution since READY" : "READY witness not recorded");
             log.debug(`Prepared workspace claim verification fallback: ${fallbackReason}`);
           }
           const idleBeforeCapture = captureIdleProcessExecutionWitness();

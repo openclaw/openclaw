@@ -15,18 +15,12 @@ export function withWorkspaceNeutralProcessExecution<T>(run: () => T): T {
   return execution.workspaceNeutral.run(true, run);
 }
 
-export function processExecutionWitnessFallbackReason(readyExecution?: object): string | undefined {
+export function processExecutionWitnessFallbackReason(): string | undefined {
   if (execution.unknown) {
     return "unknown process custody";
   }
   if (execution.active !== 0) {
     return "active execution";
-  }
-  if (!readyExecution) {
-    return "READY witness not recorded";
-  }
-  if (execution.generation !== readyExecution) {
-    return "execution since READY";
   }
   return undefined;
 }
