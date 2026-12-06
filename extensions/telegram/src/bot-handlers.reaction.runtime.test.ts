@@ -1,3 +1,4 @@
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import type { OpenClawConfig, TelegramDirectConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
@@ -110,7 +111,7 @@ function registerHandler(
     } as RegisterTelegramHandlerParams["bot"],
     cfg,
     mediaMaxBytes: 1,
-    opts: { token: "tok" },
+    opts: { token: "tok", buildContext: buildChannelInboundEventContext },
     telegramCfg: {},
     logger: getChildLogger({ module: "telegram/reaction-test" }),
     runtime: { log: runtimeLog, error: vi.fn(), exit: vi.fn() },

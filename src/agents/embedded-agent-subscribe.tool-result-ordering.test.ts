@@ -165,18 +165,15 @@ describe("tool result ordering", () => {
           return false;
         },
       });
-      if (outcome === "rejected") {
-        await expect(execution).rejects.toBe(failure);
-      } else {
-        await execution;
-      }
+      // A rejected activity row is a recording failure: the result stands and the card ends.
+      await expect(execution).resolves.toEqual(jsonResult({ done: true }));
       expect(lifecycleAtTerminal).toEqual({ startedCount: 1, completedCount: 1, activeCount: 0 });
       expect(h.subscription.getItemLifecycle()).toEqual(lifecycleAtTerminal);
       expect(
         onAgentEvent.mock.calls.some(
           ([event]) => event.stream === "item" && event.data.phase === "end",
         ),
-      ).toBe(false);
+      ).toBe(outcome === "rejected");
     },
   );
 

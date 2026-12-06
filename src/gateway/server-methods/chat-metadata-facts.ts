@@ -10,6 +10,7 @@ import {
   getPublishedPreparedModelCatalogOwnerSnapshot,
 } from "../../agents/prepared-model-catalog.js";
 import { getPreparedModelFullCatalogAuth } from "../../agents/prepared-model-runtime-auth.js";
+import { PreparedModelRuntimeOwnerNotPublishedError } from "../../agents/prepared-model-runtime.errors.js";
 import { resolveRuntimeModelConfigCacheKey } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { getActivePluginRegistryVersion } from "../../plugins/runtime.js";
@@ -32,6 +33,8 @@ export type PreparedGenerationFacts = {
   agents: PreparedAgentFacts[];
 };
 
+export class ChatMetadataStartingError extends PreparedModelRuntimeOwnerNotPublishedError {}
+
 export class ChatMetadataSnapshotUnavailableError extends Error {
   constructor(message = "prepared chat metadata snapshot is unavailable") {
     super(message);
@@ -39,10 +42,12 @@ export class ChatMetadataSnapshotUnavailableError extends Error {
   }
 }
 
+export class ChatMetadataOwnerRetiredError extends ChatMetadataSnapshotUnavailableError {}
+
 // Only publication can replace a retired owner's facts; retrying the same generation cannot.
 export function assertPreparedAgentCurrent(agent: ChatMetadataProjectionFacts) {
   if (!agent.owner.isCurrent()) {
-    throw new ChatMetadataSnapshotUnavailableError(
+    throw new ChatMetadataOwnerRetiredError(
       `prepared chat metadata owner retired for agent "${agent.agentId}"`,
     );
   }

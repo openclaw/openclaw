@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { MediaUnderstandingProvider } from "openclaw/plugin-sdk/media-understanding";
@@ -37,8 +38,9 @@ vi.mock("openclaw/plugin-sdk/media-understanding", async (original) => ({
   ...(await original<typeof import("openclaw/plugin-sdk/media-understanding")>()),
   describeImagesWithModelPayloadTransform: mocks.inference,
 }));
+import { normalizeCompatibilityConfig } from "../doctor-contract-api.js";
 import plugin from "../index.js";
-import { buildLlamaCppProviderConfig } from "./defaults.js";
+import { buildLlamaCppProviderConfig, resolveLlamaCppEmbeddingModel } from "./defaults.js";
 import { resolveLlamaCppPresetPath } from "./managed-server.js";
 import { LLAMA_CPP_MEDIA_RECIPES } from "./media-catalog.js";
 import { LLAMA_CPP_OCR_FIXTURE, LLAMA_CPP_VISION_FIXTURE } from "./media-verification-fixtures.js";
@@ -79,6 +81,28 @@ function managedProvider(args: string[] = []) {
     },
   });
 }
+
+it("cleans interrupted media downloads before measuring the recommendation budget", async () => {
+  ctx.config.models = { providers: { "llama-cpp": managedProvider() } };
+  const provider = ctx.config.models.providers!["llama-cpp"]!;
+  provider.params = { ...provider.params, modelCacheDir: root };
+  const stale = path.join(
+    root,
+    `${LLAMA_CPP_MEDIA_RECIPES[0].projector.fileName}.partial-${randomUUID()}`,
+  );
+  await fs.writeFile(stale, "partial");
+  const old = new Date(Date.now() - 11 * 60_000);
+  await fs.utimes(stale, old, old);
+  const measured = await mocks.hardware();
+  mocks.hardware.mockImplementation(async () => {
+    await expect(fs.stat(stale)).rejects.toMatchObject({ code: "ENOENT" });
+    return measured;
+  });
+
+  await setup(ctx);
+
+  await expect(fs.stat(stale)).rejects.toMatchObject({ code: "ENOENT" });
+});
 
 function expectNotCalled(...functions: Array<ReturnType<typeof vi.fn>>) {
   for (const fn of functions) {
@@ -146,7 +170,7 @@ beforeEach(async () => {
     config: {},
   });
   plugin.register(captured.api);
-  const provider = captured.providers.at(-1);
+  const provider = captured.providers.find(({ id }) => id === "llama-cpp");
   const media = captured.mediaUnderstandingProviders.at(-1);
   const method = provider?.auth.find((entry) => entry.id === "local-media");
   const ordinary = provider?.auth.find((entry) => entry.id === "local");
@@ -161,6 +185,27 @@ afterEach(() => {
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
 });
+
+it.each([
+  [false, "hf:ggml-org/embeddinggemma-2-GGUF/embeddinggemma-2-Q8_0.gguf"],
+  [true, "hf:ggml-org/embeddinggemma-300m-qat-q8_0-GGUF/embeddinggemma-300m-qat-Q8_0.gguf"],
+] as const)(
+  "keeps the local memory model across media setup and Doctor (existing router: %s)",
+  async (existing, expected) => {
+    ctx.config.memory = { search: { provider: "local" } };
+    if (existing) {
+      ctx.config.models = { providers: { "llama-cpp": managedProvider() } };
+    }
+    const result = await unchangedSetup(ctx);
+    const configured = applyProviderAuthConfigPatch(ctx.config, result.configPatch, result);
+    expect(configured.memory?.search?.local?.modelPath).toBe(expected);
+    const repaired = normalizeCompatibilityConfig({ cfg: configured });
+    expect(repaired.changes).toEqual([]);
+    expect(
+      resolveLlamaCppEmbeddingModel(repaired.config.memory?.search?.local).canonicalSource,
+    ).toBe(expected);
+  },
+);
 
 it.each(["chat", "embedding-only"])(
   "retains working image routes, presets and residency through subsequent %s setup",
@@ -221,7 +266,15 @@ it.each(["chat", "embedding-only"])(
     assert(updated?.localService && nextPreset, "Missing replacement router");
     expect(result.configPatch?.agents).toBeUndefined();
     expect(result.configPatch?.tools).toBeUndefined();
-    expect(result.configPatch?.memory).toBeUndefined();
+    expect(result.configPatch?.memory).toEqual({
+      search: {
+        provider: "local",
+        local: {
+          modelPath:
+            "hf:ggml-org/embeddinggemma-300m-qat-q8_0-GGUF/embeddinggemma-300m-qat-Q8_0.gguf",
+        },
+      },
+    });
     expect(result.defaultModel).toBe(chatDefault);
     expect(updated.baseUrl).not.toBe(provider.baseUrl);
     expect(updated.params).toEqual(provider.params);
@@ -379,7 +432,8 @@ it("preserves chat defaults, inventory, embeddings, provider settings and audio/
 
 it("credits only verified model/projector cache on retry", async () => {
   mocks.ensureModel.mockImplementation(async ({ source }) => modelFile(source));
-  await setup(ctx);
+  const result = await setup(ctx);
+  expect(result.configPatch?.memory).toBeUndefined();
   expect(mocks.ensureModel.mock.calls.filter(([arg]) => arg.download === false)).toHaveLength(
     LLAMA_CPP_MEDIA_RECIPES.length * 2,
   );

@@ -25,6 +25,7 @@ import {
   clearAgentRunContext,
   releaseAgentRunDelegatedAuthority,
 } from "../../infra/agent-run-registry.js";
+import { markDirectChannelUserMessage } from "../../sessions/channel-input-origin.js";
 import { readUserTurnRequesterOrigin } from "../../sessions/user-turn-transcript-admission.js";
 import {
   bindRequesterProfile,
@@ -34,6 +35,7 @@ import {
 import { runReplyAgent } from "./agent-runner-run.js";
 import { prepareChannelRunAdmission } from "./channel-run-admission.js";
 import type { runPreparedReply } from "./get-reply-run.js";
+import { registerTelegramRequesterAuthorityCases } from "./get-reply-run.telegram-requester.test-support.js";
 import {
   baseParams,
   createProviderSurface,
@@ -53,6 +55,7 @@ export function registerPendingRequesterAuthorityCases({
   requireRunReplyAgentCall: () => Parameters<typeof runReplyAgent>[0];
   turn: typeof createPreparedReplyTurn;
 }): void {
+  registerTelegramRequesterAuthorityCases(runPrepared);
   it.each([
     { internal: false, revokeSource: false },
     { internal: false, revokeSource: true },
@@ -147,9 +150,14 @@ export function registerPendingRequesterAuthorityCases({
           chatType: "direct" as const,
         },
       };
+      if (!isBot) {
+        markDirectChannelUserMessage(params.ctx);
+      }
       await runPrepared(params);
 
       const message = requireRunReplyAgentCall().followupRun.userTurnTranscriptRecorder?.message;
+      expect(message?.provenance?.kind).toBe(isBot ? undefined : "external_user");
+      expect(requireRunReplyAgentCall().followupRun.run.inputProvenance).toBeUndefined();
       expect(message).toMatchObject({
         __openclaw: { senderId: "user-42", senderName: "Ada", senderUsername: "ada" },
       });
@@ -222,7 +230,7 @@ export function registerPendingRequesterAuthorityCases({
       const scope = createCronCreatorAuthorityCapability(
         originalRunId,
         { kind: "external", channel: "discord" },
-        { source: "channel-owner", isCurrent: () => true },
+        { source: "channel-owner" },
       )!;
       const params = baseParams();
       setRuntimeConfigSnapshot(params.cfg);

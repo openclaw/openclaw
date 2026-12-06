@@ -1,4 +1,5 @@
 import { assert, beforeEach, expect, it, vi } from "vitest";
+import { prepareCandidateModelProfile } from "../../agents/model-profile-selection.js";
 import type { ReplyOperation } from "../../sessions/session-controller.js";
 import type { SessionControllerMailboxClaim } from "../../sessions/session-controller.mailbox.js";
 import { createPreparationRun as createRun } from "./reply-agent-turn-preparation.test-support.js";
@@ -81,6 +82,30 @@ it("gives consecutive unbound queued turns distinct execution identities", async
   }
   expect(runIds[0]).not.toBe(runIds[1]);
   expect(state.preflight.mock.calls.map(([params]) => params.opts.runId)).toEqual(runIds);
+});
+
+it("captures the queued candidate at the admission writer fence", async () => {
+  const original = prepareCandidateModelProfile({
+    provider: "provider",
+    modelId: "model",
+    runtime: "openclaw",
+  });
+  const selected = prepareCandidateModelProfile({
+    provider: "provider",
+    modelId: "new-model",
+    runtime: "openclaw",
+  });
+  const queued = { ...createRun(), run: { ...createRun().run, preparedModelProfile: original } };
+  state.admit.mockImplementation(async ({ captureRunSelection }) => {
+    queued.run.model = "new-model";
+    queued.run.preparedModelProfile = selected;
+    captureRunSelection();
+    return { status: "owned", operation: createOperation().operation };
+  });
+  const result = await prepare({ queued });
+  assert(result.kind === "admitted");
+  expect(result.turn.queued.run.preparedModelProfile).toBe(selected);
+  expect(result.turn.queued.run.model).toBe("new-model");
 });
 
 it.each(["visible", "queued_followup"] as const)(

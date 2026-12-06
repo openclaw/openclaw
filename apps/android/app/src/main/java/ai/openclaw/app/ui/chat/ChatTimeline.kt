@@ -87,6 +87,7 @@ internal sealed class ChatTimelineItem {
 internal enum class SystemDividerKind {
   Compaction,
   Reset,
+  ProjectMove,
 }
 
 internal data class ChatTimeline(
@@ -128,8 +129,6 @@ internal fun prepareChatHistory(
     latestUserMessageVersion = latestUser?.let(::stableMessageVersion),
     rawHistoryVersionPrefix =
       buildString {
-        append(messages.size)
-        append(':')
         append(latest?.id.orEmpty())
         append(':')
         append(latest?.role.orEmpty())
@@ -353,6 +352,7 @@ private fun stableMessageVersion(message: ChatMessage): String {
   val role = message.role.trim().lowercase()
   val idempotencyKey = message.idempotencyKey?.trim().orEmpty()
   if (idempotencyKey.isNotEmpty()) return "$role:idempotency:$idempotencyKey"
+  message.entryId?.let { return "$role:entry:$it" }
 
   return buildString {
     append(role)
@@ -506,6 +506,14 @@ private fun classifyTranscriptMessage(
           kind = SystemDividerKind.Reset,
           label = nativeString("Session reset"),
           secondary = nativeString("The earlier conversation was cleared."),
+        )
+      }
+
+      "project-move" -> {
+        ChatTimelineItem.SystemDivider(
+          key = "divider:project-move:$keySuffix",
+          kind = SystemDividerKind.ProjectMove,
+          label = nativeString("Moved to the \$project project", marker.projectName.orEmpty()),
         )
       }
 

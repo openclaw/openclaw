@@ -5,8 +5,11 @@ import {
   type NodeWorkerPreparedWorkspaceInput,
 } from "../../worker/node-workspace-prepared-protocol.js";
 import type { NodeWorkerSupervisorTransport } from "../node-registry-private.js";
+import type { NodeWorkspaceTransferService } from "./node-workspace-transfer-service.js";
 import type { WorkerSessionPlacementStore } from "./placement-store.js";
 import { readWorkerProjectPreparation } from "./preparation-identity.schema.js";
+import { prepareRepositoryCheckpoint } from "./prepared-repository-checkpoint.js";
+import { readWorkerProjectSnapshot } from "./project-preparation.js";
 import type { WorkerProviderLifecycleInputOptions } from "./provider-lifecycle.types.js";
 import type { WorkerEnvironmentStore } from "./store.js";
 
@@ -20,6 +23,7 @@ export function createNodeWorkerPreparedWorkspaceTransport(options: {
   placementStore: WorkerSessionPlacementStore;
   getNodeTransport: () => NodeWorkerSupervisorTransport | undefined;
   gatewayNamespace: string;
+  workspaceTransfer: NodeWorkspaceTransferService;
 }): PreparedWorkspaceTransport {
   const invokePreparedWorkspace = async (request: {
     deviceId: string;
@@ -112,16 +116,42 @@ export function createNodeWorkerPreparedWorkspaceTransport(options: {
           throw new Error("Prepared workspace lost its exact provisioning owner");
         }
       };
-      await invokePreparedWorkspace({
-        deviceId,
+      const register = (initialCheckpointCapture?: {
+        checkpointToken: string;
+        publicationToken: string;
+      }) =>
+        invokePreparedWorkspace({
+          deviceId,
+          assertCurrent: assertRegistrationCurrent,
+          signal,
+          input: {
+            action: "register",
+            gatewayNamespace: options.gatewayNamespace,
+            environmentId: record.environmentId,
+            ...workspace,
+            ...(initialCheckpointCapture ? { initialCheckpointCapture } : {}),
+          },
+        });
+      const project = readWorkerProjectSnapshot(record.profileSnapshot.project);
+      if (
+        !record.preparation ||
+        !project ||
+        !("source" in project) ||
+        record.preparation.consumedAtMs != null
+      ) {
+        await register();
+        return;
+      }
+      await prepareRepositoryCheckpoint({
+        environmentId: record.environmentId,
+        ownerEpoch: record.ownerEpoch,
+        provisionOperationId: record.provisionOperationId,
+        baseCommit: project.baseCommit,
+        ...workspace,
+        transfer: options.workspaceTransfer,
         assertCurrent: assertRegistrationCurrent,
         signal,
-        input: {
-          action: "register",
-          gatewayNamespace: options.gatewayNamespace,
-          environmentId: record.environmentId,
-          ...workspace,
-        },
+        capture: register,
       });
     },
     bindPreparedWorkspace: async ({ assertCurrent, signal, ...binding }) => {
@@ -166,7 +196,11 @@ export function createNodeWorkerPreparedWorkspaceTransport(options: {
         deviceId,
         assertCurrent: assertBindingCurrent,
         signal,
-        input: { action: "bind", gatewayNamespace: options.gatewayNamespace, ...binding },
+        input: {
+          action: "bind",
+          gatewayNamespace: options.gatewayNamespace,
+          ...binding,
+        },
       });
     },
   };

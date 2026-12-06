@@ -281,7 +281,11 @@ export function restoreDraftPlacePreferences(params: {
     }
   }
 
-  if (preferredWhere && preferredWhere.kind !== "local" && gateway.cloudProfilesReady) {
+  if (
+    preferredWhere &&
+    preferredWhere.kind !== "local" &&
+    (preferredWhere.kind === "cloud" ? gateway.cloudProfilesReady : gateway.inventory.ready)
+  ) {
     if (preferredWhere.kind === "cloud") {
       const preferredProfile = gateway.cloudProfiles.find(
         (profile) => profile.id === preferredWhere.id,

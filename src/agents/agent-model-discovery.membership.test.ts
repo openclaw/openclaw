@@ -62,6 +62,23 @@ it.each(["runtime", "configured"])("keeps a deferred catalog with a current %s k
   }
 });
 
+it.each([
+  [generatedProvider.baseUrl, true],
+  ["https://replacement.example/v1", false],
+] as const)("lists only the configured keyless server's inventory at %s", (baseUrl, listed) => {
+  const registry = readCatalog(AuthStorage.inMemory(), {
+    config: configured({ baseUrl, auth: "none", models: [] }),
+    pluginCatalogs: catalogs({ fixture: generatedProvider, sibling: generatedProvider }),
+    pluginMetadataSnapshot: createPluginMetadataSnapshotFixture({
+      plugins: [
+        { ...catalogOwner, providers: ["fixture", "sibling"], activation: { onStartup: false } },
+      ],
+    }),
+  });
+  expect(registry.getError()).toBeUndefined();
+  expect(registry.getAll().map((model) => model.provider)).toEqual(listed ? ["fixture"] : []);
+});
+
 it("preserves authored rows independently of deferred generated membership", () => {
   const registry = readCatalog(AuthStorage.inMemory(), {
     modelsJsonContents: JSON.stringify({

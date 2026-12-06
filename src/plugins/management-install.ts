@@ -160,7 +160,7 @@ type SourceInstallerResult =
 async function resolveOfficialManagedInstallSpec(params: {
   request: Extract<ManagedPluginSourceInstallRequest, { source: "npm" | "clawhub" }>;
   config: OpenClawConfig;
-}): Promise<ReturnType<typeof resolveClawHubInstallSpecsForUpdateChannel> | null> {
+}): Promise<Awaited<ReturnType<typeof resolveClawHubInstallSpecsForUpdateChannel>> | null> {
   const { request } = params;
   const trustedSourceLinkedOfficialInstall = request.trustedSourceLinkedOfficialInstall === true;
   if (
@@ -193,9 +193,10 @@ async function resolveOfficialManagedInstallSpec(params: {
   }
   const clawhub =
     request.source === "clawhub"
-      ? resolveClawHubInstallSpecsForUpdateChannel({
+      ? await resolveClawHubInstallSpecsForUpdateChannel({
           spec: request.recordSpec ?? request.spec,
           updateChannel,
+          baseUrl: request.clawhubUrl,
           officialPackageName: packageName,
           coreVersion: resolveCompatibilityHostVersion(),
           preferCoreVersion: true,
@@ -222,6 +223,7 @@ type ManagedPluginSourceInstallParams = {
   request: ManagedPluginSourceInstallRequest;
   snapshot: ConfigSnapshotForInstallPersist;
   enable?: boolean;
+  replaceUninstallMarker?: boolean;
   env?: NodeJS.ProcessEnv;
   logger?: PluginInstallLogger & { terminalLinks?: boolean };
   safetyOverrides?: InstallSafetyOverrides;
@@ -244,7 +246,12 @@ type ManagedPluginSourceInstallParams = {
 
 export type ManagedPluginInstallOptions = Omit<
   ManagedPluginSourceInstallParams,
-  "request" | "snapshot" | "acknowledgeCapabilities" | "enable" | "requireClawHubTrust"
+  | "request"
+  | "snapshot"
+  | "acknowledgeCapabilities"
+  | "enable"
+  | "replaceUninstallMarker"
+  | "requireClawHubTrust"
 > & {
   /** The enclosing Template coordinator owns its package lease and adoption record. */
   templateManaged?: boolean;

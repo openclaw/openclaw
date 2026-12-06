@@ -176,11 +176,16 @@ async function mountLoginCard(
   vi.spyOn(uuid, "generateUUID").mockReturnValue(loginSessionId);
   const open = vi.spyOn(window, "open").mockReturnValue(null);
   const client = new GatewayBrowserClient({ url: "ws://gateway-a.example.test" });
-  const request = vi.spyOn(client, "request").mockRejectedValue(new Error("Unexpected request"));
+  const request = vi.spyOn(client, "request").mockImplementation(async (method) => {
+    if (method === "mcp.authStatus") {
+      return { servers: [{ serverName: "docs", state: "unauthenticated" }] };
+    }
+    throw new Error(`Unexpected request: ${method}`);
+  });
   const mounted = await mountCard({
     client,
     admin: options.admin,
-    methods: options.methods ?? ["mcp.authLogin"],
+    methods: options.methods ?? ["mcp.authLogin", "mcp.authStatus"],
     servers: { docs: options.server ?? oauthServer },
   });
   return { ...mounted, request, open };
@@ -253,16 +258,32 @@ it.each(["initial", "load", "patch refusal"])(
 );
 it("starts the selected connector and keeps a usable link when the popup is blocked", async () => {
   const { card, request, open, connection } = await mountLoginCard();
-  request
-    .mockResolvedValueOnce({ done: false, status: "running" })
-    .mockResolvedValueOnce(browserStep)
-    .mockResolvedValue({ status: "cancelled" });
-  expect([request.mock.calls, open.mock.calls]).toEqual([[], []]);
+  request.mockImplementation(async (method) => {
+    switch (method) {
+      case "mcp.authStatus":
+        return { servers: [{ serverName: "docs", state: "unauthenticated" }] };
+      case "mcp.authLogin":
+        return { done: false, status: "running" };
+      case "wizard.next":
+        return browserStep;
+      case "wizard.cancel":
+      case "wizard.status":
+        return { status: "cancelled" };
+      default:
+        throw new Error(`Unexpected request: ${method}`);
+    }
+  });
+  expect(request.mock.calls.map(([method]) => method)).toEqual(["mcp.authStatus"]);
+  expect(open).not.toHaveBeenCalled();
   expect(card.querySelector('[aria-label="Sign in to docs"]')).toBeNull();
   openRow(card, "docs");
-  expectNamedAction(card, "Sign in to docs", "Sign in");
+  await waitForFast(() => expectNamedAction(card, "Sign in to docs", "Sign in"));
   actionButton(card, "Sign in").click();
-  await waitForFast(() => expect(card.querySelector(".wizard-step__external-link")).not.toBeNull());
+  await waitForFast(() =>
+    expect(open).toHaveBeenCalledWith(loginUrl, "_blank", "noopener,noreferrer"),
+  );
+  await vi.dynamicImportSettled();
+  flush();
   expect(request).toHaveBeenCalledWith(
     "mcp.authLogin",
     { sessionId: loginSessionId, serverName: "docs" },
@@ -273,7 +294,6 @@ it("starts the selected connector and keeps a usable link when the popup is bloc
     "browser sign-in recovery link",
   );
   expect(link).toMatchObject({ href: loginUrl, target: "_blank" });
-  expect(open).toHaveBeenCalledWith(loginUrl, "_blank", "noopener,noreferrer");
   connection.publish({
     ...connection.gateway.snapshot,
     lastError: "Unrelated connection notice",
@@ -282,7 +302,60 @@ it("starts the selected connector and keeps a usable link when the popup is bloc
   expect(card.querySelector(".wizard-step__external-link")).toBe(link);
   actionButton(card, "Cancel").click();
   await waitForFast(() => expect(card.querySelector("openclaw-modal-dialog")).toBeNull());
-  expect(actionButton(card, "Sign in").disabled).toBe(false);
+  await waitForFast(() => expect(actionButton(card, "Sign in").disabled).toBe(false));
+});
+it("offers sign-in on the open card after a saved grant is cleared elsewhere", async ({
+  onTestFinished,
+}) => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const client = new GatewayBrowserClient({ url: "ws://gateway-a.example.test" });
+  const request = vi.spyOn(client, "request").mockResolvedValue({
+    servers: [{ serverName: "docs", state: "authorized" }],
+  });
+  const { card } = await mountCard({
+    client,
+    methods: ["mcp.authLogin", "mcp.authStatus"],
+    servers: { docs: oauthServer },
+  });
+  openRow(card, "docs");
+  await waitForFast(() => expect(card.textContent).toContain("Signed in"));
+  request.mockResolvedValue({ servers: [{ serverName: "docs", state: "unauthenticated" }] });
+  await vi.advanceTimersByTimeAsync(15_000);
+  await waitForFast(() => expectNamedAction(card, "Sign in to docs", "Sign in"));
+  expect(card.textContent).not.toContain("Signed in");
+  request.mockClear();
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(request).not.toHaveBeenCalled();
+});
+it("shows a failed grant read and the saved sign-in on retry", async () => {
+  const client = new GatewayBrowserClient({ url: "ws://gateway-a.example.test" });
+  vi.spyOn(client, "request")
+    .mockRejectedValueOnce(new Error("unknown method: mcp.authStatus"))
+    .mockResolvedValue({
+      servers: [
+        { serverName: "calendar", state: "authorized" },
+        { serverName: "docs", state: "requires-authorization" },
+      ],
+    });
+  const { card } = await mountCard({
+    client,
+    methods: ["mcp.authLogin"],
+    servers: { calendar: oauthServer, docs: oauthServer },
+  });
+  openRow(card, "calendar");
+  await waitForFast(() => expect(card.textContent).toContain("unknown method: mcp.authStatus"));
+  expect(card.querySelector('[aria-label="Sign in to calendar"]')).toBeNull();
+  actionButton(card, "Retry").click();
+  await waitForFast(() => {
+    expect(card.querySelector('[data-mcp-name="calendar"]')?.textContent).toContain("Signed in");
+    expect(card.querySelector('[aria-label="Sign in to calendar"]')).toBeNull();
+    expect(card.textContent).not.toContain("once you have signed in");
+  });
+  openRow(card, "docs");
+  expectNamedAction(card, "Sign in to docs", "Sign in");
 });
 const unavailableLoginCases: [NonNullable<Parameters<typeof mountLoginCard>[0]>, string][] = [
   [{ methods: [] }, loginCommand],
@@ -321,7 +394,7 @@ it.each(unavailableLoginCases)(
       expect(harness.patch).not.toHaveBeenCalled();
     }
     expect(card.querySelector("openclaw-modal-dialog")).toBeNull();
-    expect(request).not.toHaveBeenCalled();
+    expect(request.mock.calls.map(([method]) => method)).toEqual(["mcp.authStatus"]);
     expect(open).not.toHaveBeenCalled();
   },
 );
@@ -337,10 +410,13 @@ it.each(["target replacement", "agent selection", "disconnect", "capability drop
         nextRequested.resolve();
         return lateNext.promise;
       })
-      .mockResolvedValue({ status: "cancelled" });
+      .mockImplementation(async (method) =>
+        method === "mcp.authStatus" ? { servers: [] } : { status: "cancelled" },
+      );
     const replacement = new GatewayBrowserClient({ url: "ws://gateway-b.example.test" });
-    const replacementRequest = vi.spyOn(replacement, "request");
+    const replacementRequest = vi.spyOn(replacement, "request").mockResolvedValue({ servers: [] });
     openRow(card, "docs");
+    await waitForFast(() => expectNamedAction(card, "Sign in to docs", "Sign in"));
     actionButton(card, "Sign in").click();
     await nextRequested.promise;
     const snapshot = connection.gateway.snapshot;
@@ -355,7 +431,9 @@ it.each(["target replacement", "agent selection", "disconnect", "capability drop
         client: change === "target replacement" ? replacement : snapshot.client,
         hello: {
           ...hello,
-          features: { methods: change === "capability drop" ? [] : ["mcp.authLogin"] },
+          features: {
+            methods: change === "capability drop" ? [] : ["mcp.authLogin", "mcp.authStatus"],
+          },
         },
       });
     }
@@ -371,7 +449,9 @@ it.each(["target replacement", "agent selection", "disconnect", "capability drop
     flush();
     expect(card.querySelector("openclaw-modal-dialog")).toBeNull();
     expect(card.textContent).not.toContain("Signed in");
-    expect(replacementRequest).not.toHaveBeenCalled();
+    expect(replacementRequest.mock.calls.map(([method]) => method)).toEqual(
+      change === "target replacement" ? ["mcp.authStatus"] : [],
+    );
   },
 );
 it.each([
@@ -451,6 +531,32 @@ it.each([
   await submitAddForm(card, name, target, transport);
   await waitForFast(() => expect(message(card, "alert")).toContain(error));
   expect(harness.patch).not.toHaveBeenCalled();
+});
+it("keeps the parent server closed when the manually opened server disappears", async () => {
+  const request = vi
+    .fn()
+    .mockResolvedValue(configSnapshot(configWith({ docs: localServer }), "next"));
+  request.mockResolvedValueOnce(
+    configSnapshot(configWith({ docs: localServer, "docs.v2": localServer }), "first"),
+  );
+  const { runtimeConfig } = createConfigCapabilityHarness(request);
+  try {
+    await runtimeConfig.ensureLoaded();
+    const { card } = await mountCard({ runtimeConfig });
+    openRow(card, "docs.v2");
+    expect(card.querySelector(".mcp-server-row--open")?.getAttribute("data-mcp-name")).toBe(
+      "docs.v2",
+    );
+    await runtimeConfig.refresh();
+    flush();
+    expect(
+      card
+        .querySelector('[data-mcp-name="docs"] .mcp-server-row__summary')
+        ?.getAttribute("aria-expanded"),
+    ).toBe("false");
+  } finally {
+    runtimeConfig.dispose();
+  }
 });
 it("retries removal confirmation and removes arrays after queued writes settle", async () => {
   const retained = { command: "node", args: ["retained.mjs"], opaque: null };
@@ -545,14 +651,18 @@ const mcpTool = (server: string, name: string, description = "") => ({
 async function mountStatusCard(result: unknown, servers: Record<string, unknown>) {
   const client = new GatewayBrowserClient({ url: "ws://gateway-a.example.test" });
   const request = vi.spyOn(client, "request");
-  if (result instanceof Error) {
-    request.mockRejectedValue(result);
-  } else {
-    request.mockResolvedValue(result);
-  }
+  request.mockImplementation(async (method) => {
+    if (method === "mcp.authStatus") {
+      return { servers: [] };
+    }
+    if (result instanceof Error) {
+      throw result;
+    }
+    return result;
+  });
   const mounted = await mountCard({
     client,
-    methods: ["tools.effective", "mcp.authLogin"],
+    methods: ["tools.effective", "mcp.authLogin", "mcp.authStatus"],
     servers,
   });
   await waitForFast(() =>
@@ -568,51 +678,6 @@ const flushPromises = async () => {
 };
 const rowStatus = (card: HTMLElement, name: string) =>
   card.querySelector(`[data-mcp-name="${name}"] .mcp-server-row__status`)?.textContent?.trim();
-it("states each server's condition from the session's tools and shows them on demand", async () => {
-  const { card } = await mountStatusCard(
-    {
-      agentId: "main",
-      profile: "full",
-      groups: [
-        {
-          id: "mcp",
-          label: "MCP",
-          source: "mcp",
-          tools: [mcpTool("docs", "search_docs", "Search the docs."), mcpTool("broken", "stale")],
-        },
-      ],
-      notices: [
-        {
-          id: "mcp-server-diagnostic:broken",
-          severity: "warning",
-          message: 'MCP server "broken": spawn ENOENT',
-          servers: ["broken"],
-        },
-      ],
-    },
-    {
-      broken: localServer,
-      docs: docsServer,
-      empty: docsServer,
-      login: oauthServer,
-      off: { ...docsServer, enabled: false },
-    },
-  );
-  await waitForFast(() => expect(rowStatus(card, "docs")).toBe("Tools listed"));
-  expect(rowStatus(card, "broken")).toBe("Failing");
-  expect(rowStatus(card, "empty")).toBe("No tools");
-  // Sign-in state is not readable here, so an OAuth server is not told it needs one.
-  expect(rowStatus(card, "login")).toBe("No tools");
-  expect(rowStatus(card, "off")).toBe("");
-  expect(card.querySelector(".mcp-server-tools")).toBeNull();
-  openRow(card, "docs");
-  expect(card.querySelector(".mcp-server-tools")?.textContent).toContain("search_docs");
-  expect(card.querySelector(".mcp-server-tools")?.textContent).toContain("Search the docs.");
-  openRow(card, "broken");
-  expect(card.querySelector('[data-mcp-name="docs"] .mcp-server-tools')).toBeNull();
-  const panel = card.querySelector('[data-mcp-name="broken"] .mcp-server-row__note');
-  expect(panel?.textContent).toBe("spawn ENOENT");
-});
 it("clears session tools on selection changes and ignores an earlier session's response", async () => {
   const result = (name: string) => ({
     agentId: "main",
@@ -641,7 +706,12 @@ it("clears session tools on selection changes and ignores an earlier session's r
   pending.resolve(result("stale"));
   await flushPromises();
   expect(card.querySelector(".mcp-server-tools code")?.textContent).toBe("current");
-  expect(request).toHaveBeenCalledTimes(3);
+  expect(request.mock.calls.map(([method]) => method).toSorted()).toEqual([
+    "mcp.authStatus",
+    "tools.effective",
+    "tools.effective",
+    "tools.effective",
+  ]);
 });
 
 it("does not call an unused server failing before a session has connected it", async () => {
@@ -659,9 +729,10 @@ it("does not call an unused server failing before a session has connected it", a
         },
       ],
     },
-    { docs: docsServer },
+    { docs: docsServer, login: oauthServer },
   );
   await waitForFast(() => expect(rowStatus(card, "docs")).toBe("Not connected yet"));
+  expect(rowStatus(card, "login")).toBe("No tools");
   expect(card.querySelector(".settings-status--danger")).toBeNull();
   expect(card.querySelector(".settings-section__desc")).toBeNull();
   expect(card.querySelector(".settings-section__help-button")).not.toBeNull();

@@ -1,8 +1,10 @@
-import { expectDefined } from "@openclaw/normalization-core";
 /* @vitest-environment jsdom */
+
+import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { GatewaySessionRow } from "../../../api/types.ts";
 import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
+import { openAIModel } from "../chat-thread-fixtures.test-support.ts";
 import {
   createTestTranscript as createTranscript,
   stubAnimationFrames,
@@ -83,7 +85,6 @@ it.each([
 ])(
   "reveals loaded replies and owns their flash lifetime: $name",
   async ({ reducedMotion, textless }) => {
-    const flushFrames = stubAnimationFrames();
     vi.stubGlobal("matchMedia", (query: string) => ({
       matches: query.includes("prefers-reduced-motion") && reducedMotion,
       addEventListener: vi.fn(),
@@ -105,7 +106,7 @@ it.each([
     props.replyMessageAccess = access;
     const { transcript, container, rerender } = threadView(props);
     rerender(true);
-    await flushDeferredRowPrune();
+    await waitForSolid(() => expect(transcript.isPositionSettled).toBe(true));
 
     const preview = await waitForSolid(() =>
       expectDefined(container.querySelector<HTMLButtonElement>(inlineReply), "reply preview"),
@@ -116,6 +117,7 @@ it.each([
     expect(preview?.textContent).not.toContain("source");
 
     const sourceBubble = requireElement(container, ".chat-bubble[data-entry-id='source']");
+    const flushFrames = stubAnimationFrames();
     const clickReply = async () => {
       preview?.click();
       await Promise.resolve();
@@ -198,9 +200,15 @@ it.each([false, true])(
         timestamp: 0,
         ...(framed ? { __openclaw: { idempotencyKey: "source-run:user" } } : {}),
       },
-      { ...sourceMessage, ...(framed ? { runId: "source-run" } : {}) },
+      {
+        ...sourceMessage,
+        ...openAIModel,
+        phase: "commentary",
+        ...(framed ? { runId: "source-run" } : {}),
+      },
       {
         role: "assistant",
+        ...openAIModel,
         phase: "final_answer",
         content: "Final answer",
         timestamp: 1_500,
@@ -231,10 +239,12 @@ it.each([true, false])(
       turn("question", "user", "How was that approved?", prompt, 1_000),
       {
         ...turn("commentary", "assistant", "Checking the saved approval.", run, 2_000),
+        ...openAIModel,
         phase: "commentary",
       },
       {
         ...turn("answer", "assistant", "An operator approved it.", run, 3_000),
+        ...openAIModel,
         stopReason: "stop",
       },
     ]);
