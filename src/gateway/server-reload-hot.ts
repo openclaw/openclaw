@@ -597,8 +597,11 @@ export function createGatewayReloadHandlers(
           modelRuntime.complete();
         }
       } catch (err) {
-        if (err instanceof PreparedModelRuntimePublicationSupersededError) {
-          // The successor rebuilds stale owners even when its own edit is model-neutral.
+        if (
+          err instanceof PreparedModelRuntimePublicationSupersededError &&
+          (publication?.isCurrent() === false || publication?.hasNewerSourceObservation?.())
+        ) {
+          // The next observed source can rebuild stale models without taking over this tail.
           modelRuntime.defer();
           params.logReload.warn(
             `prepared model runtime reload superseded: ${formatErrorMessage(err)}; rebuilding with the newer config`,
