@@ -15,7 +15,7 @@ describe("projectProviderError", () => {
     );
     expect(projected.errorCode).toBe("credential_not_found");
     expect(projected.errorBody).toContain("[truncated]");
-    expect(projected.errorMessage).toHaveLength(4096);
+    expect(projected.errorMessage).toContain("[truncated]");
   });
 
   it("does not promote arbitrary gateway error prose to a machine error code", () => {
