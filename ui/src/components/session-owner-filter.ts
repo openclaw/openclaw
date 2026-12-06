@@ -17,7 +17,7 @@ export class SessionOwnerFilter {
     scope: null,
   };
   private userIntent = false;
-  private unscopedChoiceHello?: NonNullable<ApplicationGateway["snapshot"]["hello"]>;
+  private unscopedChoiceScope?: number;
   private ownerFacet: { agentId: string; multiple: boolean } | null = null;
 
   constructor(
@@ -38,14 +38,16 @@ export class SessionOwnerFilter {
 
   /** Only a confirmed profileless connection (or an explicit choice) should show all rows. */
   get awaitingProfile(): boolean {
-    const snapshot = this.getGateway()?.snapshot;
+    const gateway = this.getGateway();
+    const snapshot = gateway?.snapshot;
     return (
+      gateway !== undefined &&
       snapshot?.phase === "connected" &&
       snapshot.hello?.policy?.hasMultipleSessionSharingIdentities === true &&
       snapshot.selfUser === undefined &&
       snapshot.hello.auth?.profileActivityViewerId === undefined &&
       !this.selfUserId &&
-      this.unscopedChoiceHello !== snapshot.hello
+      this.unscopedChoiceScope !== gatewayPresentationScope(gateway).key
     );
   }
 
@@ -58,8 +60,8 @@ export class SessionOwnerFilter {
       gateway && selfUserId ? JSON.stringify([gateway.connection.gatewayUrl, selfUserId]) : null;
     const scopeChanged =
       scope !== this.value.scope ||
-      (this.unscopedChoiceHello !== undefined &&
-        this.unscopedChoiceHello !== gateway?.snapshot.hello);
+      (this.unscopedChoiceScope !== undefined &&
+        (!gateway || this.unscopedChoiceScope !== gatewayPresentationScope(gateway).key));
     let value = this.value;
     if (scopeChanged) {
       value = {
@@ -72,7 +74,7 @@ export class SessionOwnerFilter {
       };
     }
     if (value !== this.value) {
-      this.unscopedChoiceHello = undefined;
+      this.unscopedChoiceScope = undefined;
       this.userIntent = false;
       this.ownerFacet = null;
       this.value = value;
@@ -115,8 +117,8 @@ export class SessionOwnerFilter {
     const selfUserId = this.selfUserId;
     if (gateway && selfUserId) {
       storeSidebarSessionOwnerFilter(gateway.connection.gatewayUrl, selfUserId, this.value);
-    } else {
-      this.unscopedChoiceHello = gateway?.snapshot.hello ?? undefined;
+    } else if (gateway && this.awaitingProfile) {
+      this.unscopedChoiceScope = gatewayPresentationScope(gateway).key;
     }
     this.notify();
   }

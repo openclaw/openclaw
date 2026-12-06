@@ -121,7 +121,7 @@ describe("sidebar owner filter", () => {
 
   it("honors an explicit choice while a team profile is unresolved without changing the returning profile's preference", () => {
     storeSidebarSessionOwnerFilter(gatewayUrl, "profile-ada", choice("profile-ada"));
-    const { filter, update, host } = fixture({ selfUser: undefined });
+    const { gateway, filter, update, host } = fixture({ selfUser: undefined });
     const hello = {
       type: "hello-ok",
       protocol: 4,
@@ -134,6 +134,9 @@ describe("sidebar owner filter", () => {
     expect(filter.awaitingProfile).toBe(false);
     expectOwner(host, null);
     expect(saved()).toEqual(choice("profile-ada"));
+    update({ hello: { ...hello, features: { methods: ["sessions.catalog.list"] } } });
+    expect(filter.awaitingProfile).toBe(false);
+    Object.assign(gateway, { connectionRevision: gateway.connectionRevision + 1 });
     update({ hello: { ...hello } });
     expect(filter.awaitingProfile).toBe(true);
     update({ selfUser: { id: "profile-ada" } });
