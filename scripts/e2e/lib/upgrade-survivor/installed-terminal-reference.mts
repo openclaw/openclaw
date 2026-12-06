@@ -30,6 +30,7 @@ const currentRoots = [
   "@openclaw/proxyline",
   "chalk",
   "commander",
+  "croner",
   "dotenv",
   "execa",
   "hosted-git-info",
@@ -91,10 +92,44 @@ function prepareInstalledTerminalDependencyReference(role: "current" | "historic
   const lock: unknown = parseYaml(pnpmLockfileDocuments(read("pnpm-lock.yaml")).dependencies);
   read("pnpm-workspace.yaml");
   const allowed = runtimePnpmLock(lock, selected, source, []);
+  if (role === "current") {
+    // Global npm ignores the source pnpm overrides. Keep the reviewed
+    // resolutions for minimatch's brace-expansion range alongside the locked version.
+    allowed.packages["brace-expansion@5.0.13"] = {
+      resolution: {
+        integrity:
+          "sha512-Vh3dmFbc4wZeox7M9I/0L9GfFd83Su4+yCck/OF9Gi/P/dAHn0RT7X4K9R7gMNMhDck3DvhR6QXsnQdjjgwNvQ==",
+      },
+      engines: { node: "20 || >=22" },
+    };
+    allowed.packages["brace-expansion@5.1.2"] = {
+      resolution: {
+        integrity:
+          "sha512-ELhY3JEerIBbhgW+rh0/8glkZAaMqn1x3BAvp3yTULSEGozMK/5PT6WTdBgsdvJqwwmv7MAQNOydfYbvK1Vgfw==",
+      },
+      engines: { node: "20 || >=22" },
+    };
+    // hosted-git-info requests lru-cache ^11.1.0 in its published manifest.
+    allowed.packages["lru-cache@11.5.4"] = {
+      resolution: {
+        integrity:
+          "sha512-B8nJCTi8JuSaDBg0tBdnImV6j5O2CXaqKfdj24ZTCFbyivN8KZ2Z+RL3aHjwJAfLutD9cNnObG4SIgW4gMufiw==",
+      },
+      engines: { node: "20 || >=22" },
+    };
+    // LinkeDOM's published range also admits this reviewed patch. Keep the
+    // source-locked version; neither entry permits an unreviewed npm resolution.
+    allowed.packages["@acemir/cssom@0.9.33"] = {
+      resolution: {
+        integrity:
+          "sha512-52IMmrBsIsDZLp/KFM+KmaMLJ8GTj113K+iFGFCoOjstZSZbsAxMJE8KYtwao7bz1LsEG810ts1m5wvkVEqPlg==",
+      },
+    };
+  }
   const overrides = readNpmLockOverrides(selected, source);
   const normalized = packageJsonForNpmLock(selected, overrides);
   const requiredPackages = {
-    "@openclaw/fs-safe-linux-x64-gnu": role === "current" ? "0.27.1" : "0.26.0",
+    "@openclaw/fs-safe-linux-x64-gnu": role === "current" ? "0.28.2" : "0.26.0",
   };
   // Bind the reviewed allowed resolved closure, not unrelated workspace rules
   // or pnpm placement. Actual npm edges and content qualify each installation.
