@@ -363,6 +363,35 @@ describe("node worker bundle installer", () => {
     return { fixture, archivePath, served, ...installation(fixture, served.gatewayUrl) };
   }
 
+  it.each([false, true])(
+    "reuses a matching archive from an older node runtime, repairing corrupt retained bytes (%s)",
+    async (corrupt) => {
+      const fixture = await bundleFixture();
+      const runtimes = path.join(root, ".openclaw-worker", "node-runtimes");
+      const packageRoot = path.join(runtimes, "a".repeat(64), "node_modules", "openclaw");
+      await fs.mkdir(packageRoot, { recursive: true });
+      const retainedArchive = path.join(
+        runtimes,
+        "b".repeat(64),
+        "node_modules",
+        "openclaw",
+        "worker-artifacts",
+        fixture.input.archive.sha256 + ".tgz",
+      );
+      await fs.mkdir(path.dirname(retainedArchive), { recursive: true });
+      await fs.writeFile(
+        retainedArchive,
+        corrupt ? Buffer.alloc(fixture.archive.length, 1) : fixture.archive,
+      );
+      vi.spyOn(openclawRoot, "resolveOpenClawPackageRootSync").mockReturnValue(packageRoot);
+      const served = await serve(fixture);
+      const { ensure, inspect } = installation(fixture, served.gatewayUrl);
+      await expect(ensure()).resolves.toEqual(fixture.input.build);
+      await expect(inspect()).resolves.toMatchObject(status(fixture, "installed"));
+      expect(served.requests).toHaveBeenCalledTimes(corrupt ? 1 : 0);
+    },
+  );
+
   it("cancels retry backoff without another request and removes staging", async () => {
     const fixture = await bundleFixture();
     const controller = new AbortController();
@@ -674,6 +703,18 @@ describe("node worker bundle installer", () => {
     await expect(
       fs.readFile(path.join(bundleDirectory(fixture), "bootstrap-receipt.json"), "utf8"),
     ).resolves.toContain(fixture.input.build.bundleHash);
+  });
+
+  it("reuses the prewarmed bundle when the host requests a relative compile cache", async () => {
+    await using cache = await fs.mkdtempDisposable(path.join(process.cwd(), ".worker-cache-"));
+    const fixture = await bundleFixture({ bundlePrewarm: 1 });
+    const served = await serve(fixture);
+    const { ensure } = installation(fixture, served.gatewayUrl, {
+      env: { NODE_COMPILE_CACHE: path.basename(cache.path) },
+    });
+    await ensure();
+    await ensure();
+    expect(served.requests).toHaveBeenCalledOnce();
   });
 
   it("prewarms a downloaded worker with the standalone executable's generic runtime", async () => {

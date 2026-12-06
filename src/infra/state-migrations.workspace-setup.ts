@@ -158,6 +158,7 @@ export async function detectLegacyWorkspaceState(params: {
   env?: NodeJS.ProcessEnv;
   homedir?: () => string;
   doctorOnlyStateMigrations?: boolean;
+  inspectSessions?: Parameters<typeof listWorkspaceStateDirs>[0]["inspectSessions"];
 }): Promise<LegacyWorkspaceStateDetection> {
   if (params.doctorOnlyStateMigrations !== true) {
     return { sources: [], hasLegacy: false };
@@ -194,6 +195,7 @@ export async function detectLegacyWorkspaceState(params: {
       env,
       homedir,
       stateDir: params.stateDir,
+      inspectSessions: params.inspectSessions,
     }),
   );
   // Explicit fleets may use only subdirectories of this still-configured root.
@@ -367,6 +369,7 @@ async function migrateOneSource(params: {
     }
     assertConfiguredWorkspaceIdentity(params.source);
     sourceRoot = await root(params.source.rootDir, {
+      allowDrvfsRenameRecovery: true,
       hardlinks: "reject",
       symlinks: "reject",
     });

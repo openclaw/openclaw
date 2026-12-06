@@ -1,4 +1,5 @@
 import { asNonArrayRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveCdpControlPolicy } from "../cdp-reachability-policy.js";
 import { redactCdpErrorText } from "../cdp.helpers.js";
 import { toBrowserErrorResponse } from "../errors.js";
 import { assertBrowserNavigationResultAllowed } from "../navigation-guard.js";
@@ -96,6 +97,8 @@ export type RouteTabContext = {
   profileCtx: ProfileContext;
   tab: Awaited<ReturnType<ProfileContext["ensureTabAvailable"]>>;
   cdpUrl: string;
+  /** The profile's CDP policy; every Playwright read in the route connects under it. */
+  cdpPolicy: InteractionTargetOptions["cdpPolicy"];
   signal: AbortSignal;
   assertCurrent?: InteractionTargetOptions["assertCurrent"];
   resolveTabUrl: (fallbackUrl?: string) => Promise<string | undefined>;
@@ -111,6 +114,7 @@ type RouteWithTabParams<T> = {
   ctx: BrowserRouteContext;
   profileCtx?: ProfileContext;
   targetId?: string;
+  preserveWarmup?: boolean;
   /**
    * Set for routes that read from or return data scoped to the selected tab.
    * Leave false only for routes that navigate, activate, close, or otherwise manage the tab.
@@ -142,6 +146,7 @@ export async function withRouteTabContext<T>(
           allowPlaywrightFallback: true,
           signal,
           timeoutMs: params.ctx.state().resolved.actionTimeoutMs,
+          ...(params.preserveWarmup ? { preserveWarmup: true } : {}),
           ...operatorPages,
         });
         if (params.enforceCurrentUrlAllowed) {
@@ -158,6 +163,10 @@ export async function withRouteTabContext<T>(
           profileCtx,
           tab,
           cdpUrl: profileCtx.profile.cdpUrl,
+          cdpPolicy: resolveCdpControlPolicy(
+            profileCtx.profile,
+            params.ctx.state().resolved.ssrfPolicy,
+          ),
           signal,
           ...(assertCurrent ? { assertCurrent } : {}),
           resolveTabUrl: (fallbackUrl?: string) =>

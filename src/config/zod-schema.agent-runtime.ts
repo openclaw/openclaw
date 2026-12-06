@@ -44,8 +44,6 @@ export const AgentContextLimitsSchema = z
   .strictObject({
     /** Default max chars returned by memory_get before truncation metadata/notice (default: 12000). */
     memoryGetMaxChars: z.number().int().min(1).max(250_000).optional(),
-    /** Max chars retained from post-compaction AGENTS.md context injection (default: 1800). */
-    postCompactionMaxChars: z.number().int().min(1).max(50_000).optional(),
   })
   .optional();
 
@@ -632,7 +630,7 @@ const GatewayToolPolicySchema = z.strictObject({
     .optional(),
 });
 
-export const ToolsSchema = z
+const ToolsObjectSchema = z
   .strictObject({
     ...CommonToolPolicyFields,
     gatewayPolicy: GatewayToolPolicySchema.optional(),
@@ -708,5 +706,8 @@ export const ToolsSchema = z
     createAllowAlsoAllowConflictValidator(
       "tools cannot set both allow and alsoAllow in the same scope (merge alsoAllow into allow, or remove allow and use profile + alsoAllow)",
     ),
-  )
-  .optional();
+  );
+
+// Keep the root config declaration pointing at this schema instead of inlining its entire shape.
+export type OptionalToolsSchema = z.ZodOptional<typeof ToolsObjectSchema>;
+export const ToolsSchema: OptionalToolsSchema = ToolsObjectSchema.optional();

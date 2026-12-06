@@ -1,3 +1,4 @@
+import type { ProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import {
   MAX_TIMER_TIMEOUT_MS,
   resolveTimerTimeoutMs,
@@ -7,9 +8,15 @@ import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
+import { normalizeMediaExecutionProviderId } from "../../packages/media-understanding-common/src/provider-id.js";
+import {
+  mergeProviderRequestHeaders,
+  normalizeBaseUrl,
+} from "../agents/provider-request-config.js";
 import type { MsgContext } from "../auto-reply/templating.js";
 import { normalizeChatType } from "../channels/chat-type.js";
 import type { OpenClawConfig } from "../config/types.js";
+import { assertSecretInputResolved } from "../config/types.secrets.js";
 import type {
   MediaUnderstandingConfig,
   MediaUnderstandingModelConfig,
@@ -91,6 +98,33 @@ type MediaEntryRunParams = {
   cfg: OpenClawConfig;
   config?: MediaUnderstandingConfig;
 };
+
+export function resolveImageRequestEndpoint(
+  config: MediaUnderstandingConfig | undefined,
+  entry: MediaUnderstandingModelConfig | undefined,
+) {
+  const imageBaseUrl = normalizeBaseUrl(config?.baseUrl);
+  const baseUrl = normalizeBaseUrl(entry?.baseUrl, imageBaseUrl);
+  if (!baseUrl) {
+    return undefined;
+  }
+  const image = baseUrl === imageBaseUrl ? config : undefined;
+  const selected = mergeProviderRequestHeaders(
+    image?.headers,
+    image?.request?.headers,
+    entry?.headers,
+    entry?.request?.headers,
+  );
+  const headers: Record<string, string> = {};
+  for (const [name, value] of Object.entries(selected ?? {})) {
+    if (typeof value === "string") {
+      headers[name] = value;
+    } else {
+      assertSecretInputResolved({ value, path: `request.headers.${name}` });
+    }
+  }
+  return { baseUrl, headers };
+}
 
 function resolveMaxChars(params: MediaEntryRunParams): number | undefined {
   const { capability, entry, cfg } = params;
@@ -194,6 +228,8 @@ export function resolveModelEntries(params: {
   capability: MediaUnderstandingCapability;
   config?: MediaUnderstandingConfig;
   providerRegistry: Map<string, { capabilities?: MediaUnderstandingCapability[] }>;
+  modelOverride?: ProviderModelRef;
+  defaultAudioModel?: string;
 }): ResolvedMediaModelEntry[] {
   const { cfg, capability, config } = params;
   const sharedModels = cfg.tools?.media?.models ?? [];
@@ -222,6 +258,28 @@ export function resolveModelEntries(params: {
         preferredMediaModelRank(right.entry, preferred) -
         preferredMediaModelRank(left.entry, preferred),
     );
+  }
+  if (params.modelOverride) {
+    // An explicit model is a pin (docs/cli/infer.md): it is the only attempt, and it reuses a
+    // configured descriptor (credential owner, transport) only for the same provider/model.
+    const provider = normalizeMediaExecutionProviderId(params.modelOverride.provider);
+    const model = params.modelOverride.model.trim();
+    const candidates = entries.filter(
+      ({ entry }) =>
+        (entry.type ?? (entry.command ? "cli" : "provider")) === "provider" &&
+        normalizeMediaExecutionProviderId(entry.provider ?? "") === provider,
+    );
+    const exact = candidates.find(({ entry }) => entry.model?.trim() === model);
+    if (exact) {
+      return [exact];
+    }
+    if (capability === "audio" && params.defaultAudioModel === model) {
+      const implicit = candidates.find(({ entry }) => !entry.model?.trim());
+      if (implicit) {
+        return [{ ...implicit, entry: { ...implicit.entry, model } }];
+      }
+    }
+    return [{ entry: { provider, model } }];
   }
   return entries;
 }

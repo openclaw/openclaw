@@ -3,6 +3,8 @@ import path from "node:path";
 import { afterEach, beforeAll, beforeEach, expect, vi } from "vitest";
 import type { OpenClawConfig } from "../../../config/types.js";
 import { resolveRegistryUpdateChannel } from "../../../infra/update-channels.js";
+import type * as DoctorContractRegistry from "../../../plugins/doctor-contract-registry.js";
+import { createPluginDoctorConfigContractsFixture } from "../../../plugins/doctor-contract-registry.test-fixtures.js";
 import { resolveClawHubInstallSpecsForUpdateChannel } from "../../../plugins/install-channel-specs.js";
 import { createPluginMetadataSnapshotFixture } from "../../../plugins/plugin-metadata.test-support.js";
 import { resolveOpenClawStateSqlitePath } from "../../../state/openclaw-state-db.paths.js";
@@ -24,11 +26,12 @@ export function expectedNpmInstallSpec(spec: string): string {
     : spec;
 }
 
-export function expectedClawHubInstallSpec(spec: string): string {
-  return resolveClawHubInstallSpecsForUpdateChannel({
+export async function expectedClawHubInstallSpec(spec: string): Promise<string> {
+  const specs = await resolveClawHubInstallSpecsForUpdateChannel({
     spec,
     updateChannel: resolveRegistryUpdateChannel({ currentVersion: VERSION }),
-  }).installSpec;
+  });
+  return specs.installSpec;
 }
 
 export function expectedCodexInstallSpec(): string {
@@ -124,7 +127,7 @@ const mocks = vi.hoisted(() => ({
     >(),
 }));
 
-export const { testEnv, tempDirs } = setupPluginInstallTestState();
+export const { testEnv, tempDirs } = await setupPluginInstallTestState();
 
 const prepareManagedPluginArtifactConsentHandler = vi.hoisted(() =>
   vi.fn<
@@ -276,6 +279,13 @@ vi.mock("../../../infra/install-source-utils.js", async (importOriginal) => ({
   resolveNpmSpecMetadata: mocks.resolveNpmSpecMetadata,
 }));
 
+// mock-isolation: beta-channel tag selection reads ClawHub; offline keeps the @beta attempt.
+vi.mock("../../../infra/clawhub-packages.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../infra/clawhub-packages.js")>()),
+  fetchClawHubPackageDetail: async () => {
+    throw new Error("offline");
+  },
+}));
 vi.mock("../../../plugins/clawhub.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../plugins/clawhub.js")>()),
   installPluginFromClawHub: mocks.installPluginFromClawHub,
@@ -316,11 +326,19 @@ vi.mock("../../../plugins/provider-policy-surface.js", async (importOriginal) =>
   };
 });
 
-vi.mock("../../../plugins/doctor-contract-registry.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../../plugins/doctor-contract-registry.js")>()),
-  // Compatibility discovery has its own suite; avoid scanning every source plugin here.
-  applyPluginDoctorCompatibilityMigrations: (config: OpenClawConfig) => ({ config, changes: [] }),
-}));
+vi.mock("../../../plugins/doctor-contract-registry.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof DoctorContractRegistry>();
+  return {
+    ...actual,
+    // Contract discovery has its own suite; this fixture models package repair.
+    readPluginDoctorContracts: async (
+      params: Parameters<typeof actual.readPluginDoctorContracts>[0],
+    ) =>
+      params.surface === "configRepair"
+        ? createPluginDoctorConfigContractsFixture()
+        : actual.readPluginDoctorContracts(params),
+  };
+});
 
 vi.mock("../../../plugins/update.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../plugins/update.js")>()),
@@ -339,6 +357,7 @@ export function setupPluginInstallSuite() {
     // Explicit empty env fixtures fall back to the OS home, outside Vitest's env copy.
     vi.spyOn(os, "homedir").mockReturnValue(tempDirs.make("openclaw-doctor-home-"));
     prepareManagedPluginArtifactConsentHandler.mockResolvedValue({
+      onPluginArtifactAccept: async () => {},
       onBeforePluginArtifactCommit: async () => {},
       applyAcceptedSurface: (_pluginId, record) => record,
     });

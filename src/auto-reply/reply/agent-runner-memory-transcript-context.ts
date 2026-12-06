@@ -1,5 +1,5 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { estimateMessagesTokens } from "../../agents/compaction.js";
+import { estimateMessagesTokens } from "../../agents/compaction-planning.js";
 import { resolveEmbeddedSessionContextLimits } from "../../agents/embedded-agent-runner/run/session-context-limits.js";
 import { createToolResultPromptProjectionState } from "../../agents/embedded-agent-runner/session-prompt-state.js";
 import type { AgentMessage } from "../../agents/runtime/index.js";
@@ -28,12 +28,10 @@ type TranscriptScope = {
 };
 
 export async function readPreflightTranscriptContextMessages(
-  scope: TranscriptScope & { contextWindowTokens: number },
+  scope: TranscriptScope,
   signal?: AbortSignal,
 ): Promise<AgentMessage[]> {
-  const limits = resolveEmbeddedSessionContextLimits({
-    contextTokenBudget: scope.contextWindowTokens,
-  });
+  const limits = resolveEmbeddedSessionContextLimits({});
   const readLegacyProjection = async () => {
     signal?.throwIfAborted();
     const messages = (await readSessionMessagesAsync(scope, {

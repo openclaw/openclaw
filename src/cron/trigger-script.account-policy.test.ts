@@ -1,4 +1,5 @@
 import { expect, it, vi } from "vitest";
+import "../agents/openclaw-tools.js";
 import type {
   ChannelMessageActionContext,
   ChannelPlugin,
@@ -7,15 +8,19 @@ import * as configSnapshot from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createAgentRuntimeApprovalAuthorityValidator } from "../gateway/agent-runtime-approval-authority.js";
 import { createGatewayMethodRegistry } from "../gateway/methods/registry.js";
+import type { OperatorRunRecoverySnapshot } from "../gateway/operator-run-recovery-source.codec.js";
+import { recoveryFixture } from "../gateway/operator-run-recovery.test-support.js";
 import type { GatewayRequestContext } from "../gateway/server-methods/types.js";
 import { createTestPluginRegistry } from "../plugins/registry-runtime.test-helpers.js";
 import * as plugins from "../plugins/runtime.js";
 import { createPluginRecord } from "../plugins/status.test-fixtures.js";
+import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
 import { bindCronJobAdmittedRun, clearCronJobActive, markCronJobActive } from "./active-jobs.js";
 import { makeCronJob } from "./delivery.test-helpers.js";
 import { TEST_SCHEDULED_OCCURRENCE } from "./scheduled-occurrence.test-support.js";
 import type { CronScheduledToolCallerOrigin } from "./scheduled-tool-policy.js";
+import { resolveCronOperatorExecutionRevision } from "./service/jobs-tool-policy.js";
 import { withCronStore } from "./store.worker.test-support.js";
 import { cronJobNeedsCreatorReauthorization } from "./tools-allow.js";
 import { createCronScriptRuntime } from "./trigger-script.js";
@@ -67,13 +72,12 @@ it.each(["trigger", "payload"] as const)(
             },
           },
         ]);
-        plugins.setActivePluginRegistry(registry);
         const runtime = createCronScriptRuntime({ config, loadPluginRegistry: () => registry });
         const signal = new AbortController().signal;
         const invoke = async (accountId: string, channel?: string) => {
           const script = `await message({ action: "send", channel: "telegram", accountId: ${JSON.stringify(accountId)}, target: "123", message: "Scheduled report" }); return { fire: false };`;
           const jobId = `account-${entry}-${accountId}`;
-          const marker = markCronJobActive(jobId, { isMessageActionAuthorityCurrent: () => true });
+          const marker = markCronJobActive(jobId);
           const ownerSessionKey = `agent:main:telegram:${accountId}:direct:123`;
           const job: CronStoredJob = makeCronJob({
             id: jobId,
@@ -118,6 +122,16 @@ it.each(["trigger", "payload"] as const)(
             clearCronJobActive(jobId, marker);
           }
         };
+        plugins.setActivePluginRegistry(createTestRegistry([]));
+        const scopedOnly = await invoke("work", "telegram");
+        expect(scopedOnly).toMatchObject({
+          kind: "error",
+          error: expect.stringContaining(
+            'Scheduled account "work" is unavailable on channel "telegram". Process registry: plugin not loaded; scoped registry: account listed.',
+          ),
+        });
+        expect(sendText).not.toHaveBeenCalled();
+        plugins.setActivePluginRegistry(registry);
         const expected =
           entry === "trigger" ? { kind: "evaluated", fire: false } : { kind: "completed" };
         for (const [accountId, channel, error, sends] of [
@@ -145,7 +159,7 @@ it.each(["trigger", "payload"] as const)(
   },
 );
 
-it("reuses hydrated creator origin for script admission across warm cache changes", async () => {
+it("uses the current account or cloner grant for scheduled writes across warm cache changes", async () => {
   await withCronStore("cron-script-delete-origin", async (state) => {
     const registrySnapshot = plugins.captureActivePluginRegistrySnapshot();
     try {
@@ -155,7 +169,10 @@ it("reuses hydrated creator origin for script admission across warm cache change
       const accounts = { [accountId]: { botToken: "synthetic-account-token" } };
       const config: OpenClawConfig = {
         agents: { defaults: { workspace: state.workspaceDir, skipBootstrap: true } },
-        tools: { allow: ["message"] },
+        tools: {
+          allow: ["exec", "message"],
+          exec: { host: "gateway", security: "full", ask: "off" },
+        },
         channels: { telegram: { accounts } },
       };
       configSnapshot.setRuntimeConfigSnapshot(config, config);
@@ -174,7 +191,7 @@ it("reuses hydrated creator origin for script admission across warm cache change
         }),
         messaging: { targetResolver: { looksLikeId: (value) => value === target } },
         actions: {
-          describeMessageTool: () => ({ actions: ["delete"] }),
+          describeMessageTool: () => ({ actions: ["delete", "pin"] }),
           providerOwnedReadGates: ["delete"],
           writeAuthorityActions: ["delete"],
           handleAction,
@@ -207,8 +224,14 @@ it("reuses hydrated creator origin for script admission across warm cache change
           handler: messageActionHandler,
         },
       ]);
+      let liveJob: CronStoredJob | undefined;
+      const cron: Pick<GatewayRequestContext["cron"], "getJob" | "getDefaultAgentId"> = {
+        getJob: (id) => (liveJob?.id === id ? liveJob : undefined),
+        getDefaultAgentId: () => "main",
+      };
       const gatewayContext = {
         getRuntimeConfig: () => config,
+        cron,
         validateAgentRuntimeApprovalAuthority: createAgentRuntimeApprovalAuthorityValidator(),
         getGatewayMethodRegistry: () => methods,
         trackExecution: <T>(run: () => Promise<T>) => run(),
@@ -220,8 +243,17 @@ it("reuses hydrated creator origin for script admission across warm cache change
         resolveGatewayContext: () => gatewayContext,
       });
       const jobId = "script-delete-origin";
-      const invoke = async (callerOrigin?: CronScheduledToolCallerOrigin) => {
-        const marker = markCronJobActive(jobId, { isMessageActionAuthorityCurrent: () => true });
+      const profile = ensureProfileForEmail("cloner@example.test");
+      const invoke = async (
+        callerOrigin?: CronScheduledToolCallerOrigin,
+        copy?: {
+          snapshot?: OperatorRunRecoverySnapshot;
+          toolsAllow: string[];
+          script: string;
+          clonerId?: string;
+        },
+      ) => {
+        const marker = markCronJobActive(jobId);
         const job: CronStoredJob = makeCronJob({
           id: jobId,
           agentId: "main",
@@ -240,6 +272,27 @@ it("reuses hydrated creator origin for script admission across warm cache change
             source: "final-executable-surface",
             callerOrigin,
           };
+        }
+        if (copy) {
+          job.requiresOperatorSource = true;
+          delete job.owner;
+          delete job.scheduledToolPolicy;
+          job.payload = { kind: "script", script: copy.script, toolsAllow: copy.toolsAllow };
+          job.ownerProfileId = copy.clonerId ?? profile.id;
+          job.createdActor = { type: "human", source: "profile", id: job.ownerProfileId };
+          if (copy.snapshot) {
+            job.operatorSource = {
+              source: {
+                kind: "gateway",
+                version: 1,
+                agentId: "main",
+                sourceRunId: "save-copy",
+                snapshot: copy.snapshot,
+              },
+              executionRevision: resolveCronOperatorExecutionRevision(job),
+            };
+          }
+          liveJob = job;
         }
         try {
           return await runtime.executePayload({
@@ -287,6 +340,72 @@ it("reuses hydrated creator origin for script admission across warm cache change
       const restored = await invoke(validOrigin);
       expect(restored, JSON.stringify(restored)).toMatchObject({ kind: "completed" });
       expect(handleAction).toHaveBeenCalledTimes(2);
+
+      // Start the same script without any account grant. Only a re-admitted operator
+      // reaches the scheduled writer, even if a previous run warmed this job's runtime.
+      const cloner = await recoveryFixture(state.stateDir, profile.id, {
+        context: gatewayContext,
+        config,
+      });
+      const copy = {
+        snapshot: cloner.snapshot,
+        toolsAllow: ["exec", "message"],
+        script: [
+          'const check = await exec({ command: "printf ready" });',
+          'if (check.aggregated !== "ready") throw new Error("command did not run");',
+          script,
+        ].join("\n"),
+      };
+      const enabled = await invoke(undefined, copy);
+      expect(enabled, JSON.stringify(enabled)).toMatchObject({ kind: "completed" });
+      expect(handleAction).toHaveBeenCalledTimes(3);
+      const handoff = handleAction.mock.calls[2]?.[0];
+      expect(handoff?.conversationReadOrigin).toBe("direct-operator");
+      expect(handoff?.requesterSenderId).toBeUndefined();
+      expect(() => handoff?.assertDirectAdapterHandoff?.()).toThrow(/invocation ended/);
+
+      // Both forms existed before copies captured their cloner: missing source, or the manager's source.
+      for (const saved of [
+        { ...copy, snapshot: undefined },
+        { ...copy, clonerId: ensureProfileForEmail("other-cloner@example.test").id },
+      ]) {
+        await expect(invoke(undefined, saved)).rejects.toThrow(/person who made it/);
+      }
+      expect(handleAction).toHaveBeenCalledTimes(3);
+
+      const undeclared = await invoke(undefined, {
+        ...copy,
+        script: script.replace('"delete"', '"pin"'),
+      });
+      expect(undeclared).toMatchObject({
+        kind: "error",
+        error: expect.stringContaining("provider-owned target authorization"),
+      });
+      expect(handleAction).toHaveBeenCalledTimes(3);
+
+      for (const [scopes, cap, refusal] of [
+        [["operator.write"], copy.toolsAllow, "scheduled messaging"],
+        [["operator.cron"], ["exec"], "role"],
+        [["operator.cron"], ["*"], "role"],
+      ] as const) {
+        cloner.setConfig({
+          ...config,
+          gateway: {
+            roles: {
+              default: "member",
+              definitions: {
+                member: { agents: "*", sessions: { others: "view" }, scopes: [...scopes] },
+              },
+            },
+          },
+        });
+        const denied = await invoke(undefined, { ...copy, toolsAllow: [...cap] });
+        expect(denied, JSON.stringify(denied)).toMatchObject({
+          kind: "error",
+          error: expect.stringContaining(refusal),
+        });
+        expect(handleAction).toHaveBeenCalledTimes(3);
+      }
     } finally {
       configSnapshot.clearRuntimeConfigSnapshot();
       plugins.restoreActivePluginRegistrySnapshot(registrySnapshot);
@@ -316,7 +435,7 @@ it("flags reauthorization exactly when script preparation reaches the missing-ch
       ] as const;
       for (const [index, [entry, toolsAllow, script, blocked]] of cases.entries()) {
         const jobId = `reauthorization-${index}`;
-        const marker = markCronJobActive(jobId, { isMessageActionAuthorityCurrent: () => true });
+        const marker = markCronJobActive(jobId);
         const job: CronStoredJob = makeCronJob({
           id: jobId,
           agentId: "main",

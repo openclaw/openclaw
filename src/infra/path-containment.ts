@@ -1,5 +1,5 @@
 // Owns path spelling for containment decisions: every root and candidate compared for
-// "is this inside an allowed folder" resolves through the same function (#194406).
+// "is this inside an allowed folder" resolves through the same function.
 import fs from "node:fs";
 import fsPromises from "node:fs/promises";
 import path from "node:path";

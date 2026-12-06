@@ -1,14 +1,16 @@
 import { isProxy } from "node:util/types";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { buildSessionContext as buildCoreSessionContext } from "../../../packages/agent-core/src/harness/session/session.js";
-import { stripCompactionReplayCheckpointInPlace } from "../../../packages/ai/src/transports/provider-compaction-checkpoint.js";
 import { bindCacheTtlProjectionPrefixes } from "../../config/sessions/session-cache-ttl-prefix.js";
 import {
   isIndexedSessionEntry,
   partitionSessionFileEntries,
 } from "../../config/sessions/session-entry-codec.js";
 import { isOwnedTranscriptPayload } from "../../config/sessions/transcript-json.js";
-import { cloneTranscriptView } from "../../config/sessions/transcript-snapshot.js";
+import {
+  cloneTranscriptView,
+  freezeTranscriptEvents,
+} from "../../config/sessions/transcript-snapshot.js";
 import { selectSessionTranscriptLeafControlledPath } from "../../config/sessions/transcript-tree.js";
 import { MIN_READABLE_SESSION_VERSION } from "../../config/sessions/version.js";
 import { freezeJsonSnapshot } from "../../shared/immutable-data.js";
@@ -298,11 +300,31 @@ export function projectSessionModelContextEntries(branch: readonly SessionEntry[
   return cloneTranscriptView(projectSessionModelContextData(branch), { freeze: true });
 }
 
-/** Reuse immutable text without sharing the freshly hydrated message containers. */
+/** Reuse sealed messages or immutable text; writable SDK messages stay detached. */
 export function reuseResidentSessionEntryStrings(
   entries: readonly FileEntry[],
   residentEntries: ReadonlyMap<string, SessionEntry>,
 ): void {
+  // Admitted payloads are JSON. Preserve property order as well as values so reusing
+  // a sealed resident message also preserves the incoming serialized bytes.
+  const samePayload = <T>(left: T, right: unknown): right is T => {
+    if (Object.is(left, right)) {
+      return true;
+    }
+    if (!left || !right || typeof left !== "object" || typeof right !== "object") {
+      return false;
+    }
+    const keys = Object.keys(left);
+    const otherKeys = Object.keys(right);
+    return (
+      Array.isArray(left) === Array.isArray(right) &&
+      keys.length === otherKeys.length &&
+      keys.every(
+        (key, index) =>
+          key === otherKeys[index] && samePayload(Reflect.get(left, key), Reflect.get(right, key)),
+      )
+    );
+  };
   const reuse = (target: object, source: unknown): void => {
     if (target === source || source === null || typeof source !== "object" || isProxy(source)) {
       return;
@@ -325,7 +347,18 @@ export function reuseResidentSessionEntryStrings(
     if (!resident || isProxy(resident) || entry.type !== "message") {
       continue;
     }
-    if (entry.message === Object.getOwnPropertyDescriptor(resident, "message")?.value) {
+    const residentMessage: unknown = Object.getOwnPropertyDescriptor(resident, "message")?.value;
+    if (entry.message === residentMessage) {
+      continue;
+    }
+    if (
+      isOwnedTranscriptPayload(entry.message) &&
+      residentMessage !== null &&
+      typeof residentMessage === "object" &&
+      isOwnedTranscriptPayload(residentMessage) &&
+      samePayload(entry.message, residentMessage)
+    ) {
+      entry.message = residentMessage;
       continue;
     }
     // Fresh reloads own their string replacement; retained immutable payloads already share it.
@@ -339,11 +372,14 @@ export function reuseResidentSessionEntryStrings(
 export function buildInitialContext(
   branch: SessionEntry[],
   residentEntries?: ReadonlyMap<string, SessionEntry>,
+  restore: (entries: SessionEntry[]) => SessionContext = buildCoreSessionContext,
 ): SessionContext {
   if (residentEntries) {
+    // Only the detached model reader supplies resident entries for string reuse.
     reuseResidentSessionEntryStrings(branch, residentEntries);
+    return restore(freezeTranscriptEvents(projectSessionModelContextData(branch)));
   }
-  return buildCoreSessionContext(projectSessionModelContextEntries(branch));
+  return restore(projectSessionModelContextEntries(branch));
 }
 
 export function buildSessionContext(
@@ -429,7 +465,6 @@ export function normalizeLoadedFileEntry(entry: FileEntry): FileEntry {
     typeof message.content === "string"
   ) {
     message.content = [{ type: "text", text: message.content }];
-    stripCompactionReplayCheckpointInPlace(message);
   } else if (message.role === "toolResult" && isRecord(message.content)) {
     message.content = [message.content];
   }

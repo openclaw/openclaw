@@ -1,7 +1,15 @@
 import { describe, expect, it } from "vitest";
 import {
   countCurrentToolOutputs,
+  extractAllToolOutputText,
+  extractFollowthroughEvidenceText,
+  extractLastUserText,
+  extractLatestToolOutput,
   extractToolOutput,
+  extractToolOutputCallId,
+  extractToolOutputStructuredError,
+  extractToolOutputValue,
+  extractUserTextAfterLatestToolOutput,
   hasToolOutput,
   resolveMockSubagentTurn,
 } from "./mock-openai-input.js";
@@ -25,11 +33,55 @@ it.each([
   expect(countCurrentToolOutputs(continued)).toBe(1);
 });
 
+it.each(["function_call_output", "custom_tool_call_output"])(
+  "keeps linked %s evidence and its user tail after named context",
+  (type) => {
+    const value = { text: "completed work" };
+    const continuation = "Continue the OpenClaw runtime event.";
+    const input = [
+      { role: "user", content: "Read the setup file." },
+      { type, call_id: "setup-read", output: value, is_error: false },
+      { role: "user", content: continuation },
+      {
+        type: "function_call_output",
+        name: "notifications",
+        namespace: "slack",
+        output: "sender context",
+        is_error: true,
+      },
+    ];
+    expect(hasToolOutput(input)).toBe(true);
+    expect(countCurrentToolOutputs(input)).toBe(1);
+    expect(extractToolOutput(input)).toBe("completed work");
+    expect(extractToolOutputValue(input)).toEqual(value);
+    expect(extractToolOutputStructuredError(input)).toBe(false);
+    expect(extractToolOutputCallId(input)).toBe("setup-read");
+    expect(extractLatestToolOutput(input)).toBe("completed work");
+    expect(extractAllToolOutputText(input)).toBe("completed work");
+    expect(extractUserTextAfterLatestToolOutput(input)).toBe(continuation);
+    expect(extractFollowthroughEvidenceText(input)).toBe(`completed work
+${continuation}`);
+  },
+);
+
 const kickoff = { role: "user", content: "Subagent terminal reply QA check: fallback." };
 const settled =
   "[Subagent Context] Every subagent in this batch has now settled, including its descendants.";
 
 describe("terminal requester input", () => {
+  it("keeps the fallback kickoff active after replay of the silent result", () => {
+    const input = [
+      kickoff,
+      {
+        role: "user",
+        content:
+          '[Sat 2026-12-05 05:31 UTC] [OpenClaw background result] You sent the message below to the user in this chat from a separate background run (session "agent:qa:silent"). It is a record of what they saw, not a new request.\n\nQA-SUBAGENT-TERMINAL-SILENT-REPRESENTED',
+      },
+    ];
+    expect(extractLastUserText(input)).toBe(kickoff.content);
+    expect(resolveMockSubagentTurn(input)).toMatchObject({ kind: "kickoff", caseName: "fallback" });
+  });
+
   it("recognizes the timestamped all-settled wake", () => {
     expect(
       resolveMockSubagentTurn([

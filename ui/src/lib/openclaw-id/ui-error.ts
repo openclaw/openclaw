@@ -12,6 +12,7 @@ export type OpenClawIdErrorContext =
   | "devices"
   | "remove"
   | "approval"
+  | "approvalRead"
   | "saveKit"
   | "signOut"
   | "open";
@@ -23,6 +24,9 @@ const CODE_KEYS: Record<string, string> = {
   not_prepared: "errorNotPrepared",
   already_linked: "errorAlreadyLinked",
   not_linked: "errorNotLinked",
+  binding_unpublished: "errorBindingUnpublished",
+  claw_changed: "errorClawChanged",
+  keys_refused: "keysRefusedDetail",
   issuer_unavailable: "errorIssuerUnavailable",
   issuer_invalid: "errorIssuerInvalid",
   id_token_invalid: "errorAccountInvalid",
@@ -142,7 +146,8 @@ export function openClawIdUiError(
       "credential=[redacted]",
     )
     .slice(0, 2000);
-  return { message: t(`openclawId.${key ?? `error_${context}`}`), detail };
+  key ??= context === "approvalRead" ? "errorIssuerUnavailable" : `error_${context}`;
+  return { message: t(`openclawId.${key}`), detail };
 }
 
 /** Build rich toast content with diagnostics collapsed until explicitly opened. */

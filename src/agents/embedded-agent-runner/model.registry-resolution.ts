@@ -10,7 +10,8 @@ import { loadAuthProfileStoreForRuntimeAsync } from "../auth-profiles/store-runt
 import type { AuthProfileCredential } from "../auth-profiles/types.js";
 import { resolveAgentHarnessPolicy } from "../harness/policy.js";
 import { modelTransportRoutesMatch } from "../model-compat-catalog.js";
-import { normalizeStaticProviderModelId } from "../model-ref-shared.js";
+import { normalizeStaticProviderModelId } from "../model-selection-normalize.js";
+import { effectiveModelServingContextWindow } from "../model-serving-context.js";
 import {
   buildSuppressedBuiltInModelError,
   shouldUnconditionallySuppress,
@@ -57,7 +58,16 @@ export function normalizeConfiguredProviderModel(
         }
       : params;
   const model = applyConfiguredProviderOverrides(prepared);
-  return model ? normalizeResolvedModel({ ...prepared, model }) : undefined;
+  if (!model) {
+    return undefined;
+  }
+  const resolved = normalizeResolvedModel({ ...prepared, model });
+  const servingWindow = effectiveModelServingContextWindow(resolved);
+  return servingWindow !== undefined &&
+    resolved.maxTokens !== undefined &&
+    resolved.maxTokens > servingWindow
+    ? { ...resolved, maxTokens: servingWindow }
+    : resolved;
 }
 
 export function resolveExplicitModelWithRegistry(params: {

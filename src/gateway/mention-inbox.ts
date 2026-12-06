@@ -25,7 +25,6 @@ import {
 } from "../state/openclaw-state-db-cache.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { onUserProfilesChanged, readUserProfileVersion } from "../state/user-profile-events.js";
-import { readGatewayAccessRevision } from "./gateway-access-revision.js";
 import { createHumanMentionPolicy, humanMentionDisplayLabel } from "./human-mention-policy.js";
 import {
   deprecatedMentionInboxError,
@@ -164,20 +163,8 @@ export function createMentionInbox(params: MentionInboxOptions): MentionInbox {
           state = prepared.publish(expectedHead);
           return result;
         }
-        const profiles = readUserProfileVersion();
-        const access = readGatewayAccessRevision();
-        const sessions = sessionRevision;
-        const config = params.getRuntimeConfig();
         const assertCurrent = () => {
           context.admission.assertCurrent();
-          if (
-            profiles !== readUserProfileVersion() ||
-            access !== readGatewayAccessRevision() ||
-            sessions !== sessionRevision ||
-            config !== params.getRuntimeConfig()
-          ) {
-            throw new Error("Mention authority changed before commit");
-          }
           for (const guard of guards) {
             guard();
           }
@@ -481,6 +468,7 @@ export function createMentionInbox(params: MentionInboxOptions): MentionInbox {
         agentId: projected.agentId,
         senderLabel: projected.senderLabel,
         sessionTitle: projected.sessionTitle,
+        ...(projected.excerpt ? { excerpt: projected.excerpt } : {}),
         prepare: () =>
           enqueue(async () => {
             await maintain();
@@ -563,8 +551,10 @@ export function createMentionInbox(params: MentionInboxOptions): MentionInbox {
         const committed = await mutate<StoredMention[]>(
           (draft, guards, bounds) =>
             applyCommittedInput(input, draft, guards, bounds, () => {
-              const { target, membership } = prepared.readCurrent(params.getRuntimeConfig());
-              return target && { ...target, membership };
+              const { target, membership, memberAccess } = prepared.readCurrent(
+                params.getRuntimeConfig(),
+              );
+              return target && { ...target, membership, memberAccess };
             }),
           () => input.recipientProfileIds.map((id) => policy.readProfile(id)?.profileId ?? id),
         );
@@ -668,10 +658,15 @@ export function createMentionInbox(params: MentionInboxOptions): MentionInbox {
             (draft, guards) => {
               const current = dismissItems(draft, client, selectedIds);
               if (current.ok) {
+                // A dismissal can span several sessions; a posted mention guards its one target.
+                const sessions = sessionRevision;
                 const identity = client?.authenticatedUserProfile?.profileId;
                 const scopes = JSON.stringify(client?.connect.scopes);
                 const role = client?.connect.role;
                 guards.push(() => {
+                  if (sessions !== sessionRevision) {
+                    throw new Error("Mention session changed before commit. Retry the request.");
+                  }
                   if (
                     client?.invalidated ||
                     client?.internal?.syntheticClient ||

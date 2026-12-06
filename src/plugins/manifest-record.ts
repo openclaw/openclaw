@@ -43,6 +43,7 @@ import {
   PLUGIN_TOOL_ACTIVITY_ICON_DIR,
   PORTABLE_PLUGIN_ICON_PATH,
 } from "./portable-icon-paths.js";
+import { prepareProviderManifestModelDefaults } from "./provider-manifest-defaults.js";
 
 function resolvePluginSourcePath(sourcePath: string): string {
   if (pluginCacheExistsSync(sourcePath)) {
@@ -323,6 +324,14 @@ export function buildPluginManifestRecord(params: {
     }
     return resolvedSourcePath;
   };
+  const providerDiscoverySource = resolveCatalogEntry("providerCatalogEntry");
+  const modelDefaults = prepareProviderManifestModelDefaults({
+    pluginId,
+    origin: params.candidate.origin,
+    providerCatalogEntry: params.manifest.providerCatalogEntry,
+    providerDiscoverySource,
+    modelCatalog: params.manifest.modelCatalog,
+  });
   const manifestChannelConfigs =
     params.candidate.origin === "bundled" && params.bundledChannelConfigCollector
       ? params.bundledChannelConfigCollector({
@@ -379,19 +388,22 @@ export function buildPluginManifestRecord(params: {
     format: params.candidate.format ?? "openclaw",
     bundleFormat: params.candidate.bundleFormat,
     kind: params.manifest.kind,
+    memoryBackends: params.manifest.memoryBackends,
     contextEngineIds: params.manifest.contextEngineIds,
     reload: params.manifest.reload,
     channels: params.manifest.channels ?? [],
     channelAccountKeyPolicies: params.manifest.channelAccountKeyPolicies,
     providers: params.manifest.providers ?? [],
+    providerNames: params.manifest.providerNames,
     managesOwnAvailability: params.manifest.managesOwnAvailability,
-    providerDiscoverySource: resolveCatalogEntry("providerCatalogEntry"),
+    providerDiscoverySource,
+    ...(modelDefaults.defaults ? { manifestModelDefaults: modelDefaults.defaults } : {}),
     capabilityCatalogSource:
       params.manifest.capabilityCatalogEntry === undefined
         ? undefined
         : (resolveCatalogEntry("capabilityCatalogEntry") ?? null),
     modelSupport: params.manifest.modelSupport,
-    modelCatalog: params.manifest.modelCatalog,
+    modelCatalog: modelDefaults.modelCatalog,
     modelPricing: params.manifest.modelPricing,
     modelIdNormalization: params.manifest.modelIdNormalization,
     providerEndpoints: params.manifest.providerEndpoints,

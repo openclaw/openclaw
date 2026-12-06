@@ -1,4 +1,6 @@
 import type {
+  MediaAttachmentDisposition,
+  MediaUnderstandingCapability,
   MediaUnderstandingDecision,
   MediaUnderstandingModelDecision,
   MediaUnderstandingOutput,
@@ -22,22 +24,16 @@ export function formatDecisionSummary(decision: MediaUnderstandingDecision): str
     : chosen?.requestedBackend
       ? ` requested=${chosen.requestedBackend}`
       : "";
-  const reason = findDecisionReason(decision, decision.outcome === "failed" ? "failed" : undefined);
-  const shortReason = summarizeDecisionReason(reason);
-  const code = decision.outcome === "failed" ? findFailedProviderCode(decision) : undefined;
+  const failed = decision.outcome === "failed";
+  const match = findDecisionReasonMatch(decision, failed ? "failed" : undefined);
+  const shortReason = summarizeDecisionReason(match?.reason);
+  const disposition =
+    failed && match ? decision.attachmentDispositions?.[match.attachmentIndex] : undefined;
+  const code = disposition?.kind === "failed" ? disposition.code : undefined;
   const countLabel = total > 0 ? ` (${success}/${total})` : "";
   const viaLabel = modelLabel ? ` via ${modelLabel}${backendLabel}` : "";
   const reasonLabel = shortReason ? ` reason=${shortReason}${code ? ` code=${code}` : ""}` : "";
   return `${decision.capability}: ${decision.outcome}${countLabel}${viaLabel}${reasonLabel}`;
-}
-
-/** Provider error code of the attachment whose failure `findDecisionReason` reports. */
-function findFailedProviderCode(decision: MediaUnderstandingDecision): string | undefined {
-  const attachment = decision.attachments.find((entry) =>
-    entry.attempts.some((attempt) => attempt.outcome === "failed" && attempt.reason?.trim()),
-  );
-  const disposition = attachment && decision.attachmentDispositions?.[attachment.attachmentIndex];
-  return disposition?.kind === "failed" ? disposition.code : undefined;
 }
 
 /** Returns the first non-empty attempt reason, optionally filtered by outcome. */
@@ -45,6 +41,13 @@ export function findDecisionReason(
   decision: MediaUnderstandingDecision,
   outcome?: MediaUnderstandingModelDecision["outcome"],
 ): string | undefined {
+  return findDecisionReasonMatch(decision, outcome)?.reason;
+}
+
+function findDecisionReasonMatch(
+  decision: MediaUnderstandingDecision,
+  outcome?: MediaUnderstandingModelDecision["outcome"],
+): { reason: string; attachmentIndex: number } | undefined {
   for (const attachment of decision.attachments) {
     for (const attempt of attachment.attempts) {
       if (outcome && attempt.outcome !== outcome) {
@@ -53,7 +56,7 @@ export function findDecisionReason(
       if (!attempt.reason?.trim()) {
         continue;
       }
-      return attempt.reason;
+      return { reason: attempt.reason, attachmentIndex: attachment.attachmentIndex };
     }
   }
   return undefined;
@@ -129,4 +132,54 @@ export function formatAudioTranscripts(outputs: MediaUnderstandingOutput[]): str
       outputs.length === 1 ? output.text : `Audio ${index + 1}:\n${output.text}`,
     )
     .join("\n\n");
+}
+
+const MAX_SKIPPED_FILE_MARKERS = 5;
+
+// Reason-neutral because the shared overflow can mix file and media outcomes.
+function renderSkippedFileOverflowSummary(count: number): string {
+  return `[${count} more attachment${count === 1 ? "" : "s"} skipped]`;
+}
+
+export function renderMediaAttachmentDisposition(
+  capability: MediaUnderstandingCapability,
+  disposition: MediaAttachmentDisposition,
+): string | null {
+  const label = `${capability[0]?.toUpperCase()}${capability.slice(1)}`;
+  switch (disposition.kind) {
+    case "handled":
+    case "handed-to-native-vision":
+      return null;
+    case "not-selected":
+      return `[${label} attachment not processed: attachment limit reached]`;
+    case "capability-disabled":
+      return `[${label} attachment not analyzed: ${capability} understanding is disabled]`;
+    case "no-model":
+      return `[${label} attachment not analyzed: no ${capability}-understanding model is configured]`;
+    case "scope-denied":
+      return `[${label} attachment not analyzed in this chat]`;
+    case "failed":
+      return disposition.status === undefined
+        ? `[${label} attachment could not be analyzed]`
+        : `[${label} attachment could not be analyzed (HTTP ${disposition.status}${disposition.code ? ` code=${disposition.code}` : ""})]`;
+    default:
+      return disposition satisfies never;
+  }
+}
+
+export type AttachmentContextBlock = { text: string; consumesMarkerBudget: boolean };
+
+export function applyAttachmentMarkerBudget(blocks: AttachmentContextBlock[]): string[] {
+  const rendered: string[] = [];
+  let markers = 0;
+  let overflow = 0;
+  for (const block of blocks) {
+    if (block.consumesMarkerBudget && markers >= MAX_SKIPPED_FILE_MARKERS) {
+      overflow += 1;
+      continue;
+    }
+    markers += Number(block.consumesMarkerBudget);
+    rendered.push(block.text);
+  }
+  return overflow > 0 ? [...rendered, renderSkippedFileOverflowSummary(overflow)] : rendered;
 }
