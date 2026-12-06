@@ -486,6 +486,7 @@ async function executeMainSessionCronJob(
     prepare: options?.assertRunCurrent,
     assertCurrent,
     deliveryContext,
+    onReplyCommitted: options?.onReplyCommitted,
   });
 }
 
