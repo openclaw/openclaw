@@ -6,7 +6,10 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { createServer, type ServerResponse } from "node:http";
-import { COMPACTION_PROOF_MODEL_ID } from "./gateway-compaction-provider.fixture.js";
+import {
+  CHECKPOINT_INSTRUCTION_OPENING,
+  COMPACTION_PROOF_MODEL_ID,
+} from "./gateway-compaction-provider.fixture.js";
 
 export const CHECKPOINT_SMALL_MODEL_ID = COMPACTION_PROOF_MODEL_ID;
 export const CHECKPOINT_LARGE_MODEL_ID = "claude-opus-4-8";
@@ -24,8 +27,6 @@ export const CHECKPOINT_PROOF_SECTIONS = [
   "Unverified",
 ] as const;
 
-/** First sentence of the one checkpoint instruction, shared by warm and cold requests. */
-export const CHECKPOINT_INSTRUCTION_OPENING = "Write the context checkpoint for this session now.";
 export const CHECKPOINT_REGENERATION_MARKER = "Your previous reply was not accepted";
 
 const INDEX_LINE = /^\[m:(\d+) (User|Inter-session input)\] ?(.*)$/;

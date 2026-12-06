@@ -485,7 +485,6 @@ const DECLARED_BEHAVIOR_TESTS = [
   "src/**/*compaction*",
   "packages/**/*prompt-cache*",
   "packages/**/*compaction*",
-  "src/auto-reply/reply/agent-runner-required-maintenance.pending-input.test.ts",
   "src/cron/session-context-accounting.gateway.integration.test.ts",
 ];
 // Owed results are delivered by background exec completion in src/agents, past the

@@ -20,6 +20,7 @@ import type {
 } from "./session-accessor.sqlite-contract.js";
 import { findSessionTranscriptHeader, isIndexedSessionEntry } from "./session-entry-codec.js";
 import { normalizeSessionContextEntryBoundaries } from "./session-entry-navigation.js";
+import { isRetiredCompactionReplay } from "./session-model-context-entry.js";
 import { createSessionTranscriptHeader } from "./transcript-header.js";
 import {
   isSessionTranscriptLeafControl,
@@ -98,7 +99,17 @@ export function estimateParentForkPromptTokens(
     }
     let contextEvent = event;
     if (isRecord(event) && isRecord(event.message)) {
-      contextEvent = { ...event, message: projectModelContextMessages([event.message])[0] };
+      let message = event.message;
+      if (
+        isIndexedSessionEntry(event) &&
+        event.type === "message" &&
+        event.message.role === "assistant" &&
+        isRetiredCompactionReplay(event.message.providerReplay)
+      ) {
+        const { providerReplay: _retired, ...rest } = event.message;
+        message = rest;
+      }
+      contextEvent = { ...event, message: projectModelContextMessages([message])[0] };
     }
     const serializedBytes = Buffer.byteLength(JSON.stringify(contextEvent)) + 1;
     byteEstimate += serializedBytes;

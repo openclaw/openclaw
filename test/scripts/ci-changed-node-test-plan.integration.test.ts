@@ -282,7 +282,6 @@ it.each([
   );
   for (const test of [
     "src/agents/embedded-agent-runner.prompt-cache.test.ts",
-    "src/auto-reply/reply/agent-runner-required-maintenance.pending-input.test.ts",
     "src/auto-reply/reply/agent-runner-compaction-fallback.test.ts",
     "src/cron/session-context-accounting.gateway.integration.test.ts",
     "src/agents/command/cli-compaction.test.ts",

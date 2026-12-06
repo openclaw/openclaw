@@ -8,7 +8,6 @@ import { parseArgs } from "node:util";
 import type { QaBusMessage } from "openclaw/plugin-sdk/qa-channel-protocol";
 import type { QaGatewayChild } from "../../../../extensions/qa-lab/api.js";
 import {
-  CHECKPOINT_INSTRUCTION_OPENING,
   CHECKPOINT_LARGE_MODEL_ID as LARGE_MODEL_ID,
   CHECKPOINT_PROOF_SECTIONS as SECTIONS,
   CHECKPOINT_REGENERATION_MARKER,
@@ -20,6 +19,7 @@ import {
   type CheckpointSummaryReply,
 } from "./gateway-compaction-checkpoint-provider.fixture.js";
 import {
+  CHECKPOINT_INSTRUCTION_OPENING,
   createCompactionProofCase,
   type CompactionProofCase,
 } from "./gateway-compaction-provider.fixture.js";
