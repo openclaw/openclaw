@@ -121,7 +121,7 @@ it("converts legacy stores once, preserves canonical rowids/search, and enables 
           .all(),
       ).toEqual([{ rowid: -17 }]);
       expect(agent.prepare("SELECT * FROM session_transcript_fts_rows").all()).toEqual([
-        { id: -17, session_id: "hot", message_id: "kept" },
+        { id: -17, session_id: "hot", message_id: "kept", cjk_known_empty: null },
       ]);
     } finally {
       agent.close();

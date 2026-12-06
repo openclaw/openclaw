@@ -1,7 +1,50 @@
 import type { DatabaseSync } from "node:sqlite";
+import { executeWithCachedStatement } from "../infra/kysely-sync-cache-state.js";
 import { assertSqliteSchemaContains } from "../infra/sqlite-schema-contract.js";
+import { getAdmittedSqliteSchemaFacts } from "../infra/sqlite-schema-facts.js";
 import { extractSqliteTableSchema } from "../infra/sqlite-schema-sql.js";
+import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
+import { stageOpenClawAgentDatabaseSchemaExtension } from "./openclaw-agent-db-schema-extension.worker.js";
+import { OPENCLAW_AGENT_SCHEMA_SQL } from "./openclaw-agent-schema.js";
+import {
+  TRANSCRIPT_CJK_POSTINGS,
+  TRANSCRIPT_CJK_PENDING_INDEX,
+} from "./openclaw-agent-search-schema.js";
 import { DEPLOYED_FTS_ROWS_SCHEMA } from "./openclaw-agent-transcript-fts-schema-source.js";
+import { ensureColumn } from "./openclaw-state-db-schema-helpers.js";
+
+export function hasTranscriptCjkIndex(db: DatabaseSync): boolean {
+  const schema = getAdmittedSqliteSchemaFacts(db);
+  if (schema) {
+    return (
+      schema.tables.has(TRANSCRIPT_CJK_POSTINGS) && schema.indexes.has(TRANSCRIPT_CJK_PENDING_INDEX)
+    );
+  }
+  // Offline rebuilds may precede catalog admission; inspect only the two projection objects.
+  return (
+    executeWithCachedStatement(
+      db,
+      "SELECT count(*) AS n FROM sqlite_schema WHERE (type = 'table' AND name = ?) OR (type = 'index' AND name = ?)",
+      [TRANSCRIPT_CJK_POSTINGS, TRANSCRIPT_CJK_PENDING_INDEX],
+      (stmt) => stmt.get(TRANSCRIPT_CJK_POSTINGS, TRANSCRIPT_CJK_PENDING_INDEX),
+    )?.n === 2
+  );
+}
+
+/** Bind the optional CJK projection before writable callers receive their handle. */
+export function ensureTranscriptCjkIndex(db: DatabaseSync): boolean {
+  if (hasTranscriptCjkIndex(db)) {
+    return false;
+  }
+  runSqliteImmediateTransactionSync(db, () => {
+    stageOpenClawAgentDatabaseSchemaExtension(db);
+    ensureColumn(db, "session_transcript_fts_rows", "cjk_known_empty INTEGER");
+    db.exec(extractSqliteTableSchema(OPENCLAW_AGENT_SCHEMA_SQL, TRANSCRIPT_CJK_POSTINGS));
+    db.exec(`CREATE INDEX IF NOT EXISTS ${TRANSCRIPT_CJK_PENDING_INDEX}
+      ON session_transcript_fts_rows(id) WHERE cjk_known_empty IS NULL`);
+  });
+  return true;
+}
 
 const RETIRED_FTS_ROWS = "session_transcript_fts_rows_legacy22";
 

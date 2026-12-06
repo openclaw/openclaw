@@ -124,6 +124,7 @@ import {
 } from "./openclaw-agent-db-validation-cache.js";
 import { resolveOpenClawAgentSqlitePath } from "./openclaw-agent-db.paths.js";
 import { registerOpenClawAgentWalMaintenance } from "./openclaw-agent-db.wal.js";
+import { ensureTranscriptCjkIndex } from "./openclaw-agent-transcript-fts-schema.js";
 import {
   clearOpenClawDatabaseQuarantine,
   readOpenClawDatabaseQuarantineFailure,
@@ -445,6 +446,7 @@ function* openOpenClawAgentDatabaseSteps(
           // The existing full path initializes or converges them before exposure.
           invalidateOpenClawAgentDatabaseValidation(pathname, "a reopen that must converge");
           isValidatedReopen = false;
+          reusedSchema = false;
         }
         assertCanonicalAgentPersistenceVersion(db, pathname);
         finishPhase("validation");
@@ -478,6 +480,9 @@ function* openOpenClawAgentDatabaseSteps(
             false,
             integrityCheck,
           );
+        }
+        if (ensureTranscriptCjkIndex(db)) {
+          reusedSchema = false;
         }
         finishPhase("schema");
         selected = openAgentEngineStore(db, agentId, pathname);

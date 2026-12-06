@@ -58,12 +58,17 @@ import {
 } from "../../state/openclaw-agent-pending-input-endings-schema.js";
 import { withoutAgentPostgresArchiveUndo } from "../../state/openclaw-agent-postgres-migrations.js";
 import { OPENCLAW_AGENT_SCHEMA_SQL } from "../../state/openclaw-agent-schema.js";
-import { agentTranscriptSearchSchema } from "../../state/openclaw-agent-search-schema.js";
+import {
+  agentTranscriptSearchSchema,
+  TRANSCRIPT_CJK_POSTINGS,
+  TRANSCRIPT_CJK_POSTINGS_SINCE,
+} from "../../state/openclaw-agent-search-schema.js";
 import {
   AGENT_TOOL_USAGE_SCHEMA_VERSION,
   withoutAgentPostgresToolUsage,
 } from "../../state/openclaw-agent-tool-usage-schema.js";
 import { withLegacyAgentPostgresTrajectoryStorage } from "../../state/openclaw-agent-trajectory-storage-migration.js";
+import { ensureTranscriptCjkIndex } from "../../state/openclaw-agent-transcript-fts-schema.js";
 import { withLegacyAgentPostgresWriteLayout } from "../../state/openclaw-agent-write-layout-migration.js";
 import {
   AGENT_ARCHIVE_UNDO_SCHEMA_VERSION,
@@ -225,7 +230,8 @@ export async function loadAgentPortDescriptor(
     // Schema 43 adds pending-input endings and reserved provenance columns.
     // Schema 44 adds optional member access levels.
     // Schema 45 adds the private session-node archive undo marker.
-    // Schema 46 replaces only the built-in transcript search function; 47 adds folded indexes.
+    // Schema 46 replaces the PostgreSQL transcript search function. Schema 47 adds its folded
+    // indexes and the optional SQLite-only CJK postings.
     // Pin the remaining shared layout so future DDL gets its own descriptor.
     if (
       backup ||
@@ -290,6 +296,10 @@ export async function loadAgentPortDescriptor(
       checks.value = 0;
     }
   }
+  const sqliteTables = metadata.sqliteTables.filter(
+    ({ name }) =>
+      name !== TRANSCRIPT_CJK_POSTINGS || sourceVersion >= TRANSCRIPT_CJK_POSTINGS_SINCE,
+  );
   const columns = catalog.filter(isColumn);
   const keys = catalog.filter(
     (fact): fact is typeof fact & { value: string[] } => fact.kind === "primaryKey",
@@ -316,7 +326,7 @@ export async function loadAgentPortDescriptor(
             .map((fact) => ({ name: fact.value.name, type: fact.value.type })),
           pk: keys.find((fact) => fact.table === name)?.value ?? [],
         })),
-      ...metadata.sqliteTables,
+      ...sqliteTables,
     ],
     triggers: metadata.triggers.map(({ name, table, range }) => ({
       name,
@@ -328,7 +338,10 @@ export async function loadAgentPortDescriptor(
     preData: agentPostgresRuntime.sql.slice(...metadata.preData) + agentSearchPostgresRuntime.sql,
     // The floor travels in engine metadata (PostgreSQL) or `schema_meta.min_reader` (SQLite), never
     // as a copied column. `check:schema-reader-floor` requires exactly these two owner functions.
-    sqliteSourceOnlyColumns: { schema_meta: ["min_reader"] },
+    sqliteSourceOnlyColumns: {
+      schema_meta: ["min_reader"],
+      ...(!historical && { session_transcript_fts_rows: ["cjk_known_empty"] }),
+    },
     readMinReader: readAgentPortMinReader,
     writeSqliteMinReader: writeAgentSqliteMinReader,
     omittedSqliteTriggers: AGENT_SCHEMA_COMPATIBILITY.optionalCanonicalTriggerGroups.flatMap(
@@ -367,7 +380,7 @@ export async function loadAgentPortDescriptor(
       {
         tables: [
           ...AGENT_PORT_PROJECTION_TABLES,
-          ...metadata.sqliteTables.map((table) => table.name),
+          ...sqliteTables.map((table) => table.name),
           ...AGENT_PORT_PROJECTION_TABLES.flatMap((name) =>
             // FTS5 and the single-column sqlite-vec accelerator own these auxiliary tables.
             [
@@ -496,6 +509,7 @@ export async function loadAgentPortDescriptor(
             file,
             async () => {
               ensureOpenClawAgentDatabaseSchema(db, { agentId, register: false });
+              ensureTranscriptCjkIndex(db);
               for (const {
                 tableName,
                 columnName,

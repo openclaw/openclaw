@@ -35,6 +35,11 @@ import {
 } from "./openclaw-agent-pending-input-endings-schema.js";
 import { OPENCLAW_AGENT_SCHEMA_SQL } from "./openclaw-agent-schema.js";
 import {
+  TRANSCRIPT_CJK_POSTINGS,
+  TRANSCRIPT_CJK_POSTINGS_SINCE,
+  withoutTranscriptCjkRowCoverage,
+} from "./openclaw-agent-search-schema.js";
+import {
   SESSION_ENTRY_SNAPSHOTS_SCHEMA_VERSION,
   withoutSessionEntrySnapshotsSchema,
 } from "./openclaw-agent-session-snapshots-schema.js";
@@ -328,7 +333,14 @@ function withLegacyAgentWriteLayout(schema: string): string {
     );
 }
 
-const AGENT_SCHEMA_BEFORE_ARCHIVE_UNDO = OPENCLAW_AGENT_SCHEMA_SQL.replace(
+// SQLite schemas 45 and 46 already had archive undo, but not CJK postings.
+const AGENT_SCHEMA_BEFORE_CJK_POSTINGS = withoutTranscriptCjkRowCoverage(
+  OPENCLAW_AGENT_SCHEMA_SQL,
+).replace(
+  `\n${extractSqliteTableSchema(OPENCLAW_AGENT_SCHEMA_SQL, TRANSCRIPT_CJK_POSTINGS)}\n`,
+  "",
+);
+const AGENT_SCHEMA_BEFORE_ARCHIVE_UNDO = AGENT_SCHEMA_BEFORE_CJK_POSTINGS.replace(
   ",\n  archive_undo_marker TEXT\n",
   "\n",
 );
@@ -372,7 +384,9 @@ export function getOpenClawAgentMigrationSchema(targetVersion: number): string {
                 ? AGENT_SCHEMA_BEFORE_MEMBER_ACCESS
                 : targetVersion < AGENT_ARCHIVE_UNDO_SCHEMA_VERSION
                   ? AGENT_SCHEMA_BEFORE_ARCHIVE_UNDO
-                  : OPENCLAW_AGENT_SCHEMA_SQL;
+                  : targetVersion < TRANSCRIPT_CJK_POSTINGS_SINCE
+                    ? AGENT_SCHEMA_BEFORE_CJK_POSTINGS
+                    : OPENCLAW_AGENT_SCHEMA_SQL;
   const navigationSchemaSql =
     targetVersion < AGENT_COLD_NAVIGATION_SCHEMA_VERSION
       ? withoutAgentColdNavigation(schemaSql)

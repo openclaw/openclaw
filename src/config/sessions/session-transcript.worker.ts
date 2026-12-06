@@ -135,7 +135,7 @@ export const startHostedWorker = serveOwnedWorkerTasks(
           ...request.database,
           env: cloneEnvWithPlatformSemantics(request.params.env ?? process.env),
         };
-        const { found, ...result } = request.params.filterCandidates
+        const { found, cjkPending, ...result } = request.params.filterCandidates
           ? await searchSessionTranscriptsFiltered(request.params, options, channel, () =>
               control.throwIfCancelled(),
             )
@@ -148,7 +148,7 @@ export const startHostedWorker = serveOwnedWorkerTasks(
             if (typeof status.input !== "boolean") {
               throw new Error("Invalid transcript search index status");
             }
-            indexing = status.input;
+            indexing = status.input || cjkPending === true;
           } finally {
             status.consumed();
           }

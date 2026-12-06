@@ -22,6 +22,7 @@ import {
   installSqliteTempTrackingSchema,
 } from "../../infra/sqlite-schema-facts.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
+import { maintainTranscriptCjkIndex } from "./session-transcript-cjk-index.js";
 import type { TranscriptIndexProgress } from "./session-transcript-index-maintenance.js";
 import {
   deleteOrphanedTranscriptIndexRowsInTransaction,
@@ -157,6 +158,7 @@ export function maintainSessionTranscriptIndexStatus(
       traversalComplete: true,
     };
   }
+  const cjkPending = maintainTranscriptCjkIndex(db, readinessOnly);
   const siblingWriteRevision = readSqliteDatabaseSiblingWriteRevision(db);
   const schema = getAdmittedSqliteSchemaFacts(db);
   if (!schema) {
@@ -354,13 +356,18 @@ export function maintainSessionTranscriptIndexStatus(
           .orderBy("session_id")
           .$if(readinessOnly, (query) => query.limit(1)),
       ).rows.map((row) => row.session_id);
+  if (cjkPending && !readinessOnly && sessionIds.length === 0) {
+    // Continue in the existing bounded writer drain, not the session-rebuild retry backoff.
+    return { sessionIds, hasMore: true, traversalComplete: false };
+  }
   return {
     sessionIds,
     // A retained pending row can outlive a sibling repair until traversal reaches it.
-    ...(readinessOnly && !traversalComplete && pending.some((row) => row.state === 1)
+    ...(readinessOnly &&
+    (cjkPending || (!traversalComplete && pending.some((row) => row.state === 1)))
       ? { foundPendingInBatch: true }
       : {}),
-    hasMore: siblingWriteRevision === undefined || !state.complete || hasUnknown,
+    hasMore: cjkPending || siblingWriteRevision === undefined || !state.complete || hasUnknown,
     traversalComplete,
     traversal: {
       schemaVersion: schema.schemaVersion,

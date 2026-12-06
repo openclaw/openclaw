@@ -35,6 +35,7 @@ import * as projectionWriter from "./session-transcript-projection-writer.js";
 import { createSessionTranscriptHistoryPool } from "./session-transcript-read-pools.js";
 import {
   isSessionTranscriptIndexReconcileRunning,
+  startSessionTranscriptIndexReconcile,
   waitForSessionTranscriptIndexReconcile,
 } from "./session-transcript-reconcile.js";
 import { searchSessionTranscripts } from "./session-transcript-search.js";
@@ -381,13 +382,13 @@ it("keeps scoped search bytes while disk SQL executes outside the caller thread"
   });
 });
 
-it("cancels a search status callback queued behind a stuck writer at its deadline", async (test) => {
+it("serves hits during a rebuild and cancels blocked status checks otherwise", async (test) => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const { database, request } = await searchFixture(
       state,
       "search-cancellation",
       "needle",
-      "Committed needle",
+      "Committed needle in 東京駅",
     );
     const committed = await searchSessionTranscripts(request, database);
     runOpenClawAgentWriteTransaction(({ db }) => {
@@ -424,11 +425,25 @@ it("cancels a search status callback queued behind a stuck writer at its deadlin
       expect(await withinTest(outcome, test.signal)).toEqual([
         { status: "rejected", reason: expect.objectContaining({ code: "timeout" }) },
       ]);
+      vi.useRealTimers();
+      startSessionTranscriptIndexReconcile(database);
+      const pages = await withinTest(
+        Promise.all(
+          ["needle", "東京"].map((query) =>
+            searchSessionTranscripts({ ...request, query }, database),
+          ),
+        ),
+        test.signal,
+      );
+      for (const page of pages) {
+        expect(page).toMatchObject({ hits: [{ messageId: "needle" }], indexing: true });
+      }
     } finally {
       vi.useRealTimers();
       releaseWriter.resolve();
       await writer;
       await outcome;
+      await waitForSessionTranscriptIndexReconcile(database);
       status.mockRestore();
     }
     expect(await searchSessionTranscripts(request, database)).toEqual({

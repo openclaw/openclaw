@@ -30,6 +30,11 @@ import {
 import { AGENT_JSON_PREDICATE_COLUMNS } from "./openclaw-agent-json-predicate-schema.js";
 import { LEGACY_MEMORY_REVISION_TRIGGER_NAMES } from "./openclaw-agent-memory-revision-migration.js";
 import { withoutOutboxEnqueueSequence } from "./openclaw-agent-outbox-sequence-migration.js";
+import {
+  TRANSCRIPT_CJK_PENDING_INDEX,
+  TRANSCRIPT_CJK_POSTINGS,
+  TRANSCRIPT_CJK_POSTINGS_SINCE,
+} from "./openclaw-agent-search-schema.js";
 import { AGENT_TOOL_USAGE_SCHEMA_VERSION } from "./openclaw-agent-tool-usage-schema.js";
 import { assertMigrationWitnessRegistryPreserved } from "./openclaw-migration-witness-registry.js";
 import {
@@ -46,11 +51,18 @@ import { resolveOpenClawRegisteredAgentDatabasePath } from "./openclaw-state-db.
 
 type OpenClawMigrationWitnessOwner = { role: "agent"; agentId: string } | { role: "global" };
 
-const ADDITIVE_AGENT_TABLES = new Map([
+const REQUIRED_ADDITIVE_AGENT_TABLES = new Map([
   ["session_transcript_cold_archive_chunks", AGENT_COLD_ARCHIVE_CHUNKS_SCHEMA_VERSION],
   ["session_creation_operations", AGENT_CREATION_OPERATIONS_SCHEMA_VERSION],
   ["session_transcript_active_event_facts", AGENT_ACTIVE_EVENT_FACTS_SCHEMA_VERSION],
   ["agent_tool_usage", AGENT_TOOL_USAGE_SCHEMA_VERSION],
+]);
+
+// Admission validates the current CJK projection whenever present; same-version stores can also
+// predate it. Only an empty, newly introduced companion is exempt from crossing row equality.
+const ADDITIVE_AGENT_TABLES = new Map([
+  ...REQUIRED_ADDITIVE_AGENT_TABLES,
+  [TRANSCRIPT_CJK_POSTINGS, TRANSCRIPT_CJK_POSTINGS_SINCE],
 ]);
 
 const derivedMigrationColumns = new Map<string, ReadonlySet<string>>(
@@ -61,6 +73,7 @@ const derivedMigrationColumns = new Map<string, ReadonlySet<string>>(
     trajectory_runtime_events: ["event_utf8_bytes", "event_payload", "event_codec"],
     session_pending_inputs: ["end_cause", "origin_source_json"],
     session_members: ["access"],
+    session_transcript_fts_rows: ["cjk_known_empty"],
   }).map(([table, columns]) => [table, new Set<string>(columns)]),
 );
 
@@ -119,7 +132,7 @@ function parseOpenClawMigrationWitness(value: unknown): OpenClawMigrationWitness
           "transcript_events",
           "session_key_contract",
           "session_canonical_validation_pending",
-          ...[...ADDITIVE_AGENT_TABLES]
+          ...[...REQUIRED_ADDITIVE_AGENT_TABLES]
             .filter(([, version]) => witness.schemaVersion >= version)
             .map(([table]) => table),
         ]
@@ -521,7 +534,9 @@ export function captureOpenClawMigrationWitness(
             object.type === "trigger" &&
             LEGACY_MEMORY_REVISION_TRIGGER_NAMES.includes(object.name)) ||
           (object.type === "index" &&
-            (indexKey === "session_windows.idx_agent_session_windows_conversation" ||
+            ((schemaVersion >= TRANSCRIPT_CJK_POSTINGS_SINCE &&
+              indexKey === `session_transcript_fts_rows.${TRANSCRIPT_CJK_PENDING_INDEX}`) ||
+              indexKey === "session_windows.idx_agent_session_windows_conversation" ||
               indexKey === "trajectory_runtime_events.idx_agent_trajectory_runtime_run" ||
               (schemaVersion >= 39 &&
                 (indexKey ===

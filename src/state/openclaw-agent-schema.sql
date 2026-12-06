@@ -877,8 +877,12 @@ CREATE VIRTUAL TABLE IF NOT EXISTS session_transcript_fts USING fts5(
 CREATE TABLE IF NOT EXISTS session_transcript_fts_rows (
   id INTEGER PRIMARY KEY,
   session_id TEXT NOT NULL,
-  message_id TEXT
+  message_id TEXT,
+  cjk_known_empty INTEGER
 ) STRICT;
+
+CREATE INDEX IF NOT EXISTS idx_session_transcript_fts_rows_cjk_pending
+  ON session_transcript_fts_rows(id) WHERE cjk_known_empty IS NULL;
 
 CREATE INDEX IF NOT EXISTS idx_session_transcript_fts_rows_session_message
   ON session_transcript_fts_rows(session_id, message_id);
@@ -944,3 +948,10 @@ CREATE TABLE IF NOT EXISTS session_input_completions (
 
 CREATE INDEX IF NOT EXISTS idx_agent_session_input_completions_session_key
   ON session_input_completions(session_key);
+
+CREATE TABLE IF NOT EXISTS session_transcript_fts_cjk_postings (
+  gram INTEGER NOT NULL,
+  id INTEGER NOT NULL REFERENCES session_transcript_fts_rows(id) ON DELETE CASCADE,
+  PRIMARY KEY (gram, id),
+  UNIQUE (id, gram)
+) STRICT, WITHOUT ROWID;

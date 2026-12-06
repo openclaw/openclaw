@@ -117,12 +117,14 @@ and result order can differ from SQLite. See
 [PostgreSQL search](/reference/database-engines#search-on-postgresql) for extension
 requirements and supported modes.
 
-If a durable transcript search returns no word matches, Chinese, Japanese, and
-Korean terms are retried as literal substrings. Other terms keep their word or
-prefix matching. This retry scans text in the selected scope, so narrow the session
-selection for large histories. Agent recall streams this retry once, retaining only the
-bounded best matches. It finishes the pass even after finding matches because a later
-message may have a newer timestamp. It does not expand word searches that already found hits.
+SQLite finds Chinese, Japanese, and Korean text inside words. A search for `東京`
+can return both `東京` and `明日は東京で会議を開きます`. Relevance search puts word
+matches first; recent search orders both kinds by message time.
+
+On upgrade or after a Git restore, SQLite builds the extra index in the background.
+Until it catches up, search works as before: it returns word matches if there are
+any in the selected chats and checks inside words only if there are none.
+PostgreSQL also uses that word-first behavior. No setting change is needed.
 
 Agent namespace prefixes are literal, including underscores in agent IDs.
 The default-agent PostgreSQL RPC search uses a planner-selective prefix predicate

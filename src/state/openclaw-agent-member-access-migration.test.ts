@@ -88,6 +88,9 @@ it("opens a migrated v43 session through the production engine and sharing reade
     const before = (() => {
       using database = new DatabaseSync(pathname);
       seed(database);
+      // Retain a real word-index identity so only the optional companion changes below.
+      database.exec(`INSERT INTO session_transcript_fts_rows(id,session_id,message_id) VALUES (1,'test','m');
+        INSERT INTO session_transcript_fts(rowid,text,session_id,message_id,role,timestamp) VALUES (1,'retained','test','m','user',1);`);
       assertAgentSchemaVersion(
         database,
         { agentId: "main", pathname, version: 43 },
@@ -104,6 +107,11 @@ it("opens a migrated v43 session through the production engine and sharing reade
     expect(assertOpenClawMigrationWitnessPreserved(before, agentWitness(native))).toEqual({
       warnings: [],
     });
+    native.prepare("INSERT INTO session_transcript_fts_cjk_postings(gram,id) VALUES (1,1)").run();
+    expect(() => assertOpenClawMigrationWitnessPreserved(before, agentWitness(native))).toThrow(
+      /added unclassified database content/u,
+    );
+    native.prepare("DELETE FROM session_transcript_fts_cjk_postings WHERE gram=1 AND id=1").run();
     expect(row(native, "SELECT access FROM session_members")).toEqual({ access: null });
     const scope = { ...options, sessionKey: "agent:main:test" };
     const members = { identityId: "reader", addedBy: "owner", addedAt: 1 };

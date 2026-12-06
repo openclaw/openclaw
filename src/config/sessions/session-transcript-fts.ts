@@ -14,6 +14,9 @@ import {
 } from "../../infra/sqlite-database-admission.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import { agentTranscriptSearchSchema } from "../../state/openclaw-agent-search-schema.js";
+import { hasTranscriptCjkIndex } from "../../state/openclaw-agent-transcript-fts-schema.js";
+import { indexTranscriptCjkRows } from "./session-transcript-cjk-index.js";
+import { isTranscriptSearchSubstringTerm } from "./session-transcript-search-policy.js";
 import { TRANSCRIPT_INSERT_BATCH_SIZE } from "./transcript-payload.js";
 
 type TranscriptFtsDatabase = Pick<DB, "session_transcript_fts_rows"> & {
@@ -230,41 +233,61 @@ export function createSessionTranscriptFtsInserter(
     if (postgres) {
       return insertContent;
     }
-    const insertIdentities = prepareSqliteQuerySync<readonly TranscriptFtsEntry[]>(
-      db,
-      (parameter) => {
-        if (condition) {
-          return kysely
-            .with(
-              "input(position, message_id)",
-              () =>
-                /* kysely-allow-raw: bounded FTS identities are the VALUES input to the conditional insert. */
-                sql<{
-                  position: number;
-                  message_id: string | null;
-                }>`(values ${sql.join(indexes.map((i) => sql`(${sql.lit(i)}, ${parameter((entries) => entries[i]!.messageId)})`))})`,
-            )
-            .insertInto("session_transcript_fts_rows")
-            .columns(["session_id", "message_id"])
-            .expression((q) =>
-              q
-                .selectFrom("input")
-                .select((eb) => [eb.val(sessionId).as("session_id"), "message_id"])
-                .where(condition)
-                .orderBy("position"),
-            );
-        }
-        return kysely.insertInto("session_transcript_fts_rows").values(
-          indexes.map((index) => ({
-            session_id: sessionId,
-            message_id: parameter((entries) => entries[index]!.messageId),
-          })),
+    // Offline ports can still rebuild the word index against a historical row map.
+    const indexCjk = hasTranscriptCjkIndex(db);
+    type Identity = { messageId: string | null; cjkKnownEmpty: 1 | null };
+    const insertIdentities = prepareSqliteQuerySync<readonly Identity[]>(db, (parameter) => {
+      const identities = indexes.map((i) => ({
+        session_id: sessionId,
+        message_id: parameter((rows) => rows[i]!.messageId),
+        cjk_known_empty: indexCjk ? parameter((rows) => rows[i]!.cjkKnownEmpty) : undefined,
+      }));
+      if (!condition) {
+        return kysely.insertInto("session_transcript_fts_rows").values(identities);
+      }
+      return kysely
+        .with(
+          "input(position, message_id, cjk_known_empty)",
+          () =>
+            /* kysely-allow-raw: bounded FTS identities are the VALUES input to the conditional insert. */
+            sql<{
+              position: number;
+              message_id: string | null;
+              cjk_known_empty: number | null;
+            }>`(values ${sql.join(identities.map((row, i) => sql`(${sql.lit(i)}, ${row.message_id}, ${row.cjk_known_empty ?? sql.lit(null)})`))})`,
+        )
+        .insertInto("session_transcript_fts_rows")
+        .columns(
+          indexCjk ? ["session_id", "message_id", "cjk_known_empty"] : ["session_id", "message_id"],
+        )
+        .expression((q) =>
+          q
+            .selectFrom("input")
+            .select((eb) => [eb.val(sessionId).as("session_id"), "message_id"])
+            .$if(indexCjk, (input) => input.select("cjk_known_empty"))
+            .where(condition)
+            .orderBy("position"),
         );
-      },
-    );
+    });
     return (entries: readonly TranscriptFtsEntry[]) => {
-      if (insertIdentities(entries).numAffectedRows !== 0n) {
+      const cjkOffsets: number[] = [];
+      const identities: Identity[] = entries.map(({ messageId, text }, i) => {
+        if (indexCjk && isTranscriptSearchSubstringTerm(text ?? "")) {
+          cjkOffsets.push(i);
+          return { messageId, cjkKnownEmpty: null };
+        }
+        return { messageId, cjkKnownEmpty: 1 };
+      });
+      const { insertId } = insertIdentities(identities);
+      if (insertId !== undefined) {
         insertContent(entries);
+        if (cjkOffsets.length) {
+          const first = insertId - BigInt(entries.length - 1);
+          indexTranscriptCjkRows(
+            db,
+            cjkOffsets.map((i) => ({ id: first + BigInt(i), text: entries[i]!.text })),
+          );
+        }
       }
     };
   };

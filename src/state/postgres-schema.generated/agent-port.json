@@ -244,6 +244,24 @@
   ],
   "sqliteTables": [
     {
+      "name": "session_transcript_fts_cjk_postings",
+      "columns": [
+        {
+          "name": "gram",
+          "type": "INTEGER"
+        },
+        {
+          "name": "id",
+          "type": "INTEGER"
+        }
+      ],
+      "pk": [
+        "gram",
+        "id"
+      ],
+      "identities": []
+    },
+    {
       "name": "session_transcript_fts_content",
       "columns": [
         {
@@ -478,8 +496,8 @@
       "name": "session_transcript_fts_rows_after_delete",
       "table": "session_transcript_fts_rows",
       "range": [
-        33546,
-        33729
+        33713,
+        33896
       ]
     },
     {

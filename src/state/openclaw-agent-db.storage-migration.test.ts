@@ -331,6 +331,7 @@ it.each(["UTF-8", "UTF-16le"] as const)(
           id: row.rowid,
           session_id: row.session_id,
           message_id: row.message_id,
+          cjk_known_empty: null,
         })),
       );
       expect(after.indexState).toEqual(

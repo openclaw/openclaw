@@ -104,18 +104,21 @@ function seedOrphanSessionWindows(pathname: string, schemaVersion: number) {
     });
     if (insertLegacyEvent) {
       insertLegacyEvent.run(sessionId, eventJson);
+      // Seed the word FTS pair that schema 24 actually had, not today’s postings writer.
+      const messageId = `message-${sessionId}`;
+      const { lastInsertRowid } = db
+        .prepare("INSERT INTO session_transcript_fts_rows(session_id, message_id) VALUES (?, ?)")
+        .run(sessionId, messageId);
+      db.prepare(
+        "INSERT INTO session_transcript_fts(rowid, text, session_id, message_id, role, timestamp) VALUES (?, ?, ?, ?, 'user', 1)",
+      ).run(lastInsertRowid, sessionId, sessionId, messageId);
     } else {
       createTranscriptEventInserter(db, sessionId)({ seq: 0, eventJson, createdAt: 1 });
+      transcriptFts.createSessionTranscriptFtsInserter(
+        db,
+        sessionId,
+      )([{ messageId: `message-${sessionId}`, text: sessionId, role: "user", timestamp: 1 }]);
     }
-    const insertSearch = transcriptFts.createSessionTranscriptFtsInserter(db, sessionId);
-    insertSearch([
-      {
-        messageId: `message-${sessionId}`,
-        text: sessionId,
-        role: "user",
-        timestamp: 1,
-      },
-    ]);
   }
   db.exec("UPDATE session_windows SET rowid = 9007199254740993 WHERE session_id = 'orphan-one';");
   db.exec("DELETE FROM session_nodes WHERE current_session_id != 'retained';");

@@ -65,6 +65,9 @@ async function previousDatabase(filename: string, version?: 42 | 43) {
       database.exec("ALTER TABLE schema_meta DROP COLUMN min_reader");
     }
     database.exec(`
+      DROP TABLE session_transcript_fts_cjk_postings;
+      DROP INDEX idx_session_transcript_fts_rows_cjk_pending;
+      ALTER TABLE session_transcript_fts_rows DROP COLUMN cjk_known_empty;
       ALTER TABLE session_members DROP COLUMN access;
       ALTER TABLE session_nodes DROP COLUMN archive_undo_marker;
       PRAGMA user_version = ${version};

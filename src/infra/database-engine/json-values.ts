@@ -234,7 +234,7 @@ export function jsonSetPath(
 export function jsonArrayElements(
   db: DatabaseSync | PostgresSqlConnection,
   value: Expression<unknown>,
-) {
+): RawBuilder<{ value: unknown }> {
   return /* kysely-allow-raw: Both table functions expose a value column. */ sql`${sql.raw(isPostgresSqlConnection(db) ? "jsonb_array_elements" : "json_each")}(${value}${sql.raw(isPostgresSqlConnection(db) ? "::jsonb" : "")})`;
 }
 

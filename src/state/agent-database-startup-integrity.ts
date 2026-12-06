@@ -8,6 +8,7 @@ import {
 } from "../infra/sqlite-integrity.js";
 import type { SqliteTableContractReader } from "../infra/sqlite-schema-contract.js";
 import { isSqliteSchemaMismatchError } from "../infra/sqlite-schema-issues.js";
+import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
 import {
   readDatabasePathIdentitySync,
   type DatabasePathIdentity,
@@ -19,6 +20,7 @@ import type { AgentDatabasePreparedIntegrity } from "./agent-database-preparatio
 import { assertOpenClawAgentCurrentRuntimeSchema } from "./openclaw-agent-db-schema-helpers.js";
 import type { AgentDatabaseExecutionFileIdentity } from "./openclaw-agent-execution-identity.types.js";
 import { OPENCLAW_AGENT_SCHEMA_SQL } from "./openclaw-agent-schema.js";
+import { ensureColumn, tableHasColumn } from "./openclaw-state-db-schema-helpers.js";
 import { resolveOpenClawStateSqlitePath } from "./openclaw-state-db.paths.js";
 
 export type AgentDatabaseStartupVerifier = (input: {
@@ -103,12 +105,21 @@ export function admitAgentDatabaseRuntimeStructure(
         readTable,
       );
     const startedAt = performance.now();
-    const repaired = repairCanonicalSqliteIndexes(database, pathname, OPENCLAW_AGENT_SCHEMA_SQL, {
-      nonUniqueOnly: true,
-      verifyPhysicalIntegrity: false,
-      validateAfterRepair: validateSchema,
-      validateUnchanged: validateSchema,
-    });
+    const repairIndexes = () =>
+      repairCanonicalSqliteIndexes(database, pathname, OPENCLAW_AGENT_SCHEMA_SQL, {
+        nonUniqueOnly: true,
+        verifyPhysicalIntegrity: false,
+        validateAfterRepair: validateSchema,
+        validateUnchanged: validateSchema,
+      });
+    // A compatible older row map lacks the column used by the current partial index.
+    // Install both atomically with structural validation, not a whole-database integrity scan.
+    const repaired = tableHasColumn(database, "session_transcript_fts_rows", "cjk_known_empty")
+      ? repairIndexes()
+      : runSqliteImmediateTransactionSync(database, () => {
+          ensureColumn(database, "session_transcript_fts_rows", "cjk_known_empty INTEGER");
+          return repairIndexes();
+        });
     if (diagnostics) {
       diagnostics.canonicalIndexMs = Math.floor(performance.now() - startedAt);
       diagnostics.repairedIndexCount = repaired.length;

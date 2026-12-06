@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
@@ -17,6 +18,7 @@ import {
   closeOpenClawStateDatabaseForTest,
 } from "../../state/openclaw-state-db.js";
 import { withEnvAsync } from "../../test-utils/env.js";
+import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
 import { resetConfigRuntimeState, setRuntimeConfigSnapshot } from "../runtime-snapshot.js";
 import { readSessionTranscriptWatermark, type TranscriptEvent } from "./session-accessor.js";
 import { replaceSessionEntry } from "./session-accessor.sqlite-entry.js";
@@ -30,6 +32,7 @@ import {
   restoreSessionColdTranscript,
   runSessionColdStorageMaintenance,
 } from "./session-cold-storage.js";
+import { maintainTranscriptCjkIndex } from "./session-transcript-cjk-index.js";
 import { createSessionTranscriptFtsInserter } from "./session-transcript-fts.js";
 import {
   listSessionsNeedingTranscriptIndexReconcile,
@@ -230,6 +233,76 @@ describe("searchSessionTranscripts", () => {
     ]);
   });
 
+  it("keeps a verified empty tail ready without skipping a reused older-writer identity", async () => {
+    const request = { agentId: "main", env: env(), query: "東京" };
+    await appendUserMessage("word", "agent:main:word", "東京");
+    await appendUserMessage("sentence", "agent:main:sentence", "西東京市");
+    await appendUserMessage("tail", "agent:main:tail", "plain text");
+    const ready = () => searchSessionTranscriptsReadOnlySync(request);
+    expect(ready().hits.map((hit) => hit.sessionId)).toEqual(["word", "sentence"]);
+    runOpenClawAgentWriteTransaction(({ db }) => {
+      // The release writer allocates a new identity without the candidate's optional column.
+      db.exec(`DELETE FROM session_transcript_fts_rows WHERE session_id = 'tail';
+        INSERT INTO session_transcript_fts_rows(session_id, message_id) VALUES ('tail', 'reused');
+        INSERT INTO session_transcript_fts(rowid, session_id, message_id, text, role)
+          VALUES(last_insert_rowid(), 'tail', 'reused', '東京都庁', 'user');`);
+    }, request);
+    await appendUserMessage("live", "agent:main:live", "東京駅");
+    expect(ready()).toMatchObject({ cjkPending: true, hits: [{ sessionId: "word" }] });
+    runOpenClawAgentWriteTransaction(({ db }) => maintainTranscriptCjkIndex(db, false), request);
+    expect(
+      ready()
+        .hits.map((hit) => hit.sessionId)
+        .toSorted(),
+    ).toEqual(["live", "sentence", "tail", "word"]);
+  });
+
+  it("uses word-first search until all historical CJK postings are committed", async () => {
+    await appendUserMessage("word", "agent:main:word", "東京");
+    await appendUserMessage("sentence", "agent:main:sentence", "明日は東京で会議を開きます");
+    await appendUserMessage("tail", "agent:main:tail", "青森駅に集合");
+    const request = { agentId: "main", env: env(), query: "東京" };
+    // The committed prefix includes the interior hit but not the last message.
+    for (const fixture of [
+      "DELETE FROM session_transcript_fts_cjk_postings WHERE id = (SELECT max(id) FROM session_transcript_fts_rows)",
+      "DROP TABLE session_transcript_fts_cjk_postings",
+    ]) {
+      runOpenClawAgentWriteTransaction(({ db }) => db.exec(fixture), request);
+      expect(searchSessionTranscriptsReadOnlySync(request)).toMatchObject({
+        hits: [{ sessionId: "word" }],
+        cjkPending: true,
+        truncated: false,
+      });
+      expect(
+        searchSessionTranscriptsReadOnlySync({
+          ...request,
+          query: "青森",
+          sessionKeys: ["agent:main:tail"],
+        }),
+      ).toMatchObject({
+        hits: [{ sessionId: "tail" }],
+        cjkPending: true,
+        truncated: false,
+      });
+    }
+    // A foreground append after upgrade must not checkpoint past the historical gap.
+    await appendUserMessage("live", "agent:main:live", "大阪駅に集合");
+    expect(searchSessionTranscriptsReadOnlySync(request)).toMatchObject({
+      hits: [{ sessionId: "word" }],
+      cjkPending: true,
+    });
+    runOpenClawAgentWriteTransaction(({ db }) => maintainTranscriptCjkIndex(db, false), request);
+    const result = await searchSessionTranscriptsAsync(request);
+    expect(result.hits.map((hit) => hit.sessionId)).toEqual(["word", "sentence"]);
+    expect(result.truncated).toBe(false);
+    expect(
+      await searchSessionTranscriptsAsync({ ...request, order: "recent", limit: 1 }),
+    ).toMatchObject({
+      hits: [{ sessionId: "sentence" }],
+      truncated: true,
+    });
+  });
+
   it("keeps word matching and session filters when retrying CJK searches", async () => {
     await appendUserMessage("false-positive", "agent:main:main", "明天开会议 scattered");
     await appendUserMessage("match", "agent:main:other", "明天开会议 cat");
@@ -247,6 +320,99 @@ describe("searchSessionTranscripts", () => {
     expect(search("会议 🦞").hits).toEqual([]);
     await appendUserMessage("symbol", "agent:main:symbol", "会议纪要 🦞");
     expect(search("会议 🦞").hits).toEqual([expect.objectContaining({ sessionId: "symbol" })]);
+  });
+
+  it.each(["ready", "pending"])(
+    "matches mixed-case CJK literals before the limit with %s postings",
+    async (phase) => {
+      const scope = transcriptScope("case", "agent:main:case");
+      const context = "路".repeat(159) + "前";
+      for (const [id, letter, timestamp] of [
+        ["lower", "é", 1],
+        ["upper", "É", 2],
+        ["decoy", "e", 3],
+      ] as const) {
+        const text = "intro\n" + "İ🚉".repeat(200) + context + letter + "東京後";
+        await appendTranscriptMessage(scope, {
+          eventId: id,
+          now: timestamp,
+          message: { role: "user", timestamp, content: [{ type: "text", text }] },
+        });
+      }
+      if (phase === "pending") {
+        // The uppercase message is present in the word projection but beyond the committed postings.
+        runOpenClawAgentWriteTransaction(
+          ({ db }) =>
+            db.exec(
+              "DELETE FROM session_transcript_fts_cjk_postings WHERE id > (SELECT min(id) FROM session_transcript_fts_rows)",
+            ),
+          scope,
+        );
+      }
+      if (phase === "ready") {
+        const reads = trackSqliteStatementExecutions(
+          requireNativeSqliteDatabase(openOpenClawAgentDatabase(scope).db),
+          ["postings"],
+          (sql) =>
+            sql.includes("substring_text") && sql.includes("session_transcript_fts_cjk_postings")
+              ? "postings"
+              : null,
+        );
+        try {
+          expect(searchSessionTranscriptsReadOnlySync({ ...scope, query: "Ö東京" }).hits).toEqual(
+            [],
+          );
+          // No source row leaves the candidate statement for an accent miss, even on a common pair.
+          expect(reads.counts.postings).toBe(1);
+          expect(reads.rowCounts.postings).toBe(0);
+        } finally {
+          reads.restore();
+        }
+      }
+      for (const query of ["É東京", "é東京", "é東京 É東京", "é東京 intr"]) {
+        const request = {
+          ...scope,
+          query,
+          includeMatchLines: true,
+          order: "recent" as const,
+          match: "prefix" as const,
+        };
+        const lines = query.endsWith("intr") ? [0, 1] : [1];
+        const { hits } = searchSessionTranscriptsReadOnlySync(request);
+        expect(
+          hits.map(({ messageId, snippet, matchLines }) => [messageId, snippet, matchLines]),
+        ).toEqual([
+          ["upper", "… " + context + "É東京後", lines],
+          ["lower", "… " + context + "é東京後", lines],
+        ]);
+        expect(searchSessionTranscriptsReadOnlySync({ ...request, limit: 1 })).toMatchObject({
+          hits: [{ messageId: "upper" }],
+          truncated: true,
+        });
+      }
+    },
+  );
+
+  it("checks the original substring when distinct pairs match out of order or too few times", async () => {
+    await appendUserMessage("keep", "agent:main:keep", "前𠀀東人人人한後 前É東京後");
+    await appendUserMessage("decoy", "agent:main:decoy", "前𠀀東人/人人한後");
+    for (const query of ["𠀀", "𠀀東"]) {
+      expect(
+        search(query)
+          .hits.map((hit) => hit.sessionId)
+          .toSorted(),
+      ).toEqual(["decoy", "keep"]);
+    }
+    for (const [query, expected] of [
+      ["𠀀東人人人한", "keep"],
+      ["人人人", "keep"],
+      ["人人人 𠀀東人", "keep"],
+      ["𠀀東人/人", "decoy"],
+      ["É東京", "keep"],
+    ] as const) {
+      expect(search(query).hits.map((hit) => hit.sessionId)).toEqual([expected]);
+    }
+    expect(search("人".repeat(4096)).hits).toEqual([]);
   });
 
   it.each([false, true])(

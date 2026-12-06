@@ -29,7 +29,11 @@ import {
 } from "../src/infra/database-engine/postgres-catalog.ts";
 import { withLegacyPostgresIndexOrdering } from "../src/infra/database-engine/postgres-index-ordering.ts";
 import { extractSqliteTableSchema } from "../src/infra/sqlite-schema-sql.ts";
-import { AGENT_TRANSCRIPT_SEARCH_POSTGRES_SQL } from "../src/state/openclaw-agent-search-schema.ts";
+import {
+  AGENT_TRANSCRIPT_SEARCH_POSTGRES_SQL,
+  TRANSCRIPT_CJK_POSTINGS,
+  withoutTranscriptCjkRowCoverage,
+} from "../src/state/openclaw-agent-search-schema.ts";
 import { DOCTOR_OWNED_STATE_TABLES } from "../src/state/openclaw-state-db-contract.ts";
 import {
   TASK_RUN_INDEX_RETIREMENT_V24_SQL,
@@ -252,7 +256,11 @@ export async function generatePostgresSchemas(
   for (const name of ["state", "agent"]) {
     const db = new DatabaseSync(":memory:");
     try {
-      db.exec(fs.readFileSync(path.join(root, `src/state/openclaw-${name}-schema.sql`), "utf8"));
+      const schema = fs.readFileSync(
+        path.join(root, `src/state/openclaw-${name}-schema.sql`),
+        "utf8",
+      );
+      db.exec(name === "agent" ? withoutTranscriptCjkRowCoverage(schema) : schema);
       if (name === "state") {
         for (const fragment of fragments) {
           db.exec(fragment.sql());
@@ -260,7 +268,10 @@ export async function generatePostgresSchemas(
       }
       const namespace = `${prefix}_${name}`;
       // Runtime DDL uses the owner's search_path; catalog checks target its chosen namespace.
-      catalogs[name] = { ...catalog(db, ""), schema: namespace };
+      catalogs[name] = {
+        ...catalog(db, "", name === "agent" ? TRANSCRIPT_CJK_POSTINGS : undefined),
+        schema: namespace,
+      };
     } finally {
       db.close();
     }
@@ -709,16 +720,29 @@ function generateAgentPortMetadata(root: string, data: Catalog, postgres: string
     const sqliteTables = db
       .prepare("PRAGMA table_list")
       .all()
-      .filter((row) => row.type === "virtual" || row.type === "shadow")
-      .map((row) => ({
-        name: String(row.name),
-        columns: db
-          .prepare(`PRAGMA table_info(${quote(String(row.name))})`)
-          .all()
-          .map((column) => ({ name: String(column.name), type: String(column.type) })),
-        pk: [],
-        identities: [],
-      }));
+      .filter(
+        (row) =>
+          row.type === "virtual" || row.type === "shadow" || row.name === TRANSCRIPT_CJK_POSTINGS,
+      )
+      .map((row) => {
+        const name = String(row.name);
+        const columns = db.prepare(`PRAGMA table_info(${quote(name)})`).all();
+        return {
+          name,
+          columns: columns.map((column) => ({
+            name: String(column.name),
+            type: String(column.type),
+          })),
+          pk:
+            row.type === "table"
+              ? columns
+                  .filter((c) => Number(c.pk) > 0)
+                  .toSorted((a, b) => Number(a.pk) - Number(b.pk))
+                  .map((c) => String(c.name))
+              : [],
+          identities: [],
+        };
+      });
     const triggers = db
       .prepare("SELECT name, tbl_name FROM sqlite_schema WHERE type = 'trigger' ORDER BY name")
       .all()

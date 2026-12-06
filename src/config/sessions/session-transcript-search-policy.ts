@@ -45,8 +45,11 @@ export function sessionTranscriptSearchFtsQuery(
   } satisfies TextQuery;
 }
 
+export const TRANSCRIPT_CJK_RUN =
+  /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+/gu;
+
 export function isTranscriptSearchSubstringTerm(term: string): boolean {
-  return /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(term);
+  return term.search(TRANSCRIPT_CJK_RUN) >= 0;
 }
 
 export function sessionTranscriptSearchLimit(limit?: number): number {
@@ -104,12 +107,14 @@ export function boundSessionTranscriptSearchSnippet(
   text: string,
   focus?:
     | { scalarPosition: number; term: string }
+    | { literalRange: MatchRange }
     | { markedSnippet: string }
     | { ranges: MatchRange[] },
   firstLine?: number,
   maxChars = SESSION_SEARCH_SNIPPET_MAX_CHARS,
 ): Pick<SessionTranscriptSearchResult["hits"][number], "snippet" | "matchLines"> {
   const scalar = focus && "scalarPosition" in focus ? focus : undefined;
+  const literalRange = focus && "literalRange" in focus ? focus.literalRange : undefined;
   let ranges: MatchRange[] = [];
   if (scalar) {
     // Positions from instr/strpos count Unicode scalars, not UTF-16 units.
@@ -122,6 +127,8 @@ export function boundSessionTranscriptSearchSnippet(
       start += value.length;
     }
     ranges = [{ start, end: start + scalar.term.toLowerCase().length }];
+  } else if (literalRange) {
+    ranges = [literalRange];
   } else if (
     focus &&
     "markedSnippet" in focus &&
@@ -134,7 +141,7 @@ export function boundSessionTranscriptSearchSnippet(
   const first = ranges[0];
   const prefix = first && first.end - first.start <= maxChars - 2 ? "… " : "";
   const start =
-    first && (scalar || first.end > maxChars)
+    first && (scalar || literalRange || first.end > maxChars)
       ? Math.min(first.start, Math.max(0, first.start - 160, first.end - maxChars + prefix.length))
       : 0;
   const source = start > 0 ? sliceUtf16Safe(text, start) : text;

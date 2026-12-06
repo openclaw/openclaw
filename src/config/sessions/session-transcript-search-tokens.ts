@@ -42,6 +42,11 @@ export function transcriptSearchPhrases(
   }));
 }
 
+/** Match original spelling case-insensitively without stripping accents or shifting source offsets. */
+export function transcriptLiteralPattern(term: string): RegExp {
+  return new RegExp(escapeRegExp(term), "iu");
+}
+
 // Locate one complete query phrase in the already bounded Gateway excerpt, not in the transcript.
 export function snippetMatchRanges(text: string, phrases: Phrase[]) {
   const tokens = tokenize(text);
@@ -53,7 +58,7 @@ export function snippetMatchRanges(text: string, phrases: Phrase[]) {
   }
   for (const phrase of phrases) {
     if (isTranscriptSearchSubstringTerm(phrase.text)) {
-      const match = new RegExp(escapeRegExp(phrase.text), "iu").exec(text);
+      const match = transcriptLiteralPattern(phrase.text).exec(text);
       if (match) {
         return [{ start: match.index, end: match.index + match[0].length }];
       }

@@ -39,6 +39,7 @@ import {
 } from "./session-accessor.sqlite-scope.js";
 import { captureSessionActorStorageOwner } from "./session-actor-storage-binding.js";
 import { readFinalSessionTranscriptProjection } from "./session-transcript-authority.js";
+import { maintainTranscriptCjkIndex } from "./session-transcript-cjk-index.js";
 import { drainTranscriptIndexStatus } from "./session-transcript-index-maintenance.js";
 import {
   deleteOrphanedTranscriptIndexRowsInTransaction,
@@ -244,6 +245,7 @@ async function reconcilePreparedTranscriptIndexesPass(
         (database) => {
           deleteOrphanedTranscriptIndexRowsInTransaction(database.db);
           const candidates = listSessionsNeedingTranscriptIndexReconcile(database.db);
+          pending = maintainTranscriptCjkIndex(database.db, false);
           if (candidates.length > 0) {
             releaseDatabase = borrowOpenClawAgentDatabase(databaseOptions).release;
           }

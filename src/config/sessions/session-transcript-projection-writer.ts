@@ -30,6 +30,7 @@ import {
   publishUnchangedSessionTranscriptAuthority,
   publishUnchangedSessionTranscriptReceipts,
 } from "./session-transcript-authority.js";
+import { maintainTranscriptCjkIndex } from "./session-transcript-cjk-index.js";
 import { drainTranscriptIndexStatus } from "./session-transcript-index-maintenance.js";
 import { isSessionTranscriptIndexReady } from "./session-transcript-index-readiness.js";
 import {
@@ -302,7 +303,7 @@ export async function readSessionTranscriptIndexStatus(
             deleteOrphanedTranscriptIndexRowsInTransaction(database.db);
             return {
               hasPending: listSessionsNeedingTranscriptIndexReconcile(database.db, 1).length > 0,
-              hasMore: false,
+              hasMore: maintainTranscriptCjkIndex(database.db, true),
             };
           },
           signal,

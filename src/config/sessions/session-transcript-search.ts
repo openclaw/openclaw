@@ -92,6 +92,11 @@ export async function searchSessionTranscripts(
   ): Promise<boolean> => {
     signal?.throwIfAborted();
     assertCurrent?.();
+    // An active reconcile already means the page cannot report a complete index.
+    // Do not queue a redundant status write behind its checkpoint after reading the hits.
+    if (isSessionTranscriptIndexReconcileRunning(options)) {
+      return true;
+    }
     let indexing: boolean;
     try {
       if (statusOwnerFailure) {
