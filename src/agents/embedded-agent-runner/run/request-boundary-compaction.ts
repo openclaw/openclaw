@@ -210,7 +210,7 @@ export function createRequestBoundaryCompaction(params: {
     const compacted = await params.session[agentSessionRunWarmCompaction](
       overWindow
         ? undefined
-        : async (instructions, signal) => {
+        : async (instructions, signal, onProgress) => {
             // The unchanged request plus one instruction reads the warm prompt cache;
             // the instruction is never replayed, so it takes no cache checkpoint. It
             // appends to this request, so this request's measured anchor prices it.
@@ -237,6 +237,8 @@ export function createRequestBoundaryCompaction(params: {
                 },
                 requestAnchor,
               ),
+              undefined,
+              onProgress,
             );
             recordSessionModelUsage(params.session.sessionManager, response.usage);
             return response;

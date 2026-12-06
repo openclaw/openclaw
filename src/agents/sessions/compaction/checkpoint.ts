@@ -94,10 +94,14 @@ export type CheckpointSource = {
 export type CheckpointReply = Pick<AssistantMessage, "content" | "stopReason" | "errorMessage"> & {
   historyDropped?: boolean;
 };
-/** Sends one summary request carrying `instruction` as its last user item. */
+/**
+ * Sends one summary request carrying `instruction` as its last user item; `onProgress` is called
+ * on each streamed event.
+ */
 export type CheckpointRequest = (
   instruction: string,
   signal: AbortSignal,
+  onProgress?: () => void,
 ) => Promise<CheckpointReply>;
 
 /**
@@ -544,7 +548,7 @@ export function createColdCheckpointRequest(params: {
         : [];
     },
   );
-  return async (instruction, signal) => {
+  return async (instruction, signal, onProgress) => {
     const request: AgentMessage = {
       role: "user",
       content: [{ type: "text", text: instruction }],
@@ -572,6 +576,8 @@ export function createColdCheckpointRequest(params: {
         },
         options,
       ),
+      undefined,
+      onProgress,
     );
     params.onResponse?.(response);
     return dropped ? { ...response, historyDropped: true } : response;

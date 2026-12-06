@@ -61,12 +61,21 @@ type Payload = {
   input?: unknown[];
   [key: string]: unknown;
 };
-// "tool-unless-none" calls a tool unless the request forbids tool calls; "hang" never answers.
-type Reply = "summary" | "tool" | "length" | "done" | "summary+tool" | "tool-unless-none" | "hang";
+// "tool-unless-none" calls a tool unless the request forbids tool calls; "hang" never answers;
+// "slow-summary" streams the summary in deltas 300 ms apart.
+type Reply =
+  | "summary"
+  | "tool"
+  | "length"
+  | "done"
+  | "summary+tool"
+  | "tool-unless-none"
+  | "hang"
+  | "slow-summary";
 let requests: Payload[];
 let replies: Reply[];
 
-const anthropicEvents = (reply: Exclude<Reply, "tool-unless-none" | "hang">) => {
+const anthropicEvents = (reply: Exclude<Reply, "tool-unless-none" | "hang" | "slow-summary">) => {
   const toolBlock = { type: "tool_use", id: "toolu_fixture", name: "lookup", input: {} };
   const text =
     reply === "summary" || reply === "summary+tool"
@@ -166,6 +175,38 @@ beforeEach(() => {
     const next = replies.shift() ?? "done";
     if (next === "hang") {
       return await new Promise<Response>(() => {});
+    }
+    if (next === "slow-summary") {
+      const text = checkpointText({ Goal: "Keep the codeword copper." });
+      const step = Math.ceil(text.length / 6);
+      const events: Array<{ type: string }> = anthropicEvents("summary");
+      // The one text delta becomes six.
+      events.splice(
+        2,
+        1,
+        ...Array.from({ length: 6 }, (_, index) => ({
+          type: "content_block_delta",
+          index: 0,
+          delta: { type: "text_delta", text: text.slice(index * step, (index + 1) * step) },
+        })),
+      );
+      const encoder = new TextEncoder();
+      const body = new ReadableStream<Uint8Array>({
+        async start(controller) {
+          for (const event of events) {
+            controller.enqueue(
+              encoder.encode(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`),
+            );
+            // Real time: the compaction timeout runs on the monotonic clock under real fetch
+            // streaming, which fake timers do not drive.
+            await new Promise((resolve) => {
+              setTimeout(resolve, 300);
+            });
+          }
+          controller.close();
+        },
+      });
+      return new Response(body, { headers: { "content-type": "text/event-stream" } });
     }
     if (payload.input) {
       const body = responsesEvents(next === "summary" ? "summary" : "done")
@@ -601,6 +642,16 @@ describe("warm text compaction at the request boundary", () => {
         .slice(before)
         .map((entry) => (entry.type === "message" ? entry.message.role : entry.type)),
     ).toEqual(["user", "assistant"]);
+  });
+
+  it("keeps a summary that streams past the compaction timeout while output arrives", async () => {
+    // About 3 s of steady output against a 1 s silence timeout.
+    replies = ["slow-summary"];
+    const f = await fixture({ timeoutMs: 1_000 });
+    await f.submit();
+    // The warm summary is accepted: no cold retry, one committed compaction.
+    expect(requests.map(isSummaryRequest)).toEqual([true]);
+    expect(completedCompactions(f.events)).toHaveLength(1);
   });
 });
 

@@ -286,12 +286,14 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       }
     }
     const timeoutMs = options.summaryTimeoutMs;
+    // Each streamed event resets the timeout; the whole compaction keeps its ceiling.
     const bound = (request: CheckpointRequest): CheckpointRequest =>
       timeoutMs === undefined
         ? request
         : (instruction, signal) =>
             compactWithSafetyTimeout(
-              (timeoutSignal) => request(instruction, timeoutSignal ?? signal),
+              (timeoutSignal, resetTimeout) =>
+                request(instruction, timeoutSignal ?? signal, resetTimeout),
               timeoutMs,
               { abortSignal: signal },
             );
