@@ -306,6 +306,18 @@ it.each([
   },
 );
 
+it("preserves the host's actionable transport error and the unsaved draft", async () => {
+  const notice = "Check that the proxy forwards the Gateway authorization header.";
+  f.request.mockRejectedValueOnce(new Error("transport rejected"));
+  f.formatError.mockReturnValue(notice);
+  f.click("Save and publish");
+  await f.waitForText(notice);
+  expect(f.request).toHaveBeenCalledTimes(1);
+  expect(f.input("name").value).toBe("Alice Updated");
+  expect(f.button("Save and publish").disabled).toBe(false);
+  expect(f.refresh).not.toHaveBeenCalled();
+});
+
 it.each([
   ["Save and publish", "Couldn’t confirm whether OpenClaw saved the profile."],
   ["Import from relays", "Couldn’t confirm whether OpenClaw imported the profile."],

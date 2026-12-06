@@ -65,6 +65,7 @@ const requestHeaders = new Set([
   "service-worker",
 ]);
 const responseHeaders = new Set([
+  "x-openclaw-gateway-authorization-accepted",
   "content-type",
   "content-length",
   "content-encoding",
