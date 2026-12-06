@@ -46,6 +46,7 @@ let createSessionsSpawnTool: typeof import("./sessions-spawn-tool.js").createSes
 let createOpenClawTools: typeof import("../openclaw-tools.js").createOpenClawTools;
 let registerGeneratedAttachment: typeof import("./sessions-spawn-attachment-resolver.js").registerGeneratedAttachment;
 let createStagedMediaAttachmentResolver: typeof import("./sessions-spawn-attachment-resolver.js").createStagedMediaAttachmentResolver;
+let resolveStateDir: typeof import("../../config/state-dir.js").resolveStateDir;
 
 // Isolate state and config before anything resolves them.
 const proofRoot = fs.mkdtempSync(path.join(os.tmpdir(), "oc-tool-forward-proof-"));
@@ -64,6 +65,7 @@ beforeAll(async () => {
   ({ createOpenClawTools } = await import("../openclaw-tools.js"));
   ({ registerGeneratedAttachment, createStagedMediaAttachmentResolver } =
     await import("./sessions-spawn-attachment-resolver.js"));
+  ({ resolveStateDir } = await import("../../config/state-dir.js"));
 });
 
 beforeEach(() => {
@@ -103,10 +105,8 @@ afterAll(() => {
   fs.rmSync(proofRoot, { recursive: true, force: true });
 });
 
-function makeWork(): void {
-  const { resolveStateDir } = require("../../config/state-dir.js") as {
-    resolveStateDir: () => string;
-  };
+async function makeWork(): Promise<void> {
+  if (!resolveStateDir) throw new Error("state directory helper was not loaded");
   work = fs.mkdtempSync(path.join(resolveStateDir(), "media", "oc-tool-forward-"));
   fs.mkdirSync(work, { recursive: true });
   imagePath = path.join(work, "generated-image.png");
@@ -144,7 +144,7 @@ async function issueThroughProductionPath(): Promise<void> {
 
 describe("PR #204379 shipped-tool forwarding proof", () => {
   it("forwards the issued reference into the native child spawn", async () => {
-    makeWork();
+    await makeWork();
     await issueThroughProductionPath();
 
     const tools = await createOpenClawTools(
@@ -190,7 +190,7 @@ describe("PR #204379 shipped-tool forwarding proof", () => {
   });
 
   it("forwards the issued reference into the ACP spawn call", async () => {
-    makeWork();
+    await makeWork();
     await issueThroughProductionPath();
 
     const tool = createSessionsSpawnTool({
@@ -234,7 +234,7 @@ describe("PR #204379 shipped-tool forwarding proof", () => {
   });
 
   it("fails closed on a forged reference through the shipped resolver", async () => {
-    makeWork();
+    await makeWork();
     await issueThroughProductionPath();
 
     const resolver = createStagedMediaAttachmentResolver(new Map(), { workspaceDir: work });

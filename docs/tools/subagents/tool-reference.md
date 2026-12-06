@@ -330,7 +330,9 @@ tool. The admitted turn's staged-media preparation issues the host handle;
 plugins may use that same prepared handle. A reference contains `id`, `name`, `mimeType`,
 `sizeBytes`, and a lowercase SHA-256 digest, then pass that reference to
 `sessions_spawn`. The Gateway resolves it through its authorized host resolver;
-the model never receives the private bytes or a filesystem path.
+the model never receives the private bytes. The completion text may still include
+the generated media path, as it does for existing generated-media results; that
+path is not an authorization handle and is not used by `sessions_spawn`.
 
 References are rejected when they are stale, unauthorized, non-image, larger
 than the configured attachment limit, or when the resolved bytes do not match
