@@ -67,7 +67,7 @@ it("counts guarded and ambient wire bodies by family through redirects and expor
   const policy = ssrfPolicyFromHttpBaseUrlAllowedOrigin(origin);
   const { lease, diagnostics } = createExporterDiagnostics();
   const read = diagnostics.collectOutboundHttpBodyMetrics?.().read;
-  const snapshot = () => read?.().map((row) => ({ ...row })) ?? [];
+  const snapshot = () => structuredClone(read?.() ?? []);
   const before = snapshot();
   try {
     const provider = async () => {
