@@ -2,6 +2,7 @@ import {
   normalizeOptionalString,
   normalizeOptionalThreadValue,
 } from "@openclaw/normalization-core/string-coerce";
+import { deliveryRoutesShareConversation } from "../../channels/conversation-resolution.js";
 import { resolveBaseConversationId } from "../../channels/plugins/session-conversation.js";
 import { normalizeTargetForProvider } from "../../infra/outbound/target-normalization.js";
 import type {
@@ -11,9 +12,20 @@ import type {
   CronFailureAlertPatch,
 } from "../types.js";
 
-function deliveryRecipientId(channel: string | undefined, to: string): string {
-  const base = resolveBaseConversationId(channel, to);
-  return (channel && normalizeTargetForProvider(channel, base)) || base;
+function sameDeliveryRecipient(
+  channel: string | undefined,
+  before: string,
+  after: string,
+): boolean {
+  const left = resolveBaseConversationId(channel, before);
+  const right = resolveBaseConversationId(channel, after);
+  if (left === right || !channel) {
+    return left === right;
+  }
+  return (
+    deliveryRoutesShareConversation({ channel, left: { to: left }, right: { to: right } }) ??
+    normalizeTargetForProvider(channel, left) === normalizeTargetForProvider(channel, right)
+  );
 }
 
 export function mergeCronDelivery(
@@ -73,8 +85,8 @@ export function mergeCronDelivery(
     existing?.to &&
     next.to &&
     next.to !== existing.to &&
-    deliveryRecipientId(next.channel, next.to) !==
-      deliveryRecipientId(existing.channel, existing.to)
+    (next.channel !== existing.channel ||
+      !sameDeliveryRecipient(next.channel, existing.to, next.to))
   ) {
     delete next.threadId;
   }

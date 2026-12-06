@@ -35,6 +35,7 @@ import {
 import { resolveCronDeliveryPreview, resolveCronDeliveryPreviews } from "./delivery-preview.js";
 import { makeCronJob } from "./delivery.test-helpers.js";
 import { resolveDeliveryTarget } from "./isolated-agent/delivery-target.js";
+import { applyJobPatch } from "./service/jobs.js";
 import type { CronDelivery, CronDeliveryPreview, CronJob, CronStoredJob } from "./types.js";
 
 afterEach(() => resetPluginRuntimeStateForTest());
@@ -139,11 +140,13 @@ it("previews the outgoing Telegram topic when an automation keeps a separate thr
     setActivePluginRegistry(
       createTestRegistry([{ pluginId: "telegram", plugin: telegramPlugin, source: "test" }]),
     );
+    job.delivery = { mode: "announce", channel: "telegram", to: "-100123", threadId: 111 };
     for (const [to, expected] of [
+      ["telegram:group:-100123", "-100123:topic:111"],
       ["-100123:topic:222", "-100123:topic:111"],
       ["-100123:direct-topic:222", "-100123:direct-topic:222"],
     ] as const) {
-      job.delivery = { mode: "announce", channel: "telegram", to, threadId: 111 };
+      applyJobPatch(job, { delivery: { to } });
       expect(await preview()).toEqual(externalPreview(expected));
     }
   }));
