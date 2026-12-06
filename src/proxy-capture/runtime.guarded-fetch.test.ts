@@ -243,7 +243,7 @@ describe("guarded capture ownership", () => {
     const controller = new AbortController();
     const secret = "fixture-transport-secret";
     registerSecretValueForRedaction(secret);
-    const reason = new Error(`caller abort ${secret}`);
+    const reason = new Error(`caller abort ${secret}: local-mint`);
     try {
       await withServer(
         (request, response) => {
@@ -252,7 +252,8 @@ describe("guarded capture ownership", () => {
         },
         async (baseUrl) => {
           const operation = fetchWithSsrFGuard({
-            url: `${baseUrl}/rejection`,
+            url: `${baseUrl}/rejection/mint`,
+            init: { headers: { Cookie: "route=mint; region=west" } },
             pinDns: false,
             policy: { allowPrivateNetwork: true },
             signal: controller.signal,
@@ -277,8 +278,8 @@ describe("guarded capture ownership", () => {
         kind: "error",
         direction: "local",
         method: "GET",
-        path: "/rejection",
-        errorText: "caller abort [REDACTED]",
+        path: "/rejection/***",
+        errorText: "caller abort [REDACTED]: local-***",
       });
       expect(event.status).toBeNull();
       expect(JSON.parse(String(event.metaJson))).toMatchObject({

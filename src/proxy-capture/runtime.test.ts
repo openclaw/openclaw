@@ -239,7 +239,8 @@ it("masks a short request credential in both bodies and headers only for that ex
     ["ordinary", { Accept: "mint" }],
   ] as const) {
     captureHttp({
-      url: "http://localhost/api/chat",
+      url: "http://localhost/api/mint?route=mint",
+      meta: { route: "local-mint", attempts: 1 },
       method: "POST",
       flowId,
       requestHeaders: {
@@ -266,6 +267,13 @@ it("masks a short request credential in both bodies and headers only for that ex
       "X-Trace-Id": `trace ${value}`,
       "Content-Type": `text/plain; id=${value}`,
     });
+    for (const event of captured) {
+      expect(event.path).toBe(`/api/${value}?route=${value}`);
+      expect(JSON.parse(String(event.metaJson))).toMatchObject({
+        route: `local-${value}`,
+        attempts: 1,
+      });
+    }
     expect(request?.contentType).toBe(`text/plain; id=${value}`);
     expect(JSON.parse(String(response?.headersJson))).toEqual({
       "x-backend-note": `bad key ${value}`,

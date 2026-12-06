@@ -61,6 +61,31 @@ export function createExactSecretValueMatcher(
   return (text) => pattern.test(text);
 }
 
+function truncatedSecretSuffixLength(
+  text: string,
+  representations: readonly SecretRepresentation[],
+): number {
+  let longestPartialSuffix = 0;
+  let normalizedRedacted: string | undefined;
+  for (const [candidate, percentCaseInsensitive] of representations) {
+    const comparableText = percentCaseInsensitive
+      ? (normalizedRedacted ??= normalizePercentEscapeHexCase(text))
+      : text;
+    const comparableCandidate = percentCaseInsensitive
+      ? normalizePercentEscapeHexCase(candidate)
+      : candidate;
+    let prefixLength = Math.min(comparableCandidate.length - 1, comparableText.length);
+    while (
+      prefixLength > longestPartialSuffix &&
+      !comparableText.endsWith(comparableCandidate.slice(0, prefixLength))
+    ) {
+      prefixLength -= 1;
+    }
+    longestPartialSuffix = Math.max(longestPartialSuffix, prefixLength);
+  }
+  return longestPartialSuffix;
+}
+
 export function createExactSecretValueRedactor(
   values: readonly string[],
 ): (text: string, sourceTruncated: boolean) => string {
@@ -73,18 +98,29 @@ export function createExactSecretValueRedactor(
   const matcher = new RegExp(representations.map(secretRepresentationPattern).join("|"), "gu");
   return (text, sourceTruncated) => {
     let redacted = text.replace(matcher, REDACTED_SECRET);
-    if (redacted.includes("\\u")) {
-      // Match decoded UTF-16 code units, but replace only their original source spans.
-      // Reflected text inside a serialized JSON string has a doubled backslash.
-      const escapes = /\\{1,2}u([\da-fA-F]{4})/gu;
+    if (/[\\%]/u.test(redacted)) {
+      // Match decoded characters while replacing only their original source spans.
+      // A JSON string can contain an already-escaped reflection.
+      const escapes = /\\{1,2}(?:u([\da-fA-F]{4})|\/)|%[\da-fA-F]{2}(?:%[89aAbB][\da-fA-F]){0,3}/gu;
       let extra = 0;
       const offsets: { end: number; extra: number }[] = [];
-      const decoded = redacted.replace(escapes, (escape, hex: string, index: number) => {
-        const end = index - extra + 1;
-        extra += escape.length - 1;
-        offsets.push({ end, extra });
-        return String.fromCharCode(Number.parseInt(hex, 16));
-      });
+      const decoded = redacted.replace(
+        escapes,
+        (escape, hex: string | undefined, index: number) => {
+          let character = hex === undefined ? "/" : String.fromCharCode(Number.parseInt(hex, 16));
+          if (escape.startsWith("%")) {
+            try {
+              character = decodeURIComponent(escape);
+            } catch {
+              return escape;
+            }
+          }
+          const end = index - extra + character.length;
+          extra += escape.length - character.length;
+          offsets.push({ end, extra });
+          return character;
+        },
+      );
       let next = 0;
       const sourceOffset = (index: number) => {
         while (next < offsets.length && offsets[next]!.end <= index) {
@@ -94,9 +130,20 @@ export function createExactSecretValueRedactor(
       };
       let result = "";
       let cursor = 0;
+      let decodedEnd = 0;
       for (const match of decoded.matchAll(matcher)) {
         result += redacted.slice(cursor, sourceOffset(match.index)) + REDACTED_SECRET;
-        cursor = sourceOffset(match.index + match[0].length);
+        decodedEnd = match.index + match[0].length;
+        cursor = sourceOffset(decodedEnd);
+      }
+      const clipped =
+        sourceTruncated && offsets.length
+          ? truncatedSecretSuffixLength(decoded.slice(decodedEnd), representations)
+          : 0;
+      if (clipped) {
+        return (
+          result + redacted.slice(cursor, sourceOffset(decoded.length - clipped)) + REDACTED_SECRET
+        );
       }
       redacted = result + redacted.slice(cursor);
     }
@@ -104,24 +151,7 @@ export function createExactSecretValueRedactor(
       return redacted;
     }
 
-    let longestPartialSuffix = 0;
-    let normalizedRedacted: string | undefined;
-    for (const [candidate, percentCaseInsensitive] of representations) {
-      const comparableText = percentCaseInsensitive
-        ? (normalizedRedacted ??= normalizePercentEscapeHexCase(redacted))
-        : redacted;
-      const comparableCandidate = percentCaseInsensitive
-        ? normalizePercentEscapeHexCase(candidate)
-        : candidate;
-      let prefixLength = Math.min(comparableCandidate.length - 1, comparableText.length);
-      while (
-        prefixLength > longestPartialSuffix &&
-        !comparableText.endsWith(comparableCandidate.slice(0, prefixLength))
-      ) {
-        prefixLength -= 1;
-      }
-      longestPartialSuffix = Math.max(longestPartialSuffix, prefixLength);
-    }
+    const longestPartialSuffix = truncatedSecretSuffixLength(redacted, representations);
     return longestPartialSuffix === 0
       ? redacted
       : `${redacted.slice(0, -longestPartialSuffix)}${REDACTED_SECRET}`;
@@ -144,6 +174,17 @@ export function collectRequestHeaderSecretValues(headers: HeadersInit): string[]
     const normalizedHeaderName = headerName.toLowerCase();
     if (normalizedHeaderName === "content-type" && headerValue === "application/json") {
       return [];
+    }
+    if (normalizedHeaderName === "cookie") {
+      const values = [headerValue];
+      for (const pair of headerValue.split(";")) {
+        const separator = pair.indexOf("=");
+        if (separator >= 0) {
+          const value = pair.slice(separator + 1).trim();
+          values.push(value.replace(/^"(.*)"$/u, "$1"));
+        }
+      }
+      return values;
     }
     if (!AUTHORIZATION_SECRET_HEADERS.has(normalizedHeaderName)) {
       return [headerValue];

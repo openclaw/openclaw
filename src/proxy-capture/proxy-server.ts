@@ -242,13 +242,19 @@ export async function startDebugProxyServer(params: {
   };
   const pending = new Set<Promise<void>>();
   const errors: unknown[] = [];
-  const recordProxyEvent = (event: ProxyCaptureEventInput): Promise<void> => {
+  const recordProxyEvent = (
+    event: ProxyCaptureEventInput,
+    redactHeaderValues: CaptureHeaderValueRedactor | undefined,
+  ): Promise<void> => {
     const operation = store.recordEvent({
       sessionId: settings.sessionId,
       ts: Date.now(),
       sourceScope: "openclaw",
       sourceProcess: settings.sourceProcess,
       ...event,
+      host: event.host && redactCaptureText(event.host, redactHeaderValues),
+      path: event.path && redactCaptureText(event.path, redactHeaderValues),
+      errorText: event.errorText && redactCaptureText(event.errorText, redactHeaderValues),
     });
     pending.add(operation);
     void operation.then(
@@ -277,20 +283,26 @@ export async function startDebugProxyServer(params: {
     }
     void (async () => {
       const flowId = randomUUID();
+      const { headers: requestHeaders, redactHeaderValues } = prepareCaptureRequestHeaders(
+        req.headers,
+      );
       let target: URL;
       try {
         target = normalizeTargetUrl(req);
       } catch (error) {
-        void recordProxyEvent({
-          protocol: "http",
-          direction: "local",
-          kind: "error",
-          flowId,
-          method: req.method,
-          host: req.headers.host,
-          path: req.url ?? "",
-          errorText: error instanceof Error ? error.message : String(error),
-        });
+        void recordProxyEvent(
+          {
+            protocol: "http",
+            direction: "local",
+            kind: "error",
+            flowId,
+            method: req.method,
+            host: req.headers.host,
+            path: req.url ?? "",
+            errorText: error instanceof Error ? error.message : String(error),
+          },
+          redactHeaderValues,
+        );
         endProxyErrorResponse(res, 400, "Invalid proxy target URL\n");
         return;
       }
@@ -299,14 +311,17 @@ export async function startDebugProxyServer(params: {
       const recordTargetEvent = (
         event: Omit<ProxyCaptureEventInput, "protocol" | "flowId" | "method" | "host" | "path">,
       ) =>
-        void recordProxyEvent({
-          protocol: targetProtocol,
-          flowId,
-          method: req.method,
-          host: target.host,
-          path: targetPath,
-          ...event,
-        });
+        void recordProxyEvent(
+          {
+            protocol: targetProtocol,
+            flowId,
+            method: req.method,
+            host: target.host,
+            path: targetPath,
+            ...event,
+          },
+          redactHeaderValues,
+        );
       try {
         assertDebugProxyDirectUpstreamAllowed();
       } catch (error) {
@@ -320,9 +335,6 @@ export async function startDebugProxyServer(params: {
         return;
       }
       const requestCapture = createBodyPreviewCapture();
-      const { headers: requestHeaders, redactHeaderValues } = prepareCaptureRequestHeaders(
-        req.headers,
-      );
       const upstream = (target.protocol === "https:" ? httpsRequest : httpRequest)(
         target,
         {
@@ -449,18 +461,22 @@ export async function startDebugProxyServer(params: {
 
   server.on("connect", (req, clientSocket, head) => {
     const flowId = randomUUID();
+    const { headers, redactHeaderValues } = prepareCaptureRequestHeaders(req.headers);
     let hostname = "127.0.0.1";
     const recordConnectEvent = (
       event: Pick<ProxyCaptureEventInput, "kind" | "errorText" | "headersJson">,
     ) =>
-      void recordProxyEvent({
-        protocol: "connect",
-        direction: "local",
-        flowId,
-        host: hostname,
-        path: req.url ?? "",
-        ...event,
-      });
+      void recordProxyEvent(
+        {
+          protocol: "connect",
+          direction: "local",
+          flowId,
+          host: hostname,
+          path: req.url ?? "",
+          ...event,
+        },
+        redactHeaderValues,
+      );
     let port;
     try {
       const parsed = parseConnectTarget(req.url);
@@ -476,7 +492,7 @@ export async function startDebugProxyServer(params: {
     }
     recordConnectEvent({
       kind: "connect",
-      headersJson: JSON.stringify(prepareCaptureRequestHeaders(req.headers).headers),
+      headersJson: JSON.stringify(headers),
     });
     try {
       assertDebugProxyDirectUpstreamAllowed();

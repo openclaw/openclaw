@@ -52,10 +52,26 @@ describe("redactedCaptureHeaders", () => {
   });
 
   it("redacts configured values only in the request that uses them", () => {
-    const value = "example-routing-label";
-    const { redactHeaderValues } = prepareCaptureRequestHeaders({ "x-route": value }, ["x-route"]);
-    expect(redactCaptureText(value, redactHeaderValues)).toBe("***");
-    expect(redactCaptureText(value)).toBe(value);
+    const value = "example-route/α";
+    const { redactHeaderValues } = prepareCaptureRequestHeaders(
+      { "x-route": value, Cookie: 'a="mint"; b=v=2' },
+      ["x-route"],
+    );
+    const encoded = [...Buffer.from(value)]
+      .map((byte) => "%" + byte.toString(16).padStart(2, "0"))
+      .join("");
+    for (const form of [
+      value,
+      encoded,
+      value.replace("-", "%2d"),
+      value.replace("/", "\\/"),
+      "mint",
+      "v=2",
+    ]) {
+      const message = "keep %2d: " + form + "!";
+      expect(redactCaptureText(message, redactHeaderValues)).toBe("keep %2d: ***!");
+      expect(redactCaptureText(message)).toBe(message);
+    }
   });
 
   it("flattens node's array-valued headers instead of dropping them", () => {
