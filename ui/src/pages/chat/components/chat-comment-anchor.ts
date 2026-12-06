@@ -18,6 +18,7 @@ export function selectedMathParts(root: Element, range: Range, readText: (part: 
     parts.push(readText(part));
     return parts;
   }
+  return undefined;
 }
 
 /** Resolve the saved DOM text offsets without changing the transcript's text nodes. */
