@@ -26,7 +26,17 @@ const embedded = await vi.hoisted(async () => {
 vi.mock("./embedded-agent.runtime.js", async () => {
   embedded.entered.resolve();
   await embedded.release.promise;
-  return { runWorkerEmbeddedTurn: embedded.run };
+  return {
+    prepareWorkerPromptRuntime: async (cwd: string) => ({
+      host: "test-host",
+      os: "test-os",
+      arch: process.arch,
+      node: process.version,
+      shell: "/bin/sh",
+      repoRoot: cwd,
+    }),
+    runWorkerEmbeddedTurn: embedded.run,
+  } satisfies typeof import("./embedded-agent.runtime.js");
 });
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => {

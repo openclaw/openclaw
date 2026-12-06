@@ -455,7 +455,11 @@ describe("gateway/node-registry", () => {
       generation: "generation-a",
     }));
     const { registry, transport } = privateFixture({ resolveCurrentPairingState });
-    publishRunner(registry, { enabled: true, launchToolNames: ["read", "exec"] });
+    publishRunner(registry, {
+      enabled: true,
+      capacity: { total: 2, available: 2 },
+      launchToolNames: ["read", "exec"],
+    });
     resolveCurrentPairingState.mockClear();
     const node = await transport.getCurrentNode("node-1", { admittedDeclaration: true });
     expect(node?.workerHost.launchToolNames).toEqual(["read", "exec"]);
