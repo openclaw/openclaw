@@ -243,6 +243,7 @@ async function executeJobCoreWithTimeoutUnfinalized(
 ): Promise<CronCoreRunOutcome> {
   const runAbortController = new AbortController();
   const progress: CronRunProgress = {};
+  let committedReminder: CronCoreRunOutcome | undefined;
   let commandSettlement: Promise<CronCoreRunOutcome> | undefined;
   const assertRunCurrent = async () => {
     runAbortController.signal.throwIfAborted();
@@ -282,6 +283,19 @@ async function executeJobCoreWithTimeoutUnfinalized(
     });
     if (settled) {
       return settled;
+    }
+    if (interruption !== "cancelled" && committedReminder) {
+      const deliveryError =
+        "The reminder reply was saved, but delivery was not confirmed before timeout";
+      return {
+        ...committedReminder,
+        deliveryError,
+        deliveryState: {
+          status: "unknown",
+          error: deliveryError,
+          failureNotification: { status: "not-requested" },
+        },
+      };
     }
     if (interruption !== "cancelled") {
       await settleTimedOutCronRun(state, job, interruption.timeoutMs, execution, commandSettlement);
@@ -408,6 +422,12 @@ async function executeJobCoreWithTimeoutUnfinalized(
       onExecutionStarted: trackExecution ? noteRunnerStarted : undefined,
       onExecutionPhase: trackExecution ? (watchdog?.notePhase ?? accumulateExecution) : undefined,
       onLaneWait: watchdog && deferTimeoutUntilExecutionStart ? noteLaneState : undefined,
+      onReplyCommitted:
+        job.schedule.kind === "at" && job.payload.kind === "systemEvent"
+          ? (result) => {
+              committedReminder = result;
+            }
+          : undefined,
       assertRunCurrent,
       onConditionFired: opts?.onConditionFired,
       providerRunSlot: providerRunSlot && {
