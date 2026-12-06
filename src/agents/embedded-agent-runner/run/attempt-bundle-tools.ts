@@ -1,5 +1,6 @@
 import { observeDiagnosticsTimelinePhases } from "../../../infra/diagnostics-timeline.js";
 import { getPluginToolMeta } from "../../../plugins/tool-metadata.js";
+import { isDeliverableMessageChannel } from "../../../utils/message-channel-normalize.js";
 import { readRunOperatorAuthority } from "../../admitted-run-context.js";
 import { createBundleLspToolRuntime } from "../../agent-bundle-lsp-runtime.js";
 import { TOOL_NAME_SEPARATOR } from "../../agent-bundle-mcp-names.js";
@@ -171,6 +172,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
     bundleMcpAllowed && Object.keys(resolveMcp().loaded.mcpServers).length > 0;
   phases.mark("attempt.bundle-tools.mcp-acquire");
   const webchatRequester = bundleMcpEnabled ? readWebchatMcpRequester(params.attempt) : undefined;
+  const messageChannel = params.attempt.messageChannel ?? params.attempt.messageProvider;
   const bundleMcpAcquisition = bundleMcpEnabled
     ? await acquireSessionMcpRuntime({
         ...mcpConfig,
@@ -184,7 +186,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
         agentDir: params.agentDir,
         requesterSenderId: params.attempt.senderId,
         agentAccountId: params.attempt.agentAccountId,
-        messageChannel: params.attempt.messageChannel ?? params.attempt.messageProvider,
+        messageChannel,
         ...(webchatRequester && profileMcpRequesterScope(webchatRequester)),
         assertRequesterCurrent: webchatRequester?.assertCurrent,
       })
@@ -205,6 +207,15 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
               toolDenylist: runtimeCapabilityProfile.policy.explicitToolDenylist,
             }
           : undefined,
+        // The Control UI renders MCP questions as cards; a chat only sees them as a prompt.
+        ...(isDeliverableMessageChannel(messageChannel ?? "")
+          ? {
+              questionDelivery: {
+                onBlockReply: params.attempt.onBlockReply,
+                onPartialReply: params.attempt.onPartialReply,
+              },
+            }
+          : {}),
         reservedToolNames: [
           ...tools.map((tool) => tool.name),
           ...(clientTools?.map((tool) => tool.function.name) ?? []),

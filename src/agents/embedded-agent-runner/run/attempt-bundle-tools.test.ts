@@ -317,6 +317,27 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
     }));
 
   it.each([
+    ["telegram", true],
+    ["webchat", false],
+    [undefined, false],
+  ] as const)("routes MCP questions of a %s run to its chat: %s", async (channel, delivered) => {
+    const input = createInput();
+    input.attempt.messageChannel = channel;
+    input.attempt.onBlockReply = vi.fn();
+    input.attempt.onPartialReply = vi.fn();
+    mockMcp();
+
+    await prepare(input);
+
+    const [materialized] = mocks.materializeBundleMcpToolsForRun.mock.calls[0] ?? [];
+    expect(materialized?.questionDelivery).toEqual(
+      delivered
+        ? { onBlockReply: input.attempt.onBlockReply, onPartialReply: input.attempt.onPartialReply }
+        : undefined,
+    );
+  });
+
+  it.each([
     { runtime: undefined, publicationAllowed: true },
     { runtime: ["sessions_spawn", "server__read"], publicationAllowed: false },
   ])(

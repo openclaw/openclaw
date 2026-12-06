@@ -341,6 +341,8 @@ export async function materializeBundleMcpToolsForRun(params: {
   agentId?: string;
   appRequester?: McpAppRequesterIdentity;
   operatorConnect?: OperatorMcpConnectContext;
+  /** Shows MCP server questions in the chat that started the run. */
+  questionDelivery?: Parameters<typeof createMcpClientElicitationHandler>[0]["delivery"];
   reservedToolNames?: Iterable<string>;
   /** Transfer the lease admitted by the manager before returning this runtime. */
   releaseLease?: () => void;
@@ -428,6 +430,7 @@ export async function materializeBundleMcpToolsForRun(params: {
                 createMcpClientElicitationHandler({
                   sessionKey: runtime.sessionKey,
                   agentId: params.agentId,
+                  delivery: params.questionDelivery,
                   prepareResourceContext:
                     runtime.isRequesterScopedServer?.(serverName) && !appRequester
                       ? undefined
