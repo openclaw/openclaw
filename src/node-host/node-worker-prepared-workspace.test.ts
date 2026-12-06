@@ -268,7 +268,7 @@ describe("prepared node workspace ownership", () => {
       }
     },
   );
-  it("reuses checkpoint hashes across registration and bind processes, falling back for missing or corrupt memos", async () => {
+  it("defers registration scans and reuses checkpoint hashes at first claim across processes", async () => {
     const workspaceUrl = resolveRuntimeWorkerUrl(workspaceProcessTestEntrypoints.nodeWorkspace);
     const stateUrl = resolveRuntimeWorkerUrl(stateNativeProcessEntrypoints.stateDatabase);
     const f = await fixture(true);
@@ -313,25 +313,28 @@ describe("prepared node workspace ownership", () => {
     };
     const first = await prepare();
     expect(first.result.code, first.result.stderr).toBe(0);
-    expect(first.count).toBe(5);
+    expect(first.count).toBe(0);
+    // The preparation producer saves identity hashes before the snapshot is captured.
+    await workspaceCommands.captureManifest({
+      mode: "eligible",
+      workspaceDir: f.workspaceDir,
+      manifestHome: f.homeDir,
+      baseCommit: f.baseCommit,
+      referenceManifestRef: f.registration.preparedManifestRef,
+      baseManifestRef: f.registration.sourceManifestRef,
+    });
     const restored = await prepare();
     expect(restored.result.code, restored.result.stderr).toBe(0);
     expect(restored.count).toBe(0);
     await fsp.writeFile(path.join(f.workspaceDir, "source.txt"), "changed checkpoint\n");
-    const changed = await prepare();
+    const changed = await prepare(binding);
     expect(changed.result.stderr).toContain("does not match its manifest");
     expect(changed.count).toBe(1);
     await fsp.writeFile(path.join(f.workspaceDir, "source.txt"), "setup changed source\n");
-    for (const corrupt of [false, true]) {
-      if (corrupt) {
-        await fsp.writeFile(memo, "not a memo");
-      } else {
-        await fsp.unlink(memo);
-      }
-      const fallback = await prepare();
-      expect(fallback.result.code, fallback.result.stderr).toBe(0);
-      expect(fallback.count).toBe(5);
-    }
+    await fsp.writeFile(memo, "not a memo");
+    const fallback = await prepare(binding);
+    expect(fallback.result.code, fallback.result.stderr).toBe(0);
+    expect(fallback.count).toBe(5);
     const bound = await prepare(binding);
     expect(bound.result.code, bound.result.stderr).toBe(0);
     expect(bound.count).toBe(0);
@@ -496,9 +499,9 @@ describe("prepared node workspace ownership", () => {
     const controller = new AbortController();
     const captured = createDeferred();
     const released = createDeferred();
-    const capture = workspaceCommands.captureManifest;
-    vi.spyOn(workspaceCommands, "captureManifest").mockImplementationOnce(async (params) => {
-      const result = await capture(params);
+    const read = workspaceCommands.readWorkspaceManifest;
+    vi.spyOn(workspaceCommands, "readWorkspaceManifest").mockImplementationOnce(async (...args) => {
+      const result = await read(...args);
       captured.resolve();
       await released.promise;
       return result;

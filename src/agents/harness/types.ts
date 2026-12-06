@@ -597,8 +597,6 @@ type AgentHarnessContract<
    * host requirements.
    */
   contextEngineHostCapabilities?: readonly import("../../context-engine/types.js").ContextEngineHostCapability[];
-  /** Native context management ignores OpenClaw Responses compaction tuning, not request policy. */
-  contextManagement?: "native";
   /** Optional prepared facts for projections that carry no execution auth. */
   routeSupport?: AgentHarnessRouteSupport;
   deliveryDefaults?: AgentHarnessDeliveryDefaults;

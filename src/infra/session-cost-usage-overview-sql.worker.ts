@@ -515,7 +515,7 @@ UNION ALL SELECT ${columns({
     num: dayOf(sql`miss.quarter_time`),
     rest: missingCount,
   })} FROM miss JOIN ps ON ps.row_id = miss.row_id
-  GROUP BY ${creator}, ${dayOf(sql`miss.quarter_time`)}, miss.label
+  GROUP BY ${creator}, ${dayStarts.length > 1 ? sql`${dayOf(sql`miss.quarter_time`)}, ` : sql``}miss.label
 UNION ALL SELECT ${columns({ kind: "provider", k1: sql`value` })} FROM (
     SELECT row_id, value FROM filt WHERE kind = 'p'
     UNION SELECT row_id, provider FROM models WHERE provider != ''

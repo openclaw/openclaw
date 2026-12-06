@@ -146,7 +146,15 @@ export function createPreparedWorkerRefresh(
         if (!workspace) {
           throw new Error("Prepared refresh returned no completed workspace");
         }
+        const snapshotId = await provider.resolvePreparedRepositorySnapshot?.(
+          record.leaseId!,
+          project.baseCommit,
+        );
+        assertCurrent();
         await options.registerPreparedWorkspace({
+          ...(snapshotId
+            ? { checkpointSnapshot: { providerId: record.providerId, snapshotId } }
+            : {}),
           record,
           deviceId: record.nodeDeviceId!,
           workspace,

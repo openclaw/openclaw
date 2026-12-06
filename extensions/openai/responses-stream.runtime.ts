@@ -104,7 +104,6 @@ export function wrapOpenAIResponsesStream(ctx: ProviderWrapStreamFnContext) {
       extraParams: {
         ...streamContext.extraParams,
         transport: "sse",
-        responsesServerCompaction: false,
       },
       streamFn: (model, context, options) => {
         // Required by the OSS preview; remove when OpenAI retires this header.

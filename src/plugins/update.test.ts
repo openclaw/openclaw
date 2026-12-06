@@ -75,6 +75,7 @@ vi.mock("./capability-consent.js", async (importOriginal) => {
     ...actual,
     // Channel routing fixtures stub installers; update-channel.consent.test.ts owns staged proof.
     prepareManagedPluginArtifactConsentHandler: async () => ({
+      onPluginArtifactAccept: async () => {},
       onBeforePluginArtifactCommit: async () => {},
       applyAcceptedSurface: <T extends PluginInstallRecord>(_pluginId: string, record: T): T =>
         record,
@@ -85,6 +86,7 @@ vi.mock("./capability-consent.js", async (importOriginal) => {
 vi.mock("./update-capability-consent.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./update-capability-consent.js")>();
   return {
+    ...actual,
     preparePluginUpdateCapabilityConsent: (
       params: Parameters<typeof actual.preparePluginUpdateCapabilityConsent>[0],
     ) => {
@@ -93,6 +95,7 @@ vi.mock("./update-capability-consent.js", async (importOriginal) => {
         return actual.preparePluginUpdateCapabilityConsent(params);
       }
       return {
+        onPluginArtifactAccept: async () => {},
         onBeforePluginArtifactCommit: async () => {},
         acceptInstallRecord: <T extends PluginInstallRecord>(record: T): T => record,
       };
