@@ -106,7 +106,10 @@ export function createGatewayChatMetadataRuntime(params: {
   refresh: (options?: ChatMetadataRefreshOptions) => Promise<void>;
   stop: () => Promise<void>;
   read: (params: ChatMetadataReadParams) => Promise<ChatMetadataResult>;
-  readModelsList: (params: PreparedModelsListRequest) => Promise<ModelsListResult | undefined>;
+  readModelsList: (
+    params: PreparedModelsListRequest,
+    options?: { retainedOnly?: boolean },
+  ) => Promise<ModelsListResult | undefined>;
   readStartup: (
     params: ChatStartupProjectionReadParams,
   ) => Promise<ChatStartupProjectionResult | undefined>;
@@ -455,6 +458,7 @@ export function createGatewayChatMetadataRuntime(params: {
   };
   const readModelsList = async (
     request: PreparedModelsListRequest,
+    options?: { retainedOnly?: boolean },
   ): Promise<ModelsListResult | undefined> => {
     assertAgentDatabaseReadAdmitted(request.agentId);
     const agentId = normalizeAgentId(request.agentId);
@@ -473,7 +477,7 @@ export function createGatewayChatMetadataRuntime(params: {
       !authStoresCurrent(current.facts) ||
       current.facts.agents.some((agent) => !agent.owner.isCurrent());
     const retained = rebuilding ? await retainedModelsList(key, request) : undefined;
-    if (retained) {
+    if (retained || options?.retainedOnly) {
       return retained;
     }
     let generation: PreparedMetadataGeneration | undefined;
@@ -732,7 +736,7 @@ export function createGatewayChatMetadataRuntime(params: {
     fail,
     invalidate,
     read: (readParams) => trackWork(read(readParams)),
-    readModelsList: (request) => trackWork(readModelsList(request)),
+    readModelsList: (request, options) => trackWork(readModelsList(request, options)),
     readStartup: (startupParams) => trackWork(readStartup(startupParams)),
     refresh: (options) => trackWork(refresh(options)),
     stop,

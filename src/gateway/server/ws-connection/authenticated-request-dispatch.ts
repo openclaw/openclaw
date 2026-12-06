@@ -61,7 +61,7 @@ import {
 import type { GatewayWsClient } from "../ws-types.js";
 import type { GatewayWsMessageHandlerParams } from "./message-handler-types.js";
 import { createGatewayRpcDiagnostics } from "./request-diagnostics.js";
-import { GatewayRequestStartTimeoutError, scheduleGatewayRequestStart } from "./request-start.js";
+import { scheduleGatewayRequestStart } from "./request-start.js";
 
 const MAX_UNAUTHORIZED_ROLE_FAILURES = 10;
 
@@ -482,7 +482,6 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
 
       const executeRequest = async () => {
         diagnostics?.bindTrace();
-        const settled = createDeferredCore();
         let entry: GatewayRequestEntry | undefined;
         // Ordinary mutations survive reconnects; an explicit reload wait instead
         // belongs to its requester so disconnect can release its admission fence.
@@ -534,13 +533,7 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
           // deadline. Operator requests share bounded starts without serializing completion.
           if (client.connect.role === "operator") {
             diagnostics?.startQueue();
-            const start = scheduleGatewayRequestStart(
-              frameBytes,
-              req,
-              connId,
-              settled.promise,
-              context.requestEntryLifetime?.signal,
-            );
+            const start = scheduleGatewayRequestStart(frameBytes, req, connId);
             if (!start) {
               respond(
                 false,
@@ -592,15 +585,14 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
             ),
           );
         } catch (err) {
-          const startTimedOut = err instanceof GatewayRequestStartTimeoutError;
-          dispatchOutcome = startTimedOut ? "returned" : "threw";
+          dispatchOutcome = "threw";
           // Failure diagnostics and responses belong to the same request trace as the handler.
-          if (!startTimedOut && client.connectionSignal?.aborted) {
+          if (client.connectionSignal?.aborted) {
             // The requester has gone and its close is already logged; nobody can act on this.
             logGateway.debug(
               `request handler failed after disconnect: ${formatRequestHandlerErrorForLog(err)}`,
             );
-          } else if (!startTimedOut) {
+          } else {
             logGateway.error(`request handler failed: ${formatRequestHandlerErrorForLog(err)}`);
           }
           const staleInstall = classifyGatewayStaleInstall(err);
@@ -616,13 +608,10 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
                       retryAfterMs: err.retryAfterMs,
                       details: err.details,
                     }
-                  : startTimedOut
-                    ? { retryable: true, details: { reason: "request-start-timeout" } }
-                    : undefined),
+                  : undefined),
               }),
           );
         } finally {
-          settled.resolve();
           policyResponse?.finish();
           diagnostics?.finish(signal?.aborted ? "cancelled" : dispatchOutcome);
           entry?.release();

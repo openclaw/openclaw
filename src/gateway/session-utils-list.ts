@@ -48,6 +48,7 @@ import {
   retainCurrentSessionListPartitions,
 } from "./session-list-view-cache.js";
 import { projectSessionOwnerRunningCounts } from "./session-owner-running-counts.js";
+import { awaitSessionProjectionPreparation } from "./session-projection-work.js";
 import type { SessionRowGeneration } from "./session-row-identity.js";
 import { withReadySessionRows } from "./session-row-prepared-read.js";
 import {
@@ -575,8 +576,6 @@ export async function listProjectedSessions(params: {
   const selectionPreparation = {
     metadataOnly: !search && opts.hasBoard === undefined,
     includeCatalog: true,
-    requireCurrentCatalog: true,
-    catalogSignal: client?.connectionSignal,
   };
   return projection.withSelectionPreparation(async () => {
     const dirtyRowCount = projection.dirtyRowCount;
@@ -585,15 +584,21 @@ export async function listProjectedSessions(params: {
     const waitStarted = performance.now();
     let yieldCount = 0;
     let searchIdentities: Awaited<ReturnType<typeof prepareSessionSearchIdentityNames>> | undefined;
+    // Join the in-flight preparation, then at most one covering this request's start, and
+    // serve what is published; writes made meanwhile reach the next request.
     do {
       yieldCount++;
-      await projection.prepareSelection({ ...selectionPreparation, yieldForCatalog: true });
+      await awaitSessionProjectionPreparation(
+        projection.prepareSelection({ ...selectionPreparation, yieldForCatalog: true }),
+        () => !projection.membershipPublished,
+      );
       if (search && !opts.searchTitlesOnly) {
         searchIdentities = await prepareSessionSearchIdentityNames(projection, opts, true);
       }
     } while (
-      projection.needsSelectionPreparation(selectionPreparation) ||
-      (searchIdentities && searchIdentities.cfg !== projection.state.cfg)
+      yieldCount < 2 &&
+      (projection.needsSelectionPreparation(selectionPreparation) ||
+        (searchIdentities && searchIdentities.cfg !== projection.state.cfg))
     );
     let prepareSyncMs = 0;
     const selectPage = () => {

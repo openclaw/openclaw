@@ -28,7 +28,11 @@ import { resolveRequestedSessionAgentId } from "./session-request-agent.js";
 import { invalidSessionRequest } from "./session-request-error.js";
 import { withReadySessionRows, type SessionRowReadView } from "./session-row-prepared-read.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
-import { authorizeIncognitoSessionTarget } from "./session-sharing-policy.js";
+import {
+  authorizeIncognitoSessionTarget,
+  type SessionSharingTarget,
+} from "./session-sharing-policy.js";
+import { prepareSessionMutationFacts } from "./session-sharing-preparation.js";
 import { prepareProjectedSessionSharing } from "./session-sharing-read.js";
 import { resolveSessionStoreKey } from "./session-store-key.js";
 import { resolveGatewaySessionDisplayName } from "./session-utils-display.js";
@@ -114,8 +118,22 @@ export async function withPreparedSessionResolve<T>(
   consume: (result: SessionsResolveResult) => T,
 ): Promise<T> {
   const { projection, p } = params;
+  // An exact key is a proof-of-knowledge read: its membership comes from committed SQLite.
+  // Anonymous public reads and callers without an operator boundary never consult membership.
+  const key = normalizeOptionalString(p.key);
+  const startCfg = projection.getPolicyConfig();
+  const keyAgent = key && resolveRequestedSessionAgentId(startCfg, key, p.agentId, "read");
+  const keyAccess =
+    key && keyAgent && keyAgent.ok && hasOperatorBoundary(params.client, startCfg)
+      ? await prepareSessionMutationFacts({
+          cfg: startCfg,
+          sessionKey: key,
+          agentId: keyAgent.agentId,
+          allowMissing: true,
+        })
+      : undefined;
+  const keyFacts = keyAccess ? () => keyAccess.readCurrent(projection.state.cfg) : undefined;
   const prepare = async () => {
-    const key = normalizeOptionalString(p.key);
     const assertCurrent = () => {
       if (params.isCurrent?.() === false) {
         throw new Error(
@@ -141,6 +159,7 @@ export async function withPreparedSessionResolve<T>(
       }
       const result = resolveSessionKeyFromResolveParams({
         ...params,
+        keyFacts,
         p: selectionParams,
         candidateKeys,
         preparedRead,
@@ -214,10 +233,14 @@ export async function withPreparedSessionResolve<T>(
       }
     }
   };
-  // Indexed URL/key reads prepare only their candidates, independent of roster refreshes.
-  return p.key || p.reference || p.shortId
-    ? prepare()
-    : projection.withSelectionPreparation(prepare);
+  try {
+    // Indexed URL/key reads prepare only their candidates, independent of roster refreshes.
+    return await (p.key || p.reference || p.shortId
+      ? prepare()
+      : projection.withSelectionPreparation(prepare));
+  } finally {
+    keyAccess?.release();
+  }
 }
 
 export function resolveSessionKeyFromResolveParams(params: {
@@ -228,16 +251,20 @@ export function resolveSessionKeyFromResolveParams(params: {
   publicOnly?: boolean;
   candidateKeys?: ReadonlySet<string>;
   preparedRead?: SessionRowReadView;
+  /** Exact-key sharing facts from the request's committed read; discovery uses the projection. */
+  keyFacts?: () => { target: SessionSharingTarget | null; membership: ReadonlySet<string> };
 }): SessionsResolveResult {
   const { client, p, projection } = params;
   const noSessionFoundResult = (message: string): SessionsResolveResult =>
     p.allowMissing ? { ok: true, missing: true } : invalidSessionRequest(message);
   const { cfg, policyConfig } = projection.state;
+  const keyFacts = params.keyFacts?.();
   const sharing = prepareProjectedSessionSharing({
     cfg: policyConfig,
     client,
-    isMember: (target, identity) =>
-      projection.hasMembership(target.storePath, target.storeKey, identity),
+    isMember: keyFacts
+      ? (_target, identity) => keyFacts.membership.has(identity)
+      : (target, identity) => projection.hasMembership(target.storePath, target.storeKey, identity),
   });
   const entryFilter = params.publicOnly
     ? (key: string, entry: SessionEntry) =>
@@ -253,7 +280,11 @@ export function resolveSessionKeyFromResolveParams(params: {
         if (!owner.ok) {
           return false;
         }
-        const target = projection.sharingTarget({ key, agentId: owner.agentId });
+        const target = keyFacts
+          ? keyFacts.target?.canonicalKey === key
+            ? keyFacts.target
+            : null
+          : projection.sharingTarget({ key, agentId: owner.agentId });
         return Boolean(target && sharing.canReadTarget(target));
       });
   const prepare = (

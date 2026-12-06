@@ -444,8 +444,12 @@ it("keeps pending Worker metadata, membership, and summary facts across optional
     await backfill.publish();
     expect(projection.dirtyRowCount).toBe(1);
     release.resolve();
-    const result = await reading;
+    // The in-flight list serves after its selection read and one exact read of the page row;
+    // the write and member removal made during them reach the next request.
+    const inFlight = await reading;
     expect(reads).toBe(2);
+    expect(inFlight.sessions.map((row) => row.key)).toEqual([scope.sessionKey]);
+    const result = await listSessions({ client, context, request });
     expect(result.sessions).toHaveLength(1);
     expect(result.sessions[0]).toMatchObject({
       key: scope.sessionKey,

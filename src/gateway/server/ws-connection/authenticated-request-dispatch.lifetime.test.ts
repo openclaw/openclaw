@@ -5,6 +5,7 @@ import path from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveStateDir } from "../../../config/paths.js";
+import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import type { GatewayRequestOptions } from "../../server-methods/types.js";
 import { dispatchProfile } from "../client-fixtures.test-support.js";
@@ -46,40 +47,45 @@ function mockDispatchStage(
 }
 
 describe("authenticated request completion", { concurrent: false }, () => {
-  it("holds reconnect capacity through handler settlement (throw)", async () => {
+  it("starts unrelated requests while earlier preparations never settle", async () => {
     const held = createDeferredCore();
-    const full = createDeferredCore();
-    const starts: string[] = [];
-    // mock-isolation: Control handler settlement to measure reconnect capacity ownership.
+    // mock-isolation: Hold handler preparation indefinitely, as a projection-blocked read does.
     vi.doMock("./authenticated-request-dispatch.server-methods.runtime.js", () => ({
       handleGatewayRequest: async ({ req, respond }: GatewayRequestOptions) => {
-        starts.push(req.id);
-        respond(true);
-        if (starts.length === 4) {
-          void nextTurn().then(full.resolve);
+        if (req.id.startsWith("held")) {
+          await held.promise;
         }
-        await held.promise;
-        throw new Error("synthetic preparation failure");
+        respond(true);
       },
     }));
     const { createDispatchTestHarness, createOperatorWsClient, requestFrame } =
       await import("./authenticated-request-dispatch.test-support.js");
     const harness = createDispatchTestHarness();
     const client = createOperatorWsClient();
-    const calls = Array.from({ length: 8 }, (_, index) =>
-      harness.dispatcher.dispatch(
-        requestFrame(String(index), "sessions.subscribe", { limit: 100 }),
-        client,
-      ),
-    );
+    const blocked = [
+      requestFrame("held-0", "sessions.subscribe", { limit: 100 }),
+      requestFrame("held-1", "models.list"),
+      requestFrame("held-2", "sessions.messages.subscribe", { key: "main", initialHistory: {} }),
+      requestFrame("held-3", "sessions.messages.subscribe", { key: "a", includeApprovals: true }),
+      requestFrame("held-4", "sessions.subscribe", { limit: 100 }),
+    ].map((frame) => harness.dispatcher.dispatch(frame, client));
+    const later = [
+      requestFrame("catalog", "models.list"),
+      requestFrame("unsubscribe", "sessions.messages.unsubscribe", { key: "main" }),
+      requestFrame("send", "chat.send"),
+    ].map((frame) => harness.dispatcher.dispatch(frame, client));
     try {
-      await full.promise;
-      expect(starts).toEqual(["0", "1", "2", "3"]);
+      const responses = Promise.all(
+        ["catalog", "unsubscribe", "send"].map((id) => harness.awaitResponseFrame(id)),
+      );
+      // Prompt starts, not the old 30-second start timeout or a test timeout.
+      await expect(
+        racePromiseWithAbortSignal(responses, AbortSignal.timeout(2_000)),
+      ).resolves.toMatchObject([{ ok: true }, { ok: true }, { ok: true }]);
     } finally {
       held.resolve();
-      await Promise.all(calls);
+      await Promise.all([...blocked, ...later]);
     }
-    expect(starts).toEqual(["0", "1", "2", "3", "4", "5", "6", "7"]);
   });
 
   it.for(["lazy import", "start scheduler"] as const)(

@@ -900,18 +900,6 @@ measures the warm empty response; this mode cannot combine with `--adopted`.
 The fixture contains session metadata, not a 35 GiB transcript database or a
 workspace file tree; it does not claim their disk scan or storage latency.
 
-Add `--queue-wait-ms 100` to measure the real Gateway request-start queue before
-each measured handler call. Four admitted `models.list` preparations hold their
-settlement promises; a fifth approval subscription queues ahead of the catalog
-on the same synthetic connection. The four holds release after the requested
-delay. `queueLatency` and `queueThreadCpu` cover catalog enqueue to grant;
-handler timings start after grant. All six admissions and the timed holds settle
-before the next operation, including when the catalog bypasses the blocked
-subscription. Whole-cycle CPU, allocation and elapsed include queue setup and
-settlement. Initial and warmup calls do not use the queue. Values must be below
-the queue's 30-second deadline; zero disables the scenario. This proves the queue
-owner and handler together without WebSocket transport or real model discovery.
-
 ```sh
 node --expose-gc --trace-gc-nvp --import ./scripts/tsx.mjs \
   scripts/perf/session-catalog-selection-measure.ts \

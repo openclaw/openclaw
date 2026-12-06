@@ -3,6 +3,7 @@ import {
   readSessionRuntimeOwnershipAsync,
   SessionRuntimeOwnershipChanged,
 } from "../agents/harness/session-runtime-ownership.js";
+import { readSessionActivitySummary } from "../config/sessions/activity-summary.js";
 import { readSessionActorRowFacts } from "../config/sessions/session-actor-replica.js";
 import { sessionStoreLane } from "../config/sessions/session-transcript-worker-resources.js";
 import { withSessionHistoryWorkerDatabases } from "../config/sessions/session-transcript-worker-runtime.js";
@@ -23,6 +24,24 @@ import {
   type SessionRowStore,
 } from "./session-row-projection-record.js";
 import { prepareSessionRowSharedFacts } from "./session-row-projection-shared-facts.js";
+
+/** Facets read for one entry stay valid for another with the same session and runtime owner. */
+function sameDatabaseFactsOwner(
+  read: PreparedSessionRowDatabaseFacts["entry"],
+  live: NonNullable<Row["storedEntry"]>,
+) {
+  return (
+    read.sessionId === live.sessionId &&
+    read.lifecycleRevision === live.lifecycleRevision &&
+    read.sessionStartedAt === live.sessionStartedAt &&
+    read.agentHarnessId === live.agentHarnessId &&
+    read.modelSelectionLocked === live.modelSelectionLocked &&
+    read.pluginOwnerId === live.pluginOwnerId &&
+    read.previousSessionId === live.previousSessionId &&
+    read.worktree?.id === live.worktree?.id &&
+    read.repositoryWorkspaceId === live.repositoryWorkspaceId
+  );
+}
 
 /** Worker read owners retain each physical source through current row-facts installation. */
 export async function withSessionRowDatabaseFacts(
@@ -73,6 +92,7 @@ export async function withSessionRowDatabaseFacts(
   }
   const rows = ids.flatMap((id) => owner.rows.get(id) ?? []);
   const rowRevisions = new Map(rows.map((row) => [identity(row), row.databaseFactsRevision]));
+  const rowEntries = new Map(rows.map((row) => [identity(row), row.storedEntry]));
   const env = owner.env;
   const shared = captureOpenClawStateReadWorkerContext({
     env,
@@ -206,18 +226,42 @@ export async function withSessionRowDatabaseFacts(
         }
         sharedRead?.assertCurrent();
         if (owner.isActive()) {
-          const currentIds = rows
-            .filter(
-              (row) =>
-                (owner.dirty.has(identity(row)) ||
-                  (owner.selected?.has(identity(row)) &&
-                    isColdArchivedSessionRow(owner.rows.get(identity(row)) ?? row))) &&
-                isCurrentGeneration(row, owner.rows.get(identity(row))) &&
-                owner.rows.get(identity(row))?.databaseFactsRevision ===
-                  rowRevisions.get(identity(row)) &&
-                (ownershipReads.get(identity(row))?.isCurrent() ?? true),
-            )
-            .map(identity);
+          const currentIds: string[] = [];
+          for (const row of rows) {
+            const id = identity(row);
+            const live = owner.rows.get(id);
+            if (
+              !live ||
+              !(
+                owner.dirty.has(id) ||
+                (owner.selected?.has(id) && isColdArchivedSessionRow(live))
+              ) ||
+              !isCurrentGeneration(row, live) ||
+              !(ownershipReads.get(id)?.isCurrent() ?? true)
+            ) {
+              continue;
+            }
+            if (live.databaseFactsRevision !== rowRevisions.get(id)) {
+              // A publication during the read wins with its committed entry. This read still
+              // publishes the facets it derived for the same session and runtime owner, as the
+              // publication would have carried them. Without a published entry (uncertain
+              // facts), the row stays dirty for the next read.
+              const read = preparedFacts.get(id);
+              const entry = live.storedEntry;
+              if (
+                !read ||
+                !entry ||
+                entry === rowEntries.get(id) ||
+                !sameDatabaseFactsOwner(read.entry, entry) ||
+                // As at publication: a summary needs the watermark its read prepared.
+                (readSessionActivitySummary(entry) && !read.activitySummaryWatermark)
+              ) {
+                continue;
+              }
+              preparedFacts.set(id, { ...read, entry });
+            }
+            currentIds.push(id);
+          }
           consume.accept(currentIds, preparedFacts);
         }
       },

@@ -152,9 +152,6 @@ it.each(["member revocation", "owner reassignment"] as const)(
   async (change) => {
     const deferred = createDeferredCore<SessionMembershipFacts>();
     readFacts.mockReturnValueOnce(deferred.promise);
-    if (change === "member revocation") {
-      readFacts.mockResolvedValueOnce(snapshot(target.identity, []));
-    }
     using projection = membershipProjection([target]);
     const viewers = Array.from({ length: 50 }, () => projection.prepare());
     projection.invalidate({
@@ -178,7 +175,8 @@ it.each(["member revocation", "owner reassignment"] as const)(
     expect(projection.membership(target.storePath, sessionKey)).toEqual(
       change === "member revocation" ? [] : ["alice"],
     );
-    expect(readFacts).toHaveBeenCalledTimes(change === "member revocation" ? 2 : 1);
+    // The in-flight snapshot publishes; the revocation made during it reapplies over it.
+    expect(readFacts).toHaveBeenCalledOnce();
     if (change === "member revocation") {
       expect(projection.ready(target.filename, sessionKey)).toBe(true);
     }
@@ -204,6 +202,8 @@ it.each(["replace", "remove", "dispose"] as const)(
     }
     deferred.resolve(snapshot(target.identity, ["alice"]));
     await prepared;
+    // One prepare awaits one read pass; the replaced store reads on the next caller.
+    await projection.prepare();
     expect(projection.membership(target.storePath, sessionKey)).toEqual(
       operation === "replace" ? ["bob"] : undefined,
     );
@@ -321,7 +321,9 @@ it.each(["key", "store"] as const)(
         : { all: true, scope: { storePath: target.filename }, factsInvalidated: true },
     );
     stale.resolve(initial);
-    await expect(preparing).rejects.toThrow("reader unavailable");
+    // The in-flight pass settles; the uncertain change stays withheld for the next pass.
+    await preparing;
+    await expect(projection.prepare()).rejects.toThrow("reader unavailable");
     for (const storePath of [target.storePath, alias.storePath, target.filename]) {
       expect(projection.membership(storePath, sessionKey)).toEqual([]);
       expect(projection.ready(storePath, sessionKey)).toBe(false);
