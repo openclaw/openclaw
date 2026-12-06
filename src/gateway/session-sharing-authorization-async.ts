@@ -8,6 +8,7 @@ import {
   retainPreparedSessionSharingFacts,
   projectSessionSharingEntry,
 } from "../config/sessions/session-accessor.sqlite-entry-cache.js";
+import { SessionSharingAcquisitionSupersededError } from "../config/sessions/session-accessor.sqlite-sharing-acquisition.js";
 import { SessionCanonicalKeyMigrationRequiredError } from "../config/sessions/session-canonical-key-error.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { captureSessionEntryView } from "../config/sessions/session-entry-view.js";
@@ -44,6 +45,7 @@ import {
   prepareSessionDelegatedOperatorAuthority,
   prepareSessionParticipantSystemTurnAuthority,
 } from "./session-delegated-operator-source.js";
+import { chatHistoryUnavailableError } from "./session-history-error.js";
 import { sessionMethodDatabaseAdmission, isSessionTargetMethod } from "./session-method-policy.js";
 import { SessionMutationAuthorizationChangedError } from "./session-mutation-authorization-error.js";
 import { restoreSessionOperatorSource } from "./session-operator-sources.js";
@@ -735,6 +737,16 @@ export async function resolveSessionMutationAuthorizationAsync(
     };
   } catch (error) {
     release();
+    if (
+      params.method === "chat.history" &&
+      error instanceof SessionMutationFactsUnavailableError &&
+      error.cause instanceof SessionSharingAcquisitionSupersededError
+    ) {
+      request.assertInvocationCurrent?.();
+      return {
+        error: chatHistoryUnavailableError("chat.history", "session changed while reading history"),
+      };
+    }
     if (
       !talk &&
       !(error instanceof AgentSelectionRequiredError) &&
