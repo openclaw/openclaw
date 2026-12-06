@@ -4,6 +4,7 @@ import {
   captureAnthropicRequest,
   registerParityHostLifecycle,
 } from "../../../../packages/ai/src/provider-transport-parity.test-support.js";
+import { buildSourceConversationContext } from "../../../auto-reply/reply/groups.js";
 import { buildInboundUserContext } from "../../../auto-reply/reply/inbound-meta.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -13,6 +14,7 @@ import type { SessionSystemPromptReport } from "../../../config/sessions/types.j
 import { createUserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.js";
 import { addSession, appendOutput, deleteSession } from "../../bash-process-registry.js";
 import { createProcessSessionFixture } from "../../bash-process-registry.test-helpers.js";
+import { buildCurrentTurnInstructions } from "../../internal-runtime-context.js";
 import * as mediaTaskStatus from "../../media-generation-task-status.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import { convertToLlm } from "../../sessions/messages.js";
@@ -527,6 +529,68 @@ describe("prepareEmbeddedAttemptPromptContext", () => {
     expect(secondContent).not.toContain("## Temporal Context");
     expect(secondContent).not.toContain("## Active Subagents");
     expect(secondContent).not.toContain("Active exec sessions at turn start (snapshot):");
+  });
+
+  it("renews only an identical full turn-instructions block still present in request history", async () => {
+    const { input } = createInput();
+    const sessionCtx = { ChatType: "direct", Provider: "webchat" } as const;
+    const firstText = buildSourceConversationContext({
+      sessionCtx,
+      sourceReplyDeliveryMode: "automatic",
+    });
+    const otherText = buildSourceConversationContext({
+      sessionCtx,
+      sourceReplyDeliveryMode: "message_tool_only",
+    });
+    const prepare = async (text: string, history: AgentMessage[], retain = true) =>
+      (
+        await prepareContext({
+          ...input,
+          sessionVersion: 4,
+          appendOnlyRuntimeContext: retain,
+          messages: history,
+          systemPromptRuntimeContextFragments: [buildCurrentTurnInstructions(text, true)],
+        })
+      ).runtimeContextMessageForCurrentTurn!;
+    const first = await prepare(firstText, messages);
+    const second = await prepare(firstText, [...messages, first]);
+    const changed = await prepare(otherText, [first, second]);
+    const policy = { appendOnlyRuntimeContext: true, sessionVersion: 4 };
+    const render = (
+      history: AgentMessage[],
+      retain = true,
+      supportsTurnInstructionReferences = true,
+      inHistorySystemUpdates = false,
+    ) => {
+      const result = normalizeMessagesForLlmBoundary(history, {
+        ...policy,
+        supportsTurnInstructionReferences,
+        inHistorySystemUpdates,
+        appendOnlyRuntimeContext: retain,
+      }).at(-1);
+      return result?.role === "custom" ? result.content : undefined;
+    };
+    expect(render([first, second])).toContain("For this turn only");
+    // Responses may later send a checkpoint and only its suffix; the current block must stand alone.
+    expect(render([first, second], true, false)).toContain(firstText);
+    expect(render([first, second], true, true, true)).toContain(firstText);
+    expect(render([first, second])).not.toContain(firstText);
+    expect(render([first, second, changed])).toContain(otherText);
+    // Both carriers and ordinary input may be serialized as role=user on local routes.
+    const quoted: AgentMessage = { role: "user", content: first.content, timestamp: 1 };
+    expect(render([first, quoted, second])).toContain(firstText);
+    expect(render([first, changed, second])).toContain(firstText);
+    // Compaction or a fork kept this turn but removed its predecessor. Reproject the same
+    // persisted carrier: full instructions, not an orphaned reference to missing history.
+    expect(render([second])).toContain(firstText);
+    expect(render([{ ...first, excludeFromContext: true }, second])).toContain(firstText);
+    expect(second.content).toContain(firstText);
+    expect(render([{ role: "user", content: first.content, timestamp: 1 }, second])).toContain(
+      firstText,
+    );
+    expect(render([first, second], false)).not.toEqual(
+      expect.stringContaining("For this turn only"),
+    );
   });
 
   it("adds no second snapshot copy when an attempt is retried within one turn", async () => {
