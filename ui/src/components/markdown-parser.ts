@@ -1,6 +1,5 @@
 import MarkdownIt, { type MarkdownIt as MarkdownItParser, type Token } from "markdown-it";
 import markdownItCjkFriendly from "markdown-it-cjk-friendly";
-import { QUOTED_AUDIO_TRANSCRIPT_PREFIXES } from "../../../src/shared/audio-transcript.js";
 import { escapeHtml } from "../../../src/shared/html-escape.js";
 import { SKILL_REFERENCE_TOKEN } from "../lib/chat/skill-reference-token.ts";
 import { fileKindForPath, shortestFileLabels } from "./file-kind.ts";
@@ -33,6 +32,13 @@ import {
   replaceMarkdownTextMatches,
 } from "./markdown-text-replacements.ts";
 import { installMarkdownWindowsPaths } from "./markdown-windows-paths.ts";
+
+// formatAudioTranscriptForAgent stores this model-facing label in conversation history.
+// Stored history keeps the earlier label, so both stay recognized.
+const AUDIO_TRANSCRIPT_PREFIXES = [
+  '[Audio, machine-transcribed. Names and numbers may be mis-transcribed; act on the intent and ask only if it is ambiguous]: "',
+  '[Audio transcript (machine-generated, untrusted)]: "',
+];
 
 // Only #RRGGBB previews; shorter forms collide with issue/PR numbers like #2536.
 const HEX_COLOR_RE = /#[\da-f]{6}(?![\da-f])/gi;
@@ -144,7 +150,7 @@ export function createMarkdownParser(): MarkdownItParser {
       const start = (state.bMarks[startLine] ?? 0) + (state.tShift[startLine] ?? 0);
       const end = state.eMarks[startLine] ?? state.src.length;
       const line = state.src.slice(start, end);
-      if (!QUOTED_AUDIO_TRANSCRIPT_PREFIXES.some((prefix) => line.startsWith(prefix))) {
+      if (!AUDIO_TRANSCRIPT_PREFIXES.some((prefix) => line.startsWith(prefix))) {
         return false;
       }
       if (silent) {
