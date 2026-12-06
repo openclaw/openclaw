@@ -312,6 +312,7 @@ async function runWithModelFallbackInternal<T>(
       const usesExplicitApiKey =
         !userLockedAuthProfileEligible &&
         shouldPreferExplicitConfigApiKeyAuth(params.cfg, candidate.provider) &&
+        !candidate.configuredFallbackProfileId &&
         !params.resolveConfiguredAuthProfileId?.(candidate.provider, candidate.model) &&
         resolveProviderEntryApiKeyProfileReference(authSelection).kind === "literal";
       let profileIds = usesExplicitApiKey
