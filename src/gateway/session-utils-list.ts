@@ -576,8 +576,6 @@ export async function listProjectedSessions(params: {
   const selectionPreparation = {
     metadataOnly: !search && opts.hasBoard === undefined,
     includeCatalog: true,
-    requireCurrentCatalog: true,
-    catalogSignal: client?.connectionSignal,
   };
   return projection.withSelectionPreparation(async () => {
     const dirtyRowCount = projection.dirtyRowCount;

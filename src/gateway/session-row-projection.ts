@@ -420,6 +420,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     if (!records.hasEntry(row) || (!databaseFacts && !isIncognitoSessionKey(row.key))) {
       return false;
     }
+    catalog.notePresented();
     const links = readChildLinks(row, databaseFacts !== undefined);
     const prepared = readRow({
       row,
@@ -616,19 +617,18 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
   });
   void ensureMaterialized().catch(() => {});
   backfill.start();
-  const { needsExactMembershipPreparation, prepareMembershipFacts, ...membershipRead } =
-    rowMembership.createSessionRowMembershipReadAccess({
-      membership,
-      runInOwner: inOwnerContext,
-      isActive: () => !disposed,
-      topologyDirty: () => topologyDirty,
-      topology,
-      lookup,
-      stores: () => stores,
-      owner: (): Parameters<typeof readPreparedSessionRows>[0] => projection,
-      needsRowFactsPreparation: rowFacts.needsPreparation,
-      prepareRowFacts: rowFacts.prepare,
-    });
+  const membershipRead = rowMembership.createSessionRowMembershipReadAccess({
+    membership,
+    runInOwner: inOwnerContext,
+    isActive: () => !disposed,
+    topologyDirty: () => topologyDirty,
+    topology,
+    lookup,
+    stores: () => stores,
+    owner: (): Parameters<typeof readPreparedSessionRows>[0] => projection,
+    needsRowFactsPreparation: rowFacts.needsPreparation,
+    prepareRowFacts: rowFacts.prepare,
+  });
   const projection = {
     readRestoredCompletion: restoredRuns.restore(rows.values()),
     readLinkedWorkParents: (row: records.EntryRow) =>
@@ -663,7 +663,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     readPreparedSpawnedBy,
     describe,
     ...rowRelations.createSessionRowAncestorReads({
-      state: () => ({ cfg, context: metadata.current, catalog }),
+      state: () => ({ cfg, context: metadata.current }),
       referenced,
       lookup,
       prepareExactRows,
@@ -673,13 +673,6 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       describe,
       inOwnerContext,
       placementFacts,
-      membership: {
-        prepare: prepareMembershipFacts,
-        needsPreparation: needsExactMembershipPreparation,
-        get published() {
-          return membership.published;
-        },
-      },
       isActive: () => !disposed,
       projection: (): Parameters<typeof readPreparedSessionRows>[0] => projection,
     }),

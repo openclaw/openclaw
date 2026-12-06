@@ -4,15 +4,10 @@ import {
   getSessionActorStorageBinding,
 } from "../config/sessions/session-actor-storage-binding.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
-import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
-import {
-  awaitSessionProjectionPreparation,
-  sessionProjectionNotReady,
-} from "./session-projection-work.js";
+import { sessionProjectionNotReady } from "./session-projection-work.js";
 import type { createSessionRowPlacementProjection } from "./session-row-placement-projection.js";
 import {
   SessionRowFactsPending,
-  SessionRowCatalogPending,
   withReadySessionRows,
   type SessionRowReadView,
   type SessionRowPreparationOptions,
@@ -201,7 +196,6 @@ export function createSessionRowAncestorReads(owner: {
   state: () => {
     cfg: records.Inputs["cfg"];
     context: SessionRowReadView["state"]["rowContext"];
-    catalog: { prepareCurrent: (signal?: AbortSignal) => Promise<void> };
   };
   referenced: (reference: string) => records.Row | undefined;
   lookup: (query: records.Lookup) => records.Row | undefined;
@@ -220,13 +214,6 @@ export function createSessionRowAncestorReads(owner: {
   describe: SessionRowReadView["describe"];
   inOwnerContext: ReturnType<typeof AsyncLocalStorage.snapshot>;
   placementFacts: ReturnType<typeof createSessionRowPlacementProjection>;
-  membership: {
-    prepare: () => Promise<void>;
-    needsPreparation: (
-      queries: (config: records.Inputs["cfg"]) => readonly records.Lookup[],
-    ) => boolean;
-    readonly published: boolean;
-  };
   isActive: () => boolean;
   projection: () => SessionRowReadView & {
     isCurrent(row: records.Row): boolean;
@@ -239,11 +226,7 @@ export function createSessionRowAncestorReads(owner: {
         ...owner.state(),
         referenced: owner.referenced,
         prepare: (row) =>
-          records.hasEntry(row) &&
-          owner.placementFacts.isPrepared(row.entry.sessionId) &&
-          !owner.membership.needsPreparation(() => [
-            { ...row, storePath: row.storeTarget.storePath },
-          ])
+          records.hasEntry(row) && owner.placementFacts.isPrepared(row.entry.sessionId)
             ? (read ?? owner).describe({ ...row, storePath: row.storeTarget.storePath }, row)
             : undefined,
       }),
@@ -281,15 +264,12 @@ export function createSessionRowAncestorReads(owner: {
       const archivedRows = options?.metadataOnly ? undefined : owner.retainArchiveRows();
       // Reserve priority before topology can release both this request and a bulk drain.
       const releaseExactPreparation = owner.retainExactPreparation();
-      // Await each preparation once, then serve what is published; later writes reach the
-      // next request.
-      let membershipPrepared = false;
+      // Await each row preparation once, then serve what is published; later writes reach the
+      // next request. Access callers read membership at request start, not from this view.
       const preparedRows = new Map<string, number>();
-      let reboundCatalog = false;
       const preparedPending = new Set<string>();
       try {
         while (owner.isActive()) {
-          let consumed = false;
           try {
             return await owner.placementFacts.withPreparedRows<T>(
               owner.projection(),
@@ -315,13 +295,6 @@ export function createSessionRowAncestorReads(owner: {
                     return row?.entry?.archivedAt !== undefined ? [records.identity(row)] : [];
                   }),
                 );
-                if (!membershipPrepared && owner.membership.needsPreparation(() => targets)) {
-                  membershipPrepared = true;
-                  return awaitSessionProjectionPreparation(
-                    owner.membership.prepare(),
-                    () => !owner.membership.published,
-                  );
-                }
                 if (options?.metadataOnly) {
                   return owner.prepareSelection({ metadataOnly: true }, () =>
                     selectedRows.flatMap((row) => (row ? [records.identity(row)] : [])),
@@ -334,10 +307,7 @@ export function createSessionRowAncestorReads(owner: {
                   preparedRows,
                 );
               },
-              (read) => {
-                consumed = true;
-                return consume(read);
-              },
+              consume,
               options?.selection
                 ? () =>
                     owner.prepareSelection(
@@ -347,12 +317,6 @@ export function createSessionRowAncestorReads(owner: {
               options?.metadataOnly,
             );
           } catch (error) {
-            if (error instanceof SessionRowCatalogPending && !consumed && !reboundCatalog) {
-              reboundCatalog = true;
-              const signal = getAsyncWorkSignal();
-              await owner.inOwnerContext(() => owner.state().catalog.prepareCurrent(signal));
-              continue;
-            }
             if (!(error instanceof SessionRowFactsPending)) {
               throw error;
             }

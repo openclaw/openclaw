@@ -484,14 +484,6 @@ export async function authorizeGatewayRequestPreDispatch(params: {
       const subscriptionAccessOnly =
         params.method === "sessions.messages.subscribe" &&
         resolveDirectIncognitoTargets(params.method, params.requestParams).length === 0;
-      if (projection && subscriptionAccessOnly) {
-        // Observers need committed sharing facts, not display rows held by an active turn's
-        // worker refresh. Incognito reads keep their transient exact-row preparation.
-        params.markSessionSubscribePhase?.("accessFacts");
-        if (projection.needsMembershipPreparation()) {
-          await projection.prepareMembership();
-        }
-      }
       params.markSessionSubscribePhase?.(
         subscriptionAccessOnly ? "accessFacts" : "projectionReadiness",
       );
