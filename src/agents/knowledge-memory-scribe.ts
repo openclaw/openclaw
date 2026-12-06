@@ -49,23 +49,23 @@ export class MemoryScribeWork {
 
   report(): string {
     if (!this.checked) {
-      return "Scribe status: needs attention — This run did not check the selected Memory files.";
+      return "Scribe status: needs attention — This run did not check the selected Memory files. Start the import again.";
     }
     const states = [...this.files.values()];
     if (!states.length) {
-      return "Scribe status: done — No selected Memory files were found.";
+      return "Scribe status: done — No Memory files to import.";
     }
     const processed = states.filter(({ state }) => state === "processed").length;
     const skipped = states.filter(({ state }) => state === "skipped").length;
     const unverified = states.length - processed - skipped;
     const files = (count: number) => `${count} ${count === 1 ? "file" : "files"}`;
     if (skipped === states.length) {
-      return `Scribe status: done — Nothing new to import. ${files(skipped)} checked and already imported.`;
+      return `Scribe status: done — Nothing new to import. Already imported: ${files(skipped)}.`;
     }
     const summary = [
       processed ? `Processed ${files(processed)}.` : undefined,
-      skipped ? `Skipped ${files(skipped)} already imported.` : undefined,
-      unverified ? `Could not verify import progress for ${files(unverified)} checked.` : undefined,
+      skipped ? `Skipped ${files(skipped)} that were already imported.` : undefined,
+      unverified ? `Could not confirm the import for ${files(unverified)}.` : undefined,
     ]
       .filter(Boolean)
       .join(" ");
