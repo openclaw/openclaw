@@ -307,38 +307,40 @@ export function ChatEffortPickerPanel(props: ChatEffortPickerPanelProps) {
       )}
       {!props.speedOnly && view().showReasoning && (
         <div class="chat-controls__reasoning-panel">
-          <MenuHeading
-            label={t("chat.modelControls.effort")}
-            trailing={
-              <span
-                ref={(element) => (valueLabel = element)}
-                class="oc-menu-heading__value chat-controls__effort-value"
-                data-inherited={!view().hasThinkingOverride ? "true" : "false"}
-                aria-hidden="true"
-              >
+          {!props.compactKeyboard && (
+            <MenuHeading
+              label={t("chat.modelControls.effort")}
+              trailing={
                 <span
-                  ref={(element) => (committedLabel = element)}
-                  data-chat-thinking-preview-committed
+                  ref={(element) => (valueLabel = element)}
+                  class="oc-menu-heading__value chat-controls__effort-value"
+                  data-inherited={!view().hasThinkingOverride ? "true" : "false"}
+                  aria-hidden="true"
                 >
-                  {view().reasoningValueText}
+                  <span
+                    ref={(element) => (committedLabel = element)}
+                    data-chat-thinking-preview-committed
+                  >
+                    {view().reasoningValueText}
+                  </span>
+                  <For each={view().sliderStops} keyed={(stop) => stop.value}>
+                    {(stop, index) => (
+                      <span
+                        ref={elementRef<HTMLSpanElement>((element) => {
+                          previewLabels.add(element);
+                          return () => previewLabels.delete(element);
+                        })}
+                        data-chat-thinking-preview-index={index()}
+                        hidden
+                      >
+                        {formatEffortLabel(stop().label)}
+                      </span>
+                    )}
+                  </For>
                 </span>
-                <For each={view().sliderStops} keyed={(stop) => stop.value}>
-                  {(stop, index) => (
-                    <span
-                      ref={elementRef<HTMLSpanElement>((element) => {
-                        previewLabels.add(element);
-                        return () => previewLabels.delete(element);
-                      })}
-                      data-chat-thinking-preview-index={index()}
-                      hidden
-                    >
-                      {formatEffortLabel(stop().label)}
-                    </span>
-                  )}
-                </For>
-              </span>
-            }
-          />
+              }
+            />
+          )}
           {view().sliderStops.length > 1 ? (
             <div
               ref={elementRef<HTMLDivElement>((element) => {

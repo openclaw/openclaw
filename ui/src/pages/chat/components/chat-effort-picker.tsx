@@ -185,10 +185,54 @@ export function ChatEffortPicker(props: ChatEffortPickerParams) {
       </Show>
       <Show
         when={
-          visible() &&
-          (!separateSpeed() || view().showReasoning || props.accessProgram !== undefined)
+          props.compactKeyboard && !props.reserved && (view().showReasoning || props.accessProgram)
         }
       >
+        {(_available) => {
+          const [open, setOpen] = createSignal(false);
+          const panelId = `chat-keyboard-effort-${createUniqueId()}`;
+          return (
+            <>
+              <button
+                type="button"
+                class="chat-controls__inline-select-trigger chat-controls__effort-trigger chat-controls__keyboard-effort"
+                data-chat-thinking-select="true"
+                data-chat-thinking-value={view().selectedThinkingValue}
+                aria-label={
+                  view().showReasoning ? view().triggerAriaLabel : t("chat.modelControls.effort")
+                }
+                aria-expanded={open() ? "true" : "false"}
+                aria-controls={panelId}
+                disabled={props.disabled}
+                onMouseDown={preserveEditorFocus}
+                onClick={() => setOpen(!open())}
+              >
+                <span class="chat-controls__inline-select-label">
+                  {view().showReasoning
+                    ? view().reasoningValueText
+                    : t("chat.modelControls.effort")}
+                </span>
+                <span class="chat-controls__inline-select-chevron" aria-hidden="true">
+                  <Icon name="chevronUp" />
+                </span>
+              </button>
+              <div
+                id={panelId}
+                class="chat-controls__keyboard-effort-panel"
+                hidden={!open()}
+                onMouseDown={preserveEditorFocus}
+              >
+                <Show when={open()}>
+                  <ChatLazyBoundary>
+                    <ChatEffortPickerPanel {...props} view={view()} />
+                  </ChatLazyBoundary>
+                </Show>
+              </div>
+            </>
+          );
+        }}
+      </Show>
+      <Show when={!props.compactKeyboard && visible()}>
         {(_visible) => {
           const [open, setOpen] = createSignal(false);
           const pickerOverlay = createChatPickerOverlay((details) => setOpen(details.open));
@@ -196,7 +240,6 @@ export function ChatEffortPicker(props: ChatEffortPickerParams) {
             <details
               ref={pickerOverlay.details}
               onClick={pickerOverlay.onClick}
-              onMouseDown={preserveEditorFocus}
               onToggle={pickerOverlay.onToggle}
               class={[
                 "chat-controls__inline-select chat-controls__effort-picker",
