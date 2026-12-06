@@ -395,6 +395,14 @@ describe("qa confidence report", () => {
       "summary pass=true",
     ],
     ["live", "skipped", [], "live-usage", false, "token summary has no live-usage rows"],
+    [
+      "legacy",
+      "evaluated",
+      [{ usageSource: "live-usage" }],
+      undefined,
+      false,
+      "Live token summary lacks configured runtime selection. Collect a new summary with qa suite --token-efficiency and run qa parity-report --runtime-axis --token-efficiency --summary <path-to-new-qa-suite-summary.json>.",
+    ],
   ] as const)(
     "evaluates %s token evidence",
     async (_name, status, rows, expectedSource, passed, details) => {

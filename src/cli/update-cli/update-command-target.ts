@@ -25,6 +25,7 @@ import {
   resolveNpmLifecyclePolicyGate,
   type ResolvedGlobalInstallTarget,
 } from "../../infra/update-global.js";
+import { resolveServingNpmFrontend } from "../../infra/update-npm-frontend.js";
 import { createUpdatePreflightFailure } from "../../infra/update-preflight-details.js";
 import { isFailedUpdateStep, updateRunStepsFromResultStep } from "../../infra/update-run-step.js";
 import { describeUnsupportedGit } from "../../infra/update-runner-git-commands.js";
@@ -292,7 +293,7 @@ export async function resolveUpdateCommandTarget(
       }
       if (channel === "dev" && requestedChannel !== "dev" && !opts.sourceUpdate) {
         try {
-          devTarget = readDevUpdateTarget();
+          devTarget ??= readDevUpdateTarget();
         } catch (error) {
           await refuseUpdate("invalid-dev-target", formatErrorMessage(error));
           return undefined;
@@ -323,6 +324,7 @@ export async function resolveUpdateCommandTarget(
       let downgradeRisk = false;
       let fallbackToLatest = false;
       let packageInstallSpec: string | null = null;
+      let previewFrontend: string | undefined;
       let packageInstallEnv: NodeJS.ProcessEnv | undefined;
       let packageInstallTarget: ResolvedGlobalInstallTarget | undefined;
       let installedPackageName: string;
@@ -368,8 +370,16 @@ export async function resolveUpdateCommandTarget(
         recoveryState.triageTarget.root = root;
         recoveryState.triageTarget.nodeRunner = packageUpdateNodeRunner;
         installedPackageName = (await readPackageName(root)) ?? DEFAULT_PACKAGE_NAME;
+        if (opts.dryRun && !malformedConfig && installKind === "package") {
+          previewFrontend = await resolveServingNpmFrontend(
+            root,
+            updateStepTimeoutMs,
+            runCommandWithTimeout,
+          );
+        }
+        const ownerRoot = previewFrontend ?? root;
         const manager = await (malformedConfig ? assertGlobalUpdateOwner : resolveGlobalManager)({
-          root,
+          root: ownerRoot,
           installKind,
           timeoutMs: updateStepTimeoutMs,
           pkgOwnership,
@@ -406,7 +416,7 @@ export async function resolveUpdateCommandTarget(
                 : manager,
             runCommand: runCommandWithTimeout,
             timeoutMs: updateStepTimeoutMs,
-            pkgRoot: root,
+            pkgRoot: ownerRoot,
             honorPackageRoot:
               managedServiceRootRedirect !== null ||
               managedServiceRoot !== undefined ||
@@ -419,7 +429,7 @@ export async function resolveUpdateCommandTarget(
             // Candidate staging runs npm lifecycle scripts before the runtime preflight rebinds PATH.
             packageInstallEnv = withNodeRuntimePath(packageInstallEnv, packageUpdateNodeRunner);
           }
-          if (packageInstallTarget.manager === "npm") {
+          if (packageInstallTarget.manager === "npm" && !previewFrontend) {
             const destination = await inspectNpmGlobalDestination(root, packageInstallTarget, opts);
             if (destination.kind !== "owned" && destination.kind !== "empty") {
               await refuseUpdate(destination.reason, destination.message, destination.failureFacts);
@@ -677,6 +687,7 @@ export async function resolveUpdateCommandTarget(
 
       return {
         root,
+        ...(previewFrontend ? { previewFrontend } : {}),
         ...(inspectionWarning ? { inspectionWarning } : {}),
         ...(preflightSteps.length ? { preflightSteps } : {}),
         mode: await resolveMode(),

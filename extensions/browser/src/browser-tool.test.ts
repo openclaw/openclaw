@@ -1774,7 +1774,6 @@ describe("browser tool upload inbound media fallback (#83544)", () => {
     },
   );
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
 
 describe("browser observation actions and tab previews", () => {
   afterEach(() => vi.restoreAllMocks());

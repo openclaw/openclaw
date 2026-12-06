@@ -34,10 +34,14 @@ type GuestGatewayOptions = {
   invitedScopes?: OperatorScope[];
   maxInvitedAccess?: "read" | "suggest" | "send";
   /** "creator" makes carol an uncapped non-admin writer instead of a capped invitee. */
-  carolRole?: "invited" | "creator";
+  carolRole?: "invited" | "creator" | "administrator";
+  /** Adds a second model on the same provider as the default model's fallback. */
+  fallbackModelId?: string;
   invitedTools?: string[];
   cronEnabled?: boolean;
   invitedAlsoAllow?: string[];
+  /** Registry projects the invited role may use without operator.write. */
+  invitedProjects?: "*" | string[];
   setupPlugins?: (
     state: Awaited<ReturnType<typeof createOpenClawTestState>>,
   ) => Promise<OpenClawConfig["plugins"]>;
@@ -122,6 +126,13 @@ async function startInvitedGuestGateway(
     await listenProvider(provider),
     "committed-mention",
   );
+  const fallback = options.fallbackModelId
+    ? buildMockOpenAiResponsesProvider(model.config.baseUrl, options.fallbackModelId)
+    : undefined;
+  const modelParams = {
+    agentRuntime: { id: "openclaw" },
+    params: { transport: "sse", openaiWsWarmup: false },
+  } as const;
   const scopes: OperatorScope[] = ["operator.admin"];
   const guestScopes: OperatorScope[] = options.approvalOwnership
     ? ["operator.read", "operator.write", "operator.approvals"]
@@ -181,19 +192,24 @@ async function startInvitedGuestGateway(
         defaults: {
           workspace: state.workspaceDir,
           skipBootstrap: true,
-          model: { primary: model.modelRef },
+          model: {
+            primary: model.modelRef,
+            ...(fallback ? { fallbacks: [fallback.modelRef] } : {}),
+          },
           models: {
-            [model.modelRef]: {
-              agentRuntime: { id: "openclaw" },
-              params: { transport: "sse", openaiWsWarmup: false },
-            },
+            [model.modelRef]: modelParams,
+            ...(fallback ? { [fallback.modelRef]: modelParams } : {}),
           },
         },
       },
       models: {
         mode: "replace",
         providers: {
-          [model.providerId]: { ...model.config, request: { allowPrivateNetwork: true } },
+          [model.providerId]: {
+            ...model.config,
+            ...(fallback ? { models: [...model.config.models, ...fallback.config.models] } : {}),
+            request: { allowPrivateNetwork: true },
+          },
         },
       },
       plugins: plugins ?? { slots: { memory: "none" } },
@@ -229,6 +245,7 @@ async function startInvitedGuestGateway(
             invited: {
               agents: ["main"],
               scopes: invitedScopes,
+              ...(options.invitedProjects ? { projects: options.invitedProjects } : {}),
               sessions: {
                 others: options.others ?? "invited",
                 maxInvitedAccess: options.maxInvitedAccess,

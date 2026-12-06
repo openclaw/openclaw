@@ -647,23 +647,27 @@ export function expandReplyTargetWork(
   transcriptItems: readonly ChatRenderItem[],
   expandedToolCards: Map<string, boolean>,
   messageId: string,
+  messageKeys?: ReadonlySet<string>,
 ): void {
+  const matches = (source: MessageGroup["messages"][number]) =>
+    messageKeys
+      ? messageKeys.has(source.key)
+      : persistedMessageEntryId(source.message) === messageId;
   for (const item of transcriptItems) {
     const parts = item.kind === "agent-run-frame" ? item.parts : [item];
     for (const part of parts) {
-      if (
-        part.kind === "group" &&
-        isSessionActivityGroup(part) &&
-        part.messages.some((source) => persistedMessageEntryId(source.message) === messageId)
-      ) {
-        setExpansionState(expandedToolCards, "session-activity:" + part.key, true);
+      if (part.kind === "group" && isSessionActivityGroup(part)) {
+        for (const source of part.messages) {
+          if (matches(source)) {
+            setExpansionState(
+              expandedToolCards,
+              "session-activity:" + (isInterSessionMessage(source.message) ? source.key : part.key),
+              true,
+            );
+          }
+        }
       }
-      if (
-        part.kind === "work-group" &&
-        part.groups.some((group) =>
-          group.messages.some((source) => persistedMessageEntryId(source.message) === messageId),
-        )
-      ) {
+      if (part.kind === "work-group" && part.groups.some((group) => group.messages.some(matches))) {
         setExpansionState(expandedToolCards, part.key, true);
       }
     }

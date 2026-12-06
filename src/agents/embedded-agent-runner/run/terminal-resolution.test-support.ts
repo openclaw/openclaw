@@ -133,6 +133,7 @@ export function makeTerminalInput(input: TerminalInputOverrides = {}): TerminalI
       recoveredFinalAssistantPayloadsAfterPromptTimeout: undefined,
       finalAssistantRawText: undefined,
       attemptToolSummary: undefined,
+      runToolSummary: undefined,
       failureSignal: undefined,
       replyDeliveryState: "missing",
       sourceReplyDeliveryState: "missing",
@@ -174,20 +175,4 @@ export async function resolveTerminalText(overrides: TerminalInputOverrides) {
   const resolved = await resolveTerminal(overrides);
   expectComplete(resolved);
   return resolved.result.payloads?.[0]?.text;
-}
-
-export function compactionAssistantFixture(id: string) {
-  return buildEmbeddedRunnerAssistant({
-    stopReason: "length",
-    providerReplay: {
-      v: 1,
-      type: "openai-responses-compaction",
-      id,
-      data: "opaque-compaction",
-      provider: "openai",
-      api: "openai-responses",
-      model: "gpt-5.6-luna",
-      baseUrlHash: "base-url-hash",
-    },
-  });
 }

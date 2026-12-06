@@ -30,27 +30,18 @@ import type { GroupedMessagePresentation } from "./chat-message-bubble-presentat
 import { ExpandedToolCardContent } from "./chat-message-deferred.tsx";
 import { SubagentName } from "./chat-subagent-badge.tsx";
 import { ChatToolIcon, ToolIcon, syncToolDisclosureOverflow } from "./chat-tool-card-chrome.tsx";
+import { toolCardRowIcon } from "./chat-tool-card-row-icon.ts";
 import type { ToolCardProps } from "./chat-tool-card-types.ts";
-import { catalogToolIcon, catalogToolOperation } from "./chat-tool-operation-copy.ts";
+import { catalogToolOperation, resolveToolOperationLabel } from "./chat-tool-operation-copy.ts";
 import { ToolOutcomeSummary } from "./chat-tool-outcome-summary.solid.tsx";
 import { toolWorkspacePath, type ToolRenderOptions } from "./chat-tool-render-model.ts";
 import {
   formatSessionLaunchLimit,
-  resolveToolOperationLabel,
   resolveToolRowVerb,
   SESSION_LAUNCH_LIMIT_STYLE,
 } from "./chat-tool-row-presentation.ts";
 
 registerEnglishCatalog(registerChatToolLabelsEnglish);
-
-const TOOL_ROW_ICONS: Partial<Record<ToolCallView["kind"], string>> = {
-  command: "squareTerminal",
-  read: "fileText",
-  edit: "pencil",
-  write: "fileCode",
-  search: "search",
-  fetch: "globe",
-};
 
 function resolveCollapsedToolDetail(card: ToolCard, displayDetail: string | undefined) {
   if (displayDetail?.trim()) {
@@ -320,7 +311,7 @@ export function ToolCardRow(props: ToolCardProps) {
             name={
               readSubagentCancellation(card())
                 ? "bot"
-                : (TOOL_ROW_ICONS[view().kind] ?? catalogToolIcon(display().name) ?? display().icon)
+                : (toolCardRowIcon(view().kind, display().name) ?? display().icon)
             }
             tool={{ toolName: display().name, pluginToolIcons: props.options.pluginToolIcons }}
           />

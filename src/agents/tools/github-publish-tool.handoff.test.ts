@@ -81,6 +81,7 @@ it.for([
   "participant-published",
   "published-behind-full-queue",
   "publication-failed",
+  "publication-refused",
   "failed",
   "stop",
   "undelivered",
@@ -94,7 +95,8 @@ it.for([
       participantPublication ||
       outcome === "published" ||
       outcome === "published-behind-full-queue" ||
-      outcome === "publication-failed";
+      outcome === "publication-failed" ||
+      outcome === "publication-refused";
     const failedPublication = {
       status: "failed",
       requestId: "local-publication",
@@ -225,7 +227,7 @@ it.for([
           }
           expect(getSessionControllerEntryForOperation(operation).successorBarrier).toBeDefined();
           order.push("prepare");
-          if (outcome === "failed") {
+          if (outcome === "failed" || outcome === "publication-refused") {
             respond(false, undefined, { code: "UNAVAILABLE", message: "Saved source preserved" });
           } else if (outcome === "publication-failed") {
             respond(true, failedPublication);
@@ -521,12 +523,15 @@ it.for([
             expect(await resumed.promise).toContain(
               outcome === "publication-failed"
                 ? JSON.stringify(failedPublication)
-                : outcome === "failed"
+                : outcome === "failed" || outcome === "publication-refused"
                   ? "Saved source preserved"
                   : localPublication
                     ? '"status":"published"'
                     : '"status":"prepared"',
             );
+            if (outcome === "publication-refused") {
+              expect(await resumed.promise).not.toContain("await its result");
+            }
             expect(order).toEqual(["yield", "cleanup", "prepare", "resume"]);
             expect(enqueue).toHaveBeenCalledOnce();
             expect(resumedCallerError).toBeUndefined();

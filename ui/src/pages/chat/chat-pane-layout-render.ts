@@ -13,13 +13,13 @@ import { scopedAgentParamsForSession } from "../../lib/sessions/navigation.ts";
 import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { resolveSessionWorkspace } from "../../lib/sessions/workspace.ts";
 import { PaneOutboxRecovery } from "./chat-outbox-recovery.tsx";
-import { filesJump, PaneAttachmentCatalog } from "./chat-pane-attachment-catalog.ts";
 import { sidebarPanelDefinitions } from "./chat-pane-embedded-panels.ts";
 import { ChatPaneHeaderLayout, type PaneDetailsActions } from "./chat-pane-header-layout.ts";
 import type { PaneLayoutData } from "./chat-pane-layout-view.tsx";
-import type { createChatPaneRails } from "./chat-pane-rails.ts";
+import { filesJump, type createChatPaneRails } from "./chat-pane-rails.ts";
 import type { ResolvedBoardView } from "./chat-pane-shared.ts";
 import { renderSidebarRegion } from "./chat-pane-sidebar-layout.ts";
+import { workspaceLinkPresentation } from "./chat-pane-workspace-links.ts";
 import { hasTerminalRunStatus } from "./chat-run-working.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { createChatToolIcons, type PluginToolIcons } from "./chat-tool-icon-controller.ts";
@@ -91,12 +91,6 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
   }
 
   private toolIcons?: PluginToolIcons;
-  private readonly attachmentCatalog = new PaneAttachmentCatalog();
-
-  override dispose(): void {
-    this.attachmentCatalog.dispose();
-    super.dispose();
-  }
 
   mountToolIcons(readGateway: () => unknown): void {
     this.toolIcons = createChatToolIcons(() => {
@@ -222,7 +216,7 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
         : undefined;
     const subagentStopInNotice =
       this.sessionPresentation === "desktop" &&
-      !this.onBackToSubagents &&
+      !this.subagentReader &&
       chatProps.disabledBanner?.presentation === "compact";
     const canShowNewMessages = this.sessionPresentation !== "desktop" || conversationVisible;
     const paneChatProps: ChatProps = merge(chatProps, {
@@ -262,16 +256,7 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
             }
           }
         : undefined,
-      onOpenWorkspaceFile: chatProps.onOpenWorkspaceFile
-        ? (target) => {
-            const result = chatProps.onOpenWorkspaceFile?.(target);
-            // The native file owner admits the preview synchronously before its async read.
-            if (state.connected && state.client) {
-              this.onSidebarPanelOpened("workspace");
-            }
-            return result;
-          }
-        : undefined,
+      ...workspaceLinkPresentation(state, () => this.onSidebarPanelOpened("workspace"), chatProps),
       onOpenWorkspace: () => openPanelSlot("workspace"),
       onOpenSessionDiff: chatProps.onOpenSessionDiff
         ? () => {
@@ -288,23 +273,11 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
       pluginToolIcons: this.toolIcons,
       presented: {
         owner: this.element,
-        isPresented: () => (this.active || Boolean(this.onBackToSubagents)) && this.presented,
+        isPresented: () => (this.active || Boolean(this.subagentReader)) && this.presented,
       },
       progressCardVisibility: panePresentation,
       transcriptVisible: slotPresentation("conversation"),
     } satisfies Partial<ChatProps>);
-    sessionWorkspace.transcriptAttachments = this.attachmentCatalog.read({
-      state,
-      selectedSession,
-      currentAgentId,
-      chatProps,
-      paneChatProps,
-      gateway: this.context.gateway,
-      presentation: this.sessionPresentation,
-      workspacePresented: slotPresentation("workspace").isPresented(),
-      showMessage: filesJump(chatProps, mobileHost, conversationVisible, openPanelSlot),
-      sessionWorkspace,
-    });
     const { headerDetails, subagentHeader } = this.renderHeaderDetails({
       elements: this.detailsElements,
       state,
@@ -334,10 +307,11 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
     this.syncSessionCompanionPresentation(companionPresented.isPresented() && !mobileHost?.exiting);
     // Another pane can own keyboard focus while this desktop remains visible.
     const desktopPresented = slotPresentation("desktop");
+    const desktopAgentId = scopedAgentParamsForSession(state, state.sessionKey).agentId;
     const discoveredDesktopSource = this.activeSessionResources.desktopSource(
       state.client,
       state.sessionKey,
-      scopedAgentParamsForSession(state, state.sessionKey).agentId,
+      desktopAgentId,
       state.connectionEpoch,
       this.resourceSessionObservation()?.row ?? undefined,
     );
@@ -347,7 +321,7 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
         .find((panel) => panel.slot === "desktop")?.environmentId ??
       (discoveredDesktopSource !== undefined
         ? discoveredDesktopSource
-        : resolveChatPaneDesktopTarget(selectedSession));
+        : resolveChatPaneDesktopTarget(selectedSession, desktopAgentId));
     const desktopFocusKey = JSON.stringify([
       state.sessionKey,
       this.connectionGeneration,
@@ -465,6 +439,18 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
       },
       dashboard: !this.compact ? this.boardPanelSource(board, sidebarLayout) : null,
       workspace: headerWorkspace,
+      workspaceAttachmentSource: () => ({
+        state,
+        selectedSession,
+        currentAgentId,
+        chatProps,
+        paneChatProps,
+        gateway: this.context.gateway,
+        presentation: this.sessionPresentation,
+        workspacePresented: slotPresentation("workspace").isPresented(),
+        showMessage: filesJump(chatProps, mobileHost, conversationVisible, openPanelSlot),
+        sessionWorkspace,
+      }),
       workspacePresented: slotPresentation("workspace"),
       detail: {
         chat: paneChatProps,
@@ -679,7 +665,7 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
         };
       },
       presentationId: this.presentationId,
-      presentation: this.compact || this.onBackToSubagents ? undefined : this.sessionPresentation,
+      presentation: this.compact || this.subagentReader ? undefined : this.sessionPresentation,
       mobileHost,
       externalPanelsToggle,
       conversationTab: {

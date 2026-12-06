@@ -15,7 +15,7 @@ beforeEach(() => {
 });
 afterEach(() => endFeature());
 
-describe("Your devices actions", () => {
+describe("Signed-in devices actions", () => {
   afterEach(() => {
     cleanupSolid();
   });
@@ -38,7 +38,7 @@ describe("Your devices actions", () => {
       const done = showOwnerDevicesDialog({
         client: { request } as unknown as GatewayBrowserClient,
       });
-      await vi.waitFor(() => expect(document.body.textContent).toContain("Your devices"));
+      await vi.waitFor(() => expect(document.body.textContent).toContain("Signed-in devices"));
       await vi.waitFor(() => expect(request).toHaveBeenCalledWith("openclawId.status", {}));
       const security = () => document.querySelector<HTMLButtonElement>("button[aria-expanded]");
       await vi.waitFor(() => expect(security()).not.toBeNull());

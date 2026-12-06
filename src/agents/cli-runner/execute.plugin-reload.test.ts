@@ -21,7 +21,7 @@ afterEach(() => {
 });
 
 it("delivers a turn that outlives its backend instance's retirement", async ({ signal }) => {
-  // Regression #144809: a retained CLI turn and its cleanup outlive plugin retirement.
+  // A retained CLI turn and its cleanup outlive plugin retirement.
   const owner = new PluginInstance("anthropic");
   const finish = createDeferred();
   const started = createDeferred();

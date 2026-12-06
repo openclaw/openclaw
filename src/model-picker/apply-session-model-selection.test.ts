@@ -124,7 +124,7 @@ it.each([false, true])(
       expect(thinking.level).toBeUndefined();
       expect(thinking.catalog).toContainEqual(pending ? observed : catalog[1]);
     } finally {
-      clearFollowupQueue(params.sessionKey);
+      clearFollowupQueue(params.sessionKey, "reset");
     }
   },
 );

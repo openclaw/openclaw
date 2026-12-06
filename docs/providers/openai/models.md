@@ -207,7 +207,10 @@ custom endpoints and request-header overrides do not inherit these grants.
 
 This discovery uses read-only requests, not billable Responses probes. Successful
 Platform and ChatGPT HTTP observations are cached for up to 60 seconds by
-credential and endpoint; explicit catalog refresh bypasses that cache. This HTTP
+credential and endpoint; explicit catalog refresh bypasses that cache. If the
+OpenClaw runtime cannot confirm the requested Daybreak program from its catalog,
+it refreshes once before rejecting the request. It still checks the selected
+account's access immediately before sending. This HTTP
 TTL does not periodically refresh an already published account catalog; its
 normal refresh and credential-change lifecycle still applies. A replaced
 credential, missing or empty program metadata, or a failed capability refresh
@@ -323,7 +326,6 @@ Responses endpoint. Configure the existing model settings:
           agentRuntime: { id: "openclaw" },
           params: {
             transport: "auto",
-            responsesServerCompaction: false,
           },
         },
       },
@@ -359,9 +361,7 @@ Responses endpoint. Configure the existing model settings:
   contains effort controls, finish that input with a compatible Astra model
   and mode before switching.
 
-The example disables automatic server compaction because OpenAI cannot combine
-it with configuration updates. Cache-preserving effort changes also exclude
-automatic truncation, pro mode, and API multi-agent mode. The original effort
+Cache-preserving effort changes exclude automatic truncation, pro mode, and API multi-agent mode. The original effort
 and admitted controls survive transport expiry and Gateway restarts in saved
 provider replay metadata. Matching history replays the same prefix without
 extending socket or provider cache lifetimes. Rewritten or compacted history,

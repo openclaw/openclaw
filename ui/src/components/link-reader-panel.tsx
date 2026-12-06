@@ -226,7 +226,7 @@ function PanelView(
         id: item.id,
         label: item.label,
         url: item.url,
-        title: item.title,
+        title: item.label,
         icon: item.icon,
         className: item.className,
         domId: item.id + "-label",

@@ -119,7 +119,8 @@ it("keeps safe form Markdown across fields and with the recorded answers", async
     expect(page.querySelector(".chat-question-message :is(img, [onerror], script)")).toBeNull();
   };
   await waitForSolid(expectMessage);
-  expect(page.textContent).toMatch(/Move draft\.txt\?.*Choose \*\*scope\*\*/s);
+  expect(page.textContent).toMatch(/Move draft\.txt\?.*Choose scope/s);
+  expect(page.querySelector(".chat-question-panel__prompt strong")?.textContent).toBe("scope");
   const first = page.querySelector<HTMLButtonElement>('[role="radio"]')!;
   expect(first.textContent).toContain("**One**");
   first.click();

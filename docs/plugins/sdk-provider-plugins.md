@@ -290,6 +290,9 @@ not retain or close the shared pool; the Gateway owns its shutdown.
       "name": "Acme AI",
       "description": "Acme AI model provider",
       "providers": ["acme-ai"],
+      "providerNames": {
+        "acme-ai": "Acme AI"
+      },
       "modelSupport": {
         "modelPrefixes": ["acme-"]
       },
@@ -325,6 +328,8 @@ not retain or close the shared pool; the Gateway owns its shutdown.
     ```
     </CodeGroup>
 
+    `providerNames` is the name people see for each provider id, in error
+    messages and model pickers, instead of the id.
     `setup.providers[].envVars` lets OpenClaw detect credentials without
     loading your plugin runtime. Add `providerAuthAliases` when a provider
     variant should reuse another provider id's auth. `modelSupport` is
@@ -696,6 +701,24 @@ conversations, or transfer refresh grants to a transport.
 
 ## Provider stream decorators
 
+Provider model-profile policy has two optional synchronous hooks, also available
+from the existing `provider-policy-api` artifact:
+
+- `resolveModelProfileClasses` receives the selected provider and original model
+  ID, runtime, task, and existing classes. Return replacement classes or
+  `undefined` to preserve them. Preserve unrelated classes. This runs before one
+  profile selection; it does not select a provider, model, or credential.
+- `prepareModelProfileExtraParams` receives validated common chat defaults and
+  configured params after alias normalization. Return the full params object.
+  Lower defaults only when neither accepted spelling is an own property;
+  explicit `undefined`, `null`, and `false` retain their existing meaning.
+  Per-call overrides are applied afterward. This hook must not perform I/O.
+
+The host binds these hooks during selected-owner preparation and carries the
+resolved profile into request preparation. Status uses the same lightweight
+policy and profile resolver without starting a harness. A native prompt profile
+does not replace the original transport profile or provider owner.
+
 `wrapStreamFn` receives optional request context for provider-owned behavior:
 
 - `modelParams` contains only per-model params, with the current agent's model
@@ -746,6 +769,12 @@ reuse prepared input instead of cloning history. The wrapped caller hook still
 receives editable input when needed; its current requirements are checked per
 request, including live extension-handler registration and removal. This flag
 does not change callback order or the adapter's replacement/null policy.
+
+`stripReasoningReplayPayload` removes unsupported reasoning fields, blocks, and
+effort controls from a mutable outbound payload, retaining visible content and
+an empty-content placeholder. Native Go and qualified ClawRouter Go K2 Chat routes
+share it through `provider-stream-shared`; callers own model and route eligibility.
+Do not apply it to stored conversation history.
 
 `applyOpenAICompletionsToolReasoning` shares the native tools/reasoning wire
 policy with pass-through adapters through that private seam. Callers qualify
@@ -879,3 +908,12 @@ results with the native plugin's untrusted-content marking and result metadata.
 The native plugins and ClawRouter use the same codecs. Callers own credentials,
 endpoint admission, SSRF policy, cancellation, response limits and caching; a
 codec does not grant permission to execute an offer or establish its billing.
+
+The same family exports `buildResponsesSearchRequest`, `buildResponsesSearchPayload`,
+`requireResponsesSearchTextAndCitations` and
+`requireResponsesSearchTextCitationsAndInline`, with `ResponsesSearchResponse`.
+Native xAI tools and ClawRouter share this Responses text/citation codec. The
+request builder preserves the caller's qualified model, effort and tools and
+sets `store:false`; it does not authorize those inputs. Callers own terminal
+status, byte limits and billing. Inline offsets are opt-in and must have a
+qualified unit/mapping contract; ClawRouter does not enable them.

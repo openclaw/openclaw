@@ -132,7 +132,7 @@ struct ChatInfoPage: View {
     @ViewBuilder private var header: some View {
         if self.visit.isProfile {
             VStack(spacing: 14) {
-                ChatInfoAvatar(visit: self.visit, size: 104)
+                ChatInfoAvatar(image: self.visit.avatar, badge: self.visit.badge, size: 104)
                 Text(verbatim: self.title).font(OpenClawType.title2)
                     .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
                     .accessibilityAddTraits(.isHeader).accessibilityIdentifier("chat-info-agent-title")

@@ -10,6 +10,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createAcceptedWhatsAppSendResult } from "../inbound/send-result.test-helper.js";
 import { createTestWebInboundMessage } from "../inbound/test-message.test-helper.js";
 import type { AdmittedWebInboundMessage } from "../inbound/types.js";
+import { imageMarkdownDeliveryCases } from "../markdown-image.test-support.js";
 import { cacheInboundMessageMeta } from "../quoted-message.js";
 import { withWhatsAppSocketOperationTimeout } from "../socket-timing.js";
 import { whatsappOutboundLog } from "./loggers.js";
@@ -166,6 +167,21 @@ describe("deliverWebReply", () => {
     ({ createWhatsAppReplyTransportContext, deliverWebReply } = await import("./deliver-reply.js"));
   });
   beforeEach(() => vi.clearAllMocks());
+
+  it.each(imageMarkdownDeliveryCases)(
+    "delivers $name with an accepted receipt",
+    async ({ text, expected }) => {
+      const { msg, params } = createDelivery({ text }, { textLimit: 4000 });
+
+      const result = await deliverWebReply(params);
+
+      expect(msg.platform.reply).toHaveBeenCalledExactlyOnceWith(expected, undefined);
+      expect(msg.platform.sendMedia).not.toHaveBeenCalled();
+      expect(loadWebMedia).not.toHaveBeenCalled();
+      expect(result.providerAccepted).toBe(true);
+      expect(result.receipt.platformMessageIds).toEqual(["reply-sent-1"]);
+    },
+  );
 
   it.each([false, true])(
     "keeps delivered text and media captions out of diagnostics (media=%s)",
@@ -324,17 +340,28 @@ describe("deliverWebReply", () => {
     }
   });
 
-  it("quotes only the image when first-mode delivery splits its caption", async () => {
-    const { msg, params } = createImageDelivery("captiontrail", { textLimit: 7 }, "reply-2");
-    msg.admission.account.replyToMode = "first";
-    params.transport = createWhatsAppReplyTransportContext(msg);
-    cacheInboundMessageMeta("work", msg.platform.chatJid, "reply-2", { body: "original message" });
+  it.each(["first", "batched"] as const)(
+    "quotes only the image when %s-mode delivery splits its caption",
+    async (mode) => {
+      const { msg, params } = createImageDelivery(
+        "caption1234567tail",
+        { textLimit: 7 },
+        "reply-2",
+      );
+      params.transport.replyToMode = mode;
+      cacheInboundMessageMeta("work", msg.platform.chatJid, "reply-2", {
+        body: "original message",
+      });
 
-    await deliverWebReply(params);
+      await deliverWebReply(params);
 
-    expect(expectMedia(msg, { caption: "caption" }).options?.quoted?.key.id).toBe("reply-2");
-    expect(msg.platform.reply).toHaveBeenCalledWith("trail", undefined);
-  });
+      expect(expectMedia(msg, { caption: "caption" }).options?.quoted?.key.id).toBe("reply-2");
+      expect(vi.mocked(msg.platform.reply).mock.calls).toEqual([
+        ["1234567", undefined],
+        ["tail", undefined],
+      ]);
+    },
+  );
 
   it("still attempts later media after the first media fails", async () => {
     const { msg, params } = createDelivery({

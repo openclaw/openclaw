@@ -38,7 +38,7 @@ type TestHome = HTMLElement & HomeProps;
 vi.mock("./home-session-solid.tsx", () => ({
   HomeSession(props: HomeProps) {
     const host = document.createElement("openclaw-home-session");
-    for (const key of ["sessionKey", "agentId", "workContext"] as const) {
+    for (const key of ["sessionKey", "agentId", "workContext", "workContextAttachment"] as const) {
       Object.defineProperty(host, key, { get: () => props[key] });
     }
     return host;
@@ -310,7 +310,11 @@ describe("assistant panel", () => {
     expect(home(panel)).toMatchObject({
       sessionKey: "agent:research:review",
       agentId: "research",
-      workContext: { page: "review:board", detail: { filter: "stuck" } },
+      workContextAttachment: {
+        page: "review:board",
+        title: "Review conversation",
+        detail: { filter: "stuck" },
+      },
     });
     expect(panel.textContent).toContain("Review conversation");
     expect(dom.query("openclaw-custodian-surface")).toBeNull();
