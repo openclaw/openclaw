@@ -29,7 +29,7 @@ installQueueRuntimeErrorSilencer();
 
 it("carries visible quiet rows across speakers without replacing the queued reply note", async () => {
   const key = "agent:main:whatsapp:group:pending-group-history";
-  const owner = Symbol();
+  const owner = Symbol("test-group-history");
   const makeRequest = (senderId: string, bodies: string[], limit: number) => {
     const entries = bodies.map((body) => ({ sender: "Room", body }));
     const { text, pendingGroupHistory } = buildInboundUserContext(

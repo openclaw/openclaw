@@ -30,7 +30,7 @@ const historyOwners = new WeakMap<Map<string, GroupHistoryEntry[]>, symbol>();
 export function groupHistoryOwner(histories: Map<string, GroupHistoryEntry[]>): symbol {
   let owner = historyOwners.get(histories);
   if (!owner) {
-    owner = Symbol();
+    owner = Symbol("whatsapp-group-history");
     historyOwners.set(histories, owner);
   }
   return owner;
