@@ -483,6 +483,7 @@ const subagentRunManager = createSubagentRunManager({
   },
 });
 
+export const adoptDescendantReview = subagentRunManager.adoptDescendantReview;
 export const replaceSubagentRunAfterSteerCore = subagentRunManager.replaceSubagentRunAfterSteer;
 export const claimSubagentRunKill = subagentRunManager.claimSubagentRunKill;
 export const releaseSubagentRunKillClaim = subagentRunManager.releaseSubagentRunKillClaim;

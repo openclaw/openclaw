@@ -2,6 +2,7 @@
 // oxfmt-ignore
 import { runSubagentStateWorkerOperation as runWorker, useSubagentControlFixture } from "./subagent-control.test-support.js";
 import path from "node:path";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { assert, beforeEach, expect, it, vi } from "vitest";
 import { createDeferredCore as createDeferred } from "../../../shared/deferred.js";
 import { closeOpenClawStateDatabaseAsync } from "../../../state/openclaw-state-db-cache.js";
@@ -9,6 +10,8 @@ import { openOpenClawStateDatabase } from "../../../state/openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import * as stateWorker from "../../../state/openclaw-state-worker-store.js";
 import { setTestEnvValue, withEnvAsync } from "../../../test-utils/env.js";
+import { mergeAcceptedSessionSpawnsForRun } from "../../accepted-session-spawn.js";
+import { createOperationalRunInstanceRef } from "../../operational-run-instance.js";
 import { isSubagentRegistryWriteCommand } from "../../subagent-test-fixtures.test-helpers.js";
 import {
   announcementFixture,
@@ -18,6 +21,7 @@ import {
   installEndedHook,
   registerSuccessor,
   storedAnnouncement,
+  updateRun,
   withUnreadableReceipt,
 } from "./subagent-announcement.test-support.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
@@ -223,6 +227,83 @@ it("defers registered parent delivery until its descendant settles", async () =>
     } finally {
       await fixture.settle();
     }
+  });
+});
+
+it("delivers the private parent's conclusion from the turn that consumed its child", async () => {
+  await withEnvAsync({ OPENCLAW_TEST_READ_SUBAGENT_RUNS_FROM_SQLITE: "1" }, async () => {
+    const parent = await registerCompletion("private-reviewer");
+    await updateRun(parent.runId, (row) => {
+      row.completionTarget = "parent";
+      row.completionRequesterSessionId = "synthetic-requester-session";
+      row.completionRequesterLifecycleRevision = "original-requester";
+    });
+    const child = await registerCompletion("reviewed-child", {
+      requesterSessionKey: parent.childSessionKey,
+    });
+    const instance = createOperationalRunInstanceRef(parent.runId);
+    mergeAcceptedSessionSpawnsForRun(instance, [{ ...child, expectsCompletionMessage: true }]);
+    const run = <T>(work: () => T) => work();
+    subagentRuns.bindCompletionAuthority(
+      currentRun(child.runId)!,
+      {
+        operatorAuthority: undefined,
+        scopes: [],
+        requesterOrigin: undefined,
+        signal: new AbortController().signal,
+        assertCurrent() {},
+        release() {},
+        run,
+        runWithRequester: run,
+      },
+      instance,
+    );
+    const conclusion = "The middle reviewed the result and recommends shipping.";
+    let reviewRunId: string | undefined;
+    turns.start.mockImplementation(async ({ preflight, controllerInput, io }) => {
+      const runId = preflight.request.idempotencyKey;
+      await controllerInput?.onTranscriptCommitted?.(runId);
+      if (preflight.request.sessionKey === parent.childSessionKey) {
+        reviewRunId = runId;
+      }
+      io.emitAcceptance([
+        true,
+        {
+          runId,
+          status: "ok",
+          inputProcessingCompleted: true,
+          result: { payloads: [{ text: conclusion }] },
+        },
+        undefined,
+      ]);
+    });
+    const otherGatewayRequest = fixture.gateway.getMockImplementation()!;
+    fixture.gateway.mockImplementation(async (request) => {
+      if (
+        request.method === "agent.wait" &&
+        reviewRunId &&
+        asOptionalRecord(request.params)?.runId === reviewRunId
+      ) {
+        return {
+          status: "ok",
+          endedAt: Date.now(),
+          terminalReply: { disposition: "visible", text: conclusion },
+        };
+      }
+      return otherGatewayRequest(request);
+    });
+    fixture.announce.mockImplementation(nativeAnnounce.runSubagentAnnounceFlow);
+    completeRegistered(parent, "Waiting for my child.");
+    await fixture.settle();
+    expect(storedAnnouncement(parent.runId)?.wakeOnDescendantSettle).toBe(true);
+    completeRegistered(child, "Leaf data only.");
+    await fixture.settle();
+    const rootInputs = turns.start.mock.calls
+      .map(([turn]) => turn.preflight.request)
+      .filter((request) => request.sessionKey === "agent:main:main");
+    expect(rootInputs.flatMap((request) => request.internalEvents ?? [])).toContainEqual(
+      expect.objectContaining({ childSessionKey: parent.childSessionKey, result: conclusion }),
+    );
   });
 });
 

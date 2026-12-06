@@ -53,6 +53,7 @@ export type DirectAnnounceResponseContext = {
   };
   parentOnly: boolean;
   requesterSessionBound: boolean;
+  boundReview?: SubagentAnnounceDeliveryResult["requesterReview"];
   replyExpectation: ReplyExpectation | undefined;
   deliveryTarget: Parameters<typeof hasMessagingToolDeliveryToSource>[1];
   shouldDeliverAgentFinal: boolean;
@@ -643,10 +644,20 @@ function resolveVisibleAnnounceResponse(
         directAnnounceRecord?.status === "ok" &&
         hasVisibleNonSilentGatewayPayload &&
         hasVisibleCompletionReply));
-  return buildRequesterCompletionDeliveryResult(
+  const delivered = buildRequesterCompletionDeliveryResult(
     requesterVisibleFinalCommitted,
     directAnnounceResult?.meta?.finalAssistantVisibleText,
   );
+  if (
+    context.boundReview &&
+    facts.requesterFinished &&
+    hasVisibleCompletionReply &&
+    hasVisibleNonSilentGatewayPayload &&
+    context.boundReview.runId === directAnnounceRecord?.runId
+  ) {
+    delivered.requesterReview = context.boundReview;
+  }
+  return delivered;
 }
 
 export function isDirectMessageDeliveryTarget(

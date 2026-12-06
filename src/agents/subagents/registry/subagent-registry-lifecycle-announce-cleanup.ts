@@ -459,6 +459,13 @@ export const startSubagentAnnounceCleanupFlow = (
         return;
       }
       assertCurrent();
+      if (observedDelivery.requesterReview) {
+        // Transfer the task before this child becomes delivered and unblocks ancestor cleanup.
+        const { adoptDescendantReview } = await import("./subagent-registry.js");
+        assertCurrent();
+        await adoptDescendantReview(entry, observedDelivery.requesterReview, assertCurrent);
+        assertCurrent();
+      }
       const delivery = resolveRequesterDeliveryOutcome([entry], observedDelivery);
       if (
         !acceptsAnnounceDeliveryResult(delivery, {
