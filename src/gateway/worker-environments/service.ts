@@ -196,6 +196,7 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
     prepareCurrentBundle: async () => await prepareInstallation("bundle"),
     now,
     identityResolverFor: providerLifecycle.identityResolverFor,
+    getPreparedRepositorySource: providerLifecycle.getPreparedRepositorySource,
     isStopping: () => stopping,
     providerFor: providerLifecycle.providerFor,
     withLock,
