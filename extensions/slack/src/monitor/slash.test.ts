@@ -10,6 +10,7 @@ import {
   readChannelContextAdmissionEvidence,
 } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { resolveAgentRoute } from "openclaw/plugin-sdk/routing";
 import { setRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import {
   normalizeSessionDeliveryState,
@@ -274,6 +275,49 @@ describe("slack slash command sender binding", () => {
 describe("slack slash command session metadata", () => {
   const tempDirs = useSessionStoreTempDirs(afterAll, "slack-threaded-stop-");
   const { deliverSlackSlashRepliesMock, resolveAgentRouteMock } = getSlackSlashMocks();
+
+  it.each([
+    ["channel", "C0HELP0001", "C0HELP0001", "channel", "agent:reception:slack:channel:c0help0001"],
+    [
+      "channel",
+      "channel:C0HELP0001",
+      "C0HELP0001",
+      "channel",
+      "agent:reception:slack:channel:c0help0001",
+    ],
+    ["direct", "user:U1", "D123", "im", "agent:reception:main"],
+    ["direct", "<@U1>", "D123", "im", "agent:reception:main"],
+    [
+      "channel",
+      "channel:C0OTHER001",
+      "C0HELP0001",
+      "channel",
+      "agent:main:slack:channel:c0help0001",
+    ],
+  ] as const)(
+    "dispatches slash commands to the configured peer %s %s",
+    async (kind, id, channelId, channelType, commandTargetSessionKey) => {
+      const harness = createPolicyHarness({
+        channelId,
+        channelName: channelType === "im" ? "directmessage" : "helpdesk",
+        resolveChannelName: async () => ({ name: "helpdesk", type: channelType }),
+      });
+      harness.ctx.cfg = {
+        ...harness.ctx.cfg,
+        agents: { ownership: "explicit", entries: { main: {}, reception: {} } },
+        bindings: [
+          {
+            agentId: "reception",
+            match: { channel: "slack", accountId: "acct", peer: { kind, id } },
+          },
+          { agentId: "main", match: { channel: "slack", accountId: "acct" } },
+        ],
+      };
+      resolveAgentRouteMock.mockImplementation(resolveAgentRoute);
+      await registerAndRunPolicySlash(harness);
+      expect(firstDispatchArg().ctx?.CommandTargetSessionKey).toBe(commandTargetSessionKey);
+    },
+  );
 
   it("routes threaded native Stop to the ordinary DM parent after a policy reload", async () => {
     const { createInboundSlackTestContext, createSlackTestAccount } =
