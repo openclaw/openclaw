@@ -6,6 +6,52 @@ import { assembleXThread } from "./thread.js";
 const trigger: XPost = { id: "11", author_id: "7", conversation_id: "1", text: "Please help" };
 
 describe("X thread context", () => {
+  it("filters unavailable audience metadata before choosing guest context and its label", async () => {
+    const post = (id: string, authorId: string, extra: Partial<XPost> = {}): XPost => ({
+      id,
+      author_id: authorId,
+      conversation_id: "1",
+      text: `post ${id}`,
+      ...extra,
+    });
+    const mention = post("9", "7", { referenced_tweets: [{ type: "replied_to", id: "4" }] });
+    const lookups = [
+      post("1", "20"),
+      post("2", "30", { conversation_id: "2" }),
+      post("3", "30", { conversation_id: "3" }),
+      post("4", "30", { referenced_tweets: [{ type: "quoted", id: "3" }] }),
+    ];
+    const fetched: string[] = [];
+    const api = createContextApi(async (input) => {
+      const ids = new URL(input).searchParams.get("ids")?.split(",");
+      fetched.push(...(ids ?? []));
+      return Response.json({
+        data: ids
+          ? lookups.filter((value) => ids.includes(value.id))
+          : [
+              mention,
+              post("8", "40"),
+              post("7", "30", { withheld: true }),
+              post("6", "30"),
+              post("5", "20", { referenced_tweets: [{ type: "quoted", id: "2" }] }),
+            ],
+        includes: {
+          users: [
+            { id: "7", username: "guest" },
+            { id: "20", username: "followed", protected: true },
+            { id: "30", username: "open", protected: false },
+            { id: "40", username: "unknown" },
+          ],
+        },
+      });
+    });
+    const context = await assembleXThread({ api, mention, publicOnly: true });
+    expect(fetched).toEqual(["1", "4", "3"]);
+    expect(context.posts.map(({ id }) => id)).toEqual(["3", "4", "6", "9"]);
+    expect(context.label).toBe("@open: post 3");
+    expect(context.bodyForAgent).toContain("[quoted post]: post 3");
+    expect(context.bodyForAgent).toContain("[triggering mention]: post 9");
+  });
   it("preserves the triggering mention when its thread cannot be afforded", async () => {
     const fetch = vi.fn();
     const context = await assembleXThread({ api: createContextApi(fetch, 0), mention: trigger });
