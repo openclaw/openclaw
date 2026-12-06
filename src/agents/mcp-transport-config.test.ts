@@ -86,6 +86,15 @@ describe("resolveMcpTransportConfig", () => {
     );
   });
 
+  it.each([
+    ["https://invalid host/fixture-route?tenant=fixture-account", "valid HTTP or HTTPS URL"],
+    ["https://fixture-user:fixture-pass@example.com/fixture-route", "authorization header"],
+  ])("explains why an endpoint is rejected without quoting it", (url, reason) => {
+    expect(resolveMcpTransportConfig("probe", { url })).toBeNull();
+    expect(logWarn).not.toHaveBeenCalledWith(expect.stringContaining("fixture-"));
+    expect(logWarn).toHaveBeenCalledWith(expect.stringContaining(reason));
+  });
+
   it("resolves SSE config by default", () => {
     const resolved = resolveMcpTransportConfig("probe", {
       url: "https://mcp.example.com/sse",
@@ -104,7 +113,7 @@ describe("resolveMcpTransportConfig", () => {
         Authorization: "Bearer token",
         "X-Count": "42",
       },
-      description: "https://mcp.example.com/sse",
+      description: "https://mcp.example.com",
     });
   });
 
