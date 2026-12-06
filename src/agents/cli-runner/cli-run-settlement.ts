@@ -149,12 +149,17 @@ async function settleCliAuthProfile(params: {
       return;
     }
     const error = params.terminal.error;
+    if (!isFailoverError(error)) {
+      return;
+    }
+    // A lost warm process expires the resume handle without expiring the credential.
+    const lostLiveSession =
+      error.reason === "session_expired" &&
+      (error.code === "cli_live_session_changed" || error.code === "cli_live_session_missing");
     const reason = resolveAuthProfileFailureReason({
-      failoverReason: isFailoverError(error) ? error.reason : null,
-      providerStarted:
-        isFailoverError(error) && error.reason === "timeout"
-          ? error.cliTimeout?.observedActivity
-          : undefined,
+      failoverReason: error.reason,
+      providerStarted: error.cliTimeout?.observedActivity,
+      policy: lostLiveSession ? "local" : undefined,
     });
     if (reason) {
       await markAuthProfileFailure({

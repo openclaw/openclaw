@@ -1,21 +1,38 @@
 // Authorized prompt enrichment runs after the CLI session continuity decision and reports it.
+import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
+import type {
+  CliBackendExecute,
+  CliBackendLiveSessionHandle,
+} from "../../plugins/cli-backend.types.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import {
   createOperationalRunInstanceRef,
   prepareAgentRunAdmission,
 } from "../admitted-run-context.js";
+import {
+  loadAuthProfileStoreWithoutExternalProfilesAsync,
+  saveAuthProfileStore,
+} from "../auth-profiles/store-runtime.js";
 import { testing as cliBackendsTesting } from "../cli-backends.test-support.js";
 import {
   buildDefaultTestCliBackend,
   createCliRunnerPrepareFixture,
 } from "../cli-runner.test-helpers.js";
 import { hashCliSessionText } from "../cli-session.js";
+import {
+  createCliLiveSessionCapability,
+  getCliLiveSessionGeneration,
+} from "./cli-live-session-registry.js";
+import {
+  createJsonlStdinBackendConfig,
+  setRawCliBackendForPrepareTest,
+} from "./prepare-mcp.test-support.js";
 import { prepareCliRunContext } from "./prepare.js";
 import {
   resetCliRunnerPrepareTestDeps,
@@ -25,6 +42,10 @@ import {
 vi.mock("../../plugins/hook-runner-global.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../plugins/hook-runner-global.js")>()),
   getGlobalHookRunner: vi.fn(() => null),
+}));
+vi.mock("../../infra/host-memory.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../infra/host-memory.js")>()),
+  readHostFreeMemoryBytes: () => 8 * 1024 ** 3,
 }));
 
 let fixture: ReturnType<typeof createCliRunnerPrepareFixture>;
@@ -180,3 +201,84 @@ it("renders one system prompt for every turn source of a conversation", async ()
   expect(user.systemPrompt).toContain("channel=telegram");
   expect(peer.systemPrompt).toBe(user.systemPrompt);
 });
+
+it.each(["changed", "missing"] as const)(
+  "keeps the saved login usable when the prepared CLI process is %s and history cannot be replayed",
+  async (invalidation) => {
+    const execute: CliBackendExecute = async function* (execution) {
+      execution.liveSession?.current();
+      yield { type: "result", subtype: "success", is_error: false, result: "unexpected" };
+    };
+    setRawCliBackendForPrepareTest({
+      id: "claude-cli",
+      pluginId: "anthropic",
+      modelProvider: "anthropic",
+      config: {
+        ...createJsonlStdinBackendConfig(process.execPath),
+        resumeArgs: ["--resume", "{sessionId}"],
+        liveSession: "claude-stdio",
+      },
+      prepareExecution: async () => ({ execute }),
+    });
+    setCliRunnerPrepareTestDeps({
+      claudeCliSessionTranscriptHasContent: async () => false,
+      getCliLiveSessionGeneration,
+    });
+    const agentDir = path.join(fixture.session.dir, "agents", "main", "agent");
+    const authProfileId = "anthropic:fixture";
+    saveAuthProfileStore(
+      {
+        version: 1,
+        profiles: {
+          [authProfileId]: { type: "token", provider: "anthropic", token: "synthetic-fixture" },
+        },
+      },
+      agentDir,
+    );
+    const turn = {
+      provider: "claude-cli",
+      model: "opus",
+      sessionKey: fixture.session.sessionTarget.sessionKey,
+      agentDir,
+      authProfileId,
+    };
+    const warm = await fixture.prepare(turn);
+    const capability = createCliLiveSessionCapability({
+      context: warm,
+      argv: ["--print"],
+      env: {},
+      beginCapture: () => {},
+      abortSignal: new AbortController().signal,
+    });
+    const handle: CliBackendLiveSessionHandle = {
+      generation: "warm-generation",
+      fingerprint: capability.fingerprint,
+      isIdle: () => true,
+      close: () => capability.remove(handle),
+      waitForExit: async () => {},
+    };
+    capability.register(handle);
+    try {
+      const resumed = await fixture.prepare({
+        ...turn,
+        cliSessionId: "native-session",
+        extraSystemPrompt: "Run the scheduled heartbeat.",
+      });
+      expect(resumed.requiredClaudeLiveSessionGeneration).toBe(handle.generation);
+      expect(resumed.openClawHistoryPrompt).toBeUndefined();
+      if (invalidation === "missing") {
+        handle.close("restart");
+      }
+      const { runPreparedCliAgent } = await import("../cli-runner.js");
+      await expect(runPreparedCliAgent(resumed)).rejects.toMatchObject({
+        reason: "session_expired",
+        code: `cli_live_session_${invalidation}`,
+      });
+      const store = await loadAuthProfileStoreWithoutExternalProfilesAsync(resumed.agentDir);
+      expect(store.usageStats?.[authProfileId]?.cooldownUntil).toBeUndefined();
+    } finally {
+      handle.close("restart");
+      await warm.preparedBackend.cleanup?.();
+    }
+  },
+);
