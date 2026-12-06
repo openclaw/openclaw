@@ -52,6 +52,17 @@ describe("cron service wake() origin capture", () => {
     });
   });
 
+  it("passes an operator wake's optional reply to the immediate event only when asked", async () => {
+    const { state, enqueueSessionEvent } = makeStateWithMocks();
+    const sessionKey = "agent:main:main";
+    await wake(state, { mode: "now", text: "notice", sessionKey, replyExpectation: "optional" });
+    await wake(state, { mode: "now", text: "script follow-up", sessionKey });
+    expect(enqueueSessionEvent.mock.calls).toEqual([
+      ["notice", { sessionKey, replyExpectation: "optional" }],
+      ["script follow-up", { sessionKey }],
+    ]);
+  });
+
   it("drops whitespace-only sessionKey / agentId rather than routing to a meaningless lane", async () => {
     const { state, enqueueSessionEvent } = makeStateWithMocks();
     const result = await wake(state, {

@@ -174,7 +174,12 @@ export async function wake(
         target.sessionKey,
       );
     }
-    const pending = state.deps.enqueueSessionEvent(text, enqueueOpts);
+    const pending = state.deps.enqueueSessionEvent(
+      text,
+      opts.replyExpectation
+        ? { ...enqueueOpts, replyExpectation: opts.replyExpectation }
+        : enqueueOpts,
+    );
     return pending
       ? pending.then((result) =>
           result.ok ? ({ ok: true } as const) : ({ ok: false, reason: result.error } as const),

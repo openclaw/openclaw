@@ -212,6 +212,8 @@ export type CronServiceDeps = {
       assertAcceptanceCurrent?: () => void;
       /** The job a notice is about; its turn acts for that job's requester. */
       jobId?: string;
+      /** Producer-owned: this event's prompt permits NO_REPLY (operator wakes). */
+      replyExpectation?: "optional";
     },
   ) => void | Promise<{ ok: true } | { ok: false; error: string }>;
   deferSessionEvent?: (

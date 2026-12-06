@@ -86,5 +86,7 @@ export interface CronServiceContract {
     sessionKey?: string;
     agentId?: string;
     commitGuard?: () => void;
+    /** The producer's notice permits NO_REPLY; applies to the immediate session event only. */
+    replyExpectation?: "optional";
   }): Promise<CronWakeResult>;
 }
