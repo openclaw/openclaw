@@ -274,14 +274,19 @@ describe("worker command lifetime gate", () => {
     let output = "";
     let diagnostics = "";
     try {
+      stdout.setEncoding("utf8").on("data", (chunk: string) => {
+        output += chunk;
+      });
+      stderr.setEncoding("utf8").on("data", (chunk: string) => {
+        diagnostics += chunk;
+      });
       await runWorkerProcess();
-      output = String(stdout.read() ?? "");
-      diagnostics = String(stderr.read() ?? "");
     } finally {
       restore();
     }
 
     expect(JSON.parse(output)).toEqual(completed);
+    expect(diagnostics).toContain('"phase":"worker-entry"');
     expect(diagnostics).toContain("worker state diagnostic");
   });
 
