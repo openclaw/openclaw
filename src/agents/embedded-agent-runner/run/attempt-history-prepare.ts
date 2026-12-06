@@ -44,6 +44,7 @@ function boundSettledFinalizationMessages(attempt: EmbeddedRunAttemptInternalPar
         message,
         seq: index,
       },
+      omitCheckpoint: false,
     }),
   );
   const project = (request: ModelContextRequest) => {

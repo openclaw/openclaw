@@ -202,7 +202,7 @@ describe.skipIf(!connection)("PostgreSQL admitted read facts", () => {
           maxEvents: 1,
           readRows: () => {
             rowReads += 1;
-            return [{ entry, bytes: 10 }];
+            return [{ entry, bytes: 10, withoutCheckpointBytes: 10 }];
           },
         });
 

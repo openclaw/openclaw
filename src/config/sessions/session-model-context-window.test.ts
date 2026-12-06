@@ -13,6 +13,7 @@ function entryBase(seq: number) {
 }
 const request = (seq: number, message: AgentMessage): ModelContextRequest => ({
   entry: { ...entryBase(seq), type: "message", message },
+  omitCheckpoint: false,
 });
 
 const sizing = (bytes: number[]) => (requests: readonly ModelContextRequest[]) =>
@@ -171,6 +172,7 @@ it("reserves the compaction event slot before deciding that history exceeds the 
       firstKeptEntryId: "entry-1",
       tokensBefore: 100,
     },
+    omitCheckpoint: false,
   };
   const requests = [boundary, ...[1, 2, 3].map((seq) => user(seq))];
   expect(

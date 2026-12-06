@@ -11,6 +11,7 @@ import type {
   SessionModelContextLimits,
   SessionTranscriptModelContext,
 } from "./session-history-read.types.js";
+import { isRetiredCompactionReplay } from "./session-model-context-entry.js";
 import {
   selectBoundedModelRequests,
   type ContextEntry,
@@ -23,7 +24,11 @@ import type { SessionTranscriptContextVersion } from "./session-transcript-conte
 export function collectSessionModelContextRequests(entries: ContextEntry[]): ModelContextRequest[] {
   const requests: ModelContextRequest[] = [];
   for (const { entry, placement } of iterateSessionContextEntries(entries)) {
-    requests.push({ entry, ...(placement ? { placement } : {}) });
+    const omitCheckpoint =
+      entry.type === "message" &&
+      entry.message.role === "assistant" &&
+      isRetiredCompactionReplay(entry.message.providerReplay);
+    requests.push({ entry, ...(placement ? { placement } : {}), omitCheckpoint });
   }
   return requests;
 }
@@ -38,7 +43,7 @@ export function collectSessionPendingBackgroundResultRequests(
       pending.clear();
     }
     if (entry.type === "message" && isPendingBackgroundResultMessage(entry.message)) {
-      pending.set(entry.id, { entry });
+      pending.set(entry.id, { entry, omitCheckpoint: false });
     }
     for (const id of readBackgroundResultPlacement(entry)?.resultEntryIds ?? []) {
       pending.delete(id);
