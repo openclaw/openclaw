@@ -114,6 +114,21 @@ export function sendRateLimited(res: ServerResponse, retryAfterMs?: number) {
 }
 
 export function sendGatewayAuthFailure(res: ServerResponse, authResult: GatewayAuthResult) {
+  if (
+    authResult.reason === "gateway_http_authorization_conflict" ||
+    authResult.reason === "gateway_http_authorization_invalid"
+  ) {
+    sendJson(res, 400, {
+      error: {
+        message:
+          authResult.reason === "gateway_http_authorization_conflict"
+            ? "Conflicting Gateway HTTP credentials."
+            : "Invalid Gateway HTTP authorization header.",
+        type: authResult.reason,
+      },
+    });
+    return;
+  }
   if (authResult.rateLimited) {
     sendRateLimited(res, authResult.retryAfterMs);
     return;

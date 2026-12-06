@@ -251,6 +251,28 @@ not grant access during a policy failure.
 
 </Accordion>
 
+### HTTP authentication behind a proxy
+
+An HTTPS reverse proxy can require HTTP Basic login while the Gateway separately
+requires a token, password, or paired-device credential. On Gateway-owned HTTP
+routes, send the proxy credential in `Authorization: Basic …` and the Gateway
+credential in `X-OpenClaw-Gateway-Authorization: Bearer …`. Ordinary
+`Authorization: Bearer …` remains supported. Supplying two different Gateway
+Bearer credentials is rejected.
+
+Keep the separate header intact through the proxy. Caddy and nginx normally
+forward it; an explicit request-header allowlist must include it. This does not
+change the configured Gateway auth mode, operator scopes, origin checks, rate
+limits, or [trusted-proxy identity rules](/gateway/trusted-proxy-auth). Proxy
+login alone does not establish a Gateway user identity. Upload endpoints that
+require an upload ticket still require that ticket, rather than a Gateway token.
+
+Current mobile clients use the accepted WebSocket hello to detect this feature.
+They preserve working connections to older Gateways. An older Gateway behind
+independent Basic and Gateway authentication may still connect chat while HTTP
+images or source previews fail; update the Gateway to enable those resources.
+No credential migration or re-pairing is required.
+
 ### Disable file and image uploads
 
 Set `gateway.uploads.enabled` to `false` to disable client file and image uploads:

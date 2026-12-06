@@ -72,6 +72,82 @@ describe("browser sign-in recovery", () => {
     vi.useRealTimers();
   });
 
+  it("preserves working Bearer routes and negotiates independent Basic reads", async () => {
+    getAuth = () => ({ settings: { token: "secret" } });
+    const requests: Array<{ path: string; authorization: string | null }> = [];
+    vi.stubGlobal("fetch", async (url: string | URL, init: RequestInit) => {
+      const headers = new Headers(init.headers);
+      const path = new URL(url, window.location.origin).pathname;
+      const authorization = headers.get("Authorization");
+      requests.push({ path, authorization });
+      if (path.endsWith("/ordinary") && authorization === "Bearer secret") {
+        return new Response("ordinary");
+      }
+      if (
+        path.endsWith("/basic") &&
+        authorization === null &&
+        headers.get("X-OpenClaw-Gateway-Authorization") === "Bearer secret"
+      ) {
+        return new Response("dual");
+      }
+      return new Response(null, {
+        status: 401,
+        headers: { "WWW-Authenticate": 'Basic realm="proxy"' },
+      });
+    });
+    const read = (path: string) =>
+      fetchControlUiResource(`/nested/${path}`, {
+        headers: { Authorization: "Bearer secret" },
+      });
+    expect(await (await read("ordinary")).text()).toBe("ordinary");
+    expect(await (await read("basic")).text()).toBe("dual");
+    expect(requests.filter((r) => r.path.endsWith("/ordinary"))).toHaveLength(1);
+    expect(requests.filter((r) => r.path.endsWith("/basic")).map((r) => r.authorization)).toEqual([
+      "Bearer secret",
+      null,
+    ]);
+  });
+
+  it.each([true, false])(
+    "requires a verified transport receipt before a Basic-protected write (ack=%s)",
+    async (ack) => {
+      getAuth = () => ({ settings: { token: "secret" } });
+      const writes: Array<{ ordinary: string | null; dedicated: string | null }> = [];
+      vi.stubGlobal("fetch", async (url: string | URL, init: RequestInit) => {
+        const path = new URL(url, window.location.origin).pathname;
+        const headers = new Headers(init.headers);
+        if (init.method === "PUT") {
+          writes.push({
+            ordinary: headers.get("Authorization"),
+            dedicated: headers.get("X-OpenClaw-Gateway-Authorization"),
+          });
+          return new Response(null, { status: 503 });
+        }
+        if (path.endsWith("/upload")) {
+          return new Response(null, {
+            status: 401,
+            headers: { "WWW-Authenticate": 'Basic realm="proxy"' },
+          });
+        }
+        return new Response(null, {
+          headers: ack ? { "X-OpenClaw-Gateway-Authorization-Accepted": "v1" } : {},
+        });
+      });
+      const request = fetchControlUiResource("/nested/upload", {
+        method: "PUT",
+        body: "bytes",
+        headers: { Authorization: "Bearer upload-ticket" },
+      });
+      if (ack) {
+        expect((await request).status).toBe(503);
+        expect(writes).toEqual([{ ordinary: null, dedicated: "Bearer upload-ticket" }]);
+      } else {
+        await expect(request).rejects.toThrow("could not verify");
+        expect(writes).toEqual([]);
+      }
+    },
+  );
+
   it.each(["browser", "native"])(
     "recovers failed reads through %s sign-in without navigating the chat",
     async (host) => {

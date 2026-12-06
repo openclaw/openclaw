@@ -11,6 +11,7 @@ export const GATEWAY_SERVER_CAPS = {
   CHAT_INPUT_CUSTODY: "chat-input-custody-v1",
   CHAT_SEND_ROUTING_CONTRACT: "chat-send-routing-contract",
   CONTROL_UI_BROWSER_FOCUS: "control-ui-browser-focus",
+  GATEWAY_HTTP_AUTHORIZATION: "gateway-http-authorization-v1",
   GATEWAY_RESTART_TARGET_SAFE: "gateway-restart-target-safe-v1",
   LOCAL_STATE_OWNER_ROUTING: "local-state-owner-routing-v1",
   MODELS_AUTH_SET_API_KEY_OWNER: "models-auth-set-api-key-owner-v1",

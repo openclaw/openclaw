@@ -33,12 +33,16 @@ import {
   usesSharedSecretGatewayMethod,
 } from "./http-auth-user-profile.js";
 import {
+  GATEWAY_HTTP_AUTHORIZATION_ACCEPTED_HEADER,
+  GATEWAY_HTTP_AUTHORIZATION_ACCEPTED_VALUE,
+} from "./http-authorization-contract.js";
+import {
   sendGatewayAuthFailure,
   sendJson,
   sendMissingScopeForbidden,
   sendUnauthorized,
 } from "./http-common.js";
-import { getBearerToken, getHeader } from "./http-header-value.js";
+import { getHeader, selectGatewayHttpAuthorization } from "./http-header-value.js";
 import {
   bindHttpOperatorAccessAuthority,
   sendGatewayHttpAuthFailure,
@@ -321,10 +325,30 @@ async function checkHttpOperatorCredentials(
   });
 }
 
+function acknowledgeGatewayHttpAuthorization(
+  res: ServerResponse | undefined,
+  dedicated: boolean,
+  method: GatewayAuthResult["method"],
+) {
+  if (dedicated && (method === "token" || method === "password" || method === "device-token")) {
+    res?.setHeader(
+      GATEWAY_HTTP_AUTHORIZATION_ACCEPTED_HEADER,
+      GATEWAY_HTTP_AUTHORIZATION_ACCEPTED_VALUE,
+    );
+  }
+}
+
 /** Authorize a read-only same-origin Control UI request, including paired devices. */
 export async function authorizeControlUiReadRequestOrReply(
   params: ControlUiReadAuthParams,
 ): Promise<AuthorizedControlUiReadRequest | null> {
+  const selected = selectGatewayHttpAuthorization(params.req);
+  if (!selected.ok) {
+    if (params.replyOnFailure !== false) {
+      sendGatewayAuthFailure(params.res, selected);
+    }
+    return null;
+  }
   const auth = params.getResolvedAuth?.() ?? params.auth;
   const cfg = params.cfg ?? getRuntimeConfig();
   if (!auth) {
@@ -335,7 +359,7 @@ export async function authorizeControlUiReadRequestOrReply(
     params.onPluginFrameGrants?.([]);
     return { authMethod: "none", operatorScopes: [...CLI_DEFAULT_OPERATOR_SCOPES] };
   }
-  const bearer = getBearerToken(params.req);
+  const bearer = selected.token;
   const token =
     bearer ?? (params.allowQueryToken ? readControlUiQueryToken(params.req) : undefined);
   const { authResult, authGeneration, deviceToken } = await checkHttpOperatorCredentials(
@@ -395,6 +419,7 @@ export async function authorizeControlUiReadRequestOrReply(
     }
     return null;
   }
+  acknowledgeGatewayHttpAuthorization(params.res, selected.dedicated, authMethod);
   const requestAuth = { authMethod, operatorScopes, ...authenticatedProfile };
   params.onPluginFrameGrants?.(
     setControlUiPluginAuthCookieForRequest(
@@ -534,7 +559,11 @@ export async function checkGatewayHttpRequestAuth(
   allowDeviceToken = false,
 ): Promise<GatewayHttpRequestAuthCheckResult> {
   const cfg = params.cfg ?? getRuntimeConfig();
-  const token = getBearerToken(params.req);
+  const selected = selectGatewayHttpAuthorization(params.req);
+  if (!selected.ok) {
+    return { ok: false, authResult: selected };
+  }
+  const token = selected.token;
   const { authResult, deviceToken }: HttpOperatorCredentialResult =
     allowDeviceToken || getRemoteControlUiIngressContext(params.req)
       ? await checkHttpOperatorCredentials({ ...params, cfg, token }, authorizeHttpGatewayConnect)
@@ -563,6 +592,7 @@ export async function checkGatewayHttpRequestAuth(
     return profileAuth;
   }
   const authenticatedProfile = profileAuth.profile;
+  acknowledgeGatewayHttpAuthorization(params.res, selected.dedicated, authResult.method);
   return {
     ok: true,
     requestAuth: {

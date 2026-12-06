@@ -325,6 +325,7 @@ function proxyHeaders(headers: IncomingHttpHeaders, cookieNamespace?: string): O
     const normalized = name.toLowerCase();
     if (
       value === undefined ||
+      normalized === "x-openclaw-gateway-authorization" ||
       HOP_BY_HOP_HEADERS.has(normalized) ||
       connectionTokens.has(normalized)
     ) {

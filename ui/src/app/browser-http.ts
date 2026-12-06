@@ -1,4 +1,136 @@
+import { CONTROL_UI_BOOTSTRAP_CONFIG_PATH } from "../../../src/gateway/control-ui-bootstrap-contract.js";
+import {
+  GATEWAY_HTTP_AUTHORIZATION_HEADER,
+  GATEWAY_HTTP_AUTHORIZATION_ACCEPTED_HEADER,
+  GATEWAY_HTTP_AUTHORIZATION_ACCEPTED_VALUE,
+} from "../../../src/gateway/http-authorization-contract.js";
 import { createChangeListeners } from "../../../src/shared/listeners.js";
+import { t } from "../i18n/index.ts";
+import { registerConnectionRecoveryEnglish } from "../i18n/locales/en-connection-recovery.ts";
+
+registerConnectionRecoveryEnglish();
+
+type HttpAuthorization = {
+  root: URL;
+  readCredentials: () => readonly string[];
+};
+let httpAuthorization: HttpAuthorization | undefined;
+
+/** The document's recovery lifetime owns HTTP transport selection for its Gateway. */
+export function bindBrowserHttpAuthorization(
+  root: URL,
+  readCredentials: () => readonly string[],
+): () => void {
+  const owner: HttpAuthorization = { root, readCredentials };
+  httpAuthorization = owner;
+  return () => {
+    if (httpAuthorization === owner) {
+      httpAuthorization = undefined;
+    }
+  };
+}
+
+function dedicatedAuthorization(init: RequestInit): RequestInit {
+  const headers = new Headers(init.headers);
+  const credential = headers.get("Authorization");
+  if (credential?.toLowerCase().startsWith("bearer ")) {
+    headers.delete("Authorization");
+    headers.set(GATEWAY_HTTP_AUTHORIZATION_HEADER, credential);
+  }
+  return { ...init, headers };
+}
+
+function acceptedDedicatedAuthorization(response: Response): boolean {
+  return (
+    response.headers.get(GATEWAY_HTTP_AUTHORIZATION_ACCEPTED_HEADER) ===
+    GATEWAY_HTTP_AUTHORIZATION_ACCEPTED_VALUE
+  );
+}
+
+function requiresBasicAuthorization(response: Response): boolean {
+  return (
+    response.status === 401 &&
+    /(?:^|,)\s*Basic(?:\s|$)/i.test(response.headers.get("www-authenticate") ?? "")
+  );
+}
+
+async function fetchWithGatewayHttpAuthorization(
+  url: string,
+  init: RequestInit = {},
+): Promise<Response> {
+  const owner = httpAuthorization;
+  const target = owner && URL.parse(url, owner.root);
+  const credential = new Headers(init.headers).get("Authorization");
+  if (
+    !owner ||
+    target?.origin !== owner.root.origin ||
+    !target.pathname.startsWith(owner.root.pathname) ||
+    !credential?.toLowerCase().startsWith("bearer ")
+  ) {
+    return fetch(url, init);
+  }
+  const credentials = owner.readCredentials();
+  const current = () => {
+    const latest = owner.readCredentials();
+    return (
+      httpAuthorization === owner &&
+      credentials.length === latest.length &&
+      credentials.every((value, index) => value === latest[index])
+    );
+  };
+  const readOnly = !init.method || /^(GET|HEAD)$/i.test(init.method);
+  let dedicated = false;
+  if (!readOnly) {
+    // Qualify the target path: a proxy may protect only selected routes. A
+    // successful bootstrap on another path cannot establish this path's policy.
+    const probeSignal = () =>
+      init.signal
+        ? AbortSignal.any([init.signal, AbortSignal.timeout(5_000)])
+        : AbortSignal.timeout(5_000);
+    const frontDoor = await fetch(url, {
+      method: "HEAD",
+      headers: init.headers,
+      credentials: init.credentials ?? "same-origin",
+      cache: "no-store",
+      redirect: "manual",
+      signal: probeSignal(),
+    });
+    if (requiresBasicAuthorization(frontDoor)) {
+      const probeUrl = new URL(CONTROL_UI_BOOTSTRAP_CONFIG_PATH.slice(1), owner.root);
+      for (const token of credentials) {
+        const response = await fetch(probeUrl, {
+          method: "HEAD",
+          credentials: "same-origin",
+          cache: "no-store",
+          redirect: "manual",
+          signal: probeSignal(),
+          headers: { [GATEWAY_HTTP_AUTHORIZATION_HEADER]: `Bearer ${token}` },
+        });
+        if (response.ok && acceptedDedicatedAuthorization(response)) {
+          dedicated = true;
+          break;
+        }
+      }
+      if (!dedicated) {
+        throw new Error(t("connection.browserSignIn.gatewayAuthorizationUnavailable"));
+      }
+    }
+  }
+  if (!current()) {
+    throw new DOMException("Gateway request is no longer current", "AbortError");
+  }
+  const response = await fetch(url, dedicated ? dedicatedAuthorization(init) : init);
+  if (!readOnly || !requiresBasicAuthorization(response)) {
+    return response;
+  }
+  init.signal?.throwIfAborted();
+  if (!current()) {
+    return response;
+  }
+  const alternate = await fetch(url, dedicatedAuthorization(init));
+  void response.body?.cancel().catch(() => undefined);
+  return alternate;
+}
 
 // `null` is a refused Gateway reconnect rather than one failed resource.
 let browserAuth:
@@ -48,7 +180,7 @@ export async function fetchControlUiResource(url: string, init?: RequestInit): P
     }
   };
   try {
-    const response = await fetch(url, init);
+    const response = await fetchWithGatewayHttpAuthorization(url, init);
     if (response.status === 401) {
       reportFailure();
     }

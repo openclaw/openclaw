@@ -51,6 +51,7 @@ const requestHeaders = new Set([
   "accept-language",
   "accept-encoding",
   "authorization",
+  "x-openclaw-gateway-authorization",
   "content-type",
   "range",
   "if-range",

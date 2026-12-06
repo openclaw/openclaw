@@ -10,6 +10,8 @@ const enConnectionRecovery = {
       checking: "Checking access…",
       stillRequired: "Sign-in is still required. Finish signing in, then check again.",
       unavailable: "Couldn’t verify access. Check your connection and try again.",
+      gatewayAuthorizationUnavailable:
+        "The Gateway could not verify separate HTTP authentication. Check that the proxy forwards X-OpenClaw-Gateway-Authorization.",
     },
     switchGateway: {
       title: "Switch to a different Gateway?",

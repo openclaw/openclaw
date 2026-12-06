@@ -9,7 +9,11 @@ import { listen } from "../lib/reactive/listener.ts";
 // The dialog opens when proxy sign-in has expired, when every same-origin
 // chunk request redirects to the sign-in page, so its code loads up front.
 import RecoveryDialog from "./browser-auth-recovery-dialog.tsx";
-import { notifyBrowserAuthRestored, bindBrowserHttpFailures } from "./browser-http.ts";
+import {
+  notifyBrowserAuthRestored,
+  bindBrowserHttpFailures,
+  bindBrowserHttpAuthorization,
+} from "./browser-http.ts";
 import {
   fetchWithControlUiAuth,
   resolveControlUiAuthCandidates,
@@ -55,6 +59,9 @@ export function startBrowserAuthRecovery(
   const root = new URL(`${normalizeBasePath(resourceBasePath)}/`, window.location.origin);
   const probeUrl = new URL(CONTROL_UI_BOOTSTRAP_CONFIG_PATH.slice(1), root);
   const lifetime = new AbortController();
+  const stopHttpAuthorization = bindBrowserHttpAuthorization(root, () =>
+    resolveControlUiAuthCandidates(getAuth()),
+  );
   // Load the modal host while access is still valid; the dialog cannot fetch it
   // later. Opening the dialog retries a failed preload.
   const modalHost = createIdleImport(() =>
@@ -266,5 +273,6 @@ export function startBrowserAuthRecovery(
     stopReloadGuard();
     modalHost.dispose();
     stopFailures();
+    stopHttpAuthorization();
   };
 }
