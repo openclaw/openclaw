@@ -1462,12 +1462,13 @@ describe("Chrome MCP snapshot identity and lifetime", () => {
     let documentId = "root";
     let moveDuringCapture = false;
     let moveDuringScreenshot = false;
+    let screenshots = 0;
     const document = { nodeType: 9 };
     const move = () => {
       url = "http://127.0.0.1/admin";
       documentId = "denied";
     };
-    const { targets } = await setupSnapshotSession({
+    const { session, targets } = await setupSnapshotSession({
       take_snapshot: () => {
         if (moveDuringCapture) {
           move();
@@ -1475,6 +1476,7 @@ describe("Chrome MCP snapshot identity and lifetime", () => {
         return snapshotResult({ id: documentId, role: "RootWebArea" });
       },
       take_screenshot: async (call) => {
+        screenshots += 1;
         await fs.writeFile(`${String(call.arguments?.filePath)}.png`, "allowed screenshot");
         if (moveDuringScreenshot) {
           move();
@@ -1507,12 +1509,14 @@ describe("Chrome MCP snapshot identity and lifetime", () => {
     );
     moveDuringCapture = true;
     await expect(takeChromeMcpSnapshot(target)).rejects.toThrow("blocked by policy");
+    expect(session.routing!.snapshotsByTarget.has(target.targetId)).toBe(false);
     url = "https://page-1.example";
     documentId = "root";
     // Admit the screenshot's initial document, then replace it during the capture.
     moveDuringCapture = false;
     moveDuringScreenshot = true;
     await expect(takeChromeMcpScreenshot(target)).rejects.toThrow("Snapshot document changed");
+    expect(screenshots).toBe(2);
   });
 
   it("retires target refs before a failed snapshot refresh", async () => {

@@ -173,16 +173,22 @@ export async function takeChromeMcpSnapshot(
   params: ChromeMcpTargetOperation,
 ): Promise<ChromeMcpSnapshotNode> {
   return await withChromeMcpTarget(params, async (target) => {
-    getChromeMcpRoutingState(target.session).snapshotsByTarget.delete(params.targetId);
+    const routing = getChromeMcpRoutingState(target.session);
+    routing.snapshotsByTarget.delete(params.targetId);
     const result = await target.callTool("take_snapshot", { pageId: target.pageId });
     const { root, documentUid } = registerChromeMcpSnapshot(
       target.session,
       params.targetId,
       result,
     );
-    await target.assertDocumentAllowed?.(documentUid);
-    await redactChromeMcpSensitiveFieldValues(target, params.targetId, root);
-    return root;
+    try {
+      await target.assertDocumentAllowed?.(documentUid);
+      await redactChromeMcpSensitiveFieldValues(target, params.targetId, root);
+      return root;
+    } catch (error) {
+      routing.snapshotsByTarget.delete(params.targetId);
+      throw error;
+    }
   });
 }
 
@@ -239,12 +245,15 @@ export async function takeChromeMcpScreenshotOnTarget(
     { prefix: "openclaw-chrome-mcp", fileName: "screenshot" },
     async (filePath) => {
       const format = params.format ?? "png";
-      // The dependency's snapshot UID binds a committed renderer document.
-      // Keep the screenshot quarantined until that same document is admitted.
+      // A fresh MCP snapshot replaces its UID table, invalidating live clip
+      // refs and label cleanup. Keep the canonical snapshot's document binding.
+      // Quarantine the screenshot until that same document is admitted.
       const documentUid = target.assertDocumentAllowed
-        ? extractSnapshot(
+        ? (getChromeMcpRoutingState(target.session).snapshotsByTarget.get(params.targetId)
+            ?.documentUid ??
+          extractSnapshot(
             await target.callTool("take_snapshot", { pageId: target.pageId, verbose: true }),
-          ).id
+          ).id)
         : undefined;
       if (target.assertDocumentAllowed && !documentUid) {
         throw new ChromeMcpDocumentUnavailableError(
