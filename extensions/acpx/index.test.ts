@@ -363,20 +363,20 @@ export { sendReceipt };`,
         } else {
           expect(result.models).toEqual({
             entries: [
-              ["initial", "Initial"],
-              ["selected", "Selected"],
-            ].map(([id, name]) => ({
-              provider,
-              id,
-              name,
-              nativeRuntime: provider,
-              ...(agent === "antigravity" && id === "selected"
-                ? {
-                    reasoning: true,
-                    compat: { thinkingLevels: ["low", "high"], defaultThinkingLevel: "high" },
-                  }
-                : {}),
-            })),
+              { provider, id: "initial", name: "Initial", nativeRuntime: provider },
+              {
+                provider,
+                id: "selected",
+                name: "Selected",
+                nativeRuntime: provider,
+                ...(agent === "antigravity"
+                  ? {
+                      reasoning: true,
+                      compat: { thinkingLevels: ["low", "high"], defaultThinkingLevel: "high" },
+                    }
+                  : {}),
+              },
+            ],
             outcomes: [{ provider, status: "ready" }],
           });
         }
