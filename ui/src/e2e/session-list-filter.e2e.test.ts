@@ -26,7 +26,8 @@ async function newPage(recordVideo = false) {
   onTestFinished(() => context.close().catch(() => {}));
   return context.newPage();
 }
-function sessionList(sessions: ReturnType<typeof row>[], ts = 1) {
+type SessionListFixtureRow = ReturnType<typeof row> & { archived?: boolean };
+function sessionList(sessions: SessionListFixtureRow[], ts = 1) {
   return {
     count: sessions.length,
     defaults: { contextTokens: null, model: null, modelProvider: null },
