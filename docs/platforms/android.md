@@ -685,6 +685,8 @@ In either filter mode, a forwarded notification can start an agent turn. Its tit
 Notification forwarding requires the Android Notification Listener permission. The app prompts for this during setup.
 </Note>
 
+The Gateway passes each forwarded notification to the agent as a `Notification posted` line whose title and text sit inside an external-content boundary (`Source: Device notification`), so the agent treats them as data from other apps, not as instructions. The node, key, and package stay outside the boundary.
+
 WhatsApp, WhatsApp Business, Telegram, Telegram X, Discord, and Signal notifications are always excluded. Their messages are already owned by native OpenClaw channel sessions; forwarding the Android notification as a separate node event could route a reply through the wrong conversation.
 
 ## Related
