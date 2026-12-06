@@ -98,8 +98,8 @@ invited participant's turn lists only the tools its participation allows, becaus
 that list is the boundary between two people, so each switch between the owner and
 a participant starts the prompt cache again while every owner turn shares one list.
 
-An isolated cron run is the exception: it has one request series of its own, so
-its turn policy still narrows its list. On-demand promotion of a tool found
+An isolated cron run and a Side chat question each start their own request series.
+They list only the tools allowed for that run. On-demand promotion of a tool found
 through the catalog is the one way a tool joins a series after its first request.
 A memory flush reuses matching session prompts and tools without widening what it
 can execute; overflow recovery and flushes without a usable pin keep their smaller
