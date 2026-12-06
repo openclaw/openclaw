@@ -1,5 +1,6 @@
 import path from "node:path";
 import { normalizeAgentId } from "@openclaw/normalization-core/agent-id";
+import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { EXEC_TIMEOUT_RETRY_GUIDANCE } from "../../../../src/agents/bash-tools.exec-output.js";
 import { stripInternalRuntimeContext } from "../../../../src/agents/internal-runtime-context.js";
@@ -18,6 +19,7 @@ import {
   isCronRunSessionKey,
   isDreamingNarrativeSessionStoreKey,
 } from "../../../../src/sessions/session-key-utils.js";
+import { readAudioTranscriptPayload } from "../../../../src/shared/audio-transcript.js";
 import { prepareAssistantTranscriptText } from "../../../../src/shared/chat-message-content.js";
 import {
   collectRawSessionText,
@@ -181,6 +183,14 @@ function sanitizeSessionText(text: string, role: "user" | "assistant"): string |
   const withoutSystemEnvelope = normalized.replace(GENERATED_SYSTEM_MESSAGE_RE, "").trim();
   if (isExecCompletionEvent(withoutSystemEnvelope)) {
     return null;
+  }
+  if (role === "user" && strippedInternal.includes("[Audio")) {
+    const lines = strippedInternal.split("\n").map((line) => {
+      const payload = readAudioTranscriptPayload(line);
+      const speech = payload === undefined ? undefined : safeParseJson(payload);
+      return typeof speech === "string" ? speech : line;
+    });
+    return normalizeSessionText(lines.join(" ")) || null;
   }
   return normalized;
 }
