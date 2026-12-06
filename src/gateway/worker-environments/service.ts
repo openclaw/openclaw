@@ -237,6 +237,7 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
     },
     now,
     signal: scope.signal,
+    info: (message) => options.logger?.info?.(message),
     warn,
     resolveHumanPresenceDemand: options.resolveHumanPresenceDemand,
     presenceDemandStore: options.presenceDemandStore,
@@ -624,7 +625,7 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
     getPreparedCandidates: (intent: WorkerProviderPreparedIntent) =>
       preparedPool.candidates(intent).map(environmentAccess.project),
     schedulePreparedRefill,
-    setHumanPresence: preparedPool.setHumanPresence,
+    setHumanPresence: (present: boolean) => trackOperation(preparedPool.setHumanPresence(present)),
     inventoryVersion: store.inventoryVersion,
     machineShapeVersion: providerLifecycle.machineShapeVersion,
     machineShapeNotifications: providerLifecycle.machineShapeNotifications,

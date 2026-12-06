@@ -1,6 +1,4 @@
-import { isAnthropicOAuthApiKey, isDirectAnthropicModel } from "@openclaw/ai/internal/anthropic";
 import { isOpenAIResponsesApi } from "@openclaw/ai/transports";
-import { supportsClaudeInHistorySystemMessages } from "@openclaw/llm-core";
 import { getOwnedSessionTranscriptReader } from "../../../config/sessions/transcript-write-context.js";
 import { OPENCLAW_EMBEDDED_CONTEXT_ENGINE_HOST } from "../../../context-engine/host-compat.js";
 import type { ContextEngine } from "../../../context-engine/types.js";
@@ -17,7 +15,6 @@ import { isAgentToolRepeatGuardEnabled } from "../../agent-scope.js";
 import { sanitizeCompactionReplayMessages } from "../../compaction-replay.js";
 import { resolveUserTimezone } from "../../date-time.js";
 import { bootstrapHarnessContextEngine } from "../../harness/context-engine-lifecycle.js";
-import { relocateCurrentRuntimeContextCarrierToTail } from "../../internal-runtime-context.js";
 import { isLocalBaseUrl } from "../../model-catalog-route.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import { guardSessionManager } from "../../session-tool-result-guard-wrapper.js";
@@ -33,14 +30,13 @@ import { runContextEngineMaintenance } from "../context-engine-maintenance.js";
 import { buildEmbeddedExtensionFactories } from "../extensions.js";
 import { log } from "../logger.js";
 import { projectCompletedProjectMoves } from "../project-move-replay.js";
-import { recordRuntimeContextProjection } from "../prompt-cache-observability.js";
-import { resolveEmbeddedAgentApiKey } from "../stream-resolution.js";
 import { prepareEmbeddedAttemptClientTools } from "./attempt-client-tools.js";
 import { createAttemptCompactionThinkingResolver } from "./attempt-compaction-thinking.js";
 import {
   createAttemptDeferredToolResolver,
   installAttemptOnDemandToolLoader,
 } from "./attempt-deferred-tool-resolver.js";
+import { contentMatchesTimestampOverride, findActiveUserMessageIndex } from "./attempt-history.js";
 import { createLlmBoundaryMessageNormalizer } from "./attempt-llm-boundary.js";
 import type { LlmBoundaryOptions } from "./attempt-llm-boundary.types.js";
 import {
@@ -70,10 +66,6 @@ import {
   preparePersistedCurrentUserTurn,
   reconcilePrePersistedCurrentUserTurn,
 } from "./pre-persisted-user-turn.js";
-import {
-  applyRuntimeContextCarrierRetention,
-  setSteeringRuntimeContextRetention,
-} from "./runtime-context-prompt.js";
 import { resolveSessionBoundaryPromptCacheKey } from "./session-boundary-prompt-cache-key.js";
 import { resolveEmbeddedSessionContextLimits } from "./session-context-limits.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
@@ -248,7 +240,6 @@ export async function prepareEmbeddedAttemptSessionBoundary(
   const reconcileForeign = preserveExactPrompt
     ? undefined
     : await prepareForeignPendingUserTurns(sessionManager, input.abortSignal);
-  setSteeringRuntimeContextRetention(activeSession, input.appendOnlyRuntimeContext === true);
   if (isRawModelRun) {
     // Raw probes measure only the requested provider prompt. Restored history,
     // queued work, and the normal system prompt would contaminate it.
@@ -396,18 +387,12 @@ export async function prepareEmbeddedAttemptSessionBoundary(
   let currentUserTimestampOverride: CurrentUserTimestampOverride | undefined;
   const buildBoundaryOptions = (): LlmBoundaryOptions => {
     if (preserveExactPrompt) {
-      return {
-        appendOnlyRuntimeContext: input.appendOnlyRuntimeContext,
-        inHistorySystemUpdates: input.inHistorySystemUpdates,
-      };
+      return {};
     }
     const userTranscriptContexts = input.getUserTranscriptContexts();
     return {
       supportsTurnInstructionReferences: input.supportsTurnInstructionReferences,
       sessionVersion: sessionManager.getHeader()?.version,
-      appendOnlyRuntimeContext: input.appendOnlyRuntimeContext,
-      inHistorySystemUpdates: input.inHistorySystemUpdates,
-      currentUserIdempotencyKey: input.preparedUserTurnMessage?.idempotencyKey,
       ...(userTranscriptContexts?.length ? { userTranscriptContexts } : {}),
       ...(currentUserTimestampOverride ? { currentUserTimestampOverride } : {}),
     };
@@ -416,26 +401,26 @@ export async function prepareEmbeddedAttemptSessionBoundary(
   const baseConvertToLlm = activeSession.agent.convertToLlm.bind(activeSession.agent);
   const replayCompletedMoves = !preserveExactPrompt && input.replayCompletedMoves;
   activeSession.agent.convertToLlm = async (messages) => {
-    let removedRuntimeContext: AgentMessage[] | undefined;
-    const normalized = normalizeMessages(foreignInputs?.omitInput(messages) ?? messages, {
-      ...buildBoundaryOptions(),
-      onRuntimeContextCarrierRemoved: (removed) => {
-        removedRuntimeContext = removed;
-      },
-    });
-    // Persisted carriers stay after their user turn, including during tool loops;
-    // moving one would change the prefix bound to later thinking signatures.
-    const history = input.appendOnlyRuntimeContext
-      ? normalized
-      : relocateCurrentRuntimeContextCarrierToTail(normalized);
-    const converted = await baseConvertToLlm(
-      replayCompletedMoves ? projectCompletedProjectMoves(history) : history,
-    );
-    applyRuntimeContextCarrierRetention(converted, input.appendOnlyRuntimeContext);
-    if (!input.appendOnlyRuntimeContext) {
-      recordRuntimeContextProjection(removedRuntimeContext, converted);
+    const source = foreignInputs?.omitInput(messages) ?? messages;
+    if (
+      currentUserTimestampOverride &&
+      currentUserTimestampOverride.runtimeTimestamp === undefined
+    ) {
+      const user = source[findActiveUserMessageIndex(source)];
+      if (
+        user?.role === "user" &&
+        contentMatchesTimestampOverride(user.content, currentUserTimestampOverride)
+      ) {
+        currentUserTimestampOverride = {
+          ...currentUserTimestampOverride,
+          runtimeTimestamp: user.timestamp,
+        };
+      }
     }
-    return converted;
+    const normalized = normalizeMessages(source, buildBoundaryOptions());
+    return baseConvertToLlm(
+      replayCompletedMoves ? projectCompletedProjectMoves(normalized) : normalized,
+    );
   };
 
   return {
@@ -465,19 +450,12 @@ export async function prepareEmbeddedAttemptSessionManager(
   let transcriptState = attempt.sessionManager
     ? await resolveExistingAttemptTranscriptState(transcriptStateParams)
     : undefined;
-  const apiKey =
-    attempt.model.api === "anthropic-messages" &&
-    isDirectAnthropicModel(attempt.model) &&
-    supportsClaudeInHistorySystemMessages(attempt.model)
-      ? await resolveEmbeddedAgentApiKey(attempt)
-      : undefined;
   const transcriptPolicy = resolveAttemptTranscriptPolicy({
     runtimePlan: attempt.runtimePlan,
     runtimePlanModelContext: {
       workspaceDir: input.effectiveWorkspace,
       modelApi: attempt.model.api,
       model: attempt.model,
-      directApiKey: Boolean(apiKey) && !isAnthropicOAuthApiKey(apiKey),
     },
     provider: attempt.provider,
     modelId: attempt.modelId,

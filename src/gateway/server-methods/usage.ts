@@ -12,11 +12,13 @@ import type { UsageOverviewSqlPageOrder } from "../../infra/session-cost-usage-o
 import { resolveUsageCostWorkerDayBucket } from "../../infra/session-cost-usage-worker-runtime.js";
 import {
   loadSessionLogs,
+  loadUsageLatencyFromCache,
   loadSessionUsageTimeSeries,
   type UsageCacheStatus,
 } from "../../infra/session-cost-usage.js";
 import { isIncognitoSessionKey, normalizeAgentId } from "../../routing/session-key.js";
 import { readSessionRowChangeRevision } from "../../sessions/session-row-changes.js";
+import { readSessionTranscriptUpdateVersion } from "../../sessions/transcript-events.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { createUsageAggregateAccumulator } from "../../shared/usage-aggregates.js";
 import {
@@ -76,6 +78,7 @@ import { loadSessionsUsageSnapshotCached } from "./usage-result-cache.js";
 import {
   loadUsageOverviewSummaries,
   loadUsageSessionSummaries,
+  runUsageAgentTasks,
   withUsageRequestBudget,
 } from "./usage-session-loading.js";
 import {
@@ -90,6 +93,13 @@ import {
 import { assertValidParams } from "./validation.js";
 
 export type { SessionUsageEntry, SessionsUsageAggregates, SessionsUsageResult };
+
+// p95 reads of the current transcripts; a transcript or session row write starts a new set.
+let latencyReads: {
+  config?: object;
+  revision: string;
+  reads: Map<string, ReturnType<typeof loadUsageLatencyFromCache>>;
+} = { revision: "", reads: new Map() };
 
 export const usageHandlers: GatewayRequestHandlers = {
   "usage.status": async ({ respond, context, client }) => {
@@ -694,6 +704,116 @@ export const usageHandlers: GatewayRequestHandlers = {
               totals: accumulator.totals,
               aggregates: accumulator.finish(),
             };
+      }
+      // p95 comes from the transcript at read time: the range from its most recently active
+      // sessions' timed turns, each row from all of its own. A session selection narrows the
+      // range to the selected sessions, and a restricted viewer's range to its visible
+      // sessions; other filters do not. A range or row without any timed transcript turn
+      // (all cold-stored or deleted) keeps the largest stored quarter p95 the fold carries.
+      const selection = p.selectedSessions?.length ? new Set(p.selectedSessions) : undefined;
+      const explicit =
+        specificKey !== null || selection !== undefined || visibilityFilter !== undefined;
+      const latencyAgents = new Map<
+        string,
+        { population?: string[]; rows: string[][]; positions: number[] }
+      >();
+      const latencyAgent = (agentId: string) => {
+        let agent = latencyAgents.get(agentId);
+        if (!agent) {
+          agent = { rows: [], positions: [], ...(explicit ? { population: [] } : {}) };
+          latencyAgents.set(agentId, agent);
+        }
+        return agent;
+      };
+      const sessionIdsOf = (source: UsageSessionSelection) =>
+        source.instances.map((instance) => instance.sessionId);
+      if (explicit) {
+        for (const row of selection ? selected : visible) {
+          const source = sourceFor(row);
+          if (source && (!selection || selection.has(row.key))) {
+            latencyAgent(source.agentId).population!.push(...sessionIdsOf(source));
+          }
+        }
+      } else {
+        sourcesByAgent.forEach((_, agentId) => latencyAgent(agentId));
+      }
+      slice.sessions.forEach((row, position) => {
+        const source = sourceFor(row);
+        if (source && row.usage?.latency) {
+          const agent = latencyAgent(source.agentId);
+          agent.rows.push(sessionIdsOf(source));
+          agent.positions.push(position);
+        }
+      });
+      const latencyRevision = `${readSessionTranscriptUpdateVersion()}:${readSessionRowChangeRevision()}`;
+      if (
+        latencyReads.config !== config ||
+        latencyReads.revision !== latencyRevision ||
+        latencyReads.reads.size >= 64
+      ) {
+        latencyReads = { config, revision: latencyRevision, reads: new Map() };
+      }
+      const { reads } = latencyReads;
+      const latencies = await budget.read(
+        () =>
+          runUsageAgentTasks(
+            [...latencyAgents].map(([agentId, agent]) => async () => {
+              const readKey = JSON.stringify([
+                agentId,
+                startMs,
+                endMs,
+                agent.population,
+                agent.rows,
+              ]);
+              let read = reads.get(readKey);
+              if (!read) {
+                read = loadUsageLatencyFromCache({
+                  config,
+                  agentId,
+                  startMs,
+                  endMs,
+                  population: agent.population,
+                  rows: agent.rows,
+                });
+                reads.set(readKey, read);
+                void read.catch(() => reads.delete(readKey));
+              }
+              return { agent, latency: await read };
+            }),
+          ),
+        () => [],
+      );
+      let rangeP95: number | undefined;
+      const rowP95 = new Map<number, number>();
+      for (const { agent, latency } of latencies) {
+        if (latency?.range !== undefined) {
+          rangeP95 = Math.max(rangeP95 ?? 0, latency.range);
+        }
+        latency?.rows.forEach((value, index) => {
+          if (value !== undefined) {
+            rowP95.set(agent.positions[index]!, value);
+          }
+        });
+      }
+      if (rangeP95 !== undefined && slice.aggregates.latency) {
+        slice = {
+          ...slice,
+          aggregates: {
+            ...slice.aggregates,
+            latency: { ...slice.aggregates.latency, p95Ms: rangeP95 },
+          },
+        };
+      }
+      if (rowP95.size > 0) {
+        slice = {
+          ...slice,
+          sessions: slice.sessions.map((row, position) => {
+            const p95Ms = rowP95.get(position);
+            return p95Ms === undefined || !row.usage?.latency
+              ? row
+              : { ...row, usage: { ...row.usage, latency: { ...row.usage.latency, p95Ms } } };
+          }),
+        };
       }
       const creatorOptions = new Map<string, SessionUsageCreator & { sessionCount: number }>();
       for (const row of result.summed ? [] : visible) {

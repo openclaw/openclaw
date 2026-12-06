@@ -268,7 +268,7 @@ describe("prepared node workspace ownership", () => {
       }
     },
   );
-  it("defers registration scans and reuses checkpoint hashes at first claim across processes", async () => {
+  it("captures before readiness and reuses checkpoint hashes across processes", async () => {
     const workspaceUrl = resolveRuntimeWorkerUrl(workspaceProcessTestEntrypoints.nodeWorkspace);
     const stateUrl = resolveRuntimeWorkerUrl(stateNativeProcessEntrypoints.stateDatabase);
     const f = await fixture(true);
@@ -313,7 +313,7 @@ describe("prepared node workspace ownership", () => {
     };
     const first = await prepare();
     expect(first.result.code, first.result.stderr).toBe(0);
-    expect(first.count).toBe(0);
+    expect(first.count).toBe(5);
     // The preparation producer saves identity hashes before the snapshot is captured.
     await workspaceCommands.captureManifest({
       mode: "eligible",
@@ -340,9 +340,12 @@ describe("prepared node workspace ownership", () => {
     expect(bound.count).toBe(0);
   });
 
-  it("verifies completed setup at first bind and preserves later session edits on replay and restart", async () => {
+  it("verifies completed setup before readiness and claim, preserving edits on replay and restart", async () => {
     const f = await fixture(true);
     expect(f.registration.preparedManifestRef).not.toBe(f.registration.sourceManifestRef);
+    await fsp.writeFile(path.join(f.workspaceDir, "source.txt"), "changed before ready\n");
+    await expect(f.runtime.prepare(f.registration)).rejects.toThrow("does not match its manifest");
+    await fsp.writeFile(path.join(f.workspaceDir, "source.txt"), "setup changed source\n");
     await f.runtime.prepare(f.registration);
     await fsp.writeFile(path.join(f.workspaceDir, "source.txt"), "changed while ready\n");
     await expect(f.runtime.prepare(binding)).rejects.toThrow("does not match its manifest");

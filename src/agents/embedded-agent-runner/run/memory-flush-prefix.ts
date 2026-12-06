@@ -40,6 +40,7 @@ export function prepareMemoryFlushPrefix(attempt: EmbeddedRunAttemptParams, agen
         attempt.config,
         agentId,
         readRunOperatorAuthority(attempt)?.participationCeiling,
+        attempt.toolBindings,
       )
   ) {
     return undefined;
