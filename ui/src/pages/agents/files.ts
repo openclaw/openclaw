@@ -364,6 +364,10 @@ export function createAgentFilePanel(
         listRead: state.agents.files(selectedAgentId).read,
         onLoadFiles: (agentId: string) => void load(agentId, true),
         onSelectFile(this: void, name: string) {
+          // A cached selection may not start a read to replace the previous file's outcome.
+          if (state.agentFileActive !== name && state.agentFileOutcome === state.agentFileRead) {
+            state.agentFileOutcome = null;
+          }
           state.agentFileActive = name;
           return selectedAgentId ? loadAgentFileContent(state, selectedAgentId, name) : undefined;
         },

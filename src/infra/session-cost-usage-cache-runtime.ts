@@ -493,6 +493,35 @@ export async function loadUsageOverviewSqlFromCache(params: {
   return result;
 }
 
+/**
+ * Read-time turn latency of one agent: the range p95 and each row's exact p95. Private
+ * (memory) stores return nothing and keep the p95 their summaries carry.
+ */
+export async function loadUsageLatencyFromCache(params: {
+  config?: OpenClawConfig;
+  agentId: string;
+  startMs?: number;
+  endMs?: number;
+  population?: string[];
+  rows: string[][];
+}): Promise<Extract<UsageCostWorkerResult, { kind: "latency" }> | undefined> {
+  const prepared = prepareUsageCostWorker(params);
+  if (prepared.memory) {
+    return undefined;
+  }
+  const result = await runUsageCostWorker(prepared, {
+    kind: "latency",
+    startMs: params.startMs,
+    endMs: params.endMs,
+    population: params.population,
+    rows: params.rows,
+  });
+  if (result.kind !== "latency") {
+    throw new Error("Usage worker returned an invalid latency");
+  }
+  return result;
+}
+
 export function requestCostUsageCacheRefresh(params: UsageCostRefreshRequest): void {
   const scopeSignal = getAsyncWorkSignal();
   if (scopeSignal?.aborted) {

@@ -10,15 +10,11 @@ import {
   buildAgentRunBlockedUserMessage,
   runBeforeAgentRunGate,
 } from "../../harness/before-agent-run.js";
-import {
-  isOpenClawSystemUpdateMessage,
-  resolvePendingRuntimeContextReplay,
-} from "../../internal-runtime-context.js";
+import { resolvePendingRuntimeContextReplay } from "../../internal-runtime-context.js";
 import type { CompactionRequestBudget } from "../../sessions/compaction/preparation.types.js";
 import { createCompactionRequestBudget } from "../../sessions/compaction/request-budget.js";
 import { SAFETY_MARGIN } from "../../sessions/context-token-pressure.js";
 import { withSessionManagerAppend } from "../../sessions/session-manager-append-admission.js";
-import { clearsTurnScopedSystemUpdates } from "../../transcript-policy.js";
 import { prepareGooglePromptCacheStreamFn } from "../google-prompt-cache.js";
 import { log } from "../logger.js";
 import {
@@ -47,6 +43,7 @@ import {
 } from "./pre-persisted-user-turn.js";
 import { prepareEmbeddedAttemptPromptExecution } from "./prompt-image-preparation.js";
 import {
+  createEngineRequestedCompactionBoundary,
   createRequestBoundaryCompaction,
   requestBoundaryOwnsCompaction,
 } from "./request-boundary-compaction.js";
@@ -56,6 +53,7 @@ type PromptPreflightState = Parameters<typeof prepareEmbeddedAttemptPromptPrefli
 
 export type EmbeddedAttemptPromptState = Pick<PromptPreflightState, "contextBudgetStatus"> & {
   requestBoundaryCompacted?: true;
+  engineCompactionRequested?: true;
   finalPromptText?: string;
   yieldAborted: boolean;
 };
@@ -94,11 +92,7 @@ export async function runEmbeddedAttemptPromptPhase(
     state: sessionRuntimeState,
     toolResultPromptProjectionState,
     trajectoryRecorder,
-    transcriptPolicy: {
-      appendOnlyRuntimeContext,
-      inHistorySystemUpdates,
-      supportsTurnInstructionReferences,
-    },
+    transcriptPolicy: { supportsTurnInstructionReferences },
     transport: { effectiveAgentTransport, effectiveExtraParams, streamStrategy },
   } = sessionRuntime;
   const { effectiveFsWorkspaceOnly, effectiveWorkspace, sandbox, sessionAgentId } = input.setup;
@@ -120,12 +114,21 @@ export async function runEmbeddedAttemptPromptPhase(
   const toolSearchCompacted = prepared.toolCatalog.toolSearch.compacted;
   let skipPromptSubmission = false;
   let requestBoundaryCompacted = false;
+  let engineCompactionRequested = false;
   const requestBoundaryOwns = requestBoundaryOwnsCompaction({
     compactionEnabled,
     contextEngineOwnsCompaction: activeContextEngine?.info.ownsCompaction,
     operation: attempt.operation,
     trigger: attempt.trigger,
   });
+  // Same exclusions as the host boundary; the engine, not the host, writes the compaction.
+  const engineRequestBoundary =
+    activeContextEngine?.info.ownsCompaction === true &&
+    requestBoundaryOwnsCompaction({
+      compactionEnabled,
+      operation: attempt.operation,
+      trigger: attempt.trigger,
+    });
 
   const setFailure = (error: unknown, source: AgentRunAttemptFailureSource | null) => {
     input.state.terminal = setAgentRunAttemptTerminalFailure(
@@ -197,12 +200,6 @@ export async function runEmbeddedAttemptPromptPhase(
       replaceSessionMessages: (messages) => {
         activeSession.agent.state.messages = messages;
       },
-      appendOnlyRuntimeContext,
-      inHistorySystemUpdates,
-      clearsTurnScopedSystemUpdates: clearsTurnScopedSystemUpdates(
-        { inHistorySystemUpdates },
-        attempt.model.api,
-      ),
       ...(boundaryTimezone ? { boundaryTimezone } : {}),
       includeBoundaryTimestamp,
       isRawModelRun,
@@ -370,19 +367,11 @@ export async function runEmbeddedAttemptPromptPhase(
         tools: activeSession.agent.state.tools,
         pendingPrompt: promptContext.llmBoundaryPromptForPrecheck,
         pendingImageCount: imageResult.images.length,
-        // The SDK replaces the queued reservation at submission. Transient
-        // installation remains separate because that carrier never enters its queue.
-        ...(appendOnlyRuntimeContext ||
-        (promptContext.runtimeContextMessageForCurrentTurn &&
-          isOpenClawSystemUpdateMessage(promptContext.runtimeContextMessageForCurrentTurn))
-          ? {
-              pendingQueuedContextMessages: resolvePendingRuntimeContextReplay({
-                messages: activeSession.messages,
-                pendingContextMessages,
-                persistedUserIdempotencyKey: pendingUserIdempotencyKey,
-              }).pendingContextMessages,
-            }
-          : { pendingContextMessages }),
+        pendingQueuedContextMessages: resolvePendingRuntimeContextReplay({
+          messages: activeSession.messages,
+          pendingContextMessages,
+          persistedUserIdempotencyKey: pendingUserIdempotencyKey,
+        }).pendingContextMessages,
         pendingAdditivePrompt: promptContext.isDispatchedCanonicalFallback
           ? undefined
           : [promptBuildPrependContext, promptBuildAppendContext].filter(Boolean).join("\n\n"),
@@ -411,7 +400,6 @@ export async function runEmbeddedAttemptPromptPhase(
     }
 
     state = await prepareEmbeddedAttemptPromptPreflight({
-      appendOnlyRuntimeContext,
       contextEnginePromptAuthority: forkHistoryBounded ? "assembled" : contextEnginePromptAuthority,
       includeBoundaryTimestamp,
       ...(boundaryTimezone ? { timezone: boundaryTimezone } : {}),
@@ -500,7 +488,20 @@ export async function runEmbeddedAttemptPromptPhase(
                 },
               }),
             }
-          : {}),
+          : engineRequestBoundary
+            ? {
+                compactBeforeRequest: createEngineRequestedCompactionBoundary({
+                  session: activeSession,
+                  runId: attempt.runId,
+                  isToolBoundarySafe: () => preparedStreamRuntime.isToolBoundarySafe?.() ?? false,
+                  compactionRequested: sessionRuntime.contextGuards.engineRequestedCompaction,
+                  onRequested: () => {
+                    requestBoundaryCompacted = true;
+                    engineCompactionRequested = true;
+                  },
+                }),
+              }
+            : {}),
         prepareRequestTokenPressure: (context) => {
           const pressure = estimateFixedRequest(context);
           if (!activeSession.isCompacting) {
@@ -556,7 +557,6 @@ export async function runEmbeddedAttemptPromptPhase(
         toolResultMaxChars: promptContext.promptToolResultMaxChars,
         transcriptLeafId,
         transcriptPrompt: promptContext.promptForSession,
-        appendOnlyRuntimeContext,
         promptActiveSession,
         toolResultPromptProjectionState,
         trajectoryRecorder,
@@ -602,6 +602,9 @@ export async function runEmbeddedAttemptPromptPhase(
       removeTrailingRequestBoundaryCompactedMessage({ activeSession, sessionManager }),
     );
     promptState.requestBoundaryCompacted = true;
+    if (engineCompactionRequested) {
+      promptState.engineCompactionRequested = true;
+    }
     setFailure(new RequestBoundaryCompactedSignal(), "precheck");
   }
 

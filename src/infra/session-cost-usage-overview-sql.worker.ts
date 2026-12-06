@@ -643,7 +643,7 @@ UNION ALL SELECT ${columns({ kind: "refresh", k1: sql`pop.session_id` })}
 }
 
 /** `isInternalSessionEffectsKey` over `w.session_key`: the segment right after `agent:<id>:`. */
-function internalKey() {
+export function internalKey() {
   return sql`(w.session_key LIKE 'agent:%' AND substr(w.session_key, 7 + instr(substr(w.session_key, 7), ':'), ${INTERNAL_SESSION_EFFECTS_SEGMENT.length + 1}) = ${`${INTERNAL_SESSION_EFFECTS_SEGMENT}:`})`;
 }
 

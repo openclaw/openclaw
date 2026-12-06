@@ -189,6 +189,7 @@ describe("wake (cron timer)", () => {
   it.each([
     ["00:03", undefined, "waiting"],
     ["00:08", undefined, "open"],
+    ["00:08", "at", "open"],
     ["00:08", "cron", "repeat"],
     ["00:04", "every", "waiting"],
   ] as const)(
@@ -206,7 +207,9 @@ describe("wake (cron timer)", () => {
         state: { nextRunAtMs: at },
       });
       const jobs = [waiting, open];
-      if (competing) {
+      if (competing === "at") {
+        open.activeHours = { ...restrictedHours, start: "00:06" };
+      } else if (competing) {
         jobs.push(
           receiverJob({
             id: "repeat",

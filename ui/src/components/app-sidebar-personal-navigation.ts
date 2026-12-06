@@ -468,7 +468,12 @@ export function createSidebarPinnedSessions(
     });
     return pending ? { ...session, loadingChildren: true } : session;
   }
-  return { synchronize, seed, get, projectInvolvedBranch, dispose };
+  function observedRow(key: string) {
+    synchronizeSource();
+    const read = reads.get(key);
+    return read && read !== "invalidated" ? (read.observation?.row ?? undefined) : undefined;
+  }
+  return { synchronize, seed, get, observedRow, projectInvolvedBranch, dispose };
 }
 
 function resolvePinnedSession(

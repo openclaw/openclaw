@@ -13,6 +13,8 @@ import { createComputerTool } from "../tools/computer-tool.js";
 import { log } from "./logger.js";
 import {
   clearEmbeddedSessionPromptStates,
+  buildSystemPromptRouteKey,
+  parseSystemPromptRouteKey,
   beginSessionSystemPrompt,
   prepareEmbeddedSessionActiveProjectKeys,
   prepareSessionSystemPrompt,
@@ -269,6 +271,46 @@ describe("system prompt series", () => {
     expect(unchanged.systemPrompt).toBe(first.systemPrompt);
     expect(unchanged.update).toBeUndefined();
   });
+
+  it.each([false, true])(
+    "restores a saved route without its obsolete runtime policy (%s)",
+    async (legacyPolicy) => {
+      const route = {
+        provider: "anthropic",
+        model: "claude-sonnet-4-6",
+        api: "anthropic-messages",
+        baseUrl: "https://api.anthropic.com",
+        personalProfile: "person-a",
+        harness: "openclaw",
+        surface: "direct",
+      };
+      const storedRoute = JSON.stringify([
+        route.provider,
+        route.model,
+        route.api,
+        route.baseUrl,
+        legacyPolicy,
+        route.personalProfile,
+        route.harness,
+        route.surface,
+      ]);
+      const entries: SessionEntry[] = [];
+      const first = project(base, [], storedRoute);
+      await persist(entries);
+      fixture.reload();
+
+      const currentRoute = buildSystemPromptRouteKey(route);
+      expect(parseSystemPromptRouteKey(storedRoute)).toMatchObject(route);
+      expect(parseSystemPromptRouteKey(currentRoute)).toMatchObject(route);
+      const next = project(changed, entries, currentRoute);
+      expect(next).toMatchObject({
+        restart: false,
+        seriesStatus: "pinned",
+        systemPrompt: first.systemPrompt,
+      });
+      expect(next.update?.content).toContain("## Changed\nNew.");
+    },
+  );
 
   it("preserves large prompt revisions, including distinct lone surrogates", () => {
     const stable = "## Stable\n" + "Keep these instructions.\n".repeat(100);

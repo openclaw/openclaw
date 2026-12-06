@@ -469,6 +469,18 @@ describe("sessions view", () => {
     expect(query(".session-token-cell")).toBeNull();
   });
 
+  it("shows a readable timeout status and omits the fact when no status is recorded", async () => {
+    const statusFact = '.session-detail-stat__value[aria-label^="Status: "]';
+
+    await renderDetails({ status: "timeout", hasActiveRun: false });
+    expect(text(".session-details-panel__badges .settings-status")).toBe("Timed out");
+    expect(text(statusFact)).toBe("Timed out");
+    expect(attr(statusFact, "aria-label")).toBe("Status: Timed out");
+
+    await renderDetails({});
+    expect(query(statusFact)).toBeNull();
+  });
+
   it("renders expanded session details without checkpoint actions", async () => {
     await renderDetails(
       {
@@ -502,7 +514,7 @@ describe("sessions view", () => {
       ]),
     );
     expect(stats).toMatchObject({
-      Status: "running",
+      Status: "Running",
       Model: "gpt-5.5",
       Provider: "openai",
       Runtime: "-",
