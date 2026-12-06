@@ -96,6 +96,18 @@ describe("session ingestion", () => {
     }
   });
 
+  it("resumes a long voice note at the spoken text of the next receipt line", async () => {
+    const { archiveFile, scan } = await createArchive();
+    const label = '[Audio transcript (machine-generated, untrusted)]: "';
+    const first = label + "a".repeat(800 - label.length);
+    await fs.writeFile(archiveFile, recordLine("voice", first + ' orchard ladder at the gate"'));
+    const previous = checkpoint(await scan({ maxCandidates: 1 }));
+    const resumed = await scan({ previous });
+    expect(resumed.candidates.map(({ snippet }) => snippet)).toEqual([
+      "User: orchard ladder at the gate",
+    ]);
+  });
+
   it("verifies backfill content despite an unchanged size and mtime", async () => {
     const { archiveFile, scan } = await createArchive();
     const record = (content: string) => recordLine("message-1", content);

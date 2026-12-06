@@ -187,6 +187,52 @@ function sanitizeSessionText(text: string, role: "user" | "assistant"): string |
   return strippedInternal;
 }
 
+function projectVoiceNoteLines(
+  text: string,
+  receiptLines: string[],
+  keepReceiptBoundaries: boolean,
+): string[] {
+  const source = normalizeSessionText(text);
+  // For ingestion, keep each decoded character on its original receipt line. A checkpoint
+  // can stop halfway through one long message, before either the label or an escape ends.
+  const aligned = keepReceiptBoundaries && receiptLines.length > 1 ? source.split("") : undefined;
+  let cursor = 0;
+  const speech = text.split("\n").map((line) => {
+    const normalizedLine = normalizeSessionText(line);
+    const start = source.indexOf(normalizedLine, cursor);
+    cursor = start + normalizedLine.length;
+    const payload = readAudioTranscriptPayload(normalizedLine);
+    const decoded = payload === undefined ? undefined : safeParseJson(payload);
+    if (payload === undefined || typeof decoded !== "string") {
+      return normalizedLine;
+    }
+    if (aligned) {
+      const quote = cursor - payload.length;
+      aligned.fill("", start, quote + 1);
+      aligned[cursor - 1] = "";
+      let removed = 0;
+      for (const escape of payload.matchAll(/\\(?:u[\da-fA-F]{4}|.)/g)) {
+        const at = quote + escape.index;
+        aligned.fill("", at, at + escape[0].length);
+        aligned[at] = decoded.charAt(escape.index - 1 - removed);
+        removed += escape[0].length - 1;
+      }
+    }
+    return decoded;
+  });
+  if (aligned) {
+    cursor = 0;
+    return receiptLines.map((line) => {
+      const segment = line.slice("User: ".length);
+      const start = source.indexOf(segment, cursor);
+      cursor = start + segment.length;
+      const spoken = normalizeSessionText(aligned.slice(start, cursor).join(""));
+      return spoken ? "User: " + spoken : "";
+    });
+  }
+  return renderSessionExportLines("User", normalizeSessionText(speech.join(" ")));
+}
+
 function resolveSessionEntryParseYieldLines(opts: BuildSessionEntryOptions): number {
   const configured = opts.parseYieldEveryLines;
   if (typeof configured === "number" && Number.isFinite(configured)) {
@@ -458,15 +504,10 @@ export async function renderSessionEntry(
     }
     const label = message.role === "user" ? "User" : "Assistant";
     const receiptLines = renderSessionExportLines(label, normalizeSessionText(text));
-    let memoryLines = receiptLines;
-    if (message.role === "user" && text.includes("[Audio")) {
-      const speech = text.split("\n").map((line) => {
-        const payload = readAudioTranscriptPayload(line);
-        const decoded = payload === undefined ? undefined : safeParseJson(payload);
-        return typeof decoded === "string" ? decoded : line;
-      });
-      memoryLines = renderSessionExportLines(label, normalizeSessionText(speech.join(" ")));
-    }
+    const memoryLines =
+      message.role === "user" && text.includes("[Audio")
+        ? projectVoiceNoteLines(text, receiptLines, Boolean(opts.forIngestion))
+        : receiptLines;
     // Ingestion checkpoints and both released receipt formats use the original wrapped lines.
     const renderedLines = opts.forIngestion ? receiptLines : memoryLines;
     const facts = {
