@@ -4,7 +4,6 @@ import {
   attachInternalToolResultContentSource,
   copyInternalToolResultState,
   getInternalToolResultContentSource,
-  type InternalToolCallResolution,
 } from "../../packages/agent-core/src/internal-hooks.js";
 import type { AgentToolResultMiddlewareEvent } from "../plugins/agent-tool-result-middleware-types.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
@@ -337,53 +336,6 @@ export class ToolSearchRuntime {
     }
     return describeToolSearchCatalogEntry(entry);
   };
-
-  /** Native top-level dispatch uses the same catalog lookup and schema owner as guest calls. */
-  resolveDispatchTarget(id: string, input?: unknown): InternalToolCallResolution {
-    this.pluginRuntimeRefresh.assertCurrent();
-    this.ctx.abortSignal?.throwIfAborted();
-    const catalog = resolveCatalog(this.ctx);
-    const entry = findEntry(catalog, id, { codeModeSkills: this.ctx.codeModeSkills });
-    const args =
-      entry.source === "openclaw"
-        ? coerceToolExecutionArguments(
-            entry,
-            resolveAgentToolExecutionSchema(entry.tool, entry.parameters),
-            input ?? {},
-          )
-        : (input ?? {});
-    const outputVariants =
-      entry.source === "openclaw" ? readToolOutputSchemaVariants(entry.outputSchema) : undefined;
-    const callerOutputSelection = outputVariants
-      ? captureToolOutputSelection(outputVariants.inputProperty, args)
-      : undefined;
-    return {
-      // SAFETY: client definitions pre-bind execution to the same native tool contract.
-      tool: entry.tool as InternalToolCallResolution["tool"],
-      args,
-      validateInput: async (finalArgs) => {
-        this.pluginRuntimeRefresh.assertCurrent();
-        catalog.callCount++;
-        await assertCatalogOutputSchemaIsValid(entry);
-        await assertCatalogInputMatchesSchema(entry, finalArgs);
-      },
-      validateResult: async (result, finalArgs, isError) => {
-        if (isError) {
-          return;
-        }
-        const executedOutputSelection = outputVariants
-          ? captureToolOutputSelection(outputVariants.inputProperty, finalArgs)
-          : undefined;
-        await assertCatalogOutputMatchesSchema(entry, result, executedOutputSelection);
-        if (
-          callerOutputSelection &&
-          callerOutputSelection.value !== executedOutputSelection?.value
-        ) {
-          await assertCatalogOutputMatchesSchema(entry, result, callerOutputSelection);
-        }
-      },
-    };
-  }
 
   call = async (id: string, input?: unknown, options?: ToolSearchCallOptions) =>
     await this.callEntry(id, input, options);

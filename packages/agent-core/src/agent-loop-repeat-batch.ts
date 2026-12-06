@@ -35,7 +35,7 @@ export async function guardToolRepeatBatch(
     const resolution = await resolveTool(batch, call);
     const verdict = observeToolRepeat(
       state,
-      resolution.kind === "resolved" ? (resolution.toolCall ?? call) : call,
+      call,
       resolution.kind === "resolved" ? resolution.tool : undefined,
     );
     const key = state.key;
@@ -81,21 +81,18 @@ async function completeToolRepeatStopBatch(
   await batch.waitForPrevious?.();
   const messages: ToolResultMessage[] = [];
   for (const [toolCall, verdict] of blocks) {
-    const resolution = batch.resolved.get(toolCall);
-    const effectiveCall =
-      resolution?.kind === "resolved" ? (resolution.toolCall ?? toolCall) : toolCall;
     const hideFromChannelProgress = hidesToolCallFromChannelProgress(batch, toolCall);
-    await emitToolExecutionStart(batch, effectiveCall, hideFromChannelProgress);
+    await emitToolExecutionStart(batch, toolCall, hideFromChannelProgress);
     const finalized = await finalizeToolCallOutcome(
       batch,
       {
-        toolCall: effectiveCall,
+        toolCall,
         result: createToolRepeatStopResult(verdict),
         isError: true,
         executionStarted: false,
         ...(hideFromChannelProgress ? { hideFromChannelProgress: true } : {}),
       },
-      effectiveCall.arguments,
+      toolCall.arguments,
     );
     await emitToolExecutionEnd(finalized, batch);
     messages.push(await emitToolResultMessage(finalized, batch.emit));

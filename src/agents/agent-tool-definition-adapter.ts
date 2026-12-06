@@ -1,10 +1,8 @@
 import { formatErrorMessage, readErrorName } from "@openclaw/normalization-core/error-coercion";
 import {
-  attachInternalToolCallResolver,
   attachInternalToolExecutionPreparer,
   copyInternalToolResultState,
   getInternalToolExecutionPreparer,
-  getInternalToolCallResolver,
 } from "../../packages/agent-core/src/internal-hooks.js";
 import { readOperatorRefusalToolText } from "../gateway/operator-refusal.js";
 /**
@@ -16,7 +14,6 @@ import { logDebug, logError } from "../logger.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 import { isPlainObject } from "../utils.js";
 import { runAgentToolSourceExecutionGuard } from "./agent-tool-source-execution-guard.js";
-import { wrapToolWithAbortSignal } from "./agent-tools.abort.js";
 import type { HookContext } from "./agent-tools.before-tool-call.js";
 import {
   buildBlockedToolResult,
@@ -43,7 +40,6 @@ import { readNodePermissionError } from "./node-permission-error.js";
 import { projectAgentToolDefinition } from "./prepared-tool-definition.js";
 import type { AgentTool as AnyAgentTool, AgentToolResult } from "./runtime/index.js";
 import type { ToolDefinition } from "./sessions/index.js";
-import { wrapToolDefinition } from "./sessions/tools/tool-definition-wrapper.js";
 import { ToolInputError } from "./tool-input-error.js";
 import { copyToolPolicyNames } from "./tool-operation-identity.js";
 import { readToolOperatorHint } from "./tool-operator-hint.js";
@@ -239,20 +235,6 @@ export function toToolDefinitions(
     copyToolPolicyNames(tool, definition);
     copyCodeModeControlToolIdentity(tool, definition);
     copyAgentToolReplaySafety(tool, definition);
-    const resolveCall = getInternalToolCallResolver(tool);
-    if (resolveCall) {
-      attachInternalToolCallResolver(definition, async (args) => {
-        abortSignal?.throwIfAborted();
-        runAgentToolSourceExecutionGuard(tool);
-        const resolved = await resolveCall(args);
-        const [innerDefinition] = toToolDefinitions(
-          [wrapToolWithAbortSignal(resolved.tool, abortSignal)],
-          hookContext,
-          abortSignal,
-        );
-        return { ...resolved, tool: wrapToolDefinition(innerDefinition!) };
-      });
-    }
     if (!sourcePreparer) {
       return beforeHookWrapped ? definition : attachAdapterExecutionPreparer(definition);
     }

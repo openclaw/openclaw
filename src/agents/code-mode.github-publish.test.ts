@@ -132,21 +132,27 @@ it("returns github_publish result guidance to Code Mode guest code", async () =>
   });
 });
 
-it("dispatches a real GitHub tool only after its inner-name hook approval", async () => {
+it("dispatches a real GitHub tool only after its target hook approval", async () => {
   const input = { action: "create_issue", title: "Synthetic approved issue", body: "Test fixture" };
   const request = vi.spyOn(gateway, "callInProcessGatewayTool").mockResolvedValue({
     status: "created",
     url: "https://github.com/example/repo/issues/7",
     number: 7,
   });
-  const hook = vi.fn(async () => ({
-    requireApproval: {
-      title: "Approve synthetic GitHub issue",
-      description: "Create the synthetic test issue",
-    },
-  }));
+  const hook = vi.fn(async (event: { toolName: string }) =>
+    event.toolName === "github_publish"
+      ? {
+          requireApproval: {
+            title: "Approve synthetic GitHub issue",
+            description: "Create the synthetic test issue",
+          },
+        }
+      : undefined,
+  );
   initializeGlobalHookRunner(
-    createMockPluginRegistry([{ hookName: "before_tool_call", handler: hook }]),
+    createMockPluginRegistry([
+      { hookName: "before_tool_call", handler: hook as (...args: unknown[]) => unknown },
+    ]),
   );
   const requested = createDeferred<PluginApprovalRequest>();
   const broker = new EmbeddedPluginApprovalBroker((event) => {
@@ -194,7 +200,7 @@ it("dispatches a real GitHub tool only after its inner-name hook approval", asyn
     const approval = await awaitGateBeforeSettlement(
       requested.promise,
       execution,
-      "GitHub dispatch must wait for its inner tool approval.",
+      "GitHub dispatch must wait for its target tool approval.",
     );
     expect(hook).toHaveBeenCalledWith(
       expect.objectContaining({ toolName: "github_publish", params: input }),
@@ -207,14 +213,20 @@ it("dispatches a real GitHub tool only after its inner-name hook approval", asyn
     expect(agent.state.messages.find((message) => message.role === "toolResult")).toMatchObject({
       toolName: "dispatch_action",
       toolCallId: "dispatch-issue",
-      details: { status: "created", number: 7 },
+      details: {
+        tool: { name: "github_publish" },
+        result: { details: { status: "created", number: 7 } },
+      },
       isError: false,
     });
     expect(request).toHaveBeenCalledOnce();
-    expect(hook).toHaveBeenCalledOnce();
+    expect(hook.mock.calls.map(([event]) => event.toolName)).toEqual([
+      "dispatch_action",
+      "github_publish",
+    ]);
     expect(lifecycle).toEqual([
-      "tool_execution_start:github_publish:dispatch-issue",
-      "tool_execution_end:github_publish:dispatch-issue",
+      "tool_execution_start:dispatch_action:dispatch-issue",
+      "tool_execution_end:dispatch_action:dispatch-issue",
     ]);
   } finally {
     broker.stop();

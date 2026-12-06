@@ -6,17 +6,9 @@ import { createDeferred } from "../../../test/helpers/promise.js";
 import { createTestReplyOperation } from "../../auto-reply/reply/reply-run-registry.test-helpers.js";
 import { captureSessionTarget } from "../../sessions/session-controller.target.js";
 import { waitForReplyRunSuccessorAdmission } from "../../sessions/session-controller.wait.js";
-import { toToolDefinitions } from "../agent-tool-definition-adapter.js";
 import { wrapToolWithAbortSignal } from "../agent-tools.abort.js";
 import { createExecTool } from "../bash-tools.exec-run.js";
 import { SESSIONS_YIELD_ABORT_REASON } from "../embedded-agent-runner/run/attempt-sessions-yield.js";
-import { wrapToolDefinition } from "../sessions/tools/tool-definition-wrapper.js";
-import {
-  clearToolSearchCatalog,
-  createToolSearchCatalogRef,
-  createToolSearchTools,
-  registerHeadlessToolSearchCatalog,
-} from "../tool-search.js";
 import { jsonResult, type AnyAgentTool } from "./common.js";
 
 export function runningOperation(sessionKey: string, sessionId: string, storeScope: string) {
@@ -27,6 +19,10 @@ export function runningOperation(sessionKey: string, sessionId: string, storeSco
   });
   operation.setPhase("running");
   return operation;
+}
+
+export function reloadOrder(physicalCleanup: boolean) {
+  return ["yield", ...(physicalCleanup ? ["physical-cleanup"] : []), "cleanup", "reload", "resume"];
 }
 
 export function queueReloadSuccessor(
@@ -53,13 +49,12 @@ export function queueReloadSuccessor(
 export async function runAdversarialReloadHandoff(params: {
   tool: AnyAgentTool;
   runAbort: AbortController;
-  outcome: "code mode" | "adversarial native" | "dispatched";
+  outcome: "code mode" | "adversarial native";
   order: string[];
   request: Record<string, unknown>;
   effectPath: string;
 }) {
   const { tool, runAbort, outcome, order, request, effectPath } = params;
-  const dispatched = outcome === "dispatched";
 
   const { createCatalogCodeModeHarness, jsonTool, resetCodeModeTestState } =
     await import("../code-mode.test-support.js");
@@ -83,7 +78,6 @@ export async function runAdversarialReloadHandoff(params: {
     ),
     host,
   );
-  const catalogRef = createToolSearchCatalogRef();
   try {
     const ready = createDeferred();
     const exited = createDeferred();
@@ -154,13 +148,6 @@ export async function runAdversarialReloadHandoff(params: {
       runAbort.abort(SESSIONS_YIELD_ABORT_REASON);
       return jsonResult({ continued: true });
     });
-    registerHeadlessToolSearchCatalog({ catalogRef, tools: [tool, afterHandoff] });
-    const dispatch = expectDefined(
-      createToolSearchTools({ catalogRef }).find(
-        (candidate) => candidate.name === "dispatch_action",
-      ),
-      "dispatch_action",
-    );
     const harness = createCatalogCodeModeHarness([tool, beforeHandoff, pendingWork, afterHandoff], {
       abortSignal: runAbort.signal,
     });
@@ -173,11 +160,9 @@ export async function runAdversarialReloadHandoff(params: {
         tools:
           outcome === "code mode"
             ? harness.tools.map((candidate) => wrapToolWithAbortSignal(candidate, runAbort.signal))
-            : toToolDefinitions(
-                [dispatched ? dispatch : tool, beforeHandoff, afterHandoff].map((candidate) =>
-                  wrapToolWithAbortSignal(candidate, runAbort.signal),
-                ),
-              ).map((definition) => wrapToolDefinition(definition)),
+            : [tool, beforeHandoff, afterHandoff].map((candidate) =>
+                wrapToolWithAbortSignal(candidate, runAbort.signal),
+              ),
       },
       streamFn: async () => {
         if (++modelRequests > 3) {
@@ -199,21 +184,14 @@ export async function runAdversarialReloadHandoff(params: {
                   ]
                 : modelRequests === 1
                   ? [{ type: "toolCall", id: "append", name: "append_once", arguments: {} }]
-                  : [
-                      {
-                        type: "toolCall",
-                        id: "handoff",
-                        name: dispatched ? "dispatch_action" : "plugins",
-                        arguments: dispatched ? { id: "plugins", args: request } : request,
-                      },
-                    ],
+                  : [{ type: "toolCall", id: "handoff", name: "plugins", arguments: request }],
           ),
         );
       },
     });
     const onAbort = () => agent.abort(runAbort.signal.reason);
     runAbort.signal.addEventListener("abort", onAbort, { once: true });
-    // Direct and dispatched siblings settle before the turn-end checkpoint stops the owner.
+    // The pre-fix runner only interrupts at this checkpoint, after guest execution.
     const unsubscribe = agent.subscribe((event) => {
       if (event.type === "turn_end" && order.includes("yield") && !runAbort.signal.aborted) {
         runAbort.abort(SESSIONS_YIELD_ABORT_REASON);
@@ -239,7 +217,7 @@ export async function runAdversarialReloadHandoff(params: {
     const message = agent.state.messages.findLast(
       (toolMessage) =>
         toolMessage.role === "toolResult" &&
-        toolMessage.toolCallId === (outcome === "code mode" ? "code-call-1" : "handoff"),
+        toolMessage.toolName === (outcome === "code mode" ? "exec" : "plugins"),
     );
     const details = readToolResultDetails(message);
     const receipt = outcome === "code mode" ? details?.value : details;
@@ -254,7 +232,6 @@ export async function runAdversarialReloadHandoff(params: {
     }
     return { details: receipt };
   } finally {
-    clearToolSearchCatalog({ catalogRef });
     runAbort.abort();
     await resetCodeModeTestState();
     await host.close();

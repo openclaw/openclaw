@@ -1,7 +1,6 @@
 import type { AgentEventSink, ExecutedToolCallBatch } from "./agent-stream-response.js";
 import {
   getInternalToolExecutionPreparer,
-  getInternalResolvedToolCall,
   type InternalToolExecutionPreparation,
 } from "./internal-hooks.js";
 import type { AgentCoreStreamRuntimeDeps } from "./runtime-deps.js";
@@ -208,7 +207,6 @@ export async function prepareToolCallExecution(
             };
           }
           try {
-            await getInternalResolvedToolCall(prepared.toolCall)?.validateInput?.(args);
             // Hooks finish rewriting args before this prepared source can launch.
             interruption?.ready(
               canInterrupt === true || (typeof canInterrupt === "function" && canInterrupt(args)),

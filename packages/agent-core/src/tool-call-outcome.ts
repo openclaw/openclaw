@@ -14,7 +14,6 @@ import { ToolArgumentValidationError } from "./errors.js";
 import {
   copyInternalToolResultState,
   getInternalToolResultContentSource,
-  getInternalResolvedToolCall,
   type ObservedToolResultContentSource,
 } from "./internal-hooks.js";
 import type { AgentCoreStreamRuntimeDeps } from "./runtime-deps.js";
@@ -38,7 +37,7 @@ type ToolOutcomeContext = {
 };
 
 export type ResolvedToolCallOutcome =
-  | { kind: "resolved"; tool?: AgentTool; toolCall?: AgentToolCall }
+  | { kind: "resolved"; tool?: AgentTool }
   | { kind: "error"; error: unknown };
 
 export function hidesToolCallFromChannelProgress(
@@ -116,20 +115,6 @@ export async function finalizeExecutedToolCall(
       result = createErrorToolResult(coerceErrorMessage(error));
       isError = true;
     }
-  }
-
-  try {
-    await getInternalResolvedToolCall(prepared.toolCall)?.validateResult?.(
-      result,
-      finalArgs,
-      isError,
-    );
-  } catch (error) {
-    if (batch.isLocalError?.(error)) {
-      throw error;
-    }
-    result = createToolExecutionErrorResult(error);
-    isError = true;
   }
 
   return await finalizeToolCallOutcome(

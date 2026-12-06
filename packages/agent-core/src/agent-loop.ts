@@ -28,12 +28,9 @@ import {
 } from "./agent-stream-response.js";
 import { TranscriptNotContinuableError } from "./errors.js";
 import {
-  attachInternalResolvedToolCall,
   getInternalBeforeRequest,
   getInternalToolTurnInputScope,
   getInternalSteeringQueueObserver,
-  getInternalResolvedToolCall,
-  getInternalToolCallResolver,
   type InternalBeforeRequestHook,
 } from "./internal-hooks.js";
 import { isOpenClawSystemUpdateMessage } from "./operator-messages.js";
@@ -52,7 +49,6 @@ import {
   finalizeToolCallOutcome,
   finalizeExecutedToolCall,
   immediateToolCallError,
-  immediateToolArgumentValidationError,
   hidesToolCallFromChannelProgress,
   type ResolvedToolCallOutcome,
   type FinalizedToolCallOutcome,
@@ -712,10 +708,7 @@ async function executeToolCallGroups(
       if (!toolCall) {
         continue;
       }
-      const resolution = await resolveToolCallTool(batch, toolCall);
-      const effectiveCall =
-        resolution.kind === "resolved" ? (resolution.toolCall ?? toolCall) : toolCall;
-      const finalized = await completeUnstartedToolCall(batch, effectiveCall, {
+      const finalized = await completeUnstartedToolCall(batch, toolCall, {
         reason: skippedReason,
         hideFromChannelProgress: hidesToolCallFromChannelProgress(batch, toolCall),
       });
@@ -740,24 +733,21 @@ async function prepareToolCallEntry(
   batch: ToolBatchContext,
   toolCall: AgentToolCall,
 ): Promise<FinalizedToolCallEntry> {
-  const resolution = await resolveToolCallTool(batch, toolCall);
-  const effectiveCall =
-    resolution.kind === "resolved" ? (resolution.toolCall ?? toolCall) : toolCall;
   const hideFromChannelProgress = hidesToolCallFromChannelProgress(batch, toolCall);
-  await emitToolExecutionStart(batch, effectiveCall, hideFromChannelProgress);
+  await emitToolExecutionStart(batch, toolCall, hideFromChannelProgress);
   const preparation = await prepareToolCall(batch, toolCall);
   if (preparation.kind === "immediate") {
     return await finalizeToolCallOutcome(
       batch,
       {
-        toolCall: effectiveCall,
+        toolCall,
         result: preparation.result,
         isError: preparation.isError,
         executionStarted: false,
         ...(preparation.errorKind ? { errorKind: preparation.errorKind } : {}),
         ...(hideFromChannelProgress ? { hideFromChannelProgress: true } : {}),
       },
-      effectiveCall.arguments,
+      toolCall.arguments,
     );
   }
   const inputQueue = getInternalSteeringQueueObserver(batch.config.getSteeringMessages);
@@ -815,23 +805,7 @@ async function resolveToolCallTool(
       }
       tool = resolvedTool;
     }
-    const resolveCall = tool && getInternalToolCallResolver(tool);
-    if (resolveCall) {
-      const inner = await resolveCall(toolCall.arguments);
-      const effectiveCall = attachInternalResolvedToolCall(
-        {
-          ...toolCall,
-          name: inner.tool.name,
-          // SAFETY: the target's native schema validates the decoded dispatch input below.
-          arguments: inner.args as AgentToolCall["arguments"],
-        },
-        toolCall,
-        inner,
-      );
-      resolution = { kind: "resolved", tool: inner.tool, toolCall: effectiveCall };
-    } else {
-      resolution = { kind: "resolved", ...(tool ? { tool } : {}) };
-    }
+    resolution = { kind: "resolved", ...(tool ? { tool } : {}) };
   } catch (error) {
     if (batch.isLocalError?.(error)) {
       throw error;
@@ -864,7 +838,7 @@ async function prepareToolCall(
       const beforeResult = await batch.config.beforeToolCall(
         {
           assistantMessage: batch.assistantMessage,
-          toolCall: validation.toolCall,
+          toolCall,
           args: validatedArgs,
           context: batch.currentContext,
         },
@@ -904,18 +878,5 @@ async function validateToolCall(
     return immediateToolCallError(`Tool ${toolCall.name} not found`, "unknown-tool");
   }
 
-  const effectiveCall = resolution.toolCall ?? toolCall;
-  const validation = prepareResolvedToolCall(tool, effectiveCall);
-  if (validation.kind === "immediate" && validation.errorKind === "argument-validation") {
-    try {
-      // Catalog recovery supplies the target's bounded schema, not the dispatch envelope.
-      await getInternalResolvedToolCall(effectiveCall)?.validateInput?.(effectiveCall.arguments);
-    } catch (error) {
-      if (batch.isLocalError?.(error)) {
-        throw error;
-      }
-      return immediateToolArgumentValidationError(error);
-    }
-  }
-  return validation;
+  return prepareResolvedToolCall(tool, toolCall);
 }

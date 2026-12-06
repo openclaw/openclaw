@@ -67,6 +67,7 @@ import {
 } from "./gateway-caller-context.js";
 import {
   queueReloadSuccessor,
+  reloadOrder,
   runAdversarialReloadHandoff,
   runningOperation,
 } from "./plugins-reload-handoff.test-support.js";
@@ -90,7 +91,6 @@ afterEach(() => {
 });
 it.each([
   ["adversarial native", '"generation":2'],
-  ["dispatched", '"generation":2'],
   ["code mode", '"generation":2'],
   ["host system", '"generation":2'],
   ["same-ID without run ID", ""],
@@ -165,8 +165,7 @@ it.each([
       expect(endpoint).not.toHaveBeenCalled();
       expect(enqueue).not.toHaveBeenCalled();
     };
-    const adversarial =
-      outcome === "code mode" || outcome === "adversarial native" || outcome === "dispatched";
+    const adversarial = outcome === "code mode" || outcome === "adversarial native";
     const run = async () => {
       const createTool = () =>
         createPluginsTool({
@@ -192,7 +191,7 @@ it.each([
             : withSessionControllerOwner(operation, createTool);
         const tool = wrapToolWithAbortSignal(sourceTool, runAbort.signal);
         const execute = async () => {
-          if (adversarial) {
+          if (outcome === "code mode" || outcome === "adversarial native") {
             return await runAdversarialReloadHandoff({
               tool,
               runAbort,
@@ -280,13 +279,7 @@ it.each([
       cleanup.resolve();
       const text = await resumed.promise;
       expect((await queued).settled).toBe(true);
-      expect(order).toEqual([
-        "yield",
-        ...(adversarial ? ["physical-cleanup"] : []),
-        "cleanup",
-        "reload",
-        "resume",
-      ]);
+      expect(order).toEqual(reloadOrder(adversarial));
       expect(text).toContain(expectedText);
       expect(enqueue).toHaveBeenCalledOnce();
       if (other) {

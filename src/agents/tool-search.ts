@@ -4,7 +4,6 @@ import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { Type } from "typebox";
 import { prepareDispatchArguments } from "../../packages/agent-core/src/dispatch-call.js";
 import {
-  attachInternalToolCallResolver,
   attachInternalToolResultContentSource,
   copyInternalToolResultState,
 } from "../../packages/agent-core/src/internal-hooks.js";
@@ -445,12 +444,6 @@ export function createToolSearchTools(ctx: ToolSearchToolContext): AnyAgentTool[
     },
   ].map((tool) => {
     bindGatewayToolPolicyControl(tool);
-    if (tool.name === TOOL_CALL_RAW_TOOL_NAME) {
-      attachInternalToolCallResolver(tool, (args) => {
-        const call = readToolSearchCallArgs(prepareDispatchArguments(args), resolveCatalog(ctx));
-        return runtime.resolveDispatchTarget(call.id, call.input);
-      });
-    }
     return tool;
   });
 }

@@ -194,7 +194,7 @@ async function expectNativeImages(result: ToolResultMessage, expected: string[])
   ]);
 }
 
-it("approves real dispatched computer calls by their inner name and delivers each native frame", async () => {
+it("gates dispatched computer calls on the target approval and delivers each frame", async () => {
   const fixture = desktop();
   const catalogRef = createToolSearchCatalogRef();
   refs.push(catalogRef);
@@ -203,7 +203,7 @@ it("approves real dispatched computer calls by their inner name and delivers eac
   const hooks: string[] = [];
   const hook = vi.fn(async (event: { toolName: string }) => {
     hooks.push(event.toolName);
-    return hooks.length === 1
+    return event.toolName === "computer" && !hooks.slice(0, -1).includes("computer")
       ? {
           requireApproval: {
             title: "Approve synthetic screenshot",
@@ -240,7 +240,8 @@ it("approves real dispatched computer calls by their inner name and delivers eac
       tools: toToolDefinitions([dispatch], { runId }).map((tool) => wrapToolDefinition(tool)),
     },
     afterToolCall: async ({ toolCall, args, result }) =>
-      toolCall.name === "computer" && asOptionalRecord(args)?.action === "screenshot"
+      toolCall.name === "dispatch_action" &&
+      asOptionalRecord(asOptionalRecord(args)?.args)?.action === "screenshot"
         ? {
             content: [
               { type: "image" as const, mimeType: "image/png", data: pixels[2]! },
@@ -254,7 +255,7 @@ it("approves real dispatched computer calls by their inner name and delivers eac
       if (index === 1 || index === 2) {
         expect(latest?.role).toBe("toolResult");
         if (latest?.role !== "toolResult") {
-          throw new Error("Expected native screenshot row");
+          throw new Error("Expected screenshot row");
         }
         await expectNativeImages(latest, [pixels[2]!, pixels[index - 1]!]);
       }
@@ -273,7 +274,13 @@ it("approves real dispatched computer calls by their inner name and delivers eac
       const input =
         index < 2
           ? { action: "screenshot" }
-          : { action: "left_click", coordinate: [0, 0], frameId: readFrameId(latest!) };
+          : {
+              action: "left_click",
+              coordinate: [0, 0],
+              frameId: readFrameId({
+                details: (latest!.details as { result?: { details?: unknown } }).result?.details,
+              }),
+            };
       return reply(
         makeAssistantMessage([
           {
@@ -293,13 +300,13 @@ it("approves real dispatched computer calls by their inner name and delivers eac
     const approval = await awaitGateBeforeSettlement(
       requested.promise,
       execution,
-      "The real computer call must wait for its inner-name approval.",
+      "The dispatched computer call must wait for its target approval.",
     );
     expect(approval.request).toMatchObject({ toolName: "computer" });
     expect(fixture.captureCount()).toBe(0);
     expect(broker.resolve(approval.id, "allow-once")).toBe(true);
     await execution;
-    expect(hooks).toEqual(["computer", "computer", "computer"]);
+    expect(hooks).toEqual(Array(3).fill(["dispatch_action", "computer"]).flat());
     expect(fixture.inputs).toContainEqual(
       expect.objectContaining({ action: "left_click", displayFrameId: "display-2" }),
     );

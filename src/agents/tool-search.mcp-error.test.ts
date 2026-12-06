@@ -138,7 +138,7 @@ describe("Tool Search MCP failures", () => {
     },
   );
 
-  it("records the target lifecycle and the outer dispatch_action transcript row as failed", async () => {
+  it("records the outer dispatch_action lifecycle and transcript result as failed", async () => {
     const { callTool, target } = await createDeferredMcpCall({
       content: [{ type: "text", text: "Backend request failed" }],
       isError: true,
@@ -169,21 +169,14 @@ describe("Tool Search MCP failures", () => {
     );
     expect(
       events.find(
-        (event) => event.type === "tool_execution_end" && event.toolCallId === "deferred-mcp-call",
+        (event) =>
+          event.type === "tool_execution_end" && event.toolName === TOOL_CALL_RAW_TOOL_NAME,
       ),
-    ).toMatchObject({
-      toolName: target.name,
-      isError: true,
-      result: { details: { status: "error" } },
-    });
+    ).toMatchObject({ isError: true, result: { details: { status: "failed" } } });
     expect(
       messages.find(
-        (message) => message.role === "toolResult" && message.toolCallId === "deferred-mcp-call",
+        (message) => message.role === "toolResult" && message.toolName === TOOL_CALL_RAW_TOOL_NAME,
       ),
-    ).toMatchObject({
-      toolName: TOOL_CALL_RAW_TOOL_NAME,
-      isError: true,
-      details: { status: "error" },
-    });
+    ).toMatchObject({ isError: true, details: { status: "failed" } });
   });
 });

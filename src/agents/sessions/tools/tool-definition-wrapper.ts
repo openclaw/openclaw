@@ -1,8 +1,5 @@
 import type { TSchema } from "typebox";
-import {
-  copyInternalToolCallResolver,
-  copyInternalToolExecutionPreparer,
-} from "../../../../packages/agent-core/src/internal-hooks.js";
+import { copyInternalToolExecutionPreparer } from "../../../../packages/agent-core/src/internal-hooks.js";
 import { copyCodeModeControlToolIdentity } from "../../code-mode-control-tools.js";
 import type { AgentTool } from "../../runtime/index.js";
 import { copyToolPolicyNames } from "../../tool-operation-identity.js";
@@ -44,7 +41,6 @@ export function wrapToolDefinition<
   copyToolPolicyNames(definition, tool);
   copyCodeModeControlToolIdentity(definition, tool);
   copyAgentToolReplaySafety(definition, tool);
-  copyInternalToolCallResolver(definition, tool);
   return copyInternalToolExecutionPreparer(definition, tool);
 }
 
@@ -63,6 +59,5 @@ export function createToolDefinitionFromAgentTool(tool: AgentTool): ToolDefiniti
   copyToolPolicyNames(tool, definition);
   copyCodeModeControlToolIdentity(tool, definition);
   copyAgentToolReplaySafety(tool, definition);
-  copyInternalToolCallResolver(tool, definition);
   return copyInternalToolExecutionPreparer(tool, definition);
 }
