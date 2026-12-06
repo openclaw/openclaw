@@ -5,6 +5,7 @@ import { CRABBOX_RUNTIME_NODE_PATH } from "./crabbox-worker-script.js";
 // Crabbox's separate checkpoint workdir never receives session files (--no-sync).
 // SSH session workspaces must also be scrubbed; sibling bundle installs and git-seeds
 // in .openclaw-worker are machine-level caches and intentionally survive.
+// bundle-runtimes holds only verified executable bundles and their Node compile cache.
 export const SCRUB_WORKER_STATE = `set -eu
 ${CRABBOX_RUNTIME_NODE_PATH}
 worker_root="$HOME/.openclaw/cloud-workers"

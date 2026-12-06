@@ -54,6 +54,7 @@ export async function prepareCrabboxWorkerRuntime(params: {
   preparationSignal?: AbortSignal;
   assertCurrent: () => void;
   onSetupFailure: () => void;
+  deferCleanup?: boolean;
 }) {
   if (!params.prepareNodeRuntime) {
     throw new Error("Crabbox project snapshots require node runtime preparation");
@@ -79,6 +80,7 @@ export async function prepareCrabboxWorkerRuntime(params: {
         await runProvisionSetup({
           ...params.context,
           phase: "node runtime preparation",
+          deferCleanup: params.deferCleanup,
           // Node clears its own environment; scrub must also inherit no shell credentials.
           setup: scrubScript
             ? `${setup.command}\nunset ${Object.keys(setup.forwardedEnv).join(" ")}\n${scrubScript}`

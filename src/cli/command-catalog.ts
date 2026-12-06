@@ -457,6 +457,11 @@ export const cliCommandCatalog: readonly CliCommandCatalogEntry[] = [
   { commandPath: ["node", "identity"], exact: true, policy: PASSIVE_STARTUP_POLICY },
   { commandPath: ["node", "status"], exact: true, policy: PASSIVE_STARTUP_POLICY },
   {
+    commandPath: ["node", "prepare-bundle"],
+    exact: true,
+    policy: { ...PASSIVE_STARTUP_POLICY, hideBanner: true },
+  },
+  {
     commandPath: ["node", "worker"],
     exact: true,
     policy: {

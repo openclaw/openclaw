@@ -48,6 +48,10 @@ Detected dependency installation is skipped when no package manifest, lockfile, 
 
 A foreground fork can refresh a changed commit or top up its runtime without capturing a replacement just for that change. Background reserves and explicit builds can publish refreshed snapshots. Initial capture, interrupted capture recovery, required setup repair, and age refresh still use the capture boundary. Unpinned images become eligible for refresh after `refreshAfter` (24 hours by default); runtime-only images refresh at eligible teardown. Disabling reserves also disables automatic background refresh.
 
+When a foreground fork advances the repository and the capture owner confirms it can skip capture, refresh and enrollment overlap. Reserves, capture recovery, expired images, and exact-commit setup repairs keep their capture boundary. Both operations settle before a failed lease is stopped.
+
+New snapshots also retain the installed worker bundle and its prewarmed compile cache, grouped by Gateway and Node runtime. Forks verify the installed bundle before reuse. Each lease copies the prepared compile cache into its private state, so session imports never enter the captured cache. Scrubbing removes that private copy with enrollment and session state. Older snapshots install and prewarm the bundle on their first use.
+
 Retries and Gateway restarts keep the originally selected cold allocation or checkpoint. A failed fork reports an error rather than silently allocating another machine. Missing, retiring, or incompatible snapshots cause new allocations to start cold. A failed fork that finds its snapshot missing retires it, so later allocations start cold.
 
 If the backend definitively refuses native capture, OpenClaw records the reason and continues enrollment on the prepared machine. Existing compatible snapshots remain usable. Capture is retried after `refreshAfter`; a successful capture clears the refusal. An uncertain capture instead pauses further capture and blocks enrollment on its source until [recovery](/gateway/cloud-workers/warm-images#recover-a-paused-capture).

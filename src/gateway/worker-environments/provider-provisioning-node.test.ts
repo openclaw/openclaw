@@ -336,6 +336,7 @@ describe("node worker provider provisioning", () => {
         identity: { resource: "original" },
       };
       const enrollmentManager = createWorkerNodeEnrollmentManager({
+        gatewayNamespace: "gateway-test",
         store: state.store,
         getConfig: () => ({
           gateway: {
@@ -640,6 +641,7 @@ describe("node worker provider provisioning", () => {
     const stop = vi.spyOn(nodeTunnels, "stop");
     const transitions = vi.spyOn(state.store, "transition");
     const enrollmentManager = createWorkerNodeEnrollmentManager({
+      gatewayNamespace: "gateway-test",
       store: state.store,
       getConfig: () => ({
         gateway: {

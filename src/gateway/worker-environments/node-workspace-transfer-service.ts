@@ -66,7 +66,7 @@ type TransferContext = TransferBinding & {
   baseCommit: string | null;
   pack?: Promise<string>;
   downloads: Map<string, DownloadCapability>;
-  upload?: UploadOperation;
+  uploads: Map<string, UploadOperation>;
   abortController: AbortController;
   signal: AbortSignal;
   isAuthorized: () => boolean;
@@ -140,8 +140,8 @@ export function createNodeWorkspaceTransferService(options: {
           } finally {
             // Keep the slot until cleanup settles, including errors. Duplicate discard
             // and context close join the same owner before a replacement can start.
-            if (context.upload === operation) {
-              context.upload = undefined;
+            if (context.uploads.get(operation.baseManifestRef) === operation) {
+              context.uploads.delete(operation.baseManifestRef);
             }
           }
         }
@@ -155,7 +155,7 @@ export function createNodeWorkspaceTransferService(options: {
     // Readers and pack processes must release scratch before its parent is removed.
     const settled = await Promise.allSettled([
       context.pack?.catch(() => undefined),
-      context.upload ? discardUpload(context, context.upload) : undefined,
+      ...[...context.uploads.values()].map((operation) => discardUpload(context, operation)),
     ]);
     await fsp.rm(context.temporaryRoot, { recursive: true, force: true });
     if (contexts.get(context.environmentId) === context) {
@@ -219,7 +219,7 @@ export function createNodeWorkspaceTransferService(options: {
       ? context.downloads.get(capability.token) === capability &&
           !capability.signal?.aborted &&
           capability.isAuthorized()
-      : context.upload === capability &&
+      : context.uploads.get(capability.baseManifestRef) === capability &&
           capability.isAuthorized() &&
           !capability.abortController.signal.aborted &&
           (capability.state === "receiving" || capability.state === "completed");
@@ -286,6 +286,7 @@ export function createNodeWorkspaceTransferService(options: {
         baseCommit: params.kind === "repository" ? params.baseCommit : null,
         snapshots: new Map(),
         downloads: new Map(),
+        uploads: new Map(),
         abortController,
         signal: params.signal
           ? AbortSignal.any([params.signal, abortController.signal])
@@ -377,11 +378,11 @@ export function createNodeWorkspaceTransferService(options: {
       if (!context || !MANIFEST_REF_PATTERN.test(baseManifestRef) || !isCurrentContext(context)) {
         throw new Error("Node workspace transfer context is unavailable");
       }
-      if (context.upload) {
+      if (context.uploads.has(baseManifestRef)) {
         throw new Error("Node workspace transfer upload is already active");
       }
       const token = generateSecureToken({ bytes: 32, redact: true });
-      context.upload = {
+      context.uploads.set(baseManifestRef, {
         direction: "upload",
         token,
         baseManifestRef,
@@ -390,13 +391,13 @@ export function createNodeWorkspaceTransferService(options: {
         state: "ready",
         isAuthorized: () => isOperationAuthorized(authorize),
         abortController: new AbortController(),
-      };
+      });
       return token;
     },
 
     takeUpload(environmentId: string, baseManifestRef: string): NodeWorkspaceTransferUpload {
       const context = contexts.get(environmentId);
-      const operation = context?.upload;
+      const operation = context?.uploads.get(baseManifestRef);
       if (
         !context ||
         !operation ||
@@ -409,16 +410,21 @@ export function createNodeWorkspaceTransferService(options: {
       ) {
         throw new Error("Node workspace transfer upload did not complete");
       }
-      context.upload = undefined;
+      context.uploads.delete(operation.baseManifestRef);
       return operation.uploaded;
     },
 
     async discardUpload(environmentId: string, token: string): Promise<void> {
       const context = contexts.get(environmentId);
-      const operation = context?.upload;
+      const operation =
+        context && [...context.uploads.values()].find((upload) => upload.token === token);
       if (context && operation?.token === token) {
         await discardUpload(context, operation);
       }
+    },
+
+    getBaseCommit(environmentId: string): string | null | undefined {
+      return contexts.get(environmentId)?.baseCommit;
     },
 
     getSnapshot(
@@ -456,7 +462,8 @@ export function createNodeWorkspaceTransferService(options: {
       if (context) {
         pruneSnapshots(context);
       }
-      const upload = context?.upload;
+      const upload =
+        context && [...context.uploads.values()].find((operation) => operation.token === token);
       if (context && upload?.token === token) {
         // Join the receiver before releasing its slot and staging data.
         await discardUpload(context, upload);
@@ -482,7 +489,10 @@ export function createNodeWorkspaceTransferService(options: {
         }
         return authorization;
       }
-      const upload = context.upload;
+      const upload =
+        params.route.kind === "reconcile"
+          ? context.uploads.get(params.route.baseManifestRef)
+          : undefined;
       if (
         !upload ||
         !isCurrentContext(context) ||
@@ -635,8 +645,11 @@ export function createNodeWorkspaceTransferService(options: {
           if (uploaded) {
             await removeNodeWorkspaceUpload(uploaded);
           }
-          if (authorization.context.upload === operation && !operation.disposal) {
-            authorization.context.upload = undefined;
+          if (
+            authorization.context.uploads.get(operation.baseManifestRef) === operation &&
+            !operation.disposal
+          ) {
+            authorization.context.uploads.delete(operation.baseManifestRef);
           }
           throw error;
         }
