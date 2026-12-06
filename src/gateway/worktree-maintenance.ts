@@ -297,7 +297,7 @@ export function startWorktreeMaintenance(params: {
                 try {
                   scratchPressure = await hasIoPressure();
                   const assertScratchCurrent = () => {
-                    assertCurrent();
+                    assertBetweenRemovals();
                     if (scratchPressure) {
                       throw scratchDeferred;
                     }
@@ -310,7 +310,7 @@ export function startWorktreeMaintenance(params: {
                       now: scheduler.now(),
                       assertCurrent: assertScratchCurrent,
                       pause: async (milliseconds) => {
-                        await pause(milliseconds);
+                        await pause(milliseconds, suspension.signal);
                         scratchPressure = await hasIoPressure();
                       },
                       cursor: scratchCursor,
@@ -346,6 +346,7 @@ export function startWorktreeMaintenance(params: {
                     await beforeRemoval();
                   },
                   beforeTemplateRemoval: beforeRemoval,
+                  beforeArtifactRemoval: assertBetweenRemovals,
                   checkpoint: async (progress) => {
                     Object.assign(current, progress);
                     // Runs while removal errors propagate, so it leaves the throw to the next guard.

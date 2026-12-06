@@ -923,6 +923,7 @@ export class ManagedWorktreeService {
         progress,
         orphanFailures: this.orphanCleanupFailures,
         guard: params,
+        beforeRemoval: params.beforeArtifactRemoval,
       });
       try {
         await reapWorktreeRunLeases(this.env, leases.staleScopes, assertCurrent);

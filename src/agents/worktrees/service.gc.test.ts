@@ -175,6 +175,40 @@ describe("ManagedWorktreeService garbage collection", () => {
     expect(await fs.stat(orphan)).toBeTruthy();
   });
 
+  it("lets its caller stop between two orphan removals", async () => {
+    const orphans = ["first", "second"].map((name) =>
+      path.join(stateDir, "worktrees", "another-fingerprint", name),
+    );
+    await Promise.all(orphans.map((orphan) => fs.mkdir(orphan, { recursive: true })));
+    let started = 0;
+    let stopping = false;
+
+    await expect(
+      service.gc({
+        beforeArtifactRemoval: () => {
+          if (started++ > 0) {
+            stopping = true;
+            throw new Error("stopped");
+          }
+        },
+        commitGuard: () => {
+          if (stopping) {
+            throw new Error("stopped");
+          }
+        },
+      }),
+    ).rejects.toThrow("stopped");
+    const kept = await Promise.all(
+      orphans.map((orphan) =>
+        fs.stat(orphan).then(
+          () => orphan,
+          () => "",
+        ),
+      ),
+    );
+    expect(kept.filter(Boolean)).toHaveLength(1);
+  });
+
   it("exempts manual worktrees and garbage collects idle run-owned worktrees", async () => {
     const manual = await materializeDownstreamFixture("manual-idle");
     const created = await materializeRunOwnedFixture("idle-dead", "workboard");

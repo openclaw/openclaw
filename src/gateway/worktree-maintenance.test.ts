@@ -793,6 +793,32 @@ it.each([
   expect(fixture.onError.mock.calls.flat()).toEqual(failure ? [failure] : []);
 });
 
+it("stops before the next orphan or snapshot removal once suspension is requested", async () => {
+  vi.spyOn(hostIoPressure, "createHostIoPressureProbe").mockReturnValue(async () => false);
+  await using fixture = maintenanceFixture();
+  const removing = createDeferred();
+  const next = createDeferred();
+  const removed = vi.fn();
+  vi.spyOn(managedWorktrees, "gc").mockImplementation(async (params = {}) => {
+    for (const wait of [undefined, next.promise]) {
+      await wait;
+      params.beforeArtifactRemoval!();
+      removed();
+      removing.resolve();
+    }
+    return completedResult();
+  });
+  fixture.start().request();
+  void fixture.run();
+  await removing.promise;
+
+  expect(suspend("between-artifacts")).toMatchObject({ status: "busy", reason: "active-work" });
+  next.resolve();
+  await expectSuspensionRetryReady();
+  expect(removed).toHaveBeenCalledOnce();
+  expect(fixture.onError).not.toHaveBeenCalled();
+});
+
 it("waits for admitted cleanup to settle when stopped and withdraws its authority immediately", async () => {
   await using fixture = maintenanceFixture();
   const { getRuntimeConfig, onComplete, onError } = fixture;
