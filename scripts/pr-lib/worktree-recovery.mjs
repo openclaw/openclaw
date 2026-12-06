@@ -774,7 +774,7 @@ async function applyPlan(c, planPath, expected) {
       };
       assertCurrent();
       let publication;
-      await root.copy(source, entry.path, {
+      await root.copyIn(entry.path, source, {
         overwrite: false,
         sourceSymlinks: "copy-link",
         preserveSourceMode: true,

@@ -99,7 +99,6 @@ async function fixture(
     main: head,
     method: "squash",
     route: "immediate",
-    transport: "graphql",
     attempt: "00000000-0000-4000-8000-000000000042",
     phase: "merged",
     accepted: true,
