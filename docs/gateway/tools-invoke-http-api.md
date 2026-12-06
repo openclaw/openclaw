@@ -78,7 +78,7 @@ Tool availability is filtered through the same policy chain used by Gateway agen
 
 - `tools.profile` / `tools.byProvider.profile`
 - `tools.allow` / `tools.byProvider.allow`
-- `agents.<id>.tools.allow` / `agents.<id>.tools.byProvider.allow`
+- `agents.entries.<id>.tools.allow` / `agents.entries.<id>.tools.byProvider.allow`
 - group policies (if the session key maps to a group or channel)
 - subagent policy (when invoking with a subagent session key)
 
