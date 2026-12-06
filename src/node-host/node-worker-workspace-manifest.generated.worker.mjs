@@ -432,7 +432,7 @@ function addEntry(relative) {
   const absolute = path.join(root, relative);
   let stats;
   try {
-    stats = fs.lstatSync(absolute);
+    stats = fs.lstatSync(absolute, { bigint: true });
   } catch (error) {
     if (error && (error.code === "ENOENT" || error.code === "ENOTDIR")) return;
     throw error;
@@ -440,11 +440,25 @@ function addEntry(relative) {
   recordNode(relative, absolute, stats);
 }
 function recordNode(relative, absolute, stats) {
-  const mode = stats.mode & 0o777;
+  const mode = Number(stats.mode & 0o777n);
   if (stats.isDirectory()) {
     recordEntry(relative, { path: relative, type: "directory", mode });
   } else if (stats.isFile()) {
-    recordEntry(relative, { path: relative, type: "file", mode, size: stats.size, sha256: null });
+    const identity = workspaceStatIdentity("worker", stats);
+    const reusable = workspaceCtimeIsReusable(stats.ctimeNs, Date.now());
+    const sha256 = reusable ? hashMemo.get(identity) : undefined;
+    recordEntry(relative, {
+      path: relative,
+      type: "file",
+      mode,
+      size: Number(stats.size),
+      sha256: sha256 ?? null,
+    });
+    if (sha256) {
+      capturedHashMemo.set(identity, sha256);
+      usedHashMemo.set(identity, sha256);
+      metrics.memoHitCount += 1;
+    }
   } else if (stats.isSymbolicLink()) {
     const target = fs.readlinkSync(absolute);
     if (target.includes("\\") || path.posix.isAbsolute(target) || path.win32.parse(target).root) {
@@ -494,7 +508,7 @@ function walk(relativeDirectory) {
   for (const name of names.toSorted(comparePathNames)) {
     const relative = relativeDirectory ? relativeDirectory + "/" + name : name;
     const absolute = path.join(root, relative);
-    const stats = fs.lstatSync(absolute);
+    const stats = fs.lstatSync(absolute, { bigint: true });
     if (stats.isDirectory()) {
       if (!walk(relative)) {
         hasDerivedEntry = true;
@@ -664,6 +678,12 @@ async function hashFiles(entries) {
       if (failure) return;
       const entry = entries[next++];
       if (entry.type !== "file") {
+        continue;
+      }
+      if (entry.sha256) {
+        openedBytes += entry.size;
+        if (openedBytes > MAX_WORKSPACE_INVENTORY_TOTAL_BYTES)
+          fail("worker workspace manifest exceeds its eligible byte limit");
         continue;
       }
       const absolute = path.join(root, entry.path);
@@ -887,7 +907,7 @@ async function main() {
     for (const relative of await eligiblePaths(ignoredPaths)) addWithParents(relative);
     if (!eligibleOnly) {
       const absolute = path.join(root, ".artifacts");
-      const stats = fs.lstatSync(absolute, { throwIfNoEntry: false });
+      const stats = fs.lstatSync(absolute, { throwIfNoEntry: false, bigint: true });
       if (stats && (!stats.isDirectory() || walk(".artifacts"))) {
         recordNode(".artifacts", absolute, stats);
       }

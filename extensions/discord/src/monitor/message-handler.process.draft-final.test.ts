@@ -595,7 +595,10 @@ describe("processDiscordMessage queued thread replies", () => {
         }
         return createNoQueuedDispatchResult();
       });
-      await runDraft({ discordConfig: { streaming: { mode: "off" } } });
+      await runDraft({
+        canonicalMessageId: "pluralkit-original",
+        discordConfig: { streaming: { mode: "off" } },
+      });
       const options = getLastDispatchReplyOptions();
       if (!startsBeforeReturn) {
         endQueuedRoute = options?.queuedDeliveryCorrelations?.at(-1)?.begin();

@@ -613,6 +613,25 @@ try {
         probe("wrapper-after");
         record.outcome = "manual-then-root-package-only-update";
       } else {
+        const chat = (stage, method, params = {}) =>
+          JSON.parse(
+            asUser(stage, cli, [
+              "gateway",
+              "call",
+              method,
+              "--url",
+              `ws://127.0.0.1:${port}`,
+              "--token",
+              token,
+              "--params",
+              JSON.stringify({ sessionKey: "agent:main:main", ...params }),
+              "--json",
+            ]).stdout,
+          );
+        const message = `upgrade-survivor-${randomUUID()}`;
+        assert(chat("chat-inject", "chat.inject", { message }).ok);
+        const original = chat("chat-before", "chat.history");
+        assert(original.sessionId && JSON.stringify(original.messages).includes(message));
         // Only the installed published updater may stop/restart the user service.
         const update = asUser(
           "update",
@@ -642,6 +661,9 @@ try {
           rpc: record.afterRpc,
           candidate,
         });
+        const restored = chat("chat-after", "chat.history");
+        assert.equal(restored.sessionId, original.sessionId);
+        assert(JSON.stringify(restored.messages).includes(message));
         record.outcome = "updated";
         oracle("state-survived", "assert-state");
         oracle("approvals-survived", "assert-exec-approvals");
