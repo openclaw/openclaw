@@ -30,6 +30,10 @@ public actor GatewayChannelActor {
     }
 
     private var connectAttemptTask: Task<Void, Never>?
+    private var recoveryHandshakeDeadline: Task<Void, Error>?
+    private struct RetryAfterRecoveryWake: LocalizedError {
+        var errorDescription: String? { "gateway route became ready; retrying connection" }
+    }
     /// Socket ownership epoch. Every callback and send stays bound to the task
     /// that admitted it so a late failure cannot tear down a replacement socket.
     private var connectionGeneration: UInt64 = 0
@@ -313,10 +317,16 @@ public actor GatewayChannelActor {
                     shouldReconnect: true)
             }
         } else if self.reconnectTask != nil {
-            self.connectFailureBackoff.reset()
-            // Wake the shared attempt; ordinary callers join the same connection.
-            self.connectFailureBackoffWaitTask?.cancel()
+            self.clearConnectFailureBackoff()
         }
+    }
+
+    public func clearConnectFailureBackoff() {
+        // The deadline covers both the late nonce and its hello. An ordinary, on-time
+        // handshake has not borrowed the cooldown and must not be interrupted by a wake.
+        if self.connectFailureBackoff.isBorrowingCooldown() { self.recoveryHandshakeDeadline?.cancel() }
+        self.connectFailureBackoff.reset()
+        self.connectFailureBackoffWaitTask?.cancel()
     }
 
     /// Operator-supplied proxy credentials (Cloudflare Access-style) ride on the upgrade
@@ -365,7 +375,13 @@ public actor GatewayChannelActor {
 
     private func runConnectAttempt() async {
         do {
-            try await self.performConnectAttempt()
+            do {
+                try await self.performConnectAttempt()
+            } catch is RetryAfterRecoveryWake {
+                // The ordinary challenge deadline already passed. Readiness ended only the
+                // borrowed cooldown; carry the same callers to one attempt on the restored route.
+                try await self.performConnectAttempt()
+            }
             self.finishConnectAttempt(error: nil)
         } catch {
             self.connectFailureBackoff.record(
@@ -465,17 +481,18 @@ public actor GatewayChannelActor {
         }
         let connectHello: HelloOk
         do {
-            connectHello = try await AsyncTimeout.withTimeout(
-                seconds: self.connectTimeoutSeconds,
-                // A handshake deadline is a transport failure, just like a URLSession
-                // timeout. Keep it typed so endpoint failover can distinguish auth rejection.
-                onTimeout: { URLError(.timedOut) },
-                operation: {
-                    try await self.sendConnect(
-                        task: connectTask,
-                        connectionGeneration: connectionGeneration)
-                })
+            connectHello = try await self.connectHandshake(task: connectTask, connectionGeneration: connectionGeneration)
             try self.requireCurrentConnection(connectionGeneration)
+        } catch is RetryAfterRecoveryWake {
+            // This socket never completed hello. Retire it without publishing a disconnect
+            // or exposing the private retry signal to callers joining during lifecycle cleanup.
+            connectTask.cancel(with: .goingAway, reason: nil)
+            if self.connectionGeneration == connectionGeneration {
+                self.task = nil
+                self.acceptedHTTPBearer = nil
+                self.disconnectedConnectionGeneration = connectionGeneration
+            }
+            throw RetryAfterRecoveryWake()
         } catch {
             if let response = connectTask.response as? HTTPURLResponse {
                 self.logger.error(
@@ -555,7 +572,8 @@ public actor GatewayChannelActor {
                     reason: failure.localizedDescription,
                     error: failure,
                     connectionGeneration: connectionGeneration,
-                    shouldReconnect: true)
+                    shouldReconnect: true,
+                    recoveringFromKeepalive: true)
                 return
             }
         }
@@ -636,9 +654,10 @@ public actor GatewayChannelActor {
             to: &params)
         let connectChallenge = try await self.waitForConnectChallenge(
             task: task, connectionGeneration: connectionGeneration)
+        try self.requireCurrentConnection(connectionGeneration)
+        self.connectFailureBackoff.receivedChallenge()
         let signedAtMs = connectChallenge.issuedAtMs
         let connectNonce = connectChallenge.nonce
-        try self.requireCurrentConnection(connectionGeneration)
         if let identity {
             let deviceAuthFields = GatewayDeviceAuthPayload.Fields(
                 deviceId: identity.deviceId,
@@ -673,6 +692,10 @@ public actor GatewayChannelActor {
                 task: task,
                 connectionGeneration: connectionGeneration)
             try self.requireCurrentConnection(connectionGeneration)
+            // Claim the response before admission can publish credentials or suspend in an
+            // application callback. A readiness wake and this claim cannot both win.
+            if self.recoveryHandshakeDeadline?.isCancelled == true { throw RetryAfterRecoveryWake() }
+            self.recoveryHandshakeDeadline = nil
             let outcome = try await self.handleConnectResponse(
                 response,
                 identity: identity,
@@ -1112,7 +1135,8 @@ extension GatewayChannelActor {
         reason: String,
         error: Error,
         connectionGeneration: UInt64,
-        shouldReconnect: Bool) async
+        shouldReconnect: Bool,
+        recoveringFromKeepalive: Bool = false) async
     {
         guard self.connectionGeneration == connectionGeneration,
               self.disconnectedConnectionGeneration != connectionGeneration
@@ -1141,6 +1165,7 @@ extension GatewayChannelActor {
               self.shouldReconnect,
               self.connectionGeneration == connectionGeneration
         else { return }
+        self.connectFailureBackoff.recoveringFromKeepalive = recoveringFromKeepalive
         self.connectFailureBackoff.record(
             error: error,
             pendingDeviceTokenRetry: self.pendingDeviceTokenRetry,
@@ -1210,12 +1235,46 @@ extension GatewayChannelActor {
         }
     }
 
+    private func connectHandshake(task: WebSocketTaskBox, connectionGeneration: UInt64) async throws -> HelloOk {
+        let seconds = self.connectTimeoutSeconds
+        let canBorrow = self.connectFailureBackoff.canBorrowCooldown(
+            challengeSeconds: self.connectChallengeTimeoutSeconds, handshakeSeconds: seconds)
+        // Install the readiness handle before either racer runs. Keep it through a late hello.
+        let deadline = canBorrow ? Task { try await Task.sleep(for: .seconds(seconds)) } : nil
+        self.recoveryHandshakeDeadline = deadline
+        defer {
+            deadline?.cancel()
+            if self.connectionGeneration == connectionGeneration { self.recoveryHandshakeDeadline = nil }
+        }
+        return try await AsyncTimeout.withTimeout(
+            seconds: seconds,
+            sleep: { seconds in
+                guard let deadline else { return try await Task.sleep(for: .seconds(seconds)) }
+                do {
+                    try await withTaskCancellationHandler { try await deadline.value } onCancel: { deadline.cancel() }
+                } catch is CancellationError {
+                    try Task.checkCancellation() // The operation won or the caller cancelled.
+                    throw RetryAfterRecoveryWake()
+                }
+            },
+            onTimeout: { URLError(.timedOut) },
+            operation: { try await self.sendConnect(task: task, connectionGeneration: connectionGeneration) })
+    }
+
     private func waitForConnectChallenge(
         task: WebSocketTaskBox,
         connectionGeneration: UInt64) async throws -> GatewayConnectChallenge
     {
-        try await AsyncTimeout.withTimeout(
-            seconds: self.connectChallengeTimeoutSeconds,
+        let normal = self.connectChallengeTimeoutSeconds
+        let total = self.connectFailureBackoff.beginChallenge(
+            timeoutSeconds: normal, handshakeTimeoutSeconds: self.connectTimeoutSeconds)
+        return try await AsyncTimeout.withTimeout(
+            seconds: normal,
+            sleep: { seconds in
+                try await Task.sleep(for: .seconds(seconds))
+                guard total > seconds, await self.connectFailureBackoff.isBorrowingCooldown() else { return }
+                try await Task.sleep(for: .seconds(total - seconds))
+            },
             onTimeout: { URLError(.timedOut) },
             operation: { [weak self] in
                 guard let self else { throw CancellationError() }
@@ -1583,6 +1642,7 @@ extension GatewayChannelActor {
     /// Wrap low-level URLSession/WebSocket errors with context so UI can surface them.
     private func wrap(_ error: Error, context: String) -> Error {
         if error is CancellationError ||
+            error is RetryAfterRecoveryWake ||
             error is OpenClawNativeStateError ||
             error is GatewayConnectAuthError ||
             error is GatewayExternalAuthorizationError ||

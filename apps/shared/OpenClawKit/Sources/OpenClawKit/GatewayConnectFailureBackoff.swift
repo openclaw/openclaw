@@ -4,6 +4,39 @@ import OpenClawProtocol
 struct GatewayConnectFailureBackoff {
     private var milliseconds: Double = 500
     private var retryNotBefore: ContinuousClock.Instant?
+    var recoveringFromKeepalive = false
+    private var normalChallengeDeadline: ContinuousClock.Instant?
+    private var silentChallengeRetryAt: ContinuousClock.Instant?
+
+    func canBorrowCooldown(challengeSeconds: Double, handshakeSeconds: Double) -> Bool {
+        // Even a late nonce followed by a full handshake must fit the previous retry slot.
+        self.recoveringFromKeepalive && handshakeSeconds > challengeSeconds &&
+            self.milliseconds / 1000 >= handshakeSeconds
+    }
+
+    func isBorrowingCooldown(now: ContinuousClock.Instant = .now) -> Bool {
+        guard let normalChallengeDeadline, self.silentChallengeRetryAt != nil else { return false }
+        return now >= normalChallengeDeadline
+    }
+
+    mutating func beginChallenge(
+        timeoutSeconds: Double,
+        handshakeTimeoutSeconds: Double,
+        now: ContinuousClock.Instant = .now) -> Double
+    {
+        guard self.canBorrowCooldown(challengeSeconds: timeoutSeconds, handshakeSeconds: handshakeTimeoutSeconds)
+        else { return timeoutSeconds }
+        let delaySeconds = self.milliseconds / 1000
+        self.normalChallengeDeadline = now.advanced(by: .seconds(timeoutSeconds))
+        self.silentChallengeRetryAt = now.advanced(by: .seconds(timeoutSeconds + delaySeconds))
+        return handshakeTimeoutSeconds
+    }
+
+    mutating func receivedChallenge(now: ContinuousClock.Instant = .now) {
+        // An on-time nonce never used the cooldown. For a late nonce, keep the old retry
+        // time if transport then fails (including the unchanged overall handshake timeout).
+        if let normalChallengeDeadline, now <= normalChallengeDeadline { self.silentChallengeRetryAt = nil }
+    }
 
     var deadline: ContinuousClock.Instant? {
         self.retryNotBefore
@@ -18,8 +51,12 @@ struct GatewayConnectFailureBackoff {
     mutating func record(
         error: Error,
         pendingDeviceTokenRetry: Bool,
-        supportedProtocols: ClosedRange<Int>)
+        supportedProtocols: ClosedRange<Int>,
+        now: ContinuousClock.Instant = .now)
     {
+        let silentChallengeRetryAt = self.silentChallengeRetryAt
+        self.silentChallengeRetryAt = nil
+        self.normalChallengeDeadline = nil
         guard !Self.isCancellation(error) else { return }
         if let rejection = error as? GatewayConnectAuthError,
            rejection.isProtocolMismatch(supportedProtocols: supportedProtocols)
@@ -30,14 +67,29 @@ struct GatewayConnectFailureBackoff {
             return
         }
         let delayMs = pendingDeviceTokenRetry ? min(self.milliseconds, 250) : self.milliseconds
-        let clock = ContinuousClock()
-        self.retryNotBefore = clock.now.advanced(by: .milliseconds(Int64(delayMs.rounded(.up))))
+        let normalRetry = now.advanced(by: .milliseconds(Int64(delayMs.rounded(.up))))
+        if let silentChallengeRetryAt, !pendingDeviceTokenRetry, Self.isTransportLoss(error as NSError) {
+            self.retryNotBefore = min(normalRetry, max(now.advanced(by: .milliseconds(500)), silentChallengeRetryAt))
+        } else {
+            self.retryNotBefore = normalRetry
+        }
         self.milliseconds = min(self.milliseconds * 2, 30000)
     }
 
     mutating func reset() {
-        self.milliseconds = 500
-        self.retryNotBefore = nil
+        self = Self()
+    }
+
+    private static func isTransportLoss(_ error: NSError) -> Bool {
+        if error.domain == NSPOSIXErrorDomain {
+            return error.code == Int(POSIXErrorCode.ECONNRESET.rawValue)
+        }
+        guard error.domain == NSURLErrorDomain else { return false }
+        switch URLError.Code(rawValue: error.code) {
+        case .timedOut, .networkConnectionLost, .notConnectedToInternet, .cannotConnectToHost,
+             .cannotFindHost, .dnsLookupFailed: return true
+        default: return false
+        }
     }
 
     private static func isCancellation(_ error: Error) -> Bool {
@@ -49,11 +101,6 @@ struct GatewayConnectFailureBackoff {
 }
 
 extension GatewayChannelActor {
-    public func clearConnectFailureBackoff() {
-        self.connectFailureBackoff.reset()
-        self.connectFailureBackoffWaitTask?.cancel()
-    }
-
     nonisolated static func minimumProtocolVersion(role: String, clientMode: String) -> Int {
         // Node RPC frames stayed compatible across v3/v4. Operator chat surfaces require v4.
         if role == "node", clientMode == "node" {
