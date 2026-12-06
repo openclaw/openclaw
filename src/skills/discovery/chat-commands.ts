@@ -18,6 +18,7 @@ import { logVerbose } from "../../globals.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
 import { warnPluginSdkDeprecation } from "../../plugins/sdk-deprecation.js";
+import { dedupeByKey } from "../../shared/dedupe-by-key.js";
 import { resolveSessionSkillExecutionWorkspace } from "../loading/workspace-skill-roots.js";
 import { prepareRemoteSkillConnections } from "../runtime/remote-skills.js";
 import { getRemoteSkillEligibility } from "../runtime/remote.js";
@@ -157,19 +158,9 @@ export async function prepareBundledSkillCommandForWorkspace(
   );
 }
 
-function finalizeSkillCommands(commands: SkillCommandSpec[]): SkillCommandSpec[] {
-  const seen = new Set<string>();
-  return commands
-    .filter((cmd) => {
-      const key = cmd.sourceFilePath ?? normalizeOptionalLowercaseString(cmd.skillName);
-      if (key && seen.has(key)) {
-        return false;
-      }
-      if (key) {
-        seen.add(key);
-      }
-      return true;
-    })
+function finalizeSkillCommands(entries: Map<string, SkillCommandSpec[]>): SkillCommandSpec[] {
+  return [...entries.values()]
+    .flat()
     .toSorted((left, right) => left.skillName.localeCompare(right.skillName, "en"));
 }
 
@@ -242,13 +233,24 @@ function* resolveAgentSkillCommandWorkspaces(params: AgentSkillCommandParams, al
 }
 
 function appendSkillCommands(
-  entries: SkillCommandSpec[],
+  entries: Map<string, SkillCommandSpec[]>,
   used: Set<string>,
   commands: SkillCommandSpec[],
 ) {
   for (const command of commands) {
     used.add(command.name);
-    entries.push(command);
+  }
+  // Keep the first workspace's registrations, including its distinct bundle command files.
+  for (const [name, group] of Map.groupBy(
+    commands,
+    (cmd) => normalizeOptionalLowercaseString(cmd.skillName) ?? cmd.name,
+  )) {
+    if (!entries.has(name)) {
+      entries.set(
+        name,
+        dedupeByKey(group, (cmd) => cmd.sourceFilePath ?? ""),
+      );
+    }
   }
 }
 
@@ -260,7 +262,7 @@ export function listSkillCommandsForAgents(params: AgentSkillCommandParams): Ski
     replacement: "prepareSkillCommandsForAgents",
   });
   const used = listReservedChatSlashCommandNames();
-  const entries: SkillCommandSpec[] = [];
+  const entries = new Map<string, SkillCommandSpec[]>();
   for (const {
     workspaceDir,
     params: workspaceParams,
@@ -289,7 +291,7 @@ export async function prepareSkillCommandsForAgents(
   await prepareRemoteSkillConnections();
   params.signal?.throwIfAborted();
   const used = listReservedChatSlashCommandNames();
-  const entries: SkillCommandSpec[] = [];
+  const entries = new Map<string, SkillCommandSpec[]>();
   for (const {
     workspaceDir,
     params: workspaceParams,
