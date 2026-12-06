@@ -405,7 +405,7 @@ export async function executeNodeHostCommand(
         });
         params.signal?.throwIfAborted();
         if (outcome.kind !== "resolved") {
-          throw execHostShared.execDeniedError(
+          throw new Error(
             `exec denied: ${outcome.kind}\n${formatExecDeniedReasonMessage(outcome.kind)}`,
           );
         }

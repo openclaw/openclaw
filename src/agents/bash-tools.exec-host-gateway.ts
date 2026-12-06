@@ -990,7 +990,9 @@ export async function processGatewayAllowlist(
         params.signal?.throwIfAborted();
       }
       if (approvalDecision.deniedReason) {
-        return deny(approvalDecision.deniedReason, approvalId);
+        return deny(approvalDecision.deniedReason, approvalId, {
+          policyDenied: !approvalDecision.requestFailed && !approvalDecision.runAborted,
+        });
       }
 
       params.signal?.throwIfAborted();
