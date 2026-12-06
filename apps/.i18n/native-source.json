@@ -5572,6 +5572,7 @@
     {"path":"apps/macos/Sources/OpenClaw/BrowserProfileImportModel.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.a818a8281e2ffd61","source":"System browser profile import is disabled in the local Gateway configuration."},
     {"path":"apps/macos/Sources/OpenClaw/BrowserProfileImportModel.swift","kind":"ui-localized-call-multiline","surface":"apple","id":"native.apple.fedfabab4844f04b","source":"No Chrome, Brave, Edge, or Chromium profile with cookies was found on this Mac."},
     {"path":"apps/macos/Sources/OpenClaw/DashboardBrowserTab.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.4b8aa5dbbf85ac82","source":"Reload"},
+    {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatMessageViews.kt","kind":"ui-call","surface":"android","id":"native.android.ee1c7b1e0d4d76c7","source":"Aborted"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatMessageViews.kt","kind":"ui-call","surface":"android","id":"native.android.9838a3c8907c93d0","source":"Attachment"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatMessageViews.kt","kind":"ui-call","surface":"android","id":"native.android.83e7a975bb7a5ea0","source":"Collapse link preview"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatMessageViews.kt","kind":"ui-call","surface":"android","id":"native.android.7618489ec1e87a5b","source":"Copy code"},

@@ -17,6 +17,7 @@ import { resolveRuntimeOsLabel } from "../../infra/os-summary.js";
 import { privateFileStore } from "../../infra/private-file-store.js";
 import { resolvePreferredOpenClawTmpDir } from "../../infra/tmp-openclaw-dir.js";
 import type { ImageContent } from "../../llm/types.js";
+import { getAgentScopedMediaLocalRoots } from "../../media/local-roots.js";
 import { isMeaningfulMediaFact, type MediaFact } from "../../media/media-facts.js";
 import type { PromptImageOrderEntry } from "../../media/prompt-image-order.js";
 import type { CliBackendConfig } from "../../plugins/cli-backend.types.js";
@@ -39,6 +40,7 @@ import { resolveRuntimeShell } from "../shell-utils.js";
 import { buildConfiguredAgentSystemPrompt } from "../system-prompt-config.js";
 import { buildSystemPromptParams } from "../system-prompt-params.js";
 import type { SilentReplyPromptMode } from "../system-prompt.types.js";
+import { resolveEffectiveToolFsWorkspaceOnly } from "../tool-fs-policy.js";
 import { cliBackendLog } from "./log.js";
 import { formatTomlConfigOverride } from "./toml-inline.js";
 
@@ -327,8 +329,8 @@ type CliPromptImageInput = {
   prompt: string;
   imagePrompt?: string;
   workspaceDir: string;
-  localRoots?: readonly string[];
-  /** Owning run config: its image limits apply to hydrated images. */
+  agentId?: string;
+  /** Owning run config: its filesystem policy and image limits apply to hydration. */
   config?: OpenClawConfig;
   images?: ImageContent[];
   imageOrder?: PromptImageOrderEntry[];
@@ -340,6 +342,10 @@ type CliPromptImageInput = {
 
 export async function loadCliPromptImages(params: CliPromptImageInput): Promise<ImageContent[]> {
   const imagePrompt = params.imagePrompt ?? params.prompt;
+  const workspaceOnly = resolveEffectiveToolFsWorkspaceOnly({
+    cfg: params.config,
+    agentId: params.agentId,
+  });
   const needsHydration =
     params.imagePrompt !== undefined ||
     params.userTurnTranscriptRecorder !== undefined ||
@@ -358,7 +364,10 @@ export async function loadCliPromptImages(params: CliPromptImageInput): Promise<
         userTurnTranscriptRecorder: params.userTurnTranscriptRecorder,
         maxBytes: MAX_IMAGE_BYTES,
         maxDimensionPx: resolveImageSanitizationLimits(params.config).maxDimensionPx,
-        localRoots: params.localRoots,
+        workspaceOnly,
+        localRoots: workspaceOnly
+          ? undefined
+          : getAgentScopedMediaLocalRoots(params.config ?? {}, params.agentId),
       })
     : undefined;
   if (imageResult?.failedMediaCount) {

@@ -38,7 +38,6 @@ import {
   prepareSessionToolUsageRanking,
   prepareSessionToolSurface,
   prepareSessionPublicationToolListing,
-  promoteSessionTool,
   readSessionPinnedToolNames,
   retireSessionSystemPrompt,
 } from "../session-prompt-state.js";
@@ -283,7 +282,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
           tools,
           refresh,
         }),
-      // A restored pin that already sends an on-demand tool keeps it direct on this turn.
+      // A restored pin keeps the tools it already sends direct on this turn.
       () =>
         attempt.memoryFlushPin
           ? new Set(attempt.memoryFlushPin.tools.map((t) => t.name))
@@ -407,7 +406,6 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
           historyBoundaryCount: sessionManager.getBoundaryCount(),
           tools,
           requesterMcpListingKey: input.bundleTools.requesterMcpListingKey,
-          admitNewTools: !toolBase.fixedListing,
           sessionId: attempt.sessionId,
         });
         if (sessionPromptState.pendingToolSurface !== pending) {
@@ -442,18 +440,6 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
               deferredDirectoryToolsCallable: input.toolCatalog.deferredDirectoryToolsCallable,
               effectiveTools,
               pinTools,
-              onPromoteTool: (tool) => {
-                // Later catalog refreshes in this run keep the tool direct.
-                if (toolSearchCatalogRef) {
-                  toolSearchCatalogRef.promotedToolNames = new Set([
-                    ...(toolSearchCatalogRef.promotedToolNames ?? []),
-                    tool.name,
-                  ]);
-                }
-                if (usesSystemPromptSeries && promoteSessionTool(sessionPromptState, tool)) {
-                  declarePromptToolPin(attempt);
-                }
-              },
               replaySafetyOptions,
               sandboxSessionKey,
               sessionAgentId,
@@ -684,10 +670,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     ...(sandbox !== undefined ? { sandbox } : {}),
     codeModeControlsEnabled: codeModeControlsEnabledForRun,
     // Names the model may call without a declaration; history calls to them stay native.
-    getDeferredToolEntries: () =>
-      input.toolCatalog.deferredDirectoryToolsCallable
-        ? toolSearchCatalogRef?.current?.entries
-        : toolSearchCatalogRef?.current?.entries.filter((entry) => entry.onDemand),
+    getDeferredToolEntries: () => toolSearchCatalogRef?.current?.entries,
     providerPromptState: {
       state: getProviderPromptState(attempt.runId),
       effectiveContextTokenBudget: Math.max(
