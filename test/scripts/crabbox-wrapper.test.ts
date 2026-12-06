@@ -1295,7 +1295,8 @@ child.once("exit", (code, signal) => {
             expect(JSON.parse(closed.stdout)).toMatchObject({
               id,
               recovered: false,
-              reason: expect.stringMatching(/claim|lsof|Diagnostic preservation/i),
+              // Only the writer gate advanced. This fixture has no independent ref.
+              reason: expect.stringContaining("No independent retained Git ref is recorded"),
             });
             expect(readFileSync(receiptPath, "utf8")).toBe(receipt);
             expectFileText(producer, "fixture.txt", "original source\n");
