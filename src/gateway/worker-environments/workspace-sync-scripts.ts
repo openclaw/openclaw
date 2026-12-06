@@ -72,7 +72,8 @@ if [ -n "$author_email" ]; then git config user.email "$author_email"; fi
 `;
 
 export const WORKSPACE_MANIFEST_PROGRAM = String.raw`const crypto = require("node:crypto");
-const fs = require("node:fs");
+const fs = typeof manifestFilesystem === "undefined" ? require("node:fs") : manifestFilesystem;
+const captureDiagnostics = require("node:diagnostics_channel").channel("openclaw.workspace.capture.step");
 const path = require("node:path");
 ${WORKSPACE_PATH_EXCLUSIONS_JS}
 ${WORKSPACE_HASH_MEMO_JS}
@@ -567,7 +568,9 @@ async function main() {
   }
   const entries = [...entriesByPath.values()];
   assertSerializedManifestBudget(requestedBaseCommit, entries);
+  const hashStartedAt = captureDiagnostics.hasSubscribers ? performance.now() : 0;
   await hashFiles(entries);
+  if (captureDiagnostics.hasSubscribers) captureDiagnostics.publish({ step: "content hash pass", elapsedMs: performance.now() - hashStartedAt, contentHashCount: metrics.contentHashCount, memoHitCount: metrics.memoHitCount });
   preserveWindowsFileModes(entries, manifestRoot);
   const manifest = serializeManifest(requestedBaseCommit, entries);
   assertManifestCurrent();
