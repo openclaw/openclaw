@@ -159,7 +159,9 @@ function dedicatedAuthorization(init: RequestInit): RequestInit {
     headers.delete("Authorization");
     headers.set(GATEWAY_HTTP_AUTHORIZATION_HEADER, credential);
   }
-  return { ...init, headers };
+  // Fetch strips Authorization across origins, but preserves custom headers.
+  // A proxy sign-in redirect must not carry the Gateway credential with it.
+  return { ...init, headers, redirect: "error" };
 }
 
 export function acceptedGatewayHttpAuthorization(response: Response): boolean {

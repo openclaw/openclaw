@@ -279,6 +279,10 @@ recovery. Changing proxy forwarding rules without reconnecting can therefore
 produce one visible authentication failure before the next action verifies
 the transport again.
 
+Requests carrying the dedicated Gateway credential do not follow redirects.
+Use the final Gateway-owned HTTP route; a proxy sign-in redirect must not send
+the Gateway credential to its destination.
+
 This does not change the configured Gateway auth mode, operator scopes, origin checks, rate
 limits, or [trusted-proxy identity rules](/gateway/trusted-proxy-auth). Proxy
 login alone does not establish a Gateway user identity. Upload endpoints that

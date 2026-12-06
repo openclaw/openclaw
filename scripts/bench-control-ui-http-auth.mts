@@ -8,6 +8,7 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 import { build } from "esbuild";
 import { chromium } from "playwright";
+import { buildControlUiCspHeader } from "../src/gateway/control-ui-csp.ts";
 import { resolvePlaywrightChromiumExecutablePath } from "../ui/src/test-helpers/playwright-chromium.ts";
 
 type WriteOutcome = {
@@ -103,9 +104,40 @@ for (const ref of [values.baseline, "working-tree"]) {
   bundles.set(ref, output.text);
 }
 
-type Mode = "ordinary" | "old" | "method-basic" | "strip" | "reset-head" | "stall-head";
+type Mode =
+  | "ordinary"
+  | "old"
+  | "method-basic"
+  | "strip"
+  | "reset-head"
+  | "stall-head"
+  | "redirect-read"
+  | "redirect-write";
 let mode: Mode = "ordinary";
 const requests: Array<{ method: string; path: string; status?: number; forwarded?: boolean }> = [];
+const redirectRequests: Array<{ method: string; gatewayCredential: boolean }> = [];
+const redirectServer = http.createServer((req, res) => {
+  if (req.method !== "OPTIONS") {
+    redirectRequests.push({
+      method: req.method ?? "GET",
+      gatewayCredential: Boolean(req.headers["x-openclaw-gateway-authorization"]),
+    });
+  }
+  res.writeHead(200, {
+    "Access-Control-Allow-Origin": req.headers.origin ?? "*",
+    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+    "Access-Control-Allow-Headers": "content-type, x-openclaw-gateway-authorization",
+  });
+  res.end();
+});
+await new Promise<void>((resolve) => {
+  redirectServer.listen(0, "127.0.0.1", resolve);
+});
+const redirectAddress = redirectServer.address();
+if (!redirectAddress || typeof redirectAddress === "string") {
+  throw new Error("Missing redirect destination address");
+}
+const redirectDestination = `http://127.0.0.1:${redirectAddress.port}/capture`;
 // Separate benchmark invocations must not inherit each other's auth-rate limits.
 let clientNumber = (process.pid % 200) * 256;
 let clientIp = "198.18.0.1";
@@ -117,6 +149,17 @@ const server = http.createServer((req, res) => {
     forwarded: false,
   };
   requests.push(entry);
+  if (mode.startsWith("redirect-") && entry.path === "/tools/invoke") {
+    if (!req.headers["x-openclaw-gateway-authorization"]) {
+      entry.status = 401;
+      res.writeHead(401, { "WWW-Authenticate": 'Basic realm="http-auth-bench"' });
+    } else {
+      entry.status = 307;
+      res.writeHead(307, { Location: redirectDestination });
+    }
+    res.end();
+    return;
+  }
   if (entry.method === "HEAD" && mode === "reset-head") {
     req.socket.destroy();
     return;
@@ -149,7 +192,12 @@ const server = http.createServer((req, res) => {
     entry.forwarded = true;
     const forwarded = http.request(upstream, { method: req.method, headers }, (response) => {
       entry.status = response.statusCode;
-      res.writeHead(response.statusCode ?? 502, response.headers);
+      res.writeHead(response.statusCode ?? 502, {
+        ...response.headers,
+        ...(mode.startsWith("redirect-") && req.url === "/"
+          ? { "content-security-policy": buildControlUiCspHeader({ portalHost: req.headers.host }) }
+          : {}),
+      });
       response.pipe(res);
     });
     forwarded.on("error", () => {
@@ -196,6 +244,8 @@ try {
       "credentials",
       "renewal",
       "rollback",
+      "redirect-read",
+      "redirect-write",
     ] as const) {
       if (values.scenario?.length && !values.scenario.includes(scenario)) {
         continue;
@@ -208,11 +258,13 @@ try {
           scenario === "method-basic" ||
           scenario === "strip" ||
           scenario === "reset-head" ||
-          scenario === "stall-head"
+          scenario === "stall-head" ||
+          scenario === "redirect-read" ||
+          scenario === "redirect-write"
             ? scenario
             : "ordinary";
         const context = await browser.newContext({
-          bypassCSP: true,
+          bypassCSP: !scenario.startsWith("redirect-"),
           httpCredentials: { username: "proof", password: "double-auth-synthetic-proxy-password" },
         });
         if (values.trace && sample === 0 && scenario === "ordinary" && ref === "working-tree") {
@@ -220,9 +272,15 @@ try {
         }
         const page = await context.newPage();
         await page.goto(`${origin}/`, { waitUntil: "domcontentloaded" });
-        await page.addScriptTag({ content: bundles.get(ref)! });
+        if (scenario.startsWith("redirect-")) {
+          // DevTools installs the real owner; its fetches still obey the
+          // Gateway's production connect-src policy served above.
+          await page.evaluate(bundles.get(ref)!);
+        } else {
+          await page.addScriptTag({ content: bundles.get(ref)! });
+        }
         await page.evaluate(
-          ({ token: authToken, stale }) => {
+          ({ token: authToken, stale, readOnly }) => {
             const api = window.httpAuthBench;
             let tokens = stale ? ["expired-synthetic-credential", authToken] : [authToken];
             let connection = "connection-a";
@@ -247,9 +305,16 @@ try {
                   const response = await api.fetchWithControlUiAuth(
                     "/tools/invoke",
                     {
-                      method: "POST",
+                      method: readOnly ? "GET" : "POST",
                       headers: { "Content-Type": "application/json" },
-                      body: JSON.stringify({ tool: "http-auth-performance-not-a-tool", args: {} }),
+                      ...(readOnly
+                        ? {}
+                        : {
+                            body: JSON.stringify({
+                              tool: "http-auth-performance-not-a-tool",
+                              args: {},
+                            }),
+                          }),
                       signal: new AbortController().signal,
                     },
                     tokens,
@@ -270,13 +335,18 @@ try {
               },
             });
           },
-          { token, stale: scenario === "stale-first" || scenario === "stall-head" },
+          {
+            token,
+            stale: scenario === "stale-first" || scenario === "stall-head",
+            readOnly: scenario === "redirect-read",
+          },
         );
         for (const phase of ["cold", "warm"] as const) {
           if (phase === "warm" && scenario === "rollback") {
             mode = "old";
           }
           const begin = requests.length;
+          const redirectBegin = redirectRequests.length;
           const outcome = await page.evaluate(
             async ({ scenario: selectedScenario, phase: selectedPhase }) => {
               const run = window.runHttpAuthWrite;
@@ -288,12 +358,17 @@ try {
             { scenario, phase },
           );
           const wire = requests.slice(begin);
+          const redirected = redirectRequests.slice(redirectBegin);
           const outcomes = Array.isArray(outcome) ? outcome : [outcome];
           if (
             outcomes.some((item) =>
-              scenario === "strip"
-                ? !item.error?.includes("on every Gateway route")
-                : item.status !== 404,
+              scenario.startsWith("redirect-")
+                ? ref === "working-tree"
+                  ? !item.error || redirected.length !== 0
+                  : item.status !== 200 || !redirected.some((request) => request.gatewayCredential)
+                : scenario === "strip"
+                  ? !item.error?.includes("on every Gateway route")
+                  : item.status !== 404,
             )
           ) {
             failures.push(`${sample}/${ref}/${scenario}/${phase}: unexpected outcome`);
@@ -332,6 +407,7 @@ try {
             writes: wire.filter((r) => r.method === "POST").length,
             gatewayWrites: wire.filter((r) => r.method === "POST" && r.forwarded).length,
             wire,
+            ...(scenario.startsWith("redirect-") ? { redirected } : {}),
             load: loadavg(),
           });
         }
@@ -353,6 +429,10 @@ try {
 } finally {
   await browser.close();
   server.closeAllConnections();
+  redirectServer.closeAllConnections();
+  await new Promise<void>((resolve, reject) => {
+    redirectServer.close((error) => (error ? reject(error) : resolve()));
+  });
   await new Promise<void>((resolve, reject) => {
     server.close((error) => {
       if (error) {
