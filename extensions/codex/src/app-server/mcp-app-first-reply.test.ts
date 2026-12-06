@@ -20,6 +20,7 @@ import {
   registerCodexTestSessionIdentity,
   testCodexAppServerBindingStore,
 } from "./session-binding.test-helpers.js";
+import { retireCodexAppServerSessionGeneration } from "./session-retirement.js";
 import * as sharedClient from "./shared-client.js";
 import {
   createAppServerOptions,
@@ -150,30 +151,46 @@ it.each([true, false])(
   },
 );
 
-it("starts a new App thread after the session resets under the same key", async () => {
-  const app = await appFixture(["app-thread", "reset-app-thread"]);
-  const first = await app.openApp();
-  first!.releaseLease();
-  await first!.runtime.joinCleanup?.();
-  // A reset keeps the sessionKey and starts a new session generation.
-  app.params.sessionId = "session-after-reset";
-  await seedRunSessionOwnerForTest(app.params.sessionId, app.params.sessionKey!);
-  registerCodexTestSessionIdentity(
-    app.params.sessionFile,
-    app.params.sessionId,
-    app.params.sessionKey,
-  );
-  app.wire.request.mockClear();
-  const second = await app.openApp();
-  try {
-    expect(app.methods().filter((method) => method === "thread/start")).toHaveLength(1);
-    expect(isCodexAppServerLiveThreadProtected(app.wire.client, "reset-app-thread")).toBe(true);
-    expect(isCodexAppServerLiveThreadProtected(app.wire.client, "app-thread")).toBe(false);
-  } finally {
-    second!.releaseLease();
-    await second!.runtime.joinCleanup?.();
-  }
-});
+it.each(["recreate", "reset"] as const)(
+  "starts a new App thread after a session %s",
+  async (end) => {
+    const app = await appFixture(["app-thread", "reset-app-thread"]);
+    const first = await app.openApp();
+    first!.releaseLease();
+    await first!.runtime.joinCleanup?.();
+    if (end === "reset") {
+      // sessions.reset keeps the sessionId; the harness reset retires the generation.
+      await retireCodexAppServerSessionGeneration({
+        bindingStore: testCodexAppServerBindingStore,
+        identity: sessionBindingIdentity({
+          agentId: app.params.agentId,
+          sessionId: app.params.sessionId,
+          sessionKey: app.params.sessionKey,
+        }),
+        mode: "reset",
+      });
+    } else {
+      // Delete and create keeps the sessionKey with a new sessionId.
+      app.params.sessionId = "session-after-reset";
+      await seedRunSessionOwnerForTest(app.params.sessionId, app.params.sessionKey!);
+      registerCodexTestSessionIdentity(
+        app.params.sessionFile,
+        app.params.sessionId,
+        app.params.sessionKey,
+      );
+    }
+    app.wire.request.mockClear();
+    const second = await app.openApp();
+    try {
+      expect(app.methods().filter((method) => method === "thread/start")).toHaveLength(1);
+      expect(isCodexAppServerLiveThreadProtected(app.wire.client, "reset-app-thread")).toBe(true);
+      expect(isCodexAppServerLiveThreadProtected(app.wire.client, "app-thread")).toBe(false);
+    } finally {
+      second!.releaseLease();
+      await second!.runtime.joinCleanup?.();
+    }
+  },
+);
 
 it.each([false, true])(
   "keeps the chat's native thread when an App opens after a restart (pending /codex resume=%s)",
