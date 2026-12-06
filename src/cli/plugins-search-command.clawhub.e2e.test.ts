@@ -23,12 +23,11 @@ async function startFixtureServer(signal: AbortSignal) {
       createServer((request, response) => {
         const url = new URL(request.url ?? "/", "http://127.0.0.1");
         const query = url.searchParams.get("q");
-        const family = url.searchParams.get("family");
-        const packages = url.pathname === "/api/v1/packages/search";
+        const plugins = url.pathname === "/api/v1/plugins/search";
         if (
           request.method !== "GET" ||
-          (!packages && url.pathname !== "/api/v1/search") ||
-          (packages && family !== "code-plugin" && family !== "bundle-plugin")
+          (!plugins && url.pathname !== "/api/v1/search") ||
+          url.searchParams.has("family")
         ) {
           response.writeHead(404).end();
           return;
@@ -40,13 +39,13 @@ async function startFixtureServer(signal: AbortSignal) {
         const results =
           query === "empty"
             ? []
-            : packages
+            : plugins
               ? [
                   {
-                    score: family === "bundle-plugin" ? 12 : 4,
+                    score: 12,
                     package: {
                       name: "@acme/calendar",
-                      family,
+                      family: "bundle-plugin",
                       channel: "official",
                       isOfficial: true,
                     },
