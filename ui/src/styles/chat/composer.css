@@ -4355,6 +4355,30 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
     }
   }
 
+  /* Own the entire tap, including WebKit's compatibility mousedown and click. */
+  :scope:is(.agent-chat__input *) > .chat-picker-overlay[data-mobile-model-sheet] {
+    inset-inline: 0;
+    width: 100%;
+    height: var(--shell-visible-height, 100dvh);
+    justify-content: flex-end;
+    padding-inline: var(--safe-area-left) var(--safe-area-right);
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+    backdrop-filter: none;
+    transition: none;
+    &[data-phase],
+    &::backdrop {
+      transform: none;
+    }
+
+    > .chat-controls__model-menu {
+      flex: none;
+      height: min(360px, 90%);
+      border-radius: var(--menu-radius) var(--menu-radius) 0 0;
+    }
+  }
+
   /* The popover owns visibility while the details trigger closes synchronously. */
   :scope::details-content {
     content-visibility: visible;
@@ -4505,7 +4529,7 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
 .chat-controls__sheet-tabs .oc-tab {
   display: flex;
   align-items: center;
-  flex: 1;
+  flex: 1 1 auto;
   justify-content: center;
   min-width: 0;
   min-height: 36px;
@@ -4524,6 +4548,18 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   flex: none;
   width: 15px;
   height: 15px;
+}
+
+.chat-controls__sheet-done {
+  flex: none;
+  margin-inline-start: auto;
+  min-height: 44px;
+  padding-inline: 10px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: var(--bg);
+  color: var(--text-strong);
+  font-weight: 600;
 }
 
 .chat-controls__sheet-search {

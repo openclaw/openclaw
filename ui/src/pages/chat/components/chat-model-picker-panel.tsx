@@ -75,6 +75,7 @@ import { saveModelPickerFavoritesTab } from "./model-provider-order.ts";
 registerModelProviderAuthEnglish();
 
 type ChatModelPickerPanelProps = {
+  onDone: () => void;
   params: ChatModelPickerParams;
 };
 
@@ -786,7 +787,7 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
           return null;
         }}
       </Show>
-      <Show when={mobile() && (hasPreferences() || canSearch())}>
+      <Show when={mobile()}>
         <div class="chat-controls__sheet-top">
           <Show when={hasPreferences()}>
             <Tabs
@@ -838,10 +839,11 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
               ]}
             />
           </Show>
-          <Show when={!preferencesActive() && canSearch()}>
+          <Show when={canSearch()}>
             <button
               ref={(node) => (searchButton = node)}
               class="chat-controls__sheet-search"
+              style={{ visibility: preferencesActive() ? "hidden" : undefined }}
               type="button"
               aria-label={t("chat.modelControls.searchModels")}
               aria-expanded={searchExpanded() ? "true" : "false"}
@@ -860,6 +862,9 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
               <Icon name={searchExpanded() ? "x" : "search"} />
             </button>
           </Show>
+          <button type="button" class="chat-controls__sheet-done" onClick={() => panel.onDone()}>
+            {t("chat.modelControls.done")}
+          </button>
         </div>
       </Show>
       <ModelsPanel />
