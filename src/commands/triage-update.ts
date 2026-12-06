@@ -145,7 +145,7 @@ export type TriageUpdateFailure = z.infer<typeof updateFailureArtifactSchema>;
 export function sanitizeTriageUpdateFailure(
   input: unknown,
   redaction: SupportRedactionContext,
-  format: "prompt" | "artifact" | "inventory" = "prompt",
+  format: "prompt" | "artifact" | "stored" | "inventory" = "prompt",
   errorDetail?: string,
 ): TriageUpdateFailure {
   const parsed = updateFailureArtifactSchema.safeParse(input);
@@ -153,6 +153,7 @@ export function sanitizeTriageUpdateFailure(
     throw new Error("Invalid update failure diagnostics: expected a failed result or error.");
   }
   const failure = parsed.data;
+  const compact = format === "artifact" || format === "stored";
   type Excerpt = "head" | "tail" | "ends";
   function text(value: string, maxBytes: number, excerpt?: Excerpt): string;
   function text(
@@ -218,8 +219,8 @@ export function sanitizeTriageUpdateFailure(
           : undefined,
       },
       384,
-    );
-  if (format === "artifact") {
+    ).replace(/\s+/gu, " "); // Match the whitespace normalization on compact reread.
+  if (compact) {
     const lint =
       result.steps.findLast((step) => step.doctorLintFindings && isFailedUpdateStep(step)) ??
       result.steps.findLast((step) => step.doctorLintFindings);
@@ -333,7 +334,12 @@ export function sanitizeTriageUpdateFailure(
   const latest = new Set([...(trigger ? [trigger] : []), ...failedSteps.slice(-2)]);
   const retained = new Set(
     result.steps.filter(
-      (step) => latest.has(step) || (preserveFindings && step.doctorLintFindings !== undefined),
+      (step) =>
+        latest.has(step) ||
+        (preserveFindings && step.doctorLintFindings !== undefined) ||
+        (format === "artifact" && step.advisory) ||
+        // Stored receipt steps no longer carry the producer’s findings array.
+        format === "stored",
     ),
   );
   omittedDetails += failedSteps.filter((step) => !retained.has(step)).length;
@@ -375,7 +381,7 @@ export function sanitizeTriageUpdateFailure(
         outputLimitExceeded: format !== "prompt" ? step.outputLimitExceeded : undefined,
         // Keep both ends of failed-step stderr; stdout keeps its terminal outcome excerpt.
         stderrTail:
-          format === "artifact" && step.doctorLintFindings
+          compact && step.doctorLintFindings
             ? lintReceipt(step)
             : text(step.stderrTail, 384, "ends"),
         // Extract before whitespace folding; keep the error and first 12 frames in
@@ -398,7 +404,7 @@ export function sanitizeTriageUpdateFailure(
             ? normalizeUpdateDoctorLintFindings(step.doctorLintFindings, redaction.env)
             : undefined,
         advisory:
-          preserveFindings && step.advisory
+          (preserveFindings || compact) && step.advisory
             ? { kind: step.advisory.kind, message: text(step.advisory.message, 500) }
             : undefined,
       })),
@@ -411,8 +417,7 @@ export function sanitizeTriageUpdateFailure(
   if (format === "inventory" && preserveFindings) {
     return sanitized;
   }
-  const maxBytes =
-    format === "artifact" ? UPDATE_FAILURE_MAX_BYTES - 1 : UPDATE_FAILURE_PROMPT_MAX_BYTES;
+  const maxBytes = compact ? UPDATE_FAILURE_MAX_BYTES - 1 : UPDATE_FAILURE_PROMPT_MAX_BYTES;
   const recordOf = (step: (typeof result.steps)[number] | undefined) =>
     step ? sanitized.result.steps[retainedSteps.indexOf(step)] : undefined;
   const latestRecord = recordOf(failedSteps.at(-1));
@@ -438,12 +443,20 @@ export async function readTriageUpdateFailure(
   inputPath: string,
   redaction: SupportRedactionContext,
 ): Promise<TriageUpdateFailure> {
+  return (await readTriageUpdateArtifact(inputPath, redaction)).failure;
+}
+
+export async function readTriageUpdateArtifact(
+  inputPath: string,
+  redaction: SupportRedactionContext,
+): Promise<{ failure: TriageUpdateFailure; save: () => Promise<string> }> {
   // Let the descriptor check reject FIFOs without waiting for a writer.
   const flags =
     process.platform === "win32" ? "r" : fs.constants.O_RDONLY | fs.constants.O_NONBLOCK;
   const file = await fs.open(inputPath, flags);
   try {
-    if (!(await file.stat()).isFile()) {
+    const opened = await file.stat();
+    if (!opened.isFile()) {
       throw new Error("Update failure diagnostics must be a regular file.");
     }
     const raw = await readFileDescriptorBounded(file.fd, UPDATE_FAILURE_MAX_BYTES);
@@ -453,7 +466,32 @@ export async function readTriageUpdateFailure(
     } catch {
       throw new Error("Invalid update failure diagnostics JSON.");
     }
-    return sanitizeTriageUpdateFailure(input, redaction, "artifact");
+    const failure = sanitizeTriageUpdateFailure(input, redaction, "stored");
+    const serialized = `${JSON.stringify(failure)}\n`;
+    const support = path.resolve(redaction.stateDir, "logs", "support");
+    const resolved = path.resolve(inputPath);
+    // Only advertise an existing file when its bytes already match a sanitized export.
+    // An imported or older artifact may contain details this reader doesn't recognize.
+    if (
+      path.dirname(resolved) === support &&
+      /^openclaw-update-failure-[\da-f]{8}([-_])[\da-f]{4}\1[\da-f]{4}\1[\da-f]{4}\1[\da-f]{12}\.json$/iu.test(
+        path.basename(resolved),
+      ) &&
+      raw.equals(Buffer.from(serialized))
+    ) {
+      const named = await fs.lstat(resolved).catch(() => undefined);
+      if (named?.isFile() && named.dev === opened.dev && named.ino === opened.ino) {
+        return { failure, save: async () => resolved };
+      }
+    }
+    return {
+      failure,
+      save: async () => {
+        const copy = path.join(support, updateDiagnosticArtifactName("failure"));
+        await writeTriageText(copy, serialized);
+        return copy;
+      },
+    };
   } finally {
     await file.close();
   }

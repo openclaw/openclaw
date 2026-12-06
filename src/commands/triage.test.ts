@@ -14,6 +14,7 @@ import type { UpdateRunResult } from "../infra/update-runner-types.js";
 import * as logTailModule from "../logging/log-tail.js";
 import { defaultRuntime } from "../runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { writeTriageUpdateFailure } from "./triage-update.js";
 import { triageCommand } from "./triage.js";
 import {
   createTriageRuntime,
@@ -335,6 +336,72 @@ describe("triageCommand", () => {
     expect(mocks.runUpdateRepairLoop).not.toHaveBeenCalled();
     expect(mocks.confirm).not.toHaveBeenCalled();
   });
+
+  it.each(["_", "-"])(
+    "reuses the %s-separated saved failure without changing its evidence",
+    async (separator) => {
+      const runtime = createTriageRuntime();
+      const supportDir = path.join(stateDir, "logs", "support");
+      const id = "0637005f-77f3-429c-bb3f-56909201eb1b";
+      const updateResult = await writeTriageUpdateFailure(
+        {
+          result: {
+            ...failedUpdate,
+            runId: id,
+            steps: [
+              { name: "preflight doctor", exitCode: 0, doctorLintFindings: [] },
+              {
+                name: "candidate doctor lint",
+                exitCode: 1,
+                doctorLintFindings: [
+                  { checkId: "fixture/check", severity: "warning", message: "Advice" },
+                ],
+                advisory: { kind: "recoverable-maintenance", message: "Policy advice" },
+              },
+              {
+                name: "post-update doctor",
+                exitCode: 1,
+                doctorLintFindings: [
+                  {
+                    checkId: "fixture/failure",
+                    severity: "error",
+                    message: "Expected  two values",
+                  },
+                ],
+              },
+            ],
+          },
+        },
+        {
+          env: process.env,
+          outputPath: path.join(
+            supportDir,
+            `openclaw-update-failure-${id.replaceAll("-", separator)}.json`,
+          ),
+        },
+      );
+      const original = await fs.readFile(updateResult, "utf8");
+      expect(original).toContain("preflight doctor");
+      expect(original).toContain("Policy advice");
+
+      await withTriageTerminal(false, async () => {
+        await triageCommand(runtime, {
+          updateResult,
+          nonInteractive: true,
+          noExport: true,
+        });
+      });
+
+      const entries = await fs.readdir(supportDir);
+      const failureArtifacts = entries.filter((name) =>
+        name.startsWith("openclaw-update-failure-"),
+      );
+      expect(failureArtifacts).toEqual([path.basename(updateResult)]);
+      expect(await fs.readFile(updateResult, "utf8")).toBe(original);
+      const output = runtime.log.mock.calls.map((call) => String(call[0])).join("\n");
+      expect(output).toContain(`--update-result ${updateResult}`);
+    },
+  );
 
   it("keeps separate-installation diagnostics without inspecting the host service", async () => {
     const { writeDiagnosticSupportExport } = await vi.importActual<

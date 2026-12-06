@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished } from "vit
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { UpdateRunResult } from "../infra/update-runner-types.js";
 import {
+  readTriageUpdateArtifact,
   readTriageUpdateFailure,
   sanitizeTriageUpdateFailure,
   updateFailureSchema,
@@ -39,6 +40,20 @@ describe("update failure triage diagnostics", () => {
   };
   const writePlugins = (plugins: Plugins) =>
     write({ reason: "post-update-plugins", postUpdate: { plugins } });
+
+  it("preserves the stable release's compact Doctor receipt when importing a temporary failure", async () => {
+    // Exact output of the 2026.11.13 npm package's artifact serializer for 40 synthetic warnings.
+    const raw = await fs.readFile(
+      new URL("../../test/fixtures/triage-update-2026.11.13.jsonl", import.meta.url),
+      "utf8",
+    );
+    const temporary = path.join(home, "handoff.json");
+    await fs.writeFile(temporary, raw);
+    const copy = await (await readTriageUpdateArtifact(temporary, { env, stateDir })).save();
+    expect(path.dirname(copy)).toBe(path.join(stateDir, "logs", "support"));
+    expect(await fs.readFile(copy, "utf8")).toBe(raw);
+    expect(await fs.readFile(temporary, "utf8")).toBe(raw);
+  });
 
   it("omits whole words when bounding the swap cause and recovery advice", async () => {
     const { raw, failure } = await write({
