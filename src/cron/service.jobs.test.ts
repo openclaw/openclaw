@@ -104,7 +104,6 @@ it("normalizes delivery overrides and preserves the account until explicitly cle
     delivery: {
       channel: "telegram",
       to: "-10012345/6789",
-      threadId: 42,
       accountId: " coordinator ",
       bestEffort: true,
     },
@@ -114,13 +113,11 @@ it("normalizes delivery overrides and preserves the account until explicitly cle
     mode: "announce",
     channel: "telegram",
     to: "-10012345/6789",
-    threadId: 42,
     accountId: "coordinator",
     bestEffort: true,
   });
   applyJobPatch(current, { delivery: { to: "-100999" } });
   expect(current.delivery).toMatchObject({ accountId: "coordinator", to: "-100999" });
-  expect(current.delivery?.threadId).toBeUndefined();
   applyJobPatch(current, { delivery: { accountId: "" } });
   expect(current.delivery?.accountId).toBeUndefined();
 });

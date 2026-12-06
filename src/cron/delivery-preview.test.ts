@@ -33,7 +33,9 @@ import {
   type DeliveryContext,
 } from "../utils/delivery-context.shared.js";
 import { resolveCronDeliveryPreview, resolveCronDeliveryPreviews } from "./delivery-preview.js";
+import { prepareCronDeliveryRecipientEdit } from "./delivery-recipient-edit.js";
 import { makeCronJob } from "./delivery.test-helpers.js";
+import { readCronRememberedDeliveryChannel } from "./isolated-agent/delivery-target-context.js";
 import { resolveDeliveryTarget } from "./isolated-agent/delivery-target.js";
 import { applyJobPatch } from "./service/jobs.js";
 import type { CronDelivery, CronDeliveryPreview, CronJob, CronStoredJob } from "./types.js";
@@ -132,31 +134,52 @@ async function withCurrentOrigin(
 }
 
 it("previews the outgoing Telegram topic when an automation keeps a separate thread ID", () =>
-  withCurrentOrigin({}, async ({ job, preview }) => {
-    const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
-      pluginId: "telegram",
-      artifactBasename: "channel-plugin-api.ts",
-    });
-    setActivePluginRegistry(
-      createTestRegistry([{ pluginId: "telegram", plugin: telegramPlugin, source: "test" }]),
-    );
-    job.delivery = { mode: "announce", channel: "telegram", to: "-100123", threadId: 111 };
-    for (const [to, expected] of [
-      ["telegram:group:-100123", "-100123:topic:111"],
-      ["-100123:topic:222", "-100123:topic:111"],
-      ["-100123:direct-topic:222", "-100123:direct-topic:222"],
-    ] as const) {
-      applyJobPatch(job, { delivery: { to } });
-      expect(await preview()).toEqual(externalPreview(expected));
-    }
-    for (const channel of [undefined, "last"]) {
-      job.delivery = { mode: "announce", channel, to: "telegram:-100123", threadId: 111 };
-      applyJobPatch(job, { delivery: { to: "tg:-100123" } });
-      expect(await preview()).toEqual(externalPreview("-100123:topic:111"));
-      applyJobPatch(job, { delivery: { to: "-100123" } }, { configuredChannels: ["telegram"] });
-      expect(job.delivery?.threadId).toBe(111);
-    }
-  }));
+  withCurrentOrigin(
+    { channelCount: 2, source: { channel: "telegram", to: "-100123" } },
+    async ({ cfg, job, preview }) => {
+      const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
+        pluginId: "telegram",
+        artifactBasename: "channel-plugin-api.ts",
+      });
+      setActivePluginRegistry(
+        createTestRegistry([
+          { pluginId: "telegram", plugin: telegramPlugin, source: "test" },
+          {
+            pluginId: "discord",
+            plugin: createChannelTestPluginBase({ id: "discord" }),
+            source: "test",
+          },
+        ]),
+      );
+      const editTo = async (to: string) => {
+        const patch = await prepareCronDeliveryRecipientEdit(
+          job,
+          { delivery: { to } },
+          "main",
+          (scope) => readCronRememberedDeliveryChannel(cfg, scope),
+        );
+        applyJobPatch(job, patch);
+      };
+      job.delivery = { mode: "announce", channel: "telegram", to: "-100123", threadId: 111 };
+      for (const [to, expected] of [
+        ["telegram:group:-100123", "-100123:topic:111"],
+        ["-100123:topic:222", "-100123:topic:111"],
+        ["-100123:direct-topic:222", "-100123:direct-topic:222"],
+      ] as const) {
+        await editTo(to);
+        expect(await preview()).toEqual(externalPreview(expected));
+      }
+      for (const channel of [undefined, "last"]) {
+        job.delivery = { mode: "announce", channel, to: "telegram:-100123", threadId: 111 };
+        await editTo("tg:-100123");
+        expect(await preview()).toEqual(externalPreview("-100123:topic:111"));
+        await editTo("-100123");
+        expect(job.delivery?.threadId).toBe(111);
+        await editTo("-100999");
+        expect(job.delivery?.threadId).toBeUndefined();
+      }
+    },
+  ));
 
 it("prefers the persistent target over the creator's route", () =>
   withCurrentOrigin({ source: sourceRoute }, async ({ cfg, job, preview }) => {

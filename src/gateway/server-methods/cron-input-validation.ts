@@ -21,7 +21,9 @@ import {
 } from "../../cron/delivery-channel-validation.js";
 import { resolveCronDeliveryDefaultsScope } from "../../cron/delivery-defaults.js";
 import { resolveCronDeliveryPlan } from "../../cron/delivery-plan.js";
+import { prepareCronDeliveryRecipientEdit } from "../../cron/delivery-recipient-edit.js";
 import { assertCronDeliveryInputNonBlankFields } from "../../cron/delivery-target-validation.js";
+import { readCronRememberedDeliveryChannel } from "../../cron/isolated-agent/delivery-target-context.js";
 import {
   requiresExternalCronDelivery,
   resolveDeliveryTarget,
@@ -143,16 +145,23 @@ export async function assertValidCronUpdatePatch(params: {
   if (params.adoptPersonalOwner) {
     nextJob.owner = params.adoptPersonalOwner;
   }
-  applyJobPatch(nextJob, params.patch, {
+  const preparedPatch = await prepareCronDeliveryRecipientEdit(
+    params.currentJob,
+    params.patch,
+    params.defaultAgentId,
+    async (scope) => {
+      const remembered = await readCronRememberedDeliveryChannel(params.cfg, scope);
+      if (remembered) {
+        return remembered;
+      }
+      const channels = await listConfiguredMessageChannels(params.cfg);
+      return channels.length === 1 ? channels[0] : undefined;
+    },
+  );
+  applyJobPatch(nextJob, preparedPatch, {
     ...params.toolOptions,
     defaultAgentId: params.defaultAgentId,
     cronConfig: params.cfg.cron,
-    configuredChannels:
-      params.patch.delivery?.to &&
-      nextJob.delivery?.threadId != null &&
-      !("threadId" in params.patch.delivery)
-        ? await listConfiguredMessageChannels(params.cfg)
-        : undefined,
   });
   if (
     "agentId" in params.patch ||

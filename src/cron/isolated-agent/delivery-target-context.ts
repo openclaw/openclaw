@@ -7,12 +7,14 @@ import { readSessionEntriesFromStoreInWorker } from "../../config/sessions/sessi
 import { foldedSessionKeyAliasCandidates } from "../../config/sessions/store-entry.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { resolveSessionDeliveryTarget } from "../../infra/outbound/targets-session.js";
 import { deliveryContextFromSession } from "../../utils/delivery-context.read.js";
 import {
   hasDeliveryTargetFields,
   normalizeSessionDeliveryState,
 } from "../../utils/delivery-context.shared.js";
 import { runTasksWithConcurrency } from "../../utils/run-with-concurrency.js";
+import type { CronEditSessionRoute } from "../delivery-recipient-edit.js";
 import { resolveCronAgentSessionKey } from "./session-key.js";
 
 export type CronDeliveryContextRequest = {
@@ -29,6 +31,29 @@ export type CronDeliveryTargetContext = {
   usedSharedMainFallback: boolean;
   boundThreadRoute?: { id: string; fromParent: boolean };
 };
+
+export function selectCronDeliverySessionEntry(
+  context: CronDeliveryTargetContext,
+  hasConversationCompletion: boolean,
+) {
+  // A missing creating conversation cannot inherit another conversation's shared route.
+  return hasConversationCompletion && context.usedSharedMainFallback ? undefined : context.main;
+}
+
+export async function readCronRememberedDeliveryChannel(
+  cfg: OpenClawConfig,
+  scope: CronEditSessionRoute,
+) {
+  const [context] = await readCronDeliveryTargetContexts(cfg, [scope]);
+  if (!context) {
+    throw new Error("Missing cron delivery session context");
+  }
+  if (!context.ok) {
+    throw context.error;
+  }
+  const entry = selectCronDeliverySessionEntry(context.value, scope.hasConversationCompletion);
+  return resolveSessionDeliveryTarget({ entry, requestedChannel: "last" }).channel;
+}
 
 type CronDeliveryReadPlan = Pick<
   CronDeliveryTargetContext,

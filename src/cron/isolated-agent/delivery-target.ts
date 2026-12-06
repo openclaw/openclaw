@@ -24,6 +24,7 @@ import type { CronStoredJob } from "../types.js";
 import { selectCronRouteCurrentSessionKey } from "./delivery-route-session-key.js";
 import {
   readCronDeliveryTargetContexts,
+  selectCronDeliverySessionEntry,
   type CronDeliveryContextRequest,
   type CronDeliveryTargetContext,
 } from "./delivery-target-context.js";
@@ -239,9 +240,7 @@ export async function resolveDeliveryTarget(
     options?.boundConversationKey ||
     jobPayload.sessionTarget === "current" ||
     jobPayload.sourceConversation !== undefined;
-  // A missing creating conversation cannot inherit another conversation's shared route.
-  const main =
-    hasConversationCompletion && usedSharedMainFallback ? undefined : sessionContext.main;
+  const main = selectCronDeliverySessionEntry(sessionContext, Boolean(hasConversationCompletion));
 
   if (jobPayload.target === "owner") {
     const resolved = await deliveryTargetRuntime.resolveProactiveDeliveryTargetWithSessionRoute({

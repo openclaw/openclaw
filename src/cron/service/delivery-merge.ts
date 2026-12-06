@@ -2,10 +2,6 @@ import {
   normalizeOptionalString,
   normalizeOptionalThreadValue,
 } from "@openclaw/normalization-core/string-coerce";
-import { deliveryRoutesShareConversation } from "../../channels/conversation-resolution.js";
-import { resolveBaseConversationId } from "../../channels/plugins/session-conversation.js";
-import { normalizeTargetForProvider } from "../../infra/outbound/target-normalization.js";
-import { resolveAnnounceChannel } from "../announce-channel.js";
 import type {
   CronDelivery,
   CronDeliveryPatch,
@@ -13,34 +9,10 @@ import type {
   CronFailureAlertPatch,
 } from "../types.js";
 
-function movesDeliveryToAnotherChat(
-  before: CronDelivery,
-  after: CronDelivery,
-  fallbackChannel?: string,
-): boolean {
-  if (!before.to || !after.to || before.to === after.to) {
-    return false;
-  }
-  const channel = resolveAnnounceChannel(after, fallbackChannel);
-  if (channel !== resolveAnnounceChannel(before, fallbackChannel)) {
-    return true;
-  }
-  const left = resolveBaseConversationId(channel, before.to);
-  const right = resolveBaseConversationId(channel, after.to);
-  if (left === right) {
-    return false;
-  }
-  return !(
-    deliveryRoutesShareConversation({ channel, left: { to: left }, right: { to: right } }) ??
-    normalizeTargetForProvider(channel, left) === normalizeTargetForProvider(channel, right)
-  );
-}
-
 export function mergeCronDelivery(
   existing: CronDelivery | undefined,
   patch: CronDeliveryPatch,
   implicitMode: CronDelivery["mode"],
-  fallbackChannel?: string,
 ): CronDelivery | undefined {
   const hasCompletionDestinationPatch = "completionDestination" in patch;
   const next: CronDelivery = {
@@ -89,12 +61,6 @@ export function mergeCronDelivery(
   }
   if ("threadId" in patch) {
     next.threadId = normalizeOptionalThreadValue(patch.threadId);
-  } else if (
-    next.threadId != null &&
-    existing &&
-    movesDeliveryToAnotherChat(existing, next, fallbackChannel)
-  ) {
-    delete next.threadId;
   }
   if ("accountId" in patch) {
     next.accountId = normalizeOptionalString(patch.accountId);
