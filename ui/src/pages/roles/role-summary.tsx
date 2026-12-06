@@ -17,11 +17,13 @@ function othersLabel(definition: RoleDefinition) {
 export function roleFacts(definition: RoleDefinition, agentCount: number): string {
   const { others, maxInvitedAccess } = definition.sessions;
   const parts = [
-    others === "invited"
-      ? t("rolesOptions.others.invited.label") +
-        " · " +
-        t("rolesOptions.access." + (maxInvitedAccess ?? "read") + ".label")
-      : othersLabel(definition),
+    lacksOthersWriteScope(definition)
+      ? t("rolesPage.summaryNoWrite")
+      : others === "invited"
+        ? t("rolesOptions.others.invited.label") +
+          " · " +
+          t("rolesOptions.access." + (maxInvitedAccess ?? "read") + ".label")
+        : othersLabel(definition),
   ];
   if (others !== "invited" && maxInvitedAccess) {
     parts.push(
@@ -41,6 +43,17 @@ export function roleFacts(definition: RoleDefinition, agentCount: number): strin
   return parts.join(" · ");
 }
 
+function canWriteOthersSessions(definition: RoleDefinition): boolean {
+  return isAdminRole(definition) || definition.scopes.includes("operator.write");
+}
+
+export function lacksOthersWriteScope(definition: RoleDefinition): boolean {
+  return (
+    (definition.sessions.others === "write" || definition.sessions.others === "suggest") &&
+    !canWriteOthersSessions(definition)
+  );
+}
+
 /** What someone with the role can do, split into their own sessions and other people's. */
 export function RoleSummary(props: {
   definition: RoleDefinition;
@@ -53,10 +66,6 @@ export function RoleSummary(props: {
       ? t("rolesPage.summaryAnyAgent")
       : value.map(props.agentName).join(", ") || t("rolesPage.summaryNoAgents");
   };
-  const canStart = () =>
-    d().scopes.some((scope) =>
-      ["operator.sessions.write", "operator.write", "operator.admin"].includes(scope),
-    );
   const access = () =>
     t("rolesOptions.access." + (d().sessions.maxInvitedAccess ?? "read") + ".label");
   const permission = () =>
@@ -84,7 +93,7 @@ export function RoleSummary(props: {
         <h3>{t("rolesPage.ownSessions")}</h3>
         <ul>
           <Show
-            when={canStart()}
+            when={canWriteOthersSessions(d()) || d().scopes.includes("operator.sessions.write")}
             fallback={<li class="roles-summary__muted">{t("rolesPage.summaryCannotStart")}</li>}
           >
             <li>{t("rolesPage.summaryStart", { agents: agents() })}</li>
@@ -118,6 +127,10 @@ export function RoleSummary(props: {
                 <li>{t("rolesPage.summaryReadAll")}</li>
                 {invitation()}
               </Show>
+            </Match>
+            <Match when={lacksOthersWriteScope(d())}>
+              <li>{t("rolesPage.summaryNoWrite")}</li>
+              <Show when={d().sessions.maxInvitedAccess}>{invitation()}</Show>
             </Match>
             <Match when={d().sessions.others === "suggest"}>
               <li>{t("rolesPage.summarySuggest")}</li>
