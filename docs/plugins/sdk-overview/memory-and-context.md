@@ -302,9 +302,11 @@ type MemoryAudience =
   its turns get no audience. This covers a new `openclaw agent --session-id <id>`
   session and the agent's main session (for example `agent:main:main`) when
   only the `agent` method has run turns there. The log reason is
-  `root session <key> has no durable chat type`. A chat or channel message turn
-  in that session records `direct`. For new work, create the session with
-  `sessions.create` or use `openclaw agent exec`.
+  `root session <key> has no durable chat type`. A message turn in that session
+  records the chat type from the incoming message, falling back to `direct` if
+  no type can be determined. Group and channel turns get a `conversation`
+  audience, not `owner-private`. For new work on the same Gateway, create a
+  standalone root as an operator with `sessions.create`.
 
 Audience is separate from sandbox policy. A provider can deny sandboxed callers
 even when they have a valid audience. Operator authority is also separate and
