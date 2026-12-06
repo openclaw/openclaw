@@ -79,9 +79,6 @@ export function SidebarCommunityInvite(props: { onDismiss: () => void; mode: "li
               loading="lazy"
               decoding="async"
             />
-            <div class="invite__marks" dir="ltr" aria-hidden="true">
-              <For each={communityLinks}>{(link) => <BrandIcon name={link.icon} />}</For>
-            </div>
             <button
               class="invite__close"
               type="button"
