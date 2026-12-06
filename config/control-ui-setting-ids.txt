@@ -148,6 +148,9 @@ local.sessionDeleteConfirm
 local.sessionKey
 local.sidebarLiveActivity
 local.tabIcon
+local.talkChimeEnd
+local.talkChimeReply
+local.talkChimeStart
 local.terminalFontFamily
 local.textScale
 local.theme
@@ -234,7 +237,6 @@ talk.realtime.model
 talk.realtime.provider
 talk.realtime.speakerVoice
 talkPage.microphoneTest
-talkPage.statusChimes
 talkPage.talkTranscription
 talkPage.triggerWords
 tools.codeMode.enabled

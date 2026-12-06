@@ -12,7 +12,6 @@ import type {
 import { loadSettings, patchSettings } from "../../app/settings.ts";
 import { providerDisplayLabel } from "../../components/provider-icon-data.ts";
 import { Picker } from "../../components/select-picker.ts";
-import { Checkbox } from "../../components/solid/checkbox.tsx";
 import { ModelPicker } from "../../components/solid/model-picker.tsx";
 import { SettingsDisclosure } from "../../components/solid/settings-disclosure.tsx";
 import { SettingsSelect } from "../../components/solid/settings-select.tsx";
@@ -21,9 +20,9 @@ import {
   SettingsRow,
   SettingsSection,
   SettingsStatus,
+  SettingsToggleRow,
   SettingsUnavailable,
 } from "../../components/solid/settings-ui.tsx";
-import { Tooltip } from "../../components/solid/tooltip.tsx";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { configSettingId } from "../../lib/config-setting-id.ts";
 import { formatUiError } from "../../lib/format-error.ts";
@@ -556,11 +555,6 @@ function scrollToExpandedTalkContent(event: MouseEvent) {
 }
 
 export function Talk(props: TalkViewProps) {
-  const chimeLabelStyle = { display: "flex", "align-items": "center", gap: "var(--space-2)" };
-  const chimeCheckboxStyle = {
-    "--check-fill": "color-mix(in srgb, var(--text) 55%, var(--border))",
-    "--check-mark": "var(--field-bg)",
-  };
   // The application theme owner republishes storage changes, so a second tab stays in sync.
   const application = useOptionalApplication();
   const theme = application?.theme ? projectTheme(application.theme) : undefined;
@@ -729,46 +723,27 @@ export function Talk(props: TalkViewProps) {
           </SettingsDisclosure>
         </Show>
         <SettingsSection title={t("talkPage.chimesSection.title")}>
-          <div id="talkPage.statusChimes" class="settings-row">
-            <div
-              style={{ display: "flex", "flex-wrap": "wrap", gap: "var(--space-4)" }}
-              role="group"
-              aria-label={t("talkPage.chimesSection.title")}
-            >
-              <label class="settings-row__desc" style={chimeLabelStyle}>
-                <Checkbox
-                  style={chimeCheckboxStyle}
-                  checked={chimes().talkChimeStart === true}
-                  onChange={(event) => updateChime("talkChimeStart", event.currentTarget.checked)}
-                />
-                {t("talkPage.chimeStart")}
-              </label>
-              <label class="settings-row__desc" style={chimeLabelStyle}>
-                <Checkbox
-                  style={chimeCheckboxStyle}
-                  checked={chimes().talkChimeEnd === true}
-                  onChange={(event) => updateChime("talkChimeEnd", event.currentTarget.checked)}
-                />
-                {t("talkPage.chimeEnd")}
-              </label>
-              <Tooltip content={t("talkPage.chimeReplyLive")} disabled={splitMode()}>
-                <span tabindex={splitMode() ? undefined : 0}>
-                  <label class="settings-row__desc" style={chimeLabelStyle}>
-                    <Checkbox
-                      style={chimeCheckboxStyle}
-                      aria-label={t("talkPage.chimeReply")}
-                      checked={splitMode() && chimes().talkChimeReply === true}
-                      disabled={!splitMode()}
-                      onChange={(event) =>
-                        updateChime("talkChimeReply", event.currentTarget.checked)
-                      }
-                    />
-                    {splitMode() ? t("talkPage.chimeReply") : t("talkPage.chimeReplyLiveLabel")}
-                  </label>
-                </span>
-              </Tooltip>
-            </div>
-          </div>
+          <SettingsToggleRow
+            setting="local.talkChimeStart"
+            title={t("talkPage.chimeStart")}
+            checked={chimes().talkChimeStart === true}
+            onChange={(enabled) => updateChime("talkChimeStart", enabled)}
+          />
+          <SettingsToggleRow
+            setting="local.talkChimeEnd"
+            title={t("talkPage.chimeEnd")}
+            checked={chimes().talkChimeEnd === true}
+            onChange={(enabled) => updateChime("talkChimeEnd", enabled)}
+          />
+          {/* Live is always listening; the disabled row keeps the saved choice. */}
+          <SettingsToggleRow
+            setting="local.talkChimeReply"
+            title={t("talkPage.chimeReply")}
+            description={splitMode() ? undefined : t("talkPage.chimeReplyLive")}
+            checked={splitMode() && chimes().talkChimeReply === true}
+            disabled={!splitMode()}
+            onChange={(enabled) => updateChime("talkChimeReply", enabled)}
+          />
         </SettingsSection>
       </SettingsPage>
       <Show when={props.settingsDisclosed !== false}>

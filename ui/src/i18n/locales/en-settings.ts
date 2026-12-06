@@ -436,8 +436,7 @@ const enSettings = {
     chimeStart: "Listening",
     chimeEnd: "Call end",
     chimeReply: "Ready for reply",
-    chimeReplyLiveLabel: "Ready for reply — speech to text + voice only",
-    chimeReplyLive: "Available in speech to text + voice mode",
+    chimeReplyLive: "Live is always listening",
     revamp: {
       advanced: "Advanced",
       agent: "Talk agent",

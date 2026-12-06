@@ -92,7 +92,6 @@ const controlUiPerformanceBudgets = {
   // Talk status chimes (#204355): measured 1,336,653 B (+469 B over paired base 1,336,184 B at
   // 032a2b33), the synchronous iOS audio unlock plus three persisted cue prefs; lazy-loading
   // the gesture module measured at most -141 B and risks the unlock; plus 64 B headroom.
-  // Pending maintainer approval.
   chatBootJsGzipBytes: 1_336_717,
   // The same shared lazy signer adds the coordinator-accepted +235 B here.
   // Same member-welcome approval: measured 815,742 B (+1,122 B over main) plus 64 B headroom.
