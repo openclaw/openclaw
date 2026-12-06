@@ -1,8 +1,9 @@
 /** Doctor-owned migration from workspace HEARTBEAT.md files into cron job scratch. */
+import { realpathSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { TextDecoder, isDeepStrictEqual } from "node:util";
-import { readRegularFile } from "@openclaw/fs-safe/advanced";
+import { readRegularFile, readRegularFileSync } from "@openclaw/fs-safe/advanced";
 import { note } from "../../packages/terminal-core/src/note.js";
 import { listAgentIds } from "../agents/agent-scope-config.js";
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
@@ -55,6 +56,7 @@ type HeartbeatScratchMigrationResult = {
   changes: string[];
   warnings: string[];
   notices?: string[];
+  assertRetainedScratchSource?: () => void;
 };
 
 type HeartbeatSource = {
@@ -67,6 +69,24 @@ type HeartbeatSource = {
 };
 
 type RetainedHeartbeatSource = Pick<HeartbeatSource, "path" | "entryKey"> & { retained: true };
+type HeartbeatSourceVersion = Pick<HeartbeatSource, "path" | "entryKey" | "sha256">;
+
+function assertRetainedHeartbeatSource(source: HeartbeatSourceVersion): void {
+  const message = `HEARTBEAT.md changed during migration at ${shortenHomePath(source.path)}. Retry the release update to import the current instructions.`;
+  try {
+    const workspace = realpathSync(path.dirname(source.path));
+    const filePath = realpathSync(source.path);
+    if (workspace === path.dirname(source.entryKey) && isPathInside(workspace, filePath)) {
+      const { buffer } = readRegularFileSync({ filePath, maxBytes: CRON_JOB_SCRATCH_MAX_BYTES });
+      if (hashCronScratchSource(utf8Decoder.decode(buffer)) === source.sha256) {
+        return;
+      }
+    }
+  } catch (cause) {
+    throw new Error(message, { cause });
+  }
+  throw new Error(message);
+}
 
 async function readHeartbeatSource(
   cfg: OpenClawConfig,
@@ -502,8 +522,10 @@ export async function maybeMigrateHeartbeatFilesToScratch(params: {
   cfg: OpenClawConfig;
   shouldRepair: boolean;
   env?: NodeJS.ProcessEnv;
+  preserveScratchSource?: boolean;
 }): Promise<HeartbeatScratchMigrationResult> {
   const env = params.env ?? process.env;
+  const keepForRollback = params.preserveScratchSource === true;
   const storePath = resolveCronJobsStorePathFromConfig(params.cfg, env);
   const changes: string[] = [];
   const warnings: string[] = [];
@@ -554,6 +576,7 @@ export async function maybeMigrateHeartbeatFilesToScratch(params: {
   // the first agent's cleanup cannot starve its siblings.
   const groups = new Map<string, { source: HeartbeatSource; agents: [string, CronJob][] }>();
   const retainedSources = new Set<string>();
+  const retainedSourceVersions: HeartbeatSourceVersion[] = [];
   // Completed ownership survives deletion of the automation and its monitor entry.
   for (const agentId of new Set([...monitors.keys(), ...listAgentIds(params.cfg)])) {
     const monitor = monitors.get(agentId);
@@ -564,7 +587,7 @@ export async function maybeMigrateHeartbeatFilesToScratch(params: {
     let source: HeartbeatSource | RetainedHeartbeatSource | undefined;
     try {
       source = await readHeartbeatSource(params.cfg, agentId, {
-        recoverClaims: true,
+        recoverClaims: !keepForRollback,
         env,
         receipt,
       });
@@ -618,7 +641,17 @@ export async function maybeMigrateHeartbeatFilesToScratch(params: {
       }
     }
     const keepSource =
-      retainedSources.has(source.entryKey) || importAgents.length !== agents.length;
+      keepForRollback ||
+      retainedSources.has(source.entryKey) ||
+      importAgents.length !== agents.length;
+    if (keepForRollback && importAgents.length > 0) {
+      // Retried imports also use the captured bytes when scratch already matches.
+      retainedSourceVersions.push({
+        path: source.path,
+        entryKey: source.entryKey,
+        sha256: source.sha256,
+      });
+    }
     if (importAgents.length === 0 || (keepSource && !scratchWriteNeeded)) {
       continue;
     }
@@ -640,14 +673,16 @@ export async function maybeMigrateHeartbeatFilesToScratch(params: {
 
     // Claim before committing so path replacement cannot redirect imported bytes.
     // Retained shared files are restored after the same verified import boundary.
-    let claim: HeartbeatSourceClaim;
-    try {
-      claim = await claimHeartbeatSource(source);
-    } catch (error) {
-      warnings.push(
-        `${shortenHomePath(source.path)} was not migrated: ${errorMessage(error)}. Rerun doctor to retry safely.`,
-      );
-      continue;
+    let claim: HeartbeatSourceClaim | undefined;
+    if (!keepForRollback) {
+      try {
+        claim = await claimHeartbeatSource(source);
+      } catch (error) {
+        warnings.push(
+          `${shortenHomePath(source.path)} was not migrated: ${errorMessage(error)}. Rerun doctor to retry safely.`,
+        );
+        continue;
+      }
     }
 
     let importedAll = true;
@@ -701,10 +736,14 @@ export async function maybeMigrateHeartbeatFilesToScratch(params: {
         );
         verifiedScratch.set(monitor.id, destination);
         if (!keepSource || shouldWriteScratch) {
+          const label = monitor.displayName ?? monitor.name;
+          const pathname = shortenHomePath(source.path);
           groupChanges.push(
-            keepSource
-              ? `Copied ${shortenHomePath(source.path)} into cron scratch for ${monitor.displayName ?? monitor.name}; retained the shared legacy file because another automation owner's scratch was left unchanged.`
-              : `Migrated ${shortenHomePath(source.path)} into cron scratch for ${monitor.displayName ?? monitor.name}.`,
+            keepForRollback
+              ? `Copied ${pathname} into cron scratch for ${label}; retained the legacy file for release rollback.`
+              : keepSource
+                ? `Copied ${pathname} into cron scratch for ${label}; retained the shared legacy file because another automation owner's scratch was left unchanged.`
+                : `Migrated ${pathname} into cron scratch for ${label}.`,
           );
         }
       } catch (error) {
@@ -714,6 +753,24 @@ export async function maybeMigrateHeartbeatFilesToScratch(params: {
         importedAll = false;
       }
     }
+    // Keep an editable source out of the frozen launcher's rename-based rollback.
+    if (!claim) {
+      if (importedAll) {
+        try {
+          const current = await readHeartbeatSource(params.cfg, importAgents[0]![0], { env });
+          if (!current || current.retained || current.sha256 !== source.sha256) {
+            throw new Error("HEARTBEAT.md changed during migration");
+          }
+          changes.push(...groupChanges);
+        } catch (error) {
+          warnings.push(
+            `${shortenHomePath(source.path)} was not finalized: ${errorMessage(error)}. Rerun doctor to retry safely.`,
+          );
+        }
+      }
+      continue;
+    }
+
     // Pending cutover receipts fence execution. Keep migration-owned scratch on
     // interruption so retries can refresh it by CAS without ever resetting revisions.
     // An ordinary edit clears sourceSha256 and is never overwritten by a retry.
@@ -790,5 +847,18 @@ export async function maybeMigrateHeartbeatFilesToScratch(params: {
   }
 
   noteDoctorMigrationResult({ changes, warnings, notices });
-  return { changes, warnings, ...(notices.length ? { notices } : {}) };
+  return {
+    changes,
+    warnings,
+    ...(notices.length ? { notices } : {}),
+    ...(retainedSourceVersions.length
+      ? {
+          assertRetainedScratchSource: () => {
+            for (const source of retainedSourceVersions) {
+              assertRetainedHeartbeatSource(source);
+            }
+          },
+        }
+      : {}),
+  };
 }

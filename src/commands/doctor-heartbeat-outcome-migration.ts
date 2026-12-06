@@ -71,12 +71,21 @@ export async function hasPendingHeartbeatOutcomes(
 export async function migrateHeartbeatOutcomes(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv,
+  options?: { releaseTrial?: boolean },
 ): Promise<void> {
   try {
     await importHeartbeatOutcomes(cfg, env);
   } catch (error) {
     if (!(error instanceof SessionCanonicalKeyMigrationRequiredError)) {
       throw error;
+    }
+    if (options?.releaseTrial) {
+      // Canonical key repair may move a historical alias to a database that
+      // could not be enumerated in the already-published trial restore manifest.
+      throw new Error(
+        "Heartbeat outcomes require session-key repair outside this release trial. Stop the Gateway and run openclaw doctor --fix with a version that supports this migration before retrying the update.",
+        { cause: error },
+      );
     }
     // Heartbeat retirement runs before the session stage; a legacy alias session
     // reads only after Doctor's canonical-key repair rekeys it and its outcome.

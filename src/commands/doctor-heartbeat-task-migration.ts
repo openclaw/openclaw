@@ -426,6 +426,10 @@ export async function maybeMigrateHeartbeatTasksToCron(params: {
       `Converted ${document.tasks.length} heartbeat task${document.tasks.length === 1 ? "" : "s"} into cron jobs for agent "${agent.agentId}".`,
     );
 
+    // Opening the write path can create a store even when there is no session to clean up.
+    if (!session.entry || !document.tasks.some((task) => Object.hasOwn(legacyState, task.name))) {
+      continue;
+    }
     try {
       // Session task timestamps live in the per-agent database, so they cannot
       // join the state-DB commit. They are advisory once cron owns scheduling;
@@ -436,7 +440,7 @@ export async function maybeMigrateHeartbeatTasksToCron(params: {
         sessionKey: session.sessionKey,
         env,
         tasks: document.tasks,
-        expectedSessionId: session.entry?.sessionId,
+        expectedSessionId: session.entry.sessionId,
         expectedState: legacyState,
       });
     } catch (error) {

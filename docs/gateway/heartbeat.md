@@ -57,8 +57,13 @@ Doctor runs, config reloads, and Gateway restarts do not overwrite your job edit
 or recreate a deleted monitor. A one-time provisioning receipt survives job
 deletion, so deleting a default monitor is a lasting choice.
 
-Imported `HEARTBEAT.md` bytes are archived under the state directory at
-`backups/heartbeat-migration/` before the original file is removed. If the
+During an update trial, Doctor copies supported `HEARTBEAT.md` instructions
+into automation scratch and leaves the original at its workspace path. The
+previous Gateway can still read that file if the update rolls back. After a
+successful update, edit the instructions in the automation's scratch.
+
+When Doctor removes a migrated `HEARTBEAT.md`, it first archives its bytes
+under `backups/heartbeat-migration/` in the state directory. If the
 workspace and state directory are on different filesystems, Doctor also keeps
 the original in a private `HEARTBEAT.md.doctor-archived.*` directory beside its
 former location. Writes through an already-open file descriptor remain
