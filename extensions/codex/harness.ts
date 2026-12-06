@@ -1,6 +1,6 @@
 import { resolveAgentHarnessRouteRejection } from "openclaw/plugin-sdk/agent-harness-registration";
 import type {
-  AgentHarnessV2,
+  AgentHarnessV3,
   AgentHarnessCompactParams,
   AgentHarnessNativeCompaction,
   AgentHarnessNativeCompactionParams,
@@ -150,7 +150,7 @@ async function disposeSharedCodexAppServerClients(): Promise<void> {
 
 export function createCodexAppServerAgentHarness(
   options: CodexAppServerAgentHarnessOptions,
-): AgentHarnessV2 {
+): AgentHarnessV3 {
   const harnessRuntimeId = options?.id ?? "codex";
   const normalizedHarnessRuntimeId = harnessRuntimeId.trim().toLowerCase();
   const providerIds = [
@@ -197,7 +197,7 @@ export function createCodexAppServerAgentHarness(
   let disposed = false;
 
   const resolveIsolatedCompletionRuntime: NonNullable<
-    AgentHarnessV2["resolveIsolatedCompletionRuntime"]
+    AgentHarnessV3["resolveIsolatedCompletionRuntime"]
   > = () => "self";
   const assertOwnershipCurrent = (params: { assertCurrent: () => void }) => {
     params.assertCurrent();
@@ -207,7 +207,7 @@ export function createCodexAppServerAgentHarness(
   };
   const projectOwnership = (
     binding: ReturnType<CodexAppServerBindingStore["read"]>,
-  ): ReturnType<NonNullable<AgentHarnessV2["resolveSessionRuntimeOwnership"]>> =>
+  ): ReturnType<NonNullable<AgentHarnessV3["resolveSessionRuntimeOwnership"]>> =>
     binding?.preserveNativeModel === true
       ? {
           model: "native",
@@ -217,8 +217,9 @@ export function createCodexAppServerAgentHarness(
             : {}),
         }
       : undefined;
-  const harness: AgentHarnessV2 = {
+  const harness: AgentHarnessV3 = {
     id: harnessRuntimeId,
+    attemptContractVersion: 3,
     label: options?.label ?? "Codex agent harness",
     autoSelection: { providerIds },
     routeSupport,

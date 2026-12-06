@@ -14,14 +14,14 @@ import { waitForCommittedComposerDraft } from "./settle.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Plugin dock context attachment" });
 const card = { page: "proof", title: "Welcome email", detail: { cardId: "card-1" } };
-const pluginModule = `export default {
+const pluginModule = (sessionKey: string) => `export default {
   id: "ui-fixture",
   activate(host) {
     host.ui.registerPage({id: "proof", label: "UI fixture", mount(container, context) {
       const open = document.createElement("button");
       open.textContent = "Open card";
       open.onclick = () => context.host.dock.openSession({
-        sessionKey: "agent:main:card", agentId: "main", label: "Card chat", context: ${JSON.stringify(card)},
+        sessionKey: ${JSON.stringify(sessionKey)}, agentId: "main", label: "Card chat", context: ${JSON.stringify(card)},
       });
       container.append(open);
     }});
@@ -48,12 +48,19 @@ suite.define(() => {
         deferredMethods: ["chat.send"],
       });
       await page.route("**/__openclaw__/plugins/control-ui/ui-fixture/*/index.js", (route) =>
-        route.fulfill({ status: 200, contentType: "text/javascript", body: pluginModule }),
+        route.fulfill({
+          status: 200,
+          contentType: "text/javascript",
+          body: pluginModule("agent:main:main"),
+        }),
       );
       await page.goto(`${suite.server.baseUrl}plugin?plugin=ui-fixture&id=proof`);
-      await page.getByRole("button", { name: "Open card", exact: true }).click();
       const dock = page.locator("openclaw-assistant-panel");
       const composer = dock.locator(".agent-chat__input");
+      const textarea = composer.locator("textarea").first();
+      await page.getByRole("button", { name: "Talk to your Home agent", exact: true }).click();
+      await textarea.waitFor();
+      await page.getByRole("button", { name: "Open card", exact: true }).click();
       const chip = composer.locator(".composer-context-strip", { hasText: card.title });
       await chip.waitFor();
       expect(await chip.textContent()).toContain("Working on:");
@@ -83,17 +90,20 @@ suite.define(() => {
         }),
       );
 
-      const textarea = composer.locator("textarea").first();
       const send = dock.getByRole("button", { name: "Send message", exact: true });
       expect((await send.isVisible()) && (await send.isEnabled())).toBe(false);
-      const sendAndWait = async (text: string) => {
+      const sendAndWait = async (text: string, submit = () => send.click()) => {
         const count = (await gateway.getRequests("chat.send")).length;
         await textarea.fill(text);
-        await send.click();
+        await submit();
         return (await gateway.waitForRequest("chat.send", { after: count })).params;
       };
-      expect(await sendAndWait("Draft a reply")).toMatchObject({ workContext: card });
+      expect(await sendAndWait("Draft a reply", () => textarea.press("Enter"))).toMatchObject({
+        message: "Draft a reply",
+        workContext: card,
+      });
       await chip.waitFor({ state: "detached" });
+      expect(await textarea.inputValue()).toBe("");
       await gateway.rejectDeferred("chat.send", { code: "INVALID_REQUEST", message: "Refused." });
       const retried = (await gateway.getRequests("chat.send")).length;
       await dock.getByText("Retry", { exact: true }).click();
@@ -113,7 +123,11 @@ suite.define(() => {
     await suite.withPage({ viewport: { width: 1280, height: 860 } }, async ({ page }) => {
       await installMockGateway(page, gatewayOptions);
       await page.route("**/__openclaw__/plugins/control-ui/ui-fixture/*/index.js", (route) =>
-        route.fulfill({ status: 200, contentType: "text/javascript", body: pluginModule }),
+        route.fulfill({
+          status: 200,
+          contentType: "text/javascript",
+          body: pluginModule("agent:main:card"),
+        }),
       );
       const pluginUrl = `${suite.server.baseUrl}plugin?plugin=ui-fixture&id=proof`;
       const openCard = () => page.getByRole("button", { name: "Open card", exact: true }).click();
