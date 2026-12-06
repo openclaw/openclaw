@@ -544,6 +544,8 @@ export async function resolveDriveCommentEventTurn(params: ResolveDriveCommentEv
     const targetReplyContext =
       resolvedReplies.find((reply) => reply.replyId === normalizeString(targetReply?.reply_id)) ??
       (replyId ? undefined : (resolvedReplies.at(-1) ?? rootReplyContext));
+    const targetReplyText =
+      targetReplyContext?.content.semanticText ?? targetReplyContext?.content.plainText;
 
     let wholeCommentTimeline: ResolvedWholeCommentTimelineEntry[] = [];
     if (commentCard?.is_whole === true) {
@@ -595,8 +597,8 @@ export async function resolveDriveCommentEventTurn(params: ResolveDriveCommentEv
       quoteText: normalizeString(commentCard?.quote),
       rootCommentText:
         rootReplyContext?.content.semanticText ?? rootReplyContext?.content.plainText,
-      targetReplyText:
-        targetReplyContext?.content.semanticText ?? targetReplyContext?.content.plainText,
+      targetReplyText,
+      senderReplyText: targetReplyContext?.userId === senderId ? targetReplyText : undefined,
       targetReplyContent: targetReplyContext?.content,
       currentCommentThreadReplies: resolvedReplies,
       wholeCommentTimeline,
@@ -862,6 +864,7 @@ export async function resolveDriveCommentEventTurn(params: ResolveDriveCommentEv
     quoteText: context.quoteText,
     rootCommentText: context.rootCommentText,
     targetReplyText: context.targetReplyText,
+    senderReplyText: context.senderReplyText,
     prompt,
     preview: truncateUtf16Safe(prompt.replace(/\s+/g, " "), 160),
   };
