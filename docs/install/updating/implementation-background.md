@@ -345,6 +345,14 @@ from disk instead. A slow acknowledgment cannot spend a one-shot settlement befo
 the launcher commits. Required plugin work stays on the Gateway's existing update
 watcher. The candidate must contain this repair; older installed CLIs need no change.
 
+At that boundary, the serving release also records the readiness owner's observed
+core result and the active plugin registry's error diagnostics for historical
+cleanup. Missing readiness or an unavailable registry does not qualify cleanup;
+unknown diagnostics are not replaced with an empty success result. Ordinary-boot
+plugin convergence remains independent of these boot observations and never
+delays or rewrites core completion. Its maintenance advice is not a Gateway plugin
+load error. The candidate must contain this verification producer repair.
+
 Gateway post-ready maintenance and `openclaw update repair` refresh the known
 legacy Git launcher from development build `d44f263`, which incorrectly counted
 `gateway status` as a start. The candidate must contain this repair. It applies

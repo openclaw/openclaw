@@ -244,12 +244,15 @@ function disarmInstallationLegacyTrial(observer: InstallationObserver): Promise<
   observer.legacyTrialCheck ??= readiness
     .prepare()
     .then(async (prepared) => {
-      if (!prepared.publish().coreReady) {
+      const observed = prepared.publish();
+      if (!observed.coreReady) {
         return;
       }
       const { announceReady, observeLegacyTrialReadiness, schedulePluginMaintenance } =
         await import("../update/gateway-trial.js");
-      await announceReady(observer.running.buildId).finally(schedulePluginMaintenance);
+      await announceReady(observer.running.buildId, observed.coreReady).finally(
+        schedulePluginMaintenance,
+      );
       observer.recoverTrialHistory = await observeLegacyTrialReadiness(
         observer.running.buildId,
         observer.root,
