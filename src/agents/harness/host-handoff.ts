@@ -1,5 +1,6 @@
 import { floorPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { IMAGE_BLOCK_TOKENS } from "../../../packages/agent-core/src/harness/compaction/compaction-cut-point.js";
+import type { CompactionDetails } from "../../../packages/agent-core/src/harness/compaction/compaction-details.js";
 import {
   iterateSessionContextEntries,
   projectSessionContextMessage,
@@ -20,7 +21,6 @@ import type { SessionManager } from "../sessions/session-manager.js";
 import {
   handoffMaxBytes,
   handoffMessageBytes,
-  MODEL_SWITCH_HANDOFF_DETAILS_KEY,
   previousHandoffModel,
   readModelSwitchHandoffTarget,
   renderHandoffText,
@@ -374,11 +374,11 @@ export async function persistModelSwitchHandoff(params: {
     {
       readFiles: [],
       modifiedFiles: [],
-      [MODEL_SWITCH_HANDOFF_DETAILS_KEY]: {
+      modelSwitchHandoff: {
         to: params.model,
         ...(handoff.previousModel ? { from: handoff.previousModel } : {}),
       },
-    },
+    } satisfies CompactionDetails,
   );
   await emitBoundedContextNotice(params.observer, params.sessionKey);
 }

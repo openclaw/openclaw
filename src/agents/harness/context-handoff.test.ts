@@ -1,4 +1,9 @@
 import { expect, it, vi } from "vitest";
+import {
+  collectCompactionPreparationEntryFact,
+  prepareCompactionEntries,
+  prepareCompactionEntryFacts,
+} from "../../../packages/agent-core/src/harness/compaction/compaction-preparation.js";
 import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
@@ -632,6 +637,31 @@ it("re-selects from raw entries on every switch and never nests a handoff summar
   const messageIds = new Set(branch.flatMap((entry) => (entry.type === "message" ? entry.id : [])));
   expect(ids.length).toBeGreaterThan(0);
   expect(ids.every((id) => messageIds.has(id))).toBe(true);
+});
+
+it("lets a later compaction summarize past a handoff boundary instead of updating it", async () => {
+  const manager = opusSession(30);
+  await switchTo(manager, GPT);
+  for (let i = 0; i < 4; i += 1) {
+    await answerOn(manager, GPT, `gpt step ${i} ${"g".repeat(3_000)}`);
+    await manager.appendMessageAsync(makeUserMessage(`gpt ${i}`, 100 + i));
+  }
+  const branch = manager.getBranch();
+  const settings = { enabled: true, reserveTokens: 0, keepRecentTokens: 1_000 };
+  const goalId = branch.find((entry) => entry.type === "message")!.id;
+  const entries = prepareCompactionEntries(branch, settings);
+  const facts = prepareCompactionEntryFacts(
+    branch.map((entry, index) => collectCompactionPreparationEntryFact(entry, index)),
+    settings,
+  );
+  if (!entries.ok || !entries.value || !facts.ok || !facts.value) {
+    throw new Error("expected a compaction preparation");
+  }
+  // No earlier checkpoint: summarize the raw history from the start, not the handoff text.
+  expect(entries.value.previousSummary).toBeUndefined();
+  expect(JSON.stringify(entries.value.messagesToSummarize[0])).toContain("GOAL_TOKEN aurora-7");
+  expect(facts.value.previousSummary).toBeUndefined();
+  expect(branch[facts.value.historyEntryIndexes[0]!]!.id).toBe(goalId);
 });
 
 it("refuses once at start when the run authority is gone", async () => {

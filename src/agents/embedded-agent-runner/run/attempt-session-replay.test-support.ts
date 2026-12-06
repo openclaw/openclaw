@@ -329,6 +329,7 @@ export async function withInterruptedTurn(
             ...extra,
             attempt,
             assertCurrent: extra?.assertCurrent ?? assertCurrent,
+            historyToolAvailable: extra?.historyToolAvailable ?? false,
             agentDir: state.agentDir("main"),
             effectiveCwd: state.workspaceDir,
             effectiveWorkspace: state.workspaceDir,

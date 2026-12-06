@@ -1,12 +1,11 @@
 import { timestampMsToIsoString } from "@openclaw/normalization-core/number-coercion";
+import { parseCompactionDetails } from "../../../packages/agent-core/src/harness/compaction/compaction-details.js";
 import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
 
 /** Hard ceiling for every handoff: fresh native thread, fresh CLI session, model switch. */
 const HANDOFF_CEILING_BYTES = 256_000;
 /** Share of the target window a handoff may fill, at 4 bytes per token. */
 const HANDOFF_WINDOW_SHARE = 0.08;
-/** Compaction `details` key marking a deterministic model-switch handoff boundary. */
-export const MODEL_SWITCH_HANDOFF_DETAILS_KEY = "modelSwitchHandoff";
 /** Longer tool-result bodies become a stub; sessions_history returns the same prefix. */
 const TOOL_RESULT_STUB_CHARS = 4_000;
 const MAX_POINTER_IDS = 8;
@@ -24,19 +23,16 @@ export function handoffMaxBytes(contextTokens: number, maxActiveTranscriptBytes?
 }
 
 /**
- * Target model of a model-switch handoff boundary, or undefined for any other entry. Any
- * compactor treats such a boundary as history to summarize, never as a previous checkpoint.
+ * Target model of a model-switch handoff boundary, or undefined for any other entry.
+ * Compaction preparation reads the same marker and summarizes past such a boundary.
  */
 export function readModelSwitchHandoffTarget(entry: {
   type: string;
   details?: unknown;
 }): string | undefined {
-  if (entry.type !== "compaction" || !entry.details || typeof entry.details !== "object") {
-    return undefined;
-  }
-  const marker = Reflect.get(entry.details, MODEL_SWITCH_HANDOFF_DETAILS_KEY);
-  const to = marker && typeof marker === "object" ? Reflect.get(marker, "to") : undefined;
-  return typeof to === "string" ? to : undefined;
+  return entry.type === "compaction"
+    ? parseCompactionDetails(entry.details)?.modelSwitchHandoff?.to
+    : undefined;
 }
 
 export type HandoffItem<T> = { value: T; role: string; bytes: number; id?: string };
