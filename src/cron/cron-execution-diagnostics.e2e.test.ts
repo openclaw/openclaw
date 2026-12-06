@@ -211,9 +211,10 @@ describe("cron execution diagnostics", { concurrent: false }, () => {
     });
   });
 
-  it("persists and emits the canonical terminal timeout diagnostic", async () => {
+  it("preserves nested lane timeout diagnostics while keeping the canonical timeout error", async () => {
+    const laneTimeoutMessage = 'Command lane "cron-nested" task timed out after 330000ms';
     runWithModelFallbackMock.mockRejectedValueOnce(
-      Object.assign(new Error('Command lane "cron-nested" task timed out after 330000ms'), {
+      Object.assign(new Error(laneTimeoutMessage), {
         name: "CommandLaneTaskTimeoutError",
       }),
     );
@@ -224,7 +225,7 @@ describe("cron execution diagnostics", { concurrent: false }, () => {
       status: "error",
       ...defaultModel,
       error: "cron: job execution timed out",
-      diagnostics: diagnostic("cron-setup", "error", "cron: job execution timed out"),
+      diagnostics: diagnostic("cron-setup", "error", laneTimeoutMessage),
     });
   });
 
