@@ -642,27 +642,47 @@ describe("checkpoint inputs", () => {
     expect(dropped).toBe(false);
   });
 
-  it("starts the fitted history at a user message", () => {
+  it("keeps a tail that starts mid-turn behind one user line", () => {
     const entry = (id: string, role: "user" | "assistant", text: string) => ({
       id,
       message: (role === "user"
         ? { role, content: text, timestamp: 1 }
         : { role, content: [{ type: "text", text }], timestamp: 1 }) as AgentMessage,
     });
+    const lead = { role: "user", content: "[Earlier messages omitted.]", timestamp: 1 };
     const later = [entry("u2", "user", "Now rename the flag."), entry("a2", "assistant", "Done.")];
+    const call = {
+      id: "a0",
+      message: {
+        role: "assistant",
+        content: [{ type: "toolCall", id: "call-1", name: "read", arguments: {} }],
+        timestamp: 1,
+      } as AgentMessage,
+    };
+    const result = {
+      id: "t0",
+      message: {
+        role: "toolResult",
+        toolCallId: "call-1",
+        toolName: "read",
+        content: [{ type: "text", text: "file body" }],
+        isError: false,
+        timestamp: 1,
+      } as AgentMessage,
+    };
 
-    const dropFirstTurn = fitColdHistory(
-      [entry("u1", "user", "detail ".repeat(2_000)), entry("a1", "assistant", "Noted."), ...later],
-      200,
-    );
-    const midTurn = fitColdHistory(
-      [entry("a0", "assistant", "Earlier turn's reply."), ...later],
-      Number.POSITIVE_INFINITY,
-    );
+    const earlier = entry("a1", "assistant", "Earlier turn's reply.");
 
-    for (const fitted of [dropFirstTurn, midTurn]) {
-      expect(fitted.messages).toEqual(later.map(({ message }) => message));
-      expect(fitted.dropped).toBe(true);
-    }
+    // After a split-turn compaction the kept tail can hold only the running turn.
+    const splitTurn = fitColdHistory([call, result], Number.POSITIVE_INFINITY);
+    const midTurn = fitColdHistory([earlier, ...later], Number.POSITIVE_INFINITY);
+    const orphan = fitColdHistory([result, ...later], Number.POSITIVE_INFINITY);
+
+    expect(splitTurn).toEqual({ messages: [lead, call.message, result.message], dropped: false });
+    expect(midTurn).toEqual({
+      messages: [lead, earlier.message, ...later.map(({ message }) => message)],
+      dropped: false,
+    });
+    expect(orphan).toEqual({ messages: later.map(({ message }) => message), dropped: true });
   });
 });
