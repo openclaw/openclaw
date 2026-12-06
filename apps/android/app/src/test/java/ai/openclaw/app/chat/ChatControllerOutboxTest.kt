@@ -237,6 +237,7 @@ class ChatControllerOutboxTest {
     private val deliveredSends = mutableListOf<DeliveredSend>()
     private val sessionSettings = mutableMapOf<Pair<String?, String?>, JsonObject>()
     var historyMessagesJson = "[]"
+    var pendingInputsJson = "[]"
     val historyMessagesByAgent = mutableMapOf<String, String>()
     var metadataModelsJson = "[]"
 
@@ -319,7 +320,7 @@ class ChatControllerOutboxTest {
               put("sessionId", JsonPrimitive("session-1"))
               sessionSettings[requestedAgentId to requestedKey]?.forEach { (key, value) -> put(key, value) }
             }
-          """{"sessionId":"session-1","sessionInfo":$sessionInfo,"messages":[${(explicit + echoed).joinToString(",")}]}"""
+          """{"sessionId":"session-1","sessionInfo":$sessionInfo,"messages":[${(explicit + echoed).joinToString(",")}],"pendingInputs":{"items":$pendingInputsJson}}"""
         }
 
         "models.list" -> {
@@ -1012,6 +1013,32 @@ class ChatControllerOutboxTest {
       advanceUntilIdle()
       assertEquals(listOf(ambiguous.id, ambiguous.id), gateway.sentIdempotencyKeys)
       assertTrue(restarted.outboxItems.value.isEmpty())
+    }
+
+  @Test
+  fun stoppedInputsStayVisibleWithoutResending() =
+    outboxTest {
+      for (id in listOf("in-history", "not-in-history")) {
+        seed(id, id, System.currentTimeMillis(), status = ChatOutboxStatus.Failed, lastError = OUTBOX_DELIVERY_UNCONFIRMED_ERROR)
+      }
+      gateway.online = true
+      gateway.pendingInputsJson = """[{"runId":"in-history","state":"cancelled","endCause":"user-stop"}]"""
+      val chat = controller()
+      chat.load("main")
+      advanceUntilIdle()
+      assertEquals(ChatOutboxStatus.Stopped, outbox.statusFor("in-history"))
+      assertEquals(ChatOutboxStatus.Failed, outbox.statusFor("not-in-history"))
+
+      gateway.sendFailureAfterDispatch =
+        GatewayRequestRejected(
+          ErrorShape("INVALID_REQUEST", "cancelled", GatewayErrorDetails(null, false, null, reason = "chat-input-cancelled", endCause = "user-stop")),
+        )
+      chat.retryOutboxCommand("not-in-history")
+      advanceUntilIdle()
+      assertEquals(ChatOutboxStatus.Stopped, outbox.statusFor("not-in-history"))
+      chat.outboxItems.value.forEach { chat.retryOutboxCommand(it.id) }
+      advanceUntilIdle()
+      assertEquals(listOf("not-in-history"), gateway.sentIdempotencyKeys)
     }
 
   @Test
