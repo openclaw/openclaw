@@ -732,7 +732,7 @@ jobs:
             --tag "$RELEASE_TAG" \
             --main-dir "$GITHUB_WORKSPACE" \
             --tag-dir "$GITHUB_WORKSPACE/release-tag" \
-            --publication-tooling-root "$GITHUB_WORKSPACE/.publication-notes" \
+            --publisher-dir "$GITHUB_WORKSPACE/.publication-notes" \
             --release-json "$CLOSEOUT_DIR/github-release.json" \
             --full-release-validation-run-id "$FULL_RELEASE_VALIDATION_RUN_ID" \
             --full-release-validation-run-attempt "$FULL_RELEASE_VALIDATION_RUN_ATTEMPT" \

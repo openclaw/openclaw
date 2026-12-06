@@ -175,18 +175,21 @@ it("does not warn while rollback drill evidence has at least 14 days remaining",
   );
 });
 
-it("refuses promotion when the record predates the observed npm latest", () => {
+it("checks the carry baseline using notes available only in the publisher checkout", () => {
   const root = tempRoots.make("stable-carry-");
   const git = fixtureGit(root, "Release Fixture", "fixture@example.com", true);
   git("init", "-q");
   git("commit", "--allow-empty", "-qm", "base");
   const base = git("rev-parse", "HEAD");
+  const publisher = tempRoots.make("publisher-notes-");
+  const publisherGit = fixtureGit(publisher, "Publisher Fixture", "fixture@example.com", true);
+  publisherGit("init", "-q");
   writeFileSync(
-    join(root, "CHANGELOG.md"),
+    join(publisher, "CHANGELOG.md"),
     `## 2099.1.3\n\n### Complete contribution record\n\nThis audited record covers the complete v2099.1.1..${base} history: 0 merged PRs.\n`,
   );
-  git("add", "CHANGELOG.md");
-  git("commit", "-qm", "freeze notes");
+  publisherGit("add", "CHANGELOG.md");
+  publisherGit("commit", "-qm", "freeze notes");
   const manifestPath = join(root, "manifest.json");
   const core = {
     name: "openclaw",
@@ -205,8 +208,11 @@ it("refuses promotion when the record predates the observed npm latest", () => {
       resolve("scripts/check-release-stable-carry.mts"),
       manifestPath,
       "v2099.1.3",
-      git("rev-parse", "HEAD"),
+      base,
       "v2099.1.2",
+      publisherGit("rev-parse", "HEAD"),
+      root,
+      publisher,
     ],
     { cwd: root, encoding: "utf8" },
   );

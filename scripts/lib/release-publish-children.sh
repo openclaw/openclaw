@@ -814,7 +814,7 @@ run_github_release_notes() {
   local regular_stable_version="" notice_body_file="" release_json
   local -a render_args=(
     --root "${GITHUB_WORKSPACE}" --ref "${TARGET_SHA}"
-    --publication-tooling-root "${GITHUB_WORKSPACE}/.release-harness"
+    --publisher-root "${GITHUB_WORKSPACE}/.release-harness" --publisher-sha "${PARENT_WORKFLOW_SHA}"
     --tag "${RELEASE_TAG}" --repository "${GITHUB_REPOSITORY}"
     "$@"
   )

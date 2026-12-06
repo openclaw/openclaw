@@ -4,7 +4,6 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { checkFinalReleaseNotes } from "./check-release-notes-range.mts";
 import { normalizePublicationIntent } from "./full-release-publication-contract.mjs";
 import {
   fetchNpmRegistryPackumentWithRetry,
@@ -272,14 +271,6 @@ export async function runReleasePublishPreflight(
       }),
     );
   }
-  const notesToolingRoot = fileURLToPath(new URL("../", import.meta.url));
-  const pinnedNotesRoot =
-    toolingSha &&
-    execFileSync("git", ["-C", notesToolingRoot, "rev-parse", "HEAD"], {
-      encoding: "utf8",
-    }).trim() === toolingSha
-      ? notesToolingRoot
-      : undefined;
   if (sourceSha) {
     try {
       const main = requirePreflightRecord(api("git/ref/heads/main"), "main");
@@ -304,21 +295,6 @@ export async function runReleasePublishPreflight(
         remediation:
           "Fetch the candidate and current main with their history, then repeat preflight.",
       });
-    }
-    if (options.publishOpenclawNpm !== false) {
-      await check(
-        "release.notes-range",
-        "Release notes cover the final code.",
-        "Refresh the notes and contribution record at the final code SHA.",
-        () =>
-          checkFinalReleaseNotes({
-            rootDir: process.cwd(),
-            repository: options.repo,
-            tag: options.tag,
-            targetSha: sourceSha,
-            toolingRoot: pinnedNotesRoot,
-          }),
-      );
     }
     await check(
       "release.source-lineage",
@@ -596,8 +572,7 @@ export async function runReleasePublishPreflight(
                 options.tag,
                 sourceSha,
                 `v${version}`,
-                process.cwd(),
-                pinnedNotesRoot,
+                toolingSha,
               );
             }
             return validatePublishPreflightNpm(
@@ -628,14 +603,13 @@ export async function runReleasePublishPreflight(
       await check(
         "github.release-admission",
         "Visible release metadata passed initial publication checks.",
-        "Reconcile the exact public release's canonical notes and dependency evidence; leave docs-published bodies with their publication owner.",
+        "For stable, fetch the pinned publisher commit and ensure its main-owned notes audit the exact release SHA. Reconcile public release evidence without overwriting docs-published bodies.",
         () =>
           inspectPublishReleasePage({
             repo: options.repo,
             tag: options.tag,
             sourceSha,
             toolingSha,
-            toolingRoot: pinnedNotesRoot,
             retiredLineReason: options.retiredLinePublicationReason,
             // Only successful full-evidence npm admission can report build-only.
             dependencyEvidenceRequired: npmEvidence?.buildOnly !== true,
@@ -712,7 +686,7 @@ export async function runReleasePublishPreflight(
           tag: options.tag,
           sourceSha,
           attempt,
-          toolingRoot: pinnedNotesRoot,
+          toolingSha,
           runId: options.fullReleaseValidationRunId,
           runGh,
         }),

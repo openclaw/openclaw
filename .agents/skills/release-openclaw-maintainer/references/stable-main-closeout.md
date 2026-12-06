@@ -40,10 +40,10 @@ ClawHub work and its owner/run/attempt as a separate follow-up.
    (integrity-verified download, `pnpm update:compat:gen`). Expect recorder or
    bridge-writer failures when the release added post-swap updater imports or a
    nested bundle directory. Reproduce them with `pnpm build` before pushing.
-3. Resolve the shipped section through `scripts/lib/release-changelog.mjs`
-   so historical tags and current split artifacts use the same reader. Make
-   `CHANGELOG/YYYY.M.PATCH.md` and its matching contribution record on `main`
-   match the tagged release, and refresh the root index. If `main` already has
+3. Preserve the shipped section and contribution record from the verified
+   publisher commit on main. Keep `CHANGELOG/YYYY.M.PATCH.md`, its matching
+   record, and the generated root index aligned; do not replace the publisher
+   notes with the candidate's notes. If `main` already has
    an approved docs mirror, preserve that prose and verify its frozen record
    matches the shipped accounting; do not replace it with initial notes.
    Include the stable `appcast.xml` update when the mac
@@ -94,7 +94,11 @@ ClawHub work and its owner/run/attempt as a separate follow-up.
    invalidate the immutable closeout snapshot. Replay requires every recorded
    asset name and digest to match exactly and preserves the recorded app,
    recovery, and asset fields byte-for-byte while recomputing authoritative
-   release fields. Do not declare stable complete until it writes the immutable
+   release fields. If the recorded main snapshot matches the receipt's changelog
+   digest, replay does not need to reconstruct the original notes owner. For a
+   pre-cutover release without that proof or an exact publisher record, use
+   its historical closeout tooling; do not change its notes to satisfy replay.
+   Do not declare stable complete until it writes the immutable
    closeout manifest to the GitHub release. The drill must be within 90 days;
    private rollback commands remain in the maintainer-only runbook.
    When the main forward-port preceded publication, start initial closeout after

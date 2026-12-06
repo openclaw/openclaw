@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 import { execFileSync } from "node:child_process";
+import { hash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import { loadReleaseChangelog } from "./lib/release-changelog.mjs";
@@ -12,7 +13,7 @@ import {
   verifyStableMainCloseout,
 } from "./lib/stable-release-closeout.mjs";
 import { inspectLinuxUpdaterManifest } from "./linux-updater-manifest.mjs";
-import { loadPublicationReleaseNotes } from "./render-github-release-notes.mts";
+import { loadReleaseNotesForPublication } from "./render-github-release-notes.mts";
 
 function parseArgs(argv) {
   const values = new Map();
@@ -38,6 +39,7 @@ function parseArgs(argv) {
     "tag",
     "main-dir",
     "tag-dir",
+    "publisher-dir",
     "release-json",
     "full-release-validation-run-id",
     "full-release-validation-run-attempt",
@@ -92,6 +94,7 @@ function main() {
   const args = parseArgs(process.argv.slice(2));
   const mainDir = resolve(args["main-dir"]);
   const tagDir = resolve(args["tag-dir"]);
+  const publisherDir = resolve(args["publisher-dir"]);
   const tagPackageJson = readJson(resolve(tagDir, "package.json"));
   const tagVersion = args.tag.replace(/^v/u, "");
   const version =
@@ -124,6 +127,21 @@ function main() {
   const repository = process.env.GITHUB_REPOSITORY ?? "openclaw/openclaw";
   const mainSha = gitSha(mainDir);
   const tagSha = gitSha(tagDir);
+  const mainRelease = loadReleaseChangelog({ rootDir: mainDir, ref: mainSha, version });
+  // A replay can prove the original main snapshot against its existing receipt,
+  // including releases published before the publisher owned stable notes.
+  const shippedRelease =
+    existingManifest?.mainSha === mainSha &&
+    existingManifest.changelogSha256 === hash("sha256", mainRelease.section.trimEnd())
+      ? mainRelease
+      : loadReleaseNotesForPublication({
+          rootDir: tagDir,
+          publisherRoot: publisherDir,
+          publisherSha: gitSha(publisherDir),
+          targetSha: tagSha,
+          tag: args.tag,
+          version,
+        });
   const linuxUpdaterObservation = requiresLinuxUpdaterObservation({ release, existingManifest })
     ? inspectLinuxUpdaterManifest({ repository, carrierTag: args.tag })
     : undefined;
@@ -153,17 +171,8 @@ function main() {
     tag: args.tag,
     mainPackageJson: readJson(resolve(mainDir, "package.json")),
     tagPackageJson,
-    mainRelease: loadReleaseChangelog({ rootDir: mainDir, version }),
-    tagRelease:
-      args["publication-tooling-root"] && args.tag === `v${version}`
-        ? loadPublicationReleaseNotes({
-            rootDir: tagDir,
-            toolingRoot: args["publication-tooling-root"],
-            targetSha: tagSha,
-            tag: args.tag,
-            version,
-          })
-        : loadReleaseChangelog({ rootDir: tagDir, version }),
+    mainRelease,
+    tagRelease: shippedRelease,
     mainAppcast: readFileSync(resolve(mainDir, "appcast.xml"), "utf8"),
     publishedAppcast: args["published-appcast"]
       ? readFileSync(resolve(args["published-appcast"]), "utf8")

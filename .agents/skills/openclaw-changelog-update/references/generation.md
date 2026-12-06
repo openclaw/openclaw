@@ -27,6 +27,13 @@
      --write-ledger
    ```
 
+   For regular stable publication, run the same generation command in a main
+   worktree with the exact signed release SHA as the target and its canonical
+   release branch as `--release-branch`. The writer updates the main worktree,
+   not the audited target. Reuse the captured previous stable tag and preserve
+   the carry decisions. Commit the result on main before pinning the publisher;
+   do not commit it on the release branch or change the signed tag.
+
    For a read-only historical audit, add `--source-ref <tag-or-sha>` to select
    the immutable initial notes through the shared release-changelog resolver.
    It resolves the supplied ref once and records the exact commit, entry and

@@ -21,7 +21,12 @@ export function positiveInteger(value: unknown): value is number {
 
 export async function readReleaseRun(ctx: ReleaseContext, repo: string, id: string) {
   const result = await ctx.run("gh", ["api", `repos/${repo}/actions/runs/${id}`], {
-    dryRunStdout: JSON.stringify({ status: "completed", conclusion: "success", run_attempt: 1 }),
+    dryRunStdout: JSON.stringify({
+      status: "completed",
+      conclusion: "success",
+      run_attempt: 1,
+      head_sha: "0".repeat(40),
+    }),
   });
   const run = parseJson(result.stdout, `run ${id}`);
   if (!isRecord(run) || typeof run.status !== "string" || !positiveInteger(run.run_attempt)) {

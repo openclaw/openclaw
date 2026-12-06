@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import {
-  loadPublicationReleaseNotes,
+  loadReleaseNotesForPublication,
   regularStableVersionFromReleaseBody,
   renderGithubReleaseNotes,
   verifyGithubReleaseNotes,
@@ -22,15 +22,14 @@ export function inspectPublishReleasePage(input: {
   tag: string;
   sourceSha: string;
   toolingSha: string;
-  toolingRoot?: string;
   retiredLineReason?: string;
   dependencyEvidenceRequired?: boolean;
   runGh: PublishPreflightGh;
 }) {
   // Check the exact notes the pinned publisher will render before child dispatch.
-  const notes = loadPublicationReleaseNotes({
+  const notes = loadReleaseNotesForPublication({
     rootDir: process.cwd(),
-    toolingRoot: input.toolingRoot,
+    publisherSha: input.toolingSha,
     targetSha: input.sourceSha,
     tag: input.tag,
   });
@@ -118,7 +117,7 @@ export function inspectStableCloseoutPreflight(input: {
   tag: string;
   sourceSha: string;
   attempt: string;
-  toolingRoot?: string;
+  toolingSha: string;
   runId: string;
   runGh: PublishPreflightGh;
 }): ReleasePublishGate[] {
@@ -188,9 +187,9 @@ export function inspectStableCloseoutPreflight(input: {
     );
     const version = String(tagPackageJson.version);
     const mainRelease = loadReleaseChangelog({ rootDir: process.cwd(), ref: mainSha, version });
-    const tagRelease = loadPublicationReleaseNotes({
+    const tagRelease = loadReleaseNotesForPublication({
       rootDir: process.cwd(),
-      toolingRoot: input.toolingRoot,
+      publisherSha: input.toolingSha,
       targetSha: input.sourceSha,
       tag: input.tag,
       version,

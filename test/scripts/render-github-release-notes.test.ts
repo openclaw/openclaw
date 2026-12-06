@@ -118,11 +118,9 @@ describe("GitHub release-note rendering", () => {
     );
   });
 
-  it("links compact refreshed notes to the pinned publisher record", () => {
-    const candidate = releaseRepo();
+  it("links compact stable notes to the pinned publisher record", () => {
     const publisher = releaseRepo();
-    writeFileSync(join(candidate.rootDir, "CHANGELOG.md"), changelogFor("- Stale record."));
-    const target = candidate.commit();
+    const target = "a".repeat(40);
     const provenance = formatContributionRecordProvenance({
       base: "v2026.6.11",
       target,
@@ -138,14 +136,14 @@ describe("GitHub release-note rendering", () => {
     );
     splitChangelog({ rootDir: publisher.rootDir });
     const publisherSha = publisher.commit();
-    const args = ["--publication-tooling-root", publisher.rootDir];
-    const body = candidate.render(target, `v${version}`, args);
+    const args = ["--publisher-sha", publisherSha];
+    const body = publisher.render(target, `v${version}`, args);
     expect(body).toContain(
       `/blob/${publisherSha}/CHANGELOG/records/${version}.md#complete-contribution-record`,
     );
-    const bodyPath = join(candidate.rootDir, "release-body.md");
+    const bodyPath = join(publisher.rootDir, "release-body.md");
     writeFileSync(bodyPath, body);
-    expect(candidate.render(target, `v${version}`, [...args, "--verify-body", bodyPath])).toBe("");
+    expect(publisher.render(target, `v${version}`, [...args, "--verify-body", bodyPath])).toBe("");
   });
 
   it("renders and verifies a pinned beta delta instead of cumulative stable notes", () => {

@@ -13,7 +13,9 @@ replace the Code SHA, rerun it once after the final Code SHA is green, as a
 genuine CHANGELOG-only descendant under the existing product-evidence reuse
 policy ([timing](../release-openclaw-maintainer/references/preparation.md#changelog-and-release-notes)). For
 extended-stable, run it before final exact-head validation and tagging. Do not
-rerun it for tooling retries, resumed publication, or promotion.
+rerun the candidate's notes for tooling retries, resumed publication, or promotion.
+Regular stable publication separately audits the exact signed release commit and
+commits those publication notes on main before pinning the publisher.
 Use it with `release-openclaw-maintainer`; this skill owns changelog content,
 ordering, grouping, and attribution discipline.
 
@@ -79,7 +81,9 @@ present, and index together. Initial generation retains the section format in
   contribution-record target must be an ancestor of the final release target;
   it need not name a not-yet-created changelog commit. Include any later fixes
   before finalizing notes. Final notes may be committed before qualification,
-  or afterward as a CHANGELOG-only descendant of a green Code SHA.
+  or afterward as a CHANGELOG-only descendant of a green Code SHA. For regular
+  stable publication, the main-owned record must instead name the exact final
+  release commit; the signed candidate need not contain that record.
 - Canonical main ref: current `origin/main`, fetched before verification. Release
   notes cite the original merged main PR when the same work is carried by a
   backport. A release-branch PR is used only while no forward-port exists on

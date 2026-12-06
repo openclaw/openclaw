@@ -316,14 +316,14 @@ export async function macos(ctx: ReleaseContext): Promise<void> {
   ctx.save();
 }
 
-function closeoutMainRecovery(ctx: ReleaseContext): string[] {
+function closeoutMainRecovery(ctx: ReleaseContext, publisherSha: string): string[] {
   const { state } = ctx;
   const title = `chore(release): close out ${state.release} on main`;
   const files = [`CHANGELOG/${state.release}.md`, `CHANGELOG/records/${state.release}.md`];
   return [
     shellCommand("git", ["switch", "-c", `${state.branch}-main-closeout`, "origin/main"]),
     shellCommand("pnpm", ["release:prepare", "--", "--version", state.release, "--write"]),
-    ...files.map((file) => `git show ${state.tag}:${file} > ${file}`),
+    ...files.map((file) => `git show ${publisherSha}:${file} > ${file}`),
     "pnpm release:prep",
     "pnpm changelog:check",
     "pnpm release:generated:check",
@@ -433,6 +433,11 @@ export async function closeout(ctx: ReleaseContext): Promise<void> {
       ],
     );
   }
+  // The publish parent ran from the pinned publisher commit, which owns stable notes.
+  const publisherSha = parent.head_sha;
+  if (typeof publisherSha !== "string" || !/^[a-f0-9]{40}$/u.test(publisherSha)) {
+    throw new Error(`Publish parent ${publishId} has no publisher commit SHA.`);
+  }
   await fetchReleaseMain(ctx);
   const pkg = await ctx.run("git", ["show", "origin/main:package.json"], {
     allowFailure: true,
@@ -443,7 +448,7 @@ export async function closeout(ctx: ReleaseContext): Promise<void> {
     allowFailure: true,
     dryRunStdout: `## ${state.release}\n`,
   });
-  const tagNotes = await ctx.run("git", ["show", `${state.tag}:${notesPath}`], {
+  const publisherNotes = await ctx.run("git", ["show", `${publisherSha}:${notesPath}`], {
     allowFailure: true,
     dryRunStdout: `## ${state.release}\n`,
   });
@@ -453,12 +458,12 @@ export async function closeout(ctx: ReleaseContext): Promise<void> {
     typeof manifest.version !== "string" ||
     !isStableReleaseVersionAtLeast(manifest.version, state.release) ||
     mainNotes.exitCode !== 0 ||
-    tagNotes.exitCode !== 0 ||
-    mainNotes.stdout !== tagNotes.stdout
+    publisherNotes.exitCode !== 0 ||
+    mainNotes.stdout !== publisherNotes.stdout
   ) {
     throw new ReleaseRefusal(
       "Main must carry the shipped or a later stable version and the exact shipped changelog.",
-      closeoutMainRecovery(ctx),
+      closeoutMainRecovery(ctx, publisherSha),
     );
   }
   if (await closeoutAssetsPresent(ctx)) {

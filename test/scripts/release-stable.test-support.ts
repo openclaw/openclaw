@@ -175,12 +175,22 @@ export const macosWait = (id: number, conclusion = "success", attempt = 1): Fake
   actionRun("openclaw/releases", id, conclusion, attempt),
 ];
 
-export const closeoutMain = (version = RELEASE, notes = `## ${RELEASE}\n`): FakeStep[] => [
-  actionRun(REPOSITORY, 301),
+export const PUBLISHER_SHA = "c".repeat(40);
+export const closeoutMain = (
+  version = RELEASE,
+  notes = `## ${RELEASE}\n`,
+  publisherNotes = notes,
+): FakeStep[] => [
+  jsonStep("gh", ["api", `repos/${REPOSITORY}/actions/runs/301`], {
+    status: "completed",
+    conclusion: "success",
+    run_attempt: 1,
+    head_sha: PUBLISHER_SHA,
+  }),
   fetchMain(),
   jsonStep("git", ["show", "origin/main:package.json"], { version }),
   gitShow(`origin/main:CHANGELOG/${RELEASE}.md`, notes),
-  gitShow(`v${RELEASE}:CHANGELOG/${RELEASE}.md`, `## ${RELEASE}\n`),
+  gitShow(`${PUBLISHER_SHA}:CHANGELOG/${RELEASE}.md`, publisherNotes),
 ];
 
 export const CANDIDATE_COMMAND =

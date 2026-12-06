@@ -27,7 +27,7 @@ function runBash(root: string, script: string, env: NodeJS.ProcessEnv, shell = "
   return spawnSync(shell, ["-c", script], {
     cwd: root,
     encoding: "utf8",
-    env: { ...env, RUNNER_TEMP: root, ...parentEnv },
+    env: { ...parentEnv, ...env, RUNNER_TEMP: root },
   });
 }
 const workflow = parse(fs.readFileSync(".github/workflows/openclaw-release-publish.yml", "utf8"));
@@ -101,7 +101,13 @@ function publicationFixture(releaseVersion = "2026.9.4") {
   fs.mkdirSync(join(root, ".release-harness/scripts/lib"), { recursive: true });
   io.json(".release-harness/package.json", { version: "2026.9.5" });
   // The publisher harness is its own pinned checkout, not part of the candidate.
-  io.write(".release-harness/CHANGELOG.md", "# Changelog\n\n" + frozenNotes("2026.9.5") + "\n");
+  const publisherNotes =
+    frozenNotes(releaseVersion) +
+    "\n\n### Complete contribution record\n\n" +
+    "This audited record covers the complete v2026.9.3.." +
+    targetSha +
+    " history: 0 merged PRs.";
+  io.write(".release-harness/CHANGELOG.md", publisherNotes + "\n");
   const harnessGit = fixtureGit(
     join(root, ".release-harness"),
     "OpenClaw Test",
@@ -112,6 +118,7 @@ function publicationFixture(releaseVersion = "2026.9.4") {
   harnessGit("commit", "-qm", "pinned publisher");
   for (const source of [
     "scripts/render-github-release-notes.mts",
+    "scripts/check-release-publication-notes.mts",
     "scripts/tsx.mjs",
     "scripts/lib/tsx-cli-shim.mjs",
     "scripts/lib/local-check-runtime.mts",
@@ -160,15 +167,43 @@ process.stdout.write(fs.readFileSync(process.env.GITHUB_WORKSPACE + "/.release-h
     RELEASE_TAG: `v${releaseVersion}`,
     RELEASE_NPM_DIST_TAG: "latest",
     TARGET_SHA: targetSha,
+    PARENT_WORKFLOW_SHA: harnessGit("rev-parse", "HEAD"),
   };
   return {
     root,
     targetSha,
+    publisherNotes,
     ...io,
     run: (script: string, overrides: NodeJS.ProcessEnv = {}, shell = "bash") =>
       runBash(root, script, { ...env, ...overrides }, shell),
   };
 }
+
+it("blocks publication at target resolution when the publisher audits an older commit", () => {
+  const { root, targetSha, publisherNotes, write, run } = publicationFixture();
+  const step = workflow.jobs.resolve_release_target.steps.find(
+    (entry: { name?: string }) =>
+      entry.name === "Check publisher notes against the exact release SHA",
+  );
+  const publisherDir = join(root, ".release-harness");
+  const git = fixtureGit(publisherDir, "OpenClaw Test", "test@openclaw.invalid");
+  const goodPublisher = git("rev-parse", "HEAD");
+  write(".release-harness/CHANGELOG.md", publisherNotes.replace(targetSha, "b".repeat(40)));
+  git("commit", "-qam", "stale publisher");
+  const stalePublisher = git("rev-parse", "HEAD");
+  const check = (publisherSha: string) =>
+    run('cd "$GITHUB_WORKSPACE/' + step["working-directory"] + '"\n' + step.run, {
+      RELEASE_SHA: targetSha,
+      PUBLISHER_SHA: publisherSha,
+    });
+  // Reuse the actual protected workflow step, with its tooling checkout in the fixture.
+  fs.symlinkSync(publisherDir, join(root, ".release-validation-tooling"), "dir");
+  const blocked = check(stalePublisher);
+  expect(blocked.status).toBe(1);
+  expect(blocked.stderr).toContain("must audit the exact release SHA " + targetSha);
+  const accepted = check(goodPublisher);
+  expect(accepted.status, accepted.stderr).toBe(0);
+});
 
 it.each([
   { releaseVersion: "2026.9.4", hasManifest: true },
@@ -324,8 +359,7 @@ it.each([
   { state: "missing", body: "different", error: "Public release notes are no longer canonical" },
   { state: "missing", body: "wrong-sha", error: "does not match" },
 ])("resumes a public release with $state evidence and $body notes", ({ state, body, error }) => {
-  const { root, targetSha, read, write, json, run } = publicationFixture();
-  const notes = frozenNotes("2026.9.4");
+  const { root, targetSha, publisherNotes: notes, read, write, json, run } = publicationFixture();
   const releaseBody =
     body === "different"
       ? "Unrelated release notes"

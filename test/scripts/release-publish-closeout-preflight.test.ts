@@ -1,7 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { delimiter, join } from "node:path";
+import { delimiter, join, resolve } from "node:path";
 import { afterEach, expect, it } from "vitest";
+import { verifyStableMainCloseout } from "../../scripts/lib/stable-release-closeout.mjs";
 import { formatContributionRecordProvenance } from "../../scripts/render-github-release-notes.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { createNestedGitEnv } from "../helpers/temp-repo.js";
@@ -56,6 +57,17 @@ function sourceFixture(changelog?: string, version = "2026.9.4", toolingVersion?
     writeFileSync(join(dir, "package.json"), JSON.stringify({ version: toolingVersion }));
     git("commit", "-qam", "publisher tooling");
   }
+  if (changelog && version === "2026.9.5") {
+    writeFileSync(
+      join(dir, "CHANGELOG.md"),
+      changelog +
+        "\n### Complete contribution record\n\n" +
+        "This audited record covers the complete v2026.9.4.." +
+        sha +
+        " history: 0 merged PRs.\n",
+    );
+    git("commit", "-qam", "audited publisher notes");
+  }
   return { dir, sha, toolingSha: git("rev-parse", "HEAD") };
 }
 
@@ -72,7 +84,7 @@ it.skipIf(process.platform === "win32").each([
   { state: "forbidden", body: "", admitted: false, status: "WARN" },
   { state: "limited", body: "", admitted: true, status: "WARN" },
 ])("shares draft-aware release lookup for $state/$body", ({ state, body, admitted, status }) => {
-  const { dir, sha } = sourceFixture(
+  const { dir, sha, toolingSha } = sourceFixture(
     "## 2026.9.5\n\n### Fixes\n\n- Correct release behavior.\n",
     "2026.9.5",
   );
@@ -101,7 +113,7 @@ if (args[0] === 'api') {
   }
   else if (endpoint === 'repos/openclaw/openclaw') console.log(JSON.stringify({permissions: ${JSON.stringify(state)} === 'limited' ? null : {push: true}}));
   else if (endpoint.includes('/actions/workflows/')) console.log(JSON.stringify({total_count: 0, workflow_runs: []}));
-  else if (endpoint.endsWith('git/ref/heads/main')) console.log(JSON.stringify({object: {sha: ${JSON.stringify(sha)}}}));
+  else if (endpoint.endsWith('git/ref/heads/main')) console.log(JSON.stringify({object: {sha: ${JSON.stringify(toolingSha)}}}));
   else if (endpoint.endsWith('RELEASE_ROLLBACK_DRILL_ID')) console.log(JSON.stringify({value: 'fixture-drill'}));
   else if (endpoint.endsWith('RELEASE_ROLLBACK_DRILL_DATE')) console.log(JSON.stringify({value: new Date(Date.now()-86400000).toISOString().slice(0,10)}));
   else fail('Unexpected endpoint: ' + endpoint);
@@ -110,7 +122,7 @@ if (args[0] === 'api') {
     { mode: 0o755 },
   );
   const result = evaluate(
-    { dir, sha },
+    { dir, sha, toolingSha },
     `({admission: await admit(),
 observation: observeReleaseGitHubState({...input, repository: input.repo, releaseTag: input.tag, npmDistTag: 'latest'}),
 closeout: inspectStableCloseoutPreflight(closeoutInput)})`,
@@ -158,9 +170,13 @@ it("reports pending main reconciliation without making it a publication prerequi
   expect(result).not.toContainEqual(expect.objectContaining({ status: "FAIL" }));
 });
 
-it("admits a public release and reconciles main with the pinned refreshed notes", () => {
-  const { dir, sha } = sourceFixture("## 2026.9.5\n\n- Stale notes.\n", "2026.9.5");
+it("blocks a stale publisher before release lookup, then admits the same target with audited notes", () => {
+  const { dir, sha } = sourceFixture(undefined, "2026.9.5");
   const git = fixtureGit(dir, "Test", "test@example.invalid");
+  writeFileSync(join(dir, "CHANGELOG.md"), "## 2026.9.5\n\n- Stale notes.\n");
+  git("add", "CHANGELOG.md");
+  git("commit", "-qm", "stale publisher notes");
+  const stalePublisherSha = git("rev-parse", "HEAD");
   const provenance = formatContributionRecordProvenance({
     base: "v2026.9.4",
     target: sha,
@@ -193,31 +209,98 @@ it("admits a public release and reconciles main with the pinned refreshed notes"
         if (endpoint.endsWith('RELEASE_ROLLBACK_DRILL_DATE')) return JSON.stringify({value:new Date().toISOString().slice(0,10)});
         throw new Error('Unexpected read ' + endpoint);
       };
-      const toolingRoot = process.cwd();
       return {
-        stale: await admit({runGh}),
-        refreshed: await admit({runGh, toolingRoot}),
-        closeout: inspectStableCloseoutPreflight({...closeoutInput, runGh, toolingRoot}),
+        stale: await admit({toolingSha: ${JSON.stringify(stalePublisherSha)}, runGh() { throw new Error('Unexpected lookup'); }}),
+        refreshed: await admit({runGh}),
+        closeout: inspectStableCloseoutPreflight({...closeoutInput, runGh}),
       };
     })()`,
   );
   expect(result.stale).toMatchObject({
     admitted: false,
-    message: expect.stringContaining("noncanonical postpublish evidence"),
+    message: expect.stringContaining("must audit the exact release SHA"),
   });
   expect(result.refreshed.admitted, result.refreshed.message).toBe(true);
   expectGate(result.closeout, { id: "stable-closeout.main-source", status: "PASS" });
 });
 
+it("replays the receipt of a release published before the publisher owned its notes", () => {
+  const version = "2026.9.4";
+  const tag = "v" + version;
+  const section = "## " + version + "\n\n- Shipped release notes.\n";
+  const { dir, sha } = sourceFixture(section, version);
+  const publisher = sourceFixture(undefined, version);
+  const release = { tagName: tag, isDraft: false, assets: [] };
+  const rollbackDrillDate = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
+  const { manifest, errors } = verifyStableMainCloseout({
+    tag,
+    mainPackageJson: { version },
+    tagPackageJson: { version },
+    mainChangelog: section,
+    tagChangelog: section,
+    mainAppcast: "<rss><channel/></rss>",
+    mainSha: sha,
+    releaseTagSha: sha,
+    release,
+    fullReleaseValidationRunId: "11",
+    fullReleaseValidationRunAttempt: "1",
+    releasePublishRunId: "12",
+    rollbackDrillId: "fixture-drill",
+    rollbackDrillDate,
+    nowMs: Date.now(),
+  });
+  expect(errors).toEqual([]);
+  const receipt = join(dir, "receipt.json");
+  const releaseJson = join(dir, "release.json");
+  const output = join(dir, "output.json");
+  writeFileSync(receipt, JSON.stringify(manifest));
+  writeFileSync(releaseJson, JSON.stringify(release));
+  execFileSync(
+    process.execPath,
+    [
+      resolve("scripts/verify-stable-main-closeout.mjs"),
+      "--tag",
+      tag,
+      "--main-dir",
+      dir,
+      "--tag-dir",
+      dir,
+      "--publisher-dir",
+      publisher.dir,
+      "--release-json",
+      releaseJson,
+      "--existing-manifest",
+      receipt,
+      "--full-release-validation-run-id",
+      "11",
+      "--full-release-validation-run-attempt",
+      "1",
+      "--release-publish-run-id",
+      "12",
+      "--rollback-drill-id",
+      "fixture-drill",
+      "--rollback-drill-date",
+      rollbackDrillDate,
+      "--output",
+      output,
+    ],
+    { stdio: ["ignore", "pipe", "pipe"], env: createNestedGitEnv() },
+  );
+  expect(JSON.parse(readFileSync(output, "utf8"))).toEqual(manifest);
+});
+
 it("validates frozen release notes before looking up the release page", () => {
-  const fixture = sourceFixture(`## 2026.9.5\n\n${"oversized release notes ".repeat(6_000)}`);
+  const fixture = sourceFixture(
+    `## 2026.9.5\n\n${"oversized release notes ".repeat(7_000)}`,
+    "2026.9.5",
+  );
   const result = evaluate(
     fixture,
     `admit({runGh() { throw new Error('Release lookup must follow notes validation'); }})`,
   );
   expect(result).toMatchObject({
     admitted: false,
-    message: expect.stringContaining("release notes exceed GitHub's body limit"),
+    message: expect.stringContaining("compacted release notes are still too large for GitHub"),
   });
 });
 

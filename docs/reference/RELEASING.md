@@ -315,6 +315,13 @@ or accepted request does not prove app publication. Extended-stable excludes app
 dependency, and package checks identifying tested versions/shipped files.
 Documentation updates do not rebuild/replace packages.
 
+For regular stable publication, the pinned publisher commit on main owns the
+changelog and audited contribution record. The record must name the exact signed
+release commit. Publication preflight, npm stable carry, and the initial GitHub
+release use that same publisher snapshot, not the candidate's notes. If the notes
+are stale, update them on main and pin the new publisher commit; keep the release
+tag and qualified artifacts unchanged.
+
 Beta notes freeze each beta's changelog/contribution record against npm's
 prepublication `beta` selection—even stable when beta/latest coincide—not
 necessarily the last GitHub prerelease. Stable notes accumulate since the previous
