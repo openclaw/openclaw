@@ -105,18 +105,30 @@ export function resolveAcpxPluginRoot(moduleUrl: string = import.meta.url): stri
 const DEFAULT_PERMISSION_MODE: AcpxPermissionMode = "approve-reads";
 const DEFAULT_NON_INTERACTIVE_POLICY: AcpxNonInteractivePermissionPolicy = "fail";
 
+function isOpenClawPackageRoot(candidate: string): boolean {
+  try {
+    const manifest: unknown = JSON.parse(
+      fs.readFileSync(path.join(candidate, "package.json"), "utf8"),
+    );
+    return isRecord(manifest) && manifest.name === "openclaw";
+  } catch {
+    return false;
+  }
+}
+
 export function resolveOpenClawRoot(currentRoot: string): string {
   if (
     path.basename(currentRoot) === "acpx" &&
     path.basename(path.dirname(currentRoot)) === "extensions"
   ) {
     const parent = path.dirname(path.dirname(currentRoot));
-    if (path.basename(parent) === "dist") {
-      return path.dirname(parent);
+    const candidate = path.basename(parent) === "dist" ? path.dirname(parent) : parent;
+    if (isOpenClawPackageRoot(candidate)) {
+      return candidate;
     }
-    return parent;
   }
-  // An externally installed acpx package sits outside the host tree, so locate the host from its launcher.
+  // An externally installed acpx package (including <stateDir>/extensions/acpx) sits outside the
+  // host tree, so locate the host package root from its launcher.
   return resolveHostPackageRoot(process.argv[1]) ?? path.resolve(currentRoot, "..");
 }
 
@@ -131,15 +143,8 @@ function resolveHostPackageRoot(argv1: string | undefined): string | null {
     return null;
   }
   for (;;) {
-    try {
-      const manifest: unknown = JSON.parse(
-        fs.readFileSync(path.join(cursor, "package.json"), "utf8"),
-      );
-      if (isRecord(manifest) && manifest.name === "openclaw") {
-        return cursor;
-      }
-    } catch {
-      // Directories without a readable package.json are not the host root.
+    if (isOpenClawPackageRoot(cursor)) {
+      return cursor;
     }
     const parent = path.dirname(cursor);
     if (parent === cursor) {
