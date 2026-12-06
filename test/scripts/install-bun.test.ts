@@ -323,7 +323,7 @@ describe("install.sh Bun runtime", () => {
       expect(sha(readFileSync(target))).toBe(f.artifact.executableSha256);
       expect(readFileSync(join(f.root, "service-tmpdir"), "utf8")).toBe(f.tmp);
       expect(readFileSync(join(f.root, "effects"), "utf8")).toBe(
-        `add:add -g --trust openclaw@${version} launcher:${target}\ncli:--version\ncli:daemon status --json\ncli:gateway install --runtime bun --runtime-path ${target} --force --port 28789\n`,
+        `add:add -g --trust openclaw@${version} launcher:${target}\ncli:--version\ncli:daemon status --no-probe --json\ncli:gateway install --runtime bun --runtime-path ${target} --force --port 28789\n`,
       );
       expect(readFileSync(join(f.home, ".bashrc"), "utf8").trim().split("\n").at(-1)).toBe(
         `export PATH="${f.home}/.bun/bin:$PATH"`,
