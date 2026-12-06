@@ -196,6 +196,7 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
     prepareCurrentBundle: async () => await prepareInstallation("bundle"),
     now,
     identityResolverFor: providerLifecycle.identityResolverFor,
+    getPreparedRepositorySource: providerLifecycle.getPreparedRepositorySource,
     isStopping: () => stopping,
     providerFor: providerLifecycle.providerFor,
     withLock,
@@ -227,8 +228,8 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
     resolveHumanPresenceDemand: options.resolveHumanPresenceDemand,
     presenceDemandStore: options.presenceDemandStore,
   });
-  const schedulePreparedRefill = (environmentId?: string) =>
-    void trackOperation(preparedPool.maintain(environmentId));
+  const schedulePreparedRefill = (environmentId?: string, intent?: WorkerProviderPreparedIntent) =>
+    void trackOperation(preparedPool.maintain(environmentId, intent));
 
   const { clear: clearTurnRpc, ...turnRpc } = createWorkerTurnRpc({
     ...options,
@@ -563,6 +564,8 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
     isStopping: () => stopping,
     recordError: saveError,
     list: environmentAccess.list,
+    listForNode: (nodeId: string) =>
+      store.list().filter((environment) => environment.nodeDeviceId === nodeId),
     listForDisplay: environmentAccess.listForDisplay,
     readPreparedPoolSummary: preparedPool.summary,
     readReadyWorkerTarget: preparedPool.target,

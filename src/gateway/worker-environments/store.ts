@@ -27,7 +27,10 @@ import {
   preparedCapacityFromReservations,
   selectPreparedEnvironmentReservations,
 } from "./prepared-environment-store.js";
-import type { WorkerEnvironmentSessionIdentity } from "./session-attachment.js";
+import type {
+  WorkerEnvironmentAttachmentRecord,
+  WorkerEnvironmentSessionIdentity,
+} from "./session-attachment.js";
 import { isTerminalWorkerEnvironmentState } from "./state.js";
 import { WorkerEnvironmentInventoryClosedError } from "./store-errors.js";
 import { workerEnvironmentProjections } from "./store-projection.js";
@@ -232,7 +235,11 @@ async function createWorkerEnvironmentStoreOwner(options: {
                     throw new Error("Worker inventory commit lacks affected authority facts");
                   }
                   committedIds = request.facts.map((fact) => fact.environmentId);
-                  owner.fence(request.facts, token);
+                  owner.fence(
+                    request.facts,
+                    token,
+                    type === "workerEnvironments.touchSessionAttachment",
+                  );
                 }
                 if (!grant()) {
                   throw new Error("Worker environment mutation admission expired");
@@ -446,10 +453,14 @@ async function createWorkerEnvironmentStoreOwner(options: {
         return isPreparedReservationWithinCapacity(prepared(), input);
       }),
     getSessionAttachmentRecord: (id: string) => read(() => owner.attachment(id)),
+    getSessionAttachmentBinding: (
+      id: string,
+    ): Omit<WorkerEnvironmentAttachmentRecord, "createdAtMs" | "lastUsedAtMs"> | undefined =>
+      read(() => owner.attachment(id, "attachmentBinding")),
     listSessionAttachmentRecords: () => read(() => owner.attachments()),
-    findSessionAttachmentRecord(
+    findSessionAttachmentBinding(
       input: Pick<WorkerEnvironmentSessionIdentity, "agentId" | "sessionKey">,
-    ) {
+    ): Omit<WorkerEnvironmentAttachmentRecord, "createdAtMs" | "lastUsedAtMs"> | undefined {
       assertActive();
       const rows = owner
         .attachments()
@@ -459,7 +470,9 @@ async function createWorkerEnvironmentStoreOwner(options: {
             row.sessionKey === input.sessionKey &&
             row.closedAtMs === null,
         );
-      return rows.length === 1 ? owner.attachment(rows[0]!.sessionId) : undefined;
+      return rows.length === 1
+        ? owner.attachment(rows[0]!.sessionId, "attachmentBinding")
+        : undefined;
     },
     onCredentialRevoked(listener: (id: string) => void) {
       assertActive();

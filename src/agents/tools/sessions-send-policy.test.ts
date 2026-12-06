@@ -22,12 +22,17 @@ import {
 } from "../../test-utils/openclaw-test-state.js";
 import { createSessionConversationTestRegistry } from "../../test-utils/session-conversation-registry.js";
 import { truncateToolResultMessage } from "../embedded-agent-runner/tool-result-truncation.js";
+import {
+  COLLECTOR_CONTINUATION_REFUSAL,
+  CollectorContinuationError,
+} from "../subagents/collector-input-contract.js";
 import type { AgentToolGatewayRequestCaller } from "./in-process-gateway.js";
 import * as inProcessGateway from "./in-process-gateway.js";
 import { createSessionStatusTool } from "./session-status-tool.js";
 import { createSessionsHistoryTool } from "./sessions-history-tool.js";
 import { createSessionsListTool } from "./sessions-list-tool.js";
 import { createSessionsSearchTool } from "./sessions-search-tool.js";
+import * as communication from "./sessions-send-communication.js";
 import { createSessionsSendTool } from "./sessions-send-tool.js";
 import { SessionsSendOutputSchema } from "./sessions-send-tool.schema.js";
 
@@ -292,6 +297,22 @@ describe("sessions_send directed policy at the tool boundary", () => {
     restoreActivePluginRegistrySnapshot(originalRegistry);
     await state.cleanup();
   });
+
+  it.each([false, true])(
+    "classifies only the collector preparation refusal as an operation error (collector: %s)",
+    async (collector) => {
+      vi.spyOn(communication, "prepareSessionsSendCommunication").mockRejectedValueOnce(
+        collector ? new CollectorContinuationError() : new Error("communication refused"),
+      );
+      const result = await send(configFor({ send: ["worker"] }), { sessionKey: workerKey });
+      expect(result.details).toMatchObject({
+        status: collector ? "error" : "forbidden",
+        error: collector ? COLLECTOR_CONTINUATION_REFUSAL : "communication refused",
+      });
+      expect(Value.Check(SessionsSendOutputSchema, result.details)).toBe(true);
+      expectNoDispatch();
+    },
+  );
 
   it("prefers sessionKey over a redundant label without trimming the message", async () => {
     const result = await send(configFor({ send: ["worker"] }), {

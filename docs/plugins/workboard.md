@@ -436,7 +436,10 @@ still active, the lifecycle sweep nudges the automation when it records the term
 outcome. The automation's schedule remains the backstop. Disabled and auto-disabled
 automations are never nudged. Deleting
 the board does not delete or otherwise mutate the
-operator-owned automation job.
+operator-owned automation job. To remove just the link, open **Edit board**,
+select **Unlink** beside the automation's name, and save. With
+`workboard.boards.upsert`, send `"automationJobId": null` to unlink; omitting
+the field keeps the link. The automation keeps its own schedule.
 
 Cards are stored in the plugin's own Gateway state and move with the rest of
 that Gateway's OpenClaw state (see [Storage](#storage)).
@@ -755,6 +758,9 @@ Select the chip to open that card’s details on its board, or open its link in
 a new tab. A board link without a card still opens the board. Opening a card outside
 the current agent filter switches the board to **All agents** without changing
 the selected chat agent.
+
+When a card link shows **Card unavailable**, its address stays in place. Choose
+**View board** to open the board without the card link.
 
 Opening a card loads its linked session details independently of the sidebar's
 agent filter and pagination. While details are loading or unavailable, the

@@ -210,6 +210,15 @@ extension OpenClawChatViewModel {
         var adopted = incoming
         adopted.id = existing.id
         adopted.content = self.preservingLocalAudioDurations(in: incoming.content, from: existing.content)
+        if existing.privateCommandRedactedContent != nil,
+           incoming.privateCommandRedactedContent == nil,
+           (incoming.transcriptMessageID != nil && incoming.transcriptMessageID == existing.transcriptMessageID) ||
+           (Self.finalMessageRunID(for: incoming) != nil &&
+               Self.finalMessageRunID(for: incoming) == Self.finalMessageRunID(for: existing))
+        {
+            adopted.privateCommandRedactedContent = incoming.content
+            adopted.content = existing.content
+        }
         adopted.timestamp = incoming.timestamp ?? existing.timestamp
         adopted.transcriptMessageID = incoming.transcriptMessageID ?? existing.transcriptMessageID
         adopted.transcriptRunID = incoming.transcriptRunID ?? existing.transcriptRunID

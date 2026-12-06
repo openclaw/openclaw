@@ -10,6 +10,7 @@ import type {
   WorkspaceFilesystemReply,
 } from "../agents/workspace-filesystem.types.js";
 import type { WorktreeWorkerAuthority } from "../agents/worktrees/types.js";
+import type { BundledPluginRuntimeIdentity } from "../plugins/plugin-runtime-artifact-fingerprint.js";
 import type { ScratchTreeResult } from "./scratch-cleanup-tree.js";
 import type { NativeWorkerFailure } from "./worker-native-error.js";
 export type { CloneFileMetadata } from "@openclaw/fs-safe/copy";
@@ -50,17 +51,40 @@ export type FsSafeExecReply =
   | { type: "exec-scratch"; directory: string }
   | { type: "exec-state-paths"; inside: boolean };
 
+export type FsSafeBundledIdentityCommand = {
+  type: "bundled-plugin-identity";
+  pluginId: string;
+  rootDir: string;
+  nativeMode: FsSafeNativeMode;
+};
+export type FsSafeBundledIdentityReply = {
+  type: "bundled-plugin-identity";
+  identity: BundledPluginRuntimeIdentity;
+};
+
+export type FsSafeCanonicalPathsCommand = {
+  type: "canonical-path-pair";
+  paths: readonly [string, string];
+  requireExistingRoot?: true;
+  nativeMode: FsSafeNativeMode;
+};
+export type FsSafeCanonicalPathsReply = { type: "canonical-path-pair"; paths: [string, string] };
+
 export type FsSafeFilesystemCommand =
   | WorkspaceFilesystemCommand
   | WorkspaceFilesystemReadCommand
   | FsSafeStoreCommand
-  | FsSafeExecCommand;
+  | FsSafeBundledIdentityCommand
+  | FsSafeExecCommand
+  | FsSafeCanonicalPathsCommand;
 export type FsSafeStoreReply = Extract<FsSafeCopyReply, { type: "written" | "failed" }>;
 export type FsSafeFilesystemReply =
   | WorkspaceFilesystemReply
   | WorkspaceFilesystemReadReply
   | FsSafeStoreReply
-  | FsSafeExecReply;
+  | FsSafeBundledIdentityReply
+  | FsSafeExecReply
+  | FsSafeCanonicalPathsReply;
 
 export type FsSafeProvisionCopy = FsSafeProvisionCopyInput & { decision: SharedArrayBuffer };
 
@@ -106,7 +130,9 @@ export type FsSafeCopyReply =
   | { type: "captures-reclaimed"; failures: number; firstFailure?: string }
   | WorkspaceFilesystemReply
   | WorkspaceFilesystemReadReply
+  | FsSafeBundledIdentityReply
   | FsSafeExecReply
+  | FsSafeCanonicalPathsReply
   | { type: "probe"; backend: TreeCloneBackend | undefined; nativeMode: FsSafeNativeMode }
   | { type: "metadata"; entries: (CloneFileMetadata | undefined)[] }
   | { type: "acl"; acl: DarwinAclInspection }

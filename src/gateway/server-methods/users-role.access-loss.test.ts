@@ -73,3 +73,28 @@ it("compares the effective role, including a GitHub-login assignment", () => {
   // Clearing an explicit writer back to the same GitHub-login writer changes nothing.
   expect(loses("writer", null, "carol")).toBe(false);
 });
+
+it("compares both sides of membership enforcement, including unchanged assignments", () => {
+  const catalog = {
+    gateway: {
+      roles: {
+        definitions: {
+          reader: role({ others: "view" }, ["operator.read"]),
+          admin: { scopes: ["operator.admin"], agents: "*", sessions: { others: "write" } },
+        },
+      },
+    },
+  } satisfies OpenClawConfig;
+  const transition = (previousRole: string | null, nextRole: string, before = false) =>
+    roleChangeLosesAccess(
+      catalog,
+      { profileId: "member", previousRole, role: nextRole },
+      undefined,
+      { before, after: true },
+    );
+  expect(transition(null, "reader")).toBe(true);
+  expect(transition("reader", "reader")).toBe(true);
+  expect(transition("reader", "reader", true)).toBe(false);
+  expect(transition(null, "admin")).toBe(false);
+  expect(transition("missing", "admin", true)).toBe(false);
+});

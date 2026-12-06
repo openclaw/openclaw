@@ -4,6 +4,7 @@ import {
   captureAnthropicRequest,
   registerParityHostLifecycle,
 } from "../../../../packages/ai/src/provider-transport-parity.test-support.js";
+import { buildInboundUserContext } from "../../../auto-reply/reply/inbound-meta.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -17,6 +18,14 @@ import type { AgentMessage } from "../../runtime/index.js";
 import { convertToLlm } from "../../sessions/messages.js";
 import { resetSubagentRegistryForTests } from "../../subagents/registry/subagent-registry.test-helpers.js";
 import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
+import { createStubTool } from "../../test-helpers/agent-tool-stubs.js";
+import { registerHeadlessToolSearchCatalog } from "../../tool-search-catalog.js";
+import {
+  buildRunGrantedToolDirectory,
+  NO_RUN_GRANTED_TOOLS,
+  RUN_GRANTED_TOOLS_HEADING,
+} from "../../tool-search-directory.js";
+import type { ToolSearchCatalogRef } from "../../tool-search-types.js";
 import type { ToolResultPromptProjectionState } from "../session-prompt-state.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
@@ -147,6 +156,51 @@ afterEach(async () => {
 
 describe("prepareEmbeddedAttemptPromptContext", () => {
   registerParityHostLifecycle();
+
+  it.each([
+    ["Pacific/Kiritimati", "2026-12-04T12:15:13.046Z", "Sat 2026-12-05 02:15"],
+    ["Pacific/Chatham", "2026-12-04T12:16:12.972Z", "Sat 2026-12-05 02:01"],
+    [undefined, "2026-12-04T12:15:13.046Z", "Fri 2026-12-04 12:15"],
+  ] as const)("grounds the request in its own arrival calendar (%s)", async (zone, at, stamp) => {
+    const timestamp = Date.parse(at);
+    const recorder = createUserTurnTranscriptRecorder({
+      input: { text: "Visible request", timestamp, transport: { senderTimeZone: zone } },
+      target: () => undefined,
+    });
+    const user = (await recorder.resolveMessage())!;
+    const { input } = createInput({
+      attempt: createAttempt({
+        currentInboundContext: buildInboundUserContext(
+          { SenderTimeZone: zone, Timestamp: user.timestamp },
+          { timezone: "UTC" },
+        ),
+        userTurnTranscriptRecorder: recorder,
+      }),
+      preparedUserTurnMessage: user,
+    });
+    for (const now of [at, "2026-12-09T12:00:00Z"]) {
+      vi.mocked(Date.now).mockReturnValue(Date.parse(now));
+      const prepared = await prepareContext({
+        ...input,
+        boundaryTimezone: "UTC",
+        includeBoundaryTimestamp: true,
+      });
+      const temporal = prepared.runtimeContextMessageForCurrentTurn?.content;
+      expect
+        .soft(temporal)
+        .toContain(
+          `Current date: ${zone ? "2026-12-05" : now.slice(0, 10)}\nTime zone: ${zone ?? "UTC"}`,
+        );
+      if (zone) {
+        expect.soft(temporal).toContain(stamp);
+        expect.soft(temporal).not.toContain("Current date: 2026-12-04");
+      }
+      expect.soft(prepared.llmBoundaryPromptForPrecheck).toContain(stamp);
+      expect.soft(normalizeMessagesForLlmBoundary([user], { timezone: "UTC" })[0]).toMatchObject({
+        content: expect.stringContaining(stamp),
+      });
+    }
+  });
 
   it.each([3, 4])(
     "reports unavailable MCP servers only in the current version %i turn without rewriting history",
@@ -542,6 +596,50 @@ describe("prepareEmbeddedAttemptPromptContext", () => {
           ? expect.stringContaining("## Active Subagents")
           : expect.not.stringContaining("## Active Subagents"),
       );
+    },
+  );
+
+  it.each([false, true])(
+    "sends watched sessions and the run-granted tool list only when they change; in-history updates=%s",
+    async (inHistorySystemUpdates) => {
+      const fixture = createInput();
+      const granted: ToolSearchCatalogRef = {};
+      registerHeadlessToolSearchCatalog({
+        catalogRef: granted,
+        tools: [createStubTool("skill_library")],
+      });
+      const watched = "## Watched Sessions\nnone";
+      let history = [...messages];
+      const turn = async (catalogRef: ToolSearchCatalogRef) => {
+        const prepared = await prepareContext({
+          ...fixture.input,
+          appendOnlyRuntimeContext: true,
+          inHistorySystemUpdates,
+          messages: history,
+          systemPromptRuntimeContextFragments: [
+            { kind: "runtime-instruction", text: buildRunGrantedToolDirectory(catalogRef) },
+            { kind: "conversation-data", text: watched },
+          ],
+        });
+        const carrier = prepared.runtimeContextMessageForCurrentTurn!;
+        history = [
+          ...history,
+          carrier,
+          makeAgentAssistantMessage({ content: [{ type: "text", text: "Done." }] }),
+        ];
+        return carrier.content;
+      };
+
+      const first = await turn({});
+      expect(first).toContain("Watched Sessions");
+      expect(first).not.toContain(RUN_GRANTED_TOOLS_HEADING);
+      expect(await turn(granted)).toContain("- skill_library (core)");
+      const repeated = await turn(granted);
+      expect(repeated).not.toContain(RUN_GRANTED_TOOLS_HEADING);
+      expect(repeated).not.toContain("Watched Sessions");
+      // Revoked: the model hears that the earlier grant ended.
+      expect(await turn({})).toContain(NO_RUN_GRANTED_TOOLS);
+      expect(await turn({})).not.toContain(RUN_GRANTED_TOOLS_HEADING);
     },
   );
 

@@ -50,6 +50,7 @@ import {
 } from "./source-turn-id.js";
 import {
   isReplyOperationStalledBeforeOutput,
+  resolveStalledTurnErrorText,
   resolveStalledTurnNoticeText,
 } from "./stalled-turn-recovery.js";
 
@@ -486,6 +487,7 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
           agentRunOutcome,
           operation?.result?.kind === "failed" ? "failed" : "aborted",
         ),
+        resolveStalledTurnErrorText(operation),
       );
     }
     return result;

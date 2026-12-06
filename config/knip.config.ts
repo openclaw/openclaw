@@ -43,6 +43,7 @@ const repositoryScriptEntries = [
   "scripts/perf/audit-retention-fixture.mjs!",
   "scripts/perf/file-log-main-thread-measure.mjs!",
   "scripts/perf/session-history-page-reads-measure.ts!",
+  "scripts/perf/session-archive-retention-measure.ts!",
   "scripts/diagnostics/windows-link-service.mjs!",
   "scripts/boat-release-runner.mjs!",
   "scripts/build-iroh.mjs!",
@@ -306,6 +307,7 @@ const repositoryScriptEntries = [
   "scripts/perf/sandbox-paths-measure.ts!",
   "scripts/perf/github-publication-snapshot-measure.ts!",
   "scripts/perf/github-detail-retention.ts!",
+  "scripts/perf/github-external-content.ts!",
   "scripts/perf/tool-result-lifecycle-measure.ts!",
   "scripts/perf/tool-search-retention.ts!",
   "scripts/perf/code-mode-mcp-catalog-measure.ts!",
@@ -418,6 +420,7 @@ const repositoryScriptEntries = [
   // Installed-package authority proof runs by path and injects its worker preload via NODE_OPTIONS.
   "scripts/e2e/lib/paired-node-skills-authority/scenario.mjs!",
   "scripts/e2e/lib/paired-node-skills-authority/pause-worker.mjs!",
+  "scripts/e2e/lib/npm-onboard-channel-agent/memory-fingerprint.mjs!",
   "scripts/e2e/lib/npm-telegram-live/prepare-package.mts!",
   "scripts/e2e/lib/onboard/assert-config.mjs!",
   "scripts/e2e/lib/onboard/write-config.mjs!",
@@ -1496,6 +1499,8 @@ const config = {
       project: [
         ".github/actions/**/*.{js,mjs,cjs,ts,mts,cts}!",
         "apps/**/*.{js,mjs,cjs,ts,mts,cts}!",
+        // The full-tree scan follows the installer workflows; their verifier is not shipped.
+        "apps/linux/tests/windows_installer_smoke.mjs",
         "config/**/*.{ts,mts,cts}!",
         "config/knip-dynamic-consumers.mjs!",
         "config/knip-vite-consumers.mjs!",

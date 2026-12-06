@@ -1,14 +1,16 @@
 import { vi } from "vitest";
+import type { AgentHarness, AgentHarnessLegacyImplementation } from "../agents/harness/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createPluginRecord } from "./loader-records.js";
 import { createRuntimeTestRegistry } from "./registry-runtime.test-helpers.js";
 import type { PluginRuntime } from "./runtime/types.js";
-import type { OpenClawPluginApi } from "./types.js";
+
+type OwnershipHarness = AgentHarnessLegacyImplementation<AgentHarness>;
 
 export function createOwnershipHarness(
   id: string,
-  overrides: Partial<Parameters<OpenClawPluginApi["registerAgentHarness"]>[0]> = {},
-) {
+  overrides: Partial<OwnershipHarness> = {},
+): OwnershipHarness {
   return {
     id,
     label: id,

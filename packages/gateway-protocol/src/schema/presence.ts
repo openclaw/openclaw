@@ -13,7 +13,8 @@ export const validatePresenceActivityParams = createProtocolValidator(
 
 export const PresenceQueryParamsSchema = closedObject({
   action: Type.Optional(
-    Type.Union([Type.Literal("list"), Type.Literal("person"), Type.Literal("device")], {
+    Type.Enum(["list", "person", "device"] as const, {
+      type: "string",
       description:
         "List connected people (default), inspect a person, or inspect a connected device.",
     }),

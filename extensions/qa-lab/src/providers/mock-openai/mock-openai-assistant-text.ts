@@ -130,6 +130,9 @@ export function buildImageInspectionReply(
     if (/roundtrip image inspection check/i.test(request.text)) {
       return "Protocol note: the generated attachment shows the same QA lighthouse scene from the previous step.";
     }
+    if (/image orientation check/i.test(request.text)) {
+      return "red, blue";
+    }
     if (/image understanding check/i.test(request.text)) {
       return "Protocol note: the attached image is split horizontally, with red on top and blue on the bottom.";
     }

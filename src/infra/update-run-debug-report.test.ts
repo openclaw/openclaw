@@ -86,6 +86,22 @@ describe("buildUpdateRunDebugReport", () => {
     expect(report).not.toContain("kept out");
   });
 
+  it("masks a private host whose URL scheme falls before the 2 KB stderr cut", () => {
+    const url = "https://build-cache.corp.internal/openclaw.tgz";
+    const hostAndPath = url.slice("https://".length);
+    // The cut keeps exactly the host, the path and what follows: the scheme is cut off.
+    const after = ` ${"z".repeat(2048 - hostAndPath.length - 1)}`;
+    const report = build([
+      {
+        step: "outcome",
+        status: "failed",
+        stderrTail: `${"fetch ".repeat(100)}${url}${after}`,
+      },
+    ]);
+    expect(report).toContain("<redacted-host>");
+    expect(report).not.toContain("corp.internal");
+  });
+
   it("caps the report at 8 KB by truncating the oldest stderr first", () => {
     const report = build([
       { step: "prepare:pack", status: "failed", stderrTail: `old ${"a".repeat(5000)}` },

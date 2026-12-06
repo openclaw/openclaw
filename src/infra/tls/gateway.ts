@@ -212,7 +212,9 @@ export async function inspectGatewayTlsCertificate(
 export async function loadGatewayTlsServerRuntime(
   cfg: GatewayTlsConfig | undefined,
   log?: GatewayTlsLog,
-): Promise<GatewayTlsRuntime> {
+): Promise<
+  GatewayTlsRuntime & ({ enabled: false } | { enabled: true; validFrom: Date; validTo: Date })
+> {
   if (!cfg || cfg.enabled !== true) {
     return { enabled: false };
   }
@@ -230,7 +232,7 @@ export async function loadGatewayTlsServerRuntime(
       : path.join(baseDir, "gateway-key.pem"),
   );
   const caPath = cfg.caPath ? resolveUserPath(cfg.caPath) : undefined;
-  const runtime = { enabled: false, certPath, keyPath };
+  const runtime = { enabled: false, certPath, keyPath } as const;
 
   const hasCert = await pathExists(certPath);
   const hasKey = await pathExists(keyPath);
@@ -272,12 +274,16 @@ export async function loadGatewayTlsServerRuntime(
       throw new Error("server certificate bundle contains no certificates");
     }
     const x509 = new X509Certificate(leaf);
+    let validFromMs = x509.validFromDate.getTime();
+    let validToMs = x509.validToDate.getTime();
     let child = x509;
     for (const pem of issuers) {
       const issuer = new X509Certificate(pem);
       if (!issuer.ca || !child.checkIssued(issuer) || !child.verify(issuer.publicKey)) {
         throw new Error("server certificate chain: next certificate is not the issuing CA");
       }
+      validFromMs = Math.max(validFromMs, issuer.validFromDate.getTime());
+      validToMs = Math.min(validToMs, issuer.validToDate.getTime());
       child = issuer;
     }
     const fingerprintSha256 = normalizeTlsFingerprint(x509.fingerprint256 ?? "");
@@ -298,6 +304,8 @@ export async function loadGatewayTlsServerRuntime(
       enabled: true,
       caPath,
       fingerprintSha256,
+      validFrom: new Date(validFromMs),
+      validTo: new Date(validToMs),
       tlsOptions,
     };
   } catch (error) {

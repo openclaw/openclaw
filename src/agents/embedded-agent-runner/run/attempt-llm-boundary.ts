@@ -21,6 +21,7 @@ import {
 import type { UserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.types.js";
 import { memoizeFrozenPlainDataProjection } from "../../../shared/immutable-data.js";
 import { isTextContentBlock } from "../../content-blocks.js";
+import { readSenderArrival } from "../../date-time.js";
 import {
   escapeInternalRuntimeContextDelimiters,
   OPENCLAW_RUNTIME_CONTEXT_CUSTOM_TYPE,
@@ -150,7 +151,13 @@ type ProjectUserMessage = (
 /** The attempt publishes one model-facing projection of each immutable history message. */
 export function createLlmBoundaryMessageNormalizer(policy: UserProjectionPolicy) {
   const project = (message: UserMessage, timestamp: unknown, transcriptMessage?: AgentMessage) => {
-    const projected = projectUserContent(message, timestamp, policy);
+    const recorded = transcriptMessage?.role === "user" ? transcriptMessage : message;
+    const arrival = policy.timezone && readSenderArrival(recorded);
+    const projected = projectUserContent(
+      message,
+      arrival ? arrival.timestamp : timestamp,
+      arrival ? { ...policy, timezone: arrival.timezone } : policy,
+    );
     return policy.projectPersistedSenderContext === false
       ? projected
       : projectPersistedSenderMessage(projected, transcriptMessage);
@@ -191,7 +198,7 @@ function normalizeBoundaryMessages(
     options?.currentUserTimestampOverride,
   );
   const replay = normalized.map((message, index) => {
-    const transcript = userTranscriptMessages?.[index];
+    const transcript = userTranscriptMessages?.get(index);
     return transcript
       ? annotateCrossSessionMessage(projectRecordedModelPrompt(message, transcript))
       : projectStoredReplayMessage(message);
@@ -226,7 +233,7 @@ function normalizeBoundaryMessages(
     return projectUser(
       message,
       useCurrentUserTimestampOverride ? override.timestamp : undefined,
-      userTranscriptMessages?.[index],
+      userTranscriptMessages?.get(index),
     );
   });
   // Prefix-bound thinking must replay every earlier carrier in its original position.
