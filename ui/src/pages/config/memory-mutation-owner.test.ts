@@ -10,6 +10,7 @@ import type { ApplicationContext } from "../../app/context.ts";
 import { RouterOutlet } from "../../app/router-outlet.tsx";
 import { createRuntimeConfigCapability } from "../../lib/config/runtime-config-capability.ts";
 import { setPluginEnabled } from "../../lib/plugins/index.ts";
+import { showToast } from "../../lib/toast.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { createSolidApplicationContextProvider } from "../../test-helpers/solid-application-context.tsx";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
@@ -34,6 +35,11 @@ vi.mock("../../lib/plugins/index.ts", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../lib/plugins/index.ts")>();
   return { ...actual, setPluginEnabled: vi.fn() };
 });
+
+vi.mock("../../lib/toast.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../lib/toast.ts")>()),
+  showToast: vi.fn(),
+}));
 
 function addons() {
   return [addon("active-memory", true), addon("memory-wiki", false)];
@@ -65,6 +71,120 @@ function waitForAddon(element: HTMLElement, state: { checked?: boolean; disabled
 
 beforeEach(() => {
   vi.mocked(setPluginEnabled).mockReset();
+  vi.mocked(showToast).mockReset();
+});
+
+it("offers Active Memory Undo only after the off write commits and restores just that plugin", async () => {
+  const off = deferred<unknown>();
+  let enabled = true;
+  const { element, runExternalMutation } = createMemoryPage({
+    configObject: {},
+    listCatalog: async () => ({ plugins: [addon("active-memory", enabled)] }),
+    setEnabled: async (_id, next) => {
+      if (!next) {
+        await off.promise;
+      }
+      enabled = next;
+      return committed("active-memory", next);
+    },
+  });
+  mountMemoryPage(element);
+  try {
+    await waitForAddon(element, { checked: true });
+    toggleAddon(element, "Active memory", false);
+    await waitForSolid(() => expect(setPluginEnabled).toHaveBeenCalledTimes(1));
+    expect(showToast).not.toHaveBeenCalled();
+    off.resolve(undefined);
+    await waitForSolid(() => expect(showToast).toHaveBeenCalledTimes(1));
+    const toast = vi.mocked(showToast).mock.lastCall![0];
+    expect(toast).toMatchObject({ message: "Active Memory off", actionLabel: "Undo" });
+    toast.onAction!();
+    toast.onAction!();
+    await waitForSolid(() => expect(setPluginEnabled).toHaveBeenCalledTimes(2));
+    expect(setPluginEnabled).toHaveBeenLastCalledWith(expect.anything(), "active-memory", true, {
+      allowlistPolicy: "preserve",
+    });
+    await waitForAddon(element, { checked: true, disabled: false });
+    expect(showToast).toHaveBeenCalledTimes(1);
+  } finally {
+    off.resolve(undefined);
+    await finishMemory(element, runExternalMutation);
+  }
+});
+
+it("does not show Active Memory success when the disable write fails or another add-on is disabled", async () => {
+  let wikiEnabled = true;
+  const { element, request, runExternalMutation } = createMemoryPage({
+    configObject: {},
+    listCatalog: async () => ({
+      plugins: [addon("active-memory", true), addon("memory-wiki", wikiEnabled)],
+    }),
+    setEnabled: async (id, enabled) => {
+      if (id === "active-memory") {
+        throw new Error("Disable could not be saved");
+      }
+      wikiEnabled = enabled;
+      return committed(id, enabled);
+    },
+  });
+  mountMemoryPage(element);
+  try {
+    await waitForAddon(element, { checked: true });
+    toggleAddon(element, "Active memory", false);
+    await waitForSolid(() => expect(element.textContent).toContain("Disable could not be saved"));
+    await waitForAddon(element, { checked: true, disabled: false });
+    expect(showToast).not.toHaveBeenCalled();
+
+    toggleAddon(element, "Memory wiki", false);
+    await waitForSolid(() =>
+      expect(setPluginEnabled).toHaveBeenLastCalledWith(expect.anything(), "memory-wiki", false),
+    );
+    await waitForCatalog(request, 2);
+    expect(showToast).not.toHaveBeenCalled();
+  } finally {
+    await finishMemory(element, runExternalMutation);
+  }
+});
+
+it("retires Active Memory Undo after a newer toggle or a Gateway disconnect", async () => {
+  let enabled = true;
+  const { element, request, runExternalMutation, setPhase } = createMemoryPage({
+    configObject: {},
+    listCatalog: async () => ({ plugins: [addon("active-memory", enabled)] }),
+    setEnabled: async (id, next) => {
+      enabled = next;
+      return committed(id, next);
+    },
+  });
+  mountMemoryPage(element);
+  try {
+    await waitForAddon(element, { checked: true });
+    toggleAddon(element, "Active memory", false);
+    await waitForSolid(() => expect(showToast).toHaveBeenCalledTimes(1));
+    const original = vi.mocked(showToast).mock.lastCall![0];
+    await waitForAddon(element, { checked: false, disabled: false });
+    toggleAddon(element, "Active memory", true);
+    await waitForSolid(() => expect(setPluginEnabled).toHaveBeenCalledTimes(2));
+    await waitForCatalog(request, 3);
+    await waitForAddon(element, { checked: true, disabled: false });
+    expect(original.signal?.aborted).toBe(true);
+
+    toggleAddon(element, "Active memory", false);
+    await waitForSolid(() => expect(showToast).toHaveBeenCalledTimes(2));
+    const current = vi.mocked(showToast).mock.lastCall![0];
+    await waitForAddon(element, { checked: false, disabled: false });
+    original.onAction!();
+    await nextTurn();
+    expect(setPluginEnabled).toHaveBeenCalledTimes(3);
+
+    setPhase("disconnected");
+    await waitForSolid(() => expect(current.signal?.aborted).toBe(true));
+    current.onAction!();
+    await nextTurn();
+    expect(setPluginEnabled).toHaveBeenCalledTimes(3);
+  } finally {
+    await finishMemory(element, runExternalMutation);
+  }
 });
 
 it("keeps a later add-on pending through the real configuration owner", async () => {
