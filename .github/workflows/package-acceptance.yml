@@ -1390,6 +1390,21 @@ jobs:
           fs.renameSync(temporary, output);
           NODE
 
+      - name: Check installed package tree budget
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/check-openclaw-installed-package-budget.mts "$RUNNER_TEMP/openclaw-npm12-prefix/lib/node_modules/openclaw"
+
+      - name: Upload npm 12 installed tree inventory
+        if: always() && steps.npm12_install.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: npm12-installed-tree-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/npm12-installed-tree.jsonl
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Check Bonjour native entry in installed package
         shell: bash
         run: |
@@ -1415,21 +1430,6 @@ jobs:
           assert.equal(typeof getResponder, 'function', 'The installed Ciao native entry must export getResponder');
           console.log('Bonjour native entry loaded; getResponder is a function');
           NODE
-
-      - name: Check installed package tree budget
-        shell: bash
-        run: |
-          set -euo pipefail
-          node scripts/check-openclaw-installed-package-budget.mts "$RUNNER_TEMP/openclaw-npm12-prefix/lib/node_modules/openclaw"
-
-      - name: Upload npm 12 installed tree inventory
-        if: always() && steps.npm12_install.outcome == 'success'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: npm12-installed-tree-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/npm12-installed-tree.jsonl
-          if-no-files-found: error
-          retention-days: 7
 
   docker_acceptance:
     name: Docker product acceptance (artifact-only)
