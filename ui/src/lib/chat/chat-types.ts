@@ -30,8 +30,8 @@ export type BrowserAnnotationAttachment = {
 
 export type ChatSelectionSource = {
   text: string;
-  /** Paired UTF-16 boundaries of rendered equations in text, not in the DOM. */
-  mathOffsets?: number[];
+  /** Markdown for a math selection: literal prose around the original equations. */
+  quoteText?: string;
   messageId?: string;
   entryId?: string;
   /** UTF-16 offsets in the source bubble’s concatenated DOM text nodes. */

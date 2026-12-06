@@ -1,13 +1,14 @@
 import { Portal, render } from "@solidjs/web";
-import { readSelectedMarkdownMath } from "../../../components/markdown-math-element.ts";
 import { t } from "../../../i18n/index.ts";
 import { registerChatMessageMetadataEnglish } from "../../../i18n/locales/en-chat-message-metadata.ts";
+import { escapeChatSelectionText } from "../../../lib/chat/chat-selection-quote.ts";
 import type { ChatSelectionSource } from "../../../lib/chat/chat-types.ts";
 import {
   KEYBOARD_SHORTCUT_COMBOS,
   matchesShortcutCombo,
 } from "../../../lib/keyboard-shortcut-contract.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
+import { selectedMathParts } from "./chat-comment-anchor.ts";
 import {
   type ChatSelectionPopupActions,
   registerChatSelectionPopup,
@@ -49,12 +50,18 @@ export function showChatSelectionToolbar(
     prefix.selectNodeContents(bubble);
     prefix.setEnd(current.startContainer, current.startOffset);
     const start = prefix.toString().length;
+    const parts = selectedMathParts(bubble, current, (part) => {
+      selection.removeAllRanges();
+      selection.addRange(part);
+      return selection.toString();
+    });
     const source = {
-      ...(readSelectedMarkdownMath(bubble, current, (part) => {
-        selection.removeAllRanges();
-        selection.addRange(part);
-        return selection.toString();
-      }) ?? { text }),
+      text: parts?.join("") ?? text,
+      ...(parts && {
+        quoteText: parts
+          .map((part, index) => (index % 2 ? part : escapeChatSelectionText(part)))
+          .join(""),
+      }),
       start,
       end: start + current.toString().length,
       ...(bubble.dataset.messageId ? { messageId: bubble.dataset.messageId } : {}),

@@ -19,20 +19,9 @@ export function readChatSelectionAnnotation(value: unknown): ChatSelectionAnnota
   ) {
     return undefined;
   }
-  const textLength = value.text.length;
   return {
     text: value.text,
-    ...(Array.isArray(value.mathOffsets) &&
-    value.mathOffsets.length % 2 === 0 &&
-    value.mathOffsets.every(
-      (n, index, offsets) =>
-        Number.isSafeInteger(n) &&
-        n >= 0 &&
-        n <= textLength &&
-        (index === 0 || n >= offsets[index - 1]),
-    )
-      ? { mathOffsets: value.mathOffsets }
-      : {}),
+    ...(typeof value.quoteText === "string" ? { quoteText: value.quoteText } : {}),
     comment: value.comment,
     sessionKey: value.sessionKey,
     start: value.start,
