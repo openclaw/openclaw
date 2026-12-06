@@ -1103,7 +1103,7 @@ async function command() {
     await boundary(operation === "rebase" ? "rebase-abort" : operation);
     // An abort without an active rebase is an ordinary ignored Git failure.
     process.exit(operation === "rebase" ? 128 : 0);
-  } else if (options.docsAgent && ["ls-files", "diff", "apply", "restore"].includes(operation)) {
+  } else if (options.docsAgent && ["ls-files", "diff"].includes(operation)) {
     await boundary(operation);
   } else if (operation === "cat-file" || (operation === "show" && options.objects)) {
     await boundary(`${operation}:${args.at(-1)}`);

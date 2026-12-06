@@ -503,6 +503,16 @@ describe("Docs Agent full-CI admission", () => {
     }
   });
 
+  it("rejects a foreign source repository before resolving privileged CI evidence", async () => {
+    const result = await admit({
+      event: { head_repository: { full_name: "fork/openclaw" } },
+    });
+    expect(result.allowed).toBe(false);
+    expect(result.outputs).toEqual({ allowed: "false" });
+    expect(result.getWorkflowRun).not.toHaveBeenCalled();
+    expect(result.paginate).not.toHaveBeenCalled();
+  });
+
   it.each([
     { event: "workflow_dispatch", display_title: "CI hourly-main-123-1" },
     { event: "workflow_dispatch", display_title: "CI release validation" },

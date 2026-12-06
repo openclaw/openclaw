@@ -785,6 +785,14 @@ function runDocsAgent(signal: AbortSignal, step: string, options: GitOptions = {
       step,
     },
     fetchResults: options.fetchResults ?? [],
+    gitFault: undefined,
+    gitFaults: [
+      // The shared fixture already owns command outcomes, including success.
+      { match: "^apply --cached --whitespace=nowarn ", code: 0 },
+      { match: "^restore --worktree -- docs README.md CHANGELOG$", code: 0 },
+      ...(options.gitFault ? [options.gitFault] : []),
+      ...(options.gitFaults ?? []),
+    ],
     poisonPython: true,
     env: {
       EVENT_NAME: "workflow_run",

@@ -24,6 +24,7 @@ jobs:
       ((github.event_name == 'workflow_dispatch' && github.actor != 'github-actions[bot]') ||
        (github.event_name == 'workflow_run' &&
         github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
         github.event.workflow_run.head_branch == 'main' &&
         ((github.event.workflow_run.event == 'push' && vars.OPENCLAW_CI_ON_PUSH == 'true' &&
           github.event.workflow_run.actor.login != 'github-actions[bot]') ||
