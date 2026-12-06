@@ -33,6 +33,19 @@ it("preserves the min-release-age probe status before raw npmrc detection", () =
   expect(probeStatusCapture).toBeLessThan(rawKeyProbe);
   expect(npmInstallBody).toContain("} elseif ($minReleaseAgeStatus -ne 0 -or -not $minReleaseAge");
 });
+it("scopes the update context to post-install doctor and gateway restart calls", () => {
+  expect(body("Run-Doctor")).toMatch(
+    /Invoke-OpenClawCommand -UpdateContext doctor --fix --non-interactive/,
+  );
+  expect(body("Refresh-GatewayServiceIfLoaded")).toMatch(
+    /Invoke-OpenClawCommand -UpdateContext gateway restart/,
+  );
+  const invoke = body("Invoke-OpenClawCommand");
+  expect(invoke).toContain('$env:OPENCLAW_UPDATE_IN_PROGRESS = "1"');
+  expect(invoke).toMatch(
+    /finally \{[^]*Set-Item -LiteralPath "Env:OPENCLAW_UPDATE_IN_PROGRESS" -Value \$previousUpdateFlag/,
+  );
+});
 const harness = createScriptTestHarness();
 const powershell = process.platform === "win32" ? "powershell" : "pwsh";
 const powershellArgs = "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass".split(" ");
@@ -153,6 +166,42 @@ Get-Content -LiteralPath $path`,
   expect(result.status, result.stdout + result.stderr).toBe(0);
   expect(result.stdout.trim()).toBe("current wrapper");
 });
+runWithPowerShell(
+  "scopes update context to post-install commands and restores the caller environment",
+  () => {
+    const define = (name: string) => `function ${name} {\n${body(name)}}`;
+    const dir = harness.createTempDir("openclaw-install-update-context-").replaceAll("'", "''");
+    const result = runPowerShell([
+      "-Command",
+      `$ErrorActionPreference = 'Stop'
+${define("Invoke-OpenClawCommand")}
+$fake = Join-Path '${dir}' 'fake-openclaw.ps1'
+function Get-OpenClawCommandPath { $fake }
+Set-Content -LiteralPath $fake -Value 'Write-Output ("flag=" + $env:OPENCLAW_UPDATE_IN_PROGRESS); $global:LASTEXITCODE = 0'
+Remove-Item -LiteralPath Env:OPENCLAW_UPDATE_IN_PROGRESS -ErrorAction SilentlyContinue
+$out = Invoke-OpenClawCommand -UpdateContext doctor --fix --non-interactive
+if ($out -ne 'flag=1') { throw "update context missing: $out" }
+if (Test-Path -LiteralPath Env:OPENCLAW_UPDATE_IN_PROGRESS) { throw 'caller absence not restored' }
+$env:OPENCLAW_UPDATE_IN_PROGRESS = '0'
+$out = Invoke-OpenClawCommand -UpdateContext gateway restart
+if ($out -ne 'flag=1') { throw "update context missing: $out" }
+if ($env:OPENCLAW_UPDATE_IN_PROGRESS -ne '0') { throw 'caller value not restored' }
+$out = Invoke-OpenClawCommand gateway restart
+if ($out -ne 'flag=0') { throw 'normal invocation changed the caller flag' }
+Remove-Item -LiteralPath Env:OPENCLAW_UPDATE_IN_PROGRESS -ErrorAction SilentlyContinue
+$out = Invoke-OpenClawCommand gateway restart
+if ($out -ne 'flag=') { throw 'normal invocation set the update flag' }
+Set-Content -LiteralPath $fake -Value '$global:LASTEXITCODE = 1'
+$failed = $false
+try { Invoke-OpenClawCommand -UpdateContext doctor --fix } catch { $failed = $true }
+if (-not $failed) { throw 'command failure was swallowed' }
+if (Test-Path -LiteralPath Env:OPENCLAW_UPDATE_IN_PROGRESS) { throw 'caller absence not restored after failure' }
+Write-Output 'update-context ok'`,
+    ]);
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(result.stdout.trim()).toBe("update-context ok");
+  },
+);
 runWithPowerShell("restores a conflicted pull before continuing a Git install", () => {
   const result = runPowerShell([
     "-File",

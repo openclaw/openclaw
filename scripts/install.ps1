@@ -1180,6 +1180,7 @@ function Get-OpenClawCommandPath {
 
 function Invoke-OpenClawCommand {
     param(
+        [switch]$UpdateContext,
         [Parameter(ValueFromRemainingArguments = $true)]
         [string[]]$Arguments
     )
@@ -1189,7 +1190,22 @@ function Invoke-OpenClawCommand {
         throw "openclaw command not found on PATH."
     }
 
-    & $commandPath @Arguments
+    # Post-install repair/restart runs while the replacement Gateway may still
+    # hold startup database maintenance; the update context lets the CLI wait
+    # for that holder instead of failing on its lock (mirrors install.sh).
+    if ($UpdateContext) {
+        $previousUpdateFlag = $env:OPENCLAW_UPDATE_IN_PROGRESS
+        $env:OPENCLAW_UPDATE_IN_PROGRESS = "1"
+    }
+    try {
+        & $commandPath @Arguments
+    } finally {
+        if ($UpdateContext) {
+            # The Env provider preserves absence; .NET string binding turns
+            # $null into an empty variable on PowerShell 7.5+.
+            Set-Item -LiteralPath "Env:OPENCLAW_UPDATE_IN_PROGRESS" -Value $previousUpdateFlag
+        }
+    }
     $exitCode = $LASTEXITCODE
     if ($exitCode -ne 0) {
         throw "openclaw $($Arguments -join ' ') failed with exit code $exitCode."
@@ -2291,7 +2307,7 @@ function Install-OpenClawFromGit {
 function Run-Doctor {
     Write-Host "[*] Running doctor to migrate settings..." -ForegroundColor Yellow
     try {
-        Invoke-OpenClawCommand doctor --fix --non-interactive
+        Invoke-OpenClawCommand -UpdateContext doctor --fix --non-interactive
         Write-Host "[OK] Migration complete" -ForegroundColor Green
         return $true
     } catch {
@@ -2333,7 +2349,7 @@ function Refresh-GatewayServiceIfLoaded {
     }
 
     try {
-        Invoke-OpenClawCommand gateway restart | Out-Null
+        Invoke-OpenClawCommand -UpdateContext gateway restart | Out-Null
         Invoke-OpenClawCommand gateway status --json | Out-Null
         Write-Host "[OK] Gateway service refreshed" -ForegroundColor Green
     } catch {
