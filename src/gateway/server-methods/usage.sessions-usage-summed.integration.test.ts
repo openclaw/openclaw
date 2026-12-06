@@ -499,16 +499,22 @@ it.each([false, true])(
   },
 );
 
-it.each([true, false])(
-  "replays a deleted session the report calendar splits (archive retained: %s)",
-  async (archive) => {
+// The second time sits in the quarter that starts before the range and overlaps its first minute.
+it.each([
+  [true, "2026-12-06T12:00:00Z"],
+  [false, "2026-12-06T12:00:00Z"],
+  [true, "2026-12-05T23:59:30Z"],
+  [false, "2026-12-05T23:59:30Z"],
+])(
+  "replays a deleted session the report calendar splits (archive retained: %s, usage at %s)",
+  async (archive, time) => {
     await withOpenClawTestState({ label: "usage-retained-split" }, async (state) => {
       await state.writeConfig({ plugins: { enabled: false } });
       await captureRuntimeConfigAsyncReader()();
       try {
         const agentId = "main";
         const storePath = path.join(state.sessionsDir(agentId), "sessions.json");
-        const at = Date.parse("2026-12-06T12:00:00Z");
+        const at = Date.parse(time);
         const scope = { agentId, sessionKey: "agent:main:dashboard:split", sessionId: "split" };
         await upsertSessionEntryCore(
           { ...scope, storePath },
@@ -665,6 +671,7 @@ it("sums an operator's view in SQL by the session filter's rule, deleted session
           ["bob-own", bob.id, 80, "shared"],
           ["bob-gone", bob.id, 7, "shared"],
           ["bob-draft", bob.id, 9, "draft"],
+          ["ada-reset", ada.id, 11, "shared"],
         ] as const;
         const entries = new Map<string, Pick<SessionEntry, "createdActor" | "visibility">>();
         for (const [index, [sessionId, creator, total, visibility]] of sessions.entries()) {
@@ -674,6 +681,20 @@ it("sums an operator's view in SQL by the session filter's rule, deleted session
             createdActor: { type: "human" as const, source: "profile" as const, id: creator },
           };
           entries.set(sessionId, entry);
+          if (sessionId === "ada-reset") {
+            // A reset: the key's earlier session stays in its family with its own usage.
+            const earlier = { ...scopeOf(sessionId), sessionId: "ada-reset-earlier" };
+            await upsertSessionEntryCore(earlier, {
+              sessionId: earlier.sessionId,
+              updatedAt: at - 3_600_000,
+              ...entry,
+            });
+            await persistSessionTranscriptTurn(earlier, {
+              cwd: state.workspaceDir,
+              updateMode: "none",
+              messages: [{ message: usageMessage(2, at - 3_600_000, 0.002), now: at - 3_600_000 }],
+            });
+          }
           await upsertSessionEntryCore(scopeOf(sessionId), { sessionId, updatedAt: at, ...entry });
           await persistSessionTranscriptTurn(scopeOf(sessionId), {
             cwd: state.workspaceDir,
@@ -698,9 +719,13 @@ it("sums an operator's view in SQL by the session filter's rule, deleted session
               usageRoleConfig(getRuntimeConfig(), role),
             );
             const results = await Promise.all(worker.mock.results.map((item) => item.value));
-            expect(results.some((item) => item.kind === "overview-sql" && "report" in item)).toBe(
-              true,
-            );
+            // A reset family's earlier window has no instance owner, so instance views of
+            // this store take the per-session path; family views are summed in SQL.
+            if (params.groupBy === "family") {
+              expect(results.some((item) => item.kind === "overview-sql" && "report" in item)).toBe(
+                true,
+              );
+            }
             return result;
           } finally {
             worker.mockRestore();
@@ -723,7 +748,7 @@ it("sums an operator's view in SQL by the session filter's rule, deleted session
         }: SessionsUsageResult) =>
           settled({ ...result, cacheStatus: { ...cacheStatus, refreshedAt: undefined } });
         const keys = (result: SessionsUsageResult) =>
-          result.sessions.map((session) => session.key).toSorted();
+          [...new Set(result.sessions.map((session) => session.key))].toSorted();
         const boundaries = [
           { name: "ada invited", profile: ada.id, role: "invited" },
           { name: "bob invited", profile: bob.id, role: "invited" },
@@ -757,7 +782,11 @@ it("sums an operator's view in SQL by the session filter's rule, deleted session
             for (const groupBy of ["instance", "family"]) {
               const params = { ...request, groupBy };
               const summed = await summedRead(params, client);
-              expect(keys(summed), boundary.name).toEqual(expected);
+              // The reset's earlier session has no instance owner; the parity check below covers it.
+              expect(
+                keys(summed).filter((sessionKey) => sessionKey !== "agent:main:ada-reset-earlier"),
+                boundary.name,
+              ).toEqual(expected);
               expect(comparable(summed), boundary.name).toEqual(
                 comparable(await perSession(params, client)),
               );
@@ -776,10 +805,10 @@ it("sums an operator's view in SQL by the session filter's rule, deleted session
           // Deleted sessions have no membership: the creator sees them, a role that sees every
           // shared session sees them unless they were drafts, an invited viewer does not.
           const totals = {
-            "ada invited": 10 + 20 + 5 + 3 + 40,
+            "ada invited": 10 + 20 + 5 + 3 + 40 + 13,
             "bob invited": 40 + 80 + 7 + 9,
-            "bob view": 10 + 20 + 5 + 40 + 80 + 7 + 9,
-            admin: 10 + 20 + 5 + 3 + 40 + 80 + 7 + 9,
+            "bob view": 10 + 20 + 5 + 40 + 80 + 7 + 9 + 13,
+            admin: 10 + 20 + 5 + 3 + 40 + 80 + 7 + 9 + 13,
           };
           for (const boundary of boundaries) {
             asRole(boundary.role);

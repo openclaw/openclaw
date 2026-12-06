@@ -884,7 +884,7 @@ export function readKeptUsageSourcesInDatabase(
       WHERE s.session_id IS NOT NULL AND s.rollup_key LIKE 'sqlite:%' AND ${currentRollupVersion()}
         AND NOT EXISTS (SELECT 1 FROM session_windows w WHERE w.session_id = s.session_id)
         AND EXISTS (SELECT 1 FROM session_usage_quarters q WHERE q.source_id = s.source_id
-          AND q.quarter_time BETWEEN ${range.startMs} AND ${range.endMs})`,
+          AND q.quarter_time > ${range.startMs - QUARTER_MS} AND q.quarter_time <= ${range.endMs})`,
   ).filter((source) => {
     const marker = parseSqliteSessionFileMarker(source.rollup_key);
     return marker !== undefined && isCacheStore(marker);
