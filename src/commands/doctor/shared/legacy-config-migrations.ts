@@ -14,6 +14,26 @@ import { LEGACY_CONFIG_MIGRATION_TOOLS_BY_SENDER } from "./legacy-tools-by-sende
 export const LEGACY_CONFIG_MIGRATIONS: LegacyConfigMigrationSpec[] = [
   LEGACY_PLUGIN_PROMPT_PERMISSION,
   {
+    id: "plugins.retire-bundled-dreaming",
+    // These are the bundled config schemas that shipped a Dreaming property.
+    // Do not treat an arbitrary memory slot owner's config as ours to remove.
+    legacyRules: ["memory-core", "memory-lancedb"].map((id) => ({
+      path: ["plugins", "entries", id, "config", "dreaming"],
+      message: 'Bundled Dreaming was retired; run "openclaw doctor --fix".',
+    })),
+    apply: (raw, changes) => {
+      const plugins = isRecord(raw.plugins) ? raw.plugins : undefined;
+      const entries = isRecord(plugins?.entries) ? plugins.entries : undefined;
+      for (const id of ["memory-core", "memory-lancedb"]) {
+        const entry = entries?.[id];
+        if (isRecord(entry) && isRecord(entry.config) && Object.hasOwn(entry.config, "dreaming")) {
+          delete entry.config.dreaming;
+          changes.push(`Removed retired plugins.entries.${id}.config.dreaming.`);
+        }
+      }
+    },
+  },
+  {
     id: "plugins.empty-installs",
     legacyRules: [
       {

@@ -55,8 +55,7 @@ const enMemoryImport = {
     replaceHint: "Existing destination files are backed up before replacement.",
     backfill: {
       title: "From past sessions",
-      subtitle:
-        "Import messages into short-term memory. Dreaming can keep useful details in long-term memory.",
+      trustedExcerpts: "Import trusted excerpts into memory.",
       dateRange: "Session date range",
       dateRangeHint: "Leave both dates blank to scan the full available range.",
       from: "From",

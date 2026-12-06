@@ -26,7 +26,6 @@ extension RootTabs {
         case instances
         case sessions
         case files
-        case dreaming
         case usage
         case cron
         case desktop
@@ -48,7 +47,6 @@ extension RootTabs {
             case .instances: String(localized: "Instances")
             case .sessions: String(localized: "Sessions")
             case .files: String(localized: "Files")
-            case .dreaming: String(localized: "Dreaming")
             case .usage: String(localized: "Usage")
             case .cron: String(localized: "Automations")
             case .desktop: String(localized: "Desktop")
@@ -75,7 +73,6 @@ extension RootTabs {
             case .instances: "dot.radiowaves.left.and.right"
             case .sessions: "bubble.left.and.bubble.right"
             case .files: "folder.fill"
-            case .dreaming: "moon.stars"
             case .usage: "gauge.with.dots.needle.33percent"
             case .cron: "clock"
             case .desktop: "display"
@@ -93,7 +90,6 @@ extension RootTabs {
             case .workboard: .dashboard(DashboardRouteMap.workboardPagePath)
             case .skillWorkshop: .dashboard(DashboardRouteMap.skillWorkshopPagePath)
             case .instances: .dashboard(DashboardRouteMap.devicesSettingsPath)
-            case .dreaming: .dashboard(DashboardRouteMap.dreamingPagePath)
             case .usage: .usage
             case .cron: .automations
             case .chat, .settings, .gateway: .chat
@@ -265,7 +261,6 @@ extension RootTabs {
         .skillWorkshop,
         .instances,
         .files,
-        .dreaming,
         .desktop,
         .terminal,
     ]

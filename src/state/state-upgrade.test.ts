@@ -16,7 +16,12 @@ import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { makeCronJob } from "../cron/delivery.test-helpers.js";
 import { createJob } from "../cron/service/jobs.js";
-import { loadCronJobsStore, saveCronJobsStore, saveCronQuarantinedJobs } from "../cron/store.js";
+import {
+  loadCronJobsStore,
+  loadCronQuarantinedJobs,
+  saveCronJobsStore,
+  saveCronQuarantinedJobs,
+} from "../cron/store.js";
 import { bindFreshClientCredentialStore } from "../infra/client-credential-migration.js";
 import { openClientCredentialCustody } from "../infra/client-credential-store.js";
 import { acquireGatewayLock, type GatewayLockHandle } from "../infra/gateway-lock.js";
@@ -63,6 +68,85 @@ afterEach(async () => {
   for (const dir of dirs.splice(0)) {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+it("retires released Dreaming settings and owned cron jobs before Gateway startup", async () => {
+  await withOpenClawTestState({ label: "retire-dreaming" }, async (state) => {
+    const cfg: OpenClawConfig = {
+      meta: { lastTouchedVersion: "2026.12.3" },
+      gateway: { mode: "local" },
+      plugins: {
+        enabled: false,
+        entries: {
+          "memory-lancedb": { enabled: false, config: { dreaming: {}, autoRecall: false } },
+        },
+      },
+    };
+    await state.writeConfig({ gateway: cfg.gateway, plugins: { enabled: false } });
+    const storePath = state.statePath("cron", "jobs.json");
+    const authored = makeCronJob({
+      id: "authored",
+      name: "Memory Dreaming Promotion",
+      description: "[managed-by=memory-core.short-term-promotion]",
+      enabled: false,
+    });
+    const foreign = makeCronJob({
+      ...authored,
+      id: "foreign",
+      declarationKey: "other-plugin:memory-dreaming-promotion",
+      sessionTarget: "main",
+      payload: { kind: "systemEvent", text: "__openclaw_memory_core_short_term_promotion_dream__" },
+    });
+    await saveCronJobsStore(storePath, {
+      version: 1,
+      jobs: [
+        authored,
+        foreign,
+        makeCronJob({
+          id: "inherited-sweep",
+          declarationKey: "memory-core:memory-dreaming-promotion",
+          enabled: false,
+        }),
+      ],
+    });
+    await saveCronQuarantinedJobs({
+      storePath,
+      nowMs: 1,
+      entries: [
+        {
+          sourceIndex: 0,
+          reason: "invalid-schedule",
+          job: makeCronJob({
+            id: "legacy-rem",
+            name: "Memory REM Dreaming",
+            enabled: false,
+            sessionTarget: "main",
+            payload: { kind: "systemEvent", text: "__openclaw_memory_core_rem_sleep__" },
+          }),
+        },
+      ],
+    });
+    const quarantine = await loadCronQuarantinedJobs(storePath);
+    expect(quarantine).toHaveLength(1);
+    await closeOpenClawStateDatabaseAsync();
+    fs.writeFileSync(state.configPath, JSON.stringify(cfg));
+
+    await expect(upgradeStateOnGatewayStart(state.env, () => true)).resolves.toEqual({
+      status: "upgraded",
+    });
+    expect(JSON.parse(fs.readFileSync(state.configPath, "utf8")).plugins.entries).toEqual({
+      "memory-lancedb": { enabled: false, config: { autoRecall: false } },
+    });
+    const survivors = (await loadCronJobsStore(storePath)).jobs;
+    expect(survivors.map((job) => job.id).toSorted()).toEqual([authored.id, foreign.id]);
+    expect(await loadCronQuarantinedJobs(storePath)).toEqual(quarantine);
+    await closeOpenClawStateDatabaseAsync();
+    await expect(upgradeStateOnGatewayStart(state.env, () => true)).resolves.toEqual({
+      status: "current",
+    });
+    expect((await loadCronJobsStore(storePath)).jobs).toEqual(survivors);
+    expect(await loadCronQuarantinedJobs(storePath)).toEqual(quarantine);
+  });
 });
 
 it("retries config repair after trial rollback and records convergence after commit", async () => {

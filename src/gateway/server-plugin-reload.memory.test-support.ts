@@ -32,10 +32,7 @@ import { resolveRelativeBundledPluginPublicModuleId } from "../test-utils/bundle
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import type { createPluginReloadRecoveryFixture } from "./server-plugin-reload.recovery.test-support.js";
 
-const { createMemoryRuntime, configureMemoryCoreDreamingState } = await vi.importActual<{
-  configureMemoryCoreDreamingState: (
-    open: OpenClawPluginApi["runtime"]["state"]["openKeyedStore"],
-  ) => void;
+const { createMemoryRuntime } = await vi.importActual<{
   createMemoryRuntime: (host: {
     runInBackgroundContext: <T>(run: () => T) => T;
   }) => MemoryPluginRuntime;
@@ -307,9 +304,6 @@ export async function verifyGatewayMemoryWatcherRestart(
         const runtime = createMemoryRuntime({
           runInBackgroundContext: api.lifecycle.runInBackgroundContext,
         });
-        getPluginInstance(record)!.run(() =>
-          configureMemoryCoreDreamingState((options) => api.runtime.state.openKeyedStore(options)),
-        );
         api.registerMemoryCapability({ runtime });
         api.registerService({
           id: "memory-index",

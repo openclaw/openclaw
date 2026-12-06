@@ -452,8 +452,8 @@ client counts, coordinated driver processes, reply correlation, and Linux resour
 Runs synthetic streaming agent turns in parallel sessions on one isolated
 Gateway. Add tool calls, session history, observers, and control-plane checks to
 reproduce allocation pressure from a busy Gateway. Build with `pnpm build`
-first. The default mock provider needs no key. Dreaming is disabled in this
-isolated benchmark; ordinary indexing, recaps, and database idle retention keep
+first. The default mock provider needs no key. Ordinary indexing, recaps, and
+database idle retention keep
 their normal settings.
 
 If a sample fails, `--output` and `--json` retain completed measured runs,

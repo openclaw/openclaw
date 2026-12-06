@@ -125,7 +125,7 @@ describe("QA transport session identity", () => {
   });
 
   it("accepts standalone tool-free completion", async () => {
-    const instructions = "Choose how to incorporate each supplied candidate into MEMORY.md.";
+    const instructions = "You are a JSON-only function.";
     const server = await startObservedServer("observed-agent-session");
     for (const body of [
       { instructions, input: userInputs("Reply exactly: {}"), tools: [] },

@@ -10,14 +10,14 @@ import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { captureMemoryReadSource } from "openclaw/plugin-sdk/memory-core-host-engine-fs";
 import { readAgentMemoryFile } from "openclaw/plugin-sdk/memory-core-host-runtime-files";
 import { expect, it, vi } from "vitest";
-import { MemoryFileWatcher } from "../memory/file-watcher.js";
-import { MemoryWatchPolicy } from "../memory/watch-policy.js";
 import {
   commitMemoryContent,
   hashMemoryContent,
   readMemoryContent,
   resolveMemoryWritePath,
-} from "../short-term-promotion-memory-write.js";
+} from "../memory-content-write.js";
+import { MemoryFileWatcher } from "../memory/file-watcher.js";
+import { MemoryWatchPolicy } from "../memory/watch-policy.js";
 import { serveMemoryFiles } from "./memory-files-worker.js";
 import { memoryWatchFixture, request } from "./memory-worker.test-support.js";
 
@@ -217,13 +217,4 @@ it.each(["end", "error"])("joins watcher and backpressured stdout on %s", async 
   } else {
     await expect(worker).rejects.toMatchObject({ errors: [failure] });
   }
-});
-
-it("preserves the malformed diary error code across the remote file protocol", async () => {
-  const dreamsPath = path.join(fixture.state.workspaceDir, "DREAMS.md");
-  await fs.writeFile(dreamsPath, Buffer.from([0xff]));
-  const { input, output, worker } = start(new PassThrough(), false);
-  input.end(JSON.stringify({ operation: "maintenance", method: "readDreams", args: [dreamsPath] }));
-  await worker;
-  expect(JSON.parse(String(output.read())).error.code).toBe("ERR_INVALID_UTF8");
 });

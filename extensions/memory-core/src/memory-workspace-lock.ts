@@ -10,12 +10,12 @@ import {
   getFileLockProcessStartTime,
   isPidDefinitelyDead,
 } from "openclaw/plugin-sdk/process-runtime";
+import type { ShortTermLockEntry } from "./legacy-memory-state-types.js";
 import {
   SHORT_TERM_LOCK_NAMESPACE,
   memoryCoreStateReference,
   memoryCoreWorkspaceStateKey,
-} from "./dreaming-state.js";
-import type { ShortTermLockEntry } from "./short-term-promotion-types.js";
+} from "./memory-core-state.js";
 
 const SHORT_TERM_LOCK_STALE_MS = 60_000;
 

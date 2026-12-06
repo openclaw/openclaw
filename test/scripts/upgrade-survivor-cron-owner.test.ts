@@ -128,7 +128,7 @@ it.skipIf(process.platform === "win32").each([false, true])(
     writeFileSync(events, "");
     const source = readFileSync("scripts/e2e/lib/upgrade-survivor/run.sh", "utf8");
     const start = source.indexOf('\nif [ "$SCENARIO" = "cron-owner-doctor" ]; then\n');
-    const end = source.indexOf('\nif [ "$SCENARIO" = "dreaming-cron-doctor" ]; then\n', start);
+    const end = source.indexOf('\nif [ "$SCENARIO" = "channel-owner-policy" ]; then\n', start);
     expect(start).toBeGreaterThan(0);
     expect(end).toBeGreaterThan(start);
     const result = runProcess(

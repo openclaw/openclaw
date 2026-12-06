@@ -25,7 +25,7 @@ export async function runMemorySessionBackfillCli(
     databaseEngine: "configured",
     recoveryCommand: "openclaw memory session-backfill --json",
     ...(opts.apply ? { timeoutMs: null } : {}),
-    ...(opts.rem || opts.archiveFiles?.length ? { onForeignOwner: "refuse" as const } : {}),
+    ...(opts.archiveFiles?.length ? { onForeignOwner: "refuse" as const } : {}),
     runLocal: async () => {
       const runtime = await import("./cli.runtime.js");
       await runtime.runMemorySessionBackfill(opts, hostOptions);
@@ -35,6 +35,6 @@ export async function runMemorySessionBackfillCli(
   if (!reply) {
     return;
   }
-  const { printSessionBackfillResult } = await import("./cli-rem.runtime.js");
+  const { printSessionBackfillResult } = await import("./cli-session-backfill.runtime.js");
   printSessionBackfillResult(reply.execution.result, opts);
 }

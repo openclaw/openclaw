@@ -564,11 +564,8 @@ instead be recorded as an [owed step](#owed-steps), under the conditions listed
 there.
 
 Offline Doctor cron inspection reuses its admitted maintenance reader after the
-backup boundary instead of creating another disposable SQLite snapshot. If optional
-memory dreaming cron ownership inspection is unavailable, Doctor retains existing
-rows and the pending plugin repair, records a warning, and continues core recovery.
-Run `openclaw doctor --fix` to retry that inspection. Cron rewrite and required
-state migration failures retain their existing safety checks.
+backup boundary instead of creating another disposable SQLite snapshot. Cron
+rewrite and required state migration failures retain their existing safety checks.
 
 Doctor's disposable database migration and repair connections use a 64 MiB SQLite
 page-cache allowance to reduce repeated reads while rebuilding large stores.

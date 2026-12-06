@@ -148,7 +148,6 @@ export function createLiveGatewayEvidence(agentIds: string[], turnsPerSession: n
             };
             entries?: Record<string, { model?: unknown }>;
           };
-          plugins?: { entries?: Record<string, { config?: { dreaming?: { enabled?: boolean } } }> };
           tools?: { deny?: string[] };
         };
       }>("config.get", {});
@@ -157,7 +156,6 @@ export function createLiveGatewayEvidence(agentIds: string[], turnsPerSession: n
       const entries = config.agents?.entries;
       need(
         config.cron?.enabled === false &&
-          config.plugins?.entries?.["memory-core"]?.config?.dreaming?.enabled === false &&
           defaults?.model?.primary === LIVE_GATEWAY_MODEL &&
           defaults.utilityModel === LIVE_GATEWAY_MODEL &&
           defaults.maxConcurrent === agentIds.length &&
@@ -392,7 +390,6 @@ export function createLiveGatewayEvidence(agentIds: string[], turnsPerSession: n
         provider: "openai",
         model: LIVE_GATEWAY_MODEL,
         credentialSource: "OPENAI_API_KEY environment",
-        dreaming: false,
         indexing: "canonical default",
         recaps: "canonical default",
         requestedTurns: expectedTurns,

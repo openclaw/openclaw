@@ -28,7 +28,6 @@ import {
 import type { MemoryCommandOptions } from "./cli.types.js";
 import { getMemorySearchManager } from "./memory/index.js";
 import type { MemoryCoreRuntimeHost } from "./memory/runtime-host.js";
-import type { ShortTermAuditSummary } from "./short-term-promotion.js";
 const { warn } = theme;
 export type MemoryManager = NonNullable<
   Awaited<ReturnType<typeof getMemorySearchManager>>["manager"]
@@ -113,19 +112,6 @@ export function emitMemoryCoreSidecarNotice(owner: string, params?: { json?: boo
 }
 export function resolveMemoryPluginConfig(cfg: OpenClawConfig): Record<string, unknown> {
   return resolvePluginConfigObject(cfg, "memory-core") ?? {};
-}
-export function formatAuditCounts(audit: ShortTermAuditSummary): string {
-  const coverage = audit.conceptTagScripts;
-  const scriptCoverage = coverage
-    ? (["latin", "cjk", "mixed", "other"] as const)
-        .flatMap((script) => {
-          const count = coverage[`${script}EntryCount`];
-          return count > 0 ? [`${count} ${script}`] : [];
-        })
-        .join(", ")
-    : "";
-  const suffix = scriptCoverage ? ` · scripts=${scriptCoverage}` : "";
-  return `${audit.entryCount} entries · ${audit.promotedCount} promoted · ${audit.conceptTaggedEntryCount} concept-tagged · ${audit.spacedEntryCount} spaced${suffix}`;
 }
 function resolveExplicitMemoryAgent(cfg: OpenClawConfig, agent?: string): string | undefined {
   const trimmed = agent?.trim();

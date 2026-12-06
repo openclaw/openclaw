@@ -1,9 +1,6 @@
 // Memory indexing tests exercise explicit sync, not physical filesystem events.
 import { afterAll, beforeAll, vi } from "vitest";
-import {
-  configureMemoryCoreDreamingStateForTests,
-  resetMemoryCoreDreamingStateForTests,
-} from "../test-helpers.js";
+import { configureMemoryCoreStateForTests, resetMemoryCoreStateForTests } from "../test-helpers.js";
 
 // Reuse the same controlled observation contract as watcher-domain tests. Root
 // admission remains real; this fixture simply publishes no unsolicited dirties.
@@ -25,8 +22,8 @@ vi.mock("./local-file-watcher.js", async (original) => {
 });
 
 beforeAll(async () => {
-  await configureMemoryCoreDreamingStateForTests();
+  await configureMemoryCoreStateForTests();
 });
 afterAll(() => {
-  resetMemoryCoreDreamingStateForTests();
+  resetMemoryCoreStateForTests();
 });

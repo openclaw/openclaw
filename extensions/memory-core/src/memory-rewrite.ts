@@ -1,8 +1,5 @@
 import { recordCuratedMemoryArtifactRewrite } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
-import {
-  commitMemoryContent,
-  MemoryAtomicPublicationError,
-} from "./short-term-promotion-memory-write.js";
+import { commitMemoryContent, MemoryAtomicPublicationError } from "./memory-content-write.js";
 
 /**
  * Rewrites a memory file for an automatic writer. For curated MEMORY.md/USER.md the

@@ -6,12 +6,8 @@ import {
   registerAgentWorkspaceAccess,
 } from "openclaw/plugin-sdk/agent-workspace-runtime";
 import { collectErrorGraphCandidates } from "openclaw/plugin-sdk/error-runtime";
-import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import * as sessionCorpus from "openclaw/plugin-sdk/memory-core-host-engine-sessions";
-import { awaitGateBeforeSettlement } from "openclaw/plugin-sdk/test-fixtures";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import * as diaries from "./dreaming-dreams-file.js";
-import { writeDreamsFileAtomic } from "./dreaming-dreams-file.js";
 import {
   DREAMING_SESSION_INGESTION_FILES_NAMESPACE,
   SHORT_TERM_LOCK_MAX_ENTRIES,
@@ -20,7 +16,7 @@ import {
   openMemoryCoreStateStore,
   readMemoryCoreWorkspaceEntries,
   writeMemoryCoreWorkspaceEntry,
-} from "./dreaming-state.js";
+} from "./memory-core-state.js";
 import { listMemoryEntryOrigins, recordMemoryEntryOrigins } from "./memory-entry-origins.js";
 import { memoryOrigin } from "./memory-forget.suite.test-support.js";
 import { createMemoryForgetFixture } from "./memory-forget.test-helpers.js";
@@ -28,8 +24,7 @@ import { withMemoryMutationAuthority } from "./memory-mutation-authority.js";
 import { executeSessionBackfillBatch } from "./session-backfill.js";
 import { appendSessionCorpusLines, appendSessionCorpusText } from "./session-ingestion.js";
 import { seedCanonicalTranscript } from "./session-ingestion.test-support.js";
-import * as promotion from "./short-term-promotion.js";
-import { resetMemoryCoreDreamingStateForTests } from "./test-helpers.js";
+import { resetMemoryCoreStateForTests } from "./test-helpers.js";
 
 let fixture: Awaited<ReturnType<typeof createMemoryForgetFixture>>;
 let workspace: string;
@@ -61,58 +56,51 @@ afterEach(() => {
 });
 
 afterAll(async () => {
-  resetMemoryCoreDreamingStateForTests();
+  resetMemoryCoreStateForTests();
   await fixture.cleanup();
 });
 
 describe("memory mutation authority at durable effects", () => {
-  it.each(["diary", "corpus"] as const)(
-    "carries the captured %s authority to remote dispatch",
-    async (kind) => {
-      let captured: (() => void) | undefined;
-      const memoryFiles = createWorkspaceMemoryFileClient({
-        workspaceDir: workspace,
-        remoteWorkspaceDir: "/node",
-        signal: new AbortController().signal,
-        request: async (_request, _signal, assertCurrent) => {
-          captured = assertCurrent;
-          return JSON.stringify({ result: 0 });
-        },
-        subscribe: async () => {},
-      });
-      const unexpected = async (): Promise<never> => {
-        throw new Error("unexpected bridge call");
-      };
-      const unregister = registerAgentWorkspaceAccess(workspace, {
-        memoryFiles,
-        bridge: { readFile: unexpected, writeFile: unexpected, stat: unexpected },
-      });
-      try {
-        await withMemoryMutationAuthority(active, async () => {
-          if (kind === "diary") {
-            await writeDreamsFileAtomic(path.join(workspace, "DREAMS.md"), "entry\n", workspace);
-          } else {
-            const day = "2026-01-02";
-            const provenance = {
-              originClass: "owner",
-              sessionKind: "interactive",
-              observedAt: 1_000,
-            } as const;
-            await appendSessionCorpusLines({
-              workspaceDir: workspace,
-              day,
-              lines: [{ day, snippet: "entry", rendered: "entry", provenance }],
-            });
-          }
-          expect(captured).toBeTypeOf("function");
-          expect(() => captured!()).not.toThrow();
+  it("carries the captured corpus authority to remote dispatch", async () => {
+    let captured: (() => void) | undefined;
+    const memoryFiles = createWorkspaceMemoryFileClient({
+      workspaceDir: workspace,
+      remoteWorkspaceDir: "/node",
+      signal: new AbortController().signal,
+      request: async (_request, _signal, assertCurrent) => {
+        captured = assertCurrent;
+        return JSON.stringify({ result: 0 });
+      },
+      subscribe: async () => {},
+    });
+    const unexpected = async (): Promise<never> => {
+      throw new Error("unexpected bridge call");
+    };
+    const unregister = registerAgentWorkspaceAccess(workspace, {
+      memoryFiles,
+      bridge: { readFile: unexpected, writeFile: unexpected, stat: unexpected },
+    });
+    try {
+      await withMemoryMutationAuthority(active, async () => {
+        const day = "2026-01-02";
+        const provenance = {
+          originClass: "owner",
+          sessionKind: "interactive",
+          observedAt: 1_000,
+        } as const;
+        await appendSessionCorpusLines({
+          workspaceDir: workspace,
+          day,
+          lines: [{ day, snippet: "entry", rendered: "entry", provenance }],
         });
-        expect(() => captured!()).toThrow("Memory mutation authority is closed");
-      } finally {
-        unregister();
-      }
-    },
-  );
+        expect(captured).toBeTypeOf("function");
+        expect(() => captured!()).not.toThrow();
+      });
+      expect(() => captured!()).toThrow("Memory mutation authority is closed");
+    } finally {
+      unregister();
+    }
+  });
 
   it("keeps a captured SQLite store bound to the invocation that opened it", async () => {
     const openStore = () =>
@@ -131,7 +119,7 @@ describe("memory mutation authority at durable effects", () => {
     expect(await openStore().lookup("retained-store")).toBe("accepted");
   });
 
-  it.each(["state", "diary", "corpus", "origin"] as const)(
+  it.each(["state", "corpus", "origin"] as const)(
     "rechecks authority after preparation before writing %s",
     async (kind) => {
       const file = path.join(workspace, `${kind}.txt`);
@@ -148,11 +136,9 @@ describe("memory mutation authority at durable effects", () => {
         const writing =
           kind === "state"
             ? writeMemoryCoreWorkspaceEntry({ ...state, value: "revoked" })
-            : kind === "diary"
-              ? writeDreamsFileAtomic(file, "revoked\n")
-              : kind === "corpus"
-                ? appendSessionCorpusText(file, "revoked\n")
-                : recordMemoryEntryOrigins({ agentId: "main", origins: [origin("revoked")] });
+            : kind === "corpus"
+              ? appendSessionCorpusText(file, "revoked\n")
+              : recordMemoryEntryOrigins({ agentId: "main", origins: [origin("revoked")] });
         owner.setCurrent(false);
         await writing;
       }).catch((error: unknown) => error);
@@ -207,84 +193,21 @@ describe("memory mutation authority at durable effects", () => {
       maxEntries: SHORT_TERM_LOCK_MAX_ENTRIES,
     });
     expect(await locks.lookup(memoryCoreWorkspaceStateKey(backfillWorkspace))).toBeUndefined();
-    const diary = path.join(backfillWorkspace, "DREAMS.md");
+    const corpusPath = path.join(backfillWorkspace, "memory/.session-backfill/2026-01-02.txt");
     const origins = () =>
       listMemoryEntryOrigins({ agentId: "main", sessionIds: ["backfill-source"] });
-    await expect(read(diary)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(read(corpusPath)).rejects.toMatchObject({ code: "ENOENT" });
     expect(await origins()).toEqual([]);
     owner.setCurrent(true);
     const next = await executeSessionBackfillBatch(params);
     expect(next.result).toMatchObject({
       candidateCount: 1,
-      writtenDiaryEntries: 1,
       stagedEntries: 1,
     });
-    expect(await read(diary)).toContain("Always use green tea for the weekly review.");
     expect(
-      await read(path.join(backfillWorkspace, "memory/.dreams/session-corpus/2026-01-02.txt")),
+      await read(path.join(backfillWorkspace, "memory/.session-backfill/2026-01-02.txt")),
     ).toContain("Always use green tea for the weekly review.");
-    expect(await origins()).not.toHaveLength(0);
     expect(await locks.lookup(memoryCoreWorkspaceStateKey(backfillWorkspace))).toBeUndefined();
-  });
-
-  it("keeps rollback custody until its accepted sibling settles after partial failure", async () => {
-    const rollbackWorkspace = path.join(workspace, "rollback");
-    await fs.mkdir(rollbackWorkspace);
-    const entered = createDeferred<void>();
-    const failed = createDeferred<void>();
-    const finish = createDeferred<void>();
-    const siblingDone = createDeferred<void>();
-    const events: string[] = [];
-    let siblingEntered = false;
-    const removeStaged = promotion.removeGroundedShortTermCandidates;
-    vi.spyOn(diaries, "removeBackfillDiaryEntries").mockImplementationOnce(async () => {
-      await entered.promise;
-      failed.resolve();
-      throw new Error("fixture diary removal failed");
-    });
-    vi.spyOn(promotion, "removeGroundedShortTermCandidates").mockImplementationOnce(
-      async (...args) => {
-        siblingEntered = true;
-        entered.resolve();
-        await finish.promise;
-        try {
-          return await removeStaged(...args);
-        } finally {
-          events.push("sibling settled");
-          siblingDone.resolve();
-        }
-      },
-    );
-    let settled = false;
-    const operation = executeSessionBackfillBatch({
-      agentId: "main",
-      workspaceDir: rollbackWorkspace,
-      rollback: true,
-      assertCurrent: active,
-    }).then(
-      () => {
-        throw new Error("Rollback unexpectedly succeeded");
-      },
-      (error: unknown) => {
-        settled = true;
-        events.push("rollback rejected");
-        return error;
-      },
-    );
-    try {
-      await awaitGateBeforeSettlement(
-        failed.promise,
-        operation,
-        "Rollback never reached partial failure",
-      );
-      expect(settled).toBe(false);
-    } finally {
-      finish.resolve();
-      await Promise.allSettled([operation, ...(siblingEntered ? [siblingDone.promise] : [])]);
-    }
-    expect(await operation).toMatchObject({ message: "fixture diary removal failed" });
-    await siblingDone.promise;
-    expect(events).toEqual(["sibling settled", "rollback rejected"]);
   });
 
   it.each(["hardlink", "parent symlink"] as const)(

@@ -3,11 +3,12 @@ import type {
   PluginStateKeyedStore,
 } from "openclaw/plugin-sdk/plugin-state-runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ShortTermLockEntry } from "./legacy-memory-state-types.js";
 import { deleteShortTermLockEntryIfCurrent } from "./memory-workspace-lock.js";
-import type { ShortTermLockEntry } from "./short-term-promotion-types.js";
 
 const state = vi.hoisted(() => ({ open: vi.fn() }));
-vi.mock("./dreaming-state.js", () => ({
+// mock-isolation: Exercise lock CAS against the in-memory store, not process-wide persisted state.
+vi.mock("./memory-core-state.js", () => ({
   SHORT_TERM_LOCK_MAX_ENTRIES: 4_096,
   SHORT_TERM_LOCK_NAMESPACE: "short-term-locks",
   memoryCoreStateReference: (namespace: string, workspace: string) => `${namespace}/${workspace}`,

@@ -93,8 +93,7 @@ export function resolveMemoryCapabilityRegistration(
     const existingOwnsSlot = existing.memorySlotSelected === true;
     const registrationOwnsSlot = registration.memorySlotSelected === true;
     if (existingOwnsSlot !== registrationOwnsSlot) {
-      // A dreaming sidecar contributes consolidation fields, but the selected
-      // plugin keeps every field it declares regardless of registration order.
+      // The selected plugin keeps every field it declares regardless of registration order.
       const owner = existingOwnsSlot ? existing : registration;
       const contributor = existingOwnsSlot ? registration : existing;
       // The owner's flush resolver, when it has one, wins as a unit over the contributor's.

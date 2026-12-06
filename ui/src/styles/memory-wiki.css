@@ -1,0 +1,187 @@
+.dreams-diary__preview-panel {
+  display: flex;
+  flex-direction: column;
+  width: min(1120px, 100%);
+  height: min(840px, var(--openclaw-modal-height-limit));
+  min-height: 0;
+  overflow: hidden;
+}
+
+.dreams-diary__preview-header {
+  flex-shrink: 0;
+  padding: 18px 20px;
+  border-bottom: 1px solid color-mix(in oklab, var(--border) 62%, transparent);
+}
+
+.dreams-diary__preview-title {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.dreams-diary__preview-meta {
+  margin-top: 6px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.dreams-diary__preview-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 20px;
+}
+
+.dreams-diary__preview-footer {
+  flex-shrink: 0;
+  padding: 14px 20px;
+  border-top: 1px solid color-mix(in oklab, var(--border) 62%, transparent);
+}
+
+.dreams-diary__preview-hint {
+  margin-bottom: 12px;
+  line-height: 1.5;
+}
+
+.dreams-diary__preview-pre {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--text);
+}
+
+.dreams-diary__empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  min-height: 120px;
+  padding: var(--space-5) var(--space-4);
+  text-align: center;
+}
+
+.dreams-diary__empty-text {
+  font-size: var(--control-ui-text-md);
+  color: var(--text);
+}
+
+.dreams-diary__empty-hint,
+.dreams-diary__preview-meta,
+.dreams-diary__preview-hint,
+.dreams-review__meta {
+  font-size: var(--control-ui-text-sm);
+  color: var(--muted);
+}
+
+.dreams-diary__error {
+  padding: var(--space-5) var(--space-4);
+  font-size: var(--control-ui-text-sm);
+  line-height: 1.45;
+  color: var(--danger);
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+/* Review rows open in place. A press rotates the chevron to show the list hangs
+   from this row; the list itself stays on the group's surface. */
+.dreams-review__row[aria-expanded] .settings-row__chevron svg {
+  transition: transform 140ms ease;
+}
+
+.dreams-review__row[aria-expanded="true"] .settings-row__chevron svg {
+  transform: rotate(90deg);
+}
+
+.dreams-review__panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding-bottom: var(--space-3);
+  min-width: 0;
+}
+
+.dreams-review__meta {
+  margin: 2px 0 0;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.dreams-review__meta code {
+  font-family: var(--mono);
+  font-size: var(--control-ui-text-xs);
+}
+
+.dreams-review__bounded {
+  padding: 0 16px var(--space-1);
+}
+
+.dreams-review__cluster {
+  min-width: 0;
+}
+
+.dreams-review__cluster + .dreams-review__cluster {
+  margin-top: var(--space-3);
+}
+
+.dreams-review__cluster-heading {
+  margin: 0;
+  padding: var(--space-1) 16px;
+  font-size: var(--control-ui-text-sm);
+  font-weight: 600;
+  color: var(--text);
+}
+
+.dreams-review__cluster > .dreams-review__meta {
+  padding: 0 16px var(--space-1);
+}
+
+.dreams-review__gist {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+
+.dreams-review__wiki-detail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: 0 16px var(--space-3);
+  min-width: 0;
+}
+
+.dreams-review__wiki-line,
+.dreams-review__wiki-list ul {
+  margin: 0;
+  font-size: var(--control-ui-text-sm);
+  line-height: 1.5;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.dreams-review__wiki-list ul {
+  padding-inline-start: 1.2em;
+}
+
+.dreams-review__wiki-list strong,
+.dreams-review__wiki-line strong {
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.dreams-review__wiki-list > strong {
+  display: block;
+  margin-bottom: 2px;
+  font-size: var(--control-ui-text-sm);
+}
+
+@media (max-width: 640px) {
+  .dreams-review__search {
+    flex-wrap: wrap;
+    margin-inline: var(--space-4);
+  }
+}

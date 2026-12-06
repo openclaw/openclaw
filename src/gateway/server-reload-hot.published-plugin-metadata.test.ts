@@ -4,7 +4,6 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
-import { makeCronJob } from "../cron/delivery.test-helpers.js";
 import { setGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-snapshot.js";
 import { clearCurrentPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-state.js";
 import { getPluginCache } from "../plugins/plugin-cache.js";
@@ -32,13 +31,12 @@ afterEach(() => {
   resetPluginRuntimeStateForTest();
 });
 
-it.each(["on", "off", "superseded"])("accepted cron state: %s", async (mode) => {
+it("uses the published plugin metadata when cron restarts", async () => {
   setActivePluginRegistry(registry);
   using loadMetadata = vi.spyOn(pluginMetadata, "loadPluginMetadataSnapshot");
   await withOpenClawTestState({ label: "post-commit-plugin-metadata" }, async () => {
     const owner = "memory-owner";
-    const dreaming = { enabled: mode === "on" };
-    const entries = { [owner]: { enabled: true, config: { dreaming } } };
+    const entries = { [owner]: { enabled: true } };
     const config = { plugins: { slots: { memory: owner }, entries } };
     setRuntimeConfigSnapshot(config);
     const metadata = createPluginMetadataSnapshotFixture({
@@ -50,22 +48,9 @@ it.each(["on", "off", "superseded"])("accepted cron state: %s", async (mode) => 
     });
     setGatewayPluginMetadataSnapshot(metadata, { config });
     const resolvedProviders: string[] = [];
-    const committed: string[] = [];
     const cronState = createTestCronState();
     cronState.cron.start = vi.fn(async () => {
       resolvedProviders.push(resolveProviderIdForAuth("fixture-alias", { config }));
-    });
-    cronState.cron.list = vi.fn(async () => [
-      makeCronJob({ id: "canonical", declarationKey: "memory-core:memory-dreaming-promotion" }),
-      makeCronJob({ id: "lookalike", name: "Memory Dreaming Promotion" }),
-    ]);
-    cronState.cron.remove = vi.fn<typeof cronState.cron.remove>(async (id, options) => {
-      if (mode === "superseded") {
-        setRuntimeConfigSnapshot({});
-      }
-      options?.commitGuard?.();
-      committed.push(id);
-      return { ok: true, removed: true };
     });
     using _ = vi.spyOn(cronRuntime, "buildGatewayCronService").mockReturnValue(cronState);
     const requestRecoveryRestart = vi.fn(() => ({ status: "emitted" as const }));
@@ -100,7 +85,6 @@ it.each(["on", "off", "superseded"])("accepted cron state: %s", async (mode) => 
         },
       ),
     );
-    expect(committed).toEqual(mode === "off" ? ["canonical"] : []);
     expect(commitCacheKind).toBe("operation");
     expect(resolvedProviders).toEqual(["fixture"]);
     expect(loadMetadata).not.toHaveBeenCalled();

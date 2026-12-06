@@ -1,7 +1,6 @@
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
-import type { DoctorMemoryStatusPayload } from "../../../packages/gateway-protocol/src/doctor-memory.ts";
 import { sourceConfigSnapshot } from "../lib/config/config-snapshot.test-support.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import {
@@ -11,58 +10,6 @@ import {
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Settings failure occupied space" });
-const memoryStatus: DoctorMemoryStatusPayload = {
-  agentId: "main",
-  provider: "none",
-  embedding: { ok: false, checked: false },
-  dreaming: {
-    enabled: true,
-    verboseLogging: false,
-    storageMode: "inline",
-    separateReports: false,
-    phases: {
-      light: {
-        enabled: true,
-        cron: "0 * * * *",
-        limit: 10,
-        managedCronPresent: true,
-        lookbackDays: 1,
-      },
-      rem: {
-        enabled: true,
-        cron: "0 2 * * *",
-        limit: 10,
-        managedCronPresent: true,
-        lookbackDays: 7,
-        minPatternStrength: 2,
-      },
-      deep: {
-        enabled: true,
-        cron: "0 3 * * *",
-        limit: 10,
-        managedCronPresent: true,
-        minScore: 1,
-        minRecallCount: 1,
-        minUniqueQueries: 1,
-        recencyHalfLifeDays: 7,
-      },
-    },
-    shortTermCount: 0,
-    recallSignalCount: 0,
-    dailySignalCount: 0,
-    groundedSignalCount: 0,
-    totalSignalCount: 0,
-    phaseSignalCount: 0,
-    lightPhaseHitCount: 0,
-    remPhaseHitCount: 0,
-    promotedTotal: 0,
-    promotedToday: 0,
-    shortTermEntries: [],
-    signalEntries: [],
-    promotedEntries: [],
-  },
-};
-
 suite.define(() => {
   it("keeps the last Settings action reachable while a failed save and its long reason remain", async () => {
     await suite.withPage(
@@ -75,79 +22,48 @@ suite.define(() => {
       },
       async ({ page }) => {
         const gateway = await installMockGateway(page, {
-          featureMethods: [
-            ...defaultControlUiFeatureMethods,
-            "doctor.memory.status",
-            "doctor.memory.dreamDiary",
-            "wiki.overview",
-            "wiki.importInsights",
-            "config.patch",
-          ],
+          featureMethods: [...defaultControlUiFeatureMethods, "plugins.list", "config.set"],
           methodResponses: {
             "config.get": sourceConfigSnapshot(
-              {
-                plugins: {
-                  entries: {
-                    "memory-wiki": { enabled: true },
-                    "memory-core": { enabled: true, config: { dreaming: { enabled: true } } },
-                  },
-                },
-              },
+              { plugins: { slots: { memory: "memory-core" } } },
               "settings-layout",
             ),
-            "config.schema.lookup": { children: [{ key: "dreaming" }] },
-            "doctor.memory.status": memoryStatus,
-            "doctor.memory.dreamDiary": {
-              found: true,
-              path: "DREAMS.md",
-              content: "Synthetic review: keep controls reachable.",
-            },
-            "wiki.overview": {
-              totalItems: 0,
-              totalPages: 0,
-              pageCounts: { entity: 0, concept: 0, source: 0, synthesis: 0, report: 0 },
-              totalClaims: 0,
-              totalQuestions: 0,
-              totalContradictions: 0,
-              truncated: false,
-              clusters: [],
-            },
-            "wiki.importInsights": {
-              sourceType: "chatgpt",
-              totalItems: 0,
-              totalClusters: 0,
-              clusters: [],
-              truncated: false,
+            "plugins.list": {
+              plugins: [
+                {
+                  id: "memory-core",
+                  name: "Memory Core",
+                  installed: true,
+                  enabled: true,
+                  state: "enabled",
+                  kind: ["memory"],
+                },
+              ],
+              diagnostics: [],
+              mutationAllowed: true,
             },
           },
         });
-        await page.goto(`${suite.server.baseUrl}settings/memory/dreams`);
-        await page.getByRole("switch", { name: "Dreaming", exact: true }).click();
-        const confirm = page.getByRole("dialog");
-        await gateway.deferNext("config.patch");
-        await confirm.getByRole("button", { name: "Turn off dreaming", exact: true }).click();
-        await gateway.waitForRequest("config.patch");
-        const saving = confirm.getByRole("button", { name: "Saving…", exact: true });
-        await saving.waitFor();
-        expect(await saving.isDisabled()).toBe(true);
-        expect(await saving.getAttribute("aria-busy")).toBe("true");
-        await gateway.rejectDeferred("config.patch", {
+        await page.goto(`${suite.server.baseUrl}settings/memory/settings`);
+        const engine = page.getByLabel("Memory engine", { exact: true });
+        await expect.poll(() => engine.inputValue()).toBe("memory-core");
+        await gateway.deferNext("config.set");
+        await engine.selectOption({ value: "" });
+        await gateway.waitForRequest("config.set");
+        await gateway.rejectDeferred("config.set", {
           code: "UNAVAILABLE",
           message: "Synthetic write rejected",
         });
-        await confirm.getByRole("alert").waitFor();
-        await confirm.getByRole("button", { name: "Cancel", exact: true }).click();
         const card = page.locator(".settings-save-indicator--failure");
-        const wiki = page.locator('button[aria-controls="dreams-review-wiki"]');
+        const importLink = page.getByRole("link", { name: /Import Memory/i });
         const main = page.locator("main.content");
         for (const short of [false, true]) {
           if (short) {
-            await wiki.click();
             await page.setViewportSize({ width: 390, height: 500 });
-            await gateway.deferNext("config.patch");
+            await gateway.deferNext("config.set");
             await card.getByRole("button", { name: "Retry", exact: true }).click();
-            await gateway.waitForRequest("config.patch", { after: 1 });
-            await gateway.rejectDeferred("config.patch", {
+            await gateway.waitForRequest("config.set", { after: 1 });
+            await gateway.rejectDeferred("config.set", {
               code: "UNAVAILABLE",
               message:
                 "Synthetic failure. " + "Keep the file writable before retrying. ".repeat(80),
@@ -162,9 +78,9 @@ suite.define(() => {
           await main.evaluate((e) => {
             e.scrollTop = e.scrollHeight;
           });
-          const frame = await takeControlUiScreenshotFrame(page, main, [wiki, card], {
+          const frame = await takeControlUiScreenshotFrame(page, main, [importLink, card], {
             animations: "disabled",
-            elements: [wiki, card],
+            elements: [importLink, card],
           });
           if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
             await writeFile(
@@ -173,13 +89,12 @@ suite.define(() => {
             );
           }
           expect(
-            await wiki.evaluate((e) => {
+            await importLink.evaluate((e) => {
               const r = e.getBoundingClientRect();
               return e.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
             }),
           ).toBe(true);
-          await wiki.click();
-          await expect.poll(() => wiki.getAttribute("aria-expanded")).toBe("true");
+
           expect(await card.isVisible()).toBe(true);
         }
       },

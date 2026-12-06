@@ -11,16 +11,13 @@ import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { createAgentMemory, type AgentMemoryState } from "./memory-panel-state.ts";
 import { AgentMemoryView } from "./memory-panel-view.tsx";
 
-export const STATUS = "doctor.memory.status";
-export const DIARY = "doctor.memory.dreamDiary";
-
 export function contextWithRequest(request: Parameters<typeof createTestGatewayClient>[0]) {
   const { gateway, publish } = createApplicationGateway();
   publish({
     ...gateway.snapshot,
     client: createTestGatewayClient(request),
     phase: "connected",
-    hello: gatewayHelloForMethods(["config.patch"]),
+    hello: gatewayHelloForMethods(["config.openFile"], ["operator.read", "operator.admin"]),
     sessionKey: "main",
   });
   const configListeners = new Set<() => void>();
@@ -38,7 +35,6 @@ export function contextWithRequest(request: Parameters<typeof createTestGatewayC
       refresh: vi.fn(async () => undefined),
       patch: vi.fn(async () => true),
       openFile: vi.fn(async () => undefined),
-      lookupSchemaPath: vi.fn(async () => ({ children: [{ key: "dreaming" }] })),
       subscribe: (listener: () => void) => registerListener(configListeners, listener),
     },
   } as unknown as ApplicationContext;
@@ -74,12 +70,7 @@ export function click(container: HTMLElement, selector: string) {
   flush();
 }
 
-export function diary(content: string) {
-  return { found: true, path: "DREAMS.md", content };
-}
-
-export const emptyReply = (method: string) =>
-  method === STATUS ? { dreaming: null } : { found: false, path: "DREAMS.md" };
+const emptyReply = () => null;
 
 export function requestFor(
   replies: Record<string, () => unknown>,
@@ -93,7 +84,7 @@ export async function createPage(
     | Parameters<typeof createTestGatewayClient>[0]
     | Record<string, () => unknown> = emptyReply,
   agentId = "main",
-  hello = gatewayHelloForMethods(["config.patch"]),
+  hello = gatewayHelloForMethods(["config.openFile"], ["operator.read", "operator.admin"]),
 ) {
   const request = typeof replies === "function" ? vi.fn(replies) : requestFor(replies);
   const context = contextWithRequest(request);
@@ -107,10 +98,8 @@ export async function createPage(
   await waitForSolid(() => {
     // Initial config loading can yield before the first resource is admitted.
     if (agentId && hasOperatorReadAccess(hello.auth)) {
-      expect(request).toHaveBeenCalledWith(STATUS, { agentId });
-      expect(request).toHaveBeenCalledWith(DIARY, { agentId });
+      expect(context.runtimeConfig.ensureLoaded).toHaveBeenCalled();
     }
-    expect(state.view().header.refreshLoading).toBe(false);
   });
   return {
     get state() {
@@ -118,12 +107,6 @@ export async function createPage(
     },
     context,
     request,
-    get dreaming() {
-      return state.view().dreaming;
-    },
-    get toggle() {
-      return state.view().toggle;
-    },
     query: container.querySelector.bind(container),
     text: (selector: string) => container.querySelector(selector)?.textContent,
     waitText: (selector: string, text: string) =>

@@ -1,10 +1,8 @@
-import path from "node:path";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import type { MemoryEntryOrigin } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 import { isFileMissingError } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 import { resolveRuntimeWorkerUrl } from "openclaw/plugin-sdk/process-runtime";
 import { openOpenClawAgentSqliteWorkerStoreV2 } from "openclaw/plugin-sdk/sqlite-runtime";
-import { DREAMS_FILENAMES, readDreamsFile } from "./dreaming-dreams-file.js";
 import {
   captureMemoryAgentDatabaseOptions,
   captureMemoryAgentReadTarget,
@@ -20,7 +18,6 @@ import {
   assertMemoryShadowIdentity,
   readMemoryShadowIdentity,
 } from "./memory/manager-shadow-task.js";
-import { extractPromotionKeys } from "./short-term-promotion-memory-write.js";
 
 export type { MemoryEntryOrigin };
 
@@ -229,35 +226,4 @@ export async function reserveMemoryEntryOrigins(params: {
     throw error;
   }
   return rollback;
-}
-
-export async function pruneMemoryEntryOrigins(params: {
-  workspaceDir: string;
-  agentIds: readonly string[];
-  entryKeys: Iterable<string>;
-  retainedEntryKeys: ReadonlySet<string>;
-}): Promise<void> {
-  const entryKeys = [...new Set(params.entryKeys)].filter(
-    (key) => !params.retainedEntryKeys.has(key),
-  );
-  if (entryKeys.length === 0) {
-    return;
-  }
-  const owners = [...new Set(params.agentIds)].map(captureMemoryAgentDatabaseOptions);
-  // Keep diary origins through backup rotation; callers hold the workspace lock.
-  const diaries = await Promise.all(
-    DREAMS_FILENAMES.map((name) =>
-      readDreamsFile(path.join(params.workspaceDir, name), params.workspaceDir),
-    ),
-  );
-  const diaryKeys = new Set(diaries.flatMap(extractPromotionKeys));
-  for (const options of owners) {
-    await executeOriginCommand(options, {
-      type: "prune",
-      input: {
-        agentId: options.agentId,
-        entryKeys: entryKeys.filter((key) => !diaryKeys.has(key)),
-      },
-    });
-  }
 }

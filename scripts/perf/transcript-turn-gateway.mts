@@ -146,13 +146,6 @@ if (values.sandbox) {
     docker: { image: "node:26.12.1-bookworm-slim", network: "none" },
   };
 }
-config.plugins = {
-  ...config.plugins,
-  entries: {
-    ...config.plugins?.entries,
-    "memory-core": { config: { dreaming: { enabled: false } } },
-  },
-};
 if (values.engine === "postgres") {
   config.database = {
     engine: "postgres",

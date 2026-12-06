@@ -464,8 +464,8 @@ function memoryFields(detection: ScribeDetection, agentName: string, changed: ()
     choice(
       "checkbox",
       "scribe-memory-dreams",
-      t("knowledge.scribeDialog.memory.dreams"),
-      t("knowledge.scribeDialog.memory.dreamsHint"),
+      t("knowledge.scribeDialog.memory.legacyDiary"),
+      t("knowledge.scribeDialog.memory.legacyDiaryHint"),
       false,
       toggle("dreams"),
     ),

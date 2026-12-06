@@ -124,7 +124,6 @@ it.skipIf(process.platform !== "linux")(
               entries: {
                 [SERVICE_ID]: { enabled: true },
                 browser: { enabled: false },
-                "memory-core": { config: { dreaming: { enabled: false } } },
               },
             },
             tools: { codeMode: false, exec: { host: "gateway", security: "full", ask: "off" } },

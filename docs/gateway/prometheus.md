@@ -599,7 +599,7 @@ attribution. Each observed combination uses one sample in the existing budget.
 Queue metrics use a closed `lane` vocabulary: `main`, `system-agent`,
 `system-agent-inference`, `cron`, `cron-nested`, `hook-dispatch`, `background`,
 `restart-recovery`, `subagent`, `active-memory`, `nested`, `session`, `cli`,
-`context-engine-turn-maintenance`, `dreaming-narrative`, `voice`, `talk`,
+`context-engine-turn-maintenance`, `voice`, `talk`,
 `workboard`, `facetime`, and `unknown`. Scoped suffixes are omitted and custom
 prefixes become `unknown`; full lane identities remain in diagnostic events.
 `openclaw_queue_lane_size` reports the last observed individual lane depth within

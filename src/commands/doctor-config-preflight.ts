@@ -477,6 +477,27 @@ async function runDoctorConfigPreflightOperation(
       }
     }
   }
+  if (stateDirMigrations && options.doctorOnlyStateMigrations === true) {
+    const { planDreamingCronRetirement } = await import("./doctor/cron/dreaming-retirement.js");
+    await measurePreflightStep("retire-dreaming-cron", async () => {
+      const plan = await planDreamingCronRetirement(process.env);
+      if (plan) {
+        noteDoctorStateMigrationResult(await plan.apply());
+      }
+    });
+    if (!resolveUpdateRehearsalRoot(process.env)) {
+      const { offerDreamingOutputRetirement } = await import("./doctor-dreaming-output.js");
+      noteDoctorStateMigrationResult(
+        await measurePreflightStep("retire-dreaming-output", () =>
+          offerDreamingOutputRetirement({
+            cfg: automaticConfigRepair?.config ?? baseConfig,
+            env: process.env,
+            prompter: options.cronStoreSelection?.prompter,
+          }),
+        ),
+      );
+    }
+  }
   if (
     stateDirMigrations &&
     options.doctorOnlyStateMigrations === true &&

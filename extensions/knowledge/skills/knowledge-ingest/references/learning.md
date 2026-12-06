@@ -89,9 +89,8 @@ owner's time zone).
 
 ### Learn from Memory
 
-The prompt names the Memory files to read: `MEMORY.md`, daily notes
-(`memory/YYYY-MM-DD.md`) and the Dreaming diary (`DREAMS.md`), all in the
-agent workspace.
+The prompt names the Memory files to read from the agent workspace, typically
+`MEMORY.md` and daily notes (`memory/YYYY-MM-DD.md`).
 
 Save progress after each completed file. If the Gateway restarts while the
 import is running, continue with the original file selections and reload the

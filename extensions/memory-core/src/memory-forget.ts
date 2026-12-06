@@ -18,19 +18,17 @@ import {
   captureOpenClawAgentDatabaseExecution,
   type OpenClawAgentDatabaseExecution,
 } from "openclaw/plugin-sdk/sqlite-runtime";
-import { readMemoryPreimages } from "./dreaming-consolidation-artifacts.js";
-import { DREAMS_FILENAMES } from "./dreaming-dreams-file.js";
-import {
-  readSessionIngestionState,
-  writeSessionIngestionState,
-} from "./dreaming-ingestion-state.js";
+import { DREAMS_FILENAMES, readMemoryPreimages } from "./legacy-memory-artifacts.js";
+import { readPhaseSignalStore, writePhaseSignalStore } from "./legacy-memory-state-store.js";
+import type { ShortTermRecallEntry } from "./legacy-memory-state-types.js";
+import { captureMemoryAgentDatabaseOptions } from "./memory-agent-database.js";
+import { hashMemoryContent } from "./memory-content-write.js";
 import {
   DREAMING_MEMORY_BACKUP_NAMESPACE,
   SHORT_TERM_RECALL_NAMESPACE,
   readMemoryCoreWorkspaceEntries,
   writeMemoryCoreWorkspaceEntries,
-} from "./dreaming-state.js";
-import { captureMemoryAgentDatabaseOptions } from "./memory-agent-database.js";
+} from "./memory-core-state.js";
 import {
   selectedMemoryLineageIdentity,
   type MemoryForgetLineageResult,
@@ -53,10 +51,14 @@ import {
 } from "./memory-workspace-files.js";
 import { withMemoryWorkspaceLock } from "./memory-workspace-lock.js";
 import { isMemorySessionIndexable } from "./memory/manager-session-sync-state.js";
-import { SESSION_CORPUS_RELATIVE_DIR } from "./session-ingestion.js";
-import { hashMemoryContent } from "./short-term-promotion-memory-write.js";
-import { readPhaseSignalStore, writePhaseSignalStore } from "./short-term-promotion-store.js";
-import type { ShortTermRecallEntry } from "./short-term-promotion-types.js";
+import {
+  readSessionIngestionState,
+  writeSessionIngestionState,
+} from "./session-ingestion-state.js";
+import {
+  LEGACY_SESSION_CORPUS_RELATIVE_DIR,
+  SESSION_CORPUS_RELATIVE_DIR,
+} from "./session-ingestion.js";
 
 type MemoryForgetParams = {
   cfg: OpenClawConfig;
@@ -139,15 +141,24 @@ async function forgetWorkspaceMemory(
   );
   const untargetableEntryKeys = new Set<string>();
   const refusals: string[] = [];
-  const corpusDir = path.join(workspaceDir, SESSION_CORPUS_RELATIVE_DIR);
-  const corpusFiles = await listWorkspaceDirectory(workspaceDir, corpusDir).catch(
-    (error: unknown) => {
-      if (isFileMissingError(error)) {
-        return [];
-      }
-      throw error;
-    },
+  const corpusDirs = [LEGACY_SESSION_CORPUS_RELATIVE_DIR, SESSION_CORPUS_RELATIVE_DIR].map((dir) =>
+    path.join(workspaceDir, dir),
   );
+  const corpusFiles = (
+    await Promise.all(
+      corpusDirs.map(async (dir) => {
+        const entries = await listWorkspaceDirectory(workspaceDir, dir).catch((error: unknown) => {
+          if (isFileMissingError(error)) {
+            return [];
+          }
+          throw error;
+        });
+        return entries
+          .filter((entry) => entry.isFile() && /\.(?:txt|md)$/iu.test(entry.name))
+          .map((entry) => path.join(dir, entry.name));
+      }),
+    )
+  ).flat();
   const prepareRewrite = (
     absolutePath: string,
     expectedContent: string,
@@ -162,11 +173,7 @@ async function forgetWorkspaceMemory(
   const corpusRewrites: MemoryRewrite[] = [];
   const corpusSnippets = new Set<string>();
   let removedCorpusLines = 0;
-  for (const file of corpusFiles) {
-    if (!file.isFile() || !/\.(?:txt|md)$/iu.test(file.name)) {
-      continue;
-    }
-    const absolutePath = path.join(corpusDir, file.name);
+  for (const absolutePath of corpusFiles) {
     const content = await readWorkspaceText(workspaceDir, absolutePath);
     const lines = content.split("\n");
     const retained = lines.filter((line) => {
@@ -201,7 +208,7 @@ async function forgetWorkspaceMemory(
   );
   for (const absolutePath of memoryFiles) {
     // Corpus evidence must survive until every dependent artifact is clean.
-    if (path.dirname(absolutePath) === corpusDir) {
+    if (corpusDirs.includes(path.dirname(absolutePath))) {
       continue;
     }
     const content = await readWorkspaceText(workspaceDir, absolutePath);

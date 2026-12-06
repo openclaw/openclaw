@@ -1,5 +1,3 @@
-import type { MemoryDreamingPhaseName } from "./dreaming-report-types.js";
-
 type MemoryHostEventStorageMetadata = {
   /** True when diagnostic detail was bounded before persistence. Aggregate counts stay exact. */
   storageTruncated?: true;
@@ -36,7 +34,7 @@ type MemoryHostRecallSkippedEvent = MemoryHostEventStorageMetadata & {
   }>;
 };
 
-/** Event emitted when deep-dream candidates are promoted into durable memory. */
+/** Historical journal entry recording a Dreaming promotion into durable memory. */
 type MemoryHostPromotionAppliedEvent = MemoryHostEventStorageMetadata & {
   type: "memory.promotion.applied";
   timestamp: string;
@@ -52,16 +50,13 @@ type MemoryHostPromotionAppliedEvent = MemoryHostEventStorageMetadata & {
   }>;
 };
 
-/** Normalized outcome for a dreaming phase run. */
-type MemoryDreamOutcome = "completed" | "failed";
-
-/** Event emitted after a dreaming phase writes inline memory and/or reports. */
+/** Historical journal entry recording a Dreaming phase run. */
 type MemoryHostDreamCompletedEvent = MemoryHostEventStorageMetadata & {
   type: "memory.dream.completed";
   timestamp: string;
-  phase: MemoryDreamingPhaseName;
+  phase: "light" | "deep" | "rem";
   /** Missing on older event logs; readers should treat absent as "completed". */
-  outcome?: MemoryDreamOutcome;
+  outcome?: "completed" | "failed";
   /** Error detail when outcome is "failed". */
   error?: string;
   inlinePath?: string;

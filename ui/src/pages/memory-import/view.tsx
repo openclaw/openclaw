@@ -506,7 +506,7 @@ function BackfillSection(props: { view: MemoryImportViewProps }) {
     <div data-test-id="memory-session-backfill">
       <SettingsSection
         title={t("memoryImport.backfill.title")}
-        description={t("memoryImport.backfill.subtitle")}
+        description={t("memoryImport.backfill.trustedExcerpts")}
       >
         <Show
           when={props.view.backfillAvailable}

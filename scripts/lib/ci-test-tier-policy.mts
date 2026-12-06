@@ -275,7 +275,6 @@ const PR_EXEMPT_RUNTIME_TEST_FILES = [
   "extensions/memory-core/src/memory/manager.watcher-filesystem.test.ts",
   "extensions/memory-core/src/memory/search-manager.test.ts",
   "extensions/memory-core/src/memory/watch-capacity.test.ts",
-  "extensions/memory-core/src/short-term-promotion.test.ts",
   "extensions/memory-core/src/tools.real-manager.test.ts",
   "extensions/memory-wiki/src/compiled-cache.integration.test.ts",
   "extensions/msteams/src/msteams-ingress.test.ts",

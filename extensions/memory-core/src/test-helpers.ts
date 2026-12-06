@@ -17,66 +17,15 @@ import {
   readOpenClawDatabaseQuarantineFailure,
   verifyAgentDatabaseStartupIntegrity,
 } from "openclaw/plugin-sdk/sqlite-runtime-testing";
-import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
-import { afterAll, beforeAll, expect, vi } from "vitest";
-import { consolidateMemory } from "./dreaming-consolidation.js";
-import { readDailyIngestionState, readSessionIngestionState } from "./dreaming-ingestion-state.js";
-import type { DreamingCompletion } from "./dreaming-narrative.js";
-import {
-  configureMemoryCoreDreamingState,
-  memoryCoreWorkspaceStateKey,
-  openMemoryCoreStateStore,
-  SHORT_TERM_LOCK_MAX_ENTRIES,
-  SHORT_TERM_LOCK_NAMESPACE,
-  SHORT_TERM_META_NAMESPACE,
-  SHORT_TERM_PHASE_SIGNAL_NAMESPACE,
-  SHORT_TERM_RECALL_NAMESPACE,
-  writeMemoryCoreWorkspaceEntries,
-  writeMemoryCoreWorkspaceEntry,
-} from "./dreaming-state.js";
+import { afterAll, beforeAll, expect } from "vitest";
+import { configureMemoryCoreState } from "./memory-core-state.js";
 import {
   ensureMemorySessionTombstones,
   recordMemorySessionTombstonesInDatabase,
 } from "./memory-session-tombstones.js";
-import { applyShortTermPromotions } from "./short-term-promotion-apply.js";
-import { readPhaseSignalStore, readShortTermStore } from "./short-term-promotion-store.js";
-import type { PromotionCandidate, ShortTermLockEntry } from "./short-term-promotion-types.js";
-import { normalizeShortTermRecallStore } from "./short-term-promotion-utils.js";
 
 const MEMORY_CORE_PLUGIN_ID = "memory-core";
-const MEMORY_CORE_TEST_AGENT_ID = "memory-core-test";
-
-export function createPromotionCandidateForTest(
-  params: Pick<PromotionCandidate, "path" | "snippet"> & Partial<PromotionCandidate>,
-): PromotionCandidate {
-  return {
-    key: `memory:${params.path}:1:1`,
-    startLine: 1,
-    endLine: 1,
-    source: "memory",
-    recallCount: 3,
-    signalCount: 3,
-    avgScore: 0.95,
-    maxScore: 0.95,
-    uniqueQueries: 2,
-    firstRecalledAt: "2026-04-01T00:00:00.000Z",
-    lastRecalledAt: "2026-04-02T00:00:00.000Z",
-    ageDays: 0,
-    score: 0.95,
-    recallDays: ["2026-04-01", "2026-04-02"],
-    conceptTags: [],
-    components: {
-      frequency: 1,
-      relevance: 1,
-      diversity: 1,
-      recency: 1,
-      consolidation: 1,
-      conceptual: 1,
-    },
-    ...params,
-  };
-}
 
 export function readMemoryForgetTombstonesForTest(params: { agentId: string }) {
   const { db } = openOpenClawAgentDatabase(params);
@@ -89,12 +38,6 @@ export function readMemoryForgetTombstonesForTest(params: { agentId: string }) {
         WHERE agent_id = ? ORDER BY session_id`)
         .all(params.agentId)
     : [];
-}
-
-export function createDreamingCompletion(
-  text = "The repository whispered of forgotten endpoints.",
-) {
-  return { complete: vi.fn<DreamingCompletion["complete"]>().mockResolvedValue({ text }) };
 }
 
 export function seedMemoryForgetTombstones(
@@ -164,95 +107,26 @@ export async function seedMemoryIndexWithOrphanedProvenance(): Promise<string> {
   return database.path;
 }
 
-export function consolidateMemoryForTests(
-  params: Omit<Parameters<typeof consolidateMemory>[0], "agentId">,
-) {
-  return consolidateMemory({ ...params, agentId: MEMORY_CORE_TEST_AGENT_ID });
-}
-
-export function applyShortTermPromotionsForTests(
-  params: Omit<Parameters<typeof applyShortTermPromotions>[0], "agentId">,
-) {
-  return applyShortTermPromotions({ ...params, agentId: MEMORY_CORE_TEST_AGENT_ID });
-}
-
-export async function configureMemoryCoreDreamingStateForTests(
+export async function configureMemoryCoreStateForTests(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<void> {
   const testEnv = { ...env };
-  configureMemoryCoreDreamingState(<T>(options: OpenKeyedStoreOptions) =>
+  configureMemoryCoreState(<T>(options: OpenKeyedStoreOptions) =>
     createPluginStateKeyedStoreForTests<T>(MEMORY_CORE_PLUGIN_ID, { ...options, env: testEnv }),
   );
 }
 
-export function resetMemoryCoreDreamingStateForTests(): void {
-  configureMemoryCoreDreamingState((_options: OpenKeyedStoreOptions) => {
-    throw new Error("memory-core dreaming SQLite state store is not configured");
+export function resetMemoryCoreStateForTests(): void {
+  configureMemoryCoreState((_options: OpenKeyedStoreOptions) => {
+    throw new Error("memory-core SQLite state store is not configured");
   });
 }
-
-async function writeRawShortTermStore(
-  workspaceDir: string,
-  raw: unknown,
-  metaKey: "recall" | "phase",
-): Promise<void> {
-  const record = asOptionalRecord(raw);
-  const entries = asOptionalRecord(record?.entries);
-  const updatedAt = record?.updatedAt;
-  await Promise.all([
-    writeMemoryCoreWorkspaceEntries({
-      namespace:
-        metaKey === "recall" ? SHORT_TERM_RECALL_NAMESPACE : SHORT_TERM_PHASE_SIGNAL_NAMESPACE,
-      workspaceDir,
-      entries: entries ? Object.entries(entries).map(([key, value]) => ({ key, value })) : [],
-    }),
-    writeMemoryCoreWorkspaceEntry({
-      namespace: SHORT_TERM_META_NAMESPACE,
-      workspaceDir,
-      key: metaKey,
-      value: {
-        updatedAt:
-          typeof updatedAt === "string" && updatedAt.trim() ? updatedAt : new Date().toISOString(),
-      },
-    }),
-  ]);
-}
-
-const shortTermLocks = () =>
-  openMemoryCoreStateStore<ShortTermLockEntry>({
-    namespace: SHORT_TERM_LOCK_NAMESPACE,
-    maxEntries: SHORT_TERM_LOCK_MAX_ENTRIES,
-  });
-
-export const shortTermTestState = {
-  SHORT_TERM_RECALL_MAX_ENTRIES: 512,
-  SHORT_TERM_RECALL_MAX_SNIPPET_CHARS: 800,
-  async readRecallStore(workspaceDir: string, nowIso: string) {
-    return normalizeShortTermRecallStore(
-      await readShortTermStore(workspaceDir, "recall", nowIso),
-      nowIso,
-    );
-  },
-  readPhaseSignalStore,
-  writeRawRecallStore: (workspaceDir: string, raw: unknown) =>
-    writeRawShortTermStore(workspaceDir, raw, "recall"),
-  writeRawPhaseSignalStore: (workspaceDir: string, raw: unknown) =>
-    writeRawShortTermStore(workspaceDir, raw, "phase"),
-  async writeShortTermLock(workspaceDir: string, entry: ShortTermLockEntry) {
-    await shortTermLocks().register(memoryCoreWorkspaceStateKey(workspaceDir), entry);
-  },
-};
-
-export const dreamingTestState = {
-  readDailyIngestionState,
-  readSessionIngestionState,
-};
 
 export function createMemoryCoreTestHarness() {
   let fixtureRoot = "";
 
   beforeAll(async () => {
-    await configureMemoryCoreDreamingStateForTests();
+    await configureMemoryCoreStateForTests();
     fixtureRoot = await fs.mkdtemp(
       path.join(resolvePreferredOpenClawTmpDir(), "memory-core-test-fixtures-"),
     );
@@ -268,7 +142,7 @@ export function createMemoryCoreTestHarness() {
     await closeOpenClawStateDatabaseAsync();
     resetPluginStateStoreForTests();
     await fs.rm(fixtureRoot, { recursive: true, force: true });
-    resetMemoryCoreDreamingStateForTests();
+    resetMemoryCoreStateForTests();
   });
 
   return {

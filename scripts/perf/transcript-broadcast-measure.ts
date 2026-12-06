@@ -1595,13 +1595,8 @@ if (stressWorktree) {
   cfg.agents.entries.main.workspace = stressWorktree;
 }
 if (scenario !== "plugins.reload") {
-  cfg.plugins = {
-    ...cfg.plugins,
-    entries: {
-      ...cfg.plugins?.entries,
-      "memory-core": { config: { dreaming: { enabled: false } } },
-    },
-  };
+  cfg.plugins ??= {};
+  cfg.plugins.entries ??= {};
 }
 if (values["active-work-diagnostics"]) {
   if (scenario !== "transcript-broadcast") {

@@ -176,6 +176,7 @@ async function prepareStartupConfig(
       }, 60_000);
       heartbeat.unref();
       const { withPluginLifecycleLease } = await import("../plugins/plugin-lifecycle-lease.js");
+      let recoveredConfig = false;
       await withPluginLifecycleLease(
         { env, assertCurrent: assertLeaseCurrent, processBound: true },
         async (pluginLease) => {
@@ -188,10 +189,18 @@ async function prepareStartupConfig(
           assertLeaseCurrent();
           if (read.recovery) {
             await read.recovery.apply(() => pluginLease.assertOwned());
-            read = await readSnapshot();
+            recoveredConfig = true;
           }
         },
       );
+      if (recoveredConfig) {
+        const { planRequiredDreamingStartupMigration } =
+          await import("./doctor-startup-migrations.js");
+        const dreaming = await withLiveStateReads(() => planRequiredDreamingStartupMigration(env));
+        // Only pending retirement needs the offline cutover after recovery.
+        // Ordinary config recovery leaves deferred session sources to Doctor.
+        read = dreaming ? await readAdmitted() : await readSnapshot();
+      }
       if (!read.snapshot.valid) {
         return result(read);
       }

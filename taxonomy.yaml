@@ -23,7 +23,6 @@ profiles:
       - gateway.hello-ok-snapshot
       - gateway.websocket-transport
       - plugins.activation-lifecycle
-      - session-memory.memory-files-dreaming
       - telegram.built-in-commands
   - id: personal-agent
     description: Local personal-assistant reliability proof selected by semantic coverage targets.
@@ -2239,15 +2238,6 @@ surfaces:
           - name: "Embedding Search — Memory recall"
             coverageIds: [session-memory.embedding-search-memory-recall]
             description: "Exact coverage for memory recall within Embedding Search."
-          - name: "Memory Files — Dreaming"
-            coverageIds: [session-memory.memory-files-dreaming]
-            description: "Exact coverage for dreaming within Memory Files."
-          - name: "Memory Files — Promotion"
-            coverageIds: [session-memory.memory-files-promotion]
-            description: "Exact coverage for promotion within Memory Files."
-          - name: "Memory Files — Artifact safety"
-            coverageIds: [session-memory.memory-files-artifact-safety]
-            description: "Exact coverage for artifact safety within Memory Files."
           - name: "Memory search and store tools — Group messages"
             coverageIds: [session-memory.group-memory]
             description: "Exact coverage for group messages within Memory search and store tools."
@@ -3009,12 +2999,6 @@ surfaces:
           - name: Secrets Storage
             coverageIds: [security.secrets-storage]
             description: Covers Secrets Storage across SecretRef contract and providers, runtime secret snapshots, gateway auth SecretRefs, auth-profile and generated model residues, and related secrets storage, redaction, and configuration hygiene behavior.
-          - name: "Redaction — Dreaming"
-            coverageIds: [security.redaction-dreaming]
-            description: "Exact coverage for dreaming within Redaction."
-          - name: "Redaction — Promotion"
-            coverageIds: [security.redaction-promotion]
-            description: "Exact coverage for promotion within Redaction."
           - name: "Redaction — Diagnostics"
             coverageIds: [security.redaction-diagnostics]
             description: "Exact coverage for diagnostics within Redaction."

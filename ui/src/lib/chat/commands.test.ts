@@ -162,7 +162,7 @@ describe("parseSlashCommand", () => {
         textAliases: ["/inspect-session", "/inspect_session"],
         source: "native",
       }),
-      remoteCommand("dreaming"),
+      remoteCommand("wiki"),
       remoteCommand("draft", {
         source: "skill",
         skillModelVisible: true,
@@ -173,7 +173,7 @@ describe("parseSlashCommand", () => {
       aliases: ["inspect_session"],
       executeLocal: false,
     });
-    expectParsedSlash("/dreaming", { name: "dreaming", executeLocal: false }, "");
+    expectParsedSlash("/wiki", { name: "wiki", executeLocal: false }, "");
     expectParsedSlash("/inspect_session", { name: "inspect-session" }, "");
     expect(getSkillCommandCompletions("dra").map((command) => command.name)).toEqual(["draft"]);
   });

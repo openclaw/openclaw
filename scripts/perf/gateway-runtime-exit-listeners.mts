@@ -166,7 +166,6 @@ if (!fixtureEntries) {
 }
 config.plugins = {
   allow: ["openai"],
-  entries: { "memory-core": { config: { dreaming: { enabled: false } } } },
 };
 config.secrets = { egressProxy: { enabled: true } };
 config.tools = { profile: "coding", codeMode: false, exec: { security: "full", ask: "off" } };

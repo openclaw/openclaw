@@ -4,7 +4,6 @@ import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { resolveModelRefFromString } from "openclaw/plugin-sdk/agent-runtime";
 import { formatErrorMessage as formatQaErrorMessage } from "openclaw/plugin-sdk/error-runtime";
-import { formatMemoryDreamingDay } from "openclaw/plugin-sdk/memory-core-host-status";
 import { resolveSessionTranscriptsDirForAgent } from "openclaw/plugin-sdk/memory-host-core";
 import { buildAgentSessionKey, resolveAgentRoute } from "openclaw/plugin-sdk/routing";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -67,10 +66,7 @@ const qaSuiteScenarioIdentityDeps = {
   ensureImageGenerationConfigured: suiteRuntimeAgentMedia.ensureImageGenerationConfigured,
   extractMediaPathFromText: suiteRuntimeAgentMedia.extractMediaPathFromText,
   resolveGeneratedImagePath: suiteRuntimeAgentMedia.resolveGeneratedImagePath,
-  findManagedDreamingCronJob: suiteRuntimeAgentProcess.findManagedDreamingCronJob,
   forceMemoryIndex: suiteRuntimeAgentProcess.forceMemoryIndex,
-  listCronJobs: suiteRuntimeAgentProcess.listCronJobs,
-  readDoctorMemoryStatus: suiteRuntimeAgentProcess.readDoctorMemoryStatus,
   runAgentPrompt: suiteRuntimeAgentProcess.runAgentPrompt,
   startAgentRun: suiteRuntimeAgentProcess.startAgentRun,
   waitForAgentHistory: suiteRuntimeAgentProcess.waitForAgentHistory,
@@ -104,7 +100,12 @@ const qaSuiteScenarioIdentityDeps = {
   hasModelSwitchContinuitySignal: modelSwitchEval.hasModelSwitchContinuitySignal,
   hasModelSwitchRead: modelSwitchEval.hasModelSwitchRead,
   seedModelSwitchMission: modelSwitchEval.seedModelSwitchMission,
-  formatMemoryDreamingDay,
+  formatMemoryDay: (epochMs: number) =>
+    new Intl.DateTimeFormat("en-CA", {
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(epochMs),
   resolveSessionTranscriptsDirForAgent,
   buildAgentSessionKey,
   resolveAgentRoute,

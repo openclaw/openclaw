@@ -174,7 +174,6 @@ const logNames = [
   "webhooks-only-policy/baseline-gateway.log",
   "legacy-operator-post-update-cron-history.json",
   "legacy-operator-candidate-cron-history.json",
-  "dreaming-cron-proof.json",
   "cron-owner-proof.json",
   "legacy-operator-baseline-turn.out",
   "legacy-operator-baseline-turn.err",
@@ -2145,7 +2144,6 @@ function publishedSuccessSummary(artifactRoot, sanitize) {
               "update-report-pending.gh.jsonl",
             ]
           : []),
-        ...(snapshot.scenario === "dreaming-cron-doctor" ? ["dreaming-cron-proof.json"] : []),
         ...(snapshot.scenario === "cron-owner-doctor" ? ["cron-owner-proof.json"] : []),
         ...(snapshot.scenario === "legacy-operator-state" &&
         snapshot.updateRestartMode === "manual" &&

@@ -146,7 +146,7 @@ it.each(["text", "json", "unresolved"] as const)(
     if (mode === "text") {
       expect(text).toContain("Provider: knowledge (selected memory slot)");
       expect(text).toContain("Health: ready 42 records");
-      expect(text).toContain("Memory Core: consolidation sidecar only");
+      expect(text).toContain("Memory Core: its index is not this agent's memory");
     } else {
       expect(json).toEqual([
         available
@@ -169,7 +169,6 @@ it.each([
   ["search", "lights", false],
   ["status", "--deep", true],
   ["status", "--index", true],
-  ["status", "--fix", true],
 ] as const)("refuses sidecar operations: %s %s", async (command, argument, asJson) => {
   const { open } = registerSelectedProvider();
   const { error, json, documents } = await runMemoryCli([
@@ -229,30 +228,6 @@ it("rejects a whitespace-only --query with a missing-query error", async () => {
   await expect(
     runDiagnostic(["search", "positional", "--query", " \t ", "--json"]),
   ).rejects.toThrow("Missing search query");
-});
-
-it("reports recall recording failure without discarding search results", async () => {
-  const result = {
-    path: "MEMORY.md",
-    snippet: "The fixture uses a copper telescope.",
-    source: "memory" as const,
-    startLine: 1,
-    endLine: 1,
-    score: 0.91,
-  };
-  getRuntimeConfig.mockReturnValue({
-    ...diagnosticConfig,
-    plugins: { entries: { "memory-core": { config: { dreaming: { enabled: true } } } } },
-  });
-  const promotion = await import("./short-term-promotion-record.js");
-  vi.spyOn(promotion, "recordShortTermRecalls").mockRejectedValueOnce(
-    new Error("fixture recall persistence failed"),
-  );
-  const { json } = await runDiagnostic(["search", "telescope", "--json"], [result]);
-  expect(json).toEqual({
-    results: [result],
-    warning: "Memory recall recording failed: fixture recall persistence failed",
-  });
 });
 
 it("records the selected memory plugin in forget --json while Memory Core is the sidecar", async () => {

@@ -198,7 +198,7 @@ longer package exports: `agent-runtime-test-contracts`,
 `ssrf-runtime-internal` is a JavaScript-only host runtime reserved for exact
 trusted local-service plugins; it is not a public plugin authoring API.
 
-The private-local `session-key-runtime` provides pure cron/dreaming session-key
+The private-local `session-key-runtime` provides pure cron session-key
 classification and usage-counted transcript filename parsing. Bundled memory
 readers use it without loading session storage, artifact cleanup, or archive
 compression. Filename parsing shares a pure grammar with the artifact helpers.

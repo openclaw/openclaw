@@ -166,7 +166,7 @@ export default {
       },
       memory: {
         blurb:
-          "Brings what Memory already knows (MEMORY.md, daily notes and Dreaming promotions) into Knowledge, once. Memory itself is left as it is.",
+          "Brings what Memory already knows (MEMORY.md and daily notes) into Knowledge, once. Memory itself is left as it is.",
         cadence: "One time",
         start: "Import…",
         dialogTitle: "Import from Memory",
@@ -261,8 +261,8 @@ export default {
       what: "What to bring in",
       daily: "Daily notes",
       dailyHint: "Files in memory/.",
-      dreams: "Dreaming diary",
-      dreamsHint: "DREAMS.md. Mostly summaries of the above.",
+      legacyDiary: "Legacy diary",
+      legacyDiaryHint: "Import DREAMS.md if it already exists.",
     },
     effect: {
       once: "Knowledge sends the prompt to {session}, creating the session if needed. Nothing is scheduled.",

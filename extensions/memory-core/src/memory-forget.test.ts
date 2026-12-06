@@ -10,7 +10,7 @@ import {
   resolveOpenClawAgentSqlitePath,
 } from "openclaw/plugin-sdk/sqlite-runtime";
 import { describe, expect, it, vi } from "vitest";
-import { DREAMING_MEMORY_BACKUP_NAMESPACE } from "./dreaming-state.js";
+import { DREAMING_MEMORY_BACKUP_NAMESPACE } from "./memory-core-state.js";
 import { scrubMemoryContent } from "./memory-forget-content.js";
 import {
   memoryForgetHarness,
@@ -20,7 +20,6 @@ import {
 } from "./memory-forget.suite.test-support.js";
 import { seedMemoryForgetSession } from "./memory-forget.test-helpers.js";
 import { runSessionBackfill } from "./session-backfill.js";
-import { readShortTermRecallEntries } from "./short-term-promotion.js";
 
 vi.mock("openclaw/plugin-sdk/process-runtime", async (importOriginal) => {
   const actual = await importOriginal<typeof import("openclaw/plugin-sdk/process-runtime")>();
@@ -393,7 +392,7 @@ describe("memory forget", () => {
     expect(await h.readEntries(DREAMING_MEMORY_BACKUP_NAMESPACE)).toEqual([backup(retainedMemory)]);
   });
 
-  it("removes staged backfill entries when their source session is forgotten", async () => {
+  it("removes backfill corpus rows when their source session is forgotten", async () => {
     await seedMemoryForgetSession("backfilled");
     const nowMs = Date.parse("2026-08-26T12:00:00.000Z");
     const privateFact = "The project launch code is amber-indigo.";
@@ -407,14 +406,14 @@ describe("memory forget", () => {
       agentId: "main",
       workspaceDir: h.workspaceDir,
       apply: true,
-      nowMs,
       timezone: "UTC",
     });
     expect(applied.stagedEntries).toBe(1);
     const report = await forget("backfilled");
-    const remaining = await readShortTermRecallEntries({ workspaceDir: h.workspaceDir, nowMs });
-    expect(report.artifacts.shortTermEntries).toBe(1);
-    expect(remaining.map((entry) => entry.snippet)).not.toContain(privateFact);
+    expect(report.artifacts.sessionCorpusLines).toBe(1);
+    await expect(fs.stat(h.path("memory/.session-backfill/2026-08-26.txt"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
   });
 
   it("does not purge a dotted-suffix session when an unresolved selector is its prefix", async () => {

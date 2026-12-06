@@ -5,7 +5,7 @@ import type { PluginRecord } from "./registry-types.js";
 import { hasKind } from "./slots.js";
 import type { OpenClawPluginApi } from "./types.js";
 
-/** Memory slot registrars: the owner, the dreaming sidecar, and passive backends. */
+/** Memory slot registrars: the owner and passive backends. */
 export function createMemoryRegistrars(state: PluginRegistryState) {
   const { registry, reportRegistrationError, reportRegistrationWarning } = state;
 
@@ -50,8 +50,7 @@ export function createMemoryRegistrars(state: PluginRegistryState) {
       );
       return;
     }
-    // Dreaming keeps an unselected sidecar active for consolidation. Strip its
-    // slot-owner fields so resolution cannot lend its runtime or recall grant.
+    // Unselected registrations cannot contribute a slot-owner runtime or recall grant.
     const memorySlotSelected = record.memorySlotSelected === true;
     const dropsSlotOwnerFacts =
       !memorySlotSelected &&

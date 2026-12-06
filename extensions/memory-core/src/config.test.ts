@@ -11,77 +11,14 @@ const manifest = JSON.parse(
 ) as { configSchema: JsonSchemaObject };
 
 describe("memory-core manifest config schema", () => {
-  it("publishes the canonical promotion gate defaults", () => {
-    expect(manifest.configSchema).toMatchObject({
-      properties: {
-        dreaming: {
-          properties: {
-            phases: {
-              properties: {
-                deep: {
-                  properties: {
-                    minScore: { default: 0.75 },
-                    minRecallCount: { default: 3 },
-                    minUniqueQueries: { default: 3 },
-                  },
-                },
-              },
-            },
-          },
-        },
-      },
-    });
-  });
-
-  it("accepts dreaming phase thresholds used by QA and runtime", () => {
+  it("accepts memory policy without Dreaming settings", () => {
     const result = validateJsonSchemaValue({
       schema: manifest.configSchema,
-      cacheKey: "memory-core.manifest.dreaming-phase-thresholds",
-      value: {
-        memoryPolicy: {
-          excludeSessions: {
-            hookExternalContentSources: ["gmail"],
-            channels: ["email"],
-            chatTypes: ["group"],
-          },
-        },
-        dreaming: {
-          enabled: true,
-          timezone: "Europe/London",
-          verboseLogging: true,
-          storage: {
-            mode: "inline",
-            separateReports: false,
-          },
-          phases: {
-            light: {
-              enabled: true,
-              lookbackDays: 2,
-              limit: 20,
-              dedupeSimilarity: 0.9,
-            },
-            deep: {
-              enabled: true,
-              limit: 10,
-              minScore: 0,
-              minRecallCount: 3,
-              minUniqueQueries: 3,
-              recencyHalfLifeDays: 14,
-              maxAgeDays: 30,
-              maxPriorEntryLossFraction: 0.25,
-            },
-            rem: {
-              enabled: true,
-              lookbackDays: 7,
-              limit: 10,
-              minPatternStrength: 0.75,
-            },
-          },
-        },
-      },
+      cacheKey: "memory-core.manifest.memory-policy",
+      value: { memoryPolicy: { excludeSessions: { channels: ["email"], chatTypes: ["group"] } } },
     });
-
     expect(result.ok).toBe(true);
+    expect(manifest.configSchema.properties).not.toHaveProperty("dreaming");
   });
 
   it("rejects unsupported session admission chat types", () => {

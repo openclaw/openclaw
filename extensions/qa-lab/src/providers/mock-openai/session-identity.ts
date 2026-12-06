@@ -49,7 +49,7 @@ export function createQaSessionIdentityResolver() {
     }
     const affinity = request.headers?.session_id;
     if (typeof affinity !== "string" || !affinity.trim()) {
-      // All three host-prepared utilities send one text user turn and a system
+      // The host-prepared utility sends one text user turn and a system
       // prompt, with no tools or retained conversation. Use the dispatcher's
       // normalized wire shape, but keep transport identity on the original request.
       // Anthropic normalization can erase non-text history, so require the raw
@@ -76,11 +76,7 @@ export function createQaSessionIdentityResolver() {
         ) &&
         userInput.role === "user" &&
         isTextInputMessage(userInput) &&
-        [
-          "You are a JSON-only function.",
-          "You are keeping a dream diary.",
-          "Choose how to incorporate each supplied candidate into MEMORY.md.",
-        ].some((prefix) => instructions.startsWith(prefix));
+        instructions.startsWith("You are a JSON-only function.");
       if (sessionScoped && !standalone) {
         throw new Error(
           "Missing QA session identity: session-scoped mock runs require transport affinity; cacheRetention: none suppresses it",

@@ -12,11 +12,6 @@ import { runSessionColdStorageMaintenance } from "../../../../src/config/session
 import { waitForSessionTranscriptIndexReconcile } from "../../../../src/config/sessions/session-transcript-reconcile.js";
 import type { OpenClawConfig } from "../../../../src/config/types.openclaw.js";
 import type {
-  OpenKeyedStoreOptions,
-  PluginStateKeyedStore,
-} from "../../../../src/plugin-sdk/plugin-state-runtime.js";
-import { createPluginStateKeyedStoreForTests } from "../../../../src/plugin-sdk/plugin-state-test-runtime.js";
-import type {
   MemoryPluginRuntime,
   RegisteredMemorySearchManager as MemoryManager,
 } from "../../../../src/plugins/registry-contribution-types.js";
@@ -28,12 +23,8 @@ import {
 } from "../../../../src/test-utils/openclaw-test-state.js";
 import { buildSessionEntry } from "./session-files.js";
 
-const { configureMemoryCoreDreamingState, getMemorySearchManager } = await vi.importActual<
-  Pick<MemoryPluginRuntime, "getMemorySearchManager"> & {
-    configureMemoryCoreDreamingState: (
-      open: <T>(options: OpenKeyedStoreOptions) => PluginStateKeyedStore<T>,
-    ) => void;
-  }
+const { getMemorySearchManager } = await vi.importActual<
+  Pick<MemoryPluginRuntime, "getMemorySearchManager">
 >("../../../../extensions/memory-core/runtime-api.js");
 
 describe("memory synchronization of canonical SQLite transcripts", () => {
@@ -98,10 +89,6 @@ describe("memory synchronization of canonical SQLite transcripts", () => {
       prefix: "memory-transcript-sync-",
       layout: "state-only",
     });
-    const env = { ...state.env };
-    configureMemoryCoreDreamingState(<T>(options: OpenKeyedStoreOptions) =>
-      createPluginStateKeyedStoreForTests<T>("memory-core", { ...options, env }),
-    );
     cfg = {
       plugins: { enabled: false },
       agents: { defaults: { workspace: state.workspaceDir }, entries: { main: {} } },
@@ -140,9 +127,6 @@ describe("memory synchronization of canonical SQLite transcripts", () => {
     managers.clear();
     observer?.close();
     await state?.cleanup();
-    configureMemoryCoreDreamingState(() => {
-      throw new Error("memory test state is closed");
-    });
   });
 
   it.each([false, true])(

@@ -27,7 +27,6 @@ function mockBatch(
       agentId: "main",
       workspaceDir: "/tmp/main-workspace",
       applied: false,
-      rem: false,
       days: topCandidates.length
         ? [{ day: "2026-07-01", candidateCount: topCandidates.length, topCandidates }]
         : [],
