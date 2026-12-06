@@ -91,6 +91,43 @@ it("finishes a partially streamed answer when the final omits the pre-tool text"
   expect(h.updates()).toEqual(["Checking.", ...readUpdates, "\n\nIt's", " noon."]);
 });
 
+it("delivers a missed tool failure before ending a reconnected prompt", async () => {
+  const { runId, sessionKey } = h;
+  await h.tool("reused", "start");
+  await h.tool("read", "start");
+  const result = { content: [{ type: "text", text: "File not found" }] };
+  const events = ["reused", "read"].map((toolCallId) => ({
+    sessionKey,
+    runId,
+    stream: "tool",
+    data: { phase: "result", toolCallId, isError: true, result },
+  }));
+  const history = Promise.withResolvers<unknown>();
+  h.request.mockImplementation(async (method) =>
+    method === "chat.history" ? history.promise : {},
+  );
+  h.agent.handleGatewayDisconnect("closed");
+  h.agent.handleGatewayReconnect();
+  await h.tool("reused", "result");
+  await h.tool("reused", "start");
+  const final = h.finish("Finished.");
+  history.resolve({ inFlightRun: { runId, text: "", events } });
+  await expect(final).resolves.toEqual({ stopReason: "end_turn" });
+  expect(h.updates()).toEqual([
+    "reused:in_progress",
+    "read:in_progress",
+    "reused:completed",
+    "reused:in_progress",
+    "read:failed",
+    "Finished.",
+  ]);
+  expect(h.sessionUpdate).toHaveBeenCalledWith(
+    expect.objectContaining({
+      update: expect.objectContaining({ toolCallId: "read", status: "failed", rawOutput: result }),
+    }),
+  );
+});
+
 it("finishes the answer after reconnecting during an unseen tool call", async () => {
   const text = "Reading the file.";
   const { runId } = h;
