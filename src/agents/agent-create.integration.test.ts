@@ -34,6 +34,7 @@ import {
 } from "../infra/agent-run-registry.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import * as workerStores from "../infra/sqlite-worker-store.js";
+import { createPluginDoctorConfigContractsFixture } from "../plugins/doctor-contract-registry.test-fixtures.js";
 import {
   persistProviderAuthProfileBatch,
   stageProviderAuthProfileBatch,
@@ -515,7 +516,12 @@ it.for(["workspace", "workspace-write", "config"] as const)(
       // Bootstrap private state with native ACL inspection before the JS write pause.
       openOpenClawStateDatabase({ env: state.env });
     }
-    const restoreWorkspacePreparation = installWorkspacePreparationPause(workspace, phase, pause);
+    const restoreWorkspacePreparation = installWorkspacePreparationPause(
+      workspace,
+      phase,
+      pause,
+      signal,
+    );
     const commit = vi.fn();
     const rollback = vi.fn(async () => await fs.rm(stagedFile));
     const prepareConfigCommit = vi.fn(async () => {
@@ -730,7 +736,10 @@ describe("agent roster persistence", () => {
       let config: OpenClawConfig = { gateway: { mode: "local" } };
       if (migrate) {
         config = expectDefined(
-          migrateLegacyConfig(legacyRoster, { sourceConfigBeforeMigrations: legacyRoster }).config,
+          migrateLegacyConfig(legacyRoster, {
+            sourceConfigBeforeMigrations: legacyRoster,
+            pluginCompatibility: createPluginDoctorConfigContractsFixture(),
+          }).config,
           "Doctor migrated roster",
         );
       }

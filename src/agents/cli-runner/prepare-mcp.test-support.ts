@@ -29,11 +29,13 @@ import {
   createTestMcpLoopbackServer,
   createTestMcpLoopbackServerConfig,
 } from "../cli-runner.test-helpers.js";
+import { FailoverError } from "../failover-error.js";
+import { prepareCliBundleMcpCaptureAttempt } from "./bundle-mcp.js";
 import {
   acceptsCliLiveSession,
   createCliLiveSessionCapability,
 } from "./cli-live-session-registry.js";
-import { resolveCliChildEnv } from "./execution-env.js";
+import { runCliRecovery } from "./cli-run-recovery.js";
 import {
   resetCliRunnerPrepareTestDeps,
   setCliRunnerPrepareTestDeps,
@@ -50,7 +52,6 @@ const processToken = "stable-loopback-token";
 const loopbackRuntime = () => ({
   port: 31783,
   ownerToken: runtimeOwnerToken,
-  nonOwnerToken: "loopback-non-owner-token",
 });
 
 export function createCliMcpTool(name: string, label: string, description: string) {
@@ -195,12 +196,11 @@ export function registerCliMcpPreparationTests({
   getFixture: () => ReturnType<typeof createCliRunnerPrepareFixture>;
   createConfig: () => OpenClawConfig;
 }) {
-  it("revokes each minted warm turn while reusing the same process for the next turn", async () => {
-    const fixture = getFixture();
+  const setupLiveMcp = (turnOwnerToken: string) => {
     // Keep real mint, transfer, capture and cleanup. Only external preparation
     // seams are replaced, so the same regression also runs against token cleanup.
     resetCliRunnerPrepareTestDeps();
-    const turnOwnerToken = `minted-turn-runtime-${randomUUID()}`;
+
     setCliRunnerPrepareTestDeps({
       isWorkspaceBootstrapPending: async () => false,
       makeBootstrapWarn: () => () => undefined,
@@ -208,7 +208,6 @@ export function registerCliMcpPreparationTests({
       getActiveMcpLoopbackRuntime: () => ({
         port: 31783,
         ownerToken: turnOwnerToken,
-        nonOwnerToken: "fixture-reader",
       }),
       ensureMcpLoopbackServer: createTestMcpLoopbackServer,
       createMcpLoopbackServerConfig: createTestMcpLoopbackServerConfig,
@@ -229,6 +228,103 @@ export function registerCliMcpPreparationTests({
         liveSession: "claude-stdio",
       },
     });
+  };
+
+  it.each(["released", "cleanup failed"])(
+    "starts same-turn recovery only after the rejected fork retires: %s",
+    async (retirement) => {
+      const retryRuntime = randomUUID();
+      setupLiveMcp(retryRuntime);
+      const fixture = getFixture();
+      const context = await fixture.prepare({
+        agentId: "main",
+        sessionKey: fixture.session.sessionTarget.sessionKey,
+        provider: "native-cli",
+        config: {},
+        timeoutMs: 60_000,
+        forkCliSessionOnResume: true,
+      });
+      context.reusableCliSession = { mode: "reuse", sessionId: "missing-checkpoint" };
+      context.openClawHistoryPrompt = "original task";
+      const requests: { token: string; runtimeOwnerToken: string; captureKey: string }[] = [];
+      const minted = vi.spyOn(grants, "mintMcpLoopbackClientGrant");
+      try {
+        const run = runCliRecovery({
+          context,
+          executeAttempt: async (sessionId) => {
+            const backend = context.preparedBackend;
+            const captureKey = randomUUID();
+            await prepareCliBundleMcpCaptureAttempt({ preparedBackend: backend, captureKey });
+            const argv = backend.backend.args ?? [];
+            const file = expectDefined(argv[argv.indexOf("--mcp-config") + 1], "Claude MCP config");
+            const { headers } = JSON.parse(fs.readFileSync(file, "utf8")).mcpServers.openclaw;
+            const request = {
+              token: headers.Authorization.slice(7),
+              runtimeOwnerToken: retryRuntime,
+              captureKey: headers["x-openclaw-cli-capture-key"],
+            };
+            requests.push(request);
+            const capture = expectDefined(backend.mcpClientGrantCapture, "capture");
+            const live = createCliLiveSessionCapability({
+              context,
+              argv,
+              env: backend.env ?? {},
+              captureKey,
+              abortSignal: new AbortController().signal,
+              beginCapture: (key) => capture.activate(expectDefined(key, "capture key"), () => {}),
+              claimResources: () => async () => {
+                if (retirement === "cleanup failed") {
+                  throw new Error("retired process cleanup failed");
+                }
+              },
+            });
+            const handle = {
+              generation: randomUUID(),
+              fingerprint: live.fingerprint,
+              isIdle: () => true,
+              close: () => {},
+              waitForExit: async () => {},
+            };
+            live.register(handle);
+            try {
+              live.activate(handle);
+              const grant = grants.resolveMcpLoopbackClientGrant(request);
+              expect(grant?.admittedRunContext).toBe(context.params.admittedRunContext);
+              expect(grant?.context.sessionKey).toBe(fixture.session.sessionTarget.sessionKey);
+              if (sessionId) {
+                throw new FailoverError("fork checkpoint rejected", { reason: "session_expired" });
+              }
+              const retired = expectDefined(requests[0], "retired request");
+              expect(request.token).not.toBe(retired.token);
+              expect(grants.activateMcpLoopbackClientGrantCapture(retired)).toBe(false);
+            } finally {
+              live.remove(handle);
+            }
+          },
+          finishAttempt: async () => ({ meta: { durationMs: 0 } }),
+          finishDeliveredFailure: async () => undefined,
+          onTerminalFailure: async () => {},
+        });
+        if (retirement === "cleanup failed") {
+          await expect(run).rejects.toThrow("retired process cleanup failed");
+          expect(minted).not.toHaveBeenCalled();
+        } else {
+          await run;
+          expect(minted).toHaveBeenCalledOnce();
+          expect(requests).toHaveLength(2);
+        }
+      } finally {
+        minted.mockRestore();
+        await context.preparedBackend.cleanup?.();
+        grants.revokeMcpLoopbackClientGrantsForRuntime(retryRuntime);
+      }
+    },
+  );
+
+  it("revokes each minted warm turn while reusing the same process for the next turn", async () => {
+    const fixture = getFixture();
+    const turnOwnerToken = `minted-turn-runtime-${randomUUID()}`;
+    setupLiveMcp(turnOwnerToken);
     const prepared: PreparedCliRunContext[] = [];
     const originalCaptureKey = "original-process-capture";
     const signal = new AbortController().signal;
@@ -342,50 +438,6 @@ export function registerCliMcpPreparationTests({
     }
   });
 
-  it("keeps prepared Gemini runtime settings in native-only child environments", async () => {
-    const fixture = getFixture();
-    const home = path.join(fixture.session.dir, "restricted-home");
-    setRawCliBackendForPrepareTest({
-      id: "google-gemini-cli",
-      pluginId: "google",
-      bundleMcp: true,
-      bundleMcpMode: "gemini-system-settings",
-      prepareExecution: async (ctx) => ({
-        env: { ...ctx.env, GEMINI_CLI_HOME: home },
-        clearEnv: ["GEMINI_CLI_SYSTEM_SETTINGS_PATH", "GEMINI_CLI_HOME"],
-        toolAvailabilityEnforced: true,
-      }),
-      config: {
-        command: "gemini",
-        args: ["--prompt", "{prompt}"],
-        output: "json",
-        input: "arg",
-        sessionMode: "existing",
-      },
-    });
-    setCliRunnerPrepareTestDeps({ getActiveMcpLoopbackRuntime: vi.fn(loopbackRuntime) });
-    const context = await fixture.prepare({
-      sessionKey: "agent:main:main",
-      provider: "google-gemini-cli",
-      model: "gemini-2.5-pro",
-      nativeAuthOnly: true,
-      config: {},
-    });
-    try {
-      const { env } = resolveCliChildEnv(context.preparedBackend, context.params);
-      expect(env.GEMINI_CLI_HOME).toBe(home);
-      const settingsPath = expectDefined(
-        env.GEMINI_CLI_SYSTEM_SETTINGS_PATH,
-        "Gemini system settings path",
-      );
-      expect(settingsPath).toBe(context.preparedBackend.env?.GEMINI_CLI_SYSTEM_SETTINGS_PATH);
-      const settings = JSON.parse(fs.readFileSync(settingsPath, "utf8"));
-      expect(settings.mcp.allowed).toEqual(["openclaw"]);
-    } finally {
-      await context.preparedBackend.cleanup?.();
-    }
-  });
-
   it("preserves already-admitted authority through MCP grant transfer", async () => {
     const messageActionTurnCapability = "test-current-message-authority";
     const activateCapture = vi.fn(() => ({ captureNativeToolAuthority: () => true }));
@@ -480,7 +532,11 @@ export function registerCliMcpPreparationTests({
         workspaceDir,
         modelId: "test-model",
         messageProvider: "telegram",
-        requester: { channel: "telegram", senderId: "canonical-sender" },
+        requester: {
+          channel: "telegram",
+          senderId: "canonical-sender",
+          deviceId: "reviewer-device",
+        },
         accountId: undefined,
         inboundEventKind: "room_event",
         senderIsOwner: false,

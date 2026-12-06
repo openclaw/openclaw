@@ -538,7 +538,8 @@ function createSessionProgressHovercard(
     <>
       <Show when={projection.read()} keyed>
         {(_frame) => {
-          onSettled(() => {
+          // An empty preview can gain content during a commit. Its render root must flush afterward.
+          queueMicrotask(() => {
             if (open && hovercard.held && !hovercard.card) {
               showCurrent();
             }

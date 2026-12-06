@@ -4,7 +4,7 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveMutableFileOperandSnapshot } from "../infra/system-run-approval-binding.js";
 import { formatExecCommand } from "../infra/system-run-command.js";
 import { revalidateApprovedMutableFileOperand } from "../infra/system-run-file-snapshot.js";
@@ -86,6 +86,11 @@ let sharedFixtureRoot = "";
 let sharedRuntimeBinDir = "";
 let sharedFixtureId = 0;
 const sharedRuntimeBins = new Set<string>();
+
+beforeEach(() => {
+  vi.stubEnv("BASH_ENV", undefined);
+  vi.stubEnv("ENV", undefined);
+});
 
 beforeAll(() => {
   sharedFixtureRoot = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-run-plan-fixtures-"));
@@ -678,6 +683,18 @@ describe("hardenApprovedExecutionPaths", () => {
       expectedArgvIndex: 3,
     });
     const casesValue = [
+      {
+        name: "bash single-dash long option",
+        argv: ["/bin/bash", "-norc", "./run.sh", "allowed.sh"],
+        decoyName: "allowed.sh",
+        expectedArgvIndex: 2,
+      },
+      {
+        name: "bash verbose long option",
+        argv: ["/bin/bash", "-verbose", "./run.sh", "allowed.sh"],
+        decoyName: "allowed.sh",
+        expectedArgvIndex: 2,
+      },
       shellOption("separate set option", "-o", "errexit"),
       shellOption("combined set option", "-eo", "pipefail"),
       shellOption("combined trace option", "-xo", "errexit"),
@@ -690,6 +707,24 @@ describe("hardenApprovedExecutionPaths", () => {
         name: "yash plus interactive option",
         argv: ["yash", "+i", "./run.sh"],
         decoyName: "+i",
+        expectedArgvIndex: 2,
+      },
+      {
+        name: "zsh attached set option",
+        argv: ["zsh", "-obadpattern", "./run.sh", "allowed.sh"],
+        decoyName: "allowed.sh",
+        expectedArgvIndex: 2,
+      },
+      {
+        name: "mksh attached plus set option",
+        argv: ["mksh", "+oerrexit", "./run.sh", "allowed.sh"],
+        decoyName: "allowed.sh",
+        expectedArgvIndex: 2,
+      },
+      {
+        name: "zsh value-free shopt toggle",
+        argv: ["zsh", "-O", "./run.sh", "allowed.sh"],
+        decoyName: "allowed.sh",
         expectedArgvIndex: 2,
       },
     ];

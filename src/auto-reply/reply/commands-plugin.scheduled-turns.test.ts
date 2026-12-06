@@ -1,8 +1,9 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { gateAgentToolExecution } from "../../agents/agent-tool-availability.js";
+import * as agentTools from "../../agents/agent-tools.async.js";
 import { subagentRuns } from "../../agents/subagents/registry/subagent-registry-memory.js";
-import { listSwarmRunReservationIds } from "../../agents/subagents/swarm/swarm-scheduler.js";
 import {
   listSessionChildEntriesReadOnly,
   loadSessionEntry,
@@ -171,6 +172,35 @@ describe("requester-admitted scheduled commands", () => {
       });
     });
   });
+  it("stores only the tools the requester may call as the schedule's ceiling", async () => {
+    const original = agentTools.createOpenClawCodingToolsInternalAsync;
+    const required = new Set(["automations", "sessions_spawn", "agents_wait"]);
+    let refused: string | undefined;
+    // A listed tool this turn refuses must not become authority stored for later runs.
+    using _ = vi
+      .spyOn(agentTools, "createOpenClawCodingToolsInternalAsync")
+      .mockImplementation(async (...args) => {
+        const surface = await original(...args);
+        refused ??= surface.find((tool) => !required.has(tool.name))?.name;
+        return surface.map((tool) =>
+          tool.name === refused ? gateAgentToolExecution(tool, "refused on this turn") : tool,
+        );
+      });
+    await withCommandPlugin(async (fixture) => {
+      fixture.handler.mockImplementation(async (ctx) => {
+        await expectDefined(ctx.runtimeContext?.scheduledTurns, "schedule capability").schedule(
+          scheduleRequest(),
+        );
+        return { text: "scheduled" };
+      });
+      expect((await commandInvocation(fixture).run())?.reply?.text).toBe("scheduled");
+      const [job] = await fixture.readJobs();
+      const payload = expectDefined(job, "scheduled job").payload;
+      const toolsAllow = payload.kind === "agentTurn" ? payload.toolsAllow : undefined;
+      expect(toolsAllow).toContain("automations");
+      expect(toolsAllow).not.toContain(expectDefined(refused, "a refused listed tool"));
+    });
+  });
   it("does not expose schedules to ordinary commands", async () => {
     await withCommandPlugin(async (fixture) => {
       fixture.handler.mockImplementation((ctx) => ({
@@ -315,10 +345,7 @@ describe("native scheduled command execution", () => {
       });
     });
   });
-  /**
-   * Queues one native child from a scheduled occurrence. A published revocation settles the
-   * child while its lane is still full; otherwise it is released and meets its launch check.
-   */
+  /** A queued child keeps custody until capacity releases it to fresh turn admission. */
   async function releaseQueuedScheduledChild(
     change: "none" | "demotion" | "identity removal" | "unannounced narrowing",
   ) {
@@ -364,11 +391,6 @@ describe("native scheduled command execution", () => {
           await delay(50);
           capacity.expectWaiting(runId);
         }
-        if (change === "demotion" || change === "identity removal") {
-          // The revocation, not a freed slot, settles the waiting child.
-          await terminal(runId);
-          expect(listSwarmRunReservationIds()).not.toContain(runId);
-        }
       } finally {
         capacity.release();
       }
@@ -387,22 +409,16 @@ describe("native scheduled command execution", () => {
       error: "published reply runtime missing for main",
     });
   });
-  it.each(["demotion", "identity removal"] as const)(
-    "fails a queued scheduled child on its requester's %s without waiting for capacity",
+  it.each(["demotion", "identity removal", "unannounced narrowing"] as const)(
+    "releases queued scheduled custody to the normal turn admission after %s",
     async (change) => {
       await expect(releaseQueuedScheduledChild(change)).resolves.toMatchObject({
         status: "error",
-        error: "Queued channel operator authority changed; submit a new request.",
+        error: "published reply runtime missing for main",
       });
     },
   );
-  it("refuses a queued scheduled child at launch after an unannounced role change", async () => {
-    await expect(releaseQueuedScheduledChild("unannounced narrowing")).resolves.toMatchObject({
-      status: "error",
-      error: "Queued channel operator authority changed; submit a new request.",
-    });
-  });
-  it("ends a running scheduled occurrence when its channel requester is demoted", async () => {
+  it("finishes an admitted scheduled occurrence after its channel requester is demoted", async () => {
     await withCommandPlugin(async (fixture) => {
       const id = await createContinuation(fixture);
       const entered = createDeferredCore();
@@ -412,27 +428,23 @@ describe("native scheduled command execution", () => {
         await release.promise;
         return { text: "late occurrence output" };
       });
-      const before = await fixture.assistantOutputs();
-      let settled = false;
-      const run = fixture.cron.run(id, "force").finally(() => {
-        settled = true;
-      });
+      const run = fixture.cron.run(id, "force");
       try {
         await entered.promise;
         fixture.demoteOwner();
-        // The occurrence settles while its handler is still awaiting, not when it returns.
-        await vi.waitFor(() => expect(settled).toBe(true), { timeout: 10_000 });
+        release.resolve();
+        await run;
         expect(fixture.scheduledResults[0]).toMatchObject({
-          status: "error",
-          error: expect.stringContaining("Queued channel operator authority changed"),
-          errorClassification: { kind: "aborted" },
-          delivered: false,
+          status: "ok",
+          outputText: "late occurrence output",
         });
       } finally {
         release.resolve();
         await run;
       }
-      expect(await fixture.assistantOutputs()).toEqual(before);
+      expect(await fixture.assistantOutputs()).toEqual([
+        [{ type: "text", text: "late occurrence output" }],
+      ]);
     });
   });
   it("refuses a same-metadata plugin reload before command or input acceptance", async () => {
@@ -505,37 +517,50 @@ describe("native scheduled command execution", () => {
       expect((await fixture.readJobs())[0]?.state.pluginCommandRuns).toBe(1);
     });
   });
-  it("restores the real requester and commits command output only to the exact parent", async () => {
-    await withCommandPlugin(async (fixture) => {
-      const id = await createContinuation(fixture);
-      fixture.handler.mockImplementation(async (ctx) => {
-        expect(ctx.runtimeContext?.subagents).toBeDefined();
-        expect(ctx.runtimeContext?.scheduledTurns).toBeUndefined();
-        await expect(
-          expectDefined(ctx.runtimeContext?.llm, "strict model runtime").complete({
-            messages: [{ role: "user", content: "must never dispatch" }],
-          }),
-        ).rejects.toThrow(/admitted native subagent/);
-        return { text: "continued in original parent" };
+  it.each(["original", "reset"] as const)(
+    "restores the real requester and commits command output to the %s parent's current transcript",
+    async (parent) => {
+      await withCommandPlugin(async (fixture) => {
+        const id = await createContinuation(fixture);
+        const before = await fixture.userInputs();
+        const sessionId = parent === "reset" ? "replacement-parent" : "command-parent";
+        if (parent === "reset") {
+          await fixture.resetParent();
+        }
+        fixture.handler.mockImplementation(async (ctx) => {
+          expect(ctx.sessionId).toBe(sessionId);
+          expect(ctx.runtimeContext?.subagents).toBeDefined();
+          expect(ctx.runtimeContext?.scheduledTurns).toBeUndefined();
+          await expect(
+            expectDefined(ctx.runtimeContext?.llm, "strict model runtime").complete({
+              messages: [{ role: "user", content: "must never dispatch" }],
+            }),
+          ).rejects.toThrow(/admitted native subagent/);
+          return { text: "continued in current parent" };
+        });
+        await expect(fixture.cron.run(id, "force")).resolves.toMatchObject({ ok: true, ran: true });
+        expect(fixture.scheduledResults).toHaveLength(1);
+        expect(fixture.scheduledResults[0]).toMatchObject({
+          status: "ok",
+          executionStarted: true,
+          sessionId,
+          delivered: false,
+          deliveryAttempted: false,
+          outputText: "continued in current parent",
+        });
+        expect(fixture.handler).toHaveBeenCalledTimes(2);
+        expect((await fixture.readJobs())[0]?.state.pluginCommandRuns).toBe(1);
+        expect(await fixture.userInputs(sessionId)).toHaveLength(parent === "reset" ? 1 : 2);
+        expect(await fixture.assistantOutputs(sessionId)).toEqual([
+          [{ type: "text", text: "continued in current parent" }],
+        ]);
+        if (parent === "reset") {
+          expect(await fixture.userInputs()).toEqual(before);
+          expect(await fixture.assistantOutputs()).toEqual([]);
+        }
       });
-      await expect(fixture.cron.run(id, "force")).resolves.toMatchObject({ ok: true, ran: true });
-      expect(fixture.scheduledResults).toHaveLength(1);
-      expect(fixture.scheduledResults[0]).toMatchObject({
-        status: "ok",
-        executionStarted: true,
-        sessionId: "command-parent",
-        delivered: false,
-        deliveryAttempted: false,
-        outputText: "continued in original parent",
-      });
-      expect(fixture.handler).toHaveBeenCalledTimes(2);
-      expect((await fixture.readJobs())[0]?.state.pluginCommandRuns).toBe(1);
-      expect(await fixture.userInputs()).toHaveLength(2);
-      expect(await fixture.assistantOutputs()).toEqual([
-        [{ type: "text", text: "continued in original parent" }],
-      ]);
-    });
-  });
+    },
+  );
   it.each(["stop", "cancel", "reset", "restricted tools"] as const)(
     "refuses late effects after %s while a command is pending",
     async (change) => {
@@ -614,26 +639,19 @@ describe("native scheduled command execution", () => {
       });
     },
   );
-  it.each(["reset", "revoked operator"] as const)(
-    "refuses a %s before command or input acceptance",
-    async (change) => {
-      await withCommandPlugin(async (fixture) => {
-        const id = await createContinuation(fixture);
-        const before = await fixture.userInputs();
-        if (change === "reset") {
-          await fixture.resetParent();
-        } else {
-          fixture.revokeOwner();
-        }
-        fixture.handler.mockClear();
-        await fixture.cron.run(id, "force");
-        expect(fixture.scheduledResults[0]).toMatchObject({
-          status: "error",
-          executionStarted: false,
-        });
-        expect(fixture.handler).not.toHaveBeenCalled();
-        expect(await fixture.userInputs()).toEqual(before);
+  it("refuses a revoked operator before command or input acceptance", async () => {
+    await withCommandPlugin(async (fixture) => {
+      const id = await createContinuation(fixture);
+      const before = await fixture.userInputs();
+      fixture.revokeOwner();
+      fixture.handler.mockClear();
+      await fixture.cron.run(id, "force");
+      expect(fixture.scheduledResults[0]).toMatchObject({
+        status: "error",
+        executionStarted: false,
       });
-    },
-  );
+      expect(fixture.handler).not.toHaveBeenCalled();
+      expect(await fixture.userInputs()).toEqual(before);
+    });
+  });
 });

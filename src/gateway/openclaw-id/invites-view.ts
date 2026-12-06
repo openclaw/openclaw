@@ -8,8 +8,32 @@ import {
   type InviteRecord,
   type MemberRole,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
+import type { AuthorityRefusal } from "./authority-result.js";
 import type { InviteReport, StoredClaw } from "./claw-store.js";
 import { isPendingExpired } from "./invite-expiry.js";
+
+/** Decodes unsigned local invite metadata at either Gateway transport boundary. */
+export function decodeInviteProfile(
+  value: unknown,
+  placeholder?: unknown,
+): { existingProfileId?: string; placeholder?: true } | AuthorityRefusal {
+  if (placeholder !== undefined && placeholder !== true) {
+    return { ok: false, code: "malformed", detail: "placeholder must be true when present" };
+  }
+  if (value === undefined) {
+    return placeholder ? { placeholder } : {};
+  }
+  if (placeholder) {
+    return {
+      ok: false,
+      code: "malformed",
+      detail: "an invite binds either an existing profile or a new placeholder, not both",
+    };
+  }
+  return typeof value === "string" && value.trim()
+    ? { existingProfileId: value }
+    : { ok: false, code: "malformed", detail: "existingProfileId must be a nonempty profile ID" };
+}
 
 /** One invite as listed to owners. */
 export type InviteView = {
@@ -20,6 +44,7 @@ export type InviteView = {
   createdAt: number;
   expiresAt: number;
   status: "open" | "pending" | "approved" | "denied" | "expired";
+  existingProfile?: InviteReport["existingProfile"];
   /** The redemption waiting for an owner decision. */
   pending:
     | {
@@ -67,6 +92,7 @@ function describeInvite(
     createdAt: invite.cap.created_at,
     expiresAt: invite.cap.expires_at,
     status,
+    ...(report?.existingProfile ? { existingProfile: report.existingProfile } : {}),
     pending: pending
       ? {
           accountId: pending.account_id,

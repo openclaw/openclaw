@@ -8,6 +8,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../../test/helpers/promise.js";
 import { captureRuntimeConfigAsyncReader, getRuntimeConfig } from "../../../config/config.js";
 import { loadExactSessionEntryReadOnly } from "../../../config/sessions/session-accessor.js";
+import type { SessionEntry } from "../../../config/sessions/types.js";
 import { callGateway } from "../../../gateway/call.js";
 import * as gatewayLifecycle from "../../../gateway/server-lifecycle-runtime-context.js";
 import { registerPluginSubagentRunFromGateway } from "../../../gateway/server-methods/agent-subagent-registration.js";
@@ -19,6 +20,7 @@ import {
   withPluginRuntimeGatewayRequestScope,
 } from "../../../plugins/runtime/gateway-request-scope.js";
 import type { AgentWaitResult } from "../../run-wait.js";
+import { abortControlledSubagents } from "../cancel-descendants.js";
 import { isSwarmRunActive } from "../swarm/swarm-scheduler.js";
 import * as killScopeOwner from "./subagent-control-kill-scope.js";
 import * as killSession from "./subagent-control-session.js";
@@ -52,6 +54,7 @@ import {
   writeSubagentSessionEntry,
 } from "./subagent-registry.persistence.test-support.js";
 import type { SubagentAdmissionRejection } from "./subagent-registry.types.js";
+import { resolveSubagentSessionStatus } from "./subagent-session-metrics.js";
 
 const fixture = useSubagentControlFixture();
 const runs = createControlRunFixture(() => fixture.stateDir);
@@ -80,7 +83,7 @@ async function writeRegistrationSession(runId: string, lifecycleRevision?: strin
   return { target, storePath, sessionEntry, childSessionKey: target.sessionKey };
 }
 
-it.each(["live", "revoked", "replaced child", "replaced Gateway"] as const)(
+it.each(["live", "replaced child", "replaced Gateway"] as const)(
   "settles an unstarted plugin registration with a %s owner",
   async (ownerState) => {
     const runId = "unstarted-plugin";
@@ -94,7 +97,7 @@ it.each(["live", "revoked", "replaced child", "replaced Gateway"] as const)(
     const context = createContext();
     let currentGateway = context;
     context.getRuntimeConfig = getRuntimeConfig;
-    const { client, revoked, source } = await retainedOperatorFixture(
+    const { client, source } = await retainedOperatorFixture(
       "unstarted-plugin-requester",
       context,
       () => currentGateway,
@@ -109,7 +112,6 @@ it.each(["live", "revoked", "replaced child", "replaced Gateway"] as const)(
         source: source.authority.source,
         scopes: ["operator.write"],
       });
-      retained?.assertCurrent();
       if (ownerState === "replaced Gateway") {
         announcementEntered.resolve();
         await continueAnnouncement.promise;
@@ -120,7 +122,7 @@ it.each(["live", "revoked", "replaced child", "replaced Gateway"] as const)(
           params.isChildSessionEffectsAllowed?.(),
         ]).toEqual([false, false]);
       }
-      return ownerState === "replaced Gateway" ? "intentional_non_delivery" : "delivered";
+      return ownerState === "replaced Gateway" ? "undelivered" : "delivered";
     });
     let rejectAdmission: SubagentAdmissionRejection | undefined;
     try {
@@ -133,7 +135,6 @@ it.each(["live", "revoked", "replaced child", "replaced Gateway"] as const)(
         },
         () =>
           registerPluginSubagentRunFromGateway({
-            cfg: getRuntimeConfig(),
             runId,
             childSessionKey,
             childAgentId: "main",
@@ -146,7 +147,6 @@ it.each(["live", "revoked", "replaced child", "replaced Gateway"] as const)(
             },
             gatewayContextResolver: context.resolveGatewayContext,
             assertCurrent: () => {
-              source.authority.assertCurrent();
               return sessionEntry;
             },
             admittedSession: {
@@ -160,9 +160,7 @@ it.each(["live", "revoked", "replaced child", "replaced Gateway"] as const)(
           }),
       );
       source.release();
-      if (ownerState === "revoked") {
-        revoked.abort(new Error("requester access revoked"));
-      } else if (ownerState === "replaced child") {
+      if (ownerState === "replaced child") {
         await writeSubagentSessionEntry({
           ...target,
           sessionId: "replacement-session",
@@ -181,17 +179,9 @@ it.each(["live", "revoked", "replaced child", "replaced Gateway"] as const)(
         ...rejectedRun,
         requesterSessionKey: "agent:main:main",
       });
-      if (ownerState !== "revoked") {
-        expect(fixture.announce).toHaveBeenCalledOnce();
-        if (ownerState !== "replaced Gateway") {
-          expect(loadSubagentRegistryFromSqlite().get(runId)?.delivery?.status).toBe("delivered");
-        }
-      } else {
-        expect(fixture.announce).not.toHaveBeenCalled();
-        const entry = expectDefined(subagentRuns.get(runId), "failed registration");
-        expect(() => subagentRuns.runWithCompletionAuthority(entry, () => "stale")).toThrow(
-          /authority/,
-        );
+      expect(fixture.announce).toHaveBeenCalledOnce();
+      if (ownerState !== "replaced Gateway") {
+        expect(loadSubagentRegistryFromSqlite().get(runId)?.delivery?.status).toBe("delivered");
       }
       if (ownerState === "replaced child") {
         expect(loadSubagentRegistryFromSqlite().get(runId)?.execution.suppressSessionEffects).toBe(
@@ -316,8 +306,8 @@ it("does not refresh session metadata when an owned abort marker is already pers
   expect(read()).toEqual(before);
 });
 
-it("revalidates the original session after deletion during cancellation result handoff", async () => {
-  const { target } = await runs.seed("prepared-publication", {
+it("keeps the claimed kill outcome after session deletion during result handoff", async () => {
+  const { target, storePath } = await runs.seed("prepared-publication", {
     childSessionKey: rootKey,
     expectsCompletionMessage: undefined,
   });
@@ -351,9 +341,11 @@ it("revalidates the original session after deletion during cancellation result h
   expect(onResult).toHaveBeenCalledExactlyOnceWith(result);
   expect(result).toMatchObject({
     found: true,
-    error: expect.stringContaining("ownership changed"),
+    killed: true,
+    targetState: { state: "terminal", task: { status: "cancelled" } },
   });
-  expect(result).not.toHaveProperty("targetState");
+  expect(result).not.toHaveProperty("error");
+  expect(readSession(storePath, rootKey)).toBeUndefined();
 });
 
 it.each([
@@ -643,7 +635,7 @@ describe("metadata publication", () => {
                 }),
           )
           .finally(release);
-        if (!replacement && publication !== "result") {
+        if (publication !== "result") {
           expect(result, JSON.stringify(result)).toMatchObject({ status: "ok", killed: 1 });
         }
         expect(state).toEqual({ holdingResult: true, joinedPublication: true });
@@ -657,21 +649,15 @@ describe("metadata publication", () => {
           expect(onSnapshot).toHaveBeenCalledExactlyOnceWith(result);
           expect(onResult).toHaveBeenCalledExactlyOnceWith(result);
           expect(result).toMatchObject({ found: true, killed: true });
-          if (replacement) {
-            expect(result).toHaveProperty("error", expect.stringContaining("ownership changed"));
-            expect(result).not.toHaveProperty("targetState");
-          } else {
-            expect(result).not.toHaveProperty("error");
-            expect(result).toMatchObject({
-              targetState: { state: "terminal", task: { status: "cancelled" } },
-            });
-          }
+          expect(result).not.toHaveProperty("error");
+          expect(result).toMatchObject({
+            targetState: { state: "terminal", task: { status: "cancelled" } },
+          });
           return;
         }
         if (replacement) {
-          expect(result, JSON.stringify(result)).toMatchObject({ status: "error", killed: 0 });
           expect(persisted?.abortedLastRun).not.toBe(true);
-          expect(subagentRuns.get(runId)?.endedReason).not.toBe("subagent-killed");
+          expect(subagentRuns.get(runId)).toMatchObject(killedRun);
         } else {
           expect(persisted?.abortedLastRun).toBe(true);
           expect(subagentRuns.get(runId)).toMatchObject(killedRun);
@@ -752,4 +738,72 @@ describe("metadata publication", () => {
       dispose();
     }
   });
+});
+
+// A woken session that later spawns its own child; the reported Stop ran after the wake ended.
+it("keeps a requester-less plugin wake out of main's Stop while its own Stop cascades", async () => {
+  const main = "agent:main:main";
+  const woken = "agent:main:dashboard:plugin-woken";
+  const childKey = "agent:main:subagent:woken-child";
+  const entries = new Map<string, SessionEntry>();
+  for (const [sessionKey, sessionId] of [
+    [main, "main-session"],
+    [woken, "woken-session"],
+    [childKey, "child-session"],
+  ] as const) {
+    const storePath = await writeSubagentSessionEntry({
+      stateDir: fixture.stateDir,
+      agentId: "main",
+      sessionKey,
+      defaultSessionId: sessionId,
+    });
+    entries.set(sessionKey, expectDefined(readSession(storePath, sessionKey), sessionKey).entry);
+  }
+  await registerPluginSubagentRunFromGateway({
+    runId: "plugin-wake",
+    childSessionKey: woken,
+    childAgentId: "main",
+    agentDir: path.join(fixture.stateDir, "agents", "main", "agent"),
+    workspaceDir: fixture.stateDir,
+    task: "wake",
+    pluginId: "wake-proof",
+    assertCurrent: () => entries.get(woken),
+  });
+  expect(subagentRuns.get("plugin-wake")).toMatchObject({
+    controllerSessionKey: woken,
+    requesterSessionKey: woken,
+  });
+  emitAgentEvent({
+    runId: "plugin-wake",
+    sessionKey: woken,
+    sessionId: "woken-session",
+    stream: "lifecycle",
+    data: { phase: "end" },
+  });
+  await fixture.settle();
+  expect(subagentRuns.get("plugin-wake")?.execution.status).toBe("terminal");
+  // The woken session's own later spawn.
+  await registerSubagentRun({
+    runId: "woken-child",
+    childSessionKey: childKey,
+    childAgentId: "main",
+    sessionEntry: entries.get(childKey),
+    requesterSessionKey: woken,
+    requesterAgentId: "main",
+    requesterDisplayKey: woken,
+    task: "long work",
+    cleanup: "keep",
+    expectsCompletionMessage: false,
+  });
+  const stop = (sessionKey: string) =>
+    abortControlledSubagents({ cfg: getRuntimeConfig(), sessionKey, agentId: "main" });
+
+  await stop(main);
+  await fixture.settle();
+  expect(resolveSubagentSessionStatus(subagentRuns.get("woken-child"))).toBe("running");
+
+  // The self-rooted row is selected once; descent through its own controller terminates.
+  await stop(woken);
+  await fixture.settle();
+  expect(resolveSubagentSessionStatus(subagentRuns.get("woken-child"))).toBe("killed");
 });

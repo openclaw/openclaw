@@ -10,13 +10,13 @@ import {
   asOptionalRecord,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import manifest from "./openclaw.plugin.json" with { type: "json" };
 
 type ClaudeListedCapabilities = {
   adaptiveThinking: boolean;
   xhighEffort: boolean;
   maxEffort: boolean;
   disabledThinking?: boolean;
-  serverCompaction?: boolean;
 };
 
 function readSupported(capabilities: unknown, path: readonly string[]): boolean | undefined {
@@ -40,13 +40,11 @@ function readClaudeListedCapabilities(capabilities: unknown): ClaudeListedCapabi
     return undefined;
   }
   const disabledThinking = readSupported(capabilities, ["thinking", "types", "disabled"]);
-  const serverCompaction = readSupported(capabilities, ["context_management", "compact_20260112"]);
   return {
     adaptiveThinking,
     xhighEffort,
     maxEffort,
     ...(disabledThinking === undefined ? {} : { disabledThinking }),
-    ...(serverCompaction === undefined ? {} : { serverCompaction }),
   };
 }
 
@@ -76,6 +74,8 @@ export const projectAnthropicLiveModels: LiveModelRowProjection = (rows, fallbac
       // Shipped rows are shared catalog objects; replace rather than mutate them.
       models[index] = {
         ...model,
+        // This projection consumes the native Anthropic listing, not a compatible host.
+        family: manifest.modelCatalog.providers.anthropic.family,
         thinkingLevelMap: {
           ...model.thinkingLevelMap,
           xhigh: claudeCapabilities.xhighEffort ? "xhigh" : null,

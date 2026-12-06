@@ -41,15 +41,17 @@ ACPX session state defaults to `acpx/` inside the OpenClaw state directory
 package directory do not need to be writable for session resets. An explicit
 `plugins.entries.acpx.config.stateDir` still overrides this location. Sessions in
 the former `<workspace>/state` default are migrated automatically at ACPX startup
-or by `openclaw doctor --fix` when the new default is empty. Set `stateDir` only
-if you want to keep the old location. If migration fails, ACPX warns and keeps
-using the old location for that process; the warning names the override to set.
+or by `openclaw doctor --fix` when the new default is empty and the old directory
+contains only recognizable ACPX session records. If it contains other files, ACPX
+leaves them and the sessions in place. If migration fails, ACPX warns and keeps
+using the old location for that process. Set `stateDir` to the path in the warning
+to keep that location.
 
 <AccordionGroup>
   <Accordion title="First-run gotchas">
     - If `plugins.allow` is set, it is a restrictive plugin inventory and **must** include `acpx`, or the installed ACP backend is intentionally blocked (`/acp doctor` reports the missing allowlist entry).
     - The Codex ACP adapter ships with the `acpx` plugin and launches locally when possible.
-    - Codex ACP runs with an isolated `CODEX_HOME`. OpenClaw copies trusted project trust entries plus safe model/provider routing config (`model`, `model_provider`, `model_reasoning_effort`, `sandbox_mode`, and safe `model_providers.<name>` fields) from the host Codex config; auth, notifications, and hooks stay on the host config only.
+    - Codex ACP runs with an isolated `CODEX_HOME`. OpenClaw copies trusted project trust entries plus safe model, context-window, and provider routing config (`model`, `model_provider`, `model_reasoning_effort`, `model_context_window`, `sandbox_mode`, and safe `model_providers.<name>` fields) from the host Codex config; auth, notifications, and hooks stay on the host config only.
     - Other target harness adapters may be fetched on demand with `npx` on first use.
     - Vendor auth must already exist on the host for that harness.
     - If the host has no npm or network access, first-run adapter fetches fail until caches are pre-warmed or the adapter is installed another way.
@@ -83,27 +85,28 @@ call those tools directly.
 With the `acpx` backend, use these ids as `/acp spawn <id>` or
 `sessions_spawn({ runtime: "acp", agentId: "<id>" })` targets:
 
-| Harness id   | Typical backend                                | Notes                                                                               |
-| ------------ | ---------------------------------------------- | ----------------------------------------------------------------------------------- |
-| `claude`     | Claude Code ACP adapter                        | Requires Claude Code auth on the host.                                              |
-| `codex`      | Codex ACP adapter                              | Explicit ACP fallback only when native `/codex` is unavailable or ACP is requested. |
-| `copilot`    | GitHub Copilot ACP adapter                     | Requires Copilot CLI/runtime auth.                                                  |
-| `cursor`     | Cursor CLI ACP (`cursor-agent acp`)            | Override the acpx command if a local install exposes a different ACP entrypoint.    |
-| `droid`      | Factory Droid CLI                              | Requires Factory/Droid auth or `FACTORY_API_KEY` in the harness environment.        |
-| `fast-agent` | fast-agent-mcp ACP adapter                     | Fetched on demand with `uvx`.                                                       |
-| `gemini`     | Gemini CLI ACP adapter                         | Requires Gemini CLI auth or API key setup.                                          |
-| `grok-build` | Grok Build CLI (`grok agent stdio`)            | Requires Grok Build installed and authenticated on the host.                        |
-| `iflow`      | iFlow CLI                                      | Adapter availability and model control depend on the installed CLI.                 |
-| `kilocode`   | Kilo Code CLI                                  | Adapter availability and model control depend on the installed CLI.                 |
-| `kimi`       | Kimi/Moonshot CLI                              | Requires Kimi/Moonshot auth on the host.                                            |
-| `kiro`       | Kiro CLI                                       | Adapter availability and model control depend on the installed CLI.                 |
-| `mux`        | Mux CLI ACP adapter                            | Fetched on demand with `npx`.                                                       |
-| `opencode`   | OpenCode ACP adapter                           | Requires OpenCode CLI/provider auth.                                                |
-| `openclaw`   | OpenClaw Gateway bridge through `openclaw acp` | Lets an ACP-aware harness talk back to an OpenClaw Gateway session.                 |
-| `pool`       | Poolside Agent (`pool acp`)                    | Requires the Poolside CLI installed and authenticated on the Gateway host.          |
-| `qoder`      | Qoder CLI                                      | Adapter availability and model control depend on the installed CLI.                 |
-| `qwen`       | Qwen Code / Qwen CLI                           | Requires Qwen-compatible auth on the host.                                          |
-| `trae`       | Trae CLI ACP adapter                           | Adapter availability and model control depend on the installed CLI.                 |
+| Harness id    | Typical backend                                | Notes                                                                               |
+| ------------- | ---------------------------------------------- | ----------------------------------------------------------------------------------- |
+| `antigravity` | Google Antigravity CLI (`agy acp`)             | Requires `agy` 1.5 or later on the host, signed in as the Gateway's OS account.     |
+| `claude`      | Claude Code ACP adapter                        | Requires Claude Code auth on the host.                                              |
+| `codex`       | Codex ACP adapter                              | Explicit ACP fallback only when native `/codex` is unavailable or ACP is requested. |
+| `copilot`     | GitHub Copilot ACP adapter                     | Requires Copilot CLI/runtime auth.                                                  |
+| `cursor`      | Cursor CLI ACP (`cursor-agent acp`)            | Override the acpx command if a local install exposes a different ACP entrypoint.    |
+| `droid`       | Factory Droid CLI                              | Requires Factory/Droid auth or `FACTORY_API_KEY` in the harness environment.        |
+| `fast-agent`  | fast-agent-mcp ACP adapter                     | Fetched on demand with `uvx`.                                                       |
+| `gemini`      | Gemini CLI ACP adapter                         | Requires Gemini CLI auth or API key setup.                                          |
+| `grok-build`  | Grok Build CLI (`grok agent stdio`)            | Requires Grok Build installed and authenticated on the host.                        |
+| `iflow`       | iFlow CLI                                      | Adapter availability and model control depend on the installed CLI.                 |
+| `kilocode`    | Kilo Code CLI                                  | Adapter availability and model control depend on the installed CLI.                 |
+| `kimi`        | Kimi/Moonshot CLI                              | Requires Kimi/Moonshot auth on the host.                                            |
+| `kiro`        | Kiro CLI                                       | Adapter availability and model control depend on the installed CLI.                 |
+| `mux`         | Mux CLI ACP adapter                            | Fetched on demand with `npx`.                                                       |
+| `opencode`    | OpenCode ACP adapter                           | Requires OpenCode CLI/provider auth.                                                |
+| `openclaw`    | OpenClaw Gateway bridge through `openclaw acp` | Lets an ACP-aware harness talk back to an OpenClaw Gateway session.                 |
+| `pool`        | Poolside Agent (`pool acp`)                    | Requires the Poolside CLI installed and authenticated on the Gateway host.          |
+| `qoder`       | Qoder CLI                                      | Adapter availability and model control depend on the installed CLI.                 |
+| `qwen`        | Qwen Code / Qwen CLI                           | Requires Qwen-compatible auth on the host.                                          |
+| `trae`        | Trae CLI ACP adapter                           | Adapter availability and model control depend on the installed CLI.                 |
 
 `pi` (pi-acp) is also registered in the acpx backend but is not a coding
 harness in the same sense as the others above.

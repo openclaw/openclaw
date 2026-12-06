@@ -32,7 +32,9 @@ export type UsageCostCollectionAccess = {
   listSqliteInstances: (
     agentId: string,
     storePath: string,
-  ) => Promise<Array<{ agentId: string; sessionId: string; updatedAtMs: number }>>;
+  ) => Promise<
+    Array<{ agentId: string; sessionId: string; updatedAtMs: number; generation?: string | null }>
+  >;
   readSqliteStats: (
     markers: readonly SqliteSessionFileMarker[],
   ) => Promise<
@@ -165,7 +167,7 @@ async function readUsageCostSqliteFiles(
 
 type UsageCostSqliteEntry = Pick<
   UsageCostSqliteFile,
-  "kind" | "sourcePath" | "sessionId" | "mtimeMs"
+  "kind" | "sourcePath" | "sessionId" | "mtimeMs" | "generation"
 >;
 
 /** Cache identity is independent of whether this refresh needs the transcript's bytes. */
@@ -175,6 +177,18 @@ export function resolveUsageCostTranscriptSourcePath(
   return source.kind === "sqlite"
     ? source.sourcePath
     : resolveSessionArchiveReadPath(source.sourcePath, source.stats);
+}
+
+/** Whether retained transcript files beside the store count toward usage since `minMtimeMs`. */
+export async function hasUsageCountedTranscriptFiles(
+  agentId: string,
+  params: { minMtimeMs: number; storePath: string } & UsageCostCollectionAccess,
+): Promise<boolean> {
+  const files = await listUsageCountedTranscriptFileSources(normalizeAgentId(agentId), {
+    ...params,
+    sessionsDir: resolveSessionArtifactDirectory(params.storePath),
+  });
+  return files.length > 0;
 }
 
 /** Discovery reads identities and mutation times; only refresh expands selected statistics. */
@@ -214,6 +228,7 @@ export async function listUsageCountedTranscriptSources(
       sourcePath,
       sessionId: marker.sessionId,
       mtimeMs: instances[index]!.updatedAtMs,
+      generation: instances[index]!.generation,
     };
   });
   const sqliteSessionIds = new Set(sqliteBacked.map((file) => file.sessionId).filter(Boolean));

@@ -6,10 +6,12 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { redactSensitiveText } from "../../logging/redact.js";
 import { AUTH_RATE_LIMIT_SCOPE_WORKER_TRANSFER, type AuthRateLimiter } from "../auth-rate-limit.js";
-import { sendJson, watchClientDisconnect } from "../http-common.js";
+import { readJsonBodyOrError, sendJson, watchClientDisconnect } from "../http-common.js";
 import { withSerializedRateLimitAttempt } from "../rate-limit-attempt-serialization.js";
+import { prepareArtifactDelta } from "./artifact-transfer-delta.js";
 import {
   ArtifactTransferBusyError,
+  type ArtifactTransferProgress,
   type ArtifactTransferService,
 } from "./artifact-transfer-service.js";
 
@@ -63,7 +65,8 @@ export async function handleArtifactTransferHttpRequest(
     ? parsed.pathname.slice(prefix.length)
     : "";
   if (
-    params.req.method !== "GET" ||
+    (params.req.method !== "GET" &&
+      !(params.req.method === "POST" && params.req.headers["x-openclaw-artifact"] === "files")) ||
     !SHA256_PATTERN.test(artifactKey) ||
     parsed.search ||
     parsed.hash
@@ -149,6 +152,12 @@ export function createArtifactTransferHttpCallback(
       kind: "authorized",
       handle: async () => {
         let servedBytes = 0;
+        let expectedBytes = capability.artifact.tarballBytes;
+        const progress: ArtifactTransferProgress = {
+          representation: "archive",
+          totalBytes: expectedBytes,
+        };
+        let dispose: (() => Promise<void>) | undefined;
         let interruptionReason: string | undefined;
         const authoritySignal = service.authorizationSignal(authorization);
         const recordAuthorityClosure = () => {
@@ -165,12 +174,38 @@ export function createArtifactTransferHttpCallback(
         const signal = AbortSignal.any([authoritySignal, clientAbort.signal]);
         let fileHandle: FileHandle | undefined;
         try {
-          const file = await service.openFile(authorization);
+          let file = await service.openFile(authorization);
           fileHandle = file?.handle;
           if (!file || signal.aborted || !service.isAuthorizationCurrent(authorization)) {
             sendOpaqueNotFound(res);
             return;
           }
+          const representation = req.headers["x-openclaw-artifact"];
+          if (representation === "manifest" || representation === "files") {
+            progress.representation = representation;
+            let selection: Buffer | undefined;
+            if (representation === "files") {
+              const body = await readJsonBodyOrError(req, res, 64 * 1024);
+              if (res.writableEnded) {
+                return;
+              }
+              if (typeof body !== "string" || Buffer.byteLength(body) > 41668) {
+                sendJson(res, 400, { error: "invalid_artifact_selection" });
+                return;
+              }
+              selection = Buffer.from(body, "base64");
+            }
+            const prepared = await prepareArtifactDelta(file, selection, signal);
+            dispose = prepared.dispose;
+            await file.handle.close();
+            fileHandle = prepared.handle;
+            file = prepared;
+            if (signal.aborted) {
+              return;
+            }
+          }
+          expectedBytes = file.bytes;
+          progress.totalBytes = expectedBytes;
           const range = req.headers.range;
           const start = range === undefined ? 0 : Number(/^bytes=(\d+)-$/u.exec(range)?.[1]);
           if (range !== undefined && (!Number.isSafeInteger(start) || start >= file.bytes)) {
@@ -188,7 +223,7 @@ export function createArtifactTransferHttpCallback(
               }
               servedBytes += chunk.length;
               try {
-                capability.onProgress?.(servedBytes);
+                capability.onProgress?.(servedBytes, progress);
               } catch {
                 // Progress observers cannot interrupt an authorized transfer.
               }
@@ -233,15 +268,20 @@ export function createArtifactTransferHttpCallback(
         } finally {
           stopWatchingDisconnect();
           authoritySignal.removeEventListener("abort", recordAuthorityClosure);
-          if (servedBytes !== capability.artifact.tarballBytes || !res.writableFinished) {
+          if (servedBytes !== expectedBytes || !res.writableFinished) {
             try {
-              capability.onInterrupted?.(servedBytes, interruptionReason ?? "stream error");
+              capability.onInterrupted?.(
+                servedBytes,
+                interruptionReason ?? "stream error",
+                progress,
+              );
             } catch {
               // Interruption observers cannot prevent capability/descriptor cleanup.
             }
           }
           try {
             await fileHandle?.close();
+            await dispose?.();
           } finally {
             service.finish(authorization);
           }

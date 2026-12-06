@@ -135,14 +135,10 @@ async function fixture() {
     queue: async (firstPolicy: Policy = {}, secondPolicy: Policy = {}) => {
       const first = request(firstPolicy);
       await entered.promise;
-      const queued = createDeferred<void>();
-      const withLease = bindingStore.withLease.bind(bindingStore);
-      vi.spyOn(bindingStore, "withLease").mockImplementation((identity, operation) => {
-        queued.resolve();
-        return withLease(identity, operation);
-      });
       const second = request(secondPolicy);
-      await queued.promise;
+      // The second request is admitted and waits on the first App thread start.
+      await vi.waitFor(() => expect(second.prepareSession).toHaveBeenCalledOnce());
+      await vi.advanceTimersByTimeAsync(0);
       return { first, second };
     },
     cleanup: async () => {
@@ -192,7 +188,8 @@ it("shares one cold native thread while isolating queued and warm requester limi
   expect(second.prepareSession).toHaveBeenCalledOnce();
   expect(warm.prepareSession).not.toHaveBeenCalled();
   expectSingleOwner();
-  expect(f.bindingStore.read(f.identity)).toMatchObject({ threadId: "app-thread" });
+  // The App thread is memory-only; it never becomes the session binding.
+  expect(f.bindingStore.read(f.identity)).toBeUndefined();
   expectLiveOwner();
   expect(methods()).not.toContain("turn/start");
   expect(methods()).not.toContain("thread/resume");

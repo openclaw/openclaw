@@ -1,3 +1,4 @@
+import { PROVIDER_STATE_SCOPE } from "@openclaw/ai/provider-types";
 import { normalizeCodexResponsesBaseUrlForOpenAISdk } from "@openclaw/ai/transports";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { TSchema } from "typebox";
@@ -8,7 +9,6 @@ import type {
 } from "../../../packages/gateway-protocol/src/schema/worker-inference.js";
 import { applyExtraParamsToAgent } from "../../agents/embedded-agent-runner/extra-params.js";
 import { wrapStreamFnWithDiagnosticModelCallEvents } from "../../agents/embedded-agent-runner/run/attempt.model-diagnostic-events.js";
-import { applyRuntimeContextCarrierRetention } from "../../agents/embedded-agent-runner/run/runtime-context-prompt.js";
 import { resolveSessionBoundaryPromptCacheKey } from "../../agents/embedded-agent-runner/run/session-boundary-prompt-cache-key.js";
 import { resolveEmbeddedAgentStream } from "../../agents/embedded-agent-runner/stream-resolution.js";
 import { mapThinkingLevel } from "../../agents/embedded-agent-runner/utils.js";
@@ -16,7 +16,12 @@ import { resolveFastModeForElapsed, resolveFastModeState } from "../../agents/fa
 import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
 import { registerProviderStreamForModel } from "../../agents/provider-stream.js";
 import { withPreparedSessionCapabilityRead } from "../../agents/subagents/spawn/subagent-session-store.js";
-import { normalizeUsage, hasObservedModelUsage, toDiagnosticUsage } from "../../agents/usage.js";
+import {
+  hasObservedModelUsage,
+  hasRecordedUsageCost,
+  normalizeUsage,
+  toDiagnosticUsage,
+} from "../../agents/usage.js";
 import { emitAgentEventForRunContext } from "../../infra/agent-events.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { emitTrustedDiagnosticEvent, isDiagnosticsEnabled } from "../../infra/diagnostic-events.js";
@@ -34,8 +39,9 @@ import type {
   Tool,
   Usage,
 } from "../../llm/types.js";
+import { resolveModelCostConfig } from "../../model-catalog/usage-pricing.js";
 import { withPluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
-import { estimateUsageCost, resolveModelCostConfig } from "../../utils/usage-format.js";
+import { estimateUsageCost } from "../../utils/usage-format.js";
 import { WORKER_PROVIDER_REPLAY_LOCAL_RETRY_MESSAGE } from "../../worker/transcript-message.js";
 import type { WorkerInferenceExecutor } from "./connection-identity.js";
 import type { PreparedWorkerInference } from "./inference-model.js";
@@ -52,9 +58,6 @@ import {
 } from "./placement-turn-claim-events.js";
 import { projectWorkerInferenceError } from "./worker-error.js";
 
-type WorkerInferenceStreamEvent = WorkerInferenceEventParams["event"];
-export type WorkerInferenceExecutionParams = Parameters<WorkerInferenceExecutor>[0];
-
 function buildContext(context: WorkerInferenceContext): Context | undefined {
   const tools: Tool[] = [];
   for (const tool of context.tools ?? []) {
@@ -64,13 +67,12 @@ function buildContext(context: WorkerInferenceContext): Context | undefined {
     tools.push({
       name: tool.name,
       description: tool.description,
-      parameters: structuredClone(tool.parameters) as TSchema,
+      parameters: tool.parameters as TSchema,
     });
   }
   return {
     ...(context.systemPrompt !== undefined ? { systemPrompt: context.systemPrompt } : {}),
-    // Clone so provider mutation cannot touch the request.
-    messages: structuredClone(context.messages) as Context["messages"],
+    messages: context.messages as Context["messages"],
     ...(tools.length > 0 ? { tools } : {}),
   };
 }
@@ -78,7 +80,7 @@ function buildContext(context: WorkerInferenceContext): Context | undefined {
 function toWorkerStreamEvent(
   event: AssistantMessageEvent,
   modelIdentity: WorkerInferenceModelIdentity,
-): WorkerInferenceStreamEvent | undefined {
+): WorkerInferenceEventParams["event"] | undefined {
   switch (event.type) {
     case "start":
       return {
@@ -121,7 +123,7 @@ function toWorkerStreamEvent(
 
 export const executePreparedWorkerInference = async (
   approved: PreparedWorkerInference,
-  params: WorkerInferenceExecutionParams,
+  params: Parameters<WorkerInferenceExecutor>[0],
 ): ReturnType<WorkerInferenceExecutor> => {
   const { identity, request, signal } = params;
   const { config, agentDir } = approved.runtimeSnapshot;
@@ -178,10 +180,6 @@ export const executePreparedWorkerInference = async (
       workspaceDir: approved.workspaceDir,
     });
     const authValue = prepared.auth.apiKey;
-    applyRuntimeContextCarrierRetention(
-      context.messages,
-      approved.transcriptPolicy.appendOnlyRuntimeContext,
-    );
     const streamAgent = resolveEmbeddedAgentStream({
       llmRuntime,
       currentStreamFn: llmRuntime.streamSimple,
@@ -215,10 +213,10 @@ export const executePreparedWorkerInference = async (
       runContext?.lifecycleStartedAt ??
       runContext?.registeredAt ??
       Date.now();
-    const admittedWebSearch =
-      (await getWorkerTurnToolSurface(identity)?.getSurface(identity))?.tools.some(
-        ({ definition }) => definition.name === "web_search",
-      ) === true;
+    // Hosted search follows the turn's allowance, not whether web_search is listed.
+    const toolSurface = getWorkerTurnToolSurface(identity);
+    await toolSurface?.getSurface(identity);
+    const admittedWebSearch = toolSurface?.isToolCallable("web_search") === true;
     // Capability preparation only catches the synchronous policy read.
     // An async callback lets SessionCapabilityReadRequired escape before the store is loaded.
     await withPreparedSessionCapabilityRead(() =>
@@ -271,6 +269,7 @@ export const executePreparedWorkerInference = async (
           {
             runId: request.runId,
             sessionId: request.sessionId,
+            authScope: agentDir,
             accountRoute: prepared.auth.profileId
               ? `profile:${prepared.auth.profileId}`
               : "direct:openai",
@@ -321,12 +320,10 @@ export const executePreparedWorkerInference = async (
       if (!hasObservedModelUsage(usage)) {
         return;
       }
-      const costUsd =
-        usage.cost?.total ??
-        estimateUsageCost({
-          usage,
-          cost: costConfig,
-        });
+      // One call prices exactly in any tier; an all-zero transport cost is only a placeholder.
+      const costUsd = hasRecordedUsageCost(usage.cost)
+        ? usage.cost?.total
+        : estimateUsageCost({ usage, cost: costConfig });
       emitTrustedDiagnosticEvent({
         type: "model.usage",
         trace: freezeDiagnosticTraceContext(trace),
@@ -364,6 +361,9 @@ export const executePreparedWorkerInference = async (
         ...(reasoning !== undefined ? { reasoning: mapThinkingLevel(reasoning) } : {}),
         signal: providerSignal,
         sessionId: request.sessionId,
+        ...(promptCacheContext.providerStateScope
+          ? { [PROVIDER_STATE_SCOPE]: promptCacheContext.providerStateScope }
+          : {}),
         ...(authValue ? { apiKey: authValue } : {}),
         promptCacheKey: resolveSessionBoundaryPromptCacheKey({
           ...promptCacheContext,

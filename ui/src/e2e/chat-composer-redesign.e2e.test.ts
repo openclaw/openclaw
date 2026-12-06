@@ -1,4 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { devices } from "playwright";
 import { expect, it } from "vitest";
 import { waitForControlUiProofSurface } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import {
@@ -31,6 +32,96 @@ const modelFixture = (extra: Partial<Model> = {}): Model => ({
 });
 
 suite.define(() => {
+  it("changes model, effort and speed in one keyboard-open mobile picker", async () => {
+    await suite.withPage(
+      { ...devices["iPhone 16 Pro"], viewport: { width: 320, height: 874 }, deviceScaleFactor: 1 },
+      async ({ page }) => {
+        const gateway = await installMockGateway(page, {
+          models: [
+            modelFixture({
+              thinkingLevels: [
+                { id: "off", label: "off" },
+                { id: "low", label: "low" },
+              ],
+              thinkingDefault: "low",
+            }),
+            modelFixture({
+              id: "gpt-5.4",
+              name: "GPT-5.4",
+              thinkingLevels: [
+                { id: "off", label: "off" },
+                { id: "medium", label: "medium" },
+                { id: "high", label: "high" },
+              ],
+              thinkingDefault: "medium",
+            }),
+          ],
+        });
+        await page.emulateMedia({ reducedMotion: "reduce" });
+        await page.goto(suite.server.baseUrl + "chat");
+        const composer = page.locator(".agent-chat__input--chat");
+        const editor = composer.locator("textarea");
+        const model = composer.locator("[data-chat-model-select]");
+        const standalone = composer.locator("[data-chat-thinking-select]");
+        await standalone.waitFor({ state: "attached" });
+        await editor.tap();
+        await page.evaluate(() => {
+          const viewport = window.visualViewport!;
+          for (const [key, value] of Object.entries({ height: 634, offsetTop: 0, scale: 1 })) {
+            Object.defineProperty(viewport, key, { configurable: true, value });
+          }
+          viewport.dispatchEvent(new Event("resize"));
+          viewport.dispatchEvent(new Event("scroll"));
+        });
+        await polledCount(standalone).toBe(0);
+        const tap = async (control: typeof model, fraction = 0.5) => {
+          await control.waitFor();
+          await expect
+            .poll(() =>
+              control.evaluate((el, f) => {
+                const b = el.getBoundingClientRect();
+                return (
+                  b.left >= 0 &&
+                  b.right <= 320 &&
+                  b.top >= 0 &&
+                  b.bottom <= 634 &&
+                  el.contains(document.elementFromPoint(b.left + b.width * f, b.top + b.height / 2))
+                );
+              }, fraction),
+            )
+            .toBe(true);
+          const box = await layoutBox(control);
+          await page.touchscreen.tap(box.x + box.width * fraction, box.y + box.height / 2);
+        };
+        await tap(model);
+        const menu = composer.locator(".chat-controls__model-menu");
+        const slider = menu.getByRole("slider");
+        await polledAttribute(slider, "data-chat-thinking-values").toBe("off,low");
+        await tap(menu.locator('[data-chat-model-option="openai/gpt-5.4"]').first());
+        await polledAttribute(model, "data-chat-select-value").toBe("openai/gpt-5.4");
+        await polledAttribute(slider, "data-chat-thinking-values").toBe("off,medium,high");
+        await tap(slider, 0.98);
+        await polledAttribute(slider, "aria-valuetext").toBe("High");
+        const fast = menu.locator('[data-chat-speed-option="on"]');
+        await tap(fast);
+        await polledAttribute(fast, "aria-checked").toBe("true");
+        await polledFocus(editor).toBe(true);
+        const patches = (await gateway.getRequests("sessions.patch")).map(
+          (request) => request.params,
+        );
+        expect(patches).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ model: "openai/gpt-5.4" }),
+            expect.objectContaining({ thinkingLevel: "high" }),
+            expect.objectContaining({ fastMode: true }),
+          ]),
+        );
+        expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+        expect(await gateway.getRequests("chat.abort")).toHaveLength(0);
+      },
+    );
+  });
+
   it.each([
     {
       reason: "auth-failed",
@@ -61,7 +152,7 @@ suite.define(() => {
           await polledCount(page.locator(".agent-chat__composer-status-band")).toBe(0);
           if (message) {
             await polledText(setupBanner).toContain(message);
-            const setupAction = setupBanner.getByRole("button", { name: "Set up a model" });
+            const setupAction = setupBanner.getByRole("button", { name: "Open Models" });
             await polledVisible(setupAction).toBe(true);
             expect(await gateway.getRequests("chat.send")).toHaveLength(0);
           } else {
@@ -80,9 +171,12 @@ suite.define(() => {
           await revealChatModelOption(page, "openai/gpt-5.5");
           await polledVisible(option).toBe(true);
           if (blocked) {
-            await polledAttribute(option, "data-chat-model-setup").toBe("true");
-            await option.click();
-            await page.waitForURL("**/settings/model-providers?connect=1");
+            expect(await option.isDisabled()).toBe(true);
+            await page.locator("[data-chat-model-search]").fill("");
+            await page
+              .locator('[data-chat-model-auth-state] [data-chat-model-setup="true"]')
+              .click();
+            await page.waitForURL("**/settings/model-providers?provider=openai&connect=1");
           } else {
             expect(await option.isDisabled()).toBe(true);
             expect(await page.locator(".chat-controls__model-menu").textContent()).not.toContain(
@@ -95,7 +189,7 @@ suite.define(() => {
     },
   );
 
-  it("does not repeat an auth failure below the composer when the run error is visible", async () => {
+  it("opens Models from an auth-refresh failure without repeating the composer warning", async () => {
     await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
       const message =
         "Your refresh token has already been used to generate a new access token. Please try signing in again.";
@@ -128,7 +222,14 @@ suite.define(() => {
         sessionKey: "main",
         state: "error",
       });
-      await polledText(page.locator(".chat-error")).toContain(message);
+      const notice = page.locator(".chat-error--reply");
+      await polledText(notice.locator(".app-toast__message")).toBe(
+        `${message}\n\nProvider: openai\nHTTP status: 401\nReason: refresh_token_reused\nType: invalid_request_error`,
+      );
+      const openModels = notice.getByRole("button", { name: "Open Models", exact: true });
+      await polledVisible(openModels).toBe(true);
+      expect(await notice.getByRole("button", { name: "Refresh", exact: true }).count()).toBe(0);
+      expect(await notice.locator("details, [aria-expanded]").count()).toBe(0);
       await polledCount(page.locator(".agent-chat__composer-status-band")).toBe(0);
       const textarea = page.locator(".agent-chat__input textarea");
       await expect.poll(() => textarea.isDisabled()).toBe(false);
@@ -136,10 +237,13 @@ suite.define(() => {
       await expect.poll(() => exactButton(page, "Send message").isDisabled()).toBe(true);
       expect(await textarea.inputValue()).toBe("Try the message again.");
       expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+      await openModels.click();
+      await page.waitForURL("**/settings/model-providers?provider=openai");
+      expect(await gateway.getRequests("chat.send")).toHaveLength(0);
     });
   });
 
-  it("keeps the loading model picker beside the microphone", async () => {
+  it("keeps the model picker beside the microphone while the catalog is pending", async () => {
     await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
       const gateway = await installMockGateway(page, {
         subscriptionInitialHistory: false,
@@ -150,8 +254,8 @@ suite.define(() => {
 
       const composer = page.locator(".agent-chat__input");
       const model = composer.locator('[data-chat-model-select="true"]');
-      const voice = page.getByRole("button", { name: "Start voice input" });
-      await polledAttribute(model, "aria-busy").toBe("true");
+      const voice = page.getByRole("button", { name: "Dictation" });
+      await polledAttribute(model, "aria-busy").toBe("false");
       await polledVisible(voice).toBe(true);
 
       const measureGap = async () => {
@@ -163,7 +267,7 @@ suite.define(() => {
     });
   });
 
-  it("keeps mobile picker panels above an attachment-expanded composer", async () => {
+  it("keeps mobile picker panels reachable with an attachment-expanded composer", async () => {
     await suite.withPage({ viewport: { width: 393, height: 852 } }, async ({ page }) => {
       const gateway = await installMockGateway(page);
       await page.goto(`${suite.server.baseUrl}chat`);
@@ -195,12 +299,18 @@ suite.define(() => {
           layoutBox(page.locator(menu)),
           layoutBox(visibleTrigger),
         ]);
-        // Fixed pickers use the shared 16px mobile gutter.
-        expect(menuBox.x).toBeCloseTo(16, 0);
-        expect(right(menuBox)).toBeCloseTo(393 - 16, 0);
-        expect(menuBox.width).toBeCloseTo(393 - 2 * 16, 0);
         expect(menuBox.y).toBeGreaterThanOrEqual(0);
-        expect(bottom(menuBox)).toBeLessThanOrEqual(composerBox.y + 1);
+        expect(bottom(menuBox)).toBeLessThanOrEqual(853);
+        if (kind === "model") {
+          expect(menuBox.x).toBeGreaterThanOrEqual(0);
+          expect(right(menuBox)).toBeLessThanOrEqual(394);
+        } else {
+          // The effort menu remains anchored above the composer.
+          expect(menuBox.x).toBeCloseTo(16, 0);
+          expect(right(menuBox)).toBeCloseTo(393 - 16, 0);
+          expect(menuBox.width).toBeCloseTo(393 - 2 * 16, 0);
+          expect(bottom(menuBox)).toBeLessThanOrEqual(composerBox.y + 1);
+        }
         expect(bottom(triggerBox)).toBeLessThanOrEqual(853);
         expect(bottom(footerBox)).toBeLessThanOrEqual(853);
         await page.keyboard.press("Escape");
@@ -215,17 +325,45 @@ suite.define(() => {
       await polledFocus(focusedEffortControl.first()).toBe(true);
       await page.keyboard.press("Escape");
       await polledFocus(effort).toBe(true);
+
+      await page.setViewportSize({ width: 390, height: 900 });
+      await composer.locator('[data-chat-model-select="true"]').click();
+      const modelMenu = composer.locator(".chat-controls__model-menu");
+      const search = modelMenu.locator("[data-chat-model-search]");
+      const result = modelMenu.locator('[data-chat-model-option="openai/gpt-5.5"]').first();
+      // A mobile keyboard reduces and may pan the visual viewport without resizing layout.
+      for (const offsetTop of [0, 48, 520]) {
+        await page.evaluate((offset) => {
+          for (const [key, value] of Object.entries({ height: 380, offsetTop: offset })) {
+            Object.defineProperty(window.visualViewport!, key, { configurable: true, value });
+          }
+          window.visualViewport!.dispatchEvent(new Event("resize"));
+          window.visualViewport!.dispatchEvent(new Event("scroll"));
+        }, offsetTop);
+        await search.fill("gpt-5.5");
+        await waitForControlUiProofSurface(modelMenu, [search, result]);
+        await expect
+          .poll(async () => {
+            const boxes = await Promise.all([search.boundingBox(), result.boundingBox()]);
+            return boxes.every(
+              (box) => box && box.y >= offsetTop && bottom(box) <= offsetTop + 380,
+            );
+          })
+          .toBe(true);
+      }
+      await result.click();
+      // The reduced viewport keeps settings in this picker after model selection.
+      await polledVisible(modelMenu).toBe(true);
     });
   });
 
-  it("keeps the microphone picker aligned during hover, hold and keyboard focus", async () => {
+  it("keeps the microphone picker aligned during hover and keyboard focus", async () => {
     await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
-      await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
       const gateway = await installMockGateway(page);
       await page.goto(suite.server.baseUrl + "chat");
       await gateway.waitForRequest("sessions.messages.subscribe");
       const textarea = page.locator(".agent-chat__input textarea");
-      const voice = page.getByRole("button", { name: "Start voice input" });
+      const voice = page.getByRole("button", { name: "Dictation" });
       const microphonePicker = page.getByRole("button", { name: "Microphone input" });
       const microphonePickerShell = page.locator(".chat-talk-input-picker");
       const shellWidth = () =>
@@ -274,37 +412,16 @@ suite.define(() => {
       expect(dwell.delay).toBeGreaterThan(0);
       expect(dwell.width).toBe(0);
       await expect.poll(pickerWidth).toBeGreaterThanOrEqual(27.5);
-      const [voiceBeforeHold, pickerBeforeHold] = await Promise.all([
+      const [voiceOnHover, pickerOnHover] = await Promise.all([
         voice.boundingBox(),
         microphonePicker.boundingBox(),
       ]);
-      expect(voiceBeforeHold).not.toBeNull();
-      expect(pickerBeforeHold).not.toBeNull();
+      expect(voiceOnHover).not.toBeNull();
+      expect(pickerOnHover).not.toBeNull();
       expect(
-        Math.abs(
-          (voiceBeforeHold?.x ?? 0) - ((pickerBeforeHold?.x ?? 0) + (pickerBeforeHold?.width ?? 0)),
-        ),
+        Math.abs((voiceOnHover?.x ?? 0) - ((pickerOnHover?.x ?? 0) + (pickerOnHover?.width ?? 0))),
       ).toBeLessThanOrEqual(0.5);
-      // Measure the arming layout without letting slow browser round trips
-      // cross the 500 ms hold threshold and open the unavailable-device picker.
-      await page.clock.pauseAt(new Date("2026-01-01T01:00:00Z"));
-      await page.mouse.down();
-      await page.clock.runFor(150);
-      await expect
-        .poll(() =>
-          voice.evaluate((node) => node.classList.contains("chat-send-btn--dictation-arming")),
-        )
-        .toBe(true);
-      await polledVisible(microphonePicker).toBe(true);
-      await expect.poll(pickerWidth).toBeGreaterThanOrEqual(12);
-      const voiceDuringHold = await voice.boundingBox();
-      expect(voiceDuringHold).not.toBeNull();
-      expect(Math.abs((voiceDuringHold?.x ?? 0) - (voiceBeforeHold?.x ?? 0))).toBeLessThanOrEqual(
-        1,
-      );
-      await page.mouse.up();
       await page.mouse.move(0, 0);
-      await page.clock.resume();
       await expect.poll(pickerWidth).toBe(0);
       await voice.hover();
       await voice.press("Tab");

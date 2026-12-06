@@ -1,35 +1,11 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { SessionTranscriptContextVersion } from "../../config/sessions/session-accessor.sqlite-contract.js";
 import type {
-  SessionTranscriptRuntimeTarget,
-  SessionTranscriptWriteScope,
-} from "../../config/sessions/session-accessor.types.js";
-import type { InternalSessionEntry } from "../../config/sessions/types.js";
+  CommittedCompactionAppend,
+  PreparedCompactionAppend,
+} from "../../config/sessions/session-compaction-persistence.types.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
+import { generateSessionEntryId } from "./session-manager-id.js";
 import type { CompactionEntry } from "./session-manager-types.js";
-
-/** Prepared data only; the original runtime owner still authorizes the commit. */
-export type PreparedCompactionAppend = {
-  scope: SessionTranscriptRuntimeTarget &
-    Pick<
-      SessionTranscriptWriteScope,
-      "env" | "expectedLifecycleRevision" | "expectedWriterRunId" | "expectedOwner"
-    >;
-  event: CompactionEntry;
-  appendIntent?: "active-branch";
-  expectedMutationAt?: number | null;
-  initializeEntry?: boolean;
-};
-
-type CommittedCompactionAppend = {
-  result: CompactionEntry;
-  before: SessionTranscriptContextVersion;
-  after: SessionTranscriptContextVersion;
-};
-
-export type CommittedCompactionBoundary = CommittedCompactionAppend & {
-  entry: InternalSessionEntry;
-};
 
 export type CompactionAppendPersistence = (
   prepared: PreparedCompactionAppend,
@@ -102,4 +78,30 @@ export function getSessionCompactionPersistenceAsync(
 ): CompactionAppendPersistenceAsync | undefined {
   const current = asyncInvocation.getStore();
   return current?.active && current.manager === manager ? current.persist : undefined;
+}
+
+/** Both public manager append and transcript-view commit use this canonical envelope. */
+export function createSessionCompactionEntry(
+  parentId: string | null,
+  summary: string,
+  firstKeptEntryId: string,
+  tokensBefore: number,
+  details?: unknown,
+  fromHook?: boolean,
+  metadata?: CompactionEntry["__openclaw"],
+  tokensAfter?: number,
+): CompactionEntry {
+  return {
+    type: "compaction",
+    id: generateSessionEntryId(),
+    parentId,
+    timestamp: new Date().toISOString(),
+    summary,
+    firstKeptEntryId,
+    tokensBefore,
+    details,
+    fromHook,
+    ...(tokensAfter !== undefined ? { tokensAfter } : {}),
+    ...(metadata?.runId || metadata?.itemId ? { __openclaw: metadata } : {}),
+  };
 }

@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import { createServer } from "node:net";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -6,6 +7,7 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createNpmTarget, writePackageRoot } from "../infra/package-update-steps.test-support.js";
 import type { PackageUpdateTransaction } from "../infra/package-update-swap-contract.js";
 import { swapStagedPackageInstall } from "../infra/package-update-swap.js";
+import { listenServer } from "../infra/ports.test-support.js";
 import { resolveNpmGlobalPrefixLayoutFromPrefix } from "../infra/update-npm-prefix.js";
 import { installDurableServiceCli } from "./durable-service-entrypoint.js";
 import { installScheduledTask, stageScheduledTask } from "./schtasks-install.js";
@@ -171,6 +173,22 @@ it.each([false, true])(
     expect(f.args.warn).not.toHaveBeenCalled();
   },
 );
+
+it("leaves a running task untouched when its new port is occupied", async ({ skip }) => {
+  const f = await fixture(true);
+  native.probe.mockReturnValue({ status: "found", state: 4, enabled: true });
+  await using listener = createServer();
+  const { port } = await listenServer(skip, listener, 0, "127.0.0.1");
+  await expect(
+    installScheduledTask({
+      ...f.args,
+      env: { ...f.args.env, OPENCLAW_GATEWAY_PORT: "18789" },
+      programArguments: [...f.args.programArguments, "--port", String(port)],
+    }),
+  ).rejects.toThrow(String(port));
+  expect(native.stop).not.toHaveBeenCalled();
+  await f.assertRestored();
+});
 
 it.each(
   ["runtime", "arguments", "environment"].flatMap((change) => [
@@ -933,4 +951,35 @@ it("keeps the durable copy and its backup when task recovery cannot settle the r
   expect(warn).toHaveBeenCalledWith(
     expect.stringContaining("inspect the installation and backups"),
   );
+});
+
+it("restores an enabled task whose export places the update's disable in schema order", async () => {
+  const f = await fixture(true);
+  // Task Scheduler exports omit Enabled=true and serialize false after earlier settings.
+  const exported =
+    "<Task><Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><Hidden>false</Hidden></Settings><Actions><Exec><Command>original</Command></Exec></Actions></Task>";
+  let enabled = true;
+  const exportXml = (xml: string) =>
+    xml
+      .replace(/(<Settings>[\s\S]*?)<Enabled>(?:true|false)<\/Enabled>/u, "$1")
+      .replace("</Hidden>", enabled ? "</Hidden>" : "</Hidden><Enabled>false</Enabled>");
+  f.registration.xml = exported;
+  native.probe.mockImplementation(() => ({ status: "found", state: 3, enabled }));
+  const execute = native.exec.getMockImplementation()!;
+  native.exec.mockImplementation(async (command) => {
+    if (command[0] === "/Query") {
+      return { code: 0, stdout: exportXml(f.registration.xml), stderr: "" };
+    }
+    if (command.includes("/DISABLE") || command.includes("/ENABLE")) {
+      enabled = command.includes("/ENABLE");
+      return { code: 0, stdout: "", stderr: "" };
+    }
+    return execute(command);
+  });
+  const failure = new Error("Synthetic activation failure");
+  native.run.mockRejectedValueOnce(failure);
+  await expect(installScheduledTask(f.args)).rejects.toBe(failure);
+  expect(await fs.readFile(f.scriptPath)).toEqual(f.original);
+  expect(enabled).toBe(true);
+  expect(exportXml(f.registration.xml)).toBe(exported);
 });

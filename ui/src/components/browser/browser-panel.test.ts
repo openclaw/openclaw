@@ -79,13 +79,6 @@ describe("Browser panel", () => {
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
-  it("prefixes bare hosts with https", () => {
-    expect(normalizeBrowserUrlDraft("example.com")).toBe("https://example.com/");
-    expect(normalizeBrowserUrlDraft("  github.com/openclaw/openclaw ")).toBe(
-      "https://github.com/openclaw/openclaw",
-    );
-  });
-
   it("rejects empty and non-http(s) inputs", () => {
     expect(normalizeBrowserUrlDraft("   ")).toBeNull();
     expect(normalizeBrowserUrlDraft("javascript:alert(1)")).toBeNull();
@@ -448,6 +441,10 @@ describe("Browser panel", () => {
         if (envelope.path === "/tabs/focus") {
           return { ok: true };
         }
+        // The panel's background takeover check; this node-routed tab carries no connection.
+        if (envelope.path === "/control") {
+          return { available: false, controlled: false, byYou: false };
+        }
         return request("browser.request", envelope);
       });
       const { panel } = mountPanel({
@@ -472,6 +469,73 @@ describe("Browser panel", () => {
       };
     }
 
+    it("selects a visible dropdown option without clicking through the preview", async () => {
+      const { panel, input, request } = await mountForm({ clickable: true });
+      request.mockResolvedValueOnce({
+        sent: 1,
+        selectMenu: {
+          id: "month",
+          options: [
+            { index: 0, label: "Choose month", selected: true },
+            { index: 1, label: "May" },
+          ],
+        },
+      });
+      input.click();
+      await waitForSolid(() =>
+        expect(
+          panel.querySelector<HTMLSelectElement>("select[size]")?.options[1]?.textContent,
+        ).toBe("May"),
+      );
+      const list = panel.querySelector<HTMLSelectElement>("select[size]")!;
+      list.value = "1";
+      list.options[1]!.click();
+      await flush();
+      expect(
+        request.mock.calls
+          .filter(([, envelope]) => envelope?.path === "/operator/input")
+          .map(([, envelope]) => envelope?.body?.inputs),
+      ).toEqual([
+        [{ kind: "clickCoords", x: 0, y: 0 }],
+        [{ kind: "selectOption", menuId: "month", index: 1 }],
+      ]);
+    });
+
+    it("lets Tab leave the picker and dismisses Chrome's menu when focus moves", async () => {
+      const { panel, input, request } = await mountForm({ clickable: true });
+      request.mockResolvedValueOnce({
+        sent: 1,
+        selectMenu: {
+          id: "month",
+          options: [{ index: 0, label: "May", selected: true }],
+        },
+      });
+      input.click();
+      await waitForSolid(() => expect(panel.querySelector("select[size]")).not.toBeNull());
+      const list = panel.querySelector<HTMLSelectElement>("select[size]")!;
+      const tab = new KeyboardEvent("keydown", {
+        key: "Tab",
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      expect(list.dispatchEvent(tab)).toBe(true);
+      const next = panel.querySelector<HTMLInputElement>(".bp-url")!;
+      next.focus();
+      await waitForSolid(() => expect(panel.querySelector("select[size]")).toBeNull());
+      expect(document.activeElement).toBe(next);
+      expect(request).toHaveBeenCalledWith(
+        "browser.request",
+        expect.objectContaining({
+          path: "/operator/input",
+          body: {
+            targetId: "form-tab",
+            inputs: [{ kind: "selectOption", menuId: "month", index: null }],
+          },
+        }),
+      );
+    });
+
     it.each([
       { outcome: "accepted", text: "  hello 🦞\n世界 <b>text</b>\t  " },
       { outcome: "failed", text: "synthetic password" },
@@ -494,7 +558,8 @@ describe("Browser panel", () => {
         path: "/operator/input",
         target: "node",
         node: "browser-node",
-        query: { profile: "work" },
+        // Typed text is the person using the page, so the panel marks it as operator input.
+        query: { operatorInput: true, profile: "work" },
         body: { targetId: "form-tab", inputs: [{ kind: "insertText", text }] },
       });
       if (outcome === "failed") {

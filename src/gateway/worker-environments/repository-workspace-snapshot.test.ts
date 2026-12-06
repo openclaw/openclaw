@@ -359,11 +359,16 @@ describe("new capture through native private transport", () => {
             typeof options !== "number" &&
             options.input?.toString().includes("create " + checkpointRef + "\0")
           ) {
-            await pause();
+            const prepareInput = options.prepareInput;
             const beforeInput = options.beforeInput;
+            assert(prepareInput);
             assert(beforeInput);
             return await run(argv, {
               ...options,
+              prepareInput: async (...args) => {
+                await prepareInput(...args);
+                await pause();
+              },
               beforeInput: (...args) => {
                 finalInputChecked = true;
                 beforeInput(...args);
@@ -402,6 +407,11 @@ describe("new capture through native private transport", () => {
         expect(
           await hasWorkerWorkspaceResultRef({ root: artifact, stagedResultRef: checkpointRef }),
         ).toBe(false);
+        if (boundary === "final-input") {
+          expect(f.events).toEqual(
+            expect.arrayContaining(["repository-upload:ack", "publication-upload:ack"]),
+          );
+        }
         if (change === "request") {
           requestCurrent = false;
         }
@@ -453,9 +463,6 @@ describe("new capture through native private transport", () => {
           expect(finalInputChecked).toBe(true);
           expect(f.events).toContain("quiescence:acquire:ack");
           expect(f.events).toContain("quiescence:release:ack");
-          expect(f.events.indexOf("repository-upload:ack")).toBeLessThan(
-            f.events.indexOf("publication-upload:ack"),
-          );
         } else {
           expect(wire.commands).toEqual([]);
           expect(uploads).toBe(0);

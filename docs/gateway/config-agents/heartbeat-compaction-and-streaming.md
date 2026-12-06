@@ -18,8 +18,8 @@ Doctor preserves the job's schedule, scratch, model policy, and delivery setting
 edit or disable the resulting job in Automations instead of restoring this key.
 
 Use each job's `activeHours`, `idleOnly`, `payload.skipIfScratchEmpty`, and
-delivery policies for monitoring. New setup provisions one ordinary proactive
-check for the ambient owner; reloads and restarts do not recreate deleted jobs.
+delivery policies for monitoring. Fresh setup creates a disabled **Proactive
+check** for the ambient owner; reloads and restarts do not recreate deleted jobs.
 See [Heartbeat migration](/gateway/heartbeat) and
 [Monitoring policies](/automation/cron-jobs/schedules#monitoring-policies).
 
@@ -66,24 +66,15 @@ inherited credentials and `agents.defaults.sessionStore.agentId` for retired
   agents: {
     defaults: {
       compaction: {
-        enabled: false, // disable embedded proactive auto-compaction (default: true)
-        mode: "safeguard", // default | safeguard
-        provider: "my-provider", // id of a registered compaction provider plugin (optional)
-        thinkingLevel: "low", // optional override; omit for the provider default
+        enabled: true, // compact before a request that would not fit (default: true)
+        keepRecentTokens: 20000,
         timeoutSeconds: 180,
-        keepRecentTokens: 50000,
-        recentTurnsPreserve: 3,
-        identifierPolicy: "strict", // strict | off
-        qualityGuard: { enabled: true, maxRetries: 1 },
-        midTurnPrecheck: { enabled: false }, // optional tool-loop pressure check
         postIndexSync: "async", // off | async | await
-        postCompactionSections: ["Session Startup", "Red Lines"],
-        model: "openrouter/anthropic/claude-sonnet-4-6", // optional compaction-only model override
-        maxActiveTranscriptBytes: "20mb", // built-in preflight / Codex fresh-seed limit
-        notifyUser: true, // notices when compaction starts/completes and on memory-flush degradation (default: false)
+        maxActiveTranscriptBytes: "20mb", // Codex fresh-thread seed limit
+        notifyUser: true, // start/complete and memory-flush notices (default: false)
         memoryFlush: {
           enabled: true,
-          softThresholdTokens: 6000,
+          softThresholdTokens: 4000,
           forceFlushTranscriptBytes: "2mb",
         },
       },
@@ -92,29 +83,19 @@ inherited credentials and `agents.defaults.sessionStore.agentId` for retired
 }
 ```
 
-- `enabled`: when `false`, disables threshold-driven auto-compaction inside the embedded agent runtime. OpenClaw's preflight and overflow-recovery compaction paths and manual `/compact` remain available. Default: `true`.
-- `mode`: `default` or `safeguard` (summary quality audits and recent-turn preservation). See [Compaction](/concepts/compaction).
-- `provider`: id of a registered compaction provider plugin. When set, the provider's `summarize()` is called instead of built-in LLM summarization. Falls back to built-in on failure. Setting a provider forces `mode: "safeguard"`. See [Compaction](/concepts/compaction).
-- `thinkingLevel`: thinking level used only for embedded OpenClaw compaction summaries (`off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `adaptive`, `max`, `ultra`, or `inherit`). When omitted, the provider can supply a compaction preference; otherwise it defaults to `low`. Native local Ollama prefers `off` so summarization does not spend its request budget on thinking. Set `inherit` to reuse the session's current thinking level, or choose an explicit level to override the provider default. The selected level is clamped to the compaction model/runtime. Native Codex app-server compaction ignores this setting because the native compact request has no per-operation thinking override; OpenClaw logs a warning when configured.
-- `timeoutSeconds`: how long a built-in compaction model request may go without progress. Each request start and each streamed output token (text, reasoning or tool-call deltas; not keepalives) refreshes the window, so a slow request that keeps streaming finishes while a silent one is aborted after one window. The complete compaction stops after 10 windows (30 minutes by default) even if it keeps streaming. This also applies when a plugin context engine calls `delegateCompactionToRuntime`. Plugin-owned compaction keeps one window unless the engine explicitly declares `"onProgress"` in `info.acceptedHostParams` and reports progress through the supplied callback; that opt-in uses the same 10-window ceiling. Default: `180`.
-- `keepRecentTokens`: agent cut-point budget for keeping the most recent transcript tail verbatim. Default: `20000`.
-- `maxSummaryChars`: persisted client-side summary ceiling, including its context sections. Default: `16000`; integer range: `1000`–`200000`. `agents.entries.<id>.compaction.maxSummaryChars` overrides it for one agent. The active model token budget can require a smaller summary. Larger values increase replay cost; provider-native compaction is unchanged. The deterministic record appended after a generated summary has its own budget of up to 6,000 characters and does not count against this ceiling. See [Summary size](/concepts/compaction#summary-size).
-- `recentTurnsPreserve`: number of most recent user/assistant turns kept verbatim outside safeguard summarization. Default: `3`.
-- `identifierPolicy`: `strict` (default) or `off`. `strict` prepends built-in opaque identifier retention guidance during compaction summarization.
-- `qualityGuard`: bounded validation for built-in safeguard summaries. Enabled by default in safeguard mode. Checks the finalized summary's structure, pending asks, and exact identifiers, with at most `maxRetries` corrective attempts. If audits are exhausted or required facts cannot fit, OpenClaw stores the best available summary marked `details.qualityDegraded` so the session can continue. A failed corrective generation can reuse an earlier summary. Retention is best-effort on this path; `/status` shows degradation and the user receives a warning even when `notifyUser` is `false`. See [Compaction](/concepts/compaction#how-it-works) for losses and the separate automatic timeout fallback. Set `enabled: false` to skip the audit. Configured compaction-provider output keeps its provider-owned validation behavior.
-- `midTurnPrecheck`: optional estimated-pressure threshold between tool rounds, disabled by default. Enabling it reserves configured compaction headroom against the prepared request estimate. Independently, provider-measured usage triggers client maintenance at the smaller of 75% of the window and the reserve-based threshold, and every embedded request is checked against the full window. Matching prior provider usage accounts for the covered prefix; only pending items are estimated. Text uses CJK-aware sizing, and dense encoded data receives separate density accounting. Over-window requests stop before submission and reuse safe truncation or compaction recovery. Works with `default` and `safeguard` modes; unsettled tools and unsafe replay still prevent forced compaction.
-- `postIndexSync`: post-compaction session-memory reindex mode. Default: `"async"`. Use `"await"` for strongest freshness, `"async"` for lower compaction latency, or `"off"` only when session-memory sync is handled elsewhere. Async mode starts indexing before compaction returns but does not wait for it to finish; cold memory initialization can still add latency.
-- `postCompactionSections`: optional AGENTS.md H2/H3 section names to re-inject after compaction. Safeguard summaries read these sections from the effective agent workspace and log a warning if the file cannot be read or configured sections are missing. Leave unset or use `[]` to disable.
-- `model`: optional `provider/model-id` or bare alias from `agents.defaults.models` for compaction summarization only. Bare aliases resolve before dispatch; configured literal model IDs retain precedence on collisions. Use this when the main session should keep one model but compaction summaries should run on another; when unset, compaction uses the session's primary model.
-- `maxActiveTranscriptBytes`: optional positive bytes or a size string such as `"20mb"`. For the built-in runtime, triggers preflight compaction when the active transcript window (since the last compaction/reset, including its kept tail) reaches the limit. Direct Anthropic API-key routes discount cleared temporary runtime-context contents; raw storage and history hydration limits remain unchanged. For [Codex app-server](/plugins/codex-harness-runtime/compaction), bounds fresh-thread seeds instead of triggering ordinary-turn host compaction. Unset or `0` disables the guard. Owning engines can return a compacted successor identity; the built-in SQLite compactor keeps the current identity.
-- `notifyUser`: when `true`, sends brief context-maintenance notices to the user: when compaction starts and completes (for example, "Compacting context..." and "Compaction complete"), and when a pre-compaction memory flush is exhausted so the reply continues in a degraded state (for example, "Memory maintenance temporarily failed; continuing your reply."). Disabled by default. A degraded-summary warning is always shown, regardless of this setting.
-- `memoryFlush`: silent agentic turn before auto-compaction to store durable memories. The host resolves these settings with the active context window and fills timing fields that the selected memory provider omits from its plan. The flush uses the active session model and its normal fallback chain. `forceFlushTranscriptBytes` forces the flush when the model-visible transcript window reaches the threshold even if token counters are stale; after compaction, that window includes the retained tail and subsequent turns rather than discarded history. File-arm providers require writable workspace access; tools-arm providers do not.
+Compaction replaces older history with one checkpoint that has fixed sections, a stated budget, and the user's own messages quoted verbatim. It runs on the session's own model. See [Compaction](/concepts/compaction).
 
-Custom compaction instructions are code-owned. Implement a compaction provider
-plugin with `summarize()` for custom summary construction, and use
+- `enabled`: when `false`, disables compaction before model requests. Overflow-recovery compaction and manual `/compact` remain available. Default: `true`.
+- `keepRecentTokens`: how much of the most recent conversation stays verbatim after the checkpoint. Default: `20000`.
+- `timeoutSeconds`: how long a built-in compaction model request may go without progress. Each request start and each streamed output token refreshes the window, so a slow request that keeps streaming finishes while a silent one is aborted after one window. The complete compaction stops after 10 windows even if it keeps streaming. Plugin-owned compaction keeps one window unless the engine explicitly declares `"onProgress"` in `info.acceptedHostParams` and reports progress through the supplied callback. Default: `180`.
+- `postIndexSync`: post-compaction session-memory reindex mode. Default: `"async"`. Use `"await"` for strongest freshness, `"async"` for lower compaction latency, or `"off"` only when session-memory sync is handled elsewhere.
+- `maxActiveTranscriptBytes`: optional positive bytes or a size string such as `"20mb"`. Bounds history seeds for runtimes that start a fresh thread from OpenClaw history, such as [Codex app-server](/plugins/codex-harness-runtime/compaction). Unset or `0` disables it.
+- `notifyUser`: when `true`, sends brief notices when compaction starts and completes, and when a pre-compaction memory flush is exhausted so the reply continues in a degraded state. Default: `false`. A degraded-checkpoint warning is always shown, regardless of this setting.
+- `memoryFlush`: silent agentic turn before compaction to store durable memories. It uses the active session model and its normal fallback chain. `enabled` defaults to `true`; `softThresholdTokens` (default `4000`) runs the flush when context is that many tokens from the compaction threshold; `forceFlushTranscriptBytes` (default `"2mb"`, `0` disables) forces it when the model-visible history reaches that size even if token counters are stale. File-arm providers require writable workspace access; tools-arm providers do not.
+
+Custom summary construction belongs to a [context engine](/concepts/context-engine). Use
 `before_prompt_build` when post-compaction context must be injected into later
-model prompts. Doctor strips the retired instruction fields and points to these
-hooks.
+model prompts.
 
 ## `agents.defaults.contextPruning`
 
@@ -159,6 +140,26 @@ Notes:
 </Accordion>
 
 See [Session Pruning](/concepts/session-pruning) for behavior details.
+
+## `agents.defaults.promptCacheKeepWarm`
+
+Keeps the prompt cache of an idle interactive session warm. Shortly before the
+provider's known cache lifetime ends, the Gateway sends one read-only prewarm
+request that reads the session's cached prefix and generates no output, so the
+next turn reads the cache instead of rewriting the whole prompt. On by default.
+
+```json5
+{
+  agents: {
+    defaults: {
+      promptCacheKeepWarm: false, // default true
+    },
+  },
+}
+```
+
+See [Prompt caching](/reference/prompt-caching#idle-keep-warm) for which routes
+and sessions it covers and what each prewarm costs.
 
 ## Block streaming
 

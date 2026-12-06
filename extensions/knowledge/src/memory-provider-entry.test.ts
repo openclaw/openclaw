@@ -2,12 +2,13 @@ import { randomUUID } from "node:crypto";
 import { writeFile, readFile } from "node:fs/promises";
 import path from "node:path";
 import type { FeatureOperation } from "openclaw/plugin-sdk/feature-contract";
+import type { OpenClawPluginToolFactory } from "openclaw/plugin-sdk/plugin-entry";
 import { Check } from "typebox/value";
 import { expect, it } from "vitest";
 import { contract } from "./contract.js";
 import plugin from "./index.js";
 import { memoryFixture } from "./memory-provider.test-support.js";
-import { deriveMemoryFlushRequestId } from "./service.js";
+import { deriveMemoryFlushRequestId } from "./publication-request-id.js";
 import {
   hostApi,
   sessionActions,
@@ -21,27 +22,47 @@ const tempDirs = useTestTempDirs();
 it("entry retains native tools, denies untrusted provider callers and prompt honors missing capabilities", async () => {
   const base = tempDirs.make("knowledge-entry-");
   let capability;
-  const names: any = [],
-    services = [];
+  const factories = new Map<string, OpenClawPluginToolFactory>();
   plugin.register(
     hostApi(base, {
       extra: {
         registerMemoryCapability(c: any) {
           capability = c;
         },
-        registerService(s: any) {
-          services.push(s);
-        },
         ...sessionActions(),
-        registerTool(_f: any, options: any) {
-          names.push(options!.name);
+        registerTool(factory: OpenClawPluginToolFactory, options: { name: string }) {
+          factories.set(options.name, factory);
         },
       },
     }).api,
   );
-  expect(names.length).toBe(
+  expect(factories.size).toBe(
     Object.values<FeatureOperation>(contract.operations).filter((o) => o.tool).length,
   );
+  // Exercise the factories the host calls, not just the names in the manifest. Even
+  // the old UI's exact run-ID format cannot select a Scribe on its own.
+  const sessionKey = "agent:main:dock:scribe";
+  const listed = (scope?: string) =>
+    [...factories.values()]
+      .flatMap(
+        (factory) =>
+          factory({
+            sessionKey,
+            runId: `knowledge:scribe:conversations:${sessionKey}:attempt`,
+            toolBindings: scope ? { knowledge_scribe: scope } : undefined,
+          }) ?? [],
+      )
+      .map((tool) => tool.name);
+  const names = listed();
+  const conversationTools = ["knowledge_finish_conversation", "knowledge_plan_conversations"];
+  const memoryTool = "knowledge_memory_import_progress";
+  expect(names).not.toContain(memoryTool);
+  for (const tool of conversationTools) {
+    expect(names).not.toContain(tool);
+  }
+  expect(listed("conversations").toSorted()).toEqual([...names, ...conversationTools].toSorted());
+  expect(listed("memory").toSorted()).toEqual([...names, memoryTool].toSorted());
+  expect(listed("slack")).toEqual(names);
   expect(capability!.recallToolNames).toStrictEqual([
     "knowledge_grep",
     "knowledge_lookup",
@@ -56,9 +77,20 @@ it("entry retains native tools, denies untrusted provider callers and prompt hon
   const tools = ["knowledge_grep", "knowledge_remember", "knowledge_record", "knowledge_save_page"];
   const prompt = (t: string[]) =>
     capability!.promptBuilder({ availableTools: new Set(t) }).join("\n");
-  const stateRule = /alters what an existing page's State says, also rewrite that State/;
-  expect(prompt(tools.slice(0, 2))).not.toMatch(stateRule);
-  expect(prompt([...tools, "knowledge_status", "knowledge_ontology"])).toMatch(stateRule);
+  expect(prompt(tools.slice(0, 2))).not.toContain("knowledge-capture");
+  expect(prompt([...tools, "knowledge_status", "knowledge_ontology"])).toContain(
+    "knowledge-capture",
+  );
+  // The capture rule applies to page edits even without knowledge_remember.
+  const pageOnly = prompt([
+    "knowledge_grep",
+    "knowledge_record",
+    "knowledge_save_page",
+    "knowledge_status",
+    "knowledge_ontology",
+  ]);
+  expect(pageOnly).toContain("knowledge-capture");
+  expect(pageOnly).not.toMatch(/knowledge_remember/);
   // Writes are on by default, so the provider owns the pre-compaction flush.
   expect(capability!.providerFlushPlanResolver({}).persistenceToolNames).toStrictEqual([
     "knowledge_remember",

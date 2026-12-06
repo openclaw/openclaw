@@ -13,7 +13,11 @@ import {
   getMediaUnderstandingProvider,
 } from "../../media-understanding/provider-registry.js";
 import type { MediaUnderstandingProvider } from "../../media-understanding/provider-types.js";
-import { resolveTimeoutMs } from "../../media-understanding/resolve.js";
+import {
+  resolveImageRequestEndpoint,
+  resolveModelEntries,
+  resolveTimeoutMs,
+} from "../../media-understanding/resolve.js";
 import type { ImageCompressionPolicy } from "../../media/web-media.js";
 import { resolvePluginCapabilityProvider } from "../../plugins/capability-provider-runtime.js";
 import { runWithAsyncWorkResources } from "../../shared/async-work-resources.js";
@@ -89,7 +93,7 @@ export async function prepareImageCompressionPolicy(params: {
   };
 }
 
-function matchesImageTimeoutEntry(params: {
+function matchesImageModelEntry(params: {
   entry: MediaUnderstandingModelConfig;
   provider: string;
   model: string;
@@ -145,11 +149,12 @@ export async function runImagePrompt(params: {
     modelOverride: params.modelOverride,
     operatorAuthority: params.operatorAuthority,
     abortSignal: params.signal,
-    run: (provider, modelId) =>
+    run: (provider, modelId, configuredDefault) =>
       runWithAsyncWorkResources(async (onAcquired) => {
         const execution = bindOperatorModelExecution(params.operatorAuthority, {
           provider,
           model: modelId,
+          configuredDefault,
         });
         if (execution) {
           onAcquired({ release: execution.release });
@@ -183,11 +188,27 @@ export async function runImagePrompt(params: {
           providerCfg,
           preparedProviders ?? [],
         );
-        const sharedEntry = providerCfg.tools?.media?.models?.find((entry) =>
-          matchesImageTimeoutEntry({ entry, provider, model: modelId, providerRegistry }),
+        const media = providerCfg.tools?.media;
+        const matches = media?.models?.filter((entry) =>
+          matchesImageModelEntry({ entry, provider, model: modelId, providerRegistry }),
         );
+        const exact = matches?.find((entry) => entry.model?.trim());
+        const firstMatch = matches?.[0];
+        // Keep a URL and its headers together. A profile-only match does not redirect the image.
+        const endpointEntry =
+          exact?.baseUrl?.trim() ||
+          (media?.image?.baseUrl?.trim() && (exact?.headers || exact?.request?.headers))
+            ? exact
+            : matches?.find((entry) => !entry.model?.trim());
+        // Endpoint and timeout defaults may match a whole provider; credentials belong to an exact model entry.
+        const [selected] = resolveModelEntries({
+          cfg: providerCfg,
+          capability: "image",
+          providerRegistry,
+          modelOverride: { provider, model: modelId },
+        });
         const timeoutMs = resolveTimeoutMs(
-          sharedEntry?.timeoutSeconds ?? providerCfg.tools?.media?.image?.timeoutSeconds,
+          exact?.timeoutSeconds ?? firstMatch?.timeoutSeconds ?? media?.image?.timeoutSeconds,
           MEDIA_CAPABILITY_DEFAULTS.image.timeoutSeconds,
         );
         const imageProvider = getMediaUnderstandingProvider(provider, providerRegistry);
@@ -197,6 +218,9 @@ export async function runImagePrompt(params: {
           prompt: params.prompt,
           maxTokens: 4096,
           timeoutMs,
+          requestEndpoint: await resolveImageRequestEndpoint(media?.image, endpointEntry),
+          profile: selected?.entry.profile,
+          preferredProfile: selected?.entry.preferredProfile,
           ...(signal ? { signal } : {}),
           cfg: providerCfg,
           ...(params.agentId ? { agentId: params.agentId } : {}),

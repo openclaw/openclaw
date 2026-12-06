@@ -19,6 +19,7 @@ import {
   type BrowserWaitPredicateState,
 } from "./page-function-runtime.js";
 import { resolveStrictExistingUploadPaths } from "./paths.js";
+import { isPanelSelectOpen } from "./pw-panel-select.js";
 import {
   ensurePageState,
   getPageForTargetId,
@@ -46,6 +47,8 @@ import {
   type RawAnnotationInput,
   scaleAnnotations,
 } from "./screenshot-annotate.js";
+import type { ScreenshotCapture } from "./screenshot.js";
+import { matchBrowserUrlPattern } from "./url-pattern.js";
 
 const DEFAULT_UPLOAD_MIME_TYPE = "application/octet-stream";
 const PLAYWRIGHT_FILE_PAYLOAD_SIZE_LIMIT_BYTES = 50 * 1024 * 1024;
@@ -147,8 +150,16 @@ export async function waitForViaPlaywright(
     if (opts.selector) {
       await waitFor(page.locator(opts.selector).first().waitFor({ state: "visible", timeout }));
     }
-    if (opts.url) {
-      await waitFor(page.waitForURL(opts.url, { timeout }));
+    const urlPattern = opts.url;
+    if (urlPattern) {
+      // A string would reach Playwright's backtracking glob RegExp, which runs
+      // on this event loop against a URL the page chooses.
+      await waitFor(
+        page.waitForURL(
+          (url) => matchBrowserUrlPattern(urlPattern, url.href, { playwright: true }),
+          { timeout },
+        ),
+      );
     }
     if (opts.loadState) {
       await waitFor(page.waitForLoadState(opts.loadState, { timeout }));
@@ -205,6 +216,8 @@ type ScreenshotOptions = {
   type?: "png" | "jpeg";
   timeoutMs?: number;
   signal?: AbortSignal;
+  /** Effective launch mode recorded on the owned Chrome process, when known. */
+  headless?: boolean;
 };
 
 async function runScreenshotOperation<T>(
@@ -234,6 +247,26 @@ function screenshotLocator(page: Page, ref?: string, element?: string): Locator 
   return ref ? refLocator(page, ref) : element ? page.locator(element).first() : undefined;
 }
 
+async function renderHiddenTab(page: Page): Promise<() => Promise<void>> {
+  const session = await page
+    .context()
+    .newCDPSession(page)
+    .catch(() => undefined);
+  if (!session) {
+    return async () => {};
+  }
+  session.on("Page.screencastFrame", ({ sessionId }) => {
+    void session.send("Page.screencastFrameAck", { sessionId }).catch(() => {});
+  });
+  await session
+    .send("Page.startScreencast", { format: "jpeg", quality: 1, maxWidth: 1, maxHeight: 1 })
+    .catch(() => {});
+  return async () => {
+    await session.send("Page.stopScreencast").catch(() => {});
+    await session.detach().catch(() => {});
+  };
+}
+
 async function capturePageScreenshot(
   page: Page,
   opts: ScreenshotOptions,
@@ -242,6 +275,12 @@ async function capturePageScreenshot(
   opts.signal?.throwIfAborted();
   if (locator && opts.fullPage) {
     throw new Error("fullPage is not supported for element screenshots");
+  }
+  // Background tabs never produce a frame, so the native capture would never settle
+  // and keep this page's transition queue busy. Headless Chrome activates the tab, as
+  // the raw CDP path does; headed Chrome uses renderHiddenTab below without changing focus.
+  if (opts.headless !== false) {
+    await page.bringToFront().catch(() => {});
   }
   const type = opts.type ?? "png";
   const emulation = ensurePageState(page).emulation;
@@ -253,6 +292,9 @@ async function capturePageScreenshot(
   // Resolve a fixed handle with a bounded wait: an unbounded Locator screenshot
   // could keep retrying a missing selector after the caller has already timed out.
   const element = await locator?.elementHandle({ timeout: preparation.timeout });
+  // A DevTools screencast makes Chromium render the hidden tab for this capture
+  // without activating it, so the user's visible tab and focus never change.
+  const stopRendering = opts.headless === false ? await renderHiddenTab(page) : undefined;
   try {
     await element?.scrollIntoViewIfNeeded(preparation);
     opts.signal?.throwIfAborted();
@@ -315,14 +357,19 @@ async function capturePageScreenshot(
         });
       }
     } finally {
-      await element?.dispose();
+      try {
+        await element?.dispose();
+      } finally {
+        await stopRendering?.();
+      }
     }
   }
 }
 
 export async function takeScreenshotViaPlaywright(
-  opts: InteractionTargetOptions & ScreenshotOptions & { ref?: string; element?: string },
-): Promise<{ buffer: Buffer }> {
+  opts: InteractionTargetOptions &
+    ScreenshotOptions & { ref?: string; element?: string; selectMenuId?: string },
+): Promise<Pick<ScreenshotCapture, "buffer" | "closedSelectMenuId">> {
   const page = await getPageForTargetId(opts);
   return await runScreenshotOperation(page, opts, async (signal) => {
     restoreRoleRefsForTarget({ cdpUrl: opts.cdpUrl, targetId: opts.targetId, page });
@@ -331,7 +378,12 @@ export async function takeScreenshotViaPlaywright(
       { ...opts, signal },
       screenshotLocator(page, opts.ref, opts.element),
     );
-    return { buffer };
+    return {
+      buffer,
+      ...(opts.selectMenuId && !(await isPanelSelectOpen(page, opts.selectMenuId))
+        ? { closedSelectMenuId: opts.selectMenuId }
+        : {}),
+    };
   });
 }
 

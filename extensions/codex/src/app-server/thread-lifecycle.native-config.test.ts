@@ -391,15 +391,19 @@ describe("Codex native configuration lifecycle", () => {
           ? undefined
           : "",
     );
-    expect(frames.at(-1)?.[1]).toMatchObject({
-      developerInstructions: "<thread_policy>\n\n</thread_policy>",
-    });
+    // Replacing OpenClaw policy does not remove native collaboration guidance;
+    // managed threads now carry that guidance in the developer instructions.
+    const developerInstructions = frames.at(-1)?.[1].developerInstructions;
+    expect(developerInstructions).toMatch(/^<thread_policy>\n<collaboration_mode>\n/);
+    expect(developerInstructions).toMatch(/<\/collaboration_mode>\n<\/thread_policy>$/);
+    expect(developerInstructions).not.toContain("personal assistant running inside OpenClaw");
+    expect(developerInstructions).not.toContain("OpenClaw has dynamic tools");
     expect(frames.at(-1)?.[1].baseInstructions).toBe(key ? undefined : "");
     expect(resumed.preparedOpenClawBaseInstructions).toBeUndefined();
   });
 
   // The native-owned incognito continuation sends nothing, so reports keep the creation base.
-  it("reports the creation base on a native-owned incognito continuation", async () => {
+  it("preserves the creation base and generation config on a native-owned incognito continuation", async () => {
     params.sessionKey = "agent:main:dashboard:incognito-native-owned";
     registerCodexTestSessionIdentity(sessionFile, "session-1", params.sessionKey);
     const fixture = await createAgentLifecycleHarness({
@@ -408,7 +412,8 @@ describe("Codex native configuration lifecycle", () => {
           ? threadStartResult("native-owned-thread", { cwd: workspaceDir })
           : readNativeConfig(method),
     });
-    const first = await startOrResumeThread(lifecycleParams(fixture.client));
+    const common = { ...lifecycleParams(fixture.client), config: { model_verbosity: "low" } };
+    const first = await startOrResumeThread(common);
     const creationBase = first.preparedOpenClawBaseInstructions;
     const stored = await readCodexAppServerBinding(sessionFile);
     if (stored?.threadId !== first.threadId) {
@@ -417,7 +422,8 @@ describe("Codex native configuration lifecycle", () => {
     await writeCodexAppServerBinding(sessionFile, { ...stored, preserveNativeModel: true });
     await retainLiveThread(fixture.client, first);
     params.promptMode = "minimal"; // a base this live thread never receives
-    const continued = await startOrResumeThread(lifecycleParams(fixture.client));
+    common.config.model_verbosity = "high";
+    const continued = await startOrResumeThread(common);
 
     expect(continued).toMatchObject({ threadId: first.threadId, lifecycle: { action: "resumed" } });
     expect(continued.preparedOpenClawBaseInstructions).toBe(creationBase);
@@ -425,6 +431,7 @@ describe("Codex native configuration lifecycle", () => {
       /"thread\/(?:start|resume)"/u.test(line),
     );
     expect(threadRequests).toHaveLength(1);
+    expect(threadRequests[0]).toContain('"model_verbosity":"low"');
   });
 
   it("refuses warm incognito reuse when OpenClaw's base changes beside an authored native base", async () => {
@@ -475,7 +482,6 @@ describe("Codex native configuration lifecycle", () => {
       const closeHost = await bindProductionHarnessHostCapabilitiesForTest(params, {
         profileId: "operator-parent",
         scopes: ["operator.write"],
-        assertCurrent: () => {},
       });
       try {
         const pending = startOrResumeThread({
@@ -574,7 +580,7 @@ describe("Codex native configuration lifecycle", () => {
     },
   );
 
-  it.each(["missing issuer", "policy introduced during preparation"] as const)(
+  it.each(["missing issuer", "policy present at admission"] as const)(
     "refuses an unowned route before native dispatch when %s",
     async (restriction) => {
       const fixture = await createAgentLifecycleHarness({
@@ -585,17 +591,13 @@ describe("Codex native configuration lifecycle", () => {
           return readNativeConfig(method);
         },
       });
-      let modelPolicyRequired = false;
       const closeHost =
         restriction === "missing issuer"
           ? undefined
           : await bindProductionHarnessHostCapabilitiesForTest(params, {
               profileId: "restricted-caller",
               scopes: ["operator.write"],
-              assertCurrent: () => {},
-              get modelPolicy() {
-                return modelPolicyRequired ? { models: [], allows: () => false } : undefined;
-              },
+              modelPolicy: { models: [], allows: () => false },
             });
       if (restriction === "missing issuer") {
         params.hostCapabilities = createCodexTestHostCapabilities({
@@ -603,16 +605,9 @@ describe("Codex native configuration lifecycle", () => {
         });
       }
       try {
-        await expect(
-          startOrResumeThread({
-            ...lifecycleParams(fixture.client),
-            buildFinalConfigPatch: async () => {
-              await Promise.resolve();
-              modelPolicyRequired = true;
-              return {};
-            },
-          }),
-        ).rejects.toThrow("cannot enforce your operator role's model policy");
+        await expect(startOrResumeThread(lifecycleParams(fixture.client))).rejects.toThrow(
+          "cannot enforce your operator role's model policy",
+        );
         expect(
           fixture.request.mock.calls.some(([method]) =>
             ["thread/start", "thread/resume", "thread/fork", "turn/start"].includes(method),

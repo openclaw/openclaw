@@ -1,3 +1,4 @@
+import nodeFs from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isMainThread } from "node:worker_threads";
@@ -13,12 +14,14 @@ import * as sqliteQueries from "../../infra/kysely-sync.js";
 import { requireNodeSqlite } from "../../infra/node-sqlite.js";
 import { deferSqlitePostCommitPublication } from "../../infra/sqlite-post-commit.js";
 import * as admission from "../../infra/sqlite-worker-operation-admission.js";
+import { defaultRuntime } from "../../runtime.js";
 import type { DB } from "../../state/openclaw-state-db.generated.js";
 import {
   closeOpenClawStateDatabaseAsync,
   openOpenClawStateDatabase,
   runOpenClawStateWriteTransaction,
 } from "../../state/openclaw-state-db.js";
+import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { observeMainThreadSql } from "../../test-utils/main-thread-sql-spies.test-support.js";
 import { createEnteredGate } from "../entered-gate.test-support.js";
 import { registerSandboxBackend } from "./backend.js";
@@ -103,6 +106,62 @@ function recordRegistryFacts() {
 }
 
 describe("registry race safety", () => {
+  it("captures sandbox custody and checks its live owner without main-thread filesystem calls", async () => {
+    using owner = acquireSandboxGatewayOwner(fixture.root);
+    await updateRegistry(containerEntry());
+    const realpath = vi.spyOn(nodeFs.realpathSync, "native").mockImplementation(() => {
+      throw new Error("Synchronous sandbox owner path lookup on main thread");
+    });
+    const stat = vi.spyOn(nodeFs, "statSync");
+    const lstat = vi.spyOn(nodeFs, "lstatSync");
+    const captured = await captureSandboxStateOwner();
+    expect(realpath).not.toHaveBeenCalled();
+    for (let index = 0; index < 54; index++) {
+      captured.assertCurrent();
+    }
+    expect(realpath).not.toHaveBeenCalled();
+    expect(stat).not.toHaveBeenCalled();
+    expect(lstat).not.toHaveBeenCalled();
+    realpath.mockRestore();
+    owner.release();
+    expect(captured.assertCurrent).toThrow("Sandbox workspace preparation");
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "refuses a registry effect after the captured state alias retargets",
+    async () => {
+      const first = fixture.root;
+      using firstOwner = acquireSandboxGatewayOwner(first);
+      await updateRegistry(containerEntry({ containerName: "first" }));
+      const second = fixture.make("openclaw-sandbox-successor-");
+      vi.stubEnv("OPENCLAW_STATE_DIR", second);
+      using _ = acquireSandboxGatewayOwner(second);
+      await updateRegistry(containerEntry({ containerName: "second" }));
+      const alias = path.join(fixture.make("openclaw-sandbox-alias-"), "root");
+      await fs.symlink(first, alias);
+      vi.stubEnv("OPENCLAW_STATE_DIR", alias);
+      const databasePath = resolveOpenClawStateSqlitePath();
+      const stateOwnerPath = {
+        path: databasePath,
+        canonicalPath: await fs.realpath(databasePath),
+      };
+      await fs.unlink(alias);
+      await fs.symlink(second, alias);
+      firstOwner.assertCurrent();
+      await expect(
+        updateRegistry(containerEntry({ containerName: "forbidden" }), {
+          assertHost: firstOwner.assertCurrent,
+          stateOwnerPath,
+        }),
+      ).rejects.toThrow();
+      expect((await readRegistry()).entries.map((entry) => entry.containerName)).toEqual([
+        "second",
+      ]);
+      vi.stubEnv("OPENCLAW_STATE_DIR", first);
+      expect((await readRegistry()).entries.map((entry) => entry.containerName)).toEqual(["first"]);
+    },
+  );
+
   it.each(["container", "browser"] as const)(
     "keeps retirement authority current across %s activity, replacement, and unknown writes",
     async (kind) => {
@@ -235,6 +294,39 @@ describe("registry race safety", () => {
     calls.expectIdle();
   });
 
+  it("fences expired Docker generations even when the CLI is missing", async () => {
+    const { runSandboxPrune } = await import("./prune.js");
+    using owner = acquireSandboxGatewayOwner(fixture.root);
+    setRuntimeConfigSnapshot({ agents: { defaults: { sandbox: { mode: "off" } } } });
+    const entries = (["ready", "pending", "removing"] as const).map((runtimeState) =>
+      containerEntry({
+        containerName: runtimeState,
+        sessionKey: `agent:main:${runtimeState}`,
+        backendId: "docker",
+        runtimeState,
+        workspaceDir: fixture.root,
+      }),
+    );
+    for (const entry of entries) {
+      await updateRegistry(entry);
+    }
+    vi.stubEnv("PATH", fixture.make("no-docker-"));
+    const error = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+    const cursor = {};
+    for (let pass = 0; pass < 2; pass++) {
+      await runSandboxPrune(owner.assertCurrent, cursor);
+      for (const entry of entries) {
+        await expectEntry(entry.containerName, {
+          runtimeState: entry.runtimeState === "pending" ? "removing-pending" : "removing",
+        });
+        await expect(reserveEntry(entry)).rejects.toThrow("is being removed");
+      }
+    }
+    expect(error).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining("Sandbox maintenance deferred:"),
+    );
+  });
+
   it("preserves a runtime whose activity advanced after the prune scan", async () => {
     const entry = await reserve("prune-boundary");
     const now = 2 * 60 * 60 * 1000;
@@ -279,7 +371,7 @@ describe("registry race safety", () => {
   it("refuses queued browser publication after hosted custody is released", async () => {
     using owner = acquireSandboxGatewayOwner(fixture.root);
     await updateRegistry(containerEntry());
-    const assertOwner = await captureSandboxStateOwner();
+    const { assertCurrent: assertOwner } = await captureSandboxStateOwner();
     const publication = updateBrowserRegistry(browserEntry(), assertOwner);
     owner.release();
     await expect(publication).rejects.toMatchObject({ code: "GATEWAY_STATE_OWNER_REQUIRED" });
@@ -541,6 +633,13 @@ it.each(["cached", "fresh"])(
 
 it("lists persisted sandbox runtime state through the actual CLI without parent SQLite", async () => {
   await seed();
+  const retained = containerEntry({
+    containerName: "retained",
+    backendId: "docker",
+    runtimeState: "removing",
+  });
+  await updateRegistry(retained);
+  vi.stubEnv("PATH", fixture.make("no-docker-"));
   setRuntimeConfigSnapshot({});
   const restore = registerSandboxBackend("fixture", {
     factory: async () => {
@@ -559,7 +658,10 @@ it("lists persisted sandbox runtime state through the actual CLI without parent 
   try {
     await sandboxListCommand({ browser: false, json: true }, runtime);
     expect(JSON.parse(runtime.log.mock.calls[0]?.[0])).toEqual({
-      containers: [{ ...listedContainer, running: true, imageMatch: true }],
+      containers: [
+        { ...listedContainer, running: true, imageMatch: true },
+        expect.objectContaining({ ...retained, running: null, imageMatch: null }),
+      ],
       browsers: [],
     });
     expect(calls.count()).toBe(0);

@@ -5,10 +5,11 @@ import {
   type Model,
 } from "openclaw/plugin-sdk/llm";
 import { describe, expect, it, vi } from "vitest";
+import { OPENAI_API_BASE_URL, OPENAI_CODEX_RESPONSES_BASE_URL } from "./base-url.js";
 import { buildOpenAIProvider } from "./openai-provider.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
-import { buildOpenAIReplayPolicy } from "./replay-policy.js";
 import { wrapOpenAIResponsesStream } from "./responses-stream.runtime.js";
+import { createOpenAIResponsesTestModel } from "./test-support/responses-model.test-support.js";
 
 const params = vi.hoisted(() => [] as unknown[]);
 
@@ -103,14 +104,30 @@ describe("Daybreak Responses requests", () => {
   );
 });
 
-it("uses host-admitted prompt updates on native Responses", () => {
-  const policy = buildOpenAIReplayPolicy({
-    provider: "openai",
-    modelApi: "openai-responses",
-    modelId: "gpt-5.4",
-    inHistorySystemUpdates: true,
-  });
-  expect(policy.inHistorySystemUpdates).toBe(true);
+it("declares Astra image pricing only for its native Responses routes", () => {
+  const provider = buildOpenAIProvider();
+  const imageProfile = (
+    api: "openai-chatgpt-responses" | "openai-responses",
+    baseUrl: string,
+    id = "gpt-6-astra",
+  ) => {
+    const model = {
+      ...createOpenAIResponsesTestModel(),
+      api,
+      baseUrl,
+      id,
+      name: id,
+      input: ["image" as const],
+    };
+    return provider.normalizeResolvedModel?.({ provider: "openai", modelId: id, model })
+      ?.imageTokenProfile;
+  };
+  expect(imageProfile("openai-chatgpt-responses", OPENAI_CODEX_RESPONSES_BASE_URL)).toBe(
+    "openai-astra-patches",
+  );
+  expect(imageProfile("openai-responses", OPENAI_API_BASE_URL)).toBe("openai-astra-patches");
+  expect(imageProfile("openai-responses", "https://proxy.example/v1")).toBeUndefined();
+  expect(imageProfile("openai-responses", OPENAI_API_BASE_URL, "gpt-6.2-astra")).toBeUndefined();
 });
 
 it("owns replay policy for OpenAI and Codex transports", () => {
@@ -160,7 +177,6 @@ it("owns replay policy for OpenAI and Codex transports", () => {
     validateGeminiTurns: false,
     validateAnthropicTurns: false,
     allowSyntheticToolResults: true,
-    appendOnlyRuntimeContext: true,
   });
 });
 
@@ -204,13 +220,11 @@ describe("configured speed defaults", () => {
     expect((await first.result()).errorMessage).toBe("captured before sending");
     expect(params.at(-1)).toMatchObject({
       service_tier: "ultrafast",
-      context_management: [{ type: "compaction", compact_threshold: 260_000 }],
     });
     const next = await stream(model, context, { apiKey: "synthetic-test-key" });
     expect((await next.result()).errorMessage).toBe("captured before sending");
     expect(params.at(-1)).toMatchObject({
       service_tier: "default",
-      context_management: [{ type: "compaction", compact_threshold: 735_000 }],
     });
   });
 
