@@ -1285,6 +1285,8 @@ async function supervise() {
   let shell;
   /** @type {Promise<void> | undefined} */
   let stopping;
+  // Callbacks assign `stopping`; read it through a function so control-flow narrowing stays current.
+  const pendingStop = () => stopping;
   let censusFailed = false;
   const pendingChildren = new Map();
   const track = (child) => {
@@ -1486,8 +1488,9 @@ async function supervise() {
       });
       // Interpreter startup belongs to the owning test's cancellation, not a query deadline.
       await census.ready;
-      if (stopping) {
-        await stopping;
+      const stopAfterCensus = pendingStop();
+      if (stopAfterCensus) {
+        await stopAfterCensus;
         return;
       }
     }
@@ -1604,10 +1607,11 @@ source "$2"`,
       await record(shell.pid, "shell");
     }
     const code = await closed;
-    if (stopping) {
+    const stopAfterShell = pendingStop();
+    if (stopAfterShell) {
       // A signal can start cleanup while the supervised shell is closing. Keep
       // the top-level module alive until that cleanup publishes report.json.
-      await stopping;
+      await stopAfterShell;
       return;
     }
     report.code = code;
