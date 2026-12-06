@@ -634,7 +634,7 @@ it.each(["append", "restart"] as const)("captures a committed prefix across WAL 
   }
 });
 
-it("rejects a reset WAL paired with checkpoint-restored main bytes during native copying", async () => {
+it("refuses an unstable WAL pair and copies a consistent image on explicit retry", async () => {
   const fixture = createFixture(Buffer.alloc(0));
   const sqlite = requireNodeSqlite();
   const writer = new sqlite.DatabaseSync(fixture.sourcePath);
@@ -688,9 +688,17 @@ it("rejects a reset WAL paired with checkpoint-restored main bytes during native
       },
     });
 
-    prepared = await prepareSqliteReadOnlyCopyInProcess(fixture.sourcePath, fixture.stagingRoot);
+    await expect(
+      prepareSqliteReadOnlyCopyInProcess(fixture.sourcePath, fixture.stagingRoot),
+    ).rejects.toThrow("reason=wal-copy-unstable, attempts=1)");
     expect(reset).toBe(true);
+    expect(fs.readdirSync(fixture.stagingRoot)).toEqual([]);
+    await expect(
+      prepareSqliteReadOnlyCopyInProcess(fixture.sourcePath, fixture.stagingRoot),
+    ).rejects.toThrow("reason=wal-copy-unstable, attempts=1)");
     expect(restored).toBe(true);
+    expect(fs.readdirSync(fixture.stagingRoot)).toEqual([]);
+    prepared = await prepareSqliteReadOnlyCopyInProcess(fixture.sourcePath, fixture.stagingRoot);
     expectRows(prepared.location, {
       "PRAGMA integrity_check": [{ integrity_check: "ok" }],
       "SELECT left_value.value AS left_value, right_value.value AS right_value FROM left_value CROSS JOIN right_value":

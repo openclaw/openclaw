@@ -729,15 +729,13 @@ snapshot does not benefit from this change on the first upgrade. Updaters that
 select the staged candidate's worker can use the candidate's snapshot implementation.
 
 Live snapshots use SQLite read transactions and private backups while writers
-continue. Artifact-preserving planning and Doctor checks retain byte-neutral
-copies that leave source SHM unchanged. WAL copies capture a bounded prefix
+continue. The native release check reads compatibility metadata in a short SQLite
+transaction when the WAL and its read-only index can be opened. Artifact-preserving
+snapshot workers make one copy attempt and report any source change.
+WAL copies capture a bounded prefix
 within one verified WAL generation, so appended commits do not require a quiet database.
-When a live writer checkpoints during every copy attempt, the WAL family takes
-one read transaction instead of refusing: that writer keeps the WAL index current,
-so SQLite may update reader slots but not the commit header that update captures
-compare. Families without a live index never churn and stay byte-neutral.
-Incomplete WAL families and crash journals are recovered privately without
-creating missing source sidecars. Inspection budgets include database
+Incomplete WAL families and crash journals are recovered privately, leaving the
+source sidecars untouched. Inspection budgets include database
 and journal sizes, cold startup, and repeated IO passes for every discovered
 store. Metadata checks remain cancellable. Copy progress renews the watchdog,
 and larger caller allowances are preserved. Workers stop before their private

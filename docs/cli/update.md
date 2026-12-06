@@ -1128,7 +1128,10 @@ forwarding entries.
 
 Interactive updates show phase transitions, the current step, and elapsed time.
 The phases match the Control UI: requested, staging, validating, activating,
-restarting, verifying, and finished. When output is piped or captured in a log,
+restarting, verifying, and finished. During validation, `candidate-release-check`
+shows when the new release starts checking configuration, plugins, and database
+compatibility. A refusal records the reason with that step and leaves the serving
+release active. When output is piped or captured in a log,
 progress prints without animation and reports elapsed time every 30 seconds while
 a step is running. Updates, verification, and rollback do not
 require inference or model authentication. Model-auth findings remain warnings.

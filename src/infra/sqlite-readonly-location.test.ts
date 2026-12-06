@@ -22,7 +22,6 @@ import {
 } from "./sqlite-readonly-location.js";
 import type { PreparedSqliteReadOnlyLocation } from "./sqlite-readonly-location.types.js";
 import { withSqliteReadOnlyWorkerScope } from "./sqlite-readonly-worker.js";
-import { MAX_SNAPSHOT_ATTEMPTS } from "./sqlite-snapshot-policy.js";
 import {
   prepareSqliteReadOnlyLocationAwaited as prepareSnapshot,
   prepareSqliteReadOnlyLocation,
@@ -776,7 +775,7 @@ it.each([
   },
 );
 
-it("takes one read transaction when a live WAL writer outlasts every raw copy", async () => {
+it("stops after one invalidated private copy and snapshots a verified live owner with SQLite", async () => {
   const root = tempDirs.make("sqlite-live-metadata-");
   const source = path.join(root, "state", "openclaw.sqlite");
   const staging = path.join(root, "staging");
@@ -795,17 +794,12 @@ it("takes one read transaction when a live WAL writer outlasts every raw copy", 
       await writer.commit();
       return result;
     });
-    const fallback = await prepareSqliteReadOnlyCopyInProcess(source, staging);
-    expect(raw).toHaveBeenCalledTimes(MAX_SNAPSHOT_ATTEMPTS);
+    await expect(prepareSqliteReadOnlyCopyInProcess(source, staging)).rejects.toThrow(
+      /reason=(wal-copy-unstable|main-changed-during-copy), attempts=1\)/u,
+    );
+    expect(raw).toHaveBeenCalledTimes(1);
     raw.mockRestore();
-    try {
-      using db = new (requireNodeSqlite().DatabaseSync)(fallback.location, { readOnly: true });
-      const rows = db.prepare("SELECT generation FROM snapshot_pair ORDER BY id").all();
-      expect(rows[0]?.generation).toBeGreaterThan(0);
-      expect(rows[0]).toEqual(rows[1]);
-    } finally {
-      expect(fallback.cleanup()).toBe(true);
-    }
+    expect(fs.readdirSync(staging)).toEqual([]);
     // A verified live owner skips the raw attempts and takes that transaction directly.
     const prepared = await prepareSnapshot(source, snapshotOptions(source));
     try {
@@ -856,7 +850,7 @@ it("keeps a WAL family without its index byte-neutral when every raw copy change
   });
   try {
     await expect(prepareSqliteReadOnlyCopyInProcess(source)).rejects.toThrow(
-      "reason=main-changed-during-copy, attempts=10",
+      "reason=main-changed-during-copy, attempts=1)",
     );
   } finally {
     raw.mockRestore();

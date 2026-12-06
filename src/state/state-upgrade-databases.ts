@@ -21,12 +21,18 @@ import {
 import { inspectWorkspaceMigrationSessions } from "../config/sessions/workspace-migration-inspection.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolvePathViaExistingAncestorSync } from "../infra/boundary-path.js";
-import { readEngineAnchorIdentity } from "../infra/database-engine/physical-store-inspection.js";
+import {
+  inspectPhysicalStoreInProcess,
+  readEngineAnchorIdentity,
+} from "../infra/database-engine/physical-store-inspection.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { listLegacyPairingStoreFiles } from "../infra/pairing-files.js";
 import { retainSqliteDatabaseAdmissionForPath } from "../infra/sqlite-database-admission.js";
-import { isSqliteNotADatabaseError } from "../infra/sqlite-error-diagnostics.js";
+import {
+  formatSqliteReadOnlyInspectionFailure,
+  isSqliteNotADatabaseError,
+} from "../infra/sqlite-error-diagnostics.js";
 import { prepareSqliteReadOnlyLocation } from "../infra/sqlite-snapshot-source.js";
 import { readSqliteUserVersion } from "../infra/sqlite-user-version.js";
 import { detectLegacyApnsRegistrations } from "../infra/state-migrations.apns.js";
@@ -147,8 +153,7 @@ export async function discoverDatabases(
       targets.push({ kind, agentId, path: pathname, version: 0, minReader: 0, engine: "sqlite" });
       return;
     }
-    const inspect = (readable: string) => {
-      using db = openNodeSqliteDatabase(readable, { readOnly: true });
+    const inspect = (db: DatabaseSync) => {
       const version = readVersion(db, kind);
       return {
         anchor: readEngineAnchorIdentity(db, pathname),
@@ -173,20 +178,22 @@ export async function discoverDatabases(
     };
     let image;
     try {
-      if (
-        isArtifactPreservingStateRead() ||
-        (fs.statSync(`${pathname}-journal`, { throwIfNoEntry: false })?.size ?? 0) > 0
-      ) {
+      if (isArtifactPreservingStateRead()) {
+        // The candidate runs in a separate process from the serving Gateway.
+        image = await inspectPhysicalStoreInProcess(pathname, true, inspect);
+      } else if ((fs.statSync(`${pathname}-journal`, { throwIfNoEntry: false })?.size ?? 0) > 0) {
         const prepared = await prepareSqliteReadOnlyLocation(pathname, {
           preserveSourceArtifacts: true,
         });
         try {
-          image = inspect(prepared.location);
+          using db = openNodeSqliteDatabase(prepared.location, { readOnly: true });
+          image = inspect(db);
         } finally {
           await prepared.cleanupAsync();
         }
       } else {
-        image = inspect(pathname);
+        using db = openNodeSqliteDatabase(pathname, { readOnly: true });
+        image = inspect(db);
       }
     } catch (error) {
       // SQLite checks the header on first read. A raw header probe here would close a
@@ -197,7 +204,12 @@ export async function discoverDatabases(
           { cause: error },
         );
       }
-      throw error;
+      throw new Error(
+        `Cannot inspect database ${pathname}: ${formatSqliteReadOnlyInspectionFailure(error)}`,
+        {
+          cause: error,
+        },
+      );
     }
     if (image.state) {
       metadataRows = image.state.metadataRows;
@@ -269,6 +281,7 @@ export async function hasLegacyStateSources(
   env: NodeJS.ProcessEnv,
   { targets, registeredAgents }: StateUpgradeInventory,
 ): Promise<boolean> {
+  const candidateReader = isArtifactPreservingStateRead();
   using scanResources = new DisposableStack();
   const state = targets.find((target) => target.kind === "state" && target.engine === "postgres");
   if (state && getOpenClawDatabaseMaintenanceScope()?.ownsSchemaMaintenance) {
@@ -311,7 +324,8 @@ export async function hasLegacyStateSources(
         await detectLegacyWorkspaceState({
           ...doctorSources,
           cfg: config,
-          inspectSessions: (scope) => inspectWorkspaceMigrationSessions(scope, registeredAgents),
+          inspectSessions: (scope) =>
+            inspectWorkspaceMigrationSessions(scope, registeredAgents, candidateReader),
         })
       ).hasLegacy ||
       detectLegacyChannelPairingState({
@@ -365,7 +379,7 @@ export async function hasLegacyStateSources(
         const source = inspectSharedAuthLegacySourceFile(sourcePath);
         if (source.status === "present" && source.size > 0) {
           const rows = await inspectSharedAuthLegacyRowsReadOnlyAsync(sourcePath, {
-            artifactPreservingReadOnly: isArtifactPreservingStateRead(),
+            isolatedReader: candidateReader,
           });
           if (rows.store || rows.state) {
             hasLegacySource = true;

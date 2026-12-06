@@ -499,7 +499,6 @@ export async function prepareUpdate(params: {
       ) {
         return await current(prepared.version);
       }
-      await recordPhase("validating");
       // Missing modules identify an unsupported old target; command failures never bypass checks.
       if (target.kind === "package") {
         const modules = await fs.readdir(path.join(prepared.releaseRoot, "dist"));
@@ -514,10 +513,23 @@ export async function prepareUpdate(params: {
           );
         }
       }
-      const checkStartedAtMs = Date.now();
-      const verdict = await runCheckRelease(prepared.releaseRoot, node, env, deadline - Date.now());
-      if (verdict.candidate) {
-        await recordPhase("validating", {
+      const candidateCheck = { step: "candidate-release-check", startedAtMs: Date.now() };
+      await recordPhase("validating", {
+        step: { ...candidateCheck, status: "in_progress" },
+      });
+      const verdict = await runCheckRelease(
+        prepared.releaseRoot,
+        node,
+        env,
+        deadline - Date.now(),
+      ).catch((error: unknown) => ({
+        ok: false,
+        candidate: undefined,
+        reason: formatErrorMessage(error),
+        detail: formatUncaughtError(error),
+      }));
+      await recordPhase("validating", {
+        ...(verdict.candidate && {
           origin: {
             releaseAdmission: {
               owner: "candidate",
@@ -527,14 +539,14 @@ export async function prepareUpdate(params: {
               warnings: (verdict.candidate.warnings ?? []).slice(0, UPDATE_RUN_DIAGNOSTIC_LIMIT),
             },
           },
-          step: {
-            step: "candidate-release-check",
-            status: verdict.ok ? "completed" : "failed",
-            startedAtMs: checkStartedAtMs,
-            endedAtMs: Date.now(),
-          },
-        });
-      }
+        }),
+        step: {
+          ...candidateCheck,
+          status: verdict.ok ? "completed" : "failed",
+          endedAtMs: Date.now(),
+          ...(verdict.reason && { detail: verdict.reason }),
+        },
+      });
       if (!verdict.ok) {
         return await fail(
           "release-check-failed",

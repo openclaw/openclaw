@@ -1,10 +1,13 @@
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
+import { once } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { resolveSandboxWorkspaceLayoutPaths } from "../agents/sandbox/shared.js";
+import * as sqliteCopy from "../infra/sqlite-file-copy.js";
 import { readMainDatabasePosixLocks } from "../infra/sqlite-posix-locks.test-support.js";
 import * as sqliteSource from "../infra/sqlite-snapshot-source.js";
 import { withArtifactPreservingStateReads } from "./artifact-preserving-state-reads.js";
@@ -94,12 +97,44 @@ it.each(["closed", "empty-wal", "live"])(
     const root = dirs.make("state-boundary-wal-");
     const file = path.join(root, "agents", "main", "agent", "openclaw-agent.sqlite");
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    const writer = new DatabaseSync(file);
+    fs.mkdirSync(path.join(root, "state"));
+    {
+      using db = new DatabaseSync(path.join(root, "state", "openclaw.sqlite"));
+      db.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION}`);
+    }
+    const initialize = `PRAGMA journal_mode = WAL; PRAGMA user_version = ${OPENCLAW_AGENT_SCHEMA_VERSION - 1}`;
+    // Like check-release and the serving Gateway, the reader and writer need separate POSIX locks.
+    const writer =
+      mode === "live"
+        ? spawn(
+            process.execPath,
+            [
+              "--input-type=commonjs",
+              "-e",
+              `
+          const writer = new (require("node:sqlite").DatabaseSync)(process.argv[1]);
+          writer.exec(${JSON.stringify(initialize)});
+          process.once("message", () => { writer.close(); process.disconnect(); });
+          process.send("ready");
+        `,
+              file,
+            ],
+            { stdio: ["ignore", "ignore", "inherit", "ipc"] },
+          )
+        : undefined;
+    const closed = writer && once(writer, "close");
     try {
-      writer.exec("PRAGMA journal_mode = WAL");
-      writer.exec(`PRAGMA user_version = ${OPENCLAW_AGENT_SCHEMA_VERSION - 1}`);
-      if (mode !== "live") {
-        writer.close();
+      if (writer && closed) {
+        await Promise.race([
+          once(writer, "message"),
+          closed.then(() => {
+            throw new Error("WAL writer exited before opening the test database");
+          }),
+        ]);
+      } else {
+        const database = new DatabaseSync(file);
+        database.exec(initialize);
+        database.close();
         if (mode === "empty-wal") {
           fs.writeFileSync(`${file}-wal`, "");
         }
@@ -114,9 +149,9 @@ it.each(["closed", "empty-wal", "live"])(
           ]),
         );
       const before = artifacts();
-      const { targets } = await withArtifactPreservingStateReads(() =>
-        discoverDatabases(root, {}, { OPENCLAW_STATE_DIR: root }),
-      );
+      const prepare = vi.spyOn(sqliteSource, "prepareSqliteReadOnlyLocation");
+      const copy = vi.spyOn(sqliteCopy, "copySqliteFile");
+      const { targets } = await preflightStateUpgrade({ OPENCLAW_STATE_DIR: root }, {});
       expect(targets).toEqual(
         expect.arrayContaining([
           expect.objectContaining({
@@ -127,10 +162,15 @@ it.each(["closed", "empty-wal", "live"])(
         ]),
       );
       expect(artifacts()).toEqual(before);
-    } finally {
       if (mode === "live") {
-        writer.close();
+        expect(prepare.mock.calls.map(([pathname]) => pathname)).not.toContain(file);
+        expect(copy.mock.calls.map(([pathname]) => pathname)).not.toContain(fs.realpathSync(file));
       }
+    } finally {
+      if (writer?.connected) {
+        writer.send("stop");
+      }
+      await closed;
     }
   },
 );

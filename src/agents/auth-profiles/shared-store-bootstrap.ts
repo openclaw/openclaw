@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { assertEngineStoreExecutionAllowed } from "../../infra/database-engine/admission-scope.js";
+import { inspectPhysicalStoreInProcess } from "../../infra/database-engine/physical-store-inspection.js";
 import { hasErrnoCode } from "../../infra/errno.js";
 import { executeWithCachedStatement } from "../../infra/kysely-sync-cache-state.js";
 import {
@@ -198,7 +199,7 @@ function inspectNativeSharedAuthLegacyRows(sourcePath: string): SharedAuthLegacy
 /** Doctor prepares private bytes asynchronously; native bootstrap retains its synchronous contract. */
 export async function inspectSharedAuthLegacyRowsReadOnlyAsync(
   sourcePath: string,
-  behavior: { artifactPreservingReadOnly?: boolean } = {},
+  behavior: { artifactPreservingReadOnly?: boolean; isolatedReader?: boolean } = {},
 ): Promise<SharedAuthLegacyRows> {
   const signal = resolveSqliteInspectionSignal();
   signal?.throwIfAborted();
@@ -208,6 +209,13 @@ export async function inspectSharedAuthLegacyRowsReadOnlyAsync(
   }
   let prepared: Awaited<ReturnType<typeof prepareSqliteReadOnlyLocation>> | undefined;
   try {
+    if (!postgres && behavior.isolatedReader) {
+      return await inspectPhysicalStoreInProcess(
+        sourcePath,
+        true,
+        readSharedAuthLegacyRowsFromDatabase,
+      );
+    }
     prepared =
       !postgres && (behavior.artifactPreservingReadOnly || isArtifactPreservingStateRead())
         ? await prepareSqliteReadOnlyLocation(sourcePath, {

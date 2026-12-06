@@ -214,6 +214,15 @@ it.each(["refused", "remaining", "exhausted"])(
             const result = await recordPhase(id, phase, ...rest);
             if (!paused && id === run.runId && phase === "validating") {
               paused = true;
+              expect(await getUpdateRunAsync(run.runId)).toMatchObject({
+                phase: "validating",
+                steps: expect.arrayContaining([
+                  expect.objectContaining({
+                    step: "candidate-release-check",
+                    status: "in_progress",
+                  }),
+                ]),
+              });
               const remainingMs = budget === "remaining" ? 2_000 : -100;
               await new Promise((resolve) => {
                 setTimeout(resolve, Math.max(0, began + timeoutMs - remainingMs - Date.now()));
@@ -247,9 +256,11 @@ it.each(["refused", "remaining", "exhausted"])(
         reason: "release-check-failed",
         steps: expect.arrayContaining([
           expect.objectContaining({ step: "prepare:build", status: "completed" }),
-          ...(bounded
-            ? []
-            : [expect.objectContaining({ step: "candidate-release-check", status: "failed" })]),
+          expect.objectContaining({
+            step: "candidate-release-check",
+            status: "failed",
+            detail: bounded ? "timed out" : "fixture release refusal",
+          }),
         ]),
       });
       expect(await readTrial()).toBeNull();

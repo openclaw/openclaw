@@ -1,8 +1,12 @@
 // Upgrade source discovery precedes schema migration. Read only the durable key and
 // the two policy fields needed to select a sandbox copy; never admit a runtime handle.
 import fs from "node:fs";
+import type { DatabaseSync } from "node:sqlite";
 import type { PersistedSandboxSession } from "../../agents/sandbox/runtime-status.js";
-import { readEngineAnchorIdentity } from "../../infra/database-engine/physical-store-inspection.js";
+import {
+  inspectPhysicalStoreInProcess,
+  readEngineAnchorIdentity,
+} from "../../infra/database-engine/physical-store-inspection.js";
 import { withDatabasePortConnection } from "../../infra/database-engine/port-provider.js";
 import { readPostgresStoreMetadata } from "../../infra/database-engine/postgres-store-metadata.js";
 import { quoteSqliteIdentifier as quote } from "../../infra/sqlite-schema-sql.js";
@@ -39,6 +43,7 @@ export type WorkspaceMigrationSessionScope = {
 export async function inspectWorkspaceMigrationSessions(
   scope: WorkspaceMigrationSessionScope,
   registeredDatabases: readonly { agentId: string; path: string }[],
+  isolatedReader: boolean,
 ): Promise<PersistedSandboxSession[]> {
   const target = resolveSqliteTargetFromSessionStorePath(scope.storePath, {
     ...scope,
@@ -54,9 +59,6 @@ export async function inspectWorkspaceMigrationSessions(
   ) {
     return [];
   }
-  await prepareArtifactPreservingSqliteRead(pathname);
-  using db = openSqliteReadOnlyDatabase(pathname);
-  const anchor = readEngineAnchorIdentity(db, pathname);
   const sessions: PersistedSandboxSession[] = [];
   const append = (row: Record<string, unknown>) => {
     if (
@@ -81,6 +83,21 @@ export async function inspectWorkspaceMigrationSessions(
       },
     });
   };
+  const inspect = (db: DatabaseSync) => {
+    const anchor = readEngineAnchorIdentity(db, pathname);
+    if (anchor.engine === "sqlite") {
+      readSqlitePolicies(db);
+    }
+    return anchor;
+  };
+  let anchor;
+  if (isolatedReader) {
+    anchor = await inspectPhysicalStoreInProcess(pathname, true, inspect);
+  } else {
+    await prepareArtifactPreservingSqliteRead(pathname);
+    using db = openSqliteReadOnlyDatabase(pathname);
+    anchor = inspect(db);
+  }
   if (anchor.engine === "postgres") {
     await withDatabasePortConnection(
       scope.cfg,
@@ -114,11 +131,14 @@ export async function inspectWorkspaceMigrationSessions(
       },
       scope.env,
     );
-  } else {
+  }
+  return sessions;
+
+  function readSqlitePolicies(db: DatabaseSync) {
     const version = assertSupportedAgentSchemaVersion(db, pathname);
     // The shipped schema-1 store predates SQLite sessions.
     if (version < 8) {
-      return [];
+      return;
     }
     assertCurrentAgentSchemaMetadata(
       readExistingAgentSchemaMeta(db),
@@ -145,5 +165,4 @@ export async function inspectWorkspaceMigrationSessions(
       append(row);
     }
   }
-  return sessions;
 }

@@ -8,6 +8,10 @@ import { isSqliteLockError } from "../sqlite-error-diagnostics.js";
 import { runWithSqliteCleanup, SqliteSnapshotCleanupError } from "../sqlite-lifecycle-errors.js";
 import { tryInspectSqliteReadOnlyInProcess } from "../sqlite-readonly-inspection.js";
 import { prepareSqliteReadOnlyCopyInProcess } from "../sqlite-readonly-location.js";
+import {
+  assertExistingDatabaseIdentity,
+  readDatabasePathIdentitySync,
+} from "../sqlite-worker-identity.js";
 import { readEngineAnchor } from "./open.js";
 import type { BackupEngine } from "./types.js";
 
@@ -51,26 +55,31 @@ export async function inspectPhysicalStoreInProcess<T>(
   preserveSourceArtifacts: boolean,
   inspect: (db: DatabaseSync) => T,
 ): Promise<T> {
-  if (!preserveSourceArtifacts) {
-    try {
-      const inspected = tryInspectSqliteReadOnlyInProcess(sourcePath, inspect);
-      if (inspected) {
-        return inspected.value;
+  const identity = preserveSourceArtifacts ? readDatabasePathIdentitySync(sourcePath) : undefined;
+  try {
+    const inspected = tryInspectSqliteReadOnlyInProcess(sourcePath, inspect, {
+      preserveSourceArtifacts,
+    });
+    if (inspected) {
+      if (identity) {
+        assertExistingDatabaseIdentity(sourcePath, identity.key, identity.birthtime);
       }
-    } catch (error) {
-      // Offline custody and exclusive source locks can prevent native inspection.
-      // A private read keeps the established committed-image inspection contract.
-      if (
-        !(error instanceof StateDatabaseAdmissionPendingError) &&
+      return inspected.value;
+    }
+  } catch (error) {
+    // Ordinary backup inspection can use a committed private image under offline custody.
+    // A busy preserving metadata read should report the lock without copying the store.
+    if (
+      preserveSourceArtifacts ||
+      (!(error instanceof StateDatabaseAdmissionPendingError) &&
         !(error instanceof StateDatabaseOfflineMaintenanceError) &&
-        !isSqliteLockError(error)
-      ) {
-        throw error;
-      }
+        !isSqliteLockError(error))
+    ) {
+      throw error;
     }
   }
-  // Strict captures, hot journals, and incomplete WAL families keep private bytes.
-  const prepared = await prepareSqliteReadOnlyCopyInProcess(sourcePath);
+  // Hot journals and incomplete WAL families still require private recovery.
+  const prepared = await prepareSqliteReadOnlyCopyInProcess(sourcePath, undefined, identity);
   return runWithSqliteCleanup(
     {
       release() {
