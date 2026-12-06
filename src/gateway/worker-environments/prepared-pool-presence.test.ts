@@ -99,13 +99,64 @@ function presencePool(
   };
 }
 
+it("keeps admitted presence preparation valid while the next maintenance admission waits", async () => {
+  const preparing = fixture.gate();
+  const admitting = fixture.gate();
+  const checked = createDeferredCore();
+  const effect = vi.fn();
+  const failures: unknown[] = [];
+  let first = true;
+  const presence = presencePool(undefined, "worker-turn", {
+    reconcile: async (_record, _signal, before) => {
+      if (!first) {
+        return;
+      }
+      first = false;
+      preparing.entered.resolve();
+      await preparing.release.promise;
+      try {
+        before();
+        effect();
+      } catch (error) {
+        failures.push(error);
+      } finally {
+        checked.resolve();
+      }
+    },
+  });
+  fixture.developmentProfile.readyWorkers = 1;
+  const initial = presence.owner.setHumanPresence(true);
+  let maintenance: Promise<void> | undefined;
+  try {
+    await preparing.entered.promise;
+    const prepare = presence.prepareIntent.getMockImplementation()!;
+    presence.prepareIntent.mockImplementationOnce(async (...args) => {
+      admitting.entered.resolve();
+      await admitting.release.promise;
+      return prepare(...args);
+    });
+    maintenance = fixture.schedule(presence.owner);
+    await admitting.entered.promise;
+    preparing.release.resolve();
+    await checked.promise;
+    expect(failures).toEqual([]);
+    expect(effect).toHaveBeenCalledOnce();
+  } finally {
+    preparing.release.resolve();
+    admitting.release.resolve();
+    await Promise.all([initial, maintenance]);
+  }
+});
+
 it.each(["admission", "effect"] as const)(
   "fences presence %s before a held policy response closes the last browser",
   async (boundary) => {
     const { entered, release } = fixture.gate();
     const effect = vi.fn();
+    const warn = vi.fn();
     let hold = false;
     const presence = presencePool(undefined, "worker-turn", {
+      warn,
       reconcile: async (record, _signal, beforeReconcile) => {
         if (record.destroyRequestedAtMs !== null || !hold) {
           return;
@@ -175,6 +226,11 @@ it.each(["admission", "effect"] as const)(
       hold = false;
       await fixture.schedule(presence.owner);
       expect(effect).not.toHaveBeenCalled();
+      if (boundary === "effect") {
+        expect(warn).toHaveBeenCalledWith(
+          expect.stringContaining("Prepared capacity presence demand ended."),
+        );
+      }
       expect(fixture.reserves()).toHaveLength(boundary === "admission" ? 3 : 4);
       expect(presence.read()?.retireAtMs).toBe(903_000);
       expect(fixture.store.get(active.environmentId)).toEqual(active);
@@ -282,15 +338,15 @@ it("cleans unrelated expiry and refills a healthy sibling before held presence a
 it.each(["changed", "removed"])(
   "clears persisted demand when its repository is %s",
   async (change) => {
-    const presence = presencePool(persistedDemand());
-    let oldReserve: WorkerEnvironmentRecord | undefined;
+    const info = vi.fn();
+    const presence = presencePool(persistedDemand(), "remote-exec", { info });
+    const oldReserve = await fixture.readySeed("previous-repository-reserve", {
+      reserve: true,
+      repository,
+      expiresAtMs: Number.MAX_SAFE_INTEGER,
+    });
     if (change === "changed") {
       const url = "https://github.com/acme/other-repo.git";
-      oldReserve = await fixture.readySeed("previous-repository-reserve", {
-        reserve: true,
-        repository,
-        expiresAtMs: Number.MAX_SAFE_INTEGER,
-      });
       presence.setRepository({ ...repository, source: { ...repository.source, url } });
       fixture.config.gateway = { github: { host: new URL(url).hostname } };
       setRuntimeConfigSnapshot(fixture.config);
@@ -300,9 +356,12 @@ it.each(["changed", "removed"])(
     await presence.owner.setHumanPresence(false);
     expect(presence.write).toHaveBeenCalledWith(null, expect.any(Function));
     expect(presence.read()).toBeUndefined();
-    if (oldReserve) {
-      expect(fixture.store.get(oldReserve.environmentId)?.destroyRequestedAtMs).toBe(1_000);
-    }
+    expect(fixture.store.get(oldReserve.environmentId)?.destroyRequestedAtMs).toBe(1_000);
+    expect(info).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining(
+        "lease=lease:previous-repository-reserve): reason=presence-demand-superseded-or-removed",
+      ),
+    );
   },
 );
 

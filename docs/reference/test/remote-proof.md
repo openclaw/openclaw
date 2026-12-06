@@ -341,7 +341,7 @@ use the labeled `run --keep` flow above. Stop has no `--timing-json`.
   `--shell`. Active `--script` and `--script-stdin` uploads are rejected before
   source preparation or lease work.
 
-Blacksmith source capsules keep one private mirror per physical source worktree
+Blacksmith and AWS source capsules keep one private mirror per physical source worktree
 under the configured sync root. Later runs enumerate source eligibility again,
 compare file identity, size, timestamps, mode, and kind, and copy and hash changed
 files. Unchanged source stays in place with warm Git index stat data. Git's staged

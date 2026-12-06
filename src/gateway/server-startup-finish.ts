@@ -350,15 +350,20 @@ export async function finishGatewayStartup(params: {
             if (lifecycle.closePreludeStarted) {
               return null;
             }
-            // Presence maintenance consumes registered repository capabilities. Reset
-            // crash-left presence after plugin attachment but before worker recovery.
+            // Bind observed presence before recovery, but keep remote reserve work
+            // off readiness. The environment service owns its shutdown drain.
             if (workerEnvironmentService) {
-              await startWorkerHumanPresence({
+              log.info("Prepared worker maintenance started in background");
+              void startWorkerHumanPresence({
                 clients,
                 service: workerEnvironmentService,
                 log,
                 registerSidecar: registerGatewayLifetimeSidecars,
-              });
+              }).then(
+                () => log.info("Prepared worker maintenance finished"),
+                (error: unknown) =>
+                  log.warn(`Prepared worker maintenance failed: ${String(error)}`),
+              );
             }
             databasePreparationReady.resolve(); // Plugins are attached; worker recovery awaits admission.
             return workerPlacementRuntime

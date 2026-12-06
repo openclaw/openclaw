@@ -7,7 +7,6 @@ import { streamSimpleAnthropic } from "../../../../packages/ai/src/providers/ant
 import { createOpenAIResponsesTransportStreamFn } from "../../../../packages/ai/src/transports/openai-responses-client.js";
 import { CONTEXT_OVERFLOW_ERROR_MESSAGE } from "../../../shared/assistant-error-format.js";
 import { clearBoundaryMaintenanceDeferral } from "../../context-pressure.js";
-import { relocateCurrentRuntimeContextCarrierToTail } from "../../internal-runtime-context.js";
 import {
   createAssistant,
   createTestSession,
@@ -289,18 +288,9 @@ async function fixture(
       },
     ],
   });
-  const appendOnlyRuntimeContext = options.runtimeContext === undefined;
   const convertToLlm = session.agent.convertToLlm.bind(session.agent);
   session.agent.convertToLlm = async (messages) => {
-    const normalized = normalizeMessagesForLlmBoundary(messages, {
-      appendOnlyRuntimeContext,
-      inHistorySystemUpdates: appendOnlyRuntimeContext,
-    });
-    return convertToLlm(
-      appendOnlyRuntimeContext
-        ? normalized
-        : relocateCurrentRuntimeContextCarrierToTail(normalized),
-    );
+    return convertToLlm(normalizeMessagesForLlmBoundary(messages));
   };
   const openAIStream = createOpenAIResponsesTransportStreamFn();
   const providerStream: StreamFn = (requestModel, context, streamOptions) =>
@@ -362,7 +352,6 @@ async function fixture(
       toolResultPromptProjectionState: createToolResultPromptProjectionState(),
       trajectoryRecorder: null,
       transcriptLeafId: sessionManager.getLeafId(),
-      appendOnlyRuntimeContext,
       promptActiveSession: (text, promptOptions) => session.prompt(text, promptOptions),
     });
   return { session, sessionManager, events, onModelRequest, submit };
@@ -540,12 +529,6 @@ describe("warm text compaction at the request boundary", () => {
       });
       replies = ["tool", "done"];
       await f.submit();
-      if (carrier) {
-        expect(f.onModelRequest.mock.calls[1]?.[1].messages.at(-1)).toMatchObject({
-          role: "user",
-          runtimeContextCarrier: true,
-        });
-      }
       expect(requests.map(isSummaryRequest)).toEqual([false, false]);
       expect(JSON.stringify(requests[1]!.messages)).toContain(evidence);
       if (carrier) {

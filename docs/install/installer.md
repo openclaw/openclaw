@@ -177,7 +177,7 @@ checks also default to five minutes.
     - For a configured install, runs repair Doctor and refreshes the Gateway service, keeping its recorded `--port`. On Linux, an enabled but inactive service stays stopped. If the installed CLI supports refreshing its files without starting, the installer refreshes them; otherwise it leaves them unchanged. An enabled, running service still restarts, and an enabled, failed service can still start after repair. Upgrade repair failures are fatal; plugin update failures remain warnings.
     - On macOS, refreshing a loaded Gateway keeps its settings for starting at login and restarting after exit (`RunAtLoad` and `KeepAlive`).
     - On macOS and Linux, the service refresh and Doctor wait if the replacement Gateway is still migrating its database.
-    - When `--verify` runs, it checks the installed version and checks Gateway health only after configuration exists. On Linux this includes a running service even if it is disabled. The check does not enable or restart it.
+    - When `--verify` runs, it checks the installed version and checks Gateway health only after configuration exists. On Linux this includes a disabled service that is running and an enabled service waiting for systemd to restart it after a failure. The check does not enable or restart the service.
 
   </Step>
 </Steps>
