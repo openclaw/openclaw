@@ -47,7 +47,7 @@ module graphs exhaust a 16 GB runner on Bun. The CI shard keeps its original fil
 membership, runtime selection, and outer timing key; the project runner executes
 its chunks sequentially. Native `--shard` and suite-wide state or output options
 retain their single-invocation semantics. The auto-reply projects use the same planner with a 64-file
-bound, so the largest CI auto-reply group also runs as two processes.
+bound; currently only the largest CI auto-reply group (85 files) is split, into two processes.
 
 The existing `live-cache` release job has a 30-minute budget for three sequential
 eight-minute checks on one runner: stored cache floors, transport prefixes, and

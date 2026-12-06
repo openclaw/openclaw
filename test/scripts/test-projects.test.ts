@@ -2925,7 +2925,12 @@ describe("scripts/test-projects bounded auto-reply processes", () => {
 });
 
 function listReplyTestFiles() {
-  const result = spawnSync("git", ["ls-files", "--", "src/auto-reply/reply"], { encoding: "utf8" });
+  // Same inventory as the planner, so an untracked local test file stays on both sides.
+  const result = spawnSync(
+    "git",
+    ["ls-files", "--cached", "--others", "--exclude-standard", "--", "src/auto-reply/reply"],
+    { encoding: "utf8" },
+  );
   return result.stdout
     .split("\n")
     .filter((file) => /(?<!\.(?:e2e|live))\.test\.ts$/u.test(file))

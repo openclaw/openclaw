@@ -19,7 +19,7 @@ export function collectUnitFastTestFileAnalysis(
 ): UnitFastFileAnalysis[];
 export function getUnitFastTestFilesForIncludePatterns(
   includePatterns: string[],
-  options?: { dir?: string },
+  options?: { cwd?: string; dir?: string },
 ): string[];
 export function getUnitFastTestFiles(includePatterns?: string[] | null): string[];
 export function getUnitFastIsolatedTestFiles(includePatterns?: string[] | null): string[];

@@ -22,30 +22,29 @@ type BoundedTestProcess = {
   root: string;
   include?: readonly string[];
   fileLimit: number;
-  isTarget: (file: string) => boolean;
+  /** Builds the file filter for one checkout; called once per planning call. */
+  targetFilter: (cwd: string) => (file: string) => boolean;
 };
 
 const databaseWorkerCoreTests = new Set(databaseWorkerCoreTestFiles);
 
 function autoReplyProcess(include: readonly string[]): BoundedTestProcess {
   const root = "src/auto-reply";
-  let unitFastTests: Set<string> | undefined;
   return {
     root,
     include,
     // Under a 10 GiB cap, Bun with two workers was killed after 92 files of one process.
     // 64-file bounds peaked at 7.62 GiB; 48 was no faster, and 80 peaked at 8.23 GiB.
     fileLimit: 64,
-    isTarget: (file) => {
-      unitFastTests ??= new Set(
-        getUnitFastTestFilesForIncludePatterns([...include], { dir: root }),
+    targetFilter: (cwd) => {
+      const unitFastTests = new Set(
+        getUnitFastTestFilesForIncludePatterns([...include], { cwd, dir: root }),
       );
-      return (
+      return (file) =>
         file.endsWith(".test.ts") &&
         !isSharedVitestExcludedPath(file) &&
         !databaseWorkerCoreTests.has(file) &&
-        !unitFastTests.has(file)
-      );
+        !unitFastTests.has(file);
     },
   };
 }
@@ -57,7 +56,7 @@ const BOUNDED_TEST_PROCESSES = new Map<string, BoundedTestProcess>([
       root: "src/gateway",
       // Two workers with at most 16 files per process peaked at 10.94 GiB on four CPUs.
       fileLimit: 16,
-      isTarget: isGatewayServerTestFile,
+      targetFilter: () => isGatewayServerTestFile,
     },
   ],
   ["test/vitest/vitest.auto-reply.config.ts", autoReplyProcess(["src/auto-reply/**/*.test.ts"])],
@@ -140,7 +139,7 @@ export function createBoundedTestTargetChunks(
     return [];
   }
   const targets = (listFilesFromGit(cwd, bounded.root) ?? listRepoFilesRecursive(rootDir, cwd))
-    .filter(bounded.isTarget)
+    .filter(bounded.targetFilter(cwd))
     .filter((file) =>
       matchesVitestCliSelection(
         file,

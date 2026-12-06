@@ -606,7 +606,7 @@ let cachedUnitFastTimerTestFiles = null;
 const scopedUnitFastTestFilesByKey = new Map();
 
 export function getUnitFastTestFilesForIncludePatterns(includePatterns, options = {}) {
-  const cwd = process.cwd();
+  const cwd = options.cwd ?? process.cwd();
   const normalizedCwd = normalizeRepoPath(cwd);
   const dir = normalizeScopedDir(options.dir);
   const normalizedPatterns = includePatterns.map(normalizeRepoPath);
