@@ -61,6 +61,7 @@ import {
 import {
   addCortecsCostUnitHeader,
   createOpenAIProviderAcceptanceHook,
+  readCortecsCostUnit,
   resolveOpenAIClientBaseUrl,
   resolvePromptCacheKey,
   withOpenAIErrorResponseHook,
@@ -283,39 +284,42 @@ export function streamOpenAICompletionsRequest(
         mode === "direct"
           ? { mode, compat: resolveOpenAICompletionsCompat(model), cacheRetention }
           : { mode };
-      const { client, sawStreamDONE } =
+      const { client, sawStreamDONE, cortecsCostUnit } =
         policy.mode === "direct"
-          ? {
-              client: (() => {
-                const sessionId = cacheRetention === "none" ? undefined : options?.sessionId;
-                const compat = policy.compat;
-                if (!apiKey) {
-                  throw new Error(`No API key for provider: ${model.provider}`);
+          ? (() => {
+              const sessionId = cacheRetention === "none" ? undefined : options?.sessionId;
+              const compat = policy.compat;
+              if (!apiKey) {
+                throw new Error(`No API key for provider: ${model.provider}`);
+              }
+              const headers = { ...model.headers };
+              if (model.provider === "github-copilot") {
+                Object.assign(headers, buildCopilotDynamicHeaders(context.messages));
+              }
+              if (sessionId && compat.sessionAffinity !== "none") {
+                if (compat.sessionAffinity === "openrouter") {
+                  headers["x-session-id"] = sessionId;
+                } else {
+                  headers.session_id = sessionId;
+                  headers["x-client-request-id"] = sessionId;
+                  headers["x-session-affinity"] = sessionId;
                 }
-                const headers = { ...model.headers };
-                addCortecsCostUnitHeader(model, headers);
-                if (model.provider === "github-copilot") {
-                  Object.assign(headers, buildCopilotDynamicHeaders(context.messages));
-                }
-                if (sessionId && compat.sessionAffinity !== "none") {
-                  if (compat.sessionAffinity === "openrouter") {
-                    headers["x-session-id"] = sessionId;
-                  } else {
-                    headers.session_id = sessionId;
-                    headers["x-client-request-id"] = sessionId;
-                    headers["x-session-affinity"] = sessionId;
-                  }
-                }
-                return createOpenAIProviderClient(
+              }
+              const optionHeaders = resolveProviderSimpleCompletionHeaders(model, options);
+              addCortecsCostUnitHeader(model, headers, optionHeaders);
+              return {
+                // The client merges option headers last, so they win over provider headers.
+                cortecsCostUnit: readCortecsCostUnit(headers, optionHeaders),
+                client: createOpenAIProviderClient(
                   model,
                   apiKey,
                   headers,
-                  resolveProviderSimpleCompletionHeaders(model, options),
+                  optionHeaders,
                   options?.onResponse,
-                );
-              })(),
-              sawStreamDONE: undefined,
-            }
+                ),
+                sawStreamDONE: undefined,
+              };
+            })()
           : (() => {
               const turnState = resolveProviderTransportTurnState(model, {
                 sessionId: options?.sessionId,
@@ -413,6 +417,7 @@ export function streamOpenAICompletionsRequest(
                   ...buildOpenAISdkClientOptions(model),
                 }),
                 sawStreamDONE: doneDetector.sawDone,
+                cortecsCostUnit: readCortecsCostUnit(headers),
               };
             })();
       const builtParams = buildOpenAICompletionsRequest(model, requestContext, options, policy);
@@ -609,6 +614,7 @@ export function streamOpenAICompletionsRequest(
             emitReasoning,
             strictReasoningTags: reasoningTagTextPolicy.isStrict(options),
             sawStreamDONE,
+            cortecsCostUnit,
           },
         );
         if (discardCandidate) {

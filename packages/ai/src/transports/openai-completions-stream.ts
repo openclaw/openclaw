@@ -149,6 +149,8 @@ export async function processCompletionsStream(
     emitReasoning?: boolean;
     strictReasoningTags?: boolean;
     sawStreamDONE?: () => boolean;
+    /** Effective `x-cortecs-cost-unit` sent with the request. */
+    cortecsCostUnit?: string | null;
   } & (
     | {
         mode: "direct";
@@ -495,6 +497,7 @@ export async function processCompletionsStream(
     if (usage) {
       output.usage = parseOpenAICompletionsUsage(usage, model, {
         includeReasoningTokens: !directMode,
+        cortecsCostUnit: options?.cortecsCostUnit,
       });
       const terminalUsage = Boolean(
         finishReason || choice?.finish_reason || chunk.choices?.length === 0,

@@ -361,7 +361,11 @@ export function parseOpenAICompletionsUsage(
     prompt_tokens_details?: { cache_creation_input_tokens?: number };
   },
   model: Model,
-  options?: { includeReasoningTokens?: boolean },
+  options?: {
+    includeReasoningTokens?: boolean;
+    /** Effective `x-cortecs-cost-unit` sent with the request, after caller overrides. */
+    cortecsCostUnit?: string | null;
+  },
 ): MutableAssistantOutput["usage"] {
   const reportedCacheRead =
     rawUsage.prompt_tokens_details?.cached_tokens ??
@@ -412,7 +416,10 @@ export function parseOpenAICompletionsUsage(
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
   };
   calculateCost(model, usage);
-  applyProviderReportedUsageCost(usage, resolveBilledUsageCost(rawUsage, model));
+  applyProviderReportedUsageCost(
+    usage,
+    resolveBilledUsageCost(rawUsage, model, options?.cortecsCostUnit),
+  );
   return usage;
 }
 
@@ -424,19 +431,28 @@ function isCortecsEndpoint(model: Pick<Model, "baseUrl">): boolean {
   return URL.parse(model.baseUrl?.trim() ?? "")?.hostname.toLowerCase() === "api.cortecs.ai";
 }
 
-function readCortecsCostUnit(headers: ModelRequestHeaders | undefined): string | null | undefined {
-  const entry = Object.entries(headers ?? {}).find(
-    ([name]) => name.toLowerCase() === CORTECS_COST_UNIT_HEADER,
-  );
-  return entry?.[1];
+/** Returns the last Cortecs cost unit across header sets, in the order they are merged. */
+export function readCortecsCostUnit(
+  ...headerSets: (ModelRequestHeaders | undefined)[]
+): string | null | undefined {
+  let unit: string | null | undefined;
+  for (const headers of headerSets) {
+    for (const [name, value] of Object.entries(headers ?? {})) {
+      if (name.toLowerCase() === CORTECS_COST_UNIT_HEADER) {
+        unit = value;
+      }
+    }
+  }
+  return unit;
 }
 
-/** Requests USD usage costs from Cortecs unless the operator configured another unit. */
+/** Requests USD usage costs from Cortecs unless provider or caller headers choose a unit. */
 export function addCortecsCostUnitHeader(
   model: Pick<Model, "baseUrl">,
   headers: ModelRequestHeaders,
+  callerHeaders?: ModelRequestHeaders,
 ): void {
-  if (isCortecsEndpoint(model) && readCortecsCostUnit(headers) === undefined) {
+  if (isCortecsEndpoint(model) && readCortecsCostUnit(headers, callerHeaders) === undefined) {
     headers[CORTECS_COST_UNIT_HEADER] = "USD";
   }
 }
@@ -446,11 +462,11 @@ export function addCortecsCostUnitHeader(
 function resolveBilledUsageCost(
   rawUsage: Parameters<typeof parseOpenAICompletionsUsage>[0],
   model: Model,
+  cortecsCostUnit: string | null | undefined,
 ) {
-  // Requests without a configured unit carry the USD header added by addCortecsCostUnitHeader.
-  // Credits, EUR, and an omitted (null) header are not USD totals; keep the catalog estimate.
-  const cortecsCostUnit = isCortecsEndpoint(model) ? readCortecsCostUnit(model.headers) : undefined;
-  if (cortecsCostUnit !== undefined && cortecsCostUnit?.trim().toUpperCase() !== "USD") {
+  // Cortecs costs are USD only when the sent request selected USD; credits, EUR, and an omitted
+  // header are not USD totals, so keep the catalog estimate.
+  if (isCortecsEndpoint(model) && cortecsCostUnit?.trim().toUpperCase() !== "USD") {
     return undefined;
   }
   if (rawUsage.is_byok !== true) {
