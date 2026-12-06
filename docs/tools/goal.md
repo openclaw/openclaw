@@ -256,6 +256,11 @@ hidden internal nudge: **Advance the active goal; keep it active until fully
 achieved.** Each successfully settled continuation makes the same check; this
 is not a one-shot retry or a fixed number of extra turns.
 
+If `tools.gatewayPolicy` denies `update_goal`, OpenClaw skips the automatic
+nudge because the agent cannot complete or block the goal. The goal stays
+active. You can send another message, pause it with `/goal pause`, or mark
+it complete with `/goal complete` after verifying the result.
+
 The normal follow-up queue owns these turns. They wait for the previous turn's
 execution and delivery to settle, use normal session admission and permissions,
 and do not appear as new human messages. Queued user input and existing

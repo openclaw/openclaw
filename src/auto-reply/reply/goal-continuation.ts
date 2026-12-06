@@ -1,5 +1,6 @@
 import { hasCompletionMessageSessionSpawn } from "../../agents/accepted-session-spawn.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
+import { isGatewayToolAllowedWithoutAction } from "../../agents/gateway-tool-policy.js";
 import { getRegisteredAgentHarness } from "../../agents/harness/registry.js";
 import { accountSessionGoalUsage } from "../../config/sessions/goals-transitions.js";
 import { matchesSessionGeneration } from "../../config/sessions/session-delivery-generation.types.js";
@@ -327,6 +328,8 @@ async function enqueueGoalContinuation(params: GoalContinuationParams): Promise<
   if (
     !hasIndependentGoalSource(params.base) ||
     !isGoalContinuationOutcome(params.result) ||
+    // Without a way to complete or block the Goal, each answer could trigger another turn.
+    !isGatewayToolAllowedWithoutAction("update_goal", params.base.run.config) ||
     !eligible()
   ) {
     return false;

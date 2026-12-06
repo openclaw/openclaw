@@ -2,7 +2,11 @@ import { randomUUID } from "node:crypto";
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi, type MockInstance } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
-import { resolveAdmittedRunActiveAssertion } from "../agents/admitted-run-context.js";
+import {
+  resolveAdmittedRunActiveAssertion,
+  resolvePreparedRunAdmission,
+} from "../agents/admitted-run-context.js";
+import { createOpenClawCodingToolsInternalAsync } from "../agents/agent-tools.async.js";
 import { addSession, deleteSession, markExited } from "../agents/bash-process-registry.js";
 import { createProcessSessionFixture } from "../agents/bash-process-registry.test-helpers.js";
 import {
@@ -29,14 +33,16 @@ import {
   getPluginRuntimeGatewayRequestScope,
   withPluginRuntimeGatewayContextResolver,
 } from "../plugins/runtime/gateway-request-scope.js";
+import { captureSessionControllerSettlement } from "../sessions/session-controller.lifecycle.js";
 import { runOutsideOperatorToolGatewayAuthority } from "./operator-tool-gateway-authority.js";
 import type { RespondFn } from "./server-methods/types.js";
+import { prepareGatewayReplyRuntimeForTest } from "./test-helpers.js";
 
 export function registerGoalAutomaticContinuationCases(
   scope: () => { agentId: string; sessionKey: string; sessionId: string; storePath: string },
   runEmbeddedAgent: MockInstance<typeof executeEmbeddedAgent>,
   rpc: (
-    method: "chat.send" | "sessions.abort" | "sessions.goal.update",
+    method: "chat.send" | "chat.history" | "sessions.abort" | "sessions.goal.update",
     params: Record<string, unknown>,
   ) => Promise<MockInstance<RespondFn>>,
   goalStart: (message: string) => Record<string, unknown>,
@@ -59,6 +65,87 @@ export function registerGoalAutomaticContinuationCases(
     }));
   const start = async (message: string) =>
     expect((await rpc("chat.send", goalStart(message))).mock.calls[0]?.[0]).toBe(true);
+  it.each([false, true])(
+    "keeps manual Goal control and only nudges when the Gateway allows update_goal (%s)",
+    async (allowed) => {
+      const { agentId, sessionKey, sessionId, storePath } = scope();
+      const config = getRuntimeConfig();
+      const gatewayPolicy = { allow: allowed ? ["update_goal"] : [] };
+      await prepareGatewayReplyRuntimeForTest({
+        force: true,
+        config: { ...config, tools: { ...config.tools, gatewayPolicy } },
+      });
+      const answer = "6 × 7 = 42.";
+      const visible: boolean[] = [];
+      runEmbeddedAgent.mockImplementation(async (params) => {
+        const admitted = await resolvePreparedRunAdmission({ ...params, runtimeKind: "embedded" });
+        const tools = await createOpenClawCodingToolsInternalAsync({
+          config: params.config,
+          agentId,
+          sessionKey,
+          runId: params.runId,
+          sessionId: params.sessionId,
+          operationalRunInstance: admitted.operationalRunInstance,
+          workspaceDir: params.workspaceDir,
+          senderIsOwner: params.senderIsOwner,
+        });
+        const update = tools.find((tool) => tool.name === "update_goal");
+        visible.push(Boolean(update));
+        if (visible.length === 2) {
+          await update?.execute("finish", { status: "complete" });
+        }
+        const final = result(params.sessionId);
+        final.payloads = [{ text: answer }];
+        // Bound a regression that could otherwise keep requesting the same answer.
+        if (visible.length > 2 || (!update && visible.length === 2)) {
+          final.meta.stopReason = "length";
+        }
+        return final;
+      });
+      await start("What is six times seven?");
+      // A turn can queue a successor after we capture its settlement.
+      for (;;) {
+        const pending = captureSessionControllerSettlement({
+          scope: storePath,
+          identities: [sessionKey, sessionId],
+          agentId,
+        });
+        if (!pending) {
+          break;
+        }
+        await pending;
+      }
+      const history = await rpc("chat.history", { sessionKey });
+      expect(history.mock.calls[0]?.[1]).toMatchObject({
+        messages: expect.arrayContaining([
+          expect.objectContaining({
+            role: "assistant",
+            content: expect.arrayContaining([
+              expect.objectContaining({ text: expect.stringContaining(answer) }),
+            ]),
+          }),
+        ]),
+      });
+      const goal = expectDefined(loadSessionEntry(scope())?.goal, "saved Goal");
+      expect(goal.status).toBe(allowed ? "complete" : "active");
+      if (!allowed) {
+        const completed = await rpc("sessions.goal.update", {
+          sessionKey,
+          sessionId,
+          goalId: goal.id,
+          action: "complete",
+          operationId: randomUUID(),
+          issuedAtMs: Date.now(),
+        });
+        expect(completed.mock.calls[0]?.[0]).toBe(true);
+      }
+      expect(loadSessionEntry(scope())?.goal).toMatchObject({ id: goal.id, status: "complete" });
+      expect(userMessages()).toHaveLength(1);
+      expect(visible).toEqual(allowed ? [true, true] : [false]);
+      expect(goal.continuationTurns ?? 0).toBe(allowed ? 1 : 0);
+    },
+  );
+
   it.each(["missing", "complete"] as const)(
     "nudges consecutive normal final turns with a %s predecessor",
     async (predecessor) => {
