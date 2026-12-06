@@ -14,7 +14,6 @@ import {
 } from "node:fs";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { ensureOpenClawExtensionAlias } from "./lib/bundled-plugin-sdk-alias.mjs";
 import { restoreFsSafePrebuild } from "./lib/fs-safe-prebuild.mjs";
 import { PACKAGE_LIFECYCLE_PENDING_RELATIVE_PATH } from "./lib/package-lifecycle-marker.mjs";
 const scriptDir = dirname(fileURLToPath(import.meta.url));
@@ -328,12 +327,6 @@ export function pruneInstalledPackageDist(params = {}) {
   }
 
   pruneEmptyDistDirectories(distScanParams);
-  // Archive inventories omit checkout aliases. Restore the public SDK lookup only
-  // after the prune has validated the dist tree and removed any stale wrappers.
-  ensureOpenClawExtensionAlias({
-    repoRoot: packageRoot,
-    distExtensionsRoot: join(distRoot.distDir, "extensions"),
-  });
 
   if (removed.length > 0) {
     log.log(`[postinstall] pruned stale dist files: ${removed.join(", ")}`);

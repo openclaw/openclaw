@@ -8,6 +8,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -973,6 +974,22 @@ function runPackedBundledChannelEntrySmoke(tarballPath: string, packedRoot: stri
     }
 
     runInstalledWorkspaceBootstrapSmoke({ packageRoot });
+    // The updater moves the installed package out of node_modules. Native setup
+    // imports must not resolve the SDK through the original npm prefix.
+    const releaseRoot = join(prefixDir, "releases", "candidate", "openclaw");
+    mkdirSync(dirname(releaseRoot), { recursive: true });
+    renameSync(packageRoot, releaseRoot);
+    runReleaseCheckCommand(
+      {
+        command: process.execPath,
+        args: [
+          "--input-type=module",
+          "--eval",
+          'await import("./dist/extensions/a2a/setup-entry.js"); await import("./dist/extensions/reef/setup-entry.js");',
+        ],
+      },
+      { cwd: releaseRoot, stdio: "inherit" },
+    );
   } finally {
     rmSync(tmpRoot, { recursive: true, force: true });
   }

@@ -99,10 +99,6 @@ it.each([false, true])("validates complete inventory=%s against UI survival", (s
         for (const file of [
           "scripts/postinstall-bundled-plugins.mjs",
           "scripts/lib/fs-safe-prebuild.mjs",
-          "scripts/lib/bundled-plugin-sdk-alias.mjs",
-          "scripts/lib/output-root-guard.mjs",
-          "scripts/lib/record-shared.mjs",
-          "scripts/runtime-postbuild-shared.mjs",
           "scripts/lib/fs-safe-npm-cli-preload.generated.mjs",
           "scripts/lib/fs-safe-npm-cli-protocol.mjs",
           "runtime-process-bootstrap.generated.mjs",

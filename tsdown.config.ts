@@ -806,6 +806,12 @@ const bundledInventoryEntries = rootBundledPluginBuildEntries.flatMap((plugin) =
 const bundledInventoryEntryNames = new Set(
   Object.keys(listBundledPluginEntrySources(bundledInventoryEntries)),
 );
+const bundledSdkTargets = new Map(
+  productionPluginSdkEntrypoints.map((entry) => [
+    `openclaw/plugin-sdk/${entry}`,
+    path.resolve(repoRoot, "dist/plugin-sdk", `${entry}.js`),
+  ]),
+);
 
 function buildUnifiedDistEntries(): Record<string, string> {
   return {
@@ -1035,10 +1041,21 @@ const configs: UserConfig[] = [
         name: TSDOWN_UNIFIED_CONFIG_GROUP,
         // Inventory generations own their lazy chunks; host SDK singletons stay native.
         entry,
-        plugins: [createPluginInventoryModuleRefsPlugin(bundledPluginRoot(plugin.id))],
+        plugins: [
+          createPluginInventoryModuleRefsPlugin(bundledPluginRoot(plugin.id)),
+          {
+            name: "openclaw:bundled-sdk-targets",
+            resolveId(id) {
+              const target = bundledSdkTargets.get(id);
+              return target ? { id: target, external: "relative" } : null;
+            },
+          },
+        ],
         deps: {
           ...unifiedDeps,
-          neverBundle: [...rootDependencyOptions.neverBundle, /^openclaw(?:\/|$)/u],
+          neverBundle: (id) =>
+            shouldNeverBundleDependency(id) ||
+            (/^openclaw(?:\/|$)/u.test(id) && !bundledSdkTargets.has(id)),
           alwaysBundle: (id) => !/^openclaw(?:\/|$)/u.test(id) && shouldAlwaysBundleDependency(id),
         },
         outputOptions: {
