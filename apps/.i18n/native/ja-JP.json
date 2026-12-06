@@ -4959,6 +4959,7 @@
     "native.apple.ccc00528d93d0664": "トークン全体の%@ · 料金不明",
     "native.apple.cced3f1dba867c36": " (\\(command) pid \\(pid))",
     "native.apple.ccfa2446b23d96b2": "音声で使用できるネットワークアドレスがありません。",
+    "native.apple.ccffc84c12c641cc": "更新されたGatewayを起動できなかったため、OpenClawは以前のバージョンに戻しました。OpenClawを終了して再度開き、もう一度お試しください。",
     "native.apple.cd0a3051d699b98a": "リアルタイム文字起こし",
     "native.apple.cd0d41d2c20a48ff": "\\(self.fixture.responsePrefix) \\(subject)についてのサポート、現在のプロジェクトのコンテキストの要約、エージェントのアクションの準備、モバイルワークフローとGatewayの接続の維持ができます。",
     "native.apple.cd0f84f421fa43de": "サインインが完了しませんでした。",

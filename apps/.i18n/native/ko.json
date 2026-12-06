@@ -4959,6 +4959,7 @@
     "native.apple.ccc00528d93d0664": "전체 토큰의 %@ · 요금 정보 없음",
     "native.apple.cced3f1dba867c36": " (\\(command) pid \\(pid))",
     "native.apple.ccfa2446b23d96b2": "음성 연결에 사용할 준비가 된 네트워크 주소가 없습니다.",
+    "native.apple.ccffc84c12c641cc": "업데이트된 Gateway를 시작할 수 없어 OpenClaw가 이전 버전으로 되돌렸습니다. 다시 시도하려면 OpenClaw를 종료한 후 다시 여세요.",
     "native.apple.cd0a3051d699b98a": "실시간 음성 전사",
     "native.apple.cd0d41d2c20a48ff": "\\(self.fixture.responsePrefix) \\(subject)에 대한 도움을 제공하고, 현재 프로젝트 컨텍스트를 요약하고, 에이전트 작업을 준비하며, 모바일 워크플로가 게이트웨이에 연결된 상태를 유지할 수 있습니다.",
     "native.apple.cd0f84f421fa43de": "로그인이 완료되지 않았습니다.",

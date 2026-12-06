@@ -761,6 +761,7 @@ it("uses payload-grade capped budgets and exposes frozen trigger state", async (
 
 it.each([
   [{ notify: 42 }, "notify must be a string"],
+  [{ result: { outcome: "needs_attention" } }, "valid automation result"],
   [{ wake: "later" }, 'wake must be "now" or "next-heartbeat"'],
   [{ nextCheck: "tomorrowish" }, "nextCheck must be a positive duration"],
   [{ state: "x".repeat(17 * 1024) }, "state exceeds the 16KB limit"],

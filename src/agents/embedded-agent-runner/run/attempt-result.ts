@@ -158,7 +158,7 @@ export function completeEmbeddedAttemptResult(
   const state = {
     agentTerminal: input.state.agentTerminal,
     terminal: input.state.terminal,
-    preflightRecovery: prompt.preflightRecovery,
+    requestBoundaryCompacted: prompt.requestBoundaryCompacted,
     sessionIdUsed: prompt.sessionIdUsed,
     sessionFileUsed: prompt.sessionFileUsed,
     diagnosticTrace: input.diagnostics.diagnosticTrace,

@@ -3047,6 +3047,12 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
 }
 
 /* Access keeps its existing section boundary; Effort and Speed form one group. */
+.chat-controls__model-preferences {
+  flex: 0 0 auto;
+  min-width: 0;
+  border-top: 1px solid var(--border);
+}
+
 .chat-controls__effort-menu > .chat-controls__reasoning-panel:not(:first-child) {
   border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
 }

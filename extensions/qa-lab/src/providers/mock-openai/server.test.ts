@@ -1,3 +1,4 @@
+import { CHECKPOINT_INSTRUCTION_MARKER, CHECKPOINT_SECTIONS } from "openclaw/plugin-sdk/qa-runtime";
 import { postRawWebhook } from "openclaw/plugin-sdk/test-env";
 import { describe, expect, it } from "vitest";
 import { buildSlackProgressCommentaryRun } from "../../live-transports/slack/slack-live.scenario-fixtures.js";
@@ -109,20 +110,18 @@ const overflowPadding = "x".repeat(300_000);
 const historicalPhrase = "post-marker historical user block";
 const emptySummaryMarker = "QA-COMPACTION-EMPTY-RECOVERED-SUMMARY";
 const reasoningSummaryMarker = "QA-COMPACTION-REASONING-RECOVERED-SUMMARY";
-const summaryHeadings = [
-  "## Decisions",
-  "## Open TODOs",
-  "## Constraints/Rules",
-  "## Pending user asks",
-  "## Exact identifiers",
-] as const;
-const summaryInstructions = `You are a context summarization assistant. Your task is to read a conversation between a user and an AI assistant, then produce a structured summary following the exact format specified.
+const checkpointHeadings = CHECKPOINT_SECTIONS.map((section) => `## ${section}`);
 
-Do NOT continue the conversation. Do NOT respond to any questions in the conversation. ONLY output the structured summary.`;
+/** A checkpoint request: the conversation, then the instruction as the last user item. */
+function checkpointInput(conversation: string) {
+  return [
+    { role: "user", content: conversation },
+    { role: "user", content: `${CHECKPOINT_INSTRUCTION_MARKER} Reply with the checkpoint only.` },
+  ];
+}
 
-function expectCurrentCompactionSummaryHeadings(summary: string) {
-  expect(summary.match(/^## .+$/gmu)).toEqual(summaryHeadings);
-  expect(summary).not.toContain("## Goal");
+function expectCheckpointHeadings(summary: string) {
+  expect(summary.match(/^## .+$/gmu)).toEqual(checkpointHeadings);
 }
 
 function postAnthropicMessages(
@@ -1098,13 +1097,14 @@ describe("qa mock openai server", () => {
     const response = await postResponses(server, {
       stream: false,
       model: "gpt-5.6-luna",
-      instructions: summaryInstructions,
-      input: `<conversation>\n[Chunk 1 - oldest messages]\nQA-COMPACTION-BULKY-HISTORICAL-MARKER\n${overflowPadding}\n</conversation>\n\nAdditional focus: preserve exact identifiers and current work.`,
+      input: checkpointInput(
+        `QA-COMPACTION-BULKY-HISTORICAL-MARKER\n${overflowPadding}\nPreserve exact identifiers and current work.`,
+      ),
     });
 
     expect(response.status).toBe(200);
     const summary = outputText(await response.json());
-    expectCurrentCompactionSummaryHeadings(summary);
+    expectCheckpointHeadings(summary);
     expectExcludes(
       summary,
       "QA-COMPACTION-DURABLE-MARKER",
@@ -1131,8 +1131,7 @@ describe("qa mock openai server", () => {
       const server = await startMockServer();
       const requestFor = (session: string) => ({
         model: "gpt-5.6-luna",
-        instructions: summaryInstructions,
-        input: `<conversation>\n${markerPrefix}-${session}\nretain current work\n</conversation>\n\nCreate a structured summary.`,
+        input: checkpointInput(`${markerPrefix}-${session}\nretain current work`),
       });
 
       const expectFault = (response: unknown) => {
@@ -1150,11 +1149,7 @@ describe("qa mock openai server", () => {
         recoveredText,
         recoveredMarker,
         `${markerPrefix}-session-a`,
-        "## Decisions",
-        "## Open TODOs",
-        "## Constraints/Rules",
-        "## Pending user asks",
-        "## Exact identifiers",
+        ...checkpointHeadings,
       );
       expectFault(await openAiJson(server, requestFor("session-b")));
 
@@ -1175,11 +1170,10 @@ describe("qa mock openai server", () => {
     const server = await startMockServer();
     const summarize = async (conversation: string) => {
       const payload = await openAiJson(server, {
-        instructions: summaryInstructions,
-        input: `<conversation>\n${conversation}\n</conversation>\n\nAdditional focus: preserve exact identifiers.`,
+        input: checkpointInput(`${conversation}\nPreserve exact identifiers.`),
       });
       const summary = outputText(payload);
-      expectCurrentCompactionSummaryHeadings(summary);
+      expectCheckpointHeadings(summary);
       expect(summary).not.toContain("QA-COMPACTION-BULKY-HISTORICAL-MARKER");
       return summary;
     };

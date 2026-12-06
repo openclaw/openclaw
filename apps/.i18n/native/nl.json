@@ -4959,6 +4959,7 @@
     "native.apple.ccc00528d93d0664": "%@ van de tokens · onbekende tarieven",
     "native.apple.cced3f1dba867c36": " (\\(command) pid \\(pid))",
     "native.apple.ccfa2446b23d96b2": "Er is geen netwerkadres beschikbaar voor spraak.",
+    "native.apple.ccffc84c12c641cc": "De bijgewerkte Gateway kon niet starten, dus OpenClaw is teruggeschakeld naar de vorige versie. Sluit OpenClaw af en open het opnieuw om het nogmaals te proberen.",
     "native.apple.cd0a3051d699b98a": "Livetranscriptie",
     "native.apple.cd0d41d2c20a48ff": "\\(self.fixture.responsePrefix) Ik kan helpen met \\(subject), de huidige projectcontext samenvatten, agentacties voorbereiden en de mobiele workflow verbonden houden met de gateway.",
     "native.apple.cd0f84f421fa43de": "Het aanmelden is niet voltooid.",
