@@ -8,7 +8,7 @@ export type SlackIngressTurnLifecycle = Omit<
   abortSignal?: AbortSignal;
   onSessionRouted?: (sessionKey: string, onWaiting?: () => void) => Promise<void>;
   /** Retain this row for a top-level DM batch; the batch reserves the session once. */
-  onDebounceBuffered?: () => ChannelIngressMonitorLifecycle;
+  onDebounceBuffered?: () => { laneKey: string; lifecycle: ChannelIngressMonitorLifecycle };
   /** A logical duplicate awaits its existing owner before session routing. */
   onDispatchWaiting?: () => void;
 };

@@ -225,7 +225,7 @@ export function createSlackDurableIngress(
   let relayDispatch: SlackRelayIngressDispatch | undefined;
   const activeSessionTurns = new Map<string, Promise<void>>();
   const activeChannelTurns = new Map<string, Set<Promise<void>>>();
-  const bufferedDms = new Map<string, { key: string; routed: Promise<void> }>();
+  const bufferedDms = new Map<string, { key: string; routed: Promise<boolean> }>();
   const monitor = createChannelIngressMonitor<
     SlackIngressRawEvent,
     SlackIngressBody,
@@ -283,7 +283,7 @@ export function createSlackDurableIngress(
         message?.channel.startsWith("D") && !message.subtype && !message.bot_id && message.user
           ? buildTopLevelSlackConversationKey(message, options.accountId)
           : null;
-      let releaseBuffer: (() => void) | undefined;
+      let releaseBuffer: ((ready: boolean) => void) | undefined;
       let releaseSession: (() => void) | undefined;
       let releaseChannel: (() => void) | undefined;
       let routedSession: string | undefined;
@@ -293,7 +293,8 @@ export function createSlackDurableIngress(
         releaseSession?.();
       };
       const settleTurn = () => {
-        releaseBuffer?.();
+        // Failure or abort before routing does not grant the tail permission to dispatch.
+        releaseBuffer?.(false);
         settleSession();
         releaseChannel?.();
         lifecycle.abortSignal.removeEventListener("abort", settleTurn);
@@ -334,23 +335,23 @@ export function createSlackDurableIngress(
         onDebounceBuffered: dmKey
           ? () => {
               deferBeforeRouting();
-              const routed = createDeferred<void>();
+              const routed = createDeferred<boolean>();
               const buffer = { key: dmKey, routed: routed.promise };
               bufferedDms.set(laneKey, buffer);
-              releaseBuffer = () => {
+              releaseBuffer = (ready) => {
                 if (bufferedDms.get(laneKey) === buffer) {
                   bufferedDms.delete(laneKey);
                 }
-                routed.resolve();
+                routed.resolve(ready);
               };
-              return routedLifecycle;
+              return { laneKey, lifecycle: routedLifecycle };
             }
           : undefined,
         onDispatchWaiting: () => {
           // Waiting for a twin's durable adoption must not occupy the channel
           // lane. Retain the migration fence until this event settles, though.
           deferBeforeRouting();
-          releaseBuffer?.();
+          releaseBuffer?.(true);
           lifecycle.onAdoptionFinalizing();
         },
         onSessionRouted: async (sessionKey, onWaiting) => {
@@ -376,7 +377,7 @@ export function createSlackDurableIngress(
             }
           });
           releaseSession = () => releasedCurrentTurn.resolve();
-          releaseBuffer?.();
+          releaseBuffer?.(true);
           lifecycle.onDeferred();
           if (previousTurn) {
             // A queued session turn owns its durable claim; its predecessor may
@@ -387,7 +388,11 @@ export function createSlackDurableIngress(
           await previousTurn;
           lifecycle.abortSignal.throwIfAborted();
         },
-        onAdopted: () => settleRoutedTurn(() => lifecycle.onAdopted()),
+        onAdopted: () =>
+          settleRoutedTurn(async () => {
+            await lifecycle.onAdopted();
+            releaseBuffer?.(true);
+          }),
         onFailed: (error) => settleRoutedTurn(() => lifecycle.onFailed?.(error)),
         onCancelled: () => settleRoutedTurn(() => lifecycle.onCancelled?.()),
         onDeferred: () => {
@@ -408,7 +413,10 @@ export function createSlackDurableIngress(
         if (buffered && buffered.key !== dmKey) {
           // Only consecutive messages for the same buffer may pass before its
           // prepared route reserves session order. Migration also waits for adoption below.
-          await buffered.routed;
+          if (!(await buffered.routed)) {
+            // Re-select the durable lane head after failure; this waiter did not attempt delivery.
+            return { kind: "pending" };
+          }
           lifecycle.abortSignal.throwIfAborted();
         }
         if (asOptionalRecord(event)?.type === "channel_id_changed") {

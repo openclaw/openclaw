@@ -7,9 +7,14 @@ import {
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { draftReplySession } from "../draft-message-boundaries.js";
-import type { SlackMessageEvent } from "../types.js";
+import { parseSlackMessageEvent, type SlackMessageEvent } from "../types.js";
 import { resolveSlackIngressTurnLifecycle } from "./ingress.js";
-import { attachBoltIngress, createReceiverEvent, withQueue } from "./ingress.test-support.js";
+import {
+  attachBoltIngress,
+  createReceiverEvent,
+  type SlackIngressQueue,
+  withQueue,
+} from "./ingress.test-support.js";
 import * as dedupe from "./message-dispatch-dedupe.js";
 import { buildSlackDebounceKey } from "./message-handler/debounce-key.js";
 import { createInboundSlackTestContext } from "./message-handler/prepare.test-helpers.js";
@@ -172,6 +177,41 @@ function createContext(overrides?: HandlerOverrides) {
   return ctx;
 }
 
+function attachDurableDms(queue: SlackIngressQueue) {
+  useRealDebouncer = true;
+  const handler = testHandler({ cfg: { messages: { inbound: { debounceMs: 250 } } } });
+  const { app, ingress, receive } = attachBoltIngress(queue);
+  app.event("message", async ({ event, context }) => {
+    await handler(event as SlackMessageEvent, {
+      awaitDispatch: true,
+      turnAdoptionLifecycle: resolveSlackIngressTurnLifecycle(context) ?? undefined,
+    });
+  });
+  const receiveDm = (id: string, ts: string) => {
+    const envelope = createReceiverEvent(id);
+    Object.assign(envelope.body.event, { channel: "D_TEST", ts, text: id });
+    return receive(envelope);
+  };
+  return { app, ingress, receive, receiveDm, queue, handler };
+}
+
+async function withDurableDms(
+  run: (fixture: ReturnType<typeof attachDurableDms>) => Promise<void>,
+) {
+  await withQueue(async (queue) => {
+    const fixture = attachDurableDms(queue);
+    fixture.ingress.start();
+    try {
+      await run(fixture);
+    } finally {
+      for (const [turn] of dispatchMock.mock.calls) {
+        await turn.turnAdoptionLifecycle?.onAbandoned?.();
+      }
+      await fixture.ingress.stop();
+    }
+  });
+}
+
 describe("createSlackMessageHandler", () => {
   beforeEach(() => {
     useRealDebouncer = false;
@@ -188,41 +228,107 @@ describe("createSlackMessageHandler", () => {
   afterEach(() => vi.restoreAllMocks());
 
   it("dispatches consecutive durable DMs as one turn and adopts both rows after deferral", async () => {
-    await withQueue(async (queue) => {
-      useRealDebouncer = true;
-      const handler = testHandler({ cfg: { messages: { inbound: { debounceMs: 250 } } } });
-      const { app, ingress, receive } = attachBoltIngress(queue);
-      app.event("message", async ({ event, context }) => {
-        await handler(event as SlackMessageEvent, {
-          awaitDispatch: true,
-          turnAdoptionLifecycle: resolveSlackIngressTurnLifecycle(context) ?? undefined,
-        });
-      });
+    await withDurableDms(async ({ ingress, receiveDm, queue }) => {
       prepareMock.mockResolvedValueOnce({ ctxPayload: {}, route: { sessionKey: "shared" } });
       dispatchMock.mockImplementationOnce(async ({ turnAdoptionLifecycle }) => {
         turnAdoptionLifecycle?.onDeferred?.();
       });
-      ingress.start();
-      try {
-        for (const [index, text] of ["first", "second"].entries()) {
-          const envelope = createReceiverEvent(text);
-          Object.assign(envelope.body.event, { channel: "D_TEST", ts: `1.${index}`, text });
-          await receive(envelope);
+      await receiveDm("first", "1.0");
+      await receiveDm("second", "1.1");
+      await ingress.waitForIdle();
+      expectPrepared({ text: "first\nsecond" }, { sourceMessageIds: ["1.0", "1.1"] });
+      expect((await queue.listClaims()).map((row) => row.id).toSorted()).toEqual([
+        "first",
+        "second",
+      ]);
+      await dispatchMock.mock.calls[0]![0].turnAdoptionLifecycle!.onAdopted();
+      expect([await queue.listClaims(), await queue.listPending()]).toEqual([[], []]);
+    });
+  });
+
+  it("keeps a migration behind every failed DM across repeated preparation retries", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      await withDurableDms(async ({ app, ingress, receive, receiveDm, queue }) => {
+        const order: string[] = [];
+        const migration = createReceiverEvent("third");
+        migration.body.event = {
+          type: "channel_id_changed",
+          old_channel_id: "D_OLD",
+          new_channel_id: "D_TEST",
+        };
+        app.event("channel_id_changed", async () => {
+          order.push("migration");
+        });
+        const failPreparation = async () => {
+          // Reproduce the race with the migration already claimed, not merely pending.
+          await vi.waitFor(async () =>
+            expect((await queue.listClaims()).map((row) => row.id)).toContain("third"),
+          );
+          throw new Error("temporary preparation failure");
+        };
+        prepareMock
+          .mockImplementationOnce(failPreparation)
+          .mockImplementationOnce(failPreparation)
+          .mockResolvedValueOnce({ ctxPayload: {}, route: { sessionKey: "shared" } });
+        dispatchMock.mockImplementationOnce(async ({ turnAdoptionLifecycle }) => {
+          order.push("dm");
+          await turnAdoptionLifecycle?.onAdopted();
+        });
+        await receiveDm("first", "2.0");
+        await receiveDm("second", "2.1");
+        await receive(migration);
+        for (const attempts of [1, 2]) {
+          await ingress.waitForIdle();
+          expect(await queue.listPending()).toMatchObject([
+            { id: "first", attempts },
+            { id: "second", attempts },
+            { id: "third", attempts: 0 },
+          ]);
+          expect(order).toEqual([]);
+          // Wake the drain after both source rows' backoff has elapsed.
+          vi.setSystemTime(Date.now() + 10_000);
+          await receive(migration);
         }
         await ingress.waitForIdle();
-        expectPrepared({ text: "first\nsecond" }, { sourceMessageIds: ["1.0", "1.1"] });
-        expect((await queue.listClaims()).map((row) => row.id).toSorted()).toEqual([
-          "first",
-          "second",
-        ]);
-        await dispatchMock.mock.calls[0]![0].turnAdoptionLifecycle!.onAdopted();
+        expect(order).toEqual(["dm", "migration"]);
         expect([await queue.listClaims(), await queue.listPending()]).toEqual([[], []]);
-      } finally {
-        for (const [turn] of dispatchMock.mock.calls) {
-          await turn.turnAdoptionLifecycle?.onAbandoned?.();
-        }
-        await ingress.stop();
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps native and relay DMs independently replayable after deferred turns are abandoned", async () => {
+    await withDurableDms(async ({ handler, ingress, receiveDm, queue }) => {
+      ingress.attachRelayDispatch(async (raw, turnAdoptionLifecycle) => {
+        const message = parseSlackMessageEvent(raw)!;
+        await handler(message, { awaitDispatch: true, turnAdoptionLifecycle });
+      });
+      for (let i = 0; i < 2; ++i) {
+        prepareMock.mockResolvedValueOnce({ ctxPayload: {}, route: { sessionKey: "shared" } });
+        dispatchMock.mockImplementationOnce(async ({ turnAdoptionLifecycle }) => {
+          turnAdoptionLifecycle?.onDeferred?.();
+        });
       }
+      await receiveDm("native", "3.0");
+      await vi.waitFor(() => expect(resolveThreadTsMock).toHaveBeenCalledOnce());
+      await ingress.acceptRelayEvent({
+        deliveryId: "relay",
+        message: makeMessage("3.1", "relay", { channel: "D_TEST", user: "U_TEST" }),
+      });
+      await ingress.waitForIdle();
+      expect(prepareMock.mock.calls).toMatchObject([
+        [{ message: { text: "native" } }],
+        [{ message: { text: "relay" } }],
+      ]);
+      const ids = ["message:D_TEST:3.1", "native"];
+      expect((await queue.listClaims()).map((row) => row.id).toSorted()).toEqual(ids);
+      for (const [turn] of dispatchMock.mock.calls) {
+        await turn.turnAdoptionLifecycle!.onAbandoned!();
+      }
+      expect((await queue.listPending()).map((row) => row.id).toSorted()).toEqual(ids);
+      expect(await queue.listClaims()).toEqual([]);
     });
   });
 

@@ -4,7 +4,6 @@ import {
   shouldDebounceTextInbound,
 } from "openclaw/plugin-sdk/channel-inbound";
 import { fanInChannelIngressLifecycles } from "openclaw/plugin-sdk/channel-ingress-runtime";
-import type { ChannelIngressMonitorLifecycle } from "openclaw/plugin-sdk/channel-outbound";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
@@ -86,7 +85,7 @@ export function createSlackMessageHandler(params: {
     message: SlackMessageEvent;
     opts: QueuedSlackMessageOptions;
     debounceMs: number;
-    bufferedLifecycle?: ChannelIngressMonitorLifecycle;
+    buffered?: ReturnType<NonNullable<SlackIngressTurnLifecycle["onDebounceBuffered"]>>;
     replyRootSessionKey?: string;
     retry?: { attempt: number; runtimeContext: SlackMonitorContext };
   }>({
@@ -94,7 +93,9 @@ export function createSlackMessageHandler(params: {
     channel: "slack",
     serializeImmediate: true,
     resolveDebounceMs: (entry) => entry.debounceMs,
-    canAppend: (entry, pending) => entry.replyRootSessionKey === pending[0]?.replyRootSessionKey,
+    canAppend: (entry, [first]) =>
+      entry.replyRootSessionKey === first?.replyRootSessionKey &&
+      entry.buffered?.laneKey === first?.buffered?.laneKey,
     buildKey: (entry) =>
       buildSlackDebounceKey(entry.message, ctx.accountId, entry.opts.eventScope?.teamId),
     // A tap's button acknowledgement belongs to its own flush, so taps never join a batch.
@@ -193,7 +194,7 @@ export function createSlackMessageHandler(params: {
                   guard: dispatchReplayGuard,
                   key: replayKey,
                   onWaiting: () => {
-                    const waiting = entry.bufferedLifecycle ? entries : [entry];
+                    const waiting = entry.buffered ? entries : [entry];
                     if (waiting.some((other) => other.message.ts !== entry.message.ts)) {
                       // The twin owns its own order, not the new messages in this batch.
                       return;
@@ -250,7 +251,7 @@ export function createSlackMessageHandler(params: {
               } = last.opts;
               const batch =
                 entries.length > 1
-                  ? fanInChannelIngressLifecycles(entries.map((entry) => entry.bufferedLifecycle))
+                  ? fanInChannelIngressLifecycles(entries.map((entry) => entry.buffered?.lifecycle))
                       .lifecycle
                   : undefined;
               const turnAdoptionLifecycle = batch ?? lastLifecycle;
@@ -512,7 +513,7 @@ export function createSlackMessageHandler(params: {
     const dispatchCompletion = opts.awaitDispatch ? createDeferred<boolean>() : undefined;
     await debouncer.enqueue({
       debounceMs,
-      bufferedLifecycle:
+      buffered:
         canDebounce && conversationKey
           ? opts.turnAdoptionLifecycle?.onDebounceBuffered?.()
           : undefined,
