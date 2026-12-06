@@ -199,7 +199,7 @@ suite.define(() => {
   );
 
   it.each([1440, 390])(
-    "previews two lines of incoming messages without a description at %ipx",
+    "collapses incoming messages like the user's own long message at %ipx",
     async (width) => {
       const key = "agent:main:reader";
       const source = "agent:main:review";
@@ -227,12 +227,7 @@ suite.define(() => {
             [row(key, "Reader"), row(source, "Review session")],
             [
               delivery(source, long, 1, provenance),
-              delivery(
-                source,
-                "All checks passed on the desktop and mobile layouts.\nReady for review.",
-                2,
-                provenance,
-              ),
+              delivery(source, "All checks passed.\nReady for review.", 2, provenance),
               turn("assistant", "I will review the results.", 2000),
             ],
           );
@@ -258,11 +253,13 @@ suite.define(() => {
                 node.getBoundingClientRect().height /
                 Number.parseFloat(getComputedStyle(node.querySelector(".chat-text")!).lineHeight),
             );
-          expect(await heightInLines()).toBeCloseTo(2, 1);
-          // This same two-line source wraps to four visual lines on the phone.
-          expect(await bubbles.nth(1).getByRole("button", { name: "Show more" }).isVisible()).toBe(
-            width === 390,
+          // The user's own preview: five lines, the last one under the fade.
+          expect(await heightInLines()).toBeGreaterThan(4.6);
+          expect(await heightInLines()).toBeLessThan(5);
+          expect(await content.evaluate((node) => getComputedStyle(node).maskImage)).toContain(
+            "linear-gradient",
           );
+          expect(await bubbles.nth(1).getByRole("button", { name: "Show more" }).count()).toBe(0);
           if (width === 390) {
             await more.tap();
           } else {
@@ -270,7 +267,7 @@ suite.define(() => {
           }
           expect(await heightInLines()).toBeGreaterThanOrEqual(5.9);
           await first.getByRole("button", { name: "Show less" }).press("Space");
-          expect(await heightInLines()).toBeCloseTo(2, 1);
+          await expect.poll(heightInLines).toBeLessThan(5);
         },
       );
     },
@@ -419,10 +416,15 @@ suite.define(() => {
               .evaluate((node) => getComputedStyle(node).opacity);
           await expect.poll(() => timeOpacity(0)).toBe("1");
           expect(await timeOpacity(1)).toBe("0");
-          await preview.and(first.locator("[data-preview-overflow]")).waitFor();
-          expect(await preview.evaluate((node) => getComputedStyle(node).maskImage)).toContain(
-            "linear-gradient",
-          );
+          // Descriptions use the participant preview height, so only the phone fades.
+          if (width === 390) {
+            await preview.and(first.locator("[data-preview-overflow]")).waitFor();
+            expect(await preview.evaluate((node) => getComputedStyle(node).maskImage)).toContain(
+              "linear-gradient",
+            );
+          } else {
+            expect(await preview.evaluate((node) => getComputedStyle(node).maskImage)).toBe("none");
+          }
           expect(await shortPreview.evaluate((node) => getComputedStyle(node).maskImage)).toBe(
             "none",
           );
