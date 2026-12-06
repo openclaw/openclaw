@@ -99,6 +99,41 @@ describe("Telegram media acquisition through grammY and the media store", () => 
     expect(media?.fileName).toBe("original.png");
   });
 
+  it.each([
+    ["recovers from a reset socket", "ECONNRESET", 2],
+    ["keeps one attempt after a header timeout", "UND_ERR_HEADERS_TIMEOUT", 1],
+  ] as const)("download %s", async (_name, code, expectedDownloads) => {
+    const bytes = await readFile(fixture.photoPath);
+    let downloads = 0;
+    const sourceFetch = async () => {
+      downloads++;
+      if (downloads === 1) {
+        throw new TypeError("fetch failed", {
+          cause: Object.assign(new Error(`read ${code}`), { code }),
+        });
+      }
+      return new Response(bytes, { headers: { "content-type": "image/png" } });
+    };
+    // The reset retry waits about half a second in real time.
+    const result = await resolveMedia({
+      budget: new AbortController().signal,
+      ctx: context(),
+      token: "fixture",
+      apiRoot: fixture.cfg.channels.telegram.apiRoot,
+      maxBytes: 1024,
+      transport: { fetch: sourceFetch, sourceFetch, close: async () => {} },
+    }).then(
+      (media) => ({ media }),
+      (error: unknown) => ({ error }),
+    );
+    expect(downloads).toBe(expectedDownloads);
+    if (expectedDownloads === 2) {
+      expect("media" in result && (await readFile(result.media!.path))).toEqual(bytes);
+    } else {
+      expect(result).toMatchObject({ error: { code: "fetch_failed" } });
+    }
+  });
+
   it("does not retry a getFile size rejection", async () => {
     fixture.rejections.push({ error_code: 400, description: "Bad Request: file is too big" });
     await expect(
