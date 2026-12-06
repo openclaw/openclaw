@@ -144,6 +144,11 @@ describe("agentsListCommand", () => {
       { id: "orphan" },
     ]);
   });
+  it("prints one Routing rules label when --bindings lists the rules", async () => {
+    const { text } = await list({ bindings: true });
+    expect(text.match(/Routing rules:/gu)).toHaveLength(1);
+    expect(text).toContain("Routing rules: 1\n    - telegram");
+  });
   it("lists configured, inherited, and local avatar identities without changing the workspace", async () => {
     await withTestDir({ prefix: "openclaw-agent-identity-list-" }, async (workspace) => {
       const identityPath = path.join(workspace, "IDENTITY.md");
