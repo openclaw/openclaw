@@ -2248,6 +2248,8 @@ div.shell.shell--onboarding {
 
 /* Automations section: New automation and Run history, then grouped rows with a byline. */
 .sidebar-automations,
+.sidebar-customize,
+.sidebar-list-group,
 .sidebar-portals,
 .sidebar-view-loading__rows {
   display: flex;
@@ -2257,9 +2259,6 @@ div.shell.shell--onboarding {
 
 /* A group starts a new shelf, like the Sessions group boundaries. */
 .sidebar-list-group {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
   margin-block-start: var(--sidebar-group-gap);
 }
 
@@ -2274,72 +2273,38 @@ div.shell.shell--onboarding {
 /* Each automation reads as one unit: a strong name tight over a quieter byline, with more
    room between automations than inside one. The shared nav-item rules own the inline
    padding (desktop and drawer), so the copy owns the vertical padding. */
-.sidebar-automations__row {
-  --sidebar-automations-row-pad: 6px;
-  --sidebar-automations-name-line: calc(18px * var(--control-ui-text-scale));
-
+.nav-item.sidebar-automations__row {
   align-items: flex-start;
-}
-
-.sidebar-automations__item {
-  position: relative;
-}
-
-.sidebar-automations__item .sidebar-automations__row {
   padding-inline-end: 30px;
 }
 
-.sidebar-automations__item .sidebar-automations__more {
+.sidebar-automations__more {
   position: absolute;
+  inset-block: 0;
   inset-inline-end: 2px;
-  top: 50%;
-  width: 24px;
-  height: 24px;
-  transform: translateY(-50%);
-  opacity: 0;
-  pointer-events: none;
-}
-
-.sidebar-automations__item:hover .sidebar-automations__more,
-.sidebar-automations__row:focus-visible + .sidebar-automations__more,
-.sidebar-automations__more:focus-visible,
-.sidebar-automations__more[aria-expanded="true"] {
-  opacity: 1;
-  pointer-events: auto;
+  margin-block: auto;
+  max-height: 100%;
 }
 
 @media (hover: none), (pointer: coarse) {
-  .sidebar-automations__item .sidebar-automations__row {
+  .nav-item.sidebar-automations__row {
     padding-inline-end: 46px;
     -webkit-touch-callout: none;
     user-select: none;
-  }
-  .sidebar-automations__item .sidebar-automations__more {
-    width: 44px;
-    height: 100%;
-    max-height: 44px;
-    opacity: 1;
-    pointer-events: auto;
   }
 }
 
 .sidebar-portals__copy,
 .sidebar-automations__copy {
   display: flex;
-  flex: 1 1 auto;
+  flex: auto;
   flex-direction: column;
   gap: 2px;
   min-width: 0;
-  padding-block: var(--sidebar-automations-row-pad, 0);
 }
 
-.sidebar-portals__name,
-.sidebar-portals__byline,
-.sidebar-automations__name,
-.sidebar-automations__byline {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.sidebar-automations__copy {
+  padding-block: 6px;
 }
 
 .sidebar-automations__name {
@@ -2347,7 +2312,7 @@ div.shell.shell--onboarding {
   font-size: var(--control-ui-text-md);
   font-weight: 500;
   letter-spacing: -0.008em;
-  line-height: var(--sidebar-automations-name-line);
+  line-height: calc(18px * var(--control-ui-text-scale));
 }
 
 .sidebar-portals__byline,
@@ -2372,26 +2337,14 @@ div.shell.shell--onboarding {
 /* A failed or auto-disabled automation carries a dot instead of a word, on the name's line. */
 .sidebar-automations__failed {
   flex: 0 0 6px;
-  width: 6px;
   height: 6px;
-  margin-block-start: calc(
-    var(--sidebar-automations-row-pad) + (var(--sidebar-automations-name-line) - 6px) / 2
-  );
+  margin-block-start: calc(9px * var(--control-ui-text-scale) + 3px);
   border-radius: 50%;
   background: var(--danger);
 }
 
 .sidebar-automations__row > .session-run-spinner {
-  margin-block-start: calc(
-    var(--sidebar-automations-row-pad) + (var(--sidebar-automations-name-line) - 12px) / 2
-  );
-}
-
-/* Customize section: the hub's pages, then shortcuts to installed plugins. */
-.sidebar-customize {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
+  margin-block-start: calc(9px * var(--control-ui-text-scale));
 }
 
 .sidebar-customize__plugins .nav-item__text {
@@ -3413,6 +3366,10 @@ openclaw-sidebar-attention {
 .sidebar-identity-menu__email,
 .palette-session-settings__label,
 .palette-session-settings__secondary,
+.sidebar-portals__name,
+.sidebar-portals__byline,
+.sidebar-automations__name,
+.sidebar-automations__byline,
 .sidebar-issues-panel__entity,
 .sidebar-issues-panel__state {
   overflow: hidden;
@@ -3634,6 +3591,7 @@ openclaw-tooltip.sidebar-hover-tooltip {
   all: unset;
 }
 
+.sidebar-automations__item,
 .sidebar-identity-anchor,
 .mobile-nav-toggle {
   position: relative;
