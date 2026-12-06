@@ -64,7 +64,7 @@ type CompactSchemaLimits = {
   maxChars: number;
   maxDepth: number;
   maxProperties: number;
-  numericInputConstraints: boolean;
+  inputConstraints: boolean;
   declaration?: boolean;
   remainingNodes?: { value: number };
   /** Render only required object keys; set once a hint overflows its budget. */
@@ -75,13 +75,13 @@ const INPUT_LIMITS: CompactSchemaLimits = {
   maxChars: MAX_COMPACT_INPUT_HINT_CHARS,
   maxDepth: MAX_COMPACT_INPUT_DEPTH,
   maxProperties: MAX_COMPACT_INPUT_SCHEMA_PROPERTIES,
-  numericInputConstraints: true,
+  inputConstraints: true,
 };
 const OUTPUT_LIMITS: CompactSchemaLimits = {
   maxChars: MAX_COMPACT_OUTPUT_HINT_CHARS,
   maxDepth: MAX_COMPACT_OUTPUT_DEPTH,
   maxProperties: MAX_COMPACT_OUTPUT_SCHEMA_PROPERTIES,
-  numericInputConstraints: false,
+  inputConstraints: false,
 };
 
 const UNKNOWN_HINT: SchemaHint = { text: "unknown", complete: false };
@@ -101,7 +101,7 @@ function withUnrenderedInputConstraints(
   hint: SchemaHint,
   limits: CompactSchemaLimits,
 ): SchemaHint {
-  return limits.numericInputConstraints &&
+  return limits.inputConstraints &&
     UNRENDERED_INPUT_CONSTRAINT_KEYS.some((key) => Object.hasOwn(schema, key))
     ? { ...hint, complete: false }
     : hint;
@@ -445,7 +445,7 @@ function compactObjectHint(
     }
     if (
       depth === 0 &&
-      limits.numericInputConstraints &&
+      limits.inputConstraints &&
       !requiredOnly &&
       !structurallyIncomplete &&
       optionalKeys.length > 0
@@ -536,10 +536,10 @@ function compactSchemaType(
     );
   }
   if (type === "integer" || type === "number") {
-    if (!limits.numericInputConstraints) {
+    if (!limits.inputConstraints && !limits.declaration) {
       return finish(completeHint("number"));
     }
-    // Inputs need valid argument ranges; output hints retain their existing shapes.
+    // Full declarations retain numeric annotations in both directions; compact outputs omit them.
     const constraints = type === "integer" ? ["integer"] : [];
     for (const [key, operator] of NUMERIC_INPUT_BOUNDS) {
       const bound = schema[key];
@@ -557,7 +557,7 @@ function compactSchemaType(
   }
   if (type === "array") {
     const constraints: string[] = [];
-    if (limits.numericInputConstraints) {
+    if (limits.inputConstraints) {
       for (const key of ARRAY_INPUT_COUNT_BOUNDS) {
         const bound = schema[key];
         if (bound === undefined) {
@@ -588,7 +588,7 @@ function compactSchemaType(
     return finish(compactObjectHint(schema, depth + 1, limits));
   }
   if (type === "string") {
-    if (!limits.numericInputConstraints) {
+    if (!limits.inputConstraints) {
       return finish(completeHint(type));
     }
     const constraints: string[] = [];
@@ -630,12 +630,15 @@ function compactSchemaType(
 /** Full bounded declaration from the same schema as the compact hints.
  * Unsupported shapes remain unknown; runtime validation still owns constraints.
  */
-export function toolSchemaDeclaration(schema: unknown): string {
+export function toolSchemaDeclaration(
+  schema: unknown,
+  direction: "input" | "output" = "output",
+): string {
   const limits: CompactSchemaLimits = {
     maxChars: MAX_TOOL_SCHEMA_DECLARATION_CHARS,
     maxDepth: 12,
     maxProperties: 256,
-    numericInputConstraints: true,
+    inputConstraints: direction === "input",
     declaration: true,
     remainingNodes: { value: 4096 },
   };
