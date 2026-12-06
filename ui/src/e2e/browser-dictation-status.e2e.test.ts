@@ -156,17 +156,18 @@ async function exercisePhoneRecording(
     const active = await sample("reply");
     expect(await abort.getAttribute("aria-label")).toBe("Stop generating");
     expect(active.abort?.hit).toBe(true);
-    expect(await mic.count()).toBe(0);
+    expect(active.mic?.hit).toBe(true);
     expect(await talk.count()).toBe(0);
     expect(
       await surface.locator(".agent-chat__composer-actions .chat-send-btn:visible").count(),
-    ).toBe(1);
+    ).toBe(2);
     const menuBox = (await picker.boundingBox())!;
-    expect(active.abort!.edge).toBeLessThan(menuBox.x);
+    expect(menuBox.x + menuBox.width).toBeLessThanOrEqual(active.mic!.left);
+    expect(active.mic!.edge).toBeLessThanOrEqual(active.abort!.left);
     // macOS WebKit uses Option-Tab to visit every control.
     const engine = page.context().browser()?.browserType().name() ?? "webkit";
     const tab = engine === "webkit" && process.platform === "darwin" ? "Alt+Tab" : "Tab";
-    await abort.focus();
+    await mic.focus();
     await page.keyboard.press(tab);
     expect(await isFocused(picker)).toBe(true);
     await page.keyboard.press("Enter");
@@ -182,7 +183,7 @@ async function exercisePhoneRecording(
     }
     await page.keyboard.press("Escape");
     expect(await isFocused(picker)).toBe(true);
-    await page.keyboard.press(`Shift+${tab}`);
+    await page.keyboard.press(tab);
     expect(await isFocused(abort)).toBe(true);
     await gateway.deferNext("chat.abort");
     await page.keyboard.press("Enter");
@@ -304,7 +305,7 @@ suite.define(() => {
     suite.withPage(phone, ({ page }) => exercisePhoneRecording(page, entry)),
   );
 
-  it("renders only response Stop when Talk is unavailable", () =>
+  it("keeps response Stop and dictation available when Talk is unavailable", () =>
     suite.withPage(phone, ({ page }) =>
       exercisePhoneRecording(page, "active", undefined, undefined, undefined, false),
     ));

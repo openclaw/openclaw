@@ -2826,19 +2826,16 @@ openclaw-chat-ci-details {
   }
 }
 
-/* Keep the menu beside Stop instead of overlaying the Stop target. */
-.agent-chat__input--chat .chat-talk-control--abort {
-  --chat-microphone-picker-width: var(--chat-composer-send-size);
-
-  flex-direction: row;
-  gap: var(--chat-composer-group-gap);
-
-  .chat-talk-input-picker {
-    position: static;
-  }
+/* Give the picker its own target on the leading side of Mic, clear of Stop. */
+.agent-chat__input--chat .chat-talk-control--run-active {
+  --chat-microphone-picker-width: 28px;
 }
 
-.agent-chat__input--chat .chat-talk-control--abort .chat-talk-input-picker,
+.agent-chat__input--chat .chat-talk-control--run-active .chat-talk-input-picker {
+  position: static;
+  display: inline-flex;
+}
+
 .agent-chat__input--chat .chat-talk-control .chat-talk-input-picker:focus-within {
   display: inline-flex;
 }
