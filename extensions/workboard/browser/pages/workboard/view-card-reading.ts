@@ -23,8 +23,12 @@ export function cardReadingPosition(
   } catch {
     // Browser storage is optional and a retired view cannot read a new account's bookmark.
   }
+  const savedTab = typeof saved?.tab === "string" ? saved.tab : undefined;
+  let top = typeof saved?.top === "number" ? saved.top : undefined;
+  let clamped: number | undefined;
+  let writeFailed = false;
   return {
-    tab: typeof saved?.tab === "string" ? saved.tab : undefined,
+    tab: savedTab,
     update(body: HTMLElement, row: HTMLElement | undefined, tab: ReadingTab, status: string) {
       if (!storage || !body.isConnected || !body.clientHeight) {
         return;
@@ -39,10 +43,18 @@ export function cardReadingPosition(
         if (column && saved.status === status && typeof saved.column === "number") {
           column.scrollTop = saved.column;
         }
-        if (saved.tab === tab && typeof saved.top === "number") {
-          body.scrollTop = saved.top;
-        }
         saved = undefined;
+      }
+      if (tab !== savedTab || (clamped !== undefined && clamped !== body.scrollTop)) {
+        top = undefined;
+      }
+      if (top !== undefined) {
+        body.scrollTop = top;
+        clamped = body.scrollTop;
+        // Session history can arrive after the drawer. Only follow its growth until the reader moves.
+        if (tab !== "session" || clamped >= top - 1) {
+          top = undefined;
+        }
       }
       const next = JSON.stringify({
         scope,
@@ -52,12 +64,12 @@ export function cardReadingPosition(
         column: column?.scrollTop,
         left: board?.scrollLeft,
       });
-      if (next !== previous) {
+      if (!writeFailed && next !== previous) {
         try {
           storage.setItem(slot, next);
           previous = next;
         } catch {
-          storage = undefined;
+          writeFailed = true;
         }
       }
     },
