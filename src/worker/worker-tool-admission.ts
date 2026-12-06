@@ -1,6 +1,8 @@
+import { Value } from "typebox/value";
 import {
   checkWorkerProtocolJson,
-  WORKER_PROTOCOL_MAX_IDENTIFIER_LENGTH,
+  WorkerIdentifierSchema,
+  WorkerProviderIdSchema,
 } from "../../packages/gateway-protocol/src/schema/worker-protocol-primitives.js";
 import {
   WORKER_PROTOCOL_MAX_TOOL_ADMISSION_PAYLOAD_BYTES,
@@ -30,12 +32,6 @@ const fail = (
     | "plugin-approval"
     | "plugin-approval-unavailable" = "plugin-before-tool-call",
 ): HookOutcome => ({ blocked: true, kind: "failure", deniedReason, disposition, reason, params });
-
-const isValidWorkerId = (value: string | undefined): value is string =>
-  typeof value === "string" &&
-  value.length > 0 &&
-  value.length <= WORKER_PROTOCOL_MAX_IDENTIFIER_LENGTH &&
-  /^\S(?:.*\S)?$/.test(value);
 
 function prepareAdmissionParams(
   raw: unknown,
@@ -73,7 +69,7 @@ export function createWorkerToolAdmission(
     if (request.signal?.aborted) {
       return fail("Tool call cancelled before Gateway admission", "cancelled", request.params);
     }
-    if (!isValidWorkerId(request.toolCallId)) {
+    if (!Value.Check(WorkerProviderIdSchema, request.toolCallId)) {
       return fail(
         "Tool call is missing a valid toolCallId for Gateway admission",
         "blocked",
@@ -91,7 +87,9 @@ export function createWorkerToolAdmission(
           runId: options.runId,
           toolName: request.toolName,
           toolCallId: request.toolCallId,
-          ...(isValidWorkerId(request.attemptId) ? { attemptId: request.attemptId } : {}),
+          ...(Value.Check(WorkerIdentifierSchema, request.attemptId)
+            ? { attemptId: request.attemptId }
+            : {}),
           params: prepared.params,
         },
         { signal: request.signal },

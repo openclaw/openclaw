@@ -248,9 +248,8 @@
   min-width: 0;
 }
 
-.plugin-catalog-load-more {
-  display: flex;
-  justify-content: center;
+.catalog-page-sentinel {
+  height: 1px;
 }
 
 .plugin-catalog-section {
@@ -623,6 +622,11 @@
   font-size: 20px;
   font-weight: 680;
   letter-spacing: -0.02em;
+}
+
+/* Fade the consent dialog without moving an actionable button under a held pointer. */
+openclaw-modal-dialog.plugins-consent-modal > .oc-modal-dialog {
+  scale: none;
 }
 
 /* Art beside the name, with version and meta aligned under it; close keeps the shell's spot. */
@@ -1664,6 +1668,7 @@
 
 /* ── Plugins catalog as rows: tile, name with its mark and handle, the summary, one action ── */
 .plugin-catalog-results--rows {
+  --catalog-row-columns: 2;
   --plugin-row-tone: color-mix(in srgb, var(--text) 4%, transparent);
 }
 
@@ -1717,7 +1722,7 @@
 }
 
 .plugin-catalog-results--rows .plugin-catalog-grid {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(var(--catalog-row-columns), minmax(0, 1fr));
   gap: 4px 28px;
 }
 
@@ -1915,8 +1920,11 @@
 }
 
 @media (max-width: 900px) {
+  .plugin-catalog-results--rows {
+    --catalog-row-columns: 1;
+  }
+
   .plugin-catalog-results--rows .plugin-catalog-grid {
-    grid-template-columns: minmax(0, 1fr);
     gap: 2px;
   }
 }

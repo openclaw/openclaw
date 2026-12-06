@@ -852,6 +852,7 @@ async function executeSystemRunPhase(
       phase.timeoutMs,
       opts.signal,
       assertCurrent,
+      opts.params.pty === true,
     );
     // Some launch adapters translate spawn errors into a RunResult. A revoked
     // authorization still belongs on the denial route, never exec.finished.
@@ -874,6 +875,7 @@ async function executeSystemRunPhase(
     phase.execution,
     result,
     JSON.stringify({
+      ...(result.pty ? { pty: true } : {}),
       exitCode: result.exitCode,
       timedOut: result.timedOut,
       success: result.success,

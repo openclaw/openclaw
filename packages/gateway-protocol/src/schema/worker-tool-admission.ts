@@ -3,6 +3,7 @@ import { Value } from "typebox/value";
 import { closedObject } from "./closed-object.js";
 import {
   WorkerIdentifierSchema,
+  WorkerProviderIdSchema,
   checkWorkerProtocolJson,
   workerResponseSchema,
 } from "./worker-protocol-primitives.js";
@@ -40,7 +41,7 @@ const WorkerToolAdmissionReasonSchema = Type.String({
 const WorkerToolAdmissionParamsSchema = closedObject({
   runId: WorkerIdentifierSchema,
   toolName: WorkerIdentifierSchema,
-  toolCallId: WorkerIdentifierSchema,
+  toolCallId: WorkerProviderIdSchema,
   attemptId: Type.Optional(WorkerIdentifierSchema),
   params: Type.Optional(WorkerToolAdmissionObjectSchema),
 });

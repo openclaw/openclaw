@@ -430,6 +430,19 @@ async function migrateLegacyAuditLogSource(params: {
       );
       return result(alreadyImported ? "skipped" : "refused");
     }
+    if (
+      previousCheckpoint?.phase === "raw" &&
+      sanitizedRelativePath &&
+      prepared.records.length === 0
+    ) {
+      await using companion = await root.open(sanitizedRelativePath);
+      if (companion.stat.size < previousCheckpoint.sanitizedSize) {
+        warnings.push(
+          `Skipped ${params.source.label} recovery because its sanitized companion is truncated and no records remain to import. ${AUDIT_SKIP_RECOVERY_GUIDANCE}`,
+        );
+        return result("skipped");
+      }
+    }
     // SQLite may commit before the sanitized merge/checkpoint. Keep raw-derived
     // candidates intact so retry can still prove and materialize the artifact tail.
     store.registerLegacyMany(missing);

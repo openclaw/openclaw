@@ -8,7 +8,7 @@ import type { WorkerEnvironmentRecord } from "./store.js";
 export const ORPHANED_LEASE_ERROR = "Worker provider no longer recognizes the lease";
 
 export function createWorkerLeaseInspection(
-  options: Pick<WorkerProviderLifecycleOptions, "store" | "saveError" | "isStopping"> &
+  options: Pick<WorkerProviderLifecycleOptions, "store" | "saveError" | "isStopping" | "withLock"> &
     Pick<
       ReturnType<typeof createWorkerProviderOwnerLifecycle>,
       "lifecycleLease" | "stopOwner" | "beginDrain" | "finishProvenDestroy" | "finishDestroy"
@@ -99,37 +99,51 @@ export function createWorkerLeaseInspection(
       }
       return current;
     };
-    const record = assertCurrent();
-    const provider = providerFor(record.providerId);
-    const inspection = await dedicatedLeases.inspect(
-      record,
-      provider,
-      lifecycleLease(record, params.leaseId),
-      params.signal,
-    );
-    assertCurrent();
-    if (!inspection) {
-      throw serviceError(
-        "provider_failure",
-        "Worker provider lease observation is unavailable; retry when provider connectivity returns.",
-      );
+    const attached = assertCurrent();
+    // Provisioning or reconciliation already confirmed this exact dedicated node lease.
+    // Consume that fact without joining an unrelated maintenance inspection.
+    if (dedicatedLeases.signal(attached.environmentId, providerFor(attached.providerId))) {
+      return;
     }
-    if (inspection.status === "destroyed" || inspection.status === "unknown") {
-      await settleLostLease(record, provider, inspection.status, assertCurrent);
-      throw serviceError(
-        "invalid_state",
-        "Worker provider lease is no longer usable; recovery must finish before another turn.",
+    await options.withLock(params.environmentId, async () => {
+      const record = assertCurrent();
+      const provider = providerFor(record.providerId);
+      const inspection = await dedicatedLeases.inspect(
+        record,
+        provider,
+        lifecycleLease(record, params.leaseId),
+        params.signal,
       );
-    }
-    if (inspection.status === "active") {
-      if (record.sharedHost !== (inspection.sharedHost === true)) {
-        await dedicatedLeases.reconcileSharedHost(record, params.leaseId, inspection, stopOwner);
-      } else {
-        dedicatedLeases.note(record, inspection.explicitlyDedicated);
+      assertCurrent();
+      if (!inspection) {
+        throw serviceError(
+          "provider_failure",
+          "Worker provider lease observation is unavailable; retry when provider connectivity returns.",
+        );
       }
-    }
-    // Dormancy retains the same lease; the existing node admission waits for reconnect.
-    assertCurrent();
+      if (inspection.status === "destroyed" || inspection.status === "unknown") {
+        await settleLostLease(record, provider, inspection.status, assertCurrent);
+        throw serviceError(
+          "invalid_state",
+          "Worker provider lease is no longer usable; recovery must finish before another turn.",
+        );
+      }
+      if (inspection.status === "active") {
+        if (record.sharedHost !== (inspection.sharedHost === true)) {
+          await dedicatedLeases.reconcileSharedHost(
+            record,
+            provider,
+            params.leaseId,
+            inspection,
+            stopOwner,
+          );
+        } else {
+          dedicatedLeases.note(record, inspection.explicitlyDedicated, provider);
+        }
+      }
+      // Dormancy retains the same lease; the existing node admission waits for reconnect.
+      assertCurrent();
+    });
   };
 
   return { settleLostLease, inspectTurnLease };

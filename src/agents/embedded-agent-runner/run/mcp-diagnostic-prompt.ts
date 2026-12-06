@@ -4,10 +4,7 @@ import {
   projectRuntimeContextFragments,
   type RuntimeContextFragment,
 } from "../../internal-runtime-context.js";
-import {
-  sanitizeForPromptLiteral,
-  wrapUntrustedPromptDataBlock,
-} from "../../sanitize-for-prompt.js";
+import { sanitizeForPromptLiteral, wrapPromptDataBlock } from "../../sanitize-for-prompt.js";
 
 const MCP_NOTICE_MAX_CHARS = 2_000;
 
@@ -46,7 +43,7 @@ export function buildMcpDiagnosticPromptFragments(
     const displayedName = truncateUtf16Safe(safeName, 64) + (safeName.length > 64 ? "…" : "");
     const fragment: RuntimeContextFragment = {
       kind: "conversation-data",
-      text: wrapUntrustedPromptDataBlock({
+      text: wrapPromptDataBlock({
         label: "MCP server availability",
         text: `MCP server ${displayedName} unavailable: ${diagnostic.promptMessage ?? diagnostic.message}`,
         maxEscapedChars: 500,

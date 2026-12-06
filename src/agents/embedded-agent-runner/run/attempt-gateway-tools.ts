@@ -1,4 +1,5 @@
 import { getGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
+import { isDispatchedUserTurnFallback } from "../../../sessions/user-turn-transcript-admission.js";
 import { agentHarnessExposesOpenClawTools } from "../../harness/tool-surface.js";
 import {
   createAdmittedGatewayToolCallerIdentity,
@@ -19,16 +20,37 @@ export function withPreparedEmbeddedGatewayTools<T>(
     | "agentAccountId"
     | "currentThreadTs"
     | "sessionId"
+    | "userTurnTranscriptRecorder"
+    | "suppressNextUserMessagePersistence"
+    | "fallbackActive"
+    | "modelRun"
+    | "promptMode"
+    | "skipPreparedUserTurnMessage"
+    | "trigger"
+    | "sandboxSessionKey"
     | "disableTools"
     | "sessionPersistence"
     | "githubPublicationAvailable"
   > & { agentId: string; sessionKey: string; agentHarnessId: string },
   run: () => Promise<T>,
 ): Promise<T> {
+  const recorder = attempt.userTurnTranscriptRecorder;
   const callerIdentity = createAdmittedGatewayToolCallerIdentity({
     admittedRunContext: attempt.admittedRunContext,
     agentId: attempt.agentId,
     sessionKey: attempt.sessionKey,
+    userTurnEntryId:
+      attempt.agentHarnessId === "openclaw" &&
+      (!attempt.suppressNextUserMessagePersistence ||
+        (attempt.modelRun !== true &&
+          attempt.promptMode !== "none" &&
+          isDispatchedUserTurnFallback(attempt))) &&
+      !attempt.skipPreparedUserTurnMessage &&
+      attempt.trigger !== "memory" &&
+      recorder
+        ? () => recorder.getAdmissionReceipt()?.entryId
+        : undefined,
+    runtimePolicySessionKey: attempt.sandboxSessionKey,
     turnSourceChannel: attempt.messageChannel ?? attempt.messageProvider,
     turnSourceLocal:
       (!attempt.messageChannel &&

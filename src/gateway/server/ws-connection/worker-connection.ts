@@ -441,7 +441,7 @@ export function attachWorkerWsMessageHandler(params: WorkerWsMessageHandlerParam
       closeWorker(1008, "invalid-frame");
       return;
     }
-    const mediaTranscript =
+    const transcriptWithinBudget =
       parsed.method === "worker.transcript.commit" &&
       validateWorkerTranscriptCommitParams(parsed.params) &&
       isWorkerTranscriptFrameWithinBudget({
@@ -457,7 +457,7 @@ export function attachWorkerWsMessageHandler(params: WorkerWsMessageHandlerParam
       parsed.method !== WORKER_INFERENCE_METHODS[0] &&
       parsed.method !== WORKER_TURN_ADMISSION_METHOD &&
       !toolAdmissionWithinBudget &&
-      !mediaTranscript
+      !transcriptWithinBudget
     ) {
       failConnection(1009);
       return;

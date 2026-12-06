@@ -45,6 +45,7 @@ export async function fetchWithWebToolsNetworkGuard(
   const { timeoutSeconds, useEnvProxy, ...rest } = params;
   const resolved = {
     ...rest,
+    outboundHttpFamily: "web-fetch" as const,
     timeoutMs: resolveTimeoutMs({ timeoutMs: rest.timeoutMs, timeoutSeconds }),
   };
   return fetchWithSsrFGuard(

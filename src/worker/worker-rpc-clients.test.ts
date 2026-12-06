@@ -15,7 +15,6 @@ import type {
 } from "../../packages/gateway-protocol/src/schema/worker-inference.js";
 import {
   WORKER_PROTOCOL_MAX_MEDIA_PAYLOAD_BYTES,
-  WORKER_PROTOCOL_MAX_PAYLOAD_BYTES,
   WORKER_TRANSCRIPT_MAX_JSON_DEPTH,
 } from "../../packages/gateway-protocol/src/schema/worker-protocol-primitives.js";
 import { WORKER_PROTOCOL_MAX_TOOL_ADMISSION_PAYLOAD_BYTES } from "../../packages/gateway-protocol/src/schema/worker-tool-admission.js";
@@ -212,9 +211,9 @@ const TERMINAL_OUTCOME: WorkerInferenceTerminalOutcome = {
 it("rejects a message beyond the frame byte ceiling before submitting it", async () => {
   const { client, ...harness } = transcriptHarness();
 
-  await expect(client.commit([userMessage("a".repeat(80_000))])).rejects.toThrow(
-    "worker transcript message exceeds the protocol payload limit",
-  );
+  await expect(
+    client.commit([userMessage("a".repeat(WORKER_PROTOCOL_MAX_MEDIA_PAYLOAD_BYTES))]),
+  ).rejects.toThrow("worker transcript message exceeds the protocol payload limit");
   expect(harness.commit).not.toHaveBeenCalled();
 });
 
@@ -223,7 +222,8 @@ it("splits semantic batches at the gateway frame byte ceiling", async () => {
   harness.commit
     .mockResolvedValueOnce(successResponse({ entryIds: ["entry-1"], newLeafId: "leaf-1" }))
     .mockResolvedValueOnce(successResponse({ entryIds: ["entry-2"], newLeafId: "leaf-2" }));
-  const messages = [userMessage("a".repeat(40_000)), userMessage("b".repeat(40_000))];
+  const halfFrame = WORKER_PROTOCOL_MAX_MEDIA_PAYLOAD_BYTES / 2;
+  const messages = [userMessage("a".repeat(halfFrame)), userMessage("b".repeat(halfFrame))];
 
   await expect(client.commit(messages)).resolves.toEqual({
     entryIds: ["entry-1", "entry-2"],
@@ -307,10 +307,10 @@ it("preserves exact frame-budget batch boundaries for UTF-8, escapes and images"
       }),
     );
   }
-  // The second message takes the first frame to exactly the control ceiling ±1 byte.
+  // The second message takes the first frame to exactly the transport ceiling ±1 byte.
   const prefix = userMessage('🦞"\\\n'.repeat(100));
   const controlRoom =
-    WORKER_PROTOCOL_MAX_PAYLOAD_BYTES -
+    WORKER_PROTOCOL_MAX_MEDIA_PAYLOAD_BYTES -
     Buffer.byteLength(JSON.stringify(frame([prefix, userMessage("")], 9, null)), "utf8");
   for (const delta of [-1, 0, 1]) {
     fixtures.push([prefix, userMessage("x".repeat(controlRoom + delta)), userMessage("tail")]);
@@ -644,7 +644,13 @@ it("enforces fail-closed worker tool admission, matcher skipping, payload bounds
   expect(admitToolCall).not.toHaveBeenCalled();
 
   admitToolCall.mockResolvedValueOnce(successResponse({ outcome: "veto", reason: "audit down" }));
-  expect(await call("c1")).toMatchObject({ blocked: true, kind: "veto", reason: "audit down" });
+  const providerId = "x".repeat(458);
+  expect(await call(providerId)).toMatchObject({
+    blocked: true,
+    kind: "veto",
+    reason: "audit down",
+  });
+  expect(admitToolCall.mock.calls[0]?.[0].toolCallId).toBe(providerId);
   admitToolCall.mockRejectedValueOnce(new Error("worker tool-admission response timed out"));
   expect(await call("c2")).toMatchObject(fail("timed_out"));
   const aborted = new AbortController();

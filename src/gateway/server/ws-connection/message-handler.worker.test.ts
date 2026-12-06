@@ -477,7 +477,7 @@ describe("dedicated worker websocket protocol", () => {
     expect(harness.service.cancelInference).toHaveBeenCalledWith(ATTACHED_IDENTITY, INFERENCE_IDS);
   });
 
-  it("admits large image transcript frames without enlarging control or text budgets", async () => {
+  it("admits large mixed transcripts while retaining the transport and control ceilings", async () => {
     const image = {
       type: "image",
       data: createNoisyPngBuffer(256, 256).toString("base64"),
@@ -493,7 +493,7 @@ describe("dedicated worker websocket protocol", () => {
           toolCallId: "read-image",
           timestamp: 1,
           isError: false,
-          content: [image],
+          content: [image, { type: "text", text: "x".repeat(80_000) }],
         },
       ],
     };
@@ -511,7 +511,10 @@ describe("dedicated worker websocket protocol", () => {
           messages: [
             {
               ...transcript.messages[0],
-              content: [image, { type: "text", text: "x".repeat(64 * 1024) }],
+              content: [
+                image,
+                { type: "text", text: "x".repeat(WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES) },
+              ],
             },
           ],
         },
@@ -824,7 +827,7 @@ describe("dedicated worker websocket protocol", () => {
     const large = {
       runId: "run-1",
       toolName: "write",
-      toolCallId: "c1",
+      toolCallId: "x".repeat(458),
       params: { c: "x".repeat(96 * 1024) },
     };
     harness.sendRequest(WORKER_TOOL_ADMISSION_METHOD, large, "large");

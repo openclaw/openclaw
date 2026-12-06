@@ -7,6 +7,7 @@ import {
   hasGatewayServiceStopUnsafeError,
 } from "../daemon/service-inspection-error.js";
 import { GatewayServiceAuthorityError } from "../daemon/service-update-authority.js";
+import { resolveDoctorMode } from "../flows/doctor-health-contribution-utils.js";
 import { acquireWithWait } from "../infra/acquire-with-wait.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { formatGatewayLockFailure } from "../infra/gateway-lock-diagnostics.js";
@@ -48,6 +49,7 @@ import { isDoctorUpdateRepairMode, resolveDoctorRepairMode } from "./doctor-repa
 import {
   assertDoctorServiceSelection,
   isServiceRepairExternallyManaged,
+  resolveServiceRepairPolicy,
   resolveUpdateParentGatewayActivation,
   shouldManageGatewayService,
 } from "./doctor-service-repair-policy.js";
@@ -185,6 +187,7 @@ export async function beginDoctorMaintenance(params: DoctorMaintenanceParams) {
         // Custody consent restores our own stop; it does not authorize starting
         // a service the operator had already stopped. Explicit repair retains recovery.
         leaveStopped:
+          resolveDoctorMode(cfg) === "remote" ||
           (params.interactiveRepair &&
             params.options.repair !== true &&
             params.options.yes !== true) ||
@@ -390,18 +393,32 @@ export async function beginDoctorMaintenance(params: DoctorMaintenanceParams) {
       error instanceof GatewayLockError &&
       error.cause instanceof GatewayLockNamespaceError &&
       error.cause.legacyLock;
+    const updateHint =
+      legacyLock && updateRepair
+        ? `The update didn't finish. Keep the Gateway stopped and retry the same update. When it succeeds, start the Gateway with ${formatCliCommand("openclaw gateway", env)}.\n`
+        : "";
     // Released Git drivers consume the original refusal prefix and recovery tail.
     const refusal =
       error instanceof DoctorMaintenanceRefusalError
         ? error
         : new DoctorMaintenanceRefusalError(
-            `Doctor could not enter maintenance. ${error instanceof GatewayLockError ? formatGatewayLockFailure(error) : String(error)}${newerSchema || legacyLock || hasGatewayServiceStopUnsafeError(error) ? "" : ` Stop the Gateway service and other OpenClaw processes using this state, then run ${formatCliCommand("openclaw doctor --fix", env)} from an independent shell.`}`,
+            `Doctor could not enter maintenance. ${updateHint}${error instanceof GatewayLockError ? formatGatewayLockFailure(error) : String(error)}${newerSchema || legacyLock || hasGatewayServiceStopUnsafeError(error) ? "" : ` Stop the Gateway service and other OpenClaw processes using this state, then run ${formatCliCommand("openclaw doctor --fix", env)} from an independent shell.`}`,
             classifyDoctorMaintenanceRefusal(error),
             {
               cause: error,
               ...(error instanceof UpdateDoctorError ? { failureFacts: error.failureFacts } : {}),
             },
           );
+    if (newerSchema && process.platform === "darwin") {
+      // Lazy: launchd readers load only for this macOS refusal.
+      const { describeCompatibleGatewayCli } = await import("./doctor-maintenance-gateway-cli.js");
+      const gatewayCli = await describeCompatibleGatewayCli(env, process.argv).catch(
+        () => undefined,
+      );
+      if (gatewayCli) {
+        refusal.message += `\n${gatewayCli}`;
+      }
+    }
     const recovery =
       inspectingActivation && !newerSchema
         ? await resolveUpdateDoctorGitRecovery({ root: params.root })
@@ -461,6 +478,17 @@ export async function beginDoctorMaintenance(params: DoctorMaintenanceParams) {
         }
         assertDoctorMaintenanceInspection(inspection, env);
         serviceVerdict = inspection.serviceUpdateVerdict;
+        if (
+          inspection.running &&
+          serviceVerdict?.kind === "owned" &&
+          serviceVerdict.requiresInstallRootRefresh &&
+          resolveServiceRepairPolicy(env) === "update"
+        ) {
+          throw new DoctorMaintenanceRefusalError(
+            `Doctor could not enter maintenance. The running Gateway uses ${serviceVerdict.root}. Run Doctor from that installation; this update cannot change its launcher. The Gateway was left running.`,
+            { kind: "data-at-risk", reason: "gateway-state-unverified" },
+          );
+        }
         if (serviceVerdict?.kind === "unavailable") {
           // State admission may refuse a live owner before a maintenance handle exists.
           warn(serviceVerdict.message);

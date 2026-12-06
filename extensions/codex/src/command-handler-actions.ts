@@ -32,7 +32,6 @@ import { isSameCodexAppServerThreadOwner } from "./app-server/thread-ownership.j
 import { assertCodexSupervisionThreadLineage } from "./app-server/thread-policy.js";
 import {
   assertCodexHostOwnerCurrent,
-  canMutateCodexHost,
   CODEX_FULL_PERMISSIONS_AUTH_ERROR,
   hasCodexAdminScope,
 } from "./command-authorization.js";
@@ -229,9 +228,6 @@ export async function handleComputerUseCommand(
   }
   if (Object.keys(parsed.persistentIdentity).length > 0) {
     return formatComputerUsePersistentIdentityMigration(parsed);
-  }
-  if (parsed.action === "install" && !canMutateCodexHost(ctx)) {
-    return "Only an owner or operator.admin gateway client can configure Codex Computer Use.";
   }
   const { agentDir } = resolveCodexConversationControlScope(ctx);
   const params: CodexComputerUseSetupParams = {
@@ -498,9 +494,11 @@ export async function setConversationPreference(
   if (value && !parsed && value.trim().toLowerCase() !== "status") {
     return usage;
   }
-  // Match sessions.create/sessions.patch: full access requires operator.admin,
-  // even when the command sender is an owner.
-  if (parsed === "yolo" && !hasCodexAdminScope(ctx)) {
+  // Full access requires operator.admin in the turn's admitted grant. A Gateway client's grant is
+  // its scopes. A channel turn's grant reaches sessions.patch through setPermissionModeV1, and
+  // sessions.patch requires operator.admin for full access.
+  const grantDecides = !ctx.gatewayClientScopes && ctx.runtimeContext?.setPermissionModeV1;
+  if (parsed === "yolo" && !hasCodexAdminScope(ctx) && !grantDecides) {
     return CODEX_FULL_PERMISSIONS_AUTH_ERROR;
   }
   return await setCodexConversationPermissions({

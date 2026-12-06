@@ -638,26 +638,29 @@ describe("registerSlackInteractionEvents", () => {
 
   it("resolves typed question buttons without enqueueing an agent interaction", async () => {
     const questionId = "ask_0123456789abcdef0123456789abcdef";
-    const { ctx, act } = setupInteractions();
-    await act(
-      actionBody({ text: "Question", blocks: [] }),
-      button(
+    const { ctx, getHandler, handleSlackMessage } = setupRegisteredInteractions();
+    await getHandler()({
+      ack,
+      body: actionBody({ text: "Question", blocks: [] }),
+      action: button(
         "openclaw:question_button:1:2",
         "openclaw_reply_buttons_1",
         `slq1:${questionId}:1`,
         "Production",
       ),
-      { respond },
-    );
+      respond,
+    });
     expect(resolveQuestion).toHaveBeenCalledWith({
       cfg: ctx.cfg,
       questionId,
       optionIndex: 1,
-      senderId: "U123",
+      version: 2,
+      caller: { channelId: "slack", accountId: "default", senderId: "U123" },
       clientDisplayName: "Slack question (default)",
     });
     expectPrivateReply("Answer submitted.");
     expect(enqueueEvent).not.toHaveBeenCalled();
+    expect(handleSlackMessage).not.toHaveBeenCalled();
   });
 
   it("cleans stale typed buttons and shows the canonical first-answer winner", async () => {

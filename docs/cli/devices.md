@@ -114,6 +114,9 @@ openclaw devices join-code
 openclaw devices join-code --json
 ```
 
+The URL is a short-lived bearer credential. The command writes it and its
+pasteable installation commands directly to stdout, outside OpenClaw file logs.
+
 The npm version comes from the Gateway that minted the URL, not the invoking
 CLI. Source checkouts and unpublished versions use a matching npm channel tag
 when it resolves, otherwise unpinned `openclaw`, with a matching-build note.

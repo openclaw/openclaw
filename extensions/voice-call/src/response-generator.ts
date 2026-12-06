@@ -10,13 +10,16 @@ import {
 import { isValidAgentHarnessSessionStoreEntry } from "openclaw/plugin-sdk/session-store-runtime";
 import {
   normalizeLowercaseStringOrEmpty,
+  normalizeOptionalString,
   normalizeStringEntries,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { safeParseJson, truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import type { OpenClawPluginApi } from "../api.js";
+import { ensureRequiredCallSession } from "./call-session-creation.js";
 import { resolveVoiceCallSessionKey, type VoiceCallConfig } from "./config.js";
 import { resolveCallAgentId } from "./resolve-call-agent-id.js";
 import { resolveVoiceResponseModel } from "./response-model.js";
+import type { CallSessionCreation } from "./types.js";
 
 type VoiceResponseParams = {
   voiceConfig: VoiceCallConfig;
@@ -31,6 +34,8 @@ type VoiceResponseParams = {
   senderIsOwner: boolean | undefined;
   /** Agent frozen on the call record. */
   agentId: string;
+  /** Required sandbox frozen on the call record when the call was placed. */
+  sessionCreation?: CallSessionCreation;
   /** Audible call transcript, used only for bounded first-turn opening context. */
   transcript: Array<{ speaker: "user" | "bot"; text: string }>;
   userMessage: string;
@@ -255,6 +260,7 @@ export async function generateVoiceResponse(params: VoiceResponseParams) {
     sessionKey,
     from,
     senderIsOwner,
+    sessionCreation,
     transcript,
     userMessage,
     coreConfig: cfg,
@@ -277,6 +283,16 @@ export async function generateVoiceResponse(params: VoiceResponseParams) {
     return await agentRuntime.session.runWithWorkAdmission(
       { storePath, sessionKey: resolvedSessionKey },
       async (abortSignal) => {
+        if (sessionCreation) {
+          await ensureRequiredCallSession({
+            agentRuntime,
+            agentId,
+            storePath,
+            sessionKey: resolvedSessionKey,
+            creation: sessionCreation,
+            createMissing: true,
+          });
+        }
         const agentDir = agentRuntime.resolveAgentDir(cfg, agentId);
         const workspaceDir = agentRuntime.resolveAgentWorkspaceDir(cfg, agentId);
 
@@ -407,6 +423,10 @@ export async function generateVoiceResponse(params: VoiceResponseParams) {
           provider,
           model,
           modelSelectionLocked,
+          permissionMode: sessionEntry.permissionMode,
+          sessionRoot: normalizeOptionalString(sessionEntry.sessionRoot),
+          toolOverrides: sessionEntry.toolOverrides,
+          execSession: sessionEntry,
           agentHarnessId: pinnedHarnessId,
           agentHarnessRuntimeOverride: pinnedHarnessId,
           thinkLevel,

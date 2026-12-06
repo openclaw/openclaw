@@ -1,4 +1,5 @@
 import type {
+  ChannelCommandSource,
   GroupThreadMentionFacts,
   InboundEventKind,
 } from "openclaw/plugin-sdk/channel-inbound";
@@ -36,7 +37,7 @@ type DiscordMessagePreflightSharedFields = {
   accountId: string;
   token: string;
   runtime: RuntimeEnv;
-  buildContext?: BuildChannelInboundContext;
+  buildContext: BuildChannelInboundContext;
   botUserId?: string;
   abortSignal?: AbortSignal;
   isPolicyCurrent?: () => boolean;
@@ -76,6 +77,8 @@ export type DiscordMessagePreflightContext = DiscordMessagePreflightSharedFields
     conversation?: { parentId?: string; threadId?: string },
   ) => Promise<ResolvedChannelMessageIngress>;
   baseText: string;
+  commandSource: ChannelCommandSource;
+  commandBody: string;
   messageText: string;
   preflightAudioTranscript?: string;
   // Keep one required receipt-time snapshot: queued processing must never

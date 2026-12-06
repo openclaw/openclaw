@@ -118,6 +118,7 @@ export function sidebarNavigationInputs(
     context?.sessions,
     context?.sessions.revision,
     host.sessionSortMode,
+    host.effectiveSessionsGrouping() === "category",
     host.sessionProjection.createdOrderRevision,
     host.sessionsShowCron,
     host.sessionsShowSystem,
@@ -162,6 +163,7 @@ export function memoizedSidebarSections(
       host.sessionData.visibleSessionLimits,
       host.sidebarEntries,
       host.sessionOwnerFilterId,
+      host.sessionData.sessionsResult,
       host.gatewayPinTime,
       context?.gateway.snapshot.phase,
       context?.gateway.snapshot.client,
@@ -218,6 +220,8 @@ export function memoizedSidebarSections(
           : host.sessionInvolvingMeFilterActive
             ? "involvingMe"
             : null,
+        roster: host.sessionData.sessionsResult,
+        ownerFilterId: host.sessionOwnerFilterId,
         visibleSessionLimits: roster ? rosterLimits : host.sessionData.visibleSessionLimits,
         sortMode: host.effectiveSessionSortMode(),
         statusFilter: host.sessionsStatusFilter,

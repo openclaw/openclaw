@@ -87,6 +87,52 @@ suite.define(() => {
     });
   });
 
+  it("reveals an older table match while an unrelated reply is streaming", async () => {
+    await suite.withPage({ viewport: { width: 600, height: 780 } }, async ({ page }) => {
+      const query = "Deployment prod-us-east-1-canary";
+      const columns = Array.from({ length: 10 }, (_, i) => `DeploymentRegion${i}`);
+      const table = [columns, columns.map(() => "---"), [...columns.slice(1), `**${query}**`]];
+      const gateway = await installMockGateway(page, {
+        sessions: [{ key: "agent:main:main", sessionId: "find-session" }],
+        deferredRequests: [{ method: "chat.history", match: { cursor: "older" } }],
+        methodResponses: {
+          "chat.startup": {
+            sessionId: "find-session",
+            messages: historyMessages.slice(-24),
+            hasMore: true,
+            olderCursor: "older",
+            totalMessages: 25,
+          },
+          "chat.history": {
+            sessionId: "find-session",
+            messages: [chatMessage("assistant", table.map((row) => row.join(" | ")).join("\n"))],
+            hasMore: false,
+            totalMessages: 25,
+          },
+        },
+      });
+      await page.goto(suite.server.baseUrl + "chat");
+      const pane = page.locator(".chat-pane-cache__pane--active");
+      await pane.getByText("Folio 78 · orchard", { exact: true }).waitFor();
+      const run = await sendChat(page, gateway, "Check the deployment");
+      const liveText = "I am checking the latest report.";
+      await gateway.emitGatewayEvent(
+        "chat",
+        chatDelta(requireString(run.idempotencyKey, "run id"), liveText, "main"),
+      );
+      const reply = pane.locator(".chat-bubble.streaming").getByText(liveText);
+      await reply.waitFor();
+      await pane.locator(".agent-chat__composer-combobox textarea").press("ControlOrMeta+f");
+      await pane.getByRole("textbox", { name: "Search loaded messages" }).fill(query);
+      await gateway.waitForRequest("chat.history", { match: { cursor: "older" } });
+      await pane.getByText("No matches in the messages loaded so far.").waitFor();
+      await gateway.resolveDeferred("chat.history");
+      const match = pane.getByRole("cell", { name: query }).getByText(query);
+      await browserExpect(match).toBeInViewport({ ratio: 1 });
+      await browserExpect(reply).toBeVisible();
+    });
+  });
+
   it.each(["message", "folded activity", "moving activity"] as const)(
     "keeps the selected rail result visible after dismissing search (%s)",
     async (kind) => {
@@ -98,7 +144,7 @@ suite.define(() => {
           const messages = historyMessages.slice();
           if (activity) {
             const sourceSessionKey = "agent:main:activity-source";
-            // A multi-update disclosure centers its row before scrolling to the chosen bubble.
+            // A group of previews centers its row before scrolling to the chosen bubble.
             for (let seq = 24; seq <= (moving ? 29 : 24); seq++) {
               messages[seq - 1] = chatMessage(
                 "assistant",
@@ -108,6 +154,7 @@ suite.define(() => {
                   provenance: {
                     kind: "inter_session",
                     sourceTool: "sessions_send",
+                    sourceSummary: `Verification update ${seq}`,
                     sourceSessionKey,
                   },
                   senderSession: {
@@ -193,14 +240,153 @@ suite.define(() => {
           }
           await search.waitFor({ state: "hidden" });
           await waitForTranscriptScrollIdle(thread);
-          const restored = activity
-            ? thread.locator(".chat-session-activity:not([open]) summary")
-            : selected;
-          await browserExpect(restored).toBeInViewport();
+          if (activity) {
+            await browserExpect(selected.getByRole("button", { expanded: false })).toBeVisible();
+          }
+          await browserExpect(
+            activity ? selected.getByText("Verification update 24", { exact: true }) : selected,
+          ).toBeInViewport();
         },
       );
     },
   );
+
+  it("scrolls to and highlights a match deep inside a closed Markdown section", async () => {
+    await suite.withPage({ viewport: { width: 1280, height: 800 } }, async ({ page }) => {
+      const log = Array.from(
+        { length: 150 },
+        (_, index) =>
+          `line ${index + 1}: ${index === 74 ? "route/".repeat(50) + "CHECKPOINT_ORCHID" : "steady"}`,
+      ).join("\n");
+      await installMockGateway(page, {
+        historyMessages: [
+          chatMessage("user", "Share the diagnostics"),
+          chatMessage(
+            "assistant",
+            `<details>\n<summary>Diagnostic notes</summary>\n\n\`\`\`text\n${log}\n\`\`\`\n\n</details>`,
+          ),
+        ],
+      });
+      await page.goto(suite.server.baseUrl + "chat");
+      const pane = page.locator(".chat-pane-cache__pane--active");
+      const thread = pane.locator(".chat-thread");
+      await thread.getByText("Diagnostic notes").waitFor();
+      await pane.locator(".agent-chat__composer-combobox textarea").press("ControlOrMeta+f");
+      await pane.getByRole("textbox", { name: "Search loaded messages" }).fill("CHECKPOINT_ORCHID");
+      await waitForTranscriptScrollIdle(thread);
+      await expect
+        .poll(() =>
+          thread.evaluate((element) => {
+            const viewport = element.getBoundingClientRect();
+            return Array.from(CSS.highlights.get("openclaw-chat-search") ?? [], (range) => {
+              const rect = (range as Range).getBoundingClientRect();
+              const code = element.querySelector(".code-block-viewport")!;
+              const clip = code.getBoundingClientRect();
+              const fade = Number.parseFloat(getComputedStyle(code).scrollPaddingRight);
+              return (
+                rect.top >= viewport.top &&
+                rect.bottom <= viewport.bottom &&
+                rect.left >= clip.left &&
+                rect.right <= clip.right - fade
+              );
+            });
+          }),
+        )
+        .toEqual([true]);
+    });
+  });
+
+  it("reveals a match below the visible rows of a JSON tree", async () => {
+    await suite.withPage({ viewport: { width: 1250, height: 900 } }, async ({ page }) => {
+      const query = "canary-4821";
+      const fields = Object.fromEntries(
+        Array.from({ length: 60 }, (_, i) => [`field${i + 1}`, i === 59 ? query : i]),
+      );
+      await installMockGateway(page, {
+        historyMessages: [chatMessage("assistant", "```json\n" + JSON.stringify(fields) + "\n```")],
+      });
+      await page.goto(suite.server.baseUrl + "chat");
+      const pane = page.locator(".chat-pane-cache__pane--active");
+      const match = pane
+        .locator(".code-block-json-tree")
+        .getByText(JSON.stringify(query), { exact: true });
+      await match.waitFor();
+      await browserExpect(match).not.toBeInViewport();
+      await pane.locator(".agent-chat__composer-combobox textarea").press("ControlOrMeta+f");
+      await pane.getByRole("textbox", { name: "Search loaded messages" }).fill(query);
+      await browserExpect(match).toBeInViewport({ ratio: 1 });
+    });
+  });
+
+  it("reveals the whole matching phrase in a wide Markdown table", async () => {
+    await suite.withPage({ viewport: { width: 600, height: 780 } }, async ({ page }) => {
+      const headers = Array.from({ length: 10 }, (_, i) => `DeploymentRegion${i}`);
+      const query = "Deployment prod-us-east-1-canary";
+      const table = [
+        headers,
+        headers.map(() => "---"),
+        [...headers.slice(1), "**Deployment** prod-us-east-1-canary"],
+      ];
+      await installMockGateway(page, {
+        historyMessages: [
+          chatMessage("user", "Compare the regions"),
+          chatMessage("assistant", table.map((row) => row.join(" | ")).join("\n")),
+        ],
+      });
+      await page.goto(suite.server.baseUrl + "chat");
+      const pane = page.locator(".chat-pane-cache__pane--active");
+      const match = pane.getByRole("cell", { name: query, exact: true });
+      await match.waitFor();
+      const tableViewport = pane.locator(".markdown-table__viewport");
+      await tableViewport.hover();
+      await page.mouse.wheel(125, 0);
+      const readColumn = () => tableViewport.evaluate((viewport) => viewport.scrollLeft);
+      await expect.poll(readColumn).toBeGreaterThan(0);
+      const beforeFind = await readColumn();
+      await browserExpect(match).not.toBeInViewport();
+      const composer = pane.locator(".agent-chat__composer-combobox textarea");
+      const search = pane.getByRole("textbox", { name: "Search loaded messages" });
+      await composer.press("ControlOrMeta+f");
+      await search.fill(query);
+      await expect
+        .poll(() =>
+          match.evaluate((cell) => {
+            const range = document.createRange();
+            range.selectNodeContents(cell);
+            const phrase = range.getBoundingClientRect();
+            const viewport = cell.closest(".markdown-table__viewport")!;
+            const bounds = viewport.getBoundingClientRect();
+            const style = getComputedStyle(viewport);
+            return (
+              phrase.left >= bounds.left + (Number.parseFloat(style.scrollPaddingLeft) || 0) &&
+              phrase.right <= bounds.right - (Number.parseFloat(style.scrollPaddingRight) || 0)
+            );
+          }),
+        )
+        .toBe(true);
+      await search.press("Escape");
+      await expect.poll(readColumn).toBe(beforeFind);
+
+      await composer.press("ControlOrMeta+f");
+      await search.fill(query);
+      await expect.poll(readColumn).toBeGreaterThan(beforeFind);
+      const preview = await readColumn();
+      await tableViewport.hover();
+      await page.mouse.wheel(-100, 0);
+      await expect.poll(readColumn).toBeLessThan(preview);
+      const chosen = await readColumn();
+      await search.press("Escape");
+      await search.waitFor({ state: "hidden" });
+      await waitForTranscriptScrollIdle(pane.locator(".chat-thread"));
+      expect(await readColumn()).toBe(chosen);
+
+      await composer.press("ControlOrMeta+f");
+      await search.fill("Compare the regions");
+      await tableViewport.waitFor({ state: "detached" });
+      await pane.getByRole("button", { name: "Close search" }).click();
+      await expect.poll(readColumn).toBe(chosen);
+    });
+  });
 
   it("keeps the chosen message visible after dismissing search (end of results)", async () => {
     await suite.withPage({ viewport: { width: 1600, height: 900 } }, async ({ page }) => {

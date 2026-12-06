@@ -275,21 +275,33 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
   // continues it; earlier partitions wake the requester as ordinary settle turns.
   const followup =
     pauseNotice || pendingMembers.length > 0 ? undefined : getFollowupForCohort(settledBatch);
-  const getRequesterRun = () =>
-    followup
-      ? undefined
-      : (getLatestLiveSubagentRunByChildSessionKey(
-          requesterSessionKey,
-          (entry) => entry.pauseReason === "sessions_yield",
-          requesterAgentId,
-        ) ??
-        getLatestLiveSubagentRunByChildSessionKey(
-          requesterSessionKey,
-          undefined,
-          requesterAgentId,
-        ));
-  const requesterRun = getRequesterRun();
+  const readRequesterRun = (
+    continuationRunId?: string,
+    matchesContinuation?: (entry: SubagentRunRecord, continuationRunId: string) => boolean,
+  ) => {
+    if (followup) {
+      return undefined;
+    }
+    const latest = getLatestLiveSubagentRunByChildSessionKey(
+      requesterSessionKey,
+      undefined,
+      requesterAgentId,
+    );
+    if (continuationRunId && latest && matchesContinuation?.(latest, continuationRunId)) {
+      return latest;
+    }
+    return (
+      getLatestLiveSubagentRunByChildSessionKey(
+        requesterSessionKey,
+        (entry) => entry.pauseReason === "sessions_yield",
+        requesterAgentId,
+      ) ?? latest
+    );
+  };
+  const requesterRun = readRequesterRun();
   const isRequesterRunCurrent = captureRequesterRunOwner(requesterRun);
+  let activeContinuationRunId: string | undefined;
+  const getRequesterRun = () => readRequesterRun(activeContinuationRunId, isRequesterRunCurrent);
   const isBatchDeliveryClosed = () =>
     isRequesterSettleDeliveryClosed({
       requesterRun,
@@ -392,6 +404,7 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
     });
     const { batchKey } = identity;
     const directIdempotencyKey = identity.runId;
+    activeContinuationRunId = directIdempotencyKey;
     const sourceReceiptAdmission = createRequesterSettleReceiptAdmission({
       requester,
       readCurrent: requesterCurrent.readCurrent,
@@ -628,7 +641,9 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
               );
             }
             return subagentRuns.runWithCompletionBatchAuthority(settledBatch, (authority) =>
-              authority?.requesterOrigin ? authority.runWithRequester(deliver) : deliver(),
+              authority?.requesterOrigin || authority?.runtimePolicySessionKey
+                ? authority.runWithRequester(deliver)
+                : deliver(),
             );
           },
         );
@@ -665,10 +680,12 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
     // Results committed to the requester transcript are never replayed: settle what the turn did.
     const currentBatch = readCurrentBatch() ?? settledBatch;
     const settledDelivery = resolveRequesterDeliveryOutcome(currentBatch, delivery);
-    // The controller mailbox owns a queued handoff and settles it itself.
+    // Restart retries an unaccepted wake; the mailbox settles a queued one. Neither needs a history fallback.
     if (
       !settledDelivery.delivered &&
-      ((await settleRevokedBatch()) || delivery.path === "queued")
+      (delivery.reason === "gateway_restarting" ||
+        (await settleRevokedBatch()) ||
+        delivery.path === "queued")
     ) {
       return false;
     }

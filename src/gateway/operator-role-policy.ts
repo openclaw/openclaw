@@ -57,6 +57,11 @@ const deniedOperatorRole: GatewayOperatorRoleDefinition = {
   agents: [],
   scopes: [],
 };
+const unrestrictedOperatorRole: GatewayOperatorRoleDefinition = {
+  sessions: { others: "write" },
+  agents: "*",
+  scopes: [ADMIN_SCOPE],
+};
 
 type RoleSessions = GatewayOperatorRoleDefinition["sessions"];
 
@@ -95,29 +100,26 @@ function sessionsNarrowed(before: RoleSessions, after: RoleSessions): boolean {
 
 /**
  * A role write loses access unless the new effective role keeps every operator scope, agent and
- * session permission of the old one. A role that cannot be resolved is not comparable, so it
- * counts as a loss. Other role limits (tools, sandbox, projects) apply to the next request only.
+ * session permission of the old one. An unenforced role has no named-role ceiling; an enforced
+ * but unresolved role denies access. Other limits apply to the next request only.
  */
 export function roleChangeLosesAccess(
   cfg: OpenClawConfig,
   change: UserProfileRoleChange,
   identity: { githubLogin?: string | null; openclawIdAccountIds?: readonly string[] } | undefined,
+  membership?: { before: boolean; after: boolean },
 ): boolean {
-  const definition = (role: string | null) => {
-    const { effectiveRole } = resolveOperatorRoleSelection(
+  const subject = operatorRoleSubject({ ...identity, profileId: change.profileId });
+  const definition = (role: string | null, openclawIdMember: boolean) =>
+    resolveOperatorRolePolicyForAssignment(
       change.profileId,
       role,
       cfg,
       identity?.githubLogin ?? null,
-      operatorRoleSubject({ ...identity, profileId: change.profileId }),
-    );
-    return effectiveRole ? cfg.gateway?.roles?.definitions[effectiveRole] : undefined;
-  };
-  const before = definition(change.previousRole);
-  const after = definition(change.role);
-  if (!before || !after) {
-    return before !== after;
-  }
+      { ...subject, openclawIdMember },
+    ) ?? unrestrictedOperatorRole;
+  const before = definition(change.previousRole, membership?.before ?? subject.openclawIdMember);
+  const after = definition(change.role, membership?.after ?? subject.openclawIdMember);
   return (
     !roleScopesAllow({
       role: "operator",
@@ -348,7 +350,7 @@ export function resolveOperatorRolePolicy(
     }
   }
   if (actor?.kind === "system") {
-    return undefined;
+    return client?.internal?.scheduledRequesterCeiling?.role;
   }
   if (actor?.kind === "operator" && authority) {
     assertAdmittedRunOperatorAuthority(authority);
@@ -408,6 +410,12 @@ export function resolveOperatorRolePolicy(
   );
 }
 
+/** A role's project grant and the verified GitHub accounts of the person it applies to. */
+export type CurrentProjectGrant = {
+  projects: NonNullable<GatewayOperatorRoleDefinition["projects"]>;
+  githubAccountIds?: readonly number[];
+};
+
 type ProjectGrantSubject =
   | { client: GatewayClient | null | undefined }
   | {
@@ -423,17 +431,25 @@ type ProjectGrantSubject =
 export function resolveCurrentProjectGrant(
   cfg: OpenClawConfig,
   subject: ProjectGrantSubject,
-): GatewayOperatorRoleDefinition["projects"] {
+): CurrentProjectGrant | undefined {
   if ("profileId" in subject) {
     const { profileId } = subject;
-    return openclawIdSubjectRolePolicy(subject.openclawIdPrincipal, () => {
+    // One reader for the profile's identity and verified GitHub accounts.
+    const profileAccess = (id: string) => captureResidentUserProfileAccess(id);
+    const projects = openclawIdSubjectRolePolicy(subject.openclawIdPrincipal, () => {
       const policy = resolveOperatorRolePolicyForProfile(profileId, cfg);
-      return policy &&
-        profileId &&
-        captureResidentUserProfileAccess(profileId).assertCurrent().id !== profileId
+      return policy && profileId && profileAccess(profileId).assertCurrent().id !== profileId
         ? undefined
         : policy;
     })?.projects;
+    if (!projects) {
+      return undefined;
+    }
+    // Private granted repositories also need the person's own verified GitHub access.
+    const githubAccountIds = profileId
+      ? profileAccess(profileId).readCurrentFacts().githubAccountIds
+      : undefined;
+    return githubAccountIds?.length ? { projects, githubAccountIds } : { projects };
   }
   const { client } = subject;
   if (!resolveOperatorRolePolicy(client ?? null, cfg)) {
@@ -585,7 +601,9 @@ export function assertOperatorCloudProfileDispatchAllowed(params: {
   throw new SessionMutationAuthorizationChangedError(
     errorShape(
       ErrorCodes.FORBIDDEN,
-      "Your operator role cannot dispatch to this cloud profile; choose your own session and an allowed profile, or ask a gateway administrator to update your role.",
+      !role || role.scopes.includes(ADMIN_SCOPE)
+        ? "This dispatch requires admin access (operator.admin). For CLI calls, pass --admin to request it."
+        : "Your operator role cannot dispatch to this cloud profile; choose your own session and an allowed profile, or ask a gateway administrator to update your role.",
     ),
   );
 }

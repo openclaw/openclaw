@@ -34,7 +34,7 @@ export type SessionCompanionRunControls = { thinkLevel?: ThinkLevel; fastMode?: 
 
 /** Operator-chosen model controls for one Side chat question. */
 export type SessionCompanionAskSelection = {
-  /** Validated allowlisted model; omitted uses the utility model and its fallbacks. */
+  /** Validated allowlisted model; omitted uses the utility route or session primary. */
   model?: { provider: string; model: string };
   controls?: SessionCompanionRunControls;
 };
@@ -59,10 +59,17 @@ export function resolveSessionCompanionRoute(
       ? resolveSessionUtilityPrimary(cfg, agentId, entry, "agent")
       : undefined;
   const route = resolveUtilityModelSelectionForAgent({ cfg, agentId, ...primary });
+  if ("disabled" in route) {
+    // Only a requested question may use the primary alone when Auto offers no route.
+    return {
+      modelRef: route.disabled === "not-offered" ? primary?.primaryModelRef : undefined,
+      fallbacks: [],
+    };
+  }
   return {
-    modelRef: "modelRef" in route ? route.modelRef : undefined,
+    modelRef: route.modelRef,
     cliPrimary:
-      primary && "source" in route && route.source === "provider-default"
+      primary && route.source === "provider-default"
         ? { provider: primary.primaryProvider, model: primary.primaryModelId }
         : undefined,
     fallbacks: utility.kind === "disabled" ? [] : utility.fallbacks,
@@ -134,7 +141,9 @@ export function resolveSessionCompanionModel(params: {
     useUtilityModel: true,
   });
   if (!selection) {
-    throw new Error("No utility model is configured for this session.");
+    throw new Error(
+      "No model is available for Side chat. Set agents.defaults.utilityModel or choose a model in the Side chat model picker.",
+    );
   }
   const policy = params.operatorAuthority?.modelPolicy;
   let cliPrimary = params.cliPrimary;

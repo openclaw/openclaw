@@ -514,7 +514,10 @@ async function runSubagentAnnounceFlowBound(
           completionDirectOrigin,
           directOrigin,
           sourceSessionKey: params.childSessionKey,
+          sourceAgentId: params.childAgentId,
           sourceRunId: params.childRunId,
+          oneShotSourceRevision:
+            params.spawnMode === "run" ? params.childSessionIdentity?.lifecycleRevision : undefined,
           sourceTool: "subagent_announce",
           isSourceSessionEffectsAllowed: () =>
             isRequesterCurrent?.() !== false && completionDeliveryAllowed(),
@@ -571,6 +574,46 @@ async function runSubagentAnnounceFlowBound(
     }
   }
   return obligation.outcome;
+}
+
+/** A stall notice is not a completion: it never reserves, steers or records the result. */
+export async function deliverSubagentStallNotice(params: {
+  requesterSessionKey: string;
+  requesterAgentId?: string;
+  requesterOrigin?: DeliveryContext;
+  sourceSessionKey: string;
+  noticeId: string;
+  text: string;
+  resolveGatewayContext: NonNullable<SubagentAnnounceFlowParams["resolveGatewayContext"]>;
+}): Promise<SubagentAnnounceDeliveryResult> {
+  return await withPluginRuntimeGatewayContextResolver(params.resolveGatewayContext, async () => {
+    const { requesterSessionKey, requesterAgentId } = params;
+    const requesterIsSubagent =
+      (await getSubagentDepthFromSessionStoreInWorker(requesterSessionKey, {
+        cfg: getRuntimeConfig(),
+        agentId: requesterAgentId,
+      })) >= 1 || isCronSessionKey(requesterSessionKey);
+    const requesterSessionOrigin = normalizeDeliveryContext(params.requesterOrigin);
+    return await deliverSubagentAnnouncement({
+      requesterSessionKey,
+      requesterAgentId,
+      targetRequesterSessionKey: requesterSessionKey,
+      triggerMessage: params.text,
+      requesterSessionOrigin,
+      directOrigin: requesterIsSubagent
+        ? requesterSessionOrigin
+        : resolveAnnounceOrigin(
+            (await loadRequesterSessionEntry(requesterSessionKey, requesterAgentId)).entry,
+            requesterSessionOrigin,
+          ),
+      sourceSessionKey: params.sourceSessionKey,
+      sourceTool: "subagent_stall",
+      requesterIsSubagent,
+      expectsCompletionMessage: false,
+      directIdempotencyKey: params.noticeId,
+      resolveGatewayContext: params.resolveGatewayContext,
+    });
+  });
 }
 
 /** Read one authoritative child result; legacy transcript recovery stays confined here. */

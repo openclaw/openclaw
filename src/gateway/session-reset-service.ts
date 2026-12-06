@@ -771,6 +771,7 @@ async function performPreparedGatewaySessionReset({
                 : {};
             const nextEntry: InternalSessionEntry = {
               sessionId: nextSessionId,
+              previousSessionId: currentEntry?.previousSessionId,
               lifecycleRevision: randomUUID(),
               updatedAt: now,
               sessionStartedAt: now,

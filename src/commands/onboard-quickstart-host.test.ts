@@ -137,6 +137,26 @@ it.each([
   expect(h.close).toHaveBeenCalledOnce();
 });
 
+it("writes a browser pairing handoff to stdout", async () => {
+  const h = createHostHarness();
+  const runtime = { ...h.runtime, writeStdout: vi.fn(), writeJson: vi.fn() };
+  const handoff = "http://127.0.0.1/#bootstrapToken=synthetic-browser-bootstrap";
+  mocks.runBrowserHandoff.mockImplementationOnce(async ({ prompter }) => {
+    await prompter.note(handoff, "Dashboard");
+    return true;
+  });
+  const host = runQuickstartForegroundGateway({ runtime });
+  onTestFinished(async () => {
+    h.gateway.resolve();
+    await host;
+  });
+  await h.probing.promise;
+  h.readiness.resolve({ ok: true });
+  await h.summary.promise;
+  expect(runtime.writeStdout).toHaveBeenCalledExactlyOnceWith(`Dashboard: ${handoff}`);
+  expect(runtime.log.mock.calls.flat().join("\n")).not.toContain(handoff);
+});
+
 it("preserves startup failure when process cleanup also fails", async () => {
   const h = createHostHarness();
   h.close.mockRejectedValueOnce(new Error("cleanup failed"));

@@ -183,6 +183,31 @@ if (surge) {
           const { profile } = await profiler.post("Profiler.stop");
           writeFileSync(process.env.OPENCLAW_LISTENER_PROFILE, JSON.stringify(profile));
         }
+      } else if (message.action === "block" || message.action === "drain") {
+        assert(process.env.OPENCLAW_LISTENER_SURGE_STALL_CONTROLS === "1" && measuring);
+        const controlStartedAt = performance.now();
+        const controlEndAt = controlStartedAt + 1250;
+        let continuations = 0;
+        if (message.action === "block") {
+          while (performance.now() < controlEndAt) {
+            // Hold the Gateway thread while the provider in the parent keeps writing.
+          }
+        } else {
+          while (performance.now() < controlEndAt) {
+            await Promise.resolve();
+            continuations++;
+            const workEndsAt = performance.now() + 0.1;
+            while (performance.now() < workEndsAt) {
+              // Keep each continuation short while the drain as a whole exceeds the threshold.
+            }
+          }
+        }
+        result = {
+          action: message.action,
+          startedAt: Math.round(performance.timeOrigin + controlStartedAt),
+          endedAt: Math.round(performance.timeOrigin + performance.now()),
+          continuations,
+        };
       } else {
         assert.equal(message.action, "sample");
       }

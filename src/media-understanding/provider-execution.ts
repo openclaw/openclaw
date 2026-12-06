@@ -147,7 +147,8 @@ export function executeProviderRequest<T>(
 }
 
 /** Availability uses the same hooks, secrets, and credential owner as execution. */
-export async function isAudioModelEntryAvailable(params: {
+export async function isMediaModelEntryAvailable(params: {
+  capability: MediaUnderstandingCapability;
   cfg: OpenClawConfig;
   agentDir?: string;
   workspaceDir?: string;
@@ -155,22 +156,28 @@ export async function isAudioModelEntryAvailable(params: {
   secretOwnerId?: string;
   providerRegistry: ProviderRegistry;
 }): Promise<boolean> {
-  const { entry } = params;
+  const { capability, entry } = params;
   if ((entry.type ?? (entry.command ? "cli" : "provider")) === "cli") {
     const cli = resolveCliModelEntry(entry);
     return cli.ok && Boolean(resolveExecutablePath(cli.value.command));
   }
   const providerId = normalizeMediaProviderId(entry.provider ?? "");
   const provider = getMediaUnderstandingProvider(providerId, params.providerRegistry);
-  if (!provider?.transcribeAudio && !provider?.transcribeAudioWithContext) {
+  const executes =
+    capability === "audio"
+      ? provider?.transcribeAudio || provider?.transcribeAudioWithContext
+      : capability === "video"
+        ? provider?.describeVideo
+        : provider?.describeImage || provider?.describeImages;
+  if (!provider || !executes) {
     return false;
   }
   try {
-    assertRuntimeMediaRequestSecretOwnerAvailable({ capability: "audio", entry });
+    assertRuntimeMediaRequestSecretOwnerAvailable({ capability, entry });
     if (params.secretOwnerId) {
       assertSecretOwnerAvailable("capability", params.secretOwnerId);
     }
-    if (provider.isAudioConfigured) {
+    if (capability === "audio" && provider.isAudioConfigured) {
       return await provider.isAudioConfigured({
         cfg: params.cfg,
         agentDir: params.agentDir,
@@ -185,8 +192,8 @@ export async function isAudioModelEntryAvailable(params: {
         }),
       });
     }
-    if (!provider.transcribeAudioWithContext) {
-      await resolveProviderExecutionAuth({ ...params, capability: "audio", providerId, provider });
+    if (!(capability === "audio" && provider.transcribeAudioWithContext)) {
+      await resolveProviderExecutionAuth({ ...params, providerId, provider });
     }
     return true;
   } catch {
@@ -218,7 +225,7 @@ export async function resolveProviderExecutionAuth(params: {
   const literalApiKey = normalizeNullableString(
     params.cfg.models?.providers?.[params.providerId]?.apiKey,
   );
-  if (literalApiKey) {
+  if (literalApiKey && !params.entry.profile) {
     return apiKeyAuth(literalApiKey, `models.providers.${params.providerId}.apiKey`);
   }
   const { isProviderAuthError, requireApiKey, resolveApiKeyForProviderCore } =

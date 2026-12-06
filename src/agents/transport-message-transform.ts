@@ -4,11 +4,16 @@
  * strict provider tool-result gaps when supported.
  */
 import type { AiTransformTransportMessages } from "@openclaw/ai";
-import { prepareModelBoundThinkingReplay } from "@openclaw/ai/internal/anthropic";
+import {
+  prepareModelBoundThinkingReplay,
+  withoutAnthropicProgressUpdateSignature,
+} from "@openclaw/ai/internal/anthropic";
 import { OPENAI_RESPONSES_APIS } from "@openclaw/ai/internal/openai-responses-payload-policy";
 import {
+  boundToolCallArgumentsForReplay,
   FAILED_ASSISTANT_REPLAY_TEXT,
   isReasoningOnlyLengthAssistantTurn,
+  projectLegacyRuntimeContextMessage,
   resolveFailedAssistantReplay,
 } from "@openclaw/ai/internal/shared";
 import { DEFAULT_MISSING_TOOL_RESULT_TEXT } from "@openclaw/llm-core/types";
@@ -69,6 +74,9 @@ export function transformTransportMessages(
         ? { ...result, toolCallId: normalizedId }
         : result;
     }
+    if (msg.role === "user") {
+      return projectLegacyRuntimeContextMessage(msg);
+    }
     if (msg.role !== "assistant") {
       return msg;
     }
@@ -102,14 +110,23 @@ export function transformTransportMessages(
         continue;
       }
       if (block.type === "text") {
-        content.push(isSameModel ? block : { type: "text", text: block.text });
+        if (isSameModel) {
+          content.push(
+            modelBoundThinkingReplayMode === "drop"
+              ? withoutAnthropicProgressUpdateSignature(block)
+              : block,
+          );
+        } else {
+          content.push({ type: "text", text: block.text });
+        }
         continue;
       }
       if (block.type !== "toolCall") {
         content.push(block);
         continue;
       }
-      let normalizedToolCall = block;
+      let normalizedToolCall =
+        options?.toolArgumentReplay === "raw" ? block : boundToolCallArgumentsForReplay(block);
       if (!isSameModel && block.async) {
         hasCrossModelAsyncCalls = true;
         normalizedToolCall = { ...normalizedToolCall };

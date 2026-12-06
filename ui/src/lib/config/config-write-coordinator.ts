@@ -377,8 +377,6 @@ export function createConfigWriteCoordinator({
       reconciliation.retireConnection();
       patches.clear();
       externalSaves.clear();
-      const draftBelongsToPreviousConnection =
-        state.configFormDirty || inFlight !== null || unacknowledged !== null;
       if (clientChanged || inFlight !== null || unacknowledged !== null) {
         autoSaveDraftConnection = null;
       }
@@ -388,7 +386,7 @@ export function createConfigWriteCoordinator({
       invalidateConfigConnection(state);
       cancelScheduledAutoSave();
       appliedRefresh.cancel();
-      if (draftBelongsToPreviousConnection) {
+      if (state.configFormDirty || unacknowledged !== null) {
         // Keep the pause visible until the reconnect read proves autosave safe.
         pauseAutoSaveDraftConnection();
       }
