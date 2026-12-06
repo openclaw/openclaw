@@ -1207,10 +1207,12 @@ export async function prepareSlackMessage(params: {
           limit: ctx.historyLimit,
         })
       : dmHistoryContext.inboundHistory;
-  const executableText = projectChannelCommandText(commandSource);
-  const commandBody = executableText.trimStart().startsWith("/")
+  const executableText = stripSlackMentionsForCommandDetection(
+    projectChannelCommandText(commandSource),
+  );
+  const commandBody = executableText.startsWith("/")
     ? normalizeCommandBody(executableText, { preserveArguments: true })
-    : stripSlackMentionsForCommandDetection(executableText);
+    : executableText;
   const supplementalThreadHistoryBody =
     directThreadRoutedToDmSession && !threadHistoryBody ? threadStarterBody : threadHistoryBody;
   const agentContextEntities = isAgentViewMessage

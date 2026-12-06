@@ -165,9 +165,10 @@ function resolveTelegramBlockquoteClose(text: string, start: number, end: number
 export function renderTelegramCommandSource(
   text: string,
   entities?: readonly MessageEntity[] | null,
+  sourceRanges: readonly CommandSourceRange[] = [],
 ): ChannelCommandSource {
   if (!text || !entities?.length) {
-    return createChannelCommandSource(text);
+    return createChannelCommandSource(text, sourceRanges);
   }
 
   const quotedLineStarts = new Set<number>();
@@ -231,11 +232,16 @@ export function renderTelegramCommandSource(
     }
   });
 
-  const mentions = entities.filter(
-    (entity) =>
-      (entity.type === "text_mention" || entity.type === "mention") &&
-      hasValidTelegramEntityRange(text, entity),
-  );
+  const protectedRanges = [
+    ...sourceRanges,
+    ...entities
+      .filter(
+        (entity) =>
+          (entity.type === "text_mention" || entity.type === "mention") &&
+          hasValidTelegramEntityRange(text, entity),
+      )
+      .map((entity) => ({ start: entity.offset, end: entity.offset + entity.length })),
+  ];
   const ranges: CommandSourceRange[] = [];
   let result = "";
   for (let offset = 0; offset <= text.length; offset += 1) {
@@ -262,9 +268,7 @@ export function renderTelegramCommandSource(
     if (offset < text.length) {
       const start = result.length;
       result += escapedLinkLabelOffsets.has(offset) ? `\\${text[offset]}` : text[offset];
-      if (
-        mentions.some((entity) => entity.offset <= offset && offset < entity.offset + entity.length)
-      ) {
+      if (protectedRanges.some((range) => range.start <= offset && offset < range.end)) {
         ranges.push({ start, end: result.length });
       }
     }

@@ -5,6 +5,7 @@ import {
   replaceChannelCommandSource,
   trimChannelCommandSource,
   type ChannelCommandSource,
+  type CommandSourceRange,
   type ChannelInboundMediaInput,
   formatLocationText,
   type NormalizedLocation,
@@ -101,7 +102,7 @@ function joinRichText(parts: Array<ChannelCommandSource | string>): ChannelComma
   );
 }
 
-function renderRichInlineText(value: RichText | undefined): ChannelCommandSource {
+function renderRichInlineCommandSource(value: RichText | undefined): ChannelCommandSource {
   if (value === undefined) {
     return createChannelCommandSource("");
   }
@@ -109,15 +110,15 @@ function renderRichInlineText(value: RichText | undefined): ChannelCommandSource
     return createChannelCommandSource(value);
   }
   if (Array.isArray(value)) {
-    return joinChannelCommandSources(value.map(renderRichInlineText));
+    return joinChannelCommandSources(value.map(renderRichInlineCommandSource));
   }
   switch (value.type) {
     case "anchor":
       return createChannelCommandSource("");
     case "button":
-      return renderRichInlineText(value.button.text);
+      return renderRichInlineCommandSource(value.button.text);
     case "text_mention": {
-      const source = renderRichInlineText(value.text);
+      const source = renderRichInlineCommandSource(value.text);
       return createChannelCommandSource(source.text, [{ start: 0, end: source.text.length }]);
     }
     case "custom_emoji":
@@ -125,13 +126,20 @@ function renderRichInlineText(value: RichText | undefined): ChannelCommandSource
     case "mathematical_expression":
       return createChannelCommandSource(value.expression);
     default:
-      return renderRichInlineText(value.text);
+      return renderRichInlineCommandSource(value.text);
   }
+}
+
+function renderRichInlineText(value: RichText | undefined): string {
+  return renderRichInlineCommandSource(value).text;
 }
 
 function renderRichCaption(caption: RichBlockCaption | undefined): ChannelCommandSource {
   return caption
-    ? joinRichText([renderRichInlineText(caption.text), renderRichInlineText(caption.credit)])
+    ? joinRichText([
+        renderRichInlineCommandSource(caption.text),
+        renderRichInlineCommandSource(caption.credit),
+      ])
     : createChannelCommandSource("");
 }
 
@@ -142,27 +150,35 @@ function renderRichBlock(block: RichBlock): ChannelCommandSource {
     case "pre":
     case "footer":
     case "thinking":
-      return renderRichInlineText(block.text);
+      return renderRichInlineCommandSource(block.text);
     case "expandable_blockquote":
     case "pullquote":
       return renderRichCaption(block);
     case "mathematical_expression":
       return createChannelCommandSource(block.expression);
     case "blockquote":
-      return joinRichText([renderRichInlineText(block.credit), renderRichBlocks(block.blocks)]);
+      return joinRichText([
+        renderRichInlineCommandSource(block.credit),
+        renderRichBlocks(block.blocks),
+      ]);
     case "collage":
     case "slideshow":
       return joinRichText([renderRichCaption(block.caption), renderRichBlocks(block.blocks)]);
     case "details":
-      return joinRichText([renderRichInlineText(block.summary), renderRichBlocks(block.blocks)]);
+      return joinRichText([
+        renderRichInlineCommandSource(block.summary),
+        renderRichBlocks(block.blocks),
+      ]);
     case "list":
       return joinRichText(
         block.items.map((item) => joinRichText([item.label, renderRichBlocks(item.blocks)])),
       );
     case "table":
       return joinRichText([
-        renderRichInlineText(block.caption),
-        ...block.cells.flatMap((row) => row.map((cell) => renderRichInlineText(cell.text))),
+        renderRichInlineCommandSource(block.caption),
+        ...block.cells.flatMap((row) =>
+          row.map((cell) => renderRichInlineCommandSource(cell.text)),
+        ),
       ]);
     case "animation":
     case "audio":
@@ -173,7 +189,9 @@ function renderRichBlock(block: RichBlock): ChannelCommandSource {
     case "voice_note":
       return renderRichCaption(block.caption);
     case "buttons":
-      return joinRichText(block.buttons.map((button) => renderRichInlineText(button.text)));
+      return joinRichText(
+        block.buttons.map((button) => renderRichInlineCommandSource(button.text)),
+      );
     case "anchor":
     case "divider":
       return createChannelCommandSource("");
@@ -266,16 +284,18 @@ export function getTelegramTextParts(msg: TelegramTextMessage): {
   // A rich message has no text/caption; its rendered blocks are its text for the
   // prompt, debounce, history and reply context alike. A rich message without
   // text blocks stays empty, and callers fall back to the rich placeholder.
-  const commandSource = msg.rich_message
-    ? renderRichBlocks(msg.rich_message.blocks)
-    : createChannelCommandSource("");
+  if (!msg.rich_message) {
+    return { text: "", entities: [] };
+  }
+  const commandSource = renderRichBlocks(msg.rich_message.blocks);
   return { text: commandSource.text, entities: [], commandSource };
 }
 
 export function joinTelegramTextParts(
   messages: readonly Message[],
   separator: string | ((previous: Message) => string),
-): { text: string; entities: TelegramTextEntity[] } {
+): { text: string; entities: TelegramTextEntity[]; commandSource?: ChannelCommandSource } {
+  const ranges: CommandSourceRange[] = [];
   const textParts: string[] = [];
   const entities: TelegramTextEntity[] = [];
   let offset = 0;
@@ -294,12 +314,20 @@ export function joinTelegramTextParts(
     entities.push(
       ...textPart.entities.map((entity) => ({ ...entity, offset: entity.offset + offset })),
     );
+    for (const range of textPart.commandSource?.ranges ?? []) {
+      ranges.push({ start: range.start + offset, end: range.end + offset });
+    }
     textParts.push(textPart.text);
     offset += textPart.text.length;
     previous = message;
   }
 
-  return { text: textParts.join(""), entities };
+  const text = textParts.join("");
+  return {
+    text,
+    entities,
+    ...(ranges.length ? { commandSource: createChannelCommandSource(text, ranges) } : {}),
+  };
 }
 
 function isTelegramMentionWordChar(char: string | undefined): boolean {

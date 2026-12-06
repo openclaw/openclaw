@@ -1,3 +1,4 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { MsgContext } from "./templating.js";
 
 /** UTF-16 offsets in the channel's rendered sender text. */
@@ -12,6 +13,9 @@ export function createChannelCommandSource(
   text: string,
   ranges: readonly CommandSourceRange[] = [],
 ): ChannelCommandSource {
+  if (ranges.length === 0) {
+    return { text, ranges: [] };
+  }
   const ordered = ranges
     .filter(
       ({ start, end }) =>
@@ -119,19 +123,16 @@ export function projectChannelCommandText(source: ChannelCommandSource): string 
 export function readChannelCommandSource(
   ctx: Pick<MsgContext, "ChannelContext">,
 ): ChannelCommandSource | undefined {
-  const value = ctx.ChannelContext?.chat?.commandSource;
-  if (!value || typeof value !== "object") {
-    return undefined;
-  }
-  const source = value as Partial<ChannelCommandSource>;
-  if (typeof source.text !== "string" || !Array.isArray(source.ranges)) {
+  const source = ctx.ChannelContext?.chat?.commandSource;
+  if (!isRecord(source) || typeof source.text !== "string" || !Array.isArray(source.ranges)) {
     return undefined;
   }
   if (
     !source.ranges.every(
-      (range) =>
-        range &&
-        typeof range === "object" &&
+      (range: unknown): range is CommandSourceRange =>
+        isRecord(range) &&
+        typeof range.start === "number" &&
+        typeof range.end === "number" &&
         Number.isInteger(range.start) &&
         Number.isInteger(range.end),
     )

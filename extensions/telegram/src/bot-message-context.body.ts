@@ -135,8 +135,11 @@ export async function resolveTelegramInboundBody(params: {
   });
   const messageTextParts = getTelegramTextParts(msg);
   const executableSource = trimChannelCommandSource(
-    messageTextParts.commandSource ??
-      renderTelegramCommandSource(messageTextParts.text, messageTextParts.entities),
+    renderTelegramCommandSource(
+      messageTextParts.text,
+      messageTextParts.entities,
+      (options?.preparedCommandSource ?? messageTextParts.commandSource)?.ranges,
+    ),
   );
   if (botUsername && hasLeadingBotCommandAddressedToOtherBot(msg, botUsername)) {
     logInboundDrop({
