@@ -141,31 +141,6 @@ describe("Control UI lazy LaTeX rendering", () => {
       readingSurface.getBoundingClientRect().right + 1,
     );
   });
-  it("finds the rendered label in display math and keeps source-only commands searchable", async () => {
-    const equation = String.raw`\[\text{Opening balance} = x = \text{Closing balance}\]`;
-    const host = mount(`| Ledger | Equation |\n| --- | --- |\n| Balance | ${equation} |`, {
-      tableInteractions: "enabled",
-    });
-    host.className = "chat-text";
-    host.querySelector("th")!.style.minWidth = "600px";
-    host.style.width = "360px";
-    await typeset(host);
-    const find = (query: string) =>
-      compileTranscriptSearch(query).highlightMatcher!.firstMatch(host)!;
-    expect(find("Opening balance").range.getBoundingClientRect().left).toBeGreaterThan(
-      host.getBoundingClientRect().right,
-    );
-    for (const label of ["Opening balance", "Closing balance"]) {
-      const { range, clip } = find(label);
-      expect(range.toString().replaceAll("\u00a0", " ")).toBe(label);
-      revealInlineInScrollRegion(clip!, range);
-      expect(range.getBoundingClientRect().right).toBeLessThanOrEqual(
-        host.getBoundingClientRect().right + 1,
-      );
-    }
-    expect(find(String.raw`\text`).range.startContainer).toBe(host.querySelector(leafTag));
-  });
-
   it("fades only the clipped edges of overflowing display math", async () => {
     const wide = mount("$$" + Array.from({ length: 35 }, (_, i) => `x_{${i}}`).join("+") + "$$");
     const short = mount("$$x^2$$");
@@ -191,5 +166,30 @@ describe("Control UI lazy LaTeX rendering", () => {
     await userEvent.tab();
     expect(document.activeElement).toBe(leaf);
     expect(fade()).toBe("none");
+  });
+
+  it("finds the rendered label in display math and keeps source-only commands searchable", async () => {
+    const equation = String.raw`\[\text{Opening balance} = x = \text{Closing balance}\]`;
+    const host = mount(`| Ledger | Equation |\n| --- | --- |\n| Balance | ${equation} |`, {
+      tableInteractions: "enabled",
+    });
+    host.className = "chat-text";
+    host.querySelector("th")!.style.minWidth = "600px";
+    host.style.width = "360px";
+    await typeset(host);
+    const find = (query: string) =>
+      compileTranscriptSearch(query).highlightMatcher!.firstMatch(host)!;
+    expect(find("Opening balance").range.getBoundingClientRect().left).toBeGreaterThan(
+      host.getBoundingClientRect().right,
+    );
+    for (const label of ["Opening balance", "Closing balance"]) {
+      const { range, clip } = find(label);
+      expect(range.toString().replaceAll("\u00a0", " ")).toBe(label);
+      revealInlineInScrollRegion(clip!, range);
+      expect(range.getBoundingClientRect().right).toBeLessThanOrEqual(
+        host.getBoundingClientRect().right + 1,
+      );
+    }
+    expect(find(String.raw`\text`).range.startContainer).toBe(host.querySelector(leafTag));
   });
 });

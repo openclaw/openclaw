@@ -33,11 +33,11 @@ function readableNode(node: Node): number {
     : NodeFilter.FILTER_SKIP;
 }
 
-function readBlock(container: HTMLElement): BlockText {
+function readBlock(container: HTMLElement, acceptNode = readableNode): BlockText {
   const walker = container.ownerDocument.createTreeWalker(
     container,
     NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
-    { acceptNode: readableNode },
+    { acceptNode },
   );
   const nodes: SearchTarget[] = [];
   const starts: number[] = [];
@@ -225,12 +225,19 @@ function matchesFor(content: BlockText, pattern: RegExp, reveal?: Range): NodeMa
     if (!(node instanceof HTMLElement) || node.dataset.display !== "true") {
       return entry;
     }
-    const glyphs = node.querySelector<HTMLElement>(".katex-html");
-    if (glyphs) {
-      const rendered = matchText(readBlock(glyphs), pattern, reveal);
-      if (rendered.length) {
-        return rendered.map((part) => ({ ...part, clip: entry.clip }));
+    // Match visible text, not the duplicate accessibility MathML.
+    const glyphs = readBlock(node, (child) => {
+      if (child instanceof Text) {
+        return NodeFilter.FILTER_ACCEPT;
       }
+      return child.nodeName === "math" ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP;
+    });
+    const rendered = matchText(glyphs, pattern, reveal);
+    if (rendered.length) {
+      for (const part of rendered) {
+        part.clip = entry.clip;
+      }
+      return rendered;
     }
     // TeX commands need not have a literal counterpart on screen.
     reveal?.selectNodeContents(node);
