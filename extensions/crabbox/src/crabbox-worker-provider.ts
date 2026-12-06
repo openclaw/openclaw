@@ -405,6 +405,9 @@ export function createCrabboxWorkerProvider(
             ),
           );
         }
+        if (inspected.ready !== true) {
+          context.reportStartupPhase("booting");
+        }
         inspectedParams.inspect = await waitForProvisionReady(inspectedParams);
         inspectedParams.deadline = setupDeadline;
         // The image key covers the exact setup script, so a fork already carries its results.
@@ -469,6 +472,7 @@ export function createCrabboxWorkerProvider(
           };
         };
         if (project && (await warmImages.lookupLease(leaseId))?.phase !== "enrolled") {
+          context.reportStartupPhase("preparing-repository");
           let captured: boolean | "source-running";
           try {
             const preparedProject = await prepareCrabboxProjectFiles({
@@ -565,6 +569,7 @@ export function createCrabboxWorkerProvider(
               )
             ).run();
           }
+          context.reportStartupPhase("enrolling");
           enrollment = await beginNodeEnrollment();
           signal?.throwIfAborted();
         } catch (error) {
@@ -632,6 +637,7 @@ export function createCrabboxWorkerProvider(
           signal?.throwIfAborted();
           enrollment.signal?.throwIfAborted();
         }
+        context.reportStartupPhase("starting");
         provisioned = true;
         return {
           ...allocation,
