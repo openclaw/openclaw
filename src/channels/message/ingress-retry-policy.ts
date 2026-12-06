@@ -6,10 +6,16 @@
 import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
 import { PreparedModelRuntimeRecoveryError } from "../../agents/prepared-model-runtime-admission-errors.js";
 import { InboundDedupePendingError } from "../../auto-reply/reply/inbound-dedupe-error.js";
+import {
+  SESSION_RESTART_REQUIRED_CODE,
+  SessionSharingAuthorityUnknownError,
+} from "../../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
 import { computeBackoff } from "../../infra/backoff.js";
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
 
 export const DEFAULT_INGRESS_RETRY_MAX_ATTEMPTS = 8;
+/** Dead-letter reason for an event whose session only a Gateway restart can restore. */
+export const INGRESS_SESSION_RESTART_REQUIRED_REASON = "session-restart-required";
 export const DEFAULT_INGRESS_RETRY_DEAD_LETTER_MIN_AGE_MS = 24 * 60 * 60 * 1000;
 export const DEFAULT_INGRESS_RETRY_BASE_MS = 1_000;
 export const DEFAULT_INGRESS_RETRY_MAX_MS = 3 * 60_000;
@@ -100,6 +106,23 @@ export function shouldDeadLetterRetryableIngressEvent(
   return attempt >= maxAttempts && now - event.receivedAt >= deadLetterMinAgeMs;
 }
 
+/** In-process refusals keep their type; Gateway clients see its wire code instead. */
+function isSessionRestartRequired(error: unknown): boolean {
+  if (error instanceof SessionSharingAuthorityUnknownError) {
+    return true;
+  }
+  if (typeof error !== "object" || error === null || !("details" in error)) {
+    return false;
+  }
+  const { details } = error;
+  return (
+    typeof details === "object" &&
+    details !== null &&
+    "code" in details &&
+    details.code === SESSION_RESTART_REQUIRED_CODE
+  );
+}
+
 /** Resolve release vs fail for a dispatch error using optional non-retryable hook. */
 export function resolveIngressFailureDisposition(params: {
   err: unknown;
@@ -135,6 +158,10 @@ export function resolveIngressFailureDisposition(params: {
         nextEligibleAt: now + pendingDelayMs,
       },
     };
+  }
+  // Only a Gateway restart clears this; retrying replays the same refusal until dead-letter.
+  if (errors.some(isSessionRestartRequired)) {
+    return { kind: "fail", reason: INGRESS_SESSION_RESTART_REQUIRED_REASON, message, attempt };
   }
   const nonRetryable = params.resolveNonRetryableFailure?.(params.err) ?? null;
   if (nonRetryable) {

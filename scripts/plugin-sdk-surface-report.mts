@@ -355,7 +355,9 @@ export function readPluginSdkSurfaceBudgets(env: NodeJS.ProcessEnv = process.env
       // +5: AgentHarnessV3, AgentHarnessAttemptParamsV3, EmbeddedRunAttemptParamsV3 on
       // agent-harness-runtime, plus harness/embedded type mirrors on agent-harness.
       // +1: required-caller question resolver V2 type; legacy operator/reaction contracts stay public.
-      3964,
+      // +1: INGRESS_SESSION_RESTART_REQUIRED_REASON, so a channel can tell an operator that a session
+      // needs a Gateway restart (pending owner approval).
+      3965,
       env,
     ),
     publicFunctionExports: readPluginSdkSurfaceBudgetEnv(

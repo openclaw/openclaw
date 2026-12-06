@@ -314,6 +314,12 @@ type CreateTelegramIngressMonitorParams = {
   pollIntervalMs?: number;
   dispatch: TelegramIngressDrainDispatch;
   onDurableAdmission?: (update: unknown, context: { isNew: boolean }) => void | Promise<void>;
+  /** Called after a spooled update is dead-lettered, with the decoded update. */
+  onDeadLetter?: (
+    update: unknown,
+    failure: { reason: string; message: string },
+    signal: AbortSignal,
+  ) => Promise<void>;
   onLog?: (message: string) => void;
   onError?: (error: unknown) => void;
   abortSignal?: AbortSignal;
@@ -327,6 +333,7 @@ type CreateTelegramIngressMonitorParams = {
  * committed spool append into the shared pump.
  */
 export function createTelegramIngressMonitor(params: CreateTelegramIngressMonitorParams) {
+  const onDeadLetter = params.onDeadLetter;
   // Client-created DM topic adoption belongs to this account's ingress owner.
   const dmTopicAdoptState = createTelegramDmTopicAdoptState();
   const inspect: Parameters<typeof createChannelIngressMonitor>[0]["inspect"] = (update, context) =>
@@ -531,6 +538,12 @@ export function createTelegramIngressMonitor(params: CreateTelegramIngressMonito
       scanLimit: TELEGRAM_SPOOLED_DRAIN_SCAN_LIMIT,
       startLimit: TELEGRAM_SPOOLED_DRAIN_START_LIMIT,
       resolveNonRetryableFailure: resolveTelegramIngressNonRetryableFailure,
+      ...(onDeadLetter
+        ? {
+            onDeadLetter: (record, failure, signal) =>
+              onDeadLetter(restoreSpooledUpdate(record.payload), failure, signal),
+          }
+        : {}),
       shouldSupersedePending: createShouldSupersedeTelegramSpooledPending({
         getConfig: params.getConfig,
         accountId: params.accountId,

@@ -49,6 +49,12 @@ function extractUpdateSenderFacts(update: unknown) {
   };
 }
 
+/** The chat and message a spooled message or button tap came from. */
+export function readTelegramSpooledUpdateChat(update: unknown) {
+  const facts = extractUpdateSenderFacts(update);
+  return facts ? { chatId: facts.chatId, message: facts.message } : null;
+}
+
 /** Ambient room_event-shaped updates (no user text body) stay supersedable. */
 export function isTelegramAmbientSpooledUpdate(update: unknown): boolean {
   if (!update || typeof update !== "object") {

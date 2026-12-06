@@ -46,6 +46,7 @@ export { createChannelIngressError } from "../channels/message/ingress-errors.js
 export {
   DEFAULT_INGRESS_RETRY_DEAD_LETTER_MIN_AGE_MS,
   DEFAULT_INGRESS_RETRY_MAX_ATTEMPTS,
+  INGRESS_SESSION_RESTART_REQUIRED_REASON,
 } from "../channels/message/ingress-retry-policy.js";
 export {
   INGRESS_CLAIM_PROCESS_ID,
