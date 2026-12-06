@@ -660,6 +660,26 @@ by `openclaw.model_call.observation_unit="request"` and
 exporter does not expose the failure kind. An abort identifies how the request
 ended, not who stopped it.
 
+### Outbound HTTP bodies
+
+| Metric                                     | Type    | Labels   |
+| ------------------------------------------ | ------- | -------- |
+| `openclaw_outbound_http_requests_total`    | counter | `family` |
+| `openclaw_outbound_http_body_bytes_total`  | counter | `family` |
+| `openclaw_outbound_http_body_chunks_total` | counter | `family` |
+
+The exporter counts Undici requests in the Gateway process. Requests include
+redirect hops and attempts that fail after request creation. Body counters
+measure parser deliveries before content decoding, including bytes received
+before cancellation. Parser chunks can differ from SSE events or Web Stream
+chunks. HTTP proxy CONNECT tunnels are excluded.
+
+Guarded owners identify `provider`, `web-fetch`, `media`, and `mcp` requests.
+Remaining traffic uses `plugin` in a plugin execution scope and `other` outside
+it. Collection starts when the exporter runs with diagnostics enabled and
+covers requests created during collection. Other processes and transports that
+publish no Undici body events are outside these totals.
+
 ### HTTP cancellations
 
 `openclaw_gateway_http_cancelled_total` counts HTTP requests cancelled before

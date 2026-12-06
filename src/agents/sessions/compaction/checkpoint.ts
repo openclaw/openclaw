@@ -369,7 +369,7 @@ function citedQuoteLines(message: CheckpointMessage) {
 
 /**
  * The stored summary: the checkpoint with each cited message after its first citation, every
- * other human message of the region newest first, and the recovery footer when the session can
+ * other indexed human message newest first, and the recovery footer when the session can
  * search its own transcript. Quotes share one allowance: `QUOTES_MAX_TOKENS`, lowered to what
  * `summaryTokenBudget` leaves after the checkpoint and the rendered overhead. A quote over the
  * per-quote cap or the remaining allowance is its head and a pointer; one that cannot fit even
@@ -379,8 +379,8 @@ function renderCheckpointSummary(params: {
   checkpoint: string;
   /** Every citable message by ref, the previous entry's included. */
   messages: ReadonlyMap<number, CheckpointMessage>;
-  /** Citable messages of the compacted region, oldest first. */
-  region: readonly CheckpointMessage[];
+  /** Citable messages from the previous checkpoint and new region, oldest first. */
+  index: readonly CheckpointMessage[];
   historyTools: boolean;
   /** Room for the whole rendered summary in the compacted request, when budgeted. */
   summaryTokenBudget?: number;
@@ -415,7 +415,7 @@ function renderCheckpointSummary(params: {
   // Human text is kept; inter-session text is reachable through citations.
   const rendered = new Set([...quoted].map((ref) => params.messages.get(ref)!.text));
   const recent: string[] = [];
-  for (const message of params.region.toReversed()) {
+  for (const message of params.index.toReversed()) {
     if (message.origin === "User" && !rendered.has(message.text)) {
       rendered.add(message.text);
       const quote = renderQuote(
@@ -683,8 +683,9 @@ export async function runCheckpointCompaction(params: {
               CHECKPOINT_TOLERANCE,
           ),
         );
+  const index = [...messages.values()].toSorted((left, right) => left.ref - right.ref);
   const instruction = buildCheckpointInstruction({
-    index: [...messages.values()].toSorted((left, right) => left.ref - right.ref),
+    index,
     cited: new Set(previousCited),
     previous,
     additional: params.additionalInstructions,
@@ -696,7 +697,7 @@ export async function runCheckpointCompaction(params: {
       summary: renderCheckpointSummary({
         checkpoint,
         messages,
-        region,
+        index,
         historyTools,
         summaryTokenBudget: preparation.summaryTokenBudget,
       }),
