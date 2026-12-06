@@ -13,6 +13,8 @@ export type EmbeddedAttemptSessionPreparationInput = {
   assertCurrent: () => void;
   effectiveCwd: string;
   effectiveWorkspace: string;
+  /** sessions_history is callable this run, so a bounded switch handoff stays recoverable. */
+  historyToolAvailable: boolean;
   onSessionManagerCreated: (sessionManager: ReturnType<typeof guardSessionManager>) => void;
   resolveActiveContextEnginePluginId: () => string | undefined;
   runAbortSignal: AbortSignal;

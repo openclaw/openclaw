@@ -38,12 +38,13 @@ import {
   type AdmittedRunContext,
 } from "../admitted-run-context.js";
 import type { LiveCliForkRequester } from "../cli-fork-requester.js";
+import { DEFAULT_CONTEXT_TOKENS } from "../defaults.js";
 import { projectPersistedSenderContext } from "../embedded-agent-runner/run/attempt-history.js";
 import { detectAndLoadPromptImages } from "../embedded-agent-runner/run/images.js";
 import { readPersistedMediaImageLayout } from "../embedded-agent-runner/run/prompt-image-metadata.js";
 import { estimateToolResultTextChars } from "../embedded-agent-runner/tool-result-text-budget.js";
 import {
-  HANDOFF_MAX_BYTES,
+  handoffMaxBytes,
   previousHandoffModel,
   renderHandoffText,
   selectHandoff,
@@ -126,7 +127,7 @@ export function buildCliSessionHistoryPrompt(params: {
   history?: { reseedMessages: CliSessionReseedMessage[]; previousModel?: string };
   prompt: string;
   sessionKey?: string;
-  /** Delivery allowance in bytes; the shared cap only narrows to it. */
+  /** `handoffMaxBytes` for the target window; defaults to the default window's cap. */
   maxBytes?: number;
   /** The session can call sessions_history, so the pointer may name it. */
   historyToolAvailable?: boolean;
@@ -144,7 +145,7 @@ export function buildCliSessionHistoryPrompt(params: {
   const selection = selectHandoff({
     items: summary ? items.slice(1) : items,
     summary,
-    maxBytes: params.maxBytes ?? HANDOFF_MAX_BYTES,
+    maxBytes: params.maxBytes ?? handoffMaxBytes(DEFAULT_CONTEXT_TOKENS),
     pointer: {
       sessionKey: params.sessionKey ?? "",
       previousModel: params.history?.previousModel,
@@ -761,7 +762,7 @@ export async function loadCliSessionPromptContext(
   }
   // This freshly loaded branch is reseed-owned; use persistence rather than provider timestamps.
   const entryIds = new Map<object, string>();
-  const historyMessages = [];
+  const historyMessages: ReturnType<typeof buildSessionContext>["messages"] = [];
   for (const selected of iterateSessionContextEntries(entries)) {
     const { entry } = selected;
     if (entry.type === "message") {

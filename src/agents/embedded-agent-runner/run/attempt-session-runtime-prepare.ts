@@ -146,6 +146,8 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
       prepareEmbeddedAttemptSessionManager({
         ...sessionPreparation,
         sessionTarget: sessionLock.ownedTranscriptWriteContext.sessionTarget,
+        historyToolAvailable:
+          input.toolCatalog.toolSearchRunPlan.capabilityToolNames.has("sessions_history"),
         runAbortSignal,
         onSessionManagerCreated: (manager) => {
           resources.sessionManager = manager;
@@ -156,8 +158,13 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
       }),
     { config: attempt.config },
   );
-  const { isOpenAIResponsesApi, preparedUserTurnMessage, sessionManager, transcriptPolicy } =
-    preparedSessionManager;
+  const {
+    isOpenAIResponsesApi,
+    modelSwitchHandoff,
+    preparedUserTurnMessage,
+    sessionManager,
+    transcriptPolicy,
+  } = preparedSessionManager;
   if (codeModeControlsEnabledForRun && toolSearchCatalogRef) {
     bindCodeModeSessionStore(
       toolSearchCatalogRef,
@@ -708,6 +715,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     cacheTrace,
     contextGuards,
     isOpenAIResponsesApi,
+    modelSwitchHandoff,
     preparedUserTurnMessage,
     prepareSystemPromptUpdate,
     sessionManager,

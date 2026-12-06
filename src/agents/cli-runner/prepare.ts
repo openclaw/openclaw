@@ -8,6 +8,7 @@ import {
   assertContextEngineHostSupport,
   buildGenericCliContextEngineHostSupport,
 } from "../../context-engine/host-compat.js";
+import { resolveMaxActiveTranscriptBytes } from "../../context-engine/transcript-byte-limit.js";
 import {
   activateMcpLoopbackClientGrantCapture,
   bindMcpLoopbackClientGrantAdmission,
@@ -83,6 +84,7 @@ import {
   applyEmbeddedAttemptToolsAllow,
   mergeForcedEmbeddedAttemptToolsAllow,
 } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
+import { handoffMaxBytes } from "../harness/context-handoff.js";
 import { resolveImageSanitizationLimits } from "../image-sanitization.js";
 import {
   buildCurrentTurnInstructions,
@@ -1534,7 +1536,10 @@ async function prepareCliRunContextWithinReadFence(
       ? buildCliSessionHistoryPrompt({
           history: sessionPromptContext,
           prompt: historyPromptCurrentTurn,
-          maxBytes: contextWindowInfo.tokens, // a quarter of the window at 4 bytes per token
+          maxBytes: handoffMaxBytes(
+            contextWindowInfo.tokens,
+            resolveMaxActiveTranscriptBytes(runConfig),
+          ),
           sessionKey: params.sessionKey,
           historyToolAvailable: promptTools.some((tool) => tool.name === "sessions_history"),
         })

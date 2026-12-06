@@ -25,7 +25,6 @@ import { getHistoryLimitFromSessionKey, limitHistoryTurns } from "../history.js"
 import { log } from "../logger.js";
 import { describePastProjectMoves } from "../project-move-replay.js";
 import { sanitizeSessionHistory, validateReplayTurns } from "../replay-history.js";
-import { isModelSwitchTurn } from "../replay-session-state.js";
 import { bindToolResultPromptProjectionKeys } from "../tool-result-projection-key.js";
 import type { EmbeddedAttemptExecutionPhaseInput } from "./attempt-execution-types.js";
 import { loadAttemptSessionEntryAfterQuotaMaintenance } from "./attempt-transcript-helpers.js";
@@ -81,6 +80,7 @@ export async function prepareEmbeddedAttemptHistory(
     boundary: { orphanRepair },
     cacheTrace,
     isOpenAIResponsesApi,
+    modelSwitchHandoff,
     sessionManager,
     transcriptPolicy,
     transport: { compactionReplayEnabled },
@@ -136,19 +136,15 @@ export async function prepareEmbeddedAttemptHistory(
     explicitChatFork = inherited !== undefined;
     // A direct model switch hands the new model a bounded view once, persisted as a
     // compaction boundary, instead of replaying the whole transcript uncached. Session
-    // preparation already keyed this request's prompt cache to that boundary.
-    if (
-      sessionEntry &&
-      !inherited &&
-      attempt.sessionKey &&
-      (!activeContextEngine || activeContextEngine.info.id === "legacy") &&
-      isModelSwitchTurn(sessionManager, attempt) &&
-      (await persistModelSwitchHandoff({
+    // preparation made the decision and keyed this request's prompt cache to it.
+    if (modelSwitchHandoff && attempt.sessionKey) {
+      await persistModelSwitchHandoff({
         sessionManager,
         sessionKey: attempt.sessionKey,
-        historyTool: capabilityToolNames.has("sessions_history"),
-      }))
-    ) {
+        model: `${attempt.provider}/${attempt.modelId}`,
+        maxBytes: modelSwitchHandoff.maxBytes,
+        observer: attempt,
+      });
       assertActive();
       activeSession.agent.state.messages = sessionManager.buildSessionContext().messages;
     }

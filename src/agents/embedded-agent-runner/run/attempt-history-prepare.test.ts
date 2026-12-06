@@ -20,6 +20,7 @@ import {
   isPlainData,
 } from "../../../shared/immutable-data.js";
 import { createStageTimingTracker } from "../../../shared/stage-timing.js";
+import { decideModelSwitchHandoff } from "../../harness/host-handoff.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import { createCompactionRequestBudget } from "../../sessions/compaction/request-budget.js";
 import { convertToLlm } from "../../sessions/messages.js";
@@ -29,7 +30,6 @@ import { SessionManager } from "../../sessions/session-manager.js";
 import { SettingsManager } from "../../sessions/settings-manager.js";
 import { transformTransportMessages } from "../../transport-message-transform.js";
 import { createPromptCacheRequestObserver } from "../prompt-cache-request-observer.js";
-import { isModelSwitchTurn } from "../replay-session-state.js";
 import { createToolResultPromptProjectionState } from "../session-prompt-state.js";
 import { prepareEmbeddedAttemptHistory } from "./attempt-history-prepare.js";
 import { normalizeMessagesForLlmBoundary } from "./attempt-llm-boundary.js";
@@ -627,7 +627,7 @@ it("persists one switch boundary that the switch turn's prompt-cache key already
   const id = fixture.entry.sessionId;
   mocks.readEntry.mockResolvedValue({ sessionId: id, updatedAt: 1 });
   const reply = createAssistantOutput(model);
-  reply.content = [{ type: "text", text: "GOAL noted." }];
+  reply.content = [{ type: "text", text: `GOAL noted. ${"r".repeat(2_000)}` }];
   const manager = SessionManager.fromEntries([
     { type: "session", version: 3, id, cwd: "/synthetic" },
     {
@@ -652,22 +652,28 @@ it("persists one switch boundary that the switch turn's prompt-cache key already
     },
   ]);
   fixture.agent.state.messages = (await manager[sessionManagerReadInitialContext]()).messages;
-  Object.assign(fixture.input.prepared.sessionRuntime, { sessionManager: manager });
-  Object.assign(fixture.input.prepared.toolCatalog.toolSearchRunPlan, {
-    capabilityToolNames: new Set(["sessions_history"]),
-  });
   Object.assign(fixture.input.attempt, {
     model: { api: "openai-responses", id: "gpt-5.5" },
     modelId: "gpt-5.5",
     provider: "openai",
+    // A small window: the 2 KB reply does not fit the 8% handoff cap.
+    contextTokenBudget: 4_000,
+  });
+  // Session preparation makes the one switch decision; history preparation writes it.
+  const modelSwitchHandoff = decideModelSwitchHandoff({
+    sessionManager: manager,
+    attempt: fixture.input.attempt,
+    historyToolAvailable: true,
+  });
+  Object.assign(fixture.input.prepared.sessionRuntime, {
+    sessionManager: manager,
+    modelSwitchHandoff,
   });
   // Session preparation keys the request before history preparation writes the boundary;
   // the next turn derives its key from the persisted count, so the two must agree.
   const cacheKey = (boundaryCount: number) =>
     resolveSessionBoundaryPromptCacheKey({ api: "openai-responses", boundaryCount, sessionId: id });
-  const switchTurnKey = cacheKey(
-    manager.getBoundaryCount() + (isModelSwitchTurn(manager, fixture.input.attempt) ? 1 : 0),
-  );
+  const switchTurnKey = cacheKey(manager.getBoundaryCount() + (modelSwitchHandoff ? 1 : 0));
 
   await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
 
