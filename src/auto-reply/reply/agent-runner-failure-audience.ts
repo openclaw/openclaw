@@ -1,3 +1,4 @@
+import { parseRetryAfterErrorTiming } from "@openclaw/ai/internal/retry-after";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { classifyOAuthRefreshFailureError } from "../../agents/auth-profiles/oauth-refresh-failure.js";
 import { CliCredentialRemovedError } from "../../agents/cli-runner/auth-profile-preparation-error.js";
@@ -113,9 +114,18 @@ export function resolveSharedProviderFailureText(params: {
   // would extend the provider’s deadline by the time spent trying fallbacks.
   const resetAt =
     requested && attempts?.length ? selected?.rateLimitResetAt : facts.rateLimitResetAt;
+  // A raw server failure may still carry its HTTP Retry-After. Never borrow a fallback's
+  // header or derive an outage deadline from a rate-limit bucket's ordinary refill time.
+  const now = Date.now();
+  const explicitSeconds =
+    reason === "server_error" && resetAt === undefined && ownCause && !attempts?.length
+      ? parseRetryAfterErrorTiming(error, now)?.explicitSeconds
+      : undefined;
+  const providerResetAt =
+    resetAt ?? (explicitSeconds === undefined ? undefined : now + explicitSeconds * 1000);
   const retryAt =
-    reason === "rate_limit" || reason === "overloaded"
-      ? formatSharedRetryTime(resetAt, params.config)
+    reason === "rate_limit" || reason === "overloaded" || reason === "server_error"
+      ? formatSharedRetryTime(providerResetAt, params.config)
       : undefined;
   return renderSharedProviderFailureCopy({
     reason,

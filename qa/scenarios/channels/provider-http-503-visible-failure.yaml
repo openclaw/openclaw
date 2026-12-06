@@ -22,8 +22,12 @@ scenario:
       ownerAllowFrom: [qa-channel:alice]
     # Isolate this scenario from model-fallback replay policy. The regression
     # target is the outer channel failure mapping after a post-tool 503.
+    ui:
+      prefs:
+        locale: en-US
     agents:
       defaults:
+        userTimezone: UTC
         model:
           fallbacks: []
       entries:
@@ -33,7 +37,7 @@ scenario:
   successCriteria:
     - The mock provider plans one read before returning HTTP 503 on the post-tool request.
     - Each inbound message gets exactly one classified notice on the original account and in the shared room.
-    - Both notices explain the service failure; only the owner gets the words-only Models recovery step.
+    - Both notices describe the busy service, the provider’s retry deadline and possible completed work; only the owner gets the Models recovery step.
     - OpenClaw does not replay the tool-backed turn after the HTTP 503.
     - Raw provider diagnostics are not delivered to the channel.
   docsRefs:
@@ -52,7 +56,8 @@ scenario:
       conversationId: qa-provider-http-503
       promptSnippet: Provider HTTP 503 after tool QA check
       prompt: "@openclaw Provider HTTP 503 after tool QA check: read QA_KICKOFF_TASK.md, then reply."
-      cause: This assistant’s AI service couldn’t complete the request. Check the conversation for completed work before trying again.
+      cause: This assistant’s AI service is busy. Check the conversation for completed work before trying again after
+      retryAfterSeconds: 120
       cases:
         - role: member
           senderId: bob
@@ -85,6 +90,18 @@ flow:
             items: { ref: config.cases }
             item: actor
             actions:
+              # Use the same room and provider state. Give the first real Retry-After time to expire
+              # before asking the owner to start another tool-backed turn.
+              - if:
+                  expr: "captures.length > 0"
+                  then:
+                    - call: sleep
+                      args:
+                        [
+                          {
+                            expr: "Math.max(0, captures.at(-1).postTool503At + (config.retryAfterSeconds + 1) * 1000 - Date.now())",
+                          },
+                        ]
               - set: requestCursorBefore
                 value:
                   expr: "(await fetchJson(`${env.mock.baseUrl}/debug/request-cursor`)).cursor"
@@ -121,13 +138,6 @@ flow:
                     inbound.senderId === actor.senderId && reply.accountId === transport.accountId &&
                     reply.conversation.id === config.conversationId && reply.conversation.kind === 'channel' && reply.threadId == null
                   message: expected a distinct classified notice for the sender’s turn in the original room and account
-              # Full-copy equality (apart from the warning icon) excludes raw diagnostics,
-              # links, credentials, commands, and any extra setup direction for the member.
-              - assert:
-                  expr: |-
-                    String(reply.text ?? '').replace(/^⚠️?\s*/u, '') === [config.cause, actor.action].filter(Boolean).join(' ')
-                  message:
-                    expr: "`${actor.role}: notice did not match the approved shared-room cause and recovery text`"
               - set: scenarioRequests
                 value:
                   expr: "(await fetchJson(`${env.mock.baseUrl}/debug/requests?after=${requestCursorBefore}`)).filter((request) => String(request.allInputText ?? '').includes(config.promptSnippet))"
@@ -146,13 +156,38 @@ flow:
                     plannedReads.length === 1 && !!plannedReads[0].plannedToolCallId &&
                     plannedReads[0].outcome === 'success' && postToolRequests.length >= 1 &&
                     scenarioRequests.length === 1 + postToolRequests.length &&
-                    postToolRequests.every((request) => request.toolOutputCallId === plannedReads[0].plannedToolCallId && request.outcome === 'error' && request.httpStatus === 503)
+                    postToolRequests.every((request) => request.toolOutputCallId === plannedReads[0].plannedToolCallId && request.outcome === 'error' && request.httpStatus === 503 && Number.isFinite(request.httpFinishedAt))
                   message:
                     expr: "`${actor.role}: expected one read and only HTTP 503 continuations of that read; saw ${plannedReads.length} reads, ${postToolRequests.length} continuations and ${scenarioRequests.length} requests`"
+              # The last HTTP response is the one whose Retry-After reaches the reply. Allow
+              # its displayed second or the next if client processing crosses a second boundary.
+              - set: postTool503At
+                value: { expr: "postToolRequests.at(-1).httpFinishedAt" }
+              - set: retryFormatter
+                value:
+                  expr: "new Intl.DateTimeFormat('en-US', { year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit', timeZone: 'UTC', timeZoneName: 'short' })"
+              - set: deliveredText
+                value: { expr: "String(reply.text ?? '').replace(/^⚠️?\\s*/u, '')" }
+              - set: observedDeadline
+                value:
+                  expr: |-
+                    [0, 1].map((i) => retryFormatter.format(postTool503At + (config.retryAfterSeconds + i) * 1000))
+                      .find((deadline) =>
+                        deliveredText === [`${config.cause} ${deadline}.`, actor.action].filter(Boolean).join(' '))
               - set: captures
                 value:
                   expr: |-
                     captures.concat([{ role: actor.role, room: reply.conversation.id, sourceId: reply.replyToId,
                       noticeId: reply.id, text: reply.text, notices: replies.length, plannedReads: plannedReads.length,
-                      postTool503: postToolRequests.length }])
+                      postTool503: postToolRequests.length, postTool503At, retryAt: observedDeadline }])
+        # Collect both attributed wire records first. Only approved copy can leave the lab;
+        # a failure prints roles, counts and copy signals, never an unexpected message body.
+        - assert:
+            expr: "captures.length === 2 && captures.every((c) => c.retryAt)"
+            message:
+              expr: |-
+                `unexpected room notice: ${JSON.stringify(captures.map((c) => ({ role: c.role, notices: c.notices,
+                  plannedReads: c.plannedReads, postTool503: c.postTool503, exactCopy: !!c.retryAt,
+                  busy: c.text?.includes('AI service is busy'), checkWork: c.text?.includes('Check the conversation for completed work'),
+                  models: c.text?.includes('under Models') })))}`
       detailsExpr: JSON.stringify(captures)

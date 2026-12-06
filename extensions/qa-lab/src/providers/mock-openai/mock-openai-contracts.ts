@@ -174,6 +174,8 @@ export type MockOpenAiRequestSnapshot = QaMockRequestSnapshot & {
   outcome: MockOpenAiRequestOutcome;
   /** Status actually written by the HTTP transport for an injected failure, not a WebSocket frame. */
   httpStatus?: number;
+  /** Wall-clock time of that HTTP response’s finish event. */
+  httpFinishedAt?: number;
   errorCode?: string;
   rawByteLength: number;
   plannedToolItemId?: string;

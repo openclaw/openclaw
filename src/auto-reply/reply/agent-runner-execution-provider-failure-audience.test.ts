@@ -1,10 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
 import { OAuthRefreshFailureError } from "../../agents/auth-profiles/oauth-refresh-failure.js";
 import { createCliTimeoutError } from "../../agents/cli-runner/no-output-timeout-policy.js";
+import {
+  buildPayloads,
+  makePayloadAssistant,
+} from "../../agents/embedded-agent-runner/run/payloads.test-helpers.js";
 import { FailoverError } from "../../agents/failover-error.js";
 import { ProviderAuthError } from "../../agents/model-auth.js";
 import { MODEL_FALLBACK_SKIPPED_CODE } from "../../agents/model-fallback.types.js";
 import { resolveCommandAuthorizationAsync } from "../command-auth.js";
+import { getReplyPayloadMetadata, setReplyPayloadMetadata } from "../reply-payload.js";
 import type { TemplateContext } from "../templating.js";
 import { handleReplyAgentRunError } from "./agent-runner-core.js";
 import {
@@ -13,6 +18,7 @@ import {
   createMockReplyOperation,
   createNonDirectFailureSessionCtx,
   createTestFallbackSummaryError,
+  type EmbeddedAgentParams,
   getExecuteAgentTurnForTest,
   NON_DIRECT_FAILURE_SURFACE_CASES,
   setupAgentRunnerExecutionTestState,
@@ -163,6 +169,90 @@ describe("provider failures in configured shared rooms", () => {
     );
   });
 
+  it.each([
+    ["member outage", member, "server_error"],
+    ["owner outage", owner, "server_error"],
+    ["member overload", member, "overloaded"],
+    ["owner overload", owner, "overloaded"],
+    ["unidentified room sender", room, "server_error"],
+    ["private direct chat", dm, "server_error"],
+  ] as const)(
+    "preserves a replay-unsafe returned failure and its siblings: %s",
+    async (_label, ctx, reason) => {
+      const overloaded = reason === "overloaded";
+      const rawError = overloaded
+        ? "503 Service Unavailable"
+        : "HTTP 500: private-account upstream failure";
+      const [terminal] = buildPayloads({
+        provider: "external",
+        lastAssistant: makePayloadAssistant({
+          provider: "external",
+          errorType: overloaded ? "overloaded_error" : "server_error",
+          errorMessage: rawError,
+          ...(overloaded ? { retryAfterMs: resetAt - Date.now() } : {}),
+          content: [],
+        }),
+      });
+      if (!terminal) {
+        throw new Error("Expected a native failure payload");
+      }
+      const originalText = terminal.text;
+      const metadata = getReplyPayloadMetadata(terminal);
+      expect(metadata).toMatchObject({ terminalProviderError: true, providerFailure: { reason } });
+      const warning = setReplyPayloadMetadata(
+        { isError: true, text: "⚠️ Tool returned HTTP 503" },
+        { nonTerminalToolErrorWarning: true },
+      );
+      // The error-only overload case exercises the legacy formatter that can replace the whole batch.
+      const siblings = overloaded ? [warning] : [{ text: "Earlier answer" }, warning];
+      const followupRun = await admit(ctx);
+      state.runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
+        params.onExecutionPhase?.({ phase: "tool_execution_started", tool: "read" });
+        return {
+          payloads: [...siblings, terminal],
+          meta: {
+            durationMs: 0,
+            replayInvalid: true,
+            error: { kind: "incomplete_turn", message: rawError, fallbackSafe: false },
+          },
+        };
+      });
+      const execute = await getExecuteAgentTurnForTest();
+      const result = await execute(
+        createMinimalRunAgentTurnParams({ followupRun, sessionCtx: ctx }),
+      );
+      if (result.kind !== "success") {
+        throw new Error("Expected the returned result to settle without replay");
+      }
+      expect(state.runEmbeddedAgentMock).toHaveBeenCalledOnce();
+      const returned = result.runResult.payloads;
+      expect(returned).toHaveLength(siblings.length + 1);
+      siblings.forEach((sibling, index) => expect(returned?.[index]).toBe(sibling));
+      expect(warning.text).toBe("⚠️ Tool returned HTTP 503");
+      const notice = returned?.at(-1);
+      expect(notice).toBe(terminal);
+      expect(getReplyPayloadMetadata(terminal)).toBe(metadata);
+      if (ctx === room || ctx === dm) {
+        expect(notice?.text).toBe(originalText);
+        return;
+      }
+      expect(notice?.text).toMatch(
+        overloaded ? /AI service is busy/iu : /AI service couldn’t complete/iu,
+      );
+      expect(notice?.text).toMatch(/check the conversation for completed work/iu);
+      expect(notice?.text).not.toMatch(privateLabels);
+      if (ctx === owner) {
+        expect(notice?.text).toMatch(/Gateway owner.*Models/u);
+      } else {
+        expectMemberNotice(notice?.text);
+        expect(notice?.text).not.toContain("Models");
+      }
+      if (overloaded) {
+        expect(notice?.text).toMatch(/Jan(?:uary)? 1, 2099\D+10:00(?::00)?\sAM (?:EST|GMT-5)/iu);
+      }
+    },
+  );
+
   it("addresses shared-room Models guidance to the gateway owner", async () => {
     const payload = await replyTo(missingKey(), owner);
     expect(payload.isError).toBe(true);
@@ -233,6 +323,47 @@ describe("provider failures in configured shared rooms", () => {
     });
     expect(payload?.isError).toBe(true);
     expect(payload?.text).toBe((await replyTo(missingKey(), ctx)).text);
+  });
+
+  it.each([
+    ["overloaded", "This assistant’s AI service is busy."],
+    ["server_error", "This assistant’s AI service couldn’t complete the request."],
+  ] as const)("retains the provider's deadline after a tool-backed %s", async (reason, cause) => {
+    using _ = vi.spyOn(Date, "now").mockReturnValue(resetAt - 120_000);
+    const warning = `${cause} Check the conversation for completed work before trying again after `;
+    const deadline = new Intl.DateTimeFormat("en-US", {
+      year: "numeric",
+      month: "short",
+      day: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+      second: "2-digit",
+      timeZoneName: "short",
+      timeZone: "America/New_York",
+    }).format(resetAt);
+    for (const ctx of [member, owner]) {
+      const followupRun = await admit(ctx);
+      state.runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
+        params.onExecutionPhase?.({ phase: "tool_execution_started", tool: "read" });
+        throw Object.assign(
+          new FailoverError("fixture provider failure", { reason, status: 503 }),
+          {
+            headers: { "retry-after": "120" },
+          },
+        );
+      });
+      const execute = await getExecuteAgentTurnForTest();
+      const result = await execute(
+        createMinimalRunAgentTurnParams({ followupRun, sessionCtx: ctx }),
+      );
+      expect(result).toMatchObject({
+        kind: "final",
+        payload: {
+          isError: true,
+          text: `⚠️ ${warning}${deadline}.${ctx === owner ? " The Gateway owner can choose another model under Models in the OpenClaw app." : ""}`,
+        },
+      });
+    }
   });
 
   it("shows a typed rate-limit reset using the configured time zone", async () => {

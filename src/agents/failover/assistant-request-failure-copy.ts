@@ -165,7 +165,7 @@ export function renderSharedProviderFailureCopy(params: {
         reason === "rate_limit"
           ? "The AI service is rate limiting this assistant."
           : "This assistant’s AI service is busy.";
-      action = retry;
+      action = reason === "overloaded" && owner && checkWork ? switchModel : retry;
       break;
     case "session_expired":
       cause = "The previous AI conversation is no longer available.";

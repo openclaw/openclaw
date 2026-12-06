@@ -2020,6 +2020,7 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
             failure,
             recordHttpFailureStatus: (status: number) => {
               recorded.httpStatus = status;
+              recorded.httpFinishedAt = Date.now();
             },
           }
         : {}),

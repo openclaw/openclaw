@@ -14,6 +14,8 @@ const capture = z.object({
   sourceId: z.string().min(1),
   noticeId: z.string().min(1),
   text: z.string().min(1),
+  retryAt: z.string().min(1),
+  postTool503At: z.number().int().positive(),
   notices: z.literal(1),
   plannedReads: z.literal(1),
   postTool503: z.number().int().positive(),
@@ -50,10 +52,10 @@ it("delivers a shared-room HTTP 503 once, with guidance only for the Gateway own
   expect(member.noticeId).not.toBe(owner.noticeId);
   const stripWarning = (text: string) => text.replace(/^⚠️?\s*/u, "");
   const cause =
-    "This assistant’s AI service couldn’t complete the request. Check the conversation for completed work before trying again.";
-  expect(stripWarning(member.text)).toBe(cause);
+    "This assistant’s AI service is busy. Check the conversation for completed work before trying again after";
+  expect(stripWarning(member.text)).toBe(`${cause} ${member.retryAt}.`);
   expect(stripWarning(owner.text)).toBe(
-    `${cause} The Gateway owner can choose another model under Models in the OpenClaw app.`,
+    `${cause} ${owner.retryAt}. The Gateway owner can choose another model under Models in the OpenClaw app.`,
   );
   // E2E normally silences console output. Retain only the two verified, synthetic QA-channel
   // captures in the job log; the runner owns and cleans the temporary state and full report.
