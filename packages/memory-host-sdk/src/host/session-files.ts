@@ -89,6 +89,8 @@ export type SessionFileState = Pick<
 export type SessionEntryPage = {
   startLine: number;
   lines: string[];
+  /** Sanitized message text per exported line, before memory-only projection. */
+  rawLines?: string[];
   /** 1-indexed JSONL source line per exported line. */
   lineMap: number[];
   /** Original transcript entry ID for each line, when present on the record. */

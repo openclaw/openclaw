@@ -512,21 +512,34 @@ async function scanSessionEntryLines(
       return;
     }
     const entryId = page.entryIds?.[offset];
+    // Receipts identify the message, not its memory projection: hashing the
+    // projection would re-append every note an earlier release already ingested
+    // once the projection changes. `rawLines` carries the same sanitized text
+    // without memory-only rewrites, so both receipt bases stay stable; an export
+    // without it keeps the previous basis.
+    const projectedLine = page.lines[offset] ?? "";
+    const identityText = page.rawLines?.[offset] ?? projectedLine;
+    const receiptSnippet = normalizeSessionCorpusSnippet(identityText);
     const physicalHash = releasedSessionMessageHash(
       params.source.scope,
       timestampMs,
       lineNumber,
-      snippet,
+      receiptSnippet,
     );
     const identity =
       entryId && params.source.sessionOrigin
         ? [params.source.agentId, params.source.sessionOrigin.sessionId, entryId]
         : [params.source.stateKey, lineNumber];
     const hash = createHash("sha256")
-      .update(JSON.stringify([...identity, state.segment, timestampMs, page.lines[offset]]))
+      .update(JSON.stringify([...identity, state.segment, timestampMs, identityText]))
       .digest("base64url");
     const legacyHash = params.source.legacyScope
-      ? releasedSessionMessageHash(params.source.legacyScope, timestampMs, lineNumber, snippet)
+      ? releasedSessionMessageHash(
+          params.source.legacyScope,
+          timestampMs,
+          lineNumber,
+          receiptSnippet,
+        )
       : undefined;
     const alreadySeen = recent.has(hash) || legacySeen?.has(hash);
     if (state.seen.has(hash) || (alreadySeen && !params.includePreviouslySeen)) {

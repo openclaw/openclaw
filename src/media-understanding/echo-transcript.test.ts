@@ -15,7 +15,13 @@ vi.mock("../utils/message-channel.js", () => ({
     channel === "voicechat" || channel === "telegram",
 }));
 
-import { sendTranscriptEcho } from "./echo-transcript.js";
+import {
+  AUDIO_TRANSCRIPT_LABEL,
+  formatAudioTranscriptForAgent,
+  LEGACY_AUDIO_TRANSCRIPT_LABEL,
+  sendTranscriptEcho,
+  stripAudioTranscriptLabelsForMemory,
+} from "./echo-transcript.js";
 
 const EMPTY_CONFIG = {} as OpenClawConfig;
 
@@ -82,5 +88,53 @@ describe("sendTranscriptEcho", () => {
         transcript: "hello world",
       }),
     ).resolves.toBeUndefined();
+  });
+});
+
+describe("audio transcript label", () => {
+  it("keeps the model-facing wrapper", () => {
+    expect(formatAudioTranscriptForAgent("call the plumber")).toBe(
+      `${AUDIO_TRANSCRIPT_LABEL}: "call the plumber"`,
+    );
+  });
+
+  it.each([
+    ["current label", AUDIO_TRANSCRIPT_LABEL],
+    ["stored legacy label", LEGACY_AUDIO_TRANSCRIPT_LABEL],
+  ])("unwraps a standalone %s to the spoken text", (_kind, label) => {
+    expect(
+      stripAudioTranscriptLabelsForMemory(`${label}: ${JSON.stringify("add milk\nand eggs")}`),
+    ).toBe("add milk\nand eggs");
+  });
+
+  it("unwraps the segment Slack composes with the raw body", () => {
+    // extensions/slack/src/monitor/message-handler/preflight-audio.ts joins
+    // the framed transcript and the raw body with a newline.
+    const body = [
+      formatAudioTranscriptForAgent("Remind me to call the plumber tomorrow"),
+      "[Slack file: voice.mp4 (fileId: F1)]",
+    ].join("\n");
+    expect(stripAudioTranscriptLabelsForMemory(body)).toBe(
+      "Remind me to call the plumber tomorrow\n[Slack file: voice.mp4 (fileId: F1)]",
+    );
+  });
+
+  it("unwraps the segment Matrix composes after the caption", () => {
+    const body = `Book the room\n${formatAudioTranscriptForAgent("for Tuesday")}`;
+    expect(stripAudioTranscriptLabelsForMemory(body)).toBe("Book the room\nfor Tuesday");
+  });
+
+  it("keeps trailing text on the same line", () => {
+    expect(
+      stripAudioTranscriptLabelsForMemory(`${formatAudioTranscriptForAgent("add milk")} and eggs`),
+    ).toBe("add milk and eggs");
+  });
+
+  it.each([
+    ["unlabeled text", "add milk and eggs"],
+    ["label without a quoted transcript", `${AUDIO_TRANSCRIPT_LABEL}: add milk`],
+    ["empty string", ""],
+  ])("leaves %s alone", (_kind, text) => {
+    expect(stripAudioTranscriptLabelsForMemory(text)).toBe(text);
   });
 });
