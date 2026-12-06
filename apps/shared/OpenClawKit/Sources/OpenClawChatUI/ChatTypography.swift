@@ -18,7 +18,6 @@ public enum OpenClawChatTypography {
     /// intended 1.7 pt stroke; Stop shares the regular weight and keeps its square beside it.
     static let composerMicGlyph = Font.system(size: 15, weight: .regular)
     static let composerStopGlyph = Font.system(size: 16, weight: .regular)
-    static let composerChevronGlyph = Font.system(size: 8, weight: .medium)
     static let composerAttachmentGlyph = Font.system(size: 17, weight: .medium)
     static let composerPrimaryGlyph = Font.system(size: 17, weight: .semibold)
 

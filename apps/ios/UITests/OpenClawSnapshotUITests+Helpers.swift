@@ -332,7 +332,25 @@ extension OpenClawSnapshotUITests {
         XCTAssertTrue(newChat.waitForExistence(timeout: 5), file: file, line: line)
         XCTAssertTrue(newChat.isEnabled, file: file, line: line)
         self.waitForHittable(true, of: newChat)
+        // The tap only asks for a new chat; the app applies it asynchronously after the tap. Wait for that,
+        // so the steps after this one use the new chat and not the one it replaces.
+        let marker = app.otherElements["RootTabs.NewChatPending"]
+        let before = marker.exists ? marker.value as? String : nil
+        let tappedAt = Date()
         newChat.tap()
+        let landed = NSPredicate { element, _ in
+            guard let value = (element as? XCUIElementAttributes)?.value as? String else { return false }
+            return value.hasPrefix("applied:") && value != before
+        }
+        let applied = self.expectation(for: landed, evaluatedWith: marker)
+        let result = XCTWaiter().wait(for: [applied], timeout: 30)
+        XCTAssertEqual(result, .completed, "New Chat não foi aplicado em 30 s", file: file, line: line)
+        let seconds = Date().timeIntervalSince(tappedAt)
+        let note = XCTAttachment(string: String(format: "New Chat applied after %.2f s", seconds))
+        note.name = "new-chat-latency"
+        note.lifetime = .keepAlways
+        self.add(note)
+        print(String(format: "PK209149 new-chat-latency %.2f", seconds))
 
         self.waitForHittable(false, of: hideSidebar)
         XCTAssertTrue(app.buttons["RootTabs.Sidebar.Show"].waitForExistence(timeout: 5), file: file, line: line)
@@ -700,8 +718,25 @@ extension OpenClawSnapshotUITests {
         }
     }
 
+    /// The Model submenu in the model control's menu; system menus expose it by its title, not an identifier.
+    func modelSubmenu(in app: XCUIApplication) -> XCUIElement {
+        app.buttons.matching(NSPredicate(
+            format: "label BEGINSWITH %@ AND identifier != %@", "Model", "chat-composer-inline-model")).firstMatch
+    }
+
+    /// The model control opens a menu; its Model submenu ends with All models…, which opens the model sheet.
+    func openModelSheetFromMenu(in app: XCUIApplication) {
+        let models = self.modelSubmenu(in: app)
+        guard models.waitForExistence(timeout: 2) else { return }
+        models.tap()
+        let allModels = app.buttons["All models…"]
+        XCTAssertTrue(allModels.waitForExistence(timeout: 3), app.debugDescription)
+        allModels.tap()
+    }
+
     /// The picker sheet opens at its medium detent; drag its title bar up to the large one.
     func expandModelPickerSheet(in app: XCUIApplication) {
+        self.openModelSheetFromMenu(in: app)
         let bar = app.navigationBars["Model"]
         XCTAssertTrue(bar.waitForExistence(timeout: 3), app.debugDescription)
         bar.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(
@@ -709,8 +744,9 @@ extension OpenClawSnapshotUITests {
             thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.05)))
     }
 
-    /// Provider accounts is the picker's last row; the composer can also offer a sign-in shortcut.
+    /// Accounts, top right in the picker, reads as Provider accounts; the composer can also offer a sign-in shortcut.
     func pickerSignInRow(in app: XCUIApplication) -> XCUIElement {
+        self.openModelSheetFromMenu(in: app)
         let signIn = app.buttons.matching(NSPredicate(
             format: "identifier == %@ AND label == %@", "chat-model-sign-in", "Provider accounts")).element
         if !signIn.waitForExistence(timeout: 2) {
@@ -720,7 +756,7 @@ extension OpenClawSnapshotUITests {
         return signIn
     }
 
-    /// The phone composer shows its model and effort chips while the draft is focused.
+    /// The phone composer shows its model control while the draft is focused.
     func inlineModelChip(in app: XCUIApplication) -> XCUIElement {
         let input = self.chatMessageInput(in: app)
         XCTAssertTrue(input.waitForExistence(timeout: 8))
@@ -730,6 +766,7 @@ extension OpenClawSnapshotUITests {
 
     /// Opens a provider in the model picker card and returns one of its model rows.
     func pickerModelRow(_ selectionID: String, provider: String, in app: XCUIApplication) -> XCUIElement {
+        self.openModelSheetFromMenu(in: app)
         let providerRow = app.buttons["chat-model-picker-provider-\(provider)"]
         if !providerRow.waitForExistence(timeout: 2) {
             self.expandModelPickerSheet(in: app)
@@ -800,7 +837,7 @@ extension OpenClawSnapshotUITests {
 
     func verifyComposerMenus(in app: XCUIApplication) {
         let inlinePermissions = app.buttons["chat-composer-inline-permissions"]
-        let inlineEffort = app.buttons["chat-composer-inline-effort"]
+        let inlineModel = app.buttons["chat-composer-inline-model"]
         let contextUsage = app.buttons["chat-context-usage"]
         // The side margin stays outside the menus and the transcript's interactive content.
         let outsideMenu = app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.4))
@@ -813,13 +850,16 @@ extension OpenClawSnapshotUITests {
         app.buttons["chat-composer-permissions-close"].tap()
         self.chatMessageInput(in: app).tap()
 
-        inlineEffort.tap()
-        XCTAssertTrue(app.descendants(matching: .any)["chat-effort-bar-slider"].waitForExistence(timeout: 3))
+        // The model control's menu holds the levels and the speed; there is no separate effort chip.
+        XCTAssertFalse(app.buttons["chat-composer-inline-effort"].exists)
+        inlineModel.tap()
+        XCTAssertTrue(app.buttons["High"].waitForExistence(timeout: 3), app.debugDescription)
         XCTAssertTrue(app.buttons["Fast"].exists)
-        XCTAssertFalse(app.buttons["Default (inherited)"].exists, "The effort bar shows only levels")
+        XCTAssertTrue(self.modelSubmenu(in: app).exists)
+        XCTAssertFalse(app.buttons["Default (inherited)"].exists, "The menu shows only levels")
         self.attachScreenshot(named: "chat-composer-effort")
         outsideMenu.tap()
-        XCTAssertTrue(app.descendants(matching: .any)["chat-effort-bar"].waitForNonExistence(timeout: 3))
+        XCTAssertTrue(self.modelSubmenu(in: app).waitForNonExistence(timeout: 3))
 
         app.buttons["Chat actions"].tap()
         XCTAssertTrue(contextUsage.waitForExistence(timeout: 3))
