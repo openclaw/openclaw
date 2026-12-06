@@ -72,7 +72,11 @@ describe("openrouter speech provider", () => {
       timeoutMs: 1_000,
     });
     const { body } = requireFirstPostJsonRecordRequest(postJsonRequestMock, "speech request");
-    expect(body.speed).toBe(expected);
+    if (expected === undefined) {
+      expect(body).not.toHaveProperty("speed");
+    } else {
+      expect(body).toHaveProperty("speed", expected);
+    }
   });
 
   it("advertises the documented ElevenLabs route", () => {
