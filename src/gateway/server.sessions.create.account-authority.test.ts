@@ -291,9 +291,7 @@ test.each(["disconnect", "explicit disconnect"] as const)(
         try {
           await Promise.race([entered.promise, request]);
           expect(fixture.respond).not.toHaveBeenCalled();
-          if (change === "disconnect" || change === "explicit disconnect") {
-            fixture.clients.delete(fixture.client);
-          }
+          fixture.clients.delete(fixture.client);
         } finally {
           release.resolve();
           await request;
