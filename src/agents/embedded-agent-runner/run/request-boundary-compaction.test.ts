@@ -62,7 +62,7 @@ type Payload = {
   [key: string]: unknown;
 };
 // "tool-unless-none" calls a tool unless the request forbids tool calls; "hang" never answers;
-// "slow-summary" streams the summary in deltas 300 ms apart.
+// "slow-summary" and "slow-done" stream their text in `slowDeltas` deltas `slowGapMs` apart.
 type Reply =
   | "summary"
   | "tool"
@@ -71,11 +71,16 @@ type Reply =
   | "summary+tool"
   | "tool-unless-none"
   | "hang"
-  | "slow-summary";
+  | "slow-summary"
+  | "slow-done";
 let requests: Payload[];
 let replies: Reply[];
+let slowGapMs: number;
+let slowDeltas: number;
 
-const anthropicEvents = (reply: Exclude<Reply, "tool-unless-none" | "hang" | "slow-summary">) => {
+const anthropicEvents = (
+  reply: Exclude<Reply, "tool-unless-none" | "hang" | "slow-summary" | "slow-done">,
+) => {
   const toolBlock = { type: "tool_use", id: "toolu_fixture", name: "lookup", input: {} };
   const text =
     reply === "summary" || reply === "summary+tool"
@@ -162,6 +167,8 @@ beforeEach(() => {
   hookCalls.length = 0;
   requests = [];
   replies = [];
+  slowGapMs = 300;
+  slowDeltas = 6;
   const captureFetch: typeof fetch = async (input, init) => {
     const request = new Request(input, init);
     const raw = Buffer.from(await request.arrayBuffer());
@@ -176,15 +183,18 @@ beforeEach(() => {
     if (next === "hang") {
       return await new Promise<Response>(() => {});
     }
-    if (next === "slow-summary") {
-      const text = checkpointText({ Goal: "Keep the codeword copper." });
-      const step = Math.ceil(text.length / 6);
-      const events: Array<{ type: string }> = anthropicEvents("summary");
-      // The one text delta becomes six.
+    if (next === "slow-summary" || next === "slow-done") {
+      const summary = next === "slow-summary";
+      const text = summary
+        ? checkpointText({ Goal: "Keep the codeword copper." })
+        : "No checkpoint sections here. ".repeat(10);
+      const step = Math.ceil(text.length / slowDeltas);
+      const events: Array<{ type: string }> = anthropicEvents(summary ? "summary" : "done");
+      // The one text delta becomes `slowDeltas`.
       events.splice(
         2,
         1,
-        ...Array.from({ length: 6 }, (_, index) => ({
+        ...Array.from({ length: slowDeltas }, (_, index) => ({
           type: "content_block_delta",
           index: 0,
           delta: { type: "text_delta", text: text.slice(index * step, (index + 1) * step) },
@@ -200,7 +210,7 @@ beforeEach(() => {
             // Real time: the compaction timeout runs on the monotonic clock under real fetch
             // streaming, which fake timers do not drive.
             await new Promise((resolve) => {
-              setTimeout(resolve, 300);
+              setTimeout(resolve, slowGapMs);
             });
           }
           controller.close();
@@ -652,6 +662,20 @@ describe("warm text compaction at the request boundary", () => {
     // The warm summary is accepted: no cold retry, one committed compaction.
     expect(requests.map(isSummaryRequest)).toEqual([true]);
     expect(completedCompactions(f.events)).toHaveLength(1);
+  });
+
+  it("stops all summary attempts of one compaction at its shared ceiling", async () => {
+    // Ceiling: ten 200 ms windows. Each reply streams steadily for about 1.75 s and lacks the
+    // checkpoint sections, so the regeneration runs past the ceiling of the first request.
+    slowGapMs = 50;
+    slowDeltas = 30;
+    replies = ["slow-done", "slow-done"];
+    const f = await fixture({ timeoutMs: 200 });
+    await f.submit();
+    expect(f.sessionManager.getEntries().some((entry) => entry.type === "compaction")).toBe(false);
+    expect(f.events.findLast((event) => event.type === "compaction_end")).toMatchObject({
+      outcome: { status: "failed", reason: expect.stringContaining("Compaction timed out") },
+    });
   });
 });
 

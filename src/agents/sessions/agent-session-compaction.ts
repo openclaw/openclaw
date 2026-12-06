@@ -7,7 +7,10 @@ import { withSessionTranscriptWriteAssertion } from "../../config/sessions/trans
 import type { ModelRequestHeaders } from "../../llm/types.js";
 import { buildCoreCompactionInstructions } from "../agent-hooks/compaction-instructions.js";
 import { sanitizeCompactionReplayMessages } from "../compaction-replay.js";
-import { compactWithSafetyTimeout } from "../embedded-agent-runner/compaction-safety-timeout.js";
+import {
+  compactionDeadlineAt,
+  compactWithSafetyTimeout,
+} from "../embedded-agent-runner/compaction-safety-timeout.js";
 import { estimateContextTokens, type CompactionResult } from "../runtime/index.js";
 import { AgentSessionInspection } from "./agent-session-inspection.js";
 import { agentSessionRunWarmCompaction, type AgentSessionConfig } from "./agent-session-types.js";
@@ -286,7 +289,9 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       }
     }
     const timeoutMs = options.summaryTimeoutMs;
-    // Each streamed event resets the timeout; the whole compaction keeps its ceiling.
+    // Each streamed event resets one request's timeout; every request, regeneration and cold
+    // retry of this compaction shares one ceiling.
+    const deadlineAt = timeoutMs === undefined ? undefined : compactionDeadlineAt(timeoutMs);
     const bound = (request: CheckpointRequest): CheckpointRequest =>
       timeoutMs === undefined
         ? request
@@ -295,7 +300,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
               (timeoutSignal, resetTimeout) =>
                 request(instruction, timeoutSignal ?? signal, resetTimeout),
               timeoutMs,
-              { abortSignal: signal },
+              { abortSignal: signal, deadlineAt },
             );
     const warmSummary = options.warmSummary && bound(options.warmSummary);
     let compactionResult: CompactionResult | undefined;
