@@ -756,7 +756,11 @@ rollback; successful checks defer migration to the fresh post-core updater.
 Managed-service inspection is best effort. If the service manager is unavailable,
 including Linux hosts without systemd, the update continues and records a warning.
 It leaves unverified service definitions unchanged and skips their automatic
-restart. Restart the Gateway you launched manually after the update, or use its
+restart. If you started the Gateway in a terminal, restart it only after the update
+succeeds. If Doctor cannot verify the Gateway owner and the update rolls back,
+wait for the updater to exit. Press Ctrl+C in the original Gateway terminal if
+it is still running, then retry the same update with the Gateway stopped. Once
+it succeeds, run `openclaw gateway` again. For a supervised Gateway, use its
 actual supervisor. Doctor still checks for active state writers before migrations.
 
 Git updates also check persisted Gateway ownership before replacing checkout or
