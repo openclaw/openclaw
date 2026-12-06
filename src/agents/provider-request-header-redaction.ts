@@ -17,7 +17,7 @@ export function redactProviderResponseErrorText(
       const base64 = Buffer.from(credential).toString("base64");
       for (const encoded of [base64, base64.replaceAll("+", "-").replaceAll("/", "_")]) {
         values.add(encoded);
-        values.add(encoded.replace(/=+$/u, ""));
+        values.add(encoded.replace(/[=]+$/u, ""));
       }
       // Keep short, coincidental matches readable in complete diagnostics. For a
       // substantial preview, mask every matching character, not just its first 12.
