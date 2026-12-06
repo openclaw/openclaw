@@ -65,7 +65,7 @@ export function createDoctorOriginalCaptureHook(
       }
     }
     const { restorePrivateStateStoreModes } =
-      await import("../state/restore-private-state-store-modes.js");
+      await import("../state/openclaw-state-db-permissions.js");
     signal.throwIfAborted();
     scope.assertOwnerCurrent();
     // Restore remount-broadened stores only after repair admission, but before
