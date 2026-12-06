@@ -246,7 +246,10 @@ it.each([true, false])(
     } else {
       stopChatRealtimeTalk(state, { disposition: "abort" });
     }
-    expect(stopSpy).toHaveBeenCalledExactlyOnceWith({ disposition: "abort" }, userStopped);
+    expect(stopSpy).toHaveBeenCalledExactlyOnceWith(
+      { disposition: userStopped ? "detach" : "abort" },
+      userStopped,
+    );
   },
 );
 

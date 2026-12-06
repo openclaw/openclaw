@@ -10,9 +10,9 @@ import type {
   NativeDeviceSettingsCapability,
 } from "../../app/native-device-settings.ts";
 import { loadSettings, patchSettings } from "../../app/settings.ts";
-import { Checkbox } from "../../components/solid/checkbox.tsx";
 import { providerDisplayLabel } from "../../components/provider-icon-data.ts";
 import { Picker } from "../../components/select-picker.ts";
+import { Checkbox } from "../../components/solid/checkbox.tsx";
 import { ModelPicker } from "../../components/solid/model-picker.tsx";
 import { SettingsDisclosure } from "../../components/solid/settings-disclosure.tsx";
 import { SettingsSelect } from "../../components/solid/settings-select.tsx";
