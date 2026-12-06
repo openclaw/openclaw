@@ -6,11 +6,7 @@ import path from "node:path";
 import { isGatewayServerTestFile } from "../../test/vitest/vitest.gateway-server-paths.mjs";
 import { matchesVitestCliSelection } from "../../test/vitest/vitest.pattern-file.ts";
 import { splitTestTargetChunks } from "./test-target-chunks.mts";
-import {
-  collectVitestFileFilters,
-  hasNonRunVitestSubcommand,
-  resolveExplicitVitestMode,
-} from "./vitest-cli-mode.mts";
+import { canBatchVitestFileSelection } from "./vitest-cli-mode.mts";
 
 // Two workers with at most 16 files per process peaked at 10.94 GiB on four CPUs.
 const GATEWAY_SERVER_TEST_FILE_LIMIT = 16;
@@ -65,21 +61,7 @@ export function createGatewayServerTestTargetChunks(
   env: NodeJS.ProcessEnv = {},
   includePatterns?: readonly string[] | null,
 ): string[][] {
-  // Native sharding must see the whole selection before runtime filtering.
-  // Stateful/output modifiers likewise retain their single-invocation semantics.
-  if (
-    hasNonRunVitestSubcommand(args) ||
-    resolveExplicitVitestMode(args) === "watch" ||
-    collectVitestFileFilters(args).some((filter) => /:\d+$/u.test(filter)) ||
-    args.some(
-      (arg, index) =>
-        /^(?:-[rhv]|--(?:shard|changed|bail|coverage|mergeReports|outputFile|reporters?|project|root|dir|no-run|listTags|clearCache|standalone|help|version))(?:[.=]|$)/u.test(
-          arg,
-        ) ||
-        arg === "--run=false" ||
-        (arg === "--run" && args[index + 1] === "false"),
-    )
-  ) {
+  if (!canBatchVitestFileSelection(args)) {
     return [];
   }
   const targets = listGatewayServerTestTargets(cwd).filter((file) =>

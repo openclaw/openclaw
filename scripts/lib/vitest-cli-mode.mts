@@ -121,6 +121,23 @@ export function collectVitestFileFilters(argv: string[]): string[] {
   return values[0] && VITEST_SUBCOMMANDS.has(values[0]) ? values.slice(1) : values;
 }
 
+/** Native sharding, stateful options, and aggregate output need one process. */
+export function canBatchVitestFileSelection(args: string[]): boolean {
+  return !(
+    hasNonRunVitestSubcommand(args) ||
+    resolveExplicitVitestMode(args) === "watch" ||
+    collectVitestFileFilters(args).some((filter) => /:\d+$/u.test(filter)) ||
+    args.some(
+      (arg, index) =>
+        /^(?:-[rhv]|--(?:shard|changed|bail|coverage|mergeReports|outputFile|reporters?|project|root|dir|no-run|listTags|clearCache|standalone|help|version))(?:[.=]|$)/u.test(
+          arg,
+        ) ||
+        arg === "--run=false" ||
+        (arg === "--run" && args[index + 1] === "false"),
+    )
+  );
+}
+
 /** Replace native OR/substring filters without dropping option values or the separator tail. */
 export function replaceVitestFileFilters(argv: string[], files: string[]): string[] {
   const indices = [...vitestPositionals(argv)];

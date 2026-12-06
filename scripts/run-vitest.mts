@@ -15,6 +15,11 @@ import {
 } from "../test/vitest/vitest.ui-paths.mjs";
 import { boundaryTestFiles } from "../test/vitest/vitest.unit-paths.mjs";
 import { parsePermissiveBooleanToken } from "./lib/arg-utils.mts";
+import {
+  AUTO_REPLY_REPLY_VITEST_CONFIG,
+  AUTO_REPLY_VITEST_CONFIG,
+  createAutoReplyTestTargetChunks,
+} from "./lib/auto-reply-test-plan.mts";
 import { resolveExtensionTestConfig } from "./lib/extension-test-plan.mts";
 import { createGatewayServerTestTargetChunks } from "./lib/gateway-server-test-plan.mts";
 import { resolveRepoRoot } from "./lib/repo-root.mjs";
@@ -176,8 +181,13 @@ export function resolveBoundedVitestInvocations(
   const cwd = options.cwd ?? process.cwd();
   const mode = resolveExplicitVitestMode(argv);
   const isE2E = matchesVitestConfigPath(normalizedConfig, E2E_VITEST_CONFIG);
+  const autoReplyConfig = [AUTO_REPLY_VITEST_CONFIG, AUTO_REPLY_REPLY_VITEST_CONFIG].find(
+    (candidate) => matchesVitestConfigPath(normalizedConfig, candidate),
+  );
   if (
-    (!isE2E && !matchesVitestConfigPath(normalizedConfig, GATEWAY_SERVER_VITEST_CONFIG)) ||
+    (!isE2E &&
+      !autoReplyConfig &&
+      !matchesVitestConfigPath(normalizedConfig, GATEWAY_SERVER_VITEST_CONFIG)) ||
     mode === "watch" ||
     hasExplicitDisabledRunFlag(argv) ||
     (mode !== "run" && parsePermissiveBooleanToken(env.CI) !== true) ||
@@ -218,8 +228,9 @@ export function resolveBoundedVitestInvocations(
       `--shard=${index + 1}/${E2E_TEST_PROCESS_COUNT}`,
     ]);
   }
-  const chunks =
-    options.gatewayServerTargetChunks ?? createGatewayServerTestTargetChunks(cwd, argv, env);
+  const chunks = autoReplyConfig
+    ? createAutoReplyTestTargetChunks(autoReplyConfig, cwd, argv, env)
+    : (options.gatewayServerTargetChunks ?? createGatewayServerTestTargetChunks(cwd, argv, env));
   return chunks.length > 1
     ? chunks.map((targets) => replaceVitestFileFilters(argv, targets))
     : [argv];
