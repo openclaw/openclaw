@@ -1,16 +1,25 @@
 /** Tests that a CLI turn's whole-turn usage reaches the persisted assistant transcript. */
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { afterAll, expect, it, vi } from "vitest";
+import { afterAll, expect, it, onTestFinished, vi } from "vitest";
+import { setReplyPayloadMetadata } from "../auto-reply/reply-payload.js";
 import { loadTranscriptEvents } from "../config/sessions/session-accessor.js";
 import { upsertSessionEntry } from "../plugin-sdk/session-store-runtime.js";
+import {
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "../plugins/hook-runner-global.js";
+import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
 import { runPreparedCliAgent } from "./cli-runner.js";
 import { buildPreparedCliRunContext, requireRecord } from "./cli-runner.test-helpers.js";
 import { readClaudeChildUsage } from "./cli-runner/claude-child-usage.js";
 import { buildCliAssistantTranscriptUsage } from "./cli-runner/cli-run-transcript.js";
 import { resolveClaudeCliProjectDirForWorkspace } from "./command/claude-cli-project-dir.js";
-import { persistCliTurnTranscript } from "./command/transcript-persistence.js";
+import {
+  persistCliTurnTranscript,
+  resolveCliTranscriptReplyText,
+} from "./command/transcript-persistence.js";
 
 const { executePreparedCliRunMock } = vi.hoisted(() => ({
   executePreparedCliRunMock: vi.fn(),
@@ -50,7 +59,18 @@ async function createTurn() {
     (await loadTranscriptEvents(sessionTarget)).flatMap((event) =>
       typeof event === "object" && event !== null && "message" in event ? [event.message] : [],
     );
-  return { context, sessionTarget, messages };
+  const persistFallback = (result: Awaited<ReturnType<typeof runPreparedCliAgent>>) =>
+    persistCliTurnTranscript({
+      ...sessionTarget,
+      sessionAgentId: "main",
+      sessionEntry: undefined,
+      sessionCwd: context.workspaceDir,
+      config: {},
+      runId: context.params.runId,
+      body: "",
+      result,
+    });
+  return { context, sessionTarget, messages, persistFallback };
 }
 
 // The parser reports the last model call separately from the whole turn.
@@ -91,7 +111,7 @@ it("persists the terminal Claude turn usage for a multi-call turn", async () => 
 it.each(["empty", "room", "room-opt-out", "mirror", "receipt"] as const)(
   "accounts for a turn without claiming an assistant reply: %s",
   async (kind) => {
-    const { context, sessionTarget, messages } = await createTurn();
+    const { context, persistFallback, messages } = await createTurn();
     const room = kind === "room" || kind === "room-opt-out";
     const delivered = kind === "receipt" || kind === "mirror";
     context.params.terminalReplyExpectation = "optional";
@@ -141,16 +161,7 @@ it.each(["empty", "room", "room-opt-out", "mirror", "receipt"] as const)(
       await runPreparedCliAgent(context);
     }
     if (delivered) {
-      await persistCliTurnTranscript({
-        ...sessionTarget,
-        sessionAgentId: "main",
-        sessionEntry: undefined,
-        sessionCwd: context.workspaceDir,
-        config: {},
-        runId: context.params.runId,
-        body: "",
-        result,
-      });
+      await persistFallback(result);
     }
     if (kind === "receipt") {
       expect(await messages()).toEqual([
@@ -166,6 +177,87 @@ it.each(["empty", "room", "room-opt-out", "mirror", "receipt"] as const)(
       ]);
     } else {
       expect(await messages()).toEqual([accounting]);
+    }
+  },
+);
+
+it("records mirrored usage once when command fallback is the first accounting writer", async () => {
+  const { context, sessionTarget, persistFallback, messages } = await createTurn();
+  const { sessionId, sessionKey } = sessionTarget;
+  const result = {
+    payloads: [
+      setReplyPayloadMetadata(
+        { text: "Delivered." },
+        { sourceReplyTranscriptMirror: { sessionKey } },
+      ),
+    ],
+    meta: {
+      durationMs: 0,
+      agentMeta: {
+        sessionId,
+        provider: context.params.provider,
+        model: context.modelId,
+        lastCallUsage: measured.usage,
+        diagnosticUsage: measured.diagnosticUsage,
+      },
+    },
+  };
+  await persistFallback(result);
+  await persistFallback(result);
+  expect(await messages()).toMatchObject([
+    { display: false, content: [], usage: { totalTokens: 54_714 } },
+  ]);
+});
+
+it.each(["mirror", "receipt", "delivered-failure"] as const)(
+  "honors an accounting write veto without changing the %s reply",
+  async (kind) => {
+    const { context, persistFallback, messages } = await createTurn();
+    const deny = vi.fn(() => ({ block: true }));
+    const registry = createEmptyPluginRegistry();
+    registry.typedHooks.push({
+      pluginId: "accounting-policy",
+      hookName: "before_message_write",
+      source: "test",
+      handler: deny,
+    });
+    initializeGlobalHookRunner(registry);
+    onTestFinished(resetGlobalHookRunner);
+
+    context.params.sourceReplyDeliveryMode = "message_tool_only";
+    context.params.terminalReplyExpectation = "optional";
+    if (kind === "delivered-failure") {
+      context.params.onSuccessfulAuthBinding = () => {
+        throw new Error("Synthetic finalization failure");
+      };
+    }
+    executePreparedCliRunMock.mockResolvedValue({
+      ...measured,
+      text: "Done.",
+      didSendViaMessagingTool: true,
+      didDeliverSourceReplyViaMessageTool: true,
+      ...(kind !== "receipt"
+        ? {
+            messagingToolSourceReplyPayloads: [
+              { text: "Here is the answer.", sourceReplyFinal: true },
+            ],
+          }
+        : {}),
+    });
+    const result = await runPreparedCliAgent(context);
+    await persistFallback(result);
+    expect(deny).toHaveBeenCalledOnce();
+    expect(await messages()).toEqual([]);
+    expect(result.didDeliverSourceReplyViaMessageTool).toBe(true);
+    // The same selector feeds pending transcript repair after an independent user write fails.
+    expect(resolveCliTranscriptReplyText(result)).toBe("");
+    if (kind === "receipt") {
+      expect(result.meta.finalAssistantVisibleText).toBe("Done.");
+    } else {
+      expect(result.payloads?.map((payload) => payload.text)).toEqual(["Here is the answer."]);
+    }
+    if (kind === "delivered-failure") {
+      expect(result.meta.error?.kind).toBe("incomplete_turn");
     }
   },
 );

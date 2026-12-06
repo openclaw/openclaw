@@ -63,8 +63,8 @@ export type EmbeddedAgentMeta = {
   usage?: NormalizedUsage;
   /** Terminal cumulative usage for turn-level diagnostics and persisted CLI transcript accounting. */
   diagnosticUsage?: NormalizedUsage;
-  /** Whole-turn usage already has a hidden CLI transcript row, independent of the reply. */
-  usageRecorded?: true;
+  /** The hidden accounting write's terminal outcome; neither outcome is a delivery receipt. */
+  cliUsageWrite?: "recorded" | "blocked";
   /**
    * Usage from the last individual API call (not accumulated across tool-use
    * loops or compaction retries). Used for context-window utilization display

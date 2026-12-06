@@ -41,6 +41,7 @@ import { parseAgentSessionKey } from "../../routing/session-key.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
 import type { CliNativeReply, CliOutput, CliUsage } from "../cli-output-contracts.js";
 import { resolveCliTranscriptUsage, type CliTranscriptUsage } from "../cli-transcript-usage.js";
+import type { EmbeddedAgentMeta } from "../embedded-agent-runner/result.types.js";
 import {
   awaitAgentEndSideEffects,
   runAgentEndSideEffectsAsync,
@@ -266,7 +267,7 @@ export async function persistCliAssistantTranscript(params: {
   nativeReplies?: Iterable<CliNativeReply>;
 }): Promise<{
   owned: boolean;
-  usageRecorded?: true;
+  cliUsageWrite?: EmbeddedAgentMeta["cliUsageWrite"];
   idempotencyKey?: string;
   committedCheckpointId?: string;
   terminalAnchor?: import("../../config/sessions/session-accessor.js").TranscriptEntryAnchor;
@@ -343,7 +344,7 @@ export async function persistCliAssistantTranscript(params: {
       ? cliInterimAssistantItemId(runParams.runId, params.nativeIdentity)
       : cliAssistantItemId(runParams.runId);
   const receipt = usageOnly
-    ? { ...noReply, usageRecorded: true as const }
+    ? { ...noReply, cliUsageWrite: "recorded" as const }
     : { owned: true, idempotencyKey };
   const hidden = usageOnly || runParams.privateCompletion === true;
   let committed = false;
@@ -406,6 +407,9 @@ export async function persistCliAssistantTranscript(params: {
     });
     if (!result.ok) {
       log.warn(`CLI assistant transcript persistence skipped: ${result.reason}`);
+      if (usageOnly && result.code === "blocked") {
+        return { ...noReply, cliUsageWrite: "blocked" };
+      }
       return usageOnly
         ? noReply
         : { owned: result.code === "blocked" || result.code === "session-rebound" };

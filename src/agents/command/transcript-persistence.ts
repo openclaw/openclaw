@@ -239,6 +239,10 @@ function hasSourceReplyTranscriptMirrors(result: EmbeddedAgentRunResult): boolea
 }
 
 export function resolveCliTranscriptReplyText(result: EmbeddedAgentRunResult): string {
+  // Neither command fallback nor repair should recreate an explicitly vetoed assistant write.
+  if (result.meta.agentMeta?.cliUsageWrite === "blocked") {
+    return "";
+  }
   // Delivery owns the individual source-reply mirrors. Their joined visible text
   // is not another CLI answer, and private terminal output must stay private.
   if (hasSourceReplyTranscriptMirrors(result)) {
@@ -293,7 +297,7 @@ export async function persistCliTurnTranscript(
   const skipUserTurn = requestedSkipUserTurn === true;
   const agentMeta = result.meta.agentMeta;
   const usage = resolveCliTranscriptUsage(agentMeta?.lastCallUsage, agentMeta?.diagnosticUsage);
-  const assistantUsageOnly = !agentMeta?.usageRecorded && hasSourceReplyTranscriptMirrors(result);
+  const assistantUsageOnly = !agentMeta?.cliUsageWrite && hasSourceReplyTranscriptMirrors(result);
 
   return await persistTextTurnTranscript({
     ...transcript,
@@ -312,9 +316,10 @@ export async function persistCliTurnTranscript(
       stopReason: "stop",
       // The marker is terminal for fallback scans: without it, readers could
       // skip this turn and revive an older cumulative usage record as fresh.
-      usage: agentMeta?.usageRecorded
-        ? { contextUsage: usage.contextUsage }
-        : { ...usage, cost: agentMeta?.diagnosticUsage?.cost },
+      usage:
+        agentMeta?.cliUsageWrite === "recorded"
+          ? { contextUsage: usage.contextUsage }
+          : { ...usage, cost: agentMeta?.diagnosticUsage?.cost },
     },
   });
 }
