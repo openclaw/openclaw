@@ -773,6 +773,7 @@ export async function runGatewayLoop(params: {
       const drainBudget = resolveGatewayShutdownDrainBudget({
         budget,
         action,
+        suspendHandoff: acceptedRequest.suspendHandoff,
         forceRestart: restartIntent?.force === true,
         restartWithoutSupervisor,
         acceptedAtMs: acceptedRequest.acceptedAtMs,
@@ -1025,6 +1026,7 @@ export async function runGatewayLoop(params: {
         gatewayLog.warn(`external restart handoff refused: ${handoff.error}`);
       } else if (handoff.value) {
         acceptedRequest.action = "external-restart";
+        acceptedRequest.suspendHandoff = true;
         acceptedRequest.restartIntent = { force: true };
       }
     }

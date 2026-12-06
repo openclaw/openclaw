@@ -256,6 +256,44 @@ describe("Slack durable ingress", () => {
     resetSystemEventsForTest();
   });
 
+  it("replays overlapping history once without treating it as a signed callback or a relay mention", async () => {
+    await withQueue(async (queue) => {
+      const native = vi.fn(async () => {});
+      const { ingress: before } = attachIngress(queue, native);
+      const message = {
+        type: "message",
+        channel: "C12345678",
+        team: "T12345678",
+        ts: "1700000000.000123",
+        user: "U12345678",
+        text: "check",
+      };
+      await before.acceptHistoryEvent("scope", message);
+      await before.stop();
+
+      const { ingress } = attachIngress(queue, native);
+      const relay = vi.fn();
+      const history = vi.fn<Parameters<typeof ingress.attachHistoryDispatch>[0]>(
+        async (_event, lifecycle) => {
+          await lifecycle.onAdopted();
+        },
+      );
+      ingress.attachRelayDispatch(relay);
+      ingress.attachHistoryDispatch(history);
+      try {
+        await ingress.acceptHistoryEvent("scope", message);
+        ingress.start();
+        await ingress.waitForIdle();
+        expect(history).toHaveBeenCalledOnce();
+        expect(history.mock.calls[0]?.[0]).toMatchObject({ scope: "scope", message });
+        expect(native).not.toHaveBeenCalled();
+        expect(relay).not.toHaveBeenCalled();
+      } finally {
+        await ingress.stop();
+      }
+    });
+  });
+
   it("does not acknowledge when the durable append fails", async () => {
     await withQueue(async (queue) => {
       const enqueue = vi.fn(async () => {

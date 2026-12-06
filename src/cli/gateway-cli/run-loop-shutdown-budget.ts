@@ -129,6 +129,7 @@ export async function resolveGatewayShutdownBudget(
 export function resolveGatewayShutdownDrainBudget(params: {
   budget: { nativeStopBudget: boolean; timeoutMs: number; reserveMs: number };
   action: GatewayRunSignalAction;
+  suspendHandoff?: boolean;
   forceRestart: boolean;
   restartWithoutSupervisor: boolean;
   acceptedAtMs: number;
@@ -172,10 +173,14 @@ export function resolveGatewayShutdownDrainBudget(params: {
     drainTimeoutMs: isRestart
       ? restartDrainTimeoutMs
       : Math.max(0, budget.timeoutMs - budget.reserveMs),
-    // A supervisor SIGTERM owns the stop deadline. Its shorter drain request
-    // must not discard time still available for checkpointing and native close.
+    // Suspend hands replacement to the supervisor. Its short forced *work drain*
+    // is not a deadline for checkpointing and releasing SQLite leases. Containers
+    // without systemd still have the normal stop budget; cutting them off at the
+    // drain deadline plus reserve forces a full integrity scan on the next boot.
+    // Explicitly timed restart requests keep their caller's original contract.
     forceExitMs:
-      !isRestart || (action === "external-restart" && budget.nativeStopBudget)
+      !isRestart ||
+      (action === "external-restart" && (budget.nativeStopBudget || params.suspendHandoff))
         ? budget.timeoutMs
         : restartDrainTimeoutMs === undefined
           ? undefined

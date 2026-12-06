@@ -173,6 +173,30 @@ export async function doctorCommand(
     const hasError = report.findings.some((f) => f.level === "error");
     exitCliAfterOutput(outputRuntime, hasError ? 1 : 0);
   }
+  // Only a launcher explicitly using Doctor as a per-boot migration step may
+  // avoid repair. An operator's --fix and the update driver's backup/repair
+  // sequence must still perform their full work, even at the current schema.
+  if (
+    process.env.OPENCLAW_DOCTOR_GATEWAY_INIT === "1" &&
+    !process.env.OPENCLAW_UPDATE_IN_PROGRESS &&
+    !databasePreflight &&
+    options?.repair &&
+    options.nonInteractive &&
+    !options.force &&
+    !options.yes &&
+    !options.generateGatewayToken &&
+    !options.allowExec &&
+    !options.deep &&
+    !options.json
+  ) {
+    const { isGatewayInitAlreadyCurrent } = await import("./doctor-maintenance-inspection.js");
+    if (await isGatewayInitAlreadyCurrent(process.env)) {
+      outputRuntime.log(
+        "Gateway init: current installation; leaving integrity checks to gateway startup.",
+      );
+      return;
+    }
+  }
   const doctorHealth = await import("../flows/doctor-health.js");
   await doctorHealth.runDoctorHealthFlow(runtime, options, undefined, databasePreflight);
 }

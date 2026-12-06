@@ -35,6 +35,7 @@ type GatewayRootWorkAdmission = {
 };
 
 type GatewayWorkAdmissionState = {
+  startupIngressPending?: () => boolean;
   restartDrainReason: GatewayDrainReason | undefined;
   restartDrainController: AbortController;
   restartSignalPending: boolean;
@@ -243,6 +244,20 @@ export function isGatewaySubordinateWorkAdmissionClosed(): boolean {
 
 export function getGatewaySuspendAdmissionPhase(): GatewaySuspendAdmissionPhase {
   return GATEWAY_WORK_ADMISSION_STATE.suspendPhase;
+}
+
+/** Pause claims, not durable receipt or acknowledgement, until startup can route them. */
+export function holdGatewayIngressWhilePending(pending: () => boolean): () => void {
+  GATEWAY_WORK_ADMISSION_STATE.startupIngressPending = pending;
+  return () => {
+    if (GATEWAY_WORK_ADMISSION_STATE.startupIngressPending === pending) {
+      GATEWAY_WORK_ADMISSION_STATE.startupIngressPending = undefined;
+    }
+  };
+}
+
+export function isGatewayIngressStartupPending(): boolean {
+  return GATEWAY_WORK_ADMISSION_STATE.startupIngressPending?.() === true;
 }
 
 export function onGatewaySuspendAdmissionChange(

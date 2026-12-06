@@ -1,3 +1,4 @@
+import { statSync } from "node:fs";
 import { formatCliCommand } from "../cli/command-format.js";
 import type { PreManagedServiceStop } from "../cli/update-cli/update-command-service-maintenance.js";
 import { ConfigWritePostCommitError } from "../config/io.write-errors.js";
@@ -98,14 +99,64 @@ export function classifyDoctorMaintenanceRefusal(error: unknown): DoctorMaintena
   };
 }
 
+/**
+ * A container init is not a maintenance window. Even a no-op repair can copy an
+ * entire transcript database before the channel transports have started. Only
+ * opt out of that repair for an existing installation of this exact version.
+ * This is NOT a clean-close proof: the Gateway still owns integrity, leases,
+ * and admission before writes. An interrupted boot must pass those checks too.
+ */
+export async function isGatewayInitAlreadyCurrent(env: NodeJS.ProcessEnv): Promise<boolean> {
+  try {
+    return await withArtifactPreservingStateReads(async () => {
+      if (!statSync(resolveOpenClawStateSqlitePath(env), { throwIfNoEntry: false })?.isFile()) {
+        return false;
+      }
+      const { createConfigIO } = await import("../config/io.js");
+      const snapshot = await createConfigIO({
+        env: { ...env },
+        observe: false,
+        pluginValidation: "core-only",
+      }).readConfigFileSnapshot();
+      if (!snapshot.exists || !snapshot.valid || snapshot.legacyIssues.length) {
+        return false;
+      }
+      const cfg = snapshot.sourceConfig ?? snapshot.config;
+      const { VERSION } = await import("../version.js");
+      const { readOpenClawAgentIntegrityVerification } =
+        await import("../state/openclaw-quarantine-store.js");
+      const { resolveConfiguredAgentDatabaseTargets } =
+        await import("../config/sessions/targets.js");
+      const targets = resolveConfiguredAgentDatabaseTargets(cfg, { env });
+      if (
+        !targets.length ||
+        !targets.every(
+          ({ path }) =>
+            statSync(path, { throwIfNoEntry: false })?.isFile() &&
+            readOpenClawAgentIntegrityVerification(path, env)?.app_version === VERSION,
+        )
+      ) {
+        return false;
+      }
+      // No backup-completion targets here: this probe must never complete a repair.
+      const readiness = await assertDoctorMaintenanceReady(cfg, env, () => {});
+      return !readiness.schemaPublicationDeferred && !readiness.repairPending;
+    });
+  } catch {
+    // Treat any uncertainty as a request for normal Doctor, not permission to boot.
+    return false;
+  }
+}
+
 /** The same persisted-state admission protects completion and exceptional restoration. */
 export async function assertDoctorMaintenanceReady(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv,
   log: (message: string) => void,
   databaseTargets?: readonly { path: string; realPath?: string }[],
-): Promise<{ schemaPublicationDeferred: boolean }> {
+): Promise<{ schemaPublicationDeferred: boolean; repairPending: boolean }> {
   let schemaPublicationDeferred = false;
+  let repairPending = true;
   let refusedDatabasePaths: string[] = [];
   const { assertSessionStoreMigrationComplete } =
     await import("../config/sessions/startup-migration.js");
@@ -122,6 +173,7 @@ export async function assertDoctorMaintenanceReady(
     },
     onVerified: (schemas) => {
       refusedDatabasePaths = schemas.agentRefusals?.flatMap((refusal) => refusal.paths) ?? [];
+      repairPending = Boolean(schemas.pendingMigrations?.length || schemas.agentRefusals?.length);
     },
     configuredAgentDatabaseTargets: resolveConfiguredAgentDatabaseTargets(cfg, { env }),
   });
@@ -149,7 +201,7 @@ export async function assertDoctorMaintenanceReady(
       log(`Migration backups remain protected; completion registration failed: ${String(error)}`);
     }
   }
-  return { schemaPublicationDeferred };
+  return { schemaPublicationDeferred, repairPending };
 }
 
 /** Repair may have committed config before a later diagnostic failed. */

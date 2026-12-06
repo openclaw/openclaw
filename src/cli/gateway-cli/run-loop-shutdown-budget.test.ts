@@ -41,6 +41,22 @@ afterEach(() => {
 });
 
 describe("Gateway stop deadline independent of restart ownership", () => {
+  it("keeps cleanup time for a suspended container without extending the work drain", () => {
+    const request = {
+      budget: { nativeStopBudget: false, timeoutMs: 325_000, reserveMs: 10_000 },
+      action: "external-restart" as const,
+      forceRestart: true,
+      restartWithoutSupervisor: false,
+      acceptedAtMs: performance.now(),
+      requestedRestartDrainTimeoutMs: 45_000,
+    };
+    const handoff = resolveGatewayShutdownDrainBudget({ ...request, suspendHandoff: true });
+    expect(handoff.drainTimeoutMs).toBeLessThanOrEqual(45_000);
+    expect(handoff.forceExitMs).toBe(325_000);
+    // A separate restart intent with a caller-specified timeout is not a handoff.
+    expect(resolveGatewayShutdownDrainBudget(request).forceExitMs).toBeLessThanOrEqual(55_000);
+  });
+
   it("clamps an external system unit running as a service user", async () => {
     process.env.OPENCLAW_SUPERVISOR_MODE = "external";
     process.env.INVOCATION_ID = "own";
