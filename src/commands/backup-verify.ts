@@ -712,9 +712,9 @@ export async function backupVerifyCommand(
   runtime: RuntimeEnv,
   opts: { archive: string; json?: boolean },
 ): Promise<BackupVerifyResult> {
-  const onProgress = createBackupProgressLogger((message) =>
-    opts.json ? runtime.error(message) : runtime.log(message),
-  );
+  // runCli routes console.log to stderr in JSON mode, so INFO progress stays
+  // out of stdout without being recorded as an error.
+  const onProgress = createBackupProgressLogger((message) => runtime.log(message));
   let result: BackupVerifyResult;
   try {
     result = await verifyBackupArchive(opts.archive, [], onProgress);
