@@ -158,9 +158,21 @@ export async function prepareBundledSkillCommandForWorkspace(
   );
 }
 
-function finalizeSkillCommands(entries: Map<string, SkillCommandSpec[]>): SkillCommandSpec[] {
-  return [...entries.values()]
-    .flat()
+function finalizeSkillCommands(workspaces: SkillCommandSpec[][]): SkillCommandSpec[] {
+  const seen = new Set<string>();
+  const skillName = (cmd: SkillCommandSpec) =>
+    normalizeOptionalLowercaseString(cmd.skillName) ?? cmd.name;
+  return workspaces
+    .flatMap((commands) => {
+      // Keep distinct files in the first workspace that provides a given skill name.
+      const local = dedupeByKey(commands, (cmd) => cmd.sourceFilePath ?? skillName(cmd)).filter(
+        (cmd) => !seen.has(skillName(cmd)),
+      );
+      for (const cmd of local) {
+        seen.add(skillName(cmd));
+      }
+      return local;
+    })
     .toSorted((left, right) => left.skillName.localeCompare(right.skillName, "en"));
 }
 
@@ -233,25 +245,14 @@ function* resolveAgentSkillCommandWorkspaces(params: AgentSkillCommandParams, al
 }
 
 function appendSkillCommands(
-  entries: Map<string, SkillCommandSpec[]>,
+  entries: SkillCommandSpec[][],
   used: Set<string>,
   commands: SkillCommandSpec[],
 ) {
   for (const command of commands) {
     used.add(command.name);
   }
-  // Keep the first workspace's registrations, including its distinct bundle command files.
-  for (const [name, group] of Map.groupBy(
-    commands,
-    (cmd) => normalizeOptionalLowercaseString(cmd.skillName) ?? cmd.name,
-  )) {
-    if (!entries.has(name)) {
-      entries.set(
-        name,
-        dedupeByKey(group, (cmd) => cmd.sourceFilePath ?? ""),
-      );
-    }
-  }
+  entries.push(commands);
 }
 
 /** @deprecated Await prepareSkillCommandsForAgents; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
@@ -262,7 +263,7 @@ export function listSkillCommandsForAgents(params: AgentSkillCommandParams): Ski
     replacement: "prepareSkillCommandsForAgents",
   });
   const used = listReservedChatSlashCommandNames();
-  const entries = new Map<string, SkillCommandSpec[]>();
+  const entries: SkillCommandSpec[][] = [];
   for (const {
     workspaceDir,
     params: workspaceParams,
@@ -291,7 +292,7 @@ export async function prepareSkillCommandsForAgents(
   await prepareRemoteSkillConnections();
   params.signal?.throwIfAborted();
   const used = listReservedChatSlashCommandNames();
-  const entries = new Map<string, SkillCommandSpec[]>();
+  const entries: SkillCommandSpec[][] = [];
   for (const {
     workspaceDir,
     params: workspaceParams,
