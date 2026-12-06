@@ -1,8 +1,8 @@
-import type { Node, Program } from "acorn";
+import type { Program } from "acorn";
 import { CODE_MODE_RESERVED_GLOBAL_NAMES } from "../agents/code-mode-catalog.js";
 import { CORE_TOOL_DEFINITIONS, CORE_TOOL_GROUPS } from "../agents/core-tool-facts.js";
 
-type AnyNode = Node & Record<string, unknown>;
+type AnyNode = Record<string, unknown> & { type: string };
 
 const WRONG_EXEC_FIELDS: Record<string, true> = {
   stdout: true,
@@ -13,13 +13,23 @@ const WRONG_EXEC_FIELDS: Record<string, true> = {
 const CORE_TOOL_NAMES: ReadonlySet<string> = new Set(CORE_TOOL_DEFINITIONS.map((tool) => tool.id));
 
 function isNode(value: unknown): value is AnyNode {
-  return typeof value === "object" && value !== null && typeof (value as Node).type === "string";
+  return (
+    typeof value === "object" && value !== null && "type" in value && typeof value.type === "string"
+  );
+}
+
+function nodesOf(value: unknown): AnyNode[] {
+  return Array.isArray(value) ? value.filter(isNode) : isNode(value) ? [value] : [];
+}
+
+function identifierName(node: unknown): string | undefined {
+  return isNode(node) && node.type === "Identifier" && typeof node.name === "string"
+    ? node.name
+    : undefined;
 }
 
 function children(node: AnyNode): AnyNode[] {
-  return Object.values(node).flatMap((value) =>
-    Array.isArray(value) ? value.filter(isNode) : isNode(value) ? [value] : [],
-  );
+  return Object.values(node).flatMap(nodesOf);
 }
 
 function patternNames(pattern: unknown, names: { add(name: string): unknown }) {
@@ -27,16 +37,20 @@ function patternNames(pattern: unknown, names: { add(name: string): unknown }) {
     return;
   }
   switch (pattern.type) {
-    case "Identifier":
-      names.add(pattern.name as string);
+    case "Identifier": {
+      const name = identifierName(pattern);
+      if (name !== undefined) {
+        names.add(name);
+      }
       return;
+    }
     case "ObjectPattern":
-      for (const property of pattern.properties as AnyNode[]) {
+      for (const property of nodesOf(pattern.properties)) {
         patternNames(property.type === "RestElement" ? property.argument : property.value, names);
       }
       return;
     case "ArrayPattern":
-      for (const element of pattern.elements as unknown[]) {
+      for (const element of nodesOf(pattern.elements)) {
         patternNames(element, names);
       }
       return;
@@ -50,13 +64,7 @@ function patternNames(pattern: unknown, names: { add(name: string): unknown }) {
 
 function isExecCall(node: unknown): boolean {
   const call = isNode(node) && node.type === "AwaitExpression" ? node.argument : node;
-  return (
-    isNode(call) &&
-    call.type === "CallExpression" &&
-    isNode(call.callee) &&
-    call.callee.type === "Identifier" &&
-    call.callee.name === "exec"
-  );
+  return isNode(call) && call.type === "CallExpression" && identifierName(call.callee) === "exec";
 }
 
 /**
@@ -88,17 +96,19 @@ export function findCronScriptDefect(
   // The parse source wraps the script in one async arrow; its own returns are the script's result.
   const visit = (node: AnyNode, scriptScope: boolean) => {
     switch (node.type) {
-      case "VariableDeclarator":
+      case "VariableDeclarator": {
         patternNames(node.id, declare);
-        if (isNode(node.id) && node.id.type === "Identifier" && isExecCall(node.init)) {
-          execResults.add(node.id.name as string);
+        const name = identifierName(node.id);
+        if (name !== undefined && isExecCall(node.init)) {
+          execResults.add(name);
         }
         break;
+      }
       case "FunctionDeclaration":
       case "FunctionExpression":
       case "ArrowFunctionExpression":
         patternNames(node.id, declare);
-        for (const param of node.params as AnyNode[]) {
+        for (const param of nodesOf(node.params)) {
           patternNames(param, declare);
         }
         break;
@@ -109,16 +119,20 @@ export function findCronScriptDefect(
       case "CatchClause":
         patternNames(node.param, declare);
         break;
-      case "CallExpression":
-        if (isNode(node.callee) && node.callee.type === "Identifier") {
-          calls.push(node.callee.name as string);
+      case "CallExpression": {
+        const name = identifierName(node.callee);
+        if (name !== undefined) {
+          calls.push(name);
         }
         break;
-      case "MemberExpression":
-        if (!node.computed && isNode(node.property) && node.property.type === "Identifier") {
-          memberReads.push({ object: node.object as AnyNode, field: node.property.name as string });
+      }
+      case "MemberExpression": {
+        const field = node.computed ? undefined : identifierName(node.property);
+        if (field !== undefined && isNode(node.object)) {
+          memberReads.push({ object: node.object, field });
         }
         break;
+      }
       case "ReturnStatement":
         if (scriptScope && isNode(node.argument)) {
           returns.push(node.argument);
@@ -133,14 +147,14 @@ export function findCronScriptDefect(
       visit(child, scriptScope && !nested);
     }
   };
-  const [wrapper] = program.body as AnyNode[];
+  const [wrapper] = nodesOf(program.body);
   const script = isNode(wrapper?.expression) ? wrapper.expression : undefined;
   for (const child of script ? children(script) : []) {
     visit(child, true);
   }
 
   for (const { object, field } of memberReads) {
-    const name = object.type === "Identifier" ? (object.name as string) : undefined;
+    const name = identifierName(object);
     const fromExec =
       (name !== undefined && execResults.has(name) && !redeclared.has(name)) || isExecCall(object);
     if (fromExec && Object.hasOwn(WRONG_EXEC_FIELDS, field)) {
@@ -152,7 +166,7 @@ export function findCronScriptDefect(
     for (const value of returns) {
       const fire =
         value.type === "ObjectExpression"
-          ? (value.properties as AnyNode[]).find(
+          ? nodesOf(value.properties).find(
               (property) =>
                 property.type === "Property" &&
                 !property.computed &&
@@ -160,10 +174,9 @@ export function findCronScriptDefect(
                 (property.key.name ?? property.key.value) === "fire",
             )?.value
           : undefined;
-      const literal = isNode(fire) && fire.type === "Literal" ? fire.value : undefined;
       if (
         isNode(fire) &&
-        ((fire.type === "Literal" && typeof literal !== "boolean") ||
+        ((fire.type === "Literal" && typeof fire.value !== "boolean") ||
           ["TemplateLiteral", "ObjectExpression", "ArrayExpression"].includes(fire.type))
       ) {
         return "returns a fire value that is not a boolean. Return {fire: true} or {fire: false}.";
