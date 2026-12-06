@@ -73,6 +73,8 @@ Common commands
 - Sheets metadata: `gog sheets metadata <sheetId> --json`
 - Docs export: `gog docs export <docId> --format txt --out /tmp/doc.txt`
 - Docs cat: `gog docs cat <docId>`
+- Docs append (Markdown): `gog docs write <docId> --file ./notes.md --markdown --append`
+- Docs find and replace (every match): `gog docs find-replace <docId> "old text" "new text" --match-case`
 
 Calendar Colors
 
@@ -127,5 +129,4 @@ Notes
 - Set `GOG_ACCOUNT=you@gmail.com` to avoid repeating `--account`.
 - For scripting, prefer `--json` plus `--no-input`.
 - Sheets values can be passed via `--values-json` (recommended) or as inline rows.
-- Docs supports export/cat/copy. In-place edits require a Docs API client (not in gog).
 - `gog gmail search` returns one row per thread; use `gog gmail messages search` when you need every individual email returned separately.
