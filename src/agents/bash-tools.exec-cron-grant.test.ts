@@ -600,7 +600,7 @@ it("denies native execution when a committed grant expires before its consume re
     releaseReply.resolve();
     await expectNativeDenied(execution, "standing grant no longer valid (expired)");
     await expect(execution).rejects.toMatchObject({
-      result: { content: [{ type: "text" }] },
+      result: { content: [{ type: "text" }], details: { code: "SYSTEM_RUN_DENIED" } },
     });
     expect(approved()).toEqual([]);
     await expectNoNativeEffects(1);
@@ -649,7 +649,9 @@ it("never launches or reconsumes after an unknown committed-use publication", as
       }),
     );
   try {
-    expect((await result.revalidateBeforeExecution?.())?.details.status).toBe("failed");
+    const denied = await result.revalidateBeforeExecution?.();
+    expect(denied?.details.status).toBe("failed");
+    expect(denied?.details).not.toHaveProperty("code");
   } finally {
     publication.mockRestore();
   }

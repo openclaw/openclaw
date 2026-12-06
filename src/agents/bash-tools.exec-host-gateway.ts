@@ -505,6 +505,7 @@ export async function processGatewayAllowlist(
           const reason = grant ? "expired" : (grantUse?.outcome ?? "grant-store-unavailable");
           emitGrantEvent(false, `standing-grant-invalidated ${reason}`);
           return buildGatewayExecApprovalDeniedToolResult({
+            policyDenied: grantUse !== undefined,
             deniedReason: `standing grant no longer valid (${reason}); the next occurrence will prompt for approval again`,
             command: params.command,
             cwd: params.workdir,
