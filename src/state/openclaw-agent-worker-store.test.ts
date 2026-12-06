@@ -13,8 +13,15 @@ import {
 import { withinTest } from "../../test/helpers/promise.js";
 import { useSqliteWorkerFault } from "../../test/helpers/sqlite-worker-fault.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import {
+  getResourceProfile,
+  initializeGatewayResourceProfile,
+} from "../infra/gateway-resource-profile.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
+import { resolveRuntimeProcessEntrypointUrl } from "../infra/runtime-process-url.js";
 import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
+import { claimsSharedHostSlot } from "../infra/shared-worker-host.js";
+import { sharedHostSqliteKeys } from "../infra/shared-worker-host.types.js";
 import { readSqliteCleanCloseSeal } from "../infra/sqlite-clean-close-seal.js";
 import { readSqliteDatabaseCleanClose } from "../infra/sqlite-database-admission.js";
 import { throwSqliteLifecycleErrors } from "../infra/sqlite-lifecycle-errors.js";
@@ -55,6 +62,7 @@ import { waitForFixtureEntry } from "./openclaw-agent-worker-store.wait.test-sup
 import { runOpenClawAgentWorkerWrite as runWorkerWrite } from "./openclaw-agent-write-admission.js";
 import { retainOpenClawStateDatabaseForIdle } from "./openclaw-state-db-cache.js";
 import { openOpenClawStateDatabase } from "./openclaw-state-db.js";
+import { createStateReadPool } from "./openclaw-state-read-pool.js";
 
 const allow = () => undefined;
 const append = (value: string, input: Omit<AgentOperations["append"]["input"], "value"> = {}) => ({
@@ -617,6 +625,53 @@ it.each(["standalone", "pinned reader", "external reader"] as const)(
     }
   },
 );
+
+it("keeps the agent writer when an aborted shared-state read already posted its reply", async () => {
+  const profile = getResourceProfile();
+  initializeGatewayResourceProfile({ profile: "lean" });
+  const readUrl = resolveRuntimeProcessEntrypointUrl("stateRead");
+  const pool = createStateReadPool(readUrl);
+  try {
+    proofDatabase();
+    await closeOpenClawAgentDatabasesAsync(root);
+    const writer = await openV2Worker();
+    const thread = await writer.execute(append("before abort"), allow);
+    const state = openOpenClawStateDatabase();
+    const request = {
+      databasePath: state.path,
+      location: state.path,
+      context: { environment: { OPENCLAW_STATE_DIR: root } },
+      command: { type: "updateRuns.list", input: {} },
+      checkFreshAdmission: false,
+    } as const;
+    expect(await pool.run(request, {})).toMatchObject({ ok: true, runs: [] });
+    expect(claimsSharedHostSlot(readUrl)).toBe(false);
+    expect(
+      claimsSharedHostSlot(
+        resolveRuntimeProcessEntrypointUrl("sqliteStore"),
+        sharedHostSqliteKeys.agent,
+      ),
+    ).toBe(false);
+    const controller = new AbortController();
+    const progress = new Int32Array(new SharedArrayBuffer(4));
+    const task = pool.runTask(request, { signal: controller.signal, progressSignal: progress });
+    // A noninteractive read only signals after posting its terminal reply. Keep port delivery queued.
+    expect(Atomics.wait(progress, 0, 0, 5_000)).not.toBe("timed-out");
+    const reason = new Error("reader stopped");
+    controller.abort(reason);
+    await expect(task.result).rejects.toBe(reason);
+    await task.close({ retire: true });
+    expect(await writer.execute(append("after abort"), allow)).toBe(thread);
+    await writer.close();
+    await closeOpenClawAgentDatabasesAsync(root);
+    expect(
+      readSqliteCleanCloseSeal(options.path, fs.statSync(options.path, { bigint: true })),
+    ).toBeDefined();
+  } finally {
+    await pool.close();
+    initializeGatewayResourceProfile({ profile });
+  }
+});
 
 async function expectReadmission(
   db: ReturnType<typeof proofDatabase>,
