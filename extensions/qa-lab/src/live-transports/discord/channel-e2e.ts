@@ -50,18 +50,17 @@ export function createDiscordChannelE2eSession(params: {
   const threads = new Set<string>();
   const reactions = new Map<string, { messageId: string; channelId: string; emoji: string }>();
   const unresolved = new Set<string>();
-  const receipts = (): DiscordCleanupReceipts => ({
+  const receipts = (settled?: string): DiscordCleanupReceipts => ({
     guildId: env.guildId,
     channelId: env.channelId,
     driverId: params.driverId,
     sutId: params.sutId,
     messages: [...owned.values()],
     threads: [...threads],
-    reactions: [...reactions.values()],
-    unresolvedOperations: [...unresolved],
+    unresolvedOperations: [...unresolved].filter((id) => id !== settled),
   });
-  const persist = () =>
-    writeDiscordCleanupReceipts(path.join(evidenceDir, "cleanup-receipts.json"), receipts());
+  const persist = (settled?: string) =>
+    writeDiscordCleanupReceipts(path.join(evidenceDir, "cleanup-receipts.json"), receipts(settled));
   persist();
   const pending = new Set<Promise<unknown>>();
   const stopController = new AbortController();
@@ -177,12 +176,6 @@ export function createDiscordChannelE2eSession(params: {
     owned.set(message.id, { id: message.id, channelId, actor: "driver" });
     recorder.trackDriverMessage(message.id);
     lastTrigger = message.id;
-    // A Discord reply can arrive before the triggering message POST returns.
-    for (const observed of recorder.messages()) {
-      if (observed.message_reference?.message_id === message.id) {
-        captureReply(observed);
-      }
-    }
   }
   async function request<T>(
     route: string,
@@ -224,13 +217,8 @@ export function createDiscordChannelE2eSession(params: {
       options.accept?.(result);
       if (writes) {
         if (trackOwnership) {
+          persist(operationId);
           unresolved.delete(operationId);
-          try {
-            persist();
-          } catch (error) {
-            unresolved.add(operationId);
-            throw error;
-          }
         }
         record({ source: "native-api", phase: "receipt", operationId, method, route });
       }
@@ -242,8 +230,8 @@ export function createDiscordChannelE2eSession(params: {
         const rejected =
           error instanceof DiscordApiError && error.status >= 400 && error.status < 500;
         if (trackOwnership && rejected) {
+          persist(operationId);
           unresolved.delete(operationId);
-          persist();
         }
         record({
           source: "native-api",
@@ -399,11 +387,6 @@ export function createDiscordChannelE2eSession(params: {
         method: "DELETE",
         accept: () => {
           owned.delete(input.messageId);
-          for (const [key, reaction] of reactions) {
-            if (reaction.messageId === input.messageId) {
-              reactions.delete(key);
-            }
-          }
         },
       });
     },
@@ -502,6 +485,7 @@ export function createDiscordChannelE2eSession(params: {
       const { failures, threadDispositions } = await cleanDiscordOwnedObjects({
         env,
         receipts: receipts(),
+        reactions: reactions.values(),
         canDeleteThreads,
         request: (route, options) => request(route, { ...options, cleanup: true }),
       });

@@ -7,7 +7,7 @@ import type { DiscordE2eNativeMessage } from "./channel-e2e-recorder.js";
 import type { DiscordQaRuntimeEnv } from "./discord-live.runtime.js";
 
 const snowflake = z.string().regex(/^\d{17,20}$/u);
-const cleanupReceiptsSchema = z.strictObject({
+const cleanupReceiptsSchema = z.object({
   guildId: snowflake,
   channelId: snowflake,
   driverId: snowflake,
@@ -16,9 +16,6 @@ const cleanupReceiptsSchema = z.strictObject({
     z.strictObject({ id: snowflake, channelId: snowflake, actor: z.enum(["driver", "sut"]) }),
   ),
   threads: z.array(snowflake),
-  reactions: z.array(
-    z.strictObject({ messageId: snowflake, channelId: snowflake, emoji: z.string().min(1) }),
-  ),
   unresolvedOperations: z.array(z.uuid()),
 });
 export type DiscordCleanupReceipts = z.infer<typeof cleanupReceiptsSchema>;
@@ -36,7 +33,8 @@ type CleanupRequest = <T>(
 
 export async function cleanDiscordOwnedObjects(params: {
   env: DiscordQaRuntimeEnv;
-  receipts: DiscordCleanupReceipts;
+  receipts: Pick<DiscordCleanupReceipts, "threads" | "messages">;
+  reactions?: Iterable<{ channelId: string; messageId: string; emoji: string }>;
   canDeleteThreads: boolean;
   request: CleanupRequest;
 }) {
@@ -54,7 +52,7 @@ export async function cleanDiscordOwnedObjects(params: {
       return "failed";
     }
   };
-  for (const { channelId, messageId, emoji } of receipts.reactions) {
+  for (const { channelId, messageId, emoji } of params.reactions ?? []) {
     await remove(
       `/channels/${channelId}/messages/${messageId}/reactions/${encodeURIComponent(emoji)}/@me`,
       "DELETE",
@@ -92,15 +90,11 @@ type CleanupThread = DiscordE2eChannel & {
   thread_metadata?: { archived: boolean };
 };
 
-export async function recoverDiscordChannelE2eCleanup(params: {
-  receiptFile: string;
-  env: DiscordQaRuntimeEnv;
-  assertActive: () => void;
-}) {
-  const { env } = params;
-  const receipts = cleanupReceiptsSchema.parse(
-    JSON.parse(await readFile(params.receiptFile, "utf8")),
-  );
+export async function recoverDiscordChannelE2eCleanup(
+  receiptFile: string,
+  env: DiscordQaRuntimeEnv,
+) {
+  const receipts = cleanupReceiptsSchema.parse(JSON.parse(await readFile(receiptFile, "utf8")));
   if (
     receipts.guildId !== env.guildId ||
     receipts.channelId !== env.channelId ||
@@ -109,20 +103,12 @@ export async function recoverDiscordChannelE2eCleanup(params: {
   ) {
     throw new Error("Discord cleanup receipts do not match the original QA fixture");
   }
-  const request: CleanupRequest = async <T>(
-    route: string,
-    options?: Parameters<CleanupRequest>[1],
-  ) => {
-    params.assertActive();
-    const result = await requestDiscord<T>(route, options?.token ?? env.driverBotToken, {
-      method: options?.method,
-      body: options?.body,
+  const request: CleanupRequest = (route, { token = env.driverBotToken, ...options } = {}) =>
+    requestDiscord(route, token, {
+      ...options,
       timeoutMs: 15_000,
       retry: { attempts: 1 },
     });
-    params.assertActive();
-    return result;
-  };
   const read = async <T>(route: string, token?: string) => {
     try {
       return await request<T>(route, { token });
@@ -137,86 +123,60 @@ export async function recoverDiscordChannelE2eCleanup(params: {
     [receipts.driverId, env.driverBotToken],
     [receipts.sutId, env.sutBotToken],
   ] as const) {
-    const identity = await request<{ id: string; bot?: boolean }>("/users/@me", { token });
-    const parent = await request<DiscordE2eChannel>(`/channels/${env.channelId}`, { token });
-    if (
-      identity.id !== id ||
-      !identity.bot ||
-      parent.id !== env.channelId ||
-      parent.guild_id !== env.guildId ||
-      parent.type !== 0
-    ) {
-      throw new Error("Discord cleanup requires the original two bots and guild text channel");
+    const bot = await request<{ id: string; bot?: boolean }>("/users/@me", { token });
+    requireFields(bot, { id, bot: true });
+  }
+  const parent = await request<DiscordE2eChannel>(`/channels/${env.channelId}`);
+  requireFields(parent, { id: env.channelId, guild_id: env.guildId, type: 0 });
+  const threads = new Set<string>();
+  const openThreads = [];
+  for (const id of receipts.threads) {
+    const thread = await read<CleanupThread>(`/channels/${id}`);
+    if (!thread) {
+      continue;
+    }
+    requireFields(thread, {
+      id,
+      parent_id: env.channelId,
+      guild_id: env.guildId,
+      type: 11,
+      owner_id: receipts.driverId,
+    });
+    threads.add(id);
+    if (!thread.thread_metadata?.archived) {
+      openThreads.push(id);
     }
   }
-  const threads = new Map<string, CleanupThread | undefined>();
-  for (const threadId of receipts.threads) {
-    const thread = await read<CleanupThread>(`/channels/${threadId}`);
-    if (
-      thread &&
-      (thread.id !== threadId ||
-        thread.parent_id !== env.channelId ||
-        thread.guild_id !== env.guildId ||
-        thread.type !== 11 ||
-        thread.owner_id !== receipts.driverId)
-    ) {
-      throw new Error("Discord cleanup refuses a thread outside the original driver and parent");
-    }
-    threads.set(threadId, thread);
-  }
-  const present = new Set<string>();
-  const readOwnedMessage = ({ id, channelId, actor }: DiscordCleanupReceipts["messages"][number]) =>
-    read<DiscordE2eNativeMessage>(
-      messageRoute(channelId, id),
-      actor === "sut" ? env.sutBotToken : env.driverBotToken,
-    );
+  const messages = [];
   for (const message of receipts.messages) {
-    if (message.channelId !== env.channelId && !threads.has(message.channelId)) {
+    const { id, channelId, actor } = message;
+    if (channelId !== env.channelId && !receipts.threads.includes(channelId)) {
       throw new Error("Discord cleanup refuses a message outside the receipt-owned channels");
     }
-    const value = await readOwnedMessage(message);
-    if (value) {
+    const sut = actor === "sut";
+    const actual = await read<DiscordE2eNativeMessage>(
+      messageRoute(channelId, id),
+      sut ? env.sutBotToken : env.driverBotToken,
+    );
+    if (actual) {
       if (
-        value.id !== message.id ||
-        value.channel_id !== message.channelId ||
-        value.author?.id !== (message.actor === "sut" ? receipts.sutId : receipts.driverId)
+        actual.id !== id ||
+        actual.channel_id !== channelId ||
+        actual.author?.id !== (sut ? receipts.sutId : receipts.driverId) ||
+        (channelId !== env.channelId && !threads.has(channelId))
       ) {
         throw new Error("Discord cleanup refuses a message with a different author or channel");
       }
-      present.add(messageRoute(message.channelId, message.id));
+      messages.push(message);
     }
   }
-  const { failures } = await cleanDiscordOwnedObjects({
+  const { failures, threadDispositions } = await cleanDiscordOwnedObjects({
     env,
-    receipts: {
-      ...receipts,
-      messages: receipts.messages.filter(({ channelId, id }) =>
-        present.has(messageRoute(channelId, id)),
-      ),
-      reactions: receipts.reactions.filter(({ channelId, messageId }) =>
-        present.has(messageRoute(channelId, messageId)),
-      ),
-      threads: receipts.threads.filter(
-        (id) => threads.get(id) && !threads.get(id)?.thread_metadata?.archived,
-      ),
-    },
-    // Replay must not cascade-delete unreceipted activity in the thread.
+    receipts: { messages, threads: openThreads },
+    // Message deletion removes its reactions. Archive threads to retain unreceipted activity.
     canDeleteThreads: false,
     request,
   });
-  for (const message of receipts.messages) {
-    if (await readOwnedMessage(message)) {
-      failures.push(new Error("A receipt-owned Discord message remains"));
-    }
-  }
-  const threadDispositions = [];
-  for (const threadId of receipts.threads) {
-    const thread = await read<CleanupThread>(`/channels/${threadId}`);
-    if (thread && !thread.thread_metadata?.archived) {
-      failures.push(new Error("A receipt-owned Discord thread remains open"));
-    }
-    threadDispositions.push(thread ? "archived" : "absent");
-  }
   if (receipts.unresolvedOperations.length) {
     failures.push(
       new Error(
@@ -227,5 +187,19 @@ export async function recoverDiscordChannelE2eCleanup(params: {
   if (failures.length) {
     throw new AggregateError(failures, "Discord cleanup incomplete; retain the private receipts");
   }
-  return { messagesAbsent: receipts.messages.length, threadDispositions };
+  return {
+    messagesAbsent: receipts.messages.length,
+    threadDispositions: receipts.threads.map((id) =>
+      !threads.has(id) ||
+      threadDispositions.some((entry) => entry.threadId === id && entry.result === "already-absent")
+        ? "absent"
+        : "archived",
+    ),
+  };
+}
+
+function requireFields<T extends object>(value: T, expected: Partial<T>) {
+  if (!Object.entries(expected).every(([field, match]) => Reflect.get(value, field) === match)) {
+    throw new Error("Discord cleanup refuses an object with a different author or channel");
+  }
 }

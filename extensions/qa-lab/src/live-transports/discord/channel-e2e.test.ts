@@ -252,8 +252,7 @@ describe("Discord agent E2E authority and evidence", () => {
     await f.session.stop();
     const receiptFile = await f.receiptFile();
     expect((await stat(receiptFile)).mode & 0o777).toBe(0o600);
-    const recover = () =>
-      recoverDiscordChannelE2eCleanup({ receiptFile, env: runtimeEnv, assertActive() {} });
+    const recover = () => recoverDiscordChannelE2eCleanup(receiptFile, runtimeEnv);
     // An author mismatch must fail before any cleanup writes, even with valid bot credentials.
     f.messages.set(sutReply.id, { ...sutReply, author: { id: driverId } });
     await expect(recover()).rejects.toThrow("different author or channel");

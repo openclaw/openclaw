@@ -284,6 +284,7 @@ export function createDiscordE2eRecorder(params: {
       for (const message of messages.values()) {
         if (message.author?.id === params.sutId && message.message_reference?.message_id === id) {
           correlations.set(message.id, id);
+          params.onMessage(message);
         }
       }
     },

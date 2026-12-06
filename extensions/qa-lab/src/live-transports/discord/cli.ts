@@ -40,11 +40,10 @@ export const discordQaCliRegistration: LiveTransportQaCliRegistration = {
             import("./channel-e2e-cleanup.js"),
             import("./discord-live.runtime.js"),
           ]);
-        const result = await recoverDiscordChannelE2eCleanup({
+        const result = await recoverDiscordChannelE2eCleanup(
           receiptFile,
-          env: resolveDiscordQaRuntimeEnv(),
-          assertActive: () => {},
-        });
+          resolveDiscordQaRuntimeEnv(),
+        );
         console.log(JSON.stringify(result));
       });
   },
