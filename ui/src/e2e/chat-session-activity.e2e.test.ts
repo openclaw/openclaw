@@ -199,6 +199,79 @@ suite.define(() => {
   );
 
   it.each([1440, 390])(
+    "previews two lines of incoming messages without a description at %ipx",
+    async (width) => {
+      const key = "agent:main:reader";
+      const source = "agent:main:review";
+      const provenance = { kind: "inter_session", sourceTool: "sessions_send" };
+      const long = [
+        "Review the update.",
+        "Check the desktop layout.",
+        "Check the mobile layout.",
+        "Verify keyboard access.",
+        "Record the outcome.",
+        "Share the results.",
+      ].join("\n");
+      await suite.withPage(
+        {
+          viewport: { width, height: 844 },
+          hasTouch: width === 390,
+          locale: "en-US",
+          colorScheme: "light",
+          serviceWorkers: "block",
+        },
+        async ({ page }) => {
+          const { thread } = await openActivity(
+            page,
+            key,
+            [row(key, "Reader"), row(source, "Review session")],
+            [
+              delivery(source, long, 1, provenance),
+              delivery(source, "All checks passed.\nReady for review.", 2, provenance),
+              turn("assistant", "I will review the results.", 2000),
+            ],
+          );
+          const group = thread.locator(".chat-group--inter-session");
+          const bubbles = group.locator(".chat-bubble");
+          const first = bubbles.first();
+          await first.getByText("Review the update.", { exact: false }).first().waitFor();
+          await page.evaluate(() => document.fonts.ready);
+          if (process.env.OPENCLAW_UI_E2E_ARTIFACT_DIR) {
+            await group.screenshot({
+              path: path.join(
+                createControlUiE2eArtifactDir("inter-session-preview"),
+                width + "-preview.png",
+              ),
+            });
+          }
+          const more = first.getByRole("button", { name: "Show more" });
+          expect(await more.isVisible()).toBe(true);
+          const content = first.locator(".chat-message-disclosure__content");
+          const heightInLines = () =>
+            content.evaluate(
+              (node) =>
+                node.getBoundingClientRect().height /
+                Number.parseFloat(getComputedStyle(node.querySelector(".chat-text")!).lineHeight),
+            );
+          expect(await heightInLines()).toBeCloseTo(2, 1);
+          // This same two-line source wraps to four visual lines on the phone.
+          expect(await bubbles.nth(1).getByRole("button", { name: "Show more" }).isVisible()).toBe(
+            width === 390,
+          );
+          if (width === 390) {
+            await more.tap();
+          } else {
+            await more.press("Enter");
+          }
+          expect(await heightInLines()).toBeGreaterThanOrEqual(5.9);
+          await first.getByRole("button", { name: "Show less" }).press("Space");
+          expect(await heightInLines()).toBeCloseTo(2, 1);
+        },
+      );
+    },
+  );
+
+  it.each([1440, 390])(
     "keeps incoming source messages left-aligned and navigable at %ipx",
     async (width) => {
       const key = "agent:main:activity-reader";
@@ -316,14 +389,10 @@ suite.define(() => {
                 .evaluate((node) => getComputedStyle(node).pointerEvents),
             ).toBe("none");
           }
-          if (width === 390) {
-            await preview.and(first.locator("[data-preview-overflow]")).waitFor();
-            expect(await preview.evaluate((node) => getComputedStyle(node).maskImage)).toContain(
-              "linear-gradient",
-            );
-          } else {
-            expect(await preview.evaluate((node) => getComputedStyle(node).maskImage)).toBe("none");
-          }
+          await preview.and(first.locator("[data-preview-overflow]")).waitFor();
+          expect(await preview.evaluate((node) => getComputedStyle(node).maskImage)).toContain(
+            "linear-gradient",
+          );
           expect(await shortPreview.evaluate((node) => getComputedStyle(node).maskImage)).toBe(
             "none",
           );

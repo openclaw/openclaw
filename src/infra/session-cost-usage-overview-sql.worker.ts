@@ -21,7 +21,6 @@ import {
 import {
   hasSessionUsageTables,
   readSessionUsageGroupedRowsInDatabase,
-  readSessionUsageSourceIdsInDatabase,
   type UsageTablesDatabase,
 } from "./session-cost-usage-partitions.worker.js";
 import { createUsageOverviewFold } from "./session-cost-usage-quarters-fold.js";
@@ -31,16 +30,10 @@ import {
   type UsageQuarterRange,
 } from "./session-cost-usage-quarters.js";
 import {
-  USAGE_COST_ROLLUP_FACTS_PREFIX,
-  USAGE_COST_ROLLUP_SCOPE,
+  USAGE_COST_ROLLUP_FACTS_PREFIXES,
   USAGE_COST_UNPRICED_FINGERPRINT,
 } from "./session-cost-usage-rollup-codec.js";
-import {
-  TOTAL_COLUMNS,
-  UNTIMESTAMPED_USAGE_QUARTER,
-  type SessionUsageQuarterRow,
-  type UsageTotalsColumns,
-} from "./session-cost-usage-rows.js";
+import { TOTAL_COLUMNS, type UsageTotalsColumns } from "./session-cost-usage-rows.js";
 import type { UsageDailyBucket } from "./session-cost-usage.types.js";
 import type { EngineConnection } from "./sql-connection.js";
 import { runSqliteReadSnapshotSync } from "./sqlite-transaction.js";
@@ -61,9 +54,9 @@ type UsageOverviewSqlReport = {
   population: number;
   /** Transcripts the rows fold. */
   instances: number;
-  /** Sessions without usage rows for their current transcript (refresh or backfill pending). */
+  /** Sessions without usage rows of this build's counting rules yet (refresh pending). */
   pending: number;
-  /** Sessions whose transcript changed after their usage rows (their counted prefix stays). */
+  /** Sessions whose usage rows lag their transcript; their stored rows count. */
   stale: number;
   refreshedAt: number;
   /** Cached sessions with timed activity in the range or any message. */
@@ -109,6 +102,8 @@ type UsageOverviewSqlReport = {
    * to none: the page selection sees only page keys and cannot decide that itself.
    */
   pageHistoryElsewhere: Array<{ sessionKey: string; sessionId: string }>;
+  /** Sessions in `pending` or `stale`, for the usage refresh. */
+  refresh: string[];
 };
 
 /** Why a store keeps the per-session overview path. */
@@ -118,9 +113,7 @@ type UsageOverviewSqlRefusal =
   | "foreign-keys"
   | "shared-session-ids"
   | "file-sources"
-  | "older-rows"
   | "split-quarters"
-  | "summarizing"
   | "busy"
   | "private-sessions"
   | "unreadable-entries";
@@ -165,16 +158,14 @@ function readUsageOverviewSqlInDatabase(
     endMs: number;
     /** Ascending start of each report day; a quarter belongs to the last day starting at or before it. */
     dayStarts: readonly number[];
-    pricingFingerprint: string;
-    includeUntimestamped: boolean;
     grouping: "instance" | "family";
+    pricingFingerprint: string;
     page: UsageOverviewSqlPageOrder;
   },
-): { report: UsageOverviewSqlReport; members: string[] } | UsageOverviewSqlRefusal {
-  if (
-    !hasSessionUsageTables(db) ||
-    !tableHasColumn(db, "session_usage_sources", "facts_updated_at")
-  ) {
+): { report: UsageOverviewSqlReport; excluded: number[] } | UsageOverviewSqlRefusal {
+  // `applied_seq` arrived with the last source fact columns; stores written before them get the
+  // columns on their next usage write.
+  if (!hasSessionUsageTables(db) || !tableHasColumn(db, "session_usage_sources", "applied_seq")) {
     return "no-fact-columns";
   }
   const run = <T>(query: RawBuilder<T>) =>
@@ -192,6 +183,8 @@ function readUsageOverviewSqlInDatabase(
   const one = (query: RawBuilder<{ count: number }>) => run(query)[0]?.count ?? 0;
   const internal = internalKey();
   const windows = sql`session_windows w WHERE w.transcript_updated_at >= ${params.startMs} AND NOT ${internal}`;
+  // Rows a build with other counting rules wrote are rebuilt by the refresh, never summed.
+  const currentVersion = sql`coalesce(substr(rollup_facts, 1, ${USAGE_COST_ROLLUP_FACTS_PREFIXES[0].length}) IN (${sql.join(USAGE_COST_ROLLUP_FACTS_PREFIXES)}), 0)`;
   const agentPrefix = `agent:${params.agentId}:`;
   /* kysely-allow-raw: eligibility counts over the usage discovery population. */
   const refusals: Array<[UsageOverviewSqlRefusal, RawBuilder<{ count: number }>]> = [
@@ -206,10 +199,6 @@ function readUsageOverviewSqlInDatabase(
     [
       "file-sources",
       sql`SELECT count(*) AS count FROM session_usage_sources WHERE session_id IS NULL`,
-    ],
-    [
-      "older-rows",
-      sql`SELECT count(*) AS count FROM session_usage_sources WHERE facts_updated_at IS NOT rollup_updated_at`,
     ],
   ];
   for (const [refusal, query] of refusals) {
@@ -319,14 +308,11 @@ function readUsageOverviewSqlInDatabase(
   const entries = (values: readonly string[]) =>
     sqliteStringSetEntries(encodeSqliteStringSet(values));
   // TOTAL_COLUMNS is a closed tuple of report columns; `from` names a CTE of this statement.
-  const ref = (
-    name: (typeof TOTAL_COLUMNS)[number],
-    from?: "q" | "u" | "ps" | "days" | "rdays" | "usage",
-  ) =>
+  const ref = (name: (typeof TOTAL_COLUMNS)[number], from?: "q" | "u" | "ps" | "rdays") =>
     /* kysely-allow-raw: closed TOTAL_COLUMNS names and statement-local aliases. */ sql.ref(
       from ? `${from}.${name}` : name,
     );
-  const totals = (from: "q" | "u" | "ps" | "days" | "rdays") =>
+  const totals = (from: "q" | "u" | "ps" | "rdays") =>
     sql.join(
       TOTAL_COLUMNS.map((name) => sql`coalesce(sum(${ref(name, from)}), 0) AS ${ref(name)}`),
     );
@@ -341,7 +327,7 @@ function readUsageOverviewSqlInDatabase(
   const day = dayOf(sql`q.quarter_time`);
   const quarterRange = sql`q.quarter_time BETWEEN ${params.startMs} AND ${params.endMs}`;
   const reported = (column: RawBuilder<unknown>) =>
-    sql`(${column} BETWEEN ${params.startMs} AND ${params.endMs}${params.includeUntimestamped ? sql` OR ${column} = ${UNTIMESTAMPED_USAGE_QUARTER}` : sql``})`;
+    sql`(${column} BETWEEN ${params.startMs} AND ${params.endMs})`;
   // Generic report row: kind, three keys, a number, and every sum the groups need.
   const columns = (parts: {
     kind: string;
@@ -396,68 +382,59 @@ filt AS MATERIALIZED (
 -- session_usage_sources has no session_id index; the member set is estimated small, so a
 -- direct join scans every source per window. A materialized copy gets an automatic index.
 srcs AS MATERIALIZED (
-  SELECT session_id, source_id, rollup_key, rollup_updated_at, checkpoint_mtime_ms,
-    pricing_fingerprint, checkpoint_generation, timed, scanned_at,
-    substr(rollup_facts, 1, ${USAGE_COST_ROLLUP_FACTS_PREFIX.length}) IS ${USAGE_COST_ROLLUP_FACTS_PREFIX} AS current_version
+  SELECT session_id, source_id, checkpoint_generation, applied_seq, timed, scanned_at,
+    facts_updated_at IS rollup_updated_at AS stamped, ${currentVersion} AS current_version,
+    pricing_fingerprint IN (${params.pricingFingerprint}, ${USAGE_COST_UNPRICED_FINGERPRINT}) AS current_prices
   FROM session_usage_sources WHERE session_id IS NOT NULL
 ),
-windowed AS MATERIALIZED (
-  SELECT w.session_id, w.transcript_updated_at AS mtime_ms, s.source_id,
-    CASE WHEN rollup.key IS NULL OR s.checkpoint_mtime_ms IS NULL
-        OR s.pricing_fingerprint NOT IN (${params.pricingFingerprint}, ${USAGE_COST_UNPRICED_FINGERPRINT})
-        OR s.checkpoint_generation IS NOT rw.generation
-        OR NOT s.current_version THEN 2
-      WHEN s.timed = 1 AND s.checkpoint_mtime_ms >= coalesce(w.transcript_updated_at, 0) THEN 0
+-- The member set drives the join: its estimated size is small, so SQLite indexes the windows.
+-- State 0: the rows hold every event of the current transcript generation at current prices;
+-- 1: they lag it or were priced from another catalog, count as stored and are refreshed;
+-- 2: no rows of this build's counting rules, nothing to count.
+pop AS MATERIALIZED (
+  SELECT a.row_id, w.session_id, w.transcript_updated_at AS mtime_ms, s.source_id,
+    CASE WHEN s.source_id IS NULL OR NOT s.current_version THEN 2
+      WHEN s.stamped AND s.timed = 1 AND s.current_prices
+        AND s.checkpoint_generation IS rw.generation
+        AND s.applied_seq IS (SELECT max(e.seq) FROM transcript_events e WHERE e.session_id = w.session_id)
+        THEN 0
       ELSE 1 END AS state,
     coalesce(s.scanned_at, 0) AS scanned_at
-  FROM session_windows w
+  FROM attr a CROSS JOIN session_windows w ON w.session_id = a.session_id
   LEFT JOIN srcs s ON s.session_id = w.session_id
-  LEFT JOIN cache_entries rollup ON rollup.scope = ${USAGE_COST_ROLLUP_SCOPE}
-    AND rollup.key = s.rollup_key AND rollup.updated_at = s.rollup_updated_at
   LEFT JOIN transcript_rewrite_watermarks rw ON rw.session_id = w.session_id
-  WHERE w.session_id IN (SELECT session_id FROM attr)
 ),
--- The member set drives the join: its estimated size is small, so SQLite indexes the windows.
-pop AS MATERIALIZED (
-  SELECT windowed.*, a.row_id FROM attr a JOIN windowed ON windowed.session_id = a.session_id
-),
-days AS MATERIALIZED (
-  SELECT q.source_id, ${day} AS day, ${totals("q")},
+rdays AS MATERIALIZED (
+  SELECT pop.row_id, ${day} AS day, ${totals("q")},
     sum(q.messages_total) AS messages, sum(q.errors) AS errors,
     min(q.quarter_time + q.first_offset_ms) AS first_at, max(q.quarter_time + q.last_offset_ms) AS last_at
   FROM session_usage_quarters q JOIN pop ON pop.source_id = q.source_id AND pop.state < 2
   WHERE ${quarterRange}
-  GROUP BY q.source_id, day
+  GROUP BY pop.row_id, day
 ),
-rdays AS MATERIALIZED (
-  SELECT pop.row_id, days.day, ${totals("days")},
-    sum(days.messages) AS messages, sum(days.errors) AS errors,
-    min(days.first_at) AS first_at, max(days.last_at) AS last_at
-  FROM days JOIN pop ON pop.source_id = days.source_id
-  GROUP BY pop.row_id, days.day
-),
-usage AS MATERIALIZED (
-  SELECT row_id, ${totals("u")}, sum(u.messages) AS messages, sum(u.errors) AS errors,
+-- One row per report row from one grouping: its usage by day, its members' state, and its
+-- attributes. HAVING keeps rows with members and attributes.
+ps AS MATERIALIZED (
+  SELECT row_id, max(updated_at) AS updated_at, max(channel) AS channel, max(creator_id) AS creator_id,
+    max(state) AS state, max(scanned_at) AS scanned_at, ${totals("u")},
+    coalesce(sum(u.messages), 0) AS messages, coalesce(sum(u.errors), 0) AS errors,
     min(u.first_at) AS first_at, max(u.last_at) AS last_at,
-    group_concat(u.day, ',' ORDER BY u.day) AS active_days
+    coalesce(group_concat(u.day, ',' ORDER BY u.day), '') AS active_days
   FROM (
-    SELECT row_id, day, ${sql.join(TOTAL_COLUMNS.map((name) => ref(name)))}, messages, errors, first_at, last_at FROM rdays
+    SELECT row_id, day, ${sql.join(TOTAL_COLUMNS.map((name) => ref(name)))}, messages, errors, first_at, last_at,
+      NULL AS updated_at, NULL AS channel, NULL AS creator_id, NULL AS state, NULL AS scanned_at
+    FROM rdays
     UNION ALL
-    SELECT pop.row_id, NULL, ${sql.join(TOTAL_COLUMNS.map((name) => ref(name, "q")))}, q.messages_total, q.errors, NULL, NULL
-    FROM session_usage_quarters q JOIN pop ON pop.source_id = q.source_id AND pop.state < 2
-    WHERE ${params.includeUntimestamped ? sql`q.quarter_time = ${UNTIMESTAMPED_USAGE_QUARTER}` : sql`0`}
+    SELECT row_id, NULL, ${sql.join(TOTAL_COLUMNS.map(() => sql`NULL`))}, NULL, NULL, NULL, NULL,
+      NULL, NULL, NULL, state, scanned_at
+    FROM pop
+    UNION ALL
+    SELECT row_id, NULL, ${sql.join(TOTAL_COLUMNS.map(() => sql`NULL`))}, NULL, NULL, NULL, NULL,
+      updated_at, channel, creator_id, NULL, NULL
+    FROM rowattr
   ) u
   GROUP BY row_id
-),
-ps AS MATERIALIZED (
-  SELECT r.row_id, r.updated_at, r.channel, r.creator_id, m.state, m.scanned_at,
-    ${sql.join(TOTAL_COLUMNS.map((name) => sql`coalesce(${ref(name, "usage")}, 0) AS ${ref(name)}`))},
-    coalesce(usage.messages, 0) AS messages, coalesce(usage.errors, 0) AS errors,
-    usage.first_at, usage.last_at, coalesce(usage.active_days, '') AS active_days
-  FROM rowattr r
-  JOIN (SELECT row_id, max(state) AS state, max(scanned_at) AS scanned_at FROM pop GROUP BY row_id) m
-    ON m.row_id = r.row_id
-  LEFT JOIN usage ON usage.row_id = r.row_id
+  HAVING count(state) > 0 AND count(creator_id) > 0
 ),
 bound AS MATERIALIZED (
   SELECT ${pageMetric} AS metric, ps.updated_at FROM ps
@@ -538,8 +515,7 @@ UNION ALL SELECT ${columns({
     num: dayOf(sql`miss.quarter_time`),
     rest: missingCount,
   })} FROM miss JOIN ps ON ps.row_id = miss.row_id
-  WHERE miss.quarter_time != ${UNTIMESTAMPED_USAGE_QUARTER}
-  GROUP BY ${creator}, ${dayOf(sql`miss.quarter_time`)}, miss.label
+  GROUP BY ${creator}, ${dayStarts.length > 1 ? sql`${dayOf(sql`miss.quarter_time`)}, ` : sql``}miss.label
 UNION ALL SELECT ${columns({ kind: "provider", k1: sql`value` })} FROM (
     SELECT row_id, value FROM filt WHERE kind = 'p'
     UNION SELECT row_id, provider FROM models WHERE provider != ''
@@ -563,7 +539,9 @@ UNION ALL SELECT ${columns({
     WHERE bound.metric IS NULL OR ${pageMetric} ${pageBeyond} bound.metric
       OR (${pageMetric} = bound.metric AND ps.updated_at ${pageThrough} bound.updated_at)
       OR ps.row_id IN ${sqliteStringSet(selectedRows)}
-  ) pg ON pg.row_id = pop.row_id GROUP BY pop.session_id`;
+  ) pg ON pg.row_id = pop.row_id GROUP BY pop.session_id
+UNION ALL SELECT ${columns({ kind: "refresh", k1: sql`pop.session_id` })}
+  FROM pop WHERE pop.state > 0 GROUP BY pop.session_id`;
   const rows = run(statement);
   const totalsOf = (row: ReportRow): UsageTotalsColumns => {
     // SAFETY: every TOTAL_COLUMNS key is assigned below before the record is read.
@@ -644,6 +622,7 @@ UNION ALL SELECT ${columns({
       mtimeMs: Number(row.num),
     })),
     pageHistoryElsewhere: [],
+    refresh: of("refresh").map((row) => row.k1!),
   };
   if (params.grouping === "family") {
     for (const sessionKey of new Set(report.page.map((row) => row.sessionKey))) {
@@ -654,11 +633,17 @@ UNION ALL SELECT ${columns({
       }
     }
   }
-  return { report, members };
+  // The sums cover every stored source but internal effect sessions and rows of other counting
+  // rules. Sources of deleted sessions keep their rows (and count); file sources refused above.
+  const excluded = run<{ source_id: number }>(
+    sql`SELECT source_id FROM session_usage_sources WHERE NOT ${currentVersion}
+      OR session_id IN (SELECT w.session_id FROM session_windows w WHERE ${internal})`,
+  ).map((row) => row.source_id);
+  return { report, excluded };
 }
 
 /** `isInternalSessionEffectsKey` over `w.session_key`: the segment right after `agent:<id>:`. */
-function internalKey() {
+export function internalKey() {
   return sql`(w.session_key LIKE 'agent:%' AND substr(w.session_key, 7 + instr(substr(w.session_key, 7), ':'), ${INTERNAL_SESSION_EFFECTS_SEGMENT.length + 1}) = ${`${INTERNAL_SESSION_EFFECTS_SEGMENT}:`})`;
 }
 
@@ -712,14 +697,14 @@ function wholeQuarterDayStarts(range: UsageQuarterRange, startMs: number, endMs:
 /** The unfiltered overview of one agent database, summed in SQL. */
 export type UsageOverviewSqlOperation = {
   kind: "overview-sql";
-  pricingFingerprint: string;
   startMs: number;
   endMs: number;
   dayBucket: UsageDailyBucket;
-  includeUntimestamped?: boolean;
   /** One row per current session, or per session family with its recorded history. */
   grouping: "instance" | "family";
   page: UsageOverviewSqlPageOrder;
+  /** Sources priced from another catalog keep counting and are refreshed. */
+  pricingFingerprint: string;
 };
 
 export type UsageOverviewSqlResult =
@@ -731,11 +716,13 @@ export type UsageOverviewSqlResult =
       aggregate?: UsageOverviewBatch;
       /** Report day dates by day index. */
       dates: string[];
+      /** Transcripts of pending and stale sessions, for the usage refresh. */
+      staleSessionFiles: string[];
     };
 
 /**
  * The unfiltered overview of the worker's agent database in one read snapshot: the SQL
- * report, the usage of every summed session folded into one packed row, and the newest
+ * report, the usage of every summed source folded into one packed row, and the newest
  * sessions for the table page. Refuses whatever needs per-session rows.
  */
 export async function readUsageOverviewSqlInWorker(params: {
@@ -743,6 +730,8 @@ export async function readUsageOverviewSqlInWorker(params: {
   agentId: string;
   /** Whether retained transcript files exist beside the database since `startMs`. */
   hasFileSources: () => Promise<boolean>;
+  /** The transcript marker of a session in this database. */
+  sessionFileOf: (sessionId: string) => string;
   readCache: <T>(read: (db: EngineConnection) => T, empty: () => T) => Promise<T>;
 }): Promise<UsageOverviewSqlResult> {
   const { operation } = params;
@@ -767,41 +756,19 @@ export async function readUsageOverviewSqlInWorker(params: {
           startMs: operation.startMs,
           endMs: operation.endMs,
           dayStarts,
-          pricingFingerprint: operation.pricingFingerprint,
-          includeUntimestamped: operation.includeUntimestamped === true,
           grouping: operation.grouping,
+          pricingFingerprint: operation.pricingFingerprint,
           page: operation.page,
         });
         if (typeof overview === "string") {
           return overview;
         }
-        const { report } = overview;
-        // Refresh and backfill schedule from the per-session path.
-        if (report.pending > 0 || report.stale > 0) {
-          return "summarizing" as const;
-        }
-        const summed = new Set(
-          executeSqliteQuerySync(
-            db,
-            getNodeSqliteKysely<OverviewDatabase>(db)
-              .selectFrom("session_usage_sources")
-              .select("source_id")
-              .where("session_id", "in", sqliteStringSet(overview.members)),
-          ).rows.map((row) => row.source_id),
-        );
-        // Name whichever side of the summed set is smaller.
-        const others = readSessionUsageSourceIdsInDatabase(db).filter((id) => !summed.has(id));
-        const grouped =
-          summed.size > 0
-            ? readSessionUsageGroupedRowsInDatabase(db, {
-                sources:
-                  others.length < summed.size ? { exclude: others } : { include: [...summed] },
-                startMs: operation.startMs,
-                endMs: operation.endMs,
-                includeUntimestamped: operation.includeUntimestamped === true,
-              })
-            : undefined;
-        return { report, grouped };
+        const grouped = readSessionUsageGroupedRowsInDatabase(db, {
+          sources: { exclude: overview.excluded },
+          startMs: operation.startMs,
+          endMs: operation.endMs,
+        });
+        return { report: overview.report, grouped };
       }),
     () => "busy" as const,
   );
@@ -809,20 +776,18 @@ export async function readUsageOverviewSqlInWorker(params: {
     return { kind: "overview-sql", refusal: read };
   }
   let aggregate: UsageOverviewBatch | undefined;
-  if (read.grouped) {
+  if (read.grouped.quarters.length > 0) {
     const fold = createUsageOverviewFold(range);
     fold.addInstance({ computedAt: read.report.refreshedAt });
-    const rows: Parameters<typeof fold.addSourceRows>[0] & {
-      quarters: Array<{ row: SessionUsageQuarterRow; slot: number }>;
-    } = { quarters: [], models: read.grouped.models, tools: read.grouped.tools };
-    for (const row of read.grouped.quarters) {
-      if (row.quarter_time === UNTIMESTAMPED_USAGE_QUARTER) {
-        rows.untimestamped = row;
-      } else {
-        // Whole-quarter ranges give every quarter in range a report slot.
-        rows.quarters.push({ row, slot: range.slotAt(row.quarter_time)! });
-      }
-    }
+    const rows: Parameters<typeof fold.addSourceRows>[0] = {
+      // Whole-quarter ranges give every quarter in range a report slot.
+      quarters: read.grouped.quarters.map((row) => ({
+        row,
+        slot: range.slotAt(row.quarter_time)!,
+      })),
+      models: read.grouped.models,
+      tools: read.grouped.tools,
+    };
     fold.addSourceRows(rows);
     const builder = createUsageOverviewBatchBuilder();
     fold.finishInto(builder);
@@ -833,5 +798,6 @@ export async function readUsageOverviewSqlInWorker(params: {
     report: read.report,
     ...(aggregate ? { aggregate } : {}),
     dates: dayStarts.map((start) => calendar.at(start).date),
+    staleSessionFiles: read.report.refresh.map(params.sessionFileOf),
   };
 }

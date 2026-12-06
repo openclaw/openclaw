@@ -154,15 +154,38 @@ async function acquireBundle(params: {
   input: NodeWorkerBundleInstallInput;
   destination: string;
   signal?: AbortSignal;
-}): Promise<void> {
+}): Promise<boolean> {
+  const packageRoots = params.packageRoot ? [params.packageRoot] : [];
   if (params.packageRoot) {
-    const root = await fsSafeRoot(params.packageRoot);
+    const runtime = path.dirname(path.dirname(params.packageRoot));
+    const runtimes = path.dirname(runtime);
+    if (
+      BUNDLE_HASH_PATTERN.test(path.basename(runtime)) &&
+      path.basename(runtimes) === "node-runtimes" &&
+      path.basename(path.dirname(runtimes)) === ".openclaw-worker"
+    ) {
+      for (const entry of await fsp.readdir(runtimes, { withFileTypes: true })) {
+        if (
+          entry.isDirectory() &&
+          BUNDLE_HASH_PATTERN.test(entry.name) &&
+          entry.name !== path.basename(runtime)
+        ) {
+          packageRoots.push(path.join(runtimes, entry.name, "node_modules", "openclaw"));
+        }
+      }
+    }
+  }
+  for (const packageRoot of packageRoots) {
     let opened;
     try {
+      const root = await fsSafeRoot(packageRoot);
       opened = await root.open(workerBundleArchiveRelativePath(params.input.archive.sha256));
     } catch (error) {
-      // Only an absent source takes the authenticated update path. Unsafe local bytes fail closed.
-      if (!(error instanceof FsSafeError) || error.code !== "not-found") {
+      // The current package is authoritative preparation; older runtimes are optional cache sources.
+      if (
+        !(error instanceof FsSafeError) ||
+        (packageRoot === params.packageRoot && error.code !== "not-found")
+      ) {
         throw error;
       }
     }
@@ -181,11 +204,19 @@ async function acquireBundle(params: {
         } finally {
           source.destroy();
         }
+        await verifyBundleArchive({ ...params, archive: params.input.archive });
+      } catch (error) {
+        params.signal?.throwIfAborted();
+        if (packageRoot === params.packageRoot) {
+          throw error;
+        }
+        await fsp.rm(params.destination, { force: true });
+        continue;
       } finally {
         await opened.handle.close();
       }
       log.info(`Worker bundle already prepared locally: ${params.input.archive.sha256}`);
-      return;
+      return true;
     }
   }
   const archive = params.input.archive;
@@ -196,7 +227,7 @@ async function acquireBundle(params: {
     params.signal?.throwIfAborted();
     // A reset after the final bytes needs whole-file verification, not a Range past EOF.
     if (offset === archive.bytes) {
-      return;
+      return false;
     }
     try {
       if (retries > 0) {
@@ -249,7 +280,7 @@ async function acquireBundle(params: {
           await writeBundleArchive({ ...params, source: response, archive, offset: start });
         },
       );
-      return;
+      return false;
     } catch (error) {
       params.signal?.throwIfAborted();
       const code = extractErrorCode(error);
@@ -475,7 +506,7 @@ export class NodeWorkerBundleInstaller {
               }
             }
             if (archivePath !== prefetchedArchive) {
-              await acquireBundle({
+              const verified = await acquireBundle({
                 packageRoot: this.#packageRoot,
                 gatewayUrl: params.gatewayUrl,
                 gatewayTlsFingerprint: params.gatewayTlsFingerprint,
@@ -485,11 +516,13 @@ export class NodeWorkerBundleInstaller {
                 signal: params.signal,
               });
               params.signal?.throwIfAborted();
-              await verifyBundleArchive({
-                destination: archivePath,
-                archive: input.archive,
-                signal: params.signal,
-              });
+              if (!verified) {
+                await verifyBundleArchive({
+                  destination: archivePath,
+                  archive: input.archive,
+                  signal: params.signal,
+                });
+              }
             }
             if (input.prefetch) {
               params.signal?.throwIfAborted();

@@ -3,6 +3,9 @@ import fs from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { buffer } from "node:stream/consumers";
+import { gunzipSync } from "node:zlib";
+import * as tar from "tar/raw";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   closeHttpServer,
@@ -61,7 +64,7 @@ afterEach(async () => {
   await fs.rm(root, { recursive: true, force: true });
 });
 
-async function prepare(contents = "source-runtime") {
+async function prepare(contents: string | Buffer = "source-runtime") {
   const artifact = {
     tarballPath: path.join(root, "runtime.tgz"),
     tarballSha256: createHash("sha256").update(contents).digest("hex"),
@@ -106,6 +109,83 @@ it("delivers an artifact only on its digest route with a header bearer", async (
   expect(response.headers.get("content-length")).toBe(String(artifact.tarballBytes));
   await expect(response.text()).resolves.toBe("source-runtime");
   expect((await fetch(`${origin}/__openclaw__/worker-bootstrap-other`)).status).toBe(418);
+});
+
+it("serves a pinned file inventory and a resumable missing-file archive under the same grant", async () => {
+  const pack = new tar.Pack({ gzip: true, noMtime: true, portable: true });
+  const archive = buffer(pack);
+  pack.add(
+    new tar.WriteEntry(
+      { path: "package/retained.txt", size: 8, mode: 0o644, type: "File" },
+      Buffer.from("retained"),
+    ),
+  );
+  pack.add(
+    new tar.WriteEntry(
+      { path: "package/changed.txt", size: 7, mode: 0o644, type: "File" },
+      Buffer.from("changed"),
+    ),
+  );
+  pack.end();
+  const { url, headers } = await prepare(await archive);
+  const finish = service.finish.bind(service);
+  const receive = async (init: RequestInit) => {
+    const settled = Promise.withResolvers<void>();
+    vi.spyOn(service, "finish").mockImplementationOnce((authorization) => {
+      finish(authorization);
+      settled.resolve();
+    });
+    const response = await fetch(url, init);
+    const body = Buffer.from(await response.arrayBuffer());
+    await settled.promise;
+    return { response, body };
+  };
+  const manifestHeaders = { ...headers, "x-openclaw-artifact": "manifest" };
+  expect((await fetch(url, { headers: { "x-openclaw-artifact": "manifest" } })).status).toBe(404);
+  const { response, body: manifestBody } = await receive({ headers: manifestHeaders });
+  expect(response.headers.get("x-openclaw-content-sha256")).toBe(
+    createHash("sha256").update(manifestBody).digest("hex"),
+  );
+  expect(JSON.parse(gunzipSync(manifestBody).toString("utf8"))).toEqual([
+    {
+      path: "package/retained.txt",
+      size: 8,
+      mode: process.platform === "win32" ? 0o700 : 0o644,
+      sha256: createHash("sha256").update("retained").digest("hex"),
+    },
+    {
+      path: "package/changed.txt",
+      size: 7,
+      mode: process.platform === "win32" ? 0o700 : 0o644,
+      sha256: createHash("sha256").update("changed").digest("hex"),
+    },
+  ]);
+  const request = {
+    method: "POST",
+    headers: { ...headers, "x-openclaw-artifact": "files", "content-type": "application/json" },
+    body: JSON.stringify(Buffer.from([2]).toString("base64")),
+  };
+  const { response: selected, body: selectedBody } = await receive(request);
+  expect(selected.status).toBe(200);
+  const entries: Array<{ path: string; data: string }> = [];
+  await tar.list({
+    input: selectedBody,
+    async onEntry(entry) {
+      entries.push({ path: entry.path, data: (await buffer(entry.body)).toString("utf8") });
+    },
+  });
+  expect(entries).toEqual([{ path: "package/changed.txt", data: "changed" }]);
+  const { response: resumed, body: resumedBody } = await receive({
+    ...request,
+    headers: { ...request.headers, range: "bytes=7-" },
+  });
+  expect(resumed.status).toBe(206);
+  expect(resumed.headers.get("content-range")).toBe(
+    `bytes 7-${selectedBody.length - 1}/${selectedBody.length}`,
+  );
+  expect(resumedBody).toEqual(selectedBody.subarray(7));
+  authorized = false;
+  await expectNotFound(await fetch(url, request));
 });
 
 it("rechecks the owner after opening the descriptor, before emitting bytes", async () => {

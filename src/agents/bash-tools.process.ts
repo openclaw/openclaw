@@ -601,7 +601,11 @@ export function createProcessTool(
             }
             const cursorKeyMode =
               scopedSession.cursorKeyMode === "unknown" ? undefined : scopedSession.cursorKeyMode;
-            const { data, warnings } = encodeKeySequence(request, cursorKeyMode);
+            const { data, warnings } = encodeKeySequence(
+              request,
+              cursorKeyMode,
+              stdin.terminalName,
+            );
             if (data.length === 0) {
               return failText("No key data provided.");
             }

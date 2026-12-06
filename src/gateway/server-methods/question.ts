@@ -21,6 +21,7 @@ import {
 import { registerSecretValueForRedaction } from "../../logging/secret-redaction-registry.js";
 import {
   listSecretStoreEntries,
+  normalizeSecretAllowedHosts,
   SecretStoreValidationError,
 } from "../../secrets/store/secret-store.js";
 import { QUESTION_COMPOSER_REPLACEMENT } from "../../shared/question-composer-replacement.js";
@@ -565,11 +566,14 @@ export function createQuestionHandlers(
             return;
           }
           registerSecretValueForRedaction(value);
-          const allowedHosts = request.secretStoreAllowedHosts ?? binding.allowedHosts;
           save = (async () => {
             let saved = false;
             let authority: Awaited<ReturnType<typeof prepareQuestionCommitAuthority>> | undefined;
             try {
+              const hosts = request.secretStoreAllowedHosts ?? binding.allowedHosts;
+              // Invalid input must leave the question pending without opening the store.
+              const allowedHosts =
+                hosts === undefined ? undefined : normalizeSecretAllowedHosts(hosts);
               const currentAuthority = await prepareQuestionCommitAuthority(
                 options,
                 observation,

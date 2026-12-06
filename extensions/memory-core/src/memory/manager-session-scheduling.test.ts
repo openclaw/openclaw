@@ -1,9 +1,4 @@
-import { resetPluginStateStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
-import {
-  captureRuntimeConfigAsyncReader,
-  clearConfigCache,
-  clearRuntimeConfigSnapshot,
-} from "openclaw/plugin-sdk/runtime-config-snapshot";
+import { captureRuntimeConfigAsyncReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { upsertSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
 import { publishSessionTranscriptUpdateByIdentity } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { createOpenClawTestState, type OpenClawTestState } from "openclaw/plugin-sdk/test-state";
@@ -11,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createMemoryEmbeddingOperationError } from "./manager-embedding-errors.js";
 import {
   SessionStartupCatchupHarness,
-  startupHarnessDatabases,
+  cleanupSessionStartupCatchupFixtures,
 } from "./manager-sync-ops.startup-catchup.test-support.js";
 
 const { activity } = await vi.hoisted(() => import("./agent-activity.test-support.js"));
@@ -33,17 +28,7 @@ describe("session index scheduling", () => {
 
   afterEach(async () => {
     harness.stopTranscriptListener();
-    vi.clearAllTimers();
-    vi.useRealTimers();
-    for (const database of startupHarnessDatabases) {
-      await database.closeShadow();
-    }
-    startupHarnessDatabases.clear();
-    await testState.restoreEnv();
-    clearRuntimeConfigSnapshot();
-    clearConfigCache();
-    resetPluginStateStoreForTests();
-    await testState.cleanup();
+    await cleanupSessionStartupCatchupFixtures(testState);
   });
 
   async function append(sessionId: string) {

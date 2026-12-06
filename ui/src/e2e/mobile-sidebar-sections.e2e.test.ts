@@ -99,7 +99,7 @@ suite.define(() => {
       await (
         await openSidebarPages(page)
       )
-        .getByRole("link", { name: "ClawHub", exact: true })
+        .getByRole("link", { name: "Customize", exact: true })
         .tap();
       await waitForControlUiRoute(page, { routeId: "plugins" });
       expect(await toggle.getAttribute("aria-expanded")).toBe("true");

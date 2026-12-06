@@ -203,7 +203,15 @@ function createVariantDeclarations(params: {
   // Both overloads share the complete union; constrain the inferred key so the
   // conditional also needs only one fallback.
   const fallback = `${prefix}Output`;
-  if (!append(`type ${fallback} = ${names.join(" | ")};`)) {
+  // The action map already names its result types. Index it instead of listing every
+  // alias twice; unmapped branches still belong to the complete fallback union.
+  const mapped = new Set(variants.mapping.values());
+  const union = names.join(" | ");
+  const indexed = [
+    `${mappingName}[keyof ${mappingName}]`,
+    ...names.filter((_name, index) => !mapped.has(index)),
+  ].join(" | ");
+  if (!append(`type ${fallback} = ${indexed.length < union.length ? indexed : union};`)) {
     return undefined;
   }
   if (

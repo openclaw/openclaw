@@ -145,8 +145,6 @@ export function projectionOperations(
   };
   const sourcePath = (target: Direction) =>
     target === "canonical" ? current().projection_path : owner.worktree.path;
-  const targetPath = (target: Direction) =>
-    target === "canonical" ? owner.worktree.path : current().projection_path;
   let inputPaths: Promise<string[]> | undefined;
   let preparedInputPaths: Set<string> | undefined;
   const buildCacheInputs = () =>
@@ -399,7 +397,7 @@ export function projectionOperations(
             selected,
             reason,
             application: {
-              root: targetPath(target),
+              root: target === "canonical" ? owner.worktree.path : current().projection_path,
               stagingRoot: snapshot.stagingRoot,
               baseManifestRef: snapshot.baseManifestRef,
               currentManifestRef: snapshot.currentManifestRef,

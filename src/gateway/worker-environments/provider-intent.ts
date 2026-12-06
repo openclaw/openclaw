@@ -69,6 +69,8 @@ export type WorkerProviderIntentPreparationOptions = {
   runSetupScript?: boolean;
   signal?: AbortSignal;
   setupAuthorized?: boolean;
+  /** Presence may reuse a reserve's admission for the same repository recipe. */
+  reusePreparedSetup?: true;
   beforeProvision?: () => void;
   provisionSource?: QueuedOperatorRecoverySource;
   assertCurrent?: () => void;
@@ -102,6 +104,10 @@ export function createWorkerProviderIntent(options: WorkerProviderIntentOptions)
       throw serviceError("invalid_state", "Worker preparation is not owned by this lifecycle");
     }
     prepared.assertCurrent();
+  };
+  const getPreparedRepositorySource = (profileId: string, intent: WorkerProviderPreparedIntent) => {
+    assertPreparedIntentCurrent(profileId, intent);
+    return preparedIntents.get(intent)!.repository;
   };
   const { store, withLock, providerFor, resumeProvision } = options;
   const requireProfileId = (profileId: string, signal?: AbortSignal) => {
@@ -310,6 +316,24 @@ export function createWorkerProviderIntent(options: WorkerProviderIntentOptions)
         const setupRecipe = recipe?.identity;
         const runSetupScript =
           profile.runSetupScript === false ? false : createOptions.runSetupScript;
+        const setupAuthorized =
+          createOptions.setupAuthorized === true ||
+          (createOptions.reusePreparedSetup === true &&
+            project &&
+            "source" in project &&
+            setupRecipe !== undefined &&
+            store.list().some((record) => {
+              const previous = prep.readWorkerProjectPreparation(record.profileSnapshot.project);
+              return (
+                record.providerId === providerId &&
+                record.profileId === profileId &&
+                record.preparation?.purpose === "reserve" &&
+                projects.readWorkerProjectSnapshot(record.profileSnapshot.project)?.key ===
+                  project.key &&
+                previous?.setupRecipe === setupRecipe &&
+                previous.runSetupScript !== false
+              );
+            }));
         signal?.throwIfAborted();
         // An executable recipe does not authorize itself. Non-admin callers retain
         // ordinary checkout preparation without executing it or filling a reserve.
@@ -317,7 +341,7 @@ export function createWorkerProviderIntent(options: WorkerProviderIntentOptions)
           target &&
           provider.requiresNodeEnrollment &&
           options.prepareNodeArtifacts &&
-          (!setupRecipe || runSetupScript === false || createOptions.setupAuthorized === true)
+          (!setupRecipe || runSetupScript === false || setupAuthorized)
         ) {
           if (createOptions.imageReserve) {
             const admittedTarget = structuredClone(target);
@@ -710,5 +734,11 @@ export function createWorkerProviderIntent(options: WorkerProviderIntentOptions)
       );
     });
   };
-  return { prepareIntent, prepareRetention, assertPreparedIntentCurrent, createWithProfile };
+  return {
+    prepareIntent,
+    prepareRetention,
+    assertPreparedIntentCurrent,
+    getPreparedRepositorySource,
+    createWithProfile,
+  };
 }

@@ -44,6 +44,10 @@ export type UsageOverviewSqlSummary = {
   filterOptionCounts: UsageFilterOptionCounts;
   creatorOptions: Array<SessionUsageCreator & { sessionCount: number }>;
   cachedFiles: number;
+  /** Report rows without rows of this build's counting rules; their usage is not in the sums. */
+  pending: number;
+  /** Report rows whose stored rows lag their transcript; the stored rows count. */
+  stale: number;
   refreshedAt: number;
 };
 
@@ -56,7 +60,6 @@ export async function loadUsageOverviewSqlAgents(params: {
   agentId?: string;
   startMs: number;
   endMs: number;
-  includeUntimestamped?: boolean;
   dayBucket?: UsageDailyBucket;
   grouping: "instance" | "family";
   page: UsageOverviewSqlPageOrder;
@@ -143,6 +146,8 @@ export function summarizeUsageOverviewSql(params: {
     filterOptionCounts: { agent: {}, channel: {}, provider: {}, model: {}, tool: {} },
     creatorOptions: [],
     cachedFiles: 0,
+    pending: 0,
+    stale: 0,
     refreshedAt: 0,
   };
   const { attribution } = summary;
@@ -164,8 +169,9 @@ export function summarizeUsageOverviewSql(params: {
       attribution.byAgent.push({ agentId: agent.agentId, totals: usage });
     }
     summary.population += report.population;
-    // Every transcript is summarized here: pending and stale ones keep the per-session path.
     summary.cachedFiles += report.instances;
+    summary.pending += report.pending;
+    summary.stale += report.stale;
     summary.refreshedAt = Math.max(summary.refreshedAt, report.refreshedAt);
     summary.tableTotals.tokens += report.tableTotals.tokens;
     summary.tableTotals.cost += report.tableTotals.cost;

@@ -1,7 +1,4 @@
-import {
-  splitSystemPromptCacheBoundary,
-  stripSystemPromptCacheBoundary,
-} from "@openclaw/ai/internal/shared";
+import { stripSystemPromptCacheBoundary } from "@openclaw/ai/internal/shared";
 import {
   convertGoogleTools,
   mergeTransportHeaders,
@@ -39,7 +36,6 @@ import {
   resolveCacheRetention,
   resolveExplicitCachedContent,
 } from "./prompt-cache-retention.js";
-import { prependRuntimeContextForModel } from "./run/runtime-context-prompt.js";
 
 const GOOGLE_PROMPT_CACHE_CUSTOM_TYPE = "openclaw.google-prompt-cache";
 // CachedContent metadata responses are tiny (name + expireTime); cap the read so
@@ -227,11 +223,10 @@ export async function prepareGooglePromptCacheStreamFn(
 
   const inner = params.streamFn;
   return async (model, context, options) => {
-    const split = splitSystemPromptCacheBoundary(context.systemPrompt ?? "");
     const systemPrompt = sanitizeTransportPayloadText(
-      stripSystemPromptCacheBoundary(split?.stablePrefix ?? ""),
+      stripSystemPromptCacheBoundary(context.systemPrompt ?? ""),
     );
-    if (!split || !systemPrompt.trim()) {
+    if (!systemPrompt.trim()) {
       return inner(model, context, options);
     }
     const tools = convertGoogleTools(context.tools ?? []);
@@ -430,12 +425,6 @@ export async function prepareGooglePromptCacheStreamFn(
       {
         ...context,
         systemPrompt: undefined,
-        // Only a ready cache owns the stable system instructions. Keep fallback
-        // requests intact, and never persist this per-request suffix projection.
-        messages: prependRuntimeContextForModel(
-          context.messages,
-          sanitizeTransportPayloadText(stripSystemPromptCacheBoundary(split.dynamicSuffix)),
-        ),
       },
       // A provider cache resource belongs to its credential scope; inference
       // must not rotate to another project's API key while referencing it.

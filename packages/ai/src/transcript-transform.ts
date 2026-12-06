@@ -1,10 +1,17 @@
-import { DEFAULT_MISSING_TOOL_RESULT_TEXT } from "@openclaw/llm-core/types";
+import {
+  DEFAULT_MISSING_TOOL_RESULT_TEXT,
+  hasLegacyRuntimeContextEnvelope,
+  isRuntimeContextMessage,
+  labelRuntimeContextContent,
+  setRuntimeContextDataRanges,
+} from "@openclaw/llm-core/types";
 import { isImageWithMediaPayload } from "./media-payload.js";
 import { prepareModelBoundThinkingReplay } from "./providers/anthropic-model-contract.js";
 import {
   FAILED_ASSISTANT_REPLAY_TEXT,
   resolveFailedAssistantReplay,
 } from "./replay-turn-classification.js";
+import { boundToolCallArgumentsForReplay } from "./tool-arguments-replay.js";
 import { OPENAI_RESPONSES_APIS } from "./transports/openai-responses-contracts.js";
 import type {
   Api,
@@ -14,10 +21,32 @@ import type {
   Model,
   TextContent,
   ToolCall,
+  UserMessage,
 } from "./types.js";
 
 const NON_VISION_USER_IMAGE_PLACEHOLDER = "(image omitted: model does not support images)";
 const NON_VISION_TOOL_IMAGE_PLACEHOLDER = "(tool image omitted: model does not support images)";
+
+/** Project saved runtime system updates with the common runtime-context framing. */
+export function projectLegacyRuntimeContextMessage(message: UserMessage): UserMessage {
+  if (!message.operatorMessage || !isRuntimeContextMessage(message)) {
+    return message;
+  }
+  const text =
+    typeof message.content === "string"
+      ? message.content
+      : message.content.map((block) => block.text).join("");
+  const projected = {
+    ...message,
+    content: hasLegacyRuntimeContextEnvelope(text)
+      ? message.content
+      : labelRuntimeContextContent(message.content),
+  };
+  delete projected.operatorMessage;
+  // The shipped fallback discarded unlabelled offsets before framing its user content.
+  setRuntimeContextDataRanges(projected, []);
+  return projected;
+}
 
 function replaceImagesWithPlaceholder(
   content: (TextContent | ImageContent)[],
@@ -49,6 +78,7 @@ function transformAssistant<TApi extends Api>(
   model: Model<TApi>,
   toolCallIdMap: Map<string, string>,
   thinkingReplay: ReturnType<typeof prepareModelBoundThinkingReplay>,
+  toolArgumentReplay: "normalized" | "raw",
   normalizeToolCallId?: (id: string, model: Model<TApi>, source: AssistantHistoryMessage) => string,
 ): AssistantHistoryMessage {
   const replayMode = thinkingReplay({
@@ -66,7 +96,11 @@ function transformAssistant<TApi extends Api>(
     typeof message.content === "string"
       ? [{ type: "text" as const, text: message.content }]
       : message.content;
-  const content = blocks.flatMap((block) => {
+  const content = blocks.flatMap((sourceBlock) => {
+    const block =
+      sourceBlock.type === "toolCall" && toolArgumentReplay === "normalized"
+        ? boundToolCallArgumentsForReplay(sourceBlock)
+        : sourceBlock;
     if (block.type === "thinking") {
       if (replayMode === "drop") {
         return [];
@@ -111,6 +145,7 @@ export function transformMessages<TApi extends Api>(
   model: Model<TApi>,
   normalizeToolCallId?: (id: string, model: Model<TApi>, source: AssistantHistoryMessage) => string,
   toolResultOrder: "adjacent" | "recorded" = "adjacent",
+  toolArgumentReplay: "normalized" | "raw" = "normalized",
 ): Message[] {
   const toolCallIdMap = new Map<string, string>();
   const thinkingReplay = prepareModelBoundThinkingReplay(model);
@@ -186,6 +221,9 @@ export function transformMessages<TApi extends Api>(
     if (message.content == null) {
       message = { ...message, content: [] };
     }
+    if (message.role === "user") {
+      message = projectLegacyRuntimeContextMessage(message);
+    }
     if (message.role === "assistant") {
       const failedReplay = resolveFailedAssistantReplay(message, { pairingAware: false });
       message = transformAssistant(
@@ -193,6 +231,7 @@ export function transformMessages<TApi extends Api>(
         model,
         toolCallIdMap,
         thinkingReplay,
+        toolArgumentReplay,
         normalizeToolCallId,
       );
       flushToolCalls();

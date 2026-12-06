@@ -448,9 +448,9 @@ describe("WorkboardView", () => {
   });
 
   it.each(["board", "agent"] as const)("filters cards through the %s picker", (kind) => {
-    const onBoardFilterChange = vi.fn();
+    const onNavigate = vi.fn();
     const { state, container, renderView } = createWorkboardView({
-      ...(kind === "board" ? { onBoardFilterChange } : {}),
+      ...(kind === "board" ? { onNavigate } : {}),
       agentsList:
         kind === "agent"
           ? {
@@ -524,7 +524,7 @@ describe("WorkboardView", () => {
     expect(container.textContent).not.toContain(hiddenTitle);
     expect(container.textContent).toContain("Ops work");
     if (kind === "board") {
-      expect(onBoardFilterChange).toHaveBeenCalledWith("ops");
+      expect(onNavigate).toHaveBeenCalledWith("ops");
     } else {
       expect(state.agentFilter).toBe("ops");
       filterPicker(container, "Agent").onSelect("workboard-dispatcher");

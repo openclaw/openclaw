@@ -241,6 +241,11 @@ it.each([
     expectRetained();
     expect(run).toHaveBeenCalledOnce();
     expect(f.deps.enqueueSystemEvent).not.toHaveBeenCalled();
+    if (completion !== "succeeded") {
+      await f.cron.update(job.id, { enabled: true });
+      await f.tick(atMs + 60_001);
+      expect(f.history(job.id)).toHaveLength(completion === "failed" ? 2 : 1);
+    }
   },
 );
 

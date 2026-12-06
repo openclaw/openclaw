@@ -4,15 +4,6 @@ import type { OpenAIReasoningEffort } from "./providers/openai-reasoning-effort.
 import type { OpenAICompletionsToolChoice } from "./providers/openai-tool-projection.js";
 import type { StreamOptions } from "./types.js";
 
-/** Identity of a provider compaction checkpoint the server rejected on replay. */
-export type CompactionReplayRejection = {
-  data: string;
-  id?: string;
-};
-
-/** @deprecated Use CompactionReplayRejection. */
-export type OpenAIResponsesCompactionRejection = CompactionReplayRejection;
-
 export type CodeModeToolSurfaceObservation = {
   beforeToolIdentities: readonly string[];
   afterToolIdentities: readonly string[];
@@ -166,11 +157,7 @@ export type AnthropicEffort = "low" | "medium" | "high" | "xhigh" | "max";
 export type AnthropicThinkingDisplay = "summarized" | "omitted";
 
 export type AnthropicContextManagementOptions = {
-  anthropicServerCompaction?: boolean;
-  anthropicCompactThreshold?: number;
   cacheTtlPruning?: { tools?: { allow?: string[]; deny?: string[] } };
-  /** Internal owner notification after Anthropic rejects a replayed compaction checkpoint. */
-  onCompactionRejected?: (checkpoint: CompactionReplayRejection) => void;
 };
 
 /** Provider options shared by the Anthropic provider and canonical transport. */
@@ -236,8 +223,6 @@ export type BaseOpenAIStreamOptions = ProviderStreamOptions & {
   authProfileId?: string;
   firstEventTimeoutMs?: number;
   onFirstEventTimeout?: (reason: Error) => void;
-  /** Internal owner notification after a server rejects a persisted compaction checkpoint. */
-  onCompactionRejected?: (checkpoint: CompactionReplayRejection) => void;
   openclawCodeModeToolSurface?: boolean;
   openclawCodeModeAllowedHostedToolTypes?: Set<string>;
   frequencyPenalty?: number;

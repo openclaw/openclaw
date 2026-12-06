@@ -2,11 +2,7 @@ import type { SqliteIntegrityCheckOptions } from "../infra/sqlite-integrity.js";
 import { SCHEMA_MIGRATION_BACKUP_TABLES } from "./schema-migration-backup-tables.js";
 import { resolveSchemaMigrationIntegrityTables } from "./schema-migration-integrity-tables.js";
 
-type SchemaMigration = {
-  kind: "agent" | "state";
-  foundVersion: number;
-  supportedVersion: number;
-};
+type SchemaMigration = Parameters<typeof resolveSchemaMigrationIntegrityTables>[0];
 
 /** Missing steps and same-version repairs retain the full-file recovery contract. */
 export function resolveSchemaMigrationBackupTables(

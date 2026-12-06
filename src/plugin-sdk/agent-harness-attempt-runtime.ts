@@ -492,7 +492,7 @@ type PresentationStage =
   | "onReasoningEnd";
 
 export class AgentHarnessProjectionSettlement<
-  TParams extends AgentHarnessAttemptParamsV2 = AgentHarnessAttemptParamsV2,
+  TParams extends Omit<AgentHarnessAttemptParamsV2, "thinkLevel"> = AgentHarnessAttemptParamsV2,
 > {
   readonly params: TParams;
   private stage: string | undefined;
