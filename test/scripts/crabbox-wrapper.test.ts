@@ -1242,7 +1242,7 @@ child.once("exit", (code, signal) => {
         } else if (proof.kind === "stdin") {
           await waitForReadiness(stdinReadyPath);
           if (proof.target === "capsule") {
-            expect(readdirSync(syncRoot)).toHaveLength(1);
+            expect(readdirSync(syncRoot).filter((name) => name !== "mirrors")).toHaveLength(1);
           }
           stop();
         } else if (hasDescendant) {
@@ -1364,6 +1364,8 @@ child.once("exit", (code, signal) => {
             expect(output).toContain(allocation);
           } else if (blacksmith && existsSync(syncRoot)) {
             expectMirrorDirectories(syncRoot, producer);
+          } else if (proof.kind === "stdin" && proof.target === "capsule") {
+            expectOnlySourceMirror(syncRoot, producer);
           } else {
             expect(existsSync(syncRoot) ? readdirSync(syncRoot) : []).toEqual([]);
           }
@@ -1413,14 +1415,12 @@ child.once("exit", (code, signal) => {
               expect(
                 readdirSync(scriptTmpRoot).filter((name) => name.startsWith("openclaw-crabbox-")),
               ).toEqual([path.basename(failedPath)]);
-              expect(readdirSync(syncRoot)).toEqual([]);
+              expectOnlySourceMirror(syncRoot, producer);
             }
-          } else if (blacksmith) {
+          } else {
             expectIdleSourceMirror(identity!.cwd, producer, syncRoot);
             expectFileText(identity!.cwd, "fixture.txt", "original source\n");
             expect(existsSync(path.join(identity!.cwd, ".crabbox"))).toBe(false);
-          } else {
-            expect(existsSync(identity!.cwd)).toBe(false);
           }
         }
         expectFileText(producer, "fixture.txt", "original source\n");
