@@ -481,7 +481,7 @@ export function createCrabboxWorkerProvider(
             },
           };
         };
-        const prepareProject = async () => {
+        const prepareProject = async (): Promise<void> => {
           if (project && (await warmImages.lookupLease(leaseId))?.phase !== "enrolled") {
             context.reportStartupPhase("preparing-repository");
             let captured: boolean | "source-running";
@@ -541,7 +541,7 @@ export function createCrabboxWorkerProvider(
               if (overlap || runtimeSetupFailed) {
                 throw error;
               }
-              await failProvisionAfterCleanup(
+              return await failProvisionAfterCleanup(
                 { ...context, id: leaseId, stopLease: stopProvisionLease },
                 error,
               );
@@ -589,6 +589,7 @@ export function createCrabboxWorkerProvider(
                 )
               ).run();
             }
+            workSignal.throwIfAborted();
             context.reportStartupPhase("enrolling");
             enrollment = await beginNodeEnrollment();
             signal?.throwIfAborted();

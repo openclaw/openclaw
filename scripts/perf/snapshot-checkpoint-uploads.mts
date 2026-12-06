@@ -180,7 +180,7 @@ try {
   };
   await measure("baseline");
   await measure("candidate");
-  const rows = [];
+  const rows: Awaited<ReturnType<typeof measure>>[] = [];
   for (let i = 0; i < 5; i++) {
     for (const kind of ["baseline", "candidate"]) {
       rows.push(await measure(kind));
