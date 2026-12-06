@@ -1,4 +1,5 @@
 #if os(iOS)
+import OpenClawKit
 import Testing
 import UIKit
 import UniformTypeIdentifiers
@@ -61,6 +62,58 @@ struct ChatComposerTextViewIOSTests {
 
         #expect(textView.markedTextRange == nil)
         #expect(textView.text.isEmpty)
+    }
+
+    @Test func `dictated words follow the draft in the secondary color until they land`() {
+        let textView = ChatComposerTextViewIOSFactory.makeConfiguredTextView()
+        textView.applyDraftText("Repotted it.", provisional: "What plant is this")
+        #expect(textView.text == "Repotted it. What plant is this")
+        let dictated = textView.attributedText.attribute(.foregroundColor, at: 14, effectiveRange: nil) as? UIColor
+        #expect(dictated == OpenClawIOSBrand.secondaryText)
+        let draft = textView.attributedText.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? UIColor
+        #expect(draft == .label)
+
+        // The finished words arrive in the draft and the field is plain text again.
+        textView.applyDraftText("Repotted it. What plant is this?")
+        #expect(textView.text == "Repotted it. What plant is this?")
+        let landed = textView.attributedText.attribute(.foregroundColor, at: 14, effectiveRange: nil) as? UIColor
+        #expect(landed == .label)
+        #expect(textView.typingAttributes[.foregroundColor] as? UIColor == .label)
+    }
+
+    @Test func `dictation into an empty field shows only the words`() {
+        #expect(ChatComposerUITextView.joined(draft: "", dictation: "Hello") == "Hello")
+        #expect(ChatComposerUITextView.joined(draft: "Hi ", dictation: "there") == "Hi there")
+        #expect(ChatComposerUITextView.joined(draft: "Hi", dictation: "there") == "Hi there")
+    }
+
+    @Test func `typing waits while dictated words are showing`() {
+        let textView = ChatComposerTextViewIOSFactory.makeConfiguredTextView()
+        let coordinator = ChatComposerTextViewIOS.Coordinator(.init(
+            text: .constant(""),
+            provisionalText: "What plant",
+            focusRequested: false,
+            isEnabled: true,
+            minHeight: 0,
+            maxHeight: 120,
+            onFocusChange: { _ in },
+            onHistoryUp: { _ in false },
+            onHistoryDown: { false },
+            onPasteImageAttachment: nil))
+        #expect(!coordinator.textView(
+            textView,
+            shouldChangeTextIn: NSRange(location: 0, length: 0),
+            replacementText: "a"))
+        coordinator.parent.provisionalText = ""
+        #expect(coordinator.textView(
+            textView,
+            shouldChangeTextIn: NSRange(location: 0, length: 0),
+            replacementText: "a"))
+    }
+
+    @Test func `dictation bars stay shorter than the glyphs beside them`() {
+        #expect(ChatDictationWaveformRenderer.barHeight(level: 1, serial: 0) <= ChatDictationFooterMetrics.barMaxHeight)
+        #expect(ChatDictationWaveformRenderer.barHeight(level: 0, serial: 3) == ChatDictationFooterMetrics.barWidth)
     }
 
     @Test func `return insertion respects caret and selection`() {
@@ -197,8 +250,8 @@ struct ChatComposerTextViewIOSTests {
         #expect(downCalls == 2)
     }
 
-    @Test("The installed router uses the current parent for history and image paste")
-    func routesThroughCurrentParent() throws {
+    @Test
+    func `The installed router uses the current parent for history and image paste`() throws {
         let textView = ChatComposerTextViewIOSFactory.makeConfiguredTextView()
         let coordinator = self.installInputRouter(on: textView)
         defer { withExtendedLifetime(coordinator) {} }
