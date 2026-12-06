@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { ignoreMissingPath } from "../../infra/errno.js";
 import { quoteGitConfig, requireGitCommandOutput } from "../../infra/git-exec.js";
@@ -33,10 +34,15 @@ export async function fetchRemoteDefault(
   if (cached.cleanup === "uncertain") {
     throw new CommandProcessCleanupError();
   }
-  const advertised = await runGit(transportRoot, ["ls-remote", "--symref", remote, "HEAD"], {
-    ...options,
-    timeoutMs: 30_000,
-  });
+  // A caller-supplied transport already carries a Gateway-owned remote and clean metadata.
+  // Otherwise the repository's own config is untrusted input: read it through the same filter
+  // the fetch transport uses instead of letting Git spawn its command settings.
+  const advertised = transport
+    ? await runGit(transportRoot, ["ls-remote", "--symref", remote, "HEAD"], {
+        ...options,
+        timeoutMs: 30_000,
+      })
+    : await runSanitizedLsRemote(transportRoot, remote, options);
   if (advertised.cleanup === "uncertain") {
     throw new CommandProcessCleanupError();
   }
@@ -177,6 +183,123 @@ async function fetchDefaultWithIsolatedRefs(
   );
 }
 
+/**
+ * Repository config can name programs Git runs for transport or authentication. A sandbox that
+ * can write `.git/config` controls these keys, so Gateway-run network Git never copies them from
+ * repository-controlled scopes. Operator-owned global, system, and command-line scopes stay trusted.
+ * Git lowercases section and variable names but keeps subsections, hence the case-insensitive match.
+ */
+const EXECUTABLE_GIT_CONFIG_KEY =
+  /^(?:core\.(?:sshcommand|askpass|gitproxy|alternaterefscommand|fsmonitor|hookspath|pager|editor)|remote\..*\.(?:uploadpack|receivepack|vcs)|credential\..*helper|uploadpack\.packobjectshook|filter\..*|include(?:if)?\..*)$/iu;
+const REPOSITORY_CONFIG_SCOPE = /^(?:local|worktree)$/u;
+
+/** Never let repository config re-enable the `ext::` transport, which runs an arbitrary command. */
+const TRANSPORT_POLICY_CONFIG = [
+  ["protocol.ext.allow", "never"],
+  // A local remote's upload-pack reads its own repository config; keep it from running this too.
+  ["core.alternateRefsCommand", "true"],
+] as const;
+
+/** Resolve the selected remote's settings, minus every key that can make Git run a program. */
+async function readTransportConfigEntries(
+  transportRoot: string,
+  remote: string,
+  options: NonNullable<Parameters<typeof runGit>[2]>,
+  tolerateMissingDestination = false,
+): Promise<[string, string][]> {
+  // Resolve conditional includes against the transport before changing Git metadata.
+  const config = await requireGit(
+    transportRoot,
+    [
+      "config",
+      "--null",
+      "--show-scope",
+      "--includes",
+      "--get-regexp",
+      `^((core|extensions|url|http|credential|protocol|fetch|transfer|ssh|pack|index|fsck)\\.|safe\\.directory$|remote\\.${escapeRegExp(remote)}\\.)`,
+    ],
+    options,
+  );
+  const entries: [string, string][] = [];
+  // `--show-scope --null` emits `scope NUL key NL value NUL` per entry.
+  const fields = config.split("\0");
+  for (let index = 0; index + 1 < fields.length; index += 2) {
+    const scope = fields[index]!;
+    const field = fields[index + 1]!;
+    const separator = field.indexOf("\n");
+    const key = separator < 0 ? field : field.slice(0, separator);
+    if (/^(?:core\.(?:bare|worktree)|extensions\.refstorage)$/iu.test(key)) {
+      continue;
+    }
+    if (REPOSITORY_CONFIG_SCOPE.test(scope) && EXECUTABLE_GIT_CONFIG_KEY.test(key)) {
+      continue;
+    }
+    entries.push([key, separator < 0 ? "true" : field.slice(separator + 1)]);
+  }
+  if (!entries.some(([key]) => key === `remote.${remote}.url`)) {
+    // Legacy remote files belong to the selected transport's original metadata.
+    const resolved = await runGit(transportRoot, ["ls-remote", "--get-url", remote], options);
+    if (resolved.cleanup === "uncertain") {
+      throw new CommandProcessCleanupError();
+    }
+    if (resolved.termination === "exit" && resolved.code === 0) {
+      entries.push([
+        `remote.${remote}.url`,
+        requireGitCommandOutput("git ls-remote --get-url", resolved).trim(),
+      ]);
+    } else if (!tolerateMissingDestination) {
+      requireGitCommandOutput("git ls-remote --get-url", resolved);
+    }
+    // Otherwise the remote has no usable destination and the caller's own command reports it.
+  }
+  return entries;
+}
+
+function serializeTransportConfig(entries: readonly (readonly [string, string])[]): string {
+  return entries
+    .map(([key, value]) => {
+      const [, section, subsection, name] = /^([^.]+)\.(?:(.*)\.)?([^.]+)$/u.exec(key)!;
+      return `[${section}${subsection === undefined ? "" : ` ${quoteGitConfig(subsection)}`}]\n${name}=${quoteGitConfig(value)}\n`;
+    })
+    .join("");
+}
+
+/** Ask the remote for its default branch without Git reading the repository's own config. */
+async function runSanitizedLsRemote(
+  transportRoot: string,
+  remote: string,
+  options: NonNullable<Parameters<typeof runGit>[2]>,
+) {
+  const entries = await readTransportConfigEntries(transportRoot, remote, options, true);
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-ls-remote-"));
+  try {
+    // A bare skeleton gives Git a valid empty repository; ls-remote reads no local objects.
+    await fs.mkdir(path.join(directory, "objects"));
+    await fs.mkdir(path.join(directory, "refs"));
+    await fs.writeFile(path.join(directory, "HEAD"), "ref: refs/heads/main\n");
+    const configPath = path.join(directory, "transport.config");
+    await fs.writeFile(configPath, serializeTransportConfig(entries), { mode: 0o600 });
+    return await runGit(transportRoot, ["ls-remote", "--symref", remote, "HEAD"], {
+      ...options,
+      timeoutMs: 30_000,
+      env: appendGitConfig(
+        {
+          ...options.env,
+          GIT_DIR: directory,
+          GIT_COMMON_DIR: directory,
+          GIT_CONFIG_GLOBAL: configPath,
+          GIT_CONFIG_NOSYSTEM: "1",
+          GIT_CONFIG_PARAMETERS: undefined,
+          GIT_CONFIG_COUNT: "0",
+        },
+        [["core.bare", "true"], ...TRANSPORT_POLICY_CONFIG],
+      ),
+    });
+  } finally {
+    await fs.rm(directory, { recursive: true, force: true });
+  }
+}
+
 /** Preserve the selected remote's configuration without scanning unrelated session refs. */
 export async function withIsolatedWorktreeGitTransport<T>(
   transportRoot: string,
@@ -185,34 +308,7 @@ export async function withIsolatedWorktreeGitTransport<T>(
   run: (transport: NonNullable<Parameters<typeof runGit>[2]>) => Promise<T>,
   remote = "origin",
 ): Promise<T> {
-  // Resolve conditional includes against the transport before changing Git metadata.
-  const config = await requireGit(
-    transportRoot,
-    [
-      "config",
-      "--null",
-      "--includes",
-      "--get-regexp",
-      `^((core|extensions|url|http|credential|protocol|fetch|transfer|ssh|pack|index|fsck)\\.|safe\\.directory$|remote\\.${escapeRegExp(remote)}\\.)`,
-    ],
-    options,
-  );
-  const entries: [string, string][] = [];
-  for (const field of config.split("\0").filter(Boolean)) {
-    const separator = field.indexOf("\n");
-    const key = separator < 0 ? field : field.slice(0, separator);
-    if (/^(?:core\.(?:bare|worktree)|extensions\.refstorage)$/iu.test(key)) {
-      continue;
-    }
-    entries.push([key, separator < 0 ? "true" : field.slice(separator + 1)]);
-  }
-  if (!entries.some(([key]) => key === `remote.${remote}.url`)) {
-    // Legacy remote files belong to the selected transport's original metadata.
-    entries.push([
-      `remote.${remote}.url`,
-      await requireGit(transportRoot, ["ls-remote", "--get-url", remote], options),
-    ]);
-  }
+  const entries = await readTransportConfigEntries(transportRoot, remote, options);
   return await withGitObjectStoreTransport(
     transportRoot,
     (cwd, command) => requireGit(cwd, command, options),
@@ -242,16 +338,7 @@ export async function withIsolatedWorktreeGitTransport<T>(
       try {
         // Keep resolved transport policy in protected config scope, never proportional-size env.
         const configPath = path.join(staging, "transport.config");
-        await fs.writeFile(
-          configPath,
-          entries
-            .map(([key, value]) => {
-              const [, section, subsection, name] = /^([^.]+)\.(?:(.*)\.)?([^.]+)$/u.exec(key)!;
-              return `[${section}${subsection === undefined ? "" : ` ${quoteGitConfig(subsection)}`}]\n${name}=${quoteGitConfig(value)}\n`;
-            })
-            .join(""),
-          { mode: 0o600 },
-        );
+        await fs.writeFile(configPath, serializeTransportConfig(entries), { mode: 0o600 });
         const transport = {
           ...options,
           refMutationDirectory: staging,
@@ -268,10 +355,7 @@ export async function withIsolatedWorktreeGitTransport<T>(
               GIT_CONFIG_PARAMETERS: undefined,
               GIT_CONFIG_COUNT: "0",
             },
-            [
-              ["core.bare", "true"],
-              ["core.alternateRefsCommand", "true"],
-            ],
+            [["core.bare", "true"], ...TRANSPORT_POLICY_CONFIG],
           ),
         };
         const result = await run(transport);
