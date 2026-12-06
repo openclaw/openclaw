@@ -71,7 +71,7 @@ it("keeps run-scoped capture receipts out of the shared installed index", async 
     const runStateDir = state.path("run-state");
     // agent exec pins operator install roots while its redirected state dir receives
     // the captures; the shared index must not gain receipts pointing into that run.
-    await withPluginInstallRoots(operatorRoots, () =>
+    withPluginInstallRoots(operatorRoots, () =>
       withPluginSourceCaptureStorage({ stateDir: runStateDir, placement: "state" }, () => {
         preparePluginNativeAdmissions(fixture.index, cache);
         resources.capture(cache, fixture.root);
