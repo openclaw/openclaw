@@ -19,6 +19,7 @@ import { loadExactSessionEntry } from "../config/sessions/session-accessor.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { appendTranscriptMessage } from "../config/sessions/session-accessor.sqlite-transcript-write.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
+import { resolvePhysicalSessionStorePath } from "../config/sessions/session-store-path.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { ensureSessionPendingInputsSchema } from "../state/openclaw-agent-pending-inputs-schema.js";
@@ -482,6 +483,7 @@ it("preserves requester custody and resumes a subagent yielded on a background e
       sessionKey: childTarget.sessionKey,
       startedAt: Date.now(),
       cwd: "/tmp",
+      cleanupMs: 60_000,
       maxOutputChars: 1000,
       totalOutputChars: 0,
       pendingStdoutChars: 0,
@@ -499,9 +501,14 @@ it("preserves requester custody and resumes a subagent yielded on a background e
         agentId: childTarget.agentId,
         sessionKey: childTarget.sessionKey,
         sessionId: childTarget.sessionId,
-        storePath: loadExactSessionEntry(childTarget)!.storePath,
+        storePath: resolvePhysicalSessionStorePath(childTarget, cfg),
+        generation: "test-gen",
       },
-      processActivity: { deadlineAtMs: Date.now() + 60_000 },
+      processActivity: {
+        deadlineAtMs: Date.now() + 60_000,
+        resultSettled: false,
+        lastOutputAtMs: Date.now(),
+      },
     });
     addSession(proc);
     const resumedSessions: Array<{

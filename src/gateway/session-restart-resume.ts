@@ -23,6 +23,7 @@ import {
   createLiveRestartResumeMarker,
   isRestartResumeEntryOutOfScope,
   restartResumeMarkerMatchesRun,
+  restartResumeSelectionOwnsRetainedRun,
   selectPendingRestartShellCalls,
   selectRestartResumeOperatorSource,
 } from "../config/sessions/session-restart-resume-scope.js";
@@ -176,9 +177,7 @@ async function persistRunningSessions(
               ? entry.lifecycleRunId
               : resolveSessionYieldedRequesterRunId(entry);
             const ownsCurrentRequester =
-              (session.liveChild &&
-                session.sourceRunId !== undefined &&
-                session.sourceRunId === retainedRequesterRunId) ||
+              restartResumeSelectionOwnsRetainedRun(session, retainedRequesterRunId) ||
               (session.interruptedOperation &&
                 (!session.completionInput ||
                   (retainedRequesterRunId &&
