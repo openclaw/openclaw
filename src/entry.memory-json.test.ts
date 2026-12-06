@@ -46,6 +46,7 @@ import { createPluginCliLoadSession } from "./plugins/cli-registry-loader.js";
 import { registerPluginCliCommandsFromValidatedConfig } from "./plugins/cli.js";
 import { createPluginCache, retirePluginCache } from "./plugins/plugin-cache.js";
 import { createDeferredCore } from "./shared/deferred.js";
+import { resolveTestNodeExecPath } from "./test-utils/node-process.js";
 import { acquireTestPortBlock } from "./test-utils/port-claims.js";
 
 type MemoryRootFixture = {
@@ -481,22 +482,12 @@ async function prepareReleasedIndex(
   const fixture = new URL("../test/fixtures/llama-cpp-upgrade/", import.meta.url);
   const dirs = createTempDirTracker();
   onTestFinished(() => dirs.cleanup());
+  // Doctor loads bundled repair surfaces outside the configured plugin allowlist.
   const runtime = createBuiltRuntime(dirs.make("openclaw-llama-upgrade-"), undefined, {
-    emptyExtensions: true,
+    copyDirectories: true,
   });
-  // Bundle trust requires physical containment in the private package, not symlinks out of it.
-  for (const id of [
-    "llama-cpp",
-    "memory-core",
-    "skill-workshop",
-    ...(recordLocal ? ["openai"] : []),
-  ]) {
-    const plugin = path.join("dist", "extensions", id);
-    await fs.cp(path.resolve(plugin), path.join(runtime, plugin), {
-      recursive: true,
-      mode: fs.constants.COPYFILE_FICLONE,
-    });
-  }
+  // The isolated package's dependency realpath hook requires Node, even in a Bun Vitest shard.
+  const node = resolveTestNodeExecPath();
   await fs.symlink(
     path.resolve("skills"),
     path.join(runtime, "skills"),
@@ -540,9 +531,9 @@ async function prepareReleasedIndex(
   }
   // Doctor cold-starts this command; the fallback matrix supplies a healthy listener instead.
   if (process.platform === "win32") {
-    await fs.copyFile(process.execPath, old);
+    await fs.copyFile(node, old);
   } else {
-    await fs.symlink(process.execPath, old);
+    await fs.symlink(node, old);
   }
   await fs.writeFile(modelPath, "GGUFsynthetic");
   await fs.writeFile(
@@ -638,7 +629,7 @@ async function prepareReleasedIndex(
     },
   } satisfies OpenClawConfig;
   const cli = async (...argv: string[]) => {
-    const result = await instance.cli(argv, { timeoutMs: 90_000 });
+    const result = await instance.cli(argv, { execPath: node, timeoutMs: 90_000 });
     expect(
       result.code,
       `${argv.join(" ")}\n${result.stdout.slice(-2048)}\n${result.stderr.slice(-2048)}`,
@@ -859,9 +850,7 @@ it(
         receipts.push({
           phase,
           localGets: events.length - embeddings.length,
-          embeddings: embeddings.map((e) =>
-            e.selectedPath ? { ...e, selectedPath: path.basename(e.selectedPath) } : e,
-          ),
+          embeddings,
         });
         return JSON.parse(stdout);
       };
@@ -926,7 +915,11 @@ it(
       }
     }
     console.info(
-      JSON.stringify({ releasedIndexTableDigests: tableDigests, fallbackWire: receipts }),
+      JSON.stringify(
+        { releasedIndexTableDigests: tableDigests, fallbackWire: receipts },
+        (key, value: unknown) =>
+          key === "selectedPath" && typeof value === "string" ? path.basename(value) : value,
+      ),
     );
   },
 );
