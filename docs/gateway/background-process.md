@@ -169,6 +169,11 @@ and `process kill`, session reset and Gateway stop end it. These processes do no
 survive a Gateway restart; only the root command does. `process kill` on a running
 durable command and `timeoutSeconds` still stop the entire tree.
 
+During shutdown, OpenClaw cancels pending status polls for durable commands.
+An interrupted turn waits for its durable launch to settle and leaves the saved
+command to the next Gateway. On startup, OpenClaw checks the service manager
+again for the command's outcome. An accepted Stop still records its outcome.
+
 On Linux the registry launches a transient `openclaw-proc-<opaque id>` user service
 outside the Gateway's cgroup. When the root command exits, the unit stays loaded
 (`RemainAfterExit=yes`) with the real exit status, whatever that status is, so processes
@@ -419,8 +424,10 @@ elevated commands from sandboxed sessions, still require owned process-tree clea
 
 When a host command requires process-tree cleanup, a `pty` request falls back to
 the child-process path before starting a native PTY and reports a warning. Commands
-that require a terminal may fail under that fallback. Cleanup failures remain
-uncertain rather than being reported as a clean shutdown.
+that require a terminal may fail under that fallback. OpenClaw cloud workers always
+take this fallback, because their portable runtime does not ship the native PTY
+module. Cleanup failures remain uncertain rather than being reported as a clean
+shutdown.
 
 ## process tool
 
@@ -452,6 +459,7 @@ Notes:
 - A repeated `kill` of a retained finished session returns its terminal facts without sending another signal or consuming output. An unknown or cleared session ID does not confirm termination.
 - Process context shown at turn start is a snapshot. Later `process` results supersede it; the snapshot is not refreshed during the turn.
 - Use `poll`/`log` for status, logs, or completion confirmation when automatic completion wake is unavailable.
+- Reading a finished command with `poll` or `log` in the chat that started it acknowledges its completion. A child can read the same result without canceling the parent chat's notification.
 - Use `log` before recovering an interactive CLI, so the current transcript, stdin state, and input-wait hint are visible together.
 - Use `write`/`send-keys`/`submit`/`paste`/`kill` when you need input or intervention.
 - `process list` includes a derived `name` (command verb + target) for quick scans.
@@ -505,6 +513,14 @@ Send stdin:
 
 ```json
 { "tool": "process", "action": "write", "sessionId": "<id>", "data": "y\n" }
+```
+
+To finish input, set `eof: true` on a `write` action. On macOS and Linux,
+canonical PTY commands such as `cat` and `wc` receive the final partial line
+and EOF without an added newline:
+
+```json
+{ "tool": "process", "action": "write", "sessionId": "<id>", "data": "abc", "eof": true }
 ```
 
 Send PTY keys:

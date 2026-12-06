@@ -11,7 +11,10 @@ let chatUILogger = Logger(subsystem: "ai.openclaw", category: "OpenClawChatUI")
 @Observable
 public final class OpenClawChatViewModel {
     public internal(set) var messages: [OpenClawChatMessage] = [] {
-        didSet { self.sourcePreviewState.update(self.messages) }
+        didSet {
+            self.olderHistorySourceCounts = nil
+            self.sourcePreviewState.update(self.messages)
+        }
     }
 
     #if os(iOS)
@@ -224,7 +227,11 @@ public final class OpenClawChatViewModel {
     var localSendRevision: UInt64 = 0
     // Capped or filtered rosters can omit the active row. Reset this projection with session-owned state.
     var retainedActiveSession: OpenClawChatSessionEntry?
-    var legacySessions: [OpenClawChatSessionEntry] = []
+    var legacySessions: [OpenClawChatSessionEntry] = [] {
+        didSet { self.sessionRosterIndex = nil }
+    }
+
+    @ObservationIgnored var sessionRosterIndex: ChatSessionRosterIndex?
     var rosterClock = OpenClawChatSessionSnooze.RosterClock()
 
     public internal(set) var sidebarData: OpenClawChatSessionSidebarData?
@@ -572,6 +579,8 @@ public final class OpenClawChatViewModel {
     var olderHistoryLoadFailed = false
     /// Rows prepended from older pages. A newest-page refresh does not contain them, so it keeps them.
     @ObservationIgnored var olderHistoryMessageIDs: Set<UUID> = []
+    /// Source identities of the loaded rows, seeded only when paging needs them.
+    @ObservationIgnored var olderHistorySourceCounts: [String: Int]?
     @ObservationIgnored var olderHistoryLoad: (id: UInt64, cursor: String, task: Task<Bool, Never>)?
     @ObservationIgnored var lastOlderHistoryLoadID: UInt64 = 0
     /// False while the reader owns the scroll; an older page waits to publish until it is true.

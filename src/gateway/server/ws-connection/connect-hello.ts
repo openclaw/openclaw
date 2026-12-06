@@ -345,7 +345,11 @@ export async function sendGatewayHello(
       maxPayload: MAX_PAYLOAD_BYTES,
       maxBufferedBytes: MAX_BUFFERED_BYTES,
       tickIntervalMs: TICK_INTERVAL_MS,
-      attachments: resolveChatAttachmentPolicy(context.configSnapshot),
+      attachments: resolveChatAttachmentPolicy(
+        context.configSnapshot,
+        connectParams.caps?.includes(GATEWAY_CLIENT_CAPS.CHAT_VIDEO_UPLOAD) &&
+          context.configSnapshot.gateway?.uploads?.enabled !== false,
+      ),
       allowedSessionVisibilities: allowedSessionVisibilities(context.configSnapshot),
       hasMultipleSessionSharingIdentities: hasMultipleResidentSessionSharingIdentities(),
     },

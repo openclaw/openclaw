@@ -56,7 +56,6 @@ export async function loadUsageOverviewSqlAgents(params: {
   agentId?: string;
   startMs: number;
   endMs: number;
-  includeUntimestamped?: boolean;
   dayBucket?: UsageDailyBucket;
   grouping: "instance" | "family";
   page: UsageOverviewSqlPageOrder;

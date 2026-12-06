@@ -59,9 +59,6 @@ import {
 } from "./placement-turn-claim-events.js";
 import { projectWorkerInferenceError } from "./worker-error.js";
 
-type WorkerInferenceStreamEvent = WorkerInferenceEventParams["event"];
-export type WorkerInferenceExecutionParams = Parameters<WorkerInferenceExecutor>[0];
-
 function buildContext(context: WorkerInferenceContext): Context | undefined {
   const tools: Tool[] = [];
   for (const tool of context.tools ?? []) {
@@ -84,7 +81,7 @@ function buildContext(context: WorkerInferenceContext): Context | undefined {
 function toWorkerStreamEvent(
   event: AssistantMessageEvent,
   modelIdentity: WorkerInferenceModelIdentity,
-): WorkerInferenceStreamEvent | undefined {
+): WorkerInferenceEventParams["event"] | undefined {
   switch (event.type) {
     case "start":
       return {
@@ -127,7 +124,7 @@ function toWorkerStreamEvent(
 
 export const executePreparedWorkerInference = async (
   approved: PreparedWorkerInference,
-  params: WorkerInferenceExecutionParams,
+  params: Parameters<WorkerInferenceExecutor>[0],
 ): ReturnType<WorkerInferenceExecutor> => {
   const { identity, request, signal } = params;
   const { config, agentDir } = approved.runtimeSnapshot;

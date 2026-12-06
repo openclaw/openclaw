@@ -4,12 +4,17 @@ import {
   readBackgroundResultPlacement,
 } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 
-/** Reserve accepted artifacts before filling the ordinary suffix; a placement owns its payload cost. */
+/**
+ * Reserve accepted artifacts before filling the ordinary suffix; a placement owns its payload cost.
+ * The reserved boundary stands for all earlier history: it outranks newer rows, but never a
+ * required payload.
+ */
 export function fitBackgroundResultDependencies(
   selected: readonly { seq: number; serialized_bytes: number }[],
   candidates: readonly { seq: number; serialized_bytes: number; event: unknown }[],
   headerBytes: number,
   maxBytes?: number,
+  reservedSeq?: number,
 ): {
   rows: { seq: number; serialized_bytes: number }[];
   serializedBytes: number;
@@ -29,6 +34,7 @@ export function fitBackgroundResultDependencies(
     }),
     headerBytes,
     maxBytes,
+    reservedSeq,
   );
 }
 
@@ -45,6 +51,7 @@ export function fitBackgroundResultDependencyFacts(
   }[],
   headerBytes: number,
   maxBytes?: number,
+  reservedSeq?: number,
 ): {
   rows: { seq: number; serialized_bytes: number }[];
   serializedBytes: number;
@@ -84,6 +91,14 @@ export function fitBackgroundResultDependencyFacts(
   }
   if (maxBytes !== undefined && serializedBytes > maxBytes) {
     throw new RangeError("Required background result payload exceeds the session context limit");
+  }
+  const boundary = selected.find((row) => row.seq === reservedSeq);
+  if (
+    boundary &&
+    (maxBytes === undefined || serializedBytes + boundary.serialized_bytes <= maxBytes)
+  ) {
+    retained.set(boundary.seq, boundary);
+    serializedBytes += boundary.serialized_bytes;
   }
   let truncated = false;
   for (const row of selected.toSorted((left, right) => right.seq - left.seq)) {

@@ -71,10 +71,9 @@ the connection must hold `operator.admin`. The deployment-level
 The **Owner** field under **Agent** shows the human responsible for an automation.
 Its current human owner or an administrator can select another existing profile.
 Transferring ownership pauses the automation, cancels any active occurrence, and
-retires captured credentials and operator authority; it does not lend the previous
-owner's account to the recipient.
-The recipient must select an available inference account or recapture runtime
-authority before resuming model execution.
+retires captured operator authority. Model execution uses the owning agent's
+normal credentials or the automation's explicit `model@profile` pin.
+The recipient must recapture runtime authority when required before resuming model execution.
 Existing jobs inherit a human owner from trusted creator provenance when available.
 Jobs without that provenance remain administrator-managed.
 
@@ -1353,6 +1352,10 @@ has `operator.admin`: a non-admin caller sees only its own pairing entries, and
 can approve, reject, rotate, revoke, or remove only its own device entry. This
 holds on every transport: a device token used as the bearer on a Gateway HTTP
 plugin route such as `/api/v1/admin/rpc` gets the same answers as over WebSocket.
+The `/pair pending` and `/pair approve` commands use these same manual-pairing
+rules and lifecycle. A verified channel command owner can still approve a node;
+that channel authority grants only the `operator.pairing` ceiling for operator
+scopes.
 
 ## Node pairing approvals
 

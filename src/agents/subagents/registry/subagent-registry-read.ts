@@ -164,6 +164,11 @@ function isWaitingSubagentRun(entry: SubagentRunRecord): boolean {
   return !entry.collect && isYieldedSubagentRun(entry);
 }
 
+/** The settle wake, not the original spawn, records which yielded requester it owes. */
+export function hasRequesterWakeForRun(child: SubagentRunRecord, runId: string): boolean {
+  return child.requesterSettleWake?.requesterRunId === runId;
+}
+
 type YieldWaitSource = "waiting" | "resume" | undefined;
 
 function resolveYieldWaitingChild(
@@ -177,8 +182,7 @@ function resolveYieldWaitingChild(
     if (
       resolveRecordedRequester(child) !== agentId ||
       child.requesterSettleWake?.requesterYieldBatch !== true ||
-      (child.requesterSettleWake.requesterRunId &&
-        child.requesterSettleWake.requesterRunId !== runId)
+      (child.requesterSettleWake.requesterRunId && !hasRequesterWakeForRun(child, runId))
     ) {
       continue;
     }
@@ -335,10 +339,18 @@ export function resolveSessionYieldWait(
 /** Resolve live owners through the existing aliases without scanning retained history. */
 export function listActiveSubagentSessionKeys(): string[] {
   const runIds = new Set([...listLiveAgentRunIds(), ...listSwarmRunReservationIds()]);
+  return listSubagentSessionKeysForRuns(runIds, true);
+}
+
+/** Resolve published run IDs through both protocol and scheduler aliases. */
+export function listSubagentSessionKeysForRuns(
+  runIds: ReadonlySet<string>,
+  activeOnly = false,
+): string[] {
   const sessionKeys = new Set<string>();
   for (const runId of getSubagentSessionReadLookup(subagentRuns).selectRunIds(runIds)) {
     const entry = subagentRuns.get(runId);
-    if (entry && (isSubagentRunLive(entry) || isSubagentRunQueued(entry))) {
+    if (entry && (!activeOnly || isSubagentRunLive(entry) || isSubagentRunQueued(entry))) {
       sessionKeys.add(entry.childSessionKey);
     }
   }

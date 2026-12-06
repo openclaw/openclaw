@@ -431,6 +431,9 @@ export function normalizePluginToolMetadata(
       ...(profiles.length > 0 ? { profiles } : {}),
       ...(rawMetadata.replaySafe === true ? { replaySafe: true } : {}),
       ...(rawMetadata.sideEffecting === true ? { sideEffecting: true } : {}),
+      ...(rawMetadata.loading === "always" || rawMetadata.loading === "deferred"
+        ? { loading: rawMetadata.loading }
+        : {}),
       ...(readOnlyActions ? { readOnlyActions } : {}),
     } satisfies PluginManifestToolMetadata;
     return Object.keys(metadata).length > 0 ? metadata : undefined;

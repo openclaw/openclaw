@@ -323,7 +323,9 @@ without changing the displayed title or inserted command name.
 OpenClaw resolves explicit references from authorized senders on every channel
 and on generic Gateway, CLI, and webhook agent turns. It matches the current
 agent's eligible, user-invocable skills and tells the model to read each
-referenced `SKILL.md` before acting. A single message can reference up to eight
+referenced `SKILL.md` before acting. Turning off a bundled or workspace skill for one
+chat removes it from that chat's picker and stops `$skill-name` from selecting it there.
+A single message can reference up to eight
 distinct skills; OpenClaw returns a visible error instead of ignoring extra or
 allowlist-hidden references. The `$` form is composable prompt text. On channel
 messages, `/release_notes ...` remains the standalone command form and may use

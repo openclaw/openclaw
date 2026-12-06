@@ -40,6 +40,7 @@ function prepareCliReplyToolAuthority(
         messageProvider: params.messageProvider,
         requesterOrigin: params.requesterOrigin,
         conversationId: params.conversationId,
+        messageThreadId: params.messageThreadId,
         conversationToolPolicy: params.conversationToolPolicy,
         senderIsOwner: params.senderIsOwner,
         gitContributorProfileId: params.gitContributorProfileId,
