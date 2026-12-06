@@ -65,6 +65,7 @@ describe("redactedCaptureHeaders", () => {
       value,
       encoded,
       encodeURIComponent(encoded),
+      encodeURIComponent(encodeURIComponent(encodeURIComponent(encoded))),
       encodeURIComponent(value.replace("-", String.raw`\u002d`)),
       value.replace("-", "%2d"),
       value.replace("/", "\\/"),
@@ -92,7 +93,12 @@ describe("redactedCaptureHeaders", () => {
   it("masks a clipped escape only when it continues the reflected credential", () => {
     const { redactHeaderValues } = prepareCaptureRequestHeaders({ "x-api-key": "m +/α" });
     const prefix = "keep %2d: ";
-    for (const reflection of ["%6d+%2B/%", "%6d+%2B/%ce%b", String.raw`%6d+%2B/\u03B`]) {
+    for (const reflection of [
+      "%6d+%2B/%",
+      "%6d+%2B/%ce%b",
+      String.raw`%6d+%2B/\u03B`,
+      encodeURIComponent("%6d%20%2b%2f"),
+    ]) {
       expect(redactCaptureText(prefix + reflection, redactHeaderValues, true)).toBe(prefix + "***");
       expect(redactCaptureText(prefix + reflection, redactHeaderValues)).toBe(prefix + reflection);
     }
@@ -100,6 +106,18 @@ describe("redactedCaptureHeaders", () => {
       const message = prefix + ordinary;
       expect(redactCaptureText(message, redactHeaderValues, true)).toBe(message);
     }
+  });
+
+  it("distinguishes an unfinished outer escape from an unrelated literal percent", () => {
+    const { redactHeaderValues } = prepareCaptureRequestHeaders({ "x-api-key": "abc" });
+    const encodedPrefix = "%2561%2562";
+    for (const ending of ["", "%", "%2", "%25", "%256"]) {
+      const clipped = encodedPrefix + ending;
+      expect(redactCaptureText(clipped, redactHeaderValues, true)).toBe("***");
+      expect(redactCaptureText(clipped, redactHeaderValues)).toBe(clipped);
+    }
+    const ordinary = "%2521; ab%25";
+    expect(redactCaptureText(ordinary, redactHeaderValues, true)).toBe(ordinary);
   });
 
   it("collects bare Cookie values for capture, not for global registration", () => {

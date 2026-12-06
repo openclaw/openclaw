@@ -2,6 +2,7 @@ import { escapeRegExp } from "../shared/regexp.js";
 
 const AUTHORIZATION_SECRET_HEADERS = new Set(["authorization", "proxy-authorization"]);
 const REDACTED_SECRET = "***";
+const MAX_DECODE_PASSES = 8;
 
 type SecretRepresentation = [candidate: string, percentEscapesCaseInsensitive: boolean];
 
@@ -60,6 +61,7 @@ const PARTIAL_SOURCE_ESCAPE =
 
 type SourceSpan = [start: number, end: number];
 type SpanStream = Generator<SourceSpan, void>;
+type ClippedEscape = { text: string; opensNestedEscape: boolean };
 
 // A literal + represents a space only in form data. Never reinterpret a + produced
 // by %2B as a space. JSON strings may contain an already-escaped reflection.
@@ -119,7 +121,7 @@ function truncatedSecretStart(
   text: string,
   from: number,
   representations: readonly SecretRepresentation[],
-  fragment?: string,
+  fragment?: ClippedEscape,
 ): number {
   // If the last encoded character was clipped, check the bytes/digits against
   // the *next* credential character. An unrelated dangling escape is not a match.
@@ -132,7 +134,7 @@ function truncatedSecretStart(
     const comparable = percentCaseInsensitive
       ? (normalized ??= suffix.replace(/%[0-9A-F]{1,2}/giu, (escape) => escape.toUpperCase()))
       : suffix;
-    for (const tail of fragment ? ["", fragment] : [""]) {
+    for (const tail of fragment ? ["", fragment.text] : [""]) {
       const end = suffix.length - tail.length;
       const limit = Math.min(candidate.length - 1, end);
       for (let length = limit; length > 0 && end - length < earliest; length--) {
@@ -140,7 +142,11 @@ function truncatedSecretStart(
           continue;
         }
         const next = candidate.codePointAt(length);
-        if (!tail || (next !== undefined && canFinishEscape(tail, String.fromCodePoint(next)))) {
+        if (
+          !tail ||
+          fragment?.opensNestedEscape ||
+          (next !== undefined && canFinishEscape(tail, String.fromCodePoint(next)))
+        ) {
           earliest = end - length;
           break;
         }
@@ -155,7 +161,7 @@ function* exactSpans(
   matcher: RegExp,
   representations: readonly SecretRepresentation[],
   truncated: boolean,
-  fragment?: string,
+  fragment?: ClippedEscape,
 ): SpanStream {
   let end = 0;
   for (const match of text.matchAll(matcher)) {
@@ -208,7 +214,8 @@ function* decodedSpans(
   values: readonly SecretRepresentation[],
   truncated: boolean,
   form: boolean,
-  allowNested = true,
+  passesLeft = MAX_DECODE_PASSES,
+  outerEscape?: string,
 ): SpanStream {
   const decoded = decodeForMatching(text, form);
   const escapes = decodedEscapes(text, form);
@@ -224,16 +231,37 @@ function* decodedSpans(
   // Identify unfinished escapes on the wire, not '%' or '\' decoded from a
   // complete escape. A second JSON backslash can itself be escaped in the source.
   const partial = truncated ? PARTIAL_SOURCE_ESCAPE.exec(text.slice(-12))?.[0] : undefined;
-  const fragment = partial && decodeForMatching(partial, form);
-  const direct = exactSpans(decoded, matcher, values, truncated, fragment);
-  // Inspect one additional escape layer. A decoded plus stays literal; only
-  // the original form view interprets a wire '+' as a space.
+  const tail = partial && decodeForMatching(partial, form);
+  const direct = exactSpans(
+    decoded,
+    matcher,
+    values,
+    truncated,
+    tail ? { text: tail, opensNestedEscape: tail === outerEscape } : undefined,
+  );
+  // Stop at a stable view or the work limit. A decoded plus stays literal.
   const spans =
-    allowNested && decoded !== text && /[\\%]/u.test(decoded)
-      ? mergeSpans([direct, decodedSpans(decoded, matcher, values, false, false, false)])
+    passesLeft > 1 && decoded !== text && /[\\%]/u.test(decoded)
+      ? mergeSpans([
+          direct,
+          decodedSpans(
+            decoded,
+            matcher,
+            values,
+            truncated,
+            false,
+            passesLeft - 1,
+            tail && (canFinishEscape(tail, "%") || canFinishEscape(tail, "\\")) ? tail : undefined,
+          ),
+        ])
       : direct;
   for (const [start, end] of spans) {
-    yield [sourceOffset(start), sourceOffset(end)];
+    const sourceStart = sourceOffset(start);
+    const sourceEnd = sourceOffset(end);
+    // A nested layer adds a match only if it decoded bytes inside that span.
+    if (passesLeft === MAX_DECODE_PASSES || sourceEnd - sourceStart !== end - start) {
+      yield [sourceStart, sourceEnd];
+    }
   }
 }
 
