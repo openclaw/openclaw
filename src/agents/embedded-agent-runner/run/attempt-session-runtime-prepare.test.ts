@@ -342,7 +342,7 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
       const { pinTools } = mocks.prepareAgentSession.mock.calls.at(-1)![0].clientToolPreparation;
       const [listed] = pinTools(person ? [person === "alice" ? alice : bob] : []);
       await fixture.persist(runtime);
-      return { prompt: prompt.seriesStatus, listed };
+      return { prompt: runtime.state.systemPromptSeries, listed };
     };
     expect((await turn("alice")).listed).toMatchObject({
       description: alice.description,
