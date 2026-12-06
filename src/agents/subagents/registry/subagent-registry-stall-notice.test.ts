@@ -150,4 +150,28 @@ describe("noticeStalledSubagentRuns", () => {
 
     expect(mocks.deliver).not.toHaveBeenCalled();
   });
+
+  it("drops a label character instead of splitting an astral character at the limit", async () => {
+    const runs = [
+      run("long", { label: `${"x".repeat(138)}\u{1F9EA}tail`, startedAt: now - 20 * MINUTE }),
+    ];
+    mocks.updatedAt.set("agent:main:subagent:long", now - 15 * MINUTE);
+
+    await tick(runs);
+    expect(mocks.deliver.mock.calls[0]?.[0].text).toContain(
+      `- ${"x".repeat(138)}… (run long): no session activity for 15m, running 20m.`,
+    );
+  });
+
+  it("shows a label that ends flush with the limit in full, without the marker", async () => {
+    const runs = [
+      run("flush", { label: `${"x".repeat(138)}\u{1F9EA}`, startedAt: now - 20 * MINUTE }),
+    ];
+    mocks.updatedAt.set("agent:main:subagent:flush", now - 15 * MINUTE);
+
+    await tick(runs);
+    expect(mocks.deliver.mock.calls[0]?.[0].text).toContain(
+      `- ${"x".repeat(138)}\u{1F9EA} (run flush): no session activity for 15m, running 20m.`,
+    );
+  });
 });
