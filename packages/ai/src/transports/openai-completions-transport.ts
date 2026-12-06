@@ -458,6 +458,10 @@ export function streamOpenAICompletionsRequest(
               }),
               ...(await encodeBody(params)),
             };
+      // Cortecs defaults to euro-denominated credits; OpenClaw records reported costs in USD.
+      if (URL.parse(client.baseURL)?.origin === "https://api.cortecs.ai") {
+        Object.assign(requestOptions.headers, { "x-cortecs-cost-unit": "USD" });
+      }
       const request = client.chat.completions.create(
         params as OpenAI.Chat.Completions.ChatCompletionCreateParams,
         requestOptions,

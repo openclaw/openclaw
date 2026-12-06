@@ -3,7 +3,10 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it } from "vitest";
 import { prepareInternalGetReplyOptions } from "../auto-reply/reply/get-reply.types.js";
+import { admitReplyTurn } from "../auto-reply/reply/reply-turn-admission.js";
 import { withAdminIngress } from "../channels/message-access/operator-authority.test-support.js";
+import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
+import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import type { GatewayOperatorRoleDefinition } from "../config/types.gateway.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
@@ -17,6 +20,7 @@ import {
   restoreGatewayQueuedOperatorRecovery,
   restoreScheduledAutomationOperator,
   restoreTalkConsultOperator,
+  restoreWorkerProvisionOperator,
 } from "./operator-run-recovery.js";
 import { recoveryFixture, type RecoveryFixture } from "./operator-run-recovery.test-support.js";
 
@@ -119,7 +123,7 @@ describe("saved requester start grant", () => {
       await expect(start()).rejects.toThrow(OperatorRefusalError);
     }));
 
-  it("admits cron agent turn, command and script for a cron-only creator", () =>
+  it("admits cron agent turn and script for a cron-only creator", () =>
     withRequester("cron-creator@example.test", "scheduler", async (fixture) => {
       const admitted = await automationStart(fixture);
       try {
@@ -127,6 +131,21 @@ describe("saved requester start grant", () => {
       } finally {
         admitted.release();
       }
+    }));
+
+  it("requires the live host-operation grant before a fresh allocation or command", () =>
+    withRequester("host-start@example.test", "writer", async (fixture, setRole) => {
+      const allocation = () =>
+        restoreWorkerProvisionOperator({ ...queued(fixture), committed: false });
+      const command = () =>
+        restoreScheduledAutomationOperator({ ...queued(fixture), hostCommand: true });
+      (await allocation()).release();
+      (await command()).release();
+      setRole("scheduler");
+      await expect(allocation()).rejects.toThrow(OperatorRefusalError);
+      await expect(command()).rejects.toThrow(OperatorRefusalError);
+      // An uncertain provider response is reconciled under its original operation identity.
+      (await restoreWorkerProvisionOperator({ ...queued(fixture), committed: true })).release();
     }));
 
   it("refuses cron agent turn, command and script after its creator becomes read-only", () =>
@@ -212,5 +231,62 @@ describe("saved requester start grant", () => {
       } finally {
         restored.release();
       }
+    }));
+
+  it("admits a linked channel sender only to its allowed agent and sandboxed target", () =>
+    withAdminIngress(async ({ admins, activatePolicy, cfg, context }) => {
+      const member = expectDefined(admins[0], "linked member");
+      const channelRoles = expectDefined(cfg.gateway?.roles, "configured roles");
+      await activatePolicy({
+        roles: {
+          ...channelRoles,
+          definitions: {
+            ...channelRoles.definitions,
+            isolated: {
+              scopes: ["operator.write"],
+              agents: ["main"],
+              sessions: { others: "none" },
+              sandbox: "required",
+            },
+          },
+        },
+      });
+      setUserProfileRole(member.profile.id, "isolated");
+      const operatorAuthority = expectDefined(
+        prepareInternalGetReplyOptions(undefined, await context(member.identity.senderId))
+          ?.operatorAuthority,
+        "verified linked channel authority",
+      );
+      const attempt = async (agentId: string, sandbox?: "required") => {
+        const sessionKey = `agent:${agentId}:channel-target-${sandbox ?? "host"}`;
+        const sessionId = `${agentId}-${sandbox ?? "host"}`;
+        const storePath = resolveSessionStorePathCore(undefined, { agentId });
+        await replaceSessionEntry(
+          { agentId, sessionKey, storePath },
+          {
+            sessionId,
+            updatedAt: 1,
+            ...(sandbox ? { sandbox } : {}),
+            createdActor: { type: "human", source: "profile", id: member.profile.id },
+          },
+        );
+        const admitted = await admitReplyTurn({
+          agentId,
+          sessionKey,
+          sessionId,
+          storePath,
+          expectedSessionId: sessionId,
+          kind: "visible",
+          resetTriggered: false,
+          operatorAuthority,
+        });
+        if (admitted.status === "owned") {
+          admitted.operation.complete();
+        }
+        return admitted.status;
+      };
+      await expect(attempt("main")).rejects.toThrow("requires a sandboxed session");
+      await expect(attempt("other", "required")).rejects.toThrow("does not include this agent");
+      await expect(attempt("main", "required")).resolves.toBe("owned");
     }));
 });

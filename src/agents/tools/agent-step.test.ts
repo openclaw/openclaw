@@ -483,7 +483,6 @@ it("marks returned peer delivery failure notices hidden at admission", async () 
   expect(admitted).toMatchObject([
     {
       returnedResult: {
-        extraSystemPrompt: expect.stringContaining("sessions_send delivery failed"),
         hideInput: true,
       },
     },

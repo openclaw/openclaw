@@ -54,6 +54,19 @@ describe("formatAssistantErrorText streaming JSON parse classification", () => {
     expect(formatAssistantErrorText(makeAssistantMessageFixture({ errorMessage }))).toBe(expected);
   });
 
+  it("names the next step when the provider rejected earlier history", () => {
+    const errorMessage =
+      '{"type":"error","error":{"type":"invalid_request_error","message":"messages.1.content.0.tool_result: all content must be type `text` if `is_error` is true"}}';
+    const message = makeAssistantMessageFixture({ errorMessage });
+    const plain = formatUserFacingAssistantErrorText(message);
+    expect(
+      formatUserFacingAssistantErrorText({ ...message, rejectedEarlierItem: "messages.1" }),
+    ).toBe(
+      `${plain}\n\nThe provider rejected an earlier message in this conversation, so every new message fails the same way. Use /reset to start fresh.`,
+    );
+    expect(plain).toMatch(/tool\\?_result/u);
+  });
+
   it.each([
     { sessionKey: "agent:main:mobilechat:g1", agentId: "main", mode: "non-main" as const },
     { sessionKey: "global", agentId: "worker", mode: "all" as const },

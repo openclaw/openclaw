@@ -533,14 +533,14 @@ policy, for a proxy that answers a trailing carrier instead of the user.
 Fallback attempts keep the same route-specific context format without repeating
 the original user message or attachments.
 
-Direct Anthropic API-key requests with adaptive thinking send the
-`thinking-binding-controls-2026-08-01` beta and
+Direct Anthropic API-key requests and Amazon Bedrock Claude requests with
+adaptive thinking send the `thinking-binding-controls-2026-08-01` beta and
 `thinking.block_binding.prefix_mismatch_behavior: "drop_block"`. Anthropic drops
-invalidated replayed thinking server-side, and OpenClaw logs a warning with the
-count and up to five affected paths. These controls are not sent for OAuth,
-proxies, Bedrock, Vertex, Foundry, or budget-based, disabled, or `between_tools`
-thinking.
-Client-side compaction removes stale thinking signatures; a provider-confirmed
+invalidated replayed thinking server-side; on direct API-key requests OpenClaw
+also logs a warning with the count and up to five affected paths. These controls
+are not sent for OAuth, proxies, Bedrock GovCloud, Vertex, Foundry, or
+budget-based, disabled, or `between_tools` thinking.
+Client-side compaction drops stale thinking from every later request; a provider-confirmed
 thinking rejection can still trigger one retry without prior thinking and
 persist the successful repair. Adaptive mode remains enabled,
 but a response may contain no thinking block. Integrations that build Messages API
@@ -565,9 +565,10 @@ Sonnet 5.5 blocks) and keeps thinking from older, unbound generations. Anthropic
 drops any kept block the new model cannot read, unbilled, so OpenClaw keeps no
 table of which model reads which. Switching away and back does not restore the
 pre-switch reasoning of a prefix-binding model when the switch changed the
-system prompt. On direct API-key routes Anthropic drops such blocks server-side
-and OpenClaw logs the drop; elsewhere, organizations that enforce the prefix
-check reject the request once and the embedded runtime retries without prior
+system prompt. On direct API-key and Bedrock routes Anthropic drops such blocks
+server-side (direct API-key routes also log the drop); elsewhere, organizations
+that enforce the prefix check reject the request once and the embedded runtime
+retries without prior
 thinking. Changing the thinking level with `/think` has the same effect. Pick
 the model and thinking level when you start the session when reasoning
 continuity matters.
@@ -970,89 +971,6 @@ OpenClaw supports Anthropic's prompt caching feature for API-key auth.
     - The Control UI disables confirmed no-op Fast choices, including Claude CLI models whose menu does not report fast mode, Sonnet 5.5, Sonnet 5, and requests governed by an explicit service tier. Saved Fast preferences remain clearable; unknown route or auth facts preserve existing controls.
 
     </Note>
-
-  </Accordion>
-
-  <Accordion title="Server-side compaction">
-    OpenClaw enables Anthropic server-side compaction by default for direct
-    `api.anthropic.com` requests authenticated with an API key on the models
-    Anthropic documents for threshold compaction: Claude Fable 5.1, Mythos 5.1,
-    Fable 5, Mythos 5, Mythos Preview, Opus 5.5, Opus 5, Opus 4.8, Opus 4.7,
-    Opus 4.6, Sonnet 5.5, Sonnet 5, Sonnet 4.6, and Haiku 5.5. To turn it off
-    for one model:
-
-    ```json5
-    {
-      agents: {
-        defaults: {
-          models: {
-            "anthropic/claude-sonnet-4-6": {
-              params: { anthropicServerCompaction: false },
-            },
-          },
-        },
-      },
-    }
-    ```
-
-    Set `anthropicServerCompaction: true` to opt in another direct Claude model.
-    Memory flush turns never use server-side compaction, so they can extract
-    durable memories from the unsummarized history.
-
-    OpenClaw adds the `compact-2026-01-12` beta header and sends an Anthropic
-    `context_management` compaction edit. The edit carries summarization
-    instructions that tell Claude not to call tools while summarizing, because
-    a tool call during summarization returns an empty compaction block. When
-    compaction occurs, OpenClaw assembles the streamed summary and stores it
-    with the provider's opaque compaction metadata as hidden replay state. Both
-    survive session reopening and are sent first on the next matching request.
-    Summary text and opaque metadata are preserved without secret masking for
-    replay. The full transcript remains local; only the outbound
-    history before the checkpoint is omitted. An empty compaction block is not
-    stored as a checkpoint, so the next request sends the same history as
-    before and OpenClaw's client-side compaction stays available. If Anthropic
-    rejects a stored checkpoint, that turn reports the provider error and the
-    following turn falls back to full local history.
-
-    When `anthropicCompactThreshold` is omitted, OpenClaw uses
-    `max(50000, floor(budget * 0.85))`, where the budget is the model's
-    `contextTokens` cap when set and its `contextWindow` otherwise, the same
-    fraction as client compaction. Explicit session context-window choices still
-    apply when live model discovery is unavailable. On a 200,000-token window
-    the default trigger is 170,000 tokens. If a trigger falls inside the local
-    compaction reserve, for example the 50000 minimum on a small window, local
-    compaction may run first; that only skips server compaction, never
-    overflows. An explicit
-    `anthropicServerCompaction: true` delays the outer pre-run check to the
-    trigger; checkpoint safety guards can still compact locally first. To
-    choose a different input-token trigger:
-
-    ```json5
-    {
-      agents: {
-        defaults: {
-          models: {
-            "anthropic/claude-sonnet-4-6": {
-              params: {
-                anthropicCompactThreshold: 120000,
-              },
-            },
-          },
-        },
-      },
-    }
-    ```
-
-    Configured thresholds below `50000` are clamped to `50000`.
-
-    <Warning>
-    Anthropic server-side compaction is a beta feature. It applies only to
-    direct Anthropic API requests authenticated with an API key.
-    OAuth/subscription tokens, Claude CLI, proxies, Bedrock, Vertex, and
-    Foundry are excluded. OpenClaw does not send `pause_after_compaction`.
-    </Warning>
-
-    See Anthropic's [compaction guide](https://platform.claude.com/docs/en/build-with-claude/compaction).
 
   </Accordion>
 

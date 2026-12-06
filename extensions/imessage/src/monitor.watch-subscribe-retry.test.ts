@@ -1,3 +1,4 @@
+import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { redactIdentifier } from "openclaw/plugin-sdk/logging-core";
 import { createTestPluginServiceScheduler } from "openclaw/plugin-sdk/plugin-test-api";
@@ -49,6 +50,7 @@ function createRpcClient(overrides?: {
 
 function runMonitor(options: Partial<MonitorIMessageOpts> = {}) {
   return monitorIMessageProvider({
+    channelRuntime: createPluginRuntimeMock().channel,
     scheduler: createTestPluginServiceScheduler(),
     config: { channels: { imessage: {} } },
     runtime: createRuntimeSpies(),

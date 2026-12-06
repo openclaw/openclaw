@@ -7,6 +7,57 @@ import { catalogToolOperation } from "./chat-tool-operation-copy.ts";
 
 const search = { id: "search", name: "web_search" };
 
+it("labels the project move handoff, not the end of the tool call", () => {
+  const move = {
+    id: "move",
+    name: "session_project",
+    args: { action: "move", projectId: "garden" },
+  };
+  for (const [status, label] of [
+    ["started", "Requested project move"],
+    ["deferred", "Move chat to project"],
+    ["moved", "Moved chat to project"],
+  ]) {
+    for (const receipt of [{ details: { status } }, { outputText: JSON.stringify({ status }) }]) {
+      expect(catalogToolOperation({ ...move, ...receipt }, "succeeded")?.label).toBe(label);
+    }
+  }
+});
+
+it.each([{ download: { path: "/tmp/report.pdf" } }, { browserDownload: true }])(
+  "keeps the browser download label live and after history projection (%j)",
+  (details) => {
+    expect(
+      catalogToolOperation(
+        {
+          id: "browser",
+          name: "browser",
+          args: { action: "navigate" },
+          details,
+        },
+        "succeeded",
+      )?.label,
+    ).toBe("Downloaded browser file");
+  },
+);
+
+it("keeps the recorded search terms and the blocked outcome in a batched search", () => {
+  const card = { ...search, args: { query: "parks ...", queries: ["parks", "walking trails"] } };
+  const operation = catalogToolOperation(card, "blocked");
+  expect(operation?.label).toContain("walking trails");
+  expect(operation?.showOutcome).toBe(true);
+});
+
+it("uses the same Crabbox result wording after structured details are omitted", () => {
+  const card = { id: "crabbox", name: "crabbox", args: { action: "create" } };
+  for (const result of [
+    { details: { reused: true } },
+    { outputText: "Reusing Crabbox box-1.\nState: ready" },
+  ]) {
+    expect(catalogToolOperation({ ...card, ...result }, "succeeded")?.label).toBe("Reused Crabbox");
+  }
+});
+
 it("describes the recorded automation without guessing when arguments are missing", () => {
   const card = { id: "automation", name: "automations" };
   expect(catalogToolOperation(card, "succeeded")?.label).toBe("Automation action completed");

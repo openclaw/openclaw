@@ -440,7 +440,6 @@ export function WorkboardView(
                     aria-haspopup="dialog"
                     aria-expanded={state().draftOpen ? "true" : "false"}
                     aria-controls={workboardCardModalId}
-                    disabled={state().dispatching}
                     onClick={() => {
                       openCreateModal(state(), props);
                       props.onRequestUpdate?.();
@@ -594,7 +593,7 @@ export function WorkboardView(
                           label={t("workboard.boardFilter")}
                           onChange={(value) => {
                             state().boardFilter = value;
-                            props.onBoardFilterChange?.(value);
+                            props.onNavigate?.(value);
                             props.onRequestUpdate?.();
                           }}
                         />
@@ -676,7 +675,7 @@ export function WorkboardView(
             tone={view().visibleError ? "error" : "info"}
           />
           <CardModal {...props} />
-          <CardDetailsPanel {...props} />
+          <CardDetailsPanel {...props} cardRow={cardRefs.get} />
           <SelectionDialog workboard={props} />
         </section>
       )}

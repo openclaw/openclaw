@@ -48,6 +48,7 @@ on:
       - "tsdown.config.ts"
       - "!scripts/README.md"
       - "!scripts/AGENTS.md"
+      - "!scripts/test-ios-shell-gateway.mjs"
       - "!patches/README.md"
 
 permissions:

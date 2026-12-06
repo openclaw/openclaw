@@ -288,6 +288,65 @@ const preamble = (progressText: string, phase: string, itemId = "item-commentary
 describe("handleMessageUpdate text signatures", () => {
   afterEach(() => vi.useRealTimers());
 
+  it.each(["single", "separate signatures", "shared signature"] as const)(
+    "scans a linear number of commentary bytes across partial-free deltas with %s",
+    (layout) => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(1_000);
+      const ctx = createMessageUpdateContext();
+      const block = createOpenAiResponsesTextBlock({
+        text: "",
+        id: "progress",
+        phase: "commentary",
+      });
+      const earlier = createOpenAiResponsesTextBlock({
+        text: "Earlier progress.",
+        id: layout === "shared signature" ? "progress" : "earlier",
+        phase: "commentary",
+      });
+      const contentIndex = layout === "single" ? 0 : 2;
+      const message = makeAgentAssistantMessage({
+        api: "openai-completions",
+        content:
+          layout === "single"
+            ? [block]
+            : [earlier, { type: "thinking", thinking: "Synthetic reasoning" }, block],
+      });
+      const scan = vi.spyOn(String.prototype, "matchAll");
+      let scanned = 0;
+      try {
+        for (let index = 0; index < 128; index++) {
+          const delta = `Observation ${index} from checking the workspace.\n\n`;
+          block.text += delta;
+          vi.setSystemTime(Date.now() + 80);
+          const pending = updateMessage(ctx, {
+            message,
+            assistantMessageEvent: { type: "text_delta", contentIndex, delta },
+          });
+          expect(pending).toBeUndefined();
+        }
+        scanned = scan.mock.calls.reduce((total, [pattern], index) => {
+          const source = scan.mock.contexts[index];
+          return pattern instanceof RegExp &&
+            pattern.source === "\\n+|[^\\n]+" &&
+            typeof source === "string"
+            ? total + source.length
+            : total;
+        }, 0);
+      } finally {
+        scan.mockRestore();
+      }
+      expect(ctx.emitAssistantStreamData).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          text: (layout === "shared signature" ? `${earlier.text}\n` : "") + block.text.trimEnd(),
+          itemId: "progress",
+        }),
+        { finalMessage: false },
+      );
+      expect(scanned).toBeLessThan(4 * block.text.length);
+    },
+  );
+
   it("preserves commentary snapshots when duplicate CJK paragraphs diverge", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(1_000);
@@ -519,7 +578,9 @@ describe("handleMessageUpdate current-source message-tool previews", () => {
   it("holds delta-only continuation fragments and releases one full divergent snapshot", () => {
     const state = {
       currentSourceMessagingToolHeldPartial: undefined as string | undefined,
-      currentSourceMessagingToolSentTextsNormalized: ["qa-msteams-dm-ok"],
+      currentSourceMessagingToolSentTexts: [
+        { text: "QA-MSTEAMS-DM-OK", normalized: "qa-msteams-dm-ok" },
+      ],
     };
 
     const partial = (text: string) =>
@@ -546,7 +607,9 @@ describe("handleMessageUpdate current-source message-tool previews", () => {
       onPartialReply,
       sourceReplyDeliveryMode: "automatic",
       state: {
-        currentSourceMessagingToolSentTextsNormalized: [sentText.toLowerCase()],
+        currentSourceMessagingToolSentTexts: [
+          { text: sentText, normalized: sentText.toLowerCase() },
+        ],
       },
     });
 

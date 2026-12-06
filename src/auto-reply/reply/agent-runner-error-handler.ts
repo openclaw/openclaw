@@ -5,6 +5,7 @@ import {
 } from "../../agents/auth-profiles/oauth-refresh-failure.js";
 import { isCompactionFailureError } from "../../agents/embedded-agent-helpers/context-overflow-observation.js";
 import { findCliTimeoutError, isFailoverError } from "../../agents/failover-error.js";
+import { isClaudeCliAuthError } from "../../agents/failover/classification-rules.js";
 import { isLikelyContextOverflowError } from "../../agents/failover/context-overflow.js";
 import { isCliPartialOutputRejected } from "../../agents/failover/error.js";
 import { resolveReplyFailoverFacts } from "../../agents/failover/request-error-facts.js";
@@ -17,6 +18,7 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import { GatewayDrainingError } from "../../process/command-queue.js";
 import { defaultRuntime } from "../../runtime.js";
 import { hasReplyOperationExecutionStarted } from "../../sessions/session-controller.state.js";
+import type { RunFailureCause } from "../../shared/run-failure-notice.js";
 import { WorkerNodeLostError } from "../../worker/worker-node-loss.js";
 import { setReplyPayloadMetadata } from "../reply-payload.js";
 import { SILENT_REPLY_TOKEN } from "../tokens.js";
@@ -90,11 +92,13 @@ export async function handleAgentExecutionError(params: {
   const settleFailure = async ({
     isGenericRunnerFailure = false,
     summaryAsTitle,
+    errorObservation,
     ...payload
   }: ReplyPayload & {
     text: string;
     isGenericRunnerFailure?: boolean;
     summaryAsTitle?: true;
+    errorObservation?: RunFailureCause;
   }): Promise<Extract<AgentTurnInternalResult, { kind: "final" }>> => {
     // History can persist this terminal before the rendered reply is delivered.
     takePendingLifecycleTerminal().emit(
@@ -105,12 +109,17 @@ export async function handleAgentExecutionError(params: {
         : {
             errorNotice: payload.text,
             ...(summaryAsTitle ? { summaryAsTitle: true } : {}),
+            ...(errorObservation ? { errorObservation } : {}),
+            ...(summaryAsTitle && isFailoverError(err) && err.providerAuthoredUserMessage
+              ? { providerAuthoredErrorNotice: true }
+              : {}),
           },
     );
     turn.replyOperation?.fail("run_failed", err);
     await params.modelPatch.fail(err);
     const replyExpectation = resolveReplyExpectation({
       ...turn.followupRun.run,
+      replyOperation: turn.replyOperation,
       scheduledAutomation: turn.followupRun.run.scheduledAutomation !== undefined,
     });
     payload.text = resolveAgentRunFailureText({
@@ -178,6 +187,7 @@ export async function handleAgentExecutionError(params: {
       runState.replyCompletion = resolveReplyCompletion(
         resolveReplyExpectation({
           ...turn.followupRun.run,
+          replyOperation: turn.replyOperation,
           scheduledAutomation: turn.followupRun.run.scheduledAutomation !== undefined,
         }),
         "pending",
@@ -302,6 +312,19 @@ export async function handleAgentExecutionError(params: {
   if (isContextOverflow) {
     return await settleFailure({
       text: "⚠️ Context overflow — prompt too large for this model. Try a shorter message or a larger-context model.",
+    });
+  }
+  if (
+    params.shouldSurfaceToControlUi &&
+    isFailoverError(err) &&
+    err.reason === "auth" &&
+    !err.attempts?.length &&
+    isClaudeCliAuthError(err.rawError ?? message, err.provider)
+  ) {
+    return await settleFailure({
+      text: "Claude needs you to sign in again before it can reply.",
+      summaryAsTitle: true,
+      errorObservation: { provider: "anthropic", failoverReason: "auth" },
     });
   }
   return await settleFailure(

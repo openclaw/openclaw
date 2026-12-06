@@ -24,6 +24,7 @@ import {
 import {
   beginHistoryRequest,
   chatHistoryRequests,
+  getAcceptedChatHistorySession,
   ownsHistoryRequest,
   acceptsHistoryResult,
   resetChatHistoryProjection,
@@ -90,8 +91,13 @@ export async function hydrateChatHistory(
   const readRuns = () => readRunProjections(state, sessionKey, requestAgentId);
   const previousRunProjections = readRuns();
   const previousRunId = state.chatRunId;
-  // Any pending input-history snapshot becomes invalid once we start reloading transcript state.
-  state.resetChatInputHistoryNavigation?.();
+  // A new pane can already own the dock’s composer before its first history arrives.
+  if (
+    (requests.acceptedHistory && !getAcceptedChatHistorySession(state)) ||
+    requests.windowReset?.isCurrent()
+  ) {
+    state.resetChatInputHistoryNavigation?.();
+  }
   state.chatLoading = true;
   const matchesOpeningReceipt = (compactOpening: boolean) => {
     const receipt = requests.initialHistory;
@@ -271,6 +277,14 @@ export async function hydrateChatHistory(
         return undefined;
       }
     }
+    const nextSessionId = historySessionId(response);
+    if (
+      !nextSessionId ||
+      nextSessionId !== state.chatInputRecall?.sessionId ||
+      (!isHistoryCursor(response) && response.windowReset)
+    ) {
+      state.resetChatInputHistoryNavigation?.();
+    }
     // Live history wins even if a pending IndexedDB read settles in the next microtask.
     retireInitialChatSnapshot(state);
     const previousMessages = state.chatMessages;
@@ -365,7 +379,6 @@ export async function hydrateChatHistory(
         : undefined;
     const messages = Array.isArray(res.messages) ? res.messages : [];
     const nextPagination = resolveChatHistoryPagination(res);
-    const nextSessionId = historySessionId(res);
     const visibleMessages = visibleChatHistoryMessages(messages);
     const previousTerminalMessages = reconcileAuthoritativeTerminalHistory({
       host: state,

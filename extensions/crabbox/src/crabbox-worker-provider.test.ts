@@ -71,6 +71,21 @@ beforeEach(() => {
     );
 });
 
+it.each([
+  [undefined, "linux"],
+  ["windows/wsl2", "linux"],
+  ["windows/normal", "win32"],
+  ["macos", "darwin"],
+] as const)("resolves bootstrap OS %s locally, independently of warm images", (os, platform) => {
+  const runCommand = vi.fn<CrabboxCommandRunner>();
+  const provider = createProvider({ runCommand });
+  expect(provider.resolveNodeRuntimeTarget?.(CLASSLESS_PROFILE, undefined, os)).toEqual({
+    platform,
+  });
+  expect(runCommand).not.toHaveBeenCalled();
+  expect(ensureManagedCrabboxBinary).not.toHaveBeenCalled();
+});
+
 function inspectJson(overrides: Record<string, unknown> = {}): string {
   return JSON.stringify({
     id: LEASE_ID,
@@ -879,6 +894,72 @@ it.each<[WorkerProfile, string, Parameters<WorkerProvider["provision"]>[2]?]>([
   expect(runCommand).not.toHaveBeenCalled();
 });
 
+const warmupClamp =
+  "Lease policy clamped lifetime to 14400s and idle timeout to 2700s (maximum 14400s; extension allow).";
+
+it.each([
+  "clamped",
+  "extension denied",
+  "matching grant",
+  "also reported by inspect",
+  "wrong warmup lease",
+  "truncated warmup",
+  "conflicting policy",
+  "failed warmup",
+] as const)("reports a confirmed creation clamp once during provisioning: %s", async (variant) => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const warnings: string[] = [];
+  const denied = variant === "extension denied";
+  const notice = denied
+    ? "Lease policy clamped lifetime to 1800s and idle timeout to 1800s (maximum 14400s; extension deny)."
+    : warmupClamp;
+  const { provider } = recordedProvider(
+    {
+      warmup: async (argv) => {
+        const id = variant === "wrong warmup lease" ? "cbx_another" : LEASE_ID;
+        const slug = argv[argv.indexOf("--slug") + 1];
+        return commandResult({
+          code: variant === "failed warmup" ? 1 : 0,
+          ...(variant === "truncated warmup" ? { stderrTruncatedBytes: 64 } : {}),
+          stdout: `leased ${id} slug=${slug} provider=aws server=fixture type=fixture ip=192.0.2.1 idle_timeout=45m0s expires=2030-01-01T00:00:00Z\nready ssh=fixture network=public workroot=fixture\nwarmup complete total=1s\n`,
+          stderr: `unrelated fixture diagnostic\n${variant === "matching grant" ? "" : notice}\n`,
+        });
+      },
+      inspect: commandResult({
+        stdout: inspectJson({
+          idleTimeout: denied ? "30m0s" : "45m0s",
+          leasePolicy: {
+            maxTTLSeconds: variant === "conflicting policy" ? 28_800 : 14_400,
+            defaultTTLSeconds: 1800,
+            extension: denied ? "deny" : "allow",
+          },
+          ...(variant === "also reported by inspect" ? { policyNotice: notice } : {}),
+        }),
+      }),
+      heartbeat: commandResult({ stdout: inspectJson({ policyNotice: notice }) }),
+    },
+    (warning) => warnings.push(warning),
+  );
+  const result = provider.provision({
+    ...PROFILE,
+    ttl: variant === "matching grant" ? "4h" : "8h",
+    idleTimeout: "45m",
+  });
+  if (variant === "failed warmup") {
+    await expect(result).rejects.toThrow("Crabbox warmup failed with exit code 1");
+  } else {
+    await expect(result).resolves.toMatchObject({ leaseId: LEASE_ID });
+  }
+  if (variant === "clamped" || denied || variant === "also reported by inspect") {
+    const expected = [`Crabbox worker lease ${LEASE_ID}: ${notice}`];
+    expect(warnings).toEqual(expected);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(warnings).toEqual(expected);
+  } else {
+    expect(warnings).toEqual([]);
+  }
+});
+
 it("renews before idle expiry", async () => {
   const { provider, heartbeat } = heartbeatFixture(async () => commandResult());
   const profile = { ...PROFILE, idleTimeout: "1s" };
@@ -1078,4 +1159,3 @@ it.each([
     expect(message).not.toMatch(/[\uD800-\uDFFF]/u);
   },
 );
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -30,14 +30,15 @@ import * as currentService from "./launchd-current-service.js";
 import * as launchdExec from "./launchd-exec.js";
 import { stageLaunchAgent } from "./launchd-install.js";
 import {
-  capturePassThroughOutput,
+  captureOutput,
   createDefaultLaunchdEnv,
   createLaunchdEnvWithGatewayPort,
   defaultLaunchAgentFixture,
   launchAgentControlFixture,
   defaultProgramArguments,
 } from "./launchd-install.test-support.js";
-import { LAUNCH_AGENT_ENV_WRAPPER_SHELL } from "./launchd-plist.js";
+import { isLaunchAgentOperatorDisabled } from "./launchd-operator-disable.js";
+import { decodeLaunchdPlistMetadata, LAUNCH_AGENT_ENV_WRAPPER_SHELL } from "./launchd-plist.js";
 import * as launchdRuntime from "./launchd-runtime.js";
 import { resolveLaunchAgentPlistPath } from "./launchd-service-files.js";
 import { launchdTestState as state } from "./launchd-state.test-support.js";
@@ -90,14 +91,6 @@ function readPlistProgramArgumentStrings(plist: string): string[] {
   return Array.from((match?.[1] ?? "").matchAll(/<string>([\s\S]*?)<\/string>/gi)).map(
     (item) => item[1] ?? "",
   );
-}
-
-function captureOutput(encoding?: BufferEncoding) {
-  let output = "";
-  return {
-    stdout: capturePassThroughOutput((text) => (output += text), encoding),
-    text: () => output,
-  };
 }
 
 function mockPort(port: number, status: "free" | "busy", listeners: PortListener[] = []) {
@@ -185,6 +178,24 @@ describe("launchd bootstrap repair", () => {
     expect(state.files.get(PLIST)).not.toContain(secret);
     expect(state.fileModes.get(PLIST)).toBe(0o644);
     expect(state.files.get(ENV_FILE)).toContain(secret);
+  });
+
+  it("starts an unloaded demand-only job without opting it into login startup or respawn", async () => {
+    setLegacyGatewayLaunchAgentPlist(PLIST, [
+      "<key>RunAtLoad</key><false/>",
+      "<key>KeepAlive</key><false/>",
+    ]);
+    Object.assign(state, {
+      serviceLoaded: false,
+      serviceRunning: false,
+      bootstrapStartsService: false,
+    });
+    await expect(repairLaunchAgentBootstrap({ env: ENV })).resolves.toMatchObject({ ok: true });
+    expect(state.serviceRunning).toBe(true);
+    await expect(decodeLaunchdPlistMetadata(await fs.readFile(PLIST))).resolves.toMatchObject({
+      RunAtLoad: false,
+      KeepAlive: false,
+    });
   });
 
   const repaired = { ok: true, status: "already-loaded" } as const;
@@ -305,6 +316,23 @@ describe("launchd uninstall", () => {
 });
 
 describe("launchd install", () => {
+  it("rebinds a running demand-only Gateway without enabling login startup or respawn", async () => {
+    setLegacyGatewayLaunchAgentPlist(PLIST, [
+      "<key>RunAtLoad</key><false/>",
+      "<key>KeepAlive</key><false/>",
+    ]);
+    state.bootstrapStartsService = false;
+
+    await install();
+
+    await expect(decodeLaunchdPlistMetadata(await fs.readFile(PLIST))).resolves.toMatchObject({
+      ProgramArguments: defaultProgramArguments,
+      RunAtLoad: false,
+      KeepAlive: false,
+    });
+    expect(state.serviceRunning).toBe(true);
+  });
+
   it("aborts before mutation with ambiguous supervision", async () => {
     const previous = setGatewayPlist(PREVIOUS_ARGS);
     state.printError = "launchctl print permission denied";
@@ -697,8 +725,11 @@ describe("launchd install", () => {
     state.serviceLoaded = false;
     state.serviceRunning = false;
     await stopLaunchAgent(control({ disable: true }));
+    expect(await isLaunchAgentOperatorDisabled(ENV)).toBe(true);
     expect(state.serviceLoaded).toBe(false);
     expect(state.printDisabledOutput).toContain('"ai.openclaw.gateway" => disabled');
+    await startLaunchAgent(control());
+    expect(await isLaunchAgentOperatorDisabled(ENV)).toBe(false);
   });
 
   it("audits persisted disable when bootout fails", async () => {

@@ -322,7 +322,7 @@ async function planWorkflowAdmission(input) {
     }
   }
   // Planning precedes selected-object acquisition; only tooling is read here.
-  await loadVerifiedTooling(input.tooling, true);
+  const verified = await loadVerifiedTooling(input.tooling, true);
   const {
     createPackageAcceptanceSelection,
     createReleaseCheckSelection,
@@ -535,24 +535,29 @@ async function planWorkflowAdmission(input) {
     throw new Error("too many selected Docker groups");
   }
   return {
-    docker,
-    consumers: [...consumers].toSorted((left, right) => (left < right ? -1 : left > right ? 1 : 0)),
-    explicitConsumers,
-    codexSuites,
-    fsSafeNative,
-    preparationLanes: [...new Set(selections.flatMap((selection) => selection.preparationLanes))],
-    sourcePaths: [...sourcePaths].toSorted((left, right) =>
-      left < right ? -1 : left > right ? 1 : 0,
-    ),
-    sourceHistory: fsSafeNative && allow,
-    parserRequired: allow && consumers.has("agent-bundle-mcp-tools"),
-    obligations,
-    requestedBaselines,
+    plan: {
+      docker,
+      consumers: [...consumers].toSorted((left, right) =>
+        left < right ? -1 : left > right ? 1 : 0,
+      ),
+      explicitConsumers,
+      codexSuites,
+      fsSafeNative,
+      preparationLanes: [...new Set(selections.flatMap((selection) => selection.preparationLanes))],
+      sourcePaths: [...sourcePaths].toSorted((left, right) =>
+        left < right ? -1 : left > right ? 1 : 0,
+      ),
+      sourceHistory: fsSafeNative && allow,
+      parserRequired: allow && consumers.has("agent-bundle-mcp-tools"),
+      obligations,
+      requestedBaselines,
+    },
+    verified,
   };
 }
 
 async function preflightWorkflow(input) {
-  const plan = await planWorkflowAdmission(input);
+  const { plan, verified } = await planWorkflowAdmission(input);
   if (
     (input.workflow === "reusable" || input.binding.stage === "resolved-package") &&
     plan.obligations.some((obligation) => obligation.kind === "upgrade-baselines")
@@ -566,7 +571,6 @@ async function preflightWorkflow(input) {
     tooling: input.tooling,
     allowFrozenTargetScenarioOmissions: input.allowFrozenTargetScenarioOmissions,
   };
-  const verified = await loadVerifiedTooling(input.tooling, true);
   // Share verified evidence, not the reader's deadline or cumulative read set.
   const verifiedTooling = {
     sha: input.tooling.sha,
@@ -1238,7 +1242,7 @@ if (invokedAsMain) {
     const input = JSON.parse(readFileSync(file, "utf8"));
     await loadWorkflowAdapter(input.tooling?.sha);
     const result = planOnly
-      ? await planWorkflowAdmission(input)
+      ? (await planWorkflowAdmission(input)).plan
       : input.version === 2
         ? await preflightWorkflow(input)
         : await preflightFrozenTargetContracts(input);

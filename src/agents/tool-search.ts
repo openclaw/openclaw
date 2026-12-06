@@ -11,6 +11,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { classifyAgentToolSource } from "../plugins/tool-metadata.js";
 import { bindGatewayToolPolicyControl } from "./agent-tool-metadata.js";
 import type { HookContext } from "./agent-tools.before-tool-call.js";
+import { getToolResultSpillDetails } from "./embedded-agent-runner/tool-result-truncation.js";
 import type { AgentToolResult, AgentToolUpdateCallback } from "./runtime/index.js";
 import { resolveToolResultFailureKind } from "./tool-result-error.js";
 import type { ToolResultBudget } from "./tool-result-limits.js";
@@ -37,6 +38,7 @@ import {
   TOOL_DESCRIBE_RAW_TOOL_NAME,
   TOOL_SCHEMA_DIRECTORY_CONTROL_TOOL_NAMES,
   TOOL_SEARCH_RAW_TOOL_NAME,
+  type ToolSearchConfig,
   type ToolSearchMode,
 } from "./tool-search-protocol.js";
 import {
@@ -190,7 +192,7 @@ function formatToolSearchBatchResponse(
   const render = () => ({ results: bounded, ...(truncated ? { truncated: true as const } : {}) });
   let payload = render();
   let rendered = renderToolSearchControlText(JSON.stringify(payload), networkContent, { budget });
-  while (rendered.truncated || rendered.text.length > MAX_TOOL_SEARCH_BATCH_RESPONSE_CHARS) {
+  while (rendered.overBudget || rendered.text.length > MAX_TOOL_SEARCH_BATCH_RESPONSE_CHARS) {
     let removable: ToolSearchBatchGroup | undefined;
     for (const group of bounded) {
       if (group.candidates.length === 0) {
@@ -231,12 +233,13 @@ function shouldExposeControlTool(name: string, mode: ToolSearchMode): boolean {
 export function applyToolSearchCatalog(params: {
   tools: AnyAgentTool[];
   config?: OpenClawConfig;
+  toolSearchConfig?: ToolSearchConfig;
   catalogRef?: ToolSearchCatalogRef;
   toolHookContext?: HookContext;
   shouldCatalogTool?: (tool: AnyAgentTool) => boolean;
   directToolNames?: Iterable<string>;
 }) {
-  const config = resolveToolSearchConfig(params.config);
+  const config = params.toolSearchConfig ?? resolveToolSearchConfig(params.config);
   const directToolNames = new Set(normalizeStringEntries(Array.from(params.directToolNames ?? [])));
   // Configured selectors already choose which MCP tools are deferred. Without a session pin's
   // choice, every MCP tool stays deferred so the tool list never follows one run's inventory.
@@ -325,7 +328,7 @@ function resolveSearchParameters(searchDefaultLimit: number): AnyAgentTool["para
 }
 
 export function createToolSearchTools(ctx: ToolSearchToolContext): AnyAgentTool[] {
-  const config = resolveToolSearchConfig(ctx.runtimeConfig ?? ctx.config);
+  const config = ctx.toolSearchConfig ?? resolveToolSearchConfig(ctx.runtimeConfig ?? ctx.config);
   const runtime = new ToolSearchRuntime(ctx, config, { validateInput: true });
   return [
     {
@@ -343,7 +346,7 @@ export function createToolSearchTools(ctx: ToolSearchToolContext): AnyAgentTool[
                 parentToolCallId: toolCallId,
               }),
               runtime,
-              { parentToolCallId: toolCallId, allowPartial: true },
+              { parentToolCallId: toolCallId },
             );
           }
           const results = await Promise.all(
@@ -382,7 +385,6 @@ export function createToolSearchTools(ctx: ToolSearchToolContext): AnyAgentTool[
           return formatToolSearchControlResult(described, runtime, {
             parentToolCallId: toolCallId,
             modelPayload: includeOutputSchema ? described : omitDescribedOutputSchema(described),
-            allowPartial: true,
           });
         } finally {
           runtime.clearControlInvocation(toolCallId);
@@ -418,26 +420,21 @@ export function createToolSearchTools(ctx: ToolSearchToolContext): AnyAgentTool[
             signal,
             onUpdate,
           });
-          const { id, name, source } = callResult.tool;
-          const { details: _details, ...modelResult } = callResult.result;
-          const images = callResult.result.content.filter((block) => block.type === "image");
-          if (images.length > 0) {
-            modelResult.content = modelResult.content.filter((block) => block.type !== "image");
-          }
-          // Invocation results need identity, not another copy of the discovery metadata.
-          // Keep the full target result in details; forward its already-projected images as content.
+          // The model sees the target's own blocks, so a page sized for a direct call fits a
+          // dispatched one. Details keep the full result; a producer's spill file is reused.
+          const spill = getToolResultSpillDetails(callResult.result);
           const controlResult = formatToolSearchControlResult(
-            { tool: { id, name, source }, result: modelResult },
+            spill ? { ...callResult, spill } : callResult,
             runtime,
-            { parentToolCallId: toolCallId, images },
+            { parentToolCallId: toolCallId, modelContent: callResult.result.content },
           );
           const failureKind = resolveToolResultFailureKind(callResult.result);
-          // Keep the model-visible `{ tool, result }` envelope stable while the
-          // outer lifecycle reads its own canonical failure marker from details.
-          return copyInternalToolResultState(controlResult, {
-            ...controlResult,
-            details: failureKind ? { ...callResult, status: failureKind } : callResult,
-          });
+          return failureKind
+            ? copyInternalToolResultState(controlResult, {
+                ...controlResult,
+                details: { ...controlResult.details, status: failureKind },
+              })
+            : controlResult;
         } catch (error) {
           throw formatToolSearchControlError(error, runtime, toolCallId, signal ?? ctx.abortSignal);
         } finally {

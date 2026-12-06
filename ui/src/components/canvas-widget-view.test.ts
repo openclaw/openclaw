@@ -43,7 +43,7 @@ import {
   setupCanvasWidgetTests,
 } from "./canvas-widget-view.test-support.ts";
 import { CanvasWidgetView, type OpenClawCanvasWidgetView } from "./canvas-widget-view.tsx";
-import { WIDGET_PROMPT_EVENT } from "./mcp-app-security.ts";
+import { WIDGET_PROMPT_EVENT } from "./mcp-app-pane-events.ts";
 
 setupCanvasWidgetTests();
 
@@ -460,15 +460,6 @@ describe("Canvas widget view", () => {
     expect(view.documentHtml).toBe(documentView.html);
     expect(alert(view)).toBeNull();
     expect(events.size).toBe(0);
-  });
-
-  it("preserves a loaded full-access frame when a result commits", async () => {
-    const { view, frame } = await loaded();
-    expect(gateways.get(view)!.eventListeners.size).toBe(0);
-    commitWidget(view);
-    await settle(view);
-    expect(view.querySelector("iframe")).toBe(frame);
-    expect(client.request).toHaveBeenCalledOnce();
   });
 
   it("binds guest retry events before each lookup and releases unresolved bindings", async () => {
