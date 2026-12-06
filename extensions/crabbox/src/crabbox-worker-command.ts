@@ -1,10 +1,15 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { redactSensitiveText, redactToolPayloadText } from "openclaw/plugin-sdk/logging-core";
+import {
+  createSubsystemLogger,
+  redactSensitiveText,
+  redactToolPayloadText,
+} from "openclaw/plugin-sdk/logging-core";
 import type {
   WorkerResourceReceipt,
   WorkerRetentionPolicy,
 } from "openclaw/plugin-sdk/plugin-entry";
 import type { SpawnResult } from "openclaw/plugin-sdk/process-runtime";
+import { shellEscape } from "openclaw/plugin-sdk/string-normalization-runtime";
 import { escapeRegExp, sliceUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { runCrabboxProcess } from "./crabbox-process.js";
 import { crabboxResourceIdentityArgs } from "./crabbox-worker-resource-receipt.js";
@@ -64,9 +69,10 @@ export async function runCrabboxCommand(params: {
   timeoutMs: number;
   assertCurrent?: () => void;
   killGraceMs?: number;
-}): Promise<SpawnResult> {
+}): Promise<CrabboxCommandResult> {
   params.signal?.throwIfAborted();
   params.assertCurrent?.();
+  const deadline = performance.now() + params.timeoutMs;
   const json = params.args.includes("--json");
   const maxStdoutBytes = json ? MAX_JSON_OUTPUT_BYTES : MAX_OUTPUT_BYTES;
   let result: SpawnResult;
@@ -91,7 +97,73 @@ export async function runCrabboxCommand(params: {
       `Crabbox ${params.action} output was truncated at ${maxStdoutBytes} bytes. Run the Crabbox command directly to inspect the complete output.`,
     );
   }
-  return result;
+  if (
+    params.args[0] !== "run" ||
+    result.termination !== "exit" ||
+    result.code !== 7 ||
+    !result.stderr.includes("pending signed finish:")
+  ) {
+    return result;
+  }
+  let finishRecoveryCommand =
+    "crabbox receipt <run-id> --recover <file> --expected-signer <signer> --expected-finish-sha256 <digest> (use the original Crabbox diagnostic pins)";
+  const pending = result.stderr.match(
+    /pending signed finish: run="(run_[a-zA-Z0-9]+)" file=("(?:[^"\\\r\n]|\\.)*") signer=(sha256:[a-f0-9]{64}) finish-sha256=(sha256:[a-f0-9]{64}); use receipt --recover with these original pins/u,
+  );
+  if (pending) {
+    try {
+      const [, runId, quotedFile, signer, digest] = pending;
+      const file: unknown = JSON.parse(quotedFile!);
+      if (typeof file === "string" && file) {
+        const args = [
+          "receipt",
+          runId!,
+          "--recover",
+          file,
+          "--expected-signer",
+          signer!,
+          "--expected-finish-sha256",
+          digest!,
+        ];
+        finishRecoveryCommand = [params.binary, ...args]
+          .map((arg) => (/^[\w./:=+-]+$/u.test(arg) ? arg : shellEscape(arg)))
+          .join(" ");
+        const timeoutMs = Math.floor(deadline - performance.now());
+        if (timeoutMs > 0) {
+          // Reconcile the original finish only. Never replay the workload or its stdin.
+          const recovery = await runCrabboxCommand({
+            action: "finish recovery",
+            binary: params.binary,
+            args,
+            env: params.env,
+            signal: params.signal,
+            killGraceMs: params.killGraceMs,
+            timeoutMs,
+          });
+          if (recovery.termination === "exit" && recovery.code === 0) {
+            const receipt: unknown = JSON.parse(recovery.stdout);
+            if (
+              typeof receipt === "object" &&
+              receipt !== null &&
+              "exit_code" in receipt &&
+              typeof receipt.exit_code === "number" &&
+              Number.isInteger(receipt.exit_code) &&
+              receipt.exit_code >= 0
+            ) {
+              createSubsystemLogger("gateway/worker-environments").warn(
+                `Crabbox ${params.action}: recovered signed finish for ${runId} (exit code ${receipt.exit_code})`,
+              );
+              return { ...result, code: receipt.exit_code };
+            }
+          }
+        }
+      }
+    } catch {
+      params.signal?.throwIfAborted();
+      // Keep the original failure and pins when receipt submission or parsing fails.
+    }
+  }
+  return { ...result, finishRecoveryCommand };
 }
 
 export function crabboxExecutionError(action: string, cause: unknown): Error {
@@ -124,6 +196,7 @@ function crabboxCommandDetail(result: SpawnResult): string {
 type CrabboxCommandResult = SpawnResult & {
   coordinatorAttempts?: number;
   coordinatorDetail?: string;
+  finishRecoveryCommand?: string;
 };
 
 export function crabboxCommandError(action: string, result: CrabboxCommandResult): Error {
@@ -131,13 +204,16 @@ export function crabboxCommandError(action: string, result: CrabboxCommandResult
     ? ` (after ${result.coordinatorAttempts} attempts)`
     : "";
   const detail = crabboxCommandDetail(result) || result.coordinatorDetail || "";
+  const recovery = result.finishRecoveryCommand
+    ? `. Recover with: ${result.finishRecoveryCommand}`
+    : "";
   if (result.termination !== "exit") {
     return new Error(
       `Crabbox ${action} did not exit normally (${result.termination})${detail}${attempts}`,
     );
   }
   return new Error(
-    `Crabbox ${action} failed with exit code ${result.code ?? "unknown"}${detail}${attempts}`,
+    `Crabbox ${action} failed with exit code ${result.code ?? "unknown"}${detail}${attempts}${recovery}`,
   );
 }
 

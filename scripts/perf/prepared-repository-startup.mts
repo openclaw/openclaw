@@ -1,4 +1,4 @@
-// node --import ./scripts/tsx.mjs scripts/perf/prepared-repository-startup.mts <new-root> [files] [samples] [prepared|full]
+// node --import ./scripts/tsx.mjs scripts/perf/prepared-repository-startup.mts <new-root> [files] [samples] [prepared|full|refreshed|refresh-full]
 // Synthetic-only, no provider. Measures real registration/bind and Gateway startup
 // through the node runtime and authenticated loopback workspace-transfer route.
 // Set the node's existing trusted-ancestor policy before launch if the scratch root needs it.
@@ -14,7 +14,9 @@ const root = path.resolve(process.argv[2]);
 const fileCount = Number(process.argv[3] ?? 64_000);
 const sampleCount = Number(process.argv[4] ?? 5);
 const mode = process.argv[5] ?? "prepared";
-assert.ok(["prepared", "full"].includes(mode));
+assert.ok(["prepared", "full", "refreshed", "refresh-full"].includes(mode));
+const refresh = mode === "refreshed" || mode === "refresh-full";
+const prepareArtifacts = mode === "prepared" || mode === "refreshed";
 assert.ok(Number.isSafeInteger(fileCount) && fileCount > 0);
 assert.ok(Number.isSafeInteger(sampleCount) && sampleCount > 0);
 await fs.mkdir(root, { mode: 0o700 });
@@ -29,11 +31,10 @@ const { createNodeWorkspaceTransferService } =
   await import("../../src/gateway/worker-environments/node-workspace-transfer-service.js");
 const { createNodeWorkspaceTransferHttpCallback, handleNodeWorkspaceTransferHttpRequest } =
   await import("../../src/gateway/worker-environments/node-workspace-transfer-http.js");
-const prepareRepositoryCheckpoint =
-  mode === "prepared"
-    ? (await import("../../src/gateway/worker-environments/prepared-repository-checkpoint.js"))
-        .prepareRepositoryCheckpoint
-    : undefined;
+const prepareRepositoryCheckpoint = prepareArtifacts
+  ? (await import("../../src/gateway/worker-environments/prepared-repository-checkpoint.js"))
+      .prepareRepositoryCheckpoint
+  : undefined;
 const { syncSessionRepositoryWorkspace } =
   await import("../../src/gateway/worker-environments/repository-workspace-startup.js");
 const { withSessionRepositoryPublicationCheckpoint } =
@@ -97,14 +98,14 @@ try {
       "synthetic",
     );
     git("remote", "add", "origin", url);
-    const baseCommit = git("rev-parse", "HEAD");
+    let baseCommit = git("rev-parse", "HEAD");
     git("checkout", "--quiet", "--detach", baseCommit);
-    const base = await captureWorkspaceManifest({ root: workspaceDir, baseCommit });
+    let base = await captureWorkspaceManifest({ root: workspaceDir, baseCommit });
     await fs.writeFile(
       path.join(workspaceDir, "setup.txt"),
       "prepared output must survive recovery\n",
     );
-    const prepared = await captureWorkspaceManifest({ root: workspaceDir, baseCommit });
+    let prepared = await captureWorkspaceManifest({ root: workspaceDir, baseCommit });
     for (const manifest of [base, prepared]) {
       await fs.writeFile(
         path.join(manifests, `${manifest.manifestRef.slice(7)}.json`),
@@ -126,7 +127,7 @@ try {
         phases[name] = performance.now() - start;
       }
     };
-    const registration = {
+    let registration = {
       action: "register" as const,
       ...identity,
       workspaceDir,
@@ -141,6 +142,7 @@ try {
       generation: 1,
     };
     let attached = false;
+    let refreshing = false;
     const workspaceTransfer = createNodeWorkspaceTransferService({
       temporaryRoot: path.join(sampleRoot, "transfers"),
       getOwner: () => ({
@@ -148,9 +150,10 @@ try {
         environment: {
           ownerEpoch: 1,
           provisionOperationId: identity.environmentId,
+          preparation: { consumedAtMs: null },
           attachedSessionIds: attached ? [session.sessionId] : [],
           destroyRequestedAtMs: null,
-          state: attached ? "attached" : "provisioning",
+          state: attached ? "attached" : refreshing ? "idle" : "provisioning",
         },
       }),
     });
@@ -176,8 +179,47 @@ try {
     const address = server.address();
     assert.ok(address && typeof address !== "string");
     try {
+      if (refresh) {
+        // A was already registered. Simulate the provider completing B in the
+        // same unbound checkout, then measure adoption of its replacement baseline.
+        await runtime.prepare(registration);
+        refreshing = true;
+        await fs.writeFile(path.join(workspaceDir, "d0/f0.txt"), "advanced head\n");
+        git("add", "d0/f0.txt");
+        git(
+          "-c",
+          `user.name=${gitAuthor.name}`,
+          "-c",
+          `user.email=${gitAuthor.email}`,
+          "-c",
+          "commit.gpgsign=false",
+          "commit",
+          "--quiet",
+          "-m",
+          "advance",
+        );
+        baseCommit = git("rev-parse", "HEAD");
+        await fs.rm(path.join(workspaceDir, "setup.txt"));
+        base = await captureWorkspaceManifest({ root: workspaceDir, baseCommit });
+        await fs.writeFile(
+          path.join(workspaceDir, "setup.txt"),
+          "prepared output must survive recovery\n",
+        );
+        prepared = await captureWorkspaceManifest({ root: workspaceDir, baseCommit });
+        for (const manifest of [base, prepared]) {
+          await fs.writeFile(
+            path.join(manifests, `${manifest.manifestRef.slice(7)}.json`),
+            serializeWorkerWorkspaceManifest(manifest.manifest),
+          );
+        }
+        registration = {
+          ...registration,
+          sourceManifestRef: base.manifestRef,
+          preparedManifestRef: prepared.manifestRef,
+        };
+      }
       const initialCheckpointRef = await timed("preparation", () =>
-        mode === "full"
+        !prepareArtifacts
           ? runtime.prepare(registration).then(() => undefined)
           : prepareRepositoryCheckpoint!({
               ...identity,

@@ -17,6 +17,7 @@ import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { hasSessionPendingInputsSchema } from "../../state/openclaw-agent-pending-inputs-schema.js";
+import type { SessionTurnGoalIntent } from "./goals-operation-policy.js";
 import { pointCollectedInputReceiptsAtEntry } from "./session-accessor.sqlite-pending-input-receipts.js";
 import { getSessionKysely, type ResolvedTranscriptScope } from "./session-accessor.sqlite-scope.js";
 import { MAX_SESSION_ACTOR_COMPLETIONS } from "./session-actor-hydration.types.js";
@@ -75,8 +76,7 @@ export function captureSessionPendingInputWorkerCustody() {
     ...(relocation?.owner === owner ? { relocation: relocation.sourceInputId } : {}),
     assertCurrent: (facts?: SessionPendingInputAuthorityFacts, assertSourceCurrent?: () => void) =>
       assertPendingInputOwnerCurrent(owner, facts, assertSourceCurrent),
-    publish: (receipt: SessionPendingInputWorkerReceipt) =>
-      publishSessionPendingInputWorkerReceipt(owner, receipt),
+    publish: publishSessionPendingInputWorkerReceipt.bind(null, owner),
   };
 }
 
@@ -675,6 +675,7 @@ export function resolveSessionPendingInputAppend(
 export function consumeSessionPendingInput(
   database: PendingInputDatabase,
   pending: SessionPendingInputAppend,
+  intent?: SessionTurnGoalIntent,
 ): void {
   if (pending.alreadyPromoted) {
     return;
@@ -734,7 +735,7 @@ export function consumeSessionPendingInput(
         worker?.consumed.delete(consumedOwner.inputId);
       }
     },
-    commit: () => publishConsumedSessionPendingInputSources(owner, consumedOwners),
+    commit: () => publishConsumedSessionPendingInputSources(owner, consumedOwners, intent),
   });
 }
 

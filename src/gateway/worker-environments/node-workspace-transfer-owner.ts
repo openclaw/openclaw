@@ -6,6 +6,7 @@ export type NodeWorkspaceTransferOwner = {
     attachedSessionIds: string[];
     destroyRequestedAtMs: number | null;
     state: string;
+    preparation?: { consumedAtMs: number | null } | null;
   };
 };
 
@@ -18,7 +19,8 @@ export function isNodeWorkspaceTransferOwnerCurrent(
   if (binding.sessionId === null) {
     return Boolean(
       environment &&
-      environment.state === "provisioning" &&
+      (environment.state === "provisioning" ||
+        (environment.state === "idle" && environment.preparation?.consumedAtMs === null)) &&
       environment.ownerEpoch === binding.ownerEpoch &&
       environment.destroyRequestedAtMs === null &&
       environment.attachedSessionIds.length === 0 &&
