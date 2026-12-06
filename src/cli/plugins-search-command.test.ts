@@ -16,7 +16,8 @@ vi.mock("../runtime.js", () => ({
     runtime.writeJson(value, space),
 }));
 
-vi.mock("../plugins/catalog-search.js", () => ({
+vi.mock(import("../plugins/catalog-search.js"), async (importOriginal) => ({
+  ...(await importOriginal()),
   searchInstallablePluginPackages: mocks.searchInstallablePluginPackages,
 }));
 

@@ -2,7 +2,10 @@ import { expect, it, vi } from "vitest";
 import { fetchClawHubJson } from "../infra/clawhub-client.js";
 import { searchInstallablePluginPackages } from "./catalog-search.js";
 
-vi.mock("../infra/clawhub-client.js", () => ({ fetchClawHubJson: vi.fn() }));
+vi.mock(import("../infra/clawhub-client.js"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  fetchClawHubJson: vi.fn(),
+}));
 
 it("keeps ClawHub's mixed-family ranking and the best copy of duplicate names", async () => {
   const results = [
