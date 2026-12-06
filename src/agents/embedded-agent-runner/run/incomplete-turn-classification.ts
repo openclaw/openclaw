@@ -139,6 +139,7 @@ export function countSettledTurnDeliveryPayloads(params: {
       Object.keys(metadata).some(
         (key) =>
           key !== "assistantMessageIndex" &&
+          key !== "assistantMessageKey" &&
           key !== "assistantTranscriptOwned" &&
           key !== "assistantTranscriptIdempotencyKey",
       );

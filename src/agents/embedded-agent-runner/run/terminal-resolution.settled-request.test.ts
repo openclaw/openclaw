@@ -402,6 +402,7 @@ describe("resolveSettledTurnFinalizationRequest", () => {
     const request = (
       payloadsWithToolMedia = buildEmbeddedRunPayloads({
         assistantTexts: attempt.assistantTexts,
+        assistantStreamId: "stream:stale-error",
         assistantMessageIndex: attempt.lastAssistantTextMessageIndex,
         lastAssistant: terminalAssistant,
         currentAssistant: terminalAssistant,
@@ -439,6 +440,7 @@ describe("resolveSettledTurnFinalizationRequest", () => {
           { text: progress },
           {
             assistantMessageIndex: 3,
+            assistantMessageKey: "stream:stale-error:3",
             assistantTranscriptOwned: true,
             assistantTranscriptIdempotencyKey: "progress-owned",
           },
