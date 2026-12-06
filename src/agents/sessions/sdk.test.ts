@@ -1,6 +1,10 @@
 import type { AssistantMessage } from "openclaw/plugin-sdk/llm";
 import { Type } from "typebox";
 import { afterEach, assert, expect, it, vi } from "vitest";
+import {
+  createTurnSequenceStream,
+  makeCall,
+} from "../../../packages/agent-core/src/agent-loop.test-support.js";
 import { attachInternalToolExecutionPreparer } from "../../../packages/agent-core/src/internal-hooks.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { getStreamLlmRuntime } from "../../llm/model-runtime-binding.js";
@@ -13,6 +17,7 @@ import {
 } from "../../media/media-facts.js";
 import { finalizeRuntimePromptImages } from "../../media/runtime-prompt-image-provenance.js";
 import { toToolDefinitions } from "../agent-tool-definition-adapter.js";
+import { createLazyExecTool } from "../lazy-exec-tool.js";
 import type { AgentTool, AgentMessage } from "../runtime/index.js";
 import { createZeroUsageFixture } from "../test-helpers/usage-fixtures.js";
 import {
@@ -504,6 +509,46 @@ it.each(["after_provider_response", "tool_call", "no_hook"] as const)(
     ]);
   },
 );
+it.each([false, true])(
+  "counts shell display labels according to installed session listeners (listener: %s)",
+  async (withListener) => {
+    const shell = createLazyExecTool();
+    const captured = { type: "text" as const, text: "captured" };
+    shell.execute = async () => ({ content: [captured], details: {} });
+    const seen: unknown[] = [];
+    const inputs = ["First", "First", "Second"].map((title) => ({
+      command: "fixture-operation",
+      title,
+    }));
+    const { session } = await createSdkSession({
+      customTools: toToolDefinitions([shell]),
+      modelRegistry: createAuthenticatedRegistry(),
+      resourceLoader: await createResourceLoader((api) => {
+        if (withListener) {
+          api.on("tool_call", async (event) => {
+            seen.push(event.input);
+          });
+        }
+      }),
+    });
+    try {
+      session.agent.streamFn = createTurnSequenceStream([
+        ...inputs.map((args, i) => [{ ...makeCall("exec", `call-${i}`), arguments: args }]),
+        [{ type: "text", text: "done" }],
+      ]);
+      await session.prompt("start");
+      expect(seen).toEqual(withListener ? inputs : []);
+      expect(toolResults(session.agent.state.messages).at(-1)?.content).toEqual(
+        withListener
+          ? [captured]
+          : [captured, { type: "text", text: expect.stringContaining("same arguments 3 times") }],
+      );
+    } finally {
+      session.dispose();
+    }
+  },
+);
+
 it("records declared max thinking in a new embedded session", async () => {
   const sessionManager = SessionManager.inMemory();
   const { session } = await createSdkSession({

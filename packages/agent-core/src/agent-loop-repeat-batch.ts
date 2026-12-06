@@ -6,6 +6,7 @@ import {
   emitToolResultMessage,
   type ExecutedToolCallBatch,
 } from "./agent-stream-response.js";
+import { hasEffectiveBeforeToolCall } from "./internal-hooks.js";
 import {
   finalizeToolCallOutcome,
   hidesToolCallFromChannelProgress,
@@ -14,6 +15,7 @@ import {
 import {
   createToolRepeatStopResult,
   observeToolRepeat,
+  TOOL_REPEAT_STOP_AT,
   type ToolRepeatState,
   type ToolRepeatVerdict,
 } from "./tool-repeat-guard.js";
@@ -26,7 +28,7 @@ export async function guardToolRepeatBatch(
   state: ToolRepeatState,
   resolveTool: (batch: ToolBatchContext, call: AgentToolCall) => Promise<ResolvedToolCallOutcome>,
 ): Promise<ExecutedToolCallBatch | undefined> {
-  const keys: (string | undefined)[] = [];
+  const keys: Pick<ToolRepeatState, "key" | "exactKey">[] = [];
   let stops: Map<string, ToolRepeatVerdict> | undefined;
   for (const call of calls) {
     if (batch.signal?.aborted) {
@@ -37,9 +39,10 @@ export async function guardToolRepeatBatch(
       state,
       call,
       resolution.kind === "resolved" ? resolution.tool : undefined,
+      !hasEffectiveBeforeToolCall(batch.config.beforeToolCall),
     );
-    const key = state.key;
-    keys.push(key);
+    const { key, exactKey } = state;
+    keys.push({ key, exactKey });
     if (!verdict) {
       continue;
     }
@@ -51,6 +54,15 @@ export async function guardToolRepeatBatch(
       if (!stops.has(key)) {
         stops.set(key, verdict);
       }
+      // Exact copies can straddle a policy change in this batch. A projected-only
+      // streak must not mask a sibling whose label is significant under the new policy.
+      if (
+        exactKey !== undefined &&
+        state.exactCount >= TOOL_REPEAT_STOP_AT &&
+        !stops.has(exactKey)
+      ) {
+        stops.set(exactKey, verdict);
+      }
     }
   }
   if (!stops) {
@@ -58,8 +70,10 @@ export async function guardToolRepeatBatch(
   }
   const blocks = new Map<AgentToolCall, ToolRepeatVerdict>();
   for (const [index, call] of calls.entries()) {
-    const key = keys[index];
-    const verdict = key === undefined ? undefined : stops.get(key);
+    const observed = keys[index];
+    const verdict =
+      (observed?.key === undefined ? undefined : stops.get(observed.key)) ??
+      (observed?.exactKey === undefined ? undefined : stops.get(observed.exactKey));
     if (verdict) {
       blocks.set(call, verdict);
     }

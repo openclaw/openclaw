@@ -29,6 +29,22 @@ export function copyInternalToolRepeatArguments(source: object, target: object):
   }
 }
 
+type BeforeToolCall = NonNullable<AgentLoopConfig["beforeToolCall"]>;
+const beforeToolCallHandlers = new WeakMap<BeforeToolCall, () => boolean>();
+
+/** The session always installs a bridge, including when no extension handles tool calls. */
+export function registerInternalBeforeToolCallBridge(
+  hook: BeforeToolCall,
+  hasHandlers: () => boolean,
+): void {
+  beforeToolCallHandlers.set(hook, hasHandlers);
+}
+
+export function hasEffectiveBeforeToolCall(hook: BeforeToolCall | undefined): boolean {
+  // An arbitrary caller-supplied hook may use any argument to block an operation.
+  return hook !== undefined && (beforeToolCallHandlers.get(hook)?.() ?? true);
+}
+
 type InternalToolRepeatPolicy = {
   enabled: boolean;
   onVerdict?: NonNullable<AgentLoopConfig["onToolRepeat"]>;

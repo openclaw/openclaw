@@ -7,7 +7,7 @@ import { hasGatewayExecPolicyGate } from "./execution-authority.js";
 /** Compare the requested shell operation without changing its display or approval payload. */
 export const shellExecRepeatIdentity = {
   [internalToolRepeatArguments](args: Record<string, unknown>) {
-    if (!isRecord(args) || (!Object.hasOwn(args, "title") && !Object.hasOwn(args, "description"))) {
+    if (!isRecord(args)) {
       return args;
     }
     const { title, description, ...operation } = args;
@@ -19,6 +19,8 @@ export const shellExecRepeatIdentity = {
     ) {
       return args;
     }
+    // Return a projection even without labels: adding or removing an optional label
+    // is cosmetic here, but an unlabeled call under an applicable policy is exact.
     return operation;
   },
 };

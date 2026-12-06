@@ -1,5 +1,8 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { prepareDispatchArguments } from "../../packages/agent-core/src/dispatch-call.js";
+import {
+  prepareDispatchArguments,
+  readDispatchId,
+} from "../../packages/agent-core/src/dispatch-call.js";
 import {
   getInternalToolRepeatArguments,
   internalToolRepeatArguments,
@@ -22,9 +25,14 @@ export function bindDispatchRepeatArguments(
   }
   Object.assign(dispatcher, {
     [internalToolRepeatArguments](args: Record<string, unknown>) {
-      // Stay in the declared, already nested call shape. Repaired, flattened and dotted
+      // Stay in the standard, already nested call shape. Repaired, flattened and dotted
       // input is not an interchangeable spelling: keep its exact key and validation behavior.
-      if (!isRecord(args) || typeof args.id !== "string") {
+      if (!isRecord(args)) {
+        return args;
+      }
+      const id = readDispatchId(args);
+      // The direct reader tolerates a null selector before an alias; don't project repairs.
+      if (!id || args.id === null || (args.id === undefined && args.toolId === null)) {
         return args;
       }
       const field = args.args === undefined ? "input" : "args";
@@ -39,7 +47,6 @@ export function bindDispatchRepeatArguments(
       // Client appends, restrictions, replacements and teardown can all change a bare name's
       // meaning after compaction. Consult callable entries, not cached descriptors or aliases.
       const entries = catalogRef.current?.entries;
-      const id = args.id.trim();
       const exact = entries?.find((entry) => entry.id === id);
       const named = !exact && entries?.filter((entry) => entry.name === id);
       const entry =

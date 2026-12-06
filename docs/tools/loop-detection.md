@@ -20,9 +20,10 @@ results, so repeated calls count the same whether they succeed or fail.
 For the embedded agent's built-in shell `exec` tool, changing only the display
 `title` or an otherwise unused `description` string doesn't reset the count.
 This also applies to the shell arguments in a standard nested Tool Search call;
-the dispatcher’s own arguments still count. If a before-tool hook or trusted
-policy can use either label to decide what runs, the guard compares all arguments. This exception doesn't change what `exec` runs
-or how the guard compares other tools.
+the dispatcher's own arguments still count. If a before-tool hook, session
+extension, or trusted policy can use either label to decide what runs, the guard
+compares all arguments. This exception doesn't change what `exec` runs or how the
+guard compares other tools.
 
 - **3rd identical call in a row:** the call runs. OpenClaw adds a system note to
   its result that names the tool and tells the model to change its approach.

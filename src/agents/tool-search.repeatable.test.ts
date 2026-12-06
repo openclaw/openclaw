@@ -9,6 +9,7 @@ import {
   makeCall,
   toolResultMessages,
 } from "../../packages/agent-core/src/agent-loop.test-support.js";
+import { getInternalToolRepeatArguments } from "../../packages/agent-core/src/internal-hooks.js";
 import {
   TOOL_REPEAT_LIMIT_CODE,
   TOOL_REPEAT_STOP_AT,
@@ -177,9 +178,7 @@ it("still stops a non-repeatable target repeated through dispatch_action at the 
 const captured = { type: "text" as const, text: "captured" };
 const thirdCallNote = { type: "text", text: expect.stringContaining("same arguments 3 times") };
 
-async function captureDispatchedExec(
-  calls: Array<{ args: { command: string; description?: string }; description?: string }>,
-) {
+function inertExecCatalog() {
   const payloads: unknown[] = [];
   const exec = createLazyExecTool();
   // Preserve the factory identity, but replace the effect before the catalog ever sees it.
@@ -194,6 +193,13 @@ async function captureDispatchedExec(
     ...ctx,
     tools: [...createToolSearchTools(ctx), exec],
   });
+  return { tools, payloads };
+}
+
+async function captureDispatchedExec(
+  calls: Array<{ args: { command: string; description?: string }; description?: string }>,
+) {
+  const { tools, payloads } = inertExecCatalog();
   const { agent, events } = captureAgent(tools, {}, [
     ...calls.map((call, i) => [
       {
@@ -206,6 +212,57 @@ async function captureDispatchedExec(
   await agent.prompt("start");
   return { payloads, results: toolResultMessages(events), final: agent.state.messages.at(-1) };
 }
+
+it.each([
+  ["toolId", "args"],
+  ["name", "input"],
+] as const)(
+  "preserves %s and %s when comparing a direct dispatcher call",
+  async (selector, field) => {
+    const { tools, payloads } = inertExecCatalog();
+    const dispatch = tools.find((tool) => tool.name === "dispatch_action")!;
+    const project = getInternalToolRepeatArguments(dispatch)!;
+    const operation = { command: "fixture-operation" };
+    const nested = { ...operation, description: "Target label" };
+    const call = { [selector]: " exec ", [field]: nested, description: "Outer label" };
+    expect(project(call)).toEqual({ ...call, [field]: operation });
+    await dispatch.execute("direct", call);
+    expect(payloads).toEqual([nested]);
+
+    // The direct reader accepts aliases; the model-facing dispatcher still requires id.
+    const { agent, events } = captureAgent(tools, {}, [
+      [{ ...makeCall(dispatch.name), arguments: call }],
+      answer,
+    ]);
+    await agent.prompt("start");
+    expect(toolResultMessages(events)[0]).toMatchObject({
+      isError: true,
+      content: [
+        {
+          type: "text",
+          text: expect.stringContaining('Validation failed for tool "dispatch_action"'),
+        },
+      ],
+    });
+    expect(payloads).toHaveLength(1);
+  },
+);
+
+it("keeps malformed selectors and nonstandard alias wrappers unchanged for repeat comparison", () => {
+  const dispatch = inertExecCatalog().tools.find((tool) => tool.name === "dispatch_action")!;
+  const project = getInternalToolRepeatArguments(dispatch)!;
+  const args = { command: "fixture-operation", description: "Target label" };
+  for (const call of [
+    { id: " ", toolId: "exec", args },
+    { id: null, toolId: "exec", args },
+    { toolId: null, name: "exec", args },
+    { args: { toolId: "exec", args } },
+    { toolId: "exec", ...args },
+    { toolId: "exec", args, "args.timeoutSeconds": 1 },
+  ]) {
+    expect(project(call)).toBe(call);
+  }
+});
 
 it("counts the same dispatched shell operation when only its nested description changes", async () => {
   const calls = Array.from({ length: 20 }, (_, i) => ({

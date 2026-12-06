@@ -26,31 +26,24 @@ afterEach(() => {
   resetAdjustedParamsByToolCallIdForTests();
 });
 
-async function captureCalls(source: AnyAgentTool, inputs: Record<string, unknown>[]) {
+async function captureCalls(
+  source: AnyAgentTool,
+  inputs: Record<string, unknown>[],
+  options?: Parameters<typeof captureAgent>[1],
+) {
   const payloads: unknown[] = [];
-  const hookArgs: unknown[] = [];
   // Replace the effect on this fresh instance before adaptation; keep the factory's identity.
   source.execute = async (_id, args) => {
     payloads.push(args);
     return { content: [captured], details: {} };
   };
   const tools = toToolDefinitions([source]).map((definition) => wrapToolDefinition(definition));
-  const { agent, events } = captureAgent(
-    tools,
-    {
-      beforeToolCall: async ({ args }) => {
-        hookArgs.push(args);
-        return undefined;
-      },
-    },
-    [
-      ...inputs.map((args, i) => [{ ...makeCall(source.name, `call-${i + 1}`), arguments: args }]),
-      [{ type: "text", text: "done" }],
-    ],
-  );
+  const { agent, events } = captureAgent(tools, options, [
+    ...inputs.map((args, i) => [{ ...makeCall(source.name, `call-${i + 1}`), arguments: args }]),
+    [{ type: "text", text: "done" }],
+  ]);
   await agent.prompt("start");
   return {
-    hookArgs,
     payloads,
     starts: events.flatMap((event) => (event.type === "tool_execution_start" ? [event.args] : [])),
     results: toolResultMessages(events),
@@ -65,12 +58,8 @@ it.each(["title", "description"])(
     const original = { ...input, [field]: "Inspect fixture" };
     const revised = { ...input, [field]: "Inspect local fixture" };
     const inputs = Array.from({ length: 20 }, (_, i) => (i % 2 === 0 ? original : revised));
-    const { hookArgs, payloads, starts, results, final } = await captureCalls(
-      createLazyExecTool(),
-      inputs,
-    );
+    const { payloads, starts, results, final } = await captureCalls(createLazyExecTool(), inputs);
 
-    expect(hookArgs).toEqual(inputs.slice(0, 19));
     expect(payloads).toEqual(inputs.slice(0, 19));
     expect(starts).toEqual(inputs);
     expect(results.map((result) => result.isError)).toEqual([
@@ -97,6 +86,26 @@ it.each(["title", "description"])(
     });
   },
 );
+
+it("leaves differently labeled operations to a custom loop callback", async () => {
+  const revised = { ...input, title: "Hold for review" };
+  const inputs = [...Array<typeof input>(19).fill(input), revised];
+  const seen: unknown[] = [];
+  const { payloads, results } = await captureCalls(createLazyExecTool(), inputs, {
+    beforeToolCall: async ({ args, toolCall }) => {
+      seen.push(args);
+      return toolCall.arguments.title === revised.title
+        ? { block: true, reason: "held by fixture policy" }
+        : undefined;
+    },
+  });
+  expect(seen).toEqual(inputs);
+  expect(payloads).toEqual(inputs.slice(0, 19));
+  expect(results.at(-1)).toMatchObject({
+    isError: true,
+    content: [{ type: "text", text: expect.stringContaining("held by fixture policy") }],
+  });
+});
 
 it.each([
   { timeoutSeconds: 2 },
