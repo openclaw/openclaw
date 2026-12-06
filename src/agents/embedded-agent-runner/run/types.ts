@@ -480,6 +480,8 @@ export type EmbeddedRunAttemptResult = {
    * dynamic-tool output. Core validates this as a subset of toolMediaUrls.
    */
   hostOwnedToolMediaUrls?: string[];
+  /** Images automatically projected from tool inspection, not generated artifacts. */
+  inspectedImageUrls?: string[];
   toolAudioAsVoice?: boolean;
   toolTrustedLocalMedia?: boolean;
   hasToolMediaBlockReply?: boolean;
