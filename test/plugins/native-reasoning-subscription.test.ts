@@ -20,8 +20,6 @@ import {
 } from "../../src/agents/sessions/agent-session-loop-correctness.test-support.js";
 import { makeProviderModelFixture } from "../../src/agents/test-helpers/provider-model-fixture.js";
 import { onAgentEventForRun } from "../../src/infra/agent-events.js";
-import type { ProviderPlugin } from "../../src/plugins/types.js";
-import { loadBundledPluginFacade } from "../../src/test-utils/bundled-plugin-public-surface.js";
 import { registerSingleProviderPlugin } from "../../src/test-utils/plugin-registration.js";
 import { closeHttpServer, listenLoopback } from "../helpers/gateway-integration-fixtures.js";
 import { createDeferred } from "../helpers/promise.js";
@@ -164,17 +162,8 @@ it.each([
   "openai-chatgpt-responses",
   "azure-openai-responses",
   "openai-completions",
-] as const)("retains the previous tool turn's prefix only for Responses (%s)", async (api) => {
-  const { buildOpenAIProvider } = await loadBundledPluginFacade<{
-    buildOpenAIProvider: () => ProviderPlugin;
-  }>({ pluginId: "openai", artifactBasename: "api.js" });
+] as const)("retains the previous tool turn's prefix (%s)", async (api) => {
   const openAiModel = { ...testModel, provider: "openai", api };
-  const policy = buildOpenAIProvider().buildReplayPolicy?.({
-    provider: openAiModel.provider,
-    modelApi: api,
-    modelId: openAiModel.id,
-  });
-  assert(policy, "Expected the OpenAI replay policy");
   const requests: Context["messages"][] = [];
   streamMocks.streamSimple.mockImplementation((activeModel: Model, context: Context) => {
     requests.push(structuredClone(context.messages));
@@ -193,7 +182,6 @@ it.each([
     submitEmbeddedAttemptPrompt({
       ...input,
       activeSession: session,
-      appendOnlyRuntimeContext: policy.appendOnlyRuntimeContext,
       appendContext: undefined,
       prependContext: undefined,
       modelPrompt: text,
@@ -216,18 +204,14 @@ it.each([
       content: [{ type: "text", text: "read_fixture result" }],
     },
   ]);
-  if (api === "openai-completions") {
-    expect(JSON.stringify(nextTurn)).not.toContain("context for first");
-  } else {
-    expect(nextTurn.slice(0, firstTurn.length)).toEqual(firstTurn);
-    expect(firstTurn.slice(0, 2)).toMatchObject([
-      { role: "user", content: [{ type: "text", text: "first" }] },
-      { role: "user", runtimeContext: {} },
-    ]);
-    expect(nextTurn.slice(firstTurn.length)).toMatchObject([
-      { role: "assistant", content: [{ type: "text", text: "done" }] },
-      { role: "user", content: [{ type: "text", text: "second" }] },
-      { role: "user", runtimeContext: {} },
-    ]);
-  }
+  expect(nextTurn.slice(0, firstTurn.length)).toEqual(firstTurn);
+  expect(firstTurn.slice(0, 2)).toMatchObject([
+    { role: "user", content: [{ type: "text", text: "first" }] },
+    { role: "user", runtimeContext: {} },
+  ]);
+  expect(nextTurn.slice(firstTurn.length)).toMatchObject([
+    { role: "assistant", content: [{ type: "text", text: "done" }] },
+    { role: "user", content: [{ type: "text", text: "second" }] },
+    { role: "user", runtimeContext: {} },
+  ]);
 });

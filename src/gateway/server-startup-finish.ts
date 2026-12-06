@@ -39,6 +39,7 @@ import type { GatewayHttpTransport } from "./server-transport-bridge.js";
 import { startWorkerHumanPresence } from "./server/client-human-presence.js";
 import { collectGatewayWorkerPoolMetrics } from "./server/process-vitals.js";
 import { disconnectDisallowedGatewayPolicyClients } from "./server/ws-origin-policy.js";
+import { checkGatewayInstallationReplacement } from "./stale-install.js";
 import { DEFAULT_TERMINAL_DETACH_SECONDS } from "./terminal/session-limits.js";
 
 type GatewayLogger = ReturnType<typeof createSubsystemLogger>;
@@ -349,15 +350,20 @@ export async function finishGatewayStartup(params: {
             if (lifecycle.closePreludeStarted) {
               return null;
             }
-            // Presence maintenance consumes registered repository capabilities. Reset
-            // crash-left presence after plugin attachment but before worker recovery.
+            // Bind observed presence before recovery, but keep remote reserve work
+            // off readiness. The environment service owns its shutdown drain.
             if (workerEnvironmentService) {
-              await startWorkerHumanPresence({
+              log.info("Prepared worker maintenance started in background");
+              void startWorkerHumanPresence({
                 clients,
                 service: workerEnvironmentService,
                 log,
                 registerSidecar: registerGatewayLifetimeSidecars,
-              });
+              }).then(
+                () => log.info("Prepared worker maintenance finished"),
+                (error: unknown) =>
+                  log.warn(`Prepared worker maintenance failed: ${String(error)}`),
+              );
             }
             databasePreparationReady.resolve(); // Plugins are attached; worker recovery awaits admission.
             return workerPlacementRuntime
@@ -724,6 +730,10 @@ export async function finishGatewayStartup(params: {
         isBusy: () => getActiveGatewayRootWorkCount({ excludeCurrent: true }) > 0,
         run: async () => {
           await params.waitForPostReadyWork();
+          // The successor owns this pass once npm replaces the running build.
+          if (await checkGatewayInstallationReplacement()) {
+            return;
+          }
           const { cleanupGatewayRetiredPluginArtifacts } =
             await import("./server-retained-plugin-cleanup.js");
           await cleanupGatewayRetiredPluginArtifacts({

@@ -39,7 +39,6 @@ import {
   withCronManagementGrant,
 } from "../cron-creator-authority-grant.js";
 import { retainCronControlSource } from "../cron-operator-source.js";
-import type { UserModelAccountSelection } from "../model-account-authority.js";
 import type { OperatorRunRecoverySnapshot } from "../operator-run-recovery-source.codec.js";
 import { cronAcknowledgeFailureHandler } from "./cron-acknowledge-failure.js";
 import { cronAddHandler } from "./cron-add.js";
@@ -71,6 +70,7 @@ import {
   assertValidCronUpdatePatch,
   captureCronCreatorSession,
   normalizeCronUpdateRequest,
+  prepareCronModelSelectionGuard,
 } from "./cron-input-validation.js";
 import {
   assertCronReadCurrent,
@@ -94,7 +94,6 @@ import { withCronStreamExecApproval } from "./cron-stream-approval.js";
 import { cronWakeHandler } from "./cron-wake.js";
 import type { GatewayReadErrorHandler } from "./prepared-read.js";
 import type { GatewayRequestHandler, GatewayRequestHandlers } from "./types.js";
-import { preparePersonalModelSelection } from "./users-model-account-access.js";
 import { assertValidParams } from "./validation.js";
 
 export const cronHandlers: GatewayRequestHandlers = {
@@ -267,7 +266,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         ? undefined
         : callerScope && { ...callerScope, manageAll: undefined };
     let capture: ReturnType<typeof resolveCronCreatorAuthorityCapture>;
-    let personalSelection: UserModelAccountSelection | undefined;
+    let assertPersonalModelSelectionCurrent: (() => void) | undefined;
     let operatorCapture:
       | (Awaited<ReturnType<typeof captureCronCreatorSession>> & {
           assertOperatorSourceCurrent?: () => void;
@@ -519,9 +518,9 @@ export const cronHandlers: GatewayRequestHandlers = {
           });
         }
       }
-      personalSelection = await preparePersonalModelSelection(
+      assertPersonalModelSelectionCurrent = await prepareCronModelSelectionGuard(
         { client, context, signal },
-        patch.payload?.kind === "agentTurn" ? patch.payload.model : undefined,
+        patch.payload,
       );
     } catch (err) {
       operatorCapture?.disposeOperatorSource?.();
@@ -539,7 +538,7 @@ export const cronHandlers: GatewayRequestHandlers = {
           assertOwnerSelectionCurrent?.();
           targetAccess?.assertCurrent();
           capture?.assertCurrent();
-          personalSelection?.assertCurrent();
+          assertPersonalModelSelectionCurrent?.();
           operatorCapture?.assertOperatorSourceCurrent?.();
         },
         hasCurrentClientAuthority,

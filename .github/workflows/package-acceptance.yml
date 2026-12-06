@@ -434,6 +434,8 @@ permissions:
   packages: read
   pull-requests: read
 
+cache-mode: read
+
 concurrency:
   group: package-acceptance-${{ github.run_id }}
   cancel-in-progress: false

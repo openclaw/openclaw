@@ -106,7 +106,7 @@ const enSessionOrganization = {
     pagination: "{start}-{end} of {total} rows",
     pageSize: "Rows per page",
     rowsPerPage: "{count} per page",
-    showAll: "Show all",
+    clearFilters: "Clear filters",
     inherit: "inherit",
     offExplicit: "off (explicit)",
     auto: "auto",

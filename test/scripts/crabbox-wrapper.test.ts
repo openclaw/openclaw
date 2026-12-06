@@ -822,6 +822,16 @@ function expectMirrorDirectories(syncRoot: string, repository: string, allocatio
   return { key, id };
 }
 
+// A failed or refused run may keep only this worktree's own mirror slot and allocation.
+function expectOnlySourceMirror(syncRoot: string, repository: string) {
+  const allocations = readdirSync(syncRoot).filter((name) => name !== "mirrors");
+  expectMirrorDirectories(
+    syncRoot,
+    repository,
+    allocations.length ? path.join(syncRoot, allocations[0]!) : undefined,
+  );
+}
+
 function expectIdleSourceMirror(
   source: string,
   repository: string,
@@ -1232,7 +1242,7 @@ child.once("exit", (code, signal) => {
         } else if (proof.kind === "stdin") {
           await waitForReadiness(stdinReadyPath);
           if (proof.target === "capsule") {
-            expect(readdirSync(syncRoot)).toHaveLength(1);
+            expect(readdirSync(syncRoot).filter((name) => name !== "mirrors")).toHaveLength(1);
           }
           stop();
         } else if (hasDescendant) {
@@ -1354,6 +1364,8 @@ child.once("exit", (code, signal) => {
             expect(output).toContain(allocation);
           } else if (blacksmith && existsSync(syncRoot)) {
             expectMirrorDirectories(syncRoot, producer);
+          } else if (proof.kind === "stdin" && proof.target === "capsule") {
+            expectOnlySourceMirror(syncRoot, producer);
           } else {
             expect(existsSync(syncRoot) ? readdirSync(syncRoot) : []).toEqual([]);
           }
@@ -1403,14 +1415,12 @@ child.once("exit", (code, signal) => {
               expect(
                 readdirSync(scriptTmpRoot).filter((name) => name.startsWith("openclaw-crabbox-")),
               ).toEqual([path.basename(failedPath)]);
-              expect(readdirSync(syncRoot)).toEqual([]);
+              expectOnlySourceMirror(syncRoot, producer);
             }
-          } else if (blacksmith) {
+          } else {
             expectIdleSourceMirror(identity!.cwd, producer, syncRoot);
             expectFileText(identity!.cwd, "fixture.txt", "original source\n");
             expect(existsSync(path.join(identity!.cwd, ".crabbox"))).toBe(false);
-          } else {
-            expect(existsSync(identity!.cwd)).toBe(false);
           }
         }
         expectFileText(producer, "fixture.txt", "original source\n");
@@ -4426,7 +4436,7 @@ process.on("exit", () => {
         expect(observed.written).toBe(sourceBytes.length);
         expect(Buffer.from(observed.targetBytes, "base64")).toEqual(sourceBytes);
         expect(existsSync(capturedBundle)).toBe(true);
-        expect(readdirSync(syncRoot)).toEqual([]);
+        expectOnlySourceMirror(syncRoot, producer);
       } else {
         expect(result).toMatchObject({ status: 1, stdout: "" });
         expect(
@@ -4435,7 +4445,7 @@ process.on("exit", () => {
           ),
         ).toBe(false);
         expect(existsSync(capturedBundle)).toBe(false);
-        expect(readdirSync(syncRoot)).toEqual([]);
+        expectOnlySourceMirror(syncRoot, producer);
         if (fault === "growth") {
           expect(observed.grew).toBe(true);
           expectFileBytes(producer, sourcePath, Buffer.concat([sourceBytes, Buffer.from("x")]));
@@ -4778,18 +4788,19 @@ require('node:module').syncBuiltinESMExports();`,
           expect(native.changed).toContain(".openclaw-crabbox-changed-gate.bundle");
           changed = native.changed;
         }
-        if (provider === "blacksmith-testbox") {
+        if (provider === "boat") {
+          expect(existsSync(run.output.cwd)).toBe(false);
+          expect(readdirSync(path.join(root, "sync"))).toEqual([]);
+        } else {
           expectIdleSourceMirror(run.output.cwd, producer, path.join(root, "sync"));
           expectFileBytes(
             run.output.cwd,
             "owner.txt",
             readFileSync(path.join(producer, "owner.txt")),
           );
-        } else {
-          expect(existsSync(run.output.cwd)).toBe(false);
-          expect(readdirSync(path.join(root, "sync"))).toEqual([]);
         }
         return {
+          stderr: result.stderr,
           remoteCommand: run.output.scriptContent || run.remoteCommand,
           sourceFlags: run.output.args
             .slice(0, run.output.args.indexOf("--"))
@@ -5684,7 +5695,7 @@ require('node:module').syncBuiltinESMExports();`,
               (args) => args[0] === "run" && args[1] !== "--help",
             ),
           ).toEqual([]);
-          expect(readdirSync(path.join(root, "sync"))).toEqual([]);
+          expectOnlySourceMirror(path.join(root, "sync"), producer);
         };
         // Exercise the real producer before the fake policy owner can omit a
         // file. The fake sync-plan does not interpret CRABBOX_CONFIG exclusions.
@@ -5737,10 +5748,10 @@ require('node:module').syncBuiltinESMExports();`,
           rmSync(directoryPolicy, { recursive: true });
         }
         const missing = runWithPolicy(path.join(producer, "missing-policy.ignored/config.yaml"));
-        expectSuccessfulWrapperRun(missing);
+        const missingRun = expectSuccessfulWrapperRun(missing);
         expect(existsSync(capturedBundle)).toBe(true);
         expect(readInvocations(invocationLog).some((args) => args[0] === "sync-plan")).toBe(true);
-        expect(readdirSync(path.join(root, "sync"))).toEqual([]);
+        expectIdleSourceMirror(missingRun.output.cwd, producer, path.join(root, "sync"));
 
         const regularPath = path.join(producer, "fixture-policy.yaml");
         writeFileSync(regularPath, policy);
@@ -5752,7 +5763,7 @@ require('node:module').syncBuiltinESMExports();`,
           });
           expect(retained.result.status, failureDetail(retained.result)).toBe(0);
           expectFileText(retained.receiver, "fixture-policy.yaml", policy);
-          expect(readdirSync(path.join(root, "sync"))).toEqual([]);
+          expectIdleSourceMirror(regular.output.cwd, producer, path.join(root, "sync"));
         } finally {
           rmSync(regularPath);
         }
@@ -5917,6 +5928,11 @@ require('node:module').syncBuiltinESMExports();`,
       }
       expectedManifest.sort((left, right) => left[0].localeCompare(right[0]));
       const candidate = runSender();
+      // The second run reuses the first run's mirror and copies only changed source.
+      // The AWS policy refusal above rejects after preparation and discards it.
+      expect(candidate.stderr).toContain(
+        provider === "aws" && !shallow ? "source mirror cold:" : "source mirror warm:",
+      );
       if (provider === "blacksmith-testbox") {
         expect(candidate.changed).toEqual(
           expect.arrayContaining([

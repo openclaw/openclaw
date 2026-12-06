@@ -6,9 +6,11 @@ import {
   parseApiErrorInfo,
 } from "../../shared/assistant-error-format.js";
 import {
+  extractAuthWrappedTransientHttpStatus,
   isAuthPermanentErrorMessage,
   isBillingErrorMessage,
   isRateLimitErrorMessage,
+  isTooManyConcurrentRequestsErrorMessage,
 } from "./message-patterns.js";
 import type { FailoverClassification, FailoverReason, FailoverSignal } from "./signal.js";
 const NO_BODY_HTTP_WRAPPER_RE =
@@ -193,13 +195,37 @@ export function failoverReasonFromClassification(
   }
   return classification.kind === "reason" ? classification.reason : "context_overflow";
 }
+export function classifyAuthWrappedTransientHttpStatusReason(
+  raw: string | undefined,
+): FailoverReason | null {
+  const wrappedStatus = extractAuthWrappedTransientHttpStatus(raw);
+  if (wrappedStatus === undefined) {
+    return null;
+  }
+  if (wrappedStatus === 429) {
+    return "rate_limit";
+  }
+  if (wrappedStatus === 503 || wrappedStatus === 529) {
+    return "overloaded";
+  }
+  if (wrappedStatus === 504 || wrappedStatus === 522 || wrappedStatus === 524) {
+    return "timeout";
+  }
+  return "server_error";
+}
+function classifyAuthWrappedTransientReason(raw: string | undefined): FailoverReason | null {
+  return (
+    classifyAuthWrappedTransientHttpStatusReason(raw) ??
+    (isTooManyConcurrentRequestsErrorMessage(raw) ? "overloaded" : null)
+  );
+}
 export function classifyFailoverClassificationFromHttpStatus(
   status: number | undefined,
   message: string | undefined,
   messageClassification: FailoverClassification | null,
   explicitStatus: number | undefined,
   provider?: string,
-  opts?: { preserveProviderSignalClassification?: boolean },
+  opts?: { preserveProviderSignalClassification?: boolean; details?: readonly string[] },
 ): FailoverClassification | null {
   const messageReason = failoverReasonFromClassification(messageClassification);
   if (status === undefined || !Number.isFinite(status)) {
@@ -249,6 +275,18 @@ export function classifyFailoverClassificationFromHttpStatus(
     // take precedence over generic auth.
     if (messageReason === "billing") {
       return toReasonClassification("billing");
+    }
+    // Auth edges can wrap an upstream 5xx/429 or concurrency overload inside
+    // HTTP 401/403; treat it as transient rather than poisoning the credential.
+    const wrappedTransientReason =
+      classifyAuthWrappedTransientReason(message) ??
+      opts?.details?.reduce<FailoverReason | null>(
+        (found, detail) => found ?? classifyAuthWrappedTransientReason(detail),
+        null,
+      ) ??
+      null;
+    if (wrappedTransientReason) {
+      return toReasonClassification(wrappedTransientReason);
     }
     return toReasonClassification("auth");
   }
