@@ -657,6 +657,41 @@ Reference links:
 - [AccessibilityService policy](https://support.google.com/googleplay/android-developer/answer/10964491?hl=en-GB)
 - [Photo and Video Permissions policy](https://support.google.com/googleplay/android-developer/answer/14594990)
 
+## Store archive manifest gate
+
+The signed archive tasks `:app:bundlePlayRelease` and `:wear:bundleRelease`
+validate AGP's merged release manifest, including library contributions, before
+returning an AAB to the archive/upload caller. The gate rejects sideload-only
+SMS, Call Log, photo-library, background-location, broad storage/package access,
+package-install permissions, and accessibility services (even disabled ones).
+`thirdParty` and debug builds are not gated; their declared capabilities are
+unchanged. The validator needs Python 3, available on the store-release runner.
+
+The minimum target SDK for new apps/updates is 36 for phone and 35 for Wear,
+following Google's [August 31, 2026 requirements](https://support.google.com/googleplay/android-developer/answer/11926878).
+These are submission floors, not the lower existing-app discoverability floors.
+Both current variants target 36; the gate does not change that configuration.
+
+To run the same checks without building an AAB, use a configured release
+checkout with the existing signing properties and build metadata:
+
+```bash
+cd apps/android
+./gradlew -PopenclawBuildCommit="$(git rev-parse HEAD)" \
+  -PopenclawBuildTimestamp="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+  :app:validatePlayReleaseStoreManifest :wear:validateReleaseStoreManifest
+```
+
+This validates merged manifests, not the final AAB's protobuf manifest, delivered
+splits, ELF alignment, or native runtime behavior. It does not certify Play
+Console declarations or policy approval. Before qualifying native dependencies
+for [16 KB page sizes](https://developer.android.com/guide/practices/page-sizes),
+inspect the release AAB's native libraries, check their ELF load alignment,
+generate/install the actual delivered APKs, run `zipalign -c -P 16 -v 4` on them,
+and exercise the release app on a 16 KB device/emulator. The existing signature
+and checksum checks do not prove those conditions. Keep this artifact/runtime
+qualification separate from the Debug release E2E gate below.
+
 ## Release validation
 
 Run from a clean checkout with the Android SDK, Java, and emulator acceleration
