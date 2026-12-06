@@ -1390,16 +1390,16 @@ jobs:
           fs.renameSync(temporary, output);
           NODE
 
-      - name: Check headless cron script background child
-        run: |
-          node test/e2e/qa-lab/runtime/cron-script-child-outlives-job.mts \
-            --cli "$RUNNER_TEMP/openclaw-npm12-prefix/bin/openclaw"
-
       - name: Check installed package tree budget
         shell: bash
         run: |
           set -euo pipefail
           node scripts/check-openclaw-installed-package-budget.mts "$RUNNER_TEMP/openclaw-npm12-prefix/lib/node_modules/openclaw"
+
+      - name: Check headless cron script background child
+        run: |
+          env -i PATH="$PATH" TMPDIR="$RUNNER_TEMP" bash scripts/e2e/cron-script-child-outlives-job.sh \
+            "$RUNNER_TEMP/openclaw-npm12-prefix/bin/openclaw"
 
       - name: Upload npm 12 installed tree inventory
         if: always() && steps.npm12_install.outcome == 'success'

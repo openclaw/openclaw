@@ -16,6 +16,7 @@ scenario:
     - docs/automation/cron-jobs.md
     - docs/cli/cron.md
   codeRefs:
+    - scripts/e2e/cron-script-child-outlives-job.sh
     - src/cron/trigger-script.ts
     - src/agents/bash-tools.exec-run.ts
   execution:
