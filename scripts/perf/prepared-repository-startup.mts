@@ -1,4 +1,4 @@
-// node --import ./scripts/tsx.mjs scripts/perf/prepared-repository-startup.mts <new-root> [files] [samples]
+// node --import ./scripts/tsx.mjs scripts/perf/prepared-repository-startup.mts <new-root> [files] [samples] [prepared|full]
 // Synthetic-only, no provider. Measures real registration/bind and Gateway startup
 // through the node runtime and authenticated loopback workspace-transfer route.
 // Set the node's existing trusted-ancestor policy before launch if the scratch root needs it.
@@ -13,6 +13,8 @@ assert.ok(process.argv[2], "Supply a new fixture directory");
 const root = path.resolve(process.argv[2]);
 const fileCount = Number(process.argv[3] ?? 64_000);
 const sampleCount = Number(process.argv[4] ?? 5);
+const mode = process.argv[5] ?? "prepared";
+assert.ok(["prepared", "full"].includes(mode));
 assert.ok(Number.isSafeInteger(fileCount) && fileCount > 0);
 assert.ok(Number.isSafeInteger(sampleCount) && sampleCount > 0);
 await fs.mkdir(root, { mode: 0o700 });
@@ -27,6 +29,8 @@ const { createNodeWorkspaceTransferService } =
   await import("../../src/gateway/worker-environments/node-workspace-transfer-service.js");
 const { createNodeWorkspaceTransferHttpCallback, handleNodeWorkspaceTransferHttpRequest } =
   await import("../../src/gateway/worker-environments/node-workspace-transfer-http.js");
+const { prepareRepositoryCheckpoint } =
+  await import("../../src/gateway/worker-environments/prepared-repository-checkpoint.js");
 const { syncSessionRepositoryWorkspace } =
   await import("../../src/gateway/worker-environments/repository-workspace-startup.js");
 const { withSessionRepositoryPublicationCheckpoint } =
@@ -119,40 +123,31 @@ try {
         phases[name] = performance.now() - start;
       }
     };
-    await timed("registration", () =>
-      runtime.prepare({
-        action: "register",
-        ...identity,
-        workspaceDir,
-        homeDir,
-        sourceManifestRef: base.manifestRef,
-        preparedManifestRef: prepared.manifestRef,
-      }),
-    );
+    const registration = {
+      action: "register" as const,
+      ...identity,
+      workspaceDir,
+      homeDir,
+      sourceManifestRef: base.manifestRef,
+      preparedManifestRef: prepared.manifestRef,
+    };
     const session = {
       sessionId: `session-${sample}`,
       sessionKey: `agent:main:synthetic-${sample}`,
       agentId: "main",
       generation: 1,
     };
-    await timed("bind", () =>
-      runtime.prepare({
-        action: "bind",
-        ...identity,
-        sessionId: session.sessionId,
-        sessionKey: session.sessionKey,
-        ownerEpoch: session.generation,
-      }),
-    );
+    let attached = false;
     const workspaceTransfer = createNodeWorkspaceTransferService({
       temporaryRoot: path.join(sampleRoot, "transfers"),
       getOwner: () => ({
-        credential: { ownerEpoch: 1, sessionId: session.sessionId },
+        credential: attached ? { ownerEpoch: 1, sessionId: session.sessionId } : undefined,
         environment: {
           ownerEpoch: 1,
-          attachedSessionIds: [session.sessionId],
+          provisionOperationId: identity.environmentId,
+          attachedSessionIds: attached ? [session.sessionId] : [],
           destroyRequestedAtMs: null,
-          state: "attached",
+          state: attached ? "attached" : "provisioning",
         },
       }),
     });
@@ -177,35 +172,67 @@ try {
     });
     const address = server.address();
     assert.ok(address && typeof address !== "string");
-    const actions = createNodeWorkerWorkspaceActions({
-      environmentId: identity.environmentId,
-      ownerEpoch: 1,
-      sessionId: session.sessionId,
-      ownerSignal: new AbortController().signal,
-      isOwnerCurrent: () => true,
-      workspaceTransfer,
-      supportsNativeQuiescence: async () => true,
-      supportsGitResults: async () => true,
-      runWorkspaceCommand: (command) =>
-        runtime.exec(
-          {
-            ...identity,
-            sessionId: session.sessionId,
-            sessionKey: command.sessionKey,
-            generation: 1,
-            argv: [...command.argv],
-            input: command.input,
-            timeoutMs: command.timeoutMs,
-            resetWorkspace: command.resetWorkspace,
-            seed: command.seed,
-            transfer: command.transfer,
-            quiescence: command.quiescence,
-          },
-          command.signal,
-          { url: `ws://127.0.0.1:${address.port}` },
-        ),
-    });
     try {
+      const initialCheckpointRef = await timed("preparation", () =>
+        mode === "full"
+          ? runtime.prepare(registration).then(() => undefined)
+          : prepareRepositoryCheckpoint({
+              ...identity,
+              ownerEpoch: 1,
+              provisionOperationId: identity.environmentId,
+              baseCommit,
+              sourceManifestRef: base.manifestRef,
+              preparedManifestRef: prepared.manifestRef,
+              transfer: workspaceTransfer,
+              assertCurrent,
+              capture: (initialCheckpointCapture) =>
+                runtime.prepare({ ...registration, initialCheckpointCapture }, undefined, {
+                  url: `ws://127.0.0.1:${address.port}`,
+                }),
+            }),
+      );
+      attached = true;
+      const bound = await timed("bind", () =>
+        runtime.prepare({
+          action: "bind",
+          ...identity,
+          sessionId: session.sessionId,
+          sessionKey: session.sessionKey,
+          ownerEpoch: 1,
+          ...(initialCheckpointRef ? { initialCheckpoint: true as const } : {}),
+        }),
+      );
+      if (initialCheckpointRef) {
+        assert.equal(bound.verifiedInitialState, true);
+      }
+      const actions = createNodeWorkerWorkspaceActions({
+        environmentId: identity.environmentId,
+        ownerEpoch: 1,
+        sessionId: session.sessionId,
+        ownerSignal: new AbortController().signal,
+        isOwnerCurrent: () => true,
+        workspaceTransfer,
+        supportsNativeQuiescence: async () => true,
+        supportsGitResults: async () => true,
+        runWorkspaceCommand: (command) =>
+          runtime.exec(
+            {
+              ...identity,
+              sessionId: session.sessionId,
+              sessionKey: command.sessionKey,
+              generation: 1,
+              argv: [...command.argv],
+              input: command.input,
+              timeoutMs: command.timeoutMs,
+              resetWorkspace: command.resetWorkspace,
+              seed: command.seed,
+              transfer: command.transfer,
+              quiescence: command.quiescence,
+            },
+            command.signal,
+            { url: `ws://127.0.0.1:${address.port}` },
+          ),
+      });
       const store = getSessionRepositoryWorkspaceStore();
       const repository = await store.create({
         ...session,
@@ -241,10 +268,30 @@ try {
             workspaceDir,
             sourceManifestRef: base.manifestRef,
             preparedManifestRef: prepared.manifestRef,
+            ...(initialCheckpointRef
+              ? {
+                  initialCheckpoint: {
+                    environmentId: identity.environmentId,
+                    checkpointRef: initialCheckpointRef,
+                  },
+                }
+              : {}),
           },
         }),
       );
       markPhase("done");
+      if (initialCheckpointRef) {
+        for (const retired of [
+          "repositoryQuiesce",
+          "repositoryCheckpointUpload",
+          "repositoryPublicationUpload",
+          "repositoryCheckpointStage",
+          "repositoryVerification",
+          "repositoryLocalVerification",
+        ]) {
+          assert.equal(phases[retired], undefined, `Initial adoption must not repeat ${retired}`);
+        }
+      }
       const accepted = await store.get(repository.workspaceId);
       assert.equal(accepted?.manifestHash, prepared.manifestRef);
       assert.ok(accepted.checkpointRef);
@@ -278,6 +325,7 @@ console.log(
     {
       fileCount,
       sampleCount,
+      mode,
       platform: process.platform,
       node: process.version,
       loadAverage: os.loadavg(),

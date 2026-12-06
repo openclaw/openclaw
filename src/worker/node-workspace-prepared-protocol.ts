@@ -23,9 +23,17 @@ const Paths = z.object({
   sourceManifestRef: z.string().regex(/^sha256:[a-f0-9]{64}$/u),
   preparedManifestRef: z.string().regex(/^sha256:[a-f0-9]{64}$/u),
 });
-const Registration = Identity.extend({ action: z.literal("register"), ...Paths.shape }).strict();
+const Registration = Identity.extend({
+  action: z.literal("register"),
+  ...Paths.shape,
+  initialCheckpointCapture: z
+    .object({ checkpointToken: Identifier, publicationToken: Identifier })
+    .strict()
+    .optional(),
+}).strict();
 const Binding = Identity.extend({
   action: z.literal("bind"),
+  initialCheckpoint: z.literal(true).optional(),
   sessionId: Identifier,
   sessionKey: z
     .string()
@@ -35,7 +43,10 @@ const Binding = Identity.extend({
   ownerEpoch: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
 }).strict();
 const Input = z.discriminatedUnion("action", [Registration, Binding]);
-const Result = Identity.extend(Paths.shape).strict();
+const Result = Identity.extend({
+  ...Paths.shape,
+  verifiedInitialState: z.literal(true).optional(),
+}).strict();
 
 export type NodeWorkerPreparedWorkspaceRegistration = z.infer<typeof Registration>;
 export type NodeWorkerPreparedWorkspaceBinding = z.infer<typeof Binding>;

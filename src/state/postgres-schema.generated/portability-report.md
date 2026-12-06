@@ -14,7 +14,7 @@
 | Database | Object        | Total | Translated | Reported |
 | -------- | ------------- | ----: | ---------: | -------: |
 | state    | table         |   138 |        138 |        0 |
-| state    | column        |  1437 |       1435 |        2 |
+| state    | column        |  1438 |       1436 |        2 |
 | state    | index         |   295 |        295 |        0 |
 | state    | foreignKey    |    33 |         33 |        0 |
 | state    | check         |   300 |        300 |        0 |

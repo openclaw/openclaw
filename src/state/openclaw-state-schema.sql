@@ -1987,6 +1987,7 @@ CREATE TABLE IF NOT EXISTS worker_environments (
           AND preparation_consumed_at_ms < preparation_expires_at_ms)))
   ),
   provision_operation_id TEXT NOT NULL UNIQUE,
+  prepared_repository_checkpoint_ref TEXT,
   lease_id TEXT,
   node_setup_id TEXT,
   node_device_id TEXT,

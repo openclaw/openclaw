@@ -52,6 +52,7 @@ import { withLegacyWorkspaceBootstrapDeferred } from "./openclaw-state-db-schema
 import { withLegacyWorkerProvisionSource } from "./openclaw-state-db-schema-v40-worker-provision-source.js";
 import { withLegacyApprovalProfile } from "./openclaw-state-db-schema-v41-approval-profile.js";
 import { withLegacyWorkerLossRecovery } from "./openclaw-state-db-schema-v42-worker-loss-recovery.js";
+import { withLegacyPreparedRepositoryCheckpoint } from "./openclaw-state-db-schema-v43-prepared-repository.js";
 import {
   admitStateSchemaFacts,
   PostgresSchemaAdmissionUnavailableError,
@@ -179,9 +180,13 @@ function createStatePostgresMigrations(): StoreSchema["postgresMigrations"] {
     postgres: stateEngineSchema.postgres,
     postgresFragments: stateEngineSchema.postgresFragments,
   };
-  const statePostgresSchemaV41 = {
+  const statePostgresSchemaV42 = {
     ...statePostgresSchema,
-    postgres: withLegacyWorkerLossRecovery(statePostgresSchema.postgres),
+    postgres: withLegacyPreparedRepositoryCheckpoint(statePostgresSchema.postgres),
+  };
+  const statePostgresSchemaV41 = {
+    ...statePostgresSchemaV42,
+    postgres: withLegacyWorkerLossRecovery(statePostgresSchemaV42.postgres),
   };
   const statePostgresSchemaV40 = {
     ...statePostgresSchemaV41,
@@ -439,9 +444,15 @@ function createStatePostgresMigrations(): StoreSchema["postgresMigrations"] {
     {
       version: 42,
       fromSchema: statePostgresSchemaV41,
-      schema: statePostgresSchema,
+      schema: statePostgresSchemaV42,
       sql: `ALTER TABLE worker_session_placements ADD COLUMN confirmed_loss_recovery_json text COLLATE "C";
         ${statePostgresVersionSql(42)}`,
+    },
+    {
+      version: 43,
+      fromSchema: statePostgresSchemaV42,
+      schema: statePostgresSchema,
+      sql: `ALTER TABLE worker_environments ADD COLUMN prepared_repository_checkpoint_ref text COLLATE "C"; ${statePostgresVersionSql(43)}`,
     },
   ];
 }

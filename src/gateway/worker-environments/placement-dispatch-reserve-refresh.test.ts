@@ -103,6 +103,7 @@ async function refreshFixture(failRefresh = false) {
           ...workspace,
         });
         assertCurrent();
+        return undefined;
       },
       bindPreparedWorkspace: async ({ assertCurrent, signal, ...binding }) => {
         assertCurrent();

@@ -110,6 +110,9 @@ export function decodeWorkerEnvironmentRow(
     profileSnapshot,
     preparation: readWorkerEnvironmentPreparation(row),
     provisionOperationId: row.provision_operation_id,
+    ...(row.prepared_repository_checkpoint_ref
+      ? { preparedRepositoryCheckpointRef: row.prepared_repository_checkpoint_ref }
+      : {}),
     ...(row.provision_source_json === null
       ? {}
       : {

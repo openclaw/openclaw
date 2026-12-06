@@ -48,6 +48,7 @@ type RecordBase = RecordIdentity & {
   profileSnapshot: WorkerProfile;
   preparation: WorkerEnvironmentPreparation | null;
   provisionOperationId: string;
+  preparedRepositoryCheckpointRef?: string;
   /** Original caller evidence; absent only for independently owned internal acquisition. */
   provisionSource?: QueuedOperatorRecoverySource;
   resourceReceipt: WorkerResourceReceipt | null;

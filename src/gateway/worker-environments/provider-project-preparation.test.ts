@@ -130,7 +130,10 @@ describe("worker provider project preparation ownership", () => {
       const deviceId = "prepared-node";
       const registerPreparedWorkspace = vi.fn<
         NonNullable<support.WorkerEnvironmentServiceOptions["registerPreparedWorkspace"]>
-      >(async ({ assertCurrent }) => assertCurrent());
+      >(async ({ assertCurrent }) => {
+        assertCurrent();
+        return "refs/openclaw/worker-results/prepared-initial";
+      });
       const provider = support.createProvider({
         ...nodeProvider,
         supportsProjectPreparation: () => true,
@@ -203,6 +206,9 @@ describe("worker provider project preparation ownership", () => {
         expect(registerPreparedWorkspace).not.toHaveBeenCalled();
         return;
       }
+      expect(environment.preparedRepositoryCheckpointRef).toBe(
+        "refs/openclaw/worker-results/prepared-initial",
+      );
       const preparation = expectDefined(
         readWorkerProjectPreparation(environment.profileSnapshot.project),
         "prepared profile",

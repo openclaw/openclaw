@@ -51,6 +51,7 @@ export function agentReaderFloor(
   return Math.min(targetVersion, Math.max(existing, AGENT_STRICT_READER_FLOOR));
 }
 
+// v43 retains preparation-owned initial repository artifact references.
 // v42 reserves confirmed worker-loss predecessor metadata on placements.
 // v41 retains the trusted approval requester profile without inferring historical identity.
 // v40 retains the original provisioning source before worker allocation and recovery.
@@ -89,7 +90,7 @@ export function agentReaderFloor(
 // v7 retires the inert shared commitments table.
 // v6 makes every committed shared-state table part of the canonical runtime schema.
 // v5 records durable cloud-worker result refs on pending workspace fences.
-export const OPENCLAW_STATE_SCHEMA_VERSION = 42;
+export const OPENCLAW_STATE_SCHEMA_VERSION = 43;
 
 export type OpenClawSchemaVersions = {
   state: number;

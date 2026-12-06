@@ -457,6 +457,14 @@ export function createWorkerPlacementDispatchStartup(options: {
             workspaceDir: prepared.workspaceDir,
             sourceManifestRef: prepared.sourceManifestRef,
             preparedManifestRef: prepared.preparedManifestRef,
+            ...(prepared.verifiedInitialState && params.environment.preparedRepositoryCheckpointRef
+              ? {
+                  initialCheckpoint: {
+                    environmentId: provisioned.environmentId,
+                    checkpointRef: params.environment.preparedRepositoryCheckpointRef,
+                  },
+                }
+              : {}),
           };
         }
       }

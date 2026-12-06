@@ -277,14 +277,18 @@ describe("prepared node workspace ownership", () => {
         ?.state,
     ).toBe("available");
     await fsp.writeFile(path.join(f.workspaceDir, "source.txt"), "setup changed source\n");
-    const bound = await f.runtime.prepare(binding);
+    const bound = await f.runtime.prepare({ ...binding, initialCheckpoint: true });
+    expect(bound).toMatchObject({ verifiedInitialState: true });
     expect(bound).toMatchObject({
       sourceManifestRef: f.registration.sourceManifestRef,
       preparedManifestRef: f.registration.preparedManifestRef,
     });
     await fsp.writeFile(path.join(f.workspaceDir, "source.txt"), "session changes\n");
     const restarted = new NodeWorkerWorkspaceRuntime(f.options);
-    await expect(restarted.prepare(binding)).resolves.toEqual(bound);
+    const { verifiedInitialState: _verified, ...replayed } = bound;
+    await expect(restarted.prepare({ ...binding, initialCheckpoint: true })).resolves.toEqual(
+      replayed,
+    );
     expect(await fsp.readFile(path.join(f.workspaceDir, "source.txt"), "utf8")).toBe(
       "session changes\n",
     );

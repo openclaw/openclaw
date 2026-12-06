@@ -1094,6 +1094,7 @@ CREATE TABLE "worker_environments" (
   "preparation_expires_at_ms" bigint,
   "preparation_consumed_at_ms" bigint,
   "provision_operation_id" text COLLATE "C" NOT NULL,
+  "prepared_repository_checkpoint_ref" text COLLATE "C",
   "lease_id" text COLLATE "C",
   "node_setup_id" text COLLATE "C",
   "node_device_id" text COLLATE "C",
