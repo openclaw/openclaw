@@ -108,14 +108,46 @@ describe("sendFeishuAckReaction", () => {
     expect(addReactionMock).not.toHaveBeenCalled();
   });
 
-  it("logs a failed reaction without throwing", async () => {
+  it("logs a failed reaction through the tracked request without throwing", async () => {
     addReactionMock.mockRejectedValueOnce(new Error("reaction type invalid"));
+    const tracked: Promise<void>[] = [];
 
-    const log = ack(config());
-    await vi.waitFor(() => expect(log).toHaveBeenCalledTimes(1));
+    const log = ack(config(), { trackTask: (task) => tracked.push(task) });
 
+    expect(tracked).toHaveLength(1);
+    await expect(tracked[0]).resolves.toBeUndefined();
     expect(log.mock.calls[0]![0]).toBe(
       "feishu[default]: ack reaction failed for message om_trigger: Error: reaction type invalid",
     );
+  });
+
+  it("registers a pending reaction with the account lifecycle without waiting for it", async () => {
+    let finish!: () => void;
+    addReactionMock.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = () => resolve({ reactionId: "r-ack" });
+      }),
+    );
+    const tracked: Promise<void>[] = [];
+    let settled = false;
+
+    ack(config(), { trackTask: (task) => tracked.push(task) });
+    void tracked[0]!.then(() => (settled = true));
+    await Promise.resolve();
+
+    expect(tracked).toHaveLength(1);
+    expect(settled).toBe(false);
+    finish();
+    await tracked[0];
+    expect(settled).toBe(true);
+  });
+
+  it("tracks nothing when no acknowledgment is sent", () => {
+    const trackTask = vi.fn();
+
+    ack(config({}), { trackTask });
+    ack(config(), { trackTask, messageId: undefined });
+
+    expect(trackTask).not.toHaveBeenCalled();
   });
 });

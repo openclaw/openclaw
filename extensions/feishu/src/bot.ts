@@ -1226,6 +1226,7 @@ export async function handleFeishuMessage(params: {
         isGroup,
         wasMentioned: ctx.mentionedBot,
         log,
+        trackTask: params.trackTask,
       });
     const threadReply = isGroup ? (groupSession?.threadReply ?? false) : directThreadReply;
     const lastRouteThreadId =

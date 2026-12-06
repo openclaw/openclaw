@@ -22,6 +22,8 @@ export function sendFeishuAckReaction(params: {
   isGroup: boolean;
   wasMentioned: boolean;
   log: (message: string) => void;
+  /** Registers the request with the account lifecycle so a stop or reload drains it. */
+  trackTask?: (task: Promise<void>) => void;
 }): void {
   const { cfg, accountId, messageId } = params;
   if (!messageId) {
@@ -49,9 +51,13 @@ export function sendFeishuAckReaction(params: {
   if (!shouldAck) {
     return;
   }
-  void addReactionFeishu({ cfg, messageId, emojiType, accountId }).catch((err: unknown) => {
-    params.log(
-      `feishu[${accountId}]: ack reaction failed for message ${messageId}: ${String(err)}`,
-    );
-  });
+  const request = addReactionFeishu({ cfg, messageId, emojiType, accountId }).then(
+    () => undefined,
+    (err: unknown) => {
+      params.log(
+        `feishu[${accountId}]: ack reaction failed for message ${messageId}: ${String(err)}`,
+      );
+    },
+  );
+  params.trackTask?.(request);
 }
