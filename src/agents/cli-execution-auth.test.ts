@@ -174,8 +174,11 @@ it.each([
 ] satisfies Array<[string, CliSessionBinding, "auto" | "user" | undefined, string | undefined]>)(
   "session binding: %s",
   async (_name, sessionBinding, source, expected) => {
+    mocks.profiles["claude-cli:other"] = credential(C, "token");
     mocks.profiles["claude-cli:work"] = credential(C, "token");
-    mocks.order.push("claude-cli:work");
+    // A competing account ahead of the bound one: a stored binding must win over auto order,
+    // not merely coincide with the only available account.
+    mocks.order.push("claude-cli:other", "claude-cli:work");
     await expect(
       resolve(C, "anthropic", "claude-cli:work", {
         sessionBinding,
