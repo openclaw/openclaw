@@ -48,7 +48,7 @@ function retainRun(run: ReturnType<typeof createSubagentRunRecord>) {
 
 afterEach(() => vi.restoreAllMocks());
 
-function startRun(runId: string, sessionKey: string, agentId = "main") {
+function startRun(runId: string, sessionKey: string, agentId: string) {
   registerAgentRunContext(runId, { sessionKey, agentId, projectSessionActive: true });
 }
 function finishRun(run: ReturnType<typeof createSubagentRunRecord>) {

@@ -98,7 +98,7 @@ async function patchEntry(
 
 function reader(
   config: OpenClawConfig,
-  request: SessionsListParams = allRows,
+  request: SessionsListParams,
   context = requestContext(config),
 ) {
   const fixture = sessionReader(config, "owner@example.com", context, true);
