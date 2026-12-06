@@ -26,6 +26,7 @@ function material(ca?: TlsOptions["ca"]) {
     fingerprintSha256: fingerprint,
     validFrom: new Date(0),
     validTo: new Date(2_000),
+    permitsServerAuth: true,
     tlsOptions: { cert, key, minVersion: "TLSv1.3", ...(ca ? { ca } : {}) },
   } satisfies LoadedTls;
 }
@@ -71,7 +72,7 @@ beforeEach(async () => {
 
 it.each([
   { reason: "expired", validTo: new Date(300) },
-  { reason: "client-only", extendedKeyUsage: ["1.3.6.1.5.5.7.3.2"] },
+  { reason: "client-only", permitsServerAuth: false },
 ])(
   "keeps the accepted certificate and fingerprint for a $reason renewal",
   async ({ reason, ...usage }) => {
