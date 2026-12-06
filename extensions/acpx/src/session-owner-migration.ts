@@ -69,6 +69,26 @@ async function hasSessionData(directory: string): Promise<boolean> {
   );
 }
 
+async function containsOnlyAcpxSessions(source: string): Promise<boolean> {
+  const entries = await fs.readdir(source, { withFileTypes: true });
+  if (entries.length !== 1 || entries[0]?.name !== "sessions" || !entries[0].isDirectory()) {
+    return false;
+  }
+  const { createFileSessionStore } = await import("acpx/runtime");
+  const store = createFileSessionStore({ stateDir: source });
+  const sessions = await fs.readdir(path.join(source, "sessions"), { withFileTypes: true });
+  for (const entry of sessions) {
+    if (!entry.isFile() || !entry.name.endsWith(".json")) {
+      return false;
+    }
+    const id = decodeURIComponent(entry.name.slice(0, -5));
+    if (`${encodeURIComponent(id)}.json` !== entry.name || !(await store.load(id))) {
+      return false;
+    }
+  }
+  return sessions.length > 0;
+}
+
 /** Startup and offline Doctor share this one-time relocation of the former default. */
 export async function adoptAcpxStateDirectory(input: StateDirectoryInput) {
   const result: { stateDir: string; changes: string[]; warnings: string[] } = {
@@ -105,7 +125,7 @@ export async function adoptAcpxStateDirectory(input: StateDirectoryInput) {
         result.changes.push(`Completed ACPX session state adoption at ${input.stateDir}.`);
         if ((await directoryEntries(source)).length > 0) {
           result.warnings.push(
-            `ACPX uses ${input.stateDir}; a legacy copy remains at ${source}. Verify the migrated sessions before removing that copy.`,
+            `ACPX uses ${input.stateDir}. Files remain at ${source}; do not remove unrelated workspace data.`,
           );
         }
         return result;
@@ -126,20 +146,26 @@ export async function adoptAcpxStateDirectory(input: StateDirectoryInput) {
       throw new Error("Legacy state must be a directory outside the new state directory");
     }
     input.assertCurrent?.();
-    await fs.mkdir(path.dirname(input.stateDir), { recursive: true });
     await marker.register(
       "workspace-state-v1",
       { destination: input.stateDir, completed: false },
       { assertCurrent: input.assertCurrent },
     );
+    if (!(await containsOnlyAcpxSessions(source))) {
+      throw new Error(
+        "The old directory contains files ACPX does not recognize; nothing was moved",
+      );
+    }
+    await fs.mkdir(input.stateDir, { recursive: true });
     await movePathWithCopyFallback({
-      from: source,
-      to: input.stateDir,
+      from: path.join(source, "sessions"),
+      to: path.join(input.stateDir, "sessions"),
       assertBeforeMutation: input.assertCurrent,
       onDestinationPublished() {
         published = true;
       },
     });
+    await fs.rmdir(source);
     result.changes.push(`Migrated ACPX session state from ${source} to ${input.stateDir}.`);
     await marker.register(
       "workspace-state-v1",
@@ -524,7 +550,7 @@ export const acpxSessionOwnerMigration: PluginDoctorStateMigration = {
       ) {
         return {
           preview: [
-            "ACPX session state in <workspace>/state will be migrated automatically to the OpenClaw state directory.",
+            "ACPX will migrate sessions from <workspace>/state only if it contains nothing else.",
           ],
         };
       }
