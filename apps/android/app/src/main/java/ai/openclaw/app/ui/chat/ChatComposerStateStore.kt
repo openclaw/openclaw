@@ -204,6 +204,17 @@ internal class ChatComposerStateStore(
       }
     }
 
+  fun seedForkDraft(
+    owner: ChatComposerOwner,
+    text: String?,
+    attachments: List<SessionEditorAttachment>,
+  ) {
+    synchronized(lock) {
+      if (textDrafts[owner].isNotEmpty() || attachmentStore.get(owner).isNotEmpty() || hasPendingGatewaySwitchWork(owner)) return
+      restoreSessionEditor(textDrafts.captureForRestore(owner), text, attachments)
+    }
+  }
+
   fun restoreSessionEditor(
     guard: ChatDraftTextGuard,
     text: String?,
@@ -212,7 +223,7 @@ internal class ChatComposerStateStore(
     synchronized(lock) {
       val owner = textDrafts.takeRestoreOwner(guard) ?: return
       textDrafts[owner] = text.orEmpty()
-      // Rewind/fork replace the whole prompt, including images staged during the round trip.
+      // Rewind replaces the whole prompt, including images staged during the round trip.
       val omitted = attachmentStore.replace(owner, attachments.toPendingAttachments())
       recordAttachmentOmissionLocked(owner, omitted, ChatComposerAttachmentNotice.Image)
     }

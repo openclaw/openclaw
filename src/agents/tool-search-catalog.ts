@@ -21,9 +21,10 @@ import {
 } from "./before-tool-call-metadata.js";
 import { disposeCodeModeResults } from "./code-mode-results.js";
 import { applyGatewayToolPolicy } from "./gateway-tool-policy.js";
-import { filterParticipationTools } from "./participation-ceiling.js";
+import { participationToolMatcher } from "./participation-ceiling.js";
 import type { ToolDefinition } from "./sessions/index.js";
 import { isCoreCodingSurfaceToolName } from "./tool-catalog.js";
+import { filterToolEntries } from "./tool-operation-policy.js";
 import { compactToolInputHint, compactToolOutputHint } from "./tool-schema-hints.js";
 import { createFamilyVisibility, dispatchRepeatable } from "./tool-search-catalog-visibility.js";
 import {
@@ -526,10 +527,21 @@ export function resolveCatalog(ctx: ToolSearchToolContext): ToolSearchCatalogSes
   const participationCeiling = ctx.pluginExecutionAuthority?.participationCeiling;
   if (participationCeiling) {
     // Catalog refs are run-owned. Narrow exact-id dispatch as well as discovery.
-    const entries = filterParticipationTools(catalog.entries, participationCeiling, (entry) =>
-      getPluginToolMeta(entry.tool),
+    const matches = participationToolMatcher(
+      catalog.entries.map((entry) => entry.tool),
+      participationCeiling,
+      getPluginToolMeta,
     );
-    if (entries.length < catalog.entries.length) {
+    const entries = filterToolEntries(
+      catalog.entries,
+      (entry) => entry.tool,
+      (entry, tool) => ({ ...entry, tool }),
+      matches,
+    );
+    if (
+      entries.length !== catalog.entries.length ||
+      entries.some((entry, i) => entry !== catalog.entries[i])
+    ) {
       catalog.entries = entries;
     }
   }

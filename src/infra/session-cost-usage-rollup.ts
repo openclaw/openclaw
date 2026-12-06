@@ -20,7 +20,7 @@ import type {
   UsageCivilDays,
 } from "./session-cost-usage.types.js";
 
-const MAX_LATENCY_MS = 12 * 60 * 60 * 1000;
+export const MAX_LATENCY_MS = 12 * 60 * 60 * 1000;
 const MAX_LATENCY_CENTROIDS = 64;
 const ERROR_STOP_REASONS = new Set(["error", "aborted", "timeout"]);
 
@@ -449,10 +449,18 @@ function mergeMessageCountSummaries(
   return counts;
 }
 
+type LatencyFields = Omit<SessionLatencyStats, "p95Ms"> & { p95Ms?: number };
+
+// Daily rows carry no p95, so their merge has none either.
 function mergeLatencyStats(
   left: SessionLatencyStats | undefined,
   right: SessionLatencyStats | undefined,
-): SessionLatencyStats | undefined {
+): SessionLatencyStats | undefined;
+function mergeLatencyStats(left: LatencyFields, right: LatencyFields): LatencyFields;
+function mergeLatencyStats(
+  left: LatencyFields | undefined,
+  right: LatencyFields | undefined,
+): LatencyFields | undefined {
   if (!left && !right) {
     return undefined;
   }
@@ -463,7 +471,9 @@ function mergeLatencyStats(
     count,
     avgMs:
       count > 0 ? ((left?.avgMs ?? 0) * leftCount + (right?.avgMs ?? 0) * rightCount) / count : 0,
-    p95Ms: Math.max(left?.p95Ms ?? 0, right?.p95Ms ?? 0),
+    ...(left?.p95Ms === undefined && right?.p95Ms === undefined
+      ? {}
+      : { p95Ms: Math.max(left?.p95Ms ?? 0, right?.p95Ms ?? 0) }),
     minMs: Math.min(
       left?.minMs ?? Number.POSITIVE_INFINITY,
       right?.minMs ?? Number.POSITIVE_INFINITY,
@@ -650,7 +660,11 @@ export function buildSessionCostSummaryFromRollup(params: {
 
   const dailyLatency = Array.from(dailyLatencies, ([date, aggregate]) => {
     const stats = computeLatencyStats(aggregate);
-    return stats ? Object.assign({ date }, stats) : null;
+    if (!stats) {
+      return null;
+    }
+    const { p95Ms: _p95Ms, ...daily } = stats;
+    return Object.assign({ date }, daily);
   })
     .filter((entry): entry is SessionDailyLatency => entry !== null)
     .toSorted((a, b) => a.date.localeCompare(b.date));

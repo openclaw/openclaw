@@ -40,6 +40,7 @@ import type {
   CronRunDeliveryResult,
   CronMessageChannel,
   CronRunOutcome,
+  CronJobExecutionResult,
   CronRunTelemetry,
   CronStoredJob,
   CronStoreFile,
@@ -232,6 +233,8 @@ export type CronServiceDeps = {
    * with them. Settlement waits for cleanup without changing the started run's outcome.
    */
   restoreDeferredSessionEvents?: (job: CronStoredJob) => Promise<(() => Promise<void>) | undefined>;
+  /** Release same-process requester holds after the scheduler stops. Saved notices remain. */
+  releaseDeferredSessionEvents?: () => Promise<void>;
   rescheduleDeferredSessionEvents?: (jobId: string, fromMs: number, toMs: number) => Promise<void>;
   discardDeferredSessionEvents?: (jobId: string) => Promise<void>;
   captureSessionEventTarget?: (job: CronJob) => Promise<SessionEventTarget | undefined>;
@@ -265,6 +268,7 @@ export type CronServiceDeps = {
   >;
   /** Shared-conversation work settles through the session controller's ordinary turn owner. */
   runSessionEvent?: (params: {
+    onReplyCommitted?: (result: CronJobExecutionResult) => void;
     occurrence: ScheduledOccurrence;
     waitForIdle?: CronIdleAdmissionWait;
     sessionPreparation?: CronSessionRunPreparation;

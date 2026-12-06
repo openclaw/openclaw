@@ -354,7 +354,8 @@ export function readPluginSdkSurfaceBudgets(env: NodeJS.ProcessEnv = process.env
       // +1: resolveSubagentCapabilities, so the Codex harness applies the subagent depth cap.
       // +5: AgentHarnessV3, AgentHarnessAttemptParamsV3, EmbeddedRunAttemptParamsV3 on
       // agent-harness-runtime, plus harness/embedded type mirrors on agent-harness.
-      3963,
+      // +1: required-caller question resolver V2 type; legacy operator/reaction contracts stay public.
+      3964,
       env,
     ),
     publicFunctionExports: readPluginSdkSurfaceBudgetEnv(

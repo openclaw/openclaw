@@ -25,6 +25,7 @@ import { decodeLaunchAgentPlistFixture } from "./launchd-plist.test-support.js";
 import { readLaunchAgentProgramArguments } from "./launchd-runtime.js";
 import * as serviceFiles from "./launchd-service-files.js";
 import * as launchdSystem from "./launchd-system.js";
+import { commitDaemonRuntimePin, readDaemonRuntimePin } from "./runtime-pin-state.js";
 import { seedCompletedRuntimePinMigration } from "./test-helpers/service-audit-runtime-pin.js";
 
 const native = vi.hoisted(() => ({
@@ -285,8 +286,13 @@ describe.skipIf(process.platform === "win32")("LaunchAgent file restoration", ()
     },
   );
 
-  const actions = ["started", "restarted", "native restart"] as const;
-  it.each(actions)("runs the saved command after an nvm install moves: %s", async (action) => {
+  const actions = [
+    ["started", false],
+    ["started", true],
+    ["restarted", false],
+    ["native restart", false],
+  ] as const;
+  it.each(actions)("runs the moved nvm install: %s, pinned: %s", async (action, pinned) => {
     mockPlutil();
     const { env, args, plistPath, home } = fixture("removed-node", { FIXTURE: "started" });
     await seedCompletedRuntimePinMigration(env);
@@ -317,6 +323,12 @@ describe.skipIf(process.platform === "win32")("LaunchAgent file restoration", ()
       environment: { ...args.environment, ...env },
       programArguments: [oldNode, "--no-warnings", oldEntry, "gateway", "--port", "29123"],
     });
+    const scope = { kind: "gateway" as const, env };
+    const pin = { runtime: "node" as const, path: oldNode };
+    if (pinned) {
+      const expected = readDaemonRuntimePin(scope, null);
+      commitDaemonRuntimePin(scope, { expected, pin }, await readLaunchAgentProgramArguments(env));
+    }
     if (action !== "native restart") {
       await fs.rm(oldPrefix, { recursive: true });
     } else {
@@ -341,6 +353,11 @@ describe.skipIf(process.platform === "win32")("LaunchAgent file restoration", ()
     );
     if (action === "started") {
       expect(argv).toContain(oldNode);
+    }
+    if (pinned) {
+      expect(readDaemonRuntimePin(scope, await readLaunchAgentProgramArguments(env)).pin).toEqual(
+        pin,
+      );
     }
   });
 
