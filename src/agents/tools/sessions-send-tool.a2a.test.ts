@@ -117,6 +117,21 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
     });
   });
 
+  it("posts a failed self-send's notice to its own channel without starting a turn", async () => {
+    await runFlow({
+      ...deliveryTarget("agent:main:telegram:group:-100123:topic:554"),
+      notifyRequesterOnWaitFailure: true,
+      reply: { status: "error", error: "provider refused the request" },
+    });
+
+    expect(requireGatewayCall("send").params).toMatchObject({
+      to: "-100123",
+      channel: "telegram",
+      message: expect.stringContaining("provider refused the request"),
+    });
+    expect(gatewayCalls.find((call) => call.method === "agent")).toBeUndefined();
+  });
+
   it.each([
     {
       name: "visible literal NO_REPLY",

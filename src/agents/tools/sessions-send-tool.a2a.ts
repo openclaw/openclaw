@@ -64,37 +64,42 @@ export async function runSessionsSendA2AFlow(params: {
         callGateway: gatewayCall,
         untilTerminal: true,
       }));
+    let reply: string | undefined;
+    let replyTruncated = false;
+    let failure = false;
     if (wait.status !== "ok") {
       if (
-        deliverRequesterReply &&
-        params.notifyRequesterOnWaitFailure === true &&
-        ((wait.status === "error" && !wait.retryableTransportError) ||
-          isTerminalAgentWaitTimeout(wait))
+        params.notifyRequesterOnWaitFailure !== true ||
+        !(
+          (wait.status === "error" && !wait.retryableTransportError) ||
+          isTerminalAgentWaitTimeout(wait)
+        )
       ) {
-        await deliverRequesterReply({
-          message: formatSessionsSendDeliveryFailureNotice({
-            displayKey: params.displayKey,
-            error: wait.error,
-            sourceReplyDelivered: wait.sourceReplyDelivered,
-          }),
-        });
+        return;
       }
-      return;
-    }
-    if (wait.terminalReply?.disposition !== "visible") {
-      return;
-    }
-    const { replyText: reply, replyTruncated } = await resolveSessionsSendReply(wait, {
-      runId: params.runId,
-      sessionKey: params.targetSessionKey,
-      agentId: params.targetAgentId,
-      callGateway: gatewayCall,
-    });
-    if (!reply?.trim() || reply.trim() === HEARTBEAT_TOKEN) {
-      return;
+      failure = true;
+      reply = formatSessionsSendDeliveryFailureNotice({
+        displayKey: params.displayKey,
+        error: wait.error,
+        sourceReplyDelivered: wait.sourceReplyDelivered,
+      });
+    } else {
+      if (wait.terminalReply?.disposition !== "visible") {
+        return;
+      }
+      ({ replyText: reply, replyTruncated = false } = await resolveSessionsSendReply(wait, {
+        runId: params.runId,
+        sessionKey: params.targetSessionKey,
+        agentId: params.targetAgentId,
+        callGateway: gatewayCall,
+      }));
+      if (!reply?.trim() || reply.trim() === HEARTBEAT_TOKEN) {
+        return;
+      }
     }
 
-    // Self-sends deliver the original output under its captured session generation.
+    // Self-sends deliver the original output, or its failure notice, under the captured
+    // session generation.
     const requesterAgentId =
       params.requesterAgentId ?? parseAgentSessionKey(params.requesterSessionKey)?.agentId;
     const sameSessionSourceReply = Boolean(
@@ -105,7 +110,7 @@ export async function runSessionsSendA2AFlow(params: {
       normalizeAgentId(requesterAgentId) === normalizeAgentId(params.targetAgentId),
     );
     if (sameSessionSourceReply) {
-      if (wait.sourceReplyDelivered) {
+      if (wait.sourceReplyDelivered && !failure) {
         return;
       }
       const sourceOrigin = params.requesterOrigin;
@@ -182,10 +187,14 @@ export async function runSessionsSendA2AFlow(params: {
     }
 
     if (deliverRequesterReply) {
-      await deliverRequesterReply({
-        message: reply,
-        extraSystemPrompt: `A child session returned the result of your earlier sessions_send request. ${SUBAGENT_COMPLETION_OUTCOME_INSTRUCTION} This result is delivered once; your response will not be sent back to the child.${replyTruncated ? ` ${SESSIONS_SEND_TRUNCATION_NOTE}` : ""}`,
-      });
+      await deliverRequesterReply(
+        failure
+          ? { message: reply }
+          : {
+              message: reply,
+              extraSystemPrompt: `A child session returned the result of your earlier sessions_send request. ${SUBAGENT_COMPLETION_OUTCOME_INSTRUCTION} This result is delivered once; your response will not be sent back to the child.${replyTruncated ? ` ${SESSIONS_SEND_TRUNCATION_NOTE}` : ""}`,
+            },
+      );
     }
   } catch (err) {
     if (deliverRequesterReply) {
