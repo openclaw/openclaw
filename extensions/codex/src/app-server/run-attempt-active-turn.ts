@@ -147,7 +147,7 @@ export function activateCodexAttemptTurn(
               }),
           })
       : undefined;
-  const progressCardTool = toolBridge.availableTools.find((tool) => tool.name === "progress_card");
+  const progressCardTool = toolBridge.callableTools.find((tool) => tool.name === "progress_card");
   let nativePlanUpdateOrdinal = 0;
   const prepareNativeMcpAppResultDetails = createCodexNativeMcpAppResultDetailsPreparer({
     client: resourceState.client,
@@ -180,7 +180,7 @@ export function activateCodexAttemptTurn(
       asyncUserMessageAllowed:
         params.disableTools !== true &&
         (params.toolsAllow === undefined ||
-          toolBridge.availableTools.some((tool) => tool.name === "message")),
+          toolBridge.callableTools.some((tool) => tool.name === "message")),
       onAsyncDelivery: async (delivery) => {
         return await codexTranscriptMirrorRuntime.deliverAsyncMessageBestEffort({
           params: projectionParams.onBlockReply

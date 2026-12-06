@@ -1215,14 +1215,15 @@ limits.
 
 Hourly main CI builds the scheduled revision and enforces its absolute budgets.
 For differential checks, CI builds the selected checkout and the exact preflight
-base with the same installed Node, Vite, and dependencies. The temporary base's
-CSS sidecars are normalized through the candidate's pinned compressor before comparison. The
-report identifies both revisions and the toolchain. There is no manually updated
-CSS baseline, and the cumulative ceilings still bound a series of small changes.
-If historical source preparation or its UI build exits unsuccessfully with the
-candidate toolchain, CI reports the unavailable comparison and enforces the
-candidate's absolute budgets. Candidate build failures, interrupted processes,
-and process-launch failures remain fatal.
+base with the same Node and build identity. Each revision uses its own locked
+dependencies, including Vite. The base install is frozen with lifecycle scripts
+disabled; an install failure stops the check. The temporary base's CSS sidecars
+are normalized through the candidate's pinned compressor before comparison.
+There is no manually updated CSS baseline, and the cumulative ceilings still
+bound a series of small changes. If historical source preparation or its UI
+build exits unsuccessfully, CI reports the unavailable comparison and enforces
+the candidate's absolute budgets. Candidate build failures, interrupted
+processes, and process-launch failures remain fatal.
 If a base already exceeds a size ceiling, the head may hold or reduce that
 surface, but growth beyond 64 bytes of gzip build variance fails the check.
 Request counts have no variance allowance. Locale comparisons track each locale

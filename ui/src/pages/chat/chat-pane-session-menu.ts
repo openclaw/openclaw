@@ -26,7 +26,6 @@ import {
 } from "../../lib/sessions/session-key.ts";
 import { readSystemInfo } from "../../lib/system-info.ts";
 import type { ChatCommandDispatchResult } from "./chat-commands.ts";
-import { EXPECTED_CHAT_REFUSAL } from "./chat-error-state.ts";
 import { chatHistoryRequests } from "./chat-history-state.ts";
 import { ChatPaneContext } from "./chat-pane-context.ts";
 import type { ReadContinueInTerminalCommand } from "./chat-pane-session-menu-contract.ts";
@@ -381,10 +380,7 @@ export abstract class ChatPaneSessionMenu extends ChatPaneContext {
     if (!this.state || !this.ownsHeaderOutcome(owner)) {
       return;
     }
-    this.state.setRecoverableChatError(
-      formatUiError(error),
-      expected ? EXPECTED_CHAT_REFUSAL : error,
-    );
+    this.state.setRecoverableChatError(formatUiError(error), expected ? undefined : error);
   }
 
   protected async revealHeaderWorkspace(row: GatewaySessionRow): Promise<void> {

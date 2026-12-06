@@ -13,6 +13,8 @@ minimumReleaseAgeStrict: true
 minimumReleaseAgeExclude:
   - "@openai/codex"
   - "@openai/codex-*"
+  # Reviewed cross-spawn 7.1.2 for the Windows batch fix; remove after 2026-12-06T03:57:00.653Z.
+  - "cross-spawn@7.1.2"
   # Reviewed agentprofiles 0.2.0 release; remove after 2026-12-09T23:41:34.921Z.
   - "agentprofiles@0.2.0"
   # Solid itself is exempt from the release-age gate (Peter, 2026-10-11).

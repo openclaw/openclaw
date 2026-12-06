@@ -482,6 +482,7 @@ async function executeAgentRun(
                 privateCompletion: prepared.userTurn.privateCompletion,
                 replyExpectation: prepared.userTurn.replyExpectation,
                 requesterOrigin: prepared.userTurn.requesterOrigin,
+                runtimePolicySessionKey: prepared.userTurn.runtimePolicySessionKey,
                 senderIsOwner: prepared.userTurn.senderIsOwner,
                 sessionEffects: params.sessionEffects,
                 skipInitialSessionTouch: params.skipAgentInitialSessionTouch,

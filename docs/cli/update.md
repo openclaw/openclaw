@@ -1216,6 +1216,8 @@ updaters cannot gain these diagnostics until the candidate has been installed.
 After the built-in updater converts a global npm install, run `openclaw update
 --dry-run` from the selected release. The preview uses that release’s version
 and verifies that the original npm package forwards to the same launcher.
+`openclaw update status` uses the same check to identify npm and reports
+dependencies from the selected release.
 
 `--dry-run --json` reports the known installed version in `currentVersion` for
 package and Git installs, including a saved dev channel that selects conversion

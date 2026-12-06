@@ -53,6 +53,7 @@ export function finalizeUpdatedJob(params: {
   nextJob: CronStoredJob;
   now: number;
   schedulingInputsRequested: boolean;
+  disableRequested?: boolean;
   scheduleChanged: boolean;
   explicitTriggerState?: CronJobPatch["state"];
   streamRestartExhaustedRequested?: boolean;
@@ -130,6 +131,24 @@ export function finalizeUpdatedJob(params: {
   }
 
   nextJob.updatedAtMs = now;
+  const stoppingRun =
+    !isJobEnabled(nextJob) &&
+    (isJobEnabled(job) || params.disableRequested) &&
+    job.state.runningAtMs !== undefined;
+  const enablementOnly =
+    !schedulingInputsChanged ||
+    cronSchedulingInputsEqual({ ...job, enabled: nextJob.enabled }, nextJob);
+  // Disable ends the active occurrence, not a replacement schedule or a slot borrowed by Run now.
+  if (
+    stoppingRun &&
+    enablementOnly &&
+    job.schedule.kind === "at" &&
+    (job.state.runningScheduleChangeId === undefined ||
+      job.state.runningScheduleChangeId === job.state.runningReceiptId) &&
+    job.state.forcePreservedNextRunAtMs === undefined
+  ) {
+    nextJob.state.oneShotEnded = true;
+  }
   if (schedulingInputsChanged) {
     // Anchor restart catch-up to the new inputs. Without this, startup replays a
     // slot the previous schedule never had, because lastRunAtMs still belongs to
@@ -143,11 +162,15 @@ export function finalizeUpdatedJob(params: {
     nextJob.state.pacedNextRunAtMs = undefined;
     // While paused there is no runnable slot. A real schedule edit replaces the
     // retained occurrence; an enablement edit alone cannot consume it.
-    const enablementOnly = cronSchedulingInputsEqual({ ...job, enabled: nextJob.enabled }, nextJob);
     nextJob.state.forcePreservedNextRunAtMs = enablementOnly
       ? resolveForcePreservedOneShotAtMs(job)
       : undefined;
     if (isJobEnabled(nextJob)) {
+      // An ended occurrence releases a fresh attempt on enable; a paused one keeps its deadline.
+      const retained = nextJob.state.forcePreservedNextRunAtMs;
+      if (job.state.oneShotEnded && retained !== undefined) {
+        nextJob.state.forcePreservedNextRunAtMs = Math.max(now, retained);
+      }
       nextJob.state.nextRunAtMs =
         nextJob.state.forcePreservedNextRunAtMs ?? computeJobNextRunAtMs(nextJob, now);
     } else {
