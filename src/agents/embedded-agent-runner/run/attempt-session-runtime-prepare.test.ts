@@ -502,27 +502,27 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
         commandResult(argv[2] === "status" ? '{"hosts":{}}' : "", argv[2] === "status" ? 0 : 1),
       );
       await refreshNativeGitHubConfiguration();
-      config = {
-        ...config,
-        tools: { ...config.tools, github: { profileId: "ghp_11111111111111111111111111111111" } },
-      };
-      setRuntimeConfigSnapshot(config);
-      const configured = await render("user");
-      expect(configured).not.toEqual(initial);
-      expect(configured.publicationSchema).toHaveProperty("properties.workspacePath");
-      const rebound = await render("event", true);
-      // Sandbox availability changes execution, not the config-triggered publication pin.
-      expect(rebound).toEqual(configured);
+      const sandboxed = await render("event", true);
+      expect(sandboxed).toEqual(initial);
       await expect(
         expectDefined(publication, "sandbox publication tool").execute("sandbox-refusal", {
           action: "publish",
           workspacePath: "/tmp/workspace",
         }),
       ).rejects.toThrow("workspacePath is only available for local host publication.");
+      config = {
+        ...config,
+        tools: { ...config.tools, github: { profileId: "ghp_11111111111111111111111111111111" } },
+      };
+      setRuntimeConfigSnapshot(config);
+      const configured = await render("user", true);
+      expect(configured.publicationSchema).not.toHaveProperty("properties.workspacePath");
+      const rebound = await render("event");
+      // A sandbox-only change retains the definition admitted by the config-triggered re-pin.
+      expect(rebound).toEqual(configured);
       config = baseConfig;
       setRuntimeConfigSnapshot(config);
       const refreshed = await render("user");
-      expect(refreshed).not.toEqual(initial);
       expect(refreshed.publicationSchema).toMatchObject({
         properties: { action: { enum: ["readiness"] } },
       });
