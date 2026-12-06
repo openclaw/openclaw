@@ -875,8 +875,9 @@ describe("cron trigger save checks", () => {
       "const r = await exec({ command: 'printf ok' });",
       "const prs = await github__list_prs({ state: 'open' });",
       "const count = parseInt(String(prs.length), 10);",
-      // A guarded read of an absent field and an overridden fire both run fine.
-      "const out = r.stdout ?? r.aggregated;",
+      // Guarded reads of an absent field and overridden fires all run fine.
+      "const out = r.stdout ? r.stdout.trim() : r.aggregated.trim();",
+      "if (!out) { return { fire: null, ['fire']: false }; }",
       "return { fire: null, ...{ fire: (await check()).length > count && !!label({ text: out }) }, state: { count } };",
     ].join("\n");
     const job = await h.cron.add(

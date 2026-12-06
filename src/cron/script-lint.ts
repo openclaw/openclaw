@@ -170,10 +170,23 @@ export function findCronScriptDefect(
     visit(child, true);
   }
 
+  // A field that is also read without a dereference (a test or fallback such as
+  // `r.stdout ? r.stdout.trim() : r.aggregated`) may guard its dereferences, so it is not judged.
+  const guarded = new Set<string>();
+  for (const { node, object, field } of memberReads) {
+    const name = identifierName(object);
+    if (name !== undefined && !dereferenced.has(node)) {
+      guarded.add(`${name}.${field}`);
+    }
+  }
   for (const { node, object, field } of memberReads) {
     const name = identifierName(object);
     const fromExec =
-      (name !== undefined && execResults.has(name) && !redeclared.has(name)) || isExecCall(object);
+      (name !== undefined &&
+        execResults.has(name) &&
+        !redeclared.has(name) &&
+        !guarded.has(`${name}.${field}`)) ||
+      isExecCall(object);
     if (fromExec && dereferenced.has(node) && Object.hasOwn(WRONG_EXEC_FIELDS, field)) {
       return `reads .${field} from an exec() result, which has no such field. exec({command}) resolves to {status, exitCode, aggregated, durationMs, warningText?, message?}; aggregated holds stdout and stderr together.`;
     }
@@ -181,10 +194,12 @@ export function findCronScriptDefect(
 
   if (opts.trigger) {
     for (const value of returns) {
-      // A later property or spread can override fire, so only the last fire of a spread-free
-      // literal is judged.
+      // A later property, computed key or spread can override fire, so only the last fire of a
+      // literal with plain keys is judged.
       const properties = value.type === "ObjectExpression" ? nodesOf(value.properties) : [];
-      const fire = properties.some((property) => property.type === "SpreadElement")
+      const fire = properties.some(
+        (property) => property.type === "SpreadElement" || property.computed === true,
+      )
         ? undefined
         : properties.findLast(
             (property) =>
