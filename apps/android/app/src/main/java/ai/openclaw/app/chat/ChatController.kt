@@ -1004,7 +1004,8 @@ class ChatController internal constructor(
   private data class QueuedRename(
     val gatewayId: String,
     val expected: ManualTitle?,
-    val liveIntent: GatewaySession.RequestLease?,
+    val liveIntent: GatewaySession.RequestLease? = null,
+    val explicitlyRetried: Boolean = false,
   )
 
   // Full live session metadata distinguishes an unlabeled session from a cache-only display name.
@@ -5937,7 +5938,7 @@ class ChatController internal constructor(
   fun retryOutboxCommand(id: String) {
     val outboxScope = currentCacheScope() ?: return
     val row = _outboxItems.value.firstOrNull { it.id == id } ?: return
-    val renameRetry = if (queuedRenameTitle(row.text) != null) QueuedRename(outboxScope.gatewayId, null, captureRequestLease(outboxScope)) else null
+    val renameRetry = if (queuedRenameTitle(row.text) != null) QueuedRename(outboxScope.gatewayId, expected = null, explicitlyRetried = true) else null
     scope.launch {
       val retryOwnerAgentId =
         row.ownerAgentId ?: resolveAgentIdFromMainSessionKey(row.sessionKey)
@@ -6408,7 +6409,7 @@ class ChatController internal constructor(
     agentId: String,
   ): String? {
     val rename = historyPublicationMutex.withLock { synchronized(gatewayScopeApplyLock) { queuedRenames[item.id] } }
-    if (rename?.liveIntent?.isCurrent() == true) return null
+    if (rename?.explicitlyRetried == true || rename?.liveIntent?.isCurrent() == true) return null
     val expected = rename?.expected ?: return OUTBOX_RENAME_UNVERIFIED_ERROR
     val key = normalizeRequestedSessionKey(item.sessionKey)
     val params = sessionRequestParams(key, agentId) { put("limit", JsonPrimitive(1)) }

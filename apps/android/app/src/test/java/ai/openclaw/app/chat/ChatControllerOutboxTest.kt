@@ -1907,7 +1907,14 @@ class ChatControllerOutboxTest {
       advanceUntilIdle()
       assertEquals(OUTBOX_RENAME_UNVERIFIED_ERROR, outbox.rows().getValue("restored").lastError)
       assertTrue(gateway.sentMessages.isEmpty())
+      gateway.online = false
+      chat.onDisconnected("offline")
       chat.retryOutboxCommand("restored")
+      advanceUntilIdle()
+      assertEquals(ChatOutboxStatus.Queued, outbox.rows().getValue("restored").status)
+      assertTrue(gateway.sentMessages.isEmpty())
+      gateway.online = true
+      chat.handleGatewayEvent("health", null)
       advanceUntilIdle()
       assertEquals(listOf("restored"), gateway.sentIdempotencyKeys)
     }
