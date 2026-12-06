@@ -376,8 +376,12 @@ describe("runSessionBackfill", () => {
           ),
         }),
       ]);
+      const diaryPath = path.join(workspaceDir, "DREAMS.md");
+      const diary = "# Existing diary\n\nKeep this entry.\n";
+      await fs.writeFile(diaryPath, diary);
       const rollback = await runSessionBackfill({ agentId: "main", workspaceDir, rollback: true });
       expect(rollback.rollback).toEqual({ removedDiaryEntries: 0, removedStagedEntries: 3 });
+      await expect(fs.readFile(diaryPath, "utf8")).resolves.toBe(diary);
       await manager.sync?.({ reason: "test", force: true });
       await expect(manager.search("preferred editor Nova")).resolves.toEqual([]);
     } finally {

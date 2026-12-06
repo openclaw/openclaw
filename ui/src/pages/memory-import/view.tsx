@@ -383,7 +383,7 @@ function Confirmation(props: { view: MemoryImportViewProps; backfill?: boolean }
       ? t("memoryImport.confirmDescription", {
           count: String(props.view.selectedByProvider[provider()!.providerId]?.length ?? 0),
         })
-      : t("memoryImport.backfill.rollbackConfirmDescription");
+      : t("memoryImport.backfill.rollbackConfirmStagedEntries");
   const busy = () =>
     props.view.applyingProviderId !== null || (props.backfill && props.view.backfillBusy !== null);
   const cancel = () => {

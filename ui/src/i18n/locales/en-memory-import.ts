@@ -79,8 +79,8 @@ const enMemoryImport = {
       processedDayCount: "{count} days processed",
       complete: "Added to short-term memory: {count}",
       rollbackConfirmTitle: "Rollback session backfill?",
-      rollbackConfirmDescription:
-        "Remove diary entries that session or REM backfill added to DREAMS.md in this workspace. Also remove memories staged only by these backfills.",
+      rollbackConfirmStagedEntries:
+        "Remove memory excerpts staged by session backfill in this workspace. Existing diary entries stay unchanged.",
       rollbackWarning:
         "Session backfill cursors are rewound, so the same candidates can be staged again.",
       rollbackComplete: "Session backfill rolled back",
