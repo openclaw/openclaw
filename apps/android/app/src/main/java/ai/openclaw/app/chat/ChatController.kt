@@ -6529,6 +6529,7 @@ class ChatController internal constructor(
     direct: DirectSendContext? = null,
   ): OutboxSendOutcome {
     val gatewayId = gatewayScope?.gatewayId
+
     fun ownsDirectUi(): Boolean = direct?.projection?.owner?.matches(currentCacheScope(), _sessionKey.value) == true
 
     suspend fun persist(
@@ -6559,7 +6560,9 @@ class ChatController internal constructor(
           requestGatewayBound(gatewayId, "chat.send", params)
         } else {
           val lease = captureRequestLease(gatewayScope)
-          if (lease == null || lease.connectionEpoch != item.gatedEpoch) return OutboxSendResult.Parked(OUTBOX_CONNECTION_CHANGED_ERROR)
+          if (gatewayScope != currentCacheScope() || lease == null || lease.connectionEpoch != item.gatedEpoch) {
+            return OutboxSendResult.Parked(OUTBOX_CONNECTION_CHANGED_ERROR)
+          }
           lease.request("chat.send", params, timeoutMs = null)
         }
       return OutboxSendResult.Acknowledged(parseChatSendAck(json, response))
