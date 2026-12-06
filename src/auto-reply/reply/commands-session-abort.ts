@@ -117,6 +117,7 @@ async function executeChannelUserStop(params: Parameters<CommandHandler>[0]) {
     stopChildren: (applyParentStop) =>
       stopSubagentsForRequester({
         cfg: params.cfg,
+        notifyStoppedSubagents: true,
         requesterSessionKey: abortTarget.key ?? params.sessionKey,
         requesterAgentId: params.agentId,
         requesterSession:

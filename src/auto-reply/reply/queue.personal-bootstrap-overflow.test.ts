@@ -55,7 +55,8 @@ it.each([
       return source;
     };
     const runFollowup = async (queued: FollowupRun) => {
-      const summary = queued.prompt.startsWith("[Queue overflow]");
+      // Overflow claims carry the summarized sources, alone or in a combined turn.
+      const summary = queued.prompt.includes("summarized request");
       if (summary) {
         summaryAttempts += 1;
         if (deferred && summaryAttempts === 1) {
@@ -133,11 +134,10 @@ it.each([
           ...(path === "compacted sources" ? [currentOwner] : [currentOwner, currentOwner]),
         ],
       );
-      expect(executions()[0]?.commandBody).toContain(
-        deferred
-          ? "[Queue overflow] Dropped 1 message due to cap."
-          : "[Queue overflow] Dropped 2 messages due to cap.",
-      );
+      expect(executions()[0]?.commandBody).toContain("first summarized request");
+      if (!deferred) {
+        expect(executions()[0]?.commandBody).toContain("second summarized request");
+      }
       if (deferred) {
         // New overflow cannot join an already selected source claim.
         expect(executions()[1]?.commandBody).toContain("second summarized request");

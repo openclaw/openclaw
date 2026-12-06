@@ -202,10 +202,11 @@ export function SkillDiscovery(props: SkillsProps) {
   const pending = createMemo(() => isPending(props.readClawHubSearch), { loadingValue: true });
   const [scope, setScope] = createSignal<"all" | "installed">("all");
   const category = createMemo(() => props.state.clawhubCategory);
+  // The retained list does not change when a detail read publishes to the page snapshot.
+  const results = createMemo(() => props.state.clawhubSearchResults);
   const catalog = createMemo(() => {
     const skills = props.mutationSkills;
     const libraries = props.libraryEntries ?? [];
-    const results = props.state.clawhubSearchResults ?? [];
     const items: SkillDiscoveryEntry[] = libraries
       .filter((entry) => !entry.removed)
       .map((library) => ({
@@ -236,7 +237,7 @@ export function SkillDiscovery(props: SkillsProps) {
     }
     const remoteRows: SkillDiscoveryEntry[] = [];
     const remoteIds = new Set<string>();
-    for (const remote of results) {
+    for (const remote of results() ?? []) {
       const reference = remote.installRef;
       const identity = `${remote.registry}\n${reference}`;
       if (remoteIds.has(identity)) {

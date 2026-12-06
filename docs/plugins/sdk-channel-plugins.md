@@ -519,6 +519,10 @@ when initialization must finish before the child runs.
       shared terminal cleanup. Omitting `onDropped` retains legacy abandonment and
       replay. Policy drops do not send retry-failure notices.
 
+      Use `prepareQueuedOriginReply` to apply channel-specific reply targeting to a queued
+      final sent to its origin. Capture the source message’s targeting facts, not its live
+      dispatcher. The callback runs after reply-mode filtering and must respect explicit targets.
+
       A `queuedDeliveryCorrelations` entry stays bound to its source through collect
       batching. Its optional `shouldSuppressReply(payload)` applies before an
       origin-routed send, which bypasses the immediate reply dispatcher. All source

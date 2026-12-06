@@ -231,6 +231,19 @@ jobs:
             guards|types|lint-core|lint-extensions|lintformat) ;;
             *) echo "Unknown source stage: $SOURCE_STAGE" >&2; exit 1 ;;
           esac
+          registry_script=scripts/check-doctor-deprecation-registry.ts
+          if [[ "$SOURCE_STAGE" == guards && -f "$registry_script" ]] &&
+            grep -q -- '--as-of' "$registry_script"; then
+            # Deadlines reached after this source left main warn instead of blocking publication.
+            main_base="$(git merge-base HEAD refs/remotes/origin/main)"
+            deprecation_as_of="$(TZ=UTC git show -s --date=format-local:%Y-%m-%d --format=%cd "$main_base")"
+            echo "Doctor deprecation deadlines are enforced as of $deprecation_as_of (main merge base $main_base)."
+            if ! pnpm check:doctor-deprecation-registry; then
+              echo "::warning title=Doctor deprecation deadlines::Deadlines reached after this source left main are advisory for release publication."
+            fi
+            export OPENCLAW_RELEASE_DOCTOR_DEPRECATION_AS_OF="$deprecation_as_of"
+            export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--import=file://$harness_root/scripts/lib/release-doctor-deprecation-clock.mjs"
+          fi
           # Probe target interfaces, never substitute the harness's current inventory.
           check_help="$(pnpm check --help)"
           if grep -qE -- '^[[:space:]]+--stage[[:space:]]' <<< "$check_help" &&

@@ -32,6 +32,11 @@ import {
   releaseAgentRunContext,
 } from "../../infra/agent-run-registry.js";
 import {
+  registerSessionBindingAdapter,
+  unregisterSessionBindingAdapter,
+  type SessionBindingRecord,
+} from "../../infra/outbound/session-binding-service.js";
+import {
   enqueueRequiredSystemEventEntry,
   isSystemEventTurnOwned,
   peekSystemEventEntries,
@@ -567,6 +572,59 @@ describe("session event target custody", () => {
       );
     }
   });
+
+  it.for([
+    ["a hidden subagent", "agent:main:subagent:helper", {}, false, false],
+    ["a thread-bound subagent", "agent:main:subagent:helper", {}, true, undefined],
+    [
+      "a visible spawned session",
+      "agent:main:dashboard:helper",
+      { createdVia: "spawn", spawnDepth: 1, spawnedBy: sessionKey },
+      false,
+      undefined,
+    ],
+  ] as const)(
+    "routes %s's event turns to the chat only when the user sees that session",
+    async ([, childKey, spawn, bound, deliver], { state: { env }, onTestFinished }) => {
+      // A hidden subagent reports through its completion handoff; its exec wake must not post too.
+      if (bound) {
+        const adapter = {
+          channel: "telegram",
+          accountId: "event-account",
+          listBySession: (key: string): SessionBindingRecord[] =>
+            key === childKey
+              ? [
+                  {
+                    bindingId: "telegram:thread",
+                    targetSessionKey: childKey,
+                    targetKind: "subagent",
+                    conversation: {
+                      channel: "telegram",
+                      accountId: "event-account",
+                      conversationId: "42",
+                    },
+                    status: "active",
+                    boundAt: 1,
+                  },
+                ]
+              : [],
+          resolveByConversation: () => null,
+        };
+        registerSessionBindingAdapter(adapter);
+        onTestFinished(() => unregisterSessionBindingAdapter({ ...adapter, adapter }));
+      }
+      const database = openOpenClawAgentDatabase({ agentId: "main", env });
+      writeSessionEntry(database, childKey, {
+        sessionId: "child-session",
+        updatedAt: 1,
+        delivery: normalizeSessionDeliveryState({ context: route }),
+        ...spawn,
+      });
+      const target = await captureTarget("main", childKey, { env });
+      expect(target.deliveryContext).toEqual(route);
+      expect(target.deliver).toBe(deliver);
+    },
+  );
 
   it("retains store, route and producer limits across lookup", async ({
     state: { env, path: fixturePath, storePath },

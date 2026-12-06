@@ -23,6 +23,7 @@ import { createDocumentTitle } from "../../lib/reactive/document-title.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { createPendingFocus } from "../../lib/reactive/pending-focus.ts";
 import { projectSource } from "../../lib/reactive/projection.ts";
+import { sessionNavigationTarget } from "../../lib/sessions/route-navigation.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../../lib/solid-bridge.ts";
 import { ChatQuestionCard } from "../chat/components/chat-question-card-view.tsx";
 import { createGatewayQuestionPanelProps } from "../chat/components/chat-question-card.ts";
@@ -108,6 +109,19 @@ function QuestionPageContent(
     equality: "revision",
   });
   const readPrompt = () => questions.read().find((candidate) => candidate.id === props.questionId);
+  // The approval page's return action; a session-bound question returns to its own conversation.
+  const returnHref = () => {
+    const prompt = readPrompt();
+    return prompt?.sessionKey
+      ? sessionNavigationTarget({
+          context,
+          face: "chat",
+          sessionKey: prompt.sessionKey,
+          agentId: prompt.agentId,
+          exactKey: true,
+        }).href
+      : `${context.basePath}/chat`;
+  };
   onSettled(() => {
     // Native receipts retire operations before another question can dispatch.
     questionIdHandlers.set(host, () => {
@@ -353,6 +367,9 @@ function QuestionPageContent(
             </Show>
           </div>
         </div>
+        <a class="approval-page__back-link" href={returnHref()}>
+          {t("approvalPage.openControlUi")}
+        </a>
       </main>
     );
   }

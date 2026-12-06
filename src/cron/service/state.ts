@@ -382,6 +382,7 @@ export type CronJobPolicyContext = {
 };
 
 export type CronServiceState = {
+  readAvailableMemoryBytes?: () => number | undefined;
   deps: CronServiceDepsInternal;
   store: CronStoreFile | null;
   /** Revisions of the last published definitions, replaced with each committed snapshot. */
@@ -573,6 +574,7 @@ export function emitCronDefinitionChanges(
   if (!previousJobs || !state.deps.onDefinitionChange) {
     return;
   }
+  let historyChanged = false;
   const previousById = new Map(previousJobs.map((job) => [job.id, job]));
   const publish = (previous: CronJob | undefined, next: CronJob | undefined) => {
     try {
@@ -597,6 +599,7 @@ export function emitCronDefinitionChanges(
         throw nextRevision;
       }
       if (previousRevision === nextRevision) {
+        historyChanged ||= previous.state.oneShotEnded !== next.state.oneShotEnded;
         continue;
       }
     }
@@ -604,6 +607,10 @@ export function emitCronDefinitionChanges(
   }
   for (const previous of previousById.values()) {
     publish(previous, undefined);
+  }
+  // Recovery changes list membership without changing any definition. Refresh the inventory once.
+  if (historyChanged) {
+    publish(undefined, undefined);
   }
 }
 
@@ -679,6 +686,8 @@ export type CronUpdateOptions = Pick<
   | "streamOperatorSource"
   | "sessionEntryCurrent"
 > & {
+  /** The watcher observed its command exit while the Gateway was draining. */
+  watchedCommandExited?: true;
   /** Parent incarnation recorded by `automations bind`; only fills an absent link. */
   bindSourceConversation?: NonNullable<CronStoredJob["sourceConversation"]>;
   /** Null forbids policy adoption; undefined retains in-process operator defaults. */

@@ -21,7 +21,10 @@ import { redactSupportDiagnosticLine } from "../logging/diagnostic-support-redac
 import { runExec } from "../process/exec.js";
 import { shortenHomePath } from "../utils.js";
 import type { DoctorPrompter } from "./doctor-prompter.js";
-import { confirmDoctorServiceRepair } from "./doctor-service-repair-policy.js";
+import {
+  confirmDoctorServiceRepair,
+  hasOperatorDisabledGateway,
+} from "./doctor-service-repair-policy.js";
 
 const DOCTOR_LAUNCHCTL_TIMEOUT_MS = 5_000;
 
@@ -42,23 +45,52 @@ function collectMacLaunchAgentOverrideWarning(): string | null {
   ].join("\n");
 }
 
-/** Diagnose persistent disablement without taking activation authority from update or Doctor. */
-export async function noteMacDisabledGatewayLaunchAgent(env: NodeJS.ProcessEnv = process.env) {
+async function isDisabledMacGateway(env: NodeJS.ProcessEnv): Promise<boolean> {
+  return (
+    process.platform === "darwin" &&
+    (await launchAgentPlistExists(env)) &&
+    !(await isLaunchAgentLoaded({ env })) &&
+    !(await isLaunchAgentEnabled({ env }))
+  );
+}
+
+export async function offerToStartDisabledMacGateway(prompter: DoctorPrompter) {
+  const { canPrompt, shouldRepair, updateInProgress } = prompter.repairMode;
+  if (!canPrompt || shouldRepair || updateInProgress) {
+    return;
+  }
+  // Repairs have finished. Offer to start only the Gateway that is still intentionally off.
   if (
-    process.platform !== "darwin" ||
-    !(await launchAgentPlistExists(env)) ||
-    (await isLaunchAgentLoaded({ env })) ||
-    (await isLaunchAgentEnabled({ env }))
+    (await hasOperatorDisabledGateway(process.env)) &&
+    (await isDisabledMacGateway(process.env)) &&
+    (await prompter.confirmRuntimeRepair({
+      message: "The Gateway is off. Turn it back on?",
+      initialValue: false,
+      requiresInteractiveConfirmation: true,
+    }))
   ) {
+    const { runDaemonStart } = await import("../cli/daemon-cli/lifecycle.js");
+    await runDaemonStart();
+  }
+}
+
+/** Diagnose persistent disablement without starting the service during maintenance. */
+export async function noteMacDisabledGatewayLaunchAgent(env: NodeJS.ProcessEnv = process.env) {
+  if (!(await isDisabledMacGateway(env))) {
     return;
   }
   const label = resolveLaunchAgentLabel(env);
   const labelEnv = env.OPENCLAW_LAUNCHD_LABEL?.trim() ? `OPENCLAW_LAUNCHD_LABEL=${label} ` : "";
+  const start = `${labelEnv}${formatCliCommand("openclaw gateway start", env)}`;
+  if (await hasOperatorDisabledGateway(env)) {
+    note(`You turned the Gateway off. To start it again, run ${start}.`, "Gateway (macOS)");
+    return;
+  }
   note(
     [
       `Gateway LaunchAgent ${label} is installed but unloaded and disabled in launchd.`,
       "A terminated update helper can leave it disabled across logins. Doctor does not automatically re-enable it.",
-      `After verifying the installation is safe to run, use ${labelEnv}${formatCliCommand("openclaw gateway start", env)} to re-enable and start it. Keep the same state/config overrides.`,
+      `After verifying the installation is safe to run, use ${start} to re-enable and start it. Keep the same state/config overrides.`,
       `If an update was interrupted or installation safety is uncertain, run ${formatCliCommand("openclaw update", env)} or ${formatCliCommand("openclaw doctor", env)} and ${formatCliCommand("openclaw triage", env)} before starting it.`,
     ].join("\n"),
     "Gateway (macOS)",

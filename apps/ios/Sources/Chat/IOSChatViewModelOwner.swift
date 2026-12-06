@@ -17,6 +17,23 @@ final class IOSChatViewModelOwner {
     private(set) var hasVerifiedOfflineRoutingIdentity = false
     private var transportAgentID = ""
     private var routingContract = ""
+    @ObservationIgnored private var infoCatalogs: [ChatInfoCatalog] = []
+
+    func infoCatalog(for visit: ChatInfoVisit, profileID: String?) -> ChatInfoCatalog {
+        let scope = ChatInfoCatalog.Scope(
+            target: visit.catalogTarget,
+            isProfile: visit.isProfile,
+            sessionID: visit.model.sessionId ?? visit.model.activeSessionEntry()?
+                .sessionId,
+            profileID: profileID,
+            gatewayID: visit.catalogGatewayID)
+        if let existing = self.infoCatalogs.first(where: { $0.scope == scope }) { return existing }
+        let catalog = ChatInfoCatalog(scope: scope)
+        if self.infoCatalogs.count == 8 { self.infoCatalogs.removeFirst() }
+        self.infoCatalogs.append(catalog)
+        return catalog
+    }
+
     private var wasConnected = false
     @ObservationIgnored private var hydratedComposerModel: (@MainActor () -> OpenClawChatViewModel?)?
     @ObservationIgnored private var controlUIInputs: GatewayConnectConfig.ControlUIInputs?
@@ -72,11 +89,12 @@ final class IOSChatViewModelOwner {
             return
         }
         // Resolving the default agent replaces its transport without changing the draft's owner.
-        let draft = isDefaultAgentHydration ? self.viewModel?.input : nil
+        let previousComposer = isDefaultAgentHydration ? self.viewModel : nil
         let previousPresentation = self.ownerID == ownerID && controlUIInputs != nil &&
             self.controlUIInputs == controlUIInputs ? self.viewModel : nil
         // Initial route hydration changes transport, but the same draft keeps its native editor.
-        if draft == nil { self.presentationID = UUID() }
+        if previousComposer == nil { self.presentationID = UUID() }
+        self.infoCatalogs.removeAll()
         self.viewModel?.detachTransport()
         self.ownerID = ownerID
         self.transportAgentID = agentID
@@ -96,7 +114,10 @@ final class IOSChatViewModelOwner {
                 voiceNoteRecorder?.ownsPendingChatAttachment == true
             },
             transcriptCache: offlineStore,
-            outbox: offlineStore,
+            loadCachedSessions: { [weak appModel] agentID in
+                await appModel?.loadCachedChatSessions(gatewayID: offlineStore?.gatewayID, agentID: agentID) ?? []
+            },
+            outbox: appModel.isScreenshotFixtureModeEnabled ? ScreenshotFixtureMode.queueMenuOutbox : offlineStore,
             onSessionChanged: { [weak appModel] sessionKey in
                 appModel?.focusChatSession(sessionKey)
             },
@@ -114,9 +135,9 @@ final class IOSChatViewModelOwner {
             },
             diagnosticsLog: { message in GatewayDiagnostics.log(message) })
         if let previousPresentation { viewModel.inheritTranscriptPresentation(from: previousPresentation) }
+        viewModel.statusStrip.toasts = appModel.toasts
         self.viewModel = viewModel
-        if let draft { viewModel.input = draft }
-        self.hydratedComposerModel = draft != nil ? viewModel.composerModelResolver() : nil
+        self.hydratedComposerModel = previousComposer?.handOffComposerDraft(to: viewModel)
         viewModel.load()
     }
 
@@ -165,7 +186,7 @@ final class IOSChatViewModelOwner {
     /// A pinned presentation keeps its agent and route, but its name follows that agent's identity
     /// as it resolves, so the header, composer and Live Activity never keep a stale name.
     private func refreshPresentationName(appModel: NodeAppModel) {
-        let agent = appModel.gatewayAgents.first { $0.id == self.presentationAgentID }
+        let agent = appModel.displayAgents.first { $0.id == self.presentationAgentID }
         self.presentationAgentName = appModel.chatAgentDisplayName(for: self.presentationAgentID)
         self.presentationAgentBadge = AgentIdentityPresentation.badge(
             avatarText: agent?.identity?["emoji"]?.value as? String,

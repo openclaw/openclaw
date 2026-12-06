@@ -140,7 +140,10 @@ function createContext(request: ReturnType<typeof vi.fn>): TestContext {
       }
     },
     gateway: gatewayFixture.gateway,
-    router: { subscribe: () => () => {} },
+    router: {
+      getState: () => ({ location: { pathname: "/memory-import", search: "" } }),
+      subscribe: () => () => {},
+    },
     agents: {
       state: {
         client,

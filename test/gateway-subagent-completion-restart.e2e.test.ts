@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import type { ServerResponse } from "node:http";
 import path from "node:path";
 import { asRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
@@ -76,7 +77,7 @@ it
     let capturedRunId: string | undefined;
     let finishCaptured: (() => void) | undefined;
     let finishChild: (() => void) | undefined;
-    let announcing = false;
+    let heldResponse: ServerResponse | undefined;
     let releasePreparation: (() => void) | undefined;
     let rootReceivedRecovery = false;
     let rootReceivedChildError = false;
@@ -92,7 +93,7 @@ it
               if (restarted) {
                 response.end("{}");
               } else {
-                announcing = true;
+                heldResponse = response;
                 releasePreparation = () => response.end("{}");
               }
               return;
@@ -171,7 +172,7 @@ it
                 capturedRunId ??= siblingReceipt.runId;
               }
               if (queuedPrivateAnnounce && !restarted && text.includes("NESTED_CHILD_RECONCILED")) {
-                announcing = true;
+                heldResponse = response;
                 return;
               }
               if (
@@ -186,7 +187,7 @@ it
                   return;
                 }
                 if (interruptAnnounce && !restarted) {
-                  announcing = true;
+                  heldResponse = response;
                   return;
                 }
                 if (spawnedRequester) {
@@ -315,7 +316,14 @@ it
         ...base,
         tools: { ...base.tools, allow: ["sessions_send", "sessions_spawn", "sessions_yield"] },
       },
-      env: { ...restartEnv, OPENCLAW_NO_RESPAWN: "1", OPENCLAW_GATEWAY_RESTART_TRACE: "1" },
+      env: {
+        ...restartEnv,
+        // Recovery and SQLite readers must see the live Gateway as the state owner.
+        VITEST: undefined,
+        NODE_ENV: undefined,
+        OPENCLAW_NO_RESPAWN: "1",
+        OPENCLAW_GATEWAY_RESTART_TRACE: "1",
+      },
     });
     if (holdCompletionPreparation) {
       const pluginDir = instance.state.path("held-completion-preparation");
@@ -380,10 +388,25 @@ it
         storePath: path.join(agentDir, "openclaw-agent.sqlite"),
       })?.events;
     };
+    const isCapturedStatus = (event: unknown) =>
+      isRecord(event) &&
+      event.type === "custom_message" &&
+      event.customType === "subagent-completion" &&
+      event.display === false &&
+      isRecord(event.details) &&
+      Array.isArray(event.details.childRunIds) &&
+      event.details.childRunIds.includes(capturedRunId) &&
+      typeof event.content === "string" &&
+      event.content.includes(
+        `(session ${siblingKey}, run ${capturedRunId}): completed\n\nCAPTURED_CUSTODY_RESULT`,
+      );
     const readCapturedInputs = () =>
       readRequesterEvents()?.filter((event) => {
         if (!isRecord(event)) {
           return false;
+        }
+        if (isCapturedStatus(event)) {
+          return true;
         }
         if (busyRequester || retryingRequester) {
           return (
@@ -407,6 +430,7 @@ it
                 fragment.kind === "conversation-data" &&
                 typeof fragment.text === "string" &&
                 fragment.text.startsWith("[Internal task completion event]\n") &&
+                fragment.text.includes(`\nsession_key: ${siblingKey}\n`) &&
                 fragment.text.includes("CAPTURED_CUSTODY_RESULT"),
             )
           );
@@ -560,18 +584,39 @@ it
         }
         if (interruptAnnounce || holdCompletionPreparation) {
           phase = "requester announce in flight";
-          await vi.waitFor(() => expect(announcing).toBe(true), { timeout: 15_000 });
+          const waiting = unconsumedAnnounce || rewriteRequesterMarkers;
           await vi.waitFor(
-            () =>
-              expect(readRun(capturedRunId!)).toMatchObject({
-                delivery: {
-                  status: "pending",
-                  requesterDelivery: {
-                    state: unconsumedAnnounce || rewriteRequesterMarkers ? "waiting" : "consumed",
-                    ...(queuedPrivateAnnounce ? {} : { runId: expect.any(String) }),
-                  },
+            () => {
+              expect(heldResponse?.destroyed).toBe(false);
+              expect(heldResponse?.writableEnded).toBe(false);
+              expect(readRun(capturedRunId!).delivery).toMatchObject({
+                status: waiting ? "pending" : expect.stringMatching(/^(pending|delivered)$/),
+                requesterDelivery: {
+                  state: waiting ? "waiting" : "consumed",
+                  ...(queuedPrivateAnnounce ? {} : { runId: expect.any(String) }),
                 },
-              }),
+              });
+              if (!waiting) {
+                // Consumption can settle before the held model response finishes.
+                expect(readCapturedInputs()).toMatchObject([
+                  privateContinuation
+                    ? { type: "custom_message", customType: "openclaw.runtime-context" }
+                    : {
+                        type: "message",
+                        message: {
+                          __openclaw: {
+                            subagentCompletions: expect.arrayContaining([
+                              expect.objectContaining({
+                                runId: capturedRunId,
+                                sessionKey: siblingKey,
+                              }),
+                            ]),
+                          },
+                        },
+                      },
+                ]);
+              }
+            },
             { timeout: 15_000 },
           );
         }
@@ -614,11 +659,14 @@ it
           },
         });
         if (asRecord(readRun(capturedRunId).delivery).status === "delivered") {
-          expect(readCapturedInputs()).toHaveLength(1);
-        }
-        if (unconsumedAnnounce) {
+          const deliveries = readCapturedInputs();
+          expect(deliveries).toHaveLength(1);
+          if (unconsumedAnnounce) {
+            // An unconsumed wake can settle only by appending the result to history.
+            expect(isCapturedStatus(deliveries?.[0])).toBe(true);
+          }
+        } else if (unconsumedAnnounce) {
           expect(readCapturedInputs()).toHaveLength(0);
-          expect(readRun(capturedRunId).delivery).toMatchObject({ status: "pending" });
         }
         if (interruptAnnounce && !unconsumedAnnounce) {
           expect(readRun(capturedRunId)).toMatchObject({

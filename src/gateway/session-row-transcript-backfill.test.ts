@@ -23,7 +23,10 @@ import {
 } from "../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { terminalAssistantMessage } from "./session-row-terminal-message.test-support.js";
-import { backfillSessionRowTranscriptFields } from "./session-row-transcript-backfill.js";
+import {
+  backfillSessionRowTranscriptFields,
+  readVisibleSessionActivityAt,
+} from "./session-row-transcript-backfill.js";
 import { backfillSessionRowTranscriptFieldsInDatabase } from "./session-row-transcript-backfill.worker.js";
 
 const generateConversationLabelWithFallback = vi.hoisted(() => vi.fn());
@@ -111,6 +114,15 @@ async function withSession(
 }
 
 describe("session row transcript backfill", () => {
+  it("reports fractional voice transcript activity as whole milliseconds for the session row", async () => {
+    await withSession(
+      async (params) => {
+        await expect(readVisibleSessionActivityAt(params)).resolves.toBe(100);
+      },
+      [{ ...terminalAssistantMessage("I am checking.", "realtime-voice"), timestamp: 100.75 }],
+    );
+  });
+
   it("rebuilds cached heartbeat acknowledgements and retains the conversational assistant reply", async () => {
     await withSession(
       async (params) => {

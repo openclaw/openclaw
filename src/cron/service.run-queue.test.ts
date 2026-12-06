@@ -30,6 +30,7 @@ import { CronService } from "./service.js";
 import {
   createFinishedBarrier,
   createCronServiceWithStateForTest,
+  mockCronAvailableMemory,
   setupCronServiceSuite,
 } from "./service.test-harness.js";
 import {
@@ -49,7 +50,7 @@ import type { CronJob } from "./types.js";
 
 // Capacity cases fill the default run slots; no spare memory admits an extra run.
 beforeEach(() => {
-  vi.spyOn(process, "availableMemory").mockReturnValue(0);
+  mockCronAvailableMemory(0);
 });
 
 const NOW = Date.parse("2026-10-01T12:00:00.000Z");
@@ -58,7 +59,7 @@ const { logger, makeStorePath } = setupCronServiceSuite({
   fakeTimers: false,
 });
 
-function serviceDeps(storePath: string, overrides: Partial<CronServiceDeps> = {}): CronServiceDeps {
+function serviceDeps(storePath: string, overrides: Partial<CronServiceDeps>): CronServiceDeps {
   return cronTestDeps({
     nowMs: () => NOW,
     storePath,
@@ -70,7 +71,7 @@ function serviceDeps(storePath: string, overrides: Partial<CronServiceDeps> = {}
   });
 }
 
-const service = (storePath: string, overrides: Partial<CronServiceDeps> = {}) =>
+const service = (storePath: string, overrides: Partial<CronServiceDeps>) =>
   createCronServiceWithStateForTest(serviceDeps(storePath, overrides));
 const successfulCommand = () => vi.fn(async () => ({ status: "ok" as const }));
 const ready = { incompatible: [], indeterminate: [] };

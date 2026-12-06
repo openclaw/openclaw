@@ -14,13 +14,13 @@ import { registerSessionOrganizationEnglish } from "../../i18n/locales/en-sessio
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import "../../components/tooltip.ts";
 import { SESSION_DRAG_MIME } from "../../lib/sessions/drag.ts";
+import type { SessionArchivedFilter } from "../../lib/sessions/index.ts";
+import { SESSIONS_PAGE_DEFAULT_LIMIT } from "../../lib/sessions/session-requests.ts";
 import {
   normalizeSessionsGroupBy,
   SESSION_GROUP_MODES,
   type SessionsGroupBy,
-} from "../../lib/sessions/grouping.ts";
-import type { SessionArchivedFilter } from "../../lib/sessions/index.ts";
-import { SESSIONS_PAGE_DEFAULT_LIMIT } from "../../lib/sessions/session-requests.ts";
+} from "../../lib/sessions/table-grouping.ts";
 import type { JSX } from "../../types/solid-elements.js";
 
 registerSessionMenuEnglish();

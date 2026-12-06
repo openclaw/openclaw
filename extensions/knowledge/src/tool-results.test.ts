@@ -410,6 +410,41 @@ it("write fences accept a 16+ character hash prefix and reject short, wrong or s
   expect(withdrawn.id).toBeDefined();
 });
 
+it("batch items and correction replacements still reject invalid nested fields by path", async () => {
+  const s = await seeded();
+  const item = {
+    key: "decision",
+    kind: "claim",
+    input: {
+      title: "Option C decision",
+      body: "Alex chose option C.",
+      claim_kind: "decision",
+      assertion_origin: "source",
+      attribution: "Meeting transcript",
+      evidence: [],
+    },
+  };
+  await expect(
+    s.tool("knowledge_publish_batch", {
+      requestId: randomUUID(),
+      expectedVaultId: s.status.vault,
+      expectedOntologyFingerprint: s.status.ontologyFingerprint,
+      items: [item],
+    }),
+  ).rejects.toThrow("Invalid batch input: /items/0/input/evidence");
+  await expect(
+    s.tool("knowledge_correct", {
+      requestId: randomUUID(),
+      id: s.claim.id,
+      expectedRevision: s.claim.revision,
+      expectedHash: s.claim.hash,
+      expectedOntologyFingerprint: s.status.ontologyFingerprint,
+      reason: "User corrected the decision",
+      replacement: { kind: "claim", ...item.input },
+    }),
+  ).rejects.toThrow("Invalid correction input: /replacement/evidence");
+});
+
 it("hashMatches accepts the full hash or a 16+ character lowercase prefix", () => {
   const hash = "a".repeat(32) + "b".repeat(32);
   expect(hashMatches(hash, hash)).toBe(true);

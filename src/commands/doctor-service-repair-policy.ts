@@ -44,6 +44,14 @@ export function resolveUpdateParentGatewayActivation(env: NodeJS.ProcessEnv): bo
   return policy === undefined ? undefined : isTruthyEnvValue(policy);
 }
 
+export async function hasOperatorDisabledGateway(env: NodeJS.ProcessEnv): Promise<boolean> {
+  if (process.platform !== "darwin") {
+    return false;
+  }
+  const { isLaunchAgentOperatorDisabled } = await import("../daemon/launchd-operator-disable.js");
+  return isLaunchAgentOperatorDisabled(env);
+}
+
 export async function shouldManageGatewayService(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<boolean> {

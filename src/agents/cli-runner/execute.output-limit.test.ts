@@ -2,9 +2,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { resetAgentEventsForTest } from "../../infra/agent-events.js";
 import { resetDiagnosticEventsForTest } from "../../infra/diagnostic-events.js";
+import type { CliBackendPlugin } from "../../plugins/cli-backend.types.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
 import type { getProcessSupervisor } from "../../process/supervisor/index.js";
+import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import { CLI_STREAM_JSON_OUTPUT_LIMITS } from "../cli-output-stream-limits.js";
 import { runPreparedCliAgent as runPreparedCliAgentImpl } from "../cli-runner.js";
 import * as cliTranscript from "../command/attempt-execution.helpers.js";
@@ -16,6 +18,7 @@ import {
   supervisorSpawnMock,
   wrapPreparedCliRunWithTestAdmission,
 } from "./execute.test-support.js";
+import { createPreparedCliContext } from "./prepared-context.test-support.js";
 import type { PreparedCliRunContext } from "./types.js";
 
 const runPreparedCliAgent = wrapPreparedCliRunWithTestAdmission(runPreparedCliAgentImpl);
@@ -58,6 +61,78 @@ beforeEach(() => {
 });
 
 describe("CLI stream-json output limit", () => {
+  it("keeps the native summary checkpoint past the stdout capture limit", async () => {
+    const { buildAnthropicCliBackend } = await loadBundledPluginFacade<{
+      buildAnthropicCliBackend: () => CliBackendPlugin;
+    }>({ pluginId: "anthropic", artifactBasename: "api.js" });
+    const context = buildClaudeStreamJsonRunContext("large-manual-compaction");
+    context.params.controlOperation = "compact";
+    context.reusableCliSession = { mode: "reuse", sessionId: "native-session" };
+    context.backendResolved.manualCompaction = buildAnthropicCliBackend().manualCompaction;
+    supervisorSpawnMock.mockImplementationOnce(async (input) => {
+      for (const row of [
+        { type: "system", subtype: "compact_boundary" },
+        {
+          type: "user",
+          isSynthetic: true,
+          isReplay: false,
+          message: { content: "x".repeat(1024 * 1024) },
+          uuid: "summary",
+        },
+        { type: "result", subtype: "success", session_id: "native-session", result: "Compacted" },
+      ]) {
+        input.onStdout?.(JSON.stringify(row) + "\n");
+      }
+      return createManagedRun(createSuccessfulProcessExit());
+    });
+    const result = await runPreparedCliAgent(context);
+    expect(result.meta.agentMeta?.cliSessionBinding?.resumeCheckpointId).toBe("summary");
+  });
+
+  it("accepts a control-only JSONL acknowledgement beyond the raw capture", async () => {
+    const context = createPreparedCliContext(
+      {
+        provider: "fixture-cli",
+        model: "fixture",
+        runId: "large-control-only",
+        controlOperation: "compact",
+      },
+      {
+        id: "fixture-cli",
+        config: { command: process.execPath, output: "jsonl" },
+        bundleMcp: false,
+      },
+      { reusableCliSession: { mode: "reuse", sessionId: "native-session" } },
+    );
+    const acknowledgement = JSON.stringify({ type: "compaction_skipped" });
+    const skip = { ok: true, compacted: false, reason: "Already compacted." } as const;
+    const missing = { ok: false as const, reason: "Missing compaction acknowledgement" };
+    context.backendResolved.manualCompaction = {
+      input: "arg",
+      buildPrompt: () => "/compact",
+      validateOutput: (output) => (output.includes(acknowledgement) ? skip : missing),
+      createJsonlValidator() {
+        let skipped = false;
+        return {
+          observeLine(line) {
+            skipped ||= line === acknowledgement;
+          },
+          finish: () => (skipped ? skip : missing),
+        };
+      },
+    };
+    supervisorSpawnMock.mockImplementationOnce(async (input) => {
+      input.onStdout?.(JSON.stringify({ progress: "x".repeat(1024 * 1024) }) + "\n");
+      input.onStdout?.(acknowledgement + "\n");
+      return createManagedRun(createSuccessfulProcessExit());
+    });
+    const result = await runPreparedCliAgent(context);
+    expect(result.meta.agentMeta).toMatchObject({
+      compactionCount: 0,
+      compactionSkipReason: "Already compacted.",
+    });
+  });
+
   it.each(["before", "after"] as const)(
     "stops a supervised CLI when the line limit trips %s spawn settles",
     async (when) => {

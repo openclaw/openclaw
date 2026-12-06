@@ -198,6 +198,7 @@ function isSameGlobalPackageDuplicate(left: PluginCandidate, right: PluginCandid
 }
 
 export type PluginManifestRegistryBuildParams = {
+  inspectingPreviousArtifact?: boolean;
   registryPath?: string;
   config?: OpenClawConfig;
   workspaceDir?: string;
@@ -332,7 +333,10 @@ export function buildPluginManifestRegistry(
         packageMetadata: candidate.packageManifest,
         allowLegacyBareSemver: allowLegacyBareMinHostVersion,
       });
-      if (!compatibility.ok) {
+      if (
+        !compatibility.ok &&
+        !(params.inspectingPreviousArtifact && compatibility.kind === "incompatible_plugin_api")
+      ) {
         diagnostics.push({
           level:
             compatibility.kind === "invalid" || compatibility.kind === "invalid_plugin_api"

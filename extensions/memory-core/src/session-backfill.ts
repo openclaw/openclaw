@@ -69,10 +69,17 @@ export type MemorySessionBackfillOptions = {
   json?: boolean;
 };
 
-type SessionBackfillScan = Awaited<ReturnType<typeof scanSessionIngestionSource>> & {
-  fileState: SessionIngestionFileState;
+type SessionBackfillScan = {
   stateKey: string;
+  revision: string;
+  fileState: SessionIngestionFileState;
+  endIndex: number;
+  // Priority follows timestamps; the durable consumption cursor follows transcript order.
+  byTime: Map<string, SessionIngestionCandidate>;
+  byLine: Map<string, number>;
 };
+
+type SessionBackfillDrain = { scans?: Map<string, SessionBackfillScan> };
 
 type RunSessionBackfillParams = {
   assertCurrent?: () => void;
@@ -151,39 +158,67 @@ async function collectSessionBackfillCandidates(params: {
   from?: string;
   to?: string;
   timezone?: string;
+  drain?: SessionBackfillDrain;
 }) {
   const candidates: SessionIngestionCandidate[] = [];
-  const scans: SessionBackfillScan[] = [];
+  const scans = new Map<string, SessionBackfillScan>();
   const perFileCap = resolveSessionIngestionFileCap(params.sources.length);
 
   for (const source of params.sources) {
-    const scan = await scanSessionIngestionSource({
-      source,
-      previous: params.files[source.stateKey],
-      seenMessages: params.seenMessages,
-      timezone: params.timezone,
-      verifyContent: true,
-      classifyDay: (day) =>
-        (params.from === undefined || day >= params.from) &&
-        (params.to === undefined || day <= params.to)
-          ? "include"
-          : "block",
-      // Canonical parsing emits `agent` only inside an authenticated owner
-      // turn; replies to non-owner input retain the turn's untrusted taint.
-      acceptProvenance: (provenance) =>
-        provenance.originClass === "owner" || provenance.originClass === "agent",
-    });
-    if (scan.status !== "scanned" || !scan.fileState) {
-      continue;
+    const sourceKey = JSON.stringify([source.stateKey, source.absolutePath]);
+    const revision = JSON.stringify([source.contentRevision, source.buildOptions, source.scope]);
+    const checkpoint = params.files[source.stateKey];
+    let pending = params.drain?.scans?.get(sourceKey);
+    if (
+      !pending ||
+      !source.contentRevision ||
+      pending.revision !== revision ||
+      pending.fileState.contentHash !== checkpoint?.contentHash ||
+      pending.fileState.lastContentLine !== checkpoint.lastContentLine
+    ) {
+      const scan = await scanSessionIngestionSource({
+        source,
+        previous: params.files[source.stateKey],
+        seenMessages: params.seenMessages,
+        timezone: params.timezone,
+        verifyContent: true,
+        classifyDay: (day) =>
+          (params.from === undefined || day >= params.from) &&
+          (params.to === undefined || day <= params.to)
+            ? "include"
+            : "block",
+        // Canonical parsing emits `agent` only inside an authenticated owner
+        // turn; replies to non-owner input retain the turn's untrusted taint.
+        acceptProvenance: (provenance) =>
+          provenance.originClass === "owner" || provenance.originClass === "agent",
+      });
+      if (scan.status !== "scanned" || !scan.fileState) {
+        continue;
+      }
+      const byLine = new Map(
+        scan.candidates.map((candidate) => [candidate.hash, candidate.contentIndex] as const),
+      );
+      pending = {
+        stateKey: source.stateKey,
+        revision,
+        fileState: scan.fileState,
+        endIndex: Math.min(scan.scannedEndIndex, scan.progressBlockIndex ?? Infinity),
+        byLine,
+        byTime: new Map(
+          scan.candidates
+            .toSorted(compareSessionBackfillCandidates)
+            .map((candidate) => [candidate.hash, candidate]),
+        ),
+      };
     }
-    candidates.push(
-      ...scan.candidates.toSorted(compareSessionBackfillCandidates).slice(0, perFileCap),
-    );
-    scans.push({
-      ...scan,
-      fileState: scan.fileState,
-      stateKey: source.stateKey,
-    });
+    scans.set(sourceKey, pending);
+    let count = 0;
+    for (const candidate of pending.byTime.values()) {
+      candidates.push(candidate);
+      if (++count === perFileCap) {
+        break;
+      }
+    }
   }
   const selected = candidates
     .toSorted(compareSessionBackfillCandidates)
@@ -194,32 +229,10 @@ async function collectSessionBackfillCandidates(params: {
     bucket.push(candidate);
     byDay.set(candidate.day, bucket);
   }
-  return { byDay, scans };
-}
-
-function mergeSessionBackfillFileProgress(params: {
-  current: Record<string, SessionIngestionFileState>;
-  scans: SessionBackfillScan[];
-  selectedHashes: ReadonlySet<string>;
-}): Record<string, SessionIngestionFileState> {
-  const files = { ...params.current };
-  for (const scan of params.scans) {
-    const firstUnselected = scan.candidates.find(
-      (candidate) => !params.selectedHashes.has(candidate.hash),
-    );
-    const progressStops = [
-      scan.scannedEndIndex,
-      ...(firstUnselected ? [firstUnselected.contentIndex] : []),
-      ...(scan.progressBlockIndex !== undefined ? [scan.progressBlockIndex] : []),
-    ];
-    // The full snapshot identity stays paired while only its consumption cursor rewinds.
-    // Session ingestion uses that snapshot as the append-prefix proof on the next scan.
-    files[scan.stateKey] = {
-      ...scan.fileState,
-      lastContentLine: Math.min(...progressStops),
-    };
+  if (params.drain) {
+    params.drain.scans = scans;
   }
-  return files;
+  return { byDay, scans };
 }
 
 function summarizeDay(day: string, candidates: SessionIngestionCandidate[]): SessionBackfillDay {
@@ -375,6 +388,7 @@ async function applySessionBackfillDays(params: {
 
 export async function executeSessionBackfillBatch(
   params: RunSessionBackfillParams,
+  drain?: SessionBackfillDrain,
 ): Promise<SessionBackfillExecution> {
   const workspaceDir = params.workspaceDir.trim();
   if (!workspaceDir) {
@@ -384,7 +398,7 @@ export async function executeSessionBackfillBatch(
     throw new Error("Memory session-backfill --rem cannot be combined with --apply.");
   }
   // Acquire/release the workspace lease outside request authority so accepted cleanup settles.
-  const run = () => executeSessionBackfillBatchCore({ ...params, workspaceDir });
+  const run = () => executeSessionBackfillBatchCore({ ...params, workspaceDir }, drain);
   const assertCurrent = params.assertCurrent;
   const execute = assertCurrent ? () => withMemoryMutationAuthority(assertCurrent, run) : run;
   return params.apply || params.rem || params.rollback
@@ -394,6 +408,7 @@ export async function executeSessionBackfillBatch(
 
 async function executeSessionBackfillBatchCore(
   params: RunSessionBackfillParams,
+  drain?: SessionBackfillDrain,
 ): Promise<SessionBackfillExecution> {
   const workspaceDir = params.workspaceDir;
   const nowMs = Number.isFinite(params.nowMs) ? (params.nowMs as number) : Date.now();
@@ -451,6 +466,7 @@ async function executeSessionBackfillBatchCore(
     sources,
     files: state.files,
     seenMessages: state.seenMessages,
+    drain,
     ...(from !== undefined ? { from } : {}),
     ...(to !== undefined ? { to } : {}),
     ...(params.timezone !== undefined ? { timezone: params.timezone } : {}),
@@ -461,17 +477,24 @@ async function executeSessionBackfillBatchCore(
     .map((day) => ({ day, candidates: collected.byDay.get(day) ?? [] }));
   const days = selectedDays.map((entry) => summarizeDay(entry.day, entry.candidates));
   const candidateCount = days.reduce((sum, day) => sum + day.candidateCount, 0);
-  // Scans retain every unseen in-range candidate before batch caps, so comparing their full
-  // hash set with the selected batch makes continuation authoritative across day/file caps.
-  const selectedHashes = new Set(
-    selectedDays.flatMap((day) => day.candidates.map((candidate) => candidate.hash)),
+  const selectedHashes = selectedDays.flatMap((day) =>
+    day.candidates.map((candidate) => candidate.hash),
   );
-  const continuation = {
-    advanced: Boolean(params.apply) && candidateCount > 0,
-    hasMore: collected.scans.some((scan) =>
-      scan.candidates.some((candidate) => !selectedHashes.has(candidate.hash)),
-    ),
-  };
+  const nextFiles = { ...state.files };
+  let hasMore = false;
+  for (const scan of collected.scans.values()) {
+    for (const hash of selectedHashes) {
+      scan.byTime.delete(hash);
+      scan.byLine.delete(hash);
+    }
+    hasMore ||= scan.byTime.size > 0;
+    scan.fileState = {
+      ...scan.fileState,
+      lastContentLine: Math.min(scan.endIndex, scan.byLine.values().next().value ?? Infinity),
+    };
+    nextFiles[scan.stateKey] = scan.fileState;
+  }
+  const continuation = { advanced: Boolean(params.apply) && candidateCount > 0, hasMore };
   let writtenDiaryEntries = 0;
   let replacedDiaryEntries = 0;
   let stagedEntries = 0;
@@ -527,11 +550,7 @@ async function executeSessionBackfillBatchCore(
     }
     await writeSessionIngestionState(workspaceDir, {
       ...state,
-      files: mergeSessionBackfillFileProgress({
-        current: state.files,
-        scans: collected.scans,
-        selectedHashes,
-      }),
+      files: nextFiles,
       seenMessages: trimTrackedSessionScopes(nextSeenMessages),
     });
   }
@@ -561,7 +580,8 @@ export async function runSessionBackfill(
     return (await executeSessionBackfillBatch(params)).result;
   }
 
+  const drain: SessionBackfillDrain = {};
   return await drainSessionBackfill({
-    executeBatch: () => executeSessionBackfillBatch(params),
+    executeBatch: () => executeSessionBackfillBatch(params, drain),
   });
 }

@@ -740,6 +740,14 @@ describe("createVideoGenerateTool", () => {
       message: "Duration normalized: requested 5s; used 6s.",
     },
     {
+      name: "changed aspect ratio",
+      output: { normalization: { aspectRatio: { requested: "1:1", applied: "16:9" } } },
+      args: { aspectRatio: "1:1" },
+      details: { aspectRatio: "16:9" },
+      absent: [],
+      message: "Used 16:9 instead of the requested 1:1.",
+    },
+    {
       name: "normalized geometry",
       output: { normalization: { aspectRatio }, metadata: geometryMetadata },
       args: { size: "1280x720" },

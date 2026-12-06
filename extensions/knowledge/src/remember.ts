@@ -81,7 +81,7 @@ function resolveSubject(data: Snapshot, item: RememberItem, withdrawn: Set<strin
 export function planRemember(
   data: Snapshot,
   active: LoadedRecord[],
-  input: RememberInput,
+  input: Pick<RememberInput, "items">,
   withdrawn: Set<string>,
 ): PlannedItem[] {
   const claims = active.filter((r) => r.kind === "claim" && r.lifecycle === "active");

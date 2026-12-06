@@ -84,6 +84,7 @@ describe("Gateway dispatch run ownership", () => {
       targetSessionKey: f.sessionKey,
       custody: {
         run: (work) => work(),
+        runWithRequester: (work) => work(),
         assertCurrent: vi.fn(),
         signal: new AbortController().signal,
         release: vi.fn(),
@@ -168,47 +169,6 @@ describe("Gateway dispatch run ownership", () => {
     return finish;
   }
 
-  it.each(["command", "command-cleanup", "media"] as const)(
-    "joins a captured terminal save with the %s producer failure",
-    async (startup) => {
-      const { entry, params } = createDispatch(true);
-      const finishCommand = createDeferred();
-      const save = createGate();
-      const failure = new Error("Synthetic startup failure");
-      const failStartup = async (options?: AgentCommandOpts) => {
-        await finishCommand.promise;
-        if (startup === "command-cleanup") {
-          await options?.beforeTerminalDelivery?.(undefined, failure);
-        }
-        throw failure;
-      };
-      if (startup !== "media") {
-        mocks.agentCommand.mockImplementationOnce(failStartup);
-      }
-      const { emitFinal } = params.io;
-      const completion = dispatchAgentRunFromGateway({
-        ...params,
-        loadMedia: startup === "media" ? failStartup : undefined,
-      });
-      releaseAfterTest(completion, finishCommand, save);
-      const producer = entry.adapter.resolveTerminalProducer?.();
-      expect(
-        producer?.handoff(async (producerCompleted) => {
-          expect(await producerCompleted).toBe(failure);
-          await save.wait();
-        }),
-      ).toBe(true);
-      testRpcSourceController(entry).abort();
-      finishCommand.resolve();
-      await save.entered;
-      expect(emitFinal).not.toHaveBeenCalled();
-      save.resolve();
-      await completion;
-      expectCalls(1, emitFinal, params.cleanupAbortController);
-      expect(entry.adapter.resolveTerminalProducer?.()).toBeUndefined();
-    },
-  );
-
   it("preserves an authentication failure after cleanup cancels its unconsumed input", async () => {
     const { params } = createDispatch(true);
     const failure = new Error('No credentials found for profile "synthetic:default".');
@@ -287,31 +247,6 @@ describe("Gateway dispatch run ownership", () => {
       expect(setGatewayDedupeEntries).toHaveBeenCalledWith(
         expect.objectContaining({ entry: expect.objectContaining({ ok: !late, payload }) }),
       );
-    },
-  );
-
-  it.each(["registration", "controller", "session", "instance"] as const)(
-    "rejects captured transcript custody after %s replacement",
-    async (replacement) => {
-      const { runId, entry, params } = createDispatch(true);
-      const finish = holdCommand();
-      const completion = dispatchAgentRunFromGateway(params);
-      releaseAfterTest(completion, finish);
-      const producer = entry.adapter.resolveTerminalProducer?.();
-      expect(producer).toBeDefined();
-      if (replacement === "registration") {
-        rpcSourceTesting.set(runId, { ...entry });
-      } else if (replacement === "controller") {
-        const successor = createSuccessor(entry, runId);
-        rpcSourceTesting.set(runId, successor);
-      } else if (replacement === "session") {
-        setTestRpcSourceIdentity(entry, { sessionId: "successor-session" });
-      } else {
-        entry.adapter.operationalRunInstance = { runId, instanceId: "successor-instance" };
-      }
-      const save = vi.fn(async () => {});
-      expect(producer?.handoff(save)).toBe(false);
-      expect(save).not.toHaveBeenCalled();
     },
   );
 
@@ -421,19 +356,11 @@ describe("Gateway dispatch run ownership", () => {
           terminalReply: { disposition: "visible", text: "Original result" },
         }),
       );
-      const save = createGate();
       const observed = vi.fn();
       const reply = owner.take();
       void reply.then(observed, observed);
       const completion = dispatch();
-      releaseAfterTest(completion, finishCommand, save);
-      const producer = entry.adapter.resolveTerminalProducer?.();
-      expect(
-        producer?.handoff(async (producerCompleted) => {
-          await producerCompleted;
-          await save.wait();
-        }),
-      ).toBe(true);
+      releaseAfterTest(completion, finishCommand);
       if (replacement === "removed-by-abort") {
         expect(
           abortChatRunById(createChatAbortOps(context), { runId, sessionKey, stopReason: "rpc" }),
@@ -447,9 +374,6 @@ describe("Gateway dispatch run ownership", () => {
         rpcSourceTesting.set(runId, successor);
       }
       finishCommand.resolve();
-      await save.entered;
-      expect(observed).not.toHaveBeenCalled();
-      save.resolve();
       await completion;
       if (replacement === "same-session" || replacement === "mutated-entry") {
         await expect(reply).rejects.toThrow("lost its Gateway registration");

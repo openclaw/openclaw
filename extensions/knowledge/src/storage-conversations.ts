@@ -1,0 +1,363 @@
+import { randomUUID } from "node:crypto";
+import { Check } from "typebox/value";
+import type { VaultAccess } from "./access.js";
+import type { BatchInput } from "./ingestion-contract.js";
+import { requestId as requestIdSchema, type Receipt } from "./mutation-contract.js";
+import {
+  type ConversationPlan,
+  ConversationPlanInput,
+  FinishConversationInput,
+  REMEMBER_EXCERPT_MAX_BYTES,
+} from "./remember-contract.js";
+import { planRemember, claimPayload } from "./remember.js";
+import { exactLookup, withdrawnIds, eligible } from "./retrieval.js";
+import { StorageIngestion } from "./storage-ingestion.js";
+import { canonical, scopeKey, type Plan } from "./storage-types.js";
+import { digest } from "./vault.js";
+
+const conversationCheckpointTitle = "Knowledge scribe checkpoint · Learn from conversations";
+function conversationCheckpoint(data: Parameters<typeof exactLookup>[0], withdrawn: Set<string>) {
+  const found = exactLookup(data, { query: conversationCheckpointTitle, kind: "page" }, withdrawn);
+  const checkpoint = data.records.find((r) => r.id === found.hits[0]?.record.id);
+  if (
+    found.outcome === "ambiguous" ||
+    (checkpoint && (checkpoint.title !== conversationCheckpointTitle || checkpoint.type !== "note"))
+  ) {
+    throw new Error("The conversation checkpoint does not resolve to one exact note.");
+  }
+  return checkpoint;
+}
+
+type ConversationCursor = {
+  through: number;
+  listedAt?: number;
+  requestId?: string;
+  rows: number[];
+};
+const checkpointStamp =
+  /\b(?:\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2}| UTC)|\d{13})\b/giu;
+
+function checkpointCursor(lines: string[], key: string): ConversationCursor | undefined {
+  let cursor: ConversationCursor | undefined;
+  let mentioned = false;
+  const ambiguous = () =>
+    new Error(
+      "The saved checkpoint for " +
+        key +
+        " is ambiguous. Preserve its last learned time and put that key and its ISO timestamp on one row before continuing.",
+    );
+  for (const [index, line] of lines.entries()) {
+    if (!line.includes(key)) {
+      continue;
+    }
+    const [column, stamp, activity, receiptId] = line.split("\t");
+    const tabTime = Date.parse(stamp ?? "");
+    let entry: ConversationCursor;
+    if (column === key && Number.isFinite(tabTime)) {
+      entry = {
+        through: tabTime,
+        rows: [index],
+        ...(activity && Number.isSafeInteger(Number(activity))
+          ? { listedAt: Number(activity) }
+          : {}),
+        ...(receiptId && Check(requestIdSchema, receiptId) ? { requestId: receiptId } : {}),
+      };
+    } else {
+      // Shipped notes specified a source and a time, but no order, label or Markdown delimiter.
+      const tokens = line.split(/[\s|`"'{}()[\],;=*<>—–]+/u);
+      const matchesKey = (token: string) =>
+        token === key || token === key + ":" || token === key + ".";
+      if (!tokens.some(matchesKey)) {
+        continue;
+      }
+      mentioned = true;
+      if (tokens.some((token) => token.startsWith("agent:") && !matchesKey(token))) {
+        continue;
+      }
+      const remaining = line.replaceAll(key, "");
+      if (/\b(?:skipped|unread|failed|not (?:read|learned|processed))\b/iu.test(remaining)) {
+        continue;
+      }
+      let dates = remaining.match(checkpointStamp);
+      const rows = [index];
+      const next = lines[index + 1];
+      if (!dates && next) {
+        const field = next.replace(checkpointStamp, "").replace(/[\s|`"'*_:=—–-]/gu, "");
+        if (
+          /^(?:through|cursor|timestamp|(?:last)?(?:learned|read|processed|message)(?:at|time|timestamp)?)?$/iu.test(
+            field,
+          )
+        ) {
+          dates = next.match(checkpointStamp);
+          if (dates) {
+            rows.push(index + 1);
+          }
+        }
+      }
+      if (!dates) {
+        continue;
+      }
+      const stamps = new Set(
+        dates.map((date) => (/^\d+$/u.test(date) ? Number(date) : Date.parse(date))),
+      );
+      const [through] = stamps;
+      if (stamps.size !== 1 || through === undefined || !Number.isFinite(through)) {
+        throw ambiguous();
+      }
+      entry = { through, rows };
+    }
+    if (cursor && cursor.through !== entry.through) {
+      throw ambiguous();
+    }
+    if (cursor) {
+      const rows = [...cursor.rows, ...entry.rows];
+      cursor = { ...(entry.requestId ? entry : cursor), rows };
+    } else {
+      cursor = entry;
+    }
+  }
+  if (!cursor && mentioned) {
+    throw ambiguous();
+  }
+  return cursor;
+}
+
+export class StorageConversations extends StorageIngestion {
+  async planConversations(input: ConversationPlanInput, access: VaultAccess) {
+    if (!Check(ConversationPlanInput, input) || access.scope.visibility !== "private") {
+      throw new Error("Expected scoped conversation candidates and a private checkpoint.");
+    }
+    return this.run(access, async (vault) => {
+      const data = await vault.scan();
+      const withdrawn = this.store.withDatabase((db) =>
+        withdrawnIds(db, this.retrievalBinding(access)),
+      );
+      const note = conversationCheckpoint(data, withdrawn);
+      const lines = note?.body.split("\n") ?? [];
+      const previousCursors: { sessionKey: string; through: number }[] = [];
+      const pending: string[] = [],
+        covered: ConversationPlan["covered"] = [];
+      for (const { sessionKey, updatedAt } of input.sources) {
+        if (
+          sessionKey.startsWith("agent:") &&
+          !sessionKey.startsWith("agent:" + access.agentId + ":")
+        ) {
+          throw new Error("A selected source belongs to another agent.");
+        }
+        const cursor = checkpointCursor(lines, sessionKey);
+        // Older notes contain only the last message time. A newer listing needs a read.
+        if (
+          cursor &&
+          (cursor.listedAt === undefined
+            ? cursor.through >= updatedAt
+            : cursor.listedAt === updatedAt)
+        ) {
+          covered.push({
+            sessionKey,
+            updatedAt,
+            through: cursor.through,
+            ...(cursor.requestId ? { requestId: cursor.requestId } : {}),
+          });
+        } else {
+          pending.push(sessionKey);
+          if (cursor) {
+            previousCursors.push({ sessionKey, through: cursor.through });
+          }
+        }
+      }
+      return { pending, covered, ...(previousCursors.length ? { previousCursors } : {}) };
+    });
+  }
+  /** Publish the completed source window, not a separate claim now and a hoped-for cursor later. */
+  async finishConversation(
+    input: FinishConversationInput,
+    access: VaultAccess,
+    listedAt?: number,
+    recoverOnly = false,
+  ): Promise<Receipt & { alreadyPublished?: true }> {
+    if (
+      !Check(FinishConversationInput, input) ||
+      access.scope.visibility !== "private" ||
+      (input.sessionKey.startsWith("agent:") &&
+        !input.sessionKey.startsWith(`agent:${access.agentId}:`)) ||
+      input.lessons.some(
+        (lesson) =>
+          !lesson.text.trim() ||
+          !lesson.excerpt.trim() ||
+          Buffer.byteLength(lesson.excerpt) > REMEMBER_EXCERPT_MAX_BYTES,
+      )
+    ) {
+      throw new Error(
+        "Expected a private, fully read conversation window of this agent with cited lessons.",
+      );
+    }
+    const scope = scopeKey(access.scope);
+    const source = canonical([
+      "finishConversation",
+      this.config.vaultId,
+      access.agentId,
+      input.sessionKey,
+      input.through,
+    ]);
+    const hex = digest(source);
+    const requestId = [
+      hex.slice(0, 8),
+      hex.slice(8, 12),
+      "8" + hex.slice(13, 16),
+      "a" + hex.slice(17, 20),
+      hex.slice(20, 32),
+    ].join("-");
+    const intent = digest(canonical({ operation: "finishConversation", input }));
+    await this.initialize(access);
+    const prior = this.store.withDatabase((db) => this.row(db, scope, requestId));
+    // Recover the historical publication by its recorded window, without proposing
+    // a second mutation or acknowledging the caller's new interpretation as saved.
+    let published: (Receipt & { alreadyPublished: true }) | undefined;
+    if (prior?.state === "published") {
+      const plan: Plan = JSON.parse(prior.plan);
+      if (
+        plan.agentId === access.agentId &&
+        plan.conversationWindow?.sessionKey === input.sessionKey &&
+        plan.conversationWindow.through === input.through
+      ) {
+        const original = this.mutation(access, requestId).receipt;
+        if (original?.state === "published") {
+          published = { ...original, alreadyPublished: true };
+        }
+      }
+    }
+    if (published && (recoverOnly || listedAt === undefined)) {
+      return published;
+    }
+    if (recoverOnly) {
+      throw new Error("No published receipt is available for this covered window.");
+    }
+    if (prior && !published) {
+      this.checkReplay(prior, intent);
+      return this.resume(access, requestId);
+    }
+    const { checkpoint, plan, fingerprint } = await this.run(access, async (vault) => {
+      const data = await vault.scan();
+      const withdrawn = this.store.withDatabase((db) =>
+        withdrawnIds(db, this.retrievalBinding(access)),
+      );
+      return {
+        checkpoint: conversationCheckpoint(data, withdrawn),
+        plan: published
+          ? []
+          : planRemember(
+              data,
+              eligible(data, withdrawn, false),
+              { items: input.lessons },
+              withdrawn,
+            ),
+        fingerprint: data.ontology?.fingerprint,
+      };
+    });
+    if (!fingerprint) {
+      throw new Error("The ontology is unavailable; nothing was learned.");
+    }
+    const when = new Date(input.through).toISOString();
+    const previous = checkpoint?.body ?? "";
+    const lines = previous.split("\n");
+    const cursor = checkpointCursor(lines, input.sessionKey);
+    if (
+      published &&
+      (cursor?.through !== input.through ||
+        cursor.requestId !== requestId ||
+        cursor.listedAt === listedAt)
+    ) {
+      return published;
+    }
+    if (cursor && cursor.through > input.through) {
+      throw new Error("The checkpoint already covers a newer source window.");
+    }
+    const row = [input.sessionKey, when, listedAt ?? "", requestId].join("\t");
+    if (cursor) {
+      for (const index of cursor.rows.slice(1).toReversed()) {
+        lines.splice(index, 1);
+      }
+      lines[cursor.rows[0]!] = row;
+    }
+    const body = cursor
+      ? lines.join("\n")
+      : previous + (previous && !previous.endsWith("\n") ? "\n" : "") + row + "\n";
+    const items: BatchInput["items"] = [
+      {
+        key: "checkpoint",
+        kind: "page",
+        input: {
+          title: conversationCheckpointTitle,
+          type: "note",
+          body,
+          ...(checkpoint
+            ? {
+                id: checkpoint.id,
+                expectedRevision: checkpoint.revision,
+                expectedHash: checkpoint.hash,
+              }
+            : {}),
+        },
+      },
+    ];
+    if (published) {
+      // The listing changed but a fresh read found the same final message. Advance only
+      // that listing observation; the original window's mutation and receipt are immutable.
+      const refreshed = await this.batch(
+        {
+          requestId: randomUUID(),
+          expectedVaultId: this.config.vaultId,
+          expectedOntologyFingerprint: fingerprint,
+          items,
+        },
+        access,
+        "agent",
+      );
+      return refreshed.state === "published" ? published : refreshed;
+    }
+    for (const [n, lesson] of input.lessons.entries()) {
+      const item = plan[n]!;
+      if (item.duplicateOf || item.sameAs !== undefined) {
+        continue;
+      }
+      const attribution = input.sessionKey + " through " + when;
+      const upload = await this.attach(
+        {
+          requestId: randomUUID(),
+          filename: "excerpt.txt",
+          mediaType: "text/plain",
+          attribution,
+          offset: 0,
+          final: true,
+          data: Buffer.from(lesson.excerpt).toString("base64"),
+        },
+        access,
+      );
+      if (!upload.evidence) {
+        throw new Error("The conversation excerpt was not retained; no checkpoint was published.");
+      }
+      items.push({
+        key: "lesson" + n,
+        kind: "claim",
+        input: claimPayload(
+          lesson,
+          item,
+          { ...upload.evidence, start_line: 1, end_line: lesson.excerpt.split(/\r?\n/).length },
+          attribution,
+        ),
+      });
+    }
+    return this.batch(
+      {
+        requestId,
+        expectedVaultId: this.config.vaultId,
+        expectedOntologyFingerprint: fingerprint,
+        items,
+      },
+      access,
+      "agent",
+      intent,
+      { sessionKey: input.sessionKey, through: input.through },
+    );
+  }
+}

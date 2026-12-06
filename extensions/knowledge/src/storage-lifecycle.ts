@@ -9,6 +9,7 @@ import { mergeRedirects, referenceIds } from "./merge.js";
 import type { LoadedRecord } from "./model.js";
 import {
   CorrectInput,
+  correctInputErrors,
   WithdrawInput,
   type WriteInput,
   type Receipt,
@@ -26,8 +27,13 @@ import { digest } from "./vault.js";
 /** Record lifecycle changes: correction, withdrawal, supersession, merge and unmerge. */
 export class StorageLifecycle extends StorageEdits {
   async correct(input: CorrectInput, access: VaultAccess, actor: string): Promise<Receipt> {
-    if (!Check(CorrectInput, input) || !input.reason.trim()) {
-      throw new Error("Invalid correction input.");
+    if (!Check(CorrectInput, input)) {
+      throw new Error(
+        `Invalid correction input: ${correctInputErrors(input).slice(0, 5).join("; ")}`,
+      );
+    }
+    if (!input.reason.trim()) {
+      throw new Error("Invalid correction input: /reason: must not be blank");
     }
     const { kind, ...replacement } = input.replacement;
     return this.publish(

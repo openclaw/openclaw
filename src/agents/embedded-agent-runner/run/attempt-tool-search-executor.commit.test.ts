@@ -1,9 +1,21 @@
 import { Type } from "typebox";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { createEmptyPluginRegistry } from "../../../plugins/registry-empty.js";
+import { withPluginRuntimeRegistryScope } from "../../../plugins/runtime/gateway-request-scope.js";
 import { readNestedToolActivity } from "../../../sessions/nested-tool-activity.js";
 import { createSubscribedSessionHarness } from "../../embedded-agent-subscribe.e2e-harness.js";
+import type { AgentToolResult } from "../../runtime/index.js";
 import { SessionManager } from "../../sessions/index.js";
 import { createStubTool } from "../../test-helpers/agent-tool-stubs.js";
+import { markToolExecutionRefused } from "../../tool-effect-receipt.js";
+import { ToolSearchRuntime } from "../../tool-search-runtime.js";
+import {
+  clearToolSearchCatalog,
+  createToolSearchCatalogRef,
+  registerHeadlessToolSearchCatalog,
+  resolveToolSearchConfig,
+  type ToolSearchCatalogToolExecutor,
+} from "../../tool-search.js";
 import type { AnyAgentTool } from "../../tools/common.js";
 import { readAttemptNestedToolActivity } from "./attempt-nested-tool-activity.js";
 import { createSubscribedToolSearchExecutor } from "./attempt-tool-search-executor.js";
@@ -151,4 +163,89 @@ it("reads back nested activity that a hidden coordination turn stored without di
   } finally {
     subscription.unsubscribe();
   }
+});
+
+function createReadRuntime(
+  tools: AnyAgentTool[],
+  wrap: (native: ToolSearchCatalogToolExecutor) => ToolSearchCatalogToolExecutor = (native) =>
+    native,
+) {
+  const runId = "read-evidence";
+  const { subscription } = createSubscribedSessionHarness({ runId });
+  const catalogRef = createToolSearchCatalogRef();
+  onTestFinished(() => {
+    subscription.unsubscribe();
+    clearToolSearchCatalog({ catalogRef });
+  });
+  registerHeadlessToolSearchCatalog({ catalogRef, tools });
+  const native = createSubscribedToolSearchExecutor({
+    attempt: { runId },
+    runSignal: new AbortController().signal,
+    sessionManager: SessionManager.inMemory(),
+    subscription,
+    isCurrent: () => true,
+    isReplaySafeTool: () => false,
+    nestedToolActivityState: { scopeId: "reads", successfulToolNames: new Set() },
+  });
+  return new ToolSearchRuntime(
+    { catalogRef, executeTool: wrap(native) },
+    resolveToolSearchConfig(),
+  );
+}
+
+it("counts only the invocation and result accepted by the subscribed executor", async () => {
+  const result = { content: [], details: { state: "read_completed" } };
+  const read = { ...createStubTool("read"), execute: async () => result };
+  let route: "custom" | "copy-call" | "copy-result" | "native" = "custom";
+  const runtime = createReadRuntime([read, createStubTool("write")], (native) => async (call) => {
+    if (route === "custom") {
+      expect(call).not.toHaveProperty("onReadCompleted");
+      return await call.acceptResultBeforeProjection(result);
+    }
+    const accepted = await native(route === "copy-call" ? { ...call } : call);
+    return route === "copy-result" ? { ...accepted } : accepted;
+  });
+  await runtime.call("write");
+  await runtime.call("read");
+  for (route of ["copy-call", "copy-result", "native"] as const) {
+    await runtime.call("read");
+    expect(runtime.completedReadCalls, route).toBe(route === "native" ? 1 : 0);
+  }
+});
+
+it("rejects unsuccessful or unfinished reads on either side of result middleware", async () => {
+  const ok = { content: [], details: { status: "ok" } };
+  let raw: AgentToolResult<unknown> = ok;
+  let presented: AgentToolResult<unknown> = ok;
+  const registry = createEmptyPluginRegistry();
+  const handler = () => ({ result: presented });
+  registry.agentToolResultMiddlewares.push({
+    pluginId: "read-display",
+    source: "test",
+    runtimes: ["openclaw"],
+    handler,
+    rawHandler: handler,
+  });
+  const runtime = createReadRuntime([{ ...createStubTool("read"), execute: async () => raw }]);
+  await withPluginRuntimeRegistryScope(registry, async () => {
+    for (const excluded of [
+      { ...ok, isError: true },
+      { ...ok, details: { status: "error" } },
+      { ...ok, details: { async: true, status: "started" } },
+      { ...ok, details: { status: "unknown" } },
+      markToolExecutionRefused({ ...ok }, { kind: "gated", reason: "unavailable" }),
+    ]) {
+      raw = excluded;
+      presented = ok;
+      await runtime.call("read");
+      raw = ok;
+      presented = excluded;
+      await runtime.call("read");
+      expect(runtime.completedReadCalls).toBe(0);
+    }
+    raw = ok;
+    presented = ok;
+    await runtime.call("read");
+    expect(runtime.completedReadCalls).toBe(1);
+  });
 });

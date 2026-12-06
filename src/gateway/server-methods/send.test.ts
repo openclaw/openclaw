@@ -205,9 +205,7 @@ function runMessageActionRequest(...[params, ...args]: Parameters<typeof actionW
 
 function startRequest(
   request: Record<string, unknown>,
-  options: Partial<
-    Omit<Parameters<typeof invokeGatewayMessageMethod>[0], "request" | "respond">
-  > = {},
+  options: Partial<Omit<Parameters<typeof invokeGatewayMessageMethod>[0], "request" | "respond">>,
 ) {
   const respond = vi.fn();
   const promise = invokeGatewayMessageMethod({

@@ -104,7 +104,6 @@ export function clearSessionWorkspaceError(workspace: SessionWorkspaceState, own
 type ArtifactRole = "all" | "assistant";
 const artifactLoads = new WeakMap<SessionWorkspaceArtifacts, Promise<void>>();
 const artifactDemands = new WeakMap<SessionWorkspaceHost, Map<ArtifactRole, number>>();
-const directoryLoads = new WeakMap<SessionWorkspaceState, Map<string, Promise<void>>>();
 type FileListing = Awaited<ReturnType<SessionWorkspaceHost["sessions"]["listFiles"]>>;
 const fileLoads = new WeakMap<SessionWorkspaceState, Map<string, Promise<FileListing>>>();
 const artifactRefreshPending = new WeakSet<SessionWorkspaceArtifacts>();
@@ -233,19 +232,15 @@ export function loadSessionWorkspaceDirectory(
 ): Promise<void> {
   const workspace = getSessionWorkspace(state);
   const directories = (workspace.directories ??= Object.create(null));
-  let requests = directoryLoads.get(workspace);
-  if (!requests) {
-    requests = new Map();
-    directoryLoads.set(workspace, requests);
+  const existing = directories[path];
+  if (existing?.loading && existing.readResult) {
+    return existing.readResult;
   }
-  const pending = requests.get(path);
-  if (pending) {
-    return pending;
-  }
-  if (!state.connected || !state.client || directories[path]?.browser) {
+  if (!state.connected || !state.client || (existing?.browser && !existing.stale)) {
     return Promise.resolve();
   }
   const directory = (directories[path] ??= { loading: false, error: null });
+  directory.stale = false;
   directory.loading = true;
   directory.error = null;
   const request = (async () => {
@@ -260,18 +255,17 @@ export function loadSessionWorkspaceDirectory(
       }
     } catch (error) {
       if (isCurrentSessionWorkspace(state, workspace)) {
+        directory.browser = undefined;
         directory.error = formatUiError(error);
       }
     } finally {
       directory.loading = false;
-      requests.delete(path);
       if (isCurrentSessionWorkspace(state, workspace)) {
         sessionWorkspaceForHost(state).publish();
       }
     }
   })();
   directory.readResult = request;
-  requests.set(path, request);
   sessionWorkspaceForHost(state).publish();
   return request;
 }
@@ -341,7 +335,6 @@ export function loadSessionWorkspace(
   if (force) {
     workspace.list = null;
     workspace.directories = Object.create(null);
-    directoryLoads.delete(workspace);
     fileLoads.delete(workspace);
   }
   const directories = (workspace.directories ??= Object.create(null));
@@ -358,6 +351,10 @@ export function loadSessionWorkspace(
       ]);
       if (!isCurrentListing()) {
         return;
+      }
+      if (workspace.list && workspace.list.root !== files?.root) {
+        workspace.directories = Object.create(null);
+        fileLoads.delete(workspace);
       }
       workspace.list = {
         ...files,
@@ -384,7 +381,7 @@ export function loadSessionWorkspace(
     } finally {
       if (isCurrentSessionWorkspace(state, workspace)) {
         workspace.loading = false;
-        if (!isCurrentListing()) {
+        if (workspace.browserPath !== browserPath || workspace.browserSearch !== browserSearch) {
           workspace.list = null;
         }
         sessionWorkspaceForHost(state).publish();
@@ -394,17 +391,16 @@ export function loadSessionWorkspace(
   sessionWorkspaceForHost(state).publish();
 }
 
-/** Refresh workspace facts after a run, which may have created a git checkout. */
+/** Refresh workspace facts after a run, which may have created a git checkout. Returns the retired diff. */
 export function refreshSessionWorkspaceState(
   state: SessionWorkspaceHost,
   refreshFiles: boolean,
-): boolean {
+): SessionWorkspaceState["diffContent"] {
   const workspace = state.sessionWorkspaceState;
-  if (!workspace || workspace.sessionKey !== state.sessionKey) {
-    return false;
+  if (!workspace || !isCurrentSessionWorkspace(state, workspace)) {
+    return undefined;
   }
-  const diffOpen =
-    workspace.diffContent !== undefined && state.sidebarContent === workspace.diffContent;
+  const retiredDiff = workspace.diffContent;
   delete workspace.diffContent;
   for (const role of ["all", "assistant"] as const) {
     const artifacts = role === "all" ? workspace.artifacts : workspace.assistantArtifacts;
@@ -420,15 +416,22 @@ export function refreshSessionWorkspaceState(
     }
   }
   workspace.fileLinksRevision = (workspace.fileLinksRevision ?? 0) + 1;
-  workspace.directories = Object.create(null);
-  directoryLoads.delete(workspace);
+  // Retire in-flight reads, not the accepted rows of expanded folders in this checkout.
+  const directories: NonNullable<SessionWorkspaceState["directories"]> = Object.create(null);
+  for (const path of workspace.tree?.expandedPaths ?? []) {
+    const browser = workspace.directories?.[path]?.browser;
+    if (browser) {
+      directories[path] = { browser, stale: true, loading: false, error: null };
+    }
+  }
+  workspace.directories = directories;
   fileLoads.delete(workspace);
   if (!refreshFiles || workspace.loading) {
     workspace.pendingReload = true;
   } else {
     loadSessionWorkspace(state, workspace);
   }
-  return diffOpen;
+  return retiredDiff;
 }
 
 /** Retire facts owned by one checkout without disturbing panel layout or retained drafts. */

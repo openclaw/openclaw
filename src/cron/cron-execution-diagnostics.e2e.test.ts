@@ -8,6 +8,8 @@ import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { acquireTestPortBlock, type TestPortClaim } from "../test-utils/port-claims.js";
+import { admitScheduledOccurrence } from "./execution-context-admission.js";
+import { CRON_INFERENCE_ACCOUNT_RETIRED_CODE } from "./inference-binding.js";
 import {
   dispatchCronDeliveryMock,
   loadRunCronIsolatedAgentTurn,
@@ -92,6 +94,8 @@ async function runCase(name: string, modelRef: ModelRef = defaultModel, localBas
         cronConfig: { triggers: { enabled: true } },
         log: createNoopLogger(),
         enqueueSystemEvent: vi.fn(),
+        admitScheduledOccurrence: ({ job }) =>
+          admitScheduledOccurrence({ cfg, job, agentId: "main", trigger: "cron" }),
         onEvent: (event) => events.push(structuredClone(event)),
         runIsolatedAgentJob: async (runParams) =>
           await runCronIsolatedAgentTurn({
@@ -250,6 +254,26 @@ describe("cron execution diagnostics", { concurrent: false }, () => {
       lastErrorReason: "model_not_found",
     });
     expect(history.errorReason).toBe("model_not_found");
+  });
+
+  it("keeps a missing fallback model from labeling a retired primary account", async () => {
+    const message = "The recorded account was removed or signed out.";
+    runWithModelFallbackMock.mockRejectedValueOnce(
+      new FailoverError(message, {
+        reason: "model_not_found",
+        attempts: [
+          { ...defaultModel, reason: "unknown", code: CRON_INFERENCE_ACCOUNT_RETIRED_CODE },
+          { provider: "clawrouter", model: "not-offered", reason: "model_not_found" },
+        ],
+      }),
+    );
+    const { history, lastErrorReason } = await runCase("retired account, missing fallback");
+    expect(history).toMatchObject({
+      status: "error",
+      error: message,
+      errorReason: "auth_permanent",
+    });
+    expect(lastErrorReason).toBe("auth_permanent");
   });
 
   it("persists the coded superseded-run reason instead of reporting a timeout", async () => {

@@ -51,7 +51,7 @@ type Attempt = {
   sealed?: Awaited<ReturnType<typeof sealHandoff>>;
   cancelled?: boolean;
 };
-/** Public request projection: no keys, credentials, or handoff material. */
+/** Display facts and public navigation targets only; no signing keys, credentials, or handoff material. */
 export type OwnerApprovalRequest = {
   id: string;
   label: string;
@@ -66,6 +66,7 @@ export type OwnerApprovalRequest = {
   error?: string;
   expired?: boolean;
   uncertain?: boolean;
+  memberDevice?: { accountId: string; peerKey: string };
 };
 /** Browser lifetime state for owner approval. */
 export type OwnerApprovalState = {
@@ -150,6 +151,10 @@ export function createOwnerApproval(
     error: a.error ?? (a.expires <= now() ? expiredRequest : undefined),
     expired: a.expires <= now(),
     uncertain: Boolean(a.submissionStarted && a.error),
+    memberDevice:
+      a.submissionStarted && a.error && a.start.member_account_id
+        ? { accountId: a.start.member_account_id, peerKey: a.start.peer_key }
+        : undefined,
   });
   const drop = (id: string, force = false) => {
     const attempt = attempts.get(id);

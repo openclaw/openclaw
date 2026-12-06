@@ -103,7 +103,11 @@ function joinRequestAttention(
       }),
     },
     arrivedAtMs: request.requestedAt * 1000,
-    action: { kind: "navigate", routeId: "plugin", search: PEOPLE_PAGE_SEARCH },
+    action: {
+      kind: "navigate",
+      routeId: "plugin",
+      search: `${PEOPLE_PAGE_SEARCH}&${new URLSearchParams({ "p.request": `${request.kind}:${request.inviteId}` })}`,
+    },
   };
 }
 

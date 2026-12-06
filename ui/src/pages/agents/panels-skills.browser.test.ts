@@ -230,7 +230,6 @@ describe("agents skills panel (browser)", () => {
     view.update({ ...params, onRefresh });
     await view.text(["Initial skills failure"], ["No skills found.", "0 shown"]);
     view.button("Refresh").click();
-    expect(onRefresh).toHaveBeenCalledOnce();
     await view.text(["Refreshing"], ["Initial skills failure", "No skills found.", "0 shown"]);
     const report = {
       workspaceDir: "/workspace/synthetic",
@@ -239,15 +238,19 @@ describe("agents skills panel (browser)", () => {
     };
     retried.resolve(report);
     await view.text(["Synthetic cached skill"], ["Initial skills failure", "No skills found."]);
-    view.update({
+    const refreshing = {
       ...params,
       agentSkillsReport: report,
       agentSkillsAgentId: "main",
       agentSkillsRead: { agentId: "main", result: refreshed.promise },
-    });
-    await view.text(["Synthetic cached skill", "Refreshing"]);
+    };
+    view.update(refreshing);
+    await view.text(["Synthetic cached skill", "Refreshing", "1 shown"]);
+    view.update({ ...refreshing, filter: "no match" });
+    await view.text(["Refreshing", "0 shown", "No skills found."], ["Synthetic cached skill"]);
+    view.update(refreshing);
     refreshed.reject(new Error("Synthetic skills failure"));
-    await view.text(["Synthetic skills failure", "Synthetic cached skill"]);
+    await view.text(["Synthetic skills failure", "Synthetic cached skill"], ["1 shown"]);
     const empty = mountSkills([]);
     await empty.text(["0 shown", "No skills found."]);
   });

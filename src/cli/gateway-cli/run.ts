@@ -5,15 +5,11 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { rethrowStartupConfigFailure } from "../../commands/doctor-startup-migration-refusal.js";
 import type {
-  ConfigFileSnapshot,
-  ConfigSnapshotReadOptions,
   GatewayBindMode,
   ReadConfigFileSnapshotWithPluginMetadataResult,
 } from "../../config/config.js";
 import { ALLOW_OLDER_BINARY_DESTRUCTIVE_ACTIONS_ENV } from "../../config/future-version-guard.js";
 import {
-  createConfigReadError,
-  isConfigReadFailure,
   isDoctorRecoverableInvalidConfigError,
   isInvalidConfigError,
 } from "../../config/io.invalid-config.js";
@@ -21,7 +17,6 @@ import { normalizeStateDirEnv, resolveGatewayPort } from "../../config/paths.js"
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { hasConfiguredSecretInput } from "../../config/types.secrets.js";
 import { GATEWAY_SERVICE_RUNTIME_PID_ENV } from "../../daemon/constants.js";
-import { createConfiguredGatewayLocalProbe } from "../../gateway/local-http-probe.js";
 import {
   defaultGatewayBindMode,
   isContainerEnvironment,
@@ -77,7 +72,12 @@ import {
   INVALID_BIND,
   INVALID_TAILSCALE,
   INVALID_WS_LOG,
+  refuseGatewayRunOption,
 } from "./run-flag-checks.js";
+import {
+  createConfiguredGatewayHealthProbe,
+  isGatewayHealthzResponse,
+} from "./run-health-probe.js";
 import { runGatewayLoop } from "./run-loop.js";
 import {
   extractGatewayMiskeys,
@@ -86,6 +86,7 @@ import {
   toOptionString,
 } from "./run-option-values.js";
 import type { GatewayRunOpts } from "./run-options.js";
+import { readGatewayStartupConfig } from "./run-startup-config.js";
 import type { GatewayRunRuntimeHooks } from "./runtime-hooks.js";
 import {
   handleGatewayLockFailure,
@@ -99,7 +100,6 @@ import { createGatewayCliStartupTrace } from "./startup-trace.js";
 const gatewayLog = createSubsystemLogger("gateway");
 
 const SUPERVISED_GATEWAY_LOCK_RETRY_MS = 5000;
-const SUPERVISED_GATEWAY_HEALTH_PROBE_TIMEOUT_MS = 1000;
 
 type GatewayRunLogger = Pick<ReturnType<typeof createSubsystemLogger>, "info" | "warn">;
 
@@ -109,29 +109,6 @@ type GatewayRunLogger = Pick<ReturnType<typeof createSubsystemLogger>, "info" | 
  * restart storm that can render low-resource hosts unresponsive.
  */
 const EXIT_CONFIG_ERROR = 78;
-
-async function readGatewayStartupConfig(
-  startupTrace: ReturnType<typeof createGatewayCliStartupTrace>,
-  readOptions: Pick<ConfigSnapshotReadOptions, "lowerPrecedenceEnv"> = {},
-): Promise<{
-  cfg: OpenClawConfig;
-  snapshot: ConfigFileSnapshot;
-  startupConfigSnapshotRead: ReadConfigFileSnapshotWithPluginMetadataResult;
-}> {
-  const { readConfigFileSnapshotWithPluginMetadata } = await import("../../config/config.js");
-  const snapshotRead = await startupTrace.measure("cli.config-snapshot", () =>
-    readConfigFileSnapshotWithPluginMetadata({ isolateEnv: true, observe: false, ...readOptions }),
-  );
-  const { snapshot } = snapshotRead;
-  if (!snapshot.valid && isConfigReadFailure(snapshot)) {
-    throw createConfigReadError(snapshot);
-  }
-  return {
-    cfg: snapshot.config,
-    snapshot,
-    startupConfigSnapshotRead: snapshotRead,
-  };
-}
 
 type GatewayRunShellEnvFallbackPlan =
   | { enabled: false }
@@ -231,30 +208,6 @@ function resolveGatewayLockErrorExitCode(err: unknown): number {
   return err instanceof SupervisedGatewayLockError ? err.exitCode : 1;
 }
 
-function isGatewayHealthzResponse(statusCode: number | undefined, body: string): boolean {
-  if (statusCode !== 200) {
-    return false;
-  }
-  try {
-    const payload = JSON.parse(body) as { ok?: unknown; status?: unknown };
-    return payload.ok === true && payload.status === "live";
-  } catch {
-    return false;
-  }
-}
-
-function createConfiguredGatewayHealthProbe(cfg: OpenClawConfig) {
-  const probe = createConfiguredGatewayLocalProbe(cfg);
-  return async (params: { host: string; port: number }): Promise<boolean> => {
-    const result = await probe.requestHttp({
-      ...params,
-      pathname: "/healthz",
-      timeoutMs: SUPERVISED_GATEWAY_HEALTH_PROBE_TIMEOUT_MS,
-    });
-    return isGatewayHealthzResponse(result?.statusCode, result?.body ?? "");
-  };
-}
-
 async function runGatewayLoopWithSupervisedLockRecovery(params: {
   startLoop: (lifecycleDeadlineMs?: number) => Promise<void>;
   supervisor: RespawnSupervisor | null;
@@ -290,7 +243,7 @@ async function runGatewayLoopWithSupervisedLockRecovery(params: {
       ) {
         if (supervisor === "systemd") {
           throw new SupervisedGatewayLockError(
-            "gateway already running under systemd; existing gateway is healthy, exiting with code 78 to prevent a systemd Restart=always loop",
+            "gateway already running under systemd; existing gateway is healthy, leaving it in control and exiting with code 78",
             err,
             EXIT_CONFIG_ERROR,
           );
@@ -347,8 +300,7 @@ async function runGatewayCommandOnce(opts: GatewayRunOpts, hooks: GatewayRunRunt
   // operator explicitly allows them for this run.
   const ambientEnvTriggers = opts.ambientChannels || opts.devAmbientChannels ? "allow" : "suppress";
   if (opts.reset && !devMode) {
-    defaultRuntime.error("Use --reset with --dev.");
-    defaultRuntime.exit(1);
+    refuseGatewayRunOption(defaultRuntime, "Use --reset with --dev.");
     return;
   }
   setVerbose(Boolean(opts.verbose));
@@ -365,8 +317,7 @@ async function runGatewayCommandOnce(opts: GatewayRunOpts, hooks: GatewayRunRunt
     wsLogRaw !== "compact" &&
     wsLogRaw !== "full"
   ) {
-    defaultRuntime.error(INVALID_WS_LOG);
-    defaultRuntime.exit(1);
+    refuseGatewayRunOption(defaultRuntime, INVALID_WS_LOG);
   }
   setGatewayWsLogStyle(wsLogStyle);
 
@@ -488,11 +439,14 @@ async function runGatewayCommandOnce(opts: GatewayRunOpts, hooks: GatewayRunRunt
   await hooks.refreshManagedProxy?.(cfg.proxy);
   const portOverride = parseTcpPort(opts.port);
   if (opts.port !== undefined && portOverride === null) {
-    defaultRuntime.error(formatInvalidPortOption("--port"));
-    defaultRuntime.exit(1);
+    refuseGatewayRunOption(defaultRuntime, formatInvalidPortOption("--port"));
     return;
   }
-  const port = portOverride ?? resolveGatewayPort(cfg);
+  const launchPortEnv = {
+    OPENCLAW_GATEWAY_PORT: process.env.OPENCLAW_GATEWAY_PORT,
+    OPENCLAW_PROFILE: process.env.OPENCLAW_PROFILE,
+  };
+  let port = portOverride ?? resolveGatewayPort(cfg, launchPortEnv);
   if (!Number.isFinite(port) || port <= 0 || port > 65_535) {
     defaultRuntime.error(formatInvalidConfigPort("gateway.port"));
     defaultRuntime.exit(EXIT_CONFIG_ERROR);
@@ -616,15 +570,13 @@ async function runGatewayCommandOnce(opts: GatewayRunOpts, hooks: GatewayRunRunt
   const authModeRaw = toOptionString(opts.auth);
   const authMode = parseEnumOption(authModeRaw, GATEWAY_AUTH_MODES);
   if (authModeRaw && !authMode) {
-    defaultRuntime.error(INVALID_AUTH);
-    defaultRuntime.exit(1);
+    refuseGatewayRunOption(defaultRuntime, INVALID_AUTH);
     return;
   }
   const tailscaleRaw = toOptionString(opts.tailscale);
   const tailscaleMode = parseEnumOption(tailscaleRaw, GATEWAY_TAILSCALE_MODES);
   if (tailscaleRaw && !tailscaleMode) {
-    defaultRuntime.error(INVALID_TAILSCALE);
-    defaultRuntime.exit(1);
+    refuseGatewayRunOption(defaultRuntime, INVALID_TAILSCALE);
     return;
   }
   const effectiveTailscaleMode = tailscaleMode ?? cfg.gateway?.tailscale?.mode ?? "off";
@@ -635,8 +587,7 @@ async function runGatewayCommandOnce(opts: GatewayRunOpts, hooks: GatewayRunRunt
     passwordRaw = await resolveGatewayPasswordOption(opts);
   } catch (err) {
     defaultRuntime.error(formatErrorMessage(err));
-    defaultRuntime.exit(1);
-    return;
+    return defaultRuntime.exit(1);
   }
   if (toOptionString(opts.password)) {
     defaultRuntime.error(
@@ -740,7 +691,6 @@ async function runGatewayCommandOnce(opts: GatewayRunOpts, hooks: GatewayRunRunt
     defaultRuntime.exit(EXIT_CONFIG_ERROR);
     return;
   }
-  const tailscaleOverride = tailscaleMode ? { mode: tailscaleMode } : undefined;
 
   gatewayLog.info("starting...");
   startupTrace.mark("cli.gateway-loop");
@@ -809,9 +759,19 @@ async function runGatewayCommandOnce(opts: GatewayRunOpts, hooks: GatewayRunRunt
   const startLoop = async (lifecycleLockDeadlineMs?: number) => {
     const code = await runGatewayLoop({
       ownsProcessLifecycle: true,
-      lockPort: port,
+      get lockPort() {
+        return port;
+      },
+      resolveRestartPort: async () => {
+        const next = await readGatewayStartupConfig(startupTrace, { lowerPrecedenceEnv });
+        startupConfigSnapshotReadForNextStart = next.startupConfigSnapshotRead;
+        // Bootstrap exports the serving port; only launch-time env may override config.
+        port = portOverride ?? resolveGatewayPort(next.cfg, launchPortEnv);
+        return port;
+      },
       lifecycleLockDeadlineMs,
       healthHost,
+      healthConfig: cfg,
       beginBoot,
       completeBoot,
       onRestartStartupFailure: recoverStartupFailure,
@@ -821,13 +781,15 @@ async function runGatewayCommandOnce(opts: GatewayRunOpts, hooks: GatewayRunRunt
         const startupConfigSnapshotReadForThisStart = startupConfigSnapshotReadForNextStart;
         startupConfigSnapshotReadForNextStart = undefined;
         try {
+          // Boot maintenance can retire earlier database handles. Bind capture to the serving owner.
+          await hooks.startDebugProxyCapture?.();
           return await startGatewayServer(port, {
             bind,
             ...(opts.updateCanary ? { updateCanary: true } : {}),
             ...(activeBootId ? { bootId: activeBootId } : {}),
             restartResumeWindows: boot?.restartResumeWindows,
             auth: authOverride,
-            tailscale: tailscaleOverride,
+            tailscale: tailscaleMode ? { mode: tailscaleMode } : undefined,
             ...startupOptions,
             ...(requestHotReloadRecovery ? { hotReloadRecovery: requestHotReloadRecovery } : {}),
             startupConfigSnapshotRead: startupConfigSnapshotReadForThisStart,

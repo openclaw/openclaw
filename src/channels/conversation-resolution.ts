@@ -401,8 +401,10 @@ export function deliveryRoutesShareConversation(params: {
     // which wins is send-path precedence the channel owns (Telegram keeps a Direct
     // Messages topic but lets the explicit thread replace a forum topic). Core cannot
     // tell, so it reports "unknown" and callers keep their conservative comparison.
+    // An explicit thread naming the thread `to` already encodes is no conflict.
     if (base?.parentConversationId && base.conversationId !== base.parentConversationId) {
-      return undefined;
+      const explicit = conversationOf(base.parentConversationId, threadId);
+      return explicit?.conversationId === base.conversationId ? base : undefined;
     }
     return conversationOf(base?.conversationId ?? to, threadId);
   };

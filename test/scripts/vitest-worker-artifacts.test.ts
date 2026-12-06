@@ -6,6 +6,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { convertPathToPattern } from "tinyglobby";
 import { describe, expect, vi } from "vitest";
 import { parseCLI } from "vitest/node";
+import { decodeTestObservations } from "../../scripts/lib/ci-test-observations.mjs";
 import { parseVitestExecutionArgs } from "../../scripts/lib/vitest-cli.mts";
 import { createVitestResourceOwner } from "../../scripts/lib/vitest-resource-ownership.mts";
 import { stripVitestAnsi } from "../../scripts/lib/vitest-unhandled-errors.mts";
@@ -397,8 +398,9 @@ describe.concurrent("fresh compiled subprocess invocation", () => {
       export async function build(options) {
         const result=await compile(options);
         if(mode==='cancel while compiling') {
+          const waiting=gate();
           record('compiling',String(process.pid));
-          await gate();
+          await waiting;
         } else if((mode==='terminated group' || mode==='uncertain output') && !leafSpawned) {
           leafSpawned=true;
           const leaf=spawn(process.execPath,['--input-type=module','--eval',\`
@@ -994,6 +996,8 @@ describe.concurrent("fresh compiled subprocess invocation", () => {
           workerArtifacts.fixtureLifetime.run(async () => {
             const directory = workerArtifacts.fixtureDirectory();
             const { config } = workerBorrowingProbe(directory);
+            const observationDirectory = path.join(directory, "observations");
+            fs.mkdirSync(observationDirectory);
             const budgetReceipt = path.join(directory, "compiler-budget.json");
             const preload = writeFixture(
               directory,
@@ -1010,6 +1014,9 @@ if (process.argv[1]?.endsWith("vitest-worker-compiler.mts")) {
                 ...(configForm === "separate" ? ["--config", config] : [`--config=${config}`]),
                 "--configLoader",
                 "runner",
+                "--experimental.recordDependencies",
+                "--reporter=default",
+                `--reporter=${path.join(root, "scripts/lib/vitest-resource-reporter.mts")}`,
                 "--",
                 path.join(directory, "child.test.ts"),
               ],
@@ -1017,6 +1024,7 @@ if (process.argv[1]?.endsWith("vitest-worker-compiler.mts")) {
               {
                 ...testRunnerFixtureEnv(),
                 OPENCLAW_VITEST_MAX_WORKERS: "2",
+                OPENCLAW_VITEST_OBSERVATION_DIR: observationDirectory,
                 RAYON_NUM_THREADS: "",
                 TOKIO_WORKER_THREADS: "",
                 NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --import ${pathToFileURL(preload).href}`,
@@ -1033,6 +1041,14 @@ if (process.argv[1]?.endsWith("vitest-worker-compiler.mts")) {
             expect(generations).toHaveLength(2);
             expect(new Set(generations).size).toBe(1);
             expect(fs.existsSync(new URL(generations[0]!))).toBe(false);
+            const exported = JSON.parse(
+              fs.readFileSync(path.join(observationDirectory, "observations.json"), "utf8"),
+            );
+            const captured = decodeTestObservations(exported.observations);
+            expect(captured.invocations.flatMap((invocation) => invocation.files)).toEqual([
+              expect.objectContaining({ complete: true, outcome: "passed", dependencies: null }),
+              expect.objectContaining({ complete: true, outcome: "passed", dependencies: null }),
+            ]);
             return generations[0]!;
           }),
         ),

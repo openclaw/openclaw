@@ -5,6 +5,7 @@ import { threadId } from "node:worker_threads";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { notifyListeners, registerListener } from "../shared/listeners.js";
+import type { OpenClawStateWatchedRow } from "../state/openclaw-state-row-watch.js";
 import { sqlPublicationAnchor, type EngineConnection } from "./sql-connection.js";
 import {
   isSqliteDatabaseAdmissionRetired as isRetired,
@@ -16,6 +17,11 @@ import {
   type Admission,
   type ScopedWriteRevision,
 } from "./sqlite-database-admission-record.js";
+import {
+  advanceSqliteDatabaseRowRevisions,
+  readSqliteDatabaseRowRevision,
+  sqliteRowRevisionSlot,
+} from "./sqlite-database-generation.js";
 import { isPreparingSqliteNativeMutation } from "./sqlite-native-observer.js";
 import { hasSqlitePostCommitScope, stageSqliteTransactionState } from "./sqlite-post-commit.js";
 import type { DatabasePathIdentity } from "./sqlite-worker-identity.js";
@@ -75,6 +81,7 @@ export function createSqliteDatabaseWriteReceipts(owner: {
     if (references && Atomics.exchange(new Int32Array(references), 1, 0) > 0) {
       advanceSqliteDatabaseGeneration(record, "writeRevision");
       advanceSqliteDatabaseGeneration(record, "unscopedWriteRevision");
+      advanceSqliteDatabaseRowRevisions(record, undefined);
       const listeners = owner.writeListeners.get(record);
       if (listeners) {
         notifyListeners(listeners, undefined);
@@ -530,6 +537,26 @@ export function createSqliteDatabaseWriteReceipts(owner: {
     return `${record.identity}:${record.generationId}:${readSqliteDatabaseGeneration(record, "writeRevision")}`;
   }
 
+  /** Survives writes that the native writer showed left all of these watched rows unchanged. */
+  function readSqliteDatabaseRowTokenForPath(
+    location: string,
+    rows: readonly OpenClawStateWatchedRow[],
+  ): string | undefined {
+    const record = owner.pathAdmission(location);
+    if (!record || isRetired(record)) {
+      return undefined;
+    }
+    return JSON.stringify([
+      record.identity,
+      record.generationId,
+      readSqliteDatabaseGeneration(record, "schemaRevision"),
+      readSqliteDatabaseGeneration(record, "unknownRowRevision"),
+      rows.map(([table, key]) =>
+        readSqliteDatabaseRowRevision(record, sqliteRowRevisionSlot(table, key)),
+      ),
+    ]);
+  }
+
   /** Predict the token published when the current native mutation settles. */
   function readSqliteDatabasePendingWriteToken(connection: EngineConnection): string | undefined {
     const database = sqlPublicationAnchor(connection);
@@ -613,6 +640,7 @@ export function createSqliteDatabaseWriteReceipts(owner: {
     readSqliteDatabaseScopedWriteTokensForPath,
     readSqliteDatabasePendingScopedWriteToken,
     readSqliteDatabaseWriteTokenForPath,
+    readSqliteDatabaseRowTokenForPath,
     readSqliteDatabasePendingWriteToken,
   };
 }

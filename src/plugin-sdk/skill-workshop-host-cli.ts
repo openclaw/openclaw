@@ -2,9 +2,9 @@
 // group, in the memory-core-host-runtime-cli pattern. Re-exports existing core behavior: the
 // skills CLI's agent resolution and Gateway-first routing, and the shared CLI formatting.
 export {
-  resolveSkillsWorkspace,
+  resolveSkillsRequestTarget,
   routeSkillsCliRequest,
-  type ResolvedSkillsWorkspace,
+  type SkillsRequestTarget,
 } from "../cli/skills-cli-gateway.js";
 export { runCommandWithRuntime } from "../cli/cli-utils.js";
 export { formatCliCommand } from "../cli/command-format.js";

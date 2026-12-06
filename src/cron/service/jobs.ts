@@ -205,6 +205,11 @@ export function createJob(
         ? true
         : undefined;
   const enabled = typeof input.enabled === "boolean" ? input.enabled : true;
+  if (input.activationPending && (input.payload.kind !== "script" || enabled || input.owner)) {
+    throw new TypeError(
+      "Save a script copy as a new, disabled automation without an owner account.",
+    );
+  }
   const declarationKey = normalizeDeclarativeLabel(input.declarationKey, "declarationKey");
   const displayName = normalizeDeclarativeLabel(input.displayName, "displayName");
   const ownerAgentId = normalizeOptionalAgentId(input.owner?.agentId);
@@ -214,6 +219,7 @@ export function createJob(
   // Schedule activation is stamped only by committed scheduling mutations.
   // Accepting caller state here would let imports spoof restart catch-up ownership.
   delete initialState.scheduleActivatedAtMs;
+  delete initialState.oneShotEnded;
   delete initialState.runningScheduleChangeId;
   delete initialState.autoDisabled;
   delete initialState.admissionDeferred;
@@ -223,6 +229,7 @@ export function createJob(
   assertCronJobStateTimestamps(initialState);
   const job: CronStoredJob = {
     id,
+    ...(input.activationPending ? { requiresOperatorSource: true } : {}),
     ...(declarationKey ? { declarationKey } : {}),
     ...(displayName ? { displayName } : {}),
     ...(ownerAgentId || ownerSessionKey || ownerAccountId
@@ -250,6 +257,9 @@ export function createJob(
       ? { cyberAccessProgram: input.cyberAccessProgram }
       : {}),
     sessionTarget: input.sessionTarget,
+    ...(input.sessionTarget === "main" && input.payload.kind === "systemEvent"
+      ? { systemEventAccount: "session" as const }
+      : {}),
     wakeMode: input.wakeMode,
     payload:
       input.payload.kind === "script"
@@ -269,7 +279,9 @@ export function createJob(
   };
   // New trusted jobs are explicit by construction. Agent-runtime callers are
   // required to arrive with a creator cap before the service can apply this default.
-  applyDefaultCronToolsAllow(job);
+  if (!job.requiresOperatorSource) {
+    applyDefaultCronToolsAllow(job);
+  }
   reconcileToolsAllowAuthority({
     job,
     previouslyUsedToolRuntime: false,
@@ -393,6 +405,11 @@ export function applyJobPatch(
   }
   if (patch.payload) {
     job.payload = mergeCronPayload(job.payload, patch.payload);
+    if (job.requiresOperatorSource && job.payload.kind !== "script") {
+      throw new TypeError(
+        "Create a new automation to change a script copy to another payload kind.",
+      );
+    }
     if (job.payload.kind === "script") {
       job.payload = normalizeCronScriptPayload(job.payload);
     }
@@ -450,10 +467,16 @@ export function applyJobPatch(
     job.delivery = failureDestination ? { mode: "none", failureDestination } : undefined;
   }
   if (patch.state) {
+    if (job.requiresOperatorSource && Object.hasOwn(patch.state, "triggerState")) {
+      throw new TypeError(
+        "This script manages its own state; an automation update cannot replace it.",
+      );
+    }
     const statePatch = { ...patch.state } as Partial<CronJobState>;
     // Runtime state patches may report execution progress, but the scheduler
     // alone owns the boundary that decides whether restart catch-up can run.
     delete statePatch.scheduleActivatedAtMs;
+    delete statePatch.oneShotEnded;
     delete statePatch.runningScheduleChangeId;
     delete statePatch.autoDisabled;
     delete statePatch.admissionDeferred;

@@ -529,7 +529,16 @@ export function inspectDatabaseWorkerBoundaries(
       : "name" in node
         ? node.name
         : undefined;
-  const sources = [...sourceTexts.keys()].map((file) => {
+  const sourceFiles = [...sourceTexts.keys()];
+  // Batch source transfers into the program's existing immutable snapshot cache.
+  for (let offset = 0; offset < sourceFiles.length; offset += 32) {
+    session.api.batch(
+      ...sourceFiles
+        .slice(offset, offset + 32)
+        .map((file) => program.getSourceFile.gen(path.resolve(root, file))),
+    );
+  }
+  const sources = sourceFiles.map((file) => {
     const source = program.getSourceFile(path.resolve(root, file));
     if (!source) {
       throw new Error(`Compatibility scan did not load ${file}`);

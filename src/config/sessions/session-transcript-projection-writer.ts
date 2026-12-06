@@ -131,6 +131,7 @@ export async function claimPreparedSessionTranscriptProjection(
   let deleteResult = { hasMore: true };
   while (deleteResult.hasMore) {
     const input = {
+      claimId,
       maxRowsPerTable: PROJECTION_WRITE_CHUNK_ROWS,
       sessionId: plan.sessionId,
     };
@@ -166,6 +167,7 @@ export async function appendPreparedProjectionChunk(
   publication?: ProjectionPublisher,
 ): Promise<void> {
   const input = {
+    claimId: active.claimId,
     ...("activeRows" in rows ? rows : { ftsRows: decodeFtsChunk(rows.ftsChunk) }),
     sessionId: active.plan.sessionId,
   };

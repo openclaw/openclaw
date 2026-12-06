@@ -245,13 +245,13 @@ describe.skipIf(process.platform !== "linux")("Codex worker-hosted app-server co
           expect(nodeEnv).not.toHaveProperty("OPENAI_API_KEY");
           expect(nodeEnv).not.toHaveProperty("CODEX_HOME");
           expect(nodeEnv).not.toHaveProperty("GITHUB_TOKEN");
-          node = startNodeProcess(gatewayPort, nodeEnv);
+          node = await startNodeProcess(gatewayPort, nodeEnv, signal);
           const nodeId = await approvePairing(gateway, "device");
           await stopChild(node);
-          node = startNodeProcess(gatewayPort, nodeEnv);
+          node = await startNodeProcess(gatewayPort, nodeEnv, signal);
           await approvePairing(gateway, "node", nodeId);
           await stopChild(node);
-          node = startNodeProcess(gatewayPort, nodeEnv);
+          node = await startNodeProcess(gatewayPort, nodeEnv, signal);
           const nodePid = node.child.pid;
           expect(nodePid).toEqual(expect.any(Number));
           await vi.waitFor(async () => {

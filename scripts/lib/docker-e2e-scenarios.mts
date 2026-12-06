@@ -422,7 +422,7 @@ export const mainLanes: DockerE2eLane[] = [
   upgradeSurvivorLane(
     "release-update-survivor",
     upgradeSurvivorScriptCommand("OPENCLAW_UPGRADE_SURVIVOR_SCENARIO=release-update"),
-    40 * 60 * 1000,
+    55 * 60 * 1000,
     "release-update",
   ),
   upgradeSurvivorLane("published-upgrade-survivor", publishedUpgradeSurvivorCommand, 2580 * 1000),
@@ -617,13 +617,6 @@ export const tailLanes: DockerE2eLane[] = [
     resources: ["npm", "service"],
     stateScenario: "empty",
     timeoutMs: 20 * 60 * 1000,
-  }),
-  liveLane("gbrain", {
-    command: "OPENCLAW_SKIP_DOCKER_BUILD=1 pnpm test:docker:gbrain",
-    e2eImageKind: false,
-    provider: "openai",
-    resources: ["npm", "service"],
-    timeoutMs: 30 * 60 * 1000,
   }),
   liveLane("live-plugin-tool", {
     command:

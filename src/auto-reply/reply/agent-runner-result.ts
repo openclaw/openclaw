@@ -122,7 +122,6 @@ export async function finalizeReplyAgentRun(
 
       if (autoCompactionCount > 0) {
         const previousSessionId = accounting.expectedSession.sessionId;
-        const count = accounting.compactionCount;
         const refreshedSessionEntry =
           sessionKey && activeSessionStore ? activeSessionStore[sessionKey] : undefined;
         if (refreshedSessionEntry) {
@@ -148,14 +147,8 @@ export async function finalizeReplyAgentRun(
           }
         }
 
-        if (verboseEnabled) {
-          const suffix = count !== undefined ? ` (count ${count})` : "";
-          prefixNotices.push(
-            setReplyPayloadMetadata(
-              { text: `🧹 Auto-compaction complete${suffix}.` },
-              { hostNotice: true },
-            ),
-          );
+        if (accounting.compactionNotice) {
+          prefixNotices.push(accounting.compactionNotice);
         }
       }
       const trailingPluginStatusPayload = await buildReplyDiagnosticsPayload({

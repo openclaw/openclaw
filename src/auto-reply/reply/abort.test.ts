@@ -20,6 +20,12 @@ import {
 import { registerInternalHook, unregisterInternalHook } from "../../hooks/internal-hooks.js";
 import { getSessionBindingService } from "../../infra/outbound/session-binding-service.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
+import { withSystemEventOwner } from "../../infra/system-event-ownership.js";
+import {
+  consumeSelectedSystemEventEntries,
+  peekSystemEventEntries,
+  peekSystemEvents,
+} from "../../infra/system-events.js";
 import {
   initializeGlobalHookRunner,
   resetGlobalHookRunner,
@@ -304,6 +310,14 @@ describe("abort handling", () => {
       endedReason: "subagent-killed",
       killReconciliation: { suppressTaskDelivery: true },
     });
+    const queueKey = withSystemEventOwner({ sessionKey }, "main").sessionKey;
+    onTestFinished(() => {
+      consumeSelectedSystemEventEntries(queueKey, peekSystemEventEntries(queueKey));
+    });
+    expect(peekSystemEvents(queueKey)).toEqual([
+      "A user /stop command canceled 1 running sub-agent: stop child. It won't report back. " +
+        "Check its session before relying on any partial work, and don't restart it unless the user asks.",
+    ]);
     expect(hook).toHaveBeenCalledOnce();
     expect(runStopped.mock.calls).toEqual([
       [
@@ -546,6 +560,7 @@ describe("abort handling", () => {
       stopped: 1,
       failed: 1,
     });
+    expect(peekSystemEvents(withSystemEventOwner({ sessionKey }, "main").sessionKey)).toEqual([]);
     expect(failedTombstone).toBe(true);
     for (const child of children) {
       expect(child.cancel).toHaveBeenCalledOnce();

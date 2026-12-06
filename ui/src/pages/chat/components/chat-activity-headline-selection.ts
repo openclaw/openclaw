@@ -7,6 +7,7 @@ import { addressedSession } from "../chat-spawned-subagent.ts";
 import { resolveToolOperationLabel } from "./chat-tool-row-presentation.ts";
 
 export type ActivityHeadline = Pick<AgentActivityItem, "name" | "commandBearing"> & {
+  compaction?: boolean;
   key: string;
   title: string;
   status: AgentActivityItem["status"];
@@ -40,18 +41,17 @@ export function selectActivityHeadline(
       hasRawCard = true;
       const addressed = addressedSession(card, subagentSessions, recordedStopNames);
       const toolName = unwrapToolCallForDisplay(card).name.trim().toLowerCase();
+      const outcome =
+        status === "completed"
+          ? "succeeded"
+          : (status ?? (operation.unpairedCall ? "unrecorded" : "unknown"));
       operationLabel =
         addressed &&
         !addressed.name &&
         toolName !== "sessions_history" &&
         toolName !== "agents_wait"
           ? operation.title
-          : resolveToolOperationLabel(
-              card,
-              operation.status === "completed" ? "succeeded" : (operation.status ?? "unknown"),
-              addressed,
-              operation.meta,
-            );
+          : resolveToolOperationLabel(card, outcome, addressed, operation.meta);
       if (operationLabel) {
         break;
       }
@@ -69,6 +69,7 @@ export function selectActivityHeadline(
         name: operation.name,
         commandBearing: operation.commandBearing,
         status: urgent ? status : operation.status,
+        compaction: operation.kind === "compaction",
       }
     : undefined;
 }

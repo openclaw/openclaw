@@ -92,6 +92,11 @@ if (!sourceChannelTestEnv) {
   };
 }
 
+const uiTestPlanPath = frozenTarget
+  ? "./lib/ci-ui-test-plan.mts"
+  : fromTarget("./scripts/lib/ci-ui-test-plan.mts");
+const uiTestPlan = await import(uiTestPlanPath);
+
 const importTargetPlan = async (targetPath) => {
   if (existsSync(targetPath)) {
     return import(fromTarget(targetPath));
@@ -731,8 +736,15 @@ const iosSimulatorSelection = resolveIosSimulatorTestSelection(changedPaths, {
       ? "compatibility target"
       : "scheduled, main, or release validation",
 });
+const onlyUnsharedUiE2eChanges =
+  ordinaryPullRequest &&
+  !fullUiPullRequest &&
+  Array.isArray(selectedTestTargets) &&
+  changedPaths !== null &&
+  typeof changedNodeTestPlan.hasOnlyUnsharedUiE2eTestChanges === "function" &&
+  changedNodeTestPlan.hasOnlyUnsharedUiE2eTestChanges(changedPaths);
 const uiOwnerScope = {
-  unit: runUiTests,
+  unit: runUiTests && !onlyUnsharedUiE2eChanges,
   mocked: runControlUiE2e,
   browser: runBrowserExtensionE2e,
   realGateway: runUiRealGateway,
@@ -753,8 +765,8 @@ let uiTestGroups =
   (runUiTests || runUiE2e || runUiRealGateway || selectedTestTargets) &&
   !compatibilityTarget &&
   (!frozenTarget || releaseGate) &&
-  typeof nodeTestPlan.createUiTestShardGroups === "function"
-    ? nodeTestPlan.createUiTestShardGroups({
+  typeof uiTestPlan.createUiTestShardGroups === "function"
+    ? uiTestPlan.createUiTestShardGroups({
         // Only edited test files opt into the release-only UI tier on automatic CI.
         includeReleaseOnlyTests: includeReleaseOnlyUiTests,
         ...(typeof nodeTestPlan.resolveUiE2ePrTestSelection === "function"
@@ -1208,7 +1220,9 @@ const postgresConformancePaths = [
   "src/gateway/server-methods/cron-add.ts",
   "src/gateway/server-methods/cron-run.ts",
   "src/infra/gateway-lock.ts",
+  "src/infra/gateway-lock-payload.ts",
   "src/infra/gateway-lock-recovery*.ts",
+  "src/infra/gateway-owner-lease*.ts",
   "src/infra/gateway-postgres-*.ts",
   "src/cli/gateway-cli/run.ts",
   "src/commands/*preflight*.ts",
@@ -1258,8 +1272,10 @@ const postgresConformancePaths = [
   "src/infra/kysely-sync*.ts",
   "src/infra/sqlite-transaction.ts",
   "src/plugin-state/**",
+  "src/transcripts/meeting-chronology.postgres.test-support.ts",
   "src/transcripts/sqlite-schema.ts",
   "src/transcripts/store-read*.ts",
+  "src/transcripts/store-sqlite-read.ts",
   "src/transcripts/store-sqlite-write*.ts",
   "extensions/workboard/**",
   "extensions/logbook/src/store*.ts",
@@ -1419,15 +1435,15 @@ const encodeNodeTestGroups = (groups) => {
 if (
   selectedTestTargets &&
   runUiRealGateway &&
-  typeof nodeTestPlan.createUiRealGatewayTestShards !== "function"
+  typeof uiTestPlan.createUiRealGatewayTestShards !== "function"
 ) {
   throw new Error("Current PR CI requires target-owned real-Gateway groups");
 }
 const plannedUiRealGatewayShards =
   uiTestGroups &&
   (!frozenTarget || releaseGate) &&
-  typeof nodeTestPlan.createUiRealGatewayTestShards === "function"
-    ? nodeTestPlan.createUiRealGatewayTestShards(uiTestGroups.e2e)
+  typeof uiTestPlan.createUiRealGatewayTestShards === "function"
+    ? uiTestPlan.createUiRealGatewayTestShards(uiTestGroups.e2e)
     : selectedTestTargets
       ? []
       : [{ shard: 1, shard_count: 1, run_desktop: true, groups: uiTestGroups?.e2e }];
@@ -2295,7 +2311,7 @@ if (hybridHostedEligible) {
     "check-docs": count(manifest.run_check_docs),
     "postgres-conformance": count(
       manifest.run_postgres_conformance,
-      workflowEventName === "pull_request" ? 5 : 4,
+      workflowEventName === "pull_request" ? 7 : 6,
     ),
     "skills-python": count(manifest.run_skills_python_job),
     "checks-windows": count(

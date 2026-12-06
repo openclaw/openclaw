@@ -294,13 +294,27 @@ export function formatFailures(run: Run, failures: Failure[], command: string | 
 function ghApi(repo: string): Api {
   const reads = new Map<string, Promise<unknown>>();
   const limit = pLimit(4);
+  let logFlags: Promise<string[]> | undefined;
   return (route, text = false) => {
     const key = `${text}:${route}`;
     if (!reads.has(key)) {
       reads.set(
         key,
         limit(async () => {
-          const body = await execGhReadAsync(["api", `repos/${repo}${route}`, "--method", "GET"]);
+          const flags = text
+            ? await (logFlags ??= execGhReadAsync(["api", "--help"]).then((help) =>
+                help.includes("--allow-escape-sequences") ? ["--allow-escape-sequences"] : [],
+              ))
+            : [];
+          const body = await execGhReadAsync([
+            "api",
+            `repos/${repo}${route}`,
+            "--method",
+            "GET",
+            "-H",
+            "Cache-Control: max-age=0",
+            ...flags,
+          ]);
           return text ? body : JSON.parse(body);
         }),
       );

@@ -29,6 +29,7 @@ export async function loadProviderUsageSummary(
     timeoutMs?: number;
     providers?: UsageProviderId[];
     auth?: ProviderAuth[];
+    requiredAuthProfileId?: string;
     authStore?: AuthProfileStore;
     agentDir?: string;
     workspaceDir?: string;
@@ -83,6 +84,7 @@ export async function loadProviderUsageSummary(
             (
               await resolveProviderAuths({
                 providers: [provider],
+                requiredAuthProfileId: opts.requiredAuthProfileId,
                 agentDir: opts.agentDir,
                 config,
                 env,
@@ -99,7 +101,10 @@ export async function loadProviderUsageSummary(
             const message = formatErrorMessage(authError);
             return failureSnapshot(provider, message.trim() || "Auth failed");
           }
-          if (!auth) {
+          if (
+            !auth ||
+            (opts.requiredAuthProfileId && auth.authProfileId !== opts.requiredAuthProfileId)
+          ) {
             return undefined;
           }
           const snapshot = await resolveProviderUsageSnapshotWithPlugin({
@@ -116,6 +121,7 @@ export async function loadProviderUsageSummary(
               token: auth.token,
               accountId: auth.accountId,
               authProfileId: auth.authProfileId,
+              requiredAuthProfileId: opts.requiredAuthProfileId,
               subscriptionType: auth.subscriptionType,
               authFlow: auth.authFlow,
               rateLimitTier: auth.rateLimitTier,

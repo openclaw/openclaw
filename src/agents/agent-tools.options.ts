@@ -6,6 +6,7 @@ import type { DiagnosticTraceContext } from "../infra/diagnostic-trace-context.j
 import type { InputProvenance } from "../sessions/input-provenance.js";
 import type { SkillSnapshot, SkillUsagePath } from "../skills/types.js";
 import type { OperationalRunInstanceRef } from "./admitted-run-context.js";
+import type { HookContext } from "./agent-tools.before-tool-call.types.js";
 import type { MemoryFlushToolRunContext } from "./agent-tools.memory-flush.types.js";
 import type { SkillInstructionDeliveryCache } from "./agent-tools.read.js";
 import type { ExecToolDefaults } from "./bash-tools.exec-types.js";
@@ -149,7 +150,9 @@ export type InternalCodingToolsOptions = OpenClawCodingToolsOptions & {
   unverifiedExecutionPolicy?: true;
   pluginExecutionAuthority?: import("./admitted-run-context.js").AdmittedRunOperatorAuthority;
   pluginExecutionSkillsSnapshot?: SkillSnapshot;
+  recordedInputProvenance?: InputProvenance;
   awaitSessionDiffBaseline?: () => Promise<void>;
+  watchdogAttempt?: HookContext["watchdogAttempt"];
   /** Execution owner's current deadline, without lane cleanup grace. */
   getRunAbortDeadlineAtMs?: () => number | undefined;
   /** Policy-approved tool names unavailable here but usable in a child's own workspace. */

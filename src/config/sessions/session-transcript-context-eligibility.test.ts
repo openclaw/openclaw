@@ -91,10 +91,13 @@ function projectionFixture(env: NodeJS.ProcessEnv) {
     run(() => expect(claimProjection(db(), prepared, -1)).toBe(true));
     run(() => {
       const connection = db();
-      expect(deleteProjectionChunk(connection, { sessionId, maxRowsPerTable: 512 })).toEqual({
+      expect(
+        deleteProjectionChunk(connection, { sessionId, claimId: -1, maxRowsPerTable: 512 }),
+      ).toEqual({
         hasMore: false,
       });
       appendProjectionChunk(connection, {
+        claimId: -1,
         sessionId,
         activeRows: partial ? prepared.activeRows.slice(0, 1) : prepared.activeRows,
         ...(partial ? {} : { ftsRows: prepared.ftsRows }),

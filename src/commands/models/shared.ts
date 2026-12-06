@@ -262,7 +262,7 @@ export function upsertCanonicalModelConfigEntry(
   // Prepared ownership facts replace legacy guesses, including an empty selection.
   const sourceKeys = canonicalModelKeys
     ? Object.keys(models).filter((sourceKey) => canonicalModelKeys.get(sourceKey) === key)
-    : [legacyModelKey(params.provider, params.model), `${params.provider}/${key}`];
+    : [legacyModelKey(params.provider, key)];
   const legacyKeys = new Set(
     sourceKeys.filter(
       (legacyKey): legacyKey is string =>

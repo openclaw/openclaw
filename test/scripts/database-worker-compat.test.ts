@@ -447,23 +447,29 @@ it("batches shorthand receiver types while rejecting typed receiver and paramete
     expect(unresolved).toHaveLength(1);
     expect(unresolved[0]?.getText()).toBe("lookupMany");
     expect(unresolved[0]?.getSourceFile().fileName).toMatch(/unrelated\.ts$/);
+    const project = facts.get("project")!;
+    const sourceRegistration = facts.get("sources-registration")!;
     const before = facts.get("binding-forwarding")!;
     const after = facts.get("reference-prefetch")!;
     const complete = facts.get("graph-classification")!;
     expect(before.timingSample).toBe("current");
     expect(after.timingSample).toBe("current");
     expect(complete.timingSample).toBe("current");
+    const sourceRequests = Number(sourceRegistration.requestCount) - Number(project.requestCount);
     const referenceRequests = Number(after.requestCount) - Number(before.requestCount);
     console.info(
       "database member query work",
       JSON.stringify({
         patterns: queries.length,
         members: members.length,
+        sourceRequests,
         referenceRequests,
+        sourceRegistration,
         complete,
       }),
     );
-    // A growing multi-file inventory must not require a round trip per receiver/member.
+    // A growing inventory must not require a round trip per source or receiver/member.
+    expect(sourceRequests).toBeLessThan(consumers.length);
     expect(referenceRequests).toBeLessThan(consumers.length);
     expect(
       batches.mock.calls.every((generators: readonly unknown[]) => generators.length <= 256),

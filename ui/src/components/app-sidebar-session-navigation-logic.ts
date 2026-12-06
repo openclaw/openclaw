@@ -132,6 +132,7 @@ export type SidebarSessionNavigationState = {
   selectedAgentId: string;
   activeRowKey: string | null;
   visibleSessionRows: GatewaySessionRow[];
+  routeOnlyRow?: GatewaySessionRow;
   toSidebarSession: (row: SessionRow, isChild?: boolean) => SidebarRecentSession;
 };
 
@@ -328,6 +329,7 @@ export function buildSidebarSessionNavigationState(input: {
     selectedAgentId: navigation.selectedAgentId,
     activeRowKey: navigation.activeRowKey,
     visibleSessionRows: navigation.visibleSessions,
+    routeOnlyRow: navigation.routeOnlyRow,
     toSidebarSession,
   };
 }
@@ -339,13 +341,20 @@ export function restoreSnapshotNavigation(model: SidebarSnapshotModel, selectedK
   }));
   const visibleRows = sections.flatMap((section) => section.rows);
   const pins = model.pinnedSessions.map((row) => restoreSnapshotSession(row, selectedKey));
+  const ownerScopedPinKeys = model.ownerId ? new Set(model.ownerScopedPinKeys) : null;
   return {
     sections,
     visibleRows,
     zone: {
       entries: model.entries.flatMap((entry) => {
         const parsed = parseSidebarEntry(entry);
-        return parsed ? [parsed] : [];
+        return parsed &&
+          (!ownerScopedPinKeys ||
+            parsed.type !== "session" ||
+            parsed.rail ||
+            ownerScopedPinKeys.has(parsed.key))
+          ? [parsed]
+          : [];
       }),
       sidebarEntries: model.entries,
       sessionRows: new Map([...visibleRows, ...pins].map((row) => [row.key, row])),
@@ -605,9 +614,12 @@ export function findSidebarSessionRow(input: {
   sessionKey: string;
   navigationState: SidebarSessionNavigationState;
   sessionResultsByAgent: Readonly<Record<string, SessionsListResult>>;
+  backingOnly?: boolean;
 }): GatewaySessionRow | undefined {
   const active = input.navigationState.visibleSessionRows.find(
-    (candidate) => candidate.key === input.sessionKey,
+    (candidate) =>
+      candidate.key === input.sessionKey &&
+      (!input.backingOnly || candidate !== input.navigationState.routeOnlyRow),
   );
   if (active) {
     return active;

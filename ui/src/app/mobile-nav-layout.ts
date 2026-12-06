@@ -1,5 +1,6 @@
 import { isSessionRouteId } from "../app-route-paths.ts";
 import type { RouteId } from "../app-routes.ts";
+import { listen } from "../lib/reactive/listener.ts";
 import { isNativeEmbedHost, isNativeWebChromeHost } from "./native-web-chrome.ts";
 
 const MOBILE_NAV_MAX_WIDTH = 900;
@@ -32,6 +33,26 @@ export function mobileNavLayoutMediaQuery(): string {
 
 export function isMobileNavLayout(): boolean {
   return globalThis.matchMedia(mobileNavLayoutMediaQuery()).matches;
+}
+
+export function observeNavigationLayout(change: (mobile: boolean) => void) {
+  const drawer = matchMedia(mobileNavLayoutMediaQuery());
+  const floating = matchMedia(FLOATING_HEADER_MEDIA_QUERY);
+  const read = () => (drawer.matches ? (floating.matches ? "floating" : "drawer") : "desktop");
+  let current = read();
+  const update = () => {
+    const next = read();
+    if (next !== current) {
+      current = next;
+      change(drawer.matches);
+    }
+  };
+  const stopDrawer = listen(drawer, "change", update);
+  const stopFloating = listen(floating, "change", update);
+  return () => {
+    stopDrawer();
+    stopFloating();
+  };
 }
 
 function usesChatHeader(routeId: RouteId): boolean {

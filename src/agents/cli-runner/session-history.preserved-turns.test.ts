@@ -14,6 +14,7 @@ import {
   PROGRESS_CARD_REFRESH_SOURCE_TOOL,
   type InputProvenance,
 } from "../../sessions/input-provenance.js";
+import { STOPPED_PARTIAL_MODEL_TAG } from "../../shared/transcript-only-openclaw-assistant.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
 import { buildAssistantMessage, buildUsageWithNoCost } from "../stream-message-shared.js";
@@ -83,6 +84,22 @@ it("preserves unseen Claude exchanges and bounds", async ({ onTestFinished }) =>
     });
     // A direct completion saves only its reply, under the announce run id.
     await reply(3, "announce:v1:agent:main:subagent:child:run-2");
+    // A stopped reply's partial is the model's own output; a Gateway notice is not.
+    const gatewayRow = (tick: number, text: string, stopped: boolean) =>
+      append(tick, {
+        ...buildAssistantMessage({
+          model: { api: "openai-responses", provider: "openclaw", id: "gateway-injected" },
+          content: [
+            { type: "text" as const, text },
+            ...(stopped ? [{ type: "text" as const, text: STOPPED_PARTIAL_MODEL_TAG }] : []),
+          ],
+          stopReason: "stop",
+          usage: buildUsageWithNoCost({}),
+        }),
+        ...(stopped && { openclawAbort: { aborted: true, origin: "rpc", runId: "stopped" } }),
+      });
+    await gatewayRow(8.25, "partial answer", true);
+    await gatewayRow(8.5, "Stopped 1 run started by Carol.", false);
 
     const context = await load();
     const prompt = annotateInterSessionPromptText("Child result: CHILD_RESULT_7f3a9c", completion);
@@ -90,6 +107,7 @@ it("preserves unseen Claude exchanges and bounds", async ({ onTestFinished }) =>
       { role: "user", content: prompt },
       { role: "assistant", content: "reply-1" },
       { role: "assistant", content: "reply-3" },
+      { role: "assistant", content: `partial answer\n${STOPPED_PARTIAL_MODEL_TAG}` },
     ];
     expect(context.resumeContext).toContain(JSON.stringify(exchanges));
     expect(context.sessionGapContext).toBeUndefined();

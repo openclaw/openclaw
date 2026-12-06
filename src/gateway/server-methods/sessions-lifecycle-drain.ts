@@ -205,7 +205,6 @@ export async function prepareSessionLifecycleDrain(
           controllerTargets: [target],
           agentId: params.agentId,
           defaultAgentId: params.defaultAgentId,
-          abortOrigin: "rpc",
           stopReason: params.action,
           stopSource: "mutation",
           requester: { isAdmin: true },

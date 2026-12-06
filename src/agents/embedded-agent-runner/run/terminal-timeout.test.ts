@@ -35,10 +35,7 @@ vi.mock("./auth-profile-success.js", () => ({
   reportEmbeddedRunSuccessfulAuthBinding: vi.fn(),
 }));
 
-async function resolveTerminal(
-  overrides: Partial<EmbeddedRunAttemptResult> = {},
-  commentary?: string,
-) {
+async function resolveTerminal(overrides: Partial<EmbeddedRunAttemptResult>, commentary?: string) {
   const assistant = buildEmbeddedRunnerAssistant({
     stopReason: "toolUse",
     content: [
@@ -161,6 +158,17 @@ it.each(["compaction", "tool_execution"] as const)(
     expect(reportEmbeddedRunSuccessfulAuthBinding).not.toHaveBeenCalled();
   },
 );
+
+it("names the run limit that fired and how to raise it", async () => {
+  const { result } = await resolveTerminal({
+    terminal: { kind: "timeout", phase: "prompt", source: "run_budget", aborted: true },
+  });
+  // The fixture's run deadline is 1 s (terminal-resolution.test-support.ts).
+  const text = result.payloads?.find((payload) => payload.isError)?.text ?? "";
+  expect(text).toContain("reached its 1s limit");
+  expect(text).toContain("`--timeout <seconds>`");
+  expect(text).toContain("`agents.defaults.timeoutSeconds`");
+});
 
 it("keeps an external cancellation during compaction distinct from a timeout", async () => {
   const text = "Completed answer must not escape an external cancellation.";

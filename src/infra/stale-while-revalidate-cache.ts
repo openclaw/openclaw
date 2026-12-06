@@ -98,6 +98,10 @@ export function createStaleWhileRevalidateCache<T>(options: {
       }
       return { value: await refresh, stale: false };
     },
+    delete(key: string) {
+      values.delete(key);
+      pending.delete(key);
+    },
     deleteValue(value: T) {
       // Retire these facts without superseding an already-running replacement.
       for (const [key, entry] of values) {

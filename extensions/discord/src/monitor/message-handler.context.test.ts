@@ -42,6 +42,24 @@ it("keeps inbound text out of verbose diagnostics while preserving the agent con
   expect(diagnostics).not.toContain("preview=");
 });
 
+it.each([
+  { sourceMessageIds: ["1001"], expectedAnchor: undefined },
+  { sourceMessageIds: ["1000", "1001"], expectedAnchor: "1001" },
+])(
+  "uses a native thread reply only for a burst: $sourceMessageIds",
+  async ({ sourceMessageIds, expectedAnchor }) => {
+    const ctx = await createBaseDiscordMessageContext({
+      replyToMode: "batched",
+      sourceMessageIds,
+      threadChannel: { id: "c1" },
+      channelConfig: { includeThreadStarter: false },
+    });
+    const result = await buildProcessContext({ ctx, text: "hi", mediaList: [] });
+    expect(result?.replyPlan.deliverTarget).toBe("channel:c1");
+    expect(result?.replyPlan.replyReference.use()).toBe(expectedAnchor);
+  },
+);
+
 it("preserves batched reply identities", async () => {
   const payload = await context({
     replyToMode: "batched",

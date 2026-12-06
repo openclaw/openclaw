@@ -205,7 +205,9 @@ function isRowControlTarget(target: EventTarget | null): boolean {
   );
 }
 
-export function SessionRows(props: SessionsProps & { row: GatewaySessionRow; rowIndex: number }) {
+export function SessionRows(
+  props: SessionsProps & { row: GatewaySessionRow; rowIndex: number; categoryOptions: string[] },
+) {
   let menuTrigger: HTMLButtonElement | null = null;
   const row = createMemo(() => props.row);
   const updated = createMemo(() =>

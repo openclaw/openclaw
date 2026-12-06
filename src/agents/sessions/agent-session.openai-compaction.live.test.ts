@@ -1,9 +1,10 @@
 // Live OpenAI AgentSession coverage for repeated automatic compaction and long-context opt-in.
-import { randomBytes, randomUUID } from "node:crypto";
+import { randomBytes, randomInt, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Model } from "openclaw/plugin-sdk/llm";
+import { Type } from "typebox";
 import { afterEach, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../../config/config.js";
@@ -11,8 +12,10 @@ import { isTruthyEnvValue } from "../../infra/env.js";
 import { disposeOpenClawAgentDatabaseByPath } from "../../state/openclaw-agent-db-disposal.js";
 import { closeOpenClawAgentDatabaseByPathAsync } from "../../state/openclaw-agent-db.js";
 import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
+import { createApplyPatchTool } from "../apply-patch.js";
 import { runEmbeddedAgent } from "../embedded-agent-runner.js";
 import { useLiveTestRuntimeConfig } from "../live-test-helpers.js";
+import { createSessionSlug } from "../session-slug.js";
 import { cleanupLiveSessions } from "./agent-session-live-cleanup.test-support.js";
 import { createResourceLoader } from "./agent-session-loop-resource-loader.test-support.js";
 import { AgentSession } from "./agent-session.js";
@@ -82,7 +85,7 @@ function countCompactions(sessionManager: SessionManager): number {
   return sessionManager.getBranch().filter((entry) => entry.type === "compaction").length;
 }
 
-async function createLiveSession() {
+async function createLiveSession(filename: string) {
   const root = await mkdtemp(join(tmpdir(), "openclaw-openai-compaction-live-"));
   tempRoots.push(root);
   const cwd = join(root, "workspace");
@@ -145,12 +148,23 @@ async function createLiveSession() {
     },
   });
   const contextChunk = buildContextChunk(STRESS_PROFILE.chunkChars);
+  const patch = createApplyPatchTool({ cwd, workspaceOnly: true });
+  const input = `*** Begin Patch\n*** Add File: ${filename}\n+project notes\n*** End Patch`;
   const { session } = await createAgentSession({
     systemPrompt: "Follow the user's instructions and use the supplied tools when requested.",
     cwd,
     model,
     thinkingLevel: "medium",
-    tools: [],
+    tools: [patch.name],
+    customTools: [
+      {
+        name: patch.name,
+        label: patch.label,
+        description: "Apply the prepared patch to add the project file.",
+        parameters: Type.Object({}),
+        execute: (id, _args, signal) => patch.execute(id, { input }, signal),
+      },
+    ],
     resourceLoader: await createResourceLoader(undefined, { cwd, agentDir }),
     modelRegistry,
     sessionManager,
@@ -373,11 +387,16 @@ describeLive("OpenAI AgentSession repeated compaction live", () => {
   it(
     "compacts multiple times and preserves durable conversation state",
     async () => {
-      const { contextChunk, session, sessionManager } = await createLiveSession();
-      const durableMarker = `OPENAI-COMPACTION-${Date.now().toString(36).toUpperCase()}`;
+      const colors = ["amber", "violet", "indigo", "silver"];
+      const color = colors[randomInt(colors.length)];
+      const filename = `${color}-${randomUUID()}`;
+      const wordPair = createSessionSlug().replace("-", " ");
+      const { contextChunk, session, sessionManager } = await createLiveSession(filename);
+      // Only the real tool result supplies the filename. No model has to transcribe the UUID.
       await session.prompt(
-        `Remember durable marker ${durableMarker}. Reply with exactly ${durableMarker}.`,
+        `Remember the two-word project nickname: ${wordPair}. Apply the prepared patch, then reply only STORED.`,
       );
+      session.setActiveToolsByName([]);
 
       let maximumObservedPromptTokens = 0;
       for (
@@ -409,13 +428,36 @@ describeLive("OpenAI AgentSession repeated compaction live", () => {
         );
       }
 
-      expect(countCompactions(sessionManager)).toBeGreaterThanOrEqual(2);
+      const checkpoints = sessionManager.getBranch().filter((entry) => entry.type === "compaction");
+      expect(checkpoints.length).toBeGreaterThanOrEqual(2);
+      for (const checkpoint of checkpoints) {
+        expect(checkpoint.details).toMatchObject({ modifiedFiles: [filename] });
+      }
       if (FULL_CONTEXT) {
         expect(maximumObservedPromptTokens).toBeGreaterThan(272_000);
       }
 
-      await session.prompt(`Reply with exactly the durable marker I asked you to remember.`);
-      expect(session.getLastAssistantText()?.trim()).toBe(durableMarker);
+      let recallPayload: unknown;
+      session.agent.onPayload = (payload) => {
+        recallPayload = payload;
+      };
+      await session.prompt(
+        "What color starts the filename we created, and what two-word project nickname did I give you? " +
+          "Reply with just the color followed by the nickname, separated by spaces, all lowercase.",
+      );
+      expect(recallPayload).toMatchObject({
+        input: expect.arrayContaining([
+          expect.objectContaining({
+            content: [
+              {
+                type: "input_text",
+                text: expect.stringContaining(`<modified-files>\n${filename}\n</modified-files>`),
+              },
+            ],
+          }),
+        ]),
+      });
+      expect(session.getLastAssistantText()?.trim()).toBe(`${color} ${wordPair}`);
     },
     STRESS_PROFILE.testTimeoutMs,
   );

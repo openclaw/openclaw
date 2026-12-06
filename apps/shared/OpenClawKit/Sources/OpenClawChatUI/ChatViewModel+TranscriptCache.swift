@@ -8,6 +8,13 @@ extension OpenClawChatViewModel {
     /// The presenter must prove the same Gateway/account before calling. The old transport must
     /// already be detached. Only display rows cross the handoff; fresh history owns all live state.
     public func inheritTranscriptPresentation(from previous: OpenClawChatViewModel) {
+        if previous.isTransportDetached, !self.isTransportDetached,
+           let draft = previous.newChatDraft, draft.key == self.sessionKey
+        {
+            // The presenter has already verified the same account and Gateway.
+            // Replacing its agent transport must not turn an unsent draft into a chat.
+            self.newChatDraft = draft
+        }
         guard previous.isTransportDetached, !self.isTransportDetached,
               self.messages.isEmpty, !self.hasAppliedLiveHistory,
               previous.canRetainTranscriptPresentation(
@@ -232,8 +239,13 @@ extension OpenClawChatViewModel {
         guard let transcriptCache else { return }
         if sessions.isEmpty, !hasAppliedLiveSessions {
             let rosterRead = self.sidebarData?.beginRead()
+            let loadCachedSessions = self.loadCachedSessions
             Task { [weak self] in
-                let cached = await transcriptCache.loadSessions(agentID: session.deliveryAgentID)
+                let cached: [OpenClawChatSessionEntry] = if let loadCachedSessions {
+                    await loadCachedSessions(session.deliveryAgentID)
+                } else {
+                    await transcriptCache.loadSessions(agentID: session.deliveryAgentID)
+                }
                 guard let self, !cached.isEmpty else { return }
                 // A live sessions response (even an empty one) is authoritative;
                 // a slow cache read must never repaint over it.

@@ -99,7 +99,7 @@ export function compileStructuredInputForm(params: {
   const intro = readStructuredInputText(
     params.message ?? params.fallbackMessage,
     richDisplay ? STRUCTURED_INPUT_MAX_TEXT_CHARS : MAX_MESSAGE_TEXT,
-    richDisplay,
+    richDisplay ? "rich-form" : "plain-form",
   );
   if (!intro) {
     return unsupported(

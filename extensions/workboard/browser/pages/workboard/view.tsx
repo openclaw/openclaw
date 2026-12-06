@@ -7,6 +7,10 @@ import { t } from "../../i18n/index.ts";
 import { listSelectableAgents } from "../../lib/agents/display.ts";
 import { createElementRefs } from "../../lib/element-refs.ts";
 import {
+  cardsWithPendingDrops,
+  matchesWorkboardArchiveFilter,
+} from "../../lib/workboard/card-state.ts";
+import {
   groupWorkboardCardsByStatus,
   workboardCardMatchesHealthKey,
 } from "../../lib/workboard/derived.ts";
@@ -83,6 +87,7 @@ function AgentControl(props: { workboard: WorkboardProps; options: WorkboardSele
 function WorkboardColumns(props: {
   workboard: WorkboardProps;
   statuses: WorkboardStatus[];
+  unfilteredCards: WorkboardCard[];
   byStatus: Map<WorkboardStatus, WorkboardCard[]>;
   cardRefs: ReturnType<typeof createElementRefs<HTMLElement>>;
   menuCardId?: string;
@@ -122,6 +127,7 @@ function WorkboardColumns(props: {
               workboard={props.workboard}
               status={status()}
               cards={props.byStatus.get(status()) ?? []}
+              unfilteredCards={props.unfilteredCards}
               cardRefs={props.cardRefs}
               menuCardId={props.menuCardId}
               options={{ surface: state().viewMode === "list" ? "list" : "page" }}
@@ -150,8 +156,9 @@ export function WorkboardView(
     );
     // A deleted board keeps its route filter instead of exposing every board.
     const activeBoardFilter = current.boardFilter;
-    const scopedCards = current.cards
-      .filter((card) => current.showArchived || !card.metadata?.archivedAt)
+    const unfilteredCards = cardsWithPendingDrops(current);
+    const scopedCards = unfilteredCards
+      .filter((card) => matchesWorkboardArchiveFilter(current, card))
       .filter((card) => matchesWorkboardCardScope(props, card))
       .filter((card) => matchesCardQuery(card, current.query));
     const now = Date.now();
@@ -312,6 +319,7 @@ export function WorkboardView(
     }
     return {
       boardOptions,
+      unfilteredCards,
       activeBoardFilter,
       filtered,
       cardsKnown,
@@ -360,7 +368,16 @@ export function WorkboardView(
   };
   const filterPopover = workboardPopoverRef("end");
   return (
-    <WorkboardCardMenus workboard={props} cards={view().filtered}>
+    <WorkboardCardMenus
+      workboard={props}
+      cards={view().filtered}
+      archiveFocusTarget={(card) => {
+        const peers = view().byStatus.get(card.status) ?? [];
+        const index = peers.findIndex((peer) => peer.id === card.id);
+        const neighbor = peers[index + 1] ?? peers[index - 1];
+        return (neighbor && cardRefs.get(neighbor.id)) ?? filterTrigger;
+      }}
+    >
       {(menu, selectedMenuCardId) => (
         <section class="workboard">
           <div
@@ -423,7 +440,6 @@ export function WorkboardView(
                     aria-haspopup="dialog"
                     aria-expanded={state().draftOpen ? "true" : "false"}
                     aria-controls={workboardCardModalId}
-                    disabled={state().dispatching}
                     onClick={() => {
                       openCreateModal(state(), props);
                       props.onRequestUpdate?.();
@@ -622,8 +638,12 @@ export function WorkboardView(
               </div>
             ) : null}
             <Show when={view().cardsKnown}>
-              {(view().filtered.length === 0 && view().activeFiltering) ||
-              view().visibleStatuses.length === 0 ? (
+              {state().boards.length === 0 && state().cards.length === 0 ? (
+                <div class="workboard-empty-state" role="status">
+                  <strong>{t("workboard.emptyBoardsTitle")}</strong>
+                </div>
+              ) : (view().filtered.length === 0 && view().activeFiltering) ||
+                view().visibleStatuses.length === 0 ? (
                 <div class="workboard-empty-state" role="status">
                   <strong>{t("workboard.emptyFilteredTitle")}</strong>
                   <span>{t("workboard.emptyFilteredHint")}</span>
@@ -637,6 +657,7 @@ export function WorkboardView(
                 <WorkboardColumns
                   workboard={props}
                   statuses={view().visibleStatuses}
+                  unfilteredCards={view().unfilteredCards}
                   byStatus={view().byStatus}
                   cardRefs={cardRefs}
                   menuCardId={selectedMenuCardId()}

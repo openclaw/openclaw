@@ -10,11 +10,16 @@ if (log) {
   const marker = `${log}.sigterm`;
   const seen = new Set();
   let afterSigterm = false;
-  if (isMainThread) {
+  // A listener in a CLI child would displace its own SIGTERM fallback. Observe the
+  // Gateway signal once; descendants measure against that same instant.
+  const gateway = isMainThread && process.argv[2] === "gateway";
+  if (gateway) {
     process.prependListener("SIGTERM", () => {
       afterSigterm = true;
       fs.writeFileSync(marker, "");
     });
+  }
+  if (isMainThread) {
     // Workers need the hook too; a worker spawned after SIGTERM is reported by its entry.
     const workerThreads = createRequire(import.meta.url)("node:worker_threads");
     const Worker = workerThreads.Worker;
@@ -33,7 +38,7 @@ if (log) {
   const loadedBeforeSigterm = new Set();
   registerHooks({
     resolve(specifier, context, next) {
-      afterSigterm ||= !isMainThread && fs.existsSync(marker);
+      afterSigterm ||= !gateway && fs.existsSync(marker);
       const parent = context.parentURL ?? null;
       const key = JSON.stringify([threadId, parent, specifier]);
       if (afterSigterm && !seen.has(key) && !specifier.startsWith("node:")) {

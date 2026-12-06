@@ -140,6 +140,8 @@ it.each<{
   candidate?: string;
   switchChannel?: boolean;
   persistedChannel?: string;
+  pendingActivation?: boolean;
+  settlement?: "succeeded" | "failed" | "running";
 }>([
   {},
   { baseline: "2026.8.33", switchChannel: true },
@@ -153,8 +155,11 @@ it.each<{
   { future: true },
   { future: true, repaired: true },
   { replacement: false },
+  { baseline: "2026.12.1-beta.1", candidate: "2026.11.12", pendingActivation: true },
+  { pendingActivation: true, settlement: "failed" },
+  { pendingActivation: true, settlement: "running" },
 ])(
-  "updater restart: $outcome future=$future repaired=$repaired replacement=$replacement baseline=$baseline",
+  "updater restart: $outcome future=$future repaired=$repaired replacement=$replacement baseline=$baseline pending=$pendingActivation settlement=$settlement",
   ({
     outcome = "success",
     future = false,
@@ -164,8 +169,36 @@ it.each<{
     candidate = "2026.9.2",
     switchChannel = false,
     persistedChannel = "stable",
+    pendingActivation = false,
+    settlement = "succeeded",
   }) => {
     const root = tempDirs.make("survivor-restart-result-");
+    const state = join(root, "state");
+    const receipt = { runId: "prepared-run", phase: "activating", status: "running", steps: [] };
+    const clock = join(root, "expired-clock.mjs");
+    if (pendingActivation) {
+      mkdirSync(join(state, "git-install", "releases"), { recursive: true });
+      mkdirSync(join(state, "state"));
+      writeFileSync(
+        join(state, "git-install", "releases", ".trial"),
+        JSON.stringify({ runId: receipt.runId, phase: "pending" }),
+      );
+      writeFileSync(join(root, "command-receipt.json"), JSON.stringify(receipt));
+      writeFileSync(
+        join(root, "status-receipt.json"),
+        JSON.stringify({ lastRun: { ...receipt, phase: "finished", status: settlement } }),
+      );
+      const database = new DatabaseSync(join(state, "state", "openclaw.sqlite"));
+      try {
+        database.exec("CREATE TABLE update_runs (run_id TEXT, phase TEXT, status TEXT)");
+        database
+          .prepare("INSERT INTO update_runs VALUES (?, ?, ?)")
+          .run(receipt.runId, settlement === "running" ? "activating" : "finished", settlement);
+      } finally {
+        database.close();
+      }
+      writeFileSync(clock, "Date.now = (() => { let now = 0; return () => now += 720001; })();\n");
+    }
     const helper = survivorFunctions(
       "is_extended_stable_release_version",
       "replace_historical_mobile_pairing_candidate",
@@ -188,7 +221,10 @@ AFTER_REPAIR="$4"
 REPLACEMENT="$5"
 update_repair_required="$6"
 SCENARIO="$7"
+PENDING_ACTIVATION="\${11}"
 UPDATE_RESTART_MODE=auto-auth
+[ "$PENDING_ACTIVATION" != 1 ] || UPDATE_RESTART_MODE=manual
+OPENCLAW_STATE_DIR="$ARTIFACT_ROOT/state"
 COMMAND_TIMEOUT=1
 ROOT_MANAGED_VPS=0
 baseline_spec="$9"
@@ -208,13 +244,21 @@ printf 'start\nready\n' >"$SYSTEMCTL_SHIM_LOG"
 candidate_update_spec() { printf 'file:/fixture/candidate.tgz'; }
 read_installed_version() { printf '%s' "$EXPECTED_VERSION"; }
 openclaw_e2e_print_log() { :; }
+start_gateway() { printf 'gateway-ready\n' >>"$ARTIFACT_ROOT/events"; }
+stop_gateway() { printf 'gateway-stop\n' >>"$ARTIFACT_ROOT/events"; }
 openclaw_e2e_maybe_timeout() {
+  if [ "$2" = openclaw ] && [ "$3" = update ] && [ "$4" = status ]; then
+    printf 'update-status\n' >>"$ARTIFACT_ROOT/events"
+    cat "$ARTIFACT_ROOT/status-receipt.json"
+    return
+  fi
   printf '%s\n' "$@" >"$ARTIFACT_ROOT/argv"
   printf 'update\n' >>"$ARTIFACT_ROOT/events"
   if [ "$REPLACEMENT" = 1 ]; then
     printf '5678\n' >"$SYSTEMCTL_SHIM_PID_FILE"
     printf 'restart\n' >>"$SYSTEMCTL_SHIM_LOG"
   fi
+  if [ "$PENDING_ACTIVATION" = 1 ]; then cat "$ARTIFACT_ROOT/command-receipt.json"; fi
   [ "$OUTCOME" = success ]
 }
 node() {
@@ -251,15 +295,35 @@ exit "$result_status"
         expectedSpec,
         baseline,
         candidate,
+        pendingActivation ? "1" : "0",
       ],
       {
         ...execOptions,
-        env: { ...process.env, FIXTURE_NODE: process.execPath },
+        env: {
+          ...process.env,
+          FIXTURE_NODE: process.execPath,
+          NODE_OPTIONS:
+            pendingActivation && settlement === "running"
+              ? `--import=${clock}`
+              : process.env.NODE_OPTIONS,
+        },
       },
     );
+    const settled = !pendingActivation || settlement === "succeeded";
     expect(result.status, result.stderr).toBe(
-      replacement && (!switchChannel || persistedChannel === "stable") ? 0 : 1,
+      settled && replacement && (!switchChannel || persistedChannel === "stable") ? 0 : 1,
     );
+    if (pendingActivation && !settled) {
+      expect(result.stderr).toContain(
+        settlement === "running" ? "release update did not finish" : "expected finished/succeeded",
+      );
+      expect(readFileSync(join(root, "events"), "utf8").trim().split("\n")).toEqual([
+        "update",
+        "gateway-ready",
+      ]);
+      expect(result.stdout).toContain("result:failed:unset:0");
+      return;
+    }
     if (switchChannel && persistedChannel !== "stable") {
       expect(result.stderr).toContain("update channel was not persisted as stable");
     }
@@ -271,21 +335,24 @@ exit "$result_status"
       "--yes",
       "--json",
       ...(switchChannel ? ["--channel", "stable"] : []),
+      ...(pendingActivation ? ["--no-restart"] : []),
     ]);
     const events = readFileSync(join(root, "events"), "utf8").trim().split("\n");
     expect(events).toEqual([
       "update",
+      ...(pendingActivation ? ["gateway-ready", "update-status", "gateway-stop"] : []),
       ...(!future ? [`assert-recoverable-update-json|${expectedVersion}`] : []),
       ...(outcome === "success" ? [`assert-successful-update-json|${expectedVersion}`] : []),
-      "replacement|1234|2",
+      ...(!pendingActivation ? ["replacement|1234|2"] : []),
     ]);
-    const attribution = !replacement
-      ? "unset"
-      : !future
-        ? "baseline-update"
-        : repaired
-          ? "candidate-after-repair"
-          : "candidate-to-future";
+    const attribution =
+      pendingActivation || !replacement
+        ? "unset"
+        : !future
+          ? "baseline-update"
+          : repaired
+            ? "candidate-after-repair"
+            : "candidate-to-future";
     expect(result.stdout).toContain(
       `result:${outcome}:${attribution}:${outcome === "recoverable" ? 1 : 0}`,
     );

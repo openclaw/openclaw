@@ -10,6 +10,7 @@ import { FailoverError } from "./failover/error.js";
 import {
   createAgentRunDirectAbortError,
   createAgentRunRestartAbortError,
+  isErrorFromAgentRunStop,
   resolveAgentRunAbortLifecycleFields,
   resolveAgentRunErrorLifecycleFields,
   resolveCliToolTerminalReason,
@@ -119,6 +120,35 @@ it("preserves a recorded unphased timeout through a fallback summary without inf
 
   expectLifecycle(error, { stopReason: "timeout" });
   expect(resolveCliToolTerminalReason({ error })).toBe("timed_out");
+});
+
+it("matches a Stop by reason identity when a tool settles after cancellation", () => {
+  const reason = createAgentRunDirectAbortError(true);
+  const signal = AbortSignal.abort(reason);
+  const wrapped = Object.assign(new Error("The operation was aborted", { cause: reason }), {
+    name: "AbortError",
+  });
+  expect(isErrorFromAgentRunStop(wrapped, signal)).toBe(true);
+  expect(
+    isErrorFromAgentRunStop(wrapped, AbortSignal.abort(createAgentRunDirectAbortError(true))),
+  ).toBe(false);
+  expect(isErrorFromAgentRunStop(namedError("AbortError"), signal)).toBe(false);
+  expect(isErrorFromAgentRunStop(new Error("tool failed", { cause: reason }), signal)).toBe(false);
+  expect(
+    isErrorFromAgentRunStop(
+      hostileProperty(new Error("tool failed", { cause: reason }), "name"),
+      signal,
+    ),
+  ).toBe(false);
+  expect(isErrorFromAgentRunStop(reason, new AbortController().signal)).toBe(false);
+  const unreadable = hostileProperty(createAgentRunDirectAbortError(true), "gatewayStopReason");
+  expect(isErrorFromAgentRunStop(new Error("tool failed"), AbortSignal.abort(unreadable))).toBe(
+    false,
+  );
+  const revoked = Object.assign(createAgentRunDirectAbortError(true), {
+    gatewayStopReason: "auth-revoked",
+  });
+  expect(isErrorFromAgentRunStop(revoked, AbortSignal.abort(revoked))).toBe(false);
 });
 
 it("contains hostile failover fields", () => {

@@ -176,8 +176,11 @@ An isolated agent-turn job created from a conversation also captures that conver
 ### Binding older jobs to their conversation
 
 Jobs created before OpenClaw recorded the creating conversation's incarnation name
-their conversation only by session key. They keep their existing behavior, with
-the run session's board, memory, and workspace, until someone binds them. To bind
+their conversation only by session key. Detached runs of these jobs read that
+conversation's current memory. They keep the run session's board and workspace,
+and a removed or archived conversation leaves them running without that memory,
+until someone binds them. This includes the oldest jobs, which record the
+conversation only as the job's top-level `sessionKey`. Binding is not needed for memory. To bind
 one, ask the agent in that conversation to bind it (the automations tool's `bind`
 action) from an authenticated owner turn: a Control UI administrator or the
 configured channel owner. The binding records the
@@ -322,6 +325,8 @@ openclaw automations run <job-id> --wait --wait-timeout 10m --poll-interval 2s
 ```
 
 With `--wait`, the CLI calls `cron.run` first, then polls the durable `cron.runs` row for the returned `runId`. It does not reread mutable job delivery settings. JSON reports payload execution as `status` and whole-run completion as `completionStatus`. The command exits `0` only for `completionStatus: "succeeded"`. `failed`, `unknown`, execution errors or skips, a missing `runId`, and timeout expiry exit non-zero (default `10m`, polled every `2s` by default). `--poll-interval` must be greater than zero. Completed JSON output, including the run summary, is flushed before the command exits, so it can be piped to a JSON reader.
+
+If a one-shot is outside its active hours, `--wait` reports the manual run as `skipped` and exits non-zero. You can look up that run by its ID. The scheduled one-shot stays pending.
 
 Interrupting the CLI stops waiting for the result. The queued run continues in the Gateway.
 
@@ -536,6 +541,8 @@ An unresolved owner does not stop the scheduler: that job is skipped with an exp
 `--json` always requests JSON output. Commands whose product is already a machine-readable result emit JSON results by default: `add`/`create`, `status`, `enable`, `disable`, `rm`/`remove`/`delete`, `run`, `edit`, `get`, and `runs`. They accept `--json` as the explicit machine-output spelling. `openclaw automations get <job-id>` returns the stored job JSON directly. Use `automations show <job-id>` when you want the human-readable view with delivery-route preview.
 
 `list` and `show` use human-readable output by default and switch to JSON with `--json`. `scratch` reads raw scratch content by default. With `--json` it prints the scratch plus revision metadata. Scratch writes return the revision result as JSON by default, and accept `--json` as the explicit machine-output spelling.
+
+When a timed automation has a recorded admission retry, `list` and `show` display `waiting` and the reason. `Next` shows when the scheduler will try again, not a guaranteed run time. `Schedule` still shows the configured time.
 
 If a returned job has no runtime state, human-readable `show` still displays the
 available job details, using `-` for unavailable run fields and `idle` for an

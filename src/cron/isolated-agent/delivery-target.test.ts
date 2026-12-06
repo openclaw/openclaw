@@ -230,40 +230,92 @@ describe("resolveDeliveryTarget", () => {
     expect(result).toMatchObject({ ok: true, channel: "alpha", to: "room-allowed" });
   });
 
-  it("uses the channel's own default account when the delivery names none", async () => {
-    // A legacy {channel, to} delivery block with only a named account configured (#186043).
-    setPlugins(
-      plugin(
-        "forum",
-        { messaging: forumMessagingForTest },
-        {
-          config: {
-            listAccountIds: () => ["main"],
-            resolveAccount: () => ({}),
-          },
-        },
+  const accountCases = [
+    { input: undefined, explicit: undefined },
+    { input: " \t ", explicit: undefined },
+    { input: " job-account ", explicit: "job-account" },
+  ].flatMap(({ input, explicit }) =>
+    [false, true].flatMap((remembered) =>
+      [false, true].flatMap((bound) =>
+        [
+          { mode: "callback", defaultAccount: "channel-default" },
+          { mode: "listed", defaultAccount: "listed-account" },
+          { mode: "implicit", defaultAccount: undefined },
+        ].map(({ mode, defaultAccount }) => ({
+          input,
+          explicit,
+          remembered,
+          bound,
+          mode,
+          defaultAccount,
+        })),
       ),
-    );
+    ),
+  );
 
-    const result = await resolveTarget({ channel: "forum", to: "room:ops" });
+  it.each(accountCases)(
+    "selects account $input, remembered=$remembered, bound=$bound, default=$mode",
+    async ({ input, explicit, remembered, bound, mode, defaultAccount }) => {
+      const resolveOutbound = vi.fn(createStubOutbound("Forum").resolveTarget!);
+      const resolveRoute = vi.fn(forumMessagingForTest.resolveOutboundSessionRoute!);
+      setPlugins(
+        plugin(
+          "forum",
+          {
+            outbound: { deliveryMode: "gateway", resolveTarget: resolveOutbound },
+            messaging: { ...forumMessagingForTest, resolveOutboundSessionRoute: resolveRoute },
+          },
+          {
+            config: {
+              listAccountIds: () => [
+                mode === "implicit" ? "default" : "listed-account",
+                "channel-default",
+                "job-account",
+                "session-account",
+                "bound-account",
+              ],
+              resolveAccount: () => ({}),
+              ...(mode === "callback" ? { defaultAccountId: () => "channel-default" } : {}),
+            },
+          },
+        ),
+      );
+      if (remembered) {
+        setLastSessionEntry({
+          channel: "forum",
+          to: "room:other-conversation",
+          accountId: "session-account",
+        });
+      }
+      const cfg = makeCfg({
+        bindings: bound
+          ? [{ agentId: AGENT_ID, match: { channel: "forum", accountId: "bound-account" } }]
+          : [],
+      });
+      const expected =
+        explicit ??
+        (remembered ? "session-account" : undefined) ??
+        (bound ? "bound-account" : undefined) ??
+        defaultAccount;
+      const result = await resolveTarget(
+        { channel: "forum", to: "room:ops", accountId: input },
+        cfg,
+      );
 
-    expect(result).toMatchObject({ ok: true, accountId: "main", to: "room:ops" });
-  });
-
-  it("falls back to the session for a whitespace-only account", async () => {
-    setLastSessionEntry({
-      channel: "forum",
-      to: "room:other-conversation",
-      accountId: "session-account",
-    });
-
-    const cfg = makeCfg({
-      bindings: [{ agentId: AGENT_ID, match: { channel: "forum", accountId: "account-b" } }],
-    });
-    const result = await resolveTarget({ channel: "forum", to: "room:ops", accountId: "   " }, cfg);
-
-    expect(result).toMatchObject({ ok: true, accountId: "session-account", to: "room:ops" });
-  });
+      expect(result).toMatchObject({
+        ok: true,
+        mode: "explicit",
+        channel: "forum",
+        to: "room:ops",
+      });
+      expect(result.accountId).toBe(expected);
+      expect(resolveOutbound).toHaveBeenCalled();
+      expect(resolveRoute).toHaveBeenCalled();
+      for (const [params] of [...resolveOutbound.mock.calls, ...resolveRoute.mock.calls]) {
+        expect(params.accountId).toBe(expected);
+      }
+    },
+  );
 
   it.each(["directory", "normalizer"])(
     "surfaces %s errors without resolving raw names",

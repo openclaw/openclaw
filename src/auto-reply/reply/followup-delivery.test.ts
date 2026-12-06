@@ -95,6 +95,45 @@ describe("resolveFollowupDeliveryDecision", () => {
   const progressTarget = { ...sourceReplyTarget, sourceReplyFinal: false };
   const finalTarget = { ...sourceReplyTarget, sourceReplyFinal: true };
 
+  it("quotes the source of a coalesced WhatsApp follow-up, but not a standalone one", async () => {
+    const turn = createTurn();
+    turn.queued.originatingChannel = turn.queued.run.messageProvider = "whatsapp";
+    turn.queued.originatingReplyToMode = "batched";
+    turn.queued.messageId = "second-message";
+    for (const policy of ["allow", "deny"] as const) {
+      turn.queued.originatingReplyThreading = { implicitCurrentMessage: policy };
+      const decision = await decide(turn, createSettledExecution("Queued answer"));
+      expect(decision.kind === "deliver" && decision.payloads.map((p) => p.replyToId)).toEqual([
+        policy === "allow" ? "second-message" : undefined,
+      ]);
+    }
+  });
+
+  it("spends the queued DM's first reply on commentary, not again on its failure fallback", async () => {
+    const turn = createTurn();
+    turn.queued.originatingChannel = turn.queued.run.messageProvider = "slack";
+    turn.queued.originatingChatType = "direct";
+    turn.queued.originatingReplyToMode = "first";
+    turn.queued.messageId = "1700000000.000002";
+    const failure = { text: "Run failed", isError: true };
+    const execution = createSettledExecution();
+    execution.outcome = { ...execution.outcome, status: "failed", terminalFailurePayload: failure };
+    const decision = await decide(
+      turn,
+      execution,
+      createAccounting([{ text: "Working", isCommentary: true }], {
+        terminalFailurePayload: failure,
+      }),
+      { commentaryPayloadsEnabled: true },
+    );
+    expect(
+      decision.kind === "deliver" && decision.payloads.map((p) => [p.text, p.replyToId]),
+    ).toEqual([
+      ["Working", turn.queued.messageId],
+      ["Run failed", undefined],
+    ]);
+  });
+
   it.each([
     {
       state: undefined,
@@ -106,13 +145,6 @@ describe("resolveFollowupDeliveryDecision", () => {
     {
       state: "missing",
       routed: true,
-      outcome: "missing",
-      text: "Completed.",
-      sourceReplyFinal: undefined,
-    },
-    {
-      state: undefined,
-      routed: false,
       outcome: "missing",
       text: "Completed.",
       sourceReplyFinal: undefined,

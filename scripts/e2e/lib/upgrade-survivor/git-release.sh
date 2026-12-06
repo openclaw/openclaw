@@ -60,6 +60,7 @@ git_release_checkout() {
   # Read-only object sharing avoids copying the host's unrelated history. All
   # refs, index, worktrees, installs, and builds belong to this Linux container.
   git init --bare "$git_upstream"
+  git -C "$git_upstream" config uploadpack.allowFilter true
   printf '%s\n' /tmp/openclaw-source.git/objects >"$git_upstream/objects/info/alternates"
   git -C "$git_upstream" update-ref refs/heads/main "$start"
   git init "$git_checkout"
@@ -67,7 +68,7 @@ git_release_checkout() {
   git -C "$git_checkout" config user.name 'Upgrade survivor'
   git -C "$git_checkout" config user.email 'upgrade-survivor@example.invalid'
   git -C "$git_checkout" remote add origin "$git_upstream"
-  git -C "$git_checkout" fetch origin
+  git -C "$git_checkout" fetch --filter=blob:none origin
   git -C "$git_checkout" checkout -b main --track origin/main
   git -C "$git_checkout" cat-file -e "$CANDIDATE_SPEC^{commit}"
   # A baseline off the candidate's history (a release tag, a newer main) is checked out

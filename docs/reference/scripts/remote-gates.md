@@ -19,6 +19,20 @@ Ordinary Linux Boat runs use the same verified source capsule before the payload
 
 ## Optional remote gate modes
 
+For Node-only Boat work, set `CRABBOX_ACTIONS_JOB=hydrate-node` when running
+`scripts/crabbox-wrapper.mjs run`. This skips Chromium, WebKit, and their system
+dependencies while retaining Node, pnpm, workspace permissions, and readiness
+setup. For example:
+
+```sh
+CRABBOX_ACTIONS_JOB=hydrate-node node scripts/crabbox-wrapper.mjs run -- pnpm test test/scripts/crabbox-hydrate-dependencies.test.ts --maxWorkers=1
+```
+
+The default `hydrate` job still installs both browsers. Use a fresh lease with
+default hydration for browser tests; keep the selected job unchanged when
+reusing a lease. Explicit hydration also accepts `crabbox actions hydrate --job
+hydrate-node`.
+
 - Unset `OPENCLAW_PR_GATES_REMOTE` defaults to `github`: preparation records `github_pending` and defers broad proof to PR CI. Explicit `OPENCLAW_PR_GATES_REMOTE=github` is equivalent. Select `OPENCLAW_PR_GATES_REMOTE=local` for the old full local gates only when explicitly needed. `OPENCLAW_TESTBOX=1` with an unset remote selector retains its completed hosted-proof semantics; an explicit conflicting selector still fails.
 - `OPENCLAW_PR_GATES_REMOTE=boat` runs ordered `pnpm build`, `pnpm check --base <captured-fork-base>`, and full-suite `pnpm test` in one Boat Linux source capsule through `scripts/crabbox-wrapper.mjs`. No package gate runs in the local prep checkout; docs-only changes skip `pnpm test`. This explicit mode requests the `fast` size (8 vCPUs / 16 GB), a 60-minute maximum lease lifetime, a 15-minute idle limit, and cleanup on success or failure. A passing workload counts only after Crabbox confirms lease cleanup. The `ascii-box` provider, `cbx_` lease, and `run_` run ID are recorded in `.local/gates.env` and `.local/prep.md`. It uses the same validated scheduling controls as Testbox below. Keep contributor/fork code on secretless CI or sanitized AWS unless a maintainer explicitly approves credentialed execution. This mode does not change ordinary PR CI or replace ARM, native Windows, or prepared-build Testboxes.
 - `OPENCLAW_PR_GATES_REMOTE=testbox` runs ordered `pnpm build`, `pnpm check --base <captured-fork-base>`, and full-suite `pnpm test` gates in one isolated Blacksmith Testbox source capsule through `scripts/crabbox-wrapper.mjs` (same delegation as `check:changed`). The capsule owns dependency installation; no package gate runs in the local prep checkout. Docs-only changes still skip `pnpm test`. The `tbx_` lease id and Actions run URL land in `.local/gates.env` (`REMOTE_GATES_*`) and `.local/prep.md`. Use it deliberately for expensive or environment-specific proof, with capacity granted promptly; if queued, stop only the task-owned allocation and use PR CI or a safe local scope. Never chain Testbox, AWS, and Hetzner fallbacks; contributor/fork code stays on secretless CI or sanitized AWS unless a maintainer explicitly approves credentialed execution.

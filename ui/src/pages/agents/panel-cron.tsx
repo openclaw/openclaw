@@ -200,6 +200,7 @@ export function AgentCron(
         >
           {([title, read, ready, value]) => (
             <SettingsRow
+              info
               title={title}
               control={<CronValue read={read} ready={ready} value={value} />}
             />
@@ -239,6 +240,7 @@ export function AgentCron(
                 );
                 return (
                   <SettingsRow
+                    info
                     title={job().name}
                     description={description()}
                     control={
@@ -249,7 +251,7 @@ export function AgentCron(
                         />
                         <a
                           class="btn btn--sm"
-                          href={`${pathForRoute("cron", params.basePath)}?job=${encodeURIComponent(job().id)}`}
+                          href={`${pathForRoute("cron", params.basePath)}?job=${encodeURIComponent(job().id)}&tab=settings`}
                           aria-label={t("agents.cronPanel.editJob", { name: job().name })}
                         >
                           {t("agents.cronPanel.edit")}

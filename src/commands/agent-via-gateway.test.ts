@@ -942,7 +942,7 @@ it("preserves error identity and uncertainty for an accepted timeout", async () 
   expect(hint).toContain("--local");
   expect(hint).toContain("timed out");
   expect(hint).toContain(`accepted run ${runId}`);
-  expect(hint).toContain("--timeout <seconds>");
+  expect(hint).not.toContain("--timeout");
 });
 
 it("does not promote arbitrary thrown object fields into Gateway provenance", async () => {

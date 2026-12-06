@@ -82,6 +82,20 @@ function decodeForm(
 }
 
 describe("structured input compiler", () => {
+  it.each(["\n\n", "\r\n\r\n"])("folds paragraph breaks in plain form messages (%j)", (breaks) => {
+    const plan = requireForm(
+      compile({}, [], baseOptions, `Delete the event?${breaks}This cannot be undone.`),
+    );
+    expect(plan.intro).toBe("Delete the event? This cannot be undone.");
+  });
+
+  it.each(["\t", "\r", "\u0000", "\u001b", "\u0085", "\u202e", "\n".repeat(1025)])(
+    "refuses other controls and over-limit plain form messages (case %#)",
+    (invalid) => {
+      expect(compile({}, [], baseOptions, `First\n${invalid}second`).kind).toBe("unsupported");
+    },
+  );
+
   it("preserves bounded multiline reference text in negotiated rich informational forms", () => {
     const message =
       "Reference dimensions and manufacturing notes. ".repeat(144) +

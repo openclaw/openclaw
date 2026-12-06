@@ -48,7 +48,7 @@ vi.mock(
 
 type TurnParams = Parameters<typeof prepareAgentRunUserTurn>[0];
 const sessionEntry: SessionEntry = { sessionId: "admitted-session", updatedAt: 1 };
-function prepareTurn(entry: SessionEntry, overrides: Partial<TurnParams> = {}) {
+function prepareTurn(entry: SessionEntry, overrides: Partial<TurnParams>) {
   const message = "user input";
   const runId = `${entry.sessionId}-run`;
   return prepareAgentRunUserTurn({
@@ -62,6 +62,7 @@ function prepareTurn(entry: SessionEntry, overrides: Partial<TurnParams> = {}) {
     activeSessionAgentId: "main",
     cfg: {},
     client: null,
+    senderIsOwner: false,
     images: [],
     offloadedRefs: [],
     suppressVisibleSessionEffects: false,

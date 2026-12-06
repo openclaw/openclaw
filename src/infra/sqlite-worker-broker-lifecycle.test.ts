@@ -3,7 +3,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { EventEmitter } from "node:events";
 import { serialize } from "node:v8";
 import { expect, it, vi, onTestFinished } from "vitest";
-import { withinTest } from "../../test/helpers/promise.js";
+import { nextEventLoopTurn, withinTest } from "../../test/helpers/promise.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { captureSqliteWorkerOpen } from "./sqlite-worker-broker-admission.js";
 import { createSqliteWorkerLifecycle } from "./sqlite-worker-broker-lifecycle.js";
@@ -85,14 +85,28 @@ function activeJob(slot: Slot, id = 1) {
   return { job, completion };
 }
 
-it("cancels slot waiters while retaining the worker until exit", async ({ signal }) => {
-  const { lifecycle, slots, workers, options, replyOwner, createSlot } = runtimeFixture();
+it("reports a rejected close and retains the carrier until a retry joins exit", async ({
+  signal,
+}) => {
+  const actors = new Map<string, Actor>();
+  const { lifecycle, slots, workers, options, replyOwner, createSlot } = runtimeFixture({ actors });
   const slot = createSlot();
+  slot.pendingOpens = 0;
+  const actor = Object.defineProperty(createSqliteWorkerClientActor(), "slot", { value: slot });
+  actor.references = 0;
+  actors.set(actor.key, actor);
+  slot.actors.add(actor);
   const custody = slot.custody.createRequest();
   custody.activate();
   custody.accept();
-  const retired = vi.fn();
-  const retirement = lifecycle.retire(slot).then(retired);
+  const worker = workers[0]!;
+  const failure = new Error("worker termination refused");
+  worker.terminate.mockRejectedValueOnce(failure);
+
+  await expect(Promise.race([lifecycle.closeActor(actor), nextEventLoopTurn()])).rejects.toBe(
+    failure,
+  );
+  expect(actors.get(actor.key)).toBe(actor);
   expect(readSqliteWorkerRequestCustody(custody.descriptor)).toBe(false);
   expect(custody.dispatched).toBe(true);
   const cancel = new AbortController();
@@ -104,19 +118,29 @@ it("cancels slot waiters while retaining the worker until exit", async ({ signal
   const reason = new Error("opening deadline expired while previous worker retires");
   const rejected = expect(waiting).rejects.toBe(reason);
   cancel.abort(reason);
-  try {
-    await withinTest(rejected, signal);
-    expect(retired).not.toHaveBeenCalled();
-    expect(workers).toHaveLength(1);
-    expect(workers[0]?.terminate).toHaveBeenCalledTimes(1);
-  } finally {
-    workers[0]?.emit("exit", 0);
-    await retirement;
-    await Promise.allSettled([waiting]);
-  }
-  expect(retired).toHaveBeenCalledOnce();
-  expect(workers).toHaveLength(1);
+  await withinTest(rejected, signal);
+
+  const retired = vi.fn();
+  const retry = lifecycle.closeActor(actor).then(retired);
+  await nextEventLoopTurn();
+  expect(retired).not.toHaveBeenCalled();
+  expect(worker.terminate).toHaveBeenCalledTimes(2);
+  worker.emit("exit", 0);
+  await retry;
+  expect(actors.has(actor.key)).toBe(false);
   expect(slots.size).toBe(0);
+});
+
+it("joins actual exit before settling failed work when termination rejects", async () => {
+  const { lifecycle, createSlot, workers } = runtimeFixture();
+  const slot = createSlot();
+  const failure = new Error("worker termination refused");
+  workers[0]!.terminate.mockRejectedValueOnce(failure);
+
+  const retirement = lifecycle.retireFailedSlot(slot);
+  await expect(Promise.race([retirement, nextEventLoopTurn()])).resolves.toBeUndefined();
+  workers[0]!.emit("exit", 1);
+  await expect(retirement).rejects.toBe(failure);
 });
 
 it("joins the first completing carrier's FIFO without canceling accepted work", async ({

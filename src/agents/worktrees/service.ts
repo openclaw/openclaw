@@ -51,6 +51,7 @@ import {
   type RemoveWorktreeParams,
 } from "./removal.js";
 import {
+  resolveRegisteredRepository,
   resolveRepository,
   resolveRepositoryIdentity,
   type ResolvedRepository,
@@ -167,7 +168,7 @@ export class ManagedWorktreeService {
         { ...params, env: this.env, id: `prewarm:${request.template.cacheKey}` },
         (guard) =>
           withWorktreeSources(this.env, async (retainRepository) => {
-            const repository = await resolveRepository(request.template.repoRoot);
+            const repository = await resolveRegisteredRepository(request.template.repoRoot);
             if (repository.commonDir !== request.template.commonDir) {
               return;
             }

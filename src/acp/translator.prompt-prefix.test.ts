@@ -95,6 +95,29 @@ describe("acp prompt metadata", () => {
     expect(retry.systemProvenanceReceipt).toBeUndefined();
   });
 
+  it("restores the in-flight deliver subscription before checking for a missed final", async () => {
+    const { agent, request } = fixture();
+    request.mockResolvedValue({});
+    const prompt = agent.prompt(createPromptRequest(sessionId, "hello", { deliver: true }));
+    await vi.waitFor(() => expect(request.mock.calls.at(-1)?.[0]).toBe("chat.send"));
+    agent.handleGatewayDisconnect("1006: test");
+    request.mockClear();
+    agent.handleGatewayReconnect();
+    await vi.waitFor(() =>
+      expect(request.mock.calls.map(([method]) => method)).toContain("agent.wait"),
+    );
+    expect(request.mock.calls[0]).toEqual([
+      "sessions.messages.subscribe",
+      { key: sessionKey, subscriptionId: `acp:${sessionId}` },
+    ]);
+    await agent.handleGatewayEvent({
+      type: "event",
+      event: "chat",
+      payload: { sessionKey, state: "final", message: {} },
+    });
+    await expect(prompt).resolves.toEqual({ stopReason: "end_turn" });
+  });
+
   it("subscribes once per connection before deliver prompts and releases on close", async () => {
     const { agent, request } = fixture();
     const send = async (deliver: boolean) =>

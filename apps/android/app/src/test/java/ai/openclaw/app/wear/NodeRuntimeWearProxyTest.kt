@@ -1,9 +1,13 @@
 package ai.openclaw.app.wear
 
+import ai.openclaw.app.GatewayWireRequest
+import ai.openclaw.app.GatewayWireTestServer
 import ai.openclaw.app.NodeRuntime
 import ai.openclaw.app.SecurePrefs
 import ai.openclaw.app.closeNodeRuntimeTestFixture
+import ai.openclaw.app.gateway.ErrorShape
 import ai.openclaw.app.gateway.GatewayEndpoint
+import ai.openclaw.app.gateway.GatewayErrorDetails
 import ai.openclaw.app.gateway.GatewayRegistryEntry
 import ai.openclaw.app.gateway.GatewayRegistryEntryKind
 import ai.openclaw.app.gateway.GatewaySession
@@ -15,20 +19,12 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
-import okhttp3.Response
-import okhttp3.WebSocket
-import okhttp3.WebSocketListener
-import okhttp3.mockwebserver.Dispatcher
-import okhttp3.mockwebserver.MockResponse
-import okhttp3.mockwebserver.MockWebServer
-import okhttp3.mockwebserver.RecordedRequest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -38,7 +34,6 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.util.ReflectionHelpers
-import java.net.InetAddress
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
@@ -251,29 +246,14 @@ class NodeRuntimeWearProxyTest {
 }
 
 private class NodeRuntimeWearGateway : AutoCloseable {
-  private val json = Json { ignoreUnknownKeys = true }
-  private val server = MockWebServer()
   private val operatorHelloGate = GatewayHelloGate()
   private val nodeHelloGate = GatewayHelloGate()
 
   @Volatile var rejectOperatorProtocol = false
   val wearSessionsRequests = AtomicInteger()
   val wearModelRequest = AtomicReference<JsonObject?>()
-  val endpoint: GatewayEndpoint
-
-  init {
-    server.dispatcher =
-      object : Dispatcher() {
-        override fun dispatch(request: RecordedRequest): MockResponse =
-          if (request.getHeader("Upgrade").equals("websocket", ignoreCase = true)) {
-            MockResponse().withWebSocketUpgrade(listener())
-          } else {
-            MockResponse().setResponseCode(404)
-          }
-      }
-    server.start(InetAddress.getByName("127.0.0.1"), 0)
-    endpoint = GatewayEndpoint.manual("127.0.0.1", server.port)
-  }
+  private val server = GatewayWireTestServer(prepareResponse = ::response)
+  val endpoint get() = server.endpoint
 
   fun holdOperatorHellos() {
     operatorHelloGate.hold()
@@ -288,83 +268,75 @@ private class NodeRuntimeWearGateway : AutoCloseable {
   }
 
   fun releaseOperatorHellos() {
-    operatorHelloGate.release { socket, id -> sendHello(socket, id, role = "operator") }
+    operatorHelloGate.release { request -> sendHello(request, role = "operator") }
   }
 
   fun releaseNodeHellos() {
-    nodeHelloGate.release { socket, id -> sendHello(socket, id, role = "node") }
+    nodeHelloGate.release { request -> sendHello(request, role = "node") }
   }
 
-  private fun listener() =
-    object : WebSocketListener() {
-      override fun onOpen(
-        webSocket: WebSocket,
-        response: Response,
-      ) {
-        webSocket.send(
-          """{"type":"event","event":"connect.challenge","payload":{"nonce":"wear-runtime-proof","ts":1700000000123}}""",
-        )
-      }
-
-      override fun onMessage(
-        webSocket: WebSocket,
-        text: String,
-      ) {
-        val frame = json.parseToJsonElement(text).jsonObject
-        if (frame["type"]?.jsonPrimitive?.content != "req") return
-        val id = checkNotNull(frame["id"]?.jsonPrimitive?.content)
-        val method = frame["method"]?.jsonPrimitive?.content
-        val params = frame["params"] as? JsonObject ?: JsonObject(emptyMap())
-        if (method == "connect") {
-          val role = checkNotNull(params["role"]?.jsonPrimitive?.content)
-          val gate = if (role == "operator") operatorHelloGate else nodeHelloGate
-          if (gate.capture(webSocket, id)) return
-          sendHello(webSocket, id, role)
-          return
-        }
-        val payload =
-          if (method == "agents.list") {
-            """{"defaultId":"main","mainKey":"main","agents":[{"id":"main"}]}"""
-          } else if (method == "sessions.list") {
-            if (params["search"]?.jsonPrimitive?.content == WEAR_SESSIONS_SEARCH) {
-              wearSessionsRequests.incrementAndGet()
-            }
-            """{"sessions":[]}"""
-          } else if (method == "models.list" && params["sessionKey"]?.jsonPrimitive?.content == "agent:main:watch-catalog") {
-            wearModelRequest.set(params)
-            """{"models":[{"id":"watch","provider":"fixture","name":"Watch","available":true},{"id":"native","provider":"fixture","name":"Native"},{"id":"refused","provider":"fixture","name":"Refused","available":false},{"id":"automatic","provider":"fixture","name":"Automatic","available":true,"manualSelectionAllowed":false}],"refreshFailed":true}"""
-          } else {
-            "{}"
-          }
-        webSocket.send("""{"type":"res","id":"$id","ok":true,"payload":$payload}""")
-      }
+  private fun response(request: GatewayWireRequest): suspend () -> Unit {
+    val method = request.method
+    val params = request.params
+    if (method == "connect") {
+      val role = checkNotNull(params["role"]?.jsonPrimitive?.content)
+      val gate = if (role == "operator") operatorHelloGate else nodeHelloGate
+      if (!gate.capture(request)) sendHello(request, role)
+      return {}
     }
+    val payload =
+      if (method == "agents.list") {
+        """{"defaultId":"main","mainKey":"main","agents":[{"id":"main"}]}"""
+      } else if (method == "sessions.list") {
+        if (params["search"]?.jsonPrimitive?.content == WEAR_SESSIONS_SEARCH) {
+          wearSessionsRequests.incrementAndGet()
+        }
+        """{"sessions":[]}"""
+      } else if (method == "models.list" && params["sessionKey"]?.jsonPrimitive?.content == "agent:main:watch-catalog") {
+        wearModelRequest.set(params)
+        """{"models":[{"id":"watch","provider":"fixture","name":"Watch","available":true},{"id":"native","provider":"fixture","name":"Native"},{"id":"refused","provider":"fixture","name":"Refused","available":false},{"id":"automatic","provider":"fixture","name":"Automatic","available":true,"manualSelectionAllowed":false}],"refreshFailed":true}"""
+      } else {
+        "{}"
+      }
+    return { request.reply(payload) }
+  }
 
   private fun sendHello(
-    webSocket: WebSocket,
-    id: String,
+    request: GatewayWireRequest,
     role: String,
   ) {
     if (role == "operator" && rejectOperatorProtocol) {
-      webSocket.send("""{"type":"res","id":"$id","ok":false,"error":{"code":"INVALID_REQUEST","message":"Versions differ","details":{"code":"PROTOCOL_MISMATCH","clientMinProtocol":4,"clientMaxProtocol":4,"expectedProtocol":5,"minimumProbeProtocol":4}}}""")
+      request.reject(
+        ErrorShape(
+          "INVALID_REQUEST",
+          "Versions differ",
+          GatewayErrorDetails(
+            "PROTOCOL_MISMATCH",
+            false,
+            null,
+            clientMinProtocol = 4,
+            clientMaxProtocol = 4,
+            expectedProtocol = 5,
+            minimumProbeProtocol = 4,
+          ),
+        ),
+      )
       return
     }
     val scopes = if (role == "operator") """["operator.read","operator.write","operator.admin"]""" else "[]"
-    webSocket.send(
-      """{"type":"res","id":"$id","ok":true,"payload":{"type":"hello-ok","protocol":3,"server":{"host":"wear-runtime","version":"proof"},"features":{"methods":["agents.list","sessions.list","models.list"],"events":[],"capabilities":["session-scoped-model-catalog"]},"auth":{"role":"$role","scopes":$scopes},"snapshot":{"sessionDefaults":{"mainSessionKey":"agent:main:main"}}}}""",
+    request.reply(
+      """{"type":"hello-ok","protocol":3,"server":{"host":"wear-runtime","version":"proof"},"features":{"methods":["agents.list","sessions.list","models.list"],"events":[],"capabilities":["session-scoped-model-catalog"]},"auth":{"role":"$role","scopes":$scopes},"snapshot":{"sessionDefaults":{"mainSessionKey":"agent:main:main"}}}""",
     )
   }
 
-  override fun close() {
-    server.shutdown()
-  }
+  override fun close() = runBlocking { server.close() }
 }
 
 private class GatewayHelloGate {
   private val lock = Any()
   private var held = false
   private var observed = CompletableDeferred<Unit>()
-  private val pending = mutableListOf<Pair<WebSocket, String>>()
+  private val pending = mutableListOf<GatewayWireRequest>()
 
   fun hold() {
     synchronized(lock) {
@@ -382,23 +354,20 @@ private class GatewayHelloGate {
     }
   }
 
-  fun capture(
-    webSocket: WebSocket,
-    id: String,
-  ): Boolean =
+  fun capture(request: GatewayWireRequest): Boolean =
     synchronized(lock) {
       if (!held) return@synchronized false
-      pending += webSocket to id
+      pending += request
       observed.complete(Unit)
       true
     }
 
-  fun release(sendHello: (WebSocket, String) -> Unit) {
+  fun release(sendHello: (GatewayWireRequest) -> Unit) {
     val captured =
       synchronized(lock) {
         held = false
         pending.toList().also { pending.clear() }
       }
-    captured.forEach { (socket, id) -> sendHello(socket, id) }
+    captured.forEach(sendHello)
   }
 }

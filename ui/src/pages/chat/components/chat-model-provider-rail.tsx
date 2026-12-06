@@ -115,6 +115,7 @@ export function ChatModelProviderRail(props: {
                   if (event.dataTransfer) {
                     event.dataTransfer.dropEffect = "move";
                   }
+                  // Drag styling disables tab hit testing; applying it in dragstart cancels the native drag.
                   setDrag({
                     from: providers().indexOf(source),
                     to: providers().indexOf(item().id),
@@ -151,8 +152,6 @@ export function ChatModelProviderRail(props: {
                   }
                   source = item().id;
                   dragOrigin = { x: event.clientX, y: event.clientY };
-                  const index = providers().indexOf(source);
-                  setDrag({ from: index, to: index });
                   if (event.dataTransfer) {
                     event.dataTransfer.effectAllowed = "move";
                     event.dataTransfer.setData("text/plain", source);

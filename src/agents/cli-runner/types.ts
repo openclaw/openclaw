@@ -66,11 +66,14 @@ export type RunCliAgentParams = Pick<
   | "toolsAllow"
   | "skillLibraryAuthoring"
   | "disableTrajectory"
+  | "toolBindings"
 > & {
   preparedTtsPreferences?: import("../../tts/tts-preferences.js").PreparedTtsPreferences;
   /** Core lifecycle owner; never forwarded to the plugin execution context. */
   diagnosticOwner?: DiagnosticEmbeddedRunOwner;
   sessionTarget?: SessionTranscriptRuntimeTarget;
+  /** Mid-turn occupancy sink issued by the admitted session owner. */
+  publishContext?: (tokens: number) => Promise<void>;
   /** Session identity used only for sandbox and tool-policy resolution. */
   runtimePolicySessionKey?: string;
   sessionEntry?: SessionEntry;
@@ -90,6 +93,8 @@ export type RunCliAgentParams = Pick<
    * background answers and must not reuse or mutate normal agent sessions.
    */
   executionMode?: CliBackendExecutionMode;
+  /** Host-generated turn input; see `CliBackendExecuteContext.promptOrigin`. Never authority. */
+  promptOrigin?: "host";
   /** Internal one-shot inference path: suppress transcript, hook, context-engine, and delivery work. */
   isolatedCompletion?: true;
   /** Diagnostic attribution only; must not change execution policy or timeout selection. */
@@ -123,12 +128,10 @@ export type RunCliAgentParams = Pick<
   cliSessionBinding?: CliSessionBinding;
   /** Consume the backend fork argument on this resume invocation only. */
   forkCliSessionOnResume?: boolean;
-  /** Bound a resumed fork at this previously observed assistant checkpoint. */
+  /** Bound a resumed fork at this previously observed native checkpoint. */
   cliSessionResumeAt?: string;
-  /** Atomically claim the persisted one-shot marker after the CLI queue admits this turn. */
+  /** Verify the durable fork source after the CLI lane admits this turn. */
   claimCliSessionFork?: () => Promise<boolean>;
-  /** Re-arm a claimed marker when the CLI turn fails before producing a successor session. */
-  restoreCliSessionFork?: () => Promise<void>;
   /** Persist the successor ID as soon as the CLI reports the forked session. */
   persistCliSessionForkSuccessor?: (sessionId: string) => Promise<void>;
   /** Bind a directly stopped first turn's flushed native session into an empty binding. */
@@ -271,7 +274,7 @@ export type PreparedCliRunContext = {
   /** Host-held, policy-selected skill_library tool for the paired-node "workshop" slot. */
   nodeSkillWorkshop?: import("../tools/common.js").AnyAgentTool;
   openClawHistoryPrompt?: string;
-  /** Only the exact resumed native session may receive these newly committed conversation rows. */
+  /** Quoted updates for the prepared native resume or the stopped turns after its fork checkpoint. */
   resumeContext?: string;
   transcriptCursor?: CliSessionBinding["transcriptCursor"];
   /** The account this turn runs under and whether saved history may enter its prompt. */

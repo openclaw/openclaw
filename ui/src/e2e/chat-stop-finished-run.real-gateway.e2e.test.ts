@@ -29,6 +29,7 @@ type SessionDescriptor = {
   status?: string;
 };
 type EventPayload = {
+  auth?: { method?: string };
   kind?: string;
   sessionKey?: string;
   sessionId?: string;
@@ -367,6 +368,13 @@ suite.define(() => {
             await page.goto(url.href);
             await enterControlUiSession(page);
             await waitForControlUiGatewayReady(page);
+            // The dashboard pairs first. Only the durable device connection can own the chat.
+            const logins = sent
+              .filter((frame) => frame.method === "connect")
+              .map(
+                ({ id }) => received.find((res) => res.ok && res.id === id)?.payload?.auth?.method,
+              );
+            expect(logins).toEqual(["bootstrap-token", "device-token"]);
             const composer = page.getByRole("textbox", { name: "Chat composer", exact: true });
             await composer.fill("Finish this fixture turn.");
             await page.getByRole("button", { name: "Send message", exact: true }).click();
@@ -429,7 +437,7 @@ suite.define(() => {
                 { timeout: 15_000 },
               )
               .toBe(0);
-            expect(sockets).toBe(1);
+            expect(sockets).toBe(logins.length);
             withholdCompletionNotifications = true;
             provider.release();
             await expect
@@ -457,8 +465,8 @@ suite.define(() => {
               },
               "UNQUALIFIED: terminal Gateway run must still be owned by the connected browser",
             ).toEqual({
-              sockets: 1,
-              connects: 1,
+              sockets: logins.length,
+              connects: logins.length,
               providerRequests: 1,
               deliveredDelta: true,
               ownedRun: runId,
@@ -481,7 +489,7 @@ suite.define(() => {
             await expect
               .poll(() => received.find((frame) => frame.id === abort.id), { timeout: 10_000 })
               .toMatchObject({ ok: true, payload: { ok: true, aborted: false, runIds: [] } });
-            expect(sockets, "UNQUALIFIED: browser reconnected during Stop").toBe(1);
+            expect(sockets, "UNQUALIFIED: browser reconnected during Stop").toBe(logins.length);
             await expect
               .poll(async () => (await browserState()).runId, {
                 timeout: 10_000,
@@ -522,8 +530,8 @@ suite.define(() => {
             expect(
               await page.evaluate(() => window.openclawControlUi?.snapshot().gatewayPhase),
             ).toBe("connected");
-            expect(sockets).toBe(1);
-            expect(sent.filter((frame) => frame.method === "connect")).toHaveLength(1);
+            expect(sockets).toBe(logins.length);
+            expect(sent.filter((frame) => frame.method === "connect")).toHaveLength(logins.length);
             expect(sent.filter((frame) => frame.method === "chat.abort")).toHaveLength(1);
             expect(await composer.inputValue()).toBe("Next draft");
             await page.screenshot({ path: path.join(artifactDir, "03-send-restored.png") });

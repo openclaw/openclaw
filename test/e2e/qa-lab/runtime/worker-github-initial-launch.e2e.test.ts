@@ -44,7 +44,6 @@ import {
   createWireWorkspaceSettlementWaiter,
   startPairedNodeWorkerGateway,
   type PairedNodeWorkerHost,
-  type WireGateway,
 } from "./paired-node-worker-wire-fixture.js";
 
 const TOKEN = "synthetic-initial-worker-github-token";
@@ -183,7 +182,6 @@ for (const scenario of ["allowed", "cancelled-before-successor"] as const) {
       let provider: Awaited<ReturnType<typeof startPairedNodeWorkerLifecycleProvider>> | undefined;
       let github: Awaited<ReturnType<typeof githubFixture>> | undefined;
       let published: Awaited<ReturnType<typeof createPublishedWireWorkspace>> | undefined;
-      let gateway: WireGateway | undefined;
       let operator: GatewayClient | undefined;
       let writer: WebSocket | undefined;
       let node: PairedNodeWorkerHost | undefined;
@@ -209,11 +207,10 @@ for (const scenario of ["allowed", "cancelled-before-successor"] as const) {
           ]);
           const githubPreload = new URL("./worker-github-api-preload.mjs", import.meta.url);
           githubPreload.searchParams.set("fixture", activeGitHub.apiBaseUrl);
-          gateway = await startPairedNodeWorkerGateway({
+          const gateway = await startPairedNodeWorkerGateway({
             owner,
             providerBaseUrl: activeProvider.baseUrl,
             fullAccess: true,
-            controlUiEnabled: true,
             rpcPassword: LOCAL_PASSWORD,
             command: {
               executablePath: process.execPath,
@@ -275,6 +272,8 @@ for (const scenario of ["allowed", "cancelled-before-successor"] as const) {
             operator,
             root: nodeRoot,
             password: LOCAL_PASSWORD,
+            bundleRetention: true,
+            bundleStatus: true,
             workspaceQuiescence: true,
             workerEnv: {
               TMPDIR: workerTmp,
@@ -347,10 +346,16 @@ for (const scenario of ["allowed", "cancelled-before-successor"] as const) {
             signal,
           );
           expect(created.ok, JSON.stringify(created.error)).toBe(true);
-          const dispatched = await gateway.call("sessions.dispatch", {
-            key,
-            deviceId: node.identity.deviceId,
-          });
+          const nodeId = node.identity.deviceId;
+          await vi.waitFor(
+            async () => {
+              expect(await gateway.call("node.describe", { nodeId })).toMatchObject({
+                workerBundle: { status: "missing" },
+              });
+            },
+            { timeout: 30_000, interval: 250 },
+          );
+          const dispatched = await gateway.call("sessions.dispatch", { key, deviceId: nodeId });
           expect(dispatched).toMatchObject({ placement: { state: "active" } });
           const send = async (message: string) => {
             const runId = randomUUID();
