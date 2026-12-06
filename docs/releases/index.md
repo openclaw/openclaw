@@ -15,7 +15,7 @@ who contributed, with links to the source changes.
 
 <CardGroup cols={2}>
   <Card title="v2026.12.3" href="/releases/2026.12.3">
-    Reliability fixes for chats, messaging and updates, plus optional live conversation and speech translation with Gemini 4 in Talk.
+    Patch release with fixes for chats, messaging, updates and model connections.
   </Card>
   <Card title="v2026.12.2" href="/releases/2026.12.2">
     Reliability fixes across updates, long chats, memory, and model sign-ins, plus expanded Gemini, MiniMax, Z.AI, and Antigravity model and media support.
