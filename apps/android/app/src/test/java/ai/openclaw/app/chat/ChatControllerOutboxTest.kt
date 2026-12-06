@@ -77,6 +77,7 @@ class ChatControllerOutboxTest {
     var claimGate: CompletableDeferred<Unit>? = null
     var deleteFailure: Throwable? = null
     var beforeDeleteIfQueued: (suspend () -> Unit)? = null
+    var beforeStoppedWrite: (suspend () -> Unit)? = null
     var deleteOnFailedStatus = false
     var loadGate: LoadGate? = null
     var onStatusUpdated: ((ChatOutboxStatus) -> Unit)? = null
@@ -171,6 +172,7 @@ class ChatControllerOutboxTest {
     ): Int {
       val current = rows()[id] ?: return 0
       if (current.attemptVersion != expectedAttemptVersion || (expectedStatus != null && current.status != expectedStatus)) return 0
+      if (status == ChatOutboxStatus.Stopped) beforeStoppedWrite?.invoke()
       if (status == ChatOutboxStatus.Failed && deleteOnFailedStatus) {
         store.delete(id)
         return 0
@@ -1018,15 +1020,30 @@ class ChatControllerOutboxTest {
   @Test
   fun stoppedInputsStayVisibleWithoutResending() =
     outboxTest {
-      for (id in listOf("in-history", "not-in-history")) {
-        seed(id, id, System.currentTimeMillis(), status = ChatOutboxStatus.Failed, lastError = OUTBOX_DELIVERY_UNCONFIRMED_ERROR)
-      }
+      seed("in-history", "in-history", System.currentTimeMillis(), status = ChatOutboxStatus.Accepted)
+      outbox.load("gateway-test")
+      outbox.confirmBranchChange("gateway-test", ChatOutboxScope("main", "main"), "new-leaf", OUTBOX_BRANCH_CHANGED_ERROR)
       gateway.online = true
-      gateway.pendingInputsJson = """[{"runId":"in-history","state":"cancelled","endCause":"user-stop"}]"""
       val chat = controller()
       chat.load("main")
       advanceUntilIdle()
-      assertEquals(ChatOutboxStatus.Stopped, outbox.statusFor("in-history"))
+      assertTrue(chat.outboxItems.value.single().parkedWasAccepted)
+
+      seed("not-in-history", "not-in-history", System.currentTimeMillis(), status = ChatOutboxStatus.Failed, lastError = OUTBOX_DELIVERY_UNCONFIRMED_ERROR)
+      val writingStop = CompletableDeferred<Unit>()
+      val releaseStop = CompletableDeferred<Unit>()
+      outbox.beforeStoppedWrite = {
+        writingStop.complete(Unit)
+        releaseStop.await()
+      }
+      gateway.pendingInputsJson = """[{"runId":"in-history","state":"cancelled","endCause":"user-stop"}]"""
+      chat.refresh()
+      writingStop.await()
+      chat.retryOutboxCommand("in-history")
+      runCurrent()
+      releaseStop.complete(Unit)
+      advanceUntilIdle()
+      assertEquals(ChatOutboxStatus.Stopped, outbox.rows().getValue("in-history").status)
       assertEquals(ChatOutboxStatus.Failed, outbox.statusFor("not-in-history"))
 
       gateway.sendFailureAfterDispatch =
