@@ -22,6 +22,7 @@ import { readBackupRuns } from "../state/backup-run-records.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { withEnvAsync } from "../test-utils/env.js";
+import { createRuntimeEnv } from "../test-utils/plugin-runtime-env.js";
 import { buildBackupArchiveRoot, resolveBackupPlanFromDisk } from "./backup-shared.js";
 import * as backupVerify from "./backup-verify.js";
 import {
@@ -288,7 +289,7 @@ describe("backup commands", () => {
     backupCase(async () => {
       const backupDir = path.join(fixtureRoot, "archives-json");
       await fs.mkdir(backupDir);
-      const runtime = createTestRuntime();
+      const runtime = createRuntimeEnv();
       const missingTo = backupCreateCommand(runtime, { namespace: "x", json: true });
       await expect(missingTo).rejects.toBeInstanceOf(ExpectedCliError);
       await expect(missingTo).rejects.toThrow("require --to <location>.");
@@ -307,13 +308,12 @@ describe("backup commands", () => {
       });
       expect(entries.some((entry) => entry.endsWith("/sessions/s.jsonl"))).toBe(false);
       expect(result.skippedVolatileCount).toBe(1);
-      expect(runtime.log).toHaveBeenCalledTimes(1);
-      const [payload] = expectDefined(vi.mocked(runtime.log).mock.calls[0], "runtime log call");
-      if (typeof payload !== "string") {
-        throw new Error("backup test expected JSON string output");
+      for (const args of vi.mocked(runtime.log).mock.calls) {
+        expect(args).toEqual([expect.stringMatching(/^Backup progress: stage=/)]);
       }
-      expect(payload).not.toContain("Backup skipped");
-      expect(JSON.parse(payload)).toHaveProperty("skippedVolatileCount", 1);
+      expect(runtime.writeStdout).not.toHaveBeenCalled();
+      expect(runtime.writeJson).toHaveBeenCalledExactlyOnceWith(result, 2);
+      expect(JSON.stringify(result)).not.toContain("Backup skipped");
     }),
   );
 

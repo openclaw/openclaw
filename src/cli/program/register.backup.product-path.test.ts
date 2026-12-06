@@ -44,6 +44,25 @@ function runBackupCli(
   });
 }
 
+it("keeps JSON backup progress on stderr and records it at info level", async () => {
+  await withOpenClawTestState({ layout: "state-only" }, async (state) => {
+    const file = state.path("backup-progress.log");
+    await state.writeConfig({ logging: { file, level: "info" } });
+    const result = await runBackupCli(state, false, { OPENCLAW_LOG_LEVEL: "info" }, [
+      "--only-config",
+      "--dry-run",
+    ]);
+    expect(result.code, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({ dryRun: true });
+    expect(result.stderr).toContain("Backup progress: stage=plan");
+    const progress = (await fs.readFile(file, "utf8"))
+      .split("\n")
+      .filter((line) => line.includes("Backup progress:"))
+      .map((line) => JSON.parse(line)._meta.logLevelName);
+    expect(new Set(progress)).toEqual(new Set(["INFO"]));
+  });
+});
+
 it.each([true, false])(
   "backup create retains workspace-discovered owners under state write load (includeWorkspace=%s)",
   async (includeWorkspace) => {
