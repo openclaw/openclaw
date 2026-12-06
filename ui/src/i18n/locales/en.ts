@@ -1118,6 +1118,8 @@ const startupEnglish = {
     resize: "Resize assistant sidebar",
     dockBottom: "Dock assistant sidebar at bottom",
     dockRight: "Dock assistant sidebar at right",
+    expand: "Expand assistant sidebar",
+    collapse: "Collapse assistant sidebar",
   },
   custodian: {
     title: {},
