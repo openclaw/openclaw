@@ -4397,6 +4397,9 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
 
   .chat-controls__model-pane .chat-controls__model-option {
     min-height: 37px;
+  }
+
+  .chat-controls__model-menu:not([data-mobile-model-sheet]) .chat-controls__model-option {
     padding: 0 12px 0 10px;
   }
 
