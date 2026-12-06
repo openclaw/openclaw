@@ -542,7 +542,7 @@ export const sessionSharingHandlers: GatewayRequestHandlers = {
           });
         }
       });
-      // Withhold the token if authority or the committed grant changed before the response.
+      // Withhold the token unless authority holds and the committed grant is still this request's.
       const { target: published } = access.current();
       const committed = await readSessionMembersInWorker({
         agentId: published.agentId,

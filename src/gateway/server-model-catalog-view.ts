@@ -205,13 +205,12 @@ export function withoutRetiredPluginPolicy(
     value ? getPluginValueInstance(value) : undefined;
   let memo = pluginOwnersByCatalog.get(catalog);
   if (!memo) {
-    const owners = new Set<PluginOwner | undefined>();
-    catalog.pluginRegistry?.providers.forEach(({ provider }) => owners.add(ownerOf(provider)));
-    for (const entry of [...catalog.entries, ...(catalog.routeVariants ?? [])] as Entry[]) {
-      owners.add(ownerOf(entry[PREPARED_THINKING_POLICY]?.resolve));
-    }
-    owners.delete(undefined);
-    memo = { owners: [...owners] as PluginOwner[] };
+    const entries: readonly Entry[] = [...catalog.entries, ...(catalog.routeVariants ?? [])];
+    const owners = [
+      ...(catalog.pluginRegistry?.providers ?? []).map(({ provider }) => provider),
+      ...entries.map((entry) => entry[PREPARED_THINKING_POLICY]?.resolve),
+    ].flatMap((value) => ownerOf(value) ?? []);
+    memo = { owners: [...new Set(owners)] };
     pluginOwnersByCatalog.set(catalog, memo);
   }
   // Reload rollback resumes an owner, so the exact retired set selects the view.

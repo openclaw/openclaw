@@ -5,6 +5,7 @@ import {
 } from "../agents/harness/session-runtime-ownership.js";
 import { readSessionActivitySummary } from "../config/sessions/activity-summary.js";
 import { readSessionActorRowFacts } from "../config/sessions/session-actor-replica.js";
+import { hasSameSessionRowFactsOwner } from "../config/sessions/session-row-facts-owner.js";
 import { sessionStoreLane } from "../config/sessions/session-transcript-worker-resources.js";
 import { withSessionHistoryWorkerDatabases } from "../config/sessions/session-transcript-worker-runtime.js";
 import { MAX_SESSION_ROW_FACTS_KEYS } from "../config/sessions/session-transcript-worker.types.js";
@@ -24,24 +25,6 @@ import {
   type SessionRowStore,
 } from "./session-row-projection-record.js";
 import { prepareSessionRowSharedFacts } from "./session-row-projection-shared-facts.js";
-
-/** Facets read for one entry stay valid for another with the same session and runtime owner. */
-function sameDatabaseFactsOwner(
-  read: PreparedSessionRowDatabaseFacts["entry"],
-  live: NonNullable<Row["storedEntry"]>,
-) {
-  return (
-    read.sessionId === live.sessionId &&
-    read.lifecycleRevision === live.lifecycleRevision &&
-    read.sessionStartedAt === live.sessionStartedAt &&
-    read.agentHarnessId === live.agentHarnessId &&
-    read.modelSelectionLocked === live.modelSelectionLocked &&
-    read.pluginOwnerId === live.pluginOwnerId &&
-    read.previousSessionId === live.previousSessionId &&
-    read.worktree?.id === live.worktree?.id &&
-    read.repositoryWorkspaceId === live.repositoryWorkspaceId
-  );
-}
 
 /** Worker read owners retain each physical source through current row-facts installation. */
 export async function withSessionRowDatabaseFacts(
@@ -252,7 +235,7 @@ export async function withSessionRowDatabaseFacts(
                 !read ||
                 !entry ||
                 entry === rowEntries.get(id) ||
-                !sameDatabaseFactsOwner(read.entry, entry) ||
+                !hasSameSessionRowFactsOwner(read.entry, entry) ||
                 // As at publication: a summary needs the watermark its read prepared.
                 (readSessionActivitySummary(entry) && !read.activitySummaryWatermark)
               ) {
