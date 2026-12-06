@@ -282,7 +282,8 @@ it.skipIf(process.platform === "win32")(
           const owner = ensureProfileForEmail("native-owner@example.test");
           const member = ensureProfileForEmail("native-member@example.test");
           const outsider = ensureProfileForEmail("native-outsider@example.test");
-          using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
+          await using resources = new AsyncDisposableStack();
+          resources.defer((await prepareUserProfileCatalog()).release);
           const scope = { agentId: "main", sessionKey: "agent:main:native-search-authority" };
           await upsertSessionEntryCore(scope, {
             sessionId: "native-search-authority",
@@ -296,11 +297,9 @@ it.skipIf(process.platform === "win32")(
           await addSessionMember(scope, { identityId: member.id, addedBy: owner.id });
           // Register the actual extension provider at its production seam.
           const { registry } = createPluginRegistryFixture(cfg);
-          await using pluginScope = {
-            async [Symbol.asyncDispose]() {
-              await disposePluginRegistryInstances(registry.registry);
-            },
-          };
+          resources.defer(async () => {
+            await disposePluginRegistryInstances(registry.registry);
+          });
           registerVirtualTestPlugin({
             registry,
             config: cfg,
