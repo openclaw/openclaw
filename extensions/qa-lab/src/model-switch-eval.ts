@@ -52,7 +52,6 @@ export function hasModelSwitchContinuitySignal(text: string) {
     lower.includes("final qa tally") ||
     lower.includes("qa run complete") ||
     lower.includes("all mandatory scenarios");
-  const looksOverlong =
-    text.length > 280 || text.includes("\n\n") || text.includes("|---") || text.includes("### ");
-  return mentionsHandoff && mentionsKickoffTask && !hasScopeLeak && !looksOverlong;
+  const looksLikeReport = text.includes("\n\n") || text.includes("|---") || text.includes("### ");
+  return mentionsHandoff && mentionsKickoffTask && !hasScopeLeak && !looksLikeReport;
 }
