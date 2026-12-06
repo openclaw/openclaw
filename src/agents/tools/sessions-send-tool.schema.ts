@@ -110,7 +110,7 @@ export const SessionsSendOutputSchema = Type.Union([
       sessionKey: Type.String(),
       targetDisposition: Type.Union([Type.Literal("queued"), Type.Literal("steered")]),
       delivery: SessionsSendDeliverySchema,
-      watch: Type.Optional(
+      replyWait: Type.Optional(
         Type.Object(
           { status: Type.Literal("unavailable"), reason: Type.String() },
           { additionalProperties: false },

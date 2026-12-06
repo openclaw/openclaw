@@ -574,9 +574,8 @@ Neither field is a target-completion receipt.
 If the target accepts the message but the caller's role cannot observe the target's run
 (for example a session-scoped role without `operator.write`), the result is still
 `status: "accepted"`, with `delivery.status: "skipped"` and
-`watch: { status: "unavailable", reason }` instead of an error. Do not send the
-message again; read the reply later with `sessions_history`. This `watch` object
-describes the reply wait; `watched` reports the separate state watch.
+`replyWait: { status: "unavailable", reason }` instead of an error. Do not send the
+message again; read the reply later with `sessions_history`.
 Separately admitted turns wait for the active reply and delivery to finish. They keep their order behind other agent commands; cancellation or the
 receiver's execution deadline can withdraw a waiting turn before it runs.
 A send accepted by an active turn returns `targetDisposition: "steered"` as soon as

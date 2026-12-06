@@ -400,7 +400,7 @@ it("returns a delivered send as accepted when the guest may not wait for its rep
         runId,
         targetDisposition: "queued",
         delivery: { status: "skipped" },
-        watch: {
+        replyWait: {
           status: "unavailable",
           reason: expect.stringContaining("sessions_history"),
         },

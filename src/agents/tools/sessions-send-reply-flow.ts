@@ -472,7 +472,7 @@ export async function finishSessionsSendReply(params: {
         sessionKey: replyContext.displayKey,
         targetDisposition: start.targetDisposition,
         delivery: { status: "skipped" },
-        watch: {
+        replyWait: {
           status: "unavailable",
           reason:
             "The message was delivered, but this session cannot wait for the target's reply. Do not send it again; read the reply later with sessions_history for this sessionKey.",
