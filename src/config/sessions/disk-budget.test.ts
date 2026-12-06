@@ -3,6 +3,7 @@ import type { PathLike, StatOptions } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it as baseIt, vi } from "vitest";
+import { doctorMigrationBackupPath } from "../../commands/doctor-migration-backup-names.js";
 import { saveLegacySessionStore as saveSessionStore } from "../../infra/state-migrations.legacy-session-store.js";
 import { createFixtureSkillEntry } from "../../skills/test-support/test-helpers.js";
 import {
@@ -159,6 +160,49 @@ describe("enforceSessionDiskBudget", () => {
       "legacy.jsonl.pre-doctor-branch-repair-2026-08-30T10-20-30-000Z.bak": 4096,
       "legacy.jsonl.pre-doctor-openai-codex-repair-2026-08-30T10-20-30-000Z.bak": 4096,
     });
+    expect(await measureSessionPhysicalDiskUsage(storePath)).toMatchObject({ totalBytes: 100 });
+  });
+
+  it("excludes Doctor's recovery images of the session database from usage", async ({
+    dir,
+    storePath,
+  }) => {
+    const databasePath = resolveSqliteTargetFromSessionStorePath(storePath).path;
+    const database = path.basename(databasePath);
+    const backupId = "0f8fad5b-d9cb-469f-a165-70867728950e";
+    const image = (owner: string, format: "full" | "scoped" | "restart-recovery") =>
+      path.basename(doctorMigrationBackupPath(owner, backupId, format));
+    // Doctor owns retention of its images; counting them would evict live history
+    // to pay for bytes session maintenance cannot reclaim.
+    await writeArtifacts(dir, {
+      [database]: 100,
+      [`${database}-wal`]: 7,
+      "notes.txt": 13,
+      [image(databasePath, "full")]: 4096,
+      [image(databasePath, "scoped")]: 4096,
+      [image(databasePath, "restart-recovery")]: 4096,
+      // The same pattern on another database is not this store's recovery image.
+      [image(path.join(dir, "other.sqlite"), "full")]: 50,
+    });
+    expect(await measureSessionPhysicalDiskUsage(storePath)).toMatchObject({
+      databaseWalBytes: 7,
+      totalBytes: 170,
+    });
+  });
+
+  it("excludes recovery images named for a linked database's physical file", async ({
+    dir,
+    storePath,
+  }) => {
+    const databasePath = resolveSqliteTargetFromSessionStorePath(storePath).path;
+    const physicalPath = path.join(dir, "physical.sqlite");
+    await writeArtifacts(dir, {
+      "physical.sqlite": 100,
+      [path.basename(
+        doctorMigrationBackupPath(physicalPath, "0f8fad5b-d9cb-469f-a165-70867728950e", "full"),
+      )]: 4096,
+    });
+    await fs.symlink(physicalPath, databasePath);
     expect(await measureSessionPhysicalDiskUsage(storePath)).toMatchObject({ totalBytes: 100 });
   });
 
