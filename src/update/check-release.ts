@@ -24,7 +24,11 @@ import { getPersistedInstalledPluginIndexCacheEntry } from "../plugins/installed
 import { createPluginCache, withPluginCache } from "../plugins/plugin-cache.js";
 import { buildPluginRegistrySnapshotReport } from "../plugins/status-snapshot.js";
 import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
-import { isUpgradeRestorePath, preflightStateUpgrade } from "../state/state-upgrade-databases.js";
+import {
+  configRepairMountRefusal,
+  isUpgradeRestorePath,
+  preflightStateUpgrade,
+} from "../state/state-upgrade-databases.js";
 import { restoreBundledFiles } from "./bundled-files.js";
 
 type ReleaseSurface = { plugin: string; surface: string; error?: string };
@@ -122,6 +126,10 @@ export async function checkRelease(
         return refuse(
           `config-invalid: ${validated.issues.map((issue) => `${issue.path}: ${issue.message}`).join("; ")}`,
         );
+      }
+      const mountRefusal = configRepairMountRefusal(snapshot.path);
+      if (mountRefusal) {
+        return refuse(mountRefusal);
       }
       config = projected;
     }

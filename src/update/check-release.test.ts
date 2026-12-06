@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { listDirectoryTreeStrictSync } from "../infra/directory-walk.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
+import { mockLinuxMountInfo } from "../plugins/test-helpers/linux-mountinfo.js";
 import {
   OPENCLAW_AGENT_SCHEMA_VERSION,
   OPENCLAW_STATE_SCHEMA_VERSION,
@@ -68,6 +69,22 @@ it.each([
     expect(await fs.readFile(file)).toEqual(before);
     expect(await fs.readFile(configPath)).toEqual(configBefore);
     expect(listDirectoryTreeStrictSync(root)).toEqual(filesBefore);
+  },
+);
+
+it.runIf(process.platform === "linux")(
+  "refuses a repair that would replace a mounted config",
+  async ({ onTestFinished }) => {
+    await fs.writeFile(
+      configPath,
+      JSON.stringify({ agents: { defaults: { heartbeat: { every: "4h" } } } }),
+    );
+    const mount = mockLinuxMountInfo([await fs.realpath(configPath)]);
+    onTestFinished(() => mount.mockRestore());
+    expect(await checkRelease({ env, configPath })).toMatchObject({
+      ok: false,
+      reason: expect.stringContaining("single-file mount"),
+    });
   },
 );
 
