@@ -44,6 +44,7 @@ const { values } = parseArgs({
     samples: { type: "string", default: "10" },
     out: { type: "string" },
     trace: { type: "string" },
+    scenario: { type: "string", multiple: true },
   },
 });
 if (!values.out) {
@@ -188,6 +189,9 @@ try {
       "renewal",
       "rollback",
     ] as const) {
+      if (values.scenario?.length && !values.scenario.includes(scenario)) {
+        continue;
+      }
       for (const ref of order) {
         clientNumber++;
         clientIp = `198.18.${Math.floor(clientNumber / 256) % 256}.${clientNumber % 256}`;
