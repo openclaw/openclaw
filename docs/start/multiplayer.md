@@ -316,10 +316,13 @@ this section first.
    proxy sends a fixed documentation address (`192.0.2.10`) as the client
    address instead.
 
-3. Sign in once as each test account through `http://127.0.0.1:8080`. A profile
-   exists only after its first sign-in, and it starts with the default role.
-   Then assign roles from the maintenance shell. `users.setRole` takes the
-   profile ID from `openclaw users list`, not an email address:
+3. Sign in as each test account through `http://127.0.0.1:8080`. If the Control
+   UI asks to [pair the browser](/gateway/trusted-proxy-auth#control-ui-pairing-behavior),
+   run `openclaw devices approve <requestId>` for that request in the maintenance
+   shell and wait for the browser to connect. The first successful connection
+   creates a profile with the default role. Once both accounts have
+   connected, list their profile IDs and assign roles from the maintenance shell.
+   `users.setRole` takes a profile ID, not an email address:
 
    ```bash
    openclaw users list --json
@@ -331,9 +334,7 @@ this section first.
 
 4. Reconnect as each account. A role sets a ceiling and does not grant scopes
    by itself. In this example Alice gets `operator.admin`, and Bob gets
-   `operator.read` and `operator.write` but cannot use administrator methods. In
-   a browser, the Control UI also pairs a device on first connect; see
-   [Control UI pairing behavior](/gateway/trusted-proxy-auth#control-ui-pairing-behavior).
+   `operator.read` and `operator.write` but cannot use administrator methods.
 
 <Warning>
 With `allowLoopback`, the Gateway trusts every process on the host as much as
