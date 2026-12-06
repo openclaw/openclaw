@@ -33,11 +33,11 @@ function connect(
   return application;
 }
 
-function mountOn(application: ReturnType<typeof connect>) {
+function mountOn(application: ReturnType<typeof connect>, configuredProviders?: string[]) {
   const onPulled = vi.fn();
   const mounted = mountSolid(() => {
     const ModelPullSection = createModelPullSection(application.gateway);
-    return <ModelPullSection onPulled={onPulled} />;
+    return <ModelPullSection onPulled={onPulled} configuredProviders={configuredProviders} />;
   });
   const progress = (payload: Record<string, unknown>) =>
     application.publishEvent({ type: "event", event: PROGRESS, payload });
@@ -71,6 +71,36 @@ it("offers llmman first and selected, then Ollama, and downloads nothing until P
 
   await typeModel(view, "qwen3.8");
   expect(request).not.toHaveBeenCalled();
+});
+
+it.each([
+  [["ollama"], [false, true]],
+  [
+    ["llmman", "ollama"],
+    [true, false],
+  ],
+  [[], [true, false]],
+])("with %j configured, the selected servers are %j", async (configured, checked) => {
+  const view = mountOn(
+    connect(async () => ({})),
+    configured,
+  );
+  await waitForSolid(() =>
+    expect((view.getAllByRole("radio") as HTMLInputElement[]).map((o) => o.checked)).toEqual(
+      checked,
+    ),
+  );
+});
+
+it("lets the person pick llmman when only Ollama is configured", async () => {
+  const view = mountOn(
+    connect(async () => ({})),
+    ["ollama"],
+  );
+  fireEvent.click(view.getAllByRole("radio")[0]!);
+  await waitForSolid(() =>
+    expect((view.getAllByRole("radio")[0] as HTMLInputElement).checked).toBe(true),
+  );
 });
 
 it.each([

@@ -1,4 +1,4 @@
-import { createMemo, For, onSettled, Show } from "solid-js";
+import { createEffect, createMemo, For, onSettled, Show } from "solid-js";
 import type { ApplicationGateway } from "../../app/gateway.ts";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import {
@@ -99,9 +99,15 @@ export function createModelPullSection(gateway: ApplicationGateway) {
   return function ModelPullSection(props: {
     /** The page's own refresh path, run after a successful pull so model lists pick it up. */
     onPulled: () => void;
+    /** Provider ids the page already shows, used to pick the default server. */
+    configuredProviders?: readonly string[];
   }) {
     // The owner outlives this mount, so it reports a pull that finishes after a remount.
     onSettled(() => owner.onPulled(props.onPulled));
+    createEffect(
+      () => props.configuredProviders ?? [],
+      (configured) => owner.useConfiguredProviders(configured),
+    );
     return (
       <Show when={canPull()}>
         <SettingsSection

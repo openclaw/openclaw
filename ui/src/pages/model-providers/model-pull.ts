@@ -20,10 +20,16 @@ export type ModelPullProvider = (typeof MODEL_PULL_PROVIDERS)[number];
  */
 export const modelPullCancelsServerWork = (provider: ModelPullProvider) => provider === "ollama";
 /**
- * The default is always llmman. Reachability is not probed to choose it: a pull to an
- * unreachable server fails visibly, and the person can pick the other server.
+ * The default is llmman, unless only Ollama is configured. Reachability is not probed: a pull to
+ * an unreachable server fails visibly, and the person can pick the other server.
  */
 export const DEFAULT_MODEL_PULL_PROVIDER: ModelPullProvider = "llmman";
+
+export function defaultModelPullProvider(configured: readonly string[]): ModelPullProvider {
+  return configured.includes("ollama") && !configured.includes("llmman")
+    ? "ollama"
+    : DEFAULT_MODEL_PULL_PROVIDER;
+}
 
 const MAX_NOTICES = 5;
 
@@ -88,6 +94,7 @@ class ModelPullOperations {
   private readonly pulledListeners = new Set<() => void>();
 
   private connectionRevision: number;
+  private providerChosen = false;
 
   constructor(private readonly gateway: ApplicationGateway) {
     this.connectionRevision = gateway.connectionRevision;
@@ -104,6 +111,7 @@ class ModelPullOperations {
     if (revision !== this.connectionRevision) {
       this.connectionRevision = revision;
       this.state.provider = DEFAULT_MODEL_PULL_PROVIDER;
+      this.providerChosen = false;
       this.state.model = "";
       this.state.run = null;
     }
@@ -121,7 +129,15 @@ class ModelPullOperations {
   }
 
   setProvider(provider: ModelPullProvider) {
+    this.providerChosen = true;
     this.state.provider = provider;
+  }
+
+  /** Picks the default server from the configured providers until the person picks one. */
+  useConfiguredProviders(configured: readonly string[]) {
+    if (!this.providerChosen && !this.running) {
+      this.state.provider = defaultModelPullProvider(configured);
+    }
   }
 
   setModel(model: string) {
