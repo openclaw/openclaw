@@ -165,6 +165,23 @@ describe("worker deploy build plugin", () => {
         clean: false,
         dts: false,
         logLevel: "silent",
+        inputOptions: async (...args) => {
+          const options =
+            (typeof config.inputOptions === "function"
+              ? await config.inputOptions(...args)
+              : config.inputOptions) ?? args[0];
+          return {
+            ...options,
+            onLog(level, log, defaultHandler) {
+              expect(log.code).not.toBe("INEFFECTIVE_DYNAMIC_IMPORT");
+              if (options.onLog) {
+                options.onLog(level, log, defaultHandler);
+              } else {
+                defaultHandler(level, log);
+              }
+            },
+          };
+        },
         plugins: [
           config.plugins,
           {
