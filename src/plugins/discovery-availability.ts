@@ -25,6 +25,7 @@ const CONFIGURED_PLUGIN_PATH_UNAVAILABLE = "configured-plugin-path-unavailable";
 const CONFIGURED_PLUGIN_PATH_INSPECTION_FAILED = "configured-plugin-path-inspection-failed";
 
 export function shouldSkipIncompatiblePackagePluginApi(params: {
+  inspectingPreviousArtifact?: boolean;
   origin: PluginOrigin;
   packageManifest: OpenClawPackageManifest | undefined;
   pluginId: string;
@@ -47,7 +48,7 @@ export function shouldSkipIncompatiblePackagePluginApi(params: {
     return true;
   }
   const packagePluginApiRange = packagePluginApiRangeCheck.range;
-  if (!packagePluginApiRange) {
+  if (!packagePluginApiRange || params.inspectingPreviousArtifact) {
     return false;
   }
   const compatibilityHostVersion = resolveCompatibilityHostVersion(params.env);

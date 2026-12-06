@@ -4,7 +4,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { hasOwedSessionSpawn } from "../../agents/accepted-session-spawn.js";
 import { listChatRunningSessions } from "../../agents/bash-tools.exec-notify.js";
 import {
-  CODE_MODE_MCP_CATALOG_MISS_MESSAGE,
+  formatMcpCatalogMissMessage,
   isEmbeddedRunTerminalToolFailure,
 } from "../../agents/embedded-agent-runner/terminal-tool-failure.js";
 import { shouldSuppressReasoningPayload } from "../../auto-reply/reply-payload.js";
@@ -69,6 +69,13 @@ export function resolveCronRecoveryClassification(
   return classification && failure?.pendingTools.length
     ? `${classification} staleReason=${failure.staleReason} pendingTools=${JSON.stringify(failure.pendingTools)}`
     : classification;
+}
+
+/** Shared closed notification detail for returned and thrown watchdog failures. */
+export function resolveCronRecoveryFailureDetail(
+  classification?: string,
+): CronFailureNotificationDetail | undefined {
+  return classification?.trim() ? { kind: "agent-stall", classification } : undefined;
 }
 
 export async function finalizeCronRun(params: {
@@ -253,14 +260,7 @@ export async function finalizeCronRun(params: {
       error,
       // Project the closed recovery fact into the operator-facing notification
       // contract so the chat alert shows the cause instead of a generic line.
-      ...(recoveryClassification && recoveryClassification.trim().length > 0
-        ? {
-            failureNotificationDetail: {
-              kind: "agent-stall",
-              classification: recoveryClassification,
-            } satisfies CronFailureNotificationDetail,
-          }
-        : {}),
+      failureNotificationDetail: resolveCronRecoveryFailureDetail(recoveryClassification),
       replyDisposition,
       diagnostics: mergeCronRunDiagnostics(
         prepared.preflightDiagnostics,
@@ -289,7 +289,8 @@ export async function finalizeCronRun(params: {
   const terminalToolFailure = finalRunResult.meta?.terminalToolFailure;
   const hasTerminalToolFailure = isEmbeddedRunTerminalToolFailure(terminalToolFailure);
   if (hasFatalErrorPayload && hasTerminalToolFailure) {
-    summary = CODE_MODE_MCP_CATALOG_MISS_MESSAGE;
+    // The cause names no model text, so the scheduler's alert and repair request can carry it.
+    summary = embeddedRunError = formatMcpCatalogMissMessage(terminalToolFailure);
   }
   const agentDiagnostics = createCronRunDiagnosticsFromAgentResult(finalRunResult, {
     finalStatus: hasFatalErrorPayload ? "error" : "ok",
@@ -460,6 +461,10 @@ export async function finalizeCronRun(params: {
     deliveryPlan: prepared.deliveryPlan,
     deliveryRequested: prepared.deliveryRequested,
     undeliveredRunStatus: hasFatalErrorPayload || pendingPresentationWarningError ? "error" : "ok",
+    executionReplyAlreadyVisible:
+      prepared.inputProvenance === undefined &&
+      prepared.agentSessionKey === prepared.runSessionKey &&
+      replyDisposition === "visible",
     skipDelivery:
       policySuppression ??
       (noChange

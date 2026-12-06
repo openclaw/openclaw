@@ -14,7 +14,6 @@ import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../../../packages/agent
 import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { CURRENT_SESSION_VERSION, SessionManager } from "../../agents/sessions/session-manager.js";
 import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-message-fixtures.js";
-import { clearNodeSqliteKyselyCacheForDatabase } from "../../infra/kysely-sync.js";
 import { requireNodeSqlite } from "../../infra/node-sqlite.js";
 import { withSqliteReaderOwner } from "../../infra/sqlite-reader-lifecycle.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
@@ -57,6 +56,7 @@ import { prepareSessionTranscriptHydration } from "./session-transcript-hydratio
 import { runWithSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
 import { waitForSessionTranscriptProjection as waitProjection } from "./session-transcript-reconcile.js";
 import { transcriptMessage } from "./transcript-message.test-support.js";
+import { observePayloadAcquisition } from "./transcript-payload-acquisition.test-support.js";
 
 const readSessionTranscriptMessageEventCount = (scope: Parameters<typeof messagePage>[0]): number =>
   messagePage(scope, { maxMessages: 0, offset: 0 }).totalMessages;
@@ -349,71 +349,6 @@ async function seedImportedTranscript(scope: Scope, events: unknown[]) {
 
 function readHistory(scope: Scope) {
   return tailPage(scope, { maxBytes: 1024 * 1024, maxMessages: 100, offset: 0 });
-}
-
-function observePayloadAcquisition(
-  connection: ReturnType<typeof openOpenClawAgentDatabase>["db"],
-  marker: string,
-  read: () => void,
-) {
-  const db = requireNativeSqliteDatabase(connection);
-  clearNodeSqliteKyselyCacheForDatabase(db);
-  const prepare = db.prepare.bind(db);
-  const parse = JSON.parse;
-  const restoreStatements: Array<() => void> = [];
-  const pending = new Map<string, number>();
-  let acquiredBytes = 0;
-  let largestRowBytes = 0;
-  let peakPendingBytes = 0;
-  let decodedRows = 0;
-  const prepareSpy = vi.spyOn(db, "prepare").mockImplementation((query) => {
-    const statement = prepare(query);
-    const iterate = statement.iterate.bind(statement);
-    // Observe SQLite result acquisition, including payloads rejected before JSON.parse.
-    const iterateSpy = vi.spyOn(statement, "iterate").mockImplementation(function* (...params) {
-      for (const row of iterate(...params)) {
-        for (const value of Object.values(row)) {
-          if (typeof value === "string" && value.includes(marker)) {
-            const bytes = Buffer.byteLength(value);
-            acquiredBytes += bytes;
-            pending.set(value, bytes);
-            largestRowBytes = Math.max(largestRowBytes, bytes);
-            peakPendingBytes = Math.max(
-              peakPendingBytes,
-              [...pending.values()].reduce((a, b) => a + b, 0),
-            );
-          }
-        }
-        yield row;
-      }
-      return undefined;
-    });
-    restoreStatements.push(() => iterateSpy.mockRestore());
-    return statement;
-  });
-  const parseSpy = vi.spyOn(JSON, "parse").mockImplementation((text, reviver) => {
-    if (typeof text === "string" && text.includes(marker)) {
-      decodedRows++;
-      pending.delete(text);
-    }
-    return parse(text, reviver);
-  });
-  try {
-    read();
-  } finally {
-    parseSpy.mockRestore();
-    prepareSpy.mockRestore();
-    for (const restore of restoreStatements) {
-      restore();
-    }
-  }
-  return {
-    acquiredBytes,
-    largestRowBytes,
-    peakPendingBytes,
-    decodedRows,
-    pendingRows: pending.size,
-  };
 }
 
 it.for(["host", "borrowed"] as const)(
@@ -776,6 +711,64 @@ it("retains the latest boundary and counts earlier resets before a truncated tai
   );
   expect(context.opaqueParents.get("middle")).toBe("summary");
   expect(context.boundaryCount).toBe(2);
+});
+
+it("keeps the latest compaction ahead of superseded checkpoints and newer rows", async ({
+  scope,
+}) => {
+  const systemPrompt = (id: string, parentId: string, data: Record<string, unknown>) =>
+    appendTranscriptEvent(scope, {
+      type: "custom",
+      customType: "openclaw.system-prompt",
+      id,
+      parentId,
+      timestamp: "2026-08-30T00:00:00.000Z",
+      data,
+    });
+  const checkpoint = { prefix: "p".repeat(8192), restart: false };
+  await persist(scope, [user("old", null)]);
+  await appendTranscriptEvent(scope, compaction("summary", "old", "old", "earlier work"));
+  await persist(scope, [user("question", "summary")]);
+  await systemPrompt("checkpoint-1", "question", checkpoint);
+  await systemPrompt("restart", "checkpoint-1", { restart: true, routeKey: "route" });
+  await persist(scope, [assistant("answer", "restart")]);
+  await systemPrompt("checkpoint-2", "answer", checkpoint);
+  await persist(scope, [user("follow-up", "checkpoint-2")]);
+  await systemPrompt("checkpoint-3", "follow-up", checkpoint);
+  const stored = loadTranscriptEventsSync(scope);
+  const bytes = new Map(
+    eventIds(stored).map((id, index) => [id, serializedBytes([stored[index]])]),
+  );
+  const budget = (ids: string[]) => ids.reduce((total, id) => total + bytes.get(id)!, 16);
+  // Charging every checkpoint fills this budget before the summary or the restart marker.
+  const context = readContext(
+    scope,
+    budget([scope.sessionId, "answer", "checkpoint-2", "follow-up", "checkpoint-3"]),
+    100,
+  );
+
+  expect(eventIds(context.events)).toEqual([
+    scope.sessionId,
+    "old",
+    "summary",
+    "question",
+    "restart",
+    "answer",
+    "follow-up",
+    "checkpoint-3",
+  ]);
+  expect(context.serializedBytes).toBe(serializedBytes(context.events));
+  expect(context.truncated).toBe(false);
+
+  // Rows after the summary alone exceed this budget; the summary still outranks them.
+  const tight = readContext(
+    scope,
+    budget([scope.sessionId, "summary", "follow-up", "checkpoint-3"]),
+    100,
+  );
+  expect(eventIds(tight.events)).toEqual([scope.sessionId, "summary", "follow-up", "checkpoint-3"]);
+  expect(tight.serializedBytes).toBe(serializedBytes(tight.events));
+  expect(tight.truncated).toBe(true);
 });
 
 it("keeps reset history closed across compaction with a warm history cache", async ({ scope }) => {

@@ -6,7 +6,7 @@ import fs from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
 import { afterAll, afterEach, beforeEach, expect } from "vitest";
-import { startGatewayWithClient } from "../src/gateway/test-helpers.e2e.js";
+import { connectGatewayClient, startGatewayWithClient } from "../src/gateway/test-helpers.e2e.js";
 import { waitForGatewayActiveWork } from "../src/infra/gateway-active-work.js";
 import { captureEnv, deleteTestEnvValue, setTestEnvValue } from "../src/test-utils/env.js";
 import {
@@ -142,8 +142,8 @@ const KNOWN_TOOL_ADDITIONS: ReadonlyArray<{
   tools: readonly string[];
   owner: string;
 }> = [
-  // Designed exception: with Tool Search off, each turn lists the tools it builds (#201710's opt-out
-  // note in docs/reference/prompt-caching.md#stable-tools-between-turns). After a switch to a second
+  // Designed exception: with Tool Search off, each turn lists the tools it builds (see
+  // docs/reference/prompt-caching.md#stable-tools-between-turns). After a switch to a second
   // provider, turns started by a subagent completion or an inter-session message list two more
   // tools than user turns do.
   {
@@ -173,8 +173,7 @@ export function unknownChange(
 }
 
 // A silent reply is dropped from replay, so the user turns around it merge into one message.
-// Bedrock merges every adjacent user pair. Accepted gap (closed
-// https://github.com/openclaw/openclaw/pull/201654: no production impact on our hosts).
+// Bedrock merges every adjacent user pair. This accepted gap has no production impact on our hosts.
 const SILENT_MERGE_APIS = new Set<Api>(["bedrock-converse-stream"]);
 // The known-break name for that merge.
 const SILENT_MERGE = "silent-merge";
@@ -387,6 +386,7 @@ export function usePrefixRandomizedJourney(defaultSeeds: string) {
       });
     });
     let gateway: Awaited<ReturnType<typeof startGatewayWithClient>> | undefined;
+    let chatClient: Awaited<ReturnType<typeof connectGatewayClient>> | undefined;
     let transportEnv: ReturnType<typeof captureEnv> | undefined;
     try {
       const origin = await listenProofProvider(server);
@@ -452,6 +452,15 @@ export function usePrefixRandomizedJourney(defaultSeeds: string) {
         clientDisplayName: "prefix-randomized",
       });
       const client = gateway.client;
+      // With Tool Search off the admin's automation management fields are intentionally absent
+      // on internal turns. Compare ordinary chat turns; keep admin for fixture control only.
+      if (!toolSearch) {
+        chatClient = await connectGatewayClient({
+          url: `ws://127.0.0.1:${gateway.port}`,
+          token: TOKEN,
+          scopes: ["operator.write"],
+        });
+      }
       const settle = async () => {
         await waitForGatewayActiveWork(20_000);
         let count = -1;
@@ -463,7 +472,7 @@ export function usePrefixRandomizedJourney(defaultSeeds: string) {
         }
       };
       const send = async (sessionKey: string, message: string, attachments?: unknown[]) => {
-        const started = await client.request<{ runId?: string }>("chat.send", {
+        const started = await (chatClient ?? client).request<{ runId?: string }>("chat.send", {
           sessionKey,
           message,
           deliver: false,
@@ -569,12 +578,12 @@ export function usePrefixRandomizedJourney(defaultSeeds: string) {
                   // Tool Search lists a deferred tool in its directory; a later directory arrives
                   // as a prompt update, so the newest one counts.
                   .map(({ request }) => {
-                    const directory = request.text.slice(
-                      request.text.lastIndexOf("Deferred Tool Schemas"),
-                    );
+                    const names = [...request.text.matchAll(/Deferred tools: ([^\\"]+)/g)].at(
+                      -1,
+                    )?.[1];
                     return (
                       toolNames(request.tools).includes("web_fetch") ||
-                      directory.includes("- web_fetch (")
+                      (names?.split(", ").includes("web_fetch") ?? false)
                     );
                   }),
                 `step ${step} toolsChanged`,
@@ -667,7 +676,11 @@ export function usePrefixRandomizedJourney(defaultSeeds: string) {
         throw new Error(`${String(error)}\n${seen.join("\n")}`, { cause: error });
       }
     } finally {
-      await fixture.close(gateway, server, true);
+      try {
+        await chatClient?.stopAndWait();
+      } finally {
+        await fixture.close(gateway, server, true);
+      }
       transportEnv?.restore();
     }
   };

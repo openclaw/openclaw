@@ -117,7 +117,7 @@ export function SystemsBackups(props: { controller: Systems; onDetails?: () => v
       {message}
       {props.onDetails ? null : (
         <button
-          class="systems-backups__check"
+          class="systems-backups__check systems-focus"
           disabled={read.pending() || !props.controller.connected()}
           onClick={() => void props.controller.refreshBackups()}
         >
@@ -132,9 +132,11 @@ export function SystemsBackups(props: { controller: Systems; onDetails?: () => v
       aria-label={t("systems.backups.title")}
       aria-busy={read.pending() ? "true" : "false"}
     >
-      <h2>{t("systems.backups.title")}</h2>
+      <h2 class={{ "sparkline-tile__label": Boolean(props.onDetails) }}>
+        {t("systems.backups.title")}
+      </h2>
       {props.onDetails ? (
-        <button class="systems-summary-link" onClick={() => props.onDetails?.()}>
+        <button class="systems-summary-link systems-focus" onClick={() => props.onDetails?.()}>
           {t("systems.backups.details")}
         </button>
       ) : null}
@@ -230,7 +232,7 @@ export function SystemsBackups(props: { controller: Systems; onDetails?: () => v
                           </span>
                         </div>
                         <button
-                          class="systems-backups__check"
+                          class="systems-backups__check systems-focus"
                           disabled={busy() || !props.controller.connected()}
                           aria-label={t("systems.backups.checkLocation", { name: location.name })}
                           onClick={() => void props.controller.probeStorage(location.name)}

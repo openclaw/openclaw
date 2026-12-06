@@ -33,7 +33,7 @@ async function invoke(
   params: unknown,
   companion: Partial<Record<"ask" | "state" | "reset", ReturnType<typeof vi.fn>>>,
   {
-    client = { connId: "conn-1" },
+    client = { ...sharingPolicyClient({ scopes: [] }), connId: "conn-1" },
     signal,
     config = { agents: { entries: { main: {} } } },
   }: { client?: { connId?: string }; signal?: AbortSignal; config?: Record<string, unknown> } = {},
@@ -330,6 +330,7 @@ it("reads companion visibility while an unrelated writer remains admitted", asyn
       expectError(hidden, "INVALID_REQUEST");
       expect(state).toHaveBeenCalledExactlyOnceWith({
         agentId: "main",
+        entry: expect.objectContaining({ sessionId: "companion-shared" }),
         sessionKey: keys[0],
         ownerId: `profile:${client.authenticatedUserProfile?.profileId}`,
       });

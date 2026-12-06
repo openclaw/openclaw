@@ -344,30 +344,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.credentialStartupTask = Task { @MainActor [weak self] in
             guard let self else { return }
             defer { self.credentialStartupTask = nil }
+            var installedService: GatewayLaunchAgentManager.InstalledServiceCLI?
             do {
                 let root = DeviceIdentityStore.stateDirectoryURL
                 let executionRoot = OpenClawPaths.stateDirURL
                 if BundledRuntime.isBundledApp {
                     let prepare = {
                         try await ClientCredentialStartup.prepare(
-                            executionRoot: executionRoot,
+                            root: executionRoot,
                             configURL: OpenClawPaths.configURL)
                     }
-                    if let replacement = await StaleGatewayServiceReplacement.detect() {
+                    installedService = GatewayLaunchAgentManager.installedServiceCLI()
+                    if let replacement = await StaleGatewayServiceReplacement.detect(previous: installedService) {
                         self.credentialLogger
-                            .info("Replacing the previous build's Gateway service before credential preparation")
-                        if let error = try await replacement.run(prepareCredentials: prepare) {
-                            self.credentialLogger
-                                .error("Stale Gateway service replacement failed: \(error, privacy: .public)")
-                        }
-                    } else {
-                        try await prepare()
+                            .info("Moving the previous build's Gateway to this build before credential preparation")
+                        try await replacement.run()
                     }
+                    try await prepare()
                 }
                 try Task.checkCancellation()
                 // Independent native identities retain their native import owner.
                 // The shared execution root is prepared by its matching CLI first.
-                try DeviceCredentialAccess.prepareAppRoots(identityRoot: root, executionRoot: executionRoot)
+                try await ClientCredentialStartup.admitAppRoots(identityRoot: root, executionRoot: executionRoot)
                 guard await MacControlServer.shared.startAndWait() else {
                     throw GatewayHostingError(message: "The local credential control server could not start.")
                 }
@@ -395,24 +393,60 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 guard !Task.isCancelled else { return }
                 self.credentialLogger
                     .error("Credential startup failed: \(error.localizedDescription, privacy: .public)")
-                self.showCredentialStartupFailure()
+                self.showCredentialStartupFailure(error, installedService: installedService)
             }
         }
     }
 
-    private func showCredentialStartupFailure() {
-        let message = "Quit OpenClaw, run openclaw doctor --fix with the matching CLI, then reopen OpenClaw. " +
-            "If you restored a backup, restore its matching client credentials too."
-        self.credentialLogger
-            .error("Client credentials unavailable. Run openclaw doctor --fix before reopening the app.")
+    static func credentialStartupAlert(
+        for error: Error,
+        installedService: GatewayLaunchAgentManager.InstalledServiceCLI?) -> (title: String, message: String)
+    {
+        if let update = error as? StaleGatewayServiceReplacement.Failure {
+            return (String(localized: "OpenClaw could not update its Gateway"), update.message)
+        }
+        if let mismatch = error as? NewerStateSchemaError {
+            return (String(localized: "OpenClaw app update required"), mismatch.localizedDescription)
+        }
+        if error is ClientCredentialStartup.GatewayServiceSchemaRefusal, let installedService,
+           !installedService.usesAppManagedCLI
+        {
+            return (
+                String(localized: "The macOS app and Gateway are on different versions"),
+                String(localized: "Run openclaw update."))
+        }
+        return (
+            String(localized: "OpenClaw client credentials need recovery"),
+            "Quit OpenClaw, run openclaw doctor --fix with the matching CLI, then reopen OpenClaw. " +
+                "If you restored a backup, restore its matching client credentials too.")
+    }
+
+    private func showCredentialStartupFailure(
+        _ error: Error, installedService: GatewayLaunchAgentManager.InstalledServiceCLI?)
+    {
+        let (title, message) = Self.credentialStartupAlert(for: error, installedService: installedService)
+        self.credentialLogger.error("\(title, privacy: .public). \(message, privacy: .public)")
         if AppLaunchRuntimePlan.current.allowsActivation {
             let alert = NSAlert()
             alert.alertStyle = .critical
-            alert.messageText = "OpenClaw client credentials need recovery"
+            alert.messageText = title
             alert.informativeText = message
-            AppActivation.shared.presentAlert(alert)
+            if error is NewerStateSchemaError,
+               let releases = URL(string: "https://github.com/openclaw/openclaw/releases")
+            {
+                // This path cannot depend on Sparkle or Gateway credentials having started.
+                alert.addButton(withTitle: "Open Downloads")
+                alert.addButton(withTitle: "Quit")
+                AppActivation.shared.presentAlert(alert) { response in
+                    if response == .alertFirstButtonReturn {
+                        AppActivation.shared.open(releases)
+                    }
+                }
+            } else {
+                AppActivation.shared.presentAlert(alert)
+            }
         } else {
-            fputs("OpenClaw client credentials need recovery. \(message)\n", stderr)
+            fputs("\(title). \(message)\n", stderr)
         }
         Self.requestTermination()
     }

@@ -2,7 +2,6 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { redactSensitiveUrlLikeString } from "@openclaw/net-policy/redact-sensitive-url";
 import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
-import { sha256HexPrefixCore } from "../infra/crypto-digest.js";
 import { pathExists } from "../infra/fs-safe.js";
 import { acquireGitSource } from "../infra/git-source.js";
 import {
@@ -22,8 +21,12 @@ import {
 } from "../infra/safe-package-install.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { resolveUserPath } from "../utils.js";
-import { isImmutableGitCommitRef, parseGitPluginSpec } from "./git-source-spec.js";
-import { resolveDefaultPluginGitDir } from "./install-paths.js";
+import {
+  formatLocalGitSpecForDisplay,
+  isImmutableGitCommitRef,
+  parseGitPluginSpec,
+} from "./git-source-spec.js";
+import { resolveDefaultPluginGitDir, resolvePluginGitRepoDir } from "./install-paths.js";
 import {
   preflightPluginGitInstallPolicy,
   type InstallSafetyOverrides,
@@ -100,12 +103,7 @@ export async function installPluginFromGitSpec(
 
   const { workTimeoutMs } = resolveTimedInstallModeOptions(params, {});
   const gitRoot = params.gitDir ? resolveUserPath(params.gitDir) : resolveDefaultPluginGitDir();
-  const redactedSpec = redactSensitiveUrlLikeString(parsed.normalizedSpec);
-  const persistentRepoDir = path.join(
-    gitRoot,
-    `git-${sha256HexPrefixCore(redactedSpec, 16)}`,
-    "repo",
-  );
+  const persistentRepoDir = resolvePluginGitRepoDir(gitRoot, parsed.normalizedSpec);
   const effectiveMode =
     params.mode === "update" && (await pathExists(persistentRepoDir)) ? "update" : "install";
   const availability = await ensureInstallTargetAvailableForMode({
@@ -117,11 +115,11 @@ export async function installPluginFromGitSpec(
     return availability;
   }
   const prepare = async (repoDir: string): Promise<GitPluginInstallResult> => {
-    params.logger?.info?.(
-      `Cloning ${sanitizeForLog(redactSensitiveUrlLikeString(parsed.label))}...`,
-    );
+    const label = formatLocalGitSpecForDisplay(parsed.input) ?? parsed.label;
+    params.logger?.info?.(`Cloning ${sanitizeForLog(redactSensitiveUrlLikeString(label))}...`);
     const acquired = await acquireGitSource({
       ...parsed,
+      label,
       repoDir,
       refMode: "resolve-remote",
       timeoutMs: params.timeoutMs,

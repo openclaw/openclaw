@@ -63,6 +63,7 @@ import { resolveNodeRunner } from "./shared.js";
 import type {
   ManagedGatewayUpdateVerdict,
   ManagedServicePackageUpdatePlan,
+  ManagedServiceStopParams,
 } from "./update-command-service-context-types.js";
 import { resolveUpdateServiceHeapEnv } from "./update-command-service-env.js";
 
@@ -224,6 +225,7 @@ export function observedSystemdManagerUid(state: GatewayServiceState): number | 
 export async function inspectManagedGatewayServiceBeforeUpdate(params: {
   root?: string;
   state: GatewayServiceState;
+  updateInstallKind?: ManagedServiceStopParams["updateInstallKind"];
   retainedCommand?: boolean;
   allowIncompleteInspection?: boolean;
   allowInstallRootChange?: boolean;
@@ -325,12 +327,13 @@ export async function inspectManagedGatewayServiceBeforeUpdate(params: {
         kind: "owned",
         root,
         fingerprint,
-        // A unit that names the Git release launcher, or a converted checkout entry that
-        // forwards to it, is written once; switches never change it.
+        // Git releases switch behind a stable launcher; leaving Git for a package
+        // instead requires rebinding the same owned definition.
         refreshDefinition:
           (state.definitionMutationCapability?.kind ?? "writable") === "writable" &&
-          !command.programArguments.some((arg) => path.basename(arg) === GIT_RELEASE_LAUNCHER) &&
-          !isForwardedServiceEntrypoint(command),
+          (params.updateInstallKind === "package" ||
+            (!command.programArguments.some((arg) => path.basename(arg) === GIT_RELEASE_LAUNCHER) &&
+              !isForwardedServiceEntrypoint(command))),
       }
     : { kind: "unresolved", root, fingerprint };
 }
@@ -582,15 +585,19 @@ export async function resolveUpdatedGatewayRestartPort(params: {
 }): Promise<number> {
   const env = params.serviceEnv ?? params.processEnv ?? process.env;
   let config = params.config;
-  if (params.serviceCommand) {
+  // Another account's unit does not choose the port this caller probes with its own credentials.
+  const serviceCommand = params.serviceCommand?.foreignServiceAccount
+    ? null
+    : params.serviceCommand;
+  if (serviceCommand) {
     // Preserved launchers keep their explicit port and their own config context;
     // refresh callers omit the old command and use the intended new configuration.
-    const port = parseTcpPortFromArgs(params.serviceCommand.programArguments);
+    const port = parseTcpPortFromArgs(serviceCommand.programArguments);
     if (port !== null) {
       return port;
     }
   }
-  if (params.serviceCommand || !config) {
+  if (serviceCommand || !config) {
     config = await createConfigIO({
       env,
       observe: false,

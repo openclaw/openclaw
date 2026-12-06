@@ -6,6 +6,7 @@ import {
   subagentRuns,
 } from "../agents/subagents/registry/subagent-registry-memory.js";
 import { mutateSubagentRuns } from "../agents/subagents/registry/subagent-registry-persistence.js";
+import { hasRequesterWakeForRun } from "../agents/subagents/registry/subagent-registry-read.js";
 import { resumeSubagentRun } from "../agents/subagents/registry/subagent-registry.js";
 import type { SubagentRunRecord } from "../agents/subagents/registry/subagent-registry.types.js";
 import {
@@ -29,7 +30,6 @@ import {
 } from "../config/sessions/transcript-lease.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../config/sessions/transcript-write-context-store.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
-import { GatewayOperatorRecoveryAuthorizationError } from "../infra/restart-recovery-errors.js";
 import {
   bindGatewayContextResolver,
   withPluginRuntimeGatewayContextResolver,
@@ -42,6 +42,7 @@ import { parseAgentSessionKey } from "../routing/session-key.js";
 import { chatRef } from "../sessions/chat-ref.js";
 import { UserProfileNotFoundError } from "../state/user-profiles-schema.js";
 import { GatewayOperatorAccessDeniedError } from "./operator-access-policy.js";
+import { OperatorRefusalError, operatorRefusalText } from "./operator-refusal.js";
 import { restoreGatewayQueuedOperatorRecovery } from "./operator-run-recovery.js";
 import { WRITE_SCOPE } from "./operator-scopes.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
@@ -53,11 +54,12 @@ import type {
   PreparedRestartStore,
   RestartResumeParams,
 } from "./session-restart-resume-discovery.js";
-import { prepareSessionSystemTurnAuthority } from "./session-system-turn-authority.js";
 
 /** Fixed wording: no requester, grant, or result content reaches the chat. */
-const RESTART_COMPLETION_REFUSED_NOTICE =
-  "A background task's result couldn't be delivered because the access it ran under has ended.";
+const RESTART_COMPLETION_REFUSED_NOTICE = operatorRefusalText(
+  "requester-access-ended",
+  "deliver a background task's result",
+);
 const REFUSED_NOTICE_SOURCE = "restart-completion-refused";
 /** Results older than this settle without a chat notice. */
 const REFUSED_NOTICE_MAX_AGE_MS = 7 * 24 * 60 * 60_000;
@@ -69,8 +71,11 @@ const REFUSED_NOTICE_MAX_AGE_MS = 7 * 24 * 60 * 60_000;
  * facts, such as the shared session generation, that the new process may rebuild).
  */
 function isDefiniteRecoveryRefusal(error: unknown): boolean {
-  if (!(error instanceof GatewayOperatorRecoveryAuthorizationError)) {
+  if (!(error instanceof OperatorRefusalError)) {
     return false;
+  }
+  if (error.refusal === "requester-source-unavailable") {
+    return true;
   }
   const cause = error.cause;
   return (
@@ -105,7 +110,7 @@ export async function prepareRestartCompletionCustody(
   { target, entries }: Pick<PreparedRestartStore, "target" | "entries">,
 ): Promise<{
   assertCurrent: () => void;
-  ownsInput: (row: SessionPendingInputRow, agentId: string) => boolean;
+  ownsInput: (row: SessionPendingInputRow, agentId: string, yieldedRunId?: string) => boolean;
   resume: () => void;
 }> {
   const assertCurrent = () => {
@@ -146,7 +151,7 @@ export async function prepareRestartCompletionCustody(
   }
   return {
     assertCurrent,
-    ownsInput: (row, agentId) => {
+    ownsInput: (row, agentId, yieldedRunId) => {
       assertCurrent();
       const message = parseSessionPendingInputMessage(row.message_json);
       if (
@@ -162,6 +167,9 @@ export async function prepareRestartCompletionCustody(
       // recovered cohort retains its input; orphaned or refused sources still fail.
       return runs.some(
         (entry) =>
+          (yieldedRunId === undefined ||
+            (entry.requesterSettleWake?.requesterYieldBatch === true &&
+              hasRequesterWakeForRun(entry, yieldedRunId))) &&
           recovered.some((owner) => isSameSubagentRunOwner(entry, owner)) &&
           !subagentRuns.isCompletionAuthorityRetired(entry) &&
           entry.requesterSettleWake?.batchRunIds?.some(
@@ -220,6 +228,7 @@ async function recoverRequesterCompletionCustody(params: {
   }
   const recovered: SubagentRunRecord[] = [];
   const refused: SubagentRunRecord[] = [];
+  const sourceUnavailable: SubagentRunRecord[] = [];
   let target: TranscriptLease | undefined;
   try {
     target = await acquireTranscriptLease(
@@ -231,20 +240,13 @@ async function recoverRequesterCompletionCustody(params: {
     for (const child of pending) {
       let authority: { authority: AdmittedRunOperatorAuthority; release: () => void } | undefined;
       try {
-        // Re-admit the spawning requester's saved source; the woken turn checks session access
-        // when it starts. Older rows use the session principal, else the System write baseline.
-        const source = child.requesterOperatorSource;
-        authority = source
-          ? await restoreGatewayQueuedOperatorRecovery({ agentId, source, context, assertCurrent })
-          : await prepareSessionSystemTurnAuthority({
-              context,
-              agentId,
-              sessionKey,
-              storePath,
-              sessionId: entry.sessionId,
-              preserveRecordedSource: true,
-              assertCurrent,
-            });
+        // Only the spawning requester's saved source can authorize the woken turn.
+        authority = await restoreGatewayQueuedOperatorRecovery({
+          agentId,
+          source: child.requesterOperatorSource ?? { kind: "unavailable", reason: "no-source" },
+          context,
+          assertCurrent,
+        });
         await withPluginRuntimeGatewayContextResolver(context.resolveGatewayContext, () =>
           withOperatorToolGatewayAuthority(
             {
@@ -282,7 +284,10 @@ async function recoverRequesterCompletionCustody(params: {
           `Restart completion recovery failed for ${child.runId} in ${sessionKey}: ${String(error)}`,
         );
         if (isDefiniteRecoveryRefusal(error)) {
-          refused.push(child);
+          (error instanceof OperatorRefusalError && error.refusal === "requester-source-unavailable"
+            ? sourceUnavailable
+            : refused
+          ).push(child);
         }
       } finally {
         authority?.release();
@@ -292,11 +297,24 @@ async function recoverRequesterCompletionCustody(params: {
     target?.release();
   }
   let settledWithoutNotice = 0;
-  if (refused.length) {
+  for (const group of [
+    { rows: refused, notice: RESTART_COMPLETION_REFUSED_NOTICE },
+    {
+      rows: sourceUnavailable,
+      notice: operatorRefusalText(
+        "requester-source-unavailable",
+        "deliver a background task's result",
+      ),
+    },
+  ]) {
+    if (!group.rows.length) {
+      continue;
+    }
     try {
-      settledWithoutNotice = await settleRefusedRestartCompletions({
+      settledWithoutNotice += await settleRefusedRestartCompletions({
         chat: { agentId, sessionKey, storePath, sessionId: entry.sessionId },
-        refused,
+        refused: group.rows,
+        notice: group.notice,
         assertCurrent,
       });
     } catch (error) {
@@ -334,9 +352,10 @@ function latestRecordedTime(child: SubagentRunRecord): number {
 async function settleRefusedRestartCompletions(params: {
   chat: { agentId: string; sessionKey: string; storePath: string; sessionId: string };
   refused: readonly SubagentRunRecord[];
+  notice: string;
   assertCurrent: () => void;
 }): Promise<number> {
-  const { chat, refused, assertCurrent } = params;
+  const { chat, refused, notice, assertCurrent } = params;
   const now = Date.now();
   const recent = refused.filter(
     (child) => now - latestRecordedTime(child) <= REFUSED_NOTICE_MAX_AGE_MS,
@@ -361,7 +380,7 @@ async function settleRefusedRestartCompletions(params: {
             ? undefined
             : {
                 customType: "openclaw.system-note",
-                content: RESTART_COMPLETION_REFUSED_NOTICE,
+                content: notice,
                 display: true,
                 details: { source: REFUSED_NOTICE_SOURCE, resultsKey },
               };
@@ -394,7 +413,7 @@ async function settleRefusedRestartCompletions(params: {
             discardedAt: now,
             queueId: undefined,
             nextAttemptAt: undefined,
-            lastError: "Restart recovery refused: the requester's access has ended.",
+            lastError: notice,
           },
         });
       }

@@ -8,7 +8,6 @@ import { SqliteWorkerError } from "../infra/sqlite-worker-contract.js";
 import { WorkerTaskError } from "../infra/worker-task-pool.js";
 import {
   buildFailoverRemediationHint,
-  buildProviderReauthCommand,
   coerceToFailoverError,
   describeFailoverError,
   FailoverError,
@@ -25,6 +24,7 @@ import { findLocalWorkerTaskFailure } from "./failover/local-preparation-error.j
 import type { FailoverReason } from "./failover/signal.js";
 import { AgentHarnessPreflightError } from "./harness/errors.js";
 import { PreparedModelRuntimePublicationSupersededError } from "./prepared-model-runtime.errors.js";
+import { buildProviderReauthCommand } from "./provider-reauth-command.js";
 
 // These fixtures exercise core classification without cold-loading provider runtimes.
 vi.mock("../plugins/provider-hook-runtime.js", async (importOriginal) => {

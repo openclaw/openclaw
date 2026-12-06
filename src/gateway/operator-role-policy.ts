@@ -17,6 +17,7 @@ import {
 import { notifyListeners, registerListener } from "../shared/listeners.js";
 import { roleScopesAllow } from "../shared/operator-scope-compat.js";
 import { captureResidentUserProfileAccess } from "../state/user-profile-list.js";
+import type { UserProfileRoleChange } from "../state/user-profile-writes.js";
 import { bumpGatewayAccessRevision } from "./gateway-access-revision.js";
 import {
   isOpenClawIdTunnelPrincipalCurrent,
@@ -24,6 +25,7 @@ import {
   openclawIdTunnelRolePolicy,
   openclawIdSubjectRolePolicy,
 } from "./openclaw-id/tunnel-principal.js";
+import { operatorRefusalText } from "./operator-refusal.js";
 import {
   isNamedOperatorRoleEnforcementEnabled,
   isOperatorRoleEnforcedFor,
@@ -50,12 +52,85 @@ type OperatorRolePolicyChange =
   | { kind: "assignment"; profileId: string; roleOnly: boolean }
   | { kind: "config"; context: object };
 const policyListeners = new Set<(change: OperatorRolePolicyChange) => void>();
-let assignmentRevision = 0;
 const deniedOperatorRole: GatewayOperatorRoleDefinition = {
   sessions: { others: "none" },
   agents: [],
   scopes: [],
 };
+const unrestrictedOperatorRole: GatewayOperatorRoleDefinition = {
+  sessions: { others: "write" },
+  agents: "*",
+  scopes: [ADMIN_SCOPE],
+};
+
+type RoleSessions = GatewayOperatorRoleDefinition["sessions"];
+
+const OTHERS_ORDER = ["none", "invited", "view", "suggest", "write"];
+// Without a ceiling a member's stored level is ignored; any ceiling applies it
+// (resolveSessionMemberAccess), so "uncapped" ranks above "send".
+const INVITED_ORDER = ["read", "suggest", "send", "uncapped"];
+
+/**
+ * Session permissions narrow when role-wide reach drops along none < invited < view < suggest <
+ * write, or, below write, when the invitation ceiling for member sessions drops. Between two
+ * "invited" roles an absent ceiling ranks above send; elsewhere adding or removing a ceiling
+ * changes what membership grants without either being wider, so it counts as a loss. Invited tool
+ * and permission limits apply to the next request.
+ */
+function sessionsNarrowed(before: RoleSessions, after: RoleSessions): boolean {
+  if (before.others === "none" || after.others === "write") {
+    return false;
+  }
+  if (OTHERS_ORDER.indexOf(after.others) < OTHERS_ORDER.indexOf(before.others)) {
+    return true;
+  }
+  if (before.others === "invited" && after.others === "invited") {
+    return (
+      INVITED_ORDER.indexOf(after.maxInvitedAccess ?? "uncapped") <
+      INVITED_ORDER.indexOf(before.maxInvitedAccess ?? "uncapped")
+    );
+  }
+  if (before.maxInvitedAccess && after.maxInvitedAccess) {
+    return (
+      INVITED_ORDER.indexOf(after.maxInvitedAccess) < INVITED_ORDER.indexOf(before.maxInvitedAccess)
+    );
+  }
+  return before.maxInvitedAccess !== after.maxInvitedAccess;
+}
+
+/**
+ * A role write loses access unless the new effective role keeps every operator scope, agent and
+ * session permission of the old one. An unenforced role has no named-role ceiling; an enforced
+ * but unresolved role denies access. Other limits apply to the next request only.
+ */
+export function roleChangeLosesAccess(
+  cfg: OpenClawConfig,
+  change: UserProfileRoleChange,
+  identity: { githubLogin?: string | null; openclawIdAccountIds?: readonly string[] } | undefined,
+  membership?: { before: boolean; after: boolean },
+): boolean {
+  const subject = operatorRoleSubject({ ...identity, profileId: change.profileId });
+  const definition = (role: string | null, openclawIdMember: boolean) =>
+    resolveOperatorRolePolicyForAssignment(
+      change.profileId,
+      role,
+      cfg,
+      identity?.githubLogin ?? null,
+      { ...subject, openclawIdMember },
+    ) ?? unrestrictedOperatorRole;
+  const before = definition(change.previousRole, membership?.before ?? subject.openclawIdMember);
+  const after = definition(change.role, membership?.after ?? subject.openclawIdMember);
+  return (
+    !roleScopesAllow({
+      role: "operator",
+      requestedScopes: before.scopes,
+      allowedScopes: after.scopes,
+    }) ||
+    (after.agents !== "*" &&
+      (before.agents === "*" || before.agents.some((agent) => !after.agents.includes(agent)))) ||
+    sessionsNarrowed(before.sessions, after.sessions)
+  );
+}
 
 type GatewaySessionAgentAuthorization = {
   cfg: OpenClawConfig;
@@ -80,7 +155,6 @@ export function invalidateOperatorRolePolicy(
   profileId: string,
   opts?: { roleOnly?: boolean },
 ): void {
-  assignmentRevision += 1;
   bumpGatewayAccessRevision();
   for (const reported of reportedUnknownAssignments) {
     if (reported.startsWith(`${profileId}:`)) {
@@ -105,10 +179,6 @@ export function publishOperatorRoleConfigChange(context: object | undefined): vo
   if (context) {
     notifyListeners([...policyListeners], { kind: "config", context });
   }
-}
-
-export function readOperatorRolePolicyRevision(): number {
-  return assignmentRevision;
 }
 
 /** Resolve names once for both authorization and the administrative profile projection. */
@@ -340,6 +410,12 @@ export function resolveOperatorRolePolicy(
   );
 }
 
+/** A role's project grant and the verified GitHub accounts of the person it applies to. */
+export type CurrentProjectGrant = {
+  projects: NonNullable<GatewayOperatorRoleDefinition["projects"]>;
+  githubAccountIds?: readonly number[];
+};
+
 type ProjectGrantSubject =
   | { client: GatewayClient | null | undefined }
   | {
@@ -355,17 +431,25 @@ type ProjectGrantSubject =
 export function resolveCurrentProjectGrant(
   cfg: OpenClawConfig,
   subject: ProjectGrantSubject,
-): GatewayOperatorRoleDefinition["projects"] {
+): CurrentProjectGrant | undefined {
   if ("profileId" in subject) {
     const { profileId } = subject;
-    return openclawIdSubjectRolePolicy(subject.openclawIdPrincipal, () => {
+    // One reader for the profile's identity and verified GitHub accounts.
+    const profileAccess = (id: string) => captureResidentUserProfileAccess(id);
+    const projects = openclawIdSubjectRolePolicy(subject.openclawIdPrincipal, () => {
       const policy = resolveOperatorRolePolicyForProfile(profileId, cfg);
-      return policy &&
-        profileId &&
-        captureResidentUserProfileAccess(profileId).assertCurrent().id !== profileId
+      return policy && profileId && profileAccess(profileId).assertCurrent().id !== profileId
         ? undefined
         : policy;
     })?.projects;
+    if (!projects) {
+      return undefined;
+    }
+    // Private granted repositories also need the person's own verified GitHub access.
+    const githubAccountIds = profileId
+      ? profileAccess(profileId).readCurrentFacts().githubAccountIds
+      : undefined;
+    return githubAccountIds?.length ? { projects, githubAccountIds } : { projects };
   }
   const { client } = subject;
   if (!resolveOperatorRolePolicy(client ?? null, cfg)) {
@@ -468,7 +552,7 @@ export function authorizeGatewaySessionCreation(
   }
   return errorShape(
     ErrorCodes.FORBIDDEN,
-    `Your operator role cannot create sessions for agent "${params.agentId}"; choose an allowed agent or ask a gateway administrator to update your role.`,
+    operatorRefusalText("agent-not-in-role", `start a session with agent "${params.agentId}"`),
   );
 }
 
@@ -517,7 +601,54 @@ export function assertOperatorCloudProfileDispatchAllowed(params: {
   throw new SessionMutationAuthorizationChangedError(
     errorShape(
       ErrorCodes.FORBIDDEN,
-      "Your operator role cannot dispatch to this cloud profile; choose your own session and an allowed profile, or ask a gateway administrator to update your role.",
+      !role || role.scopes.includes(ADMIN_SCOPE)
+        ? "This dispatch requires admin access (operator.admin). For CLI calls, pass --admin to request it."
+        : "Your operator role cannot dispatch to this cloud profile; choose your own session and an allowed profile, or ask a gateway administrator to update your role.",
     ),
   );
+}
+
+const OPERATOR_ROLE_SELF_LOCKOUT_MESSAGE =
+  "This change would remove your administrator access (operator.admin), and you could no longer manage roles. Assign yourself a role that includes operator.admin first, then try again.";
+
+/**
+ * Returns a refusal when a role change would leave the person making it without
+ * operator.admin. `assignment` previews a pending users.setRole; otherwise the person's
+ * current assignment is resolved under `config`. The gateway owner and shared-token
+ * connections are never under roles, so they cannot lock themselves out this way.
+ */
+export function resolveOperatorRoleSelfLockout(params: {
+  client: GatewayClient | null | undefined;
+  config: OpenClawConfig;
+  assignment?: { profileId: string; role: string | null };
+}): string | undefined {
+  const { client } = params;
+  const profileId = client?.authenticatedUserProfile?.profileId;
+  if (
+    !profileId ||
+    profileId === GATEWAY_OWNER_PROFILE_ID ||
+    client?.connect?.role !== "operator"
+  ) {
+    return undefined;
+  }
+  const profile = captureResidentUserProfileAccess(profileId).readCurrentFacts();
+  // An assignment names either the alias the caller used or the canonical row.
+  const assigned =
+    params.assignment &&
+    (params.assignment.profileId === profileId || params.assignment.profileId === profile.profileId)
+      ? params.assignment.role
+      : profile.assignedRole;
+  // An OpenClaw ID owner device keeps the owner's grants whatever its person's role says.
+  const role = openclawIdSubjectRolePolicy(client.internal?.openclawIdPrincipal, () =>
+    resolveOperatorRolePolicyForAssignment(
+      profile.profileId,
+      assigned,
+      params.config,
+      profile.githubLogin,
+      operatorRoleSubject(profile),
+    ),
+  );
+  return role && !role.scopes.includes(ADMIN_SCOPE)
+    ? OPERATOR_ROLE_SELF_LOCKOUT_MESSAGE
+    : undefined;
 }

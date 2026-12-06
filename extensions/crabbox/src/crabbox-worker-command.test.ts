@@ -7,6 +7,7 @@ import { commandResult } from "../../test-support/command-result.test-support.js
 import * as processRunner from "./crabbox-process.js";
 import {
   isUnrecognizedLease,
+  parseCrabboxJson,
   runCrabboxCommand,
   runCrabboxCommandWithCoordinatorRetry,
   stopCrabboxLease,
@@ -36,6 +37,47 @@ const retryStop = (signal?: AbortSignal) =>
     timeoutMs: 5_000,
     signal,
   });
+
+it("parses fleet JSON larger than 64 KiB through the production command runner", async () => {
+  const lease = { id: LEASE_ID, createdAt: "2026-12-04T12:00:00Z", ttlSeconds: 14400 };
+  const rows = Array.from({ length: 1500 }, () => lease);
+  const result = await runCrabboxCommand({
+    binary: process.execPath,
+    action: "capture lifetime",
+    args: ["-e", "process.stdin.pipe(process.stdout)", "--", "--json"],
+    input: JSON.stringify(rows),
+    timeoutMs: 10_000,
+  });
+  expect(parseCrabboxJson(result.stdout, "list")).toEqual(rows);
+});
+
+it("reports truncated JSON output instead of invalid JSON", async () => {
+  await expect(
+    runCrabboxCommand({
+      binary: process.execPath,
+      action: "inspect",
+      args: [
+        "-e",
+        'process.stdout.write(JSON.stringify({ padding: "x".repeat(16 * 1024 * 1024) }))',
+        "--",
+        "--json",
+      ],
+      timeoutMs: 10_000,
+    }).then(() => undefined),
+  ).rejects.toThrow("Crabbox inspect output was truncated at 16777216 bytes");
+});
+
+it("keeps diagnostic output bounded without failing a successful command", async () => {
+  const result = await runCrabboxCommand({
+    binary: process.execPath,
+    action: "setup",
+    args: ["-e", 'process.stdout.write("x".repeat(100_000))'],
+    timeoutMs: 10_000,
+  });
+  expect(result).toMatchObject({ code: 0, termination: "exit", stdoutTruncatedBytes: 34464 });
+  expect(Buffer.byteLength(result.stdout)).toBe(65536);
+});
+
 function mockSleep(sleep: (ms: number) => Promise<void>) {
   vi.spyOn(timers, "setTimeout").mockImplementation(async (milliseconds, value) => {
     await sleep(milliseconds ?? 1);

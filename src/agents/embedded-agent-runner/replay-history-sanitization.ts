@@ -20,7 +20,7 @@ import { isSilentAssistantTranscriptMessage } from "../../shared/chat-message-co
 import { freezeJsonSnapshot } from "../../shared/immutable-data.js";
 import {
   isOpenClawAutomationResultMessage,
-  isTranscriptOnlyOpenClawAssistantMessage,
+  isExcludedFromModelReplay,
 } from "../../shared/transcript-only-openclaw-assistant.js";
 import { stripStaleAssistantUsageBeforeLatestCompaction } from "../compaction-usage.js";
 import type { sanitizeSessionMessagesImages } from "../embedded-agent-helpers/images.js";
@@ -34,7 +34,6 @@ import {
   sanitizeToolUseResultPairingForModel,
   stripToolResultDetails,
 } from "../session-transcript-repair.js";
-import { stripStaleThinkingSignaturesForCompactionReplay } from "../thinking-signatures.js";
 import {
   extractToolCallsFromAssistant,
   extractToolResultId,
@@ -50,6 +49,7 @@ import {
 } from "../usage.js";
 import { isZeroUsageEmptyStopAssistantTurn } from "./empty-assistant-turn.js";
 import type { GenericReplayHistoryParams } from "./replay-history.types.js";
+import { dropStaleThinking } from "./thinking-replay.js";
 import type {
   dropReasoningFromHistory,
   dropThinkingBlocks,
@@ -162,7 +162,7 @@ export function isBareDeliveryMirrorCandidate(next: AssistantReplayMessage): boo
 function normalizeAssistantReplayMessage(
   message: AssistantReplayMessage,
 ): AssistantReplayMessage | null {
-  if (isTranscriptOnlyOpenClawAssistantMessage(message)) {
+  if (isExcludedFromModelReplay(message)) {
     // Drop from the in-memory replay copy; the persisted JSONL keeps the
     // entry so user-facing transcript surfaces are unchanged.
     return null;
@@ -266,9 +266,9 @@ export function* normalizeReplaySequence<T, B>(
       normalized &&
       adapter.role(normalized) === "assistant" &&
       !adapter.sourceContentWasString(message) &&
-      adapter.mirrorCandidate(normalized) &&
       previous &&
       adapter.role(previous) === "assistant" &&
+      adapter.mirrorCandidate(normalized) &&
       !adapter.hasCalls(previous) &&
       adapter.hasNonemptyArrayContent(previous) &&
       adapter.hasNonemptyArrayContent(normalized) &&
@@ -544,7 +544,7 @@ export type ReplaySanitizationAdapter<T> = {
   normalize(messages: T[]): T[] | Promise<T[]>;
   images(messages: T[]): Promise<T[]>;
   preserveLatestThinking(messages: T[]): boolean;
-  staleSignatures(messages: T[]): T[];
+  staleThinking(messages: T[]): T[];
   invalidSignatures(messages: T[], preserveLatest: boolean): T[];
   reasoning(messages: T[]): T[];
   thinking(messages: T[]): T[];
@@ -569,8 +569,9 @@ export async function sanitizeGenericReplayWithAdapter<T>(
   let messages = await adapter.images(await adapter.normalize(params.messages));
   const preserveLatest =
     params.preserveLatestAssistantThinking ?? adapter.preserveLatestThinking(messages);
+  messages = adapter.staleThinking(messages);
   if (params.signedThinkingProvider || params.policy.preserveSignatures) {
-    messages = adapter.invalidSignatures(adapter.staleSignatures(messages), preserveLatest);
+    messages = adapter.invalidSignatures(messages, preserveLatest);
   }
   if (params.policy.dropReasoningFromHistory) {
     messages = adapter.reasoning(messages);
@@ -610,7 +611,7 @@ export async function sanitizeGenericReplayHistory(
         ...params.imageLimits,
       }),
     preserveLatestThinking: sanitizers.shouldPreserveLatestAssistantThinking,
-    staleSignatures: stripStaleThinkingSignaturesForCompactionReplay,
+    staleThinking: dropStaleThinking,
     invalidSignatures: (messages, preserveLatestAssistant) =>
       sanitizers.stripInvalidThinkingSignatures(messages, { preserveLatestAssistant }),
     reasoning: sanitizers.dropReasoningFromHistory,
