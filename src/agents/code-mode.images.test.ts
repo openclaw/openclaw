@@ -306,7 +306,14 @@ it("gates dispatched computer calls on the target approval and delivers each fra
     expect(fixture.captureCount()).toBe(0);
     expect(broker.resolve(approval.id, "allow-once")).toBe(true);
     await execution;
-    expect(hooks).toEqual(Array(3).fill(["dispatch_action", "computer"]).flat());
+    expect(hooks).toEqual([
+      "dispatch_action",
+      "computer",
+      "dispatch_action",
+      "computer",
+      "dispatch_action",
+      "computer",
+    ]);
     expect(fixture.inputs).toContainEqual(
       expect.objectContaining({ action: "left_click", displayFrameId: "display-2" }),
     );
