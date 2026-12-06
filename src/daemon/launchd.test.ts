@@ -180,23 +180,28 @@ describe("launchd bootstrap repair", () => {
     expect(state.files.get(ENV_FILE)).toContain(secret);
   });
 
-  it("starts an unloaded demand-only job without opting it into login startup or respawn", async () => {
-    setLegacyGatewayLaunchAgentPlist(PLIST, [
-      "<key>RunAtLoad</key><false/>",
-      "<key>KeepAlive</key><false/>",
-    ]);
-    Object.assign(state, {
-      serviceLoaded: false,
-      serviceRunning: false,
-      bootstrapStartsService: false,
-    });
-    await expect(repairLaunchAgentBootstrap({ env: ENV })).resolves.toMatchObject({ ok: true });
-    expect(state.serviceRunning).toBe(true);
-    await expect(decodeLaunchdPlistMetadata(await fs.readFile(PLIST))).resolves.toMatchObject({
-      RunAtLoad: false,
-      KeepAlive: false,
-    });
-  });
+  it.each(["omitted", "false"])(
+    "starts an unloaded demand-only job with %s startup keys without enabling login startup or respawn",
+    async (policy) => {
+      setLegacyGatewayLaunchAgentPlist(
+        PLIST,
+        policy === "omitted"
+          ? []
+          : ["<key>RunAtLoad</key><false/>", "<key>KeepAlive</key><false/>"],
+      );
+      Object.assign(state, {
+        serviceLoaded: false,
+        serviceRunning: false,
+        bootstrapStartsService: false,
+      });
+      await expect(repairLaunchAgentBootstrap({ env: ENV })).resolves.toMatchObject({ ok: true });
+      expect(state.serviceRunning).toBe(true);
+      await expect(decodeLaunchdPlistMetadata(await fs.readFile(PLIST))).resolves.toMatchObject({
+        RunAtLoad: false,
+        KeepAlive: false,
+      });
+    },
+  );
 
   const repaired = { ok: true, status: "already-loaded" } as const;
   const missingDomain = "Could not find domain for user gui: 999999";

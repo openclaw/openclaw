@@ -194,6 +194,7 @@ async function prepareLaunchAgentPlist(
     label: string;
     plistPath: string;
     preservePolicy?: readonly string[];
+    omittedStartupKeys?: readonly string[];
     stdoutPath: string;
     stdout?: NodeJS.WritableStream;
     definitionTransaction: GatewayServiceDefinitionTransactionHooks;
@@ -275,6 +276,7 @@ async function prepareLaunchAgentPlist(
     comment: resolveGatewayServiceDescription(params),
     programArguments,
     workingDirectory: params.workingDirectory,
+    omittedStartupKeys: params.omittedStartupKeys,
     stdoutPath: params.stdoutPath,
     // Diagnostics reads stdout; launchd needs both handles pointed at that same file.
     stderrPath: params.stdoutPath,
@@ -608,6 +610,7 @@ async function repairMissingLaunchAgentPaths(
 }
 
 export async function rewriteLaunchAgentPlistForRestart({
+  preserveOmittedStartupKeys,
   repairMissingNode,
   env,
   label,
@@ -621,6 +624,7 @@ export async function rewriteLaunchAgentPlistForRestart({
   stdout?: NodeJS.WritableStream;
   warn?: (message: string) => void;
   repairMissingNode?: boolean;
+  preserveOmittedStartupKeys?: boolean;
 }): Promise<boolean> {
   const existing = await readLaunchAgentProgramArgumentsFromFile(plistPath, {
     ...resolveLaunchAgentEnvironmentReadOptions(env, label),
@@ -655,6 +659,7 @@ export async function rewriteLaunchAgentPlistForRestart({
       program: existing.program,
       plistPath,
       preservePolicy: existing.preservePolicy,
+      omittedStartupKeys: preserveOmittedStartupKeys ? existing.omittedStartupKeys : undefined,
       programArguments: existing.programArguments,
       workingDirectory: existing.workingDirectory,
       description: serviceDescription,

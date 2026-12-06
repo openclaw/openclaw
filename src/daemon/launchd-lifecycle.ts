@@ -103,6 +103,7 @@ export async function repairLaunchAgentBootstrap(args: {
     plistPath,
     warn,
     repairMissingNode: args.repairMissingNode,
+    preserveOmittedStartupKeys: true,
   });
   let status: "repaired" | "already-loaded" = "already-loaded";
   try {

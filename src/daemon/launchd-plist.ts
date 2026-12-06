@@ -31,6 +31,7 @@ export const LAUNCH_AGENT_ENV_WRAPPER_SHELL = "/bin/sh";
 type LaunchAgentCommand = GatewayServiceCommandConfig & {
   program?: string;
   preservePolicy?: string[];
+  omittedStartupKeys?: string[];
 };
 
 type ReadLaunchAgentProgramArgumentsOptions = GatewayServiceReadOptions & {
@@ -336,10 +337,10 @@ export function readLaunchAgentCommandFields(plist: Record<string, unknown> | un
   return { args, workingDirectory, inlineEnvironment };
 }
 
+const startupKeys = ["RunAtLoad", "KeepAlive"];
+
 export function launchAgentStartupPolicyKeys(plist: Record<string, unknown> | undefined): string[] {
-  return ["RunAtLoad", "KeepAlive"].filter(
-    (key) => plist?.[key] !== undefined && plist[key] !== true,
-  );
+  return startupKeys.filter((key) => plist?.[key] !== undefined && plist[key] !== true);
 }
 
 /** Resolve captured plist metadata through the same generated environment owner as file reads. */
@@ -381,6 +382,9 @@ export async function resolveLaunchAgentProgramArguments(
   }
   const preservePolicy = options?.forRewrite ? launchAgentStartupPolicyKeys(plist) : [];
   return {
+    ...(options?.forRewrite
+      ? { omittedStartupKeys: startupKeys.filter((key) => plist?.[key] === undefined) }
+      : {}),
     ...(preservePolicy.length ? { preservePolicy } : {}),
     ...(override ? { program: override } : {}),
     programArguments: effectiveProgramArguments,
@@ -400,6 +404,7 @@ export function buildLaunchAgentPlist({
   stdoutPath,
   stderrPath,
   environment,
+  omittedStartupKeys,
 }: {
   label: string;
   comment?: string;
@@ -408,6 +413,7 @@ export function buildLaunchAgentPlist({
   workingDirectory?: string;
   stdoutPath: string;
   stderrPath: string;
+  omittedStartupKeys?: readonly string[];
   environment?: Record<string, string | undefined>;
 }): string {
   const programXml = program
@@ -424,7 +430,8 @@ export function buildLaunchAgentPlist({
     : "";
   const envXml = renderEnvDict(environment);
   const policyXml = Object.entries(LAUNCH_AGENT_POLICY)
-    .map(([key, value]) => {
+    .map(([key, defaultValue]) => {
+      const value = omittedStartupKeys?.includes(key) ? false : defaultValue;
       const type = typeof value === "number" ? "integer" : "string";
       const xml =
         typeof value === "boolean"
