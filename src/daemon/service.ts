@@ -6,6 +6,7 @@ import {
   installLaunchAgent,
   isLaunchAgentEnabled,
   isLaunchAgentLoaded,
+  launchAgentPlistExists,
   readLaunchAgentProgramArguments,
   readLaunchAgentRuntime,
   restartLaunchAgent,
@@ -239,6 +240,8 @@ const GATEWAY_SERVICE_REGISTRY: Record<SupportedGatewayServicePlatform, GatewayS
     restart: restartLaunchAgent,
     isLoaded: isLaunchAgentLoaded,
     isEnabled: isLaunchAgentEnabled,
+    // The plist is the installed definition; a stopped LaunchAgent still has one.
+    hasInstalledDefinition: async ({ env }) => launchAgentPlistExists(env ?? process.env),
     readCommand: readLaunchAgentProgramArguments,
     readRuntime: readLaunchAgentRuntime,
   },
@@ -288,6 +291,8 @@ const GATEWAY_SERVICE_REGISTRY: Record<SupportedGatewayServicePlatform, GatewayS
     restart: restartScheduledTask,
     isLoaded: isScheduledTaskInstalled,
     isEnabled: isScheduledTaskEnabled,
+    // Task Scheduler registration or startup entry is the installed definition.
+    hasInstalledDefinition: isScheduledTaskInstalled,
     readCommand: readScheduledTaskCommand,
     readRuntime: readScheduledTaskRuntime,
   },

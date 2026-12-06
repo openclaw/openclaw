@@ -10,7 +10,9 @@ import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js
 import { makeTempWorkspace } from "../test-helpers/workspace.js";
 import { captureEnv } from "../test-utils/env.js";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
+import { resolveLaunchAgentPlistPath } from "./launchd-service-files.js";
 import { resolveNodeService } from "./node-service.js";
+import { isScheduledTaskInstalled } from "./schtasks-runtime.js";
 import { ServiceOwnershipRefusalError } from "./service-inspection-error.js";
 import type { GatewayService } from "./service.js";
 import { readGatewayServiceState, resolveGatewayService, startGatewayService } from "./service.js";
@@ -609,4 +611,40 @@ describe("startGatewayService", () => {
       }
     },
   );
+});
+
+describe("hasInstalledDefinition on native adapters", () => {
+  // `isNodeOnlyUpdateInstallation` routes a node-only package install to its
+  // package installer only when the Gateway adapter reports `false` and the
+  // node adapter reports `true`. That check is optional-chained, so a missing
+  // method reads as `undefined` and macOS/Windows installs never classified as
+  // node-only, forcing a Gateway release trial that no Gateway can activate
+  // (#213569). Each adapter must expose the operation.
+  it("darwin reports the plist as the installed definition", async () => {
+    mockProcessPlatform("darwin");
+    const service = resolveGatewayService();
+    expect(typeof service.hasInstalledDefinition).toBe("function");
+
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-launchd-"));
+    try {
+      const env = { HOME: home };
+      // No plist yet: definitively absent (this is the `=== false` the router needs).
+      await expect(service.hasInstalledDefinition?.({ env })).resolves.toBe(false);
+
+      const plistPath = resolveLaunchAgentPlistPath(env);
+      await fs.mkdir(path.dirname(plistPath), { recursive: true });
+      await fs.writeFile(plistPath, "<plist/>");
+      await expect(service.hasInstalledDefinition?.({ env })).resolves.toBe(true);
+    } finally {
+      await fs.rm(home, { recursive: true, force: true });
+    }
+  });
+
+  it("win32 reports the Scheduled Task definition", () => {
+    mockProcessPlatform("win32");
+    const service = resolveGatewayService();
+    // The real inspector already answers "is the definition installed?"; the
+    // adapter must route to it instead of leaving the method undefined.
+    expect(service.hasInstalledDefinition).toBe(isScheduledTaskInstalled);
+  });
 });
