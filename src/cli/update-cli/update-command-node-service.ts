@@ -93,7 +93,7 @@ export async function prepareUpdateNodeStop(params: {
     service.readRuntime(env, { timeoutMs }).catch(() => undefined),
   ]);
   if (runtime?.status !== "running" || !sharesState(env, command)) {
-    return;
+    return undefined;
   }
   const stop =
     packageRoot && command?.sourcePath
@@ -121,7 +121,7 @@ export async function prepareUpdateNodeStop(params: {
         const current = await service.readCommand(env, { requireEffective: true, timeoutMs });
         if (!(await ownsNode(env, current, stop))) {
           throw new Error(
-            "The node service installation changed before the update; it was not stopped.",
+            "Cannot verify that the node service belongs to the package being updated. The service was not stopped.",
           );
         }
         const state = await service.readRuntime(env, { timeoutMs });
@@ -129,7 +129,9 @@ export async function prepareUpdateNodeStop(params: {
           return;
         }
         if (state.status !== "running" || state.pid !== runtime.pid) {
-          throw new Error("The node service changed before the update; it was not stopped.");
+          throw new Error(
+            "The service manager could not confirm the original running node process. The service was not stopped.",
+          );
         }
         const ancestry = inspectSelfAndAncestorPidsSync(timeoutMs, { requireVerifiedParent: true });
         if (
