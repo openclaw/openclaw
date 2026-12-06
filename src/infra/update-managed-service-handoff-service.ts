@@ -64,7 +64,7 @@ export async function admitManagedHandoffSupervisor(
   if (supervisor === "schtasks") {
     // The helper and updater inherit the task's kill-on-close Job, so the task
     // stop they issue during activation also ends them, leaving the task
-    // disabled and the Gateway stopped (#169844). Terminal updates run outside it.
+    // disabled and the Gateway stopped. Terminal updates run outside it.
     throw new UpdatePreMutationError(
       "managed-service-handoff-failed",
       `This Gateway runs as a Windows Scheduled Task, and updates started from the Gateway (Control UI, chat, or automatic updates) cannot finish there yet: stopping the task also ends the updater, which would leave the task disabled and the Gateway stopped. Nothing was changed. Update from a PowerShell or Command Prompt window that you opened yourself, not one started by the Gateway: ${formatCliCommand("openclaw update", env)}`,

@@ -1,17 +1,29 @@
 import { randomUUID } from "node:crypto";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { resolveSessionYieldWait } from "../agents/subagents/registry/subagent-registry-read.js";
+import {
+  resolveSessionYieldedRequesterRunId,
+  resolveSessionYieldWait,
+} from "../agents/subagents/registry/subagent-registry-read.js";
+import { settleRestartRetainedSubagentRun } from "../agents/subagents/registry/subagent-registry.js";
 import { isVisibleSpawnedSession } from "../agents/subagents/spawn/subagent-capabilities.js";
 import {
   captureSessionEventTargetForHost,
   enqueueSessionEventForHost,
 } from "../auto-reply/reply/session-event-handoff.js";
-import {
-  applySessionEntryReplacements,
-  patchSessionEntryCore,
-} from "../config/sessions/session-accessor.js";
+import { applySessionEntryReplacements } from "../config/sessions/session-accessor.js";
 import { captureSessionQueuedInputsForRestart } from "../config/sessions/session-pending-input-history.js";
-import { createLiveRestartResumeMarker } from "../config/sessions/session-restart-resume-scope.js";
+import { readQueuedWriterInputForYieldedSession } from "../config/sessions/session-pending-input-source.js";
+import {
+  acknowledgeRestartResumeMarker,
+  reconcileInterruptedShellCalls,
+  resolveInterruptedShellNoticeRoute,
+} from "../config/sessions/session-restart-recovery.js";
+import {
+  createLiveRestartResumeMarker,
+  restartResumeMarkerMatchesRun,
+  selectPendingRestartShellCalls,
+  selectRestartResumeOperatorSource,
+} from "../config/sessions/session-restart-resume-scope.js";
 import {
   derivePersistedSessionLifecyclePatch,
   restartResumeSkipReason,
@@ -21,11 +33,14 @@ import type { InternalSessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { getAgentEventLifecycleGeneration } from "../infra/agent-events.js";
+import { getAgentRunContext } from "../infra/agent-run-registry.js";
+import type { RestartResumeNotice } from "../infra/agent-run-registry.types.js";
 import { throwIfSettledRejected } from "../infra/error-graph-internal.js";
 import { completeGatewayAgentRestartRecovery } from "../infra/gateway-boot-lifecycle.js";
 import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import { runWithGatewayIndependentRootWorkAdmission } from "../process/gateway-work-admission.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
+import { findSessionControllerOperationByRunId } from "../sessions/session-controller.queries.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import { listAgentDatabaseAdmissionRefusals } from "../state/agent-database-admission.js";
 import {
@@ -58,12 +73,14 @@ import {
   selectLiveRestartResumeSessions,
   type SessionIdentity,
 } from "./session-restart-resume-selection.js";
+import { pauseInterruptedShellTurn } from "./session-restart-shell.js";
 import { prepareSessionSystemTurnAuthority } from "./session-sharing-authorization-async.js";
 
 /** Snapshot only live owners after admission closes, before shutdown aborts them. */
 export async function persistRunningSessionsForRestart(params: {
   cfg: OpenClawConfig;
   signal?: AbortSignal;
+  collectNotice?: (notice: RestartResumeNotice) => void;
 }): Promise<void> {
   const summary = createRestartResumeSummary("shutdown");
   const publish = () => summary.publish();
@@ -97,9 +114,12 @@ async function persistRunningSessions(
     [...selectors.values()].map(async ({ first, batch }) => {
       assertCurrent();
       const selected = new Map(batch.map((session) => [session.sessionKey, session]));
-      const preserveQueued = await applySessionEntryReplacements<
-        Array<{ session: SessionIdentity; preserve: () => void }>
-      >({
+      type SavedSession = {
+        session: SessionIdentity;
+        preserve: () => void;
+        notice?: RestartResumeNotice;
+      };
+      const preserveQueued = await applySessionEntryReplacements<SavedSession[]>({
         agentId: first.agentId,
         storePath: first.storePath,
         sessionKeys: batch.map((session) => session.sessionKey),
@@ -107,7 +127,7 @@ async function persistRunningSessions(
         assertCommitAllowed: assertCurrent,
         update: async (entries) => {
           const replacements: Array<{ sessionKey: string; entry: InternalSessionEntry }> = [];
-          const preserve: Array<{ session: SessionIdentity; preserve: () => void }> = [];
+          const preserve: SavedSession[] = [];
           for (const session of batch) {
             summary.record(session.agentId, session.sessionKey, "session-missing");
           }
@@ -121,7 +141,9 @@ async function persistRunningSessions(
               session.directChat === true && isVisibleSpawnedSession(sessionKey, { entry });
             const ownerSkip = restartResumeSkipReason(sessionKey, entry, directChat);
             const skip =
-              (ownerSkip === "subagent" && session.parked ? undefined : ownerSkip) ??
+              (ownerSkip === "subagent" && (session.parked || session.liveChild)
+                ? undefined
+                : ownerSkip) ??
               (session.sessionId && session.sessionId !== entry.sessionId
                 ? "session-changed"
                 : session.parked && !resolveSessionYieldWait(sessionKey, entry, session.agentId)
@@ -135,8 +157,8 @@ async function persistRunningSessions(
               ...session,
               sessionId: entry.sessionId,
             });
-            preserve.push({ session, preserve: queued.preserve });
             if (!session.needsResume) {
+              preserve.push({ session, preserve: queued.preserve });
               summary.record(
                 session.agentId,
                 sessionKey,
@@ -144,26 +166,51 @@ async function persistRunningSessions(
               );
               continue;
             }
-            replacements.push({
-              sessionKey,
-              entry: {
-                ...entry,
-                resumeAfterRestart: createLiveRestartResumeMarker(entry, {
-                  sourceRunId: session.sourceRunId,
-                  ...(directChat ? { directChat: true } : {}),
-                  operatorSource: session.operatorSource,
-                }),
-              },
+            // Preparing a child completion can clear endedAt before its own lifecycle starts.
+            // The retained lifecycle still belongs to the earlier requester in that interval.
+            const retainedRequesterRunId = session.completionInput
+              ? entry.lifecycleRunId
+              : resolveSessionYieldedRequesterRunId(entry);
+            const ownsCurrentRequester =
+              session.interruptedOperation &&
+              (!session.completionInput ||
+                (retainedRequesterRunId &&
+                  findSessionControllerOperationByRunId(retainedRequesterRunId) ===
+                    session.interruptedOperation));
+            const recoverRetainedRequester = retainedRequesterRunId && !ownsCurrentRequester;
+            // A watched steer can yield while the child retains its original completion
+            // requester. Only the root's exact saved marker may recover that later yield.
+            const marker = createLiveRestartResumeMarker(entry, {
+              sourceRunId: recoverRetainedRequester
+                ? entry.resumeAfterRestart?.sourceRunId
+                : session.sourceRunId,
+              ...(directChat ? { directChat: true } : {}),
+              operatorSource: recoverRetainedRequester
+                ? { kind: "unavailable", reason: "no-source" }
+                : session.operatorSource,
             });
+            replacements.push({ sessionKey, entry: { ...entry, resumeAfterRestart: marker } });
+            // The callback belongs to the uniquely selected live run, never to a stored route.
+            const notice =
+              params.collectNotice &&
+              session.sourceRunId &&
+              restartResumeMarkerMatchesRun(marker, session.sourceRunId) &&
+              selectRestartResumeOperatorSource(entry, marker).kind !== "unavailable"
+                ? getAgentRunContext(session.sourceRunId)?.onRestartResumeSaved
+                : undefined;
+            preserve.push({ session, preserve: queued.preserve, notice });
           }
           return { result: preserve, replacements };
         },
       });
-      for (const { session, preserve } of preserveQueued) {
+      for (const { session, preserve, notice } of preserveQueued) {
         if (session.needsResume) {
           summary.record(session.agentId, session.sessionKey, "marked");
         }
         preserve();
+        if (notice) {
+          params.collectNotice?.(notice);
+        }
       }
     }),
   );
@@ -369,6 +416,7 @@ async function resumeRestartStore(
     for (const { sessionKey, entry: snapshotEntry } of entries) {
       const agentId = parseAgentSessionKey(sessionKey)?.agentId ?? target.agentId;
       let authority: Awaited<ReturnType<typeof prepareSessionSystemTurnAuthority>> | undefined;
+      let requesterSignal: AbortSignal | undefined;
       let interrupted = false;
       let stale = false;
       try {
@@ -385,6 +433,7 @@ async function resumeRestartStore(
               marker: NonNullable<InternalSessionEntry["resumeAfterRestart"]>;
               parked: ReturnType<typeof resolveSessionYieldWait>;
               skip: ReturnType<typeof restartResumeSkipReason>;
+              childResume: boolean;
             }
           | undefined
         >({
@@ -399,6 +448,15 @@ async function resumeRestartStore(
             }
             const skip = restartResumeSkipReason(sessionKey, selected);
             let parked = resolveSessionYieldWait(sessionKey, selected, agentId);
+            if (!parked && !skip && selected.lifecycleRunId) {
+              const queued = await readQueuedWriterInputForYieldedSession(
+                { ...target, agentId, sessionKey },
+                selected,
+              );
+              if (queued && ownsInput(queued, agentId, selected.lifecycleRunId)) {
+                parked = "waiting";
+              }
+            }
             if (parked === "unreachable" && !skip) {
               parked = "resume";
             }
@@ -418,6 +476,10 @@ async function resumeRestartStore(
               windows,
             });
             const { orphanedRun, marker } = resolved;
+            // A child resumes from its own shutdown marker. After a crash (kill -9) a running
+            // child has none and is not resumed; the registry sweep settles it as interrupted.
+            const childResume =
+              skip === "subagent" && Boolean(parked || selected.resumeAfterRestart);
             stale = resolved.stale;
             if (!marker && !stale && !selected.mainRestartRecovery && !orphanedRun) {
               return { result: undefined };
@@ -427,9 +489,7 @@ async function resumeRestartStore(
               // Keep durable custody until the new turn accepts, including another
               // restart while its workspace is still being prepared.
               resumeAfterRestart:
-                (!parked || parked === "resume") && (!skip || (parked && skip === "subagent"))
-                  ? marker
-                  : undefined,
+                (!parked || parked === "resume") && (!skip || childResume) ? marker : undefined,
               mainRestartRecovery: undefined,
               ...(orphanedRun
                 ? derivePersistedSessionLifecyclePatch({
@@ -445,7 +505,7 @@ async function resumeRestartStore(
             };
             interrupted = Boolean(orphanedRun && !marker);
             return {
-              result: marker ? { entry, marker, parked, skip } : undefined,
+              result: marker ? { entry, marker, parked, skip, childResume } : undefined,
               replacements:
                 orphanedRun ||
                 selected.mainRestartRecovery ||
@@ -459,6 +519,7 @@ async function resumeRestartStore(
           if (stale) {
             ended.add(sessionKey);
             summary.record(agentId, sessionKey, "scope-changed");
+            await settleRestartRetainedSubagentRun(sessionKey);
             continue;
           }
           summary.record(
@@ -468,9 +529,10 @@ async function resumeRestartStore(
           );
           continue;
         }
-        const { entry, marker, parked, skip } = resumed;
+        const { entry, marker, parked, skip, childResume } = resumed;
+        const pendingShell = selectPendingRestartShellCalls(entry, marker);
         let admissionStage = "principal";
-        if (skip && !(parked && skip === "subagent")) {
+        if (skip && !childResume) {
           summary.record(agentId, sessionKey, skip);
           log.warn(
             `Skipped restart resume for ${sessionKey}: session is archived or has another execution owner`,
@@ -487,6 +549,7 @@ async function resumeRestartStore(
             `Parked restart resume (yield-waiting): ${truncateUtf16Safe(JSON.stringify({ agentId, sessionKey }), 1024)}`,
           );
         } else {
+          let failed = false;
           try {
             authority = await prepareSessionSystemTurnAuthority({
               context,
@@ -495,9 +558,10 @@ async function resumeRestartStore(
               sessionKey,
               sessionId: entry.sessionId,
               preserveRecordedSource: true,
-              operatorSource: marker.operatorSource,
+              operatorSource: selectRestartResumeOperatorSource(entry, marker),
               assertCurrent: () => signal.throwIfAborted(),
             });
+            requesterSignal = authority?.authority.signal;
             admissionStage = "target";
             const captured = await captureSessionEventTargetForHost(agentId, sessionKey, {
               operatorAuthority: authority?.authority,
@@ -531,18 +595,49 @@ async function resumeRestartStore(
                 runSetupScript: authority?.authority.scopes.includes(ADMIN_SCOPE) === true,
               });
             }
+            admissionStage = "shell-recovery";
+            const checked =
+              pendingShell &&
+              (await reconcileInterruptedShellCalls({
+                target: { ...target, agentId, sessionKey },
+                entry,
+                marker,
+                assertCurrent: () => {
+                  assertRecoveryCurrent();
+                  requesterSignal?.throwIfAborted();
+                },
+              }));
+            const unresolved = checked?.pendingShellCalls;
+            const originalRoute =
+              unresolved && resolveInterruptedShellNoticeRoute(unresolved, marker);
             admissionStage = "session-event";
             const receipt = withPluginRuntimeGatewayContextResolver(
               context.resolveGatewayContext,
               () =>
-                enqueueSessionEventForHost(buildGatewayRestartResumeText(marker.sourceRunId), {
-                  agentId,
-                  sessionKey,
-                  source: "restart",
-                  sourceRunId: marker.sourceRunId,
-                  expectedTarget: captured,
-                  abortSignal: signal,
-                }),
+                enqueueSessionEventForHost(
+                  buildGatewayRestartResumeText(marker.sourceRunId, Boolean(unresolved)),
+                  {
+                    agentId,
+                    sessionKey,
+                    source: "restart",
+                    sourceRunId: marker.sourceRunId,
+                    expectedTarget: captured,
+                    abortSignal: signal,
+                    // A session's latest destination cannot receive the interrupted requester's result.
+                    ...(unresolved &&
+                      (originalRoute
+                        ? {
+                            restartReplyToId: originalRoute.replyToId,
+                            deliveryContext: {
+                              channel: originalRoute.channel,
+                              to: originalRoute.to,
+                              accountId: originalRoute.accountId,
+                              threadId: originalRoute.threadId,
+                            },
+                          }
+                        : { deliver: false })),
+                  },
+                ),
             );
             const accepted = acceptRestartResumeReceipt(receipt, sessionKey, authority, log);
             authority = undefined;
@@ -550,6 +645,25 @@ async function resumeRestartStore(
             summary.record(agentId, sessionKey, "resumed");
           } catch (error) {
             signal.throwIfAborted();
+            if (admissionStage === "shell-recovery") {
+              // Keep custody when the receipt check fails. Independent queued inputs still drain below.
+              throw error;
+            }
+            // A failed admission still owns its diagnostic. An unavailable requester or
+            // workspace must not cause a fallback send outside the local transcript.
+            if (pendingShell) {
+              await pauseInterruptedShellTurn({
+                target: { ...target, agentId, sessionKey },
+                entry,
+                marker,
+                assertCurrent: () => {
+                  assertRecoveryCurrent();
+                  requesterSignal?.throwIfAborted();
+                },
+                transcriptOnly: admissionStage !== "session-event",
+              });
+            }
+            failed = true;
             summary.record(agentId, sessionKey, "admission-failed");
             await recordRestartResumeFailure({
               target: { ...target, agentId, sessionKey },
@@ -561,20 +675,18 @@ async function resumeRestartStore(
               log,
             });
           }
-          await patchSessionEntryCore(
+          // Accepted edge: a child's row is adopted only when its resumed run starts. In that gap
+          // the restart sweep can settle the child as interrupted; its parent is woken once with
+          // that outcome and does not get the resumed run's result.
+          await acknowledgeRestartResumeMarker(
             { ...target, agentId, sessionKey },
-            (current) =>
-              current.sessionId === entry.sessionId &&
-              current.lifecycleRevision === entry.lifecycleRevision
-                ? { resumeAfterRestart: undefined }
-                : null,
-            {
-              requireWriteSuccess: true,
-              skipMaintenance: true,
-              // Shutdown marks before cancelling recovery; its new marker wins.
-              assertCommitAllowed: assertRecoveryCurrent,
-            },
+            entry,
+            marker,
+            assertRecoveryCurrent,
           );
+          if (failed) {
+            await settleRestartRetainedSubagentRun(sessionKey);
+          }
         }
       } catch (error) {
         signal.throwIfAborted();

@@ -143,6 +143,7 @@ For the full key index and the other top-level config domains, see [Configuratio
   into the Control UI also use this origin. It supplies the browser-origin
   allowlist when `gateway.controlUi.allowedOrigins` is omitted. Set `gateway.controlUi.basePath`
   separately when the Control UI is served below a reverse-proxy path prefix.
+- `portals.ingress`: optional private wildcard HTTPS ingress for portals; `portals.permanent`: apps on the Gateway host that the Gateway keeps open as portals across restarts, keyed by stable name (`port`, optional `title`, `description`, `path`). Both restart the Gateway when changed. See [Portals](/gateway/portals#permanent-portals).
 - `bind`: `auto`, `loopback` (default on regular hosts), `lan` (`0.0.0.0`), `tailnet` (Tailscale IPv4 when available, otherwise loopback), or `custom` (one IPv4 address). With `gateway.bind` unset, a detected container defaults to `auto`, which resolves to `0.0.0.0`; Tailscale Serve/Funnel still forces loopback. A resolved `tailnet` address and any `custom` address other than `127.0.0.1` or `0.0.0.0` require `127.0.0.1` on the same port for same-host clients; startup fails if either listener cannot bind. Non-loopback exposure remains limited to the selected interface.
 - **Legacy bind aliases**: use bind mode values in `gateway.bind` (`auto`, `loopback`, `lan`, `tailnet`, `custom`), not host aliases (`0.0.0.0`, `127.0.0.1`, `localhost`, `::`, `::1`).
 - **Docker note**: with Tailscale off, the standalone image leaves `gateway.bind` unset, so detected-container startup uses `auto` and listens on `0.0.0.0`; Tailscale Serve/Funnel instead forces loopback. Non-loopback startup still requires configured auth. The image defines no host port publication; actual reachability depends on the runtime and network topology. Peers on the same container network and hosts with a route to the container address can reach the wildcard listener. Set `bind: "loopback"` explicitly for a loopback-only listener; host networking changes what that interface represents.
@@ -336,7 +337,7 @@ See [Multiple Gateways](/gateway/multiple-gateways).
 
 - `enabled`: enables TLS termination at the gateway listener (HTTPS/WSS) (default: `false`).
 - `autoGenerate`: defaults to `true`. Gateway startup generates a local self-signed cert/key pair only when both files are missing, including at configured paths; for local/dev use only. An existing partial pair is left untouched and startup fails. Generated files are published without overwriting existing paths and their parent directories are synchronized when the filesystem supports it; unsupported directory flushing emits a structured degraded-durability warning.
-- `certPath`: filesystem path to the TLS certificate file.
+- `certPath`: path to the server certificate. If the file includes intermediates, put the server certificate first, followed by each certificate’s issuing CA. The root does not need to be included.
 - `keyPath`: filesystem path to the TLS private key file; keep permission-restricted.
 - `caPath`: optional CA bundle path for client verification or custom trust chains.
 
@@ -344,7 +345,11 @@ With automatic reload enabled, the Gateway watches the certificate, key, and CA
 files at their accepted paths. Replacing their contents renews all Gateway HTTPS
 listeners without disconnecting existing connections. The complete material is
 validated first; a missing, unreadable, or mismatched pair keeps the previous
-certificate serving and logs the failure. Renewal never generates missing files.
+certificate serving and logs the failure. If the renewed certificate chain is not
+yet valid, the Gateway keeps serving the current certificate. `openclaw doctor`
+and `openclaw health` show the local time when the new certificate takes effect
+and how long remains. The Gateway retries automatically at that time. Renewal
+never generates missing files.
 Background observation follows atomic symlink and projected-directory replacements too.
 Changing TLS configuration or file paths still requires a Gateway restart.
 
@@ -398,7 +403,8 @@ Reload debounce and in-flight operation deferral are no longer configurable and 
   and ancestors, bounded by total host RAM. Without a finite readable limit,
   total host RAM is used. Cgroup v1 limits are not detected and fall back to host RAM.
   `memory.high`, swap and current free memory do not select
-  the profile. CPU affinity, not a CPU quota conversion, supplies the CPU count.
+  the profile. The Gateway reports the runtime's available parallelism as the CPU count.
+  On Linux, Node.js can account for both CPU affinity and the cgroup CPU quota.
 - Changing the setting requires a Gateway restart.
 
 `standard` keeps the existing worker layout. `lean` runs the first worker of each core
@@ -411,7 +417,9 @@ qualified to release its native resources (such as Bun on Windows) also keep ded
 workers, because their cleanup relies on worker exit. A failed, cancelled or timed-out hosted task
 replaces the whole shared host: every hosted endpoint's in-flight work fails with an
 explicit error, and the next request starts a new host. Neither profile is a memory cap or
-OOM guarantee.
+OOM guarantee. One-shot CLI commands outside the Gateway, such as `openclaw agent --local`,
+always run every worker of these core kinds, not only the first, in the shared host, whatever
+this setting is.
 
 ### Lean startup
 

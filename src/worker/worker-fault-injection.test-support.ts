@@ -9,6 +9,7 @@ import { WebSocketServer } from "../../packages/gateway-client/src/websocket.tes
 import {
   type WorkerLiveEventParams,
   WORKER_PROTOCOL_FEATURES,
+  WORKER_PUBLIC_INGRESS_PATH,
   WORKER_RPC_SET_VERSION,
 } from "../../packages/gateway-protocol/src/schema/worker-admission.js";
 import type { WorkerInferenceTerminalOutcome } from "../../packages/gateway-protocol/src/schema/worker-inference.js";
@@ -160,13 +161,17 @@ type ProviderPlan =
 export type WorkerClients = Awaited<ReturnType<ComposedGatewayHarness["createClients"]>>;
 
 type WorkerClientOptions = {
+  executeInference?: WorkerInferenceExecutor;
   admissionProof?: string;
   epoch?: number;
   baseLeafId?: string | null;
   initialSeq?: number;
   initialAckedSeq?: number;
   runId?: string;
+  modelRef?: WorkerLaunchDescriptor["assignment"]["modelRef"];
 };
+
+type TurnSource = Awaited<ReturnType<typeof bindWorkerFixtureTurnSource>>;
 
 export class ComposedGatewayHarness {
   readonly socketPath: string;
@@ -180,6 +185,7 @@ export class ComposedGatewayHarness {
   providerCalls = 0;
   replacementProviderCalls = 0;
   connectionCount = 0;
+  withholdReply?: (method: string) => boolean;
   transcriptGate: TranscriptGate | undefined;
   providerPlan: ProviderPlan = { kind: "immediate", text: "done" };
 
@@ -198,14 +204,13 @@ export class ComposedGatewayHarness {
   private useReplacementExecutor = false;
   private connectionsPaused = false;
   private unsubscribeLive: (() => void) | undefined;
-  private readonly turnSources = new Map<
-    string,
-    Awaited<ReturnType<typeof bindWorkerFixtureTurnSource>>
-  >();
+  private readonly turnSources = new Map<string, TurnSource>();
+  private tcpUrl: string | undefined;
 
   static async create(
     root: string,
     artifact: WorkerInstallationArtifact = BUNDLE_ARTIFACT,
+    nodeDeviceId?: string,
   ): Promise<ComposedGatewayHarness> {
     const target = {
       agentId: "main",
@@ -226,7 +231,11 @@ export class ComposedGatewayHarness {
       sessionId: SESSION_ID,
       credential: CREDENTIAL,
       sshEndpoint: SSH_ENDPOINT,
-      handshake: workerHandshake(artifact),
+      nodeDeviceId,
+      handshake: {
+        ...workerHandshake(artifact),
+        ...(nodeDeviceId && artifact.install === "bundle" ? { installKind: artifact.install } : {}),
+      },
       rpcSetVersion: WORKER_RPC_SET_VERSION,
     });
     return new ComposedGatewayHarness(root, sessionTarget, database, store, artifact);
@@ -282,8 +291,21 @@ export class ComposedGatewayHarness {
     return expectDefined(this.store.get(ENVIRONMENT_ID), "fault environment missing").ownerEpoch;
   }
 
-  async start(): Promise<void> {
+  get connectionEndpoint(): WorkerLaunchDescriptor["connectionEndpoint"] {
+    return this.tcpUrl
+      ? { kind: "websocket", url: this.tcpUrl }
+      : { kind: "unix", socketPath: this.socketPath };
+  }
+
+  async start(transport: "unix" | "tcp" = "unix"): Promise<void> {
     configRuntime.setRuntimeConfigSnapshot(this.cfg);
+    if (transport === "tcp") {
+      const { listenLoopback } = await import("../../test/helpers/gateway-integration-fixtures.js");
+      this.tcpUrl =
+        (await listenLoopback(this.httpServer)).replace(/^http:/u, "ws:") +
+        WORKER_PUBLIC_INGRESS_PATH;
+      return;
+    }
     // ws forwards bind errors first; wait there so failed binds reject setup.
     const listening = once(this.webSocketServer, "listening");
     this.httpServer.listen(this.socketPath);
@@ -340,12 +362,13 @@ export class ComposedGatewayHarness {
         this.placementStore,
         claim,
         this.sessionTarget,
-        this.executeInference,
+        params.executeInference ?? this.executeInference,
+        params.modelRef,
       );
       this.turnSources.set(claim.claimId, source);
     }
     const descriptor = createWorkerLaunchDescriptorForTest({
-      connectionEndpoint: { kind: "unix", socketPath: this.socketPath },
+      connectionEndpoint: this.connectionEndpoint,
       admission: {
         environmentId: ENVIRONMENT_ID,
         credential,
@@ -361,7 +384,7 @@ export class ComposedGatewayHarness {
         turnId: "fault-turn",
         prompt: "fault injection",
         workspaceDir: this.root,
-        modelRef: MODEL_REF,
+        modelRef: params.modelRef ?? MODEL_REF,
         transcript: { baseLeafId: params.baseLeafId ?? null, nextSeq: params.initialSeq ?? 1 },
         liveEvents: {
           ackedSeq: params.initialAckedSeq ?? 0,
@@ -578,7 +601,6 @@ export class ComposedGatewayHarness {
 
   private createService(): workerEnv.WorkerEnvironmentService {
     const committer = createWorkerTranscriptCommitter({
-      getConfig: () => this.cfg,
       store: createWorkerTranscriptCommitStore({ database: this.database }),
     });
     return workerEnv.createWorkerEnvironmentService({
@@ -698,6 +720,10 @@ export class ComposedGatewayHarness {
         : undefined;
     const method =
       typeof response?.id === "string" ? this.requestMethods.get(response.id) : undefined;
+    // Hold only the selected acknowledgements. Transcript and terminal replies must still pass.
+    if (method && this.withholdReply?.(method)) {
+      return { kind: "sent" } as const;
+    }
     const faultIndex = this.faults.findIndex((fault) => {
       if (fault.kind === "drop-response") {
         return method === fault.method;

@@ -13,6 +13,23 @@ const longKey = "agent:main:dashboard:3f2a91c47e8b4d05a6f1c2e3b4d5f607";
 const longModel = "anthropic/claude-sonnet-4-5-20250929-with-a-long-id";
 
 suite.define(() => {
+  it("reveals and dismisses the full session key by touch", async () => {
+    await suite.withPage(
+      { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true },
+      async ({ page }) => {
+        await installMockGateway(page, { sessionKey: longKey });
+        await page.goto(`${suite.server.baseUrl}sessions`);
+        await page.locator(".session-details-toggle").tap();
+        const key = page.getByLabel(`Key: ${longKey}`, { exact: true });
+        const tooltip = page.getByRole("tooltip", { name: longKey, exact: true });
+        await key.tap();
+        await expectBrowser(tooltip).toBeVisible();
+        await key.tap();
+        await expectBrowser(tooltip).toBeHidden();
+      },
+    );
+  });
+
   it("reaches the clipped session detail values by keyboard", async () => {
     await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
       await installMockGateway(page, {

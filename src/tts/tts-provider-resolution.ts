@@ -25,7 +25,7 @@ import {
   readTtsPrefsAsync,
   resolveTtsPersonaFromPrefs,
   type ResolvedTtsConfig,
-  type TtsProviderPreference,
+  type TtsUserPrefs,
 } from "./tts-settings.js";
 import {
   resolvePrimaryVoiceProviderCandidate,
@@ -300,52 +300,57 @@ export function getResolvedSpeechProviderConfigForVoiceModel(params: {
   );
 }
 
-function resolvePreferredTtsProvider(
+/**
+ * The one provider-choice order. A user choice is taken without a readiness check: `/tts` prefs,
+ * the active persona's provider when it is registered, `tts.provider`, then the first registered
+ * `agents.defaults.voiceModel` provider. Otherwise each provider in automatic order is offered for a
+ * readiness check; the caller takes the first ready one, else `config.provider`.
+ */
+function* ttsProviderChoices(
   config: ResolvedTtsConfig,
-  prefsPath: string,
+  prefs: TtsUserPrefs,
   registry: TtsProviderRegistry = defaultProviderRegistry,
-  prefs = readPrefs(prefsPath),
-): TtsProvider | undefined {
+): Generator<{ chosen: TtsProvider } | { candidate: SpeechProviderPlugin }, void> {
+  const effectiveCfg = config.sourceConfig;
   const prefsProvider =
     registry.canonicalizeSpeechProviderId(prefs.tts?.provider) ??
     normalizeConfiguredSpeechProviderId(prefs.tts?.provider);
   if (prefsProvider) {
-    return prefsProvider;
+    yield { chosen: prefsProvider };
+    return;
   }
   const activePersona = resolveTtsPersonaFromPrefs(config, prefs);
   const personaProvider =
-    registry.canonicalizeSpeechProviderId(activePersona?.provider, config.sourceConfig) ??
+    registry.canonicalizeSpeechProviderId(activePersona?.provider, effectiveCfg) ??
     normalizeConfiguredSpeechProviderId(activePersona?.provider);
-  if (personaProvider && registry.getSpeechProvider(personaProvider, config.sourceConfig)) {
-    return personaProvider;
+  if (personaProvider && registry.getSpeechProvider(personaProvider, effectiveCfg)) {
+    yield { chosen: personaProvider };
+    return;
   }
   if (config.providerSource === "config") {
-    return normalizeConfiguredSpeechProviderId(config.provider) ?? config.provider;
+    yield { chosen: normalizeConfiguredSpeechProviderId(config.provider) ?? config.provider };
+    return;
   }
-  const configuredVoiceProvider = resolveConfiguredSpeechVoiceModelRefs(
-    config.sourceConfig,
-    undefined,
-    registry,
-  )[0]?.provider;
-  if (
-    configuredVoiceProvider &&
-    registry.getSpeechProvider(configuredVoiceProvider, config.sourceConfig)
-  ) {
-    return configuredVoiceProvider;
+  const voiceProvider = resolveConfiguredSpeechVoiceModelRefs(effectiveCfg, undefined, registry)[0]
+    ?.provider;
+  if (voiceProvider && registry.getSpeechProvider(voiceProvider, effectiveCfg)) {
+    yield { chosen: voiceProvider };
+    return;
   }
-
-  return undefined;
+  for (const provider of sortSpeechProvidersForAutoSelection(effectiveCfg, undefined, registry)) {
+    yield { candidate: provider };
+  }
 }
 
+/** Sync readiness, for the deprecated sync facades until their 2026-12-31 removal. */
 export function resolveTtsProvider(config: ResolvedTtsConfig, prefsPath: string): TtsProvider {
-  const preferred = resolvePreferredTtsProvider(config, prefsPath);
-  if (preferred) {
-    return preferred;
-  }
-  const effectiveCfg = config.sourceConfig;
-  for (const provider of sortSpeechProvidersForAutoSelection(effectiveCfg)) {
-    if (isSpeechProviderConfigured(config, provider.id, effectiveCfg, defaultProviderRegistry)) {
-      return provider.id;
+  for (const choice of ttsProviderChoices(config, readPrefs(prefsPath))) {
+    if ("chosen" in choice) {
+      return choice.chosen;
+    }
+    const id = choice.candidate.id;
+    if (isSpeechProviderConfigured(config, id, config.sourceConfig, defaultProviderRegistry)) {
+      return id;
     }
   }
   return config.provider;
@@ -355,65 +360,33 @@ export async function resolveTtsProviderAsync(
   config: ResolvedTtsConfig,
   prefsPath: string,
   registry: TtsProviderRegistry = defaultProviderRegistry,
-  prefs?: Awaited<ReturnType<typeof readTtsPrefsAsync>>,
+  prefs?: TtsUserPrefs,
 ): Promise<TtsProvider> {
-  const preferred = resolvePreferredTtsProvider(
-    config,
-    prefsPath,
-    registry,
-    prefs ?? (await readTtsPrefsAsync(prefsPath)),
-  );
-  if (preferred) {
-    return preferred;
-  }
-  const effectiveCfg = config.sourceConfig;
-  for (const provider of sortSpeechProvidersForAutoSelection(effectiveCfg, undefined, registry)) {
-    if (await isSpeechProviderConfiguredAsync(config, provider, effectiveCfg, registry)) {
-      return provider.id;
+  const userPrefs = prefs ?? (await readTtsPrefsAsync(prefsPath));
+  for (const choice of ttsProviderChoices(config, userPrefs, registry)) {
+    if ("chosen" in choice) {
+      return choice.chosen;
+    }
+    const { candidate } = choice;
+    if (await isSpeechProviderConfiguredAsync(config, candidate, config.sourceConfig, registry)) {
+      return candidate.id;
     }
   }
   return config.provider;
 }
 
+/** Readiness already probed for every provider, as Gateway status does for its provider list. */
 export function resolvePreparedTtsProvider(params: {
   config: ResolvedTtsConfig;
-  preference?: TtsProviderPreference;
-  providers: readonly SpeechProviderPlugin[];
+  prefs: TtsUserPrefs;
   configuredByProvider: ReadonlyMap<string, boolean>;
 }): TtsProvider {
-  const effectiveCfg = params.config.sourceConfig;
-  if (params.preference?.source === "prefs") {
-    return (
-      canonicalizeSpeechProviderIdFromInventory(
-        params.preference.provider,
-        effectiveCfg,
-        params.providers,
-      ) ?? params.preference.provider
-    );
-  }
-  if (params.preference?.source === "persona") {
-    const preferredProvider = params.preference.provider;
-    const inventoryProvider = findInventoryProvider(params.providers, preferredProvider);
-    const personaProvider = inventoryProvider ?? getSpeechProvider(preferredProvider, effectiveCfg);
-    if (personaProvider) {
-      return personaProvider.id;
+  for (const choice of ttsProviderChoices(params.config, params.prefs)) {
+    if ("chosen" in choice) {
+      return choice.chosen;
     }
-  }
-  if (params.preference?.source === "config") {
-    return (
-      normalizeConfiguredSpeechProviderId(params.preference.provider) ?? params.preference.provider
-    );
-  }
-  const configuredVoiceProvider = resolveConfiguredSpeechVoiceModelRefs(
-    effectiveCfg,
-    params.providers,
-  )[0]?.provider;
-  if (configuredVoiceProvider) {
-    return configuredVoiceProvider;
-  }
-  for (const provider of sortSpeechProvidersForAutoSelection(effectiveCfg, params.providers)) {
-    if (params.configuredByProvider.get(provider.id) === true) {
-      return provider.id;
+    if (params.configuredByProvider.get(choice.candidate.id) === true) {
+      return choice.candidate.id;
     }
   }
   return params.config.provider;

@@ -21,7 +21,7 @@ import { NativeGatewayAuthUnavailableError } from "../app/native-gateway-auth.ts
 import { isRemoteControlUiIngress } from "../app/remote-ingress.ts";
 import { formatConnectionErrorSummary } from "../lib/connection-error.ts";
 import { clearDeviceAuthToken, storeDeviceAuthToken } from "../lib/nodes/index.ts";
-import { listSessionPlacementRecoveryStorageKeys } from "../lib/sessions/session-placement-recovery-storage-key.ts";
+import { listSessionPlacementRecoveryStorageKeys } from "../lib/sessions/session-placement-recovery-storage-scope.ts";
 import { generateUUID } from "../lib/uuid.ts";
 import { createBrowserGatewaySocket, probeGatewayReachability } from "./gateway-browser-socket.ts";
 import { GatewayChatEvents } from "./gateway-chat-events.ts";
@@ -145,6 +145,10 @@ export class GatewayBrowserClient {
                   code: "UNAVAILABLE",
                   message: formatConnectionErrorSummary(error),
                   retryable: error instanceof NativeGatewayAuthUnavailableError,
+                  retryAfterMs:
+                    error instanceof NativeGatewayAuthUnavailableError
+                      ? error.retryAfterMs
+                      : undefined,
                 });
           return {
             closeCode: CONNECT_FAILED_CLOSE_CODE,
@@ -443,7 +447,7 @@ export class GatewayBrowserClient {
     // Replace retained identity before consumers can act on a different account.
     this.opts.offlineRecoveryScope = hello.auth?.recoveryScope;
     this.offlineStorageRetired = false;
-    this.initializeInboundActivity(hello);
+    this.initializeInboundActivity(hello.policy?.tickIntervalMs);
     this.pendingDeviceTokenRetry = false;
     this.deviceTokenRetryBudgetUsed = false;
     this.opts.bootstrapToken = undefined;
@@ -469,6 +473,14 @@ export class GatewayBrowserClient {
         token: hello.auth.deviceToken,
         scopes,
       });
+      if (hello.auth.method === "bootstrap-token") {
+        // The handoff pairs the device; publish readiness only on its durable connection.
+        this.opts.token = undefined;
+        this.opts.password = undefined;
+        this.stop();
+        this.start();
+        return;
+      }
     }
     void this.resolveRecoveryScope(hello, plan);
   }
@@ -500,8 +512,8 @@ export class GatewayBrowserClient {
     this.opts.onRecoveryScopeChange?.();
   }
 
-  private initializeInboundActivity(hello: GatewayHelloOk): void {
-    this.maxInboundSilenceMs = resolveMaxInboundSilenceMs(hello.policy?.tickIntervalMs);
+  private initializeInboundActivity(tickIntervalMs: number | undefined): void {
+    this.maxInboundSilenceMs = resolveMaxInboundSilenceMs(tickIntervalMs);
     this.lastInboundActivityAtMs = Date.now();
     this.firstUnansweredRequestAtMs = null;
     this.inboundSilenceTimer = setInterval(
@@ -522,6 +534,14 @@ export class GatewayBrowserClient {
       return;
     }
     const now = Date.now();
+    if (this.pendingPairing) {
+      // Only a Gateway advertising ticks can distinguish waiting from a lost socket.
+      if (now - lastActivityAtMs >= this.maxInboundSilenceMs) {
+        this.clearInboundActivity();
+        this.forceReconnect("pairing heartbeat timeout");
+      }
+      return;
+    }
     const probe = this.inboundSilenceProbe;
     if (probe && lastActivityAtMs === probe.activityAtMs) {
       // Repeated wakes keep a running probe's deadline. A page suspended mid-probe
@@ -590,6 +610,9 @@ export class GatewayBrowserClient {
       pairing.deviceId === plan.deviceIdentity?.deviceId
     ) {
       this.pendingPairing = { requestId: pairing.requestId, deviceId: pairing.deviceId };
+      if (pairing.tickIntervalMs !== undefined) {
+        this.initializeInboundActivity(pairing.tickIntervalMs);
+      }
       this.opts.onClose?.({
         code: CONNECT_FAILED_CLOSE_CODE,
         reason: "pairing approval pending",

@@ -236,7 +236,6 @@ suite.define(() => {
           "cron.list",
           "cron.status",
           "talk.catalog",
-          "taskSuggestions.list",
           "mcp.app.discover",
           "models.authStatus",
           "config.get",
@@ -367,7 +366,19 @@ suite.define(() => {
   it("briefly reveals collapsed-rail status and reopens it for pointer and keyboard access", async () => {
     await withPage(1920, async ({ page }) => {
       await installNativeWebChrome(page);
-      const gateway = await installMockGateway(page);
+      const gateway = await installMockGateway(page, {
+        sessions: [
+          {
+            key: "agent:main:main",
+            kind: "direct",
+            worktree: {
+              id: "offline-status",
+              branch: "feature/offline-status",
+              repoRoot: "/workspace/openclaw",
+            },
+          },
+        ],
+      });
       await page.goto(`${suite.server.baseUrl}chat`);
       await waitForControlUiGatewayReady(page);
       await page.locator(".agent-chat__composer-combobox textarea").waitFor({ state: "visible" });

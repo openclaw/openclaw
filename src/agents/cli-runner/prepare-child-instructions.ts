@@ -5,16 +5,19 @@ import type { RunCliAgentParams } from "./types.js";
 
 export async function prepareCliChildInstructions({
   params,
+  persistentExtraSystemPrompt,
   runConfig,
   sessionAgentId,
   skipsTurnPreparation,
 }: {
   params: RunCliAgentParams;
+  /** The request's reusable extra prompt, after its per-turn section was moved out. */
+  persistentExtraSystemPrompt: string;
   runConfig: OpenClawConfig;
   sessionAgentId: string;
   skipsTurnPreparation: boolean;
 }) {
-  let extraSystemPrompt = params.extraSystemPrompt?.trim() ?? "";
+  let extraSystemPrompt = persistentExtraSystemPrompt;
   const childSessionKey = params.sessionKey;
   if (
     !skipsTurnPreparation &&
@@ -68,5 +71,5 @@ export async function prepareCliChildInstructions({
     bindingExtraSystemPromptStatic !== undefined
       ? hashCliSessionText(bindingExtraSystemPromptStatic.trim() || undefined)
       : hashCliSessionText(extraSystemPrompt);
-  return { extraSystemPrompt, baseExtraSystemPromptHash };
+  return { persistentExtraSystemPrompt: extraSystemPrompt, baseExtraSystemPromptHash };
 }

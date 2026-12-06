@@ -222,6 +222,23 @@ it("lets one command borrow unused capacity and cancels one large contributor af
   expect(small.onLimit).not.toHaveBeenCalled();
 });
 
+it("charges proportional shares of shared pages and still cancels proportional growth", async () => {
+  const rollup = (pss: number, swapPss: number) =>
+    `00400000-ffffffffff601000 ---p 00000000 00:00 0 [rollup]\nRss:\t256 kB\nPss:\t${pss} kB\nSwapPss:\t${swapPss} kB\n`;
+  const files = {
+    "/proc/100/smaps_rollup": rollup(48, 0),
+    "/proc/100/status": "VmRSS:\t256 kB\n",
+  };
+  mockFiles(files);
+  const { onLimit, onDiagnostic } = watch();
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(onLimit).not.toHaveBeenCalled();
+  files["/proc/100/smaps_rollup"] = rollup(192, 96);
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(onLimit).toHaveBeenCalledOnce();
+  expect(onDiagnostic).toHaveBeenCalledWith(expect.stringContaining("swap 1/1 MiB"));
+});
+
 it.each(["throw", "reject"])(
   "retries a failed cancellation on the next sample: %s",
   async (mode) => {
@@ -301,6 +318,54 @@ it("deduplicates overlapping roots and shares procfs reads without scanning unre
   expect(other.onLimit).not.toHaveBeenCalled();
 });
 
+it("max-merges RAM and swap separately while overlapping roots settle independently", async () => {
+  const MiB = 1024 ** 2;
+  memoryOwner.current!.budget = { memoryBytes: 128 * MiB, swapBytes: 64 * MiB };
+  const blocked = createDeferred<string>();
+  const rollup = (memory: number, swap: number) =>
+    `rollup\nPss:\t${memory * 1024} kB\nSwapPss:\t${swap * 1024} kB\n`;
+  let secondSample = false;
+  procfs.readFile.mockImplementation(async (file) => {
+    if (file === "/proc/100/smaps_rollup") {
+      return secondSample ? blocked.promise : rollup(30, 4);
+    }
+    if (file === "/proc/200/smaps_rollup") {
+      return secondSample ? rollup(20, 40) : rollup(50, 10);
+    }
+    return "200";
+  });
+  procfs.readdir.mockImplementation(async (dir) => (dir === "/proc/100/task" ? ["100"] : []));
+  const parent = watch(100);
+  const child = watch(200);
+  await vi.advanceTimersByTimeAsync(1000);
+
+  secondSample = true;
+  const durableLimit = vi.fn();
+  const durableUsage = createDeferred<{ memoryBytes: number; swapBytes: number }>();
+  stops.push(
+    watchHostExecMemory({
+      readUsage: () => durableUsage.promise,
+      onLimit: durableLimit,
+      onDiagnostic: vi.fn(),
+    }),
+  );
+  await vi.advanceTimersByTimeAsync(1000);
+  durableUsage.resolve({ memoryBytes: 52 * MiB, swapBytes: MiB });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(parent.onLimit).toHaveBeenCalledOnce();
+  expect(parent.onDiagnostic).toHaveBeenCalledWith(
+    expect.stringContaining("RAM 132/128 MiB; swap 45/64 MiB"),
+  );
+  expect(child.onLimit).not.toHaveBeenCalled();
+  expect(durableLimit).not.toHaveBeenCalled();
+  parent.stop();
+  blocked.resolve(rollup(30, 4));
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(parent.onLimit).toHaveBeenCalledOnce();
+  expect(child.onLimit).not.toHaveBeenCalled();
+  expect(durableLimit).not.toHaveBeenCalled();
+});
+
 it("accounts disjoint durable cgroup usage alongside ordinary trees, including swapped descendants without a MainPID", async () => {
   const directory = "/sys/fs/cgroup/unit";
   const files = {
@@ -360,17 +425,19 @@ it.each(["half the budget", "new descendants"])(
 
 it("retries failed samples and cancels pending reads without retaining callbacks", async () => {
   const blocked = createDeferred<string>();
+  const denied = Object.assign(new Error("denied"), { code: "EACCES" });
   procfs.readFile
-    .mockRejectedValueOnce(Object.assign(new Error("denied"), { code: "EACCES" }))
+    .mockRejectedValueOnce(denied)
+    .mockRejectedValueOnce(denied)
     .mockImplementation(() => blocked.promise);
   const { onLimit, onDiagnostic, stop } = watch();
   await vi.advanceTimersByTimeAsync(2000);
   expect(onDiagnostic).toHaveBeenCalledExactlyOnceWith(
     expect.stringContaining("protection is degraded"),
   );
-  expect(procfs.readFile).toHaveBeenCalledTimes(2);
+  expect(procfs.readFile).toHaveBeenCalledTimes(3);
   await vi.advanceTimersByTimeAsync(5000);
-  expect(procfs.readFile).toHaveBeenCalledTimes(2);
+  expect(procfs.readFile).toHaveBeenCalledTimes(3);
   stop();
   blocked.resolve("VmRSS:\t256 kB\n");
   await vi.advanceTimersByTimeAsync(1000);

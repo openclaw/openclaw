@@ -39,9 +39,9 @@ user bubble. A session writer can use it to interrupt supported running tools
 without aborting the run. Each interrupted tool records that the user interrupted
 it; the steer then reaches the next model decision after those results. Repeated
 clicks do not reinject the message or interrupt later work. When a running tool
-cannot safely stop, or the runtime does not support tool-only interruption, the
-UI shows the steer as **Steering…** instead of offering the link, and its hover
-text explains the wait.
+cannot safely stop, the runtime does not support tool-only interruption, or no
+tool is running because the model is still answering, the UI shows the steer as
+**Steering…** instead of offering the link, and its hover text explains the wait.
 
 Foreground local `exec` waits for process cleanup before delivery. Interrupting a
 `process` poll only stops that wait; its independently owned background command
@@ -184,7 +184,7 @@ Shared-credential WebUI/WebChat access has a separate owner-authorized continuat
 
 This does not link identities or identify the human behind a shared credential. Message authors stay distinct, and the active execution keeps its original requester, permissions, personal context, and delegation rules. Two different personal administrators do not gain this exception. Other different-person collaboration remains limited to the same channel, account, conversation, and thread.
 
-Authorized cross-transport continuation also retains the active execution's task-suggestion tools and delivery setting. Channel guidance does not remove a WebUI execution's suggestion tools, and WebUI guidance does not add them to a channel execution. A queued new execution uses its submitting transport's setting.
+Authorized cross-transport continuation also retains the active execution's task-suggestion tools and delivery setting. Steering from another transport neither adds nor removes those tools. A queued new execution uses its submitting transport's setting.
 
 This continuation rule applies to ordinary human guidance. It does not change questions, approvals, cancellation, or explicit cross-session `sessions_send` authorization. It does not bypass access revocation or authorize a new execution configuration. Explicit execution-setting changes, including a different workspace, execution policy, or selected model, can require a followup.
 
@@ -203,7 +203,7 @@ completion report to the parent.
 
 Configured permissions are resolved when each new execution is admitted and remain stable for that execution. Human messages waiting for admission use current policy. Already admitted native work retains its prepared policy while waiting to run. A new delegation resolves current destination policy for the original requester, or for an explicitly selected authenticated participant on a tool that supports `user`. Native delegation retains the original requester. A delegation may intentionally use a more capable agent; selecting a participant does not establish that person’s intent or approval. Cancellation and current-owner checks still apply, and accepted asynchronous work survives normal source-turn completion.
 
-This setting does not broaden cross-session authorization. Explicit `sessions_send(mode="steer")` keeps its requested operation: incompatible steering is refused with guidance to use `mode="followup"`, rather than silently queueing a different operation.
+This setting does not broaden cross-session authorization. When explicit `sessions_send(mode="steer")` cannot join the active run, it starts a separate turn under the sender's own authority and reports `targetDisposition: "queued"`.
 
 Automatic credential rotation and model fallback also retain the active turn.
 New input can steer that turn while the selected model remains unchanged, fallback

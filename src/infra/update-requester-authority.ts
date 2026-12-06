@@ -164,7 +164,14 @@ async function captureManagedUpdateRequester(
         import("../plugins/loader-shared.js"),
       ]);
       const doctor = options.projectDoctorConfig
-        ? await import("../commands/doctor/legacy-config-repair.js")
+        ? await Promise.all([
+            import("../commands/doctor/legacy-config-repair.js"),
+            import("../plugins/doctor-contract-registry.js"),
+            import("../plugins/plugin-setup-module.js"),
+            import("../commands/doctor-automatic-heartbeat-repair.js"),
+            import("../commands/doctor-heartbeat-legacy.js"),
+            import("../config/validation.js"),
+          ])
         : undefined;
       const readCurrentConfig = () =>
         readCurrentConfigForPolicyCheck({
@@ -175,8 +182,44 @@ async function captureManagedUpdateRequester(
                 if (!isRecord(snapshot.parsed)) {
                   return undefined;
                 }
-                const plan = doctor.planLegacyConfigForUpdateChannel(snapshot);
-                return plan?.changes.length ? plan.config : undefined;
+                const [repair, registry, setup, heartbeatRepair, heartbeatLegacy, validation] =
+                  doctor;
+                // Doctor defers repairs of plugins whose source is unavailable, such as during a
+                // pending state migration. Plan the same way: owners are core config.
+                const deferred: string[] = [];
+                for (;;) {
+                  try {
+                    const plan = deferred.length
+                      ? registry.withDeferredPluginDoctorMigrations(deferred, () =>
+                          repair.planLegacyConfigForUpdateChannel(snapshot),
+                        )
+                      : repair.planLegacyConfigForUpdateChannel(snapshot);
+                    if (plan?.changes.length) {
+                      return plan.config;
+                    }
+                    // Heartbeat retirement stays Doctor-owned and out of the update-channel
+                    // migration chain; project it read-only so owners survive the policy read.
+                    const migrated = heartbeatRepair.normalizeHeartbeatRepairSource(snapshot);
+                    const projected = heartbeatLegacy.tryProjectRetiredHeartbeatConfig(
+                      migrated.sourceConfig,
+                    );
+                    if (projected && !isDeepStrictEqual(projected, snapshot.sourceConfig)) {
+                      const validated = validation.validateConfigObjectRawWithPlugins(projected);
+                      if (validated.ok) {
+                        return validated.config;
+                      }
+                    }
+                    return undefined;
+                  } catch (error) {
+                    if (
+                      !(error instanceof setup.PluginSetupPreparationRequiredError) ||
+                      deferred.includes(error.record.id)
+                    ) {
+                      throw error;
+                    }
+                    deferred.push(error.record.id);
+                  }
+                }
               }
             : undefined,
         });
@@ -187,7 +230,7 @@ async function captureManagedUpdateRequester(
         config: readCurrentConfig(),
       }).catch((error: unknown) => {
         // Post-install Doctor runs these migrations, so their channel plugins cannot load before
-        // its authority check. Owner matching then uses bundled channel metadata (#178291).
+        // its authority check. Owner matching then uses bundled channel metadata.
         if (!(error instanceof PluginLoadFailureError && error.onlyPendingStateMigrations)) {
           throw error;
         }

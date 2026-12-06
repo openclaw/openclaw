@@ -8,15 +8,21 @@ import {
   type Element as SolidElement,
 } from "solid-js";
 import type { ModelAuthStatusResult } from "../../../api/types.ts";
-import { hasProviderBrandIcon } from "../../../components/provider-icon-data.ts";
+import {
+  hasProviderBrandIcon,
+  providerDisplayLabel,
+} from "../../../components/provider-icon-data.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { ProviderBrandIcon } from "../../../components/solid/provider-icon.tsx";
 import { registerModelControlsEnglish } from "../../../i18n/locales/en-model-controls.ts";
 import type { ChatModelCatalogState as ModelCatalogState } from "../../../lib/model-catalog-store.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
+import { createMediaQuery } from "../../../lib/reactive/platform.ts";
 import type { ChatContextWindowControlParams } from "./chat-context-window-control.tsx";
+import type { ChatEffortPickerParams } from "./chat-effort-picker.tsx";
 import type { ChatModelAccountSection } from "./chat-model-account-control.ts";
 import {
+  compactModelOptionName,
   isModelPickerOptionSelected,
   type ChatModelPickerOption as ModelPickerOption,
   type ChatModelPickerTargetGroup,
@@ -40,6 +46,8 @@ export type ChatModelPickerParams = {
   authProfileId?: string;
   accountSection?: ChatModelAccountSection;
   contextWindow?: ChatContextWindowControlParams;
+  mobileSheet?: boolean;
+  sessionPreferences?: ChatEffortPickerParams;
   disabled: boolean;
   disabledReason?: string;
   modelCatalogState?: ModelCatalogState;
@@ -56,6 +64,7 @@ export type ChatModelPickerParams = {
   sessionModelPinned: boolean;
   sessionKey: string;
   triggerModelLabel: string;
+  triggerBrandedLabel?: string;
   triggerModelValue?: string;
   triggerStatusLabel?: string;
   onModelSetup?: (provider?: string) => void;
@@ -103,6 +112,8 @@ export function ChatModelPicker(params: ChatModelPickerParams) {
 }
 
 function ModelPickerPopover(params: ChatModelPickerParams) {
+  // Narrow hosts without merged chrome still use the existing phone-sized picker.
+  const narrow = createMediaQuery("(max-width: 640px)");
   const search = createChatModelSearch();
   // Retain the panel after first use so expanded model lists survive dismissal.
   const [choicesMounted, mountChoices] = createSignal(false);
@@ -118,7 +129,9 @@ function ModelPickerPopover(params: ChatModelPickerParams) {
       return;
     }
     void params.onOpen?.();
-    search.focusOnOpen();
+    if (!params.mobileSheet) {
+      search.focusOnOpen();
+    }
   }, "top");
   const triggerModel = createMemo(() => {
     const triggerModelValue = params.triggerModelValue;
@@ -140,9 +153,14 @@ function ModelPickerPopover(params: ChatModelPickerParams) {
   });
   const triggerLabel = () => params.triggerStatusLabel ?? params.triggerModelLabel;
   const triggerAriaLabel = () => {
-    const label = triggerLabel();
+    const model = triggerModel();
+    const name = brandedLabel();
+    const label =
+      name && model
+        ? `${name} · ${providerDisplayLabel(model.provider, model.presentation)}`
+        : triggerLabel();
     const detail =
-      label && triggerModel()?.supportsTools === false
+      label && model?.supportsTools === false
         ? `${label} · ${t("chat.modelControls.chatOnly")}`
         : label;
     return `${t("chat.selectors.model")}${detail ? `: ${detail}` : ""}${params.selectionScopeDescription ? `. ${params.selectionScopeDescription}` : ""}`;
@@ -155,6 +173,20 @@ function ModelPickerPopover(params: ChatModelPickerParams) {
       (model.presentation || hasProviderBrandIcon(model.provider)),
     );
   };
+  const brandedLabel = () => {
+    const model = triggerModel();
+    return !params.triggerStatusLabel &&
+      model &&
+      (hasProviderBrandIcon(model.provider) || model.presentation?.providerIcon)
+      ? params.triggerBrandedLabel
+      : undefined;
+  };
+  // Beside the maker's mark the chip drops the family word; the accessible name keeps it.
+  const visibleTriggerLabel = () => {
+    const label = brandedLabel() ?? triggerLabel();
+    const model = triggerModel();
+    return label && model && showProviderIcon() ? compactModelOptionName(model, label) : label;
+  };
   return (
     <ChatModelSearchContext value={search}>
       <details
@@ -163,8 +195,19 @@ function ModelPickerPopover(params: ChatModelPickerParams) {
           pickerOverlay.details(element);
         }}
         onClick={pickerOverlay.onClick}
+        onMouseDown={(event) => {
+          if (
+            params.mobileSheet &&
+            event.button === 0 &&
+            event.target instanceof Element &&
+            !event.target.closest("[data-chat-model-search]")
+          ) {
+            event.preventDefault();
+          }
+        }}
         onToggle={pickerOverlay.onToggle}
         class="chat-controls__inline-select chat-controls__model-picker"
+        data-sheet-layout={params.mobileSheet || narrow() ? "" : undefined}
         data-chat-autotype-shortcuts
         prop:open={params.open === true}
         onKeyDown={handleModelPickerKeydown}
@@ -189,10 +232,13 @@ function ModelPickerPopover(params: ChatModelPickerParams) {
             <ProviderBrandIcon
               provider={triggerModel()!.provider}
               presentation={triggerModel()!.presentation}
-              class="chat-controls__trigger-provider-icon"
+              class={[
+                "chat-controls__trigger-provider-icon",
+                { "chat-controls__trigger-provider-icon--disambiguates": Boolean(brandedLabel()) },
+              ]}
             />
           </Show>
-          <span class="chat-controls__inline-select-label">{triggerLabel()}</span>
+          <span class="chat-controls__inline-select-label">{visibleTriggerLabel()}</span>
           {contextWindowBadge() ? (
             <span
               class="chat-controls__locked-model-badge chat-controls__model-context-badge"
@@ -208,6 +254,7 @@ function ModelPickerPopover(params: ChatModelPickerParams) {
         <div
           ref={pickerOverlay.surface}
           class="oc-overlay chat-picker-overlay"
+          data-mobile-model-sheet={params.mobileSheet ? "" : undefined}
           data-anchored-overlay
           popover="manual"
         >

@@ -313,9 +313,9 @@ export function registerGoalAutomaticContinuationCases(
   it("lets an exec result in admission preparation take the turn before the Goal advances", async () => {
     const restore = withOwnerPolicy();
     const released = createDeferred();
-    const enqueueGoal = goalContinuation.enqueueGoalContinuation;
+    const enqueueGoal = goalContinuation.enqueueTurnSuccessor;
     const goalCheck = vi
-      .spyOn(goalContinuation, "enqueueGoalContinuation")
+      .spyOn(goalContinuation, "enqueueTurnSuccessor")
       .mockImplementationOnce(async (params) => {
         const enqueued = await enqueueGoal(params);
         if (!enqueued) {

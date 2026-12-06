@@ -14,6 +14,11 @@ import {
   mergeSessionUsageRollupBucket,
   type SessionUsageRollupData,
 } from "./session-cost-usage-rollup.js";
+import {
+  sessionUsageRowsFromMonth,
+  sessionUsageRowsFromUntimestamped,
+  type SessionUsageRows,
+} from "./session-cost-usage-rows.js";
 import { resolveZstdCodec } from "./zstd-codec.js";
 
 export const LEGACY_USAGE_COST_PARTITION_SCOPE = "session-cost-usage-projection-v1";
@@ -27,6 +32,8 @@ export type UsageCostPartition = {
   blob: Uint8Array;
   /** Report summary committed with this partition; absent on partitions read back. */
   quarters?: UsageCostQuarterRow;
+  /** Report table rows committed with this partition; absent on partitions read back. */
+  rows?: SessionUsageRows;
 };
 
 export function usageCostPartitionKey(sessionFile: string, date: string): string {
@@ -117,10 +124,23 @@ export function decodeUsageCostPartition(
   }
 }
 
+/** A rollup bucket moved onto its quarter-hour, keeping its activity span. */
+export function quarterUsageBucket(
+  bucket: SessionUsageRollupData["buckets"][string],
+): SessionUsageRollupData["buckets"][string] {
+  return {
+    ...structuredClone(bucket),
+    timestampMs: Math.floor(bucket.timestampMs / USAGE_COST_QUARTER_MS) * USAGE_COST_QUARTER_MS,
+    firstTimestampMs: bucket.firstTimestampMs ?? bucket.timestampMs,
+    lastTimestampMs: bucket.lastTimestampMs ?? bucket.timestampMs,
+  };
+}
+
 export function partitionUsageCostRollup(entry: UsageCostRollupEntry): {
   valueJson: string;
   blob: Uint8Array<ArrayBuffer>;
-  partitions: Array<UsageCostPartition & { blob: Uint8Array<ArrayBuffer> }>;
+  partitions: Array<UsageCostPartition & { blob: Uint8Array<ArrayBuffer>; rows: SessionUsageRows }>;
+  untimestampedRows: SessionUsageRows;
 } {
   const months = new Map<string, SessionUsageRollupData>();
   const buckets = Object.values(entry.rollup.buckets).toSorted(
@@ -139,12 +159,7 @@ export function partitionUsageCostRollup(entry: UsageCostRollupEntry): {
     if (current) {
       mergeSessionUsageRollupBucket(current, bucket);
     } else {
-      month.buckets[String(quarter)] = {
-        ...structuredClone(bucket),
-        timestampMs: quarter,
-        firstTimestampMs: bucket.firstTimestampMs ?? bucket.timestampMs,
-        lastTimestampMs: bucket.lastTimestampMs ?? bucket.timestampMs,
-      };
+      month.buckets[String(quarter)] = quarterUsageBucket(bucket);
     }
   }
   const checkpoint = {
@@ -165,7 +180,9 @@ export function partitionUsageCostRollup(entry: UsageCostRollupEntry): {
     partitions: [...months].map(([date, rollup]) =>
       Object.assign(encodeUsageCostPartition(date, rollup), {
         quarters: encodeUsageCostQuarters(date, rollup),
+        rows: sessionUsageRowsFromMonth(rollup),
       }),
     ),
+    untimestampedRows: sessionUsageRowsFromUntimestamped(entry.rollup.untimestamped),
   };
 }

@@ -90,6 +90,13 @@ export function MeetingsPage(props: { routeSearch?: string }) {
   const routeSearch = () => latest(() => props.routeSearch ?? "");
   const context = useApplication();
   const projection = projectGateway(context.gateway);
+  const connection = createMemo(() => {
+    const { phase, offlineStable } = projection.read().snapshot;
+    if (phase === "connected") {
+      return "connected";
+    }
+    return phase === "connecting" && !offlineStable ? "connecting" : "unavailable";
+  });
   const gateway = createGatewayConnectionLifecycle(context.gateway.snapshot);
   let active = true;
   const [drafts, setDrafts] = createStore<Record<string, string>>({});
@@ -444,8 +451,11 @@ export function MeetingsPage(props: { routeSearch?: string }) {
 
   function refresh() {
     cancelExport();
-    setSummary(null);
-    resetReader();
+    // Refresh the selected speech page in place, as live updates do. A denied
+    // reader has no accepted pages and must recover from its first page.
+    if (!readerPages.length) {
+      resetReader();
+    }
     // A refresh starts a new cursor snapshot, rather than reusing an old list page.
     if (new URLSearchParams(routeSearch()).has("cursor")) {
       navigate({ cursor: null });
@@ -649,7 +659,7 @@ export function MeetingsPage(props: { routeSearch?: string }) {
             draft[key] = value;
           })
         }
-        connected={projection.read().snapshot.phase === "connected"}
+        connection={connection()}
         allowed={hasOperatorReadAccess(projection.read().snapshot.hello?.auth ?? null)}
         list={requestClient() ? list() : null}
         listRead={listTask.read}

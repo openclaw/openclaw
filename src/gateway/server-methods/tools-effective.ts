@@ -25,6 +25,7 @@ import { isSessionProjectMoveEligible } from "../../agents/session-project-guida
 import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
 import { readToolAllowlistIntersection } from "../../agents/tool-policy-shared.js";
 import type { ToolPolicyLike } from "../../agents/tool-policy.js";
+import { listsFixedToolSet } from "../../agents/tool-search-config.js";
 import { buildEffectiveToolInventoryGroups } from "../../agents/tools-effective-inventory-groups.js";
 import { buildEffectiveToolInventory } from "../../agents/tools-effective-inventory-shared.js";
 import {
@@ -138,6 +139,7 @@ function buildToolsEffectiveCacheKey(context: TrustedToolsEffectiveContext): str
 function resolveCachedSessionMcpConfigSummary(params: {
   context: TrustedToolsEffectiveContext;
   workspaceDir: string;
+  toolDenylist: string[];
 }): SessionMcpConfigSummary {
   const key = JSON.stringify({
     v: 1,
@@ -145,7 +147,7 @@ function resolveCachedSessionMcpConfigSummary(params: {
     pluginRegistry: params.context.pluginRegistryVersion,
     workspaceDir: params.workspaceDir,
     toolOverrides: params.context.toolOverrides,
-    toolDenylist: params.context.capabilityProfile.policy.explicitToolDenylist,
+    toolDenylist: params.toolDenylist,
   });
   const cached = mcpConfigSummaryCache.get(key);
   if (cached) {
@@ -155,7 +157,7 @@ function resolveCachedSessionMcpConfigSummary(params: {
     workspaceDir: params.workspaceDir,
     cfg: params.context.cfg,
     ...(params.context.toolOverrides ? { toolOverrides: params.context.toolOverrides } : {}),
-    toolDenylist: params.context.capabilityProfile.policy.explicitToolDenylist,
+    toolDenylist: params.toolDenylist,
   });
   mcpConfigSummaryCache.set(key, summary);
   pruneMapToMaxSize(mcpConfigSummaryCache, MCP_CONFIG_SUMMARY_CACHE_LIMIT);
@@ -323,6 +325,7 @@ async function resolveReadOnlyToolsEffectiveInventory(
     const mcpConfig = resolveCachedSessionMcpConfigSummary({
       context,
       workspaceDir: context.workspaceDir,
+      toolDenylist: context.capabilityProfile.policy.explicitToolDenylist,
     });
     if (mcpConfig.serverNames.length === 0) {
       return base;
@@ -369,6 +372,10 @@ async function resolveReadOnlyToolsEffectiveInventory(
   const mcpConfig = resolveCachedSessionMcpConfigSummary({
     context,
     workspaceDir: runtime?.workspaceDir ?? context.workspaceDir,
+    // The embedded runtime connects servers only sender or group policy denies on a fixed listing.
+    toolDenylist: listsFixedToolSet(context.sessionKey)
+      ? context.capabilityProfile.policy.sessionToolDenylist
+      : context.capabilityProfile.policy.explicitToolDenylist,
   });
   if (mcpConfig.serverNames.length === 0) {
     return base;
@@ -577,6 +584,7 @@ async function resolveTrustedToolsEffectiveContext(
       loaded.cfg,
       sessionAgentId,
       loaded.entry,
+      normalizeOptionalString(loaded.entry.spawnedCwd) ?? workspaceDir,
     ),
     toolOverrides: loaded.entry.toolOverrides,
     replyToMode: resolveReplyToMode(

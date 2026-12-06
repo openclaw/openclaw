@@ -28,7 +28,7 @@ import { onAgentEvent } from "../infra/agent-events.js";
 import { loadOrCreateDeviceIdentity } from "../infra/device-identity.js";
 import { resolvePluginArtifactDeclaredSurface } from "../plugins/capability-artifact.js";
 import { resolvePluginCapabilityConsent } from "../plugins/capability-consent.js";
-import { computeDeclaredSurfaceHash } from "../plugins/capability-summary.js";
+import { computeDeclaredSurfaceHash } from "../plugins/declared-surface-hash.js";
 import { getPluginInstance, type PluginInstanceHandle } from "../plugins/plugin-instance-scope.js";
 import { watchPluginReplacement } from "../plugins/plugin-replacement-watchers.js";
 import { getActivePluginRegistry } from "../plugins/runtime.js";
@@ -54,6 +54,7 @@ import {
   disconnectGatewayClient,
   startGatewayWithClient,
 } from "./test-helpers.e2e.js";
+import { kernelGatewayTestStateOptions } from "./test-helpers.env.js";
 
 const ROOT = "Hold the probe, then send Bob's continuation to the shared target exactly once.";
 const STEER = "BOB-STEER-7d2e: please send the continuation for me.";
@@ -98,7 +99,9 @@ it.for(["allowed", "revoked"] as const)(
   "settles Bob's selected retained send when Bob is %s before replay admission",
   async (scenario, { signal }) => {
     const revoked = scenario === "revoked";
-    const state = await createOpenClawTestState({ label: "plugin-reload-send-revocation" });
+    const state = await createOpenClawTestState(
+      kernelGatewayTestStateOptions("plugin-reload-send-revocation"),
+    );
     const inheritedHandoff = process.env.OPENCLAW_TEST_PRIVATE_HANDOFF_PATH;
     assert(inheritedHandoff, "Product entry must bind the handoff store before imports");
     const handoffBinding = createManagedHandoffTestBinding(path.dirname(inheritedHandoff));

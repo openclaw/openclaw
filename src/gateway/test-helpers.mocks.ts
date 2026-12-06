@@ -4,6 +4,7 @@ import path from "node:path";
 import { vi } from "vitest";
 import { withReplyDispatcher } from "../auto-reply/dispatch-dispatcher.js";
 import { createReplyDispatcher } from "../auto-reply/reply/reply-dispatcher.js";
+import { captureEnv } from "../test-utils/env.js";
 import { getTestPluginRegistry } from "./test-helpers.plugin-registry.js";
 import {
   agentCommandMock,
@@ -395,5 +396,10 @@ vi.mock("../plugins/loader.js", async () => {
     loadOpenClawPlugins: () => getTestPluginRegistry(),
   };
 });
+// Vitest drops these stubs before each test; gateway cleanup restores the values from before them.
+export const gatewayEnvBeforeHelperStubs = captureEnv([
+  "OPENCLAW_SKIP_CHANNELS",
+  "OPENCLAW_SKIP_CRON",
+]);
 vi.stubEnv("OPENCLAW_SKIP_CHANNELS", "1");
 vi.stubEnv("OPENCLAW_SKIP_CRON", "1");

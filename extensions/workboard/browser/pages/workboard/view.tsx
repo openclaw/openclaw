@@ -1,11 +1,15 @@
 /** @jsxImportSource @solidjs/web */
-import { createMemo, For, Show } from "solid-js";
+import { createMemo, createSignal, For, Show } from "solid-js";
 import { SelectPicker } from "../../components/host-components.tsx";
 import { icons } from "../../components/icons.tsx";
 import { WorkboardToast } from "../../components/toast.tsx";
 import { t } from "../../i18n/index.ts";
 import { listSelectableAgents } from "../../lib/agents/display.ts";
 import { createElementRefs } from "../../lib/element-refs.ts";
+import {
+  cardsWithPendingDrops,
+  matchesWorkboardArchiveFilter,
+} from "../../lib/workboard/card-state.ts";
 import {
   groupWorkboardCardsByStatus,
   workboardCardMatchesHealthKey,
@@ -83,6 +87,7 @@ function AgentControl(props: { workboard: WorkboardProps; options: WorkboardSele
 function WorkboardColumns(props: {
   workboard: WorkboardProps;
   statuses: WorkboardStatus[];
+  unfilteredCards: WorkboardCard[];
   byStatus: Map<WorkboardStatus, WorkboardCard[]>;
   cardRefs: ReturnType<typeof createElementRefs<HTMLElement>>;
   menuCardId?: string;
@@ -122,6 +127,7 @@ function WorkboardColumns(props: {
               workboard={props.workboard}
               status={status()}
               cards={props.byStatus.get(status()) ?? []}
+              unfilteredCards={props.unfilteredCards}
               cardRefs={props.cardRefs}
               menuCardId={props.menuCardId}
               options={{ surface: state().viewMode === "list" ? "list" : "page" }}
@@ -137,6 +143,7 @@ export function WorkboardView(
   props: WorkboardProps & { onRefresh: () => void; onFocusTarget?: (element: HTMLElement) => void },
 ) {
   let filterTrigger: HTMLButtonElement | undefined;
+  const [filtersOpen, setFiltersOpen] = createSignal(false);
   const cardRefs = createElementRefs<HTMLElement>();
   const state = workboardViewState(() => props);
   const view = createMemo(() => {
@@ -150,8 +157,9 @@ export function WorkboardView(
     );
     // A deleted board keeps its route filter instead of exposing every board.
     const activeBoardFilter = current.boardFilter;
-    const scopedCards = current.cards
-      .filter((card) => current.showArchived || !card.metadata?.archivedAt)
+    const unfilteredCards = cardsWithPendingDrops(current);
+    const scopedCards = unfilteredCards
+      .filter((card) => matchesWorkboardArchiveFilter(current, card))
       .filter((card) => matchesWorkboardCardScope(props, card))
       .filter((card) => matchesCardQuery(card, current.query));
     const now = Date.now();
@@ -190,25 +198,28 @@ export function WorkboardView(
         (current.emptyColumnMode !== "hide" || (byStatus.get(status)?.length ?? 0) > 0),
     );
     // Counts ignore their own group so selecting one does not erase alternatives.
-    const priorityCards = cardsForFilters("priority");
-    const priorityOptions = WORKBOARD_PRIORITIES.map((priority) => ({
-      value: priority,
-      label: formatPriorityLabel(priority),
-      icon: () => <PriorityIcon priority={priority} />,
-      count: cardsKnown
-        ? priorityCards.filter((card) => card.priority === priority).length
-        : undefined,
-    }));
-    const attentionCards = cardsForFilters("attention");
-    const attentionOptions = (["stale", "missingProof"] as const).map((key) => ({
-      value: key,
-      label: t(key === "stale" ? "workboard.filterStale" : "workboard.filterMissingProof"),
-      title: t(key === "stale" ? "workboard.filterStaleHint" : "workboard.filterMissingProofHint"),
-      count: cardsKnown
-        ? attentionCards.filter((card) => workboardCardMatchesHealthKey(card, key, props.sessions))
-            .length
-        : undefined,
-    }));
+    const priorityOptions = (showCounts: boolean) => {
+      const priorityCards = showCounts && cardsKnown ? cardsForFilters("priority") : null;
+      return WORKBOARD_PRIORITIES.map((priority) => ({
+        value: priority,
+        label: formatPriorityLabel(priority),
+        icon: () => <PriorityIcon priority={priority} />,
+        count: priorityCards?.filter((card) => card.priority === priority).length,
+      }));
+    };
+    const attentionOptions = (showCounts: boolean) => {
+      const attentionCards = showCounts && cardsKnown ? cardsForFilters("attention") : null;
+      return (["stale", "missingProof"] as const).map((key) => ({
+        value: key,
+        label: t(key === "stale" ? "workboard.filterStale" : "workboard.filterMissingProof"),
+        title: t(
+          key === "stale" ? "workboard.filterStaleHint" : "workboard.filterMissingProofHint",
+        ),
+        count: attentionCards?.filter((card) =>
+          workboardCardMatchesHealthKey(card, key, props.sessions),
+        ).length,
+      }));
+    };
     const agentFilterOptions: WorkboardSelectOption[] = agentOptions.map((option) => ({
       value: option.id,
       label: option.label,
@@ -231,7 +242,7 @@ export function WorkboardView(
         label: multiFilterLabel(
           t("workboard.fieldPriority"),
           current.priorityFilter,
-          priorityOptions,
+          priorityOptions(false),
           true,
         ),
         clear: () => state().priorityFilter.clear(),
@@ -243,7 +254,7 @@ export function WorkboardView(
         label: multiFilterLabel(
           t("workboard.filterAttention"),
           current.attentionFilter,
-          attentionOptions,
+          attentionOptions(false),
         ),
         clear: () => state().attentionFilter.clear(),
       });
@@ -312,10 +323,11 @@ export function WorkboardView(
     }
     return {
       boardOptions,
+      unfilteredCards,
       activeBoardFilter,
       filtered,
       cardsKnown,
-      statusCards: cardsKnown ? cardsForFilters("status") : null,
+      statusCards: () => (cardsKnown ? cardsForFilters("status") : null),
       visibleError,
       selectedCards,
       byStatus,
@@ -360,7 +372,16 @@ export function WorkboardView(
   };
   const filterPopover = workboardPopoverRef("end");
   return (
-    <WorkboardCardMenus workboard={props} cards={view().filtered}>
+    <WorkboardCardMenus
+      workboard={props}
+      cards={view().filtered}
+      archiveFocusTarget={(card) => {
+        const peers = view().byStatus.get(card.status) ?? [];
+        const index = peers.findIndex((peer) => peer.id === card.id);
+        const neighbor = peers[index + 1] ?? peers[index - 1];
+        return (neighbor && cardRefs.get(neighbor.id)) ?? filterTrigger;
+      }}
+    >
       {(menu, selectedMenuCardId) => (
         <section class="workboard">
           <div
@@ -423,7 +444,6 @@ export function WorkboardView(
                     aria-haspopup="dialog"
                     aria-expanded={state().draftOpen ? "true" : "false"}
                     aria-controls={workboardCardModalId}
-                    disabled={state().dispatching}
                     onClick={() => {
                       openCreateModal(state(), props);
                       props.onRequestUpdate?.();
@@ -467,7 +487,7 @@ export function WorkboardView(
                     />
                     <MobileStatusPicker
                       state={state()}
-                      cards={view().statusCards}
+                      readCards={() => view().statusCards()}
                       onChange={props.onRequestUpdate}
                       revision={props.revision}
                     />
@@ -505,6 +525,7 @@ export function WorkboardView(
                 <div
                   class="workboard-filter-popover"
                   ref={filterPopover}
+                  onBeforeToggle={(event) => setFiltersOpen(event.newState === "open")}
                   id={workboardFilterPopoverId}
                   popover="auto"
                   role="dialog"
@@ -547,13 +568,13 @@ export function WorkboardView(
                     <MultiFilter
                       label={t("workboard.fieldPriority")}
                       values={state().priorityFilter}
-                      options={view().priorityOptions}
+                      options={view().priorityOptions(filtersOpen())}
                       onChange={() => props.onRequestUpdate?.()}
                     />
                     <MultiFilter
                       label={t("workboard.filterAttention")}
                       values={state().attentionFilter}
-                      options={view().attentionOptions}
+                      options={view().attentionOptions(filtersOpen())}
                       wide
                       onChange={() => props.onRequestUpdate?.()}
                     />
@@ -577,7 +598,7 @@ export function WorkboardView(
                           label={t("workboard.boardFilter")}
                           onChange={(value) => {
                             state().boardFilter = value;
-                            props.onBoardFilterChange?.(value);
+                            props.onNavigate?.(value);
                             props.onRequestUpdate?.();
                           }}
                         />
@@ -622,8 +643,12 @@ export function WorkboardView(
               </div>
             ) : null}
             <Show when={view().cardsKnown}>
-              {(view().filtered.length === 0 && view().activeFiltering) ||
-              view().visibleStatuses.length === 0 ? (
+              {state().boards.length === 0 && state().cards.length === 0 ? (
+                <div class="workboard-empty-state" role="status">
+                  <strong>{t("workboard.emptyBoardsTitle")}</strong>
+                </div>
+              ) : (view().filtered.length === 0 && view().activeFiltering) ||
+                view().visibleStatuses.length === 0 ? (
                 <div class="workboard-empty-state" role="status">
                   <strong>{t("workboard.emptyFilteredTitle")}</strong>
                   <span>{t("workboard.emptyFilteredHint")}</span>
@@ -637,6 +662,7 @@ export function WorkboardView(
                 <WorkboardColumns
                   workboard={props}
                   statuses={view().visibleStatuses}
+                  unfilteredCards={view().unfilteredCards}
                   byStatus={view().byStatus}
                   cardRefs={cardRefs}
                   menuCardId={selectedMenuCardId()}
@@ -654,7 +680,7 @@ export function WorkboardView(
             tone={view().visibleError ? "error" : "info"}
           />
           <CardModal {...props} />
-          <CardDetailsPanel {...props} />
+          <CardDetailsPanel {...props} cardRow={cardRefs.get} />
           <SelectionDialog workboard={props} />
         </section>
       )}
