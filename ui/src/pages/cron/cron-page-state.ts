@@ -382,6 +382,7 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
       }
       return;
     }
+    cron.cronActionFeedback.clear();
     cron.cronError = null;
     cron.cronNotice = null;
     if (routeData.jobId) {
@@ -625,7 +626,7 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
         await loadCronRuns(current);
       }
     });
-    return presentation.mutate(view, pending);
+    await presentation.mutate(view, pending);
   }
 
   function closePanel() {

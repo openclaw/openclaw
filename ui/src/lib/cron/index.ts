@@ -81,11 +81,13 @@ async function withCronBusy(
   } else if (jobId !== null) {
     state.cronActionFeedback.delete(jobId);
   }
-  pending.set(jobId, kind);
+  // A pause owns its switch; saves, runs and other commands keep the page-wide lock.
+  const pendingKey = kind === "toggle" ? jobId : null;
+  pending.set(pendingKey, kind);
   const isCurrent = () => state.cronMutations === pending;
   const reportFeedback = (message: string, field: CronFeedbackField = "cronError") => {
     if (!isCurrent()) {
-      return;
+      return undefined;
     }
     if (!target) {
       state[field] = message;
@@ -104,7 +106,7 @@ async function withCronBusy(
     return reportFeedback(formatUiError(err));
   } finally {
     if (isCurrent()) {
-      pending.delete(jobId);
+      pending.delete(pendingKey);
       retireCronStatusFeedback(state);
     }
   }
