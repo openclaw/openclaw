@@ -519,14 +519,16 @@ export abstract class MemoryManagerSyncBase {
     });
   }
 
-  protected resolveConfiguredIndexIdentity() {
-    if (this.settings.provider === "none") {
+  protected resolveConfiguredIndexIdentity(
+    request = resolveMemoryPrimaryProviderRequest({ settings: this.settings }),
+  ) {
+    if (request.provider === "none") {
       return undefined;
     }
     return resolveEmbeddingProviderIndexIdentity({
       config: this.cfg,
       agentDir: resolveAgentDir(this.cfg, this.agentId),
-      ...resolveMemoryPrimaryProviderRequest({ settings: this.settings }),
+      ...request,
     });
   }
 
