@@ -36,13 +36,14 @@ describe("plugin catalog search", () => {
       .mockResolvedValueOnce([
         searchResult("shared", "code-plugin", 4),
         searchResult("code-only", "code-plugin", 8),
+        searchResult("later-code", "code-plugin", 12),
       ])
       .mockResolvedValueOnce([
         searchResult("shared", "bundle-plugin", 9),
         searchResult("bundle-only", "bundle-plugin", 6),
       ]);
 
-    const request = { query: "calendar", limit: 2, signal: new AbortController().signal };
+    const request = { query: "calendar", limit: 3, signal: new AbortController().signal };
     const results = await searchInstallablePluginPackages(request);
 
     expect(mocks.searchClawHubPackages.mock.calls).toEqual(
@@ -54,6 +55,7 @@ describe("plugin catalog search", () => {
     expect(results.map((entry) => [entry.package.name, entry.score])).toEqual([
       ["shared", 9],
       ["code-only", 8],
+      ["later-code", 12],
     ]);
     expect(results[0]?.package.family).toBe("bundle-plugin");
   });
