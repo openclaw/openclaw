@@ -335,8 +335,9 @@ try {
     );
     console.log(`Completed interleaved sample ${sample + 1}`);
   }
-  if (failures.length)
+  if (failures.length) {
     throw new Error(`${failures.length} benchmark checks failed; see ${values.out}`);
+  }
 } finally {
   await browser.close();
   server.closeAllConnections();
