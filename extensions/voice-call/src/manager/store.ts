@@ -1,5 +1,8 @@
 import { randomUUID } from "node:crypto";
-import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-runtime";
+import type {
+  PluginStateEntry,
+  PluginStateKeyedStore,
+} from "openclaw/plugin-sdk/plugin-state-runtime";
 import { getOptionalVoiceCallStateRuntime, type VoiceCallStateRuntime } from "../runtime-state.js";
 import { CallRecordSchema, TerminalStates, type CallId, type CallRecord } from "../types.js";
 import {
@@ -38,13 +41,7 @@ type CallRecordEventChunk = {
   dataBase64: string;
 };
 
-/** Call record plus stable ordering metadata read from persistence. */
-type PersistedCallRecord = {
-  call: CallRecord;
-  persistedAt: number;
-  sequence: number;
-  orderKey: string;
-};
+type CallRecordEventRow = PluginStateEntry<CallRecordEventMeta>;
 
 type CallRecordStateStores = {
   events: PluginStateKeyedStore<CallRecordEventMeta, 2>;
@@ -110,6 +107,20 @@ function parseEventKeySequence(key: string): number {
   const match = /^event:[^:]+:(\d+):/.exec(key);
   const sequence = match?.[1];
   return sequence ? Number.parseInt(sequence, 10) : 0;
+}
+
+function callRecordPersistedAt(row: CallRecordEventRow): number {
+  return row.value?.persistedAt ?? row.createdAt;
+}
+
+/** Eviction must drop the same prefix that history and restore replay, including legacy rows. */
+function compareCallRecordOrder(a: CallRecordEventRow, b: CallRecordEventRow): number {
+  return (
+    callRecordPersistedAt(a) - callRecordPersistedAt(b) ||
+    (a.value?.sequence ?? parseEventKeySequence(a.key)) -
+      (b.value?.sequence ?? parseEventKeySequence(b.key)) ||
+    a.key.localeCompare(b.key)
+  );
 }
 
 /** Truncate oversized call records to fit the bounded plugin state chunk budget. */
@@ -196,7 +207,7 @@ async function pruneCallRecordEvents(
   if (rows.length <= retainedLimit) {
     return;
   }
-  const sorted = rows.toSorted((a, b) => a.createdAt - b.createdAt || a.key.localeCompare(b.key));
+  const sorted = rows.toSorted(compareCallRecordOrder);
   for (const row of sorted.slice(0, rows.length - retainedLimit)) {
     await stores.events.delete(row.key);
     for (let index = 0; index < row.value?.chunkCount; index += 1) {
@@ -242,10 +253,11 @@ function readCallRecordEvent(
 
 /** Read all persisted call records in stable persisted order. */
 async function readCallRecordEvents(stores: CallRecordStateStores): Promise<CallRecord[]> {
+  // Keep storage error precedence while decoding chunks; replay order applies to complete records.
   const entries = (await stores.events.entries()).toSorted(
     (a, b) => a.createdAt - b.createdAt || a.key.localeCompare(b.key),
   );
-  const sqliteCalls: PersistedCallRecord[] = [];
+  const sqliteCalls: { call: CallRecord; entry: CallRecordEventRow }[] = [];
   let batchEnd = 0;
   let chunkOffset = 0;
   let chunkRecords: CallRecordChunkResults | undefined;
@@ -279,26 +291,16 @@ async function readCallRecordEvents(stores: CallRecordStateStores): Promise<Call
       chunkOffset += entry.value.chunkCount;
     }
     if (call) {
-      sqliteCalls.push({
-        call,
-        persistedAt: entry.value.persistedAt ?? entry.createdAt,
-        sequence: entry.value.sequence ?? parseEventKeySequence(entry.key),
-        orderKey: entry.key,
-      });
+      sqliteCalls.push({ call, entry });
     }
   }
   return sqliteCalls
-    .toSorted(
-      (a, b) =>
-        a.persistedAt - b.persistedAt ||
-        a.sequence - b.sequence ||
-        a.orderKey.localeCompare(b.orderKey),
-    )
-    .map((entry) => {
+    .toSorted((a, b) => compareCallRecordOrder(a.entry, b.entry))
+    .map(({ call, entry }) => {
       // Seed the monotonic stamp so a clock that stepped back before this restart still cannot
       // persist a snapshot older than the newest one already on disk.
-      lastCallRecordPersistedAt = Math.max(lastCallRecordPersistedAt, entry.persistedAt);
-      return entry.call;
+      lastCallRecordPersistedAt = Math.max(lastCallRecordPersistedAt, callRecordPersistedAt(entry));
+      return call;
     });
 }
 

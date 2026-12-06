@@ -309,15 +309,15 @@ it("persists oversized records in SQLite without creating a JSONL fallback", asy
   expect(fs.existsSync(path.join(storePath, "calls.jsonl"))).toBe(false);
 });
 
-it("prunes old snapshot chunks while retaining later in-process call updates", async () => {
+async function seedCallSnapshots(
+  bytes: Buffer,
+  eventRows: {
+    key: string;
+    createdAt: number;
+    value: { chunkCount: number; byteLength: number; persistedAt?: number; sequence?: number };
+  }[],
+) {
   const env = { OPENCLAW_STATE_DIR: storePath };
-  const seeded = makeCall({ callId: "call-seeded" });
-  const bytes = Buffer.from(JSON.stringify(seeded));
-  const eventRows = Array.from({ length: 1_000 }, (_, index) => ({
-    key: `seed:${String(index).padStart(4, "0")}`,
-    createdAt: index + 1,
-    value: { chunkCount: index === 0 ? 2 : 1, byteLength: bytes.length },
-  }));
   importPluginStateEntriesForDoctorForTests(
     "voice-call",
     { namespace: EVENTS, maxEntries: 1_100, env },
@@ -337,6 +337,18 @@ it("prunes old snapshot chunks while retaining later in-process call updates", a
     }),
   );
   await closeStore();
+}
+
+it("prunes old snapshot chunks while retaining later in-process call updates", async () => {
+  const env = { OPENCLAW_STATE_DIR: storePath };
+  const seeded = makeCall({ callId: "call-seeded" });
+  const bytes = Buffer.from(JSON.stringify(seeded));
+  const eventRows = Array.from({ length: 1_000 }, (_, index) => ({
+    key: `seed:${String(index).padStart(4, "0")}`,
+    createdAt: index + 1,
+    value: { chunkCount: index === 0 ? 2 : 1, byteLength: bytes.length },
+  }));
+  await seedCallSnapshots(bytes, eventRows);
 
   const first = await saveCall("call-current", { state: "ringing" });
   expect(await findCall(storePath, first.callId)).toEqual(first);
@@ -353,6 +365,79 @@ it("prunes old snapshot chunks while retaining later in-process call updates", a
   await expect(chunks.lookup("seed:0000:chunk:0000")).resolves.toBeUndefined();
   await expect(chunks.lookup("seed:0000:chunk:0001")).resolves.toBeUndefined();
   await expect(chunks.lookup("seed:0001:chunk:0000")).resolves.toBeUndefined();
+});
+
+it("prunes the oldest replayable snapshots, not the terminal update after a clock rollback", async () => {
+  const env = { OPENCLAW_STATE_DIR: storePath };
+  // The restored database was written when the host clock was a day ahead of this process.
+  const beforeStep = Date.now() + 24 * 60 * 60 * 1_000;
+  const seeded = makeCall({ callId: "call-seeded", state: "listening" });
+  const bytes = Buffer.from(JSON.stringify(seeded));
+  const meta = { chunkCount: 1, byteLength: bytes.length };
+  const prefix = `event:${beforeStep.toString(36)}:`;
+  const oldestKey = `${prefix}legacy`;
+  const secondKey = `${prefix}000009:alpha`;
+  const tiedKey = `${prefix}000009:Zulu`;
+  const keyOnly = `${prefix}000002:third`;
+  const explicit = { ...meta, persistedAt: beforeStep, sequence: 1 };
+  const eventRows = [
+    // The two explicit rows sort by locale key, opposite registration time and binary key order.
+    { key: tiedKey, createdAt: beforeStep + 999, value: explicit },
+    { key: secondKey, createdAt: beforeStep + 1_000, value: explicit },
+    // Field sequence 1 overrides key sequence 9; legacy keys supply 2 or default to 0.
+    { key: oldestKey, createdAt: beforeStep, value: { ...meta, chunkCount: 2 } },
+    { key: keyOnly, createdAt: beforeStep, value: meta },
+    ...Array.from({ length: 996 }, (_, index) => ({
+      key: `seed:${index}`,
+      createdAt: beforeStep + index + 1,
+      value: meta,
+    })),
+  ];
+  await seedCallSnapshots(bytes, eventRows);
+
+  expect((await restore(storePath)).activeCalls.get(seeded.callId)).toEqual(seeded);
+  const ended = makeCall({
+    ...seeded,
+    state: "hangup-bot",
+    endReason: "hangup-bot",
+    endedAt: Date.now(),
+  });
+  await persistCallRecord(storePath, ended);
+  await closeStore();
+  // Ordinary persistence prunes after registration: the new terminal event must survive it.
+  expect((await restore(storePath)).activeCalls.has(seeded.callId)).toBe(false);
+  expect(await findCall(storePath, seeded.callId)).toEqual(ended);
+
+  const openEvents = () =>
+    createVoiceCallStateRuntimeForTests().openKeyedStoreV2({
+      namespace: EVENTS,
+      maxEntries: 1_100,
+      env,
+    });
+  const afterTerminal = openEvents();
+  await expect(afterTerminal.lookup(oldestKey)).resolves.toBeUndefined();
+  await expect(afterTerminal.lookup(secondKey)).resolves.toEqual(explicit);
+
+  // A guarded write prunes before registration and must not evict the preceding terminal event.
+  const next = makeCall({ callId: "call-next" });
+  await persistCallRecord(storePath, next, undefined, { assertCurrent() {} });
+  await closeStore();
+  await expectHistory([ended, next], 2);
+  expect((await restore(storePath)).activeCalls.has(seeded.callId)).toBe(false);
+
+  const state = createVoiceCallStateRuntimeForTests();
+  const events = openEvents();
+  const chunks = state.openKeyedStoreV2({ namespace: CHUNKS, maxEntries: CHUNK_LIMIT, env });
+  await expect(events.count()).resolves.toBe(1_000);
+  await expect(chunks.count()).resolves.toBe(1_000);
+  await expect(chunks.lookup(`${oldestKey}:chunk:0000`)).resolves.toBeUndefined();
+  await expect(chunks.lookup(`${oldestKey}:chunk:0001`)).resolves.toBeUndefined();
+  await expect(chunks.lookup(`${secondKey}:chunk:0000`)).resolves.toBeUndefined();
+  await expect(events.lookup(secondKey)).resolves.toBeUndefined();
+  await expect(events.lookup(tiedKey)).resolves.toEqual(explicit);
+  await expect(events.lookup(keyOnly)).resolves.toEqual(meta);
+  await expect(chunks.lookup(`${tiedKey}:chunk:0000`)).resolves.toBeDefined();
+  await expect(chunks.lookup(`${keyOnly}:chunk:0000`)).resolves.toBeDefined();
 });
 
 it("captures call bytes and write order before a delayed chunk publishes", async () => {
