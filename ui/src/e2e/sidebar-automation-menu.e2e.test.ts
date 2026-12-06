@@ -128,6 +128,65 @@ suite.define(() => {
       },
     );
   });
+  it.each([false, true])("reveals row actions for the active input (touch=%s)", async (touch) => {
+    const job = cronJob("release-notes", "Review release notes", { configRevision: "release-1" });
+    await suite.withPage(
+      {
+        viewport: touch ? { width: 390, height: 844 } : { width: 1280, height: 800 },
+        hasTouch: touch,
+        isMobile: touch,
+        reducedMotion: "reduce",
+      },
+      async ({ page }) => {
+        await installMockGateway(page, {
+          featureMethods: cronSidebarFeatureMethods,
+          methodResponses: singleJobRunHistoryResponses(job, [], "initial"),
+        });
+        await page.goto(suite.server.baseUrl + "automations?job=" + job.id);
+        if (touch) {
+          await navigationDrawerToggle(page).tap();
+          await waitForMobileSidebarDrawerOpen(page);
+        }
+        const row = await automationRow(page, job.id);
+        const more = page
+          .getByRole("group", { name: "Active", exact: true })
+          .getByRole("button", { name: "More actions for " + job.name, exact: true });
+        const opacity = () => more.evaluate((el) => getComputedStyle(el).opacity);
+        const run = page.getByRole("menuitem", { name: "Run now", exact: true });
+        if (touch) {
+          await expect.poll(opacity).toBe("1");
+          await captureSidebarUiProof(suite, page, "touch-idle.png");
+          await more.tap();
+        } else {
+          await row.hover();
+          await expect.poll(opacity).toBe("1");
+          await captureSidebarUiProof(suite, page, "desktop-hover.png");
+          await more.click();
+          await run.hover();
+          await expect.poll(opacity).toBe("1");
+          await page.keyboard.press("Escape");
+          await run.waitFor({ state: "hidden" });
+          await row.click();
+          await page.mouse.move(700, 100);
+          await expect.poll(opacity).toBe("0");
+          await captureSidebarUiProof(suite, page, "desktop-rest.png");
+          await row.press("Tab");
+          expect(await more.evaluate((el) => el.matches(":focus-visible"))).toBe(true);
+          await expect.poll(opacity).toBe("1");
+          await page.keyboard.press("Enter");
+        }
+        await run.waitFor();
+        if (touch) {
+          await expect.poll(() => run.isEnabled()).toBe(true);
+          await run.evaluate(async (el) => {
+            const menu = el.closest('[role="menu"]');
+            await Promise.all(menu?.getAnimations({ subtree: true }).map((a) => a.finished) ?? []);
+          });
+          await captureSidebarUiProof(suite, page, "touch-tap.png");
+        }
+      },
+    );
+  });
   it("marks a result read without leaving Activity and opens edit and clone drafts", async () => {
     await suite.withPage({ viewport: { width: 1280, height: 800 } }, async ({ page }) => {
       const job = cronJob("weekly-digest", "Weekly digest", {

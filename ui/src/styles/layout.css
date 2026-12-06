@@ -2300,7 +2300,9 @@ div.shell.shell--onboarding {
   pointer-events: none;
 }
 
-.sidebar-automations__item:is(:hover, :focus-within) .sidebar-automations__more,
+.sidebar-automations__item:hover .sidebar-automations__more,
+.sidebar-automations__row:focus-visible + .sidebar-automations__more,
+.sidebar-automations__more:focus-visible,
 .sidebar-automations__more[aria-expanded="true"] {
   opacity: 1;
   pointer-events: auto;
