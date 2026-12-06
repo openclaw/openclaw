@@ -109,6 +109,190 @@ describe("acp final chat snapshots", () => {
   });
 });
 
+describe("acp steered follow-up handoff", () => {
+  const textChunks = (sessionUpdate: { mock: { calls: unknown[][] } }) =>
+    sessionUpdate.mock.calls.flatMap(([notification]) => {
+      const update = (
+        notification as {
+          update?: { sessionUpdate?: string; content?: { type?: string; text?: string } };
+        }
+      )?.update;
+      return update?.sessionUpdate === "agent_message_chunk" && update.content?.type === "text"
+        ? [update.content.text ?? ""]
+        : [];
+    });
+
+  it.each(["final-event", "send-ack"] as const)(
+    "waits for consuming run reply after steer handoff via %s and ignores unrelated runs",
+    async (source) => {
+      const h = createPromptScenario({
+        send: (params) => ({
+          runId: params?.idempotencyKey,
+          status: source === "send-ack" ? "ok" : "started",
+          ...(source === "send-ack" ? { steerTargetRunId: "run-a" } : {}),
+        }),
+        request: (method, params) =>
+          method === "agent.wait" ? { runId: params?.runId, status: "timeout" } : {},
+      });
+      const pending = await h.active();
+      if (source === "final-event") {
+        await h.chat(pending.runId, { state: "final", steerTargetRunId: "run-a" });
+      } else {
+        // Even if the steered message-free final arrives after the ok ack, prompt stays pending.
+        await h.chat(pending.runId, { state: "final", steerTargetRunId: "run-a" });
+      }
+      await Promise.resolve();
+      expect(pending.settlement).not.toHaveBeenCalled();
+
+      // Unrelated run on the same session must be ignored.
+      await h.chat("run-unrelated", {
+        state: "delta",
+        message: { content: [{ type: "text", text: "WRONG" }] },
+      });
+      await h.chat("run-unrelated", {
+        state: "final",
+        message: { content: [{ type: "text", text: "WRONG" }] },
+      });
+      expect(pending.settlement).not.toHaveBeenCalled();
+      expect(textChunks(h.sessionUpdate)).toEqual([]);
+
+      // Consuming run A delivers the follow-up reply.
+      await h.chat("run-a", {
+        state: "delta",
+        message: { content: [{ type: "text", text: "Follow-up" }] },
+      });
+      await h.chat("run-a", {
+        state: "final",
+        message: { content: [{ type: "text", text: "Follow-up reply" }] },
+      });
+      await expect(pending.result).resolves.toEqual({ stopReason: "end_turn" });
+      expect(textChunks(h.sessionUpdate)).toEqual(["Follow-up", " reply"]);
+    },
+  );
+
+  it("recovers steered follow-up reply from history scoped after the steered user turn", async () => {
+    let activeRunId = "";
+    const h = createPromptScenario({
+      send: (params) => ({ runId: params?.idempotencyKey, status: "started" }),
+      request: (method, params) => {
+        if (method === "agent.wait") {
+          return { runId: params?.runId, status: "timeout" };
+        }
+        if (method === "chat.history") {
+          return {
+            sessionId: "session-id",
+            messages: [
+              { role: "user", __openclaw: { idempotencyKey: "run-a:user" } },
+              {
+                role: "assistant",
+                content: [{ type: "text", text: "Earlier reply from A" }],
+                __openclaw: { id: "msg-1", runId: "run-a" },
+              },
+              {
+                role: "user",
+                __openclaw: { idempotencyKey: `${activeRunId}:user`, steerTargetRunId: "run-a" },
+              },
+              {
+                role: "assistant",
+                content: [{ type: "text", text: "Reply to follow-up" }],
+                __openclaw: { id: "msg-2", runId: "run-a" },
+              },
+            ],
+          };
+        }
+        return {};
+      },
+    });
+    const pending = await h.active();
+    activeRunId = pending.runId;
+    await h.chat(pending.runId, { state: "final", steerTargetRunId: "run-a" });
+    expect(pending.settlement).not.toHaveBeenCalled();
+    // Consuming run A completes with a message-free final.
+    await h.chat("run-a", { state: "final" });
+    await expect(pending.result).resolves.toEqual({ stopReason: "end_turn" });
+    expect(textChunks(h.sessionUpdate)).toEqual(["Reply to follow-up"]);
+  });
+
+  it("settles immediately via agent.wait when the consuming run already finished before handoff", async () => {
+    let activeRunId = "";
+    const h = createPromptScenario({
+      send: (params) => {
+        activeRunId = typeof params?.idempotencyKey === "string" ? params.idempotencyKey : "";
+        return {
+          runId: params?.idempotencyKey,
+          status: "ok",
+          steerTargetRunId: "run-a",
+        };
+      },
+      request: (method, params) => {
+        if (method === "agent.wait" && params?.runId === "run-a") {
+          return {
+            runId: "run-a",
+            status: "ok",
+            endedAt: 100,
+            terminalReply: { disposition: "visible", text: "Already done" },
+          };
+        }
+        if (method === "chat.history") {
+          return {
+            sessionId: "session-id",
+            messages: [
+              {
+                role: "user",
+                __openclaw: { idempotencyKey: `${activeRunId}:user`, steerTargetRunId: "run-a" },
+              },
+              {
+                role: "assistant",
+                content: [{ type: "text", text: "Already done" }],
+                __openclaw: { id: "msg-done", runId: "run-a" },
+              },
+            ],
+          };
+        }
+        return {};
+      },
+    });
+    const pending = await h.active();
+    await expect(pending.result).resolves.toEqual({ stopReason: "end_turn" });
+    expect(textChunks(h.sessionUpdate)).toEqual(["Already done"]);
+  });
+
+  it.each([
+    ["aborted", "cancelled", "stopped by user"],
+    ["error", "end_turn", "provider failed"],
+  ] as const)(
+    "settles steered follow-up cleanly when consuming run emits %s",
+    async (state, stopReason, errorMessage) => {
+      const h = createPromptScenario({
+        send: (params) => ({ runId: params?.idempotencyKey, status: "started" }),
+        request: (method, params) =>
+          method === "agent.wait" ? { runId: params?.runId, status: "timeout" } : {},
+      });
+      const pending = await h.active();
+      await h.chat(pending.runId, { state: "final", steerTargetRunId: "run-a" });
+      await h.chat("run-a", { state, errorMessage });
+      await expect(pending.result).resolves.toEqual({ stopReason });
+      expect(textChunks(h.sessionUpdate)).toEqual([`[OpenClaw interruption] ${errorMessage}`]);
+    },
+  );
+
+  it("cancels a steered prompt cleanly with exact consuming-run abort scope", async () => {
+    const h = createPromptScenario({
+      send: (params) => ({ runId: params?.idempotencyKey, status: "started" }),
+      request: (method, params) =>
+        method === "agent.wait" ? { runId: params?.runId, status: "timeout" } : {},
+    });
+    const pending = await h.active();
+    await h.chat(pending.runId, { state: "final", steerTargetRunId: "run-a" });
+    await h.agent.cancel({ sessionId: "session-1" });
+    await expect(pending.result).resolves.toEqual({ stopReason: "cancelled" });
+    expect(h.request.mock.calls.filter(([method]) => method === "chat.abort")).toEqual([
+      ["chat.abort", { sessionKey: DEFAULT_SESSION_KEY, runId: "run-a" }],
+    ]);
+    expect(h.sessionStore.getSession("session-1")?.activeRunId).toBeNull();
+  });
+});
+
 describe("acp prompt size hardening", () => {
   it("rejects oversized prompt blocks without leaking active runs", async () => {
     await expectOversizedPromptRejected({

@@ -179,18 +179,19 @@ export class AcpTranslatorDisconnects {
           subscriptionError = err instanceof Error ? err : new Error(String(err));
         }
       }
+      const waitRunId = pending.replyRunId ?? pending.idempotencyKey;
       let result: AcpAgentWaitResult | undefined;
       try {
         result = await this.gateway.request(
           "agent.wait",
           {
-            runId: pending.idempotencyKey,
+            runId: waitRunId,
             timeoutMs: 0,
           },
           { timeoutMs: null },
         );
       } catch (err) {
-        this.log(`agent.wait reconcile failed for ${pending.idempotencyKey}: ${String(err)}`);
+        this.log(`agent.wait reconcile failed for ${waitRunId}: ${String(err)}`);
       }
 
       const currentPending = this.getPendingPrompt(sessionId, pending.idempotencyKey);

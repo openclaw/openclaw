@@ -12,6 +12,8 @@ export type AcpPendingPrompt = {
   sessionKey: string;
   ledgerSessionId?: string;
   idempotencyKey: string;
+  /** Consuming Gateway run ID after follow-up steering hands off reply ownership. */
+  replyRunId?: string;
   sendAccepted?: boolean;
   confirmAcceptance?: () => Promise<void>;
   restoreSubscription?: () => Promise<void>;

@@ -587,6 +587,8 @@ export const ChatFinalEventSchema = closedObject({
   usage: Type.Optional(Type.Unknown()),
   stopReason: Type.Optional(Type.String()),
   yielded: Type.Optional(Type.Literal(true)),
+  /** Active run that consumed this steered input and owns its reply. */
+  steerTargetRunId: Type.Optional(NonEmptyString),
 });
 
 /** Terminal event for user-initiated or coordinator-initiated cancellation. */

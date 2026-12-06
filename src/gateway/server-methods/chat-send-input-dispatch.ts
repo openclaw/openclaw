@@ -23,6 +23,7 @@ import { recordSessionCreated } from "../../sessions/session-created.js";
 import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
 import { getUserTurnTranscriptAdmissionOwner } from "../../sessions/user-turn-transcript-admission.js";
 import { settleUserTurnPendingInput } from "../../sessions/user-turn-transcript-processing.js";
+import { normalizePersistedSteerTargetRunId } from "../../sessions/user-turn-transcript.metadata.js";
 import { extractTextFromChatContent } from "../../shared/chat-content.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { resolveChatAbortDiagnosticReason } from "../chat-abort-diagnostics.js";
@@ -407,11 +408,15 @@ export async function handleChatSendWithStorage(
         assertInputAdmissionCurrent();
         admission.cleanupAdmittedRun();
         clearAgentRunContext(clientRunId, lifecycleGeneration);
+        const steerTargetRunId = normalizePersistedSteerTargetRunId(
+          comparison?.submitted?.["__openclaw"]?.steerTargetRunId,
+        );
         respond(
           true,
           {
             runId: clientRunId,
             status: "ok",
+            ...(steerTargetRunId && steerTargetRunId !== clientRunId ? { steerTargetRunId } : {}),
             ...(comparison?.messageSeq !== undefined ? { messageSeq: comparison.messageSeq } : {}),
           },
           undefined,

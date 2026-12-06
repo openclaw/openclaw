@@ -8,11 +8,12 @@ export type RecoveryRequest = (
 
 export async function recoverTerminalReply(params: {
   runId: string;
+  userTurnKey?: string;
   scope: { sessionKey?: string; agentId?: string; sessionId?: string };
   result: unknown;
   request: RecoveryRequest;
   signal: AbortSignal;
-}): Promise<{ outputText?: string; unavailable?: string }> {
+}): Promise<{ outputText?: string; unavailable?: string; steerTargetRunId?: string }> {
   const { runId, scope, request, signal } = params;
   const result = asRecord(params.result);
   const disposition = asRecord(result.terminalReply).disposition;
@@ -45,11 +46,13 @@ export async function recoverTerminalReply(params: {
     sessionKey: scope.sessionKey,
     ...(scope.agentId ? { agentId: scope.agentId } : {}),
   };
-  const userTurnKey = `${runId}:user`;
+  const runUserTurnKey = `${runId}:user`;
+  const preferredUserTurnKey = params.userTurnKey;
   let offset: number | undefined;
   let sessionId = expectedSessionId;
   const pages: Record<string, unknown>[][] = [];
   let complete = false;
+  let steerTargetRunId: string | undefined;
   try {
     // Bound reconnect work; a missing exact occurrence must not become another run's answer.
     for (let pageIndex = 0; pageIndex < 10; pageIndex += 1) {
@@ -69,10 +72,27 @@ export async function recoverTerminalReply(params: {
       }
       const messages = Array.isArray(page.messages) ? page.messages.map(asRecord) : [];
       // The submitted user turn precedes every assistant item for this run.
-      const inputIndex = messages.findIndex(
-        (message) =>
-          message.role === "user" && asRecord(message["__openclaw"]).idempotencyKey === userTurnKey,
-      );
+      const preferredIndex = preferredUserTurnKey
+        ? messages.findIndex(
+            (message) =>
+              message.role === "user" &&
+              asRecord(message["__openclaw"]).idempotencyKey === preferredUserTurnKey,
+          )
+        : -1;
+      const inputIndex =
+        preferredIndex !== -1
+          ? preferredIndex
+          : messages.findIndex(
+              (message) =>
+                message.role === "user" &&
+                asRecord(message["__openclaw"]).idempotencyKey === runUserTurnKey,
+            );
+      if (inputIndex !== -1 && !preferredUserTurnKey) {
+        const rawTarget = asRecord(messages[inputIndex]?.["__openclaw"]).steerTargetRunId;
+        if (typeof rawTarget === "string" && rawTarget.trim() && rawTarget.trim() !== runId) {
+          steerTargetRunId = rawTarget.trim();
+        }
+      }
       pages.unshift(messages.filter((message, index) => index > inputIndex && matches(message)));
       if (inputIndex !== -1 || page.hasMore !== true) {
         complete = true;
@@ -98,7 +118,10 @@ export async function recoverTerminalReply(params: {
           (message) => asRecord(message["__openclaw"]).idempotencyKey === idempotencyKey,
         ))
     ) {
-      return { unavailable: "reply-not-found" };
+      return {
+        unavailable: "reply-not-found",
+        ...(steerTargetRunId ? { steerTargetRunId } : {}),
+      };
     }
     let outputText = "";
     const seen = new Set<string>();

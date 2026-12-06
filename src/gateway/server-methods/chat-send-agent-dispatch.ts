@@ -35,6 +35,7 @@ import {
   isRpcSourceRegistered,
 } from "../../sessions/session-controller.rpc-sources.js";
 import { withCurrentUserTurnInput } from "../../sessions/user-turn-transcript-runtime-context.js";
+import { normalizePersistedSteerTargetRunId } from "../../sessions/user-turn-transcript.metadata.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { captureAgentJobSession, setGatewayDedupeEntry } from "../agent-turn/agent-job.js";
 import { waitForChatAbortTerminalPersistence } from "../chat-abort-lifecycle-internal.js";
@@ -651,6 +652,21 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
             session,
           };
           let finalizedSourceReply = false;
+          const resolvePersistedSteerTargetRunId = (): string | undefined => {
+            if (
+              progressRefresh ||
+              agentRunStarted ||
+              runtimeCancelled ||
+              (dispatchResult.deferredToActiveRun !== "steer" && !queuedFollowup.isSteered())
+            ) {
+              return undefined;
+            }
+            const targetRunId = normalizePersistedSteerTargetRunId(
+              userTurnRecorder.getPersistedMessage?.()?.["__openclaw"]?.steerTargetRunId,
+            );
+            return targetRunId && targetRunId !== clientRunId ? targetRunId : undefined;
+          };
+          const steeredTargetRunId = resolvePersistedSteerTargetRunId();
           // A dispatched runtime owns its persisted turn; this owner projects
           // only settled, post-hook replies. Native runtimes project their own stream.
           if (
@@ -674,6 +690,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
                   getRpcSourceIdentity(activeRunAbort.entry).sessionId,
               state: runtimeCancelled ? "aborted" : "final",
               stopReason: runtimeOutcome?.stopReason,
+              ...(steeredTargetRunId ? { steerTargetRunId: steeredTargetRunId } : {}),
             });
           } else if (!progressRefresh && !context.chatRunState.hasAbortMarker(clientRunId)) {
             finalizedSourceReply = await finalizeChatSendSourceReplies({
@@ -742,6 +759,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
                     : {
                         runId: clientRunId,
                         status: progressRefresh && !queuedFollowup.isSteered() ? "completed" : "ok",
+                        ...(steeredTargetRunId ? { steerTargetRunId: steeredTargetRunId } : {}),
                         ...(replyDispatchResult?.terminalOutcome?.stopReason
                           ? { stopReason: replyDispatchResult.terminalOutcome.stopReason }
                           : {}),

@@ -116,6 +116,18 @@ it("ChatErrorEventSchema: accepts optional closed provider error details", () =>
   );
 });
 
+it("ChatFinalEventSchema: accepts optional steerTargetRunId on final frames only", () => {
+  const event = { runId: "run-b", sessionKey: "agent:main:main", seq: 1, state: "final" };
+  chat.accepts(event, { ...event, steerTargetRunId: "run-a" });
+  chat.rejects(
+    { ...event, steerTargetRunId: "" },
+    { ...event, steerTargetRunId: 42 },
+    { ...event, state: "delta", steerTargetRunId: "run-a" },
+    { ...event, state: "aborted", steerTargetRunId: "run-a" },
+    { ...event, state: "error", steerTargetRunId: "run-a" },
+  );
+});
+
 it("ChatSendParamsSchema: admits bounded plugin page details while keeping ambient context closed", () => {
   const request = { sessionKey: "agent:main:main", message: "hello", idempotencyKey: "run-1" };
   const withContext = (override: object) => ({

@@ -5,6 +5,7 @@ import { sameSessionTranscriptStorePath } from "../../config/sessions/transcript
 import { resolveSendPolicy } from "../../sessions/send-policy.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
 import { getRpcSourceForGateway } from "../../sessions/session-controller.rpc-sources.js";
+import { normalizePersistedSteerTargetRunId } from "../../sessions/user-turn-transcript.metadata.js";
 import { sessionDeliveryChannel } from "../../utils/delivery-context.read.js";
 import { setGatewayDedupeEntry } from "../agent-turn/agent-job.js";
 import { createChatAbortOps } from "../chat-abort-ops.js";
@@ -279,9 +280,14 @@ export function respondChatSendRetry(
     }
     // RAM reservations cover concurrent sends before their durable input exists.
     // A crash before either record leaves the original key available for retry.
+    const steerTargetRunId =
+      comparison.state !== "queued"
+        ? normalizePersistedSteerTargetRunId(comparison.submitted["__openclaw"]?.steerTargetRunId)
+        : undefined;
     const payload = {
       runId: clientRunId,
       status: comparison.state === "queued" ? ("in_flight" as const) : ("ok" as const),
+      ...(steerTargetRunId && steerTargetRunId !== clientRunId ? { steerTargetRunId } : {}),
       ...(comparison.messageSeq !== undefined ? { messageSeq: comparison.messageSeq } : {}),
     };
     respond(true, payload, undefined, { cached: true, runId: clientRunId });

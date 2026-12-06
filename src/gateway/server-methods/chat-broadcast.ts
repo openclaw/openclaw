@@ -115,7 +115,13 @@ function broadcastChatPayload(
 }
 
 type ChatTerminal =
-  | { state: "final" | "aborted"; message?: Record<string, unknown>; stopReason?: string }
+  | {
+      state: "final";
+      message?: Record<string, unknown>;
+      stopReason?: string;
+      steerTargetRunId?: string;
+    }
+  | { state: "aborted"; message?: Record<string, unknown>; stopReason?: string }
   | {
       state: "error";
       errorMessage?: string;
@@ -156,6 +162,9 @@ function broadcastChatFrame(
             state: params.state,
             message: projectChatDisplayMessage(params.message),
             ...(params.stopReason ? { stopReason: params.stopReason } : {}),
+            ...(params.state === "final" && params.steerTargetRunId
+              ? { steerTargetRunId: params.steerTargetRunId }
+              : {}),
           }
         : {
             state: params.state,
@@ -266,7 +275,10 @@ export function broadcastChatTerminal(params: ChatTerminalBroadcastParams & Chat
 }
 
 export function broadcastChatFinal(
-  params: ChatTerminalBroadcastParams & { message?: Record<string, unknown> },
+  params: ChatTerminalBroadcastParams & {
+    message?: Record<string, unknown>;
+    steerTargetRunId?: string;
+  },
 ): void {
   broadcastChatTerminal({ ...params, state: "final" });
 }

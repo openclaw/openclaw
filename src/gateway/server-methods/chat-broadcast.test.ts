@@ -159,3 +159,21 @@ it("carries the ending run's notification facts with a chat terminal", ({ onTest
   broadcastChatFinal({ terminalEntry: undefined, ...request, runId: "inject-1" });
   expect(context.broadcast.mock.calls[2]?.[2]).not.toHaveProperty("notificationRun");
 });
+
+it("includes steerTargetRunId on final broadcasts only when provided", () => {
+  const context = createContext(0);
+  const base = {
+    terminalEntry: undefined,
+    context,
+    sessionKey: "agent:main:main",
+    agentId: "main",
+  };
+  broadcastChatFinal({ ...base, runId: "run-b", steerTargetRunId: "run-a" });
+  expect(context.broadcast.mock.calls[0]?.[1]).toMatchObject({
+    runId: "run-b",
+    state: "final",
+    steerTargetRunId: "run-a",
+  });
+  broadcastChatFinal({ ...base, runId: "run-plain" });
+  expect(context.broadcast.mock.calls[1]?.[1]).not.toHaveProperty("steerTargetRunId");
+});

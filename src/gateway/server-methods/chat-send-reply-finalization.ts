@@ -136,6 +136,7 @@ export async function finalizeChatSendDispatchedReplies(
     runtimeOwnsTranscript?: boolean;
     state: "final" | "aborted";
     stopReason?: string;
+    steerTargetRunId?: string;
     commandText?: string;
     requesterConnId?: string;
   },
@@ -200,6 +201,7 @@ export async function finalizeChatSendDispatchedReplies(
         sessionKey,
         agentId,
         terminalEntry: params.terminalEntry,
+        ...(params.steerTargetRunId ? { steerTargetRunId: params.steerTargetRunId } : {}),
       }),
     );
   try {
@@ -415,7 +417,14 @@ export async function finalizeChatSendDispatchedReplies(
       sessionKey,
       agentId,
       ...projection,
-      state: params.state,
+      ...(params.state === "final"
+        ? {
+            state: "final" as const,
+            ...(!projection.message && params.steerTargetRunId
+              ? { steerTargetRunId: params.steerTargetRunId }
+              : {}),
+          }
+        : { state: "aborted" as const }),
       stopReason: params.stopReason,
     });
   } finally {

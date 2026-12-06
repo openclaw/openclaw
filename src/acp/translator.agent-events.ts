@@ -285,7 +285,7 @@ export class AcpTranslatorAgentEvents {
       if (
         pending.sessionKey !== params.sessionKey ||
         (runId
-          ? pending.idempotencyKey !== runId
+          ? (pending.replyRunId ?? pending.idempotencyKey) !== runId
           : toolCallId && pending.toolCalls?.get(toolCallId)?.kind !== "execute")
       ) {
         continue;

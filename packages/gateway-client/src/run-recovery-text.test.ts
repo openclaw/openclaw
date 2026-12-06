@@ -122,3 +122,48 @@ it.each([
   await expect(recover(request)).resolves.toEqual({ unavailable: reason });
   expect(request).toHaveBeenCalledTimes(reads);
 });
+
+it("scopes recovery after a steered user turn and reports persisted steerTargetRunId", async () => {
+  const steeredRequest = vi.fn<RecoveryRequest>(async () => ({
+    sessionId: "session",
+    messages: [
+      { role: "user", __openclaw: { idempotencyKey: "run-a:user" } },
+      assistant("Before steer", { id: "a-1", runId: "run-a" }),
+      {
+        role: "user",
+        __openclaw: { idempotencyKey: "run-b:user", steerTargetRunId: "run-a" },
+      },
+      assistant("After steer", { id: "a-2", runId: "run-a" }),
+    ],
+  }));
+  await expect(
+    recoverTerminalReply({
+      runId: "run-a",
+      userTurnKey: "run-b:user",
+      scope,
+      result: {},
+      request: steeredRequest,
+      signal: new AbortController().signal,
+    }),
+  ).resolves.toEqual({ outputText: "After steer" });
+
+  const pendingSteerRequest = vi.fn<RecoveryRequest>(async () => ({
+    sessionId: "session",
+    messages: [
+      { role: "user", __openclaw: { idempotencyKey: "run-a:user" } },
+      {
+        role: "user",
+        __openclaw: { idempotencyKey: "run-b:user", steerTargetRunId: "run-a" },
+      },
+    ],
+  }));
+  await expect(
+    recoverTerminalReply({
+      runId: "run-b",
+      scope,
+      result: {},
+      request: pendingSteerRequest,
+      signal: new AbortController().signal,
+    }),
+  ).resolves.toEqual({ unavailable: "reply-not-found", steerTargetRunId: "run-a" });
+});

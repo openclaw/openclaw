@@ -14,6 +14,7 @@ import {
   resolveAgentRunWaitTerminalFacts,
 } from "@openclaw/normalization-core/agent-run-terminal-outcome";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { mergeChatStreamMessage } from "../../packages/gateway-client/src/chat-stream-message.js";
 import { recoverTerminalReply } from "../../packages/gateway-client/src/run-recovery-text.js";
 import type { EventFrame } from "../../packages/gateway-protocol/src/index.js";
@@ -41,6 +42,7 @@ const ACP_SHUTDOWN_ABORT_TIMEOUT_MS = 1_000;
 type ChatSendAck = {
   runId?: unknown;
   status?: unknown;
+  steerTargetRunId?: unknown;
 };
 
 type AcpPendingPromptAdmission = {
@@ -136,10 +138,11 @@ export class AcpTranslatorPromptStream {
       }
       // Read the active tool's coordinate while the run still owns its live buffer.
       const previous = pending.textLengthBeforeTool;
+      const replyRunId = this.activeReplyRunId(pending);
       const readSnapshot = (resume: boolean) =>
         this.gateway.request<{ inFlightRun?: InFlightRunSnapshot }>("chat.history", {
           sessionKey: pending.sessionKey,
-          ...(resume ? { resumeToolEventsForRun: pending.idempotencyKey } : {}),
+          ...(resume ? { resumeToolEventsForRun: replyRunId } : {}),
           limit: 1,
         });
       pending.textLengthBeforeTool = readSnapshot(true)
@@ -157,7 +160,8 @@ export class AcpTranslatorPromptStream {
           if (
             !sent ||
             !run ||
-            this.getPendingPrompt(pending.sessionId, run.runId) !== pending ||
+            this.getPendingPrompt(pending.sessionId, pending.idempotencyKey) !== pending ||
+            this.activeReplyRunId(pending) !== run.runId ||
             !run.text.startsWith(sent)
           ) {
             return previous;
@@ -274,9 +278,18 @@ export class AcpTranslatorPromptStream {
       const atTokenLimit = isTokenLimit(payload.stopReason);
       if (state === "final") {
         if (payload.message === undefined) {
+          const steerTargetRunId = this.readSteerTargetRunId(payload, runId);
+          if (steerTargetRunId) {
+            await this.handoffSteeredPrompt(pending, steerTargetRunId);
+            return;
+          }
           // Queued follow-up finals leave the reply text to the transcript.
-          await this.emitCommittedReplyRemainder(pending);
+          const recovered = await this.emitCommittedReplyRemainder(pending);
           if (this.getPendingPrompt(pending.sessionId, pending.idempotencyKey) !== pending) {
+            return;
+          }
+          if (!pending.replyRunId && recovered.steerTargetRunId) {
+            await this.handoffSteeredPrompt(pending, recovered.steerTargetRunId);
             return;
           }
         }
@@ -421,8 +434,16 @@ export class AcpTranslatorPromptStream {
                 new Error("Chat failed before the run started; try again."),
               );
             }
+            const steerTargetRunId = this.readSteerTargetRunId(ack, runId);
+            if (steerTargetRunId) {
+              await this.handoffSteeredPrompt(pending, steerTargetRunId);
+              return;
+            }
             await pending.confirmAcceptance?.();
             if (status === "ok") {
+              if (pending.replyRunId) {
+                return;
+              }
               await this.finishPrompt(params.sessionId, pending, "end_turn");
             }
           };
@@ -546,12 +567,14 @@ export class AcpTranslatorPromptStream {
       return;
     }
 
+    const abortRunId =
+      pending?.idempotencyKey === scopedRunId ? this.activeReplyRunId(pending) : scopedRunId;
     this.sessionStore.cancelActiveRun(session.sessionId, scopedRunId);
     if (pending?.idempotencyKey === scopedRunId && this.claimPendingPrompt(pending)) {
       pending.resolve({ stopReason: "cancelled" });
     }
 
-    await this.disconnects.abortGatewayRun(session.sessionKey, scopedRunId, abortTimeoutMs);
+    await this.disconnects.abortGatewayRun(session.sessionKey, abortRunId, abortTimeoutMs);
     await Promise.all(closingAdmissions);
   }
 
@@ -571,6 +594,69 @@ export class AcpTranslatorPromptStream {
   private getPendingPrompt(sessionId: string, runId: string): AcpPendingPrompt | undefined {
     const pending = this.pendingPrompts.get(sessionId);
     return pending?.idempotencyKey === runId ? pending : undefined;
+  }
+
+  private activeReplyRunId(pending: AcpPendingPrompt): string {
+    return pending.replyRunId ?? pending.idempotencyKey;
+  }
+
+  private readSteerTargetRunId(
+    record: Record<string, unknown> | undefined,
+    currentRunId: string | undefined,
+  ): string | undefined {
+    const target = normalizeOptionalString(record?.steerTargetRunId);
+    return target && target !== currentRunId ? target : undefined;
+  }
+
+  private async handoffSteeredPrompt(
+    pending: AcpPendingPrompt,
+    steerTargetRunId: string,
+  ): Promise<void> {
+    if (
+      this.getPendingPrompt(pending.sessionId, pending.idempotencyKey) !== pending ||
+      pending.replyRunId === steerTargetRunId
+    ) {
+      return;
+    }
+    pending.replyRunId = steerTargetRunId;
+    pending.streamMessage = undefined;
+    pending.textLengthBeforeTool = undefined;
+    pending.sentPreambles = undefined;
+    pending.preambleNeedsSeparator = undefined;
+    pending.preamblePreview = undefined;
+    await pending.confirmAcceptance?.();
+    if (this.getPendingPrompt(pending.sessionId, pending.idempotencyKey) !== pending) {
+      return;
+    }
+    // The consuming run may have already finished before this handoff arrived.
+    let result: AcpAgentWaitResult | undefined;
+    try {
+      result = await this.gateway.request(
+        "agent.wait",
+        { runId: steerTargetRunId, timeoutMs: 0 },
+        { timeoutMs: null },
+      );
+    } catch (err) {
+      this.log(`agent.wait steer handoff probe failed for ${steerTargetRunId}: ${String(err)}`);
+      return;
+    }
+    const currentPending = this.getPendingPrompt(pending.sessionId, pending.idempotencyKey);
+    if (currentPending !== pending || currentPending.replyRunId !== steerTargetRunId) {
+      return;
+    }
+    const disposition = result?.terminalReply?.disposition;
+    const terminal = result ? resolveAgentRunWaitTerminalFacts(result) : undefined;
+    const cancelled =
+      terminal !== undefined && classifyAgentRunTerminalOutcome(terminal) === "cancellation";
+    if (
+      result?.status === "ok" ||
+      result?.status === "error" ||
+      (result?.status === "timeout" &&
+        (disposition === "visible" ||
+          (result.endedAt !== undefined && (disposition !== undefined || cancelled))))
+    ) {
+      await this.settleRecoveredPrompt(currentPending, result);
+    }
   }
 
   private claimPendingPrompt(pending: AcpPendingPrompt): boolean {
@@ -658,34 +744,43 @@ export class AcpTranslatorPromptStream {
       this.sessionStore.getSession(pending.sessionId)?.abortController?.signal ??
       new AbortController().signal;
     return recoverTerminalReply({
-      runId: pending.idempotencyKey,
+      runId: this.activeReplyRunId(pending),
+      ...(pending.replyRunId ? { userTurnKey: `${pending.idempotencyKey}:user` } : {}),
       scope: { sessionKey: pending.sessionKey },
       result,
       request: (method, params, requestSignal) =>
         this.gateway.request(method, params, { signal: requestSignal }),
       signal,
-    }).catch(() => ({ outputText: undefined, unavailable: "recovery-cancelled" }));
+    }).catch(() => ({
+      outputText: undefined,
+      unavailable: "recovery-cancelled",
+      steerTargetRunId: undefined,
+    }));
   }
 
   /** Streams committed reply text the live stream did not deliver; the prompt settles as before. */
-  private async emitCommittedReplyRemainder(pending: AcpPendingPrompt): Promise<void> {
-    const fullText = (await this.readCommittedReply(pending)).outputText?.trimEnd() ?? "";
+  private async emitCommittedReplyRemainder(
+    pending: AcpPendingPrompt,
+  ): Promise<{ steerTargetRunId?: string }> {
+    const reply = await this.readCommittedReply(pending);
+    const fullText = reply.outputText?.trimEnd() ?? "";
     const sent = pending.sentText ?? "";
     if (
       fullText.length <= sent.length ||
       !fullText.startsWith(sent) ||
       this.getPendingPrompt(pending.sessionId, pending.idempotencyKey) !== pending
     ) {
-      return;
+      return { steerTargetRunId: reply.steerTargetRunId };
     }
     pending.sentText = fullText;
     await this.emitPromptChunk(pending, "agent_message_chunk", fullText.slice(sent.length));
+    return { steerTargetRunId: reply.steerTargetRunId };
   }
 
   private async settleRecoveredPrompt(
     pending: AcpPendingPrompt,
     result: AcpAgentWaitResult,
-    disconnectContext: AcpDisconnectContext,
+    disconnectContext?: AcpDisconnectContext,
   ): Promise<void> {
     const { sessionId } = pending;
     const disposition = result.terminalReply?.disposition;
@@ -762,14 +857,14 @@ export class AcpTranslatorPromptStream {
       if (pending.sessionKey !== sessionKey) {
         continue;
       }
-      if (runId && pending.idempotencyKey !== runId) {
+      if (runId && this.activeReplyRunId(pending) !== runId) {
         continue;
       }
       return pending;
     }
     if (runId) {
       for (const pending of this.pendingPrompts.values()) {
-        if (pending.idempotencyKey !== runId) {
+        if (this.activeReplyRunId(pending) !== runId) {
           continue;
         }
         if (pending.sessionKey === sessionKey) {

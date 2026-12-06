@@ -279,6 +279,37 @@ describe("finalizeAcceptedChatSendMessageInjection", () => {
       }),
     );
   });
+
+  it("propagates steerTargetRunId on dedupe payload and final broadcast for another active run", async () => {
+    vi.mocked(finalizeReplyMessageInjectionAttempt).mockResolvedValueOnce({
+      status: "accepted",
+      outcome: { status: "accepted" },
+      targetRunId: "active-run-a",
+      aborted: false,
+    });
+    const params = makeParams();
+    params.context.chatRunState.hasAbortMarker = () => false;
+    await expect(finalizeAcceptedChatSendMessageInjection(params)).resolves.toBe(true);
+    expect(setGatewayDedupeEntry).toHaveBeenCalledWith(
+      expect.objectContaining({
+        key: "chat:run-1",
+        entry: expect.objectContaining({
+          ok: true,
+          payload: expect.objectContaining({
+            runId: "run-1",
+            status: "ok",
+            steerTargetRunId: "active-run-a",
+          }),
+        }),
+      }),
+    );
+    expect(broadcastChatFinal).toHaveBeenCalledWith(
+      expect.objectContaining({
+        runId: "run-1",
+        steerTargetRunId: "active-run-a",
+      }),
+    );
+  });
 });
 
 describe("createChatSendMessageInjectionStarter admission fence", () => {
