@@ -1,6 +1,6 @@
 import { DEFAULT_ACCOUNT_ID } from "openclaw/plugin-sdk/account-id";
 import { buildDmGroupAccountAllowlistAdapter } from "openclaw/plugin-sdk/allowlist-config-edit";
-import { createActionGate } from "openclaw/plugin-sdk/channel-actions";
+import { createActionGate, readStringParam } from "openclaw/plugin-sdk/channel-actions";
 import type {
   ChannelAccountSnapshot,
   ChannelMessageActionName,
@@ -59,6 +59,12 @@ function resolveEnabledWhatsAppAgentReactions(cfg: OpenClawConfig, accountId?: s
   }
   const resolved = resolveWhatsAppReactionLevel({ cfg, accountId });
   return resolved.agentReactionsEnabled ? resolved : undefined;
+}
+
+function resolveWhatsAppChatJidDeliveryTarget({ args }: { args: Record<string, unknown> }) {
+  // Use the same spelling and precedence rules as both action handlers.
+  const chatJid = readStringParam(args, "chatJid");
+  return chatJid ? normalizeWhatsAppMessagingTarget(chatJid) : undefined;
 }
 
 function projectWhatsAppRuntimeStatus(runtime?: ChannelAccountSnapshot) {
@@ -212,12 +218,12 @@ export const whatsappPlugin: ChannelPlugin<ResolvedWhatsAppAccount> =
           react: {
             aliases: ["chatJid", "messageId"],
             deliveryTargetAliases: ["chatJid"],
-            resolveDeliveryTarget: ({ args }) => {
-              const chatJid = args.chatJid;
-              return typeof chatJid === "string"
-                ? normalizeWhatsAppMessagingTarget(chatJid)
-                : undefined;
-            },
+            resolveDeliveryTarget: resolveWhatsAppChatJidDeliveryTarget,
+          },
+          "upload-file": {
+            aliases: ["chatJid"],
+            deliveryTargetAliases: ["chatJid"],
+            resolveDeliveryTarget: resolveWhatsAppChatJidDeliveryTarget,
           },
         },
         describeMessageTool: ({ cfg, accountId }) => {
