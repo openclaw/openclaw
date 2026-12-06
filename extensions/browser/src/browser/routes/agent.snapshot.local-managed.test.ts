@@ -425,7 +425,7 @@ describe("browser agent snapshot timeout routing", () => {
           }
         : {}),
     });
-    cdp.captureScreenshot.mockResolvedValueOnce(Buffer.from("png"));
+    cdp.captureScreenshot.mockResolvedValueOnce({ buffer: Buffer.from("png") });
     const response = await screenshot();
     expect(response.statusCode).toBe(200);
     expect(cdp.captureScreenshot).toHaveBeenCalledWith(
@@ -442,7 +442,7 @@ describe("browser agent snapshot timeout routing", () => {
     routeState.profileCtx.profile.driver = "extension";
     routeState.profileCtx.profile.headless = false;
     browserRuntime.profiles.set(routeState.profileCtx.profile.name, { running: null });
-    cdp.captureScreenshot.mockResolvedValueOnce(Buffer.from("png"));
+    cdp.captureScreenshot.mockResolvedValueOnce({ buffer: Buffer.from("png") });
     expect((await screenshot()).statusCode).toBe(200);
     expect(cdp.captureScreenshot).toHaveBeenCalledWith(
       expect.objectContaining({ headless: false }),
@@ -458,7 +458,7 @@ describe("browser agent snapshot timeout routing", () => {
     routeState.profileCtx.profile.driver = "openclaw";
     routeState.profileCtx.profile.headless = false;
     browserRuntime.profiles.set(routeState.profileCtx.profile.name, { running: null });
-    cdp.captureScreenshot.mockResolvedValueOnce(Buffer.from("png"));
+    cdp.captureScreenshot.mockResolvedValueOnce({ buffer: Buffer.from("png") });
     expect((await screenshot()).statusCode).toBe(200);
     const capture = cdp.captureScreenshot.mock.calls[0]?.[0] as { headless?: boolean } | undefined;
     expect(capture?.headless).toBeUndefined();

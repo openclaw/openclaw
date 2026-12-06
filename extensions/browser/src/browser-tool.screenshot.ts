@@ -6,6 +6,7 @@ import {
   readStringParam,
 } from "openclaw/plugin-sdk/channel-actions";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { getImageMetadata } from "openclaw/plugin-sdk/media-runtime";
 import { readRuntimeConfig as getRuntimeConfig } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { readStringValue } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
@@ -153,11 +154,28 @@ export async function executeScreenshotAction({
     const reason = wrapBrowserExternalContent(rawReason, false);
     extraText = `[browser screenshot vision failed: ${reason}]\n${shareHint}`;
   }
-  return await imageResultFromFile({
+  const imageResult = await imageResultFromFile({
     label: "browser:screenshot",
     path: screenshotPath,
-    extraText,
+    // Keep the denominator relative to the delivered image, not the saved file:
+    // imageResultFromFile and provider preparation may downsize the pixels again.
+    extraText: `${extraText}\n${
+      result.viewport
+        ? `[Viewport: ${result.viewport.width}x${result.viewport.height} CSS pixels. For clickCoords, convert from the displayed image: x * ${result.viewport.width} / imageWidth, y * ${result.viewport.height} / imageHeight. Use the displayed image dimensions, not the saved file dimensions.]`
+        : "[No viewport coordinate mapping is available for this capture. Do not use image pixels directly with clickCoords; use snapshot refs.]"
+    }`,
     details: screenshotDetails,
     imageSanitization,
   });
+  const image = imageResult.content.find((block) => block.type === "image");
+  if (result.viewport && image?.type === "image") {
+    const dimensions = await getImageMetadata(Buffer.from(image.data, "base64"));
+    if (dimensions) {
+      imageResult.content.unshift({
+        type: "text",
+        text: `[Image returned: ${dimensions.width}x${dimensions.height} pixels.]`,
+      });
+    }
+  }
+  return imageResult;
 }

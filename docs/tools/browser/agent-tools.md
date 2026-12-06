@@ -37,6 +37,16 @@ How it maps:
 - `browser screenshot` captures pixels (full page, element, or labeled refs).
   Attached-browser workspace artifacts keep the normalized image's extension;
   a PNG request can produce a `.jpg` artifact when normalization converts it to JPEG.
+  When available, unzoomed CDP/Playwright viewport image results include the CSS
+  viewport size and the delivered image size.
+  For `clickCoords`, multiply image x by viewport width / displayed image width,
+  and image y by viewport height / displayed image height. Use the image you see,
+  not the saved file size or device pixel ratio: delivery can resize it again.
+  Full-page, element, page- or pinch-zoomed, and other captures without a viewport mapping
+  do not promise viewport coordinates; use snapshot refs instead. A mapping is also
+  withheld when the visual and layout viewport bounds differ, even at scale one.
+  Geometry comes from the capture owner or an isolated browser world, not page
+  overrides. Labels and refs retain their existing behavior.
 - If a screenshot times out while the browser is still capturing or restoring
   page settings, further screenshots, resizing, and device changes on that tab
   return a recovery error. Retry after the capture finishes. If it stays stuck,
