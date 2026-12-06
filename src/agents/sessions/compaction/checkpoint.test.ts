@@ -102,7 +102,7 @@ describe("checkpoint compaction", () => {
     const { summary } = await run({ warm });
 
     expect(summary).toContain(
-      "## Pending asks\n- confirm the deploy target [m:1]\n  > [m:1 User] Deploy to staging-eu-2 only.\n  > Never touch prod.\n",
+      "## Pending asks\n- confirm the deploy target [m:1]\n  > [m:1 User] Deploy to staging-eu-2 only.\n  >   Never touch prod.\n",
     );
     // Quoted once, at its first citation, and not repeated among recent messages.
     expect(summary.match(/\[m:1 User\]/g)).toHaveLength(1);
@@ -292,6 +292,40 @@ describe("checkpoint compaction", () => {
     expect(instruction).toContain("[m:1 User] Deploy to staging-eu-2 only. Never touch prod.");
     expect(instruction).toContain("[m:8 User] Ship it.");
     expect(instruction).not.toContain("older layout");
+  });
+
+  it("carries a quoted message's exact text through repeated compactions", async () => {
+    // Pasted text with lines that look like a quote header and the omission line.
+    const text = [
+      "Print this sample:",
+      "[m:42 User] example",
+      "(3 more messages not quoted.)",
+      "",
+      "  indented",
+      "Keep production untouched.",
+    ].join("\n");
+    const cited = checkpointText({ Constraints: "- keep production untouched [m:1]" });
+    const first = await run({
+      warm: async () => reply(checkpointText({})),
+      messages: [{ ref: 1, origin: "User", text }],
+    });
+    const second = await run({
+      warm: async () => reply(cited),
+      previousSummary: first.summary,
+      messages: [{ ref: 2, origin: "User", text: "Ship it." }],
+    });
+    const third = await run({
+      warm: async () => reply(cited),
+      previousSummary: second.summary,
+      messages: [{ ref: 3, origin: "User", text: "Done?" }],
+    });
+
+    const quote = text
+      .split("\n")
+      .map((line, index) => (index === 0 ? `  > [m:1 User] ${line}` : `  >   ${line}`))
+      .join("\n");
+    expect(second.summary).toContain(`[m:1]\n${quote}\n`);
+    expect(third.summary).toContain(`[m:1]\n${quote}\n`);
   });
 
   it("keeps earlier citations when a reopened bounded view restarts branch positions", async () => {

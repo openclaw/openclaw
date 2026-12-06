@@ -52,6 +52,8 @@ const RECOVERY_FOOTER =
   'Older messages and tool output are archived in this session. To recover an exact detail, use the `sessions_search` tool (`sessionKey: "current"`), then the `sessions_history` tool with `includeTools: true` around the hit; if they are not listed directly, find them in the tool catalog. Do not guess.';
 const INDEX_PREVIEW_CHARS = 100;
 const QUOTE_PREFIX = "  > ";
+/** Indents a quoted message's later lines, so no text it holds reads back as a header or marker. */
+const CONTINUATION = "  ";
 /** Quoted text above this is rendered as its head and a transcript pointer, not verbatim. */
 const QUOTE_MAX_TOKENS = 2_000;
 /**
@@ -67,7 +69,6 @@ const ORIGIN_PATTERN = "User|Inter-session input";
 const REF_PATTERN = /\[m:(\d+)\]/g;
 const QUOTE_START = new RegExp(`^${QUOTE_PREFIX}\\[m:(\\d+) (${ORIGIN_PATTERN})\\] ?(.*)$`);
 const RECENT_START = new RegExp(`^\\[m:(\\d+) (${ORIGIN_PATTERN})\\] ?(.*)$`);
-const OMITTED_QUOTES_LINE = /^\(\d+ more messages not quoted\.\)$/;
 
 /**
  * One citable message: `ref` is its 1-based position in the loaded session branch, shifted past
@@ -145,8 +146,8 @@ function readPreviousCheckpoint(summary: string): PreviousCheckpoint {
     if (start) {
       quote = { ref: Number(start[1]), origin: start[2]!, text: start[3]! };
       messages.push(quote);
-    } else if (quote && line.startsWith(QUOTE_PREFIX)) {
-      quote.text += `\n${line.slice(QUOTE_PREFIX.length)}`;
+    } else if (quote && line.startsWith(QUOTE_PREFIX + CONTINUATION)) {
+      quote.text += `\n${line.slice(QUOTE_PREFIX.length + CONTINUATION.length)}`;
     } else {
       quote = undefined;
       kept.push(line);
@@ -161,12 +162,8 @@ function readPreviousCheckpoint(summary: string): PreviousCheckpoint {
       if (start) {
         recent = { ref: Number(start[1]), origin: start[2]!, text: start[3]! };
         messages.push(recent);
-      } else if (line === RECOVERY_FOOTER) {
-        break;
-      } else if (OMITTED_QUOTES_LINE.test(line)) {
-        recent = undefined;
-      } else if (recent) {
-        recent.text += `\n${line}`;
+      } else if (recent && line.startsWith(CONTINUATION)) {
+        recent.text += `\n${line.slice(CONTINUATION.length)}`;
       }
     }
     for (const message of messages) {
@@ -361,7 +358,7 @@ function citedQuoteLines(message: CheckpointMessage) {
       .split("\n")
       .map(
         (line, index) =>
-          `${QUOTE_PREFIX}${index === 0 ? `[m:${message.ref} ${message.origin}] ` : ""}${line}`,
+          `${QUOTE_PREFIX}${index === 0 ? `[m:${message.ref} ${message.origin}] ` : CONTINUATION}${line}`,
       )
       .join("\n");
 }
@@ -421,7 +418,8 @@ function renderCheckpointSummary(params: {
         message,
         historyTools,
         allowance,
-        (text) => `[m:${message.ref} ${message.origin}] ${text}`,
+        (text) =>
+          `[m:${message.ref} ${message.origin}] ${text.replaceAll("\n", `\n${CONTINUATION}`)}`,
       );
       if (quote === undefined) {
         omitted += 1;
