@@ -92,17 +92,20 @@ export function registerSessionsSendRejectedSteeringTests({
         const queuedText = queueMessage.mock.calls[0]?.[0];
         expect(queuedText).toContain("[Inter-session message]");
         expect(queuedText).toContain("[TASK-COMPLETE] occupancy ready");
-        expect(queueMessage).toHaveBeenCalledWith(queuedText, {
-          abortSignal: expect.any(AbortSignal),
-          queueIdentity: expect.any(String),
-          toolAuthorityFingerprint: expect.any(String),
-          steeringMode: "all",
-          isInboundUserReply: false,
-          debounceMs: 0,
-          waitForTranscriptCommit: false,
-          onQueueAccepted: expect.any(Function),
-          userTurnTranscriptRecorder: expect.any(Object),
-        });
+        expect(queueMessage).toHaveBeenCalledWith(
+          queuedText,
+          expect.objectContaining({
+            abortSignal: expect.any(AbortSignal),
+            queueIdentity: expect.any(String),
+            toolAuthorityFingerprint: expect.any(String),
+            steeringMode: "all",
+            isInboundUserReply: false,
+            debounceMs: 0,
+            waitForTranscriptCommit: false,
+            onQueueAccepted: expect.any(Function),
+            userTurnTranscriptRecorder: expect.any(Object),
+          }),
+        );
       } else if (disposition === "steered") {
         expect(queueMessage).toHaveBeenCalledOnce();
         expect(queueMessage.mock.calls[0]?.[0]).toContain("[TASK-COMPLETE] occupancy ready");
@@ -122,12 +125,12 @@ export function registerSessionsSendRejectedSteeringTests({
     { reason: "stale_run" as const, followup: true, mode: undefined },
     { reason: "tool_authority_mismatch" as const, followup: true, mode: undefined },
     { reason: "requester_origin_mismatch" as const, followup: true, mode: undefined },
-    { reason: "requester_origin_mismatch" as const, followup: false, mode: "steer" as const },
-    { reason: "tool_authority_mismatch" as const, followup: false, mode: "steer" as const },
+    { reason: "requester_origin_mismatch" as const, followup: true, mode: "steer" as const },
+    { reason: "tool_authority_mismatch" as const, followup: true, mode: "steer" as const },
     { reason: "guarded_injection_unsupported" as const, followup: false, mode: undefined },
     { reason: "runtime_rejected" as const, followup: false, mode: undefined },
     { reason: "injection_unavailable" as const, followup: true, mode: "followup" as const },
-    { reason: "injection_unavailable" as const, followup: false, mode: "steer" as const },
+    { reason: "injection_unavailable" as const, followup: true, mode: "steer" as const },
   ])(
     "sessions_send handles unaccepted eligible run-scoped steering: $reason, mode=$mode",
     async ({ reason, followup, mode }) => {

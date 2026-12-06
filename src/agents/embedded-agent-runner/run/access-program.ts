@@ -53,15 +53,20 @@ function isSameDiscoveredAccount(
  * Reads the programs the prepared catalog advertises for one attempt's account, model, route,
  * and runtime. Harness-owned auth reads that runtime's native observations.
  */
-export async function prepareAttemptAccessPrograms(
+async function prepareAttemptAccessPrograms(
   attempt: Pick<
     EmbeddedRunAttemptParams,
     "preparedModelRuntime" | "authProfileId" | "authProfileStore" | "provider" | "modelId"
   > & { auth?: AgentRuntimeAuthPlan; runtimeId: string },
+  requiredProgram?: CyberAccessProgram,
 ): Promise<() => CyberAccessProgram[] | undefined> {
   const runtime = attempt.preparedModelRuntime;
   const profileId = attempt.authProfileId;
-  const credential = profileId ? attempt.authProfileStore?.profiles[profileId] : undefined;
+  const authStore = attempt.authProfileStore;
+  const credential = profileId ? authStore?.profiles[profileId] : undefined;
+  const provider = runtime?.pluginRegistry?.providers.find(
+    (entry) => entry.provider.id === attempt.provider,
+  )?.provider;
   const runtimeAuth =
     resolveAgentHarnessPreparedAuthSupport({ plan: attempt.auth })?.source === "harness"
       ? { id: attempt.runtimeId, source: "native" as const }
@@ -72,7 +77,7 @@ export async function prepareAttemptAccessPrograms(
     mode: credential?.type ?? attempt.auth?.selectedAuthMode,
     runtimeAuth,
   });
-  const account =
+  let account =
     runtime?.accountCatalog && profileId && credential
       ? await runtime.accountCatalog.acquire({
           profileId,
@@ -81,7 +86,7 @@ export async function prepareAttemptAccessPrograms(
           load: async () => [],
         })
       : undefined;
-  return () => {
+  const read = () => {
     const snapshot = runtime?.readFullModelCatalog?.() ?? runtime?.modelCatalog;
     // Direct discovery belongs to the current prepared runtime generation.
     // A cold private catalog can reuse shared discovery only for the same account.
@@ -97,9 +102,7 @@ export async function prepareAttemptAccessPrograms(
               isSameDiscoveredAccount(
                 getPreparedModelFullCatalogAuth(snapshot)?.authStore.profiles[profileId],
                 credential,
-                runtime?.pluginRegistry?.providers.find(
-                  ({ provider }) => provider.id === attempt.provider,
-                )?.provider,
+                provider,
               )
             ? snapshot.providerOutcomes
             : [];
@@ -119,6 +122,62 @@ export async function prepareAttemptAccessPrograms(
         })
       : undefined;
   };
+  const route = attempt.auth?.modelRoute;
+  if (
+    requiredProgram &&
+    runtime?.isCurrent() &&
+    account?.isCurrent() !== false &&
+    route?.requestTransportOverrides !== "present" &&
+    consumesCyberAccessPrograms({
+      provider: attempt.provider,
+      runtimeId: attempt.runtimeId,
+      route,
+    }) &&
+    !read()?.includes(requiredProgram)
+  ) {
+    // Discover during preparation only. The final HTTP guard must stay synchronous and live.
+    if (selectedCredential?.source === "direct") {
+      await runtime.loadFullModelCatalog?.({
+        providerIds: [attempt.provider],
+        includeNative: false,
+        refresh: true,
+        wait: true,
+      });
+    } else if (
+      selectedCredential?.source === "profile" &&
+      credential &&
+      authStore &&
+      provider?.catalog &&
+      runtime.accountCatalog
+    ) {
+      const workspaceDir = runtime.workspaceDir ?? runtime.catalogOwner?.workspaceDir;
+      if (workspaceDir) {
+        account = await runtime.accountCatalog.acquire({
+          profileId: selectedCredential.profileId,
+          credential,
+          refresh: true,
+          allowDiscovery: true,
+          load: async (assertCurrent) => {
+            const { loadSelectedProviderAccountCatalog } =
+              await import("../../models-config.providers.catalog-context.js");
+            return loadSelectedProviderAccountCatalog({
+              provider,
+              providerId: attempt.provider,
+              profileId: selectedCredential.profileId,
+              authStore,
+              config: runtime.config,
+              agentDir: runtime.agentDir,
+              workspaceDir,
+              refresh: true,
+              isCurrent: runtime.isCurrent,
+              assertCurrent,
+            });
+          },
+        });
+      }
+    }
+  }
+  return read;
 }
 
 /**
@@ -126,8 +185,24 @@ export async function prepareAttemptAccessPrograms(
  * session choice replaces the default, and a superseded prepared runtime leaves programs unknown.
  */
 export async function readDispatchAccessPrograms(
-  input: Pick<PreparedEmbeddedAttemptDispatchInput, "runInput" | "preparedRuntime">,
-  runtime: ReturnType<PreparedEmbeddedAttemptDispatchInput["preparedRuntime"]["snapshot"]>,
+  input: {
+    runInput: Pick<PreparedEmbeddedAttemptDispatchInput["runInput"], "preparedModelRuntime">;
+    preparedRuntime: Pick<
+      PreparedEmbeddedAttemptDispatchInput["preparedRuntime"],
+      "provider" | "modelId" | "resolveRunAttemptAuthProfileStore"
+    >;
+  },
+  runtime: Pick<
+    ReturnType<PreparedEmbeddedAttemptDispatchInput["preparedRuntime"]["snapshot"]>,
+    "activePreparedAuthPlan" | "lastProfileId"
+  > & {
+    agentHarness: Pick<
+      ReturnType<
+        PreparedEmbeddedAttemptDispatchInput["preparedRuntime"]["snapshot"]
+      >["agentHarness"],
+      "id"
+    >;
+  },
   program: CyberAccessProgram | undefined,
 ): Promise<CyberAccessProgram[] | undefined> {
   const { preparedModelRuntime } = input.runInput;
@@ -184,11 +259,10 @@ export async function prepareEmbeddedAccessProgramGuard(
   if (program === undefined || program === "standard") {
     return assertRole;
   }
-  const readPrograms = await prepareAttemptAccessPrograms({
-    ...attempt,
-    auth: attempt.runtimePlan?.auth,
-    runtimeId: "openclaw",
-  });
+  const readPrograms = await prepareAttemptAccessPrograms(
+    { ...attempt, auth: attempt.runtimePlan?.auth, runtimeId: "openclaw" },
+    program,
+  );
   const check = () => {
     assertRole();
     const programs = readPrograms();

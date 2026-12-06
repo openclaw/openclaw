@@ -642,7 +642,7 @@ it.each(["authority", "boot"] as const)(
 );
 
 // The resident launcher (release installs, and runtime recovery of a Gateway whose
-// Node fails admission) is systemd's main process; its child serves (#202954).
+// Node fails admission) is systemd's main process; its child serves.
 // When no listener names its process (no lsof or ss, or ss cannot see the owner),
 // the kernel parent of the reporting process still binds it to the service.
 const unattributedPort: PortUsage = {

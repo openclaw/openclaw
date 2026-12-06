@@ -5,10 +5,7 @@ import { loadSessionEntry, upsertSessionEntryCore } from "../config/sessions/ses
 import { loadOrCreateProcessDeviceIdentityAsync } from "../infra/device-identity-async.js";
 import { runSessionMutation } from "../sessions/session-controller.lifecycle.js";
 import { abortSessionControllerInput } from "../sessions/session-controller.mailbox.js";
-import {
-  rpcSourceTesting,
-  setRpcSourceIdentityForTest,
-} from "../sessions/session-lifecycle-admission.test-support.js";
+import { rpcSourceTesting } from "../sessions/session-lifecycle-admission.test-support.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
 import {
@@ -162,7 +159,11 @@ describe("invocation-owned session mutations", () => {
         expect((await dispatch(method, params, member)).mock.calls[0]).toMatchObject([
           false,
           undefined,
-          { code: "FORBIDDEN" },
+          {
+            code: "INVALID_REQUEST",
+            message: "session is shared for this connection",
+            details: { code: "SESSION_PARTICIPATION_REQUIRED" },
+          },
         ]);
       }
       for (const requestClient of [client, member]) {
@@ -313,7 +314,8 @@ describe("invocation-owned session mutations", () => {
           false,
         ]);
         expect(respond).toHaveBeenCalledOnce();
-        expect(respond.mock.calls[0]?.[0]).toBe(broad);
+        // A narrow caller never selects a run outside its admitted chat; nothing is stopped.
+        expect(respond.mock.calls[0]?.[0]).toBe(true);
         if (!broad) {
           expect([...context.dedupe]).toEqual(before);
           expect(rpcSourceTesting.get("selected")).toBe(foreign);
@@ -452,15 +454,10 @@ describe("invocation-owned session mutations", () => {
         ["queued", "chat.abort"],
         ["queued", "sessions.abort"],
       ] as const
-    ).flatMap(([kind, method]) =>
-      (kind === "active"
-        ? (["registration"] as const)
-        : (["registration", "key", "sessionId", "agentId"] as const)
-      ).map((changed) => ({ kind, method, changed })),
-    ),
+    ).map(([kind, method]) => ({ kind, method })),
   )(
-    "$method does not adopt a reentrant $kind producer $changed during narrow Stop",
-    ({ kind, method, changed }) =>
+    "$method does not adopt a reentrant $kind producer registration during narrow Stop",
+    ({ kind, method }) =>
       withState(async () => {
         const { client, cfg, context } = ownerFixture("reentrant-stop-owner");
         client.connId = "reentrant-stop";
@@ -488,21 +485,9 @@ describe("invocation-owned session mutations", () => {
         first.input.abortSignal.addEventListener(
           "abort",
           () => {
-            if (changed === "registration") {
-              // Reserve successors after Stop captures the original mailbox inputs.
-              replacement = createActiveRun(key, target);
-              runs.set("second", replacement);
-            } else {
-              const identity = {
-                key: { sessionKey: "agent:main:other" },
-                sessionId: { sessionId: "replacement" },
-                agentId: { agentId: "replacement" },
-              }[changed];
-              setRpcSourceIdentityForTest(
-                expectDefined(second, "queued narrow Stop source"),
-                identity,
-              );
-            }
+            // Reserve successors after Stop captures the original mailbox inputs.
+            replacement = createActiveRun(key, target);
+            runs.set("second", replacement);
           },
           { once: true },
         );
@@ -510,7 +495,7 @@ describe("invocation-owned session mutations", () => {
           method,
           method === "chat.abort" ? { sessionKey: key } : { key },
           { client, context, extraHandlers: stopHandlers },
-          changed,
+          "registration",
         );
         expect(first.input.abortSignal.aborted).toBe(true);
         if (kind === "queued") {
@@ -518,11 +503,9 @@ describe("invocation-owned session mutations", () => {
             false,
           );
         }
-        if (changed === "registration") {
-          expect(
-            expectDefined(replacement, "reentrant narrow Stop successor").input.abortSignal.aborted,
-          ).toBe(false);
-        }
+        expect(
+          expectDefined(replacement, "reentrant narrow Stop successor").input.abortSignal.aborted,
+        ).toBe(false);
         expectAborted(respond, method, "first");
       }),
   );

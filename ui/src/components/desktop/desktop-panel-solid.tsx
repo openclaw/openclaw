@@ -4,12 +4,13 @@ import { formatUiError } from "../../lib/format-error.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { projectOwner } from "../../lib/reactive/projection.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../../lib/solid-bridge.ts";
+import { handleCopyButton } from "../copy-button-state.ts";
 import { createDesktopFullscreen, type DesktopFullscreen } from "../desktop-fullscreen.ts";
 import { DockResizer } from "../dock-layout-solid.tsx";
 import { nativeDockPanelCss as dockStyles } from "../dock-panel-styles.ts";
 import { IconButton } from "../solid/icon-button.tsx";
-import { StrokeIcon } from "../solid/stroke-icon.tsx";
 import "../tooltip.ts";
+import { StrokeIcon } from "../solid/stroke-icon.tsx";
 import { createDesktopAppLauncher } from "./desktop-app-launcher.ts";
 import { DesktopAudioControl, DesktopAudioNotice } from "./desktop-audio-view.tsx";
 import { createDesktopAudio } from "./desktop-audio.ts";
@@ -77,7 +78,11 @@ export const DesktopPanel = defineSolidBridge<DesktopPanelInputs, Methods>(
         <style>{`${dockStyles}\n${sessionPanelRailStyles}\n${desktopStyles}`}</style>
         {inputs.available &&
           (inputs.documentMode || inputs.embedded || state.read().dockLayout.open) && (
-            <DesktopPresentation view={state.read().view} presentation={inputs.presentation} />
+            <DesktopPresentation
+              view={state.read().view}
+              presentation={inputs.presentation}
+              client={inputs.client}
+            />
           )}
       </>
     );
@@ -213,6 +218,7 @@ function DesktopActionNotice(props: {
 function DesktopPresentation(props: {
   view: DesktopPanelOwner["view"];
   presentation?: DesktopPanelPresentationContext | null;
+  client: DesktopPanelInputs["client"];
 }) {
   const platform = createMemo(() =>
     props.view.documentMode ? undefined : props.presentation?.platform,
@@ -223,7 +229,10 @@ function DesktopPresentation(props: {
       return props.view.content.state === "picker" &&
         props.view.content.loading &&
         props.view.content.automaticSource &&
-        props.view.content.hasTarget
+        props.view.content.hasTarget &&
+        (!props.view.content.picker.automatic ||
+          props.view.content.picker.knownTarget ||
+          Boolean(props.view.startup))
         ? "connecting"
         : props.view.content.state;
     },
@@ -273,6 +282,7 @@ function DesktopPresentation(props: {
       return (
         <DesktopPicker
           {...props.view.content.picker}
+          client={props.client}
           loading={props.view.content.loading}
           presentation={platform()}
           openWindowHref={desktop() ? props.presentation?.openWindowHref : undefined}
@@ -313,6 +323,24 @@ function DesktopPresentation(props: {
       connected={props.view.content.state === "connected"}
       documentMode={props.view.documentMode}
     />
+  );
+  const clipboardControl = () => (
+    <Show when={props.view.clipboardText} keyed>
+      {(text) => {
+        let label!: HTMLSpanElement;
+        return (
+          <button
+            type="button"
+            class="desktop-toolbar-action"
+            onClick={(event) =>
+              void handleCopyButton(event, text, t("desktop.copyToMyComputer"), { label })
+            }
+          >
+            <span ref={(element) => (label = element)}>{t("desktop.copyToMyComputer")}</span>
+          </button>
+        );
+      }}
+    </Show>
   );
   const audioControl = () => (
     <DesktopAudioControl
@@ -387,6 +415,7 @@ function DesktopPresentation(props: {
       );
     },
     onFullscreen: (button: HTMLButtonElement) => void props.view.fullscreenMode.toggle(button),
+    clipboardControl,
     audioControl: () =>
       (!props.view.fullscreenMode.active() ||
         (props.view.audio.state() !== "unavailable" &&
@@ -419,6 +448,9 @@ function DesktopPresentation(props: {
     get pictureInPictureControl() {
       return pictureInPictureControl();
     },
+    get clipboardControl() {
+      return clipboardControl();
+    },
     get audioControl() {
       return audioControl();
     },
@@ -432,6 +464,7 @@ function DesktopPresentation(props: {
           controlling={props.view.controlling}
           sizing={props.view.sizing}
           keyboard={props.view.mobileKeyboard}
+          clipboardControl={clipboardControl()}
           pictureInPictureControl={pictureInPictureControl()}
           audioControl={audioControl()}
           onControlToggle={props.view.onControlToggle}

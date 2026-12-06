@@ -85,7 +85,7 @@ export function defineNativeModuleBoundaryTests(
         .elementHandle();
       expect(attention).not.toBeNull();
       const inbox = page.locator("openclaw-app-sidebar .sidebar-issues-button");
-      const dialog = page.getByRole("dialog", { name: "Inbox" });
+      const dialog = page.getByRole("dialog", { name: "Notifications" });
       await inbox.click();
       const moduleUrl = await held.request;
       expect(await dialog.count()).toBe(0);
@@ -145,7 +145,7 @@ export function defineNativeModuleBoundaryTests(
       const collapse = sidebar.getByRole("button", { name: "Collapse sidebar", exact: true });
       const tooltip = sidebar.locator("openclaw-sidebar-collapse-toggle openclaw-tooltip");
       const inbox = sidebar.locator(".sidebar-issues-button");
-      const dialog = page.getByRole("dialog", { name: "Inbox" });
+      const dialog = page.getByRole("dialog", { name: "Notifications" });
       await page.clock.install();
       await collapse.hover();
       await held.request;

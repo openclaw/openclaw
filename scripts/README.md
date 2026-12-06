@@ -43,6 +43,12 @@ new directory taxonomy.
 | Commits         | `git add <files...>` then `git commit -m "<message>"`                          | Stage only the intended files for each commit.                                                                      |
 | Remote proof    | `node scripts/crabbox-wrapper.mjs ...`                                         | Use when the current host lacks the required isolation, OS, device, or capacity; sync each run and reuse the lease. |
 
+## Test runtime in logs
+
+The Vitest wrappers report the selected test runtime and its version on stderr
+at launch. A Node launcher can still select pinned Bun for the tests. Read the
+runtime header rather than relying on the launcher command or log filename.
+
 ## Runtime script generation and proof builds
 
 `pnpm runtime:scripts:gen` bundles embedded programs and their materializer.
@@ -364,6 +370,11 @@ restore. Every sample starts a fresh compiled process with the pristine report
 state, and output files retain the pair number. This does not flush the operating
 system's file cache or measure cold-storage I/O. Omitting `--cold-pairs` keeps the
 single-triple behavior; `--pairs` still controls only warm filter repetitions.
+
+Add `--cold-backend-utc-switch` to measure the first switch from Local on a UTC
+client to explicit UTC, after the full cold report becomes ready and an untimed
+re-read confirms it can be reused. It asserts that the reports agree except for `updatedAt` and records switch latency, CPU
+and worker dispatches, including snapshot reads, separately from cold readiness.
 
 For attribution, add `--diagnostic`. It runs only 1× at localhost and 100 ms RTT,
 prepares the normal page, runs an untraced model00/model01 pair, then traces

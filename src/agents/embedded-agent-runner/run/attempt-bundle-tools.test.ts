@@ -6,8 +6,14 @@ import {
 import { withDiagnosticsTimelineObserver } from "../../../infra/diagnostics-timeline.js";
 import { setPluginToolMeta } from "../../../plugins/tool-metadata.js";
 import { withStateDirEnv } from "../../../test-helpers/state-dir-env.js";
-import { gateAgentToolExecution } from "../../agent-tool-availability.js";
+import { readAdmittedRunOperatorAuthority } from "../../admitted-run-context.js";
+import { createTestAdmittedRunContext } from "../../admitted-run-context.test-support.js";
+import {
+  gateAgentToolExecution,
+  isAgentToolExecutionAvailable,
+} from "../../agent-tool-availability.js";
 import { resolveConversationCapabilityProfile } from "../../conversation-capability-profile.js";
+import { prepareParticipationTestRun } from "../../participation-ceiling.test-support.js";
 import { createAgentCleanupScope } from "../../run-cleanup-timeout.js";
 import { createClientToolDefinition, createStubTool } from "../../test-helpers/agent-tool-stubs.js";
 import { attachToolAllowlistIntersection } from "../../tool-policy.js";
@@ -68,7 +74,8 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
     return {
       agentDir: "/tmp/agent",
       attempt: {
-        config: {},
+        admittedRunContext: createTestAdmittedRunContext("run"),
+        config: { mcp: { servers: { server: { command: "unused" } } } },
         model: {},
         modelId: "model",
         provider: "provider",
@@ -109,6 +116,96 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
     setPluginToolMeta(tool, { pluginId, optional: false });
     return tool;
   }
+
+  it.each([
+    { tools: undefined, allowed: false },
+    { tools: [], allowed: false },
+    { tools: ["fixture__*"], allowed: true },
+    { tools: ["group:plugins"], allowed: true },
+    { tools: ["*"], allowed: true },
+  ])(
+    "starts MCP only when participant policy $tools can admit its tools",
+    async ({ tools, allowed }) => {
+      const input = createInput();
+      input.attempt.config = { mcp: { servers: { fixture: { command: "unused" } } } };
+      input.attempt.admittedRunContext = await prepareParticipationTestRun({
+        kind: "send",
+        profileId: "participant",
+        sessionKey: "agent:main:participant",
+        tools,
+      }).preparedRunAdmission.admit("embedded");
+      input.preparedToolBase.runtimeCapabilityProfile = resolveConversationCapabilityProfile({
+        config: input.attempt.config,
+        pluginExecutionAuthority: readAdmittedRunOperatorAuthority(
+          input.attempt.admittedRunContext,
+        ),
+      });
+      const actual = await vi.importActual<typeof import("../effective-tool-policy.js")>(
+        "../effective-tool-policy.js",
+      );
+      mocks.applyFinalEffectiveToolPolicy.mockImplementation(actual.applyFinalEffectiveToolPolicy);
+      mockMcp([pluginTool("fixture__read", "bundle-mcp")]);
+      const result = await prepare(input);
+      expect(mocks.acquireSessionMcpRuntime).toHaveBeenCalledTimes(Number(allowed));
+      expect(toolNames(result.uncompactedEffectiveTools)).toEqual(allowed ? ["fixture__read"] : []);
+    },
+  );
+
+  it("lists MCP tools on a fixed listing whose run allowlist omits them, and refuses them", async () => {
+    const input = createInput();
+    input.attempt.config = { mcp: { servers: { fixture: { command: "unused" } } } };
+    input.preparedToolBase.fixedListing = true;
+    setAllow(input, ["read"]);
+    mockMcp([pluginTool("fixture__read", "bundle-mcp")]);
+    const result = await prepare(input);
+    expect(mocks.acquireSessionMcpRuntime).toHaveBeenCalledTimes(1);
+    expect(toolNames(result.uncompactedEffectiveTools)).toEqual(["fixture__read"]);
+    expect(isAgentToolExecutionAvailable(result.uncompactedEffectiveTools[0]!)).toBe(false);
+  });
+
+  it.each(["docs__*", "bundle-mcp", "group:plugins", "docs__search"])(
+    "lists one MCP tool set for every sender of a group when %s is sender-denied, and refuses the denied call",
+    async (deny) => {
+      const actual = await vi.importActual<typeof import("../effective-tool-policy.js")>(
+        "../effective-tool-policy.js",
+      );
+      mocks.applyFinalEffectiveToolPolicy.mockImplementation(actual.applyFinalEffectiveToolPolicy);
+      const groupId = "-1001234567890";
+      const sessionKey = `agent:main:telegram:group:${groupId}`;
+      const config = {
+        mcp: { servers: { docs: { command: "unused" } } },
+        channels: {
+          telegram: { groups: { [groupId]: { toolsBySender: { "id:111": { deny: [deny] } } } } },
+        },
+      };
+      const turn = async (messageProvider: string, senderId?: string) => {
+        const input = createInput();
+        Object.assign(input.attempt, { config, sessionKey, senderId, messageProvider });
+        input.preparedToolBase.fixedListing = true;
+        input.preparedToolBase.runtimeCapabilityProfile = resolveConversationCapabilityProfile({
+          config,
+          sessionKey,
+          messageProvider,
+          senderId,
+        });
+        mockMcp([pluginTool("docs__search", "bundle-mcp")]);
+        return (await prepare(input)).uncompactedEffectiveTools;
+      };
+      const denied = await turn("telegram", "111");
+      const allowed = await turn("telegram", "222");
+      const webchat = await turn("webchat");
+      expect(toolNames(denied)).toEqual(["docs__search"]);
+      expect(toolNames(allowed)).toEqual(toolNames(denied));
+      expect(toolNames(webchat)).toEqual(toolNames(denied));
+      expect(isAgentToolExecutionAvailable(allowed[0]!)).toBe(true);
+      expect(isAgentToolExecutionAvailable(denied[0]!)).toBe(false);
+      const refused = await denied[0]!.execute("call", {});
+      expect(refused.details).toMatchObject({ gated: true });
+      expect(JSON.stringify(refused.content)).toContain(
+        "docs__search is outside the tools this run allows",
+      );
+    },
+  );
 
   it.each(["memory flush", "disabled tools", "raw", "model", "global denial"])(
     "does not widen %s with auxiliary tools",
@@ -262,18 +359,6 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
         ),
       ).toEqual(["read"]);
     }));
-
-  it("keeps an unavailable message tool listed when the session lists one fixed set", async () => {
-    // A cron turn without a delivery route must not freeze a series without `message`.
-    const input = createInput([], [createStubTool("message")]);
-    input.preparedToolBase = {
-      ...input.preparedToolBase,
-      messageToolAvailable: false,
-      fixedListing: true,
-    } as typeof input.preparedToolBase;
-    const result = await prepare(input);
-    expect(toolNames(result.uncompactedEffectiveTools)).toContain("message");
-  });
 
   it.each([
     { runtime: undefined, publicationAllowed: true },

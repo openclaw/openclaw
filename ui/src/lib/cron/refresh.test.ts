@@ -54,7 +54,8 @@ function createRefreshHarness(method: "cron.status" | "cron.runs") {
       return read;
     },
     settle: () => Promise.all(loads),
-    error: () => (method === "cron.status" ? state.cronError : state.cronRunsError),
+    error: () =>
+      method === "cron.status" ? state.cronError : (state.cronRunsError?.detail ?? null),
     revision: () => (method === "cron.status" ? state.cronStatus?.jobs : state.cronRuns[0]?.ts),
   };
 }
@@ -141,7 +142,7 @@ it("requires a successful replacement page before appending after a failed refre
   harness.state.cronRunsQuery = "new filter";
   await harness.seed(1, { total: 2, hasMore: true, nextOffset: 1 });
   const replacement = harness.load(false);
-  expect(getCronRunsViewState(harness.state)).toBe("pending");
+  expect(getCronRunsViewState(harness.state)).toBe("refreshing");
   expect(harness.revision()).toBe(1);
   harness.response(1).reject(new Error("History unavailable"));
   await replacement;
@@ -174,11 +175,12 @@ it("requires a successful replacement page before appending after a failed refre
   );
   harness.response(3).resolve(harness.payload(3));
   await nextPage;
-  expect(harness.state.cronRuns.map((entry) => entry.ts)).toEqual([2, 3]);
+  // A new completion moved the offset boundary; keep the displayed history newest first.
+  expect(harness.state.cronRuns.map((entry) => entry.ts)).toEqual([3, 2]);
   const failedRefresh = harness.load(false);
   harness.response(4).reject(new Error("Previous history failed"));
   await failedRefresh;
-  expect(harness.revision()).toBe(2);
+  expect(harness.revision()).toBe(3);
   expect(harness.error()).toBe("Previous history failed");
   harness.state.cronRunsQuery = "another filter";
   const changed = harness.load(false);

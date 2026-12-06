@@ -116,6 +116,8 @@ type ChannelApprovalNativeTransportAdapterForView<
     params: PendingApprovalContext<TPendingView, TPendingPayload> & {
       plannedTarget: ChannelApprovalNativePlannedTarget;
       preparedTarget: TPreparedTarget;
+      /** Report missing confirmation after a possibly accepted write; not a receipt. */
+      onDeliveryUncertain?: () => void;
     },
   ) => TPendingEntry | null | Promise<TPendingEntry | null>;
   updateEntry?: (

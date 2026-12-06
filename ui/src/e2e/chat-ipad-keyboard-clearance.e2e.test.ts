@@ -6,6 +6,8 @@ import {
   waitForControlUiFrameLayout,
 } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import { pressOriginalActionCenter } from "./browser-dictation-phone-proof.test-support.ts";
+import { openChatSidePanelType } from "./chat-side-panel.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({
@@ -33,7 +35,7 @@ suite.define(() => {
     { label: "touch-windows", platform: "Win32", userAgent: "Windows", touch: 10, ipad: false },
     { label: "iphone", platform: "iPhone", userAgent: "iPhone", touch: 5, ipad: false },
   ])(
-    "keeps the action row stable on $label",
+    "keeps right-edge clearance out of the compact composer on $label",
     async ({ label, platform, userAgent, touch, ipad }) => {
       await suite.withPage(
         {
@@ -76,16 +78,22 @@ suite.define(() => {
             console.info("iPad clearance geometry", { buttonWidth, gap: await rightControlGap() });
           };
           if (ipad) {
-            await page.setViewportSize({ width: 600, height: 1000 });
+            await page.setViewportSize({ width: 520, height: 1000 });
             await textarea.blur();
             await expect
               .poll(() => composer.getAttribute("data-composer-layout"))
               .toBe("single-line");
+            if (label === "desktop-mode-ipad") {
+              const frame = await takeControlUiScreenshotFrame(page, composer, [textarea], {
+                animations: "disabled",
+              });
+              await writeFile(path.join(suite.artifactDir, "ipad-composer-compact.png"), frame.png);
+            }
             for (const direction of ["ltr", "rtl"]) {
               await page.evaluate((value) => {
                 document.documentElement.dir = value;
               }, direction);
-              await expectButtonClearance();
+              await expect.poll(rightControlGap).toBeLessThan(16);
             }
             await page.evaluate(() => {
               document.documentElement.dir = "ltr";
@@ -100,12 +108,6 @@ suite.define(() => {
               const element = action.closest(".agent-chat__input")!;
               return element.getBoundingClientRect().right - action.getBoundingClientRect().right;
             });
-          if (label === "desktop-mode-ipad") {
-            const frame = await takeControlUiScreenshotFrame(page, composer, [textarea, send], {
-              animations: "disabled",
-            });
-            await writeFile(path.join(suite.artifactDir, "ipad-composer.png"), frame.png);
-          }
           if (ipad) {
             await expectButtonClearance();
           } else {
@@ -121,23 +123,48 @@ suite.define(() => {
               document.documentElement.dir = "ltr";
             });
           }
-          const focusedGap = await gap();
           await send.focus();
-          expect(await gap()).toBe(focusedGap);
+          await expect.poll(rightControlGap).toBeLessThan(16);
           if (ipad) {
+            await textarea.focus();
             for (const width of [820, 600]) {
               await page.setViewportSize({ width, height: 1000 });
               await expectButtonClearance();
               await send.click({ trial: true });
             }
           }
-          if (touch > 0) {
-            await send.tap();
-          } else {
-            await send.click();
-          }
+          await (touch > 0 ? send.tap() : send.click());
           await gateway.waitForRequest("chat.send");
           expect(await gateway.getRequests("chat.send")).toHaveLength(1);
+          if (label === "desktop-mode-ipad") {
+            await page.setViewportSize({ width: 1200, height: 900 });
+            for (const route of ["new", "chat"]) {
+              const isNew = route === "new";
+              await page.goto(suite.server.baseUrl + route);
+              if (!isNew) {
+                await openChatSidePanelType(page, "Side chat");
+              }
+              const editor = isNew
+                ? page.locator(".new-session-page__message")
+                : page.getByRole("textbox", { name: "Ask in side chat" });
+              const action = page.getByRole("button", {
+                name: isNew ? "Start session" : "Ask",
+                exact: true,
+              });
+              const method = isNew ? "sessions.create" : "sessions.companion.ask";
+              const draft = "Review the next step.";
+              await editor.fill(draft);
+              expect(await editor.evaluate((el) => el === document.activeElement)).toBe(true);
+              expect(
+                await page.locator("html[data-ipad-browser]:not([data-shell-keyboard])").count(),
+              ).toBe(1);
+              await pressOriginalActionCenter(action);
+              expect((await gateway.waitForRequest(method)).params).toMatchObject({
+                [isNew ? "message" : "question"]: draft,
+              });
+              expect(await gateway.getRequests(method)).toHaveLength(1);
+            }
+          }
         },
       );
     },

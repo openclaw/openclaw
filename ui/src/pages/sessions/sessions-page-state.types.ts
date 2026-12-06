@@ -1,7 +1,7 @@
 import type { SessionsListResult } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
-import type { SessionsGroupBy } from "../../lib/sessions/grouping.ts";
 import type { SessionArchivedFilter } from "../../lib/sessions/index.ts";
+import type { SessionsGroupBy } from "../../lib/sessions/table-grouping.ts";
 import type { buildSessionsListQuery } from "./list-query.ts";
 import type { SessionDeleteRow } from "./selection.ts";
 import type { SessionsPageMenuProps } from "./session-menu.tsx";

@@ -5,6 +5,10 @@ import { beforeEach, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../../../config/types.js";
 import type { PluginInstallRecord } from "../../../config/types.plugins.js";
 import { parseRegistryNpmSpec } from "../../../infra/npm-registry-spec.js";
+import {
+  resolvePluginInstallRoots,
+  withPluginInstallRoots,
+} from "../../../plugins/install-root-context.js";
 import { readPersistedInstalledPluginIndexInstallRecordsAsync as readIndexRecords } from "../../../plugins/installed-plugin-index-records.js";
 import { createPluginMetadataSnapshotFixture } from "../../../plugins/plugin-metadata.test-support.js";
 import { detectPluginVersionDrift } from "../../../plugins/plugin-version-drift.js";
@@ -55,7 +59,7 @@ vi.mock("../../../plugins/update-capability-consent.js", () => ({
   }),
 }));
 
-const { testEnv, tempDirs } = setupPluginInstallTestState();
+const { testEnv, tempDirs } = await setupPluginInstallTestState();
 const oldVersion = "2026.9.3";
 const coreVersion = "2026.9.5";
 const packageRuntime = { extensions: ["./index.js"] };
@@ -87,7 +91,7 @@ function createDriftedInstalls({
   hostVersion = coreVersion,
   installedVersion = oldVersion,
   packages = defaultPackages,
-} = {}) {
+}) {
   const stateDir = tempDirs.make("openclaw-doctor-plugin-version-drift-");
   const env = {
     ...testEnv,
@@ -141,13 +145,15 @@ function createDriftedInstalls({
     },
   );
   const repair = async (options: Partial<Parameters<typeof repairInstalls>[0]> = {}) => {
-    const result = await repairInstalls({
-      cfg,
-      env,
-      baselineRecords: records,
-      repairVersionDrift: true,
-      ...options,
-    });
+    const result = await withPluginInstallRoots(resolvePluginInstallRoots(env), () =>
+      repairInstalls({
+        cfg,
+        env,
+        baselineRecords: records,
+        repairVersionDrift: true,
+        ...options,
+      }),
+    );
     expect(await readIndexRecords({ env })).toEqual(result.records);
     return result;
   };
@@ -175,19 +181,21 @@ it.each([true, false])(
     if (!available) {
       mocks.resolveNpmSpecMetadata.mockResolvedValue(registryUnavailable);
     }
-    const result = await runPostCorePluginConvergence({
-      cfg,
-      env: {
-        ...env,
-        OPENCLAW_UPDATE_IN_PROGRESS: "1",
-        OPENCLAW_UPDATE_POST_CORE_CONVERGENCE: "1",
-        OPENCLAW_UPDATE_PARENT_SUPPORTS_DOCTOR_CONFIG_WRITE: "1",
-        OPENCLAW_SERVICE_REPAIR_POLICY: "external",
-        OPENCLAW_UPDATE_PARENT_ALLOWS_GATEWAY_ACTIVATION: "0",
-      },
-      baselineInstallRecords: records,
-      compatibilityHostVersion: coreVersion,
-    });
+    const result = await withPluginInstallRoots(resolvePluginInstallRoots(env), () =>
+      runPostCorePluginConvergence({
+        cfg,
+        env: {
+          ...env,
+          OPENCLAW_UPDATE_IN_PROGRESS: "1",
+          OPENCLAW_UPDATE_POST_CORE_CONVERGENCE: "1",
+          OPENCLAW_UPDATE_PARENT_SUPPORTS_DOCTOR_CONFIG_WRITE: "1",
+          OPENCLAW_SERVICE_REPAIR_POLICY: "external",
+          OPENCLAW_UPDATE_PARENT_ALLOWS_GATEWAY_ACTIVATION: "0",
+        },
+        baselineInstallRecords: records,
+        compatibilityHostVersion: coreVersion,
+      }),
+    );
 
     if (available) {
       expect(result.installRecords.discord?.version).toBe(coreVersion);

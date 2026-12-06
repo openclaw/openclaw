@@ -81,6 +81,10 @@ describe("recovered access policy", () => {
           }
           expectCurrent(restored.authority);
           if (change === "replaced") {
+            await expect(fixture.restore()).rejects.toThrow(
+              "Your access to this Gateway has ended",
+            );
+            grantId = "original-accepted-grant";
             using next = await restoreFixture(fixture);
             expect(next.authority.gatewayAccessGrant).toEqual({ pluginId, grantId });
           } else {
@@ -149,7 +153,7 @@ it.each([false, true])(
         // Current identity scopes narrow the next start to read, which starts no chat-like work.
         await expect(
           restoreGatewayOperatorSource({ snapshot, context: fixture.context, assertCurrent() {} }),
-        ).rejects.toThrow("no longer allows sending messages");
+        ).rejects.toThrow("I did not run your queued request. Your role on this Gateway");
         expectCurrent(admitted.authority);
         expect(operatorScopeSatisfied("operator.write", admitted.authority.scopes)).toBe(true);
       } finally {

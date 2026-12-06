@@ -1,3 +1,5 @@
+import { writeFile } from "node:fs/promises";
+import path from "node:path";
 import type { Locator, Page } from "playwright";
 import { expect, it } from "vitest";
 import type { SnapshotImage } from "../pages/cloud-workers/cloud-worker-environment-model.ts";
@@ -5,7 +7,10 @@ import {
   buildEnvironmentFixture,
   snapshotListFixture,
 } from "../pages/cloud-workers/cloud-worker-snapshots.test-support.ts";
+import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
+import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { installMockGateway, waitForConfirmModal } from "../test-helpers/control-ui-e2e.ts";
+import { rasterizeProofAnnotations } from "../test-helpers/proof-annotations.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 const suite = createControlUiE2eSuite({
   name: "Control UI cloud environments mocked Gateway E2E",
@@ -79,6 +84,155 @@ async function recoverCapture(
   await expect.poll(() => surface.getByText("Paused: uncertain", { exact: true }).count()).toBe(0);
 }
 suite.define(() => {
+  it("does not switch repositories when the selected snapshot leaves the inventory", async () => {
+    const inventory = snapshot();
+    const app = "github.com/acme/app";
+    const docs = "github.com/acme/docs";
+    const first = inventory.images[0]!;
+    const second = {
+      ...first,
+      projectLabel: docs,
+      projectRoot: "/projects/docs",
+      profileKey: "docs-key",
+      checkpointId: "image-docs",
+    };
+    const config = savedConfig({});
+    await withSnapshots(
+      { "config.get": config, "crabbox.images.list": { ...inventory, images: [first, second] } },
+      async (page, gateway) => {
+        const row = (name: string) =>
+          page.getByRole("button").filter({ has: page.getByText(name, { exact: true }) });
+        const heading = (name: string) => sheet(page).getByRole("heading", { name, exact: true });
+        const appRow = row(app);
+        const url = page.url();
+        const refresh = async (hash: string, images: SnapshotImage[]) => {
+          await gateway.setMethodResponse("crabbox.images.list", { ...inventory, images });
+          await gateway.setMethodResponse("config.get", {
+            ...config,
+            hash,
+            appliedConfigHash: hash,
+          });
+          await gateway.emitGatewayEvent("config.changed", { hash });
+        };
+        await heading(app).waitFor();
+        await row(docs).click();
+        await heading(docs).waitFor();
+        await refresh("removed", [first]);
+        await row(docs).waitFor({ state: "detached" });
+        expect(await appRow.getAttribute("aria-pressed")).toBe("false");
+        expect(await sheet(page).count()).toBe(0);
+        await page.getByRole("status").filter({ hasText: docs }).waitFor();
+        await refresh("restored", [first, second]);
+        await heading(docs).waitFor();
+        await refresh("removed-again", [first]);
+        await row(docs).waitFor({ state: "detached" });
+        await appRow.click();
+        await heading(app).waitFor();
+        await refresh("both", [first, second]);
+        await row(docs).waitFor();
+        expect(await appRow.getAttribute("aria-pressed")).toBe("true");
+        expect(page.url()).toBe(url);
+        expect(await gateway.getRequests("environments.prepare")).toHaveLength(0);
+        expect(await gateway.getRequests("config.patch")).toHaveLength(0);
+      },
+      [...coreMethods, ...methods],
+    );
+  });
+
+  it("restores pool controls when config capability returns during a held save", async () => {
+    const config = { cloudWorkers: { preparedPool: { maxTotal: 4 } } };
+    await withSnapshots(
+      {
+        "config.get": savedConfig(config),
+        "crabbox.images.list": { ...snapshot(), images: [], profiles: [] },
+      },
+      async (page, gateway) => {
+        await page.setViewportSize({ width: 1440, height: 1000 });
+        await page.locator(".settings-disclosure > summary").click();
+        const pool = page.getByLabel("Pool limit", { exact: true });
+        const save = button(page, "Save pool");
+        await expect.poll(() => save.isEnabled()).toBe(true);
+        await pool.fill("6");
+        await gateway.deferNext("config.patch");
+        await save.click();
+        await gateway.waitForRequest("config.patch");
+        const advertised = await evaluateControlUiContext(
+          page,
+          (app) => app.gateway.snapshot.hello?.features?.methods ?? [],
+        );
+        const change = async (generation: number, advertisedMethods: string[]) => {
+          await gateway.setMethodResponse("plugins.uiDescriptors", {
+            ok: true,
+            generation,
+            methods: advertisedMethods,
+            descriptors: [],
+            controlUiTabs: [],
+            controlUiWidgetKinds: [],
+            controlUiLinkReaders: [],
+            pluginSurfaceUrls: {},
+          });
+          await gateway.emitGatewayEvent("plugins.changed", { generation });
+          await expect
+            .poll(() =>
+              evaluateControlUiContext(
+                page,
+                (app) => app.gateway.snapshot.pluginCapabilities?.generation,
+              ),
+            )
+            .toBe(generation);
+        };
+        try {
+          await change(
+            1,
+            advertised.filter((method) => method !== "config.patch"),
+          );
+          await expect.poll(() => save.isDisabled()).toBe(true);
+          await change(2, advertised);
+          if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+            const frame = await takeControlUiScreenshotFrame(
+              page,
+              page.locator("openclaw-cloud-workers-page"),
+              [save, pool],
+              {
+                elements: [save],
+                animations: "disabled",
+              },
+            );
+            const bounds = frame.elements[0]!.bounds;
+            const annotation = {
+              viewport: page.viewportSize()!,
+              scale: await page.evaluate(() => devicePixelRatio),
+              annotations: [
+                {
+                  kind: "outline" as const,
+                  rect: bounds,
+                  color: "#167a6d",
+                  text: (await save.isEnabled()) ? "Save is available" : "Save stays disabled",
+                  labelAt: { x: bounds.x - 360, y: Math.max(20, bounds.y - 100) },
+                },
+              ],
+            };
+            await writeFile(path.join(suite.artifactDir, "pool-return-clean.png"), frame.png);
+            await writeFile(
+              path.join(suite.artifactDir, "pool-return-annotations.json"),
+              JSON.stringify(annotation, null, 2),
+            );
+            await writeFile(
+              path.join(suite.artifactDir, "pool-return-annotated.png"),
+              await rasterizeProofAnnotations(suite.browser, { ...annotation, image: frame.png }),
+            );
+          }
+          await expect.poll(() => save.isEnabled()).toBe(true);
+          expect(await pool.inputValue()).not.toBe("6");
+          expect(await gateway.getRequests("config.patch")).toHaveLength(1);
+        } finally {
+          await gateway.resolveDeferred("config.patch", { ok: true, hash: "saved", config });
+        }
+      },
+      [...coreMethods, ...methods],
+    );
+  });
+
   it("keeps a long snapshot profile and its actions inside the phone detail card", async () => {
     const result = snapshot();
     const first = { ...result.images[0]!, profileId: "regionalengineering".repeat(4) };

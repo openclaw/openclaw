@@ -19,16 +19,31 @@ export function withPreparedEmbeddedGatewayTools<T>(
     | "agentAccountId"
     | "currentThreadTs"
     | "sessionId"
+    | "userTurnTranscriptRecorder"
+    | "suppressNextUserMessagePersistence"
+    | "skipPreparedUserTurnMessage"
+    | "trigger"
+    | "sandboxSessionKey"
     | "disableTools"
     | "sessionPersistence"
     | "githubPublicationAvailable"
   > & { agentId: string; sessionKey: string; agentHarnessId: string },
   run: () => Promise<T>,
 ): Promise<T> {
+  const recorder = attempt.userTurnTranscriptRecorder;
   const callerIdentity = createAdmittedGatewayToolCallerIdentity({
     admittedRunContext: attempt.admittedRunContext,
     agentId: attempt.agentId,
     sessionKey: attempt.sessionKey,
+    userTurnEntryId:
+      attempt.agentHarnessId === "openclaw" &&
+      !attempt.suppressNextUserMessagePersistence &&
+      !attempt.skipPreparedUserTurnMessage &&
+      attempt.trigger !== "memory" &&
+      recorder
+        ? () => recorder.getAdmissionReceipt()?.entryId
+        : undefined,
+    runtimePolicySessionKey: attempt.sandboxSessionKey,
     turnSourceChannel: attempt.messageChannel ?? attempt.messageProvider,
     turnSourceLocal:
       (!attempt.messageChannel &&

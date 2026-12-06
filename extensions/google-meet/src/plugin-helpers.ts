@@ -156,6 +156,7 @@ export async function exportGoogleMeetBundleFromParams(
   config: GoogleMeetConfig,
   raw: Record<string, unknown>,
   runtime?: GoogleMeetOAuthRuntime,
+  rootDir?: string,
 ) {
   const resolved = await resolveArtifactQueryFromParams(config, raw, runtime);
   const [artifacts, attendance] = await Promise.all([
@@ -170,6 +171,7 @@ export async function exportGoogleMeetBundleFromParams(
     tokenSource: resolved.token.refreshed ? "refresh-token" : "cached-access-token",
     calendarEvent: resolved.calendarEvent,
     outputDir: readNonBlankString(raw.outputDir) ?? readNonBlankString(raw.output),
+    rootDir,
     zip: raw.zip === true,
     dryRun: raw.dryRun === true,
   });

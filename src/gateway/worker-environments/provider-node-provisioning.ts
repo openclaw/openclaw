@@ -14,7 +14,10 @@ import {
   readWorkerPreparation,
   readWorkerProjectPreparation,
 } from "./preparation-identity.schema.js";
-import type { createWorkerProjectPreparation } from "./project-preparation.js";
+import {
+  readWorkerProjectSnapshot,
+  type createWorkerProjectPreparation,
+} from "./project-preparation.js";
 import type { WorkerProviderLifecycleOptions } from "./provider-lifecycle.types.js";
 import type { createWorkerProviderOwnerLifecycle } from "./provider-owner-lifecycle.js";
 import type { createWorkerProvisionCancellation } from "./provider-provisioning-cancellation.js";
@@ -28,6 +31,7 @@ type WorkerNodeProvisioningOptions = Pick<
   | "store"
   | "now"
   | "isStopping"
+  | "checkNodeRuntimeTarget"
   | "prepareNodeBootstrap"
   | "prepareInstallation"
   | "prepareNodeRuntime"
@@ -76,6 +80,7 @@ export function createWorkerNodeProvisioning(options: WorkerNodeProvisioningOpti
     let installation: Awaited<ReturnType<typeof prepareBundle>>;
     // Replay also identifies the requested bytes; it must not relabel a previously enrolled node.
     try {
+      await options.checkNodeRuntimeTarget?.(record, signal);
       const [bootstrapResult, installationResult] = await racePromiseWithAbortSignal(
         Promise.allSettled([
           Promise.resolve().then(() => prepareNodeBootstrap(record, signal)),
@@ -350,7 +355,15 @@ export function createWorkerNodeProvisioning(options: WorkerNodeProvisioningOpti
         ) {
           throw new Error("Prepared worker requires its dedicated registered workspace");
         }
+        const project = readWorkerProjectSnapshot(record.profileSnapshot.project);
+        const snapshotId = project
+          ? await provider.resolvePreparedRepositorySnapshot?.(lease.leaseId, project.baseCommit)
+          : undefined;
+        assertCurrent();
         await options.registerPreparedWorkspace({
+          ...(snapshotId
+            ? { checkpointSnapshot: { providerId: record.providerId, snapshotId } }
+            : {}),
           record: options.store.get(record.environmentId)!,
           deviceId: lease.node.deviceId,
           workspace: preparedWorkspace,

@@ -20,6 +20,7 @@ import { getSessionKysely, type ResolvedTranscriptScope } from "./session-access
 import { insertTranscriptRowsWithoutProjectionInTransaction } from "./session-accessor.sqlite-transcript-batch.js";
 import {
   pruneTranscriptReactionsInTransaction,
+  readTranscriptGenerationInTransaction,
   readTranscriptMutationStateInTransaction,
   rotateTranscriptGenerationInTransaction,
   touchTranscriptMutationInTransaction,
@@ -229,7 +230,9 @@ function prepareIncrementalTranscriptSuffixMutation(
         selectActiveTranscriptIdentityRows(database)
           .select(["active.active_position", "identity.event_id"])
           .where("identity.session_id", "=", resolved.sessionId)
-          .where("identity.event_id", "=", anchorId),
+          .where("identity.event_id", "=", anchorId)
+          // A deleted anchor would cascade away rows counted as the retained prefix.
+          .where("identity.seq", "<", startSeq),
       )
     : undefined;
   const knownRelativeIds = new Set(anchorId ? [anchorId] : []);
@@ -540,6 +543,7 @@ export function replaceSqliteTranscriptSuffixInTransaction(
 
   // Destructive suffix rewrites may reuse removed sequence positions. Rotate the raw and visible
   // cursor generation in the same transaction so a resumed reader cannot silently skip replacements.
+  const previousGeneration = readTranscriptGenerationInTransaction(database, resolved.sessionId);
   const generation = rotateTranscriptGenerationInTransaction(database, resolved.sessionId);
   priorWorkspace?.commit(generation, {
     previous: plan.expectedRows.map((row) => ({
@@ -572,5 +576,8 @@ export function replaceSqliteTranscriptSuffixInTransaction(
   }
   touchTranscriptMutationInTransaction(database, resolved.sessionId, {
     projectionReady: projectionIsHealthy,
+    unchangedPrefix: previousGeneration
+      ? { previousGeneration, firstChangedSeq: plan.startSeq }
+      : undefined,
   });
 }

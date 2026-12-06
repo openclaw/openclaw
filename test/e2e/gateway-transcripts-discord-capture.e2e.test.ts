@@ -96,7 +96,7 @@ it("fences late Discord STT through the model-selected plugin instance", async (
     "OPENCLAW_SKIP_PROVIDERS",
   ];
   const env = captureEnv(["NODE_ENV", ...enabledFlags, ...clearedFlags, "OPENCLAW_GATEWAY_PORT"]);
-  const isolated = withIsolatedTestHome({ mode: "hermetic" });
+  const isolated = await withIsolatedTestHome({ mode: "hermetic" });
   const stateDir = path.join(isolated.tempHome, ".openclaw");
   const workspace = path.join(isolated.tempHome, "workspace");
   const configPath = path.join(stateDir, "openclaw.json");

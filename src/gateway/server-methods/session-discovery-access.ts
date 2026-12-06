@@ -18,6 +18,7 @@ export async function withSessionDiscoveryAccess(
     sessionKey?: string;
     agentId: string;
     changedError: ErrorShape;
+    beforeCreation?: "agent-catalog";
   },
   discover: (entry?: SessionEntry) => Promise<unknown>,
 ): Promise<void> {
@@ -37,7 +38,12 @@ export async function withSessionDiscoveryAccess(
       return;
     }
     const { query, projection } = access;
-    const sourcePath = access.readCurrent().sourcePath;
+    const initial = access.readCurrent();
+    if (!initial.target && params.beforeCreation === "agent-catalog") {
+      respond(true, await discover(), undefined);
+      return;
+    }
+    const sourcePath = initial.sourcePath;
     const readCurrent = (selected?: SessionSharingTarget) => {
       const { target, sharing } = access.readCurrent();
       if (selected && !isSameSessionSharingTarget(target, selected)) {
