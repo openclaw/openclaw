@@ -538,6 +538,13 @@ it.each([
     const state = openOpenClawStateDatabase({ env: process.env });
     const foreign = await createUpdateRunAsync({ trigger: "cli" });
     const run = await createUpdateRunAsync({ trigger: "cli" });
+    // A refused update must keep the prepared release it would otherwise supersede.
+    const pending = await createTrialPending({
+      runId: foreign.runId,
+      target: "releases/prepared/openclaw",
+      previous: "releases/old/openclaw",
+      version: VERSION,
+    });
     if (guard === "restore-directory") {
       await fs.mkdir(path.join(path.dirname(state.path), ".openclaw-restore-fixture"));
     } else {
@@ -580,6 +587,7 @@ it.each([
     ).toMatchObject({ status: "failed" });
     expect(target).not.toHaveBeenCalled();
     expect(await getUpdateRunAsync(foreign.runId)).toMatchObject({ status: "running" });
+    expect(await readTrial()).toEqual(pending);
     expect(
       (await getUpdateRunAsync(run.runId))?.steps.find((step) => step.step === "outcome")?.detail,
     ).toContain(

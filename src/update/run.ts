@@ -183,13 +183,13 @@ export async function prepareUpdate(params: {
           "Another update is switching releases. Wait for the Gateway to finish starting, then update again.",
         );
       }
-      // No Gateway has started a pending trial; this update supersedes it and its run.
+      await checkUpdateInstallationSlot(params.runningRoot, env);
+      await assertUpdateRecoveryAdmission({ env });
+      // No Gateway has started a pending trial; this admitted update supersedes it and its run.
       if (trial?.phase === "pending") {
         await fs.rm(path.join(prefix, "releases", ".trial"));
         trial = null;
       }
-      await checkUpdateInstallationSlot(params.runningRoot, env);
-      await assertUpdateRecoveryAdmission({ env });
       serving = await captureServingRelease({
         runningRoot: params.runningRoot,
         runningVersion: params.runningVersion,
