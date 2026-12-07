@@ -185,9 +185,6 @@ function readProjectedActiveTurn(assembled: AgentMessage[], activeTurn: AgentMes
     projected.length === activeTurn.length &&
     projected.every((message, index) => {
       const original = activeTurn[index]!;
-      if (message === original) {
-        return true;
-      }
       if (message.role !== "toolResult" || original.role !== "toolResult") {
         return isDeepStrictEqual(message, original);
       }
@@ -353,7 +350,11 @@ export function installContextEngineLoopHook(params: {
         response?.role === "assistant" ? response.usage?.contextUsage : undefined;
       const assembled = await contextEngine.assemble({
         ...sessionIdentity,
-        messages: providerMessages.slice(0, projecting ? undefined : historyLength),
+        // The engine gets a copy of the active turn so the host keeps the originals to check.
+        messages: [
+          ...providerMessages.slice(0, historyLength),
+          ...(projecting ? structuredClone(pendingMessages) : []),
+        ],
         ...params.deferredTurn,
         tokenBudget:
           budget &&

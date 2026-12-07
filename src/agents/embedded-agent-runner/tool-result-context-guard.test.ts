@@ -338,21 +338,35 @@ describe("installContextEngineLoopHook", () => {
       },
     );
     engine.assemble.mockImplementationOnce(async ({ messages }) => ({
-      messages: messages.map((message) => (message === output ? folded : message)),
+      messages: messages.map((message) =>
+        message.role === "toolResult" && message.toolCallId === "call_1" ? folded : message,
+      ),
       estimatedTokens: 0,
     }));
     expect(await run([history, user, call, output])).toEqual([history, user, call, folded]);
     expect(engine.assemble).toHaveBeenLastCalledWith(
       expect.objectContaining({ messages: [history, user, call, output] }),
     );
-    // Rewriting the admitted prompt is refused; the request goes out unassembled.
+    // Rewriting the admitted prompt, by replacement or in place, is refused; the
+    // request goes out unassembled with the prompt the host admitted.
+    const next = [history, user, call, output, makeAssistant("again"), makeToolResult("c2", "ok")];
     engine.assemble.mockImplementationOnce(async ({ messages }) => ({
-      messages: messages.map((message) => (message === user ? makeUser("rewritten") : message)),
+      messages: messages.map((message) =>
+        message.role === "user" && message !== history ? makeUser("rewritten") : message,
+      ),
       estimatedTokens: 0,
     }));
-    const next = [history, user, call, output, makeAssistant("again"), makeToolResult("c2", "ok")];
     expect(await run(next)).toBe(next);
-    expect(warn).toHaveBeenCalledWith(
+    engine.assemble.mockImplementationOnce(async ({ messages }) => {
+      const admitted = messages.find((message) => message.role === "user" && message !== history);
+      Object.assign(admitted!, { content: "rewritten in place" });
+      return { messages, estimatedTokens: 0 };
+    });
+    const third = [...next, makeAssistant("more"), makeToolResult("c3", "ok")];
+    expect(await run(third)).toBe(third);
+    expect(user).toMatchObject({ content: "inspect" });
+    expect(warn).toHaveBeenCalledTimes(2);
+    expect(warn).toHaveBeenLastCalledWith(
       expect.stringContaining("changed the active turn beyond tool result content"),
     );
     warn.mockRestore();
