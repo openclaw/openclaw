@@ -6,10 +6,15 @@
  * checkouts. --owner accepts an alternate completions transport module in the same
  * source tree. Allocation profiles retain dependency frames; no provider credentials.
  * Requests and events are hashed outside measurement (only timestamps normalized).
+ * Add --api responses --text-only for 200 reasoning/text deltas without a tool call.
+ * Use --chunks 1200 --first-event-timeout-ms 30000 --diagnostics for an observed
+ * Responses stream with thousands of deltas and the first-event deadline enabled.
  * For network-free replay, pass --api responses --fixture <recorded.sse>.
  * Each run records its synthetic wire fixture at <output>.sse for later replay.
- * The recording must use this script's text/reasoning/lookup fixture contract;
+ * The recording must match this script's fixture and the selected --text-only mode;
  * replay splits its bytes into 1 KiB chunks before starting measurement.
+ * For outbound counters, compare --managed --stall-monitor --concurrency 12
+ * with and without --outbound-http-metrics, using --sse-padding-bytes 850.
  */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -22,9 +27,13 @@ import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { promiseHooks } from "node:v8";
 import { configureAiTransportHost } from "../../packages/ai/src/host.js";
 import { createOpenAIResponsesTransportStreamFn } from "../../packages/ai/src/transports/openai-responses-client.js";
 import type { Model } from "../../packages/ai/src/types.js";
+import { wrapStreamFnWithDiagnosticModelCallEvents } from "../../src/agents/embedded-agent-runner/run/attempt.model-diagnostic-events.js";
+import { createDiagnosticTraceContext } from "../../src/infra/diagnostic-trace-context.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -35,13 +44,33 @@ const { values } = parseArgs({
     owner: { type: "string" },
     output: { type: "string" },
     fixture: { type: "string" },
+    "text-only": { type: "boolean", default: false },
+    chunks: { type: "string", default: "100" },
+    "first-event-timeout-ms": { type: "string", default: "0" },
+    diagnostics: { type: "boolean", default: false },
+    managed: { type: "boolean", default: false },
+    "stall-monitor": { type: "boolean", default: false },
+    "outbound-http-metrics": { type: "boolean", default: false },
+    concurrency: { type: "string", default: "1" },
+    "wire-batch-size": { type: "string", default: "8" },
+    "sse-padding-bytes": { type: "string", default: "0" },
   },
 });
 assert(values.api === "completions" || values.api === "responses");
-assert(values.mode === "timing" || values.mode === "allocation");
+const textOnly = values["text-only"];
+assert(!textOnly || values.api === "responses", "--text-only requires --api responses");
+assert(["timing", "allocation", "count"].includes(values.mode));
 assert(values.output, "--output is required");
 const turns = Number(values.turns);
 assert(Number.isSafeInteger(turns) && turns > 0);
+const concurrency = Number(values.concurrency);
+assert(Number.isSafeInteger(concurrency) && concurrency > 0 && turns % concurrency === 0);
+const paddingBytes = Number(values["sse-padding-bytes"]);
+assert(Number.isSafeInteger(paddingBytes) && paddingBytes >= 0);
+const wireBatchSize = Number(values["wire-batch-size"]);
+assert(Number.isSafeInteger(wireBatchSize) && wireBatchSize > 0);
+assert(!values.managed || !values.fixture, "--managed requires the loopback fixture");
+assert(!values["outbound-http-metrics"] || values.managed);
 const warmup = Number(values.warmup);
 assert(Number.isSafeInteger(warmup) && warmup >= 0);
 const {
@@ -52,7 +81,11 @@ const {
     : "../../packages/ai/src/transports/openai-completions-transport.js"
 );
 const delta = "A synthetic streaming delta café 🦞. ";
-const count = 100;
+const count = Number(values.chunks);
+assert(Number.isSafeInteger(count) && count >= 2);
+const firstEventTimeoutMs = Number(values["first-event-timeout-ms"]);
+assert(Number.isSafeInteger(firstEventTimeoutMs) && firstEventTimeoutMs >= 0);
+const deltasPerTurn = count * (textOnly ? 2 : 3);
 const text = delta.repeat(count);
 const argsParts = ['{"query":"', ...Array.from({ length: count - 2 }, () => "synthetic "), '"}'];
 const args = argsParts.join("");
@@ -119,23 +152,25 @@ if (values.api === "responses") {
     content: [{ type: "output_text", text, annotations: [] }],
   };
   done(finalMessage, 1);
-  add(tool, 2);
-  for (const argumentDelta of argsParts) {
-    events.push({
-      type: "response.function_call_arguments.delta",
-      item_id: tool.id,
-      output_index: 2,
-      delta: argumentDelta,
-    });
-  }
   const finalTool = { ...tool, arguments: args, status: "completed" };
-  done(finalTool, 2);
+  if (!textOnly) {
+    add(tool, 2);
+    for (const argumentDelta of argsParts) {
+      events.push({
+        type: "response.function_call_arguments.delta",
+        item_id: tool.id,
+        output_index: 2,
+        delta: argumentDelta,
+      });
+    }
+    done(finalTool, 2);
+  }
   events.push({
     type: "response.completed",
     response: {
       id: "resp_fixture",
       status: "completed",
-      output: [finalReasoning, finalMessage, finalTool],
+      output: textOnly ? [finalReasoning, finalMessage] : [finalReasoning, finalMessage, finalTool],
       usage: { input_tokens: 100, output_tokens: 300, total_tokens: 400 },
     },
   });
@@ -168,7 +203,11 @@ if (values.api === "responses") {
   }
   events.push(chunk({}, "tool_calls"));
 }
-const frames = events.map((event) => Buffer.from(`data: ${JSON.stringify(event)}\n\n`));
+const frames = events.map((event) =>
+  Buffer.from(
+    `data: ${JSON.stringify(paddingBytes ? { ...event, fixture_padding: "x".repeat(paddingBytes) } : event)}\n\n`,
+  ),
+);
 frames.push(Buffer.from("data: [DONE]\n\n"));
 let capturedRequest = "";
 let capture = false;
@@ -189,7 +228,7 @@ const server = createServer((req, res) => {
       for (const [i, frame] of frames.entries()) {
         res.write(frame);
         // Keep wire chunks realistic instead of handing the SDK one prebuilt body.
-        if (i % 8 === 7) {
+        if ((i + 1) % wireBatchSize === 0) {
           await setImmediate();
         }
       }
@@ -229,6 +268,10 @@ if (replay) {
     },
   });
 }
+if (values.managed) {
+  const { configureAiTransportBaseHost } = await import("../../src/llm/ai-transport-host.js");
+  configureAiTransportBaseHost();
+}
 // Explicit loopback port range; fixture replay never opens a socket.
 if (!replay) {
   for (let port = 41000; ; port++) {
@@ -266,6 +309,18 @@ const stream =
   values.api === "responses"
     ? createOpenAIResponsesTransportStreamFn()
     : createOpenAICompletionsTransportStreamFn();
+let calls = 0;
+const observedStream = values.diagnostics
+  ? wrapStreamFnWithDiagnosticModelCallEvents(stream, {
+      runId: "synthetic-openai-stream",
+      sessionKey: "agent:synthetic:stream",
+      provider: model.provider,
+      model: model.id,
+      trace: createDiagnosticTraceContext(),
+      nextCallId: () => `synthetic-call-${++calls}`,
+      suppressPluginHooks: true,
+    })
+  : stream;
 const context = {
   messages: [{ role: "user" as const, content: "Run a synthetic lookup.", timestamp: 1 }],
   tools: [
@@ -282,10 +337,12 @@ const context = {
 };
 let eventCount = 0;
 const run = async (hash?: ReturnType<typeof createHash>) => {
-  const result = await stream(model, context, {
+  const options = {
     apiKey: "synthetic-fixture-key",
-    transport: "sse",
-  });
+    transport: "sse" as const,
+    firstEventTimeoutMs,
+  };
+  const result = await observedStream(model, context, options);
   let terminal = false;
   for await (const event of result) {
     eventCount++;
@@ -295,15 +352,27 @@ const run = async (hash?: ReturnType<typeof createHash>) => {
     }
     if (event.type === "done") {
       terminal = true;
-      assert.equal(event.message.stopReason, "toolUse");
-      const tool = event.message.content.find((part) => part.type === "toolCall");
-      assert(tool?.type === "toolCall");
-      assert.deepEqual(tool.arguments, JSON.parse(args));
+      assert.equal(event.message.stopReason, textOnly ? "stop" : "toolUse");
+      if (!textOnly) {
+        const tool = event.message.content.find((part) => part.type === "toolCall");
+        assert(tool?.type === "toolCall");
+        assert.deepEqual(tool.arguments, JSON.parse(args));
+      }
     }
   }
   assert(terminal);
+  assert.equal((await result.result()).stopReason, textOnly ? "stop" : "toolUse");
 };
 const inspector = new Session();
+let stopCounting: ReturnType<typeof promiseHooks.createHook> | undefined;
+const httpMetrics = values["outbound-http-metrics"]
+  ? await import("../../src/infra/net/outbound-http-body-metrics.js")
+  : undefined;
+const stopHttpMetrics = httpMetrics?.observeOutboundHttpBodies();
+const stallMonitor = values["stall-monitor"]
+  ? (await import("../../src/infra/main-thread-stall.js")).createMainThreadStallMonitor()
+  : undefined;
+stallMonitor?.setEventLoopSampling(true);
 try {
   capture = true;
   const hash = createHash("sha256");
@@ -317,23 +386,34 @@ try {
   eventCount = 0;
   requests = 0;
   if (values.mode === "allocation") {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 32768,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 32768);
   }
+  let promises = 0;
+  if (values.mode === "count") {
+    stopCounting = promiseHooks.createHook({ init: () => promises++ });
+  }
+  const turnTimings: number[] = [];
   const hostLoad = loadavg();
   const cpuStart = process.cpuUsage();
   const threadStart = process.threadCpuUsage();
   const start = performance.now();
-  for (let i = 0; i < turns; i++) {
+  const timedRun = async () => {
+    const turnStart = performance.now();
     await run();
+    turnTimings.push(performance.now() - turnStart);
+  };
+  for (let i = 0; i < turns; i += concurrency) {
+    if (concurrency === 1) {
+      await timedRun();
+    } else {
+      await Promise.all(Array.from({ length: concurrency }, timedRun));
+    }
   }
   const elapsedMs = performance.now() - start;
   const cpu = process.cpuUsage(cpuStart);
   const thread = process.threadCpuUsage(threadStart);
+  stopCounting?.();
+  turnTimings.sort((a, b) => a - b);
   let sampledBytes: number | undefined;
   if (values.mode === "allocation") {
     const { profile } = await inspector.post("HeapProfiler.stopSampling");
@@ -342,28 +422,44 @@ try {
   }
   const result = {
     api: values.api,
+    textOnly,
     mode: values.mode,
     turns,
     warmup,
-    deltas: turns * count * 3,
+    concurrency,
+    wireBatchSize,
+    deltas: turns * deltasPerTurn,
     requests,
     eventCount,
     requestHash,
     eventHash,
+    firstEventTimeoutMs,
+    diagnostics: values.diagnostics,
+    promises: values.mode === "count" ? promises : undefined,
+    turnP95Ms: turnTimings[Math.ceil(turns * 0.95) - 1],
     elapsedMs,
     cpuMs: (cpu.user + cpu.system) / 1000,
-    cpuMsPer1000Deltas: (cpu.user + cpu.system) / (turns * count * 3),
-    mainThreadCpuMsPer1000Deltas: (thread.user + thread.system) / (turns * count * 3),
+    cpuMsPer1000Deltas: (cpu.user + cpu.system) / (turns * deltasPerTurn),
+    mainThreadCpuMsPer1000Deltas: (thread.user + thread.system) / (turns * deltasPerTurn),
     sampledBytes,
     sampledBytesPer1000Deltas:
-      sampledBytes === undefined ? undefined : (sampledBytes * 1000) / (turns * count * 3),
+      sampledBytes === undefined ? undefined : (sampledBytes * 1000) / (turns * deltasPerTurn),
     hostLoad,
+    outboundHttp: httpMetrics?.getOutboundHttpBodyMetrics(),
     memory: process.memoryUsage(),
   };
   await writeFile(values.output, `${JSON.stringify(result, null, 2)}\n`);
   console.log(JSON.stringify(result));
 } finally {
+  stopCounting?.();
+  stopHttpMetrics?.();
+  stallMonitor?.stop();
   inspector.disconnect();
+  if (values.managed) {
+    const { closeProviderTransportDispatcherPool } =
+      await import("../../src/agents/provider-transport-dispatcher-pool.js");
+    await closeProviderTransportDispatcherPool();
+  }
   if (!replay) {
     server.closeAllConnections();
     await new Promise<void>((resolve, reject) => {

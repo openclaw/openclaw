@@ -1,51 +1,58 @@
 import { raceWithTimeout } from "../../packages/retry/src/index.js";
+import { materializeErrorStack } from "../infra/error-graph-internal.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { AsyncWorkScope, trackAsyncWork } from "../shared/async-work-scope.js";
-import { createDeferredCore } from "../shared/deferred.js";
 import { releasePluginCacheInstance, withPluginCache, type PluginCache } from "./plugin-cache.js";
-import { createPluginBackgroundRunner } from "./plugin-instance-background.js";
+import { createPluginBackgroundRunner, createResumeSignal } from "./plugin-instance-background.js";
 import { createPluginInstanceBindings } from "./plugin-instance-bindings.js";
 import {
   PluginInstanceDrainTimeoutError,
   PluginInstanceUnavailableError,
 } from "./plugin-instance-error.js";
-import { pluginInstanceInvocation as invocation } from "./plugin-instance-invocation.js";
+import {
+  assertPluginInspectionAdmission,
+  pluginInstanceInvocation as invocation,
+} from "./plugin-instance-invocation.js";
 import {
   pluginInstanceState,
-  currentPluginWorkHoldsPendingReplacement,
+  createPluginInstanceCallRefusal,
   pluginInvocationContext,
   resolvePluginInstanceOwner,
   type PluginInstanceOwner,
+  type PluginInstanceCall,
+  type PluginInstanceConsumerState,
 } from "./plugin-instance-scope.js";
 import { waitForPluginInstanceSettlement } from "./plugin-instance-settlement.js";
 import type {
   PluginInstanceCallLease,
   PluginInstanceConsumer,
   PluginInstanceDisposalResult,
+  PluginInstanceDisposalCleanup as DisposalCleanup,
   PluginInstanceLifecycle,
-  PluginModuleLoaderRecovery,
+  PluginModuleLoaderRecovery as ModuleRecovery,
   PluginRetentionSnapshot,
   PluginRetentionReason,
   PluginRetentionOwner,
   PluginWorkRelease,
 } from "./plugin-instance.types.js";
+import { createPluginReplacementReservation } from "./plugin-replacement-operation.js";
 import { PluginReferenceDiagnostics } from "./plugin-retention-diagnostics.js";
 import { mapPluginReturnPromise, resolvePluginReturnPromise } from "./plugin-return-value.js";
 import { releasePluginInstanceRegistry } from "./registry-lifecycle.js";
 import type { PluginRecord, PluginRegistry } from "./registry-types.js";
 import { withPluginRuntimePluginScope } from "./runtime/gateway-request-scope.js";
-import { getPluginRuntimeGenerationRegistry } from "./runtime/generation-scope.js";
+import { getPluginRuntimeGenerationRegistry } from "./runtime/generation-state.js";
 
 const { values: valueInstances } = pluginInstanceState;
+export type {
+  PluginReplacementOperation,
+  PluginReplacementOutcome,
+} from "./plugin-replacement-operation.js";
+export { readPluginReplacementOperation } from "./plugin-replacement-operation.js";
+
 const SHUTDOWN_TIMEOUT_MS = 5_000;
 const log = createSubsystemLogger("plugins/cleanup");
-type PluginInstanceCall = { registry?: PluginRegistry; cleanup: boolean; ownerJoined: boolean };
-type DisposalCleanup = {
-  failures: unknown[];
-  hostFailure?: { error: unknown };
-  moduleCleanups: Array<() => void | Promise<void>>;
-};
 
 export class PluginInstance {
   readonly slots = new Map<string | symbol, { runtime: unknown }>();
@@ -53,10 +60,12 @@ export class PluginInstance {
   readonly lifecycle: PluginInstanceLifecycle;
   toolRegistrationComplete = false;
   controlPlaneInitialized = false;
+  setupPreparationFailure?: Error;
   sourceDigest?: string;
+  resolveModuleSource?: (source: string) => string | undefined;
   private moduleLoader?: (source: string) => unknown;
   private setupCache?: PluginCache;
-  private captureModuleRecovery?: () => PluginModuleLoaderRecovery;
+  private captureModuleRecovery?: Parameters<PluginInstance["bindModuleLoaderRecovery"]>[0];
   private moduleSourceExists?: false | ((source: string) => boolean);
   private accepting = true;
   private readonly retainedWork = new Set<object>();
@@ -65,22 +74,15 @@ export class PluginInstance {
   private callsExpired = false;
   private forcedRetirement = false;
   private disposalFailures?: Set<unknown>;
-  private readonly consumers = new Map<
-    object,
-    {
-      active: boolean;
-      completion: Promise<void>;
-      registry?: PluginRegistry;
-      kind: "work" | "custody";
-    }
-  >();
+  private readonly consumers = new Map<object, PluginInstanceConsumerState>();
   private readonly cleanups = new Map<() => void | Promise<void>, "plugin" | "module">();
   private readonly waiters = new Set<() => void>();
+  readonly onResume = createResumeSignal();
   private readonly bindings = createPluginInstanceBindings({
     instance: this,
     enter: (token, run) => this.enter(token, run),
-    invoke: (run) => this.invoke(run),
-    lease: () => this.lease(),
+    invoke: (run, lease) => this.invoke(run, lease),
+    lease: (options) => this.lease(options),
     hasToken: (token) => this.hasToken(token),
     isConsumerToken: (token) => this.consumers.has(token),
   });
@@ -93,9 +95,8 @@ export class PluginInstance {
     observed: Promise<PluginInstanceDisposalResult>;
     settled: Promise<PluginInstanceDisposalResult>;
   };
-  // A reload's replacement reservation on one plugin instance.
-  /** Records whether a reload has reserved an instance and when that reload settles. */
-  private replacementSettlement?: ReturnType<typeof createDeferredCore<void>>;
+  private readonly replacement = createPluginReplacementReservation(this);
+  readonly reserveReplacement = this.replacement.reserveReplacement;
   readonly owner?: PluginInstanceOwner;
   private readonly runtimeScope: Parameters<typeof withPluginRuntimePluginScope>[0];
 
@@ -126,11 +127,13 @@ export class PluginInstance {
       runInBackgroundContext: createPluginBackgroundRunner(
         this,
         (token) => this.calls.get(token)?.cleanup === true,
+        (cleanup) => this.addCleanup(cleanup, "plugin"),
       ),
     });
   }
 
   private addCleanup(cleanup: () => void | Promise<void>, kind: "plugin" | "module") {
+    assertPluginInspectionAdmission();
     if (
       this.controller.signal.aborted ||
       ((!this.accepting || this.owner?.revoked) && !this.activeCall())
@@ -169,7 +172,7 @@ export class PluginInstance {
 
   /** The reload is waiting for this instance's live work. */
   get replacementPending(): boolean {
-    return this.replacementSettlement !== undefined;
+    return this.replacement.settled !== undefined;
   }
 
   holdsPendingReplacement(token: object): boolean {
@@ -223,6 +226,14 @@ export class PluginInstance {
     return this.activeCall() ? this.invoke(consume) : this.run(consume);
   }
 
+  /** Service owners stop and join this authority before instance teardown. */
+  retainOwnerWork() {
+    if (!this.accepting || this.owner?.revoked) {
+      throw this.refuseFreshCall(this.accepting);
+    }
+    return this.bindings.retainOwnerWork();
+  }
+
   get hasRetainedConsumers(): boolean {
     return this.consumers.size > 0;
   }
@@ -258,7 +269,20 @@ export class PluginInstance {
   }
 
   get ordinaryCallCount(): number {
-    return [...this.calls.values()].filter((call) => !call.cleanup).length;
+    return [...this.calls.values()].filter((call) => !call.cleanup && !call.ownerLifetime).length;
+  }
+
+  /** Background owners stop during teardown; only finite users delay supersession cleanup. */
+  get admittedWorkCount(): number {
+    return (
+      this.retainedWorkCount +
+      [...this.calls.values()].filter((call) => !call.cleanup && !call.ownerJoined).length
+    );
+  }
+
+  waitForAdmittedWork(signal: AbortSignal): Promise<void> {
+    const settled = () => this.admittedWorkCount === 0;
+    return waitForPluginInstanceSettlement(this.pluginId, this.waiters, settled, signal);
   }
 
   /** Observe admitted work without closing callbacks or idle publication custody. */
@@ -278,47 +302,13 @@ export class PluginInstance {
 
   /** Observe when a pre-stop replacement drain would pass: no retained work or calls, cleanup included. */
   waitForIdle(signal: AbortSignal): Promise<void> {
-    return waitForPluginInstanceSettlement(
-      this.pluginId,
-      this.waiters,
-      () => this.calls.size === 0 && this.retainedWorkCount === 0,
-      signal,
-    );
+    const settled = () =>
+      [...this.calls.values()].every((call) => call.ownerLifetime) && this.retainedWorkCount === 0;
+    return waitForPluginInstanceSettlement(this.pluginId, this.waiters, settled, signal);
   }
 
-  /** Refuse a caller-dependent reload before stopping its serving instance. */
-  reserveReplacement(): () => void {
-    if (this.hasActiveCall) {
-      throw new Error(
-        `Plugin ${this.pluginId} cannot replace itself from its own active call; retry after the call finishes.`,
-      );
-    }
-    /** Reserve the instance for a reload; any release ends the reservation and settles waiting callers. */
-    const settled = (this.replacementSettlement ??= createDeferredCore());
-    return () => {
-      if (this.replacementSettlement === settled) {
-        this.replacementSettlement = undefined;
-        settled.resolve();
-      }
-    };
-  }
-
-  /** The refusal for a fresh call, carrying the reload settlement when one is offered. */
   private refuseFreshCall(accepting: boolean): PluginInstanceUnavailableError {
-    /**
-     * Settlement a refused fresh host call may wait for before resolving its
-     * target again. Offered only after quiesce, when the reload no longer waits on
-     * retained work, and never to plugin code or work the drain is joining, since
-     * the reload could be waiting on that caller.
-     */
-    const replacement: Promise<void> | undefined =
-      this.replacementSettlement &&
-      !accepting &&
-      !invocation.getStore() &&
-      !currentPluginWorkHoldsPendingReplacement()
-        ? this.replacementSettlement.promise
-        : undefined;
-    return new PluginInstanceUnavailableError(this.pluginId, replacement);
+    return createPluginInstanceCallRefusal(this.pluginId, accepting, this.replacement.settled);
   }
 
   /** Retain executable use or idle donor custody through its physical completion. */
@@ -335,8 +325,7 @@ export class PluginInstance {
       const refusal = parent ? undefined : this.refuseFreshCall(this.accepting);
       throw refusal?.replacement ? refusal : new Error(`Plugin ${this.pluginId} is retiring`);
     }
-    const released = createDeferredCore();
-    const token = { active: true, completion: released.promise, registry, kind };
+    const token = { active: true, registry, kind };
     this.consumers.set(token, token);
     const reference = this.referenceDiagnostics.record(
       token,
@@ -349,7 +338,6 @@ export class PluginInstance {
     const release = () => {
       token.active = false;
       if (this.consumers.delete(token)) {
-        released.resolve();
         this.waiters.forEach((wake) => wake());
       }
     };
@@ -365,16 +353,18 @@ export class PluginInstance {
       wrap: this.bindings.create(run, run),
       close: (cleanup) => {
         if (!closing && this.consumers.has(token)) {
-          // Close operation callbacks before entering a separate host teardown token.
-          // Its release must not join the disposal waiting on this physical hold.
+          // Host teardown outlives the caller scope, but must revoke operation callbacks first.
+          // Its separate token must not join disposal waiting on this physical hold.
           token.active = false;
           reference.cleanupState = "pending";
           closing = new Promise<void>((resolve) => {
             resolve(
-              this.invoke(
-                cleanup,
-                this.lease({ cleanup: true, registry: token.registry }),
-                this.disposalFailures,
+              pluginInvocationContext.exit(() =>
+                this.invoke(
+                  cleanup,
+                  this.lease({ cleanup: true, registry: token.registry }),
+                  this.disposalFailures,
+                ),
               ),
             );
           }).finally(release);
@@ -464,6 +454,7 @@ export class PluginInstance {
   private enter<T>(token: object, run: () => T, held?: { registry?: PluginRegistry }): T {
     pluginInvocationContext.getStore()?.lookup(this);
     const current = invocation.getStore();
+    assertPluginInspectionAdmission(current);
     const call =
       current?.instance === this && current.token === token ? current : { instance: this, token };
     if (!this.owner) {
@@ -488,7 +479,7 @@ export class PluginInstance {
   }
 
   private lease(
-    options: { registry?: PluginRegistry } & (
+    options: { registry?: PluginRegistry; ownerLifetime?: true } & (
       | { cleanup?: false; joinDisposal?: boolean }
       | { cleanup: true }
     ) = {},
@@ -512,7 +503,12 @@ export class PluginInstance {
       cleanup ? "cleanup" : "call",
       cleanup ? "cleanup" : "call",
     );
-    this.calls.set(token, { registry, cleanup, ownerJoined: !cleanup && !joinDisposal });
+    this.calls.set(token, {
+      registry,
+      cleanup,
+      ownerJoined: !cleanup && !joinDisposal,
+      ownerLifetime: options.ownerLifetime,
+    });
     return {
       token,
       release: () => {
@@ -530,12 +526,14 @@ export class PluginInstance {
   bindModuleLoader(
     load: (source: string) => unknown,
     hasSource?: (source: string) => boolean,
+    resolveSource?: (source: string) => string | undefined,
   ): void {
     if (this.moduleLoader) {
       throw new Error(`Plugin ${this.pluginId} already owns its module loader`);
     }
     this.moduleLoader = load;
     this.moduleSourceExists = hasSource;
+    this.resolveModuleSource = resolveSource;
   }
 
   loadModule(source: string): unknown {
@@ -551,11 +549,11 @@ export class PluginInstance {
     return this.moduleSourceExists && this.moduleSourceExists(source);
   }
 
-  bindModuleLoaderRecovery(capture: () => PluginModuleLoaderRecovery): void {
+  bindModuleLoaderRecovery(capture: () => ModuleRecovery | Promise<ModuleRecovery>): void {
     this.captureModuleRecovery = capture;
   }
 
-  captureModuleLoaderRecovery(): PluginModuleLoaderRecovery {
+  async captureModuleLoaderRecovery(): Promise<ModuleRecovery> {
     if (this.disposing || this.owner?.revoked || this.controller.signal.aborted) {
       throw new PluginInstanceUnavailableError(this.pluginId);
     }
@@ -582,7 +580,10 @@ export class PluginInstance {
     this.quiesce();
     const ownToken = this.activeCall()?.token;
     try {
-      await this.waitForCalls((token) => token === ownToken, options?.signal);
+      await this.waitForCalls(
+        (token) => token === ownToken || this.calls.get(token)?.ownerLifetime === true,
+        options?.signal,
+      );
       if (options?.includeConsumers) {
         await waitForPluginInstanceSettlement(
           this.pluginId,
@@ -598,26 +599,14 @@ export class PluginInstance {
     }
   }
 
-  private async waitForCalls(
-    ignored: (token: object) => boolean,
-    signal?: AbortSignal,
-  ): Promise<void> {
-    const settled = () => [...this.calls.keys()].every(ignored);
-    if (signal) {
-      // Reload owns its observation budget; disposal keeps its independent deadline.
-      return waitForPluginInstanceSettlement(this.pluginId, this.waiters, settled, signal);
-    }
-    const deadline = new AbortController();
-    const timer = setTimeout(() => {
-      deadline.abort(
-        new Error(`Plugin ${this.pluginId} still has active calls after ${SHUTDOWN_TIMEOUT_MS}ms`),
-      );
-    }, SHUTDOWN_TIMEOUT_MS);
-    try {
-      await waitForPluginInstanceSettlement(this.pluginId, this.waiters, settled, deadline.signal);
-    } finally {
-      clearTimeout(timer);
-    }
+  private waitForCalls(ignored: (token: object) => boolean, signal?: AbortSignal): Promise<void> {
+    // Reload owns its observation budget; disposal keeps its independent deadline.
+    return waitForPluginInstanceSettlement(
+      this.pluginId,
+      this.waiters,
+      () => [...this.calls.keys()].every(ignored),
+      signal ?? SHUTDOWN_TIMEOUT_MS,
+    );
   }
 
   get disposing(): boolean {
@@ -625,7 +614,11 @@ export class PluginInstance {
   }
 
   resume(): void {
-    this.accepting ||= !this.disposal && !this.controller.signal.aborted && !this.owner?.revoked;
+    if (this.accepting || this.disposal || this.controller.signal.aborted || this.owner?.revoked) {
+      return;
+    }
+    this.accepting = true;
+    this.onResume.notify();
   }
 
   dispose(
@@ -653,8 +646,7 @@ export class PluginInstance {
                 this.invoke(cleanup, this.lease({ cleanup: true }), terminalFailures),
               );
             try {
-              // Owner-joined work often stops only when its cleanup runs; draining it
-              // first would hold disposal until the deadline.
+              // Owner-joined work stops in cleanup; draining it first would wait until the deadline.
               await this.waitForCalls((token) => this.calls.get(token)?.ownerJoined === true);
             } catch (error) {
               failures.push(
@@ -666,13 +658,14 @@ export class PluginInstance {
               );
             }
             // Revoke ordinary call tokens even when they miss their drain deadline.
-            // Owner-joined work keeps its token until it settles. Logical consumers
-            // retain only their own scope through engine disposal; physical cleanup
-            // waits for those consumers to close.
+            // Owner-joined work keeps its token; physical cleanup joins retained consumers.
             this.callsExpired = true;
-            while (this.consumers.size > 0) {
-              await Promise.all([...this.consumers.values()].map(({ completion }) => completion));
-            }
+            await waitForPluginInstanceSettlement(
+              this.pluginId,
+              this.waiters,
+              () => this.consumers.size === 0,
+              new AbortController().signal,
+            );
             if (beforeCleanup) {
               // Host hooks own their bounds; explicit cleanup starts its budget after they settle.
               try {
@@ -711,6 +704,7 @@ export class PluginInstance {
           await this.waitForCalls(() => false, new AbortController().signal);
           // Retire captured membership before module cleanup can wait on its source worker.
           this.moduleSourceExists &&= false;
+          this.resolveModuleSource = undefined;
           for (const cleanup of moduleCleanups) {
             try {
               await this.invoke(cleanup, this.lease({ cleanup: true }));
@@ -793,6 +787,7 @@ export class PluginInstance {
       pluginInvocationContext.exit(() =>
         work.run(() => this.controller.abort(new Error(`Plugin ${this.pluginId} is retiring`))),
       );
+      materializeErrorStack(this.controller.signal.reason);
     }
   }
 }

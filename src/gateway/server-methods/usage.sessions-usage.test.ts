@@ -18,6 +18,7 @@ import type {
 } from "../../infra/worker-task-pool.test-support.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import type { SessionsUsageResult } from "../../shared/usage-types.js";
+import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { bumpGatewayAccessRevision } from "../gateway-access-revision.js";
@@ -238,18 +239,6 @@ it("returns complete family usage while other reports occupy worker input capaci
         sessionId,
         sessionFile,
         mtime: 1000,
-        transcriptFile: {
-          kind: "sqlite" as const,
-          filePath: sessionFile,
-          sourcePath: sessionFile,
-          sessionId,
-          size: 1024,
-          mtimeMs: 1000,
-          eventCount: 4,
-          maxSeq: 4,
-          generation: "synthetic-generation",
-          cold: false,
-        },
       };
     }),
   );
@@ -267,7 +256,7 @@ it("returns complete family usage while other reports occupy worker input capaci
     ),
     families.map(({ key }) => [key, "opus"] as const),
   );
-  // Charge the observed background queue without allocating its payload. Two
+  // Leave 256 KiB for reports without allocating the background payload. Two
   // slots let a report finish while the background preparation remains admitted.
   const pool = new WorkerTaskPool<PoolFixtureInput, PoolFixtureResult>({
     workerUrl: resolveRuntimeWorkerUrl(workerTaskPoolEntrypoints.worker),
@@ -275,7 +264,7 @@ it("returns complete family usage while other reports occupy worker input capaci
     idleTimeoutMs: 0,
   });
   const release = createDeferred();
-  const backgroundBytes = 265_155_910;
+  const backgroundBytes = DEFAULT_WORKER_PENDING_BYTES - 256 * 1024;
   const background = pool.run(
     async () => {
       await release.promise;
@@ -333,19 +322,26 @@ it("returns complete family usage while other reports occupy worker input capaci
 it("keeps completed batches after exhausting the report allowance", async () => {
   const originalDiscovery = discovery.getMockImplementation()!;
   const originalLoad = summaryLoader.getMockImplementation()!;
+  let elapsed = 0;
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => elapsed);
   discovery.mockResolvedValue(discoveredRows("budget", 1025, true));
-  summaryLoader.mockImplementation(async ({ sessions, reportBudgetBytes }) => ({
-    summaries: sessions.map(() =>
-      reportBudgetBytes === 0 ? null : { ...createEmptyCostUsageTotals(), totalTokens: 7 },
-    ),
-    remainingReportBytes: 0,
-    cacheStatus: {
-      status: reportBudgetBytes === 0 ? "partial" : "fresh",
-      cachedFiles: reportBudgetBytes === 0 ? 0 : sessions.length,
-      pendingFiles: reportBudgetBytes === 0 ? sessions.length : 0,
-      staleFiles: 0,
+  summaryLoader.mockImplementation(
+    async ({ sessions, reportBudgetBytes, maxPublicationWaitMs }) => {
+      elapsed += maxPublicationWaitMs ?? 0;
+      return {
+        summaries: sessions.map(() =>
+          reportBudgetBytes === 0 ? null : { ...createEmptyCostUsageTotals(), totalTokens: 7 },
+        ),
+        remainingReportBytes: 0,
+        cacheStatus: {
+          status: reportBudgetBytes === 0 ? "partial" : "fresh",
+          cachedFiles: reportBudgetBytes === 0 ? 0 : sessions.length,
+          pendingFiles: reportBudgetBytes === 0 ? sessions.length : 0,
+          staleFiles: 0,
+        },
+      };
     },
-  }));
+  );
   try {
     const result = await readSessionsUsage({});
     expect(result).toMatchObject({
@@ -353,13 +349,15 @@ it("keeps completed batches after exhausting the report allowance", async () => 
       cacheStatus: { status: "partial", cachedFiles: 256, pendingFiles: 769 },
     });
     expect(summaryLoader.mock.calls[1]?.[0].reportBudgetBytes).toBe(0);
+    expect(elapsed, "publication waiting is shared by every batch in the report").toBe(100);
   } finally {
+    clock.mockRestore();
     discovery.mockImplementation(originalDiscovery);
     summaryLoader.mockImplementation(originalLoad);
   }
 });
 
-it("keeps completed agent overviews after exhausting time", async () => {
+it("keeps completed agent overviews past 20,000 instances after exhausting time", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const started = createDeferred();
   const release = createDeferred();
@@ -368,7 +366,7 @@ it("keeps completed agent overviews after exhausting time", async () => {
   const originalOverview = overview.getMockImplementation()!;
   discovery.mockImplementation(async ({ agentId }) =>
     agentId === "main"
-      ? discoveredRows("budget-main", 256, true)
+      ? discoveredRows("budget-main", 20_000, true)
       : agentId === "opus"
         ? discoveredRows("budget-opus", 1)
         : [],
@@ -398,8 +396,8 @@ it("keeps completed agent overviews after exhausting time", async () => {
     const result = readResult(await pending);
     // Each agent reads its overview in one worker pass; a finished agent keeps its subtotal.
     expect(result).toMatchObject({
-      totals: { totalTokens: 256 * 7 },
-      cacheStatus: { status: "partial", cachedFiles: 256, pendingFiles: 1 },
+      totals: { totalTokens: 20_000 * 7 },
+      cacheStatus: { status: "partial", cachedFiles: 20_000, pendingFiles: 1 },
     });
     expect(result.sessions).toHaveLength(50);
     expect(result.partial?.reason).toBe("time-budget");
@@ -556,7 +554,7 @@ it("rejects all-agent scope with a specific agent or key", async () => {
   expect(discoverAllSessions).not.toHaveBeenCalled();
 });
 
-it("rejects oversized usage selections before loading summaries", async () => {
+it("rejects oversized usage detail selections before loading summaries", async () => {
   discovery.mockResolvedValueOnce(discoveredRows("budget", 20_001));
   const respond = await runSessionsUsage(BASE_USAGE_RANGE);
   expect(respond).toHaveBeenCalledExactlyOnceWith(
@@ -564,10 +562,69 @@ it("rejects oversized usage selections before loading summaries", async () => {
     undefined,
     expect.objectContaining({
       code: "INVALID_REQUEST",
-      message: expect.stringContaining("20,000"),
+      message: expect.stringContaining("narrow the date range or open a session"),
     }),
   );
   expect(loadSessionCostSummariesFromCache).not.toHaveBeenCalled();
+});
+
+it("reports the overview of more than 20,000 session instances", async () => {
+  discovery.mockResolvedValueOnce(discoveredRows("overview-large", 20_001));
+  const originalLoad = summaryLoader.getMockImplementation();
+  summaryLoader.mockImplementation(async ({ sessions }) => tokenBatch(sessions.length, 3));
+  try {
+    const result = await readSessionsUsage({ projection: "overview" });
+    expect(result.totals.totalTokens).toBe(60_003);
+    expect(result.overview).toMatchObject({ total: 20_001 });
+    expect(result.partial).toBeUndefined();
+  } finally {
+    summaryLoader.mockImplementation(originalLoad!);
+  }
+});
+
+it("reads the turn latency of a selection past SQLite's parameter limit", async () => {
+  await withOpenClawTestState({ label: "usage-latency-selection" }, async () => {
+    // 32,766 is the most parameters one node:sqlite statement binds.
+    const rows = discoveredRows("selected-large", 32_767);
+    const at = Date.UTC(2026, 1, 1, 12);
+    const { db } = openOpenClawAgentDatabase({ agentId: "main" });
+    const node = db.prepare(
+      "INSERT INTO session_nodes (session_key, current_session_id, entry_json, updated_at) VALUES (?, ?, '{}', ?)",
+    );
+    const window = db.prepare(
+      "INSERT INTO session_windows (session_id, session_key, created_at, updated_at, transcript_updated_at) VALUES (?, ?, ?, ?, ?)",
+    );
+    const event = db.prepare(
+      "INSERT INTO transcript_events (session_id, seq, event_json, created_at, message_role) VALUES (?, 0, ?, ?, 'assistant')",
+    );
+    const reply = JSON.stringify({
+      type: "message",
+      message: { role: "assistant", content: "x", durationMs: 10 },
+    });
+    db.exec("BEGIN");
+    for (const { sessionId } of rows) {
+      node.run(`agent:main:${sessionId}`, sessionId, at);
+      window.run(sessionId, `agent:main:${sessionId}`, at, at, at);
+      event.run(sessionId, reply, at);
+    }
+    db.exec("COMMIT");
+    discovery.mockResolvedValueOnce(rows);
+    // The stored p95 differs from the transcript, so the result shows its source.
+    summaryLoader.mockImplementationOnce(async ({ sessions }) =>
+      freshUsageBatch(
+        sessions.map(() => ({
+          ...usageTotals(1),
+          latency: { count: 1, avgMs: 10, p95Ms: 1, minMs: 10, maxMs: 10 },
+        })),
+      ),
+    );
+    const result = await readSessionsUsage({
+      projection: "overview",
+      selectedSessions: rows.map(({ sessionId }) => `agent:main:${sessionId}`),
+    });
+    expect(result.overview).toMatchObject({ total: 32_767 });
+    expect(result.aggregates.latency?.p95Ms).toBe(10);
+  });
 });
 
 it("applies the usage size budget to the selected creator", async () => {

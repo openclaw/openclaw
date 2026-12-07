@@ -8,6 +8,7 @@ import { createFileWatchNotifier, root } from "openclaw/plugin-sdk/file-access-r
 import {
   buildFileEntry,
   buildMultimodalChunkForIndexing,
+  captureMemoryReadSource,
   listMemoryFiles,
   readMemoryFile,
 } from "openclaw/plugin-sdk/memory-core-host-engine-fs";
@@ -27,9 +28,11 @@ type MaintenanceCommand = {
   [K in keyof MemoryWorkspaceMaintenance]: {
     operation: "maintenance";
     method: K;
-    args: K extends "writeDreams" | "appendCorpus"
-      ? [filePath: string, content: string]
-      : Parameters<MemoryWorkspaceMaintenance[K]>;
+    args: K extends "writeDreams"
+      ? Parameters<MemoryWorkspaceMaintenance["replaceReport"]>
+      : K extends "appendCorpus"
+        ? [filePath: string, content: string]
+        : Parameters<MemoryWorkspaceMaintenance[K]>;
   };
 }[keyof MemoryWorkspaceMaintenance];
 
@@ -39,13 +42,17 @@ type FileCommand =
       operation: "list";
       extraPaths?: Parameters<MemoryWorkspaceFiles["listFiles"]>[1];
       multimodal?: Parameters<MemoryWorkspaceFiles["listFiles"]>[2];
+      excludePaths?: Parameters<MemoryWorkspaceFiles["listFiles"]>[4];
     }
   | {
       operation: "inspect";
       filePath: string;
       multimodal?: Parameters<MemoryWorkspaceFiles["inspectFile"]>[2];
     }
-  | { operation: "read"; params: Omit<Parameters<typeof readMemoryFile>[0], "workspaceDir"> }
+  | {
+      operation: "read" | "readForRecall";
+      params: Omit<Parameters<typeof readMemoryFile>[0], "workspaceDir">;
+    }
   | { operation: "readForIndexing"; filePath: string }
   | {
       operation: "multimodal";
@@ -156,6 +163,7 @@ export async function serveMemoryFiles(options: {
           request.extraPaths,
           request.multimodal,
           (p) => skipped.push(p),
+          request.excludePaths,
         );
         result = { files, skipped };
         break;
@@ -166,6 +174,16 @@ export async function serveMemoryFiles(options: {
       case "read":
         result = await readMemoryFile({ ...request.params, workspaceDir: workspace });
         break;
+      case "readForRecall": {
+        const { result: excerpt, source } = await captureMemoryReadSource(() =>
+          readMemoryFile({ ...request.params, workspaceDir: workspace }),
+        );
+        result = {
+          result: excerpt,
+          source: source && { relativePath: source.relativePath, fileHash: source.fileHash },
+        };
+        break;
+      }
       case "readForIndexing": {
         // Keep source identity attached to the opened file, including parent aliases.
         const parent = await root(path.dirname(request.filePath), {
@@ -256,11 +274,13 @@ async function runMaintenance(request: MaintenanceCommand, workspace: string): P
     }
     case "writeDreams": {
       const { writeDreamsFileAtomic } = await import("../dreaming-dreams-file.js");
-      return await writeDreamsFileAtomic(...request.args);
+      const [filePath, content, workspaceFileMode] = request.args;
+      return await writeDreamsFileAtomic(filePath, content, undefined, workspaceFileMode);
     }
     case "replaceReport": {
       const { replaceDreamingMarkdownFile } = await import("../dreaming-markdown.js");
-      return await replaceDreamingMarkdownFile(...request.args);
+      const [filePath, content, workspaceFileMode] = request.args;
+      return await replaceDreamingMarkdownFile(filePath, content, undefined, workspaceFileMode);
     }
     case "appendCorpus": {
       const { appendSessionCorpusText } = await import("../session-ingestion.js");

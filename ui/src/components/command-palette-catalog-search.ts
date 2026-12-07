@@ -1,4 +1,5 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import type { SessionsSearchHit } from "../../../packages/gateway-protocol/src/index.js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type {
   AgentsListResult,
@@ -17,7 +18,7 @@ import { t } from "../i18n/index.ts";
 import { registerAppsEnglish } from "../i18n/locales/en-apps.ts";
 import { registerCommandPaletteEnglish } from "../i18n/locales/en-command-palette.ts";
 import { registerRouteSubtitlesEnglish } from "../i18n/locales/en-route-subtitles.ts";
-import { loadCronCatalog } from "../lib/cron/catalog.ts";
+import { readCronInventory } from "../lib/cron/inventory.ts";
 import type { PluginListResult } from "../lib/plugins/index.ts";
 import { settingsNavigationLabelForRoute } from "../lib/settings-navigation.ts";
 import { SETTINGS_SEARCH_TARGETS } from "../pages/config/settings-targets.ts";
@@ -45,12 +46,16 @@ export type CommandPaletteItem = {
     | "search"
     | "navigation"
     | "chats"
+    | "archived"
+    | "more"
     | "messages";
   action: string;
   session?: GatewaySessionRow;
+  messageHit?: SessionsSearchHit;
   search?: string;
   hash?: string;
   agentId?: string;
+  skillKey?: string;
   pluginId?: string;
   catalogId?: string;
   hasPluginIcon?: boolean;
@@ -71,6 +76,8 @@ const CATEGORY_LABEL_KEYS = new Map([
   ["plugins", "palette.items.plugins"],
   ["settings", "palette.items.settings"],
   ["chats", "sessionsView.title"],
+  ["archived", "palette.archived"],
+  ["more", "palette.categories.more"],
   ["messages", "palette.categories.messages"],
 ]);
 
@@ -158,33 +165,48 @@ export function filterCommandPaletteItems(params: {
   if (!params.query) {
     return baseItems;
   }
-  const query = normalizeLowercaseStringOrEmpty(params.query);
+  const query = normalizeLowercaseStringOrEmpty(params.query).normalize("NFC");
+  const metadataRank = 1;
   const matchRank = (item: CommandPaletteItem) => {
-    const label = normalizeLowercaseStringOrEmpty(item.label);
-    if (label === query) {
-      return 3;
+    const label = normalizeLowercaseStringOrEmpty(item.label).normalize("NFC");
+    const position = label.indexOf(query);
+    if (position >= 0) {
+      return label === query ? 4 : position === 0 ? 3 : 2;
     }
-    if (label.startsWith(query)) {
-      return 2;
-    }
-    return label.includes(query) ||
-      normalizeLowercaseStringOrEmpty(item.description).includes(query) ||
-      normalizeLowercaseStringOrEmpty(item.searchText).includes(query) ||
+    return normalizeLowercaseStringOrEmpty(item.description).normalize("NFC").includes(query) ||
+      normalizeLowercaseStringOrEmpty(item.searchText).normalize("NFC").includes(query) ||
       (params.primaryModelSearch &&
-        normalizeLowercaseStringOrEmpty(item.primaryModel).includes(query))
-      ? 1
+        normalizeLowercaseStringOrEmpty(item.primaryModel).normalize("NFC").includes(query))
+      ? metadataRank
       : 0;
   };
-  const baseMatches = baseItems.filter((item) => matchRank(item) > 0);
-  const catalogMatches = params.catalogItems
-    .map((item) => ({ item, rank: matchRank(item) }))
-    .filter(({ rank }) => rank > 0)
-    .toSorted(
-      (left, right) => right.rank - left.rank || left.item.label.localeCompare(right.item.label),
-    )
-    .slice(0, CATALOG_SEARCH_LIMIT)
-    .map(({ item }) => item);
-  return [...params.sessionItems, ...baseMatches, ...catalogMatches];
+  const ranked = (items: readonly CommandPaletteItem[]) =>
+    items
+      .map((item) => ({ item, rank: matchRank(item) }))
+      .filter(({ rank }) => rank > 0)
+      .toSorted(
+        (left, right) => right.rank - left.rank || left.item.label.localeCompare(right.item.label),
+      );
+  const commandMatches = [
+    ...ranked(baseItems),
+    ...ranked(params.catalogItems).slice(0, CATALOG_SEARCH_LIMIT),
+  ].toSorted((left, right) => right.rank - left.rank);
+  const sessions = (category: CommandPaletteItem["category"]) =>
+    params.sessionItems.filter((item) => item.category === category);
+  // Commands you named, your sessions, archived sessions, loose command matches by
+  // description or keyword, then message text.
+  return [
+    ...commandMatches.filter(({ rank }) => rank > metadataRank).map(({ item }) => item),
+    ...sessions("chats"),
+    ...sessions("archived"),
+    // A separate group keeps loose matches from joining a named match's group up top.
+    ...commandMatches
+      .filter(({ rank }) => rank === metadataRank)
+      .map(({ item }): CommandPaletteItem =>
+        Object.assign({}, item, { category: "more" as const }),
+      ),
+    ...sessions("messages"),
+  ];
 }
 
 const APP_CARDS = [
@@ -245,70 +267,94 @@ export function getStaticCommandPaletteCatalogItems(
   ];
 }
 
-export async function loadCommandPaletteCatalogItems(params: {
+export const COMMAND_PALETTE_CATALOG_SOURCES = [
+  "agents",
+  "automations",
+  "skills",
+  "plugins",
+] as const;
+export type CommandPaletteCatalogSource = (typeof COMMAND_PALETTE_CATALOG_SOURCES)[number];
+
+export function commandPaletteCatalogReads(params: {
   client: GatewayBrowserClient;
   agentId: string;
   agents: () => Promise<AgentsListResult | null>;
   methodAvailable: (method: string) => boolean;
-}): Promise<CommandPaletteItem[]> {
+}): Record<CommandPaletteCatalogSource, () => Promise<CommandPaletteItem[]>> {
   const requestIfAvailable = async <T>(
     method: string,
     requestParams: unknown,
   ): Promise<T | null> =>
-    params.methodAvailable(method)
-      ? params.client.request<T>(method, requestParams).catch(() => null)
-      : null;
-  const [agents, automations, skills, plugins] = await Promise.all([
-    params.agents().catch(() => null),
-    params.methodAvailable("cron.list") ? loadCronCatalog(params.client).catch(() => null) : null,
-    requestIfAvailable<SkillStatusReport>("skills.status", { agentId: params.agentId }),
-    requestIfAvailable<PluginListResult>("plugins.list", {}),
-  ]);
-
-  return [
-    ...(agents?.agents ?? []).map((agent) => ({
-      id: `agent-${agent.id}`,
-      label: agent.identity?.name ?? agent.name ?? agent.id,
-      icon: "bot" as const,
-      category: "agents" as const,
-      action: "nav:agents",
-      agentId: agent.id,
-      description: agent.id,
-      searchText: [agent.id, agent.workspace, agent.identity?.theme].filter(Boolean).join(" "),
-      primaryModel: agent.model?.primary,
-    })),
-    ...(automations?.jobs ?? []).map((job) => ({
-      id: `automation-${job.id}`,
-      label: job.displayName ?? job.name,
-      icon: "calendarClock" as const,
-      category: "automations" as const,
-      action: "nav:cron",
-      searchText: [job.id, job.declarationKey, job.name, job.agentId].filter(Boolean).join(" "),
-    })),
-    ...(skills?.skills ?? []).map((skill) => ({
-      id: `skill-${skill.skillKey}`,
-      label: skill.name,
-      icon: "zap" as const,
-      category: "skills" as const,
-      action: "nav:skills",
-      description: skill.description,
-      searchText: [skill.skillKey, skill.source].filter(Boolean).join(" "),
-    })),
-    ...(plugins?.plugins ?? []).map((plugin) => ({
-      id: `plugin-${plugin.id}`,
-      label: plugin.name,
-      icon: "plug" as const,
-      category: "plugins" as const,
-      action: plugin.installed ? "nav:plugin-settings" : "nav:plugins",
-      pluginId: plugin.id,
-      catalogId: plugin.installed ? undefined : plugin.catalogId,
-      hasPluginIcon: plugin.hasIcon,
-      description: plugin.description,
-      searchText: [plugin.id, plugin.packageName, plugin.category, plugin.kind?.join(" ")]
-        .filter(Boolean)
-        .join(" "),
-    })),
-  ];
+    params.methodAvailable(method) ? params.client.request<T>(method, requestParams) : null;
+  return {
+    agents: async () =>
+      (await params.agents().catch(() => null))?.agents.map((agent) => ({
+        id: `agent-${agent.id}`,
+        label: agent.identity?.name ?? agent.name ?? agent.id,
+        icon: "bot" as const,
+        category: "agents" as const,
+        action: "nav:agents",
+        agentId: agent.id,
+        description: agent.id,
+        searchText: [agent.id, agent.workspace, agent.identity?.theme].filter(Boolean).join(" "),
+        primaryModel: agent.model?.primary,
+      })) ?? [],
+    automations: async () => {
+      if (!params.methodAvailable("cron.list")) {
+        return [];
+      }
+      const automations = await readCronInventory(params.client, {
+        includeDisabled: true,
+        compact: true,
+        limit: 200,
+        offset: 0,
+        sortBy: "name",
+        sortDir: "asc",
+      }).catch(() => null);
+      return (automations?.jobs ?? []).map((job) => ({
+        id: `automation-${job.id}`,
+        label: job.displayName ?? job.name,
+        icon: "automations" as const,
+        category: "automations" as const,
+        action: "nav:cron",
+        search: `?job=${encodeURIComponent(job.id)}`,
+        searchText: [job.id, job.declarationKey, job.name, job.agentId].filter(Boolean).join(" "),
+      }));
+    },
+    skills: async () => {
+      const skills = await requestIfAvailable<SkillStatusReport>("skills.status", {
+        agentId: params.agentId,
+      });
+      return (skills?.skills ?? []).map((skill) => ({
+        id: `skill-${skill.skillKey}`,
+        label: skill.name,
+        icon: "zap" as const,
+        category: "skills" as const,
+        action: "nav:skills",
+        skillKey: skill.skillKey,
+        search: `?agent=${encodeURIComponent(params.agentId)}`,
+        description: skill.description,
+        searchText: [skill.skillKey, skill.source].filter(Boolean).join(" "),
+      }));
+    },
+    plugins: async () => {
+      const plugins = await requestIfAvailable<PluginListResult>("plugins.list", {});
+      return (plugins?.plugins ?? []).map((plugin) => ({
+        id: `plugin-${plugin.id}`,
+        label: plugin.name,
+        icon: "plug" as const,
+        category: "plugins" as const,
+        action: plugin.installed ? "nav:plugin-settings" : "nav:plugins",
+        pluginId: plugin.id,
+        catalogId: plugin.installed ? undefined : plugin.catalogId,
+        hasPluginIcon: plugin.hasIcon,
+        description: plugin.description,
+        searchText: [plugin.id, plugin.packageName, plugin.category, plugin.kind?.join(" ")]
+          .filter(Boolean)
+          .join(" "),
+      }));
+    },
+  };
 }
 
 export function getCommandPaletteModelItems(

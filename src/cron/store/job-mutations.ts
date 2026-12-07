@@ -1,7 +1,14 @@
 import { isDeepStrictEqual } from "node:util";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import {
+  sessionCreatorProfileId,
+  sessionIsolationProfileId,
+} from "../../config/sessions/session-entry-provenance.js";
 import { resolveCronJobEffectiveAgentId } from "../agent-id.js";
 import { assertCronBindApplies } from "../bind-parent.js";
+import { resolveCronJobConfigRevision } from "../config-revision.js";
+import { cronDeclarationOwnedBy } from "../declaration-owner.js";
+import { clearCronOwnerAccountPins, retireTransferredCronAuthority } from "../human-owner.js";
 import {
   decodePluginCommandSchedule,
   isPluginCommandScheduleCapPeer,
@@ -16,20 +23,43 @@ import {
 } from "../service/jobs-mutation.js";
 import { recomputeSingleJobForMaintenance } from "../service/jobs-scheduling.js";
 import {
+  canRetainCronRecipientSource,
   reconcileCronChannelRequesterAuthority,
   reconcileCronOperatorSource,
   resolveCronOperatorExecutionRevision,
   reconcileRuntimeAuthority,
 } from "../service/jobs-tool-policy.js";
 import { applyDeclarativeJobSpec, applyJobPatch, createJob } from "../service/jobs.js";
+import { cronUpdateRequiresStreamExecAuthority } from "../stream-exec-authority.js";
+import { decodeCronStreamOperatorSource } from "../stream-operator-source.js";
 import type { CronStoredJob, CronStoreFile } from "../types.js";
 import type { CronJobMutation, CronJobMutationPlan } from "./job-mutations.types.js";
 import { createCronMutationLogger } from "./runtime-mutation.worker.js";
 import type { CronSchedulerConfig } from "./scheduler-actor.types.js";
 
+// Only existing stream-exec edges replace the process grant; payload edits retain it.
+function applyCronStreamOperatorSource(params: {
+  job: CronStoredJob;
+  previousJob?: CronStoredJob;
+  source?: CronStoredJob["streamOperatorSource"];
+  patch: Record<string, unknown>;
+}): void {
+  const { job, previousJob, source, patch } = params;
+  if (job.schedule.kind !== "stream" || job.streamSandbox) {
+    delete job.streamOperatorSource;
+    return;
+  }
+  if (
+    source !== undefined &&
+    (!previousJob || cronUpdateRequiresStreamExecAuthority(patch, previousJob))
+  ) {
+    job.streamOperatorSource = decodeCronStreamOperatorSource(source);
+  }
+}
+
 type CronJobMutationContext = Pick<
   CronSchedulerConfig,
-  "defaultAgentId" | "cronConfig" | "configuredChannels"
+  "defaultAgentId" | "cronConfig" | "configuredChannels" | "userTimezone"
 > & { nowMs: number };
 
 function commandDeclarationDefinition(job: CronStoredJob): unknown {
@@ -56,7 +86,7 @@ export function planCronJobMutation(
 ): CronJobMutationPlan {
   const next: CronStoreFile = { version: 1, jobs: [...previous.jobs] };
   const plan: CronJobMutationPlan = { previous, next, notifications: [], logs: [] };
-  const { nowMs: now, defaultAgentId, cronConfig, configuredChannels } = snapshot;
+  const { nowMs: now, defaultAgentId, cronConfig, configuredChannels, userTimezone } = snapshot;
   if (mutation.kind === "remove") {
     const ids = new Set(mutation.ids);
     next.jobs = next.jobs.filter((job) => !ids.has(job.id));
@@ -65,6 +95,7 @@ export function planCronJobMutation(
     const validation = { ...options, defaultAgentId, cronConfig, configuredChannels };
     let previousJob: CronStoredJob | undefined;
     let nextJob: CronStoredJob;
+    let requestedExecutionRevision: string | undefined;
     if (mutation.kind === "add") {
       if (Object.hasOwn(mutation.input, "pluginCommand")) {
         throw new Error("plugin command schedules require private creation options");
@@ -74,24 +105,47 @@ export function planCronJobMutation(
           ? undefined
           : decodePluginCommandSchedule(options.pluginCommand);
       const key = normalizeOptionalString(mutation.input.declarationKey);
+      if (mutation.input.activationPending && key) {
+        throw new TypeError("A script copy cannot replace an existing declaration.");
+      }
       const matches = key
-        ? previous.jobs.filter(
-            (job) =>
-              job.declarationKey === key &&
-              (!mutation.matchingJobIds || mutation.matchingJobIds.includes(job.id)),
-          )
+        ? previous.jobs.filter((job) => {
+            if (
+              job.declarationKey !== key ||
+              (options.keepDeclarationFor &&
+                !cronDeclarationOwnedBy(job, options.keepDeclarationFor))
+            ) {
+              return false;
+            }
+            const visible = !mutation.matchingJobIds || mutation.matchingJobIds.includes(job.id);
+            if (options.keepDeclarationFor && !visible) {
+              // Includes a concurrent creation after admission. Never expose it or create a duplicate.
+              throw new Error("cron declarationKey is unavailable in the current scope; retry");
+            }
+            return visible;
+          })
         : [];
       if (matches.length > 1) {
         throw new Error(`cron declarationKey is ambiguous within caller scope: ${key}`);
       }
       previousJob = matches[0];
+      if (previousJob && options.keepDeclarationFor) {
+        plan.job = previousJob;
+        plan.created = false;
+        plan.updated = false;
+        return plan;
+      }
       if (previousJob && (previousJob.pluginCommand !== undefined || pluginCommand !== undefined)) {
         const existingCommandJob = previousJob;
         // A declaration retry is never fresh authority or a fresh run budget.
         const candidate = createJob(
           { deps: { nowMs: () => existingCommandJob.createdAtMs, defaultAgentId, cronConfig } },
           mutation.input,
-          { ...validation, scheduledToolPolicy: options.scheduledToolPolicy ?? undefined },
+          {
+            ...validation,
+            createdActor: previousJob.createdActor ?? options.createdActor,
+            scheduledToolPolicy: options.scheduledToolPolicy ?? undefined,
+          },
         );
         applyCronStreamSandboxTarget(candidate, options.streamSandbox);
         if (
@@ -137,6 +191,15 @@ export function planCronJobMutation(
           nowMs: now,
         });
         applyCronStreamSandboxTarget(nextJob, options.streamSandbox);
+        applyCronStreamOperatorSource({
+          job: nextJob,
+          previousJob,
+          source: options.streamOperatorSource,
+          patch: {
+            schedule: nextJob.schedule,
+            ...(options.enabledExplicit ? { enabled: nextJob.enabled } : {}),
+          },
+        });
         finalizeUpdatedJob({
           job: previousJob,
           nextJob,
@@ -145,6 +208,7 @@ export function planCronJobMutation(
           scheduleChanged: !isDeepStrictEqual(previousJob.schedule, nextJob.schedule),
           explicitTriggerState: mutation.input.state,
           isJobActive: () => previousJob?.state.runningAtMs !== undefined,
+          userTimezone,
         });
       } else {
         if (next.jobs.some((job) => job.id === mutation.input.id)) {
@@ -156,10 +220,21 @@ export function planCronJobMutation(
           {
             ...validation,
             createdAtMs: mutation.createdAtMs,
+            userTimezone,
+            createdActor: options.createdActor,
             scheduledToolPolicy: options.scheduledToolPolicy ?? undefined,
           },
         );
         applyCronStreamSandboxTarget(nextJob, options.streamSandbox);
+        applyCronStreamOperatorSource({
+          job: nextJob,
+          previousJob,
+          source: options.streamOperatorSource,
+          patch: {
+            schedule: nextJob.schedule,
+            ...(options.enabledExplicit ? { enabled: nextJob.enabled } : {}),
+          },
+        });
         if (pluginCommand) {
           nextJob.pluginCommand = pluginCommand;
           nextJob.state.pluginCommandRuns = 0;
@@ -176,6 +251,13 @@ export function planCronJobMutation(
         }
         if (options.createdActor) {
           nextJob.createdActor = options.createdActor;
+          // Human-requested work follows the initiator; autonomous jobs keep their existing default.
+          const ownerProfileId =
+            sessionCreatorProfileId(options.createdActor) ??
+            sessionIsolationProfileId(options.createdActor);
+          if (ownerProfileId) {
+            nextJob.ownerProfileId = ownerProfileId;
+          }
         }
         if (options.sourceConversation) {
           nextJob.sourceConversation = options.sourceConversation;
@@ -195,13 +277,68 @@ export function planCronJobMutation(
       ) {
         throw new Error("plugin command jobs can only be disabled or removed, not edited");
       }
+      if (
+        options.expectedOfferedOwner &&
+        previousJob.pendingOwnerProfileId !== options.expectedOfferedOwner
+      ) {
+        throw new TypeError("This automation is no longer offered to you. Refresh and try again.");
+      }
       nextJob = cloneCronJobForMutation(previousJob);
-      applyJobPatch(nextJob, mutation.patch, { ...validation, scheduleValidationNowMs: now });
+      if (options.offerOwnerProfileId !== undefined) {
+        if (options.offerOwnerProfileId) {
+          nextJob.pendingOwnerProfileId = options.offerOwnerProfileId;
+        } else {
+          delete nextJob.pendingOwnerProfileId;
+        }
+      }
+      if (options.adoptPersonalOwner) {
+        nextJob.owner = options.adoptPersonalOwner;
+      }
+      const destination = mutation.patch.ownerProfileId;
+      const changingOwner = destination !== undefined && destination !== previousJob.ownerProfileId;
+      let patch = mutation.patch;
+      if (
+        changingOwner &&
+        previousJob.enabled &&
+        !(
+          Object.keys(mutation.patch).length === 1 &&
+          canRetainCronRecipientSource(previousJob, destination)
+        ) &&
+        !(
+          options.operatorSourceCaptured &&
+          options.operatorSource?.kind === "gateway" &&
+          options.operatorSource.snapshot.profileId === destination
+        )
+      ) {
+        // Store callers without an authenticated receiving run can only make an offer.
+        // The current definition continues to run, including its next one-shot occurrence.
+        nextJob.pendingOwnerProfileId = destination;
+        const { ownerProfileId: _proposed, ...otherEdits } = mutation.patch;
+        patch = otherEdits;
+      }
+      applyJobPatch(nextJob, patch, { ...validation, scheduleValidationNowMs: now });
+      if (
+        nextJob.ownerProfileId !== previousJob.ownerProfileId &&
+        !canRetainCronRecipientSource(previousJob, nextJob.ownerProfileId, nextJob)
+      ) {
+        clearCronOwnerAccountPins(nextJob);
+      }
       if (options.bindSourceConversation) {
         assertCronBindApplies(previousJob, options.bindSourceConversation);
         nextJob.sourceConversation = { ...options.bindSourceConversation };
       }
       applyCronStreamSandboxTarget(nextJob, options.streamSandbox);
+      // Fresh source consent names the requested definition. Cadence anchors are produced below
+      // by this owner; the source seal records the final committed definition afterward.
+      if (options.operatorSource) {
+        requestedExecutionRevision = resolveCronOperatorExecutionRevision(nextJob);
+      }
+      applyCronStreamOperatorSource({
+        job: nextJob,
+        previousJob,
+        source: options.streamOperatorSource,
+        patch: mutation.patch,
+      });
       finalizeUpdatedJob({
         job: previousJob,
         nextJob,
@@ -213,10 +350,15 @@ export function planCronJobMutation(
           "trigger" in mutation.patch ||
           "pacing" in mutation.patch,
         scheduleChanged: mutation.patch.schedule !== undefined,
+        disableRequested: mutation.patch.enabled === false,
         explicitTriggerState: mutation.patch.state,
         streamRestartExhaustedRequested: mutation.patch.state?.streamRestartExhausted === true,
         isJobActive: () => previousJob?.state.runningAtMs !== undefined,
+        userTimezone,
       });
+      if (options.watchedCommandExited) {
+        nextJob.state.oneShotEnded = true;
+      }
     }
     if (previousJob?.pluginCommand !== undefined) {
       // Disable preserves the original envelope, requester authority, and attempt count.
@@ -226,9 +368,14 @@ export function planCronJobMutation(
       next.jobs = next.jobs.map((job) => (job.id === nextJob.id ? nextJob : job));
       return plan;
     }
-    // Declarative re-registration is not a fresh authorization of an existing account.
-    if (options.inferenceBinding && (!previousJob || mutation.kind === "update")) {
-      nextJob.inferenceBinding = options.inferenceBinding;
+    // An explicit model or agent choice, or a cleared reminder account, replaces an older pin.
+    if (
+      mutation.kind === "update" &&
+      (options.inferenceBinding === null ||
+        Object.hasOwn(mutation.patch, "agentId") ||
+        (mutation.patch.payload && Object.hasOwn(mutation.patch.payload, "model")))
+    ) {
+      delete nextJob.inferenceBinding;
     }
     const explicitlyMutatesToolsAllow =
       mutation.kind === "add"
@@ -241,9 +388,25 @@ export function planCronJobMutation(
       runtimeAuthority: options.runtimeAuthority,
       explicitlyMutatesToolsAllow,
     });
+    // A transferred job stays held until this request captures a fresh operator source (an
+    // owner or admin reauthorization) or native runtime authority. An ordinary edit, or one
+    // that keeps or retains the job's stored source, does not clear it.
+    if (
+      mutation.kind === "update" &&
+      (options.runtimeAuthority || (options.operatorSource && options.operatorSourceCaptured))
+    ) {
+      delete nextJob.ownerTransferPending;
+    }
     if (nextJob.runtimeAuthority) {
       // Native inference authority replaces, rather than supplements, host credentials.
       delete nextJob.inferenceBinding;
+    }
+    if (
+      nextJob.payload.kind !== "systemEvent" ||
+      nextJob.runtimeAuthority ||
+      nextJob.runtimeAuthorityRecoveryRequired
+    ) {
+      delete nextJob.systemEventAccount;
     }
     reconcileCronChannelRequesterAuthority({
       job: nextJob,
@@ -258,16 +421,116 @@ export function planCronJobMutation(
       reauthorizeCallerOrigin: mutation.kind === "update" && explicitlyMutatesToolsAllow,
     });
     resolveCronJobEffectiveAgentId(nextJob, defaultAgentId);
-    reconcileCronOperatorSource({
-      job: nextJob,
-      previousJob,
-      captured: options.operatorSource,
-      capturedExecutionRevision:
-        mutation.kind === "add"
-          ? resolveCronOperatorExecutionRevision(nextJob)
-          : options.operatorSourceExecutionRevision,
-      defaultAgentId,
-    });
+    const changedOwner =
+      previousJob !== undefined && nextJob.ownerProfileId !== previousJob.ownerProfileId;
+    if (!options.requireOwnerReauthorization && !changedOwner) {
+      if (
+        previousJob?.ownerTransferPending &&
+        options.operatorSourceCaptured &&
+        options.operatorSource?.kind === "gateway" &&
+        options.operatorSource.snapshot.profileId === nextJob.ownerProfileId
+      ) {
+        nextJob.useTransferredOwnerAccount = true;
+      }
+      reconcileCronOperatorSource({
+        job: nextJob,
+        previousJob,
+        captured: options.operatorSource,
+        requestedExecutionRevision,
+        capturedExecutionRevision:
+          mutation.kind === "add"
+            ? resolveCronOperatorExecutionRevision(nextJob)
+            : options.operatorSourceExecutionRevision,
+        defaultAgentId,
+      });
+    }
+    const sameRecipientGrant =
+      changedOwner &&
+      previousJob &&
+      canRetainCronRecipientSource(previousJob, nextJob.ownerProfileId, nextJob);
+    if (changedOwner) {
+      delete nextJob.pendingOwnerProfileId;
+    }
+    if (options.requireOwnerReauthorization || (changedOwner && !sameRecipientGrant)) {
+      const hasAppAuthority = Boolean(
+        previousJob?.runtimeAuthority || previousJob?.runtimeAuthorityRecoveryRequired,
+      );
+      retireTransferredCronAuthority(nextJob);
+      if (options.requireOwnerReauthorization) {
+        // An executable edit by a former creator, unlike a transfer, still requires a pause.
+        nextJob.enabled = false;
+        delete nextJob.state.nextRunAtMs;
+      }
+      if (changedOwner) {
+        delete nextJob.pendingOwnerProfileId;
+        delete nextJob.streamOperatorSource;
+        delete nextJob.systemEventAccount;
+        const recipient = options.operatorSource;
+        if (
+          !options.requireOwnerReauthorization &&
+          options.operatorSourceCaptured &&
+          recipient?.kind === "gateway" &&
+          recipient.snapshot.profileId === nextJob.ownerProfileId
+        ) {
+          if (hasAppAuthority && previousJob?.runtimeAuthority) {
+            throw new TypeError(
+              "This automation needs its new owner's app authorization before it can transfer.",
+            );
+          }
+          if (!hasAppAuthority) {
+            delete nextJob.runtimeAuthorityRecoveryRequired;
+          }
+          nextJob.useTransferredOwnerAccount = true;
+          // Authorize exactly the accepted definition, not the former owner’s previous source.
+          reconcileCronOperatorSource({
+            job: nextJob,
+            captured: recipient,
+            capturedExecutionRevision: options.operatorSourceExecutionRevision,
+            requestedExecutionRevision,
+            defaultAgentId,
+          });
+          if (
+            !nextJob.operatorSource ||
+            nextJob.operatorSource.source.snapshot.profileId !== nextJob.ownerProfileId
+          ) {
+            throw new TypeError(
+              "The receiving account did not authorize this automation definition. Refresh the job and accept its current settings.",
+            );
+          }
+          delete nextJob.ownerTransferPending;
+        } else if (nextJob.enabled) {
+          if (previousJob?.enabled) {
+            throw new TypeError(
+              "The receiving account could not be authorized. The current owner and schedule have not changed.",
+            );
+          }
+          // A paused transfer cannot be enabled by the person giving it away.
+          nextJob.enabled = false;
+          delete nextJob.state.nextRunAtMs;
+        }
+      }
+    }
+    // An incomplete old OCID row must not lose its last source marker through a payload edit.
+    // Normal stream-exec reauthorization supplies the independent process snapshot instead.
+    if (
+      nextJob.schedule.kind === "stream" &&
+      !nextJob.streamSandbox &&
+      !nextJob.streamOperatorSource &&
+      previousJob?.operatorSource?.source.snapshot.openclawIdPrincipal &&
+      !nextJob.operatorSource?.source.snapshot.openclawIdPrincipal
+    ) {
+      throw new TypeError(
+        "Re-enable this stream from an authenticated turn before editing its source.",
+      );
+    }
+    // An offer describes the version its runs used; pausing or resuming keeps it.
+    if (
+      previousJob?.state.scriptOffer &&
+      resolveCronJobConfigRevision({ ...previousJob, enabled: true }) !==
+        resolveCronJobConfigRevision({ ...nextJob, enabled: true })
+    ) {
+      delete nextJob.state.scriptOffer;
+    }
     plan.created = !previousJob;
     plan.updated =
       previousJob !== undefined &&

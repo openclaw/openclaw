@@ -26,6 +26,7 @@ import {
 import { retryQueuedChatMessage, resumeStoredChatOutboxes } from "./chat-send-actions.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
+import { createChatWorkContextAttachment } from "./components/chat-work-context-attachment.ts";
 import { getChatSessionProjection } from "./history-merge.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
 import { prepareOutboxPayload } from "./outbox-payloads.ts";
@@ -80,6 +81,7 @@ describe("attachment frame admission", () => {
       expect(host.chatQueue).toEqual([]);
       expect(listStoredChatOutboxes(host)).toEqual([]);
       expect(showToast).toHaveBeenCalledExactlyOnceWith({
+        severity: "error",
         message: "Too large to send: brief.pdf",
       });
     },
@@ -182,6 +184,8 @@ describe("structured Goal admission", () => {
     async (objective) => {
       const host = makeChatHost({
         chatMessage: objective,
+        chatGoalDraftMode:
+          objective === "/stop" ? { action: "start" } : { action: "start", fromCommand: true },
         chatAttachments: [createStagedAttachment("goal-document")],
         chatReplyTarget: {
           messageId: "message-a",
@@ -324,7 +328,8 @@ describe("composer recovery", () => {
       expect(host.chatReplyTarget).toBe(newerReply);
       expect(host.chatGoalDraftMode).toBe(newerGoal);
       expect(host.chatQueue[0]).toMatchObject({
-        sendError: "Chat settings update was interrupted. Review and retry when ready.",
+        sendError:
+          "Couldn’t update session settings. The update was interrupted. Review the settings before trying again.",
         sendState: "failed",
         text: "keep this send separate",
       });
@@ -393,6 +398,54 @@ describe("reply submission", () => {
 
 describe("Home work context admission", () => {
   it.each([
+    ["a Goal", "Draft the welcome email", true],
+    ["!status", "!status", false],
+    ["an unknown command", "/review-this", false],
+  ])(
+    "keeps an attached plugin reference after %s, which carries no context",
+    async (_, text, goal) => {
+      const reference = createChatWorkContextAttachment({
+        page: "workboard",
+        title: "Welcome email",
+      });
+      const host = makeChatHost({
+        chatMessage: text,
+        chatAttachments: [reference],
+        requestHandlers: { "chat.send": { status: "started" } },
+      });
+      await handleSendChat(
+        host,
+        undefined,
+        goal ? { intent: { kind: "session-goal-start", version: 1, issuedAtMs: 1 } } : undefined,
+      );
+      expect(findChatSendPayload(host)).not.toHaveProperty("workContext");
+      expect(host.chatAttachments).toEqual([reference]);
+    },
+  );
+
+  it("sends an attached plugin reference once as work context, never as a file", async () => {
+    const card = { page: "workboard", title: "Welcome email", detail: { cardId: "card-1" } };
+    const host = makeChatHost({
+      chatMessage: "Draft a reply",
+      chatAttachments: [createChatWorkContextAttachment(card)],
+      getWorkContext: () => undefined,
+      requestHandlers: { "chat.send": { status: "started" } },
+    });
+    await handleSendChat(host);
+    expect(findChatSendPayload(host)).toMatchObject({
+      message: "Draft a reply",
+      workContext: card,
+    });
+    expect(findChatSendPayload(host).attachments).toBeUndefined();
+    expect(host.chatAttachments).toEqual([]);
+    host.chatMessage = "And another";
+    await handleSendChat(host);
+    const sends = host.request.mock.calls.filter(([method]) => method === "chat.send");
+    expect(sends).toHaveLength(2);
+    expect(sends[1]?.[1]).not.toHaveProperty("workContext");
+  });
+
+  it.each([
     "queued",
     "included",
     "excluded",
@@ -438,6 +491,89 @@ describe("Home work context admission", () => {
 });
 
 describe("handleSendChat immediate local commands", () => {
+  it("sends a widget-prompt stop alias as marked text instead of aborting the run", async () => {
+    const host = makeChatHost({
+      connected: true,
+      chatMessage: "stop",
+      chatRunId: "active-source-run",
+      requestHandlers: { "chat.send": { status: "started" } },
+    });
+    await handleSendChat(host, "stop", { widgetPrompt: true });
+    // The widget's conversational text reaches chat.send with its provenance
+    // marker; no local alias interception may turn it into an abort.
+    const payload = findChatSendPayload(host);
+    expect(payload.message).toBe("stop");
+    expect(payload.widgetPrompt).toBe(true);
+    expect(
+      host.request.mock.calls.some(
+        ([method]) => method === "chat.abort" || method === "sessions.abort",
+      ),
+    ).toBe(false);
+    expect(host.chatQueue).toEqual([]);
+  });
+
+  it("still aborts an operator-typed stop alias immediately", async () => {
+    const host = makeChatHost({
+      connected: true,
+      chatMessage: "stop",
+      chatRunId: "active-source-run",
+      requestHandlers: { "chat.abort": { status: "ok" } },
+    });
+    await handleSendChat(host, "stop");
+    expect(
+      host.request.mock.calls.some(
+        ([method]) => method === "chat.abort" || method === "sessions.abort",
+      ),
+    ).toBe(true);
+    expect(host.request.mock.calls.some(([method]) => method === "chat.send")).toBe(false);
+  });
+  it.each(["completed", "failed"] as const)(
+    "runs /fork immediately and retains staged files when %s",
+    async (result) => {
+      const attachment = createStagedAttachment("fork-attachment");
+      const forkChatSession = vi.fn(async () => result);
+      const host = makeChatHost({
+        chatMessage: "/fork Release plan",
+        chatRunId: "active-source-run",
+        chatAttachments: [attachment],
+        forkChatSession,
+        requestHandlers: {},
+      });
+      await handleSendChat(host);
+      expect(forkChatSession).toHaveBeenCalledExactlyOnceWith("Release plan");
+      expect(host.chatMessage).toBe(result === "completed" ? "" : "/fork Release plan");
+      expect(host.chatAttachments).toHaveLength(1);
+      expect(host.chatAttachments[0]).toMatchObject(attachment);
+      expect(getChatAttachmentDataUrl(host.chatAttachments[0]!)).toBe(attachmentDataUrl);
+      expect(host.chatQueue).toEqual([]);
+      expect(host.request).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["draft", "session"])("preserves a newer %s while /fork settles", async (change) => {
+    const pending = createDeferred<"failed">();
+    const admitted = createDeferred();
+    const forkChatSession = vi.fn(() => {
+      admitted.resolve();
+      return pending.promise;
+    });
+    const host = makeChatHost({ chatMessage: "/fork", forkChatSession, requestHandlers: {} });
+    const sending = handleSendChat(host);
+    await admitted.promise;
+    expect(forkChatSession).toHaveBeenCalledExactlyOnceWith(undefined);
+    if (change === "session") {
+      host.sessionKey = "agent:main:new-selection";
+    }
+    const attachment = createStagedAttachment("new-fork-draft-attachment");
+    host.chatMessage = "A newer draft";
+    host.chatAttachments = [attachment];
+    pending.resolve("failed");
+    await sending;
+    expect(host.chatMessage).toBe("A newer draft");
+    expect(host.chatAttachments).toEqual([attachment]);
+    expect(host.request).not.toHaveBeenCalled();
+  });
+
   it("shows export read failures without clearing the draft or staged attachments", async () => {
     const attachment = createStagedAttachment("failed-export-att");
     const host = makeChatHost({
@@ -502,7 +638,7 @@ describe("handleSendChat immediate local commands", () => {
       expect(exportCurrentChat).not.toHaveBeenCalled();
       expect(host.request).not.toHaveBeenCalled();
       expect(host.chatError).toBe(
-        "Control UI exports Markdown through your browser. Run /export without a file path.",
+        "The web app exports Markdown through your browser. Run /export without a file path.",
       );
       expect(host.chatMessage).toBe(draft);
       expect(host.chatAttachments).toEqual([attachment]);
@@ -520,7 +656,7 @@ describe("handleSendChat immediate local commands", () => {
           ? [
               expect.objectContaining({
                 role: "system",
-                content: "There are no messages to export yet.",
+                content: "No messages to export yet.",
               }),
             ]
           : [],

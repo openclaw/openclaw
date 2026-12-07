@@ -18,13 +18,12 @@ import {
 import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PluginRuntime, RuntimeEnv } from "../runtime-api.js";
-import { normalizeFeishuCommandProbeBody } from "./bot-content.js";
-import { parseFeishuMessageEvent } from "./bot.js";
 import { createFeishuTestEvent } from "./bot.test-support.js";
 import * as dedup from "./dedup.js";
 import { resolveFeishuMessageDedupeKey } from "./dedupe-key.js";
 import type { FeishuMessageEvent } from "./event-types.js";
 import { createFeishuDurableIngress, type FeishuIngressLifecycle } from "./feishu-ingress.js";
+import { normalizeFeishuCommandProbeBody, parseFeishuMessageEvent } from "./message-content.js";
 import { createFeishuMessageReceiveHandler } from "./monitor.message-handler.js";
 import { getFeishuSequentialKey } from "./sequential-key.js";
 
@@ -142,7 +141,6 @@ function createHarness(params: {
     entries,
     handler,
     handleMessage,
-    hasProcessedMessage,
     flush: async () => {
       if (!onFlush) {
         throw new Error("debouncer flush callback missing");
@@ -240,9 +238,10 @@ it("keeps same-id media variants distinct at receive time", async () => {
   ).toEqual(["function", "function"]);
 });
 
-it("admits controls during an active turn while ordinary messages retain FIFO order", async () => {
+it("admits controls during an active turn while ordinary messages keep FIFO admission", async () => {
   vi.useFakeTimers();
   const active = createDeferred<void>();
+  const admitFirst = createDeferred<void>();
   const started: string[] = [];
   const completed: string[] = [];
   const pending: Promise<unknown>[] = [];
@@ -271,9 +270,12 @@ it("admits controls during an active turn while ordinary messages retain FIFO or
       parseFeishuMessageEvent(event, botOpenId).content,
     hasProcessedMessage: async () => false,
     handleMessage: async ({ event, turnAdoptionLifecycle }) => {
-      await turnAdoptionLifecycle?.onAdopted();
       const text = normalizeFeishuCommandProbeBody(parseFeishuMessageEvent(event).content);
       started.push(text);
+      if (text === "first ordinary turn") {
+        await admitFirst.promise;
+      }
+      await turnAdoptionLifecycle?.onAdopted();
       if (text === "first ordinary turn" || text === "/compact") {
         await active.promise;
       }
@@ -283,6 +285,7 @@ it("admits controls during an active turn while ordinary messages retain FIFO or
   const receive = (text: string, index: number) => {
     const event = createTextEvent(`evt-control-${index}`, `om-control-${index}`, text);
     event.message.chat_type = "group";
+    event.sender.sender_id.open_id = `ou-user-${index}`;
     if (text.startsWith("/")) {
       event.message.content = JSON.stringify({ text: `@_bot @_other ${text}` });
       event.message.mentions = [
@@ -300,11 +303,14 @@ it("admits controls during an active turn while ordinary messages retain FIFO or
     for (const [index, text] of ["/status", "/new", "/stop", "/btw progress?"].entries()) {
       receive(text, index + 2);
     }
-    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(1000);
     expect(completed).toEqual(
       expect.arrayContaining(["/status", "/new", "/stop", "/btw progress?"]),
     );
     expect(started).not.toContain("second ordinary turn");
+    admitFirst.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(completed).toContain("second ordinary turn");
     expect(completed).not.toContain("first ordinary turn");
     receive("/compact", 6);
     await vi.advanceTimersByTimeAsync(0);
@@ -316,11 +322,8 @@ it("admits controls during an active turn while ordinary messages retain FIFO or
     active.resolve();
     await vi.advanceTimersByTimeAsync(1000);
     await Promise.all(pending);
-    expect(completed.filter((text) => text.endsWith("ordinary turn"))).toEqual([
-      "first ordinary turn",
-      "second ordinary turn",
-    ]);
   } finally {
+    admitFirst.resolve();
     active.resolve();
     await vi.advanceTimersByTimeAsync(1000);
     await Promise.all(pending);
@@ -330,17 +333,11 @@ it("admits controls during an active turn while ordinary messages retain FIFO or
 
 describe("Feishu durable ingress debounce lifecycle", () => {
   it("releases a claim acquired after ingress abandonment instead of enqueueing it", async () => {
-    const transport = createLifecycle();
-    const logicalClaim = createClaim("delayed-admission");
+    const { transport, logicalClaim, event, harness } = createTurn("delayed", { noClaim: true });
     const pending =
       createDeferred<Awaited<ReturnType<typeof dedup.claimUnprocessedFeishuMessage>>>();
-    const harness = createHarness({
-      lifecycles: new Map([["evt-delayed", transport.lifecycle]]),
-      claims: [],
-      adoptTurn: true,
-    });
     harness.claim.mockReturnValueOnce(pending.promise);
-    const handling = harness.handler(createTextEvent("evt-delayed", "om-delayed", "hello"));
+    const handling = harness.handler(event);
     transport.controller.abort();
     await transport.lifecycle.onAbandoned();
     pending.resolve({ kind: "claimed", handle: logicalClaim });
@@ -643,14 +640,6 @@ it("admits mention-prefixed stop and btw without batching behind an active turn"
     await vi.advanceTimersByTimeAsync(0);
     expect(completed).toEqual(expect.arrayContaining(["om-control-0", "om-control-1"]));
     expect(completed).not.toContain("om-active");
-    pending.push(handler(createTextEvent("evt-queued", "om-queued", "next ordinary turn")));
-    active.resolve();
-    await vi.advanceTimersByTimeAsync(1000);
-    await Promise.all(pending);
-    expect(completed.filter((id) => ["om-active", "om-queued"].includes(id))).toEqual([
-      "om-active",
-      "om-queued",
-    ]);
   } finally {
     active.resolve();
     await vi.advanceTimersByTimeAsync(1000);

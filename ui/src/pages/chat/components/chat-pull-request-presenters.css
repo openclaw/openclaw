@@ -7,7 +7,7 @@
   margin-top: 0;
   padding: 4px 6px;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   background: transparent;
 }
 
@@ -31,11 +31,6 @@
 .chat-details .chat-pr.chat-pr--summary .chat-pr__title {
   font-size: 12px;
   line-height: 18px;
-}
-
-.chat-details[data-desktop] .chat-pr.chat-pr--summary .chat-pr__identity,
-.chat-details[data-desktop] .chat-pr.chat-pr--summary .chat-pr__title {
-  text-overflow: clip;
 }
 
 .chat-details[data-desktop] .chat-pr.chat-pr--summary .chat-pr__link {
@@ -101,7 +96,7 @@
   text-align: start;
 }
 
-.chat-pr-branch-menu .chat-pr__create:hover {
+.chat-pr-branch-menu .chat-pr__create:hover:not(:disabled) {
   background: var(--bg-hover);
 }
 
@@ -217,7 +212,7 @@
 }
 
 .chat-pr-menu__repository > :first-child,
-.chat-pr-menu__fact > span:not(.chat-pr-menu__value) {
+.chat-pr-menu__fact > span:not(.chat-pr-menu__value):not(.oc-menu-item__icon) {
   flex: 1;
   min-width: 0;
   overflow: hidden;
@@ -238,7 +233,7 @@
   gap: 6px;
 }
 
-.chat-pr-menu__group {
+.chat-pr-menu__group:not(:first-child) {
   margin-top: 4px;
   padding-top: 4px;
   border-top: 1px solid var(--border);
@@ -310,20 +305,13 @@
   min-height: 100%;
 }
 
-.chat-pr-mobile__group {
-  min-width: 0;
-  overflow: hidden;
-  border-radius: 14px;
-  background: var(--mobile-list-surface, color-mix(in srgb, var(--popover) 95%, var(--text) 5%));
-}
-
-.chat-pr-mobile__row {
+.chat-pr-mobile__row,
+.chat-pr-mobile__actions > a,
+.chat-pr-mobile__actions > button {
   display: flex;
   align-items: center;
   gap: 12px;
   width: 100%;
-  min-height: 64px;
-  padding: 10px 12px;
   border: 0;
   border-radius: 0;
   background: transparent;
@@ -332,7 +320,12 @@
   cursor: default;
 }
 
-.chat-pr-mobile__row + .chat-pr-mobile__row {
+.chat-pr-mobile__row {
+  min-height: 64px;
+  padding: 10px 12px;
+}
+
+.chat-pr-mobile__group > .chat-pr-mobile__row + .chat-pr-mobile__row {
   border-top: 1px solid var(--mobile-list-separator, var(--border-strong));
 }
 .chat-pr-mobile__state-icon,
@@ -405,7 +398,7 @@
   gap: 5px;
   flex-shrink: 0;
   padding: 3px 10px;
-  border-radius: 20px;
+  border-radius: var(--radius-xl);
   background: var(--bg);
   font-size: 12px;
 }
@@ -488,20 +481,10 @@
 .chat-pr-mobile__actions > a,
 .chat-pr-mobile__actions > button {
   position: relative;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  width: 100%;
   min-height: 46px;
   padding: 9px 12px;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  color: inherit;
   font-size: 14px;
-  text-align: start;
   text-decoration: none;
-  cursor: default;
 }
 .chat-pr-mobile__actions > :is(a, button):not(:first-child)::before {
   position: absolute;
@@ -528,7 +511,7 @@
   align-items: center;
   gap: 12px;
   padding: 14px;
-  border-radius: 14px;
+  border-radius: var(--radius-lg);
   background: var(--warn-subtle);
 }
 .chat-pr-mobile__recovery-copy {
@@ -609,13 +592,17 @@
   line-height: 18px;
 }
 
+.chat-pr-menu--drill.chat-pr-menu--compact.oc-menu {
+  width: 220px;
+}
+
 .chat-pr-menu--drill :is(.oc-menu-item, .chat-pr-menu__fact, .chat-pr__checks-row) {
   min-height: 32px;
   font: inherit;
-  border-radius: var(--radius-md);
+  border-radius: var(--menu-item-radius);
 }
 
-.chat-pr-menu--drill .chat-pr-menu__group {
+.chat-pr-menu--drill .chat-pr-menu__group:not(:first-child) {
   margin-top: 8px;
   padding-top: 8px;
 }
@@ -659,7 +646,7 @@
   gap: 10px;
   min-height: 60px;
   padding: 10px 8px;
-  border-radius: var(--radius-md);
+  border-radius: var(--menu-item-radius);
   font: inherit;
 }
 
@@ -681,7 +668,7 @@
   gap: 10px;
   min-height: 32px;
   padding: 6px 8px;
-  border-radius: var(--radius-md);
+  border-radius: var(--menu-item-radius);
   font: inherit;
 }
 
@@ -697,12 +684,10 @@
 
 @supports (corner-shape: superellipse(1.5)) {
   .chat-pr-menu--drill.oc-menu {
-    border-radius: calc(var(--radius-xl) * var(--openclaw-corner-radius-scale));
-    corner-shape: superellipse(1.5);
-  }
-
-  .chat-pr-menu--drill
-    :is(.oc-menu-item, .chat-ci__automation-option--menu, .chat-ci__job-summary) {
+    border-radius: max(
+      var(--menu-radius),
+      calc(var(--radius-xl) * var(--openclaw-corner-radius-scale))
+    );
     corner-shape: superellipse(1.5);
   }
 }

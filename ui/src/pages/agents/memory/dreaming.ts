@@ -13,6 +13,7 @@ import { registerDreamingEnglish } from "../../../i18n/locales/en-dreaming.ts";
 import { copyToClipboard } from "../../../lib/clipboard.ts";
 import type { RuntimeConfigCapability } from "../../../lib/config/runtime-config-capability.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
+import { formatTimeMs } from "../../../lib/format.ts";
 import {
   canCallGatewayMethod,
   isGatewayMethodAdvertised,
@@ -110,11 +111,13 @@ export type WikiPagePreview = {
   updatedAt?: string;
 };
 
+export type DreamingReviewPanel = "waiting" | "promotions" | "dailyLog" | "insights" | "wiki";
+
 export type DreamingViewState = {
   dreamIndex: number;
   dreamLastSwap: number;
-  activeSubTab: "scene" | "diary" | "advanced";
-  activeDiarySubTab: "dreams" | "insights" | "wiki";
+  /** Only one review list stays open, so the page stays short enough to scan. */
+  openReviewPanel: DreamingReviewPanel | null;
   advancedWaitingSort: "recent" | "signals";
   expandedInsightCards: Record<string, boolean>;
   expandedWikiCards: Record<string, boolean>;
@@ -145,8 +148,7 @@ export function createDreamingViewState(): DreamingViewState {
   return {
     dreamIndex: Math.floor(Math.random() * DREAM_PHRASE_KEYS.length),
     dreamLastSwap: 0,
-    activeSubTab: "scene",
-    activeDiarySubTab: "dreams",
+    openReviewPanel: null,
     advancedWaitingSort: "recent",
     expandedInsightCards: {},
     expandedWikiCards: {},
@@ -207,6 +209,15 @@ export function createDreamingState(
     wikiOverview: null,
     lastError: null,
   };
+}
+
+export function resolveDreamingNextCycle(status: DreamingState["dreamingStatus"]): string | null {
+  const nextRunAtMs = Object.values(status?.phases ?? {})
+    .flatMap((phase) =>
+      phase.enabled && typeof phase.nextRunAtMs === "number" ? [phase.nextRunAtMs] : [],
+    )
+    .toSorted((a, b) => a - b)[0];
+  return formatTimeMs(nextRunAtMs, { hour: "numeric", minute: "2-digit" }, "") || null;
 }
 
 type DreamingConfigCapability = Pick<
@@ -406,10 +417,13 @@ async function loadDreamingResourceSpec<Key extends DreamingResourceKey>(
     state.dreamingStatusError = null;
   }
   // The Memory owner replaces this state when its agent or connection epoch changes.
-  const promise = (async () => {
-    const payload = await client.request<DreamingResourcePayloads[Key]>(spec.method, { agentId });
-    spec.apply(state, payload);
-  })();
+  const promise = client
+    .request<DreamingResourcePayloads[Key]>(spec.method, { agentId })
+    .then((payload) => {
+      if (state.resourceReads[key]?.promise === promise) {
+        spec.apply(state, payload);
+      }
+    });
   const issued = { promise, pending: true };
   state.resourceReads[key] = issued;
   try {
@@ -445,8 +459,6 @@ export async function runDreamDiaryAction(
   }
   state.dreamDiaryActionLoading = true;
   state.dreamingStatusError = null;
-  clearSettledDreamingRead(state, "dreamingStatus");
-  clearSettledDreamingRead(state, "dreamDiary");
   state.dreamDiaryActionMessage = null;
   state.dreamDiaryActionArchivePath = null;
   try {
@@ -454,6 +466,8 @@ export async function runDreamDiaryAction(
     if (!isCurrent()) {
       return false;
     }
+    // Reads issued before this write cannot satisfy its refresh or publish stale data.
+    delete state.resourceReads.dreamingStatus;
     // Keep the confirmed receipt if a follow-up read is interrupted.
     state.dreamDiaryActionArchivePath =
       method === "doctor.memory.repairDreamingArtifacts"
@@ -467,6 +481,7 @@ export async function runDreamDiaryAction(
       method !== "doctor.memory.resetGroundedShortTerm" &&
       method !== "doctor.memory.repairDreamingArtifacts"
     ) {
+      delete state.resourceReads.dreamDiary;
       await loadDreamingResource(state, "dreamDiary");
     }
     if (!isCurrent()) {

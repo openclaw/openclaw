@@ -15,10 +15,13 @@ import {
 import { projectCronRunHistoryPage } from "../run-history.js";
 import type { CronJob } from "../types.js";
 import { loadCronStoreFromDatabase } from "./load.kernel.js";
+import { finalizeCronRunsInWorker } from "./run-finalization.worker.js";
 import { readCronRunRecordsInDatabase } from "./run-history.kernel.js";
 import { queueJob } from "./run-queue.test-support.js";
 import { cancelCronRequestsInWorker } from "./run-queue.worker.js";
 import { ensureCronRunReceiptSchema } from "./run-receipt-store.js";
+import { recoverCronRunsInWorker } from "./run-recovery.worker.js";
+import type { CronRunFinalizationOutcome } from "./runtime-worker.types.js";
 import { saveCronStoreInDatabase } from "./save.kernel.js";
 import type { CronSchedulerOperations, CronSchedulerSnapshot } from "./scheduler-actor.types.js";
 import { runCronSchedulerInWorker, stopCronSchedulerInWorker } from "./scheduler-actor.worker.js";
@@ -83,6 +86,40 @@ function withinWorker<T>(run: () => T): T {
   return runWithSqliteWorkerStateContext(
     { environment: { ...fixture.env, OPENCLAW_STATE_DIR: fixture.stateDir } },
     run,
+  );
+}
+
+function finishRun(
+  storeKey: string,
+  launch: Required<Pick<CronRunFinalizationOutcome, "job" | "runReceipt">>,
+  endedAt: number,
+  outcome: Partial<CronRunFinalizationOutcome> = {},
+) {
+  withinWorker(() =>
+    finalizeCronRunsInWorker(database, {
+      storeKey,
+      snapshot: {
+        nowMs: endedAt,
+        defaultAgentId: "main",
+        outcomes: [
+          {
+            jobId: launch.job.id,
+            job: launch.job,
+            runReceipt: launch.runReceipt,
+            status: "ok",
+            completionStatus: "succeeded",
+            errorReason: undefined,
+            deliveryState: {
+              status: "not-requested",
+              failureNotification: { status: "not-requested" },
+            },
+            startedAt: launch.runReceipt.startedAtMs,
+            endedAt,
+            ...outcome,
+          },
+        ],
+      },
+    }),
   );
 }
 
@@ -151,6 +188,43 @@ function storedScheduler(label: string, jobs: CronJob[]) {
 const singleJobScheduler = (id: string, dueAtMs: number, overrides: Partial<CronJob> = {}) =>
   storedScheduler(id, [job(id, dueAtMs, overrides)]);
 
+it("moves only the user-window retry into the newly active minute on timezone refresh", () => {
+  const due = now - 2 * minute;
+  const deferred = {
+    reason: "Outside this automation's active hours",
+    sinceMs: due,
+    attempts: 3,
+    retryAtMs: now + 90_000,
+  };
+  const waiting = (id: string, timezone?: string, reason = deferred.reason) =>
+    job(id, due, {
+      schedule: { kind: "at", at: new Date(due).toISOString() },
+      activeHours: { start: "12:00", end: "12:01", timezone },
+      state: { nextRunAtMs: due, admissionDeferred: { ...deferred, reason } },
+    });
+  const scheduler = storedScheduler("user-timezone-change", [
+    waiting("user"),
+    waiting("fixed", "America/New_York"),
+    waiting("busy", "user", "Automation deferred while its agent is busy"),
+  ]);
+  const inZone = (userTimezone: string) => ({ config: { ...snapshot.config, userTimezone } });
+  scheduler.start(now - 30_000, { snapshot: inZone("America/New_York") });
+  const { nextWakeAtMs } = scheduler.refresh({
+    nowMs: now - 20_000,
+    monotonicMs: 10_000,
+    snapshot: inZone("UTC"),
+  });
+  expect(nextWakeAtMs).toBe(now);
+  expect(scheduler.job("user").state).toMatchObject({
+    nextRunAtMs: due,
+    admissionDeferred: { ...deferred, retryAtMs: now },
+  });
+  for (const id of ["fixed", "busy"]) {
+    expect(scheduler.job(id).state.admissionDeferred?.retryAtMs).toBe(deferred.retryAtMs);
+  }
+  expect(jobIds(scheduler.tick(now, 30_000).launches)).toEqual(["user"]);
+});
+
 function observeWakes(channelName: string) {
   const receiver = new BroadcastChannel(channelName);
   const posted = vi.spyOn(BroadcastChannel.prototype, "postMessage");
@@ -167,6 +241,91 @@ function observeWakes(channelName: string) {
     },
   };
 }
+
+it.each(["same reminder", "fixed-UTC sibling"] as const)(
+  "keeps the earlier wake for the %s when the user timezone changes just before closing",
+  async (earlier) => {
+    const wake = now + 59_000;
+    const changedAt = wake - 500;
+    const due = now + (earlier === "same reminder" ? 29_000 : 35_000);
+    const window = { start: "12:00", end: "12:01" };
+    const jobs = [
+      job("user", due, {
+        schedule: { kind: "at", at: new Date(due).toISOString() },
+        activeHours: { ...window, timezone: "user" },
+        state: {
+          nextRunAtMs: due,
+          admissionDeferred: {
+            reason: "Outside this automation's active hours",
+            sinceMs: due,
+            attempts: 1,
+            retryAtMs: due + 30_000,
+          },
+        },
+      }),
+    ];
+    if (earlier === "fixed-UTC sibling") {
+      jobs.push(
+        job("fixed", wake, {
+          schedule: { kind: "at", at: new Date(wake).toISOString() },
+          activeHours: { ...window, timezone: "UTC" },
+        }),
+      );
+    }
+    const scheduler = storedScheduler(earlier, jobs);
+    using wakes = observeWakes(scheduler.channelName);
+    vi.setSystemTime(due);
+    scheduler.start(due, {
+      snapshot: { config: { ...snapshot.config, userTimezone: "America/New_York" } },
+    });
+    await vi.advanceTimersByTimeAsync(changedAt - due);
+    scheduler.refresh({
+      nowMs: changedAt,
+      monotonicMs: changedAt - due,
+      snapshot: { config: { ...snapshot.config, userTimezone: "UTC" } },
+    });
+    await vi.advanceTimersByTimeAsync(wake - changedAt);
+    expect(wakes.posted).toHaveBeenCalledOnce();
+    expect(jobIds(scheduler.tick(Date.now(), wake - due).launches).toSorted()).toEqual(
+      jobs.map((entry) => entry.id).toSorted(),
+    );
+  },
+);
+
+it.each([
+  { label: "backward-clock catch-up", skip: false, runOffset: 1_000 },
+  { label: "skip after edit", skip: true, runOffset: -301_000 },
+  { label: "backward-clock skip", skip: true, runOffset: 1_000 },
+  { label: "unedited skip control", skip: true, runOffset: undefined },
+])("admits the first live interval slot: $label", ({ skip, runOffset, label }) => {
+  const interval = 5 * minute;
+  const anchorMs = now - 2 * interval;
+  const first = anchorMs + interval;
+  const restartMs = now - 10;
+  const scheduler = singleJobScheduler(label, first, {
+    schedule: { kind: "every", everyMs: interval, anchorMs },
+    state: {
+      ...(runOffset === undefined
+        ? {}
+        : { runningAtMs: first + runOffset, runningScheduleChangeId: "committed-edit" }),
+      scheduleActivatedAtMs: anchorMs,
+      nextRunAtMs: first,
+    },
+  });
+  const recovery = withinWorker(() =>
+    recoverCronRunsInWorker(database, { storeKey: scheduler.storeKey, nowMs: restartMs }),
+  );
+  const started = scheduler.start(restartMs, {
+    skipJobIds: recovery.skipJobIds,
+    snapshot: { config: { ...snapshot.config, cronConfig: { skipMissedJobs: skip } } },
+  });
+  expect(started.launches).toHaveLength(skip ? 0 : 1);
+  for (const launch of started.launches) {
+    finishRun(scheduler.storeKey, launch, restartMs);
+  }
+  expect(scheduler.read()[0]?.state.nextRunAtMs).toBe(now);
+  expect(scheduler.tick(now, 10).launches).toHaveLength(1);
+});
 
 it.each(["every", "cron"] as const)(
   "advances a cancelled %s slot across scheduler and database restart",
@@ -367,6 +526,47 @@ it.each([false, true])("bounds forward clock catch-up with intervening refresh=%
   expect(scheduler.receipts()).toHaveLength(5);
 });
 
+it.each([false, true])("recovers stale cron slots unless skipMissedJobs=%s", (skipMissedJobs) => {
+  const healthy = job("stale-future", now + minute, {
+    schedule: cronSchedule,
+    state: {
+      nextRunAtMs: now + minute,
+      lastRunAtMs: now,
+      lastRunStatus: "ok",
+      lastDurationMs: 1_000,
+    },
+  });
+  const scheduler = storedScheduler(`missed-slot-${skipMissedJobs}`, [healthy]);
+  expect(
+    scheduler.start(now, {
+      snapshot: { config: { ...snapshot.config, cronConfig: { skipMissedJobs } } },
+    }).accepted,
+  ).toEqual([]);
+  scheduler.save([
+    {
+      ...healthy,
+      state: {
+        nextRunAtMs: now + 30 * minute,
+        lastRunAtMs: now - 120 * minute,
+        lastRunStatus: "ok",
+        lastDurationMs: 1_000,
+      },
+    },
+  ]);
+  const tick = scheduler.tick(now + 1_000, 1_000);
+  expect(jobIds(tick.launches)).toEqual(skipMissedJobs ? [] : ["stale-future"]);
+  if (skipMissedJobs) {
+    return;
+  }
+  let launch = tick.launches[0]!;
+  for (let slot = 1; slot <= 30; slot += 1) {
+    finishRun(scheduler.storeKey, launch, launch.runReceipt.startedAtMs + 100);
+    const next = scheduler.tick(now + slot * minute, slot * minute);
+    expect(jobIds(next.launches), `scheduled minute ${slot}`).toEqual(["stale-future"]);
+    launch = next.launches[0]!;
+  }
+});
+
 it("keeps the persisted next deadline when the wall clock moves backward", () => {
   const deadline = now + minute;
   const scheduler = singleJobScheduler("backward", deadline, { schedule: cronSchedule });
@@ -418,8 +618,8 @@ it("keeps scheduling for an active subscriber and resumes after every subscriber
 
   expect(
     scheduler.refresh({ paused: false, nowMs: deadline, monotonicMs: minute }).nextWakeAtMs,
-  ).toBe(deadline);
-  expect(jobIds(scheduler.tick(deadline, minute).accepted)).toEqual(["shared"]);
+  ).toBe(deadline + 2_000);
+  expect(jobIds(scheduler.tick(deadline + 2_000, minute + 2_000).accepted)).toEqual(["shared"]);
   expect(scheduler.receipts()).toHaveLength(1);
 });
 it("parks empty and disabled actors until an explicit row/config refresh", async () => {
@@ -462,13 +662,70 @@ it("observes future deadlines without SQL wakes and retries an unacknowledged du
 });
 
 it.each([
-  { name: "on-time long deadline", due: 10, elapsed: 10, accepted: 7 },
-  { name: "missed work after sleep", due: 1, elapsed: 60, accepted: 5 },
-])("bounds catch-up only for $name", ({ name, due, elapsed, accepted }) => {
+  { name: "on-time long deadline", due: 10, elapsed: 10, skip: undefined, accepted: 7 },
+  { name: "missed work after sleep", due: 1, elapsed: 60, skip: undefined, accepted: 5 },
+  { name: "a late wake", due: 1, elapsed: 1.05, skip: "late", accepted: 5 },
+  { name: "a clock jump", due: 1, elapsed: 1.05, skip: "jump", accepted: 0 },
+  { name: "a refreshed clock jump", due: 1, elapsed: 1.05, skip: "refreshed jump", accepted: 0 },
+] as const)("bounds catch-up only for $name", ({ name, due, elapsed, skip, accepted }) => {
   const scheduler = storedScheduler(
     name,
     jobSeries("job", 7, () => now + due * minute),
   );
+  const config = { ...snapshot.config, cronConfig: { skipMissedJobs: skip !== undefined } };
+  scheduler.start(now, { snapshot: { config } });
+  // A late wake moves wall and monotonic time together; a clock jump moves only the wall.
+  const atMs = now + (skip?.endsWith("jump") ? 60 : elapsed) * minute;
+  if (skip === "refreshed jump") {
+    scheduler.refresh({ nowMs: atMs, monotonicMs: elapsed * minute });
+  }
+  expect(scheduler.tick(atMs, elapsed * minute).accepted).toHaveLength(accepted);
+});
+
+it("backs off one deferred occurrence through restart and runs it once when admission clears", async () => {
+  const dueAt = now + 1_000;
+  const scheduler = singleJobScheduler("waiting", dueAt, {
+    payload: { kind: "agentTurn", message: "Synthetic pending occurrence" },
+    state: { nextRunAtMs: dueAt, lastRunStatus: "ok", consecutiveErrors: 0 },
+  });
   scheduler.start();
-  expect(scheduler.tick(now + elapsed * minute, elapsed * minute).accepted).toHaveLength(accepted);
+  let atMs = dueAt;
+  let launch = scheduler.tick(atMs, atMs - now).launches[0]!;
+  const busy = {
+    status: "skipped",
+    completionStatus: "failed",
+    admissionDeferred: true,
+    executionStarted: false,
+    summary: "Agent is busy",
+  } as const;
+  for (const [index, delay] of [30_000, 60_000, 120_000, 240_000, 300_000, 300_000].entries()) {
+    finishRun(scheduler.storeKey, launch, atMs, busy);
+    expect(scheduler.tick(atMs + 2_000, atMs + 2_000 - now).launches).toEqual([]);
+    expect(scheduler.job("waiting").state).toMatchObject({
+      nextRunAtMs: dueAt,
+      lastRunStatus: "ok",
+      consecutiveErrors: 0,
+      admissionDeferred: {
+        reason: "Agent is busy",
+        sinceMs: dueAt,
+        attempts: index + 1,
+        retryAtMs: atMs + delay,
+      },
+    });
+    expect(scheduler.receipts()).toHaveLength(1);
+    atMs += delay;
+    if (index === 5) {
+      // An elapsed wait remains the same occurrence, even with agent catch-up deferral enabled.
+      await scheduler.restart(atMs + 1, { deferAgentWork: true });
+      expect(scheduler.job("waiting").state.nextRunAtMs).toBe(dueAt);
+      atMs += 2;
+    }
+    launch = scheduler.tick(atMs, atMs - now).launches[0]!;
+    expect(launch).toBeDefined();
+  }
+  finishRun(scheduler.storeKey, launch, atMs);
+  expect(scheduler.job("waiting").state.admissionDeferred).toBeUndefined();
+  expect(scheduler.job("waiting").state.lastRunStatus).toBe("ok");
+  expect(scheduler.tick(atMs + 2_000, atMs + 2_000 - now).launches).toEqual([]);
+  expect(scheduler.receipts()).toHaveLength(1);
 });

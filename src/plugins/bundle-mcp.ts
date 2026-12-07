@@ -24,7 +24,7 @@ import type {
 } from "./bundle-mcp.types.js";
 import { encodePluginInstallDirName } from "./install-paths.js";
 import { resolveActivePluginInstallRoots } from "./install-root-context.js";
-import type { PluginManifestRegistry } from "./manifest-registry.js";
+import type { PluginManifestRecord, PluginManifestRegistry } from "./manifest-registry.js";
 import type { PluginBundleFormat } from "./manifest-types.js";
 import { pluginCacheExistsSync, pluginCacheRealpathSync } from "./plugin-cache-files.js";
 
@@ -390,9 +390,28 @@ function loadBundleFileBackedMcpConfig(params: {
   };
 }
 
+function resolveMcpConfigEnablement(
+  server: BundleMcpServerConfig,
+  pluginConfig: unknown,
+): BundleMcpServerConfig {
+  if (!Object.hasOwn(server, "enabledByConfig")) {
+    return server;
+  }
+  const { enabledByConfig, ...transport } = server;
+  let value = pluginConfig;
+  if (!isStringArray(enabledByConfig) || enabledByConfig.length === 0) {
+    return { ...transport, enabled: false };
+  }
+  for (const key of enabledByConfig) {
+    value = key && isRecord(value) && Object.hasOwn(value, key) ? value[key] : undefined;
+  }
+  return { ...transport, enabled: value === true };
+}
+
 function loadRootRelativeMcpConfig(params: {
   rootDir: string;
   mcpServers: Record<string, BundleMcpServerConfig>;
+  pluginConfig?: unknown;
 }): { config: BundleMcpRuntimeConfig; diagnostics: string[] } {
   const rootDir = path.resolve(params.rootDir);
   const servers = normalizeImportedMcpServers(params.mcpServers);
@@ -401,7 +420,11 @@ function loadRootRelativeMcpConfig(params: {
       mcpServers: Object.fromEntries(
         Object.entries(servers).map(([serverName, server]) => [
           serverName,
-          absolutizeBundleMcpServer({ rootDir, baseDir: rootDir, server }),
+          absolutizeBundleMcpServer({
+            rootDir,
+            baseDir: rootDir,
+            server: resolveMcpConfigEnablement(server, params.pluginConfig),
+          }),
         ]),
       ),
       prepareDataDirsByServer: Object.fromEntries(
@@ -529,6 +552,7 @@ export function loadEnabledBundleMcpConfig(params: {
             loadRootRelativeMcpConfig({
               rootDir: record.rootDir,
               mcpServers: record.mcpServers,
+              pluginConfig: params.cfg?.plugins?.entries?.[record.id]?.config,
             }),
           )
         : undefined,
@@ -545,18 +569,48 @@ export function loadEnabledBundleMcpConfig(params: {
   };
 }
 
+/** MCP servers one plugin declares, whether or not it is enabled. */
+export function loadPluginDeclaredMcpServers(
+  record: Pick<PluginManifestRecord, "id" | "format" | "bundleFormat" | "rootDir" | "mcpServers">,
+): Record<string, BundleMcpServerConfig> {
+  if (record.format === "bundle") {
+    return record.bundleFormat
+      ? loadBundleMcpConfig({
+          pluginId: record.id,
+          rootDir: record.rootDir,
+          bundleFormat: record.bundleFormat,
+        }).config.mcpServers
+      : {};
+  }
+  return record.mcpServers
+    ? loadRootRelativeMcpConfig({ rootDir: record.rootDir, mcpServers: record.mcpServers }).config
+        .mcpServers
+    : {};
+}
+
 function withMcpPluginOwnership(
   pluginId: string,
   loaded: { config: BundleMcpRuntimeConfig; diagnostics: string[] },
 ) {
+  // A declared capability is not consent to activate it. Omit optional defaults
+  // before merging plugins so they cannot shadow another plugin's active server.
+  const mcpServers = Object.fromEntries(
+    Object.entries(loaded.config.mcpServers).filter(([, server]) => server.enabled !== false),
+  );
   // Merge provenance alongside the server map so a later declaration owns both.
   // Reconstructing ownership from inspection names would attribute shadowed servers twice.
   return {
     ...loaded,
     config: {
       ...loaded.config,
+      mcpServers,
+      prepareDataDirsByServer: Object.fromEntries(
+        Object.entries(loaded.config.prepareDataDirsByServer).filter(([name]) =>
+          Object.hasOwn(mcpServers, name),
+        ),
+      ),
       pluginIdsByServer: Object.fromEntries(
-        Object.keys(loaded.config.mcpServers).map((name) => [name, pluginId]),
+        Object.keys(mcpServers).map((name) => [name, pluginId]),
       ),
     },
   };

@@ -310,29 +310,24 @@ suite.define(() => {
         }
         const firstMessage = page.locator(".chat-group.user").first();
         const bubble = firstMessage.locator(".chat-bubble").first();
-        const details = page
-          .locator(".mobile-header__title")
-          .or(
-            page
-              .getByRole("button", { name: "Details", exact: true })
-              .and(page.locator(".chat-details-toggle")),
-          )
+        const headerControl = page
+          .locator(".mobile-header__title, .chat-header-session-menu__trigger")
           .filter({ visible: true })
           .first();
-        await waitForMessageGeometry(bubble, [details, textarea]);
+        await waitForMessageGeometry(bubble, [headerControl, textarea]);
         await (mobile ? bubble.tap() : bubble.hover());
         const actions = firstMessage.locator(".chat-group-footer-actions");
         await expect(actions.locator(".chat-copy-btn")).toBeVisible();
-        await waitForMessageGeometry(bubble, [details, actions]);
-        const detailsBox = (await details.boundingBox())!;
+        await waitForMessageGeometry(bubble, [headerControl, actions]);
+        const headerControlBox = (await headerControl.boundingBox())!;
         const transcriptBoxes = await Promise.all([bubble.boundingBox(), actions.boundingBox()]);
         for (const box of transcriptBoxes) {
           expect(
             box &&
-              (detailsBox.x + detailsBox.width <= box.x ||
-                box.x + box.width <= detailsBox.x ||
-                detailsBox.y + detailsBox.height <= box.y ||
-                box.y + box.height <= detailsBox.y),
+              (headerControlBox.x + headerControlBox.width <= box.x ||
+                box.x + box.width <= headerControlBox.x ||
+                headerControlBox.y + headerControlBox.height <= box.y ||
+                box.y + box.height <= headerControlBox.y),
             `${name}: Header controls must clear the first message and its actions`,
           ).toBe(true);
         }
@@ -344,7 +339,7 @@ suite.define(() => {
           ? page.touchscreen.tap(sendPoint.x, sendPoint.y)
           : page.mouse.click(sendPoint.x, sendPoint.y));
         await gateway.waitForRequest("chat.send");
-        const stop = page.getByRole("button", { name: "Stop generating" });
+        const stop = page.getByRole("button", { name: "Stop", exact: true });
         await expect(stop).toBeVisible();
         const stopBounds = await stop.boundingBox();
         expect(stopBounds && { width: stopBounds.width, height: stopBounds.height }).toEqual({
@@ -376,7 +371,7 @@ suite.define(() => {
               await expectEditableDraft(page, visibleHeight + offsetTop, mobile);
             }
             if (scale === 1) {
-              await reach("Stop generating", visibleHeight + offsetTop);
+              await reach("Stop", visibleHeight + offsetTop);
             }
           }
           await visualViewport(page, height);
@@ -391,14 +386,14 @@ suite.define(() => {
           await waitForLayoutSettled(page, ".chat-main__conversation-frame");
           const bounds = (await frame.boundingBox())!;
           await expectEditableDraft(page, bounds.y + bounds.height, mobile);
-          await reach("Stop generating", bounds.y + bounds.height);
+          await reach("Stop", bounds.y + bounds.height);
           await frame.evaluate((element: HTMLElement) => {
             element.style.removeProperty("flex");
           });
         }
         if (mobile && width > height) {
           await visualViewport(page, height - 240);
-          const point = await reach("Stop generating", height - 240);
+          const point = await reach("Stop", height - 240);
           await page.touchscreen.tap(point.x, point.y);
         } else {
           await stop.click();
@@ -425,7 +420,7 @@ suite.define(() => {
           await navigationDrawerToggle(page).click();
           await expect(page.locator(".shell--nav-drawer-open")).toBeVisible();
           await readSurface(".shell-nav", "drawer");
-          await page.getByRole("button", { name: "Filter & sort", exact: true }).click();
+          await page.getByRole("button", { name: /^Filter & sort · /, exact: true }).click();
           await expect(page.locator(".sidebar-session-filter-panel")).toBeVisible();
           await readSurface(".sidebar-session-filter-panel", "filter-sheet");
           await page.keyboard.press("Escape");
@@ -438,18 +433,21 @@ suite.define(() => {
         expect(generating.scrollWidth).toBeLessThanOrEqual(width);
         if (mobile) {
           const usableWidth = width - left - right;
-          for (const [frame, inset] of [
-            [fresh, 20],
-            [generating, 16],
-          ] as const) {
-            const margin = Math.max(inset, (usableWidth - 768) / 2);
+          // A phone draft starts at the same edges as the session it opens.
+          for (const frame of [fresh, generating]) {
+            const margin = Math.max(16, (usableWidth - 768) / 2);
             expect(frame.composer.left).toBeCloseTo(left + margin, 0);
             expect(frame.composer.right).toBeCloseTo(width - right - margin, 0);
           }
           expect(generating.composer.left).toBeCloseTo(chat.composer.left, 0);
           expect(generating.composer.right).toBeCloseTo(chat.composer.right, 0);
-          expect(chat.thread!.left).toBeCloseTo(chat.composer.left, 0);
-          expect(chat.thread!.right).toBeCloseTo(chat.composer.right, 0);
+          // Comment pins may need more room than the composer; both share the usable center.
+          expect(chat.thread!.left).toBeGreaterThanOrEqual(chat.composer.left);
+          expect(chat.thread!.right).toBeLessThanOrEqual(chat.composer.right);
+          expect(chat.thread!.left + chat.thread!.right).toBeCloseTo(
+            chat.composer.left + chat.composer.right,
+            0,
+          );
         }
       },
     );

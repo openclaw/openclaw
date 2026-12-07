@@ -9,6 +9,7 @@ import { expect, it, vi } from "vitest";
 import { GitHistory } from "./git-history.js";
 import { SqliteIdentityStore } from "./identity-store.js";
 import { Receipt, GitStatus } from "./mutation-contract.js";
+import { PublicationFiles } from "./publication-files.js";
 import { KnowledgeStorage } from "./storage.js";
 import {
   afterTest,
@@ -65,10 +66,24 @@ it("default repository, exact grouped content, clean index, actor, and one commi
       checkedWriter = true;
     }
   });
-  const saved = await service.save(input, f.access, "operator");
+  let checkedAuthority = false;
+  const saved = await service.save(
+    input,
+    {
+      ...f.access,
+      assertCurrent() {
+        if (checkedWriter) {
+          f.store.withDatabase((db) => db.exec("PRAGMA busy_timeout=0; BEGIN IMMEDIATE; ROLLBACK"));
+          checkedAuthority = true;
+        }
+      },
+    },
+    "operator",
+  );
   expect(Check(Receipt, saved)).toBeTruthy();
   expect(saved.git!.state, JSON.stringify(saved)).toBe("committed");
   expect(checkedWriter).toBe(true);
+  expect(checkedAuthority).toBe(true);
   expect(git(f.root, "rev-list", "--count", "HEAD")).toBe("1");
   const sourceId = (await f.read(saved.id))!.metadata.evidence![0]!.source;
   expect(sourceId).toMatch(/^[a-f0-9]{64}$/);
@@ -119,6 +134,44 @@ it("missing Git is nonfatal and later availability catches up every version in o
   expect(git(f.root, "show", `HEAD^:private/${first.path}`)).toMatch(/First bytes/);
   expect(git(f.root, "show", `HEAD:private/${first.path}`)).toMatch(/Second bytes/);
   expect(f.service.history(f.access, {}).git.pending).toBe(0);
+
+  const excerpt = "The workshop minutes were approved.";
+  const requestId = randomUUID();
+  const saved = await unavailable.remember(
+    { requestId, attribution: "Minutes", excerpt, items: [{ kind: "fact", text: "Approved." }] },
+    f.access,
+    "agent",
+  );
+  expect(saved.receipt?.git?.state).toBe("unavailable");
+  const source = `private/artifacts/${requestId}/excerpt.txt`;
+  await rename(path.join(f.root, source), path.join(f.base, "moved-excerpt.txt"));
+  expect(f.service.resume(f.access, requestId).git?.state).toBe("committed");
+  expect(git(f.root, "show", "HEAD:" + source)).toBe(excerpt);
+});
+
+it("returns the published receipt when pending Git checkpoint data is unreadable", async () => {
+  const f = await fixture();
+  const input = draft();
+  const interrupted = new KnowledgeStorage(
+    f.config,
+    f.store,
+    undefined,
+    new GitHistory(f.root, path.join(f.base, "missing-git")),
+  );
+  const saved = await interrupted.save(input, f.access, "agent");
+  expect(saved.git?.state).toBe("unavailable");
+  f.store.withDatabase((db) =>
+    db.prepare("UPDATE git_jobs SET batch=? WHERE state!='committed'").run("{"),
+  );
+  const resumed = f.service.resume(f.access, input.requestId);
+  expect(resumed).toMatchObject({
+    id: saved.id,
+    requestId: input.requestId,
+    state: "published",
+    git: { state: "pending" },
+  });
+  expect((await f.read(saved.id))?.id).toBe(saved.id);
+  expect(f.service.history(f.access, {}).git.pending).toBe(1);
 });
 
 it("existing repo staging, unrelated dirty files, and same-path staged bytes survive", async () => {
@@ -240,7 +293,16 @@ it("external edits are one observed batch; rename and deletion keep per-file his
     const p = path.join(f.root, "private", r.path);
     await writeFile(p, (await readFile(p, "utf8")).replace("First bytes.", "External bytes."));
   }
+  const snapshot = PublicationFiles.prototype.snapshot.bind(new PublicationFiles(f.root));
+  const snapshots = vi
+    .spyOn(PublicationFiles.prototype, "snapshot")
+    .mockImplementation((...args) => {
+      f.store.withDatabase((db) => db.exec("PRAGMA busy_timeout=0; BEGIN IMMEDIATE; ROLLBACK"));
+      return snapshot(...args);
+    });
+  afterTest(() => snapshots.mockRestore());
   await f.read(a.id);
+  expect(snapshots).toHaveBeenCalled();
   expect(git(f.root, "rev-list", "--count", "HEAD")).toBe("3");
   expect(
     git(f.root, "diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD").split("\n").length,

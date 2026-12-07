@@ -11,6 +11,65 @@ import {
   normalizeOptionalProtocolString,
 } from "./protocol-value-normalization.js";
 
+// Closed, identity-free causes: a failed check never grants continued access.
+const accessCauses = {
+  "access-record-inactive": false,
+  "profile-invalidated": false,
+  "plugin-lifetime-retired": true,
+  "policy-unavailable": true,
+  "policy-set-changed": true,
+  "policy-check-failed": false,
+  "grant-revoked": false,
+} as const;
+
+export type GatewayOperatorAccessCause = keyof typeof accessCauses;
+
+export function readGatewayOperatorAccessCause(value: unknown): GatewayOperatorAccessCause | null {
+  return typeof value === "string" && Object.hasOwn(accessCauses, value)
+    ? (value as GatewayOperatorAccessCause) // SAFETY: the own-key check restricts value to this closed table.
+    : null;
+}
+
+export function gatewayOperatorAccessError(cause: GatewayOperatorAccessCause) {
+  return accessError(
+    cause,
+    `Gateway access stopped [access-cause=${cause}]; ${accessCauses[cause] ? "retry after policy refresh." : "ask an administrator to restore access."}`,
+  );
+}
+
+function accessError(cause: GatewayOperatorAccessCause, message: string) {
+  const retryable = accessCauses[cause];
+  return {
+    code: "FORBIDDEN",
+    message,
+    details: { code: ConnectErrorDetailCodes.OPERATOR_ACCESS_DENIED, accessCause: cause },
+    retryable,
+    retryAfterMs: retryable ? 30_000 : undefined,
+  };
+}
+
+export function isGatewayOperatorAccessRetryable(details: unknown): boolean {
+  const cause = isProtocolRecord(details)
+    ? readGatewayOperatorAccessCause(details.accessCause)
+    : null;
+  return cause !== null && accessCauses[cause];
+}
+
+/** Only the access owner's coded closes participate; other 4001 policy changes still reconnect. */
+export function readGatewayOperatorAccessClose(code: number, reason: string) {
+  if (code !== 4001) {
+    return null;
+  }
+  // Preserve the owner's message; the deployed uncoded denial is terminal too.
+  const match =
+    /^Gateway access (?:stopped \[access-cause=([a-z-]+)\]; |is not active for this account;)/.exec(
+      reason,
+    );
+  return match
+    ? accessError(readGatewayOperatorAccessCause(match[1]) ?? "policy-check-failed", reason)
+    : null;
+}
+
 /** Structured connect-error codes carried in gateway error `details.code`. */
 export const ConnectErrorDetailCodes = {
   AUTH_REQUIRED: "AUTH_REQUIRED",
@@ -83,6 +142,7 @@ type PairingConnectErrorDetails = {
   retryable?: boolean;
   pauseReconnect?: boolean;
   waitForResolution?: boolean;
+  tickIntervalMs?: number;
   deviceId?: string;
   requestedRole?: string;
   requestedScopes?: string[];
@@ -241,6 +301,7 @@ function createPairingConnectErrorDetails(
     ...(params.waitForResolution !== undefined
       ? { waitForResolution: params.waitForResolution }
       : {}),
+    ...(params.tickIntervalMs !== undefined ? { tickIntervalMs: params.tickIntervalMs } : {}),
     ...(params.deviceId ? { deviceId: params.deviceId } : {}),
     ...(params.requestedRole ? { requestedRole: params.requestedRole } : {}),
     ...(params.requestedScopes ? { requestedScopes: params.requestedScopes } : {}),
@@ -289,6 +350,7 @@ export function buildPairingConnectErrorDetails(
     retryable: params.retryable,
     pauseReconnect: params.pauseReconnect,
     waitForResolution: params.waitForResolution,
+    tickIntervalMs: params.tickIntervalMs,
   });
 }
 
@@ -341,6 +403,12 @@ export function readPairingConnectErrorDetails(
       typeof details.pauseReconnect === "boolean" ? details.pauseReconnect : undefined,
     waitForResolution:
       typeof details.waitForResolution === "boolean" ? details.waitForResolution : undefined,
+    tickIntervalMs:
+      typeof details.tickIntervalMs === "number" &&
+      Number.isSafeInteger(details.tickIntervalMs) &&
+      details.tickIntervalMs > 0
+        ? details.tickIntervalMs
+        : undefined,
   });
 }
 
@@ -377,10 +445,13 @@ export function readConnectPairingRequiredMessage(
   };
 }
 
+// A remote client's own approve call hits the same pairing gate, so name the Gateway host.
 const PAIRING_APPROVAL_REMEDIATION =
-  "Run `openclaw devices approve --latest` to preview the pending request, then rerun the printed " +
-  "`openclaw devices approve <requestId>` command and reconnect (pass the same --url and " +
-  "--token/--password flags if you connected with explicit credentials).";
+  "Approve this request from the Gateway host: run " +
+  "`openclaw devices approve --latest` there to preview the pending request, then run the printed " +
+  "`openclaw devices approve <requestId>` command (add --url and --token/--password if that " +
+  "CLI needs them to reach the Gateway), or approve it in the Gateway's Control UI " +
+  "(Settings -> Devices). Then reconnect.";
 const DEVICE_TOKEN_REMEDIATION =
   "Rotate the paired-device token with `openclaw devices rotate --device <deviceId> --role operator`, then reconnect.";
 const SHARED_TOKEN_REMEDIATION =
@@ -535,9 +606,7 @@ function formatProtocolMismatchMessage(message: string | undefined, details: unk
   const parts: string[] = [];
   if (clientMin !== undefined && clientMax !== undefined) {
     parts.push(
-      clientMin === clientMax
-        ? `Control UI v${clientMin}`
-        : `Control UI v${clientMin}-v${clientMax}`,
+      clientMin === clientMax ? `Web app v${clientMin}` : `Web app v${clientMin}-v${clientMax}`,
     );
   }
   if (expected !== undefined) {

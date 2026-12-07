@@ -1,10 +1,16 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
-import type { ModelCatalogEntry } from "../../agents/model-catalog.js";
+import {
+  createClaudeCliBackends,
+  testing as cliBackendsTesting,
+} from "../../agents/cli-backends.test-support.js";
+import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
 import { enqueueFollowupRun } from "../../auto-reply/reply/queue/enqueue.js";
 import { clearFollowupQueue } from "../../auto-reply/reply/queue/state.js";
+import { resolveReplySessionRolloverState } from "../../auto-reply/reply/session-rollover-state.js";
 import { setRuntimeConfigSnapshot } from "../../config/io.js";
 import type { SessionEntry } from "../../config/sessions.js";
+import { resolveResetPreservedSelection } from "../../config/sessions/reset-preserved-selection.js";
 import type { AgentEntryConfig } from "../../config/types.agents.js";
 import type { GatewayOperatorRoleDefinition } from "../../config/types.gateway.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -260,6 +266,7 @@ beforeAll(async () => {
 });
 
 afterEach(() => {
+  cliBackendsTesting.resetDepsForTest();
   vi.restoreAllMocks();
 });
 
@@ -544,6 +551,78 @@ describe("sessions.patch personal model-account ownership", () => {
 });
 
 describe("explicit session model runtimes", () => {
+  it.each([false, true])(
+    "keeps the configured default model runtime across reset only when explicitly chosen (%s)",
+    async (explicit) => {
+      cliBackendsTesting.setDepsForTest({ resolveRuntimeCliBackends: createClaudeCliBackends });
+      const key = `agent:main:default-runtime-${explicit}`;
+      const model = "anthropic/claude-sonnet-4-6";
+      cfg.agents!.defaults!.model = model;
+      cfg.agents!.defaults!.models = { [model]: { agentRuntime: { id: "claude-cli" } } };
+      await seedSession(key, {});
+      runtimeChoice.prepare.mockImplementation(async ({ runtimeId, preferredRuntimeId }) => ({
+        kind: "ready",
+        runtimeId: runtimeId ?? preferredRuntimeId ?? "claude-cli",
+        validate: () => undefined,
+      }));
+      const response = await patchSession({
+        key,
+        model,
+        ...(explicit ? { agentRuntime: "claude-cli" } : {}),
+      });
+      expect(response[0], response[2]?.message).toBe(true);
+      const stored = readSession(key)!;
+      expect(stored.modelOverrideSource).toBe("default");
+      expect(stored.agentRuntimeOverride).toBe("claude-cli");
+      expect(stored.agentRuntimeOverrideSource).toBe(explicit ? "user" : undefined);
+      const reset = resolveResetPreservedSelection({ entry: stored });
+      const rollover = resolveReplySessionRolloverState(stored, key);
+      for (const next of [reset, rollover]) {
+        expect(next.agentRuntimeOverride).toBe(explicit ? "claude-cli" : undefined);
+        expect(next.agentRuntimeOverrideSource).toBe(explicit ? "user" : undefined);
+      }
+      if (explicit) {
+        const clear = await patchSession({ key, agentRuntime: null });
+        expect(clear[0], clear[2]?.message).toBe(true);
+        expect(readSession(key)?.agentRuntimeOverrideSource).toBeUndefined();
+      }
+    },
+  );
+  it.each([
+    { agentRuntime: undefined, expectedRuntime: "claude-cli" },
+    { agentRuntime: "openclaw", expectedRuntime: "openclaw" },
+  ])(
+    "routes a provider switch to $expectedRuntime when runtime is $agentRuntime",
+    async ({ agentRuntime, expectedRuntime }) => {
+      cliBackendsTesting.setDepsForTest({ resolveRuntimeCliBackends: createClaudeCliBackends });
+      const key = `agent:main:provider-switch-${expectedRuntime}`;
+      cfg.agents!.defaults!.models = {
+        "openai/gpt-5.6-sol": {},
+        "anthropic/*": { agentRuntime: { id: "claude-cli" } },
+      };
+      await seedSession(key, { ...selectedModel, agentRuntimeOverride: "openclaw" });
+      runtimeChoice.prepare.mockImplementation(async ({ runtimeId, preferredRuntimeId }) => ({
+        kind: "ready",
+        runtimeId: runtimeId ?? preferredRuntimeId ?? "openclaw",
+        validate: () => undefined,
+      }));
+
+      const response = await patchSession({
+        key,
+        model: "anthropic/claude-sonnet-4-6",
+        ...(agentRuntime ? { agentRuntime } : {}),
+      });
+
+      expect(response[0], response[2]?.message).toBe(true);
+      expect(response[1]).toMatchObject({ resolved: { agentRuntime: { id: expectedRuntime } } });
+      expect(readSession(key)).toMatchObject({
+        providerOverride: "anthropic",
+        modelOverride: "claude-sonnet-4-6",
+        agentRuntimeOverride: expectedRuntime,
+      });
+    },
+  );
+
   it.each([
     { model: undefined, agentRuntime: "codex" },
     { model: "gpt-5.6-sol", agentRuntime: "codex" },
@@ -636,7 +715,7 @@ describe("explicit session model runtimes", () => {
         requestedRouteResolution: "resolved",
       });
     } finally {
-      clearFollowupQueue(sessionKey);
+      clearFollowupQueue(sessionKey, "reset");
     }
   });
 

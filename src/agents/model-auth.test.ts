@@ -10,6 +10,11 @@ import {
   createApiKeyCredential as keyCredential,
   createAuthProfileStoreFixture as authStore,
 } from "./auth-profiles/credential-fixtures.test-support.js";
+import {
+  createFailedOAuthRefreshFence,
+  createOAuthRefreshFence,
+} from "./auth-profiles/oauth-refresh-marker.js";
+import type { OAuthCredential } from "./auth-profiles/types.js";
 import { CUSTOM_LOCAL_AUTH_MARKER } from "./model-auth-markers.js";
 import {
   attachModelProviderRequestTransport,
@@ -680,6 +685,22 @@ describe("resolveApiKeyForProviderCore", () => {
     ).rejects.toThrow('No API key found for provider "openai"');
   });
 
+  it("asks for a new sign-in, not an API key, when the saved sign-in has ended", async () => {
+    // A rejected refresh leaves the profile as a failed fence; the run then plans no fallback.
+    const id = "acme:me@example.test";
+    const credential = { type: "oauth", provider: "acme", access: "a", refresh: "r", expires: 0 };
+    const ended = createFailedOAuthRefreshFence(
+      createOAuthRefreshFence({ profileId: id, credential: credential as OAuthCredential }),
+    );
+    const store = authStore({ [id]: ended });
+    await expect(
+      storedAuth("acme", undefined, { allowAuthProfileFallback: false, store }),
+    ).rejects.toMatchObject({
+      message: `The acme sign-in "${id}" has ended or was rejected.`,
+      cause: expect.objectContaining({ reason: "refresh_rejected" }),
+    });
+  });
+
   it("prefers explicit api-key provider SecretRef config over ambient auth profiles", async () => {
     const { sourceConfig } = publishManagedKey(undefined, "sk-runtime-cliproxy", "api-key");
 
@@ -766,28 +787,29 @@ describe("resolveApiKeyForProviderCore – synthetic local auth for custom provi
   });
 
   it.each([
-    [0, true],
-    [1, true],
-    [0, false],
-    [1, false],
+    [0, "http://192.168.0.222:11434/v1", "ollama-local", true],
+    [1, "http://192.168.0.222:11434/v1", "ollama-local", true],
+    [0, "https://api.example.com/v1", "ollama-local", false],
+    [1, "https://api.example.com/v1", "ollama-local", false],
+    [1, "http://llama:8080/v1", "ollama-local", true],
+    [1, "http://llama:8080/v1", undefined, false],
   ] as const)(
-    "resolves local-marker auth with %i saved rows only for local endpoints (%s)",
-    async (modelCount, local) => {
-      const provider = local ? "custom-192-168-0-222-11434" : "custom-remote";
+    "resolves local auth with %i saved rows at %s and key %s: %s",
+    async (modelCount, baseUrl, apiKey, accepted) => {
       const result = configuredAuth(
-        provider,
+        "mylocal",
         {
-          baseUrl: local ? "http://192.168.0.222:11434/v1" : "https://api.example.com/v1",
+          baseUrl,
           api: "openai-completions",
-          apiKey: "ollama-local",
+          apiKey,
           models: Array.from({ length: modelCount }, () => createModelConfig()),
         },
         { allowAuthProfileFallback: false },
       );
-      if (local) {
+      if (accepted) {
         expectAuthFields(await result, CUSTOM_LOCAL_AUTH_MARKER, "models.json (local marker)");
       } else {
-        await expect(result).rejects.toThrow('No API key found for provider "custom-remote"');
+        await expect(result).rejects.toThrow('No API key found for provider "mylocal"');
       }
     },
   );
@@ -821,6 +843,7 @@ describe("applyLocalNoAuthHeaderOverride", () => {
   it("marks synthetic local OpenAI-compatible auth so SDK request headers clear Authorization", () => {
     const headers = Object.freeze({
       "X-Test": "1",
+      "X-Removed": null,
       Authorization: "synthetic",
       authorization: "synthetic",
       AUTHORIZATION: "synthetic",
@@ -842,6 +865,7 @@ describe("applyLocalNoAuthHeaderOverride", () => {
 
     expect(model.headers).toEqual({
       "X-Test": "1",
+      "X-Removed": null,
       Authorization: null,
       authorization: null,
       AUTHORIZATION: null,
@@ -956,6 +980,59 @@ describe("applyAuthHeaderOverride", () => {
     );
   });
 
+  it.each(["authorization-bearer", "header"] as const)(
+    "preserves exchanged %s credentials across repeated SecretRef protection",
+    async (mode) => {
+      const { applyPreparedRuntimeAuthToModel } = await import("./provider-request-config.js");
+      const { protectPreparedProviderRuntimeAuth } =
+        await import("./provider-runtime-auth-protection.js");
+      const auth = (value: string) =>
+        mode === "authorization-bearer"
+          ? { mode, token: value }
+          : { mode, headerName: "X-Fixture-Key", prefix: "Key-", value };
+      const { sourceConfig, runtimeConfig } = publishGoogle(
+        { request: { auth: auth("secretref-env:GOOGLE_EXCHANGE_TOKEN") } },
+        { request: { auth: auth("configured-source-token") } },
+      );
+      const header = mode === "authorization-bearer" ? "Authorization" : "X-Fixture-Key";
+      const prefix = mode === "authorization-bearer" ? "Bearer " : "Key-";
+      const configured = attachModelProviderRequestTransport(
+        { ...baseModel, headers: { [header]: `${prefix}configured-source-token` } },
+        runtimeConfig.models.providers.google.request,
+      );
+      const protectedConfigured = applySecretRefHeaderSentinels(configured, sourceConfig);
+      const protectedAuth = getModelProviderRequestTransport(protectedConfigured)?.auth;
+      expectSecret(
+        protectedAuth?.mode === "authorization-bearer"
+          ? protectedAuth.token
+          : protectedAuth?.mode === "header"
+            ? protectedAuth.value
+            : undefined,
+        "configured-source-token",
+      );
+      const exchanged = protectPreparedProviderRuntimeAuth({
+        provider: baseModel.provider,
+        preparedAuth: { apiKey: "exchanged-token", request: { auth: auth("exchanged-token") } },
+      });
+      const prepared = applyPreparedRuntimeAuthToModel(protectedConfigured, exchanged);
+      const result = applySecretRefHeaderSentinels(
+        applySecretRefHeaderSentinels(prepared, sourceConfig),
+        sourceConfig,
+      );
+      const requestAuth = getModelProviderRequestTransport(result)?.auth;
+      expect(requestAuth).toEqual(exchanged?.request?.auth);
+      expectSecret(
+        requestAuth?.mode === "authorization-bearer"
+          ? requestAuth.token
+          : requestAuth?.mode === "header"
+            ? requestAuth.value
+            : undefined,
+        "exchanged-token",
+      );
+      expectSecret(result.headers?.[header]?.slice(prefix.length), "exchanged-token");
+    },
+  );
+
   const baseAuth = { apiKey: "test-api-key", source: "env", mode: "api-key" } as const;
   const provider = providerEntry(baseModel.baseUrl, { api: baseModel.api });
   const enabledConfig = configForProviders({ google: { ...provider, authHeader: true } });
@@ -977,14 +1054,42 @@ describe("applyAuthHeaderOverride", () => {
 
   it("strips existing authorization header case-insensitively before injection", () => {
     const result = applyAuthHeaderOverride(
-      { ...baseModel, headers: { authorization: "old-value", "X-Custom": "keep" } },
+      {
+        provider: "google",
+        headers: { authorization: "old-value", "X-Custom": "keep", "X-Removed": null },
+      },
       { apiKey: "test-api-key", source: "env", mode: "api-key" },
       enabledConfig,
     );
 
     expect(result.headers).toEqual({
       "X-Custom": "keep",
+      "X-Removed": null,
       Authorization: "Bearer test-api-key",
     });
   });
+
+  it.each(["authorization-bearer", "header"] as const)(
+    "preserves explicit request %s auth over the configured bearer preference",
+    (mode) => {
+      const headers: Record<string, string> =
+        mode === "authorization-bearer"
+          ? { Authorization: "Bearer request-token" }
+          : { "X-Fixture-Key": "request-token" };
+      const model = attachModelProviderRequestTransport(
+        { provider: "google", headers },
+        {
+          auth:
+            mode === "authorization-bearer"
+              ? { mode, token: "request-token" }
+              : { mode, headerName: "X-Fixture-Key", value: "request-token" },
+        },
+      );
+      const result = applyAuthHeaderOverride(model, baseAuth, enabledConfig);
+      expect(result.headers).toEqual(headers);
+      expect(getModelProviderRequestTransport(result)).toEqual(
+        getModelProviderRequestTransport(model),
+      );
+    },
+  );
 });

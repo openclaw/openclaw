@@ -156,6 +156,12 @@ The shared protocol client still owns frame parsing, request correlation,
 challenge ordering, timeout cleanup, sequence-gap detection, and reconnect
 scheduling.
 
+`connect` is the first request on each socket. Requests made while the connection
+is opening or awaiting hello stay queued until the accepted hello is published.
+Their original deadlines and abort signals remain active while queued. Closing
+or stopping the connection rejects queued work instead of replaying it on a new
+socket.
+
 Both the Node and browser entries export `isGatewayProtocolResponseError(error)`.
 It recognizes correlated Gateway response errors; constructed errors and local
 transport timeouts return `false`. Both entries use the same implementation.
@@ -236,8 +242,9 @@ snapshot because history contains display text, not raw assistant-item text.
 SDK and ACP recovery share `recoverTerminalReply`: it collects all assistant
 items for the run in transcript order, preserves live item boundaries, and reads
 full messages when history truncated them. Recovered text preserves leading
-indentation and trailing whitespace. It scans at most ten 200-record pages;
-an incomplete scan reports unavailable instead of presenting a partial reply. The
+indentation and trailing whitespace. Recovery scans back to the run's submitted
+user message or the beginning of history. If it reaches neither within ten
+200-record pages, it reports the reply as unavailable. The
 bounded `terminalReply.text` summary is never used as complete output. Local
 normalized recovery events have no `raw` field. Their `data.recovery.status`
 reports `rebaselined`, `recovered`, or `unavailable`; unavailable full text omits

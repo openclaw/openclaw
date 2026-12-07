@@ -190,7 +190,7 @@ function labelField(
     if (after === "non-owner") {
       return "loss";
     }
-    // The CLI gaining the embedded run's owner surface is the #178813 parity fix.
+    // A CLI run should use the same owner surface as the embedded run.
     return field === "ownerCli" && legacy.ownerEmbedded === after
       ? "gain-intended"
       : "gain-unexpected";

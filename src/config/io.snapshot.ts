@@ -1,3 +1,4 @@
+import { resolvePathViaExistingAncestorSync } from "../infra/boundary-path.js";
 import { collectNestedErrorCandidates } from "../infra/error-graph-internal.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { OpenClawStateOwnershipError } from "../infra/sqlite-lifecycle-errors.js";
@@ -12,7 +13,6 @@ import {
   includeContributionOwnsBindings,
 } from "./agent-roster-provenance.js";
 import { captureConfigReadEnvMutation, cloneEnvWithPlatformSemantics } from "./config-env-vars.js";
-import { resolveManagedUnsetPathsForWrite } from "./config-path-mutation.js";
 import { applyImplicitAgentRosterDefaults } from "./implicit-agent-roster.js";
 import { ConfigIncludeError, ConfigIncludeReadError } from "./includes.js";
 import { createConfigIoContext, type ConfigIoContext } from "./io.context.js";
@@ -54,10 +54,14 @@ import type {
   ReadConfigFileSnapshotWithPluginMetadataResult,
 } from "./io.types.js";
 import { warnIfConfigFromFuture } from "./io.warnings.js";
+import { captureConfigFileWritePathProof } from "./io.write-safety.js";
 import { materializeRuntimeConfig } from "./materialize.js";
 import { ConfigMutationConflictError } from "./mutation-conflict.js";
 import type { ConfigFileSnapshot, LegacyConfigIssue, OpenClawConfig } from "./types.js";
-import { createConfigWriteAuthorityGuard } from "./write-authority.js";
+import {
+  composeConfigWriteAssertions,
+  createConfigWriteAuthorityGuard,
+} from "./write-authority.js";
 import { captureConfigWriteLockGuard } from "./write-lock.js";
 
 let legacyIssuesModule: Promise<typeof import("./io.legacy-issues.runtime.js")> | undefined;
@@ -174,6 +178,7 @@ async function readConfigSnapshot(
           {
             path: "",
             errorCode: "CONFIG_SOURCE_INVALID",
+            source: configPath,
             message: `JSON5 parse failed: ${parsedRes.error}`,
           },
           {},
@@ -218,6 +223,9 @@ async function readConfigSnapshot(
               error instanceof ConfigIncludeReadError || !(error instanceof ConfigIncludeError)
                 ? "CONFIG_READ_FAILED"
                 : "CONFIG_SOURCE_INVALID",
+            ...(error instanceof ConfigIncludeError && error.parseErrorPath
+              ? { source: error.parseErrorPath }
+              : {}),
             message,
           },
           coerceConfig(effectiveParsed),
@@ -454,6 +462,7 @@ async function readConfigSnapshot(
 export async function prepareConfigRecoveryFromContext(
   context: ConfigIoContext,
   current: ConfigFileSnapshot,
+  intent?: "doctor-repair",
 ): Promise<PreparedConfigRecovery | null> {
   return await withArtifactPreservingStateReads(async () => {
     if (
@@ -479,12 +488,14 @@ export async function prepareConfigRecoveryFromContext(
       context.transformRecoveryCandidate,
     );
     const plan = await prepareSuspiciousConfigRead({
+      intent,
       deps: previewContext.deps,
       measure: previewContext.deps.measure,
       configPath: context.configPath,
       raw: current.raw,
       parsed: current.parsed,
       prepareBackup: previewContext.prepareRecoveryBackupCandidate,
+      prepareBackupAsync: previewContext.prepareRecoveryBackupCandidateAsync,
     });
     if (!plan) {
       return null;
@@ -499,7 +510,14 @@ export async function prepareConfigRecoveryFromContext(
       if (isConfigReadFailure(snapshot)) {
         throw createConfigReadError(snapshot);
       }
-      return snapshot.valid ? { snapshot, pluginMetadataSnapshot, apply: plan.apply } : null;
+      return snapshot.valid
+        ? {
+            snapshot,
+            pluginMetadataSnapshot,
+            assertBackupUnchanged: plan.assertBackupUnchanged,
+            apply: plan.apply,
+          }
+        : null;
     } finally {
       // The prepared writer keeps the selected environment; candidate env.vars are preview-only.
       restoreEnvChangesIfUnchanged({
@@ -568,13 +586,24 @@ export async function readConfigFileSnapshotForWriteFromContext(
   context: ConfigIoContext,
   options: Pick<ConfigSnapshotReadOptions, "observe"> = {},
 ): Promise<ReadConfigFileSnapshotForWriteResult> {
-  const assertConfigPathForWrite = () => {
+  const assertConfigSelection = () => {
     if (resolveConfigPathForDeps(context.deps) !== context.configPath) {
       throw new ConfigMutationConflictError("config path changed since last load", {
         retryable: false,
       });
     }
   };
+  assertConfigSelection();
+  // Reads may follow file aliases; the writer separately pins its publication target.
+  const pathProof = captureConfigFileWritePathProof(
+    context.configPath,
+    resolvePathViaExistingAncestorSync(context.configPath),
+    context.deps.fs,
+  );
+  const assertConfigPathForWrite = composeConfigWriteAssertions(
+    assertConfigSelection,
+    pathProof.assertCurrent,
+  );
   assertConfigPathForWrite();
   // Per-call observation policy must not recapture the factory's path or environment.
   const readContext =
@@ -592,7 +621,6 @@ export async function readConfigFileSnapshotForWriteFromContext(
       ownedConfigPathForWrite: context.configPath,
       includeFileHashesForWrite: result.includeFileHashesForWrite,
       includeFileTargetsForWrite: result.includeFileTargetsForWrite,
-      unsetPaths: resolveManagedUnsetPathsForWrite(undefined),
     },
   };
 }

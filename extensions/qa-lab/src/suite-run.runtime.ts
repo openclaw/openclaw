@@ -15,9 +15,8 @@ import {
   isRuntimeParityResultPass,
   runRuntimeParityScenario,
   runtimeParityCellStatus,
-  type RuntimeParityCell,
-  type RuntimeParityResult,
 } from "./runtime-parity.js";
+import type { RuntimeParityCell, RuntimeParityResult } from "./runtime-parity.types.js";
 import { readQaBootstrapScenarioCatalog } from "./scenario-catalog.js";
 import { expandQaScenarioExecutionCells } from "./scenario-lane.js";
 import { invalidateQaSuiteArtifactGeneration } from "./suite-artifacts.js";
@@ -316,6 +315,7 @@ export async function runQaFlowSuiteFromRuntime(params?: QaSuiteRunParams): Prom
                       mutateConfig: parityParams.mutateConfig,
                       sutOpenClawCommand: parityParams.sutOpenClawCommand,
                       forcedRuntime: runtime,
+                      runtimeSelection: parityParams.runtimeSelection,
                       captureRuntimeParityCell: true,
                       writeEvidenceFile: parityParams.writeEvidenceFile,
                       evidenceAnchors: [cells.invocation.anchors[cellIndex]!],
@@ -367,10 +367,14 @@ export async function runQaFlowSuiteFromRuntime(params?: QaSuiteRunParams): Prom
                   runtimeErrorClass: "capture-missing",
                   bootStateLines: [],
                 } satisfies RuntimeParityCell;
+                const cell: RuntimeParityCell = cellResult.runtimeParityCell ?? fallbackCell;
+                if (scenarioResult.restartTrace) {
+                  cell.restartTrace = scenarioResult.restartTrace;
+                }
                 return {
                   status: scenarioResult.status,
                   details: scenarioResult.details,
-                  cell: cellResult.runtimeParityCell ?? fallbackCell,
+                  cell,
                 };
               },
             });

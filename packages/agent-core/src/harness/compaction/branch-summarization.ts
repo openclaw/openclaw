@@ -1,8 +1,13 @@
+import type { Model, ModelRequestHeaders, StreamFn } from "@openclaw/llm-core";
 import {
   CHARS_PER_TOKEN_ESTIMATE,
   estimateStringChars,
 } from "@openclaw/normalization-core/cjk-chars";
-import { consumeAgentCoreStream, resolveAgentCoreCompleteFn } from "../../runtime-deps.js";
+import {
+  type AgentCoreCompletionRuntimeDeps,
+  consumeAgentCoreStream,
+  resolveAgentCoreCompleteFn,
+} from "../../runtime-deps.js";
 import type { AgentMessage } from "../../types.js";
 import { convertToLlm } from "../messages.js";
 import { projectSessionEntryMessage } from "../session/session.js";
@@ -14,7 +19,6 @@ import {
   ok,
   type Result,
 } from "../types.js";
-import type { SummarizationCompletionParams } from "./summarization-completion.js";
 import {
   createSummarizationContext,
   SUMMARIZATION_SYSTEM_PROMPT,
@@ -23,7 +27,7 @@ import { buildSummaryCheckpointPrompt } from "./summary-checkpoint-prompt.js";
 import {
   computeFileLists,
   createFileOps,
-  extractFileOpsFromMessage,
+  extractFileOpsFromMessages,
   extractSummaryText,
   type FileOperations,
   formatFileOperations,
@@ -87,6 +91,7 @@ export function prepareBranchEntries(
 ): BranchPreparation {
   const messages: AgentMessage[] = [];
   const fileOps = createFileOps();
+  const fileMessages: AgentMessage[] = [];
   let totalTokens = 0;
   for (const entry of entries) {
     if (entry.type === "branch_summary" && !entry.fromHook && entry.details) {
@@ -98,7 +103,7 @@ export function prepareBranchEntries(
     if (!message) {
       continue;
     }
-    extractFileOpsFromMessage(message, fileOps);
+    fileMessages.push(message);
 
     // Budget the summary input, where tool output is bounded and reasoning is omitted.
     const rendered = serializeConversation(convertToLlm([message]));
@@ -115,6 +120,7 @@ export function prepareBranchEntries(
     totalTokens += tokens;
   }
 
+  extractFileOpsFromMessages(fileMessages.toReversed(), fileOps);
   return { messages: messages.toReversed(), fileOps, totalTokens };
 }
 
@@ -138,10 +144,12 @@ const BRANCH_SUMMARY_PROMPT = buildSummaryCheckpointPrompt({
 /** Generate a summary for abandoned branch entries. */
 export async function generateBranchSummary(
   entries: SessionTreeEntry[],
-  options: Pick<
-    SummarizationCompletionParams,
-    "model" | "headers" | "runtime" | "streamFn" | "customInstructions"
-  > & {
+  options: {
+    model: Model;
+    headers?: ModelRequestHeaders;
+    runtime?: AgentCoreCompletionRuntimeDeps;
+    streamFn?: StreamFn;
+    customInstructions?: string;
     apiKey: string;
     signal: AbortSignal;
     /** Replace the default prompt with custom instructions instead of appending them. */

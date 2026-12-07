@@ -270,10 +270,42 @@ it.runIf(process.platform !== "win32").each(["executable", "non-executable"] as 
   },
 );
 
+it.each(["dist/inspect-DTq7-Kkc.mjs", "dist/retired-abcde1234567.js.map"])(
+  "keeps a retired chunk and the trusted edit together in recovery instead of replaying either (%s)",
+  async (retired) => {
+    const candidate = path.join(base, "built-worktree");
+    await fs.mkdir(path.join(candidate, "dist"), { recursive: true });
+    const target = path.join(candidate, "dist/index.js");
+    await fs.copyFile(indexPath, target);
+    const retiredBytes = "export default 'old build';\n";
+    await fs.writeFile(path.join(packageRoot, retired), retiredBytes);
+    await writeLocal();
+    const result = await applyLocalPackageOverrides({
+      packageRoot: candidate,
+      plan: await capture(),
+      reapply: true,
+      builtWorktree: true,
+    });
+    await expectPathMissing(path.join(candidate, retired));
+    await expectContent(target, "export {};\n");
+    expect(result).toMatchObject({ status: "preserved", applied: 0 });
+    if (!result.recoveryDir) {
+      throw new Error("Missing recovery bundle");
+    }
+    await expectContent(path.join(result.recoveryDir, "files", retired), retiredBytes);
+    await expectContent(
+      path.join(result.recoveryDir, "files/dist/index.js"),
+      "export const local = true;\n",
+    );
+  },
+);
+
 it("captures and reapplies locally added files excluded from package files", async () => {
   const localFiles = new Map([
     ["dist/index.js.map", '{"version":3,"sources":["index.ts"]}\n'],
     ["dist/local-runtime.js", "export const local = true;\n"],
+    ["dist/local-runtime-helper.js", "import './feature-DTq7-Kkc.mjs';\n"],
+    ["dist/feature-DTq7-Kkc.mjs", "export const helper = true;\n"],
     ["dist/local-assets/theme.css", "body {}\n"],
     ["dist/local-assets/runtime.wasm", "local wasm\n"],
     ["dist/local-assets/settings.json", '{"local":true}\n'],

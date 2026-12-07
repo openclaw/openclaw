@@ -230,6 +230,7 @@ it("discovers profile catalogs independently of inventories and preserves provid
   expect(ok).toBe(true);
   expect(payload).toEqual({
     environments: [],
+    dispatchableProfileIds: ["aws", "zeta"],
     profiles: [
       {
         id: "aws",
@@ -254,6 +255,55 @@ it("discovers profile catalogs independently of inventories and preserves provid
   expect(service.readPreparedPoolSummary).not.toHaveBeenCalled();
   expect(readDevicePairingNodeSnapshot).not.toHaveBeenCalled();
   expect(service.create).not.toHaveBeenCalled();
+});
+
+it("returns ready devices while cloud profile discovery is pending", async () => {
+  const discovery = Promise.withResolvers<undefined>();
+  const started = Promise.withResolvers<void>();
+  const service = workerService({
+    listMachineOptions: vi.fn(() => {
+      started.resolve();
+      return discovery.promise;
+    }),
+    listOperatingSystems: vi.fn(() => discovery.promise),
+  });
+  runtimeState.sessionHostNodeIds.add("node-live");
+  runtimeState.workerSlotsByNodeId.set("node-live", { total: 2, available: 1 });
+  let cloudSettled = false;
+  const cloudRead = call(
+    "environments.list",
+    { projection: "profiles" },
+    { service, scopes: ["operator.read"] },
+  ).finally(() => {
+    cloudSettled = true;
+  });
+  try {
+    await Promise.race([
+      started.promise,
+      cloudRead.then(() => {
+        throw new Error("Cloud discovery completed before reading provider metadata");
+      }),
+    ]);
+    const [ok, payload] = await call(
+      "environments.list",
+      { includeProfiles: false },
+      { service, scopes: ["operator.read"] },
+    );
+    expect(ok).toBe(true);
+    expect(payload.environments).toContainEqual(
+      expect.objectContaining({
+        id: "node:node-live",
+        status: "available",
+        sessionHost: true,
+        workerSlots: { total: 2, available: 1 },
+      }),
+    );
+    expect(payload).not.toHaveProperty("profiles");
+    expect(cloudSettled).toBe(false);
+  } finally {
+    discovery.resolve(undefined);
+    await cloudRead;
+  }
 });
 
 it.each([
@@ -282,6 +332,38 @@ it.each([
     }
   },
 );
+
+it("reports unreadable worker ids without hiding healthy environments or advertising unconfirmed nodes", async () => {
+  const service = workerService({
+    listForDisplay: () => ({
+      environments: [workerRecord()],
+      unreadable: [
+        {
+          kind: "unreadable",
+          environmentId: "worker-corrupt",
+          reason: "Saved environment JSON is malformed.",
+        },
+      ],
+    }),
+    readPreparedPoolSummary: () => {
+      throw new Error("incomplete inventory");
+    },
+  });
+  const [ok, payload] = await call(
+    "environments.list",
+    { includePreparedDetails: true },
+    { service, scopes: ["operator.admin"] },
+  );
+  expect(ok).toBe(true);
+  const { environments, preparedPool } = payload as EnvironmentsListResult;
+  expect(environments.map((row) => row.id)).toEqual(["gateway", "worker-1", "worker-corrupt"]);
+  expect(environments.at(-1)).toMatchObject({
+    status: "error",
+    label: expect.stringMatching(/worker-corrupt.*malformed.*repair/),
+  });
+  expect(environments.at(-1)).not.toHaveProperty("worker");
+  expect(preparedPool).toBeUndefined();
+});
 
 it.each([
   ["environments.list", {}, "list", "Error: environment inventory unavailable"],
@@ -324,14 +406,18 @@ it.each([
 });
 
 it("creates a worker from a configured profile", async () => {
-  const create = vi.fn(async () =>
+  const createWithRequest = vi.fn(async () =>
     workerRecord({ desktopAvailable: true, desktopApps: ["browser", "terminal"] }),
   );
-  const service = workerService({ create });
+  const service = workerService({ createWithRequest });
   const [ok, payload] = await call("environments.create", createParams, { service });
 
   expect(ok).toBe(true);
-  expect(create).toHaveBeenCalledWith("development", "request-1");
+  expect(createWithRequest).toHaveBeenCalledWith({
+    ...createParams,
+    provisionSource: { kind: "unavailable" },
+    beforeProvision: expect.any(Function),
+  });
   expect(payload).toMatchObject({
     id: "worker-1",
     type: "worker",
@@ -347,7 +433,7 @@ it("creates a worker from a configured profile", async () => {
 
 it("hides provider failure details when worker creation fails", async () => {
   const service = workerService({
-    create: rejectService("provider_failure", "private endpoint details"),
+    createWithRequest: rejectService("provider_failure", "private endpoint details"),
   });
   expectFailure(
     await call("environments.create", createParams, { service }),
@@ -356,28 +442,27 @@ it("hides provider failure details when worker creation fails", async () => {
   );
 });
 
-it("launches only a closed advertised desktop app and returns readiness", async () => {
-  const service = workerService();
-  const { launchDesktopApp } = service;
-  const result = await call(
-    "worker.desktop.launch",
-    { environmentId: "worker-1", app: "browser" },
-    { service },
-  );
+it.each(["worker.desktop.launch", "desktop.launch"] as const)(
+  "%s launches only a closed advertised desktop app and returns readiness",
+  async (method) => {
+    const service = workerService();
+    const { launchDesktopApp } = service;
+    const target =
+      method === "desktop.launch"
+        ? { source: { kind: "environment", environmentId: "worker-1" } }
+        : { environmentId: "worker-1" };
+    const result = await invoke(method, { ...target, app: "browser" }, mockContext(service));
 
-  expect(result).toEqual([true, { app: "browser", status: "ready" }, undefined]);
-  expect(launchDesktopApp).toHaveBeenCalledExactlyOnceWith({
-    environmentId: "worker-1",
-    app: "browser",
-  });
-  const rejected = await call(
-    "worker.desktop.launch",
-    { environmentId: "worker-1", app: "editor" },
-    { service },
-  );
-  expect(rejected[0]).toBe(false);
-  expect(launchDesktopApp).toHaveBeenCalledOnce();
-});
+    expect(result).toEqual([true, { app: "browser", status: "ready" }, undefined]);
+    expect(launchDesktopApp).toHaveBeenCalledExactlyOnceWith(
+      { environmentId: "worker-1", app: "browser" },
+      expect.any(Function),
+    );
+    const rejected = await invoke(method, { ...target, app: "editor" }, mockContext(service));
+    expect(rejected[0]).toBe(false);
+    expect(launchDesktopApp).toHaveBeenCalledOnce();
+  },
+);
 
 it.each([
   ["observe", "invalid_state", ErrorCodes.INVALID_REQUEST, "environment has no desktop"],
@@ -442,7 +527,11 @@ it("logs best-effort forced teardown errors without failing the call", async () 
   expect(context.logGateway.warn).toHaveBeenCalledWith(
     "worker environment forced teardown cleanup failed: Error: provider stop remains pending",
   );
-  expect(forceDestroyEnvironment).toHaveBeenCalledExactlyOnceWith("worker-1", expect.any(Function));
+  expect(forceDestroyEnvironment).toHaveBeenCalledExactlyOnceWith(
+    "worker-1",
+    expect.any(Function),
+    expect.any(Function),
+  );
   expect(service.destroy).not.toHaveBeenCalled();
   expect(service.destroyUnattached).not.toHaveBeenCalled();
 });

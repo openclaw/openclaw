@@ -1,10 +1,10 @@
-import type { Model } from "@openclaw/llm-core";
+import type { AssistantMessage, Model } from "@openclaw/llm-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { readTransportDiagnosticLabel } from "../utils/provider-error.js";
-import { resolveModelPayloadDebugMode } from "./model-transport-debug.js";
+import { emitModelTransportError, resolveModelPayloadDebugMode } from "./model-transport-debug.js";
 import { RESPONSE_FAILED_NO_DETAILS_MESSAGE } from "./openai-responses-contracts.js";
 import { log } from "./openai-transport-shared.js";
-import { redactIdentifier, sha256Hex } from "./transport-utils.js";
+import { redactIdentifier } from "./transport-utils.js";
 
 function stringifyUnknown(value: unknown): string {
   if (typeof value === "string") {
@@ -86,24 +86,6 @@ function responseInputItemShape(input: unknown): string {
   );
 }
 
-function summarizeResponsesCompactionItems(input: unknown): string[] {
-  const compactions = (Array.isArray(input) ? input : []).flatMap((item, inputIndex) => {
-    if (!isRecord(item) || item.type !== "compaction") {
-      return [];
-    }
-    const idHash = typeof item.id === "string" ? sha256Hex(item.id) : undefined;
-    const payloadHash =
-      typeof item.encrypted_content === "string" ? sha256Hex(item.encrypted_content) : undefined;
-    return [{ idHash, inputIndex, payloadHash }];
-  });
-  return [
-    `compactionItems=${compactions.length}`,
-    `compactionIdHashes=${compactions.flatMap((item) => item.idHash ?? []).join(",") || "none"}`,
-    `compactionPayloadHashes=${compactions.flatMap((item) => item.payloadHash ?? []).join(",") || "none"}`,
-    `compactionInputIndexes=${compactions.map((item) => item.inputIndex).join(",") || "none"}`,
-  ];
-}
-
 function readResponsesToolDisplayName(tool: unknown): string {
   if (!tool || typeof tool !== "object") {
     return "";
@@ -145,7 +127,7 @@ type ResponsesFailedEventSummary = {
   responseId?: string;
   // Structured provider error code (e.g. "server_error") preserved from
   // response.failed so downstream failover classification can route on it
-  // instead of guessing from the prose message (#117609).
+  // instead of guessing from the prose message.
   code?: string;
   observation?: ResponsesFailedNoDetailsObservation;
 };
@@ -269,22 +251,26 @@ export function normalizeResponsesFailedEvent(
 export class ResponsesStreamFailure extends Error {
   readonly responseId?: string;
   readonly response: unknown;
+  readonly headers?: Headers;
   readonly code?: string;
   readonly observation: ReturnType<typeof normalizeResponsesFailedEvent>["observation"];
 
-  constructor(failure: ReturnType<typeof normalizeResponsesFailedEvent>, response: unknown) {
+  constructor(
+    failure: ReturnType<typeof normalizeResponsesFailedEvent>,
+    response: unknown,
+    headers?: Headers,
+  ) {
     super(failure.message);
     this.name = "ResponsesStreamFailure";
     this.responseId = failure.responseId;
     this.response = response;
+    this.headers = headers;
     this.code = failure.code;
     this.observation = failure.observation;
   }
 }
 
-export function logResponsesFailedNoDetails(
-  observation: ResponsesFailedNoDetailsObservation,
-): void {
+function logResponsesFailedNoDetails(observation: ResponsesFailedNoDetailsObservation): void {
   const requestIds = observation.requestIdHashes.join(",");
   const metadataKeys = observation.metadataKeys.join(",");
   log.warn(
@@ -326,7 +312,6 @@ export function summarizeResponsesPayload(params: unknown): string {
     `reasoningSummary=${safeDebugValue(reasoning?.summary)}`,
     `textVerbosity=${safeDebugValue(text?.verbosity)}`,
     `serviceTier=${safeDebugValue(record.service_tier)}`,
-    ...summarizeResponsesCompactionItems(input),
     `store=${safeDebugValue(record.store)}`,
     `promptCacheKey=${record.prompt_cache_key === undefined ? "absent" : "present"}`,
     `metadataKeys=${
@@ -349,31 +334,69 @@ const ABORT_REASON_LABELS = new Map([
   ["AGENT_RUN_SUPERSEDED_ABORT", "superseded"],
 ]);
 
-export function summarizeOpenAITransportError(error: unknown, signal?: AbortSignal): string {
+function resolveOpenAITransportAbortReason(signal?: AbortSignal): string | undefined {
+  if (!signal?.aborted) {
+    return undefined;
+  }
+  const reason = isRecord(signal.reason) ? signal.reason : undefined;
+  const defaultReason = reason?.name === "TimeoutError" ? "request_deadline" : "caller_abort";
+  // Only classify the request signal; provider errors can echo message/tool content.
+  const reasonKey = reason?.code ?? reason?.name;
+  return (
+    (typeof reasonKey === "string" ? ABORT_REASON_LABELS.get(reasonKey) : undefined) ??
+    defaultReason
+  );
+}
+
+function summarizeOpenAITransportError(error: unknown, signal?: AbortSignal): string {
   const record = isRecord(error) ? error : undefined;
   const cause =
     record?.cause && typeof record.cause === "object"
       ? (record.cause as Record<string, unknown>)
       : undefined;
   const parts = record
-    ? [
-        `name=${safeDebugValue(readTransportDiagnosticLabel(record.name))}`,
-        `status=${safeDebugValue(readTransportDiagnosticLabel(record.status))}`,
-        `code=${safeDebugValue(readTransportDiagnosticLabel(record.code))}`,
-        `type=${safeDebugValue(readTransportDiagnosticLabel(record.type))}`,
-        `causeName=${safeDebugValue(readTransportDiagnosticLabel(cause?.name))}`,
-        `causeCode=${safeDebugValue(readTransportDiagnosticLabel(cause?.code))}`,
-      ]
+    ? Object.entries({
+        name: readTransportDiagnosticLabel(record.name),
+        status: readTransportDiagnosticLabel(record.status),
+        code: readTransportDiagnosticLabel(record.code),
+        type: readTransportDiagnosticLabel(record.type),
+        causeName: readTransportDiagnosticLabel(cause?.name),
+        causeCode: readTransportDiagnosticLabel(cause?.code),
+      }).flatMap(([key, value]) => (value === undefined ? [] : [`${key}=${value}`]))
     : [`type=${typeof error}`];
-  if (signal?.aborted) {
-    const reason = isRecord(signal.reason) ? signal.reason : undefined;
-    const defaultReason = reason?.name === "TimeoutError" ? "request_deadline" : "caller_abort";
-    // Only classify the request signal; provider errors can echo message/tool content.
-    const reasonKey = reason?.code ?? reason?.name;
-    const abortReason =
-      (typeof reasonKey === "string" ? ABORT_REASON_LABELS.get(reasonKey) : undefined) ??
-      defaultReason;
+  const abortReason = resolveOpenAITransportAbortReason(signal);
+  if (abortReason) {
     parts.push(`abortReason=${abortReason}`);
   }
   return parts.join(" ");
+}
+
+/** Protocol-specific labels join the shared failure line; caller aborts keep their own diagnostic. */
+export function observeResponsesTransportFailure(params: {
+  error: unknown;
+  model: Model;
+  output: AssistantMessage;
+  signal?: AbortSignal;
+  requestSignal?: AbortSignal;
+}) {
+  const { error, model, output, signal, requestSignal } = params;
+  if (error instanceof ResponsesStreamFailure && error.observation) {
+    logResponsesFailedNoDetails(error.observation);
+  }
+  const incomplete = output.diagnostics?.find(({ type }) => type === "openai_responses_terminal")
+    ?.details?.incompleteReason;
+  const incompleteReason = typeof incomplete === "string" ? incomplete : undefined;
+  if (signal?.aborted) {
+    emitModelTransportError(
+      log,
+      "responses",
+      () =>
+        `provider=${model.provider} api=${model.api} model=${model.id} ` +
+        summarizeOpenAITransportError(error, requestSignal) +
+        (incompleteReason ? ` incompleteReason=${incompleteReason}` : ""),
+      signal,
+    );
+    return undefined;
+  }
+  return { abortReason: resolveOpenAITransportAbortReason(requestSignal), incompleteReason };
 }

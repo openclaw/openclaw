@@ -161,6 +161,7 @@ it("publishes legacy transcript previews without acquiring stored row facts agai
     expect(reads).toHaveBeenCalled();
     expect(preview(projection, query)).toBeUndefined();
     await listProjectedSessions({ projection, opts: { includeLastMessage: true } });
+    const source = projection.describe(query)!.materialized.source;
     reads.mockClear();
     // Join the actual producer publication before a synchronous snapshot can consume dirty work.
     const hostReads = observeSqliteReadSql(StatementSync.prototype);
@@ -176,6 +177,7 @@ it("publishes legacy transcript previews without acquiring stored row facts agai
       hostReads.restore();
     }
     expect(preview(projection, query)).toBe("Read-only transcript preview");
+    expect(projection.describe(query)!.materialized.source).toBe(source);
     expect(sessions.loadSessionEntry(scope)).toEqual(stored);
     expect(reads).not.toHaveBeenCalled();
     const list = await listProjectedSessions({ projection, opts: { includeLastMessage: true } });
@@ -442,8 +444,12 @@ it("keeps pending Worker metadata, membership, and summary facts across optional
     await backfill.publish();
     expect(projection.dirtyRowCount).toBe(1);
     release.resolve();
-    const result = await reading;
+    // The in-flight list serves after its selection read and one exact read of the page row;
+    // the write and member removal made during them reach the next request.
+    const inFlight = await reading;
     expect(reads).toBe(2);
+    expect(inFlight.sessions.map((row) => row.key)).toEqual([scope.sessionKey]);
+    const result = await listSessions({ client, context, request });
     expect(result.sessions).toHaveLength(1);
     expect(result.sessions[0]).toMatchObject({
       key: scope.sessionKey,

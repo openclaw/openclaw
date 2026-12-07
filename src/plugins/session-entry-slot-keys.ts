@@ -1,5 +1,5 @@
 /** Reserves session-entry keys so plugin extension slots cannot collide with core session state. */
-import type { InternalSessionEntryCore as SessionEntry } from "../config/sessions/types.js";
+import type { SessionEntryWithForkRequesterInput as SessionEntry } from "../config/sessions/session-entry-lineage.js";
 
 const SESSION_ENTRY_RESERVED_SLOT_KEY_LIST = [
   "__proto__",
@@ -11,6 +11,8 @@ const SESSION_ENTRY_RESERVED_SLOT_KEY_LIST = [
   "heartbeatTaskState",
   "pluginExtensions",
   "initializationPending",
+  "templateInitialization",
+  "templateSetup",
   "pluginExtensionSlotKeys",
   "pluginNextTurnInjections",
   "sessionId",
@@ -45,6 +47,7 @@ const SESSION_ENTRY_RESERVED_SLOT_KEY_LIST = [
   "sessionDiffBaseline",
   "sessionDiffBaselineCapture",
   "worktree",
+  "localWorkspaceHandoff",
   "deviceFolder",
   "projectId",
   "repositoryWorkspaceId",
@@ -54,6 +57,7 @@ const SESSION_ENTRY_RESERVED_SLOT_KEY_LIST = [
   "parentSessionId",
   "parentSessionLifecycleRevision",
   "createdVia",
+  "createdIndependently",
   "createdSurface",
   "createdActor",
   "inheritedGitContributorProfileIds",
@@ -65,6 +69,7 @@ const SESSION_ENTRY_RESERVED_SLOT_KEY_LIST = [
   "participantCount",
   "createdAt",
   "forkSource",
+  "forkRequesterUserEntryId",
   "previousSessionId",
   "forkedFromParent",
   "spawnDepth",
@@ -76,22 +81,22 @@ const SESSION_ENTRY_RESERVED_SLOT_KEY_LIST = [
   "blindPrompt",
   "inheritedToolPolicyVersion",
   "inheritedToolPolicySource",
+  "delegatedOperatorSource",
   "inheritedToolDeny",
+  "inheritedTelegramPostingRestrictions",
   "inheritedToolAllow",
   "delegatedToolPolicy",
   "lifecycleRunId",
+  "lifecycleRestartScope",
   "lastRunId",
   "activeWriterRunId",
+  "resumeAfterRestart",
+  "pendingShellCalls",
+  "operatorSources",
   "mainRestartRecovery",
-  "pendingExecNotifications",
-  "restartRecoveryOperatorSource",
-  "restartRecoveryRequesterSource",
-  "subagentRecovery",
   "pluginOwnerId",
   "systemSent",
   "abortedLastRun",
-  "restartRecoveryRuns",
-  "restartRecoveryForceSafeTools",
   "goal",
   "sessionStartedAt",
   "ambientTranscriptWatermarks",
@@ -128,6 +133,7 @@ const SESSION_ENTRY_RESERVED_SLOT_KEY_LIST = [
   "modelOverride",
   "lastSubmittedModel",
   "agentRuntimeOverride",
+  "agentRuntimeOverrideSource",
   "modelOverrideSource",
   "modelOverrideRouteResolution",
   "modelOverrideFallbackOriginProvider",
@@ -150,6 +156,85 @@ const SESSION_ENTRY_RESERVED_SLOT_KEY_LIST = [
   "totalTokens",
   "pendingFinalDelivery",
   "pendingDeliveryNotice",
+  "totalTokensFresh",
+  "totalTokensVersion",
+  "estimatedCostUsd",
+  "cacheRead",
+  "cacheWrite",
+  "modelProvider",
+  "model",
+  "modelSelectionLocked",
+  "agentHarnessId",
+  "fallbackNotice",
+  "contextTokens",
+  "contextTokensSource",
+  "contextBudgetStatus",
+  "compactionCount",
+  "compactionQualityDegraded",
+  "transcriptByteCompactionLatch",
+  "memoryFlush",
+  "promptCacheKeepWarm",
+  "cliHistoryBoundary",
+  "cliSessionIds",
+  "cliSessionBindings",
+  "acpSessionBinding",
+  "claudeCliSessionId",
+  "label",
+  "autoLabel",
+  "icon",
+  "color",
+  "category",
+  "boardFace",
+  "boardPresentation",
+  "displayName",
+  "titleFallbackReady",
+  "delivery",
+  "groupId",
+  "subject",
+  "topicName",
+  "groupChannel",
+  "space",
+  "skillsSnapshot",
+  "toolUsageRankingSeed",
+  "skillLibrarySelections",
+  "skillLibraryAuthoringPresentation",
+  "systemPromptReport",
+  "pluginDebugEntries",
+  "hookExternalContentSource",
+  "acp",
+  "quotaSuspension",
+  "pendingTranscriptRepair",
+  "visibility",
+  "communication",
+  "publicShare",
+  "profileInvolvement",
+  "priorWorkspace",
+  "scheduledMemoryParent",
+] as const satisfies ReadonlyArray<
+  keyof SessionEntry | "__proto__" | "constructor" | "prototype" | "sessionFile" | "transcriptPath"
+>;
+
+type ReservedSessionEntrySlotKey = Extract<
+  (typeof SESSION_ENTRY_RESERVED_SLOT_KEY_LIST)[number],
+  keyof SessionEntry
+>;
+type MissingSessionEntryReservedSlotKey = Exclude<keyof SessionEntry, ReservedSessionEntrySlotKey>;
+type SessionEntryReservedSlotSetValue = [MissingSessionEntryReservedSlotKey] extends [never]
+  ? string
+  : never;
+
+// Keep the value type impossible if a new SessionEntry field is missing from the reserved list.
+const SESSION_ENTRY_RESERVED_SLOT_KEYS = new Set<SessionEntryReservedSlotSetValue>(
+  SESSION_ENTRY_RESERVED_SLOT_KEY_LIST,
+);
+const RETIRED_SESSION_SLOT_KEYS = new Set<string>([
+  // Retired fields remain reserved so plugins cannot reinterpret historical core state.
+  "pendingExecNotifications",
+  "restartRecoveryOperatorSource",
+  "restartRecoveryRequesterSource",
+  "subagentRecovery",
+  "restartRecoveryRuns",
+  "restartRecoveryForceSafeTools",
   "restartRecoveryDeliveryContext",
   "restartRecoveryDeliveryMediaUrls",
   "restartRecoveryDisableMessageTool",
@@ -169,75 +254,6 @@ const SESSION_ENTRY_RESERVED_SLOT_KEY_LIST = [
   "restartRecoveryTerminalDeliveryEvidence",
   "restartRecoveryHarnessCompletion",
   "restartRecoveryTerminalRunIds",
-  "totalTokensFresh",
-  "totalTokensVersion",
-  "estimatedCostUsd",
-  "cacheRead",
-  "cacheWrite",
-  "modelProvider",
-  "model",
-  "modelSelectionLocked",
-  "agentHarnessId",
-  "fallbackNotice",
-  "contextTokens",
-  "contextTokensSource",
-  "contextBudgetStatus",
-  "compactionCount",
-  "compactionQualityDegraded",
-  "transcriptByteCompactionLatch",
-  "memoryFlush",
-  "cliHistoryBoundary",
-  "cliSessionIds",
-  "cliSessionBindings",
-  "acpSessionBinding",
-  "claudeCliSessionId",
-  "label",
-  "autoLabel",
-  "icon",
-  "color",
-  "category",
-  "boardFace",
-  "boardPresentation",
-  "displayName",
-  "titleRefinement",
-  "delivery",
-  "groupId",
-  "subject",
-  "topicName",
-  "groupChannel",
-  "space",
-  "skillsSnapshot",
-  "skillLibrarySelections",
-  "systemPromptReport",
-  "pluginDebugEntries",
-  "hookExternalContentSource",
-  "acp",
-  "quotaSuspension",
-  "pendingTranscriptRepair",
-  "visibility",
-  "communication",
-  "publicShare",
-  "profileInvolvement",
-  "priorWorkspace",
-] as const satisfies ReadonlyArray<
-  keyof SessionEntry | "__proto__" | "constructor" | "prototype" | "sessionFile" | "transcriptPath"
->;
-
-type ReservedSessionEntrySlotKey = Extract<
-  (typeof SESSION_ENTRY_RESERVED_SLOT_KEY_LIST)[number],
-  keyof SessionEntry
->;
-type MissingSessionEntryReservedSlotKey = Exclude<keyof SessionEntry, ReservedSessionEntrySlotKey>;
-type SessionEntryReservedSlotSetValue = [MissingSessionEntryReservedSlotKey] extends [never]
-  ? string
-  : never;
-
-// Keep the value type impossible if a new SessionEntry field is missing from the reserved list.
-const SESSION_ENTRY_RESERVED_SLOT_KEYS = new Set<SessionEntryReservedSlotSetValue>(
-  SESSION_ENTRY_RESERVED_SLOT_KEY_LIST,
-);
-const RETIRED_SESSION_SLOT_KEYS = new Set<string>([
-  // retired session fields; reserved so plugin slots can never collide with historical data
   "conversationLink",
   "compactionCheckpoints",
   "execSecurity",

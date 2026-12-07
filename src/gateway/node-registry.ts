@@ -1,5 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { isFutureDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 // NodeSession is plugin-SDK-reachable; importing these types from the
 // gateway-protocol index would retain the whole ProtocolSchemas registry in
 // the public plugin-sdk dts (check-plugin-sdk-exports guards this).
@@ -12,7 +12,11 @@ import type {
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { setActiveNodeContexts } from "../infra/active-node-context.js";
 import type { PairedDeviceNodeBinding } from "../infra/device-pairing-node-state.js";
-import { isPrivateNodeInvokeCommand, NODE_MCP_TOOLS_CALL_COMMAND } from "../infra/node-commands.js";
+import {
+  isPrivateNodeInvokeCommand,
+  NODE_MCP_TOOLS_CALL_COMMAND,
+  NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND,
+} from "../infra/node-commands.js";
 import {
   intersectNodePermissionSurface,
   type NodeApprovalSurface,
@@ -35,11 +39,10 @@ import { isSerializedEventPayload, type SerializedEventPayload } from "./node-ev
 import { sendNodeWebSocketEvent } from "./node-event-send.js";
 import { serializeNodeEvent } from "./node-invoke-request.js";
 import type { NodeInvokeParams, NodeInvokeResult } from "./node-invoke.types.js";
+import { NodeMcpPolicy } from "./node-mcp-policy.js";
 import {
-  createRegisteredNodePluginToolDescriptorMap,
-  normalizeNodePluginToolDescriptors,
+  publishNodeSessionPluginTools,
   removeConnectedNodePluginTools,
-  replaceConnectedNodePluginTools,
   type RegisteredNodePluginToolCommand,
 } from "./node-plugin-tool-snapshot.js";
 import {
@@ -65,7 +68,6 @@ import {
   type NodeInvokeProgressParams,
   type NodeInvokeResultParams,
   type PendingInvoke,
-  type PendingSystemRunEvent,
 } from "./node-registry.invoke-stream.js";
 import {
   updateNodePresenceActivity,
@@ -74,10 +76,7 @@ import {
   selectActiveNodesByProfile,
   type NodePresenceActivityUpdate,
 } from "./node-registry.presence.js";
-import {
-  authorizedSystemRunEventExpiresAt,
-  authorizedSystemRunEventKey,
-} from "./node-registry.system-run.js";
+import { NodeSystemRunEvents } from "./node-registry.system-run.js";
 import { isNodeWorkerHostClientId } from "./node-runner-inventory-runtime.js";
 import type {
   NodeConnectivityResult,
@@ -116,13 +115,6 @@ const NODE_SESSION_POLICIES = new WeakMap<object, NodeSessionPolicy>();
 export function readNodeSessionWithheldCommands(node: object): readonly string[] {
   return NODE_SESSION_POLICIES.get(node)?.withheldCommands ?? [];
 }
-
-/** Authorized system.run event window bound to one node connection. */
-type AuthorizedSystemRunEvent = PendingSystemRunEvent & {
-  nodeId: string;
-  connId: string;
-  expiresAtMs: number | null;
-};
 
 const FAILED_EVENT_LOG_INTERVAL_MS = 30_000;
 const log = createSubsystemLogger("gateway/nodes");
@@ -197,9 +189,9 @@ export class NodeRegistry {
           })
         : false;
     },
-    onFailedResult: (pending) => {
+    onSettledResult: (pending, delivered) => {
       if (pending.systemRunEvent) {
-        this.forgetAuthorizedSystemRunEvent({
+        this.systemRunEvents.settle(delivered, {
           nodeId: pending.nodeId,
           connId: pending.connId,
           ...pending.systemRunEvent,
@@ -219,8 +211,15 @@ export class NodeRegistry {
       });
     },
   });
-  private authorizedSystemRunEvents = new Map<string, AuthorizedSystemRunEvent>();
+  private systemRunEvents = new NodeSystemRunEvents(this.pendingInvokes, (nodeId) =>
+    this.nodesById.get(nodeId),
+  );
   private pairingGenerationEventChains = new Map<string, Promise<void>>();
+  private readonly mcpPolicy = new NodeMcpPolicy(
+    this.nodesById,
+    this.sendEventToSession.bind(this),
+  );
+  readonly mcpElicitation = this.mcpPolicy.elicitation;
   private committedConfig: OpenClawConfig | undefined;
   private hostStatsCheckpoints: NodeHostStatsCheckpoints;
 
@@ -256,7 +255,8 @@ export class NodeRegistry {
           ? this.sendEventToSession(current, event, payload)
           : false;
       },
-      rememberAuthorizedSystemRunEvent: (event) => this.rememberAuthorizedSystemRunEvent(event),
+      setLocalMcpAvailable: this.mcpPolicy.setAvailableForConnection,
+      rememberAuthorizedSystemRunEvent: (event) => this.systemRunEvents.remember(event),
       publishActiveNodeContext: () => this.publishActiveNodeContext(),
       closeHostStats: () => this.hostStatsCheckpoints.close(),
     });
@@ -368,21 +368,11 @@ export class NodeRegistry {
       caps: node.caps,
       computerUse: node.computerUse,
     });
-    const normalized = normalizeNodePluginToolDescriptors({
-      nodeId: node.nodeId,
-      tools: node.declaredNodePluginTools,
-      allowedCommands: node.commands,
-      enabled: cfg?.gateway?.nodes?.pluginTools?.enabled,
-      registeredDescriptors: createRegisteredNodePluginToolDescriptorMap(
-        this.options.listRegisteredNodePluginToolCommands?.(),
-      ),
-    });
-    node.nodePluginTools = normalized.map((entry) => entry.descriptor);
-    replaceConnectedNodePluginTools({
-      nodeId: node.nodeId,
-      displayName: node.displayName,
-      tools: normalized,
-    });
+    publishNodeSessionPluginTools(
+      node,
+      cfg?.gateway?.nodes?.pluginTools?.enabled,
+      this.options.listRegisteredNodePluginToolCommands?.(),
+    );
     node.nodeSkills = cfg?.gateway?.nodes?.allowSkills === false ? [] : policy.skills;
     recordRemoteSkillNodeInfo(node);
     replaceRemoteNodeSkills({
@@ -390,6 +380,7 @@ export class NodeRegistry {
       displayName: node.displayName,
       skills: node.nodeSkills,
     });
+    this.mcpPolicy.refresh(node, cfg?.mcp?.apps?.enabled === true);
   }
 
   private isCommandAllowed(nodeId: string, command: string, liveConfig?: OpenClawConfig): boolean {
@@ -513,6 +504,7 @@ export class NodeRegistry {
       skills: [],
       withheldCommands: connect.withheldCommands ?? [],
     });
+    this.mcpPolicy.retire(previousSession);
     const replacesPresence = previousSession?.lastActiveAtMs !== undefined;
     forgetNodeRunnerInventory(this, client.connId);
     this.nodesById.set(nodeId, session);
@@ -557,11 +549,12 @@ export class NodeRegistry {
     if (!nodeId) {
       return null;
     }
+    const node = this.nodesById.get(nodeId);
+    const unregistersCurrentNode = node?.connId === connId;
+    this.mcpPolicy.retire(unregistersCurrentNode ? node : undefined);
     this.nodesByConn.delete(connId);
     this.eventTransportsByConn.delete(connId);
     forgetNodeRunnerInventory(this, connId);
-    const node = this.nodesById.get(nodeId);
-    const unregistersCurrentNode = node?.connId === connId;
     if (unregistersCurrentNode) {
       this.hostStatsCheckpoints.forget(node);
       invalidateNodeCatalog(this);
@@ -661,6 +654,7 @@ export class NodeRegistry {
     if (this.nodesById.get(node.nodeId) !== node || node.client.invalidated === true) {
       return false;
     }
+    this.mcpPolicy.retire(node);
     node.client.invalidated = true;
     this.hostStatsCheckpoints.forget(node);
     invalidateNodeCatalog(this);
@@ -1009,6 +1003,7 @@ export class NodeRegistry {
       this.hostStatsCheckpoints.forget(node);
       node.hostStats = undefined;
       node.pairingGeneration = generationTransition.nextPairingGeneration;
+      this.mcpPolicy.retire(node);
     }
     this.refreshSessionPolicy(node);
 
@@ -1081,146 +1076,18 @@ export class NodeRegistry {
     sessionKey: string;
     terminal: boolean;
   }): boolean {
-    return this.authorizeSystemRunEventWithState(params) !== null;
+    const authorized = this.authorizeSystemRunEventWithState(params);
+    authorized?.release?.();
+    return authorized !== null;
   }
 
-  authorizeSystemRunEventWithState(params: {
-    nodeId: string;
-    connId?: string;
-    runId?: string;
-    sessionKey: string;
-    terminal: boolean;
-  }):
-    | (Pick<PendingSystemRunEvent, "invocationDeliveryContext"> & {
-        holdNotice?: (notify: () => void) => void;
-      })
-    | null {
-    if (!params.connId || !params.sessionKey) {
-      return null;
-    }
-    const connId = params.connId;
-    this.pruneAuthorizedSystemRunEvents();
-    let match = params.runId
-      ? this.matchAuthorizedSystemRunEvent({
-          nodeId: params.nodeId,
-          connId,
-          runId: params.runId,
-          sessionKey: params.sessionKey,
-        })
-      : null;
-    if (match === null && this.allowsLegacyMacRunIdFallback({ nodeId: params.nodeId, connId })) {
-      match = this.matchAuthorizedSystemRunEvent({
-        nodeId: params.nodeId,
-        connId,
-        sessionKey: params.sessionKey,
-      });
-    }
-    if (match === null) {
-      return null;
-    }
-    const event = this.authorizedSystemRunEvents.get(match);
-    const source = event?.invocationDeliveryContext;
-    let waiting: PendingInvoke | undefined;
-    if (params.terminal) {
-      this.authorizedSystemRunEvents.delete(match);
-      // The node reports completion before its result; a still-waiting caller receives that output.
-      waiting = [...this.pendingInvokes.values()].find(
-        (pending) =>
-          pending.nodeId === params.nodeId &&
-          pending.connId === connId &&
-          pending.systemRunEvent?.runId === event?.runId,
-      );
-    }
-    return {
-      ...(source ? { invocationDeliveryContext: { ...source } } : {}),
-      ...(waiting
-        ? {
-            holdNotice: (notify: () => void) => {
-              const resolve = waiting.resolve;
-              waiting.resolve = (value) => {
-                resolve(value);
-                if (!value.ok) {
-                  notify();
-                }
-              };
-            },
-          }
-        : {}),
-    };
-  }
-
-  private rememberAuthorizedSystemRunEvent(
-    event: Omit<AuthorizedSystemRunEvent, "expiresAtMs">,
-  ): void {
-    this.pruneAuthorizedSystemRunEvents();
-    const authorized: AuthorizedSystemRunEvent = {
-      ...event,
-      expiresAtMs: authorizedSystemRunEventExpiresAt(event.timeoutMs),
-    };
-    this.authorizedSystemRunEvents.set(authorizedSystemRunEventKey(authorized), authorized);
-  }
-
-  private forgetAuthorizedSystemRunEvent(
-    event: Omit<AuthorizedSystemRunEvent, "expiresAtMs">,
-  ): void {
-    this.authorizedSystemRunEvents.delete(authorizedSystemRunEventKey(event));
+  authorizeSystemRunEventWithState(params: Parameters<NodeSystemRunEvents["authorize"]>[0]) {
+    return this.systemRunEvents.authorize(params);
   }
 
   private disconnectSessionInvokes(connId: string): void {
     this.invokeStreams.handleDisconnect(connId);
-    for (const [key, event] of this.authorizedSystemRunEvents) {
-      if (event.connId === connId) {
-        this.authorizedSystemRunEvents.delete(key);
-      }
-    }
-  }
-
-  private matchAuthorizedSystemRunEvent(params: {
-    nodeId: string;
-    connId: string;
-    runId?: string;
-    sessionKey: string;
-  }): string | null {
-    let match: string | null = null;
-    for (const [key, event] of this.authorizedSystemRunEvents) {
-      if (
-        event.nodeId !== params.nodeId ||
-        event.connId !== params.connId ||
-        (params.runId !== undefined && event.runId !== params.runId) ||
-        (event.sessionKey && event.sessionKey !== params.sessionKey)
-      ) {
-        continue;
-      }
-      if (params.runId !== undefined) {
-        return key;
-      }
-      // Legacy macOS events may omit the run ID, but only one pending run may match.
-      if (match !== null) {
-        return null;
-      }
-      match = key;
-    }
-    return match;
-  }
-
-  private allowsLegacyMacRunIdFallback(params: { nodeId: string; connId: string }): boolean {
-    const node = this.nodesById.get(params.nodeId);
-    return (
-      node?.connId === params.connId &&
-      node.clientId === "openclaw-macos" &&
-      node.platform === "darwin"
-    );
-  }
-
-  private pruneAuthorizedSystemRunEvents(now = Date.now()): void {
-    for (const [key, event] of this.authorizedSystemRunEvents) {
-      if (
-        event.expiresAtMs !== null &&
-        !isFutureDateTimestampMs(event.expiresAtMs, { nowMs: now })
-      ) {
-        this.authorizedSystemRunEvents.delete(key);
-      }
-    }
+    this.systemRunEvents.disconnect(connId);
   }
 
   handleInvokeResult(params: NodeInvokeResultParams): boolean {
@@ -1326,9 +1193,23 @@ export class NodeRegistry {
     if (eventTransport) {
       return eventTransport.send(event, payload);
     }
-    return sendNodeWebSocketEvent(node.client.socket, event, () =>
-      serializeNodeEvent(event, payload),
-    );
+    return sendNodeWebSocketEvent(node.client.socket, event, () => {
+      const frame = serializeNodeEvent(event, payload);
+      if (
+        event === "node.invoke.request" &&
+        isRecord(payload) &&
+        payload.command === NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND &&
+        log.isEnabled("debug")
+      ) {
+        log.debug("Worker launch phase", {
+          phase: "frame-send",
+          invokeId: payload.id,
+          launchId: payload.idempotencyKey,
+          frameBytes: Buffer.byteLength(frame, "utf8"),
+        });
+      }
+      return frame;
+    });
   }
 
   private sendEventRawInternal(
@@ -1376,5 +1257,3 @@ export class NodeRegistry {
     return sent;
   }
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

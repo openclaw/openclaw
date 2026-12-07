@@ -1,20 +1,21 @@
 import type { Static } from "typebox";
 import { Check } from "typebox/value";
 import type { VaultAccess } from "./access.js";
+import type { TimelineInput, DayInput, SinceInput, LastSeenInput } from "./chronicle-contract.js";
 import {
-  TimelineInput,
-  DayInput,
-  LastSeenInput,
-  LastSeenOutput,
-  SinceInput,
-} from "./chronicle-contract.js";
-import { chronicle } from "./chronicle.js";
+  chronicle,
+  chronicleDay,
+  chronicleLastSeen,
+  chronicleSince,
+  type ChronicleSource,
+} from "./chronicle.js";
 import type { ConnectionsInput } from "./connections-contract.js";
 import { connections } from "./connections.js";
 import { EvidenceReadInput } from "./evidence-read-contract.js";
 import { VerifyInput, type VerifyOutput } from "./ingestion-contract.js";
-import { buildMemoryIndex } from "./memory-index.js";
-import { approvedRecall } from "./model.js";
+import { buildGateEntries, buildMemoryIndex } from "./memory-index.js";
+import { GateCandidatesInput } from "./recall-gate.js";
+import { keywordCandidates } from "./recall-keyword.js";
 import { recentActivity } from "./recent-activity.js";
 import type { RecentInput } from "./recent.js";
 import { withinBudget } from "./response-budget.js";
@@ -32,11 +33,15 @@ import {
   returnedRecords,
   type ActivityInput,
 } from "./session-activity.js";
-import { StorageIngestion } from "./storage-ingestion.js";
+import { StorageConversations } from "./storage-conversations.js";
 import { scopeKey } from "./storage-types.js";
 import { verifyRecords } from "./verification.js";
 
-export class KnowledgeStorage extends StorageIngestion {
+// Bounds the recall-gate index at the worker boundary; the decision model also
+// gets its own character budget.
+const GATE_INDEX_MAX_ENTRIES = 2_000;
+
+export class KnowledgeStorage extends StorageConversations {
   async trackRead<T>(
     access: VaultAccess,
     operation: string,
@@ -176,7 +181,7 @@ export class KnowledgeStorage extends StorageIngestion {
         )
         .filter((record) => record.lifecycle === "active")
         .flatMap((record) => {
-          const recall = approvedRecall(record.metadata.recall);
+          const recall = data.recall.get(record.id);
           if (
             !recall ||
             (input.kind === "trigger" ? !recall.triggers?.length : !recall.projects?.length)
@@ -226,79 +231,64 @@ export class KnowledgeStorage extends StorageIngestion {
       return { text: buildMemoryIndex(records, input.asOf) };
     });
   }
-  /** Read temporal projections within the same authority and identity fence as search. */
-  async timeline(
-    input: Static<typeof TimelineInput>,
-    access: VaultAccess,
-    day?: Static<typeof DayInput>,
-  ) {
-    if (!Check(TimelineInput, input) || (day && !Check(DayInput, day))) {
-      throw new Error("Invalid temporal query input.");
+  /** Recall-gate entries for this partition's current pages, capped for transport. */
+  async gateIndex(access: VaultAccess) {
+    return this.run(access, async (vault) => {
+      const data = await vault.scan();
+      const records = this.store.withDatabase((db) =>
+        eligible(data, withdrawnIds(db, this.retrievalBinding(access)), false),
+      );
+      access.assertCurrent();
+      return { entries: buildGateEntries(records, Date.now()).slice(0, GATE_INDEX_MAX_ENTRIES) };
+    });
+  }
+  /** Keyword-shortlisted recall-gate candidates with excerpts of their best passages. */
+  async gateCandidates(input: GateCandidatesInput, access: VaultAccess) {
+    if (!Check(GateCandidatesInput, input)) {
+      throw new Error("Invalid recall gate candidate input.");
     }
     return this.run(access, async (vault) => {
       const data = await vault.scan();
+      const records = this.store.withDatabase((db) =>
+        eligible(data, withdrawnIds(db, this.retrievalBinding(access)), false),
+      );
+      const bodies = new Map(records.map((record) => [record.id, record.body]));
+      const pages = buildGateEntries(records, Date.now()).map((entry) => ({
+        entry,
+        body: bodies.get(entry.id) ?? "",
+      }));
+      const { message, limit, ...excerpts } = input;
+      const entries = keywordCandidates(message, pages, limit, excerpts);
       access.assertCurrent();
+      return { offered: pages.length, entries };
+    });
+  }
+  /** Read temporal projections within the same authority and identity fence as search. */
+  private withChronicle<O>(access: VaultAccess, query: (source: ChronicleSource) => O) {
+    return this.run(access, async (vault) => {
+      const data = await vault.scan();
+      access.assertCurrent();
+      const binding = this.retrievalBinding(access);
       const result = this.store.withDatabase((db) =>
-        chronicle(
-          db,
-          data,
-          this.retrievalBinding(access),
-          input,
-          withdrawnIds(db, this.retrievalBinding(access)),
-          day,
-        ),
+        query({ db, data, binding, withdrawn: withdrawnIds(db, binding) }),
       );
       access.assertCurrent();
       return result;
     });
   }
-  /** Day and week queries preserve authored date-only precision. */
-  async chronicleDay(input: Static<typeof DayInput>, access: VaultAccess) {
-    const { date: _date, timezone: _timezone, week: _week, ...filters } = input;
-    return this.timeline({ ...filters, order: "asc" }, access, input);
+  timeline(input: TimelineInput, access: VaultAccess) {
+    return this.withChronicle(access, (source) => chronicle(input, source));
   }
-  /** Occurrence-time range, not a storage-change feed. */
-  async chronicleSince(input: SinceInput, access: VaultAccess) {
-    if (!Check(SinceInput, input)) {
-      throw new Error("Invalid since query input.");
-    }
-    return this.timeline({ ...input, order: "asc" }, access);
+  chronicleDay(input: DayInput, access: VaultAccess) {
+    return this.withChronicle(access, (source) => chronicleDay(input, source));
   }
-  /** Last dated context at a reference instant; never infer contact from absence. */
-  async chronicleLastSeen(
-    input: Static<typeof LastSeenInput>,
-    access: VaultAccess,
-  ): Promise<Static<typeof LastSeenOutput>> {
-    if (!Check(LastSeenInput, input)) {
-      throw new Error("Invalid last-seen input.");
-    }
-    const cutoff = input.occurredOnOrBefore ?? new Date().toISOString();
-    const result = await this.timeline(
-      {
-        entity: input.entity,
-        until: cutoff,
-        eligibility: input.eligibility,
-        includeSources: input.includeSources,
-        order: "desc",
-        limit: 1,
-      },
-      access,
-    );
-    return {
-      entity: input.entity,
-      selection: {
-        timeField: "occurred_at",
-        onOrBefore: cutoff,
-        eligibility: input.eligibility ?? "current",
-      },
-      last: result.items[0] ?? null,
-      snapshot: result.snapshot,
-      freshness: result.freshness,
-      ...(result.sources ? { sources: result.sources } : {}),
-      message:
-        "Latest eligible dated context; a mention is not proof of contact. No match does not establish absence of an interaction.",
-    };
+  chronicleSince(input: SinceInput, access: VaultAccess) {
+    return this.withChronicle(access, (source) => chronicleSince(input, source));
   }
+  chronicleLastSeen(input: LastSeenInput, access: VaultAccess) {
+    return this.withChronicle(access, (source) => chronicleLastSeen(input, source));
+  }
+
   async recent(input: Static<typeof RecentInput>, access: VaultAccess) {
     return this.run(access, async (vault) => {
       const data = await vault.scan();

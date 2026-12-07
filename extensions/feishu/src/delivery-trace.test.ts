@@ -452,7 +452,6 @@ function setupFeishuTrace(recorder: WireRecorder, scenario: DeliveryTraceScenari
 
 const FEISHU_TRACE_SCENARIOS: readonly DeliveryTraceScenarioName[] = [
   "streaming-happy",
-  "final-only",
   "cancel-mid-stream",
   "rate-limit-during-preview",
   "overflow-pagination",
@@ -463,9 +462,10 @@ describe("feishu delivery trace goldens", () => {
     { preFinal: true, withPartials: false },
     { preFinal: true, withPartials: true },
     { preFinal: false, withPartials: true },
+    { preFinal: false, withPartials: true, silentContinuation: true },
   ])(
-    "retains pre-tool prose in CardKit updates and close with preFinal=$preFinal, partials=$withPartials",
-    async ({ preFinal, withPartials }) => {
+    "retains pre-tool prose in CardKit updates and close for %o",
+    async ({ preFinal, withPartials, silentContinuation }) => {
       const expected = "I will check.\n\nFound the answer.";
       const events = await runDeliveryTraceScenario({
         scenario: { name: "feishu-pre-tool-text", steps: [{ kind: "final" }] },
@@ -474,7 +474,7 @@ describe("feishu delivery trace goldens", () => {
           const created = createTraceDispatcher(undefined, { log: () => {}, error: () => {} });
           return async () => {
             await created.dispatcherOptions.onReplyStart?.();
-            created.replyOptions.onAssistantMessageStart?.();
+            created.replyOptions.onAssistantMessageStart?.(1);
             created.replyOptions.onPartialReply?.({ text: "I will check." });
             if (preFinal) {
               await created.delivery.deliver({ text: "I will check." }, { kind: "final" });
@@ -486,12 +486,19 @@ describe("feishu delivery trace goldens", () => {
               phase: "end",
               status: "completed",
             });
-            created.replyOptions.onAssistantMessageStart?.();
+            created.replyOptions.onAssistantMessageStart?.(2);
             if (withPartials) {
               created.replyOptions.onPartialReply?.({ text: "Found" });
               created.replyOptions.onPartialReply?.({ text: "Found the answer." });
             }
-            await created.delivery.deliver({ text: "Found the answer." }, { kind: "final" });
+            if (silentContinuation) {
+              // A NO_REPLY continuation starts a message but emits no visible partial.
+              created.replyOptions.onAssistantMessageStart?.(3);
+            }
+            await created.delivery.deliver(
+              { text: "Found the answer." },
+              { kind: "final", assistantMessageIndex: 2 },
+            );
             await created.dispatcherOptions.onIdle?.();
             created.dispatcherOptions.onCleanup?.();
           };

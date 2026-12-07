@@ -4,7 +4,6 @@ import type {
   SessionsResolveResult,
 } from "../../../packages/gateway-protocol/src/index.js";
 import type { ControlUiSessionPreview } from "../../../src/gateway/control-ui-contract.js";
-import { pruneMapToMaxSize } from "../../../src/infra/map-size.ts";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import { pathForSession } from "../app-session-path-builder.ts";
 import type { SessionPathTarget } from "../app-session-route-paths.ts";
@@ -18,14 +17,17 @@ import {
   resolveUiConfiguredMainKey,
 } from "../lib/sessions/session-key.ts";
 import { findLocalSessionReference } from "../pages/chat/route-loader-short-cache.ts";
+import { stampSessionTitleLabel } from "./markdown-link-display.ts";
 import {
   markdownSessionPublicOrigin,
   parseLocalMarkdownSessionUrl,
 } from "./markdown-session-links.ts";
+import type { SessionTitleDisplay } from "./session-progress-hovercard-target.ts";
 
 const SUCCESS_CACHE_MS = 5 * 60_000;
 const FAILURE_CACHE_MS = 30_000;
 const CACHE_LIMIT = 100;
+const MAX_CONCURRENT_LOOKUPS = 4;
 
 type SessionTitleTarget = {
   sessionKey: string;
@@ -35,7 +37,12 @@ type SessionTitleTarget = {
 
 type SessionTitle = SessionTitleTarget & { title?: string };
 
-type RegisteredTitle = { element: HTMLElement; label: HTMLElement };
+type RegisteredTitle = {
+  element: HTMLElement;
+  label: HTMLElement;
+  display?: SessionTitleDisplay;
+  lookup?: { scope: object; promise: Promise<void> };
+};
 
 /** A session URL the loaded roster cannot identify; the Gateway resolves it on demand. */
 type SessionReference = {
@@ -45,24 +52,21 @@ type SessionReference = {
   params: SessionsResolveParams;
 };
 
-type CacheEntry = {
+type CacheEntry<T = SessionTitle> = {
   expiresAt: number;
-  promise: Promise<SessionTitle>;
-  value?: SessionTitle;
-};
-
-type ReferenceEntry = {
-  expiresAt: number;
-  promise: Promise<SessionTitleTarget | null>;
-  value?: SessionTitleTarget | null;
+  pending?: boolean;
+  promise: Promise<T>;
+  value?: T;
 };
 
 export class SessionLinkTitler {
   private currentClient: GatewayBrowserClient | null = null;
   private currentContext: ApplicationContext | null = null;
   private readonly cache = new Map<string, CacheEntry>();
-  private readonly references = new Map<string, ReferenceEntry>();
+  private readonly references = new Map<string, CacheEntry<SessionTitleTarget | null>>();
   private scope = {};
+  private readonly lookupSlots = new WeakMap<GatewayBrowserClient, { active: number }>();
+  private readonly waiting = new Map<RegisteredTitle, (admitted: boolean) => void>();
   private presentationScope: number | undefined;
   private readonly registered = new Map<HTMLElement, RegisteredTitle>();
   private refreshQueued = false;
@@ -96,6 +100,10 @@ export class SessionLinkTitler {
   private retireTitles(): void {
     this.cache.clear();
     this.references.clear();
+    for (const resume of this.waiting.values()) {
+      resume(false);
+    }
+    this.waiting.clear();
     this.scope = {};
   }
 
@@ -108,8 +116,26 @@ export class SessionLinkTitler {
     return this.scope;
   }
 
-  register(element: HTMLElement, label: HTMLElement): () => void {
-    const entry = { element, label };
+  private canRead(method: string, client = this.client, scope?: object): boolean {
+    return (
+      client === this.client &&
+      (scope === undefined || this.currentScope() === scope) &&
+      canCallGatewayMethod(
+        this.context && { ...this.context.gateway.snapshot, client },
+        method,
+        "operator.read",
+        // Route resolution is an internal, deliberately unadvertised method.
+        { requireAdvertisement: method !== "sessions.resolve" },
+      )
+    );
+  }
+
+  register(element: HTMLElement, label: HTMLElement, display?: SessionTitleDisplay): () => void {
+    const previous = this.registered.get(element);
+    if (previous) {
+      this.cancelQueuedLookup(previous);
+    }
+    const entry: RegisteredTitle = { element, label, display };
     this.registered.set(element, entry);
     if (!this.refreshQueued) {
       this.refreshQueued = true;
@@ -121,6 +147,7 @@ export class SessionLinkTitler {
     return () => {
       if (this.registered.get(entry.element) === entry) {
         this.registered.delete(entry.element);
+        this.cancelQueuedLookup(entry);
       }
     };
   }
@@ -131,7 +158,7 @@ export class SessionLinkTitler {
     // A code link can acquire an anchor, changing its registration key below.
     const registrations = [...this.registered.values()];
     for (const entry of registrations) {
-      void this.decorate(entry.element, targets);
+      void this.decorateEntry(entry.element, targets);
     }
   }
 
@@ -141,29 +168,30 @@ export class SessionLinkTitler {
     this.context = null;
   }
 
-  async decorate(
+  decorate(element: HTMLElement): Promise<void> {
+    return Promise.resolve(this.decorateEntry(element));
+  }
+
+  private decorateEntry(
     element: HTMLElement,
     targets?: Map<string, SessionTitleTarget | SessionReference | null>,
-  ): Promise<void> {
+    admitted = false,
+  ): Promise<void> | void {
     const entry = this.registered.get(element);
     if (!entry) {
       return;
     }
+    if (
+      entry.display?.title &&
+      (this.context?.gateway.snapshot.phase !== "connected" ||
+        this.context.sessions.state.resultCached)
+    ) {
+      return;
+    }
     const scope = this.currentScope();
-    let target = this.targetForAnchor(element, targets);
-    const anchor =
-      element instanceof HTMLAnchorElement || element.hasAttribute("data-session-title-only")
-        ? element
-        : document.createElement("a");
-    if (element !== anchor && element.classList.contains("markdown-session-link")) {
-      anchor.dataset.sessionHref = element.dataset.sessionHref;
-      anchor.setAttribute("href", element.getAttribute("href") ?? "");
-      anchor.className = "markdown-session-link";
-      element.classList.remove("markdown-session-link");
-      element.removeAttribute("href");
-      element.removeAttribute("data-session-href");
-      element.replaceWith(anchor);
-      anchor.append(element);
+    const target = this.targetForAnchor(element, targets);
+    const anchor = stampSessionTitleLabel(element, entry.label);
+    if (element !== anchor) {
       this.registered.delete(element);
       entry.element = anchor;
       this.registered.set(anchor, entry);
@@ -177,31 +205,102 @@ export class SessionLinkTitler {
       this.titledAnchors.delete(anchor);
     }
     if (target && !("sessionKey" in target)) {
-      try {
-        target = await this.resolveReference(target, scope);
-      } catch {
-        // Resolution is decoration; the URL remains navigable.
+      if (!this.canRead("sessions.resolve")) {
         return;
       }
-      if (this.currentScope() !== scope || this.registered.get(anchor) !== entry) {
-        return;
+      if (!admitted) {
+        return this.scheduleLookup(entry, scope);
       }
+      return this.resolveReference(target, scope).then(
+        (resolved) => {
+          if (resolved && this.currentScope() === scope && this.registered.get(anchor) === entry) {
+            return this.decorateTarget(entry, resolved, scope, true);
+          }
+        },
+        () => undefined, // Unresolved URLs remain navigable.
+      );
     }
-    if (!target) {
-      return;
+    if (target) {
+      return this.decorateTarget(entry, target, scope, admitted);
     }
+  }
+
+  private decorateTarget(
+    entry: RegisteredTitle,
+    target: SessionTitleTarget,
+    scope: object,
+    admitted: boolean,
+  ): Promise<void> | void {
     const cached = this.cachedOrSeededEntry(target);
     this.stampAnchor(entry, target, cached?.value);
-    if (cached?.value) {
+    if (cached && !cached.pending) {
       return;
     }
-    try {
-      const title = await this.loadTitle(target);
-      if (this.currentScope() === scope && this.registered.get(anchor) === entry) {
-        this.stampAnchor(entry, target, title);
+    if (!admitted) {
+      if (!this.canRead("controlUi.sessionPreview")) {
+        return;
       }
-    } catch {
-      // A title is decoration; the session link remains usable with its raw key.
+      return this.scheduleLookup(entry, scope);
+    }
+    return (cached?.promise ?? this.loadTitle(target)).then(
+      (title) => {
+        if (this.currentScope() === scope && this.registered.get(entry.element) === entry) {
+          // A roster refresh can supply a newer title while the preview is in flight.
+          const current = this.cache.get(target.sessionKey) ?? this.cachedOrSeededEntry(target);
+          this.stampAnchor(entry, target, current?.value ?? title);
+        }
+      },
+      () => undefined, // The raw key remains usable when the preview fails.
+    );
+  }
+
+  private cancelQueuedLookup(entry: RegisteredTitle): void {
+    this.waiting.get(entry)?.(false);
+    this.waiting.delete(entry);
+  }
+
+  private scheduleLookup(entry: RegisteredTitle, scope: object): Promise<void> {
+    if (entry.lookup?.scope === scope) {
+      return entry.lookup.promise;
+    }
+    const promise = this.runLookup(entry, scope).finally(() => {
+      if (entry.lookup?.promise === promise) {
+        delete entry.lookup;
+      }
+    });
+    entry.lookup = { scope, promise };
+    return promise;
+  }
+
+  private async runLookup(entry: RegisteredTitle, scope: object): Promise<void> {
+    const client = this.client;
+    if (!client) {
+      return;
+    }
+    const slots = this.lookupSlots.get(client) ?? { active: 0 };
+    this.lookupSlots.set(client, slots);
+    if (slots.active < MAX_CONCURRENT_LOOKUPS) {
+      slots.active++;
+    } else {
+      const slot = Promise.withResolvers<boolean>();
+      this.waiting.set(entry, slot.resolve);
+      if (!(await slot.promise)) {
+        return;
+      }
+    }
+    try {
+      // The roster, registration or Gateway can change while this link is waiting.
+      if (this.currentScope() === scope && this.registered.get(entry.element) === entry) {
+        await this.decorateEntry(entry.element, undefined, true);
+      }
+    } finally {
+      const next = this.client === client ? this.waiting.entries().next().value : undefined;
+      if (next) {
+        this.waiting.delete(next[0]);
+        next[1](true);
+      } else {
+        slots.active--;
+      }
     }
   }
 
@@ -297,8 +396,8 @@ export class SessionLinkTitler {
     reference: SessionReference,
   ): SessionTitleTarget | SessionReference | null {
     const cached = this.references.get(reference.cacheKey);
-    return cached && cached.expiresAt > Date.now() && cached.value !== undefined
-      ? cached.value
+    return cached && !cached.pending && cached.expiresAt > Date.now()
+      ? (cached.value ?? null)
       : reference;
   }
 
@@ -308,78 +407,94 @@ export class SessionLinkTitler {
   ): Promise<SessionTitleTarget | null> {
     const now = Date.now();
     const cached = this.references.get(reference.cacheKey);
-    if (cached && cached.expiresAt > now) {
+    if (cached && (cached.pending || cached.expiresAt > now)) {
       return cached.promise;
     }
     const client = this.client;
-    const entry: ReferenceEntry = {
-      expiresAt: now + SUCCESS_CACHE_MS,
-      promise: Promise.resolve().then(async () => {
-        if (!client) {
-          throw new Error("Session link resolution requires a connected Gateway");
-        }
-        const result = await client.request<SessionsResolveResult>(
-          "sessions.resolve",
-          reference.params,
-        );
-        if (!result.ok) {
-          // Missing and ambiguous references stay plain links.
-          return null;
-        }
-        const target = {
-          sessionKey: result.key,
-          agentId: result.agentId,
-          namespace: reference.namespace,
-        };
-        const title = readNonBlankString(result.displayName);
-        if (title && this.scope === scope && !this.cache.has(target.sessionKey)) {
-          const value = { ...target, title };
-          this.setCacheEntry(target.sessionKey, {
-            expiresAt: Date.now() + SUCCESS_CACHE_MS,
-            promise: Promise.resolve(value),
-            value,
-          });
-        }
-        return target;
-      }),
+    return this.load(this.references, reference.cacheKey, async () => {
+      if (!client || !this.canRead("sessions.resolve", client, scope)) {
+        throw new Error("Session link resolution requires a connected Gateway");
+      }
+      const result = await client.request<SessionsResolveResult>(
+        "sessions.resolve",
+        reference.params,
+      );
+      if (!result.ok) {
+        // Missing and ambiguous references stay plain links.
+        return null;
+      }
+      const target = {
+        sessionKey: result.key,
+        agentId: result.agentId,
+        namespace: reference.namespace,
+      };
+      const title = readNonBlankString(result.displayName);
+      if (title && this.scope === scope && !this.cache.has(target.sessionKey)) {
+        const value = { ...target, title };
+        this.remember(this.cache, target.sessionKey, {
+          expiresAt: Date.now() + SUCCESS_CACHE_MS,
+          promise: Promise.resolve(value),
+          value,
+        });
+      }
+      return target;
+    });
+  }
+
+  private remember<T>(cache: Map<string, CacheEntry<T>>, key: string, entry: CacheEntry<T>): void {
+    cache.delete(key);
+    cache.set(key, entry);
+    for (const [candidate, value] of cache) {
+      if (cache.size <= CACHE_LIMIT) {
+        break;
+      }
+      if (!value.pending) {
+        cache.delete(candidate);
+      }
+    }
+  }
+
+  private load<T>(
+    cache: Map<string, CacheEntry<T>>,
+    key: string,
+    request: () => Promise<T>,
+  ): Promise<T> {
+    const entry: CacheEntry<T> = {
+      expiresAt: Date.now() + SUCCESS_CACHE_MS,
+      promise: Promise.resolve().then(request),
+      pending: true,
     };
     entry.promise = entry.promise.then(
       (value) => {
+        entry.pending = false;
         entry.value = value;
-        if (!value) {
+        if (value === null) {
           entry.expiresAt = Date.now() + FAILURE_CACHE_MS;
         }
         return value;
       },
       (error: unknown) => {
+        entry.pending = false;
         entry.expiresAt = Date.now() + FAILURE_CACHE_MS;
         throw error;
       },
     );
-    this.references.delete(reference.cacheKey);
-    this.references.set(reference.cacheKey, entry);
-    pruneMapToMaxSize(this.references, CACHE_LIMIT);
+    this.remember(cache, key, entry);
     return entry.promise;
-  }
-
-  private setCacheEntry(key: string, entry: CacheEntry): void {
-    this.cache.delete(key);
-    this.cache.set(key, entry);
-    pruneMapToMaxSize(this.cache, CACHE_LIMIT);
   }
 
   private cachedOrSeededEntry(target: SessionTitleTarget): CacheEntry | undefined {
     const now = Date.now();
     const cached = this.cache.get(target.sessionKey);
-    if (cached && cached.expiresAt > now) {
-      this.setCacheEntry(target.sessionKey, cached);
-      return cached;
-    }
-    this.cache.delete(target.sessionKey);
     const row = this.context?.sessions.state.result?.sessions.find((candidate) =>
       areUiSessionKeysEquivalent(candidate.key, target.sessionKey),
     );
     if (!row) {
+      if (cached && (cached.pending || cached.expiresAt > now)) {
+        this.remember(this.cache, target.sessionKey, cached);
+        return cached;
+      }
+      this.cache.delete(target.sessionKey);
       return undefined;
     }
     const value: SessionTitle = {
@@ -388,28 +503,31 @@ export class SessionLinkTitler {
       agentId: row.agentId ?? parseAgentSessionKey(row.key)?.agentId ?? target.agentId,
       title: row.displayName ?? row.derivedTitle,
     };
+    if (
+      cached?.value &&
+      cached.expiresAt > now &&
+      cached.value.sessionKey === value.sessionKey &&
+      cached.value.agentId === value.agentId &&
+      cached.value.title === value.title
+    ) {
+      this.remember(this.cache, target.sessionKey, cached);
+      return cached;
+    }
     const entry = { expiresAt: now + SUCCESS_CACHE_MS, promise: Promise.resolve(value), value };
-    this.setCacheEntry(target.sessionKey, entry);
+    this.remember(this.cache, target.sessionKey, entry);
     return entry;
   }
 
-  private loadTitle(target: SessionTitleTarget): Promise<SessionTitle> {
-    const cached = this.cachedOrSeededEntry(target);
-    if (cached) {
-      return cached.promise;
-    }
+  private loadTitle(target: SessionTitleTarget): Promise<SessionTitle | undefined> {
     const client = this.client;
-    if (
-      !client ||
-      !canCallGatewayMethod(
-        this.context && { ...this.context.gateway.snapshot, client },
-        "controlUi.sessionPreview",
-        "operator.read",
-      )
-    ) {
-      return Promise.resolve(target);
+    if (!client || !this.canRead("controlUi.sessionPreview", client)) {
+      return Promise.resolve(undefined);
     }
-    const load = async () => {
+    const scope = this.currentScope();
+    return this.load(this.cache, target.sessionKey, async () => {
+      if (!this.canRead("controlUi.sessionPreview", client, scope)) {
+        throw new Error("Session title requires a connected Gateway");
+      }
       const value = await client.request<ControlUiSessionPreview>("controlUi.sessionPreview", {
         sessionKey: target.sessionKey,
       });
@@ -422,23 +540,7 @@ export class SessionLinkTitler {
         namespace: target.namespace,
         title: readNonBlankString(value.title) ?? readNonBlankString(value.derivedTitle),
       };
-    };
-    const entry: CacheEntry = {
-      expiresAt: Date.now() + SUCCESS_CACHE_MS,
-      promise: Promise.resolve().then(load),
-    };
-    entry.promise = entry.promise.then(
-      (value) => {
-        entry.value = value;
-        return value;
-      },
-      (error: unknown) => {
-        entry.expiresAt = Date.now() + FAILURE_CACHE_MS;
-        throw error;
-      },
-    );
-    this.setCacheEntry(target.sessionKey, entry);
-    return entry.promise;
+    });
   }
 
   private stampAnchor(
@@ -466,14 +568,30 @@ export class SessionLinkTitler {
         anchor.setAttribute("href", href);
       }
     }
-    if (!title || anchor.classList.contains("markdown-session-link--titled")) {
+    const previous = this.titledAnchors.get(anchor);
+    const ownedTitle = previous?.title ?? entry.display?.title;
+    if (
+      anchor.classList.contains("markdown-session-link--titled") &&
+      (ownedTitle === undefined || label.textContent !== ownedTitle)
+    ) {
       return;
     }
-    anchor.classList.add("markdown-session-link--titled");
+    if (!title) {
+      if (
+        titleRecord &&
+        ownedTitle !== undefined &&
+        anchor.classList.contains("markdown-session-link--titled")
+      ) {
+        anchor.classList.remove("markdown-session-link--titled");
+        label.textContent = target.sessionKey;
+        this.titledAnchors.delete(anchor);
+        entry.display?.onTitle(undefined);
+      }
+      return;
+    }
     this.titledAnchors.set(anchor, { scope: this.scope, key: target.sessionKey, title });
     // The producer retains this label across later rendering updates.
-    label.className = "session-label";
-    label.textContent = title;
-    anchor.replaceChildren(label);
+    stampSessionTitleLabel(anchor, label, title);
+    entry.display?.onTitle(title);
   }
 }

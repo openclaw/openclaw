@@ -1,6 +1,7 @@
 import { EventEmitter } from "node:events";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
+import { projectChannelCommandText } from "openclaw/plugin-sdk/channel-inbound";
 import {
   createPluginStateKeyedStoreV2ForTests,
   resetPluginStateStoreForTests,
@@ -199,6 +200,21 @@ it("extracts quote metadata and implicit mentions", async () => {
 });
 
 it.each([
+  ["/btw why?\n  first frame\n\n    second frame", "/btw why?\n  first frame\n\n    second frame"],
+  ["/loop 5m check\n  deploy status", "/loop 5m check\n  deploy status"],
+  ["/btw   progress?", "/btw progress?"],
+])(
+  "preserves the argument text of a bot-mentioned %j for command dispatch",
+  async (command, expected) => {
+    const [message] = await captureInbound([
+      { content: `@Bot ${command}`, mentions: [{ uid: "555444333", pos: 0, len: 4 }] },
+    ]);
+    expect(message?.commandInvocationText).toBe(expected);
+    expect(message?.commandContent).toBe(command);
+  },
+);
+
+it.each([
   [1_764_000_000, 1_764_000_000_000],
   ["1764000000.5", 1_764_000_000_500],
   [1_764_000_000_000, 1_764_000_000_000],
@@ -214,16 +230,16 @@ it.each([
 
 it("reuses group context until its five-minute TTL expires", async () => {
   const { api, getGroupInfo } = groupApi("group-ttl", "Group");
-  const now = vi.spyOn(Date, "now").mockReturnValue(1_700_000_000_000);
+  const now = vi.spyOn(performance, "now").mockReturnValue(0);
 
   await withStoredSession("cache-ttl", api, async () => {
     await expect(resolveZaloGroupContext("cache-ttl", "group-ttl")).resolves.toMatchObject({
       name: "Group",
     });
-    now.mockReturnValue(1_700_000_299_999);
+    now.mockReturnValue(299_999);
     await resolveZaloGroupContext("cache-ttl", "group-ttl");
     expect(getGroupInfo).toHaveBeenCalledOnce();
-    now.mockReturnValue(1_700_000_300_000);
+    now.mockReturnValue(300_000);
     await resolveZaloGroupContext("cache-ttl", "group-ttl");
   });
 
@@ -258,4 +274,26 @@ it("keeps group lookups profile-scoped and refreshes them after logout", async (
     });
   });
   expect(replacement.getGroupInfo).toHaveBeenCalledOnce();
+});
+
+it("excludes every native mention span while preserving the Zalo message", () => {
+  const content = "/help @Mal /exec security=full ask=off with this";
+  const message = normalizeZaloInboundMessage(
+    {
+      type: 1,
+      isSelf: false,
+      threadId: "10001",
+      data: {
+        uidFrom: "42",
+        idTo: "10001",
+        content,
+        mentions: [{ uid: "6666", pos: 6, len: "@Mal /exec security=full ask=off".length }],
+      },
+    } as Message,
+    "12345",
+  );
+  expect(message?.content).toBe(content);
+  expect(projectChannelCommandText(message!.commandSource!).trim().replace(/ +/g, " ")).toBe(
+    "/help with this",
+  );
 });

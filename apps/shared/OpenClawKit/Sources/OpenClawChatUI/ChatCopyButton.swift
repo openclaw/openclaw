@@ -18,12 +18,34 @@ enum ChatPasteboard {
     }
 }
 
+/// "Copy Message" in a message's menu. The menu closes and leaves no trace, so the iPhone
+/// confirms the copy with its toast; macOS has no toast presenter and stays as it was.
+@MainActor
+struct ChatCopyMessageMenuButton: View {
+    let text: String
+    @Environment(\.openClawToastPresenter) private var toastPresenter
+
+    var body: some View {
+        if !self.text.isEmpty {
+            Button {
+                ChatPasteboard.copy(self.text)
+                self.toastPresenter?.post(.copied())
+            } label: {
+                chatActionLabel(Text("Copy Message"), systemImage: "doc.on.doc")
+            }
+        }
+    }
+}
+
 /// Compact icon button that copies `text` and briefly confirms with a checkmark.
 @MainActor
 struct ChatCopyButton: View {
     let text: String
     let label: LocalizedStringKey
     var revealed = true
+    var symbolSize: CGFloat?
+
+    @Environment(\.font) private var inheritedFont
 
     // Shared control hit target for inline block controls.
     #if os(macOS)
@@ -40,6 +62,7 @@ struct ChatCopyButton: View {
             self.copiedAt = .now
         } label: {
             Image(systemName: self.copiedAt == nil ? "doc.on.doc" : "checkmark")
+                .font(self.symbolSize.map { Font.system(size: $0) } ?? self.inheritedFont)
                 .frame(width: Self.controlSize, height: Self.controlSize)
                 .contentShape(Rectangle())
         }

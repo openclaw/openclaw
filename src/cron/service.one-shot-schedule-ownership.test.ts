@@ -11,6 +11,7 @@ import { readCronRunHistoryPageForTests } from "./run-history.test-support.js";
 import type { CronService } from "./service.js";
 import {
   createCronServiceWithStateForTest,
+  mockCronAvailableMemory,
   setupCronServiceSuite,
 } from "./service.test-harness.js";
 import type { CronServiceDeps } from "./service/state.js";
@@ -52,6 +53,8 @@ function createCron(params: Partial<CronServiceDeps>) {
 }
 
 function createQueueBlocker() {
+  // The scheduler captures this reader on first use, before the blockers run.
+  mockCronAvailableMemory(0);
   const started = createDeferred();
   const release = createDeferred();
   let active = 0;
@@ -249,6 +252,12 @@ it.for([
       await cron.start();
       expect(runSessionEvent).toHaveBeenCalledTimes(1);
       expect(cron.getJob(job.id)?.state.nextRunAtMs).toBe(continuationAtMs);
+      if (!overdueRestart) {
+        expect((await cron.update(job.id, { enabled: false })).state.nextRunAtMs).toBeUndefined();
+        expect((await cron.update(job.id, { enabled: true })).state.nextRunAtMs).toBe(
+          continuationAtMs,
+        );
+      }
       clock.setTime(continuationAtMs + 2_000);
       await expect(cron.run(job.id, "due")).resolves.toMatchObject({ ok: true, ran: true });
       expect(runSessionEvent).toHaveBeenCalledTimes(2);
@@ -259,6 +268,13 @@ it.for([
           expect(jobs).toHaveLength(1);
           expect([jobs[0]?.enabled, jobs[0]?.state.nextRunAtMs]).toEqual([false, undefined]);
         }
+      }
+      if (!deleteAfterRun) {
+        const end = cron.getJob(job.id)?.state.oneShotEnded;
+        expect(end).toBe(true);
+        await cron.update(job.id, { enabled: true });
+        await cron.update(job.id, { enabled: false });
+        expect(cron.getJob(job.id)?.state.oneShotEnded).toBe(end);
       }
     } finally {
       payload.release.resolve();
@@ -419,6 +435,10 @@ it.each([
         expect(ack).toMatchObject({ ok: true, enqueued: true });
       }
       await payload.started.promise;
+      const receipt = expectDefined(
+        inspectActiveCronRunReceipt({ storePath, jobId: original.id }),
+        "original run receipt",
+      );
 
       await expect(cron.remove(original.id)).resolves.toEqual({
         ok: true,
@@ -460,9 +480,11 @@ it.each([
       expect(finishedEvents).toMatchObject([
         { ...removed, job: { name: "removed original one-shot" } },
       ]);
-      expect(historyFor(original.id)).toMatchObject([
-        { ...removed, runId: finishedEvents[0]?.runId },
-      ]);
+      // Direct runs have no public request ID; history still identifies the canceled run.
+      const runId =
+        finishedEvents[0]?.runId ??
+        `cron:${original.id}:${receipt.startedAtMs}:${receipt.receiptId}`;
+      expect(historyFor(original.id)).toMatchObject([{ ...removed, runId }]);
       const receipts = openOpenClawStateDatabase()
         .db.prepare(
           "SELECT status, error_text AS error FROM cron_run_receipts WHERE store_key = ? AND job_id = ?",

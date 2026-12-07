@@ -19,6 +19,7 @@ import { shortHash } from "../utils/hash.js";
 import { headersToRecord } from "../utils/headers.js";
 import { repairJson } from "../utils/json-parse.js";
 import {
+  LOCAL_SERVICE_ERROR_CODE,
   projectProviderError,
   readTransportDiagnosticLabel,
   type ProviderErrorProjection,
@@ -28,12 +29,18 @@ import { sanitizeSurrogates } from "../utils/sanitize-unicode.js";
 import { createZeroUsage } from "../utils/usage.js";
 import { parseJsonObjectPreservingUnsafeIntegers } from "./json-unsafe-integers.js";
 
-/** Decodes frame boundaries; callers retain reader lifetime and protocol admission. */
-export async function* iterateSseFrames(
-  read: () => Promise<ReadableStreamReadResult<Uint8Array>>,
-  limit?: { max: number; unit: "characters" | "bytes"; message: string },
-): AsyncGenerator<{ frame: string; terminated: boolean }> {
+/** A single synchronous scanner per stream; undefined requests the next reader result. */
+export function* decodeSseFrames(limit?: {
+  max: number;
+  unit: "characters" | "bytes";
+  message: string;
+}): Generator<
+  { frame: string; terminated: boolean } | undefined,
+  void,
+  ReadableStreamReadResult<Uint8Array>
+> {
   const decoder = new TextDecoder();
+  const streaming = { stream: true };
   const parts: string[] = [];
   let partsLength = 0;
   let tail = "";
@@ -46,19 +53,38 @@ export async function* iterateSseFrames(
       throw new Error(limit.message);
     }
   };
-  // CRLF remains one line ending even when the delimiter expression backtracks.
-  const delimiter = /(?:\r\n|\r(?!\n)|\n)(?:\r\n|\r(?!\n)|\n)/g;
   for (;;) {
-    const { done, value } = await read();
-    const buffer = tail + decoder.decode(value, { stream: !done });
+    const { done, value } = yield undefined;
+    const buffer = tail + decoder.decode(value, done ? undefined : streaming);
     let start = 0;
-    delimiter.lastIndex = 0;
+    let cr = buffer.indexOf("\r");
+    let lf = buffer.indexOf("\n");
     for (;;) {
-      const boundary = delimiter.exec(buffer);
-      if (!boundary && (!done || (!parts.length && start === buffer.length))) {
+      let frameEnd = buffer.length;
+      let boundaryEnd = -1;
+      let previousStart = -1;
+      let previousEnd = -1;
+      while (cr >= 0 || lf >= 0) {
+        const next = cr < 0 ? lf : lf < 0 ? cr : Math.min(cr, lf);
+        // Consume CRLF together, including its LF in the cached search cursor.
+        const end = next + (buffer[next] === "\r" && buffer[next + 1] === "\n" ? 2 : 1);
+        if (cr >= 0 && cr < end) {
+          cr = buffer.indexOf("\r", end);
+        }
+        if (lf >= 0 && lf < end) {
+          lf = buffer.indexOf("\n", end);
+        }
+        if (previousEnd === next) {
+          frameEnd = previousStart;
+          boundaryEnd = end;
+          break;
+        }
+        previousStart = next;
+        previousEnd = end;
+      }
+      if (boundaryEnd < 0 && (!done || (!parts.length && start === buffer.length))) {
         break;
       }
-      const frameEnd = boundary?.index ?? buffer.length;
       let frame = buffer.slice(start, frameEnd);
       if (limit) {
         assertWithinLimit(partsLength + lengthOf(frame));
@@ -69,38 +95,53 @@ export async function* iterateSseFrames(
         parts.length = 0;
         partsLength = 0;
       }
-      start = boundary ? frameEnd + boundary[0].length : buffer.length;
-      yield { frame, terminated: boundary !== null };
-      if (!boundary) {
+      start = boundaryEnd < 0 ? buffer.length : boundaryEnd;
+      yield { frame, terminated: boundaryEnd >= 0 };
+      if (boundaryEnd < 0) {
         break;
       }
     }
-    const pending = buffer.slice(start);
-    // Scan only new text plus the maximum delimiter overlap. Regex on an ever-growing
+    // Scan only new text plus the maximum delimiter overlap; scanning an ever-growing
     // concatenated string would flatten/copy the entire pending frame on every read.
     // Keep only trailing newline characters, so UTF-8 length accounting never
     // splits a surrogate pair between a retained fragment and the overlap.
-    let split = pending.length;
-    while (split > 0 && pending.length - split < 3) {
-      const last = pending.charCodeAt(split - 1);
+    let split = buffer.length;
+    while (split > start && buffer.length - split < 3) {
+      const last = buffer.charCodeAt(split - 1);
       if (last !== 10 && last !== 13) {
         break;
       }
       split--;
     }
-    if (split > 0) {
-      const part = pending.slice(0, split);
+    if (split > start) {
+      const part = buffer.slice(start, split);
       parts.push(part);
       if (limit) {
         partsLength += lengthOf(part);
       }
     }
-    tail = pending.slice(split);
+    tail = buffer.slice(split);
     if (limit) {
       assertWithinLimit(partsLength + lengthOf(tail));
     }
     if (done) {
       return;
+    }
+  }
+}
+
+/** Decodes frame boundaries; callers retain reader lifetime and protocol admission. */
+export async function* iterateSseFrames(
+  read: () => Promise<ReadableStreamReadResult<Uint8Array>>,
+  limit?: Parameters<typeof decodeSseFrames>[0],
+): AsyncGenerator<{ frame: string; terminated: boolean }> {
+  const decoder = decodeSseFrames(limit);
+  for (let next = decoder.next(); !next.done;) {
+    if (next.value === undefined) {
+      next = decoder.next(await read());
+    } else {
+      yield next.value;
+      next = decoder.next();
     }
   }
 }
@@ -299,14 +340,14 @@ export function throwIfModelStreamAborted(signal?: AbortSignal): void {
 
 function waitForModelStreamTurn(signal?: AbortSignal, work = 1): Promise<void> | undefined {
   throwIfModelStreamAborted(signal);
-  // All streams share the main loop. Recheck after waking so a swarm cannot
+  // Callers recheck admission after this shared wakeup so a swarm cannot
   // spend a fresh per-stream budget in the same microtask burst.
   if (
     nextStreamTurn &&
     (streamWorkThisTurn + work > MODEL_STREAM_COOPERATIVE_YIELD_BUDGET ||
       Date.now() - streamTurnStartedAt >= MODEL_STREAM_COOPERATIVE_YIELD_INTERVAL_MS)
   ) {
-    return nextStreamTurn.then(() => waitForModelStreamTurn(signal, work));
+    return nextStreamTurn;
   }
   if (!nextStreamTurn) {
     streamTurnStartedAt = Date.now();
@@ -328,8 +369,7 @@ export async function* iterateModelStream<T>(
   signal?: AbortSignal,
 ): AsyncGenerator<T> {
   for await (const event of events) {
-    const wait = waitForModelStreamTurn(signal);
-    if (wait) {
+    for (let wait; (wait = waitForModelStreamTurn(signal));) {
       await wait;
     }
     yield event;
@@ -400,22 +440,23 @@ export function copyProviderAcceptanceObserver<T extends object>(source: unknown
   return observer ? writeProviderAcceptanceObserver(target, observer) : target;
 }
 
-async function awaitProviderLifecycleCallback(
-  callback: (() => void | Promise<void>) | undefined,
+export async function awaitProviderLifecycleCallback<T>(
+  callback: (() => T | Promise<T>) | undefined,
   signal?: AbortSignal,
-): Promise<void> {
+): Promise<T | undefined> {
   if (signal?.aborted) {
     throw transportAbortError(signal);
   }
   if (!callback) {
-    return;
+    return undefined;
   }
   const callbackPromise = Promise.resolve().then(callback);
   getAiTransportHost().observePendingProviderWork?.(callbackPromise);
-  await racePromiseWithAbortSignal(callbackPromise, signal, transportAbortError);
+  const result = await racePromiseWithAbortSignal(callbackPromise, signal, transportAbortError);
   if (signal?.aborted) {
     throw transportAbortError(signal);
   }
+  return result;
 }
 
 function startProviderStreamCancellation(cancelStream: ProviderStreamCancel, error: unknown): void {
@@ -521,31 +562,37 @@ export async function notifyProviderStreamOpened(params: {
   });
 }
 
-/** Run a provider-response hook before start/body consumption inside the first-event deadline. */
-export function withProviderResponseHook<T = never>(params: {
-  stream?: AsyncIterable<T>;
+/** Run the hook and signal readiness before reading any provider events. */
+export async function prepareProviderResponseStream(params: {
   signal: AbortSignal;
   abort: (reason: Error) => void;
   hook?: () => void | Promise<void>;
   onReady?: () => void;
-}): AsyncIterable<T> {
+}): Promise<void> {
+  try {
+    await awaitProviderLifecycleCallback(params.hook, params.signal);
+    // Hooks may finish together after waiting through earlier work budgets.
+    for (let wait; (wait = waitForModelStreamTurn(params.signal, MODEL_STREAM_START_WORK));) {
+      await wait;
+    }
+  } catch (error) {
+    params.abort(error instanceof Error ? error : new Error(String(error)));
+    throw error;
+  }
+  if (params.signal.aborted) {
+    throw transportAbortError(params.signal);
+  }
+  params.onReady?.();
+}
+
+export function withProviderResponseHook<T = never>(
+  params: {
+    stream?: AsyncIterable<T>;
+  } & Parameters<typeof prepareProviderResponseStream>[0],
+): AsyncIterable<T> {
   return {
     async *[Symbol.asyncIterator]() {
-      try {
-        await awaitProviderLifecycleCallback(params.hook, params.signal);
-        // Hooks may finish together after waiting through earlier work budgets.
-        const wait = waitForModelStreamTurn(params.signal, MODEL_STREAM_START_WORK);
-        if (wait) {
-          await wait;
-        }
-      } catch (error) {
-        params.abort(error instanceof Error ? error : new Error(String(error)));
-        throw error;
-      }
-      if (params.signal.aborted) {
-        throw transportAbortError(params.signal);
-      }
-      params.onReady?.();
+      await prepareProviderResponseStream(params);
       if (params.stream) {
         yield* params.stream;
       }
@@ -565,19 +612,29 @@ export function finalizeTransportStream(params: {
   if (output.stopReason === "aborted" || output.stopReason === "error") {
     throw new Error(output.errorMessage ?? "An unknown error occurred");
   }
+  // A turn that recorded no provider measurement completes as explicitly unmeasured, so context
+  // pressure never reads a silently absent size.
+  output.usage.contextUsage ??= { state: "unavailable" };
   stream.push({ type: "done", reason: output.stopReason, message: output });
   stream.end();
 }
+
+type TransportFailureDiagnostic = {
+  abortReason?: string;
+  incompleteReason?: string;
+};
 
 /** Assign terminal fields and record silent transport failures before partial-call cleanup. */
 export function assignTransportErrorDetails(
   output: AssistantMessage,
   error: unknown,
   signal?: AbortSignal,
+  diagnostic?: TransportFailureDiagnostic,
 ): ProviderErrorProjection {
-  if (!signal?.aborted) {
-    // Provider prose and response bodies can echo prompts and tool results.
-    try {
+  try {
+    const host = getAiTransportHost();
+    if (!signal?.aborted && host.isLogEnabled?.("provider-error", "warn") !== false) {
+      // Provider prose and response bodies can echo prompts and tool results.
       const record = asOptionalRecord(error);
       const response = asOptionalRecord(record?.response);
       const cause = asOptionalRecord(record?.cause);
@@ -585,9 +642,11 @@ export function assignTransportErrorDetails(
         asOptionalRecord(record?.error) ??
         asOptionalRecord(response?.error) ??
         asOptionalRecord(asOptionalRecord(record?.payload)?.error);
-      getAiTransportHost().logWarn("provider-error", "Model request failed", {
+      const metadata: Record<string, string | number | undefined> = {
         provider: output.provider,
         model: output.model,
+        name: readTransportDiagnosticLabel(record?.name),
+        ...diagnostic,
         status: readTransportDiagnosticLabel(
           record?.status ?? record?.statusCode ?? response?.status,
         ),
@@ -599,13 +658,25 @@ export function assignTransportErrorDetails(
         responseId: readTransportDiagnosticLabel(
           record?.responseId ?? response?.id ?? output.responseId,
         ),
-      });
-    } catch {
-      // Diagnostic accessors and log sinks cannot replace the original failure.
+      };
+      for (const key in metadata) {
+        if (metadata[key] === undefined) {
+          delete metadata[key];
+        }
+      }
+      host.logWarn("provider-error", "Model request failed", metadata);
     }
+  } catch {
+    // Diagnostic accessors and log sinks cannot replace the original failure.
   }
   const projection = projectProviderError(error, signal);
   Object.assign(output, projection);
+  if (projection.stopReason === "error" && projection.errorCode === LOCAL_SERVICE_ERROR_CODE) {
+    appendAssistantMessageDiagnostic(
+      output,
+      createAssistantMessageDiagnostic(LOCAL_SERVICE_ERROR_CODE, projection.errorMessage),
+    );
+  }
   // A failure after terminal accounting cannot erase it. Earlier cumulative
   // snapshots and initial zeros never establish a complete response total.
   if (output.usage.usageReport?.state !== "available") {
@@ -616,7 +687,7 @@ export function assignTransportErrorDetails(
     projection.stopReason === "error" &&
     output.content.length === 0 &&
     isTransientNetworkError(projectDiagnosticValue(error)) &&
-    !output.diagnostics?.some((diagnostic) => diagnostic.type === "provider_transport_failure")
+    !output.diagnostics?.some((entry) => entry.type === "provider_transport_failure")
   ) {
     // Recovery consumes this fact, not error-text guesses. Reuse the bounded,
     // redacted terminal message so diagnostics cannot expose the original throw.
@@ -636,10 +707,11 @@ export function failTransportStream(params: {
   output: AssistantMessage;
   signal?: AbortSignal;
   error: unknown;
+  diagnostic?: TransportFailureDiagnostic;
   cleanup?: () => void;
 }): void {
   const { stream, output, signal, error, cleanup } = params;
-  const projection = assignTransportErrorDetails(output, error, signal);
+  const projection = assignTransportErrorDetails(output, error, signal, params.diagnostic);
   cleanup?.();
   stream.push({ type: "error", reason: projection.stopReason, error: output });
   stream.end();

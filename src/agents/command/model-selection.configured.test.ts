@@ -17,16 +17,23 @@ import {
   TURN_MODEL_DIFFERENTIAL_FIXTURES,
   TURN_MODEL_OVERRIDE_REF,
   turnModelRefLabel,
-  turnModelVerdict,
 } from "../../test-utils/turn-model-selection-differential.js";
-import { createAdmittedRunOperatorAuthority } from "../admitted-run-context.js";
+import { createTestOperatorAuthority } from "../admitted-run-context.test-support.js";
 import * as authProfiles from "../auth-profiles/store-runtime.js";
 import * as harnessRuntime from "../harness/runtime-plugin.js";
 import { loadManifestModelCatalog } from "../model-catalog.js";
 import { loadProviderScopedThinkingCatalog } from "../model-catalog.runtime.js";
 import type { ModelCatalogEntry } from "../model-catalog.types.js";
+import * as modelProfiles from "../model-profile-selection.js";
 import { buildConfiguredModelCatalog } from "../model-selection-shared.js";
+import * as modelThinking from "../model-thinking-default.js";
 import { prepareOperatorModelPolicy } from "../operator-model-policy.js";
+import {
+  createSubagentRunRecord,
+  taskCompletionEvents,
+} from "../subagent-test-fixtures.test-helpers.js";
+import { subagentRuns } from "../subagents/registry/subagent-registry-memory.js";
+import { resolveCommandAuthProfileSelection } from "./attempt-auth-selection.js";
 import * as sessionPersistence from "./attempt-execution.shared.js";
 import { resolveEmbeddedModelSelection } from "./model-selection.js";
 
@@ -193,10 +200,9 @@ function createRestrictedFixture() {
     "custom/manual": { alias: "permitted" },
   };
   fixture.inventory.mockReturnValue(customCatalog("base", "child", "manual"));
-  const operatorAuthority = createAdmittedRunOperatorAuthority({
+  const operatorAuthority = createTestOperatorAuthority({
     profileId: "limited-operator",
     scopes: ["operator.write"],
-    assertCurrent: () => {},
     modelPolicy: prepareOperatorModelPolicy({
       cfg: fixture.cfg,
       policy: { sourceAgent: "main", deny: ["custom/child"] },
@@ -206,16 +212,125 @@ function createRestrictedFixture() {
   return { ...fixture, operatorAuthority, opts };
 }
 
+describe("subagent completion turn with its spawning run's model", () => {
+  const childSessionKey = "agent:main:subagent:spawned-worker";
+  const childRunId = "spawned-worker-run";
+  const opts = {
+    message: "Process the completion",
+    allowModelOverride: false,
+    internalEvents: taskCompletionEvents({ childSessionKey }),
+  };
+  const createCompletionFixture = (entry: SessionEntry) => {
+    const fixture = createFixture();
+    fixture.defaults.modelPolicy = { allow: ["custom/*"] };
+    fixture.inventory.mockReturnValue(customCatalog("base", "child", "manual"));
+    fixture.store[sessionKey] = entry;
+    return fixture;
+  };
+  // The spawn records its run's model in the child's completion custody.
+  const spawnChild = (requesterSessionKey = sessionKey) => {
+    const child = createSubagentRunRecord({
+      runId: childRunId,
+      childSessionKey,
+      requesterSessionKey,
+    });
+    const run = <T>(work: () => T): T => work();
+    subagentRuns.set(childRunId, child);
+    subagentRuns.bindCompletionAuthority(
+      child,
+      {
+        operatorAuthority: createTestOperatorAuthority({
+          profileId: "owner",
+          scopes: ["operator.write"],
+        }),
+        scopes: ["operator.write"],
+        requesterOrigin: undefined,
+        signal: new AbortController().signal,
+        assertCurrent() {},
+        release() {},
+        run,
+        runWithRequester: run,
+      },
+      undefined,
+      undefined,
+      { provider: "custom", model: "child" },
+    );
+    return child;
+  };
+  afterEach(() => {
+    const child = subagentRuns.get(childRunId);
+    if (child) {
+      subagentRuns.releaseCompletionAuthority(child);
+      subagentRuns.delete(childRunId);
+    }
+  });
+
+  it("runs on the spawning run's model while the child's custody is held", async () => {
+    spawnChild();
+    const fixture = createCompletionFixture(sessionEntry());
+    await expect(fixture.unchanged({ opts })).resolves.toMatchObject(expectedRoute("child"));
+    await expect(fixture.unchanged()).resolves.toMatchObject(expectedRoute("base"));
+  });
+
+  it("uses the agent default once the custody is gone", async () => {
+    subagentRuns.releaseCompletionAuthority(spawnChild());
+    const fixture = createCompletionFixture(sessionEntry());
+    await expect(fixture.unchanged({ opts })).resolves.toMatchObject(expectedRoute("base"));
+  });
+
+  it("ignores a completion naming a child another session spawned", async () => {
+    spawnChild("agent:main:other-requester");
+    const fixture = createCompletionFixture(sessionEntry());
+    await expect(fixture.unchanged({ opts })).resolves.toMatchObject(expectedRoute("base"));
+  });
+
+  it("keeps the session's stored selection", async () => {
+    spawnChild();
+    const fixture = createCompletionFixture(sessionEntry());
+    fixture.userSelection("manual");
+    await expect(fixture.unchanged({ opts })).resolves.toMatchObject(expectedRoute("manual"));
+  });
+
+  it("keeps a locked session off the spawning run's model", async () => {
+    spawnChild();
+    const fixture = createCompletionFixture(sessionEntry({ modelSelectionLocked: true }));
+    await expect(fixture.unchanged({ opts })).resolves.toMatchObject({
+      provider: "custom",
+      model: "base",
+    });
+  });
+});
+
 describe("command selection with configured model facts", () => {
+  it("prepares the selected model profile before returning its thinking selection", async () => {
+    const fixture = createFixture();
+    const profilePreparation = vi.spyOn(modelProfiles, "prepareCandidateModelProfile");
+    const thinkingSelection = vi.spyOn(modelThinking, "resolveThinkingSelection");
+    const selected = await fixture.unchanged();
+    expect(profilePreparation.mock.invocationCallOrder[0]).toBeLessThan(
+      expectDefined(thinkingSelection.mock.invocationCallOrder[0], "thinking selection call"),
+    );
+    expect(selected.preparedModelProfile.modelProfile.resolved.context).toMatchObject({
+      providerId: "custom",
+      canonicalModelId: "child",
+      wireModelId: "child",
+      runtime: "embedded",
+      task: "chat",
+    });
+    expect(selected.effectiveTurnThinkLevel).toBe("off");
+  });
+
   it.each([
     { previous: null, observed: "max", configured: undefined, supported: true },
     { previous: "max", observed: null, configured: undefined, supported: false },
     { previous: null, observed: "max", configured: null, supported: false },
     { previous: "max", observed: null, configured: "max", supported: true },
+    // A one-run level the caller allows to clamp (realtime voice consults) runs at the closest.
+    { previous: "max", observed: null, configured: undefined, supported: true, closest: true },
     { previous: "max", observed: undefined, configured: undefined, supported: true },
   ])(
     "prefers observed max support ($supported) to stale facts",
-    async ({ previous, observed, configured, supported }) => {
+    async ({ previous, observed, configured, supported, closest }) => {
       const fixture = createFixture();
       fixture.custom.models.forEach((model) => {
         model.reasoning = true;
@@ -234,6 +349,7 @@ describe("command selection with configured model facts", () => {
         observed === undefined ? [] : [{ ...stale, thinkingLevelMap: { max: observed } }],
       );
       const selection = fixture.select({
+        opts: { message: "Select max", allowModelOverride: false, thinkingOnceClosest: closest },
         configuredThinkingCatalog: [stale],
         requestedThinkLevel: "max",
         thinkOnce: "max",
@@ -311,7 +427,6 @@ describe("command selection with configured model facts", () => {
         });
       try {
         const selected = await fixture.unchanged();
-        expect(prepared).toHaveBeenCalledOnce();
         expect(selected).toMatchObject({
           ...expectedRoute("child"),
           sessionEntryForAttempt: {
@@ -362,6 +477,40 @@ describe("command selection with configured model facts", () => {
     );
   });
 
+  it.each([
+    { provider: "custom", model: "manual@custom:work" },
+    { model: "custom/manual@custom:work" },
+  ])("uses the explicit auth profile without changing the model identity: %j", async (override) => {
+    const fixture = createFixture();
+    fixture.inventory.mockReturnValue(customCatalog("base", "child", "manual"));
+    fixture.userSelection("manual", "custom", {
+      authProfileOverride: "custom:session",
+      authProfileOverrideSource: "user",
+    });
+    vi.spyOn(authProfiles, "ensureAuthProfileStoreAsync").mockResolvedValue({
+      version: 1,
+      profiles: {
+        "custom:session": { type: "api_key", provider: "custom", key: "synthetic-session-key" },
+      },
+    });
+    const opts = { message: "Continue", allowModelOverride: true, ...override };
+    const selected = await fixture.unchanged({ opts });
+    expect(selected).toMatchObject(expectedRoute("manual"));
+    expect(
+      resolveCommandAuthProfileSelection({
+        sessionEntry: selected.sessionEntryForAttempt,
+        configuredAuthProfileId: "custom:default",
+      }),
+    ).toEqual({ id: "custom:work", source: "user" });
+    expect(sessionPersistence.persistAgentSession).not.toHaveBeenCalled();
+
+    fixture.defaults.modelPolicy = { allow: ["custom/base"] };
+    fixture.userSelection("base");
+    await expect(fixture.unchanged({ opts })).rejects.toThrow(
+      'Model override "custom/manual" is not allowed',
+    );
+  });
+
   it("preserves CLI routing on resume and allows a later API selection", async () => {
     const fixture = createFixture();
     fixture.defaults.modelPolicy = { allow: ["custom-cli/child", "custom/child"] };
@@ -405,7 +554,6 @@ describe("command selection with configured model facts", () => {
         ...expectedRoute("child"),
         storedModelOverrideSource: "auto",
         effectiveTurnThinkLevel: "off",
-        sessionEntry: automaticEntry(),
         sessionEntryForAttempt: automaticEntry(),
       });
       expect(selected.autoFallbackPrimaryProbe).toBeUndefined();
@@ -439,6 +587,7 @@ describe("command selection with configured model facts", () => {
     };
     fixture.store[sessionKey] = sessionEntry();
     if (mode === "wildcard") {
+      fixture.defaults.model = { primary: "custom/base", fallbacks: ["remote/z-first"] };
       fixture.defaults.modelPolicy = { allow: ["remote/*"] };
       fixture.inventory.mockReturnValue([
         catalogEntry("remote", "z-first"),
@@ -474,6 +623,7 @@ describe("command selection with configured model facts", () => {
     try {
       const fixture = createFixture();
       fixture.store[sessionKey] = sessionEntry();
+      fixture.defaults.model = { primary: "custom/base", fallbacks: ["remote/z-first"] };
       fixture.defaults.modelPolicy = { allow: ["remote/*"] };
       fixture.inventory.mockReturnValue([
         catalogEntry("remote", "z-first"),
@@ -485,16 +635,6 @@ describe("command selection with configured model facts", () => {
     } finally {
       capture.cleanup();
     }
-  });
-
-  it("keeps a literal catalog model over its alias", async () => {
-    const fixture = createFixture();
-    fixture.defaults.modelPolicy = { allow: ["custom/base", "custom/alias", "custom/actual"] };
-    fixture.defaults.models = { "custom/actual": { alias: "alias" } };
-    fixture.custom.models.push(configuredModel("alias"), configuredModel("actual"));
-    fixture.store[sessionKey] = automaticEntry("alias");
-    fixture.inventory.mockReturnValue([catalogEntry("custom", "alias")]);
-    expect(await fixture.unchanged()).toMatchObject(expectedRoute("alias"));
   });
 
   it.each([
@@ -562,11 +702,7 @@ describe("command selection with session routing", () => {
     const selection = await harness.unchanged({
       opts: {
         message: "hello",
-        to: "target",
         channel: fixture.ctx.Provider,
-        messageChannel: fixture.ctx.Provider,
-        groupId: child.groupId,
-        groupChannel: child.groupChannel,
         ...(fixture.turnModelOverride
           ? { ...TURN_MODEL_OVERRIDE_REF, allowModelOverride: true }
           : {}),
@@ -583,12 +719,8 @@ describe("command selection with session routing", () => {
         currentChannelId: "target",
       },
     });
-    expect(
-      turnModelVerdict(
-        { provider: selection.provider, model: selection.model },
-        fixture.locked ? "locked" : fixture.turnModelOverride ? "explicit" : undefined,
-      ),
-    ).toEqual(fixture.expected.command);
+    const { provider, model } = fixture.expected.command;
+    expect(selection).toMatchObject({ provider, model });
   });
 
   it.each([
@@ -603,24 +735,21 @@ describe("command selection with session routing", () => {
       fixture.defaults.modelPolicy = { allow: ["custom/*"] };
       fixture.inventory.mockReturnValue([catalogEntry("custom", "base")]);
       const sessionId = "routing-session";
-      const storedEntry: SessionEntry =
-        route === "explicit" ? fixture.entry() : { sessionId: "stored-session", updatedAt: 2 };
+      const storedEntry =
+        route === "explicit" ? fixture.entry() : sessionEntry({ sessionId: "stored-session" });
       const store = {
         [sessionKey]: storedEntry,
-        [sessionId]: { sessionId: "not-a-keyed-session", updatedAt: 3 },
-        "": { sessionId: "not-an-empty-key-session", updatedAt: 4 },
+        [sessionId]: sessionEntry({ sessionId: "not-a-keyed-session" }),
+        "": sessionEntry({ sessionId: "not-an-empty-key-session" }),
       };
-      const explicitEntry: SessionEntry | undefined =
-        route === "explicit" ? { sessionId: "explicit-session", updatedAt: 1 } : undefined;
-      const storePath = path.join(fixture.cfg.agents!.entries!.main!.workspace!, "sessions.json");
+      const explicitEntry =
+        route === "explicit" ? sessionEntry({ sessionId: "explicit-session" }) : undefined;
 
       const selected = await fixture.select({
-        opts: { message: "Resolve transcript routing", threadId: 42 },
         sessionId,
         sessionKey: key,
         sessionEntry: explicitEntry,
         sessionStore: store,
-        storePath,
         suppressVisibleSessionEffects,
       });
 
@@ -636,35 +765,4 @@ describe("command selection with session routing", () => {
       expect(sessionPersistence.persistAgentSession).not.toHaveBeenCalled();
     },
   );
-
-  it("rechecks operator authority after loading the thinking catalog", async () => {
-    const fixture = createFixture();
-    fixture.custom.models.forEach((model) => {
-      model.reasoning = true;
-    });
-    const lifetime = new AbortController();
-    const denied = new Error("operator authority ended during thinking catalog loading");
-    const operatorAuthority = createAdmittedRunOperatorAuthority({
-      profileId: "transcript-operator",
-      scopes: ["operator.write"],
-      assertCurrent: () => {},
-      signal: lifetime.signal,
-    });
-    vi.mocked(loadProviderScopedThinkingCatalog)
-      .mockClear()
-      .mockImplementation(async () => {
-        lifetime.abort(denied);
-        return [];
-      });
-
-    await expect(
-      fixture.select({
-        opts: { message: "Select thinking level", operatorAuthority },
-        requestedThinkLevel: "low",
-      }),
-    ).rejects.toBe(denied);
-
-    expect(loadProviderScopedThinkingCatalog).toHaveBeenCalledTimes(1);
-    expect(sessionPersistence.persistAgentSession).not.toHaveBeenCalled();
-  });
 });

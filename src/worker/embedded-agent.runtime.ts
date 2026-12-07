@@ -1,8 +1,8 @@
 import os from "node:os";
-import path from "node:path";
 import { getSupportedThinkingLevels } from "@openclaw/ai/internal/runtime";
 import { projectSessionEntryMessage } from "../../packages/agent-core/src/harness/session/session.js";
 import type { WorkerToolSurface } from "../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
+import type { WorkerModelObserver } from "../../packages/gateway-protocol/src/schema/worker-model-observation.js";
 import type { WorkerTurnAdmissionParams } from "../../packages/gateway-protocol/src/schema/worker-turn-admission.js";
 import { toToolDefinitions } from "../agents/agent-tool-definition-adapter.js";
 import { copyAgentToolMetadata } from "../agents/agent-tool-metadata.js";
@@ -11,6 +11,7 @@ import { wrapToolWithBeforeToolCallHook } from "../agents/agent-tools.before-too
 import { projectMemoryFlushTools } from "../agents/agent-tools.memory-flush.js";
 import { listRunningSessions } from "../agents/bash-process-registry.js";
 import type { ExecToolDefaults } from "../agents/bash-tools.exec-types.js";
+import { readCodeModeSkill } from "../agents/code-mode-skills.js";
 import { disposeAllCodeModeRuns } from "../agents/code-mode-state.js";
 import { createNativeModelOwnedRuntimeModel } from "../agents/defaults.js";
 import { classifyAssistantTurn } from "../agents/embedded-agent-runner/run/incomplete-turn-classification.js";
@@ -21,18 +22,18 @@ import { subscribeEmbeddedAgentSession } from "../agents/embedded-agent-subscrib
 import { recordModelFallbackStop } from "../agents/failover-error.js";
 import type { PreparedGitHubToolEnvironment } from "../agents/github-tool-identity.types.js";
 import { assertSettledTurnFinalizationResult } from "../agents/harness/settled-turn-finalization-result.js";
-import { createAgentHarnessToolSurfaceRuntimeCore } from "../agents/harness/tool-surface-bridge.js";
+import { createPreparedAgentHarnessToolSurfaceRuntime } from "../agents/harness/tool-surface-runtime.js";
 import { projectRuntimeContextFragments } from "../agents/internal-runtime-context.js";
 import { buildExecutionHostRuntimeFacts } from "../agents/runtime-execution-facts.js";
 import { guardSessionManager } from "../agents/session-tool-result-guard-wrapper.js";
-import { AuthStorage } from "../agents/sessions/auth-storage.js";
+import { AuthStorage } from "../agents/sessions/auth-storage.core.js";
 import { convertToLlm } from "../agents/sessions/messages.js";
-import { ModelRegistry } from "../agents/sessions/model-registry.js";
+import { ModelRegistry } from "../agents/sessions/model-registry.core.js";
 import { DefaultResourceLoader } from "../agents/sessions/resource-loader.js";
 import { createAgentSession } from "../agents/sessions/sdk.js";
 import { SessionManager } from "../agents/sessions/session-manager.js";
 import { SettingsManager } from "../agents/sessions/settings-manager.js";
-import { detectRuntimeShell, getShellConfig } from "../agents/shell-utils.js";
+import { resolveRuntimeShell } from "../agents/shell-utils.js";
 import { buildAssistantMessage, buildUsageWithNoCost } from "../agents/stream-message-shared.js";
 import { resolveSystemPromptRepoRoot } from "../agents/system-prompt-params.js";
 import { completeSystemPromptRuntime } from "../agents/system-prompt-runtime.js";
@@ -54,9 +55,12 @@ import type { createWorkerInferenceStreamAdapter } from "./inference-stream.runt
 import type { WorkerLaunchPlan } from "./launch-descriptor.js";
 import { createNativeInferenceStreamGuard } from "./native-inference-stream.js";
 import type { NativeRuntimeResolved } from "./native-runtime.js";
+import type { NodeExecutionContext } from "./node-execution-context.js";
 import { WORKER_PROVIDER_REPLAY_LOCAL_RETRY_MESSAGE } from "./transcript-message.js";
 import { createWorkerGatewayToolProxies } from "./worker-gateway-tools.js";
+import { createWorkerLocalMcpTool, type WorkerLocalMcpCall } from "./worker-local-mcp.js";
 import { createWorkerPlacementTools, WORKER_TOOL_CONFIG } from "./worker-placement-tools.js";
+import { logWorkerStartupPhase } from "./worker-startup-timing.js";
 
 function toWorkerAgentError(value: unknown, fallback: string): Error {
   return value instanceof Error ? value : new Error(fallback, { cause: value });
@@ -76,15 +80,20 @@ type RunWorkerEmbeddedTurnParams = Omit<
   workerContainmentRoot: string;
   stateDir: string;
   github?: PreparedGitHubToolEnvironment;
+  nodeExecution?: NodeExecutionContext;
   sessionId: string;
   sessionKey: string;
+  observeToolAttempts?: boolean;
   inference: { stream: ReturnType<typeof createWorkerInferenceStreamAdapter> };
   nativeInference?: NativeRuntimeResolved;
+  observeModel?: WorkerModelObserver;
   transcript: WorkerTranscriptClient;
   live: WorkerLiveClient;
   gatewayTools: Parameters<typeof createWorkerGatewayToolProxies>[1];
   toolSurface: WorkerToolSurface;
   allowedToolNames: readonly string[];
+  mcpTools?: WorkerLaunchPlan["assignment"]["toolAuthority"]["mcpTools"];
+  localMcp?: WorkerLocalMcpCall;
   execAuthority: WorkerLaunchPlan["assignment"]["toolAuthority"]["exec"];
   createApprovalTransport?: ExecToolDefaults["createApprovalTransport"];
   browserRuntime?: WorkerBrowserRuntime;
@@ -112,7 +121,17 @@ export async function runWorkerEmbeddedTurn(params: RunWorkerEmbeddedTurnParams)
     if (params.operationalRunInstance.runId !== params.runId) {
       throw new Error("worker operational run instance disagrees with the admitted turn");
     }
-    const toolSurface = params.toolSurface;
+    const toolSurface = resources
+      ? {
+          ...params.toolSurface,
+          presentation: {
+            ...params.toolSurface.presentation,
+            skills: params.toolSurface.presentation.skills?.map((skill) =>
+              Object.assign({}, skill, { location: resources.rewriteReferences(skill.location) }),
+            ),
+          },
+        }
+      : params.toolSurface;
     const model =
       params.nativeInference?.model ??
       createNativeModelOwnedRuntimeModel({
@@ -224,7 +243,10 @@ export async function runWorkerEmbeddedTurn(params: RunWorkerEmbeddedTurnParams)
       ? AbortSignal.any([params.signal, turnLifetime.signal])
       : turnLifetime.signal;
     let computerCleanup: ((reason: string) => Promise<void>) | undefined;
-    let toolSurfaceRuntime: ReturnType<typeof createAgentHarnessToolSurfaceRuntimeCore> | undefined;
+    const liveRuntime = createWorkerLiveRuntime(params.live);
+    let toolSurfaceRuntime:
+      | ReturnType<typeof createPreparedAgentHarnessToolSurfaceRuntime>
+      | undefined;
     function disposeTools(failure: Error): Promise<Error>;
     function disposeTools(failure?: Error): Promise<Error | undefined>;
     async function disposeTools(failure?: Error): Promise<Error | undefined> {
@@ -269,16 +291,46 @@ export async function runWorkerEmbeddedTurn(params: RunWorkerEmbeddedTurnParams)
           ].map((tool) => [tool.name, tool]),
         );
         const gatewayTools = new Map(
-          createWorkerGatewayToolProxies(toolSurface, params.gatewayTools).map((tool) => [
-            tool.name,
-            tool,
-          ]),
+          createWorkerGatewayToolProxies(
+            toolSurface,
+            params.gatewayTools,
+            resources
+              ? {
+                  rewriteReferences: resources.rewriteReferences,
+                  readInstructions: async (name, location, signal) => {
+                    const workerLocation = resources.rewriteReferences(location);
+                    const skill = resources.snapshot.resolvedSkills.find(
+                      (candidate) =>
+                        candidate.name === name && candidate.filePath === workerLocation,
+                    );
+                    if (!skill) {
+                      return undefined;
+                    }
+                    return {
+                      name,
+                      location: workerLocation,
+                      content: await readCodeModeSkill(
+                        {
+                          name,
+                          description: skill.description,
+                          location: workerLocation,
+                          source: skill,
+                        },
+                        signal,
+                      ),
+                    };
+                  },
+                }
+              : undefined,
+          ).map((tool) => [tool.name, tool]),
         );
         const tools = toolSurface.tools.map((entry) => {
           if (entry.execution === "gateway") {
             return wrapToolWithAbortSignal(gatewayTools.get(entry.definition.name)!, toolSignal);
           }
-          const source = localTools.get(entry.definition.name);
+          const source = entry.plugin?.mcp
+            ? createWorkerLocalMcpTool(entry, params.mcpTools, params.localMcp)
+            : localTools.get(entry.definition.name);
           if (!source) {
             throw new Error(`Worker placement tool unavailable: ${entry.definition.name}`);
           }
@@ -296,7 +348,9 @@ export async function runWorkerEmbeddedTurn(params: RunWorkerEmbeddedTurnParams)
                 sessionKey: params.sessionKey,
                 sessionId: params.sessionId,
                 runId: params.runId,
-                requester: { senderIsOwner: true },
+                ...(params.observeToolAttempts
+                  ? { reportToolAttempt: liveRuntime.reportToolAttempt }
+                  : {}),
               }),
               toolSignal,
             ),
@@ -309,12 +363,13 @@ export async function runWorkerEmbeddedTurn(params: RunWorkerEmbeddedTurnParams)
           );
         });
 
-        toolSurfaceRuntime = createAgentHarnessToolSurfaceRuntimeCore({
+        toolSurfaceRuntime = createPreparedAgentHarnessToolSurfaceRuntime({
           agentId: params.agentId,
           sessionId: params.sessionId,
           sessionKey: params.sessionKey,
           runId: params.runId,
           abortSignal: toolSignal,
+          executeTool: liveRuntime.executeTool,
           presentation: toolSurface.presentation,
           supportsDeferredToolCalls: false,
           modelToolsEnabled: tools.length > 0,
@@ -331,8 +386,11 @@ export async function runWorkerEmbeddedTurn(params: RunWorkerEmbeddedTurnParams)
           os: resolveRuntimeOsLabel(),
           arch: os.arch(),
           node: process.version,
-          shell: detectRuntimeShell() ?? path.basename(getShellConfig().shell),
-          repoRoot: resolveSystemPromptRepoRoot({ workspaceDir: params.cwd, cwd: params.cwd }),
+          shell: await resolveRuntimeShell(),
+          repoRoot: await resolveSystemPromptRepoRoot({
+            workspaceDir: params.cwd,
+            cwd: params.cwd,
+          }),
         });
         return await createAgentSession({
           systemPrompt: resources?.rewriteReferences(systemPrompt) ?? systemPrompt,
@@ -346,14 +404,18 @@ export async function runWorkerEmbeddedTurn(params: RunWorkerEmbeddedTurnParams)
           settingsManager,
           resourceLoader,
           withSessionWriteSettlement: transcriptRuntime.withSessionWriteSettlement,
+          // The Gateway resolves tools.loopDetection.enabled into the surface policy, and
+          // tool definitions carry their own `repeatable` exemptions over the wire.
+          toolRepeatPolicy: { enabled: toolSurface.policy.toolRepeatGuard !== false },
         });
       } catch (error) {
         throw await disposeTools(toWorkerAgentError(error, "Worker agent setup failed."));
       }
     })();
+    logWorkerStartupPhase("prompt-tools-ready");
     session.agent.sessionId = params.sessionId;
     const guardNativeStream = params.nativeInference
-      ? createNativeInferenceStreamGuard(params.nativeInference)
+      ? createNativeInferenceStreamGuard(params.nativeInference, params.observeModel)
       : undefined;
     session.agent.streamFn = async (_model, context, options) => {
       if (params.nativeInference && guardNativeStream) {
@@ -368,21 +430,22 @@ export async function runWorkerEmbeddedTurn(params: RunWorkerEmbeddedTurnParams)
           options?.signal,
         );
       }
-      const projected = toWorkerInferenceContext(context);
-      if (projected.kind === "provider-replay-unavailable") {
-        throw new Error(
-          `${WORKER_PROVIDER_REPLAY_LOCAL_RETRY_MESSAGE} (${projected.details.reason})`,
-        );
-      }
-      return params.inference.stream({
-        modelRef: params.modelRef,
-        context: projected.context,
-        options: params.inferenceOptions,
-        ...(options?.signal ? { signal: options.signal } : {}),
-      });
+      return transcriptRuntime.startInference((signal) => {
+        const projected = toWorkerInferenceContext(context);
+        if (projected.kind === "provider-replay-unavailable") {
+          throw new Error(
+            `${WORKER_PROVIDER_REPLAY_LOCAL_RETRY_MESSAGE} (${projected.details.reason})`,
+          );
+        }
+        return params.inference.stream({
+          modelRef: params.modelRef,
+          context: projected.context,
+          options: params.inferenceOptions,
+          ...(signal ? { signal } : {}),
+        });
+      }, options?.signal);
     };
 
-    const liveRuntime = createWorkerLiveRuntime(params.live);
     const completion = subscribeEmbeddedAgentSession({
       session,
       runId: params.runId,
@@ -414,6 +477,7 @@ export async function runWorkerEmbeddedTurn(params: RunWorkerEmbeddedTurnParams)
             ...(await buildExecutionHostRuntimeFacts({
               ...params,
               capabilityToolNames: activeToolNames,
+              includeEmptySnapshots: true,
             })),
             ...params.runtimeContext,
           ]
@@ -421,7 +485,6 @@ export async function runWorkerEmbeddedTurn(params: RunWorkerEmbeddedTurnParams)
       const runtimeContext = buildRuntimeContextCustomMessage(
         projectRuntimeContextFragments(fragments),
         fragments,
-        params.inHistorySystemUpdates,
       );
       params.signal?.throwIfAborted();
       let inputAllowed = true;
@@ -445,10 +508,16 @@ export async function runWorkerEmbeddedTurn(params: RunWorkerEmbeddedTurnParams)
       if (!inputAllowed) {
         liveRuntime.handleSessionEvent({ type: "agent_end", messages: [], willRetry: false });
       } else {
-        await session.agent.prompt([
-          { role: "user", content, timestamp: Date.now() },
-          ...(runtimeContext ? [runtimeContext] : []),
-        ]);
+        const prompt = () =>
+          session.agent.prompt([
+            { role: "user", content, timestamp: Date.now() },
+            ...(runtimeContext ? [runtimeContext] : []),
+          ]);
+        if (params.nativeInference) {
+          await prompt();
+        } else {
+          await transcriptRuntime.withPipelinedInput(prompt);
+        }
         await completion.waitForPendingEvents();
         params.signal?.throwIfAborted();
         let terminalAssistant = completion.getCurrentAttemptAssistant();

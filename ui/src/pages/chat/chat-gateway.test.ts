@@ -7,11 +7,13 @@ import { createRequireRecord } from "../../../../test/helpers/record.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { SessionsListResult } from "../../api/types.ts";
 import { extractText } from "../../lib/chat/message-extract.ts";
+import { normalizeMessage } from "../../lib/chat/message-normalizer.ts";
 import { createTestSessionCapability } from "../../lib/sessions/session-capability.test-support.ts";
 import { sessionListResult } from "../../test-helpers/chat-model.ts";
 import { createState } from "./chat-gateway.test-support.ts";
 import { handleChatGatewayEvent, type ChatEventPayload } from "./chat-gateway.ts";
 import { getChatHistoryLoadState } from "./chat-history-state.ts";
+import { createState as createInFlightState } from "./chat-history.inflight.test-support.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { activeChatRunStartupStatus, chatStartupStatusLabel } from "./chat-run-startup.ts";
 import type { ChatHistoryHost, ChatState } from "./chat-state-contract.ts";
@@ -39,6 +41,7 @@ import {
 } from "./terminal-message-identity.ts";
 import type { ToolStreamHost } from "./tool-stream-contract.ts";
 import { buildToolStreamIdentity } from "./tool-stream-identity.ts";
+import { handleAgentEvent } from "./tool-stream.ts";
 
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => {
@@ -177,6 +180,139 @@ it("settles a saved transformed interrupted partial once with both error emitter
   });
   expect(restored.chatMessages).toEqual([user, saved]);
 });
+
+it.each([false, true])(
+  "replaces only the native widget preamble when persisted (result first=%s)",
+  (resultFirst) => {
+    vi.stubGlobal("window", globalThis);
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
+    const runId = "widget-persist";
+    const user = userText("Compare the routes", { id: "prompt", seq: 1, runId }, 1);
+    const sessions: ToolStreamHost["sessions"] = {
+      reconcileMutation: async () => ({ status: "refreshed" }),
+    };
+    const state = { ...createState({ chatRunId: runId, chatMessages: [user] }), sessions };
+    const text = "Trail conditions";
+    const title = "North Ridge";
+    const transcript = () =>
+      buildChatItems({
+        paneId: "widget-persist",
+        sessionKey: state.sessionKey,
+        runId,
+        messages: state.chatMessages,
+        toolMessages: state.chatToolMessages,
+        streamSegments: state.chatStreamSegments,
+        stream: state.chatStream,
+        streamStartedAt: state.chatStreamStartedAt,
+        showToolCalls: false,
+      }).flatMap((item) =>
+        item.kind === "stream"
+          ? [item.text]
+          : item.kind === "group"
+            ? item.messages.flatMap(({ message }) =>
+                normalizeMessage(message).content.flatMap((block) =>
+                  block.type === "canvas"
+                    ? [block.preview.title]
+                    : block.type === "text"
+                      ? [block.text]
+                      : [],
+                ),
+              )
+            : [],
+      );
+    receive(state, "delta", { runId, seq: 1, message: replyText(text) });
+    handleAgentEvent(state, {
+      sessionKey: "main",
+      runId,
+      seq: 1,
+      ts: 1,
+      stream: "tool",
+      data: {
+        phase: "widget_preview",
+        name: "show_widget",
+        toolCallId: "call-1",
+        preview: { title, html: "<p>Trail" },
+      },
+    });
+    handleAgentEvent(state, {
+      sessionKey: "main",
+      runId,
+      seq: 2,
+      ts: 3,
+      stream: "tool",
+      data: { phase: "start", name: "show_widget", toolCallId: "call-1" },
+    });
+    vi.advanceTimersByTime(100);
+    expect(transcript()).toEqual(["Compare the routes", text, title]);
+    const finishTool = () =>
+      handleAgentEvent(state, {
+        sessionKey: "main",
+        runId,
+        seq: 3,
+        ts: 4,
+        stream: "tool",
+        data: {
+          phase: "result",
+          name: "show_widget",
+          toolCallId: "call-1",
+          result: {
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  kind: "canvas",
+                  view: {
+                    backend: "canvas",
+                    id: "cv_routes",
+                    url: "/__openclaw__/canvas/documents/cv_routes/index.html",
+                    title,
+                  },
+                  presentation: { target: "assistant_message" },
+                }),
+              },
+            ],
+          },
+        },
+      });
+    if (resultFirst) {
+      finishTool();
+      expect(transcript()).toEqual(["Compare the routes", text, title]);
+    }
+    const saved = {
+      role: "assistant",
+      stopReason: "toolUse",
+      timestamp: 2,
+      content: [
+        { type: "text", text },
+        { type: "toolCall", id: "call-1", name: "show_widget", arguments: {} },
+      ],
+      __openclaw: { id: "entry", seq: 2, runId },
+    };
+    const persist = () =>
+      applySessionMessagePayload(
+        state,
+        { message: saved, messageId: "entry", messageSeq: 2 },
+        true,
+        {
+          kind: "live",
+          activeRunId: runId,
+        },
+      );
+    persist();
+    expect(state.chatMessages).toEqual([user, saved]);
+    expect(state.chatStream).toBeNull();
+    if (!resultFirst) {
+      finishTool();
+    }
+    expect(transcript()).toEqual(["Compare the routes", text, title]);
+    receive(state, "delta", { runId, seq: 2, replace: true, message: replyText("") });
+    receive(state, "delta", { runId, seq: 3, message: replyText(text) });
+    persist();
+    expect(transcript()).toEqual(["Compare the routes", text, title, text]);
+  },
+);
 
 it("keeps a later final distinct after an unpositioned steer", () => {
   const runId = "run-1";
@@ -322,49 +458,48 @@ function runningSession(chatStream: string, overrides: Partial<ChatState> = {}):
   };
 }
 
-type HistoryToolSegment = { text: string; ts: number; toolCallId?: string };
-type LiveToolState = ChatHistoryHost &
-  Pick<ToolStreamHost, "toolStreamById" | "toolStreamOrder"> & {
-    chatStreamSegments: HistoryToolSegment[];
-    chatToolMessages: Record<string, unknown>[];
-    toolStreamSyncTimer: number | null;
-  };
-
 function createLiveToolHistoryState(
   messages: unknown[],
   chatStream: string,
   tools: Record<string, unknown>[],
-  segments: HistoryToolSegment[],
-): LiveToolState {
-  const state = createHistorySnapshot(messages, {
-    chatMessages: [messages[0]],
-    chatRunId: "run-1",
-    chatStream,
-    chatStreamStartedAt: 100,
-  }).state;
-  const liveState = state as LiveToolState;
-  liveState.chatStreamSegments = segments;
-  liveState.chatToolMessages = tools;
-  liveState.toolStreamById = new Map(
-    tools.map((tool) => {
-      const toolCallId = String(tool.toolCallId);
-      const runId = typeof tool.runId === "string" ? tool.runId : (state.chatRunId ?? "run-1");
-      return [
-        buildToolStreamIdentity(runId, toolCallId),
-        {
-          toolCallId,
-          runId,
-          message: tool,
-          name: "shell",
-          startedAt: 0,
-          receivedAt: 0,
+  preambles: Array<{ text: string; ts: number }>,
+) {
+  const state = createInFlightState({ messages, thinkingLevel: "low" });
+  state.chatMessages = [messages[0]];
+  state.chatRunId = "run-1";
+  state.chatStreamStartedAt = 100;
+  vi.stubGlobal("window", globalThis);
+  onTestFinished(() => {
+    vi.unstubAllGlobals();
+  });
+  for (const [index, tool] of tools.entries()) {
+    const preamble = preambles[index];
+    const envelope = { sessionKey: state.sessionKey, runId: "run-1" };
+    if (preamble) {
+      handleAgentEvent(state, {
+        ...envelope,
+        seq: index * 2 + 1,
+        ts: preamble.ts,
+        stream: "item",
+        data: {
+          kind: "preamble",
+          phase: "end",
+          itemId: `commentary-${index}`,
+          progressText: preamble.text,
         },
-      ];
-    }),
-  );
-  liveState.toolStreamOrder = [...liveState.toolStreamById.keys()];
-  liveState.toolStreamSyncTimer = null;
-  return liveState;
+      });
+    }
+    handleAgentEvent(state, {
+      ...envelope,
+      seq: index * 2 + 2,
+      ts: typeof tool.timestamp === "number" ? tool.timestamp : (preamble?.ts ?? 0) + 1,
+      stream: "tool",
+      data: { phase: "start", toolCallId: String(tool.toolCallId), name: "shell", args: {} },
+    });
+  }
+  vi.advanceTimersByTime(100);
+  receive(state, "delta", { message: replyText(chatStream) });
+  return state;
 }
 
 function textMessage(
@@ -476,12 +611,12 @@ describe("handleChatGatewayEvent", () => {
     const label = () =>
       chatStartupStatusLabel(activeChatRunStartupStatus(state.chatRunStartup), null);
     receive(state, "status", { phase: "preparing_context", seq: 1 });
-    expect(label()).toBe("Preparing this turn…");
+    expect(label()).toBe("Preparing reply");
     receive(state, "delta", {
       runId: "run-other",
       message: { role: "assistant", content: "Other" },
     });
-    expect(label()).toBe("Preparing this turn…");
+    expect(label()).toBe("Preparing reply");
     receive(state, "status", { phase: "starting_model", seq: 2 });
     expect(label()).toBe("Waiting for a response");
     receive(state, "status", { phase: "preparing_context", seq: 3 });
@@ -714,7 +849,7 @@ describe("handleChatGatewayEvent", () => {
       { state: "error", errorKind: "timeout", errorMessage: "agent provider timeout" },
       "timeout",
       "timeout",
-      "Error: agent provider timeout",
+      "agent provider timeout",
     ],
   ] as const)(
     "projects the canonical %s status onto the selected session",
@@ -843,7 +978,7 @@ describe("handleChatGatewayEvent", () => {
       "First thought. Configure provider auth.",
     );
     expect(state.chatMessages[2]).toEqual(terminal);
-    expect(state.chatRunError).toEqual({ summary: "Error: gateway disconnected", runId: "run-1" });
+    expect(state.chatRunError).toEqual({ summary: "gateway disconnected", runId: "run-1" });
   });
 
   it.each([
@@ -898,26 +1033,26 @@ describe("handleChatGatewayEvent", () => {
     },
   );
 
-  it("adds bounded OAuth facts to live errors without changing the summary", () => {
-    const summary =
-      "⚠️ Your refresh token has already been used to generate a new access token. Please try signing in again.";
-    const state = createState({ chatRunId: "run-1" });
-    receive(state, "error", {
-      errorMessage: summary,
-      errorDetail: {
-        provider: "openai",
-        failoverReason: "refresh_token_reused",
-        providerRuntimeFailureKind: "auth_refresh",
-        providerErrorType: "invalid_request_error",
-        httpStatus: 401,
-      },
-    });
-    expect(state.chatRunError).toEqual({
+  it.each([
+    {
       kind: "auth_refresh",
-      runId: "run-1",
-      summary: `${summary}\n\nProvider: openai\nHTTP status: 401\nReason: refresh_token_reused\nType: invalid_request_error`,
-    });
-  });
+      payload: { errorDetail: { providerRuntimeFailureKind: "auth_refresh" } },
+    },
+    { kind: "stop", payload: { stopReason: "aborted-partial-persistence-failed" } },
+    { kind: "state_contention", payload: { errorKind: "state_contention" } },
+  ] as const)(
+    "adopts $kind recovery after history publishes the same failure",
+    ({ kind, payload }) => {
+      const summary = "The operation failed.";
+      const state = createState({
+        chatRunId: "run-1",
+        chatRunError: { runId: "run-1", summary },
+      });
+      seedTerminal(state, "error", { errorMessage: summary });
+      receive(state, "error", { errorMessage: summary, ...payload });
+      expect(state.chatRunError).toEqual({ runId: "run-1", summary, kind });
+    },
+  );
 
   it("does not label a newer response with a completed run's late error", () => {
     const state = createState({ chatRunId: "run-completed" });
@@ -929,7 +1064,11 @@ describe("handleChatGatewayEvent", () => {
       runId: "run-newer",
       message: replyText("Newer response"),
     });
-    receive(state, "error", { runId: "run-completed", errorMessage: "late provider failure" });
+    receive(state, "error", {
+      runId: "run-completed",
+      errorMessage: "late provider failure",
+      errorDetail: { providerRuntimeFailureKind: "auth_refresh", provider: "openai" },
+    });
     expect(state.chatRunId).toBe("run-newer");
     expect(state.chatStream).toBe("Newer response");
     expectAssistant(state, "Delivered once.");
@@ -960,7 +1099,7 @@ describe("handleChatGatewayEvent", () => {
         retry: { attempt, maxAttempts: 10, reason: "rate_limit", retryAt: 10_000 + attempt },
       });
       expect(chatStartupStatusLabel(activeChatRunStartupStatus(state.chatRunStartup), null)).toBe(
-        "Retrying…",
+        "Retrying",
       );
       expect(state.chatRunStartup).toMatchObject({
         phase: "retrying",
@@ -1246,7 +1385,7 @@ describe("loadChatHistory retry handling", () => {
       expect(state.chatLoading).toBe(false);
       expect(getChatHistoryLoadState(state)).toMatchObject({
         phase: "failed",
-        message: expect.stringContaining("timed out"),
+        message: expect.stringContaining("in time"),
       });
     }
     expect(request.mock.calls[1]?.[2]?.signal.aborted).toBe(true);
@@ -1269,7 +1408,7 @@ describe("loadChatHistory retry handling", () => {
   });
 
   it.each([false, true])(
-    "recovers stream segments and prunes only persisted tool cards (partial=%s)",
+    "recovers keyed commentary and prunes only persisted tool cards (partial=%s)",
     async (partial) => {
       const tools = [
         historyTool("call_1", "first output", 2, 2),
@@ -1285,17 +1424,11 @@ describe("loadChatHistory retry handling", () => {
           : historyTool("call_2", "second output", 4, 3),
       ];
       const persistedCount = partial ? 1 : 2;
-      const segments = [
-        { text: "before first tool", ts: 1, ...(partial ? { toolCallId: "call_1" } : {}) },
-        {
-          text: "before first tool\nbefore second tool",
-          ts: 3,
-          ...(partial ? { toolCallId: "call_2" } : {}),
-        },
+      const preambles = [
+        { text: "before first tool", ts: 1 },
+        { text: "before second tool", ts: 3 },
       ];
-      const stream = partial
-        ? "before first tool\nbefore second tool\nStill answering."
-        : "Still answering.";
+      const stream = "Still answering.";
       const expectedRows: Array<number | { text: string; timestamp: number }> = [
         { text: "before first tool", timestamp: 1 },
         0,
@@ -1310,8 +1443,9 @@ describe("loadChatHistory retry handling", () => {
         [persistedUser, ...tools.slice(0, persistedCount)],
         stream,
         tools,
-        segments,
+        preambles,
       );
+      const liveTools = [...state.chatToolMessages];
 
       await loadChatHistory(state);
 
@@ -1328,7 +1462,7 @@ describe("loadChatHistory retry handling", () => {
         chatStream: stream,
         chatStreamStartedAt: 100,
       });
-      expect(state.chatToolMessages).toEqual(remainingTools.map((index) => tools[index]));
+      expect(state.chatToolMessages).toEqual(remainingTools.map((index) => liveTools[index]));
       expect(state.toolStreamOrder).toEqual(
         remainingTools.map((index) =>
           buildToolStreamIdentity("run-1", String(tools[index]?.toolCallId)),
@@ -1346,16 +1480,16 @@ describe("loadChatHistory retry handling", () => {
     },
   );
 
-  it("clears live tool cards when history catches up with content-block tool ids", async () => {
+  it("clears live tool cards for recorded content-block results", async () => {
     const persistedUser = userText("latest ask", { seq: 1 });
-    const persistedToolCall = {
+    const persistedToolResult = {
       role: "assistant",
-      content: [{ type: "toolCall", id: "call_1", name: "shell", arguments: {} }],
+      content: [{ type: "toolResult", id: "call_1", name: "shell", text: "done" }],
       timestamp: 2,
       __openclaw: { seq: 2 },
     };
     const state = createLiveToolHistoryState(
-      [persistedUser, persistedToolCall],
+      [persistedUser, persistedToolResult],
       "Still answering.",
       [toolCall("call_1")],
       [{ text: "before tool", ts: 1 }],
@@ -1364,7 +1498,7 @@ describe("loadChatHistory retry handling", () => {
     expect(state.chatMessages).toEqual([
       persistedUser,
       expect.objectContaining({ ...replyText("before tool"), timestamp: 1 }),
-      persistedToolCall,
+      persistedToolResult,
     ]);
     expect(state).toMatchObject({
       chatRunId: "run-1",
@@ -1408,18 +1542,21 @@ describe("loadChatHistory retry handling", () => {
   it("keeps live tool cards when history only replaces streamed text", async () => {
     const persistedUser = userText("latest ask", { seq: 1 });
     const historyAssistant = replyText("First visible stream text. More final text.", { seq: 2 });
-    const liveToolMessage = toolCall("call_current");
     const state = createLiveToolHistoryState(
       [persistedUser, historyAssistant],
       "First visible stream text.",
-      [liveToolMessage],
-      [{ text: "First visible stream text.", ts: 90 }],
+      [toolCall("call_current")],
+      [],
     );
+    const liveToolMessage = state.chatToolMessages[0];
     await loadChatHistory(state);
     expect(state.chatMessages).toEqual([persistedUser, historyAssistant]);
     expect(state.chatStream).toBeNull();
     expect(state.chatStreamStartedAt).toBeNull();
     expect(state.chatToolMessages).toEqual([liveToolMessage]);
+    expect(state.chatStreamSegments).toMatchObject([
+      { text: "First visible stream text.", runId: "run-1", persisted: true },
+    ]);
     expect(visibleParts(state)).toEqual([]);
     expect(state.toolStreamById.size).toBe(1);
     expect(state.toolStreamOrder).toEqual([buildToolStreamIdentity("run-1", "call_current")]);
@@ -1440,8 +1577,7 @@ describe("loadChatHistory retry handling", () => {
     expect(state.chatVerboseLevel).toBeNull();
     expect(getChatHistoryLoadState(state)).toMatchObject({
       phase: "failed",
-      message:
-        "You don't have permission to view existing chat history. Ask the person who manages OpenClaw for access.",
+      message: "Couldn’t view session history. Ask an admin to grant read access.",
       retryable: false,
     });
     expect(state.lastError).toBeNull();
@@ -1561,7 +1697,6 @@ describe("loadChatHistory retry handling", () => {
     expect(state.chatMessages).toEqual([replyText("visible old")]);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
 
 function createAbortDiagnosticState(runId = "run-validation-abort") {
   return runningSession("Partial assistant reply", { chatRunId: runId, chatRunError: null });
@@ -1571,7 +1706,7 @@ describe("aborted chat diagnostics", () => {
   it("keeps first-terminal provider sign-out killed and interrupted", () => {
     const stopReason = "auth-revoked";
     const expectedError =
-      "Error: This reply stopped because the provider was signed out. Sign in again or choose another model.";
+      "This reply stopped because the provider was signed out. Sign in again or choose another model.";
     const state = createAbortDiagnosticState();
     receive(state, "aborted", {
       runId: "run-validation-abort",

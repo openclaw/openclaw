@@ -5,6 +5,7 @@ import type {
   ComputerActParams,
   ComputerActResult,
   ComputerUseCapabilityDescriptor,
+  ComputerUseV2ActionName,
   ScreenSnapshotParams,
 } from "../../plugins/computer-use-contract.js";
 import {
@@ -250,7 +251,13 @@ export class ComputerToolSession {
     input: Record<string, unknown>;
     gatewayOpts: GatewayCallOptions;
     signal?: AbortSignal;
-  }): Promise<ResolvedComputerTarget> {
+  }): Promise<
+    | ResolvedComputerTarget
+    | {
+        unavailableAction: ComputerToolAction;
+        availableActions: readonly ComputerUseV2ActionName[];
+      }
+  > {
     this.assertOpen();
     const explicitHost = params.input.target;
     if (explicitHost !== undefined && explicitHost !== "gateway" && explicitHost !== "node") {
@@ -266,23 +273,16 @@ export class ComputerToolSession {
       (!environmentId ||
         explicitHost !== undefined ||
         explicitNode !== undefined ||
-        params.gatewayOpts.gatewayUrl ||
-        params.gatewayOpts.gatewayToken ||
         this.options.transport)
     ) {
       throw new Error(
-        "Computer environmentId must select an attached environment without another target or Gateway override",
+        "Computer environmentId must select an attached environment without another target",
       );
     }
     if (explicitHost === "gateway" && explicitNode !== undefined) {
       throw new Error("computer target=gateway does not accept a node selector");
     }
-    if (
-      this.options.transport &&
-      (explicitHost !== undefined ||
-        params.gatewayOpts.gatewayUrl ||
-        params.gatewayOpts.gatewayToken)
-    ) {
+    if (this.options.transport && explicitHost !== undefined) {
       throw new Error("Computer control is bound to this session's desktop");
     }
     const explicitScreenIndex = params.input.screenIndex;
@@ -304,17 +304,12 @@ export class ComputerToolSession {
       (environmentId === undefined ||
         (implicitTarget.host === "node" && implicitTarget.environmentId === environmentId)) &&
       (explicitHost === undefined || explicitHost === implicitTarget.host);
-    const explicitGateway =
-      params.gatewayOpts.gatewayUrl !== undefined || params.gatewayOpts.gatewayToken !== undefined;
     const priorBinding = priorTarget
       ? this.executionTargets.get(computerHostKey(priorTarget))
       : undefined;
     const selectionGatewayOpts =
-      explicitNode !== undefined && !explicitGateway && priorBinding?.host.host === "node"
-        ? {
-            ...priorBinding.gatewayOpts,
-            timeoutMs: params.gatewayOpts.timeoutMs ?? priorBinding.gatewayOpts.timeoutMs,
-          }
+      explicitNode !== undefined && priorBinding?.host.host === "node"
+        ? { timeoutMs: params.gatewayOpts.timeoutMs ?? priorBinding.gatewayOpts.timeoutMs }
         : params.gatewayOpts;
     const resolvedBinding = reuseTarget
       ? this.executionTargets.get(computerHostKey(implicitTarget))!
@@ -337,17 +332,6 @@ export class ComputerToolSession {
     const existingBinding = this.executionTargets.get(targetKey);
     const refreshNode =
       explicitNode !== undefined && !this.options.transport && resolvedBinding.host.host === "node";
-    const nextGatewayOpts = refreshNode ? resolvedBinding.gatewayOpts : params.gatewayOpts;
-    if (
-      existingBinding &&
-      (explicitGateway || refreshNode) &&
-      (nextGatewayOpts.gatewayUrl !== existingBinding.gatewayOpts.gatewayUrl ||
-        nextGatewayOpts.gatewayToken !== existingBinding.gatewayOpts.gatewayToken)
-    ) {
-      throw new Error(
-        "Computer target is bound to its Gateway connection; start a new execution to change it",
-      );
-    }
     const binding = refreshNode ? resolvedBinding : (existingBinding ?? resolvedBinding);
     // Cleanup drains the action queue before these bindings. Take custody before
     // the closed-session fence can reject a newly resolved binding.
@@ -368,9 +352,7 @@ export class ComputerToolSession {
     }
     const providerAction = params.action === "take_control" ? "screenshot" : params.action;
     if (!advertisedActions.includes(providerAction)) {
-      throw new Error(
-        `${COMPUTER_CONTRACT_MISMATCH}: computer ${targetKey} does not advertise action ${params.action}`,
-      );
+      return { unavailableAction: params.action, availableActions: advertisedActions };
     }
     validateCapabilityBoundInput({
       action: providerAction,

@@ -1,4 +1,5 @@
 import { asNonArrayRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveCdpControlPolicy } from "../cdp-reachability-policy.js";
 import { redactCdpErrorText } from "../cdp.helpers.js";
 import { toBrowserErrorResponse } from "../errors.js";
 import { assertBrowserNavigationResultAllowed } from "../navigation-guard.js";
@@ -13,6 +14,7 @@ import {
   getProfileContext,
   jsonBrowserError,
   jsonError,
+  operatorPagesOption,
   runProfileRouteOperation,
 } from "./utils.js";
 
@@ -95,8 +97,11 @@ export type RouteTabContext = {
   profileCtx: ProfileContext;
   tab: Awaited<ReturnType<ProfileContext["ensureTabAvailable"]>>;
   cdpUrl: string;
+  /** The profile's CDP policy; every Playwright read in the route connects under it. */
+  cdpPolicy: InteractionTargetOptions["cdpPolicy"];
   signal: AbortSignal;
   assertCurrent?: InteractionTargetOptions["assertCurrent"];
+  assertCurrentUrlAllowed?: (url: string, signal?: AbortSignal) => Promise<void>;
   resolveTabUrl: (fallbackUrl?: string) => Promise<string | undefined>;
 };
 
@@ -110,6 +115,7 @@ type RouteWithTabParams<T> = {
   ctx: BrowserRouteContext;
   profileCtx?: ProfileContext;
   targetId?: string;
+  preserveWarmup?: boolean;
   /**
    * Set for routes that read from or return data scoped to the selected tab.
    * Leave false only for routes that navigate, activate, close, or otherwise manage the tab.
@@ -136,18 +142,24 @@ export async function withRouteTabContext<T>(
       assertCurrent: params.req.assertCurrent,
       run: async (signal) => {
         // Agent routes can address local-managed tabs through Playwright when per-tab WS discovery lags.
+        const operatorPages = operatorPagesOption(params.req);
         const tab = await profileCtx.ensureTabAvailable(params.targetId, {
           allowPlaywrightFallback: true,
           signal,
           timeoutMs: params.ctx.state().resolved.actionTimeoutMs,
+          ...(params.preserveWarmup ? { preserveWarmup: true } : {}),
+          ...operatorPages,
         });
-        if (params.enforceCurrentUrlAllowed) {
-          await assertBrowserNavigationResultAllowed({
-            url: tab.url,
-            signal,
-            ...browserNavigationPolicyForProfile(params.ctx, profileCtx),
-          });
-        }
+        const navigationPolicy = browserNavigationPolicyForProfile(params.ctx, profileCtx);
+        const assertCurrentUrlAllowed = params.enforceCurrentUrlAllowed
+          ? (url: string, operationSignal = signal) =>
+              assertBrowserNavigationResultAllowed({
+                url,
+                signal: operationSignal,
+                ...navigationPolicy,
+              })
+          : undefined;
+        await assertCurrentUrlAllowed?.(tab.url);
         if (assertCurrent) {
           await assertCurrent();
         }
@@ -155,8 +167,13 @@ export async function withRouteTabContext<T>(
           profileCtx,
           tab,
           cdpUrl: profileCtx.profile.cdpUrl,
+          cdpPolicy: resolveCdpControlPolicy(
+            profileCtx.profile,
+            params.ctx.state().resolved.ssrfPolicy,
+          ),
           signal,
           ...(assertCurrent ? { assertCurrent } : {}),
+          ...(assertCurrentUrlAllowed ? { assertCurrentUrlAllowed } : {}),
           resolveTabUrl: (fallbackUrl?: string) =>
             resolveSafeRouteTabUrl({
               ctx: params.ctx,
@@ -165,6 +182,7 @@ export async function withRouteTabContext<T>(
               fallbackUrl,
               signal,
               timeoutMs: params.ctx.state().resolved.actionTimeoutMs,
+              ...operatorPages,
             }),
         });
       },
@@ -186,10 +204,15 @@ export async function resolveSafeRouteTabUrl(params: {
   fallbackUrl?: string;
   signal?: AbortSignal;
   timeoutMs?: number;
+  includeOperatorPages?: boolean;
 }): Promise<string | undefined> {
   let tabs: Array<{ targetId: string; url: string }>;
   try {
-    tabs = await params.profileCtx.listTabs({ signal: params.signal, timeoutMs: params.timeoutMs });
+    tabs = await params.profileCtx.listTabs({
+      signal: params.signal,
+      timeoutMs: params.timeoutMs,
+      includeOperatorPages: params.includeOperatorPages,
+    });
   } catch {
     params.signal?.throwIfAborted();
     tabs = [];

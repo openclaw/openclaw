@@ -5,11 +5,12 @@ import { formatUiError, formatUiExternalText } from "../../../lib/format-error.t
 import type { GatewaySpeechPlayback } from "../../../lib/speech-playback.ts";
 import type { ChatRealtimeState, stopChatRealtimeTalk } from "../chat-realtime.ts";
 import { persistedMessageEntryId } from "../chat-thread-items.ts";
+import type { TalkChimePreferences } from "./chimes.ts";
 import { orderRealtimeTalkConversation, updateRealtimeTalkConversation } from "./conversation.ts";
 import { discoverRealtimeTalkCameras, RealtimeTalkSelectedMicrophoneError } from "./input.ts";
 import { RealtimeTalkSession } from "./session.ts";
 import type { SplitTalkOptions } from "./split.ts";
-import type { RealtimeTalkVoiceSelection } from "./voice-selection.ts";
+import { RealtimeTalkVoiceSelection } from "./voice-selection.ts";
 
 /** Where a new caption starts: after the newest saved message, or first in an empty chat. */
 function latestSavedMessageId(messages: readonly unknown[]): string | null | undefined {
@@ -135,6 +136,7 @@ type RealtimeTalkStart = {
   client: GatewayBrowserClient;
   sessionKey: string;
   voiceController: RealtimeTalkVoiceSelection | null;
+  useSystemDefault: boolean;
   voiceChange?: TalkVoiceChangeEvent;
   replacementTransport: ReturnType<RealtimeTalkSession["getTransport"]>;
   inputDeviceId?: string;
@@ -142,10 +144,14 @@ type RealtimeTalkStart = {
   split?: SplitTalkOptions;
   playback: GatewaySpeechPlayback;
   autoEnableCamera: boolean;
+  talkChimes?: TalkChimePreferences;
   itemPrefix: string;
   orderOffset: number;
   stopRealtimeTalk: typeof stopChatRealtimeTalk;
-  startRealtimeTalk: (useSystemDefault: boolean) => Promise<RealtimeTalkSession | undefined>;
+  startRealtimeTalk: (
+    useSystemDefault: boolean,
+    voiceChange?: TalkVoiceChangeEvent,
+  ) => Promise<RealtimeTalkSession | undefined>;
 };
 
 export async function startChatRealtimeSession(
@@ -153,7 +159,8 @@ export async function startChatRealtimeSession(
   {
     client,
     sessionKey,
-    voiceController,
+    voiceController: initialVoiceController,
+    useSystemDefault,
     voiceChange,
     replacementTransport,
     inputDeviceId,
@@ -161,12 +168,36 @@ export async function startChatRealtimeSession(
     split,
     playback,
     autoEnableCamera,
+    talkChimes,
     itemPrefix,
     orderOffset,
     startRealtimeTalk,
     stopRealtimeTalk,
   }: RealtimeTalkStart,
 ): Promise<RealtimeTalkSession | undefined> {
+  let voiceController = initialVoiceController;
+  if (!voiceChange) {
+    const controller: RealtimeTalkVoiceSelection = new RealtimeTalkVoiceSelection({
+      client,
+      sessionKey,
+      isCurrent: () =>
+        state.realtimeTalk.snapshot.realtimeTalkVoiceController === controller &&
+        state.client === client &&
+        state.sessionKey === sessionKey &&
+        state.connected,
+      currentCall: () => state.realtimeTalk.snapshot.realtimeTalkSession,
+      restart: (request) => startRealtimeTalk(useSystemDefault, request),
+      cancel: (message) => {
+        stopRealtimeTalk(state, { preserveConversation: true });
+        state.realtimeTalk.update({
+          realtimeTalkStatus: "error",
+          realtimeTalkDetail: message,
+        });
+      },
+    });
+    voiceController = controller;
+    state.realtimeTalk.update({ realtimeTalkVoiceController: controller });
+  }
   let autoEnableCameraAttempted = false;
   const forCurrentSession =
     <Args extends unknown[]>(callback: (...args: Args) => void) =>
@@ -179,6 +210,8 @@ export async function startChatRealtimeSession(
     client,
     sessionKey,
     {
+      // Not gated on the current session: End Talk detaches the run, which keeps going in chat.
+      onConsultRun: (run) => state.adoptTalkConsultRun?.(run),
       onStatus: forCurrentSession((status, detail) => {
         state.realtimeTalk.update({
           realtimeTalkStatus: status,
@@ -290,7 +323,7 @@ export async function startChatRealtimeSession(
           transport: replacementTransport,
         }
       : {},
-    { inputDeviceId, videoDeviceId, split, playback },
+    { inputDeviceId, videoDeviceId, split, playback, talkChimes },
   );
   state.realtimeTalk.update({
     realtimeTalkSession: session,

@@ -22,14 +22,16 @@ export type PanelHostedTab = {
   label: string;
   /** Page URL used for hostname favicon lookup when no explicit favicon is available. */
   url?: string;
-  /** Explicit icon URL; takes precedence over hostname lookup and `icon`. */
-  favicon?: string;
+  /** A URL overrides the tab icon; null keeps the icon without a hostname lookup. */
+  favicon?: string | null;
   icon?: JSX.Element;
   title?: string | null;
   statusLabel?: string | null;
   badge?: string | null;
   className?: string;
   closeDisabled?: boolean;
+  /** Explicit click/Enter/Space action, separate from automatic tab selection. */
+  onActivate?: () => void;
 };
 
 export type PanelHostedTabsElement = HTMLElement & {
@@ -37,7 +39,7 @@ export type PanelHostedTabsElement = HTMLElement & {
   readonly activeHostedTabId: string | null;
   /** Header actions while this panel is the active side panel; rendered by the host in light DOM. */
   readonly hostedActions?: HTMLElement;
-  selectHostedTab(id: string): void;
+  selectHostedTab(id: string, event?: MouseEvent | KeyboardEvent): void;
   closeHostedTab(id: string): Promise<void>;
 };
 

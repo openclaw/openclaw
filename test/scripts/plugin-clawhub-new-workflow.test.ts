@@ -210,6 +210,8 @@ describe("Plugin ClawHub New workflow", () => {
       "actions/runs/${RELEASE_PUBLISH_RUN_ID}/attempts/${EXPECTED_RUN_ATTEMPT}",
     );
     expect(validation.run).toContain("repository: .repository.full_name");
+    const projection = validation.run?.match(/jq '(\{[\s\S]*?\})'/u)?.[1];
+    expect(projection).toMatch(/\bpath\s*,/u);
     expect(validation.run).toContain(
       'EXPECTED_WORKFLOW_REF="refs/tags/${EXPECTED_WORKFLOW_BRANCH}"',
     );
@@ -361,11 +363,11 @@ describe("Plugin ClawHub New workflow", () => {
   });
 
   it("uses one lockfile-only ClawHub CLI graph and absolute binary path", () => {
-    expect(clawhubCliPackage.dependencies).toEqual({ clawhub: "0.23.3" });
+    expect(clawhubCliPackage.dependencies).toEqual({ clawhub: "0.27.0" });
     expect(clawhubCliLock.packages?.["node_modules/clawhub"]).toMatchObject({
       integrity:
-        "sha512-VwM6FQrZVarFRDiEqG42npUeyCu/iLhPnpO+b7kKIGRXv+TA6Lb8pboHnIgT6cmjFEnW3j/pTbshWeDQMQ7QWQ==",
-      version: "0.23.3",
+        "sha512-C8iIFtKZ2s2b8lS8LL70aDkYAzZ0Q1W4P816shyFz80gm4FJe2J3Df+Y7NqooryR7N6nuL5V7uPf+3QXorKsbQ==",
+      version: "0.27.0",
     });
     expect(materializerSource).toContain("npm ci");
     expect(materializerSource).toContain('cd "${destination}"');

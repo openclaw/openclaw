@@ -105,6 +105,7 @@ const projectTreeSlots = new Map<
 >();
 
 export type ClaudeProjectsTreeSnapshot = {
+  complete?: boolean;
   root: string;
   resolvedRoot?: string;
   projectDirectories: ClaudeProjectDirectorySnapshot[];
@@ -289,7 +290,7 @@ export async function readProjectsTreeSnapshot(
   const full =
     !previous?.resolvedRoot ||
     options.forceRefresh ||
-    current.hardExpiresAt <= Date.now() ||
+    current.hardExpiresAt <= performance.now() ||
     dirty === "all";
   setBoundedCache(projectTreeSlots, root, current, 8, (evicted) => {
     void evicted.watch.close().catch((error: unknown) => {
@@ -375,18 +376,19 @@ export async function readProjectsTreeSnapshot(
       a.name.localeCompare(b.name),
     );
     if (full) {
-      current.hardExpiresAt = Date.now() + CLAUDE_SESSION_SCAN_HARD_TTL_MS;
+      current.hardExpiresAt = performance.now() + CLAUDE_SESSION_SCAN_HARD_TTL_MS;
     }
     if (!complete) {
       // Another dirty directory must not postpone recovery of an earlier failed read.
       current.hardExpiresAt = Math.min(
         current.hardExpiresAt,
-        Date.now() + CLAUDE_PARTIAL_SCAN_TTL_MS,
+        performance.now() + CLAUDE_PARTIAL_SCAN_TTL_MS,
       );
     }
     return {
       root,
       resolvedRoot,
+      complete,
       projectDirectories,
       treeStamp: JSON.stringify([resolvedRoot, projectDirectories.map((dir) => dir.stamp)]),
     };
@@ -399,10 +401,6 @@ export async function readProjectsTreeSnapshot(
       current.pending = undefined;
     });
   return current.pending;
-}
-
-export function desktopSessionsDir(homeDir: string): string {
-  return path.join(homeDir, "Library", "Application Support", "Claude", "claude-code-sessions");
 }
 
 export function configuredClaudeConfigDir(
@@ -418,7 +416,7 @@ export function gatewayClaudeScanOptions(allowProcessHomeFallback?: boolean): {
 } {
   const configDir = configuredClaudeConfigDir();
   // Upstream Claude Code's "Respect CLAUDE_CONFIG_DIR everywhere" convention replaces ~/.claude.
-  // Claude Desktop stays HOME/Library-scoped, so isolated scans exclude its metadata.
+  // Claude Desktop uses the user's app data independently, so isolated scans exclude its metadata.
   return {
     ...(configDir ? { configDir } : {}),
     includeDesktop: allowProcessHomeFallback !== false,

@@ -1,4 +1,5 @@
 import { ensureAuthProfileStoreAsync, type AuthProfileStore } from "../agents/auth-profiles.js";
+import { resolveProviderDisplayName } from "../agents/provider-display-name.js";
 import { getRuntimeConfig, type OpenClawConfig } from "../config/config.js";
 import {
   listProviderUsagePluginDescriptors,
@@ -14,7 +15,6 @@ import { type ProviderAuth, resolveProviderAuths } from "./provider-usage.auth.j
 import {
   PROVIDER_USAGE_TIMEOUT_MS,
   ignoredErrors,
-  providerUsageLabel,
   raceUsageTimeout,
 } from "./provider-usage.shared.js";
 import type {
@@ -29,6 +29,7 @@ export async function loadProviderUsageSummary(
     timeoutMs?: number;
     providers?: UsageProviderId[];
     auth?: ProviderAuth[];
+    requiredAuthProfileId?: string;
     authStore?: AuthProfileStore;
     agentDir?: string;
     workspaceDir?: string;
@@ -44,19 +45,16 @@ export async function loadProviderUsageSummary(
   const descriptors: ProviderUsagePluginDescriptor[] = requestedProviders
     ? requestedProviders.map((provider) => ({
         provider,
-        displayName: providerUsageLabel(provider) ?? provider,
+        displayName: resolveProviderDisplayName(provider, { config }),
       }))
     : listProviderUsagePluginDescriptors({
         config,
         workspaceDir: opts.workspaceDir,
         env,
       });
-  const displayNames = new Map(
-    descriptors.map((descriptor) => [descriptor.provider, descriptor.displayName]),
-  );
   const failureSnapshot = (provider: UsageProviderId, error: string): ProviderUsageSnapshot => ({
     provider,
-    displayName: displayNames.get(provider) ?? providerUsageLabel(provider) ?? provider,
+    displayName: resolveProviderDisplayName(provider, { config }),
     windows: [],
     error,
   });
@@ -83,6 +81,7 @@ export async function loadProviderUsageSummary(
             (
               await resolveProviderAuths({
                 providers: [provider],
+                requiredAuthProfileId: opts.requiredAuthProfileId,
                 agentDir: opts.agentDir,
                 config,
                 env,
@@ -99,7 +98,10 @@ export async function loadProviderUsageSummary(
             const message = formatErrorMessage(authError);
             return failureSnapshot(provider, message.trim() || "Auth failed");
           }
-          if (!auth) {
+          if (
+            !auth ||
+            (opts.requiredAuthProfileId && auth.authProfileId !== opts.requiredAuthProfileId)
+          ) {
             return undefined;
           }
           const snapshot = await resolveProviderUsageSnapshotWithPlugin({
@@ -116,6 +118,7 @@ export async function loadProviderUsageSummary(
               token: auth.token,
               accountId: auth.accountId,
               authProfileId: auth.authProfileId,
+              requiredAuthProfileId: opts.requiredAuthProfileId,
               subscriptionType: auth.subscriptionType,
               authFlow: auth.authFlow,
               rateLimitTier: auth.rateLimitTier,
@@ -135,14 +138,21 @@ export async function loadProviderUsageSummary(
               },
             },
           });
-          return (
-            snapshot ?? {
-              provider: auth.provider,
-              displayName: providerUsageLabel(auth.provider) ?? auth.provider,
-              windows: [],
-              error: "Unsupported provider",
-            }
-          );
+          return snapshot
+            ? {
+                ...snapshot,
+                displayName: resolveProviderDisplayName(snapshot.provider, {
+                  config,
+                  fallbackName: snapshot.displayName,
+                }),
+                authProfileId: auth.authProfileId,
+              }
+            : {
+                provider: auth.provider,
+                displayName: resolveProviderDisplayName(auth.provider, { config }),
+                windows: [],
+                error: "Unsupported provider",
+              };
         }),
       timeoutMs,
       failureSnapshot(provider, "Timeout"),

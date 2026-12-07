@@ -1,6 +1,11 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../config/config.js";
+import { NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND } from "../infra/node-commands.js";
+import { setLoggerOverride } from "../logging/logger.js";
+import { createDiagnosticLogRecordCapture } from "../logging/test-helpers/diagnostic-log-capture.js";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
 import type { NodeHostClient } from "./client.js";
 import { NodeWorkerContainerContextMismatchError } from "./node-worker-container-lifecycle.js";
@@ -11,7 +16,7 @@ const mocks = vi.hoisted(() => ({
   checkWorkspaceAdmission: vi.fn(async () => undefined),
   closeWorkerSupervisor: vi.fn<() => Promise<void>>(async () => undefined),
   initializeWorkerSupervisor: vi.fn(async () => undefined),
-  handleInvoke: vi.fn(async () => undefined),
+  handleInvoke: vi.fn<typeof import("./invoke.js").handleInvoke>(async () => undefined),
   resolveContainerEngine: vi.fn(async (_options?: { env?: NodeJS.ProcessEnv }) => ({
     id: "docker" as const,
     command: "docker",
@@ -58,6 +63,7 @@ vi.mock("./plugin-node-host.js", async (importOriginal) => ({
 vi.mock("./skills.js", () => ({ scanNodeHostedSkills: vi.fn(() => []) }));
 
 const client = { request: vi.fn(async () => ({})) } as unknown as NodeHostClient;
+const tempDirs = useAutoCleanupTempDirTracker((cleanup) => afterEach(cleanup));
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -109,6 +115,87 @@ function configThatRejectsModelAccess(workerRuns: {
 }
 
 describe("node-host worker manifest", () => {
+  it("captures MCP permission when a launch arrives before queued command dispatch", async () => {
+    const capture = createDiagnosticLogRecordCapture();
+    setLoggerOverride({
+      level: "debug",
+      consoleLevel: "silent",
+      file: path.join(tempDirs.make("worker-launch-ingress-"), "node.log"),
+    });
+    onTestFinished(() => {
+      capture.cleanup();
+      setLoggerOverride(null);
+    });
+    const prepared = await prepareNodeHostRuntime({
+      config: {
+        nodeHost: {
+          workerRuns: { enabled: true },
+          mcp: { servers: { fixture: { command: "fixture-mcp" } } },
+        },
+      },
+      env: { PATH: "/usr/bin" },
+      receivesLocalMcpPolicy: true,
+    });
+    expect(prepared.localMcpEnabled).toBe(true);
+    const ready = createDeferred();
+    const runtime = prepared.start({ client, onInventoryChanged: () => ready.resolve() });
+    try {
+      await ready.promise;
+      const launch = {
+        id: "queued",
+        nodeId: "worker",
+        command: NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND,
+        idempotencyKey: "launch-queued",
+      };
+      runtime.setLocalMcpAllowed(true);
+      const pending = runtime.invoke(launch);
+      expect(mocks.handleInvoke).not.toHaveBeenCalled();
+      runtime.setLocalMcpAllowed(false);
+      runtime.setLocalMcpAllowed(true);
+      await pending;
+      await runtime.invoke({ ...launch, id: "fresh" });
+      const contexts = mocks.handleInvoke.mock.calls.map((call) => call[4]);
+      expect(contexts.map((ctx) => ctx?.localMcp?.signal.aborted)).toEqual([true, false]);
+      expect(contexts.map((ctx) => ctx?.signal?.aborted)).toEqual([false, false]);
+      await capture.flush();
+      expect(
+        capture.records
+          .filter((record) => record.message === "Worker launch phase")
+          .map((record) => record.attributes),
+      ).toEqual(
+        ["queued", "fresh"].map((invokeId) => ({
+          subsystem: "node/worker",
+          phase: "rpc-received",
+          invokeId,
+          launchId: "launch-queued",
+        })),
+      );
+    } finally {
+      await runtime.close();
+    }
+  });
+
+  it.each([
+    { enabled: false, isolation: "none" as const },
+    { enabled: true, isolation: "container" as const },
+  ])("does not capture dedicated transport for %j", async (workerRuns) => {
+    const prepared = await prepareNodeHostRuntime({
+      config: { nodeHost: { skills: { enabled: false }, workerRuns } },
+      ephemeral: true,
+      // Incomplete ambient transport must not be inspected outside dedicated native hosting.
+      env: { PATH: "/usr/bin", IDENTITY_HEADER: "synthetic-unadmitted-header" },
+    });
+    const runtime = prepared.start({ client });
+    try {
+      expect(prepared.workerHostingEnabled).toBe(workerRuns.enabled);
+      for (const [options] of vi.mocked(createNodeWorkerSupervisor).mock.calls) {
+        expect(options?.managedIdentityTransport).toBeUndefined();
+        expect(options?.platformTrust).toBeUndefined();
+      }
+    } finally {
+      await runtime.close();
+    }
+  });
   it("advertises native inference after unisolated worker hosting is admitted", async () => {
     const prepared = await prepareNodeHostRuntime({
       config: {

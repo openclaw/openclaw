@@ -8,6 +8,7 @@ import {
 import * as boardStore from "../../boards/sqlite-board-store.kernel.js";
 import { openNodeSqliteDatabase, requireNodeSqlite } from "../../infra/node-sqlite.js";
 import { runSqliteImmediateTransactionSync } from "../../infra/sqlite-transaction.js";
+import { chatRef } from "../../sessions/chat-ref.js";
 import { runSessionMutation } from "../../sessions/session-controller.lifecycle.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { closeOpenClawAgentDatabaseByPathAsync } from "../../state/openclaw-agent-db-lifecycle.js";
@@ -36,7 +37,7 @@ import {
   captureCanonicalSessionReaderContinuation,
   markCanonicalSessionValidationPending,
 } from "./session-canonical-key.js";
-import { prepareSessionDeliveryGeneration } from "./session-delivery-generation.js";
+import { prepareChatDeliveryLease } from "./session-delivery-generation.js";
 import {
   readSessionEntriesFromStoreInWorker,
   readSessionEntrySummariesInWorker,
@@ -159,16 +160,24 @@ it("hydrates only requested snapshots while retaining exact-read lifecycle and a
       }
       expect(read().entries[0]?.entry).toMatchObject(entry);
     });
+    let unrelatedReads = 0;
     const transported = await readSessionEntriesFromStoreInWorker({
       agentId: target.agentId,
       storePath: target.path,
-      env,
+      env: {
+        ...env,
+        get OPENCLAW_TEST_UNRELATED() {
+          unrelatedReads++;
+          return "padding";
+        },
+      },
       sessionKeys: [sessionKey],
       snapshotFields: ["sessionDiffBaseline"],
     });
     expect(transported.entries[0]?.entry).toMatchObject(lineage);
     expect(transported.entries[0]?.entry.sessionDiffBaseline).toEqual(entry.sessionDiffBaseline);
     expect(transported.entries[0]?.entry.skillsSnapshot).toBeUndefined();
+    expect(unrelatedReads).toBe(0);
     expect(transported.entries[0]?.entry.systemPromptReport).toBeUndefined();
   }));
 
@@ -602,7 +611,7 @@ it.each(["sharing", "list"] as const)(
     }),
 );
 
-it.each(["selected", "orphans"] as const)(
+it.each(["selected", "listing"] as const)(
   "preserves listing validation of dirty siblings in %s worker reads",
   (mode) =>
     withDatabase(async (database, env) => {
@@ -612,12 +621,11 @@ it.each(["selected", "orphans"] as const)(
         writeSessionEntry(database, key, { sessionId: key, updatedAt: 1 });
       }
       const read = async () =>
-        mode === "orphans"
+        mode === "listing"
           ? readSessionEntrySummariesInWorker({
               agentId: "main",
               storePath: database.path,
               env,
-              mainSessionRecovery: "orphans",
             })
           : (
               await readSessionEntriesFromStoreInWorker({
@@ -628,7 +636,7 @@ it.each(["selected", "orphans"] as const)(
                 projection: "list",
               })
             ).entries;
-      expect(await read()).toHaveLength(mode === "orphans" ? 0 : 1);
+      expect(await read()).toHaveLength(mode === "listing" ? 2 : 1);
       markCanonicalSessionValidationPending(database, [sibling]);
       database.db.prepare("UPDATE session_nodes SET entry_json = ? WHERE session_key = ?").run(
         JSON.stringify({
@@ -646,6 +654,53 @@ it.each(["selected", "orphans"] as const)(
       await expect(read()).rejects.toThrow("non-canonical persisted row");
     }),
 );
+
+it("returns only matching session summaries from the worker across key namespaces", () =>
+  withDatabase(async (database, env) => {
+    const supervision = "harness:codex:supervision:requested";
+    const keys = [
+      "agent:main:discord:channel:999",
+      "agent:other:discord:channel:111:thread:999:branch",
+      "agent:main:discord:channel:99900",
+      "agent:main:discord:channel:1999",
+      `agent:main:${supervision}`,
+      `agent:other:${supervision}`,
+      `agent:other:${supervision}:other`,
+      "global",
+      "agent:other:zalouser:group:peer",
+      "agent:other:zalouser:groups:peer",
+    ];
+    for (const sessionKey of keys) {
+      writeSessionEntry(database, sessionKey, { sessionId: sessionKey, updatedAt: 1 });
+    }
+    const scope = { agentId: "main", storePath: database.path, env };
+    const full = await readSessionEntrySummariesInWorker(scope);
+    expect(full.map(({ sessionKey }) => sessionKey)).toEqual(keys.toSorted());
+    await expect(
+      readSessionEntrySummariesInWorker({
+        ...scope,
+        keySelection: { kind: "segment", segment: "999" },
+      }),
+    ).resolves.toEqual(full.filter(({ sessionKey }) => /:999(?::|$)/i.test(sessionKey)));
+    await expect(
+      readSessionEntrySummariesInWorker({
+        ...scope,
+        keySelection: { kind: "agent-rest", rests: [supervision] },
+      }),
+    ).resolves.toEqual(full.filter(({ sessionKey }) => sessionKey.endsWith(`:${supervision}`)));
+    await expect(
+      readSessionEntrySummariesInWorker({
+        ...scope,
+        keySelection: { kind: "agent-namespace", namespace: "zalouser:group" },
+      }),
+    ).resolves.toEqual(full.filter(({ sessionKey }) => sessionKey === keys[8]));
+    await expect(
+      readSessionEntrySummariesInWorker({
+        ...scope,
+        keySelection: { kind: "exact", keys: [keys[4]!, "agent:main:absent", keys[4]!] },
+      }),
+    ).resolves.toEqual(full.filter(({ sessionKey }) => sessionKey === keys[4]));
+  }));
 
 it("reads retained headers and entries from one committed sharing snapshot", () =>
   withDatabase(async (database, env) => {
@@ -731,7 +786,7 @@ it("keeps durable delivery generations live only through same-generation writes"
       code: "SESSION_DELIVERY_GENERATION_UNAVAILABLE",
     });
     const revoked = expect.objectContaining({ code: "SESSION_DELIVERY_GENERATION_REVOKED" });
-    const authority = await prepareSessionDeliveryGeneration(descriptor);
+    const authority = await prepareChatDeliveryLease(chatRef(descriptor));
     try {
       await runSessionMutation({
         scope: database.path,
@@ -771,17 +826,25 @@ it("keeps durable delivery generations live only through same-generation writes"
       } finally {
         queries.restore();
       }
-      await expect(
-        prepareSessionDeliveryGeneration({ ...descriptor, storePath: other.path }),
-      ).rejects.toThrow(revoked);
+      // A revisionless descriptor links the chat by key: each store resolves its own entry.
+      const otherStore = await prepareChatDeliveryLease(
+        chatRef({
+          ...descriptor,
+          storePath: other.path,
+        }),
+      );
+      otherStore.assertCurrent();
+      otherStore.release();
       authority.assertCurrent();
       replaceSessionEntrySync(scope, { ...entry, lifecycleRevision: "reset-generation" });
       expect(authority.assertCurrent).toThrow(revoked);
-      await expect(prepareSessionDeliveryGeneration(descriptor)).rejects.toThrow(revoked);
-      const replay = await prepareSessionDeliveryGeneration({
-        ...descriptor,
-        lifecycleRevision: "reset-generation",
-      });
+      // A revisionless descriptor is key-linked, so a fresh lease follows the reset chat.
+      (await prepareChatDeliveryLease(chatRef(descriptor))).release();
+      const replay = await prepareChatDeliveryLease(
+        chatRef({
+          ...descriptor,
+        }),
+      );
       try {
         replay.assertCurrent();
         runOpenClawAgentWriteTransaction(
@@ -792,11 +855,12 @@ it("keeps durable delivery generations live only through same-generation writes"
           toDatabaseOptions(resolveSqliteScope(scope)),
         );
         expect(replay.assertCurrent).toThrow(revoked);
-        await expect(prepareSessionDeliveryGeneration(descriptor)).rejects.toThrow(revoked);
-        const replacement = await prepareSessionDeliveryGeneration({
-          ...descriptor,
-          sessionId: "replacement",
-        });
+        (await prepareChatDeliveryLease(chatRef(descriptor))).release();
+        const replacement = await prepareChatDeliveryLease(
+          chatRef({
+            ...descriptor,
+          }),
+        );
         replacement.assertCurrent();
         replacement.release();
         expect(replacement.assertCurrent).toThrow(unavailable);

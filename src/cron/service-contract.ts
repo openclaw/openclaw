@@ -1,4 +1,5 @@
 /** Public cron service interface shared by callers and implementations. */
+import type { SessionEventTarget } from "../auto-reply/reply/session-event-contract.js";
 import type {
   CronEventRunOptions,
   CronEventRunResult,
@@ -34,8 +35,6 @@ export type CronServiceRunOptions = {
   delivery?: Partial<
     Pick<CronDelivery, "mode" | "target" | "channel" | "to" | "threadId" | "accountId">
   >;
-  /** Internal event-source runs keep their persisted trigger on force execution. */
-  evaluateTrigger?: boolean;
   /** Current stream batch exposed to trigger scripts as trigger.streamBatch. */
   streamBatch?: string;
   /** Source schedule identity checked under the cron store lock before admission. */
@@ -79,7 +78,8 @@ export interface CronServiceContract {
   readJob(id: string): Promise<CronStoredJob | undefined>;
   getDefaultAgentId(): string | undefined;
   wake(opts: {
-    expectedTarget?: import("../auto-reply/reply/session-event-contract.js").SessionEventTarget;
+    expectedTarget?: SessionEventTarget;
+    captureWakeTarget?: (agentId: string, sessionKey: string) => Promise<SessionEventTarget>;
     createIfMissing?: true;
     mode: CronWakeMode;
     text: string;

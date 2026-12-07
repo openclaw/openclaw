@@ -1,7 +1,6 @@
-import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import { registerSingleProviderPlugin } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { clearLiveCatalogCacheForTests } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, assert, expect, it, vi } from "vitest";
 import plugin from "./index.js";
 import { buildLiveNvidiaProvider, buildNvidiaProvider } from "./provider-catalog.js";
 
@@ -11,19 +10,18 @@ const NVIDIA_MODELS_URL = "https://integrate.api.nvidia.com/v1/models";
 
 const ssrfRuntimeMocks = vi.hoisted(() => ({
   fetchWithSsrFGuard: vi.fn(),
-  ssrfPolicyFromHttpBaseUrlAllowedHostname: vi.fn((baseUrl: string) => ({
-    allowedHostnames: [new URL(baseUrl).hostname],
-  })),
 }));
 
-vi.mock("openclaw/plugin-sdk/ssrf-runtime", () => ssrfRuntimeMocks);
+vi.mock("openclaw/plugin-sdk/ssrf-runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/ssrf-runtime")>()),
+  ...ssrfRuntimeMocks,
+}));
 
 const catalogResponses = new Map<string, Response[]>();
 
 afterEach(() => {
   clearLiveCatalogCacheForTests();
   ssrfRuntimeMocks.fetchWithSsrFGuard.mockReset();
-  ssrfRuntimeMocks.ssrfPolicyFromHttpBaseUrlAllowedHostname.mockClear();
   catalogResponses.clear();
 });
 
@@ -175,7 +173,7 @@ it("publishes ready for successful empty inventory", async () => {
   });
 });
 
-it("registers static and live nvidia model catalog rows", async () => {
+it("registers static and live nvidia provider catalogs", async () => {
   mockCatalog(
     ["moonshotai/kimi-k2.6", "nvidia/nemotron-3.5-lightning-30b-a3b"],
     [
@@ -183,26 +181,31 @@ it("registers static and live nvidia model catalog rows", async () => {
       featured("nvidia/nemotron-3.5-lightning-30b-a3b", "Lightning", 1048576, 16384),
     ],
   );
-  const registerModelCatalogProvider =
-    vi.fn<ReturnType<typeof createTestPluginApi>["registerModelCatalogProvider"]>();
-  plugin.register(createTestPluginApi({ registerModelCatalogProvider }));
-  const catalogProvider = registerModelCatalogProvider.mock.calls[0]?.[0];
-  expect(catalogProvider?.provider).toBe("nvidia");
-  expect(catalogProvider?.kinds).toStrictEqual(["text"]);
+  const provider = await registerSingleProviderPlugin(plugin);
+  expect(provider.id).toBe("nvidia");
+  assert(provider.staticCatalog, "Expected NVIDIA static provider catalog");
+  assert(provider.catalog, "Expected NVIDIA live provider catalog");
 
-  const staticRows = await catalogProvider?.staticCatalog?.(buildCatalogContext());
-  expect(staticRows?.map((entry) => `${entry.source}:${entry.provider}/${entry.model}`)).toEqual([
-    "static:nvidia/nvidia/nemotron-3-ultra-550b-a55b",
-    "static:nvidia/nvidia/nemotron-3.5-lightning-30b-a3b",
-    "static:nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b",
-    "static:nvidia/moonshotai/kimi-k2.6",
+  const staticCatalog = await provider.staticCatalog.run(buildCatalogContext());
+  assert(staticCatalog && "provider" in staticCatalog, "Expected NVIDIA static catalog result");
+  expect(staticCatalog.provider.models.map((model) => model.id)).toEqual([
+    "nvidia/nemotron-3-ultra-550b-a55b",
+    "nvidia/nemotron-3.5-lightning-30b-a3b",
+    "nvidia/nemotron-3.5-super-vl-120b-a12b",
+    "moonshotai/kimi-k2.6",
   ]);
 
-  await expect(catalogProvider?.liveCatalog?.(buildCatalogContext())).resolves.toEqual([]);
+  await expect(provider.catalog.run(buildCatalogContext())).resolves.toBeNull();
+  expect(ssrfRuntimeMocks.fetchWithSsrFGuard).not.toHaveBeenCalled();
 
-  const liveRows = await catalogProvider?.liveCatalog?.(buildCatalogContext("nvapi-test"));
-  expect(liveRows?.map((entry) => `${entry.source}:${entry.provider}/${entry.model}`)).toEqual([
-    "live:nvidia/moonshotai/kimi-k2.6",
-    "live:nvidia/nvidia/nemotron-3.5-lightning-30b-a3b",
+  const liveCatalog = await provider.catalog.run(buildCatalogContext("nvapi-test"));
+  assert(liveCatalog && "provider" in liveCatalog, "Expected NVIDIA live catalog result");
+  expect(liveCatalog.provider.models.map((model) => model.id)).toEqual([
+    "moonshotai/kimi-k2.6",
+    "nvidia/nemotron-3.5-lightning-30b-a3b",
   ]);
+  expect(liveCatalog).toMatchObject({
+    provider: { apiKey: "nvapi-test" },
+    outcomes: [{ provider: "nvidia", status: "ready" }],
+  });
 });

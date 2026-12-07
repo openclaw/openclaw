@@ -19,17 +19,19 @@ enum ControlUIHubPage {
         }
     }
 
-    var unavailableTitle: Text {
+    /// What the page is for, said before the first connection.
+    var purpose: String {
         switch self {
-        case .desktop: Text("Desktop needs a connected gateway")
-        case .terminal: Text("Terminal needs a connected gateway")
+        case .desktop: String(localized: "Desktop shows the computer screen your agent is using.")
+        case .terminal: String(localized: "Terminal opens a shell in your agent’s workspace.")
         }
     }
 
-    var unavailableDetail: Text {
+    /// Connected, but the page itself didn't open.
+    var failedTitle: String {
         switch self {
-        case .desktop: Text("Connect to your gateway to view an observable machine.")
-        case .terminal: Text("Connect to your gateway to open a shell in the agent workspace.")
+        case .desktop: String(localized: "Couldn’t open Desktop")
+        case .terminal: String(localized: "Couldn’t open Terminal")
         }
     }
 
@@ -38,6 +40,15 @@ enum ControlUIHubPage {
         return AuthenticatedControlUI.pageURL(config: config, path: path, queryItems: [])
     }
 
+    @MainActor
+    func authUserScript(config: GatewayConnectConfig?, legacyCredentials: [String: String]? = nil) -> String? {
+        AuthenticatedControlUI.authUserScript(
+            config: config,
+            pageURL: self.url(config: config),
+            legacyCredentials: legacyCredentials)
+    }
+
+    @MainActor
     func authUserScript(config: GatewayConnectConfig?, storedOperatorToken: String?) -> String? {
         AuthenticatedControlUI.authUserScript(
             config: config,
@@ -48,7 +59,8 @@ enum ControlUIHubPage {
     func webContentIdentity(config: GatewayConnectConfig?, storedOperatorToken: String?) -> Int {
         let identity = AuthenticatedControlUI.webContentIdentity(
             config: config,
-            storedOperatorToken: storedOperatorToken)
+            storedOperatorToken: storedOperatorToken,
+            authorizationRevision: config?.ingressAuthorization?.revision)
         guard case .desktop = self else { return identity }
         var hasher = Hasher()
         hasher.combine(identity)
@@ -76,27 +88,57 @@ enum ControlUIHubPage {
 /// and the offline fallback; the page owns its route and reload identity.
 struct ControlUIHubScreen: View {
     @Environment(NodeAppModel.self) private var appModel
+    @Environment(\.gatewayPageRecovery) private var recovery
+    @State private var failedAccessBoundaryIdentity: Int?
     let page: ControlUIHubPage
     var headerSidebarAction: OpenClawSidebarHeaderAction?
     var usesNativeNavigationChrome = false
-    var gatewayAction: (() -> Void)?
 
     var body: some View {
         let config = self.appModel.activeGatewayConnectConfig
         let storedOperatorToken = AuthenticatedControlUI.storedOperatorToken(config: config)
-        ZStack {
+        let nativeAuthProvider = IOSDashboardNativeGatewayAuthProvider(appModel: self.appModel, config: config)
+        let authorization = config?.ingressAuthorization
+        let webContentIdentity = self.page.webContentIdentity(
+            config: config, storedOperatorToken: storedOperatorToken)
+        let url = self.page.url(config: config)
+        let accessCookieAdmission = AuthenticatedControlUI.dashboardAccessCookieAdmission(
+            url: url,
+            requiresCookie: authorization != nil,
+            cookieForURL: { authorization?.dashboardCookie($0) })
+        let authScript: String?
+        let authScriptProvider: (@MainActor () async -> String?)?
+        if authorization != nil {
+            authScript = self.page.authUserScript(config: config)
+            authScriptProvider = {
+                let credentials = await nativeAuthProvider?.legacyCredentials()
+                return self.page.authUserScript(config: config, legacyCredentials: credentials)
+            }
+        } else {
+            authScript = self.page.authUserScript(config: config, storedOperatorToken: storedOperatorToken)
+            authScriptProvider = nil
+        }
+        return ZStack {
             OpenClawProBackground()
-            if let url = self.page.url(config: config) {
+            if let url,
+               accessCookieAdmission.isAvailable,
+               self.failedAccessBoundaryIdentity != webContentIdentity
+            {
                 AuthenticatedControlUIWebView(
                     url: url,
-                    authScript: self.page.authUserScript(config: config, storedOperatorToken: storedOperatorToken),
+                    authScript: authScript,
                     tls: config?.tls,
-                    nativeAuth: AuthenticatedControlUI.nativeAuthHandler(
-                        config: config,
-                        storedOperatorToken: storedOperatorToken,
-                        appModel: self.appModel))
+                    authScriptProvider: authScriptProvider,
+                    nativeGatewayAuthProvider: nativeAuthProvider,
+                    basicProxyCredentialProvider: {
+                        AuthenticatedControlUI.basicProxyCredential(config: config)
+                    },
+                    accessCookie: accessCookieAdmission.cookie,
+                    accessAdmissionIsCurrent: authorization?.isCurrent,
+                    accessResponseCheck: authorization?.checkResponse,
+                    onAccessCookieBoundaryFailure: { self.failedAccessBoundaryIdentity = webContentIdentity })
                     // Unrelated SwiftUI updates must not reload a live desktop or shell.
-                        .id(self.page.webContentIdentity(config: config, storedOperatorToken: storedOperatorToken))
+                        .id(webContentIdentity)
                         .ignoresSafeArea(.container, edges: .bottom)
             } else {
                 self.unavailableCard
@@ -104,42 +146,34 @@ struct ControlUIHubScreen: View {
         }
         .navigationTitle(self.page.title)
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar(
-            self.usesNativeNavigationChrome || self.headerSidebarAction != nil ? .visible : .hidden,
-            for: .navigationBar)
+        .modifier(OpenClawSidebarRevealToolbarVisibility(action: self.headerSidebarAction) { isRevealShown in
+            self.usesNativeNavigationChrome || isRevealShown ? .visible : .hidden
+        })
         .toolbar {
-            if self.usesNativeNavigationChrome, let gatewayAction {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button(action: gatewayAction) {
-                        Image(systemName: "antenna.radiowaves.left.and.right")
-                            .font(OpenClawType.subheadSemiBold)
-                    }
-                    .accessibilityLabel("Gateway settings")
-                }
-            }
             if let headerSidebarAction {
                 OpenClawSidebarToolbarItem(action: headerSidebarAction, placement: .topBarLeading)
             }
         }
     }
 
-    private var unavailableCard: some View {
-        VStack(spacing: 12) {
-            ProIconBadge(systemName: self.page.symbol, color: OpenClawBrand.accent)
-            self.page.unavailableTitle
-                .font(OpenClawType.subheadSemiBold)
-            self.page.unavailableDetail
-                .font(OpenClawType.caption)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-            if let gatewayAction {
-                Button(action: gatewayAction) {
-                    Text("Open Gateway Settings")
-                        .font(OpenClawType.subheadSemiBold)
-                }
-                .openClawProminentButton()
-            }
+    @ViewBuilder private var unavailableCard: some View {
+        if GatewayStatusBuilder.buildChat(appModel: self.appModel) == .connected {
+            OpenClawUnavailableView(
+                systemImage: self.page.symbol,
+                title: self.page.failedTitle,
+                message: String(localized: "OpenClaw on your computer didn’t allow this."),
+                primary: .init(
+                    title: String(localized: "Try Again"),
+                    accessibilityIdentifier: "ControlUIHub.TryAgain",
+                    perform: { self.failedAccessBoundaryIdentity = nil }),
+                secondary: self.recovery.openConnectionSettings.map {
+                    .init(title: String(localized: "Connection Settings"), perform: $0)
+                })
+        } else {
+            GatewayUnavailableView(
+                systemImage: self.page.symbol,
+                purpose: self.page.purpose,
+                reload: { self.failedAccessBoundaryIdentity = nil })
         }
-        .padding(24)
     }
 }

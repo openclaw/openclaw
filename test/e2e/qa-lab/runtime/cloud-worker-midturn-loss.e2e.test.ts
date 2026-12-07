@@ -22,6 +22,7 @@ import { awaitGateBeforeSettlement, createDeferred, withinTest } from "../../../
 import { stopQaGatewayFixture } from "../../../helpers/qa-gateway-cleanup.js";
 import { runQaGatewayTestFixture } from "../../../helpers/qa-gateway-test-lifetime.js";
 import { MODEL_REF, PROOF_TIMEOUT_MS } from "./cloud-worker-midturn-loss-fixture.js";
+import { pollHistory } from "./gateway-recovery.test-support.js";
 import {
   createNativeProvider,
   nativeModel,
@@ -52,11 +53,9 @@ it.skipIf(process.platform === "win32")(
     const providerErrors: unknown[] = [];
     const heldTools: ServerResponse[] = [];
     const toolEntered = createDeferred();
-    void toolEntered.promise.catch(() => {});
     const completed = createDeferred();
     const originalTerminal = createDeferred();
-    void originalTerminal.promise.catch(() => {});
-    void completed.promise.catch(() => {});
+    void Promise.allSettled([toolEntered.promise, completed.promise, originalTerminal.promise]);
     const runStarts = new Set<string>();
     const terminals: Array<{ runId: string; phase: string; yielded?: boolean }> = [];
     let operator: Awaited<ReturnType<typeof connectWireClient>> | undefined;
@@ -256,6 +255,7 @@ it.skipIf(process.platform === "win32")(
           path.join(root, "process-owner"),
           "serviceChildRelay",
           {
+            serviceChildRelay: resolveRuntimeProcessEntrypointUrl("serviceChildRelay"),
             serviceChildGroupAnchor: resolveRuntimeProcessEntrypointUrl("serviceChildGroupAnchor"),
           },
         );
@@ -274,10 +274,12 @@ it.skipIf(process.platform === "win32")(
 import fs from 'node:fs/promises';
 import { connectWireClient, createPairedNodeWorkerHost } from ${JSON.stringify(fixtureUrl)};
 import { registerSealedRuntimeProcessEntrypoints } from ${JSON.stringify(pathToFileURL(path.resolve("src/infra/runtime-process-url.ts")).href)};
+import { bindInheritedProcessLineageFds } from ${JSON.stringify(pathToFileURL(path.resolve("src/process/supervisor/inherited-process-lineage.ts")).href)};
 const options = JSON.parse(await fs.readFile(process.argv[2], 'utf8'));
 const source = process.argv[3];
-// Linux custody requires the runner's built owner; a source-loader owner cannot reap safely.
+// Use the built Linux owner and forward its lineage so inner cleanup retains outer custody.
 registerSealedRuntimeProcessEntrypoints('serviceChildRelay', options.processOwnerBootstrap);
+bindInheritedProcessLineageFds([3]);
 const operator = await connectWireClient({ gateway: options.gateway, role: 'operator', identity: null });
 process.stderr.write('operator connected\\n');
 let host;
@@ -370,9 +372,19 @@ try {
         advance("waiting for automatic continuation completion");
         await withinTest(completed.promise, signal);
         advance("verifying completed transcript and execution count");
-        const history = await operator.request<{
-          messages: Array<{ role?: string; toolCallId?: string }>;
-        }>("chat.history", { sessionKey: SESSION_KEY, limit: 100 });
+        const client = operator;
+        const history = await pollHistory(
+          () =>
+            client.request<{ messages: Array<{ role?: string; toolCallId?: string }> }>(
+              "chat.history",
+              { sessionKey: SESSION_KEY, limit: 100 },
+            ),
+          // A terminal event can precede a readable snapshot. Assert the first successful read.
+          () => true,
+          10_000,
+          0,
+          () => "chat.history stayed unavailable after the continuation ended",
+        );
         const unknown = history.messages.filter(
           (message) =>
             message.role === "toolResult" &&

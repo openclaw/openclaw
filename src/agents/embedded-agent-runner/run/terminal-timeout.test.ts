@@ -8,6 +8,7 @@ import {
   makeEmbeddedRunnerAttempt,
 } from "../../test-helpers/embedded-agent-runner-e2e-fixtures.js";
 import { buildRunEntryTerminal, resolveRunEntryTerminalOutcome } from "../run-entry-terminal.js";
+import { createUsageAccumulator, type UsageAccumulator } from "../usage-accumulator.js";
 import {
   markEmbeddedRunAuthProfileSuccess,
   reportEmbeddedRunSuccessfulAuthBinding,
@@ -36,8 +37,9 @@ vi.mock("./auth-profile-success.js", () => ({
 }));
 
 async function resolveTerminal(
-  overrides: Partial<EmbeddedRunAttemptResult> = {},
+  overrides: Partial<EmbeddedRunAttemptResult>,
   commentary?: string,
+  usageAccumulator?: UsageAccumulator,
 ) {
   const assistant = buildEmbeddedRunnerAssistant({
     stopReason: "toolUse",
@@ -70,6 +72,7 @@ async function resolveTerminal(
     attempt,
     currentAttemptCompletedAssistant: attempt.currentAttemptCompletedAssistant,
     terminalState: input.terminalState,
+    ...(usageAccumulator ? { usageAccumulator } : {}),
   });
   const timeout = resolveEmbeddedRunTerminalTimeout({
     ...input,
@@ -83,7 +86,6 @@ async function resolveTerminal(
     throw new Error("Expected terminal completion without replay");
   }
   expect(input.sessionPromptState.activateInternalPrompt).not.toHaveBeenCalled();
-  expect(input.armPostCompactionGuard).not.toHaveBeenCalled();
   expect(attempt.messagesSnapshot).toEqual(messages);
   return { input, attempt, result: resolved.result };
 }
@@ -109,52 +111,80 @@ function sentProgress(sourceProgress: boolean): Partial<EmbeddedRunAttemptResult
 
 beforeEach(() => vi.clearAllMocks());
 
-it("keeps an unfinished compaction timeout out of successful command settlement", async () => {
-  const { result } = await resolveTerminal({
-    terminal: { kind: "timeout", phase: "compaction", source: "runtime", aborted: true },
-  });
-  expect(result.meta.error).toMatchObject({ kind: "incomplete_turn", fallbackSafe: false });
-  expect(result.payloads).toContainEqual({
-    text: expect.stringContaining("compaction"),
-    isError: true,
-  });
-  const terminal = buildRunEntryTerminal({
-    result,
-    outcome: resolveRunEntryTerminalOutcome({ result, fallbackExhausted: false }),
-    behavior: { kind: "command-rpc", hasCommittedSideEffect: () => false },
-    runId: "compaction-timeout",
-    sessionId: "session",
-    requested: { provider: "openai", model: "synthetic" },
-  });
-  expect(terminal.outcome.status).toBe("timeout");
-  const emitted: agentEvents.AgentEventPayload[] = [];
-  const unsubscribe = agentEvents.onAgentEvent((event) => emitted.push(event));
-  try {
-    createAgentCommandLifecycle({
-      runId: "compaction-timeout",
-      lifecycleGeneration: agentEvents.getAgentEventLifecycleGeneration,
-      startedAt: 1,
-      state: {
-        lifecycleFinishing: false,
-        lifecycleEnded: false,
-      },
-    }).emitResultError(result, false, terminal);
-    const event = emitted.find((candidate) => candidate.runId === "compaction-timeout");
-    expect(event).toBeDefined();
-    if (!event) {
-      throw new Error("Missing command terminal event");
-    }
-    expect(deriveGatewaySessionLifecycleSnapshot({ event })).toMatchObject({
-      status: "timeout",
-      lastRunError: expect.stringContaining("compaction"),
+it.each(["compaction", "tool_execution"] as const)(
+  "keeps an unfinished %s timeout out of successful command settlement",
+  async (phase) => {
+    const explanation = phase === "compaction" ? "compaction" : "unknown outcome";
+    const { result } = await resolveTerminal({
+      terminal: { kind: "timeout", phase, source: "runtime", aborted: true },
     });
-  } finally {
-    unsubscribe();
-  }
-  expect(result.meta.timeoutPhase).toBeUndefined();
-  expect(result.meta.providerStarted).toBeUndefined();
-  expect(markEmbeddedRunAuthProfileSuccess).not.toHaveBeenCalled();
-  expect(reportEmbeddedRunSuccessfulAuthBinding).not.toHaveBeenCalled();
+    expect(result.meta.error).toMatchObject({ kind: "incomplete_turn", fallbackSafe: false });
+    expect(result.payloads).toContainEqual({
+      text: expect.stringContaining(explanation),
+      isError: true,
+    });
+    const terminal = buildRunEntryTerminal({
+      result,
+      outcome: resolveRunEntryTerminalOutcome({ result, fallbackExhausted: false }),
+      behavior: { kind: "command-rpc", hasCommittedSideEffect: () => false },
+      runId: "compaction-timeout",
+      sessionId: "session",
+      requested: { provider: "openai", model: "synthetic" },
+    });
+    expect(terminal.outcome.status).toBe("timeout");
+    const emitted: agentEvents.AgentEventPayload[] = [];
+    const unsubscribe = agentEvents.onAgentEvent((event) => emitted.push(event));
+    try {
+      createAgentCommandLifecycle({
+        runId: "compaction-timeout",
+        lifecycleGeneration: agentEvents.getAgentEventLifecycleGeneration,
+        startedAt: 1,
+        state: {
+          lifecycleFinishing: false,
+          lifecycleEnded: false,
+        },
+      }).emitResultError(result, false, terminal);
+      const event = emitted.find((candidate) => candidate.runId === "compaction-timeout");
+      expect(event).toBeDefined();
+      if (!event) {
+        throw new Error("Missing command terminal event");
+      }
+      expect(deriveGatewaySessionLifecycleSnapshot({ event })).toMatchObject({
+        status: "timeout",
+        lastRunError: expect.stringContaining(explanation),
+      });
+    } finally {
+      unsubscribe();
+    }
+    expect(result.meta.timeoutPhase).toBe(
+      phase === "tool_execution" ? "tool_execution" : undefined,
+    );
+    expect(result.meta.providerStarted).toBeUndefined();
+    expect(markEmbeddedRunAuthProfileSuccess).not.toHaveBeenCalled();
+    expect(reportEmbeddedRunSuccessfulAuthBinding).not.toHaveBeenCalled();
+  },
+);
+
+it("reports the run tool summary in timeout metadata", async () => {
+  const attemptToolSummary = { calls: 1, tools: ["read"], failures: 0 };
+  const toolSummary = { calls: 3, tools: ["grep", "read"], failures: 1 };
+  const usageAccumulator = Object.assign(createUsageAccumulator(), { toolSummary });
+
+  const { input, result } = await resolveTerminal({}, undefined, usageAccumulator);
+
+  expect(input.prepared.attemptToolSummary).toStrictEqual(attemptToolSummary);
+  expect(result.meta.toolSummary).toStrictEqual(toolSummary);
+});
+
+it("names the run limit that fired and how to raise it", async () => {
+  const { result } = await resolveTerminal({
+    terminal: { kind: "timeout", phase: "prompt", source: "run_budget", aborted: true },
+  });
+  // The fixture's run deadline is 1 s (terminal-resolution.test-support.ts).
+  const text = result.payloads?.find((payload) => payload.isError)?.text ?? "";
+  expect(text).toContain("reached its 1s limit");
+  expect(text).toContain("`--timeout <seconds>`");
+  expect(text).toContain("`agents.defaults.timeoutSeconds`");
 });
 
 it("keeps an external cancellation during compaction distinct from a timeout", async () => {
@@ -173,9 +203,6 @@ it("keeps an external cancellation during compaction distinct from a timeout", a
     status: "error",
   });
   expect(result.payloads ?? []).toEqual([]);
-  expect(
-    result.payloads?.some((payload) => payload.text?.includes("compaction timed out")),
-  ).not.toBe(true);
 });
 
 it.each(["delivered", "pending"] as const)(
@@ -228,12 +255,13 @@ it.each<[string, number, Partial<EmbeddedRunAttemptResult>?, string?]>([
       expect(result.payloads?.[0]?.mediaUrls).toEqual(attempt.toolMediaUrls);
     }
     expect(result.payloads?.at(-1)).toEqual({
-      text: expect.stringContaining("Request timed out"),
+      text: "Tool execution timed out with an unknown outcome. Check the current state before repeating the operation.",
       isError: true,
     });
     expect(result.meta).toMatchObject({
       modelFallbackStopReason: "agent_run_terminal_timeout",
       livenessState: "blocked",
+      timeoutPhase: "tool_execution",
       error: { kind: "incomplete_turn", fallbackSafe: false },
     });
     expect(result.meta.executionTrace?.attempts ?? []).not.toContainEqual(

@@ -1,35 +1,75 @@
-import { jsonPathValue } from "openclaw/plugin-sdk/database-engine-worker-runtime";
 import {
   executeSqliteQuerySync,
   getNodeSqliteKysely,
+  runSqliteImmediateTransactionSync,
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { Check } from "typebox/value";
 import type { VaultAccess } from "./access.js";
+import type { AttachInput } from "./attachment-contract.js";
+import { attachChunk } from "./attachments.js";
 import { SourceCheckInput, type SourceIdentity } from "./ingestion-contract.js";
+import { releaseSupersessionGuards } from "./lifecycle.js";
 import type { Receipt } from "./mutation-contract.js";
 import { publicationRole, PublicationFiles } from "./publication-files.js";
 import { observeWithdrawals } from "./retrieval.js";
 import { appendActivity } from "./session-activity.js";
 import { StorageBase } from "./storage-base.js";
 import type { StorageTables } from "./storage-tables.js";
-import { canonical, scopeKey, type Plan } from "./storage-types.js";
+import { blocked, scopeKey, type DuplicateRememberPlan, type Plan } from "./storage-types.js";
 import { checkpointKey } from "./store-manifest.js";
 import { textWindow } from "./text-window.js";
 import { digest } from "./vault.js";
 /** Journal reads and recovery: resume, history, revisions, mutation receipts and source checks. */
 export class StorageJournal extends StorageBase {
+  async attach(input: AttachInput, access: VaultAccess) {
+    access.assertCurrent();
+    if (!this.config.writesEnabled) {
+      throw new Error("Knowledge writes are disabled.");
+    }
+    if (input.expectedVaultId && input.expectedVaultId !== this.config.vaultId) {
+      throw new Error("Connected vault changed; do not upload this file here.");
+    }
+    await this.initialize(access);
+    this.assertReadable();
+    return this.store.withDatabase((db) => {
+      const before = this.identity(db, new PublicationFiles(this.config.root));
+      return attachChunk(
+        db,
+        this.config.root,
+        scopeKey(access.scope),
+        input,
+        () => access.assertCurrent(),
+        this.hook,
+        () => {
+          this.assertCheckpoint(db, before);
+          if (db.prepare("SELECT 1 FROM mutations WHERE state!='published' LIMIT 1").get()) {
+            throw blocked();
+          }
+        },
+      );
+    });
+  }
   resume(access: VaultAccess, requestId: string): Receipt {
     access.assertCurrent();
-    const published = this.transaction("knowledge.resume", (db) => {
+    let duplicateOnly = false;
+    const published = this.store.withDatabase((db) => {
       const row = this.row(db, scopeKey(access.scope), requestId);
       if (!row) {
         throw new Error("Mutation unavailable in this scope.");
       }
-      const plan: Plan = JSON.parse(row.plan),
+      const plan: Plan | DuplicateRememberPlan = JSON.parse(row.plan),
         receipt: Receipt = JSON.parse(row.receipt);
       const files = new PublicationFiles(this.config.root);
       if (plan.scope !== scopeKey(access.scope)) {
         throw new Error("Mutation scope mismatch");
+      }
+      if ("duplicateOnly" in plan) {
+        if (row.state !== "published" || receipt.id || receipt.items?.length !== 0) {
+          throw new Error("Invalid duplicate-only remember receipt.");
+        }
+        this.identity(db, files);
+        duplicateOnly = true;
+        return receipt;
       }
       if (row.state === "accepted") {
         if (files.identity() !== plan.rootIdentity) {
@@ -51,16 +91,7 @@ export class StorageJournal extends StorageBase {
         access.assertCurrent();
         return receipt;
       }
-      const checkpoint = JSON.parse(
-        String(
-          db
-            .prepare("SELECT manifest FROM identities WHERE agent_key=?")
-            .get(checkpointKey(this.config.vaultId))!.manifest,
-        ),
-      );
-      if (canonical(checkpoint) !== canonical(plan.before)) {
-        throw new Error("Stale publisher identity");
-      }
+      this.assertCheckpoint(db, plan.before);
       try {
         // A reused immutable source is not a file change, but is still fenced on replay.
         for (const [p, raw] of Object.entries(plan.descriptors ?? {})) {
@@ -90,35 +121,9 @@ export class StorageJournal extends StorageBase {
             throw new Error("conflict");
           }
         }
-        access.assertCurrent();
-        db.prepare("UPDATE identities SET manifest=? WHERE agent_key=?").run(
-          JSON.stringify(plan.after),
-          checkpointKey(this.config.vaultId),
-        );
         receipt.state = "published";
         receipt.message =
           "Published and available to exact reads; keyword indexing is pending until the next search reconciles this scope.";
-        const records = plan.records ?? [plan.record];
-        observeWithdrawals(db, records, this.retrievalBinding(access));
-        for (const record of records) {
-          this.recordObservation(db, plan.scope, record, plan.actor, plan.agentId);
-        }
-        if (plan.activity && plan.agentId) {
-          appendActivity(db, plan.scope, plan.agentId, plan.activity, "write", records);
-        }
-        const gitFiles = new Map(
-          plan.changes.filter((c) => c.path !== "vault.json").map((c) => [c.path, c.after]),
-        );
-        for (const [p, raw] of Object.entries(plan.descriptors ?? {})) {
-          gitFiles.set(`${plan.scope}/${p}`, raw);
-        }
-        this.enqueueGit(
-          db,
-          plan.scope,
-          [...gitFiles].map(([path, raw]) => ({ path, raw })),
-          plan.actor,
-          this.publicationToken(plan.scope, requestId),
-        );
         receipt.git = { state: "pending", message: "Published; local Git checkpoint pending." };
       } catch (e) {
         // SAFETY: publication failures are Error instances.
@@ -130,22 +135,81 @@ export class StorageJournal extends StorageBase {
           "Concurrent filesystem change preserved. Publication is blocked; retained before/after material requires recovery review. No automatic overwrite or rollback.";
       }
       receipt.at = new Date().toISOString();
-      db.prepare("UPDATE mutations SET state=?,receipt=? WHERE scope=? AND request=?").run(
-        receipt.state,
-        JSON.stringify(receipt),
-        row.scope,
-        row.request,
+      const gitFiles = new Map(
+        plan.changes.filter((c) => c.path !== "vault.json").map((c) => [c.path, c.after]),
       );
-      return receipt;
+      for (const [p, raw] of Object.entries(plan.descriptors ?? {})) {
+        gitFiles.set(`${plan.scope}/${p}`, raw);
+      }
+      const after = JSON.stringify(plan.after),
+        serializedReceipt = JSON.stringify(receipt);
+      // The publication hands its bounded excerpt to the exact-byte Git outbox.
+      const excerptPath = plan.rememberPlan && `${plan.scope}/artifacts/${requestId}/excerpt.txt`;
+      const gitChanges = [...gitFiles].map(([path, raw]) => ({ path, raw }));
+      const publishedPlan =
+        receipt.state === "published" && excerptPath && gitFiles.has(excerptPath)
+          ? JSON.stringify({ ...plan, changes: plan.changes.filter((c) => c.path !== excerptPath) })
+          : null;
+      this.hook("before-settlement");
+      access.assertCurrent();
+      // The accepted intent remains durable while files are published. The worker
+      // serializes publication; only receipt settlement needs SQLite's write lock.
+      return runSqliteImmediateTransactionSync(
+        db,
+        () => {
+          const current = db
+            .prepare("SELECT state,receipt FROM mutations WHERE scope=? AND request=?")
+            .get(row.scope, row.request)!;
+          if (current.state !== "accepted") {
+            // SAFETY: only this owner writes serialized Receipt rows.
+            return JSON.parse(String(current.receipt)) as Receipt;
+          }
+          this.assertCheckpoint(db, plan.before);
+          if (receipt.state === "published") {
+            db.prepare("UPDATE identities SET manifest=? WHERE agent_key=?").run(
+              after,
+              checkpointKey(this.config.vaultId),
+            );
+            const records = plan.records ?? [plan.record];
+            observeWithdrawals(db, records, this.retrievalBinding(access));
+            releaseSupersessionGuards(db, plan.restored ?? [], this.retrievalBinding(access));
+            for (const record of records) {
+              this.recordObservation(db, plan.scope, record, plan.actor, plan.agentId);
+            }
+            if (plan.activity && plan.agentId) {
+              appendActivity(db, plan.scope, plan.agentId, plan.activity, "write", records);
+            }
+            this.enqueueGit(
+              db,
+              plan.scope,
+              gitChanges,
+              plan.actor,
+              this.publicationToken(plan.scope, requestId),
+            );
+          }
+          db.prepare(
+            "UPDATE mutations SET state=?,receipt=?,plan=COALESCE(?,plan) WHERE scope=? AND request=?",
+          ).run(receipt.state, serializedReceipt, publishedPlan, row.scope, row.request);
+          return receipt;
+        },
+        { operationLabel: "knowledge.resume" },
+      );
     });
+    if (duplicateOnly) {
+      return published;
+    }
+    this.hook("after-settlement");
     if (published.state === "published") {
       this.flushGit(access);
     }
     access.assertCurrent();
-    return this.store.withDatabase(
+    return this.store.withDatabase((db) => {
+      const row = db
+        .prepare("SELECT receipt FROM mutations WHERE scope=? AND request=?")
+        .get(scopeKey(access.scope), requestId)!;
       // SAFETY: receipts are serialized Receipt values written by this storage layer.
-      (db) => JSON.parse(this.row(db, scopeKey(access.scope), requestId)!.receipt) as Receipt,
-    );
+      return JSON.parse(String(row.receipt)) as Receipt;
+    });
   }
   history(access: VaultAccess, input: { offset?: number; limit?: number; id?: string }) {
     access.assertCurrent();
@@ -191,8 +255,12 @@ export class StorageJournal extends StorageBase {
       if (id !== undefined) {
         query = query.where((eb) =>
           eb.or([
-            eb(jsonPathValue(db, eb.ref("receipt"), eb.val("$.id")), "=", id),
-            eb(jsonPathValue(db, eb.ref("receipt"), eb.val("$.targetId")), "=", id),
+            eb(eb.fn<string | null>("json_extract", [eb.ref("receipt"), eb.val("$.id")]), "=", id),
+            eb(
+              eb.fn<string | null>("json_extract", [eb.ref("receipt"), eb.val("$.targetId")]),
+              "=",
+              id,
+            ),
           ]),
         );
       }
@@ -250,30 +318,30 @@ export class StorageJournal extends StorageBase {
       if (!row) {
         return { receipt: null, files: [] };
       }
-      const plan: Plan = JSON.parse(row.plan),
+      const plan: Plan | DuplicateRememberPlan = JSON.parse(row.plan),
         files = new PublicationFiles(this.config.root);
+      const changed =
+        "duplicateOnly" in plan ? [] : plan.changes.filter((c) => c.path !== "vault.json");
       return {
         // SAFETY: receipts are serialized Receipt values written by this storage layer.
         receipt: JSON.parse(row.receipt) as Receipt,
-        ...(plan.changes.filter((c) => c.path !== "vault.json").length > 3 ||
+        ...(changed.length > 3 ||
         input.includeFiles === false ||
         input.offset !== undefined ||
         input.limit !== undefined
           ? {
-              totalFiles: plan.changes.length - 1,
+              totalFiles: changed.length,
               nextOffset:
                 input.includeFiles === false
                   ? null
-                  : (input.offset ?? 0) + (input.limit ?? 3) < plan.changes.length - 1
+                  : (input.offset ?? 0) + (input.limit ?? 3) < changed.length
                     ? (input.offset ?? 0) + (input.limit ?? 3)
                     : null,
             }
           : {}),
         files: (input.includeFiles === false
           ? []
-          : plan.changes
-              .filter((c) => c.path !== "vault.json")
-              .slice(input.offset ?? 0, (input.offset ?? 0) + (input.limit ?? 3))
+          : changed.slice(input.offset ?? 0, (input.offset ?? 0) + (input.limit ?? 3))
         ).map((c) => {
           const window = (raw: string | null, field: "before" | "proposed" | "displaced") => {
             if (raw === null) {

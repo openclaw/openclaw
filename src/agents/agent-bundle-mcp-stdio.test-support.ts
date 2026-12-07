@@ -11,6 +11,7 @@ type FixtureTool = {
   outputSchema?: unknown;
   execution?: { taskSupport?: "forbidden" | "optional" | "required" };
   _meta?: Record<string, unknown>;
+  annotations?: Record<string, unknown>;
 };
 
 export async function writeListToolsMcpServer(
@@ -104,9 +105,6 @@ const firstInitialize = hangFirstInitializeMarkerPath
   ? await fs.writeFile(hangFirstInitializeMarkerPath, String(process.pid), { flag: "wx" })
       .then(() => true, () => false)
   : false;
-if (firstInitialize) {
-  log("first initialize pid " + process.pid);
-}
 if (databasePath) {
   const { DatabaseSync } = await import("node:sqlite");
   database = new DatabaseSync(databasePath);
@@ -232,6 +230,7 @@ function handle(message) {
     });
   }
   if (message.method === "tools/call") {
+    log("call " + String(message.params?.name));
     if (hangToolCallsUntilRestart) {
       log("hang tools/call");
       keepAlive = setInterval(() => {}, 1000);

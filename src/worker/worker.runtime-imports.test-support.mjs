@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { stat } from "node:fs/promises";
-import { registerHooks } from "node:module";
+import nodeModule from "node:module";
 import { WebSocketServer } from "ws";
 const [mode, workspaceDir, runtimeUrl, launchDescriptorUrl, admissionUrl, websocketDataUrl] =
   process.argv.slice(2);
@@ -25,8 +25,8 @@ process.on("worker-import:finished", (name, stateDir) =>
 process.on("worker-import:work", (name) => work.push(name));
 
 // The runtime, connection, abort controller, and environment cleanup remain real.
-// Controlled preparation proves imports wait for admission and join cleanup.
-const hooks = registerHooks({
+// Controlled imports overlap admission; turn work and environment cleanup wait for them.
+const hooks = nodeModule.registerHooks({
   resolve(specifier, context, nextResolve) {
     const name =
       context.parentURL === runtimeUrl
@@ -39,12 +39,6 @@ const hooks = registerHooks({
       return nextResolve(specifier, context);
     }
     importsRequested.push(name);
-    if (mode === "rejected" || mode === "cancelled") {
-      return {
-        url: 'data:text/javascript,throw new Error("Unexpected turn import before admission")',
-        shortCircuit: true,
-      };
-    }
     const preparation = `
       const released = once(process, "worker-import:release:${name}");
       process.emit("worker-import:started", "${name}");
@@ -128,7 +122,13 @@ try {
   const runtimeStateDir = process.env.OPENCLAW_STATE_DIR;
   assert.notEqual(runtimeStateDir, previousStateDir);
   assert((await stat(runtimeStateDir)).isDirectory());
-  assert.deepEqual(importsRequested, [], "Pending hello must not prepare the turn runtime");
+  assert.deepEqual(
+    importsRequested.toSorted((a, b) => a.localeCompare(b)),
+    names.toSorted((a, b) => a.localeCompare(b)),
+    "Turn imports must start while hello is pending",
+  );
+  await Promise.all([...importsStarted.values()].map(({ promise }) => promise));
+  assert.deepEqual(work, [], "Importing must not start turn work before hello");
   if (mode === "rejected") {
     socket.send(
       JSON.stringify({
@@ -197,21 +197,17 @@ try {
       }),
     );
   }
-  if (mode === "accepted" || mode === "import-error") {
-    await Promise.all([...importsStarted.values()].map(({ promise }) => promise));
-    assert.deepEqual(
-      importsRequested.toSorted((a, b) => a.localeCompare(b)),
-      names.toSorted((a, b) => a.localeCompare(b)),
-    );
-    assert.deepEqual(work, []);
-    release("embedded", mode === "import-error");
-    assert.equal(await importsFinished.get("embedded").promise, runtimeStateDir);
-    assert.equal(settled, false, "Cleanup must join both runtime imports");
-    assert.equal(process.env.OPENCLAW_STATE_DIR, runtimeStateDir);
-    assert((await stat(runtimeStateDir)).isDirectory());
-    release("inference");
-    assert.equal(await importsFinished.get("inference").promise, runtimeStateDir);
+  if (mode === "rejected" || mode === "cancelled") {
+    await disconnected.promise;
   }
+  assert.deepEqual(work, []);
+  release("embedded", mode === "import-error");
+  assert.equal(await importsFinished.get("embedded").promise, runtimeStateDir);
+  assert.equal(settled, false, "Cleanup must join both runtime imports");
+  assert.equal(process.env.OPENCLAW_STATE_DIR, runtimeStateDir);
+  assert((await stat(runtimeStateDir)).isDirectory());
+  release("inference");
+  assert.equal(await importsFinished.get("inference").promise, runtimeStateDir);
   await disconnected.promise;
   const outcome = await run;
   if (mode === "accepted") {
@@ -232,9 +228,6 @@ try {
         "import-error": "embedded import failed",
       }[mode],
     );
-  }
-  if (mode === "rejected" || mode === "cancelled") {
-    assert.deepEqual(importsRequested, [], "Unadmitted turns must never prepare their runtime");
   }
   assert.equal(process.env.OPENCLAW_STATE_DIR, previousStateDir);
   assert.equal(process.env.OPENCLAW_CONFIG_PATH, previousConfigPath);

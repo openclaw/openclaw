@@ -57,6 +57,10 @@ export function createChannelsViewProps(
   return {
     channels: createChannelsState(snapshot, pairingSnapshot, channels),
     config: { ...createInitialConfigState(), ...config },
+    configEdits: {},
+    savingChannel: null,
+    savedChannel: null,
+    saveFeedback: null,
     presentation: {
       pluginCatalog: null,
       pluginIconUrls: {},
@@ -74,6 +78,8 @@ export function createChannelsViewProps(
       toggleSecretVisibility: () => {},
       answer: () => {},
       close: () => {},
+      allowWhatsApp: async () => true,
+      openWhatsAppChat: () => {},
       ...wizardHost,
     },
     pairingChannelFilter: null,
@@ -82,6 +88,7 @@ export function createChannelsViewProps(
     pairingNotice: null,
     canManagePairing: true,
     canAdmin: true,
+    pairingLinkTargets: null,
     showAdvancedSettings: false,
     selectedChannel: null,
     onShowDetail: () => {},
@@ -103,7 +110,8 @@ export function createChannelsViewProps(
     onShowAdvancedSettings: () => {},
     onConfigPatch: () => {},
     onConfigSave: () => {},
-    onConfigReload: () => {},
+    onConfigDiscard: () => {},
+    onConfigConflict: () => {},
     ...props,
   };
 }

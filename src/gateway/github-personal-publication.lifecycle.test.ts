@@ -2,6 +2,7 @@
 // oxfmt-ignore
 import {
   SESSION_KEY,
+  createRealPublicationWorkspace,
   installGitHubPublicationTestHarness,
   persistPublicationTestSession,
 } from "./github-publication.test-support.js";
@@ -25,6 +26,7 @@ import { sqliteWorkerOwnerProbe as probe } from "../infra/sqlite-worker-owner-pr
 import { createDeferredCore } from "../shared/deferred.js";
 import { preparePersonalGitHubSessionReceiptDeletion } from "../state/github-personal-publication-lifecycle.js";
 import { githubPublicationReceipts } from "../state/github-publication-receipts.js";
+import { prepareGitHubPublicationSessionLifecycle } from "../state/github-publication-session-lifecycles.js";
 import { readGitHubPublicationSessionLifecycle } from "../state/github-publication-session-lifecycles.worker.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
@@ -39,6 +41,7 @@ import {
   preparePersonalPublicationFixtureAction,
 } from "./github-personal-publication.test-support.js";
 import { readLocalGitHubPublicationWorktreeOwner } from "./github-publication-availability.js";
+import { insertSharedWorktreeReceipt } from "./github-shared-publication.test-support.js";
 
 function holdReceiptDeletion(afterPreparation?: () => Promise<void>) {
   const waiting = createDeferredCore();
@@ -92,6 +95,7 @@ describe("personal publication session lifecycle", () => {
   installGitHubPublicationTestHarness();
   let fixture: Awaited<ReturnType<typeof createPersonalPublicationFixture>>;
   beforeEach(async () => {
+    await createRealPublicationWorkspace();
     fixture = await createPersonalPublicationFixture();
   });
   afterEach(() => {
@@ -133,8 +137,20 @@ describe("personal publication session lifecycle", () => {
     };
   }
 
-  it("revokes captured publication authority after committed receipt cleanup", async () => {
+  it("preserves a shared binding during cleanup and revokes the deleted personal binding", async () => {
     const { session, receipt } = await publishReceipt();
+    const shared = await prepareGitHubPublicationSessionLifecycle({
+      publicationKind: "shared",
+      requestId: insertSharedWorktreeReceipt("shared-during-cleanup").request_id,
+    });
+    let sharedAvailable = false;
+    onTestFinished(
+      githubPublicationReceipts.subscribeFacts((_change, deletionPending) => {
+        if (deletionPending) {
+          sharedAvailable = Boolean(shared.readCurrent());
+        }
+      }),
+    );
     const owner = await readLocalGitHubPublicationWorktreeOwner(receipt!);
     try {
       expect(() => owner.assertCurrent()).not.toThrow();
@@ -149,6 +165,7 @@ describe("personal publication session lifecycle", () => {
         ],
       });
       await remove();
+      expect(sharedAvailable).toBe(true);
       expect(session.read().sessionId).toBe(receipt!.session_id);
       expect(() => owner.assertCurrent()).toThrow(
         "GitHub publication lifecycle authority is unavailable; retry recovery.",

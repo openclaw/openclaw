@@ -21,13 +21,14 @@ import {
 import { BoardValidationError } from "../../boards/board-layout.js";
 import { appendBoardEventNotice } from "../../boards/board-notices.js";
 import type { BoardSessionTarget, BoardStore } from "../../boards/board-store.js";
-import { GITHUB_ACTIONS_GRANT_PREFIX } from "../../boards/github-actions-capability.js";
+import {
+  boardWidgetDataQueryParams,
+  GITHUB_ACTIONS_GRANT_PREFIX,
+} from "../../boards/github-actions-capability.js";
 import { readCanvasDocumentHtmlSource } from "../../canvas/documents.js";
 import { buildWidgetDocument } from "../../canvas/wrap.js";
-import {
-  acquireSessionActorStorage,
-  runWithSessionActorStorage,
-} from "../../config/sessions/session-actor-storage-binding.js";
+import { acquireSessionActorStorage } from "../../config/sessions/session-actor-storage-acquisition.js";
+import { runWithSessionActorStorage } from "../../config/sessions/session-actor-storage-binding.js";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
 import { operatorScopeSatisfied } from "../../shared/operator-scope-compat.js";
@@ -55,8 +56,8 @@ import {
   resolveMcpAppAllowedToolNames,
 } from "../mcp-app-operations.js";
 import { mintMcpAppViewFromTranscript } from "../mcp-app-reconstruction.js";
-import { captureGatewayOperatorRunAuthority } from "../operator-run-authority.js";
-import { sessionObserverScopeKey } from "../session-observer-model.js";
+import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
+import { resolveSandboxView } from "../sandbox-view.js";
 import { resolveRequestedSessionStoreTarget } from "../session-store-key.js";
 import {
   defineBoardMethod,
@@ -76,15 +77,15 @@ export function createBoardHandlers(store: BoardStore): GatewayRequestHandlers {
       const { params: boardParams, respond, context, client } = invocation;
       const ingress = client?.remoteControlUiIngress;
       const authority = captureBoardRequestAuthority(invocation);
-      const boardSession = resolveBoardSession(boardParams, context, respond);
+      const boardSession = resolveBoardSession(boardParams, context, respond, "read");
       if (!boardSession) {
         return;
       }
       const { snapshot, htmlViewMetadata } =
         await store.getSnapshotWithHtmlViewMetadata(boardSession);
       authority.assertActive();
+      const projectedSnapshot = projectBoardSnapshot(snapshot, boardSession.agentId);
       let sandboxPort = context.getMcpAppSandboxPort?.();
-      let sandboxOrigin: string | undefined | null = null;
       for (const widget of snapshot.widgets) {
         if (widget.grantState !== "none" && widget.grantState !== "granted") {
           continue;
@@ -109,7 +110,7 @@ export function createBoardHandlers(store: BoardStore): GatewayRequestHandlers {
           },
         });
         widget.frameUrl = buildBoardWidgetFrameUrl({
-          sessionKey: sessionObserverScopeKey(snapshot.sessionKey, boardSession.agentId),
+          sessionKey: projectedSnapshot.sessionKey,
           name: widget.name,
           ticket,
         });
@@ -120,25 +121,19 @@ export function createBoardHandlers(store: BoardStore): GatewayRequestHandlers {
         widget.viewTicketTtlMs = BOARD_VIEW_TICKET_TTL_MS;
         widget.viewGeneration = viewMetadata.viewGeneration;
         if (sandboxPort !== undefined) {
-          widget.sandboxUrl = buildBoardWidgetSandboxPath({
-            ...viewMetadata,
-          });
-          if (ingress) {
-            widget.sandboxUrl = new URL(widget.sandboxUrl, ingress.sandboxOrigin).href;
-          }
+          Object.assign(
+            widget,
+            resolveSandboxView(
+              buildBoardWidgetSandboxPath(viewMetadata),
+              client,
+              context.getRuntimeConfig?.().mcp?.apps?.sandboxOrigin,
+            ),
+          );
           widget.sandboxPort = sandboxPort;
-          if (sandboxOrigin === null) {
-            const configuredOrigin =
-              ingress?.sandboxOrigin ?? context.getRuntimeConfig?.().mcp?.apps?.sandboxOrigin;
-            sandboxOrigin = configuredOrigin ? new URL(configuredOrigin).origin : undefined;
-          }
-          if (sandboxOrigin) {
-            widget.sandboxOrigin = sandboxOrigin;
-          }
         }
       }
       authority.assertActive();
-      respond(true, projectBoardSnapshot(snapshot, boardSession.agentId));
+      respond(true, projectedSnapshot);
     }),
     "board.update": defineBoardMethod(
       "board.update",
@@ -181,7 +176,7 @@ export function createBoardHandlers(store: BoardStore): GatewayRequestHandlers {
           );
         }
         const boardAuthority = captureBoardRequestAuthority(invocation);
-        let requester: Awaited<ReturnType<typeof captureGatewayOperatorRunAuthority>>;
+        let requester: Awaited<ReturnType<typeof prepareGatewayOperatorRunAuthority>>;
         let canvasRead: Awaited<ReturnType<typeof retainCanvasWidgetRead>> | undefined;
         const authority = {
           ...boardAuthority,
@@ -189,7 +184,6 @@ export function createBoardHandlers(store: BoardStore): GatewayRequestHandlers {
             [boardAuthority.assertActive],
             (assertSources) => {
               assertSources();
-              requester?.authority.assertCurrent();
               canvasRead?.read.assertCurrent();
             },
           ),
@@ -238,7 +232,9 @@ export function createBoardHandlers(store: BoardStore): GatewayRequestHandlers {
               );
               return;
             }
-            const document = await readCanvasDocumentHtmlSource(requestParams.content.docId);
+            const document =
+              canvasRead?.document ??
+              (await readCanvasDocumentHtmlSource(requestParams.content.docId));
             authority.assertActive();
             if (document.cspSandbox !== "scripts") {
               throw new BoardValidationError(
@@ -248,7 +244,7 @@ export function createBoardHandlers(store: BoardStore): GatewayRequestHandlers {
             }
             content = { kind: "html", html: document.html };
           } else if (requestParams.content.kind === "mcp-app") {
-            requester = await captureGatewayOperatorRunAuthority({
+            requester = await prepareGatewayOperatorRunAuthority({
               client: invocation.client,
               context,
               hasCurrentClientAuthority: invocation.hasCurrentClientAuthority,
@@ -341,7 +337,8 @@ export function createBoardHandlers(store: BoardStore): GatewayRequestHandlers {
             | undefined;
           if (
             content.kind === "html" &&
-            declared?.tools?.some((tool) => tool.startsWith(GITHUB_ACTIONS_GRANT_PREFIX))
+            (declared?.tools?.some((tool) => tool.startsWith(GITHUB_ACTIONS_GRANT_PREFIX)) ||
+              (declared?.queries?.length ?? 0) > 0)
           ) {
             const { prepareBoardGitHubIdentity } = await import("../github-actions-read.js");
             identity = await prepareBoardGitHubIdentity(context, {
@@ -617,6 +614,39 @@ export function createBoardHandlers(store: BoardStore): GatewayRequestHandlers {
       validateBoardDataReadParams,
       async (invocation) => {
         const { params: boardParams, respond } = invocation;
+        if ("queryName" in boardParams) {
+          const query = await withAuthorizedBoardWidgetView(
+            store,
+            boardParams.ticket,
+            ({ document }) => {
+              const definition = document.declared?.queries?.find(
+                (item) => item.name === boardParams.queryName,
+              );
+              if (!definition) {
+                throw new BoardValidationError(
+                  "invalid_operation",
+                  `board widget query is not declared: ${boardParams.queryName}`,
+                );
+              }
+              return definition;
+            },
+            { gatewayContext: invocation.context },
+          );
+          const authority = captureBoardCapabilityAuthority(
+            store,
+            boardParams.ticket,
+            invocation,
+            query,
+          );
+          await readBoardDataBinding(
+            query.bindingId,
+            boardWidgetDataQueryParams(query),
+            invocation,
+            authority,
+            respond,
+          );
+          return;
+        }
         const bindingParams = boardParams.params ?? {};
         assertBoardCapabilityParamsSize(bindingParams, "data binding");
         const authority = captureBoardCapabilityAuthority(

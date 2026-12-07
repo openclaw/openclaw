@@ -1,8 +1,11 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
+import { createServer } from "node:http";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { runInNewContext } from "node:vm";
+import { brotliCompressSync, constants, gzipSync } from "node:zlib";
 import { build } from "tsdown";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import {
@@ -11,24 +14,32 @@ import {
   evaluateControlUiPerformanceBudgets as evaluateBudgets,
   formatControlUiPerformanceReport as formatReport,
 } from "../../scripts/check-control-ui-performance.mts";
+import { prepareControlUiSettings } from "../../scripts/lib/prepare-control-ui-settings.mts";
 import { extractControlUiStartupAssetPaths as extractStartupAssets } from "../../ui/config/control-ui-startup-assets.ts";
 import { createCommandTest, type CommandFixture } from "../helpers/command-fixture.js";
+import { listenLoopback, respondJson } from "../helpers/gateway-integration-fixtures.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { createNestedGitEnv } from "../helpers/temp-repo.js";
+import { installDistArtifactScripts } from "./dist-artifact-fixture.js";
 
 const tsxImport = new URL("../../scripts/tsx.mjs", import.meta.url).href;
 const performanceSources = [
   "scripts/check-control-ui-performance.mts",
   "ui/config/control-ui-startup-assets.ts",
+  "ui/config/control-ui-asset-compression.ts",
   "src/gateway/control-ui-route-preloads.ts",
+  "src/shared/non-packaged-plugin-dirs.ts",
   ...[
     "check-limits.mts",
     "control-ui-i18n-config.ts",
     "control-ui-i18n-config.json",
     "control-ui-module-attribution.mts",
+    "control-ui-script-coverage.mts",
     "control-ui-optional-assets.ts",
     "record-shared.mjs",
     "regexp.mjs",
+    "release-context.mjs",
+    "release-version.mjs",
   ].map((name) => `scripts/lib/${name}`),
 ].map((file): [string, string] => [file, fs.readFileSync(path.resolve(file), "utf8")]);
 function compileFixture(root: string, entry: string[], options: Parameters<typeof build>[0] = {}) {
@@ -44,7 +55,7 @@ function compileFixture(root: string, entry: string[], options: Parameters<typeo
     dts: false,
     clean: false,
     treeshake: false,
-    deps: { neverBundle: ["pako"] },
+    deps: { neverBundle: ["pako", "libdeflate", "@openclaw/fs-safe"] },
     outExtensions: () => ({ js: ".js" }),
     outputOptions: { entryFileNames: "[name].js", chunkFileNames: "[name].js" },
     logLevel: "silent",
@@ -126,6 +137,11 @@ describe("Control UI performance budgets", () => {
     fs.symlinkSync(
       fs.realpathSync(path.resolve("ui/node_modules/pako")),
       path.join(rootDir, "node_modules/pako"),
+      "junction",
+    );
+    fs.symlinkSync(
+      fs.realpathSync(path.resolve("ui/node_modules/libdeflate")),
+      path.join(rootDir, "node_modules/libdeflate"),
       "junction",
     );
     const baselinePath = path.join(rootDir, baselineName);
@@ -221,6 +237,23 @@ describe("Control UI performance budgets", () => {
     ).toEqual(["assets/index-abc.css", "assets/index-abc.js", "assets/runtime-def.js"]);
   });
 
+  it("caps inline document bytes alongside the external startup assets", () => {
+    const { distDir } = createStartupFixture();
+    const metrics = collectMetrics(distDir);
+    expect(metrics.document).toEqual({
+      rawBytes: Buffer.byteLength(startupHtml),
+      gzipBytes: gzipSync(startupHtml).byteLength,
+    });
+    expect(
+      evaluateBudgets(metrics, { ...CONTROL_UI_PERFORMANCE_BUDGETS, documentGzipBytes: 1 }),
+    ).toContainEqual({
+      metric: "document gzip",
+      actual: metrics.document.gzipBytes,
+      limit: 1,
+      unit: "bytes",
+    });
+  });
+
   it("counts identity bytes for each missing compression sidecar", () => {
     const { distDir } = createStartupFixture();
     fs.unlinkSync(path.join(distDir, "assets/index-a.js.gz"));
@@ -229,6 +262,63 @@ describe("Control UI performance budgets", () => {
       js: { rawBytes: 100, gzipBytes: 100, brotliBytes: 30 },
       css: { rawBytes: 50, gzipBytes: 15, brotliBytes: 50 },
     });
+  });
+
+  it("ignores generated asset renames but budgets real code growth and reports served bytes", () => {
+    const buildFixture = (hash: string, extra = "", sidecars = true) => {
+      const { distDir, writeHtml } = createDistFixture();
+      const entry = `index-${hash}.js`;
+      const dependency = `runtime-outputxx.solid-${hash}.js`;
+      const css = `index-${hash}.css`;
+      writeHtml(
+        `<script type="module" src="./assets/${entry}"></script><link rel="stylesheet" href="./assets/${css}">`,
+      );
+      for (const [name, source] of [
+        [
+          entry,
+          `import "./${dependency}";const lazy = () => import("./${dependency}");console.log(lazy);${extra}`,
+        ],
+        [dependency, "console.log('runtime');"],
+        [css, ":root{color:rebeccapurple}"],
+      ] as const) {
+        const file = path.join(distDir, "assets", name);
+        fs.writeFileSync(file, source);
+        if (!sidecars) {
+          continue;
+        }
+        fs.writeFileSync(`${file}.gz`, gzipSync(source));
+        fs.writeFileSync(
+          `${file}.br`,
+          brotliCompressSync(source, {
+            params: { [constants.BROTLI_PARAM_QUALITY]: 11 },
+          }),
+        );
+      }
+      return collectMetrics(distDir);
+    };
+    const base = buildFixture("AbC_d-12");
+    const renamed = buildFixture("98ZYxWvu");
+    expect(renamed.startup.js.gzipBytes).toBe(base.startup.js.gzipBytes);
+    expect(renamed.startup.js.brotliBytes).toBe(base.startup.js.brotliBytes);
+    expect(renamed.startup.js.rawBytes).toBe(base.startup.js.rawBytes);
+    expect(renamed.startup.js.servedGzipBytes).not.toBe(base.startup.js.gzipBytes);
+    expect(formatReport(renamed)).toContain(`served ${renamed.startup.js.servedGzipBytes} B gzip`);
+    const identity = buildFixture("87654321", "", false);
+    expect(identity.startup.js.gzipBytes).toBe(base.startup.js.gzipBytes);
+    expect(identity.startup.js.brotliBytes).toBe(base.startup.js.brotliBytes);
+    expect(identity.startup.js.servedGzipBytes).toBe(identity.startup.js.rawBytes);
+    const grown = buildFixture(
+      "abcdefgh",
+      `console.log(${JSON.stringify(Array.from({ length: 100 }, (_, i) => `value-${i}`).join(" "))});`,
+    );
+    expect(grown.startup.js.gzipBytes).toBeGreaterThan(base.startup.js.gzipBytes);
+    expect(grown.startup.js.brotliBytes).toBeGreaterThan(base.startup.js.brotliBytes);
+    expect(
+      evaluateBudgets(grown, {
+        ...CONTROL_UI_PERFORMANCE_BUDGETS,
+        startupJsGzipBytes: base.startup.js.gzipBytes,
+      }),
+    ).toEqual([expect.objectContaining({ metric: "startup JS gzip" })]);
   });
 
   it("counts route boot preloads once without changing the initial-entry budget", () => {
@@ -321,11 +411,11 @@ describe("Control UI performance budgets", () => {
     const base = collectMetrics(distDir);
     const raw = CONTROL_UI_PERFORMANCE_BUDGETS.totalCssRawBytes - base.total.css.rawBytes;
     const gzip = CONTROL_UI_PERFORMANCE_BUDGETS.totalCssGzipBytes - base.total.css.gzipBytes;
-    for (let index = 0; index < 6; index++) {
+    for (let index = 0; index < 8; index++) {
       writeAsset(
         "css-" + index + ".css",
-        Math.floor(raw / 6) + (index < raw % 6 ? 1 : 0),
-        Math.floor(gzip / 6) + (index < gzip % 6 ? 1 : 0),
+        Math.floor(raw / 8) + (index < raw % 8 ? 1 : 0),
+        Math.floor(gzip / 8) + (index < gzip % 8 ? 1 : 0),
       );
     }
     const accepted = collectMetrics(distDir);
@@ -374,9 +464,9 @@ describe("Control UI performance budgets", () => {
 
   it("rejects the renderer in route boot preloads", () => {
     const { distDir, writeAsset, writeHtml } = createStartupFixture();
-    writeHtml(startupHtml + routeTemplate("chat", [preload("mermaid.min-a.js")]));
+    writeHtml(startupHtml + routeTemplate("chat", [preload("pele.min-a.js")]));
     writeAsset("lazy-b.js", 200, 70, 55);
-    writeAsset("mermaid.min-a.js", 200, 200_000, 100);
+    writeAsset("pele.min-a.js", 200, 200_000, 100);
     const metrics = collectMetrics(distDir);
     expect(evaluateBudgets(metrics).map((entry) => entry.metric)).toEqual([
       "startup Mermaid JS assets",
@@ -485,7 +575,7 @@ describe("Control UI performance budgets", () => {
         area === "locale"
           ? 307_200
           : area === "startup"
-            ? 641
+            ? 769
             : CONTROL_UI_PERFORMANCE_BUDGETS[`${area}BootJsGzipBytes`];
       const writeBytes = (fixture: ReturnType<typeof createCliFixture>, bytes: number) => {
         if (area === "startup") {
@@ -510,12 +600,47 @@ describe("Control UI performance budgets", () => {
     },
   );
 
+  it.each(["report-only", "over-budget base"])(
+    "annotates document and total CSS overages in Actions with %s",
+    (mode) => {
+      const fixture = createCliFixture();
+      fixture.writeHtml(
+        startupHtml +
+          Array.from({ length: 1024 }, (_, index) =>
+            createHash("sha256").update(String(index)).digest("hex"),
+          ).join(""),
+      );
+      for (let index = 0; index < 34; index++) {
+        fixture.writeAsset("extra-" + index + ".css", 53_000, 10_500);
+      }
+      const summary = path.join(fixture.rootDir, "summary.md");
+      const args = mode === "report-only" ? ["--report-only"] : ["--base-dist", fixture.distDir];
+      const result = fixture.run(["--json", ...args], {
+        GITHUB_ACTIONS: "true",
+        GITHUB_STEP_SUMMARY: summary,
+      });
+
+      expect(result.status, result.stderr).toBe(0);
+      const report = JSON.parse(result.stdout);
+      if (mode === "over-budget base") {
+        expect(report.violations).toEqual([]);
+      }
+      expect(result.stderr).toContain("::warning file=");
+      const stepSummary = fs.readFileSync(summary, "utf8");
+      for (const metric of ["document gzip", "total CSS gzip", "total CSS raw"]) {
+        expect(report.report).toContain(`warning: ${metric}`);
+        expect(result.stderr).toContain(`${metric} is `);
+        expect(stepSummary).toContain(`${metric} is `);
+      }
+    },
+  );
+
   it("checks an over-budget locale independently when the largest locale shrinks", () => {
     const base = createCliFixture();
     const head = createCliFixture();
     for (const [fixture, ru, de] of [
       [base, 310_000, 320_000],
-      [head, 310_065, 315_000],
+      [head, 310_193, 315_000],
     ] as const) {
       fixture.writeAsset("ru-a.js", ru);
       fixture.writeAsset("de-a.js", de);
@@ -524,7 +649,7 @@ describe("Control UI performance budgets", () => {
     expect(result.violations).toEqual([
       expect.objectContaining({
         metric: "ru locale catalog pair JS gzip",
-        actual: 310_065,
+        actual: 310_193,
         limit: 310_064,
       }),
     ]);
@@ -617,7 +742,7 @@ describe("Control UI performance budgets", () => {
     { baselineBytes: 315_881, limit: 316_457 },
     { baselineBytes: 311_544, limit: 312_120 },
   ])(
-    "enforces unchanged startup allowances for a $baselineBytes B baseline",
+    "enforces approved startup allowances for a $baselineBytes B baseline",
     ({ baselineBytes, limit }) => {
       const fixture = createCliFixture();
       // Synthetic assets and their baseline must not depend on the live build ratchet.
@@ -732,7 +857,7 @@ describe("archived Control UI performance", () => {
     "check-control-ui-precompressed-assets",
   ];
   const candidateMain =
-    'import "./style.css"; import { message } from "../packages/styles/main.js"; document.body.textContent = message;';
+    'import "../dist/extensions/fixture/dist/control-ui/runtime.js"; import "./style.css"; import { message } from "../packages/styles/main.js"; document.body.textContent = message;';
   const baseConfig = `
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -747,9 +872,14 @@ export function createControlUiPrecompressedAssetVariants(fileName, source) {
   ];
 }
 export default {
-  build: { outDir, emptyOutDir: true },
+  build: { outDir, emptyOutDir: true, sourcemap: true },
   plugins: [{ name: "fixture-precompression", writeBundle(_options, bundle) {
+    fs.writeFileSync(path.join(outDir, ".build-inputs.json"), JSON.stringify(
+      [...this.getModuleIds()].filter((file) => path.isAbsolute(file) && !file.includes("node_modules/")).map((file) => path.relative(path.resolve(import.meta.dirname, ".."), file))
+    ));
     fs.appendFileSync(process.env.OPENCLAW_TEST_BUILD_IDENTITY_CAPTURE, JSON.stringify({
+      phase: "vite",
+      sourceRootMatches: process.env.OPENCLAW_DEV_SOURCE_ROOT === path.resolve(import.meta.dirname, ".."),
       identity: ["GIT_COMMIT", "OPENCLAW_BUILD_TIMESTAMP", "GIT_BRANCH", "OPENCLAW_CONTROL_UI_BUILD_ID", "OPENCLAW_CONTROL_UI_RELEASE_BUILD"].map((key) => process.env[key]),
       gitDisabled: !fs.existsSync(process.env.GIT_DIR ?? "") && spawnSync("git", ["rev-parse", "HEAD"]).status !== 0,
       packageVersion: JSON.parse(fs.readFileSync(path.resolve(import.meta.dirname, "../package.json"), "utf8")).version,
@@ -814,6 +944,7 @@ export default {
     };
     fs.mkdirSync(scratch, { recursive: true });
     fs.mkdirSync(at("extensions"), { recursive: true });
+    installDistArtifactScripts(root, [], { compiler: false, dependencies: [] });
     for (const [file, source] of performanceSources) {
       write(file, source);
     }
@@ -826,82 +957,138 @@ export default {
     ]) {
       fs.copyFileSync(path.join(repoRoot, "scripts", script), at("scripts", script));
     }
+    for (const file of [
+      "src/shared/worker-bundle-hash.ts",
+      "src/infra/runtime-process-manifest.ts",
+    ]) {
+      write(file, fs.readFileSync(path.join(repoRoot, file), "utf8"));
+    }
     const manifest = (file: string, value: object) => write(file, JSON.stringify(value));
-    manifest("package.json", {
-      name: "ui-budget-proof",
-      version: "1.0.0",
+    // Relative links in the lockfile must still resolve after git archive relocates the tree.
+    const toolLinks = (owner: string, names: string[]) =>
+      Object.fromEntries(
+        names.map((name) => {
+          const vendor = `vendor/${owner || "root"}/${name}`;
+          fs.mkdirSync(path.dirname(at(vendor)), { recursive: true });
+          fs.symlinkSync(
+            fs.realpathSync(path.join(repoRoot, owner, "node_modules", name)),
+            at(vendor),
+            "junction",
+          );
+          return [name, `link:${owner ? "../" : ""}${vendor}`] as const;
+        }),
+      );
+    const rootTools = toolLinks("", ["tsx", "@openclaw/fs-safe", "pako", "tar", "yaml"]);
+    const rootManifest = (version: string, dependencies: Record<string, string> = {}) =>
+      manifest("package.json", {
+        name: "ui-budget-proof",
+        version,
+        type: "module",
+        dependencies: { ...rootTools, ...dependencies },
+      });
+    rootManifest(
+      "1.0.0",
+      baseOnlyDependency ? { "base-only-library": "file:vendor/base-only-library" } : {},
+    );
+    manifest("ui/package.json", {
+      name: "ui-budget-proof-ui",
       type: "module",
-      ...(baseOnlyDependency
-        ? { dependencies: { "base-only-library": "file:vendor/base-only-library" } }
-        : {}),
+      dependencies: toolLinks("ui", ["vite", "pako", "libdeflate"]),
     });
+    const sizingLibrary = (version: string) => {
+      const directory = `vendor/sizing-library-${version}`;
+      manifest(`${directory}/package.json`, { name: "sizing-library", version });
+      write(`${directory}/style.css`, ".package-style{display:flex}");
+      manifest("packages/styles/package.json", {
+        name: "fixture-styles",
+        type: "module",
+        dependencies: {
+          "fixture-workspace-value": "workspace:*",
+          "sizing-library": `file:../../${directory}`,
+        },
+      });
+    };
     for (const [file, source] of Object.entries({
       "scripts/tsx.mjs": `await import(${JSON.stringify(tsxImport)});\n`,
       ".gitignore": "node_modules\ndist/\n",
       "vendor/base-only-library/package.json":
         '{"name":"base-only-library","version":"1.0.0","type":"module","exports":"./index.js"}',
       "vendor/base-only-library/index.js": 'export const value = "base dependency";',
-      "pnpm-workspace.yaml": 'packages: ["ui", "packages/*"]\n',
-      "ui/package.json": '{"name":"ui-budget-proof-ui","type":"module"}',
+      "extensions/fixture/package.json": '{"name":"fixture"}',
+      "pnpm-workspace.yaml":
+        'packages: ["ui", "packages/styles", "packages/workspace-value"]\noffline: true\n',
       "ui/index.html": '<script type="module" src="/main.js"></script>',
       "ui/main.js": brokenSource
         ? "export const = broken;"
         : baseOnlyDependency
-          ? 'import "./style.css"; import { message } from "../packages/styles/main.js"; import { value } from "base-only-library"; document.body.textContent = message + "/" + value;'
+          ? 'import "../dist/extensions/fixture/dist/control-ui/runtime.js"; import "./style.css"; import { message } from "../packages/styles/main.js"; import { value } from "base-only-library"; document.body.textContent = message + "/" + value;'
           : candidateMain,
+      "packages/styles/native.mjs": 'export { message } from "fixture-workspace-value";',
+      "scripts/build-all.mts": `
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { message } from "../packages/styles/native.mjs";
+import { isDirectRunUrl } from "./lib/direct-run.mjs";
+if (isDirectRunUrl(process.argv[1], import.meta.url)) {
+if (process.argv[2] !== "sourcePerformance" || process.env.OPENCLAW_CONTROL_UI_REQUIRE_PLUGIN_DISTRIBUTIONS !== "1") throw new Error("unqualified native preparation");
+const root = path.resolve(import.meta.dirname, "..");
+const settings = spawnSync(process.execPath, ["--import", path.join(root, "scripts/tsx.mjs"), path.join(root, "scripts/build-plugin-control-ui.mts"), "--prepare-settings", root], { env: process.env, stdio: "inherit" });
+if (settings.error || settings.signal || settings.status !== 0) throw new Error("native Settings preparation failed");
+const packageVersion = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")).version;
+const output = path.join(root, "dist/extensions/fixture/dist/control-ui");
+fs.mkdirSync(output, { recursive: true });
+fs.writeFileSync(path.join(output, "runtime.js"), "globalThis.nativeDistribution = " + JSON.stringify({ packageVersion, workspace: message }) + ";");
+fs.appendFileSync(process.env.OPENCLAW_TEST_BUILD_IDENTITY_CAPTURE, JSON.stringify({ phase: "prepare", packageVersion, workspace: message, sourceRootMatches: process.env.OPENCLAW_DEV_SOURCE_ROOT === root }) + "\\n");
+}
+`,
       "packages/styles/main.js":
-        'import "sizing-library/style.css"; export { message } from "fixture-workspace-value";',
+        'import "sizing-library/style.css"; import { version } from "sizing-library/package.json"; import { message as workspace } from "fixture-workspace-value"; export const message = workspace + "/" + version;',
       "packages/workspace-value/package.json":
-        '{"name":"fixture-workspace-value","type":"module","exports":"./index.js"}',
+        '{"name":"fixture-workspace-value","version":"1.0.0","type":"module","exports":"./index.js"}',
       "packages/workspace-value/index.js": 'export const message = "base workspace";',
-      "packages/styles/node_modules/sizing-library/package.json":
-        '{"name":"sizing-library","exports":{"./style.css":"./style.css"}}',
-      "packages/styles/node_modules/sizing-library/style.css": ".package-style{display:flex}",
       "ui/vite.config.ts": baseConfig,
       "ui/style.css": css(1_000),
+      "scripts/build-plugin-control-ui.mts": `
+import fs from "node:fs";
+import path from "node:path";
+const output = path.join(process.argv[3], "dist/extensions/fixture");
+fs.mkdirSync(path.join(output, "dist/control-ui"), { recursive: true });
+fs.writeFileSync(path.join(output, "package.json"), '{"name":"fixture"}');
+fs.writeFileSync(path.join(output, "openclaw.plugin.json"), '{"id":"fixture","controlUi":{"entry":"dist/control-ui/index.js"}}');
+fs.writeFileSync(path.join(output, "dist/control-ui/index.js"), "native presenter");
+`,
     })) {
       write(file, source);
     }
-    fs.symlinkSync(
-      at("packages/workspace-value"),
-      at("packages/styles/node_modules/fixture-workspace-value"),
-      "junction",
-    );
+    sizingLibrary("1.0.0");
     manifest("config/control-ui-startup-budget-baseline.json", {
       startupJsGzipBytes: 10_000,
       reason: "synthetic fixture",
       updatedAt: "2026-09-02",
     });
-    if (baseOnlyDependency) {
-      diagnostics.stage("lockfile");
-      const lockfile = await run("pnpm", [
+    const install = async (...args: string[]) => {
+      diagnostics.stage("install fixture dependencies");
+      const result = await run("pnpm", [
         "install",
-        "--lockfile-only",
+        "--offline",
         "--no-frozen-lockfile",
         "--ignore-scripts",
-        "--offline",
+        "--config.modules-dir=node_modules",
+        "--config.virtual-store-dir=node_modules/.pnpm",
+        ...args,
       ]);
-      expect(lockfile, `${lockfile.stdout}${lockfile.stderr}`).toMatchObject({
-        error: undefined,
-        status: 0,
-      });
-    }
+      expect(result, result.stdout + result.stderr).toMatchObject({ error: undefined, status: 0 });
+    };
+    await install(...(baseOnlyDependency ? ["--lockfile-only"] : []));
     diagnostics.stage("init");
     await git("init", "--quiet");
     const base = await commit(brokenSource ? "broken base" : "base");
-    for (const directory of ["node_modules", "ui/node_modules"]) {
-      fs.rmSync(at(directory), { recursive: true, force: true });
+    rootManifest("1.0.1");
+    if (baseOnlyDependency) {
+      sizingLibrary("2.0.0");
+      await install();
     }
-    const uiDependencies = at("ui/node_modules");
-    fs.mkdirSync(uiDependencies);
-    for (const name of ["vite", "pako"]) {
-      fs.symlinkSync(
-        fs.realpathSync(path.join(repoRoot, "ui/node_modules", name)),
-        path.join(uiDependencies, name),
-        "junction",
-      );
-    }
-    write("package.json", '{"name":"ui-budget-proof","version":"1.0.1","type":"module"}');
     write("ui/main.js", candidateMain);
     write("ui/vite.config.ts", candidateConfig);
     write("packages/workspace-value/index.js", 'export const message = "candidate workspace";');
@@ -910,7 +1097,7 @@ export default {
     const { bundles } = await compileFixture(
       root,
       [...cliNames.map((name) => `scripts/${name}.mts`), "ui/vite.config.ts"],
-      { deps: { neverBundle: ["pako"] } },
+      { deps: { neverBundle: ["pako", "libdeflate", "@openclaw/fs-safe"] } },
     );
     for (const bundle of bundles) {
       await bundle[Symbol.asyncDispose]();
@@ -920,7 +1107,11 @@ export default {
       fs.copyFileSync(at("scripts", `${name}.js`), at("scripts", `${name}.mts`));
     }
 
-    const runComparison = async (baseRef: string, status: number) => {
+    const runComparison = async (
+      baseRef: string,
+      status: number,
+      extraEnv: NodeJS.ProcessEnv = {},
+    ) => {
       diagnostics.stage("compare");
       fs.rmSync(identityCapture, { force: true });
       const result = await run(
@@ -934,6 +1125,7 @@ export default {
           TMPDIR: scratch,
           TMP: scratch,
           TEMP: scratch,
+          ...extraEnv,
         },
       );
       const output = `${result.stdout}${result.stderr}`;
@@ -943,18 +1135,39 @@ export default {
       ).toEqual([]);
       return { ...result, output };
     };
+    const readIdentityEvents = () =>
+      fs.existsSync(identityCapture)
+        ? fs
+            .readFileSync(identityCapture, "utf8")
+            .trim()
+            .split("\n")
+            .map((line) => JSON.parse(line))
+        : [];
     const readIdentities = () =>
-      fs
-        .readFileSync(identityCapture, "utf8")
-        .trim()
-        .split("\n")
-        .map((line) => JSON.parse(line)) as Array<{
+      readIdentityEvents().filter((entry) => entry.phase === "vite") as Array<{
         gitDisabled: boolean;
         identity: unknown;
         packageVersion: string;
         entryCode: string;
       }>;
-    return { temporaryRoot, at, base, write, commit, runComparison, readIdentities };
+    const prependScript = (name: string, source: string) => {
+      const file = `scripts/${name}.mts`;
+      write(file, `${source}\n${fs.readFileSync(at(file), "utf8").replace(/^#![^\n]*\n/u, "")}`);
+    };
+    return {
+      temporaryRoot,
+      root,
+      at,
+      base,
+      write,
+      commit,
+      run,
+      runComparison,
+      readIdentities,
+      readIdentityEvents,
+      prependScript,
+      install,
+    };
   }
 
   function test(
@@ -972,12 +1185,27 @@ export default {
 
   test("compares archived source revisions", { baseOnlyDependency: true }, async (repo) => {
     repo.write("ui/style.css", css(1_400));
+    const viteLink = repo.at("ui/node_modules/vite");
+    const installed = fs.realpathSync(viteLink);
+    repo.write("candidate-vite/package.json", '{"name":"vite","version":"1.0.0","type":"module"}');
+    repo.write(
+      "candidate-vite/bin/vite.js",
+      `console.log("candidate Vite launcher"); await import(${JSON.stringify(pathToFileURL(path.join(installed, "bin/vite.js")).href)});`,
+    );
+    fs.unlinkSync(viteLink);
+    fs.symlinkSync(repo.at("candidate-vite"), viteLink, "junction");
     const head = await repo.commit("candidate");
     expect(head).not.toBe(repo.base);
     const dependencyLinks = () =>
       ["vite", "pako"].map((name) => fs.readlinkSync(repo.at("ui/node_modules", name)));
     const links = dependencyLinks();
-    const { output } = await repo.runComparison(repo.base, 1);
+    const externalModules = path.join(repo.temporaryRoot, "runner-modules");
+    const { output } = await repo.runComparison(repo.base, 1, {
+      PNPM_CONFIG_MODULES_DIR: externalModules,
+      PNPM_CONFIG_VIRTUAL_STORE_DIR: path.join(externalModules, ".pnpm"),
+    });
+    expect(fs.existsSync(externalModules)).toBe(false);
+    expect(output.match(/candidate Vite launcher/gu)).toHaveLength(1);
     expect(output).toContain(`head ${head}; base ${repo.base}; Node ${process.version}; Vite `);
     expect(output).toContain("Pako ");
     expect(output).toMatch(
@@ -985,6 +1213,12 @@ export default {
     );
     expect(output).toMatch(/startup CSS gzip vs base: \d+ B -> \d+ B \(\+\d+ B/u);
     expect(output).toContain("startup CSS gzip growth:");
+    expect(output).toContain("Control UI candidate failure attribution:");
+    expect(output).toContain("Control UI baseline failure attribution:");
+    expect(output.match(/"moduleAttribution": \{/gu)).toHaveLength(2);
+    expect(output).toMatch(/"standaloneGzipBytes": \d+/u);
+    expect(output).toContain("ui/main.js");
+    expect(output).toContain("[control-ui-performance-base] FAILED (exit 1)");
     const identities = repo.readIdentities();
     expect(identities).toMatchObject([
       { packageVersion: "1.0.1", gitDisabled: true },
@@ -1000,13 +1234,313 @@ export default {
         runInNewContext(entryCode, { document });
         return document.body.textContent;
       }),
-    ).toEqual(["candidate workspace", "base workspace/base dependency"]);
+    ).toEqual(["candidate workspace/2.0.0", "base workspace/1.0.0/base dependency"]);
     // The base lockfile installs into the private archive, never the candidate checkout.
     expect(dependencyLinks()).toEqual(links);
     for (const directory of ["node_modules", "ui/node_modules"]) {
       expect(fs.existsSync(repo.at(directory, "base-only-library"))).toBe(false);
     }
     expect(fs.existsSync(repo.at("dist/control-ui/index.html"))).toBe(true);
+  });
+
+  test(
+    "seeds pinned native archives after candidate preparation and before historical preparation",
+    {},
+    async (repo) => {
+      const nativeManifest = JSON.parse(
+        fs.readFileSync(repo.at("node_modules/@openclaw/fs-safe/package.json"), "utf8"),
+      ) as { optionalDependencies: Record<string, string> };
+      const bytes = Buffer.from("pinned native archive fixture");
+      const integrity = `sha512-${createHash("sha512").update(bytes).digest("base64")}`;
+      const digest = createHash("sha256").update(integrity).digest("hex");
+      const pins = ["darwin-arm64", "darwin-x64"].map((target) => {
+        const name = `@openclaw/fs-safe-${target}`;
+        const version = nativeManifest.optionalDependencies[name];
+        if (!version) {
+          throw new Error(`Missing native archive pin: ${name}`);
+        }
+        return { name, version, file: `${target}-${version}-${digest}.tgz` };
+      });
+      const lock = fs.readFileSync(repo.at("pnpm-lock.yaml"), "utf8");
+      const nativePins = pins
+        .map(
+          ({ name, version }) =>
+            `  '${name}@${version}':\n    resolution: {integrity: ${integrity}}\n`,
+        )
+        .join("\n");
+      expect(lock).toContain("\npackages:\n");
+      repo.write("pnpm-lock.yaml", lock.replace("\npackages:\n", `\npackages:\n${nativePins}\n`));
+      // Populate pnpm's metadata cache, not the native archive cache. The comparison stays offline.
+      const registryEnv: NodeJS.ProcessEnv = {
+        PNPM_CONFIG_CACHE_DIR: path.join(repo.temporaryRoot, "pnpm-cache"),
+      };
+      {
+        await using registry = createServer((req, res) => {
+          const pin = pins.find(({ name }) => `/${name}` === decodeURIComponent(req.url ?? ""));
+          if (!pin) {
+            res.writeHead(404).end();
+            return;
+          }
+          const { name, version } = pin;
+          const dist = { integrity, tarball: registryEnv.PNPM_CONFIG_REGISTRY + "/" + pin.file };
+          respondJson(res, {
+            name,
+            "dist-tags": { latest: version },
+            time: { [version]: "2020-01-01T00:00:00.000Z" },
+            versions: { [version]: { name, version, dist } },
+          });
+        });
+        registryEnv.PNPM_CONFIG_REGISTRY = await listenLoopback(registry);
+        const seeded = await repo.run(
+          "pnpm",
+          ["install", "--frozen-lockfile", "--ignore-scripts", "--config.offline=false"],
+          {
+            ...createNestedGitEnv(),
+            ...registryEnv,
+          },
+        );
+        expect(seeded, seeded.stdout + seeded.stderr).toMatchObject({
+          error: undefined,
+          status: 0,
+        });
+      }
+      repo.write(".gitignore", "node_modules\ndist/\n.artifacts/\n");
+      const preparation = fs.readFileSync(repo.at("scripts/build-all.mts"), "utf8");
+      repo.write(
+        "scripts/build-all.mts",
+        preparation.replace(
+          'const root = path.resolve(import.meta.dirname, "..");',
+          `const root = path.resolve(import.meta.dirname, "..");
+const cache = path.join(root, ".artifacts/worker-native-assets");
+const pins = ${JSON.stringify(pins)};
+const expected = Buffer.from(${JSON.stringify(bytes.toString("base64"))}, "base64");
+if (JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")).version === "1.0.2") {
+  fs.mkdirSync(cache, { recursive: true });
+  for (const pin of pins) fs.writeFileSync(path.join(cache, pin.file), expected);
+} else {
+  for (const pin of pins) {
+    if (!fs.readFileSync(path.join(cache, pin.file)).equals(expected)) throw new Error("native archive changed");
+  }
+}`,
+        ),
+      );
+      const base = await repo.commit("historical preparation needs pinned native archives");
+      const manifest = JSON.parse(fs.readFileSync(repo.at("package.json"), "utf8"));
+      repo.write("package.json", JSON.stringify({ ...manifest, version: "1.0.2" }));
+      await repo.commit("candidate prepares pinned native archives");
+      expect(fs.existsSync(repo.at(".artifacts"))).toBe(false);
+      const { output } = await repo.runComparison(base, 0, registryEnv);
+      expect(output).not.toContain("absolute budgets without a differential comparison");
+      expect(repo.readIdentityEvents()).toMatchObject([
+        { phase: "prepare", packageVersion: "1.0.2" },
+        { phase: "prepare", packageVersion: "1.0.1" },
+        { phase: "vite", packageVersion: "1.0.2" },
+        { phase: "vite", packageVersion: "1.0.1" },
+      ]);
+    },
+  );
+
+  test(
+    "prepares historical source without an optional native package manifest",
+    {},
+    async (repo) => {
+      const manifest = JSON.parse(fs.readFileSync(repo.at("package.json"), "utf8"));
+      const nativeDependency = manifest.dependencies["@openclaw/fs-safe"];
+      delete manifest.dependencies["@openclaw/fs-safe"];
+      repo.write("package.json", JSON.stringify(manifest));
+      await repo.install();
+      const preparation = fs.readFileSync(repo.at("scripts/build-all.mts"), "utf8");
+      repo.write(
+        "scripts/build-all.mts",
+        preparation.replace(
+          'const root = path.resolve(import.meta.dirname, "..");',
+          `const root = path.resolve(import.meta.dirname, "..");
+if (JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")).version === "1.0.1" && fs.existsSync(path.join(root, "node_modules/@openclaw/fs-safe/package.json"))) throw new Error("historical native package unexpectedly installed");`,
+        ),
+      );
+      const base = await repo.commit("historical source without native package");
+      manifest.dependencies["@openclaw/fs-safe"] = nativeDependency;
+      repo.write("package.json", JSON.stringify({ ...manifest, version: "1.0.2" }));
+      await repo.install();
+      await repo.commit("candidate retains its required native package");
+      expect(fs.existsSync(repo.at("node_modules/@openclaw/fs-safe/package.json"))).toBe(true);
+      const { output } = await repo.runComparison(base, 0);
+      expect(output).not.toContain("absolute budgets without a differential comparison");
+      expect(repo.readIdentityEvents()).toMatchObject([
+        { phase: "prepare", packageVersion: "1.0.2" },
+        { phase: "prepare", packageVersion: "1.0.1" },
+        { phase: "vite", packageVersion: "1.0.2" },
+        { phase: "vite", packageVersion: "1.0.1" },
+      ]);
+    },
+  );
+
+  test(
+    "prepares both native distributions from their own workspace before Vite",
+    {},
+    async (repo) => {
+      const scratchAlias = path.join(repo.temporaryRoot, "scratch-alias");
+      fs.symlinkSync(path.join(repo.temporaryRoot, "scratch"), scratchAlias, "junction");
+      const { output } = await repo.runComparison(repo.base, 0, {
+        OPENCLAW_DEV_SOURCE_ROOT: repo.root,
+        TMPDIR: scratchAlias,
+        TMP: scratchAlias,
+        TEMP: scratchAlias,
+      });
+      expect(output).not.toContain("absolute budgets without a differential comparison");
+      expect(repo.readIdentityEvents()).toMatchObject([
+        {
+          phase: "prepare",
+          packageVersion: "1.0.1",
+          workspace: "candidate workspace",
+          sourceRootMatches: true,
+        },
+        {
+          phase: "prepare",
+          packageVersion: "1.0.0",
+          workspace: "base workspace",
+          sourceRootMatches: true,
+        },
+        { phase: "vite", packageVersion: "1.0.1", sourceRootMatches: true },
+        { phase: "vite", packageVersion: "1.0.0", sourceRootMatches: true },
+      ]);
+      expect(
+        repo.readIdentities().map(({ entryCode }) => {
+          const context = {
+            document: {
+              createElement: () => ({ relList: { supports: () => true } }),
+              body: { textContent: "" },
+            },
+            nativeDistribution: null as unknown,
+          };
+          runInNewContext(entryCode, context);
+          return context.nativeDistribution;
+        }),
+      ).toEqual([
+        { packageVersion: "1.0.1", workspace: "candidate workspace" },
+        { packageVersion: "1.0.0", workspace: "base workspace" },
+      ]);
+    },
+  );
+
+  for (const failure of ["exit", "signal", "launch"] as const) {
+    test(`refuses native preparation ${failure} before Vite or fallback`, {}, async (repo) => {
+      if (failure === "launch") {
+        repo.prependScript(
+          "check-control-ui-performance-base",
+          `
+import nativeChildProcess from "node:child_process";
+import { syncBuiltinESMExports as syncNativeBuiltins } from "node:module";
+const nativeSpawn = nativeChildProcess.spawnSync;
+nativeChildProcess.spawnSync = (command, args, options) => args.some((arg) => typeof arg === "string" && arg.endsWith("/scripts/build-all.mts"))
+  ? { status: null, signal: null, error: Object.assign(new Error("native launch failed"), { code: "ENOENT" }) }
+  : nativeSpawn(command, args, options);
+syncNativeBuiltins();`,
+        );
+      } else {
+        repo.write(
+          "scripts/build-all.mts",
+          failure === "exit" ? "process.exit(23);\n" : 'process.kill(process.pid, "SIGTERM");\n',
+        );
+      }
+      const { output } = await repo.runComparison(repo.base, 1);
+      expect(output).toContain(
+        `failed (${failure === "exit" ? "23" : failure === "signal" ? "SIGTERM" : "launch"})`,
+      );
+      expect(output).not.toContain("absolute budgets without a differential comparison");
+      expect(repo.readIdentities()).toEqual([]);
+    });
+  }
+
+  test(
+    "enforces candidate absolute budgets after failed historical native preparation",
+    {},
+    async (repo) => {
+      const preparation = fs.readFileSync(repo.at("scripts/build-all.mts"), "utf8");
+      repo.write("scripts/build-all.mts", "process.exit(23);\n");
+      const failedBase = await repo.commit("failed native base");
+      repo.write("scripts/build-all.mts", preparation);
+      await repo.commit("working native candidate");
+      const { output } = await repo.runComparison(failedBase, 0);
+      expect(output).toContain("absolute budgets without a differential comparison");
+      expect(output).not.toContain("startup CSS gzip vs base:");
+      expect(repo.readIdentityEvents()).toMatchObject([
+        { phase: "prepare", packageVersion: "1.0.1" },
+        { phase: "vite", packageVersion: "1.0.1" },
+      ]);
+      repo.write("ui/style.css", css(6_000));
+      const { output: oversized } = await repo.runComparison(failedBase, 1);
+      expect(oversized).toContain("absolute budgets without a differential comparison");
+      expect(oversized).toContain("startup CSS gzip:");
+    },
+  );
+
+  test("preserves comparison failure when candidate attribution is malformed", {}, async (repo) => {
+    repo.write("ui/style.css", css(1_400));
+    repo.write(
+      "ui/vite.config.ts",
+      candidateConfig.replace(
+        'fs.writeFileSync(path.join(outDir, ".build-inputs.json")',
+        'fs.writeFileSync(path.join(outDir, Object.values(bundle).find((output) => output.type === "chunk" && output.isEntry).fileName + ".map"), "{");\n    fs.writeFileSync(path.join(outDir, ".build-inputs.json")',
+      ),
+    );
+    const { output } = await repo.runComparison(repo.base, 1);
+    expect(output).toContain("startup CSS gzip growth:");
+    expect(output).toContain("candidate attribution failed:");
+    expect(output).toContain("Control UI baseline failure attribution:");
+    expect(output.match(/"moduleAttribution": \{/gu)).toHaveLength(1);
+    expect(output).toContain("[control-ui-performance-base] FAILED (exit 1)");
+  });
+
+  for (const failure of ["signal", "launch"] as const) {
+    test(`does not diagnose a comparison ${failure} failure`, {}, async (repo) => {
+      const marker = path.join(repo.temporaryRoot, "checker-started");
+      repo.prependScript(
+        "check-control-ui-performance",
+        `import { appendFileSync as recordChecker } from "node:fs";
+recordChecker(${JSON.stringify(marker)}, JSON.stringify(process.argv.slice(2)) + "\\n");
+${failure === "signal" ? 'if (process.argv.includes("--base-dist")) process.kill(process.pid, "SIGTERM");' : ""}`,
+      );
+      if (failure === "launch") {
+        // Inject the OS launch result at the actual CLI's child boundary; no
+        // production flag or alternate runner is needed to exercise this path.
+        repo.prependScript(
+          "check-control-ui-performance-base",
+          `import fixtureChildProcess from "node:child_process";
+import { syncBuiltinESMExports as syncFixtureBuiltins } from "node:module";
+const spawnFixtureChild = fixtureChildProcess.spawnSync;
+fixtureChildProcess.spawnSync = (command, args, options) => args.includes("--base-dist")
+  ? { status: null, signal: null, error: Object.assign(new Error("fixture launch failure"), { code: "ENOENT" }) }
+  : spawnFixtureChild(command, args, options);
+syncFixtureBuiltins();`,
+        );
+      }
+      const { output } = await repo.runComparison(repo.base, 1);
+      expect(output).toContain(`failed (${failure === "signal" ? "SIGTERM" : "launch"})`);
+      expect(output).not.toContain("failure attribution:");
+      expect(fs.existsSync(marker)).toBe(failure === "signal");
+      if (failure === "signal") {
+        expect(fs.readFileSync(marker, "utf8").trim().split("\n")).toHaveLength(1);
+      }
+    });
+  }
+
+  test("stops attribution children after an interrupted candidate report", {}, async (repo) => {
+    repo.write("ui/style.css", css(1_400));
+    const marker = path.join(repo.temporaryRoot, "checker-started");
+    repo.prependScript(
+      "check-control-ui-performance",
+      `import { appendFileSync as recordChecker } from "node:fs";
+recordChecker(${JSON.stringify(marker)}, JSON.stringify(process.argv.slice(2)) + "\\n");
+if (process.argv.includes("--report-only")) process.kill(process.pid, "SIGTERM");`,
+    );
+    const { output } = await repo.runComparison(repo.base, 1);
+    expect(output).toContain("startup CSS gzip growth:");
+    expect(output).toContain("candidate attribution failed:");
+    expect(output).not.toContain("Control UI baseline failure attribution:");
+    expect(fs.readFileSync(marker, "utf8").trim().split("\n")).toHaveLength(2);
+    expect(output).toContain(`${path.basename(process.execPath)} failed (1)`);
+    expect(output).toContain("[control-ui-performance-base] FAILED (exit 1)");
   });
 
   test("distinguishes failure from signal", { brokenSource: true }, async (repo) => {
@@ -1022,17 +1556,47 @@ export default { plugins: [{ name: "signal", buildStart() { process.kill(process
     repo.write("ui/vite.config.ts", candidateConfig);
     const { output: brokenBaseOutput } = await repo.runComparison(repo.base, 0);
     expect(brokenBaseOutput).toContain(
-      "Base Control UI source does not build with the candidate toolchain; enforcing candidate absolute budgets without a differential comparison.",
+      "Base Control UI source does not build; enforcing candidate absolute budgets without a differential comparison.",
     );
     expect(brokenBaseOutput).not.toContain("startup CSS gzip vs base:");
+    expect(brokenBaseOutput).not.toContain("failure attribution:");
     expect(repo.readIdentities()).toHaveLength(1);
     const { output: signaledBaseOutput } = await repo.runComparison(signaledBase, 1);
     expect(fs.readFileSync(signalMarker, "utf8")).toBe("loaded");
     expect(signaledBaseOutput).toContain(`${path.basename(process.execPath)} failed (SIGTERM)`);
-    expect(signaledBaseOutput).not.toContain(
-      "Base Control UI source does not build with the candidate toolchain",
-    );
+    expect(signaledBaseOutput).not.toContain("Base Control UI source does not build");
+    expect(signaledBaseOutput).not.toContain("failure attribution:");
   });
+
+  test(
+    "reuses identical inputs but rebuilds source-specific Settings changes",
+    {},
+    async (repo) => {
+      repo.write("ui/src/unused.test.ts", "export const fixture = 1;\n");
+      const base = await repo.commit("matching production inputs");
+      repo.write("ui/src/unused.test.ts", "export const fixture = 2;\n");
+      await prepareControlUiSettings(repo.root, path.join(repo.root, "scripts"));
+      const unchanged = await repo.runComparison(base, 0);
+      expect(unchanged.output).toContain("identical build inputs; reusing candidate as base");
+      expect(unchanged.output).not.toContain("failure attribution:");
+      expect(unchanged.output).toMatch(/startup JS gzip vs base: \d+ B -> \d+ B \(\+0 B\)/u);
+      expect(repo.readIdentities()).toHaveLength(1);
+
+      const builder = fs.readFileSync(repo.at("scripts/build-plugin-control-ui.mts"), "utf8");
+      repo.write(
+        "scripts/build-plugin-control-ui.mts",
+        builder.replace("native presenter", "updated native presenter"),
+      );
+      await prepareControlUiSettings(repo.root, path.join(repo.root, "scripts"));
+      const changed = await repo.runComparison(base, 0);
+      expect(changed.output).not.toContain("identical build inputs; reusing candidate as base");
+      expect(changed.output).not.toContain("failure attribution:");
+      expect(repo.readIdentities()).toHaveLength(2);
+      expect(
+        fs.readFileSync(repo.at("dist/extensions/fixture/dist/control-ui/index.js"), "utf8"),
+      ).toBe("updated native presenter");
+    },
+  );
 
   test("refuses symlinked output roots without mutating targets", {}, async (repo) => {
     const protectedRoot = path.join(repo.temporaryRoot, "protected");

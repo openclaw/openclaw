@@ -39,6 +39,7 @@ import type { WorkerProviderPreparedIntent } from "./preparation-identity.js";
 import { createPreparedWorkerPool } from "./prepared-pool.js";
 import { createWorkerProviderLifecycle } from "./provider-lifecycle.js";
 import type { WorkerEnvironmentAbandonment } from "./provider-lifecycle.types.js";
+import { isWorkerRetainedWindowOpen } from "./retained-work-window.js";
 import type { WorkerEnvironmentServiceContract } from "./service-contract.js";
 import { requireWorkerProfile } from "./service-validation.js";
 import type {
@@ -46,7 +47,7 @@ import type {
   WorkerEnvironmentServiceOptions,
 } from "./service.types.js";
 import { createWorkerEnvironmentSessionAttachments } from "./session-attachment-service.js";
-import type { WorkerEnvironmentState } from "./state.js";
+import { isTerminalWorkerEnvironmentState, type WorkerEnvironmentState } from "./state.js";
 import { WorkerEnvironmentInventoryClosedError } from "./store-errors.js";
 import type {
   WorkerEnvironmentRecord,
@@ -60,6 +61,7 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
   const scope = scheduler.scope();
   const warn = (message: string) => options.logger?.warn(message);
   const operations = new KeyedAsyncQueue();
+  const turnReceipts = new KeyedAsyncQueue();
   const activeOperations = new Set<Promise<unknown>>();
   const inferenceCancellations = new Set<Promise<unknown>>();
   const retainInferenceCancellation = (operation: Promise<unknown>) => {
@@ -167,6 +169,8 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
     now,
     isStopping: () => stopping,
     cancelInferenceEnvironment: (environmentId) => inference.cancelEnvironment(environmentId),
+    onSessionAttached: (previous, attached) =>
+      providerLifecycle.noteLeaseAttachment(previous, attached),
     move,
     withLock,
   });
@@ -191,16 +195,15 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
   const environmentAccess = createWorkerEnvironmentAccess({
     ...options,
     store,
-    getCleanupError: (record) => sessionAttachments.getCleanupError(record),
     readStartStatus: providerLifecycle.readStartStatus,
     prepareCurrentBundle: async () => await prepareInstallation("bundle"),
     now,
     identityResolverFor: providerLifecycle.identityResolverFor,
+    getPreparedRepositorySource: providerLifecycle.getPreparedRepositorySource,
     isStopping: () => stopping,
     providerFor: providerLifecycle.providerFor,
     withLock,
   });
-
   const sessionAttachments = createWorkerEnvironmentSessionAttachments({
     ...options,
     providerLifecycle,
@@ -219,17 +222,31 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
     prepareIntent: providerLifecycle.prepareIntent,
     prepareRetention: providerLifecycle.prepareRetention,
     assertIntentCurrent: providerLifecycle.assertPreparedIntentCurrent,
+    refreshIdle: async (record, intent, assertCurrent) => {
+      if (!options.resolveProvider(record.providerId)?.refreshPreparedProject) {
+        return;
+      }
+      await providerLifecycle.refreshPreparedEnvironment({
+        environmentId: record.environmentId,
+        ownerEpoch: record.ownerEpoch,
+        idle: true,
+        intent,
+        assertCurrent,
+        signal: scope.signal,
+      });
+    },
     reconcile: async (record, signal, beforeReconcile) => {
       await providerLifecycle.resumePrepared(record, signal, beforeReconcile);
     },
     now,
     signal: scope.signal,
+    info: (message) => options.logger?.info?.(message),
     warn,
     resolveHumanPresenceDemand: options.resolveHumanPresenceDemand,
     presenceDemandStore: options.presenceDemandStore,
   });
-  const schedulePreparedRefill = (environmentId?: string) =>
-    void trackOperation(preparedPool.maintain(environmentId));
+  const schedulePreparedRefill = (environmentId?: string, intent?: WorkerProviderPreparedIntent) =>
+    void trackOperation(preparedPool.maintain(environmentId, intent));
 
   const { clear: clearTurnRpc, ...turnRpc } = createWorkerTurnRpc({
     ...options,
@@ -238,7 +255,9 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
     inference,
     isStopping: () => stopping,
     now,
-    withLock,
+    // Live/transcript settlement stays FIFO without joining provider network waits.
+    withTurnLock: (environmentId, task) =>
+      trackOperation(turnReceipts.enqueue(environmentId, task)),
   });
 
   const reconcileEnvironmentCore = async (
@@ -312,7 +331,13 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
     }
     const candidates =
       environmentId === undefined
-        ? store.listForReconcile().filter((record) => record.preparation?.consumedAtMs !== null)
+        ? store
+            .listForReconcile()
+            .filter(
+              (record) =>
+                record.preparation?.consumedAtMs !== null ||
+                (record.state === "idle" && record.preparation.purpose === "reserve"),
+            )
         : [store.get(environmentId)].filter((candidate) => candidate !== undefined);
     const eligible =
       environmentId === undefined
@@ -384,7 +409,12 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
       }
       sessionAttachments.retireSessionIdentityMutation(mutation);
     });
-    for (const profileId of new Set(store.listForReconcile().map((record) => record.profileId))) {
+    for (const profileId of new Set(
+      store
+        .listForDisplay()
+        .environments.filter((record) => !isTerminalWorkerEnvironmentState(record.state))
+        .map((record) => record.profileId),
+    )) {
       providerLifecycle.warmMachineShape(profileId);
     }
     const everyMs = options.reconcileIntervalMs ?? 60_000;
@@ -559,9 +589,27 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
     isStopping: () => stopping,
     recordError: saveError,
     list: environmentAccess.list,
+    listForNode: (nodeId: string) =>
+      store.list().filter((environment) => environment.nodeDeviceId === nodeId),
+    listForDisplay: environmentAccess.listForDisplay,
     readPreparedPoolSummary: preparedPool.summary,
     readReadyWorkerTarget: preparedPool.target,
     readRuntimeRefresh: providerLifecycle.readRuntimeRefresh,
+    resumeNode: providerLifecycle.resumeNode,
+    ensureRetainedRunning: providerLifecycle.ensureRetainedRunning,
+    suspendRetained: providerLifecycle.suspendRetained,
+    inspectTurnLease: (params: Parameters<typeof providerLifecycle.inspectTurnLease>[0]) => {
+      const signal = params.signal ? AbortSignal.any([scope.signal, params.signal]) : scope.signal;
+      const operation = trackOperation(
+        (async () => {
+          signal.throwIfAborted();
+          await store.ready();
+          await providerLifecycle.inspectTurnLease({ ...params, signal });
+        })(),
+      );
+      // A cancelled waiter cannot detach accepted cleanup from the service lifetime.
+      return racePromiseWithAbortSignal(operation, signal);
+    },
     supportsProviderExecutionMode: providerSupportsExecutionMode,
     supportsExecutionMode: (profileId: string, mode: WorkerExecutionMode) => {
       const profile = options.getConfig().cloudWorkers?.profiles?.[profileId];
@@ -572,6 +620,7 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
       return id ? options.resolveProvider(id)?.requiresNodeEnrollment === true : false;
     },
     get: environmentAccess.get,
+    resolveExecMemoryBoundary: environmentAccess.resolveExecMemoryBoundary,
     getDedicatedNodeLeaseSignal: providerLifecycle.getDedicatedNodeLeaseSignal,
     prepareProjectIntent: (...args: Parameters<typeof providerLifecycle.prepareIntent>) => {
       providerLifecycle.warmMachineShape(args[0]);
@@ -581,12 +630,13 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
     getPreparedCandidates: (intent: WorkerProviderPreparedIntent) =>
       preparedPool.candidates(intent).map(environmentAccess.project),
     schedulePreparedRefill,
-    setHumanPresence: preparedPool.setHumanPresence,
+    setHumanPresence: (present: boolean) => trackOperation(preparedPool.setHumanPresence(present)),
     inventoryVersion: store.inventoryVersion,
     machineShapeVersion: providerLifecycle.machineShapeVersion,
     machineShapeNotifications: providerLifecycle.machineShapeNotifications,
     readMachineShape: (environmentId: string, prepared?: WorkerEnvironmentPlacementFacts) =>
       providerLifecycle.readMachineShape(prepared ?? store.get(environmentId)),
+    readStartStatus: providerLifecycle.readStartStatus,
     supportsNodePortal: async (environmentId: string, ownerEpoch: number) =>
       (await options.nodePortalCarrier?.supports(environmentId, ownerEpoch)) === true,
     hasPendingNodeEnrollmentSetup: store.hasPendingNodeEnrollmentSetup.bind(store),
@@ -595,6 +645,9 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
     listMachineOptions: providerLifecycle.listMachineOptions,
     listOperatingSystems: providerLifecycle.listOperatingSystems,
     bindPreparedWorkspace: environmentAccess.bindPreparedWorkspace,
+    refreshPreparedEnvironment: async (
+      request: Parameters<typeof providerLifecycle.refreshPreparedEnvironment>[0],
+    ) => environmentAccess.project(await providerLifecycle.refreshPreparedEnvironment(request)),
     runProjectLifecycleCommand: async (
       environmentId: string,
       ownerEpoch: number,
@@ -611,6 +664,7 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
           !record ||
           record.ownerEpoch !== ownerEpoch ||
           record.state !== "attached" ||
+          !isWorkerRetainedWindowOpen(record, now()) ||
           record.destroyRequestedAtMs !== null ||
           !record.leaseId
         ) {
@@ -625,7 +679,12 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
       }
       const result = await trackOperation(
         provider.runSetupCommand(
-          { leaseId, profile: requireWorkerProfile(record.profileSnapshot.settings) },
+          {
+            leaseId,
+            profile: requireWorkerProfile(record.profileSnapshot.settings),
+            ...(record.resourceReceipt ? { resourceReceipt: record.resourceReceipt } : {}),
+            ...(record.retention ? { retention: record.retention.policy } : {}),
+          },
           { ...command, signal, assertCurrent },
         ),
       );
@@ -648,9 +707,10 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
       environmentId: string,
       abandonment?: WorkerEnvironmentAbandonment,
       forceAbandon?: () => Promise<void>,
+      authorize?: () => void,
     ) =>
       environmentAccess.project(
-        await providerLifecycle.destroy(environmentId, { abandonment, forceAbandon }),
+        await providerLifecycle.destroy(environmentId, { abandonment, forceAbandon, authorize }),
       ),
     reclaim: async (environmentId: string) =>
       environmentAccess.project(await providerLifecycle.reclaim(environmentId)),
@@ -658,10 +718,10 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
       environmentAccess.project(
         await providerLifecycle.destroy(environmentId, { retryRequested: false }),
       ),
-    destroyUnattached: async (environmentId: string) => {
-      await preparedPool.cancelPreparation(environmentId);
+    destroyUnattached: async (environmentId: string, authorize?: () => void) => {
+      await preparedPool.cancelPreparation(environmentId, authorize);
       return environmentAccess.project(
-        await providerLifecycle.destroy(environmentId, { requireUnattached: true }),
+        await providerLifecycle.destroy(environmentId, { requireUnattached: true, authorize }),
       );
     },
     observeDesktop: environmentAccess.observeDesktop,
@@ -670,7 +730,7 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
     ...turnRpc,
     fenceWorkerTurnForRecovery: (claim: WorkerSessionTurnClaim) => {
       if (!options.placementStore) {
-        throw serviceError("invalid_state", "Worker recovery requires its placement gate");
+        throw serviceError("invalid_state", "Worker result cleanup requires its placement gate");
       }
       options.placementStore.fenceWorkerTurnForRecovery(claim);
     },

@@ -17,6 +17,8 @@ import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { hasSessionPendingInputsSchema } from "../../state/openclaw-agent-pending-inputs-schema.js";
+import type { SessionTurnGoalIntent } from "./goals-operation-policy.js";
+import { pointCollectedInputReceiptsAtEntry } from "./session-accessor.sqlite-pending-input-receipts.js";
 import { getSessionKysely, type ResolvedTranscriptScope } from "./session-accessor.sqlite-scope.js";
 import { MAX_SESSION_ACTOR_COMPLETIONS } from "./session-actor-hydration.types.js";
 import { runWithSessionActorStorage } from "./session-actor-storage-binding.js";
@@ -29,6 +31,7 @@ import { SessionPendingInputCustodyError } from "./session-pending-input-custody
 import {
   collectForeignLiveSessionPendingInputEntries,
   copySessionPendingInputWorkerFacts,
+  hydratePendingInputWorkerOwner,
   publishConsumedSessionPendingInputSources,
   publishSessionPendingInputWorkerReceipt,
 } from "./session-pending-input-live-owner.js";
@@ -73,8 +76,7 @@ export function captureSessionPendingInputWorkerCustody() {
     ...(relocation?.owner === owner ? { relocation: relocation.sourceInputId } : {}),
     assertCurrent: (facts?: SessionPendingInputAuthorityFacts, assertSourceCurrent?: () => void) =>
       assertPendingInputOwnerCurrent(owner, facts, assertSourceCurrent),
-    publish: (receipt: SessionPendingInputWorkerReceipt) =>
-      publishSessionPendingInputWorkerReceipt(owner, receipt),
+    publish: publishSessionPendingInputWorkerReceipt.bind(null, owner),
   };
 }
 
@@ -85,16 +87,7 @@ export function runWithSessionPendingInputWorkerCustody<T>(
   assertCurrent: () => void,
   run: () => T,
 ): { value: T; receipt: SessionPendingInputWorkerReceipt } {
-  const hydrate = (current: SessionPendingInputWorkerFacts): SessionPendingInputOwner => ({
-    ...current,
-    workerDatabasePath: current.databasePath,
-    sources: current.sources?.map(hydrate),
-    assertCurrent,
-    finish: () => {
-      throw new Error("Worker custody cannot finish its host owner");
-    },
-  });
-  const owner = hydrate(facts);
+  const owner = hydratePendingInputWorkerOwner(facts, assertCurrent);
   const value = workerCustody.run({ owner, assertCurrent, consumed: new Set() }, () =>
     owners.current.run(owner, () =>
       relocation === undefined
@@ -141,22 +134,17 @@ const owners = resolveGlobalSingleton(Symbol.for("openclaw.sessionPendingInputOw
   transactionRelocations: new WeakMap<EngineConnection, Map<SessionPendingInputOwner, string>>(),
 }));
 
-const recoveredDedupeOwners = resolveGlobalSingleton(
-  Symbol.for("openclaw.sessionPendingInputDedupeRecoveries"),
-  () => new WeakSet<SessionPendingInputOwner>(),
-);
-
 registerAgentEventLifecycleRotationHandler("session-pending-inputs", () => {
   const failures: unknown[] = [];
   for (const owner of owners.live.values()) {
     try {
-      owner.finish("interrupted");
+      owner.finish("cancelled", "reset");
     } catch (error) {
       failures.push(error);
     }
   }
   if (failures.length) {
-    throw new AggregateError(failures, "Failed to record interrupted pending inputs");
+    throw new AggregateError(failures, "Failed to settle pending inputs");
   }
 });
 
@@ -174,7 +162,11 @@ export function releaseSessionPendingInputOwner(owner: SessionPendingInputOwner)
   // Timers can retain this owner through their async frame after settlement.
   // Keep replay facts, but release the admission and staging closures.
   owner.assertCurrent = assertPendingInputOwnerActive.bind(undefined, owner);
+  owner.assertReadCurrent = owner.assertCurrent;
+  owner.assertMentionInvitationCurrent = undefined;
   owner.finish = () => {};
+  owner.release = () => {};
+  owner.relinquish = () => {};
   owner.authority = undefined;
   owner.promotedOwner = undefined;
 }
@@ -222,6 +214,9 @@ function assertPendingInputOwnerCurrent(
   } else {
     owner.assertCurrent();
   }
+  if (!owner.consumed) {
+    owner.assertMentionInvitationCurrent?.();
+  }
 }
 
 export function assertSessionPendingInputLifetimeCurrent(owner: SessionPendingInputOwner): void {
@@ -237,14 +232,11 @@ export function assertSessionPendingInputLifetimeCurrent(owner: SessionPendingIn
 
 /** Capture the calling owner before physical database discovery yields. */
 export function captureForeignLiveSessionPendingInputReader() {
-  const currentOwner = owners.current.getStore();
-  return (scope: { databasePath: string; sessionId: string; sessionKey: string }) =>
-    collectForeignLiveSessionPendingInputEntries({
-      scope,
-      liveOwners: owners.live.values(),
-      currentOwner,
-      assertLifetimeCurrent: assertSessionPendingInputLifetimeCurrent,
-    });
+  return collectForeignLiveSessionPendingInputEntries.bind(undefined, {
+    readLiveOwners: () => owners.live.values(),
+    currentOwner: owners.current.getStore(),
+    assertActive: assertPendingInputOwnerActive,
+  });
 }
 
 export function runWithSessionPendingInput<T>(owner: SessionPendingInputOwner, run: () => T): T {
@@ -278,7 +270,8 @@ export function withSessionPendingInputRelocation<T>(
     return append();
   }
   assertPendingInputOwnerCurrent(owner);
-  if (JSON.stringify(message) !== owner.messageJson) {
+  // The append transaction proves the complete copy against the committed source.
+  if (!claimsOwner) {
     throw new Error("Pending input relocation does not match its admitted transcript entry");
   }
   return owners.relocation.run({ owner, sourceInputId }, append);
@@ -300,6 +293,35 @@ export function hasRegisteredSessionPendingInputOwner(
       owner.lifecycleGeneration === row.lifecycle_generation) &&
     (owner.settling || isAgentEventLifecycleGenerationCurrent(owner.lifecycleGeneration))
   );
+}
+
+/** Live owners identify queued inputs already held by this process. */
+export function listLiveSessionPendingInputs(
+  databasePath: string,
+  sessionKey: string,
+  sessionId: string,
+  queuedOnly = false,
+): Pick<SessionPendingInputOwner, "inputId">[] {
+  return [...owners.live.values()]
+    .filter(
+      (owner) =>
+        owner.workerDatabasePath === databasePath &&
+        owner.sessionKey === sessionKey &&
+        owner.sessionId === sessionId &&
+        (!queuedOnly || (!owner.consumed && !owner.settling)) &&
+        (owner.settling || isAgentEventLifecycleGenerationCurrent(owner.lifecycleGeneration)),
+    )
+    .map((owner) => ({ inputId: owner.inputId }));
+}
+
+/** Called after the exact IDs commit in the session marker, before shutdown cancellation. */
+export function preserveSessionQueuedInputOwnersForRestart(inputIds: readonly string[]): void {
+  for (const inputId of inputIds) {
+    const owner = owners.live.get(inputId);
+    if (owner && !owner.consumed && !owner.settling) {
+      owner.preserveQueuedForRestart = true;
+    }
+  }
 }
 
 type SessionInputCompletionScope = Pick<ResolvedTranscriptScope, "sessionId" | "sessionKey"> & {
@@ -351,11 +373,10 @@ export function writeSessionInputCompletion(
   if (retained && isFinalInputCompletion(retained.outcome)) {
     return retained.outcome;
   }
-  const succeeded = classifyAgentRunTerminalOutcome(outcome) === "success";
   const completedAt = Date.now();
   const completionState = {
     outcome_json: JSON.stringify(outcome),
-    succeeded: succeeded ? 1 : 0,
+    succeeded: classifyAgentRunTerminalOutcome(outcome) === "success" ? 1 : 0,
     completed_at: completedAt,
   };
   executeSqliteQuerySync(
@@ -393,7 +414,8 @@ export function writeSessionInputCompletion(
       actor.completionsComplete = false;
     }
   }
-  if (isFinalInputCompletion(outcome)) {
+  // Active-only input needs its original source for exact retries even without a transcript.
+  if (isFinalInputCompletion(outcome) && !outcome.activeSteer) {
     // Handled hooks can finish without appending a user message. The completion
     // receipt retires that exact custody atomically in the caller's transaction.
     executeSqliteQuerySync(
@@ -425,7 +447,7 @@ export function writeSessionInputCompletion(
   return outcome;
 }
 
-/** Capture the exact host owner before reading; claim it once in the consuming frame. */
+/** Only the freshly staged owner may spend one inbound dedupe retry. */
 export function prepareCurrentSessionPendingInputDedupeRecovery(
   scope: Pick<ResolvedTranscriptScope, "sessionId" | "sessionKey">,
   runId: string,
@@ -434,8 +456,7 @@ export function prepareCurrentSessionPendingInputDedupeRecovery(
   if (
     !owner ||
     owner.sources ||
-    owner.restartRecovered !== true ||
-    recoveredDedupeOwners.has(owner) ||
+    owner.dedupeRetryAvailable !== true ||
     owner.sessionId !== scope.sessionId ||
     owner.sessionKey !== scope.sessionKey ||
     owner.idempotencyKey !== `${runId}:user`
@@ -444,32 +465,16 @@ export function prepareCurrentSessionPendingInputDedupeRecovery(
   }
   // Preparation does not spend replay custody; the claim rechecks current authority.
   assertSessionPendingInputLifetimeCurrent(owner);
-  return (
-    path: string,
-    snapshot: { current: boolean; pending?: SessionPendingInputRow },
-  ): boolean => {
+  return (): boolean => {
     assertPendingInputOwnerCurrent(owner);
-    const row = snapshot.pending;
     if (
       owners.current.getStore() !== owner ||
-      recoveredDedupeOwners.has(owner) ||
-      owner.consumed ||
-      owner.workerDatabasePath !== path ||
-      !snapshot.current ||
-      !row ||
-      row.input_id !== owner.inputId ||
-      row.run_id !== runId ||
-      row.session_key !== owner.sessionKey ||
-      row.session_id !== owner.sessionId ||
-      row.lifecycle_generation !== owner.lifecycleGeneration ||
-      row.message_json !== owner.messageJson ||
-      row.state !== "queued" ||
-      row.consumed_event_id != null ||
-      !hasRegisteredSessionPendingInputOwner(path, row)
+      owner.dedupeRetryAvailable !== true ||
+      owner.consumed
     ) {
       return false;
     }
-    recoveredDedupeOwners.add(owner);
+    owner.dedupeRetryAvailable = undefined;
     return true;
   };
 }
@@ -483,7 +488,10 @@ export function readSessionPendingInputByKey(
   const actor = readSessionActorTransactionState(database, scope);
   if (actor) {
     const row = actor.pendingInputs.get(idempotencyKey);
-    return row && { ...row };
+    if (row) {
+      return { ...row };
+    }
+    // The resident map covers unconsumed custody, not retained source history.
   }
   if (!hasSessionPendingInputsSchema(database.db)) {
     return undefined;
@@ -511,9 +519,9 @@ export function resolveSessionPendingInputAppend(
     return undefined;
   }
   const idempotencyKey = record.idempotencyKey.trim();
-  const row = preparedInputs
-    ? preparedInputs.get(idempotencyKey)
-    : readSessionPendingInputByKey(database, scope, idempotencyKey);
+  const row =
+    preparedInputs?.get(idempotencyKey) ??
+    readSessionPendingInputByKey(database, scope, idempotencyKey);
   const owner = owners.current.getStore();
   // A bound-session mirror shares source correlation, never its pending custody.
   const ownsInput =
@@ -580,13 +588,20 @@ export function resolveSessionPendingInputAppend(
           ) {
             throw new Error("Pending input relocation requires a transcript write transaction");
           }
+          if (owner.sources) {
+            pointCollectedInputReceiptsAtEntry(
+              database.db,
+              { inputIds: owner.sources.map((source) => source.inputId), from: transcriptInputId },
+              destinationInputId,
+            );
+          }
         }
       : undefined;
   if (owner.sources) {
     const inputs =
       preparedInputs ?? readSessionActorTransactionState(database, scope)?.pendingInputs;
     const acceptedByKey = new Map(
-      (inputs
+      (inputs && owner.sources.every((source) => inputs.has(source.idempotencyKey))
         ? owner.sources.flatMap((source) => inputs.get(source.idempotencyKey) ?? [])
         : executeSqliteQuerySync(
             database.db,
@@ -617,7 +632,9 @@ export function resolveSessionPendingInputAppend(
       }
       return accepted;
     });
-    const alreadyPromoted = sources.every((source) => source.consumed_event_id === owner.inputId);
+    const alreadyPromoted = sources.every(
+      (source) => source.consumed_event_id === transcriptInputId,
+    );
     if (!alreadyPromoted) {
       if (sources.some((source) => source.consumed_event_id != null || source.state !== "queued")) {
         throw new SessionPendingInputCustodyError(
@@ -630,6 +647,13 @@ export function resolveSessionPendingInputAppend(
       inputId: transcriptInputId,
       message: parseSessionPendingInputMessage(owner.messageJson),
       alreadyPromoted,
+      ...(!alreadyPromoted
+        ? {
+            mentionInvitations: owner.sources.flatMap((source) =>
+              source.mentionInvitation ? [source.mentionInvitation] : [],
+            ),
+          }
+        : {}),
       sourceInputIds: sources.map((source) => source.input_id),
       ...(alreadyPromoted && stageRelocation ? { stageRelocation } : {}),
     };
@@ -643,6 +667,7 @@ export function resolveSessionPendingInputAppend(
     inputId: transcriptInputId,
     message: parseSessionPendingInputMessage(row?.message_json ?? owner.messageJson),
     alreadyPromoted: !row,
+    ...(row && owner.mentionInvitation ? { mentionInvitations: [owner.mentionInvitation] } : {}),
     ...(!row && stageRelocation ? { stageRelocation } : {}),
   };
 }
@@ -650,6 +675,7 @@ export function resolveSessionPendingInputAppend(
 export function consumeSessionPendingInput(
   database: PendingInputDatabase,
   pending: SessionPendingInputAppend,
+  intent?: SessionTurnGoalIntent,
 ): void {
   if (pending.alreadyPromoted) {
     return;
@@ -665,20 +691,11 @@ export function consumeSessionPendingInput(
       inputIds.has(candidate.inputId),
   );
   if (pending.sourceInputIds) {
-    const updated = executeSqliteQuerySync(
+    pointCollectedInputReceiptsAtEntry(
       database.db,
-      getSessionKysely(database.db)
-        .updateTable("session_pending_inputs")
-        .set({ consumed_event_id: pending.inputId })
-        .where("input_id", "in", [...pending.sourceInputIds])
-        .where("state", "=", "queued")
-        .where("consumed_event_id", "is", null),
+      { inputIds: pending.sourceInputIds, from: null },
+      pending.inputId,
     );
-    if (updated.numAffectedRows !== BigInt(pending.sourceInputIds.length)) {
-      throw new SessionPendingInputCustodyError(
-        "Collected input custody changed during transcript promotion",
-      );
-    }
   } else {
     const deleted = executeSqliteQuerySync(
       database.db,
@@ -698,11 +715,8 @@ export function consumeSessionPendingInput(
         continue;
       }
       actor.pendingInputs = writableSessionActorMap(actor.pendingInputs);
-      if (pending.sourceInputIds) {
-        actor.pendingInputs.set(key, { ...row, consumed_event_id: pending.inputId });
-      } else {
-        actor.pendingInputs.delete(key);
-      }
+      // Retain source receipts in SQLite only; replay uses the indexed reader.
+      actor.pendingInputs.delete(key);
     }
   }
   // Outer commit publishes this fact before observers; rollback leaves finish responsible.
@@ -721,7 +735,7 @@ export function consumeSessionPendingInput(
         worker?.consumed.delete(consumedOwner.inputId);
       }
     },
-    commit: () => publishConsumedSessionPendingInputSources(owner, consumedOwners),
+    commit: () => publishConsumedSessionPendingInputSources(owner, consumedOwners, intent),
   });
 }
 

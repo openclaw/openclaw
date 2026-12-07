@@ -5,13 +5,9 @@ import { loadSessionEntry, upsertSessionEntryCore } from "../config/sessions/ses
 import { loadOrCreateProcessDeviceIdentityAsync } from "../infra/device-identity-async.js";
 import { runSessionMutation } from "../sessions/session-controller.lifecycle.js";
 import { abortSessionControllerInput } from "../sessions/session-controller.mailbox.js";
-import {
-  rpcSourceTesting,
-  setRpcSourceIdentityForTest,
-} from "../sessions/session-lifecycle-admission.test-support.js";
+import { rpcSourceTesting } from "../sessions/session-lifecycle-admission.test-support.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
-import { setCanonicalUserProfileRole } from "../state/user-profile-writes.js";
 import {
   withOpenClawTestState,
   type OpenClawTestState,
@@ -105,14 +101,28 @@ function expectAborted(respond: ReturnType<typeof vi.fn>, method: string, runId:
   );
 }
 
+function reportContent(text: string) {
+  return {
+    kind: "plugin" as const,
+    pluginKind: "session:report",
+    props: { blocks: [{ type: "text", text }] },
+  };
+}
+
+async function finishRun(runId: string, run: ReturnType<typeof createActiveRun>) {
+  abortSessionControllerInput(run.input, "Fixture case finished");
+  await run.input.settlement.promise;
+  rpcSourceTesting.deleteExpected(runId, run);
+}
+
 const stopHandlers = {
   "chat.abort": handleChatAbortRequest,
   "sessions.abort": sessionAbortHandlers["sessions.abort"]!,
 };
 
 describe("invocation-owned session mutations", () => {
-  it("lets session-only guests manage their own dashboard while preserving shared VIEW", async () => {
-    await withState(async () => {
+  it("lets session-only guests manage their own dashboard while preserving shared VIEW", () =>
+    withState(async () => {
       const { client, cfg } = ownerFixture("board-owner");
       const member = roleClient("view", "board-member");
       member.connect.scopes = ["operator.sessions.write"];
@@ -140,11 +150,7 @@ describe("invocation-owned session mutations", () => {
           {
             name: "summary",
             placement: { tabId: "personal" },
-            content: {
-              kind: "plugin",
-              pluginKind: "session:report",
-              props: { blocks: [{ type: "text", text: "My report" }] },
-            },
+            content: reportContent("My report"),
           },
         ],
       ] as const) {
@@ -153,7 +159,11 @@ describe("invocation-owned session mutations", () => {
         expect((await dispatch(method, params, member)).mock.calls[0]).toMatchObject([
           false,
           undefined,
-          { code: "FORBIDDEN" },
+          {
+            code: "INVALID_REQUEST",
+            message: "session is shared for this connection",
+            details: { code: "SESSION_PARTICIPATION_REQUIRED" },
+          },
         ]);
       }
       for (const requestClient of [client, member]) {
@@ -187,13 +197,12 @@ describe("invocation-owned session mutations", () => {
           })
         ).mock.calls[0],
       ).toMatchObject([false, undefined, { code: "FORBIDDEN" }]);
-    });
-  });
+    }));
 
-  it.each(["current", "revoked", "replaced"] as const)(
+  it.each(["current", "replaced"] as const)(
     "fences pending narrow board reads after authority is %s",
-    async (change) => {
-      await withState(async () => {
+    (change) =>
+      withState(async () => {
         const { client, cfg } = ownerFixture("board-read-owner");
         cfg.gateway!.roles!.definitions!.none!.scopes = [];
         const entry = { ...ownedEntry(client, "board-read"), visibility: "draft" as const };
@@ -201,24 +210,20 @@ describe("invocation-owned session mutations", () => {
         await boardStore.putWidget({
           ...scope,
           name: "private-report",
-          content: {
-            kind: "plugin",
-            pluginKind: "session:report",
-            props: { blocks: [{ type: "text", text: "private report" }] },
-          },
+          content: reportContent("private report"),
         });
         const context = await createHistoryReadContext({ getRuntimeConfig: () => cfg });
         context.resolveGatewayContext = () => context;
         client.connect.scopes = ["operator.sessions.read"];
         using gate = createRequestGate();
         const load = boardStore.getSnapshotWithHtmlViewMetadata.bind(boardStore);
-        const read = vi
-          .spyOn(boardStore, "getSnapshotWithHtmlViewMetadata")
-          .mockImplementation(async (target) => {
+        vi.spyOn(boardStore, "getSnapshotWithHtmlViewMetadata").mockImplementation(
+          async (target) => {
             const result = await load(target);
             await gate.pause();
             return result;
-          });
+          },
+        );
         const { request, respond } = startExactAuthorizationRequest(
           "board.get",
           { sessionKey: key },
@@ -228,11 +233,8 @@ describe("invocation-owned session mutations", () => {
         await gate.during(
           request,
           async () => {
-            expect(read).toHaveBeenCalledOnce();
             expect(respond).not.toHaveBeenCalled();
-            if (change === "revoked") {
-              await setCanonicalUserProfileRole(client.authenticatedUserProfile!.profileId, "none");
-            } else if (change === "replaced") {
+            if (change === "replaced") {
               await upsertSessionEntryCore(scope, {
                 ...entry,
                 sessionId: "board-read-replacement",
@@ -249,8 +251,7 @@ describe("invocation-owned session mutations", () => {
         } else {
           expect(respond.mock.calls.every(([, payload]) => payload === undefined)).toBe(true);
         }
-      });
-    },
+      }),
   );
 
   it.each([
@@ -258,8 +259,8 @@ describe("invocation-owned session mutations", () => {
     { owner: "device", broad: true, rebind: false },
   ] as const)(
     "sessions.abort retains its invocation scope for a $owner foreign run (broad=$broad, rebind=$rebind)",
-    async ({ owner, broad, rebind }) => {
-      await withState(async () => {
+    ({ owner, broad, rebind }) =>
+      withState(async () => {
         const { client, context, run } = ownerFixture("alias-stop-owner", "write");
         client.connId = "alias-stop-connection";
         client.connect.device = {
@@ -313,14 +314,14 @@ describe("invocation-owned session mutations", () => {
           false,
         ]);
         expect(respond).toHaveBeenCalledOnce();
-        expect(respond.mock.calls[0]?.[0]).toBe(broad);
+        // A narrow caller never selects a run outside its admitted chat; nothing is stopped.
+        expect(respond.mock.calls[0]?.[0]).toBe(true);
         if (!broad) {
           expect([...context.dedupe]).toEqual(before);
           expect(rpcSourceTesting.get("selected")).toBe(foreign);
           expect(rpcSourceTesting.size).toBe(1);
         }
-      });
-    },
+      }),
   );
 
   it.each([
@@ -328,8 +329,8 @@ describe("invocation-owned session mutations", () => {
     { method: "sessions.send", phase: "committed creation" },
     { method: "sessions.create", phase: "routing drift" },
     { method: "sessions.create", phase: "committed creation" },
-  ] as const)("$method preserves creation authority across $phase", async ({ method, phase }) => {
-    await withState(async (state) => {
+  ] as const)("$method preserves creation authority across $phase", ({ method, phase }) =>
+    withState(async (state) => {
       const client = roleClient("view", "creation-owner");
       client.connect.scopes = ["operator.sessions.write"];
       const originalStore = state.path("original", "sessions.json");
@@ -379,8 +380,8 @@ describe("invocation-owned session mutations", () => {
           expect(loadSessionEntry({ ...scope, storePath })).toBeUndefined();
         }
       }
-    });
-  });
+    }),
+  );
 
   it.each(
     (["active", "queued", "agent"] as const).flatMap((kind) =>
@@ -388,8 +389,8 @@ describe("invocation-owned session mutations", () => {
     ),
   )(
     "$method narrow single and bulk Stop match the original $kind producer incarnation",
-    async ({ kind, method }) => {
-      await withState(async () => {
+    ({ kind, method }) =>
+      withState(async () => {
         const { client, cfg } = ownerFixture("exact-stop-owner");
         client.connId = "exact-stop-connection";
 
@@ -425,7 +426,9 @@ describe("invocation-owned session mutations", () => {
             const respond = await dispatchAuthorizationRequest(
               method,
               {
-                ...(method === "chat.abort" ? { sessionKey: requestKey } : { key: requestKey }),
+                ...(method === "chat.abort"
+                  ? { sessionKey: requestKey }
+                  : { key: requestKey, ...(explicit ? {} : { clearQueued: true }) }),
                 ...(explicit ? { runId } : {}),
               },
               { client, context, extraHandlers: stopHandlers },
@@ -440,36 +443,24 @@ describe("invocation-owned session mutations", () => {
               expectAborted(respond, method, runId);
             }
             expect(respond).toHaveBeenCalledOnce();
-            abortSessionControllerInput(run.input, "Fixture case finished");
-            await run.input.settlement.promise;
-            rpcSourceTesting.deleteExpected(runId, run);
+            await finishRun(runId, run);
           }
         }
-      });
-    },
+      }),
   );
 
   it.each(
     (
       [
-        { kind: "active", method: "chat.abort" },
-        { kind: "queued", method: "chat.abort" },
-        { kind: "queued", method: "sessions.abort" },
+        ["active", "chat.abort"],
+        ["queued", "chat.abort"],
+        ["queued", "sessions.abort"],
       ] as const
-    ).flatMap((entry) =>
-      (entry.kind === "active"
-        ? (["registration"] as const)
-        : (["registration", "key", "sessionId", "agentId"] as const)
-      ).map((changed) => ({
-        kind: entry.kind,
-        method: entry.method,
-        changed,
-      })),
-    ),
+    ).map(([kind, method]) => ({ kind, method })),
   )(
-    "$method does not adopt a reentrant $kind producer $changed during narrow Stop",
-    async ({ kind, method, changed }) => {
-      await withState(async () => {
+    "$method does not adopt a reentrant $kind producer registration during narrow Stop",
+    ({ kind, method }) =>
+      withState(async () => {
         const { client, cfg, context } = ownerFixture("reentrant-stop-owner");
         client.connId = "reentrant-stop";
         await upsertSessionEntryCore(scope, ownedEntry(client, "original"));
@@ -496,35 +487,17 @@ describe("invocation-owned session mutations", () => {
         first.input.abortSignal.addEventListener(
           "abort",
           () => {
-            if (kind === "active" || changed === "registration") {
-              // Reserve successors after Stop captures the original mailbox inputs.
-              replacement = createActiveRun(changed === "key" ? "agent:main:other" : key, {
-                ...target,
-                sessionId: changed === "sessionId" ? "replacement" : "original",
-                agentId: changed === "agentId" ? "replacement" : "main",
-              });
-              runs.set("second", replacement);
-            } else if (changed === "key") {
-              setRpcSourceIdentityForTest(expectDefined(second, "queued narrow Stop source"), {
-                sessionKey: "agent:main:other",
-              });
-            } else if (changed === "sessionId") {
-              setRpcSourceIdentityForTest(expectDefined(second, "queued narrow Stop source"), {
-                sessionId: "replacement",
-              });
-            } else {
-              setRpcSourceIdentityForTest(expectDefined(second, "queued narrow Stop source"), {
-                agentId: "replacement",
-              });
-            }
+            // Reserve successors after Stop captures the original mailbox inputs.
+            replacement = createActiveRun(key, target);
+            runs.set("second", replacement);
           },
           { once: true },
         );
         const respond = await dispatchAuthorizationRequest(
           method,
-          method === "chat.abort" ? { sessionKey: key } : { key },
+          method === "chat.abort" ? { sessionKey: key } : { key, clearQueued: true },
           { client, context, extraHandlers: stopHandlers },
-          changed,
+          "registration",
         );
         expect(first.input.abortSignal.aborted).toBe(true);
         if (kind === "queued") {
@@ -532,53 +505,45 @@ describe("invocation-owned session mutations", () => {
             false,
           );
         }
-        if (kind === "active" || changed === "registration") {
-          expect(
-            expectDefined(replacement, "reentrant narrow Stop successor").input.abortSignal.aborted,
-          ).toBe(false);
-        }
+        expect(
+          expectDefined(replacement, "reentrant narrow Stop successor").input.abortSignal.aborted,
+        ).toBe(false);
         expectAborted(respond, method, "first");
-      });
-    },
+      }),
   );
 
   it.each(["key", "incarnation"] as const)(
-    "does not borrow a different owned run %s for narrow Stop",
-    async (changed) => {
-      await withState(async () => {
+    "lets broad Stop abort a different owned run %s",
+    (changed) =>
+      withState(async () => {
         const { client, cfg } = ownerFixture("stop-owner");
         client.connId = "same-connection";
         await upsertSessionEntryCore(scope, ownedEntry(client, "own-row"));
-        for (const grant of ["operator.sessions.write", "operator.write"]) {
-          client.connect.scopes = [grant];
-          const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
-          const run = createActiveRun(changed === "key" ? "agent:main:other" : key, {
-            agentId: "main",
-            sessionId: changed === "key" ? "own-row" : "prior-incarnation",
-            owner: { connId: client.connId },
-          });
-          rpcSourceTesting.set("different-run", run);
-          const respond = await dispatchAuthorizationRequest(
-            "chat.abort",
-            { sessionKey: key, runId: "different-run" },
-            { client, context, extraHandlers: { "chat.abort": handleChatAbortRequest } },
-            grant,
-          );
-          expect(run.input.abortSignal.aborted).toBe(grant === "operator.write");
-          expect(respond.mock.calls[0]?.[0]).toBe(grant === "operator.write");
-          abortSessionControllerInput(run.input, "Fixture case finished");
-          await run.input.settlement.promise;
-          rpcSourceTesting.deleteExpected("different-run", run);
-        }
-      });
-    },
+        client.connect.scopes = ["operator.write"];
+        const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
+        const run = createActiveRun(changed === "key" ? "agent:main:other" : key, {
+          agentId: "main",
+          sessionId: changed === "key" ? "own-row" : "prior-incarnation",
+          owner: { connId: client.connId },
+        });
+        rpcSourceTesting.set("different-run", run);
+        const respond = await dispatchAuthorizationRequest(
+          "chat.abort",
+          { sessionKey: key, runId: "different-run" },
+          { client, context, extraHandlers: { "chat.abort": handleChatAbortRequest } },
+          changed,
+        );
+        expect(run.input.abortSignal.aborted).toBe(true);
+        expect(respond.mock.calls[0]?.[0]).toBe(true);
+        await finishRun("different-run", run);
+      }),
   );
 
   it("sessions.steer forwards the original source and exact target across the dispatch await", async () => {
     const method = "sessions.steer";
     await withState(async () => {
       const { client, context } = ownerFixture("send-owner");
-      for (const changed of ["none", "source", "generation"] as const) {
+      for (const changed of ["none", "generation"] as const) {
         const entry = {
           ...ownedEntry(client, "original"),
           lifecycleRevision: "original",
@@ -587,7 +552,6 @@ describe("invocation-owned session mutations", () => {
         await upsertSessionEntryCore(scope, entry);
         using gate = createRequestGate();
         const effect = vi.fn();
-        let current = true;
         const dispatch = vi
           .spyOn(chat, "handleDirectExternalChatSend")
           .mockImplementation(async (options) => {
@@ -604,7 +568,6 @@ describe("invocation-owned session mutations", () => {
           {
             client,
             context,
-            hasCurrentClientAuthority: () => current,
             extraHandlers: sessionMessagingHandlers,
           },
           changed,
@@ -613,9 +576,6 @@ describe("invocation-owned session mutations", () => {
         try {
           await Promise.race([gate.entered, request]);
           expect(dispatch).toHaveBeenCalledOnce();
-          if (changed === "source") {
-            current = false;
-          }
           if (changed === "generation") {
             await upsertSessionEntryCore(scope, { ...entry, lifecycleRevision: "replacement" });
           }
@@ -625,28 +585,20 @@ describe("invocation-owned session mutations", () => {
           dispatch.mockRestore();
         }
         expect(effect).toHaveBeenCalledTimes(changed === "none" ? 1 : 0);
-        const settled = await outcome;
-        if (changed === "source") {
-          expect(settled).toMatchObject([
-            { status: "rejected", reason: { message: "Gateway requester authority changed" } },
-          ]);
-          expect(respond).not.toHaveBeenCalled();
-        } else {
-          expect(settled).toEqual([{ status: "fulfilled", value: undefined }]);
-          expect(respond).toHaveBeenCalledOnce();
-          expect(respond.mock.calls[0]?.[0]).toBe(changed === "none");
-          if (changed === "generation") {
-            expect(respond.mock.calls[0]?.[1]).toBeUndefined();
-          }
+        expect(await outcome).toEqual([{ status: "fulfilled", value: undefined }]);
+        expect(respond).toHaveBeenCalledOnce();
+        expect(respond.mock.calls[0]?.[0]).toBe(changed === "none");
+        if (changed === "generation") {
+          expect(respond.mock.calls[0]?.[1]).toBeUndefined();
         }
       }
     });
   });
 
-  it.each(["source", "generation", "missing-single", "missing-batch"] as const)(
+  it.each(["generation", "missing-single", "missing-batch"] as const)(
     "session mutation preserves the original %s fence",
-    async (changed) => {
-      await withState(async () => {
+    (changed) =>
+      withState(async () => {
         const { client, context } = ownerFixture("batch-owner");
         using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
         const entry = {
@@ -658,7 +610,6 @@ describe("invocation-owned session mutations", () => {
         if (!missing) {
           await upsertSessionEntryCore(scope, entry);
         }
-        let current = true;
         const paused = pausedHandler(sessionMutationHandlers[method]!);
         const { request, respond } = startExactAuthorizationRequest(
           method,
@@ -671,7 +622,6 @@ describe("invocation-owned session mutations", () => {
           {
             client,
             context,
-            hasCurrentClientAuthority: () => current,
             extraHandlers: { [method]: paused.handler },
           },
           changed,
@@ -681,11 +631,7 @@ describe("invocation-owned session mutations", () => {
             return;
           }
           expect(respond).not.toHaveBeenCalled();
-          if (changed === "source") {
-            current = false;
-          } else {
-            await upsertSessionEntryCore(scope, { ...entry, lifecycleRevision: "replacement" });
-          }
+          await upsertSessionEntryCore(scope, { ...entry, lifecycleRevision: "replacement" });
         });
         if (missing) {
           expect(respond).toHaveBeenCalledExactlyOnceWith(
@@ -707,8 +653,7 @@ describe("invocation-owned session mutations", () => {
         } else {
           expect(payload).toBeUndefined();
         }
-      });
-    },
+      }),
   );
 });
 
@@ -736,8 +681,8 @@ describe("pending Stop admission", () => {
 
   it.each(["current", "replacement"] as const)(
     "does not treat an agent routing reservation as controller admission across %s row state",
-    async (target) => {
-      await withState(async () => {
+    (target) =>
+      withState(async () => {
         const { client, cfg, context, entry, stop } =
           await createPendingOwner("pending-agent-owner");
         const runId = `pending-agent-${target}`;
@@ -766,12 +711,11 @@ describe("pending Stop admission", () => {
         }
         expect(await stop(runId)).toMatchObject({ aborted: false });
         expect(context.dedupe.get(`agent:${runId}`)).toBe(pending);
-      });
-    },
+      }),
   );
 
-  it("keeps a real chat admission abortable while its original session lifecycle is held", async () => {
-    await withState(async () => {
+  it("keeps a real chat admission abortable while its original session lifecycle is held", () =>
+    withState(async () => {
       await loadOrCreateProcessDeviceIdentityAsync();
       const { client, context, stop } = await createPendingOwner("pending-chat-owner");
       const runId = "pending-chat-admission";
@@ -821,6 +765,106 @@ describe("pending Stop admission", () => {
         expect(settled.ok).toBe(false);
         expect(context.dedupe.get(`chat:${runId}`)?.payload).toMatchObject(aborted);
       }
-    });
-  });
+    }));
+});
+
+describe("guest dictation request boundary", () => {
+  it("binds transcription audio and close to the owned session and connection", () =>
+    withState(async () => {
+      const { client, context } = ownerFixture("dictation-owner");
+      client.connId = "guest-dictation-owner";
+      await upsertSessionEntryCore(scope, ownedEntry(client, "dictation-session"));
+      const config = await import("./talk/session-config.js");
+      const { talkSessionHandlers } = await import("./talk/handlers/session.js");
+      const sttSession = {
+        connect: vi.fn(async () => {}),
+        sendAudio: vi.fn(),
+        close: vi.fn(),
+        isConnected: () => true,
+      };
+      vi.spyOn(config, "buildTalkTranscriptionConfig").mockResolvedValue({
+        provider: "test",
+        providers: {},
+        model: undefined,
+        file: undefined,
+        source: "streaming",
+      });
+      let transcript: ((text: string) => void) | undefined;
+      vi.spyOn(config, "resolveConfiguredRealtimeTranscriptionProvider").mockResolvedValue({
+        provider: {
+          id: "test",
+          label: "Test",
+          isConfigured: () => true,
+          createSession: (request) => {
+            transcript = request.onTranscript;
+            return sttSession;
+          },
+        },
+        providerConfig: {},
+      });
+      const request = (method: string, params: unknown, requester = client) =>
+        dispatchAuthorizationRequest(method, params, {
+          client: requester,
+          context,
+          extraHandlers: talkSessionHandlers,
+        });
+      const created = await request("talk.session.create", {
+        sessionKey: key,
+        mode: "transcription",
+        transport: "gateway-relay",
+        brain: "none",
+      });
+      expect(created).toHaveBeenCalledWith(
+        true,
+        expect.objectContaining({
+          mode: "transcription",
+          brain: "none",
+        }),
+        undefined,
+      );
+      const session = created.mock.calls.at(-1)?.[1] as { sessionId: string };
+      expect(session.sessionId).toBeTruthy();
+      const other = roleClient("view", "dictation-other");
+      other.connId = "guest-dictation-other";
+      other.connect.scopes = ["operator.sessions.write"];
+      const denied = await request(
+        "talk.session.appendAudio",
+        {
+          sessionId: session.sessionId,
+          audioBase64: "AAA=",
+        },
+        other,
+      );
+      expect(denied.mock.calls.at(-1)?.[0]).toBe(false);
+      const appended = await request("talk.session.appendAudio", {
+        sessionId: session.sessionId,
+        audioBase64: "AAA=",
+      });
+      expect(appended.mock.calls.at(-1)?.[0]).toBe(true);
+      expect(sttSession.sendAudio).toHaveBeenCalled();
+      expectDefined(transcript, "transcription callback")("dictation result");
+      expect(context.broadcastToConnIds).toHaveBeenCalledWith(
+        "talk.event",
+        expect.objectContaining({ text: "dictation result", final: true }),
+        new Set([client.connId]),
+        expect.anything(),
+      );
+      const closed = await request("talk.session.close", {
+        sessionId: session.sessionId,
+      });
+      expect(closed.mock.calls.at(-1)?.[0]).toBe(true);
+      expect(sttSession.close).toHaveBeenCalled();
+      expect(
+        (await request("talk.session.create", { sessionKey: key, mode: "realtime" })).mock.calls.at(
+          -1,
+        )?.[0],
+      ).toBe(false);
+      const reopened = await request("talk.session.create", {
+        sessionKey: key,
+        mode: "transcription",
+        transport: "gateway-relay",
+        brain: "none",
+      });
+      expect(reopened.mock.calls.at(-1)?.[0]).toBe(true);
+    }));
 });

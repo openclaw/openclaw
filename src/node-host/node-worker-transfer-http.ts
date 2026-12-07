@@ -9,6 +9,7 @@ import {
   buildCloudflareAccessHeaders,
   type CloudflareAccessCredentials,
 } from "../../packages/gateway-client/src/cloudflare-access.js";
+import { parseUnixGatewayUrl } from "../../packages/gateway-client/src/unix-target.js";
 import { MAX_WORKSPACE_INVENTORY_TOTAL_BYTES } from "../gateway/worker-environments/workspace-inventory-limits.js";
 import type { Root } from "../infra/fs-safe.js";
 import { isPathInside } from "../infra/path-guards.js";
@@ -53,18 +54,9 @@ function transferUrl(gatewayUrl: string, routePath: string): URL {
   return url;
 }
 
-function waitForTlsPin(request: ClientRequest, expectedRaw?: string): Promise<void> {
-  if (!expectedRaw?.trim()) {
-    return Promise.resolve();
-  }
-  const expected = normalizeTlsFingerprint(expectedRaw);
+function waitForTlsPin(request: ClientRequest, expected: string): Promise<void> {
   if (!expected) {
-    return Promise.reject(
-      new NodeWorkerTransferHttpError(
-        "invalid-tls-fingerprint",
-        "worker transfer gateway TLS fingerprint is invalid",
-      ),
-    );
+    return Promise.resolve();
   }
   return new Promise<void>((resolve, reject) => {
     let settled = false;
@@ -134,15 +126,26 @@ export async function withNodeWorkerTransferHttpRequest<T>(
   params: NodeWorkerTransferHttpRequest,
   consume: (response: IncomingMessage) => Promise<T>,
 ): Promise<T> {
-  const url = transferUrl(params.gatewayUrl, params.routePath);
+  const unix = parseUnixGatewayUrl(params.gatewayUrl);
+  const url = unix
+    ? new URL(`http://localhost${unix.path.replace(/\/$/u, "")}${params.routePath}`)
+    : transferUrl(params.gatewayUrl, params.routePath);
   if (params.cloudflareAccess && url.protocol !== "https:") {
     throw new NodeWorkerTransferHttpError(
       "cloudflare-access-requires-tls",
       "Cloudflare Access credentials require HTTPS worker transfer",
     );
   }
+  const tlsFingerprint = normalizeTlsFingerprint(params.tlsFingerprint);
+  if (url.protocol === "https:" && params.tlsFingerprint?.trim() && !tlsFingerprint) {
+    throw new NodeWorkerTransferHttpError(
+      "invalid-tls-fingerprint",
+      "worker transfer gateway TLS fingerprint is invalid",
+    );
+  }
   const transport = url.protocol === "https:" ? https : http;
   const request = transport.request(url, {
+    ...(unix ? { socketPath: unix.socketPath } : {}),
     method: params.method,
     headers: {
       ...params.headers,
@@ -150,7 +153,7 @@ export async function withNodeWorkerTransferHttpRequest<T>(
       ...(params.cloudflareAccess ? buildCloudflareAccessHeaders(params.cloudflareAccess) : {}),
     },
     signal: params.signal,
-    ...(url.protocol === "https:" && params.tlsFingerprint
+    ...(url.protocol === "https:" && tlsFingerprint
       ? { rejectUnauthorized: false, session: Buffer.alloc(0) }
       : {}),
   });
@@ -196,7 +199,7 @@ export async function withNodeWorkerTransferHttpRequest<T>(
   });
   const send = async () => {
     if (url.protocol === "https:") {
-      await waitForTlsPin(request, params.tlsFingerprint);
+      await waitForTlsPin(request, tlsFingerprint);
     }
     writerSignal.throwIfAborted();
     await params.writeBody?.(async (chunk) => {
@@ -285,7 +288,10 @@ export async function withNodeWorkerTransferHttpRequest<T>(
   return consumed.value;
 }
 
-export async function requireNodeWorkerTransferOk(response: IncomingMessage): Promise<void> {
+export async function requireNodeWorkerTransferOk(
+  response: IncomingMessage,
+  declaredUploadBytes?: number,
+): Promise<void> {
   if (response.statusCode === 200) {
     return;
   }
@@ -296,14 +302,17 @@ export async function requireNodeWorkerTransferOk(response: IncomingMessage): Pr
   } catch {
     payload = undefined;
   }
-  if (
-    response.statusCode === 413 &&
-    isRecord(payload) &&
-    payload.error === "workspace_transfer_limit"
-  ) {
-    throw new NodeWorkerWorkspaceTransferError(
-      "workspace-transfer-limit: gateway rejected workspace transfer caps",
-    );
+  if (response.statusCode === 413) {
+    if (isRecord(payload) && payload.error === "workspace_transfer_limit") {
+      throw new NodeWorkerWorkspaceTransferError(
+        "workspace-transfer-limit: gateway rejected workspace transfer caps",
+      );
+    }
+    if (declaredUploadBytes !== undefined) {
+      throw new NodeWorkerWorkspaceTransferError(
+        `workspace-transfer-failed: HTTP 413 for workspace upload (${declaredUploadBytes} bytes declared). Check request body size limits along the upload route.`,
+      );
+    }
   }
   if (
     response.statusCode === 400 &&

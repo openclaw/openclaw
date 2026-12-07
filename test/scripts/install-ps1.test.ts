@@ -103,3 +103,77 @@ runWithPowerShell.each(["valid", "missing-head", "broken-gitfile", "subdirectory
     expect(result.status, result.stdout + result.stderr).toBe(0);
   },
 );
+const runHandoffFixture = (scenario: string) => {
+  const result = runPowerShell([
+    "-File",
+    "test/scripts/install-ps1-handoff.ps1",
+    "-InstallerPath",
+    join(process.cwd(), SCRIPT_PATH),
+    "-FixtureRoot",
+    harness.createTempDir("openclaw-install-handoff-"),
+    "-Scenario",
+    scenario,
+  ]);
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+};
+runWithPowerShell("prints a manual setup command after batch process creation fails", () => {
+  runHandoffFixture("failure");
+});
+const runWithWindowsPowerShell = process.platform === "win32" ? runWithPowerShell : it.skip;
+runWithWindowsPowerShell(
+  "executes a batch shim in a literal special-character path and preserves its exit status",
+  () => {
+    runHandoffFixture("launch");
+  },
+);
+runWithWindowsPowerShell("resolves drive-root and linked Git checkout paths without Node", () => {
+  const define = (name: string) => `function ${name} {\n${body(name)}}`;
+  const root = harness.createTempDir("openclaw-install-path-");
+  const physical = join(root, "physical");
+  const result = runPowerShell([
+    "-Command",
+    `$ErrorActionPreference = 'Stop'
+${define("Resolve-PhysicalDirectoryPath")}
+${define("Resolve-GitCheckoutPath")}
+$env:PATH = "$env:SystemRoot\\System32;$env:SystemRoot\\System32\\WindowsPowerShell\\v1.0"
+if (Get-Command node -ErrorAction SilentlyContinue) { throw 'Node must be absent' }
+$physical = '${physical.replaceAll("'", "''")}'
+$alias = Join-Path '${root.replaceAll("'", "''")}' 'alias [checkout]'
+$null = New-Item -ItemType Directory -Path (Join-Path $physical 'nested')
+$null = New-Item -ItemType Junction -Path $alias -Target $physical
+Resolve-GitCheckoutPath -RepoDir "$env:SystemDrive\\openclaw-drive-root-checkout"
+Resolve-GitCheckoutPath -RepoDir (Join-Path $alias 'nested\\checkout')
+Resolve-GitCheckoutPath -RepoDir $alias`,
+  ]);
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+  const [driveRoot, nested, linked] = result.stdout.trim().toLowerCase().split(/\r?\n/);
+  expect(driveRoot).toMatch(/^[A-Za-z]:\\openclaw-drive-root-checkout$/);
+  expect(nested).toBe(join(physical, "nested", "checkout").toLowerCase());
+  expect(linked).toBe(physical.toLowerCase());
+});
+runWithPowerShell("replaces an existing command wrapper when reinstalling", () => {
+  const define = (name: string) => `function ${name} {\n${body(name)}}`;
+  const wrapper = join(harness.createTempDir("openclaw-install-wrapper-"), "openclaw.cmd");
+  const result = runPowerShell([
+    "-Command",
+    `$ErrorActionPreference = 'Stop'
+${define("Publish-TextFileAtomically")}
+$path = '${wrapper.replaceAll("'", "''")}'
+Set-Content -LiteralPath $path -Value 'previous wrapper'
+Publish-TextFileAtomically -Path $path -Contents 'current wrapper'
+Get-Content -LiteralPath $path`,
+  ]);
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+  expect(result.stdout.trim()).toBe("current wrapper");
+});
+runWithPowerShell("restores a conflicted pull before continuing a Git install", () => {
+  const result = runPowerShell([
+    "-File",
+    "test/scripts/install-git-pull.ps1",
+    "-InstallerPath",
+    join(process.cwd(), SCRIPT_PATH),
+    "-FixtureRoot",
+    join(harness.createTempDir("openclaw-install-pull-"), "fixture"),
+  ]);
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+});

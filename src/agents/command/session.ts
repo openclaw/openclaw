@@ -52,6 +52,7 @@ import {
 } from "../../routing/session-key.js";
 import { isModelSelectionLocked } from "../../sessions/model-overrides.js";
 import { resolveSessionIdMatchSelection } from "../../sessions/session-id-resolution.js";
+import { waitForAgentInputAdmission } from "../../state/agent-database-preparation-context.js";
 import { sessionDeliveryChannel } from "../../utils/delivery-context.read.js";
 import {
   AgentSelectionRequiredError,
@@ -164,7 +165,9 @@ export function buildExplicitSessionIdSessionKey(params: {
   sessionId: string;
   agentId?: string;
 }): string {
-  return `agent:${normalizeAgentId(params.agentId)}:explicit:${params.sessionId.trim()}`;
+  return normalizeStoreSessionKey(
+    `agent:${normalizeAgentId(params.agentId)}:explicit:${params.sessionId.trim()}`,
+  );
 }
 
 async function collectSessionIdMatchesForRequest(opts: {
@@ -377,7 +380,11 @@ export async function resolveStoredSessionKeyForSessionId(opts: {
 }
 
 async function resolveSessionKeyForRequestInternal(
-  opts: SessionRequest & { createMissingSessionId: boolean; prepareBoundEntry?: boolean },
+  opts: SessionRequest & {
+    createMissingSessionId: boolean;
+    prepareBoundEntry?: boolean;
+    signal?: AbortSignal;
+  },
 ): Promise<SessionKeyResolution> {
   const sessionCfg = opts.cfg.session;
   const scope = sessionCfg?.scope ?? "per-sender";
@@ -460,32 +467,41 @@ async function resolveSessionKeyForRequestInternal(
     agentId: storeAgentId,
   });
   const ctx: MsgContext | undefined = opts.to?.trim() ? { From: opts.to } : undefined;
-  let sessionKey: string | undefined =
+  // Command preparation needs one owned entry. Exact reads preserve the SQLite target and
+  // Doctor guards without enumerating the agent store or exposing hidden run-owned rows.
+  // Store reads, routing and the session controller share the persisted locator: a request-cased
+  // key would let the nested run claim this session under a second alias and wait on itself.
+  // Normalize before main-alias matching, which compares the stored spelling.
+  const requestSessionKey =
     (!unownedBareSessionKey && explicitSessionKey
       ? canonicalizeMainSessionAlias({
           cfg: opts.cfg,
           agentId: storeAgentId,
-          sessionKey: explicitSessionKey,
+          sessionKey: normalizeStoreSessionKey(explicitSessionKey),
         })
       : undefined) ??
     (!unownedBareSessionKey && ctx
       ? resolveSessionKey(scope, ctx, mainKey, storeAgentId)
       : undefined);
-
-  // Command preparation needs one owned entry. Exact reads preserve the SQLite target and
-  // Doctor guards without enumerating the agent store or exposing hidden run-owned rows.
-  // Exclusion and lookup share the persisted locator; routing keeps the request key.
-  const storeSessionKey = sessionKey ? normalizeStoreSessionKey(sessionKey) : undefined;
+  let sessionKey = requestSessionKey ? normalizeStoreSessionKey(requestSessionKey) : undefined;
+  if (opts.prepareBoundEntry && sessionKey) {
+    await waitForAgentInputAdmission(storeAgentId, {
+      cfg: opts.cfg,
+      storePath,
+      sessionKey,
+      signal: opts.signal,
+    });
+  }
   const sessionEntry =
-    storeSessionKey &&
-    !isInternalSessionEffectsKey(storeSessionKey) &&
+    sessionKey &&
+    !isInternalSessionEffectsKey(sessionKey) &&
     !(
       opts.prepareBoundEntry &&
       captureSessionActorStorageOwner(
         {
           agentId: storeAgentId,
           storePath,
-          sessionKey: storeSessionKey,
+          sessionKey,
         },
         { assertCurrent() {}, authorize() {} },
       )
@@ -493,7 +509,7 @@ async function resolveSessionKeyForRequestInternal(
       ? await readSessionEntryReadOnlyInWorker({
           agentId: storeAgentId,
           storePath,
-          sessionKey: storeSessionKey,
+          sessionKey,
         })
       : undefined;
 
@@ -523,6 +539,13 @@ async function resolveSessionKeyForRequestInternal(
       requestedSessionId,
     );
     if (selectedMatch) {
+      if (opts.prepareBoundEntry) {
+        await waitForAgentInputAdmission(selectedMatch.resolution.agentId ?? storeAgentId, {
+          cfg: opts.cfg,
+          ...selectedMatch.resolution,
+          signal: opts.signal,
+        });
+      }
       return {
         ...selectedMatch.resolution,
         sessionEntry: await readCommandSessionIdMatch(selectedMatch.resolution, requestedSessionId),
@@ -550,11 +573,15 @@ async function resolveSessionKeyForRequestInternal(
       sessionId: requestedSessionId,
       agentId: explicitSessionAgentId,
     });
-    return {
-      agentId: explicitSessionAgentId,
-      sessionKey,
-      storePath,
-    };
+    if (opts.prepareBoundEntry) {
+      await waitForAgentInputAdmission(explicitSessionAgentId, {
+        cfg: opts.cfg,
+        storePath,
+        sessionKey,
+        signal: opts.signal,
+      });
+    }
+    return { agentId: explicitSessionAgentId, sessionKey, storePath };
   }
 
   return { agentId: storeAgentId, sessionKey, sessionEntry, storePath };
@@ -601,9 +628,7 @@ export async function resolveSession(
         })
       : undefined;
   const sessionEntry =
-    memory && sessionKey
-      ? readCapturedSessionActorEntry(memory, normalizeStoreSessionKey(sessionKey))
-      : routedEntry;
+    memory && sessionKey ? readCapturedSessionActorEntry(memory, sessionKey) : routedEntry;
   const now = Date.now();
 
   const sessionAgentId =
@@ -698,7 +723,9 @@ export async function resolveSession(
     sessionId,
     sessionKey,
     sessionEntry: resolvedSessionEntry,
-    storePath,
+    // Nested command/runner admission must retain the selected memory owner,
+    // not create a second controller under the configured durable store.
+    storePath: memory?.path ?? storePath,
     isNewSession,
     previousSessionId: isNewSession ? sessionEntry?.sessionId : undefined,
     automaticReset,

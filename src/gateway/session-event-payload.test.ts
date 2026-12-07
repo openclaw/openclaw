@@ -20,6 +20,27 @@ function wire(value: unknown): unknown {
   return JSON.parse(JSON.stringify(value));
 }
 
+it.each([false, true])(
+  "keeps the ordered wire envelope separate from its row (lifecycle=%s)",
+  (lifecycle) => {
+    const sessionRow = Object.freeze({ ...row, model: "synthetic", hasActiveSubagentRun: false });
+    const result = buildGatewaySessionSnapshot({ sessionRow, lifecycle });
+    expect(Object.keys(result)[0]).toBe("session");
+    expect(Object.keys(result).slice(-2)).toEqual(["subagentRunState", "hasActiveSubagentRun"]);
+    expect(result.session).not.toBe(sessionRow);
+    expect(result.session).not.toHaveProperty("session");
+    expect(wire(result)).toMatchObject({
+      session: { key: row.key, updatedAt: 1, hasActiveSubagentRun: false },
+      hasActiveSubagentRun: false,
+    });
+    expect(sessionRow.model).toBe("synthetic");
+    if (lifecycle) {
+      expect(result).not.toHaveProperty("model");
+      expect(result.session).not.toHaveProperty("model");
+    }
+  },
+);
+
 it.each([
   ["titlePending", true, false],
   ["lastAssistantMessage", { text: "Previous answer", timestamp: 100 }, null],
@@ -89,6 +110,13 @@ it("scopes the global goal to its resolved agent", () => {
   expectBoth(buildGatewaySessionSnapshot({ sessionRow, agentId: "main" }), {
     goal: sessionRow.goal,
   });
+});
+
+it("publishes and explicitly clears the background-process wait independently of run liveness", () => {
+  expectBoth(wire(snapshot({ waitingForBackgroundProcess: true })), {
+    waitingForBackgroundProcess: true,
+  });
+  expectBoth(wire(snapshot({})), { waitingForBackgroundProcess: null });
 });
 
 it("preserves active run id ownership across omitted, liveness, and exact states", () => {
@@ -177,10 +205,6 @@ it.each([
       {
         key: "agent:main:terminal",
         sessionId: "terminal-session",
-        createdAt: 50,
-        lastReadAt: 150,
-        lastActivityAt: 120,
-        unread: false,
         updatedAt: 100,
         startedAt: 100,
       },
@@ -194,11 +218,10 @@ it.each([
           seq: 1,
           ts: 200,
           stream: "lifecycle",
-          controlUiVisible: true,
           data: { phase: "end", startedAt: 100, endedAt: 200, aborted },
         },
       },
     ),
-    { status, unread: true, lastActivityAt: 200, hasActiveRun: true, endedAt: 200, runtimeMs: 100 },
+    { status, hasActiveRun: true, endedAt: 200, runtimeMs: 100 },
   );
 });

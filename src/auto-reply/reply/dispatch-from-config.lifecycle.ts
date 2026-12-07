@@ -1,8 +1,13 @@
 import crypto from "node:crypto";
 import { readChannelContextGatewayContextResolver } from "../../channels/message-access/admission-evidence.js";
+import {
+  combineAgentRunTerminalOutcomes,
+  type AgentRunTerminalOutcome,
+} from "../../channels/turn/agent-run-terminal-outcome.js";
 import { isSessionWorkStartInvalidatedError } from "../../config/sessions/lifecycle.js";
 import { isRecoverableTerminalSessionStatus } from "../../config/sessions/terminal-status.js";
 import { logVerbose } from "../../globals.js";
+import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
 import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { withSessionControllerSource } from "../../sessions/session-controller.context.js";
 import {
@@ -34,6 +39,7 @@ import {
   DispatchReplyOperationAbortedError,
   isDispatchReplyOperationAbortedError,
 } from "./dispatch-from-config.abort.js";
+import { deferLifecycleBlockedDispatchClaim } from "./dispatch-from-config.claim-retry.js";
 import {
   resolveDispatchResetAdmission,
   shouldLetSlackRoutedThreadBypassBusyReplyOperation,
@@ -65,6 +71,7 @@ export function createDispatchReplyOperationCoordinator(
 ) {
   let dispatchReplyOperation: ReplyOperation | undefined;
   let admittedExpectedSessionId: string | undefined;
+  let admittedDatabaseIncarnation: string | undefined;
   let dispatchAbortOperation: ReplyOperation | undefined;
   let preDispatchAbortOperation: ReplyOperation | undefined;
   let preDispatchLifecycleAdmission: SessionEffectRef | undefined;
@@ -73,8 +80,6 @@ export function createDispatchReplyOperationCoordinator(
   let dispatchLifecycleAbortController: AbortController | undefined;
   let preDispatchLifecycleInterrupted = false;
   let dispatchResetTriggered = false;
-  let allowRestartTombstoneParentFork = false;
-  let allowRestartTombstoneReset = false;
   const dispatchLifecycleWork = {
     owner: new Set<Promise<void>>(),
     delivery: new Set<Promise<void>>(),
@@ -209,11 +214,7 @@ export function createDispatchReplyOperationCoordinator(
   ): Promise<DispatchReplyOperationAcquisition> => {
     const input = readReplySourceInput(params.replyOptions);
     const assertRequestCurrent = () => {
-      const sourceAuthority = input?.sourceAdapter?.authority;
-      sourceAuthority?.assertCurrent();
-      if (params.replyOptions?.operatorAuthority !== sourceAuthority) {
-        params.replyOptions?.operatorAuthority?.assertCurrent();
-      }
+      input?.sourceAdapter?.authority?.assertCurrent?.();
       params.replyOptions?.internalEventExecution?.assertCurrent?.();
     };
     const commandTurn = resolveCommandTurnContext(params.ctx);
@@ -253,18 +254,13 @@ export function createDispatchReplyOperationCoordinator(
         sessionKey: params.dispatchOperationSessionKey,
         storePath: params.operationSessionStoreEntry.storePath,
       });
-      ({
-        resetTriggered: dispatchResetTriggered,
-        allowRestartTombstoneParentFork,
-        allowRestartTombstoneReset,
-      } = await resolveDispatchResetAdmission({
+      ({ resetTriggered: dispatchResetTriggered } = await resolveDispatchResetAdmission({
         agentId: params.agentId,
         cfg: params.cfg,
         ctx: params.ctx,
         entry: params.operationSessionStoreEntry.entry,
         hasPluginOwnedBinding,
         sessionKey: params.dispatchOperationSessionKey,
-        storePath: params.operationSessionStoreEntry.storePath,
       }));
     }
     if (phase !== "pre_dispatch" && preDispatchLifecycleInterrupted) {
@@ -413,8 +409,14 @@ export function createDispatchReplyOperationCoordinator(
         return { status: "ready" };
       }
       if (!mailboxClaim) {
+        // Commands skip ingress staging; a blocked turn still needs visible input custody.
+        await params.replyOptions?.userTurnTranscriptRecorder?.stageApproved?.({
+          runId: params.replyOptions?.runId ?? input.instance.id,
+          assertCurrent: assertRequestCurrent,
+        });
         const selected = claimSessionControllerTask(input, () => {}, replyTurnKind);
         try {
+          using _ = observeDiagnosticsTimelinePhases("reply.admission.mailbox_wait");
           mailboxClaim = await selected;
         } catch (error) {
           if (input.abortSignal.aborted) {
@@ -428,6 +430,7 @@ export function createDispatchReplyOperationCoordinator(
     try {
       admission = await admitReplyTurn({
         mailboxClaim,
+        operatorAuthority: params.replyOptions?.operatorAuthority,
         runId: params.replyOptions?.runId,
         onDatabaseRegistration: params.replyOptions?.onDatabaseRegistration,
         assertRequestCurrent,
@@ -446,10 +449,9 @@ export function createDispatchReplyOperationCoordinator(
           params.initialDispatchReplyOperation,
         ].filter((operation): operation is ReplyOperation => operation !== undefined),
         storePath: params.operationSessionStoreEntry.storePath,
+        expectedDatabaseIncarnation: admittedDatabaseIncarnation,
         kind: replyTurnKind,
         resetTriggered: dispatchResetTriggered,
-        allowRestartTombstoneParentFork,
-        allowRestartTombstoneReset,
         routeThreadId: params.routeThreadId,
         originatingLeafEntryId: params.replyOptions?.turnAdoptionLifecycle?.originatingLeafEntryId,
         upstreamAbortSignal: input?.abortSignal ?? params.replyOptions?.abortSignal,
@@ -468,6 +470,14 @@ export function createDispatchReplyOperationCoordinator(
         }
       }
     } catch (error) {
+      const deferred = await deferLifecycleBlockedDispatchClaim(error, mailboxClaim);
+      if (deferred) {
+        if (input?.abortSignal.aborted || input?.retirementRequested) {
+          return { status: "aborted" };
+        }
+        admittedDatabaseIncarnation ??= deferred.databaseIncarnation;
+        return await ensureDispatchReplyOperation(phase, hasPluginOwnedBinding);
+      }
       if (mailboxClaim) {
         releaseSessionControllerClaim(mailboxClaim);
       }
@@ -532,7 +542,7 @@ export function createDispatchReplyOperationCoordinator(
       return { status: "busy" };
     }
     // Mark both initial and replacement admissions before a sibling can mistake
-    // this recovery for the terminal predecessor it observed (#86827).
+    // this recovery for the terminal predecessor it observed.
     if (
       replyTurnKind === "visible" &&
       isRecoverableTerminalSessionStatus(params.operationSessionStoreEntry.entry?.status) &&
@@ -590,7 +600,7 @@ export function createDispatchReplyOperationCoordinator(
     dispatchReplyOperation?.abortSignal ??
     params.replyOptions?.abortSignal;
   let observedReplyDelivery = false;
-  let agentRunTerminalOutcome: "completed" | "failed" | undefined;
+  let agentRunTerminalOutcome: AgentRunTerminalOutcome | undefined;
   const observeDeliveryProgress = (
     deliveryOutcome: Promise<ReplyDispatchDeliveryOutcome> | undefined,
     event: string,
@@ -636,9 +646,7 @@ export function createDispatchReplyOperationCoordinator(
         params.messageAuditTerminal?.observeRunId(start.runId);
       }),
       onAgentRunTerminalOutcome: (outcome) => {
-        if (outcome === "failed" || agentRunTerminalOutcome === undefined) {
-          agentRunTerminalOutcome = outcome;
-        }
+        agentRunTerminalOutcome = combineAgentRunTerminalOutcomes(agentRunTerminalOutcome, outcome);
         params.replyOptions?.onAgentRunTerminalOutcome?.(outcome);
       },
       ...(dispatchReplyOperation ? { replyOperation: dispatchReplyOperation } : {}),

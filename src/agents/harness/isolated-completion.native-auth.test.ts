@@ -1,6 +1,7 @@
 import { performance } from "node:perf_hooks";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
+import { describeFailoverError } from "../failover-error.js";
 import {
   isolatedReply as reply,
   isolatedCompletionMocks as mocks,
@@ -13,7 +14,7 @@ import {
   nativeAuthPlan,
 } from "../isolated-completion.test-support.js";
 import { apiKey, authStore, oauth, token } from "../model-catalog-fixtures.test-support.js";
-import type { PreparedAgentRuntimeAuthAttempt } from "../runtime-plan/prepare-auth.js";
+import type { PreparedAgentRuntimeAuthAttempt } from "../runtime-plan/types.js";
 
 const { createPluginMetadataSnapshot, makeRegistry } =
   await import("../../config/plugin-auto-enable.test-helpers.js");
@@ -263,5 +264,38 @@ describe("runIsolatedCompletion native authorization", () => {
         streamParams: { maxTokens: route.owner === "harness" ? 1_024 : 4_096, temperature: 0.2 },
       }),
     );
+  });
+
+  it("gives Test access the stored billing reason when the only profile is cooling", async () => {
+    const { modelRoute: _nativeRoute, ...identity } = nativeAuthPlan;
+    const plan = {
+      ...identity,
+      forwardedAuthProfileId: "openai:first",
+      forwardedAuthProfileSource: "auto" as const,
+      forwardedAuthProfileCandidateIds: ["openai:first"],
+    };
+    mocks.ensureAuthProfileStore.mockReturnValueOnce(
+      authStore(tokenProfiles("first"), {
+        usageStats: {
+          "openai:first": { cooldownUntil: Date.now() + 60_000, cooldownReason: "billing" },
+        },
+      }),
+    );
+    prepareAttempts(
+      { kind: "profile", plan, profileId: "openai:first" },
+      {
+        kind: "direct",
+        plan: { ...identity, modelRoute: apiRoute },
+        allowAuthProfileFallback: false,
+        requiresPriorProfileAttempt: true,
+      },
+    );
+    const dispatch = registerReply("unused");
+
+    const err = await runIsolatedCompletion(isolatedRequest()).catch((error: unknown) => error);
+
+    // The models probe maps this reason to "The provider reported a billing problem."
+    expect(describeFailoverError(err).reason).toBe("billing");
+    expect(dispatch).not.toHaveBeenCalled();
   });
 });

@@ -7,6 +7,7 @@ import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.s
 import { runSessionRegistryMaintenanceForStore } from "../../config/sessions/session-registry-maintenance.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { bindInProcessSubagentResume } from "../../gateway/in-process-subagent-resume.js";
 import { readSessionSendDeliveryAdmission } from "../../gateway/session-send-delivery.js";
 import { claimAgentRunContext, releaseAgentRunContext } from "../../infra/agent-run-registry.js";
 import {
@@ -18,7 +19,12 @@ import { createDeferredCore } from "../../shared/deferred.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { acceptCompactionSuccessor } from "../embedded-agent-runner/compaction-successor.js";
 import { createSubagentRunRecord } from "../subagent-test-fixtures.test-helpers.js";
+import {
+  COLLECTOR_CONTINUATION_REFUSAL,
+  CollectorContinuationError,
+} from "../subagents/collector-input-contract.js";
 import { subagentRuns } from "../subagents/registry/subagent-registry-memory.js";
+import * as registryRead from "../subagents/registry/subagent-registry-read.js";
 import { callAgentToolGatewayRequest } from "./in-process-gateway.js";
 import { prepareSessionsSendCommunication } from "./sessions-send-communication.js";
 const tempDirs = useSessionStoreTempDirs(afterAll, "sessions-send-lineage-");
@@ -28,12 +34,15 @@ const state = vi.hoisted(() => ({
   approve: vi.fn(),
   assertCaller: vi.fn(),
   task: undefined as unknown,
-  caller: { agentId: "main", sessionKey: "agent:main:source" },
+  caller: {
+    agentId: "main",
+    sessionKey: "agent:main:source",
+    operationalRunInstance: { runId: "source-run" },
+  },
 }));
 vi.mock("./gateway-caller-context.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./gateway-caller-context.js")>()),
   getGatewayToolCallerIdentity: () => state.caller,
-  captureGatewayToolCallerAssertion: () => state.assertCaller,
   resolveGatewayToolOperatorSelection: () => ({ assertCurrent: state.assertCaller }),
 }));
 vi.mock("./in-process-gateway.js", async (importOriginal) => ({
@@ -125,30 +134,23 @@ function expectNoApprovalOrDelivery(input: ReturnType<typeof operation>) {
   expect(state.approve).not.toHaveBeenCalled();
 }
 type Input = Parameters<typeof prepareSessionsSendCommunication>[0];
-type Gate = Awaited<ReturnType<typeof prepareSessionsSendCommunication>>;
-async function withGate(input: Input, check: (gate: Gate) => void | Promise<void>) {
+async function openGate(input: Input) {
   const gate = await prepareSessionsSendCommunication(input);
-  try {
-    await check(gate);
-  } finally {
-    gate.close();
-  }
+  return { ...gate, [Symbol.dispose]: gate.close };
 }
 async function denied(input: Input, error?: string) {
   await expect(prepareSessionsSendCommunication(input)).rejects.toThrow(error);
   expect(input.callGateway).not.toHaveBeenCalled();
 }
 async function delivered(input: Input) {
-  await withGate(input, async (gate) => {
-    await gate.callGateway(agentRequest(input));
-    expect(input.callGateway).toHaveBeenCalledOnce();
-  });
+  using gate = await openGate(input);
+  await gate.callGateway(agentRequest(input));
+  expect(input.callGateway).toHaveBeenCalledOnce();
 }
 async function deniedDispatch(input: Input, extra: Record<string, unknown>, error: string) {
-  await withGate(input, async (gate) => {
-    await expect(gate.callGateway(agentRequest(input, extra))).rejects.toThrow(error);
-    expect(input.callGateway).not.toHaveBeenCalled();
-  });
+  using gate = await openGate(input);
+  await expect(gate.callGateway(agentRequest(input, extra))).rejects.toThrow(error);
+  expect(input.callGateway).not.toHaveBeenCalled();
 }
 function childOf(parent: CommunicationEndpoint, entry: Partial<SessionEntry> = {}) {
   return endpoint("target", {
@@ -179,43 +181,28 @@ beforeEach(() => {
 });
 afterEach(() => vi.restoreAllMocks());
 describe("sessions_send communication boundary", () => {
-  it.each([false, true])(
-    "retains durable delivery identity for owned-task fallback=%s",
-    async (ownedTask) => {
-      const source = endpoint("source");
-      const target = ownedTask ? childOf(source) : endpoint("target");
-      if (ownedTask) {
-        state.task = {
-          runId: "task",
-          requesterSessionKey: source.sessionKey,
-          requesterAgentId: "main",
-        };
-      }
-      const input = operation(source, target);
-      const inputProvenance = {
-        kind: "inter_session" as const,
-        sourceTool: "sessions_send",
-        sourceSessionKey: input.source.sessionKey,
-      };
-      input.callGateway.mockImplementation(async () => {
-        const admitted = readSessionSendDeliveryAdmission({
-          agentId: "main",
-          sessionKey: input.target.sessionKey,
-          sessionId: "target",
-          runId: "saved-peer",
-        });
-        expect(admitted).toBeDefined();
-        expect(admitted!.delivery.source).not.toHaveProperty("lifecycleRevision");
-        expect(admitted!.delivery.target).not.toHaveProperty("lifecycleRevision");
+  it("retains durable delivery identity for peer input", async () => {
+    const input = operation(endpoint("source"), endpoint("target"));
+    const inputProvenance = {
+      kind: "inter_session" as const,
+      sourceTool: "sessions_send",
+      sourceSessionKey: input.source.sessionKey,
+    };
+    input.callGateway.mockImplementation(async () => {
+      const admitted = readSessionSendDeliveryAdmission({
+        agentId: "main",
+        sessionKey: input.target.sessionKey,
+        sessionId: "target",
+        runId: "saved-peer",
       });
-      await withGate({ ...input, inputProvenance }, async (gate) => {
-        await (ownedTask ? gate.callDurableGateway : gate.callGateway)(
-          agentRequest(input, { idempotencyKey: "saved-peer", inputProvenance }),
-        );
-        expect(input.callGateway).toHaveBeenCalledOnce();
-      });
-    },
-  );
+      expect(admitted).toBeDefined();
+      expect(admitted!.delivery.source).not.toHaveProperty("lifecycleRevision");
+      expect(admitted!.delivery.target).not.toHaveProperty("lifecycleRevision");
+    });
+    using gate = await openGate({ ...input, inputProvenance });
+    await gate.callGateway(agentRequest(input, { idempotencyKey: "saved-peer", inputProvenance }));
+    expect(input.callGateway).toHaveBeenCalledOnce();
+  });
 
   it.each([
     [undefined, undefined, false],
@@ -247,20 +234,29 @@ describe("sessions_send communication boundary", () => {
       request.sessionMutationCommitGuard?.();
       effect();
     });
-    await withGate(input, async (gate) => {
-      await expect(gate.callGateway(agentRequest(input))).rejects.toThrow("policy changed");
-      expect(effect).not.toHaveBeenCalled();
-    });
+    using gate = await openGate(input);
+    await expect(gate.callGateway(agentRequest(input))).rejects.toThrow("policy changed");
+    expect(effect).not.toHaveBeenCalled();
   });
 
   it.each(["send", "receive"] as const)(
-    "never %s denies same-agent peers before any prompt or delivery",
+    "never %s rejects forged task provenance before any prompt or delivery",
     async (direction) => {
       const input = operation(
         endpoint("source", direction === "send" ? neverSend : {}),
         endpoint("target", direction === "receive" ? neverReceive : {}),
       );
-      await expect(prepareSessionsSendCommunication(input)).rejects.toThrow("disabled");
+      await denied(
+        {
+          ...input,
+          inputProvenance: {
+            kind: "inter_session",
+            sourceTool: "subagent_announce",
+            sourceRole: "subagent",
+          },
+        },
+        "disabled",
+      );
       expectNoApprovalOrDelivery(input);
     },
   );
@@ -280,7 +276,7 @@ describe("sessions_send communication boundary", () => {
         communication: { send: "always" },
       }),
     );
-    await expect(prepareSessionsSendCommunication(input)).rejects.toThrow("disabled");
+    await denied(input, "disabled");
   });
   it("delivers parent and peer sends through recorded same-key rollover/recovery lineage", async () => {
     const { parent, entry: parentEntry } = await rotatedParent();
@@ -319,7 +315,6 @@ describe("sessions_send communication boundary", () => {
     );
     state.config = { tools: { agentToAgent: { enabled: true, allow: ["*"] } } };
     await replaceSessionEntry(parent, parent.entry!);
-    expect(loadSessionEntry(parent)?.updatedAt).toBe(expiredAt);
     await replaceSessionEntry(ancestor, ancestor.entry!);
     await replaceSessionEntry(target, target.entry!);
     const maintain = (apply: boolean) =>
@@ -365,31 +360,30 @@ describe("sessions_send communication boundary", () => {
     const input = operation();
     input.target.storePath = path.join(tempDirs.make(), "sessions.sqlite");
     await upsertSessionEntryCore(input.target, input.target.entry!);
-    await withGate(input, async (gate) => {
-      await acceptCompactionSuccessor({
-        currentTarget: { ...input.target, sessionId: "target" },
-        expectedEntry: {
-          sessionId: "target",
-          lifecycleRevision: undefined,
-          activeWriterRunId: undefined,
-        },
-        assertActive: gate.assertCurrent,
+    using gate = await openGate(input);
+    await acceptCompactionSuccessor({
+      currentTarget: { ...input.target, sessionId: "target" },
+      expectedEntry: {
+        sessionId: "target",
+        lifecycleRevision: undefined,
+        activeWriterRunId: undefined,
+      },
+      assertActive: gate.assertCurrent,
+      result: {
+        ok: true,
+        compacted: true,
         result: {
-          ok: true,
-          compacted: true,
-          result: {
-            summary: "Compacted context",
-            tokensBefore: 2,
-            tokensAfter: 1,
-            sessionId: "compacted",
-          },
+          summary: "Compacted context",
+          tokensBefore: 2,
+          tokensAfter: 1,
+          sessionId: "compacted",
         },
-        onCommitted: ({ entry }) =>
-          state.rows.set(input.target.sessionKey, { ...input.target, entry }),
-      });
-      await gate.callGateway(agentRequest(input));
-      expect(input.callGateway).toHaveBeenCalledOnce();
+      },
+      onCommitted: ({ entry }) =>
+        state.rows.set(input.target.sessionKey, { ...input.target, entry }),
     });
+    await gate.callGateway(agentRequest(input));
+    expect(input.callGateway).toHaveBeenCalledOnce();
   });
   it.each([undefined, "missing-original", "foreign-original"])(
     "refuses unconnected parent lineage (predecessor=%s) with respawn guidance",
@@ -424,24 +418,8 @@ describe("sessions_send communication boundary", () => {
   );
   it("does not request fresh consent during durable delivery recovery", async () => {
     const input = operation(endpoint("source", askSend));
-    await expect(
-      prepareSessionsSendCommunication({ ...input, allowApproval: false }),
-    ).rejects.toThrow("fresh human communication approval");
+    await denied({ ...input, allowApproval: false }, "fresh human communication approval");
     expectNoApprovalOrDelivery(input);
-  });
-  it("provenance strings cannot turn an optional peer send into task-owned work", async () => {
-    const input = operation(endpoint("source", neverSend));
-    await denied(
-      {
-        ...input,
-        inputProvenance: {
-          kind: "inter_session",
-          sourceTool: "subagent_announce",
-          sourceRole: "subagent",
-        },
-      },
-      "disabled",
-    );
   });
   it.each([
     [{}, selfOnly],
@@ -499,15 +477,185 @@ describe("sessions_send communication boundary", () => {
     );
     expect(claim).toBeDefined();
     try {
-      await withGate({ ...operation(source, target), access: { controllerOnly: true } }, (gate) => {
-        expect(gate.ownedTask).toBe(false);
-        releaseAgentRunContext(task.runId, claim);
-        expect(gate.assertCurrent).toThrow("controller access changed");
+      using gate = await openGate({
+        ...operation(source, target),
+        access: { controllerOnly: true },
       });
+      expect(gate.ownedTask).toBe(false);
+      releaseAgentRunContext(task.runId, claim);
+      expect(gate.assertCurrent).toThrow("controller access changed");
     } finally {
       releaseAgentRunContext(task.runId, claim);
       subagentRuns.delete(task.runId);
     }
+  });
+
+  function ownedCollectorInput(collect = true) {
+    const source = endpoint("source");
+    const input = operation(source, childOf(source, { swarmCollector: collect }));
+    const task = createSubagentRunRecord({
+      runId: "collector-run",
+      childSessionKey: input.target.sessionKey,
+      requesterSessionKey: source.sessionKey,
+      requesterAgentId: source.agentId,
+      controllerSessionKey: source.sessionKey,
+      collect,
+    });
+    state.task = task;
+    return { input, task };
+  }
+
+  it.each(["cleanup", "removal", "kill", "reconciliation", "controller cleanup"] as const)(
+    "retains collector guidance when %s wins during communication preparation",
+    async (transition) => {
+      const { input, task } = ownedCollectorInput();
+      const current =
+        transition === "removal"
+          ? null
+          : {
+              ...task,
+              ...(transition === "cleanup" || transition === "controller cleanup"
+                ? { cleanupCompletedAt: 1 }
+                : {}),
+              ...(transition === "controller cleanup"
+                ? { controllerSessionKey: "agent:main:other-controller" }
+                : {}),
+              ...(transition === "kill"
+                ? { killIntent: { requestedAt: 1, reason: "killed" as const } }
+                : {}),
+              ...(transition === "reconciliation"
+                ? { killReconciliation: { killedAt: 1, taskCancellationAccepted: true as const } }
+                : {}),
+            };
+      vi.spyOn(registryRead, "getLatestLiveSubagentRunByChildSessionKey")
+        .mockReturnValueOnce(task)
+        .mockReturnValue(current);
+      const error = await prepareSessionsSendCommunication(input).catch((cause: unknown) => cause);
+      if (!(error instanceof Error)) {
+        throw error;
+      }
+      expect(error).toBeInstanceOf(CollectorContinuationError);
+      expect(error.message).toBe(COLLECTOR_CONTINUATION_REFUSAL);
+      expectNoApprovalOrDelivery(input);
+    },
+  );
+
+  it.each([false, true])(
+    "keeps the captured collector classification across a successor (collect: %s)",
+    async (collect) => {
+      const { input, task } = ownedCollectorInput(collect);
+      using gate = await openGate(input);
+      state.task = {
+        ...task,
+        runId: "successor-run",
+        generation: (task.generation ?? 0) + 1,
+        collect: !collect,
+        cleanupCompletedAt: 1,
+      };
+      const error = await gate.callGateway(agentRequest(input)).catch((cause: unknown) => cause);
+      if (!(error instanceof Error)) {
+        throw error;
+      }
+      expect(error.message).toBe(
+        collect
+          ? COLLECTOR_CONTINUATION_REFUSAL
+          : "The target task ended or was cancelled; no message was sent.",
+      );
+      expect(error instanceof CollectorContinuationError).toBe(collect);
+      expectNoApprovalOrDelivery(input);
+    },
+  );
+
+  it.each(["controller", "source", "lineage"] as const)(
+    "preserves %s refusal for an owned collector",
+    async (boundary) => {
+      const { input, task } = ownedCollectorInput();
+      const sourceError = new Error("requester ended");
+      const assertSourceCurrent = vi.fn();
+      using gate = await openGate({ ...input, assertSourceCurrent });
+      if (boundary === "controller") {
+        state.task = {
+          ...task,
+          runId: "replacement-run",
+          generation: (task.generation ?? 0) + 1,
+          controllerSessionKey: "agent:main:other-controller",
+        };
+      } else if (boundary === "source") {
+        assertSourceCurrent.mockImplementation(() => {
+          throw sourceError;
+        });
+      } else {
+        changed(input, { factsInvalidated: true });
+      }
+      const error = await gate.callGateway(agentRequest(input)).catch((cause: unknown) => cause);
+      if (!(error instanceof Error)) {
+        throw error;
+      }
+      expect(error).not.toBeInstanceOf(CollectorContinuationError);
+      if (boundary === "source") {
+        expect(error).toBe(sourceError);
+      } else {
+        expect(error.message).toContain(
+          boundary === "controller" ? "controlled by another session" : "changed before delivery",
+        );
+      }
+      expectNoApprovalOrDelivery(input);
+    },
+  );
+
+  it("does not infer an owned collector from an unknown task's persisted marker", async () => {
+    const { input } = ownedCollectorInput();
+    state.task = undefined;
+    const error = await prepareSessionsSendCommunication({ ...input, expectTask: true }).catch(
+      (cause: unknown) => cause,
+    );
+    if (!(error instanceof Error)) {
+      throw error;
+    }
+    expect(error).not.toBeInstanceOf(CollectorContinuationError);
+    expect(error.message).toBe("The target task ended or was cancelled; no message was sent.");
+    expectNoApprovalOrDelivery(input);
+  });
+
+  it("continues an owned task after its run advances and refuses once it is killed", async () => {
+    const source = endpoint("source");
+    const target = childOf(source);
+    const task = createSubagentRunRecord({
+      runId: "first-run",
+      childSessionKey: target.sessionKey,
+      requesterSessionKey: source.sessionKey,
+      requesterAgentId: "main",
+    });
+    state.task = task;
+    const input = operation(source, target);
+    using gate = await openGate(input);
+    expect(gate.ownedTask).toBe(true);
+    // An exec wake, yield or follow-up moves the task to a new run.
+    state.task = { ...task, runId: "woken-run", generation: (task.generation ?? 0) + 1 };
+    const request = bindInProcessSubagentResume(
+      agentRequest(input, { idempotencyKey: "successor", expectedExistingSessionId: "stale" }),
+      {
+        caller: state.caller,
+        childSessionKey: target.sessionKey,
+        childSessionId: "stale",
+        previousRunId: "woken-run",
+        taskRunId: task.taskRunId ?? task.runId,
+        generation: (task.generation ?? 0) + 1,
+        createdAt: task.createdAt,
+      },
+    );
+    await gate.callGateway(request);
+    expect(input.callGateway).toHaveBeenCalledOnce();
+    input.callGateway.mockClear();
+    state.task = { ...task, runId: "woken-run", killIntent: { requestedAt: 1, reason: "killed" } };
+    await expect(gate.callGateway(agentRequest(input))).rejects.toThrow("ended or was cancelled");
+    expect(input.callGateway).not.toHaveBeenCalled();
+  });
+  it("a retained send whose task ended is refused", async () => {
+    const input = { ...operation(), expectTask: true };
+    state.task = null;
+    await denied(input, "ended or was cancelled");
+    expect(state.approve).not.toHaveBeenCalled();
   });
 
   it("only live exact owned tasks get the guidance exception", async () => {
@@ -518,105 +666,96 @@ describe("sessions_send communication boundary", () => {
       requesterSessionKey: source.sessionKey,
       requesterAgentId: "main",
     };
-    await withGate(operation(source, target), (gate) => {
+    {
+      using gate = await openGate(operation(source, target));
       expect(gate.ownedTask).toBe(true);
       state.task = undefined;
-      expect(gate.assertCurrent).toThrow("authority changed");
-    });
-    await expect(prepareSessionsSendCommunication(operation(source, target))).rejects.toThrow(
-      "disabled",
-    );
+      expect(gate.assertCurrent).toThrow("ended or was cancelled");
+    }
+    await denied(operation(source, target), "disabled");
   });
   it.each(["entry", "replacement"] as const)(
     "survives neutral %s metadata but keeps permission revocation sticky",
     async (kind) => {
       const input = operation();
-      await withGate(input, (gate) => {
-        const publish = (entry: SessionEntry) =>
-          changed(input, {
-            storePath: "/sessions",
-            facts:
-              kind === "entry"
-                ? {
-                    kind,
-                    previousSessionId: "target",
-                    sessionId: "target",
-                    category: null,
-                    clearMembers: false,
-                    communicationBinding: communicationEntryBinding(entry),
-                  }
-                : {
-                    kind,
-                    membership: [input.target.sessionKey, null, [], {}, entry.sessionId],
-                    lifecycleChanged: false,
-                    communicationBinding: communicationEntryBinding(entry),
-                  },
-          });
-        publish({ ...input.target.entry!, updatedAt: 9 });
-        expect(gate.assertCurrent).not.toThrow();
-        publish({ ...input.target.entry!, ...neverReceive });
-        expect(gate.assertCurrent).toThrow("changed");
-        publish(input.target.entry!);
-        expect(gate.assertCurrent).toThrow("changed");
-      });
+      using gate = await openGate(input);
+      const publish = (entry: SessionEntry) =>
+        changed(input, {
+          storePath: "/sessions",
+          facts:
+            kind === "entry"
+              ? {
+                  kind,
+                  previousSessionId: "target",
+                  sessionId: "target",
+                  category: null,
+                  clearMembers: false,
+                  communicationBinding: communicationEntryBinding(entry),
+                }
+              : {
+                  kind,
+                  membership: [input.target.sessionKey, null, [], {}, entry.sessionId],
+                  lifecycleChanged: false,
+                  communicationBinding: communicationEntryBinding(entry),
+                },
+        });
+      publish({ ...input.target.entry!, updatedAt: 9 });
+      expect(gate.assertCurrent).not.toThrow();
+      publish({ ...input.target.entry!, ...neverReceive });
+      expect(gate.assertCurrent).toThrow("changed");
+      publish(input.target.entry!);
+      expect(gate.assertCurrent).toThrow("changed");
     },
   );
-  it("ignores metadata notifications but fences unknown storage changes", async () => {
-    const input = operation();
-    await withGate(input, async (gate) => {
+  it.each(["unknown", "replacement"] as const)(
+    "ignores metadata but fences %s storage changes",
+    async (kind) => {
+      const input = operation();
+      using gate = await openGate(input);
       changed(input);
       await gate.refresh();
       expect(gate.assertCurrent).not.toThrow();
-      changed(input, { factsInvalidated: true });
+      changed(
+        input,
+        kind === "unknown"
+          ? { factsInvalidated: true }
+          : {
+              storePath: "/sessions",
+              facts: {
+                kind: "replacement",
+                membership: [input.target.sessionKey, null, [], {}, "target"],
+                lifecycleChanged: false,
+              },
+            },
+      );
       expect(gate.assertCurrent).toThrow("changed");
-    });
-  });
-
-  it("refuses a replacement without current communication facts", async () => {
-    const input = operation();
-    await withGate(input, (gate) => {
-      changed(input, {
-        storePath: "/sessions",
-        facts: {
-          kind: "replacement",
-          membership: [input.target.sessionKey, null, [], {}, "target"],
-          lifecycleChanged: false,
-        },
-      });
-      expect(gate.assertCurrent).toThrow("changed");
-    });
-  });
-  it("worker revocation and target redirection cannot pass admission", async () => {
+    },
+  );
+  it("worker revocation cannot pass admission", async () => {
     const input = operation();
     const source = vi.fn();
-    await withGate({ ...input, assertSourceCurrent: source }, async (gate) => {
-      await expect(
-        gate.callGateway({ method: "agent", params: { sessionKey: "agent:main:other" } }),
-      ).rejects.toThrow("redirected");
-      source.mockImplementation(() => {
-        throw new Error("worker revoked");
-      });
-      await expect(
-        gate.callGateway({ method: "agent", params: { sessionKey: input.target.sessionKey } }),
-      ).rejects.toThrow("worker revoked");
-      expect(input.callGateway).not.toHaveBeenCalled();
+    using gate = await openGate({ ...input, assertSourceCurrent: source });
+    source.mockImplementation(() => {
+      throw new Error("worker revoked");
     });
+    await expect(
+      gate.callGateway({ method: "agent", params: { sessionKey: input.target.sessionKey } }),
+    ).rejects.toThrow("worker revoked");
+    expect(input.callGateway).not.toHaveBeenCalled();
   });
   it("denies a missing configured target before creating it and binds only its approved creation", async () => {
     const missing = missingTarget();
     const input = operation(endpoint("source", neverSend), missing);
     await denied(input, "disabled");
-    await withGate(
-      {
-        ...operation(endpoint("source"), missing),
-        ensureTarget: async (assertCurrent) => {
-          assertCurrent();
-          sessionChanges.emit({ all: true, scope: { agentId: "main", topology: true } });
-          return endpoint("target");
-        },
+    using gate = await openGate({
+      ...operation(endpoint("source"), missing),
+      ensureTarget: async (assertCurrent) => {
+        assertCurrent();
+        sessionChanges.emit({ all: true, scope: { agentId: "main", topology: true } });
+        return endpoint("target");
       },
-      (gate) => expect(gate.assertCurrent).not.toThrow(),
-    );
+    });
+    expect(gate.assertCurrent).not.toThrow();
   });
 
   it("rejects an adapter changing the exact request before the host commit", async () => {
@@ -629,21 +768,19 @@ describe("sessions_send communication boundary", () => {
       request.sessionMutationCommitGuard?.();
       return undefined;
     });
-    await withGate(input, async (gate) => {
-      await expect(gate.callGateway(agentRequest(input))).rejects.toThrow("input changed");
-    });
+    using gate = await openGate(input);
+    await expect(gate.callGateway(agentRequest(input))).rejects.toThrow("input changed");
   });
 
   it("same-session source replies are not peer communication", async () => {
     const source = endpoint("source", { communication: { send: "never", receive: "never" } });
-    await withGate(operation(source, source), () => {
-      expect(state.approve).not.toHaveBeenCalled();
-    });
+    (await prepareSessionsSendCommunication(operation(source, source))).close();
+    expect(state.approve).not.toHaveBeenCalled();
   });
   it("always cannot override the disabled cross-agent access ceiling", async () => {
     state.config = { tools: { sessions: { visibility: "all" }, agentToAgent: { enabled: false } } };
     const input = operation(undefined, endpoint("target", {}, "peer"));
-    await expect(prepareSessionsSendCommunication(input)).rejects.toThrow();
+    await denied(input);
     expectNoApprovalOrDelivery(input);
   });
 
@@ -655,16 +792,16 @@ describe("sessions_send communication boundary", () => {
     await denied(input, "policy changed");
     state.config = {};
     const next = operation();
-    await withGate(next, async (gate) => {
-      state.config = selfOnly;
-      await expect(gate.callGateway(agentRequest(next))).rejects.toThrow("policy changed");
-      expect(next.callGateway).not.toHaveBeenCalled();
-    });
+    using gate = await openGate(next);
+    state.config = selfOnly;
+    await expect(gate.callGateway(agentRequest(next))).rejects.toThrow("policy changed");
+    expect(next.callGateway).not.toHaveBeenCalled();
   });
 
   it.each([
     ["message", { message: "unseen" }],
     ["agentId", { agentId: "peer" }],
+    ["target", { sessionKey: "agent:main:other" }],
     ["source", { inputProvenance: { sourceSessionKey: "foreign" } }],
   ] as const)("rejects changed %s before host admission", async (_field, params) => {
     const input = operation();
@@ -679,12 +816,7 @@ describe("sessions_send communication boundary", () => {
       const missing = missingTarget();
       const ensureTarget = vi.fn(async () => endpoint("target"));
       state.approve.mockRejectedValueOnce(new Error("refused"));
-      await expect(
-        prepareSessionsSendCommunication({
-          ...operation(endpoint("source"), missing),
-          ensureTarget,
-        }),
-      ).rejects.toThrow();
+      await denied({ ...operation(endpoint("source"), missing), ensureTarget });
       expect(ensureTarget).not.toHaveBeenCalled();
       if (reason === "never") {
         expect(state.approve).not.toHaveBeenCalled();
@@ -694,10 +826,9 @@ describe("sessions_send communication boundary", () => {
 
   it("freezes the approved bytes independently of caller-owned option objects", async () => {
     const input = operation();
-    await withGate(input, async (gate) => {
-      input.message = "changed after approval";
-      await expect(gate.callGateway(agentRequest(input))).rejects.toThrow("redirected");
-      expect(input.callGateway).not.toHaveBeenCalled();
-    });
+    using gate = await openGate(input);
+    input.message = "changed after approval";
+    await expect(gate.callGateway(agentRequest(input))).rejects.toThrow("redirected");
+    expect(input.callGateway).not.toHaveBeenCalled();
   });
 });

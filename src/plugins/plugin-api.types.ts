@@ -1,8 +1,14 @@
-import type { AgentHarness, AgentHarnessRegistrationOptions } from "../agents/harness/types.js";
+import type {
+  AgentHarness,
+  AgentHarnessImplementation,
+  AgentHarnessLegacyImplementation,
+  AgentHarnessV3,
+  AgentHarnessRegistrationOptions,
+} from "../agents/harness/types.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { OperatorScope } from "../gateway/operator-scopes.js";
-import type { GatewayRequestHandler } from "../gateway/server-methods/types.js";
+import type { GatewayRequestHandlerOptions } from "../gateway/server-methods/types.js";
 import type { InternalHookHandler } from "../hooks/internal-hook-types.js";
 import type { StorageProvider } from "../storage/types.js";
 import type {
@@ -23,7 +29,10 @@ import type {
 } from "./capability-provider.types.js";
 import type { CliBackendPlugin } from "./cli-backend.types.js";
 import type { PluginConversationBindingResolvedEvent } from "./conversation-binding.types.js";
-import type { PluginGatewayAccessPolicy } from "./gateway-access-policy.types.js";
+import type {
+  PluginGatewayAccessPolicy,
+  PluginGatewayAccessPolicyV2,
+} from "./gateway-access-policy.types.js";
 import type {
   PluginHookHandlerMap,
   PluginHookName,
@@ -71,6 +80,7 @@ import type {
   OpenClawPluginSecurityAuditCollector,
   OpenClawPluginService,
   OpenClawPluginServiceV2,
+  OpenClawPluginServiceV3,
   PluginInteractiveHandlerRegistration,
   PluginRegistrationMode,
   WidgetPresenter,
@@ -79,6 +89,7 @@ import type { UnifiedModelCatalogProviderPlugin } from "./provider-catalog.types
 import type { ProviderPlugin } from "./provider-plugin.types.js";
 import type {
   ContextEngineFactory,
+  LearnContribution,
   MemoryCorpusSupplement,
   MemoryPluginCapability,
   MemoryPromptSectionBuilder,
@@ -218,6 +229,11 @@ export type OpenClawPluginApi = {
   runtime: PluginRuntime;
   logger: PluginLogger;
   /**
+   * Plugin-owned metric families for diagnostics exporters (diagnostics-prometheus serves them).
+   * Requires plugins.entries.<id>.allowMetrics. Samples are dropped while no exporter listens.
+   */
+  metrics?: import("./plugin-metrics.js").PluginMetricsApi;
+  /**
    * Grouped facade over the existing flat session-related plugin API.
    * Flat methods remain supported for compatibility.
    */
@@ -268,6 +284,7 @@ export type OpenClawPluginApi = {
   };
   /**
    * Register a gateway RPC method for this plugin.
+   * Return a payload for automatic completion, or call `respond(...)` explicitly.
    *
    * Reserved core admin namespaces (`config.*`, `exec.approvals.*`,
    * `wizard.*`, `update.*`) always normalize to `operator.admin` even if a
@@ -275,7 +292,7 @@ export type OpenClawPluginApi = {
    */
   registerGatewayMethod: (
     method: string,
-    handler: GatewayRequestHandler,
+    handler: (opts: GatewayRequestHandlerOptions) => unknown,
     opts?: {
       scope?: OperatorScope;
       profileAccess?: "independent" | "required";
@@ -286,8 +303,14 @@ export type OpenClawPluginApi = {
       shareMaxAgeMs?: number;
     },
   ) => void;
+  /** Register repository preparation policy, selected by gateway.repositoryIntegration. */
+  registerRepositoryIntegration: (
+    integration: import("./repository-integration.types.js").RepositoryIntegration,
+  ) => void;
   /** Add a plugin-owned lifetime requirement to authenticated person admission. */
-  registerGatewayAccessPolicy: (policy: PluginGatewayAccessPolicy) => void;
+  registerGatewayAccessPolicy: (
+    policy: PluginGatewayAccessPolicy | PluginGatewayAccessPolicyV2,
+  ) => void;
   /** Register a sandboxed board widget source kind owned by this plugin. */
   /** Register a read-only external-session catalog with optional native adoption actions. */
   registerSessionCatalog: (provider: SessionCatalogProvider) => void;
@@ -312,7 +335,8 @@ export type OpenClawPluginApi = {
   registerService: {
     (service: OpenClawPluginService): void;
     (service: OpenClawPluginServiceV2): void;
-    (service: OpenClawPluginService | OpenClawPluginServiceV2): void;
+    (service: OpenClawPluginServiceV3): void;
+    (service: OpenClawPluginService | OpenClawPluginServiceV2 | OpenClawPluginServiceV3): void;
   };
   /** Register a local gateway discovery advertiser such as mDNS/Bonjour. */
   registerGatewayDiscoveryService: (service: OpenClawGatewayDiscoveryService) => void;
@@ -382,15 +406,18 @@ export type OpenClawPluginApi = {
   /** Register a versioned typed decision executor declared in the manifest. */
   registerDecisionProvider: (
     provider:
-      | import("../decisions/types.js").DecisionProviderV1
-      | import("../decisions/types-v2.js").DecisionProviderV2,
-  ) => void;
-  /** Register a compaction provider (pluggable summarization backend). */
-  registerCompactionProvider: (
-    provider: import("./compaction-provider.js").CompactionProvider,
+      | import("../decisions/provider-types.js").DecisionProviderV1
+      | import("../decisions/provider-types.js").DecisionProviderV2,
   ) => void;
   /** Register an agent harness implementation. */
-  registerAgentHarness: (harness: AgentHarness, options?: AgentHarnessRegistrationOptions) => void;
+  registerAgentHarness: {
+    (
+      harness: AgentHarnessLegacyImplementation<AgentHarness>,
+      options?: AgentHarnessRegistrationOptions,
+    ): void;
+    (harness: AgentHarnessV3, options?: AgentHarnessRegistrationOptions): void;
+    (harness: AgentHarnessImplementation, options?: AgentHarnessRegistrationOptions): void;
+  };
   /**
    * Register runtime-neutral tool-result middleware. Declare
    * `contracts.agentToolResultMiddleware` for every targeted runtime.
@@ -445,6 +472,8 @@ export type OpenClawPluginApi = {
   registerSessionSchedulerJob: OpenClawPluginSessionWorkflowApi["registerSessionSchedulerJob"];
   /** Register the active memory capability for this memory plugin (exclusive slot). */
   registerMemoryCapability: (capability: MemoryPluginCapability) => void;
+  /** Contribute a medium, guidance and subcommands to /learn turns (non-exclusive). */
+  registerLearnContribution: (contribution: LearnContribution) => void;
   /** Register an additive memory-adjacent prompt section (non-exclusive). */
   registerMemoryPromptSupplement: (builder: MemoryPromptSectionBuilder) => void;
   /** Register an async memory prompt preparation step (non-exclusive). */

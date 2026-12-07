@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { createOperationalRunInstanceRef } from "../agents/operational-run-instance.js";
+import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import {
   resetGatewayWorkAdmission,
   tryBeginGatewaySuspendAdmission,
@@ -91,20 +93,40 @@ it("keeps suspension preparation rate-limited while admission is closed", async 
   expect(suspension?.release()).toBe(true);
 });
 
-it("blocks a startup-gated method before dispatch with a retryable startup error", async () => {
+it.each(["chat.send", "web.login.start", "web.login.wait"])(
+  "blocks %s before dispatch during startup with a retryable error",
+  async (method) => {
+    const { context, handler, request } = setup();
+    context.unavailableGatewayMethods = new Set(STARTUP_UNAVAILABLE_GATEWAY_METHODS);
+    const blocked = await request(method);
+    expect(handler).not.toHaveBeenCalled();
+    expect(blocked.mock.calls[0]).toEqual([
+      false,
+      undefined,
+      expect.objectContaining({
+        code: "UNAVAILABLE",
+        retryable: true,
+        retryAfterMs: 500,
+        details: { reason: "startup-sidecars", method },
+      }),
+    ]);
+  },
+);
+
+it("admits current run tools during startup", async () => {
   const method = "sessions.list";
   const { context, handler, request } = setup();
   context.unavailableGatewayMethods = new Set(STARTUP_UNAVAILABLE_GATEWAY_METHODS);
-  const blocked = await request(method);
-  expect(handler).not.toHaveBeenCalled();
-  expect(blocked.mock.calls[0]).toEqual([
-    false,
-    undefined,
-    expect.objectContaining({
-      code: "UNAVAILABLE",
-      retryable: true,
-      retryAfterMs: 500,
-      details: { reason: "startup-sidecars", method },
-    }),
-  ]);
+  await withGatewayToolCallerIdentity(
+    {
+      agentId: "main",
+      sessionKey: "agent:main:startup-tools",
+      operationalRunInstance: createOperationalRunInstanceRef("startup-tools"),
+      receiptAuthority: () => true,
+    },
+    async () => {
+      expect(await request(method)).toHaveBeenCalledWith(true, undefined, undefined);
+      expect(handler).toHaveBeenCalledOnce();
+    },
+  );
 });

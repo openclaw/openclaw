@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { logWarn } from "../logger.js";
 import { resolveMcpTransportConfig } from "./mcp-transport-config.js";
@@ -86,6 +87,18 @@ describe("resolveMcpTransportConfig", () => {
     );
   });
 
+  const endpointWithUserinfo = new URL("https://example.com/fixture-route");
+  endpointWithUserinfo.username = `fixture-${randomUUID()}`;
+  endpointWithUserinfo.password = `fixture-${randomUUID()}`;
+  it.each([
+    ["https://invalid host/fixture-route?tenant=fixture-account", "valid HTTP or HTTPS URL"],
+    [endpointWithUserinfo.href, "authorization header"],
+  ])("explains why an endpoint is rejected without quoting it", (url, reason) => {
+    expect(resolveMcpTransportConfig("probe", { url })).toBeNull();
+    expect(logWarn).not.toHaveBeenCalledWith(expect.stringContaining("fixture-"));
+    expect(logWarn).toHaveBeenCalledWith(expect.stringContaining(reason));
+  });
+
   it("resolves SSE config by default", () => {
     const resolved = resolveMcpTransportConfig("probe", {
       url: "https://mcp.example.com/sse",
@@ -104,8 +117,36 @@ describe("resolveMcpTransportConfig", () => {
         Authorization: "Bearer token",
         "X-Count": "42",
       },
-      description: "https://mcp.example.com/sse",
+      description: "https://mcp.example.com",
     });
+  });
+
+  it("preserves literal TLS client paths from config", () => {
+    const resolved = resolveMcpTransportConfig("probe", {
+      url: "https://mcp.example.com/sse",
+      clientCert: " cert.pem ",
+      clientKey: " key.pem ",
+    });
+
+    expect(resolved).toEqual(
+      expect.objectContaining({
+        kind: "http",
+        clientCert: " cert.pem ",
+        clientKey: " key.pem ",
+      }),
+    );
+  });
+
+  it("treats whitespace-only TLS client paths from config as absent", () => {
+    const resolved = resolveMcpTransportConfig("probe", {
+      url: "https://mcp.example.com/sse",
+      clientCert: "   ",
+      clientKey: "\t",
+    });
+
+    expect(resolved).toEqual(expect.objectContaining({ kind: "http" }));
+    expect(resolved).not.toHaveProperty("clientCert");
+    expect(resolved).not.toHaveProperty("clientKey");
   });
 
   it.each([

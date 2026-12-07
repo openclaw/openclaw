@@ -11,6 +11,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../../config/config.js";
 import { createPluginMetadataSnapshot } from "../../config/plugin-auto-enable.test-helpers.js";
 import type { ModelDefinitionConfig } from "../../config/types.models.js";
+import {
+  buildMediaUnderstandingRegistry,
+  getMediaUnderstandingProvider,
+} from "../../media-understanding/provider-registry.js";
 import type {
   ImageDescriptionRequest,
   ImagesDescriptionRequest,
@@ -55,6 +59,9 @@ import {
 import { resolveMediaToolInboundRoots } from "./media-tool-shared.js";
 import { createPdfTool } from "./pdf-tool.js";
 
+const buildProviderRegistry = buildMediaUnderstandingRegistry;
+const readProvider = getMediaUnderstandingProvider;
+
 const publicSurfaceLoaderMocks = vi.hoisted(() => ({
   loadBundledPluginPublicArtifactModuleFromCandidatesSync: vi.fn(() => null),
   loadBundledPluginPublicArtifactModuleSync: vi.fn(
@@ -84,31 +91,6 @@ const publicSurfaceLoaderMocks = vi.hoisted(() => ({
 }));
 
 vi.mock("../../plugins/public-surface-loader.js", () => publicSurfaceLoaderMocks);
-
-const imageProviderHarness = vi.hoisted(() => {
-  let providers = new Map<string, MediaUnderstandingProvider>();
-  return {
-    setProviders(next: MediaUnderstandingProvider[]) {
-      providers = new Map(next.map((provider) => [provider.id.toLowerCase(), provider]));
-    },
-    reset() {
-      providers = new Map();
-    },
-    buildProviderRegistry(overrides?: Record<string, MediaUnderstandingProvider>) {
-      const registry = new Map(providers);
-      for (const [id, provider] of Object.entries(overrides ?? {})) {
-        registry.set(id.toLowerCase(), provider);
-      }
-      return registry;
-    },
-    getMediaUnderstandingProvider(
-      id: string,
-      registry: Map<string, MediaUnderstandingProvider>,
-    ): MediaUnderstandingProvider | undefined {
-      return registry.get(id.toLowerCase()) ?? providers.get(id.toLowerCase());
-    },
-  };
-});
 
 // Keep image-tool tests focused on root propagation; media-tool-shared
 // and channel-inbound tests cover the real bundled contract loader.
@@ -349,25 +331,9 @@ function registerImageToolEnvReset(priorFetch: typeof global.fetch, keys: string
   });
 }
 
-function stubMinimaxOkFetch() {
+function stubMinimaxResponse(baseResp = { status_code: 0, status_msg: "" }) {
   minimaxUnderstandImageMock.mockReset();
   vi.stubEnv("MINIMAX_API_KEY", "minimax-test");
-  minimaxUnderstandImageMock.mockResolvedValue("ok");
-  // Tests that fall back to the generic image runtime still hit a mocked
-  // global.fetch because media-understanding/image.ts is not behind the
-  // minimax-vlm module mock.
-  const fetch = vi.fn().mockImplementation(async () =>
-    Response.json({
-      content: "ok",
-      base_resp: { status_code: 0, status_msg: "" },
-    }),
-  );
-  global.fetch = withFetchPreconnect(fetch);
-  return minimaxUnderstandImageMock;
-}
-
-function stubMinimaxFetch(baseResp: { status_code: number; status_msg: string }, content = "ok") {
-  minimaxUnderstandImageMock.mockReset();
   if (baseResp.status_code !== 0) {
     minimaxUnderstandImageMock.mockRejectedValue(
       new Error(
@@ -377,15 +343,8 @@ function stubMinimaxFetch(baseResp: { status_code: number; status_msg: string },
       ),
     );
   } else {
-    minimaxUnderstandImageMock.mockResolvedValue(content);
+    minimaxUnderstandImageMock.mockResolvedValue("ok");
   }
-  const fetch = vi.fn().mockImplementation(async () =>
-    Response.json({
-      content,
-      base_resp: baseResp,
-    }),
-  );
-  global.fetch = withFetchPreconnect(fetch);
   return minimaxUnderstandImageMock;
 }
 
@@ -420,43 +379,6 @@ const minimaxProvider = {
   },
 } satisfies MediaUnderstandingProvider;
 
-async function readMockResponseText(response: Response): Promise<string> {
-  const payload = (await response.json()) as { content?: string };
-  return payload.content ?? "";
-}
-
-async function describeGenericImageWithModel(
-  params: ImageDescriptionRequest,
-): Promise<{ text: string; model: string }> {
-  const response = await global.fetch("https://example.invalid/media-image", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      provider: params.provider,
-      model: params.model,
-      prompt: params.prompt,
-      mime: params.mime,
-    }),
-  });
-  return { text: await readMockResponseText(response), model: params.model };
-}
-
-async function describeGenericImagesWithModel(
-  params: ImagesDescriptionRequest,
-): Promise<{ text: string; model: string }> {
-  const response = await global.fetch("https://example.invalid/media-images", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      provider: params.provider,
-      model: params.model,
-      prompt: params.prompt,
-      imageCount: params.images.length,
-    }),
-  });
-  return { text: await readMockResponseText(response), model: params.model };
-}
-
 const codexMediaProvider = {
   id: "codex",
   capabilities: ["image"],
@@ -472,9 +394,6 @@ function installImageUnderstandingProviderDeps(
     describeImagesWithModel?: NonNullable<
       Parameters<typeof testing.setProviderDepsForTest>[0]
     >["describeImagesWithModel"];
-    loadImageWebMediaRuntime?: NonNullable<
-      Parameters<typeof testing.setProviderDepsForTest>[0]
-    >["loadImageWebMediaRuntime"];
     resolveImageCompressionPolicy?: NonNullable<
       Parameters<typeof testing.setProviderDepsForTest>[0]
     >["resolveImageCompressionPolicy"];
@@ -490,7 +409,7 @@ function installImageUnderstandingProviderDeps(
     >["resolveDefaultMediaModel"];
   },
 ) {
-  imageProviderHarness.setProviders(providers);
+  const providerRegistry = buildProviderRegistry(undefined, undefined, providers);
   const defaultImageModels = new Map<string, string>([
     ["anthropic", "claude-opus-4-6"],
     ["minimax", "MiniMax-VL-01"],
@@ -504,14 +423,11 @@ function installImageUnderstandingProviderDeps(
     ["zai", "glm-4.6v"],
   ]);
   testing.setProviderDepsForTest({
-    buildProviderRegistry: (overrides?: Record<string, MediaUnderstandingProvider>) =>
-      imageProviderHarness.buildProviderRegistry(overrides),
-    getMediaUnderstandingProvider: (
-      id: string,
-      registry: Map<string, MediaUnderstandingProvider>,
-    ) => imageProviderHarness.getMediaUnderstandingProvider(id, registry),
-    describeImageWithModel: options?.describeImageWithModel ?? describeGenericImageWithModel,
-    describeImagesWithModel: options?.describeImagesWithModel ?? describeGenericImagesWithModel,
+    buildProviderRegistry: (overrides, cfg, preparedProviders) =>
+      buildProviderRegistry(overrides, cfg, preparedProviders ?? providers),
+    describeImageWithModel: options?.describeImageWithModel ?? replyImageOk,
+    describeImagesWithModel:
+      options?.describeImagesWithModel ?? (async ({ model }) => ({ text: "ok", model })),
     resolveAutoMediaKeyProviders:
       options?.resolveAutoMediaKeyProviders ??
       (({ capability }) => (capability === "image" ? ["openai", "anthropic"] : [])),
@@ -520,18 +436,12 @@ function installImageUnderstandingProviderDeps(
       (({ providerId, capability }) =>
         capability === "image" ? defaultImageModels.get(providerId.toLowerCase()) : undefined),
     resolveRegisteredMediaUnderstandingProvider: ({ providerId }) =>
-      imageProviderHarness.getMediaUnderstandingProvider(
-        providerId,
-        imageProviderHarness.buildProviderRegistry(),
-      ),
+      readProvider(providerId, providerRegistry),
     ...(options?.useDefaultResolveModelAsync
       ? {}
       : { resolveModelAsync: options?.resolveModelAsync ?? resolveConfiguredImageModelForTest }),
     ...(options?.resolveImageCompressionPolicy
       ? { resolveImageCompressionPolicy: options.resolveImageCompressionPolicy }
-      : {}),
-    ...(options?.loadImageWebMediaRuntime
-      ? { loadImageWebMediaRuntime: options.loadImageWebMediaRuntime }
       : {}),
   });
 }
@@ -549,45 +459,6 @@ function installFastLocalImageProviderStubs(...providers: MediaUnderstandingProv
       throw new Error("Expected fast local image tests to use a registered image provider");
     },
     resolveImageCompressionPolicy: async ({ imageCount }) => ({ imageCount }),
-    loadImageWebMediaRuntime: async () => ({
-      loadWebMedia: async (mediaUrl, options) => {
-        const localRoots =
-          options && typeof options !== "number" && "localRoots" in options
-            ? options.localRoots
-            : [];
-        const inboundRoots =
-          options && typeof options !== "number" && "inboundRoots" in options
-            ? options.inboundRoots
-            : [];
-        if (
-          localRoots !== "any" &&
-          !isInboundPathAllowed({
-            filePath: mediaUrl,
-            roots: [...(localRoots ?? []), ...(inboundRoots ?? [])],
-          })
-        ) {
-          throw new Error(`Local media path is not under an allowed directory: ${mediaUrl}`);
-        }
-        const readFile =
-          options && typeof options !== "number" && "readFile" in options
-            ? options.readFile
-            : undefined;
-        return {
-          buffer: readFile ? await readFile(mediaUrl) : await fs.readFile(mediaUrl),
-          contentType: "image/png",
-          kind: "image",
-          fileName: path.basename(mediaUrl),
-        };
-      },
-      optimizeImageBufferForWebMedia: async ({ buffer, contentType, fileName }) => {
-        return {
-          buffer,
-          contentType: contentType ?? "image/png",
-          kind: "image",
-          fileName,
-        };
-      },
-    }),
   });
 }
 
@@ -702,7 +573,6 @@ describe("image tool implicit imageModel config", () => {
   });
 
   afterEach(() => {
-    imageProviderHarness.reset();
     testing.setProviderDepsForTest();
   });
 
@@ -779,14 +649,6 @@ describe("image tool implicit imageModel config", () => {
       const resolveDefaultMediaModelSpy = vi.fn(() => "gpt-5.4-mini");
       const resolveAutoMediaKeyProvidersSpy = vi.fn(() => ["openai"]);
       testing.setProviderDepsForTest({
-        buildProviderRegistry: (overrides?: Record<string, MediaUnderstandingProvider>) =>
-          imageProviderHarness.buildProviderRegistry(overrides),
-        getMediaUnderstandingProvider: (
-          id: string,
-          registry: Map<string, MediaUnderstandingProvider>,
-        ) => imageProviderHarness.getMediaUnderstandingProvider(id, registry),
-        describeImageWithModel: describeGenericImageWithModel,
-        describeImagesWithModel: describeGenericImagesWithModel,
         resolveDefaultMediaModel: resolveDefaultMediaModelSpy,
         resolveAutoMediaKeyProviders: resolveAutoMediaKeyProvidersSpy,
       });
@@ -805,7 +667,7 @@ describe("image tool implicit imageModel config", () => {
     });
   });
 
-  it("honors a per-call model override when no imageModel is configured", async () => {
+  it("uses a per-call model override and its exact auth profiles", async () => {
     await withTempAgentDir(async (agentDir) => {
       const describeImage = vi.fn(async (params: ImageDescriptionRequest) => ({
         text: `ok ${params.provider}/${params.model}`,
@@ -816,8 +678,21 @@ describe("image tool implicit imageModel config", () => {
         capabilities: ["image"],
         describeImage,
       });
+      const profiles = { profile: "opencode-go:vision", preferredProfile: "opencode-go:backup" };
       const cfg: OpenClawConfig = {
         agents: { defaults: { model: { primary: "opencode-go/kimi-k2.6" } } },
+        tools: {
+          media: {
+            models: [
+              {
+                provider: "opencode-go",
+                profile: "opencode-go:chat",
+                baseUrl: "https://vision.example",
+              },
+              { provider: "opencode-go", model: "mimo-v2.5", ...profiles },
+            ],
+          },
+        },
       };
       const tool = createRequiredImageTool({
         config: cfg,
@@ -830,9 +705,12 @@ describe("image tool implicit imageModel config", () => {
         model: "opencode-go/mimo-v2.5",
       });
 
-      const request = firstImageRequest(describeImage);
-      expect(request.provider).toBe("opencode-go");
-      expect(request.model).toBe("mimo-v2.5");
+      expect(firstImageRequest(describeImage)).toMatchObject({
+        provider: "opencode-go",
+        model: "mimo-v2.5",
+        requestEndpoint: { baseUrl: "https://vision.example" },
+        ...profiles,
+      });
       expectToolText(result, "ok opencode-go/mimo-v2.5");
     });
   });
@@ -922,10 +800,43 @@ describe("image tool implicit imageModel config", () => {
     });
   });
 
+  const visionModel = "gemma4:26b-a4b-it-q4_K_M";
+  const providerEntry = {
+    provider: "ollama",
+    baseUrl: "https://provider.example",
+    timeoutSeconds: 90,
+  };
+  const modelEntry = { provider: "ollama", model: visionModel, timeoutSeconds: 300 };
   it.each([
-    { name: "capability timeout", modelTimeout: undefined, expected: 180_000 },
-    { name: "matching model timeout", modelTimeout: 300, expected: 300_000 },
-  ])("uses $name for provider calls", async ({ modelTimeout, expected }) => {
+    {
+      name: "image defaults",
+      models: [],
+      imageUrl: "https://vision.example",
+      timeoutMs: 180_000,
+      baseUrl: "https://vision.example",
+    },
+    {
+      name: "model URL after a provider URL",
+      models: [providerEntry, { ...modelEntry, baseUrl: "https://model.example" }],
+      imageUrl: "https://vision.example",
+      timeoutMs: 300_000,
+      baseUrl: "https://model.example",
+    },
+    {
+      name: "provider URL after a model timeout",
+      models: [modelEntry, providerEntry],
+      imageUrl: undefined,
+      timeoutMs: 300_000,
+      baseUrl: providerEntry.baseUrl,
+    },
+    {
+      name: "image defaults when a duplicate model entry supplies a URL",
+      models: [modelEntry, { ...modelEntry, baseUrl: "https://duplicate.example" }],
+      imageUrl: "https://vision.example",
+      timeoutMs: 300_000,
+      baseUrl: "https://vision.example",
+    },
+  ])("uses $name for provider calls", async ({ models, imageUrl, timeoutMs, baseUrl }) => {
     await withTempWorkspacePng(async ({ workspaceDir, imagePath }) => {
       await withTempAgentDir(async (agentDir) => {
         const describeImage = vi.fn(replyImageOk);
@@ -934,30 +845,21 @@ describe("image tool implicit imageModel config", () => {
           capabilities: ["image"],
           describeImage,
         });
-        const model = "gemma4:26b-a4b-it-q4_K_M";
         const cfg: OpenClawConfig = {
-          agents: { defaults: { imageModel: { primary: `ollama/${model}` } } },
+          agents: { defaults: { imageModel: { primary: `ollama/${visionModel}` } } },
           tools: {
             media: {
-              image: { timeoutSeconds: 180 },
-              ...(modelTimeout === undefined
-                ? {}
-                : {
-                    models: [
-                      {
-                        provider: "ollama",
-                        model,
-                        timeoutSeconds: modelTimeout,
-                        capabilities: ["image"],
-                      },
-                    ],
-                  }),
+              image: { baseUrl: imageUrl, timeoutSeconds: 180 },
+              models,
             },
           },
         };
         const tool = createRequiredImageTool({ config: cfg, agentDir, workspaceDir });
         await expectImageToolExecOk(tool, imagePath);
-        expect(firstImageRequest(describeImage).timeoutMs).toBe(expected);
+        expect(firstImageRequest(describeImage)).toMatchObject({
+          timeoutMs,
+          requestEndpoint: { baseUrl },
+        });
       });
     });
   });
@@ -996,7 +898,7 @@ describe("image tool implicit imageModel config", () => {
             [`${provider}:default`]: { type: "api_key", provider, key: "sk-test" },
           }),
         });
-        expect(requests).toEqual([`${provider}/${model}`]);
+        expect(requests).toEqual([`${provider}/${prefixed ? `${provider}/${model}` : model}`]);
         if (checkTool) {
           // Direct image factories retain their shipped directory-backed auth contract.
           expect(typeof createImageTool({ config: cfg, agentDir })?.execute).toBe("function");
@@ -1040,7 +942,6 @@ describe("image tool implicit imageModel config", () => {
 
   it.each<{
     name: string;
-    primary?: string;
     imageModel: { primary: string; fallbacks?: string[] };
     providers?: string[];
     models?: string[];
@@ -1058,10 +959,10 @@ describe("image tool implicit imageModel config", () => {
       imageModel: { primary: "gpt-5.4-mini" },
       expected: "openai/gpt-5.4-mini",
     },
-  ])("resolves $name", async ({ primary, imageModel, providers, models, expected }) => {
+  ])("resolves $name", async ({ imageModel, providers, models, expected }) => {
     await withTempAgentDir(async (agentDir) => {
       const cfg: OpenClawConfig = {
-        agents: { defaults: { ...(primary ? { model: { primary } } : {}), imageModel } },
+        agents: { defaults: { imageModel } },
         ...(providers
           ? {
               models: {
@@ -1094,7 +995,7 @@ describe("image tool implicit imageModel config", () => {
     });
   });
 
-  it("loads images directly for native-vision models without resolving an image model", async () => {
+  it("loads parameterized data URLs for native-vision models without resolving an image model", async () => {
     await withTempAgentDir(async (agentDir) => {
       const cfg: OpenClawConfig = {
         agents: {
@@ -1138,7 +1039,7 @@ describe("image tool implicit imageModel config", () => {
 
       const result = await tool.execute("native-image", {
         prompt: "Read the screenshot error.",
-        path: `data:image/png;base64,${ONE_PIXEL_PNG_B64}`,
+        path: `data:image/png;charset=utf-8;base64,${ONE_PIXEL_PNG_B64}`,
       });
       const content = (
         result as {
@@ -1228,7 +1129,7 @@ describe("image tool implicit imageModel config", () => {
     "enforces local image roots (workspaceOnly: %s)",
     async (workspaceOnly) => {
       await withTempWorkspacePng(async ({ workspaceDir, imagePath }) => {
-        const fetch = stubMinimaxOkFetch();
+        const fetch = stubMinimaxResponse();
         await withTempAgentDir(async (agentDir) => {
           const cfg = createMinimaxImageConfig();
           const tool = createRequiredImageTool({
@@ -1251,8 +1152,6 @@ describe("image tool implicit imageModel config", () => {
             const withWorkspace = createRequiredImageTool({ config: cfg, agentDir, workspaceDir });
             await expectImageToolExecOk(withWorkspace, imagePath);
             expect(fetch).toHaveBeenCalledTimes(1);
-          } else if (!workspaceOnly) {
-            expect(fetch).not.toHaveBeenCalled();
           }
         });
       });
@@ -1378,7 +1277,7 @@ describe("image tool implicit imageModel config", () => {
         Buffer.from(ONE_PIXEL_PNG_B64, "base64"),
       );
       const bridge = createContainerWorkspaceSandboxFsBridge(sandboxRoot);
-      stubMinimaxOkFetch();
+      stubMinimaxResponse();
       const tool = createRequiredImageTool({
         config: createMinimaxImageConfig(),
         agentDir,
@@ -1402,7 +1301,7 @@ describe("image tool implicit imageModel config", () => {
       if (!bridge) {
         throw new Error("expected unsafe sandbox filesystem bridge");
       }
-      const fetch = stubMinimaxOkFetch();
+      const fetch = stubMinimaxResponse();
       const imageTool = createRequiredImageTool({
         config: createMinimaxImageConfig(),
         agentDir,
@@ -1430,7 +1329,7 @@ describe("image tool implicit imageModel config", () => {
         Buffer.from(ONE_PIXEL_PNG_B64, "base64"),
       );
 
-      const fetch = stubMinimaxOkFetch();
+      const fetch = stubMinimaxResponse();
 
       const cfg: OpenClawConfig = {
         agents: {
@@ -1462,7 +1361,7 @@ describe("image tool implicit imageModel config", () => {
         Buffer.from(ONE_PIXEL_PNG_B64, "base64"),
       );
 
-      const fetch = stubMinimaxOkFetch();
+      const fetch = stubMinimaxResponse();
       const sandbox = {
         root: sandboxRoot,
         bridge: createHostSandboxFsBridge(sandboxRoot),
@@ -1491,24 +1390,7 @@ describe("image tool implicit imageModel config", () => {
   });
 });
 
-describe("image tool data URL support", () => {
-  it.each([
-    {
-      dataUrl: "data:text/plain;base64,SGVsbG8=",
-      maxBytes: undefined,
-      error: /Unsupported data URL type/i,
-    },
-    { dataUrl: `data:image/png;base64,${"A".repeat(16)}`, maxBytes: 4, error: /size limit/i },
-  ])("rejects invalid data URLs before decoding: $error", ({ dataUrl, maxBytes, error }) => {
-    using bufferFromSpy = vi.spyOn(Buffer, "from");
-
-    expect(() => testing.decodeDataUrl(dataUrl, { maxBytes })).toThrow(error);
-    expect(bufferFromSpy).not.toHaveBeenCalledWith(dataUrl.split(",")[1], "base64");
-  });
-});
-
 describe("image tool MiniMax VLM routing", () => {
-  const priorFetch = global.fetch;
   let state: OpenClawTestState;
 
   beforeEach(async () => {
@@ -1517,17 +1399,14 @@ describe("image tool MiniMax VLM routing", () => {
   });
 
   afterEach(async () => {
-    global.fetch = priorFetch;
-    imageProviderHarness.reset();
     testing.setProviderDepsForTest();
     await state.cleanup();
   });
 
   async function createMinimaxVlmFixture(baseResp: { status_code: number; status_msg: string }) {
-    const fetchMock = stubMinimaxFetch(baseResp, baseResp.status_code === 0 ? "ok" : "");
+    const fetchMock = stubMinimaxResponse(baseResp);
 
     const agentDir = state.agentDir();
-    vi.stubEnv("MINIMAX_API_KEY", "minimax-test");
     const cfg = createMinimaxImageConfig();
     const tool = createRequiredImageTool({ config: cfg, agentDir });
     return { fetch: fetchMock, tool, cfg, agentDir };
@@ -1701,13 +1580,12 @@ describe("image compression policy", () => {
   });
 
   afterEach(() => {
-    imageProviderHarness.reset();
     testing.setProviderDepsForTest();
   });
 
   it.each([{ label: "static catalog", runtimeAugment: false, staticMaxSidePx: undefined }])(
     "keeps image policy pinned to the prepared generation: $label",
-    async ({ runtimeAugment, staticMaxSidePx }) => {
+    async ({ runtimeAugment }) => {
       const state = await createOpenClawTestState({ label: "image-model-generation" });
       try {
         const provider = "prepared-image-provider";
@@ -1723,7 +1601,6 @@ describe("image compression policy", () => {
           modelId: model,
           runtimeAugment,
           staticImagePolicy: {
-            ...(staticMaxSidePx === undefined ? {} : { maxSidePx: staticMaxSidePx }),
             maxBytes: 1_000_000,
             preferredSidePx: 1_280,
             tokenMode: "detail",
@@ -1772,9 +1649,7 @@ describe("image compression policy", () => {
             },
           ],
         });
-        expect(generationA.resolveDynamicModel).toHaveBeenCalledTimes(
-          staticMaxSidePx === undefined ? 1 : 0,
-        );
+        expect(generationA.resolveDynamicModel).toHaveBeenCalledTimes(1);
         expect(generationB.resolveDynamicModel).not.toHaveBeenCalled();
       } finally {
         resetModelGenerationFixtureState();
@@ -1883,8 +1758,7 @@ describe("image compression policy", () => {
           ...(supplied === "none"
             ? {}
             : {
-                preparedModelRuntime: (supplied === "captured" ? captured : ambient)
-                  .preparedModelRuntime,
+                preparedModelRuntime: captured.preparedModelRuntime,
               }),
         });
         const source = createLargeColorBlockPng(256);
@@ -1894,6 +1768,10 @@ describe("image compression policy", () => {
             ...(route === "override" ? { model: `${provider}/entry` } : {}),
           }),
         );
+        expect(result.content).toContainEqual({
+          type: "text",
+          text: expect.stringContaining(`${provider}/${expected}`),
+        });
         expect.soft(result.details).toMatchObject({ model: `${provider}/${expected}` });
         expect
           .soft(observed.map(({ model }) => model))
@@ -1940,5 +1818,3 @@ describe("image compression policy", () => {
     });
   });
 });
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

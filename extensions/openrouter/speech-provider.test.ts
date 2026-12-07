@@ -58,6 +58,24 @@ describe("openrouter speech provider", () => {
     vi.unstubAllEnvs();
   });
 
+  it.each([
+    ["elevenlabs/eleven-multilingual-v2", 1.5, 1.2],
+    ["elevenlabs/eleven-multilingual-v2", 0.5, 0.7],
+    ["hexgrad/kokoro-82m", 1.5, 1.5],
+  ] as const)("sends %s speed %s as %s", async (model, speed, expected) => {
+    mockAudioResponse();
+    await buildOpenRouterSpeechProvider().synthesize({
+      text: "hello",
+      cfg: {},
+      providerConfig: { apiKey: "sk-test", speed },
+      providerOverrides: { model },
+      target: "audio-file",
+      timeoutMs: 1_000,
+    });
+    const { body } = requireFirstPostJsonRecordRequest(postJsonRequestMock, "speech request");
+    expect(body).toHaveProperty("speed", expected);
+  });
+
   it("advertises the documented ElevenLabs route", () => {
     expect(buildOpenRouterSpeechProvider().models).toContain("elevenlabs/eleven-turbo-v2");
   });

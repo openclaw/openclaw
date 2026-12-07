@@ -1,3 +1,4 @@
+import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import type { SessionAdmissionDatabaseClaim } from "../../config/sessions/session-accessor.sqlite-entry-admission.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { GatewayContextResolver } from "../../gateway/server-methods/types.js";
@@ -27,10 +28,10 @@ export type ReplyTurnAdmission =
     };
 
 export type ReplyTurnAdmissionParams = {
+  operatorAuthority?: AdmittedRunOperatorAuthority;
   mailboxClaim?: SessionControllerMailboxClaim;
   rotationEvidence?: ReturnType<typeof createReplyTurnRotationEvidence>;
   runId?: string;
-  recoveryAdmissionRunId?: string;
   assertRequestCurrent?: () => void;
   onDatabaseRegistration?: AgentDatabaseRequestExecutionSource["onRegistryChange"];
   /** Capture caller-owned selection during admission checks, including the writer-ordered recheck. */
@@ -40,13 +41,13 @@ export type ReplyTurnAdmissionParams = {
   sessionKey: string;
   sessionId: string;
   expectedSessionId?: string;
+  /** Preserve a refused pre-execution admission’s physical owner during source reselection. */
+  expectedDatabaseIncarnation?: string;
   /** Observed predecessors, from oldest to newest. */
   expectedActiveOperations?: readonly ReplyOperation[];
   storePath?: string;
   kind: ReplyTurnKind;
   resetTriggered: boolean;
-  allowRestartTombstoneParentFork?: boolean;
-  allowRestartTombstoneReset?: boolean;
   routeThreadId?: string | number;
   originatingLeafEntryId?: string | null;
   /**

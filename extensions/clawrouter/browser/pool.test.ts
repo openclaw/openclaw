@@ -40,36 +40,17 @@ async function fixture() {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
-    sessions: {
-      rows: [],
-      selectedKey: "main",
-      normalizeKey: unused,
-      refresh: unused,
-      observe: unused,
-      open: unused,
-      create: unused,
-      patch: unused,
+    get sessions() {
+      return unused();
     },
-    agents: {
-      rows: [],
-      selectedId: null,
-      defaultId: null,
-      scopeId: null,
-      select: unused,
-      setScope: unused,
-      refresh: unused,
+    get agents() {
+      return unused();
     },
-    navigation: { openPage: unused, pageHref: unused },
-    components: {
-      resolveAppearanceColor: unused,
-      mountDialog: unused,
-      mountAgentPicker: unused,
-      mountSelectPicker: unused,
-      mountAgentAvatar: unused,
-      mountAppearancePicker: unused,
-      mountAppearanceGlyph: unused,
-      mountSessionSummary: unused,
-      mountDashboard: unused,
+    get navigation() {
+      return unused();
+    },
+    get components() {
+      return unused();
     },
     ui: {
       invalidate: unused,
@@ -87,13 +68,14 @@ async function fixture() {
       registerAccessory: unused,
       registerWidget: unused,
       registerInlineView: unused,
+      registerNoticeView: unused,
       registerReplacement: unused,
       selectReplacement: unused,
     },
   };
   const stop = await plugin.activate(host);
   const container = document.body.appendChild(document.createElement("div"));
-  let context: ControlUiViewContext = {
+  const context: ControlUiViewContext = {
     host,
     signal: abort.signal,
     props: {},
@@ -103,7 +85,7 @@ async function fixture() {
   const mounted = page.mount(container, context) ?? assert.fail("The pool page did not mount");
   onTestFinished(() => {
     mounted.dispose?.();
-    if (typeof stop === "function") {
+    if (stop) {
       stop();
     }
     abort.abort();
@@ -116,15 +98,14 @@ async function fixture() {
     first,
     request,
     button: container.querySelector<HTMLButtonElement>("button") ?? assert.fail("No refresh"),
+    summary: () => container.querySelector(".clawrouter-pool__summary"),
+    alert: () => container.querySelector('[role="alert"]'),
     update(presented: boolean) {
-      context = { ...context, presented };
-      mounted.update?.(context);
+      mounted.update?.({ ...context, presented });
       flush();
     },
     notify() {
-      for (const listener of listeners) {
-        listener();
-      }
+      listeners.forEach((listener) => listener());
       flush();
     },
   };
@@ -143,36 +124,61 @@ const pool: ClawRouterPoolResult = {
 it("retains accepted pool content through refresh failure and clears the alert during retry", async () => {
   const f = await fixture();
   expect(f.button.disabled).toBe(true);
-  expect(f.container.textContent).toContain("Loading the latest pool status");
+  expect(f.container.textContent).toContain("Loading pool status");
+  expect(f.button.textContent).toBe("Refreshing");
   f.first.resolve(pool);
   await vi.waitFor(() => expect(f.button.disabled).toBe(false));
   expect(f.container.textContent).toContain("fixture-model");
-  const content = f.container.querySelector(".clawrouter-pool__summary");
+  const content = f.summary();
   const failed = createDeferred<ClawRouterPoolResult>();
   f.request.mockReturnValueOnce(failed.promise);
   f.button.click();
   f.button.click();
   flush();
   expect(f.request).toHaveBeenCalledTimes(2);
-  expect(f.container.querySelector(".clawrouter-pool__summary")).toBe(content);
+  expect(f.summary()).toBe(content);
   expect(f.button.disabled).toBe(true);
+  expect(f.button.textContent).toBe("Refreshing");
+  expect(f.container.textContent).not.toContain("Loading pool status");
   failed.reject(new Error("fixture-private is unavailable"));
   await vi.waitFor(() =>
-    expect(f.container.querySelector('[role="alert"]')?.textContent).toBe(
-      "[redacted] is unavailable",
+    expect(f.alert()?.textContent).toBe(
+      "Couldn’t load the ClawRouter pool. Select Refresh to try again.",
     ),
   );
-  expect(f.container.querySelector(".clawrouter-pool__summary")).toBe(content);
+  expect(f.container.textContent).not.toContain("is unavailable");
+  expect(f.summary()).toBe(content);
   const retry = createDeferred<ClawRouterPoolResult>();
   f.request.mockReturnValueOnce(retry.promise);
   f.button.click();
-  await vi.waitFor(() => expect(f.container.querySelector('[role="alert"]')).toBeNull());
-  expect(f.button.disabled).toBe(true);
-  expect(f.container.querySelector(".clawrouter-pool__summary")).toBe(content);
-  retry.resolve({ status: "not_configured", message: "Configure the provider to view its pool." });
-  await vi.waitFor(() => expect(f.button.disabled).toBe(false));
-  expect(f.container.textContent).toContain("Configure the provider to view its pool.");
-  expect(f.container.querySelector(".clawrouter-pool__summary")).toBeNull();
+  await vi.waitFor(() => expect(f.alert()).toBeNull());
+  expect(f.summary()).toBe(content);
+  retry.resolve({
+    status: "not_configured",
+    message: "No ClawRouter API key is available. Ask an admin to add one in Settings → Models.",
+  });
+  await vi.waitFor(() =>
+    expect(f.container.textContent).toContain(
+      "No ClawRouter API key is available. Ask an admin to add one in Settings → Models.",
+    ),
+  );
+  expect(f.summary()).toBeNull();
+});
+
+it("allows Refresh after the Gateway reports the pool is unavailable", async () => {
+  const f = await fixture();
+  const message = "Couldn’t load ClawRouter pool status. Select Refresh to try again.";
+  f.first.resolve({ status: "unavailable", message });
+  await vi.waitFor(() =>
+    expect(f.container.querySelector('[role="status"]')?.textContent).toBe(message),
+  );
+  expect(f.alert()).toBeNull();
+
+  f.request.mockResolvedValueOnce(pool);
+  f.button.click();
+  await vi.waitFor(() => expect(f.summary()).not.toBeNull());
+  expect(f.request).toHaveBeenCalledTimes(2);
+  expect(f.container.textContent).not.toContain(message);
 });
 
 it("retires reads when hidden or access changes without publishing their late result", async () => {
@@ -181,91 +187,60 @@ it("retires reads when hidden or access changes without publishing their late re
   const current = createDeferred<ClawRouterPoolResult>();
   f.request.mockReturnValueOnce(current.promise);
   f.update(true);
-  expect(f.request).toHaveBeenCalledTimes(2);
   f.first.reject(new Error("retired request"));
   current.resolve(pool);
   await vi.waitFor(() => expect(f.container.textContent).toContain("fixture-model"));
-  expect(f.container.querySelector('[role="alert"]')).toBeNull();
+  expect(f.alert()).toBeNull();
   f.connection.canRead = false;
   f.notify();
-  expect(f.container.textContent).toContain("Read access is required");
-  expect(f.container.querySelector(".clawrouter-pool__summary")).toBeNull();
+  expect(f.container.textContent).toContain("You need read access");
+  expect(f.summary()).toBeNull();
   expect(f.button.disabled).toBe(true);
 });
 
 it("matches grant traffic by provider and key suffix and updates totals after refresh", async () => {
   const f = await fixture();
-  const result: ClawRouterPoolResult = {
-    status: "ok",
-    pool: {
-      version: "clawrouter.pool.v1",
-      models: [],
-      grants: [
-        { key: "subscription/shared", provider: "alpha", windows: [], eligibility: {} },
-        { key: "oauth/shared", provider: "beta", windows: [], eligibility: {} },
-      ],
-      usage: {
-        lanes: [],
-        grants: [
-          {
-            provider: "alpha",
-            grantKey: "shared",
-            requests: 2,
-            inputTokens: 20,
-            outputTokens: 4,
-            cacheReadTokens: 1,
-            cacheWriteTokens: 3,
-            costMicros: 1_000_000,
-          },
-          {
-            provider: "alpha",
-            grantKey: "shared",
-            requests: 3,
-            inputTokens: 30,
-            outputTokens: 6,
-            cacheReadTokens: 2,
-            cacheWriteTokens: 4,
-            costMicros: 2_000_000,
-          },
-          {
-            provider: "beta",
-            grantKey: "shared",
-            requests: 17,
-            inputTokens: 170,
-            outputTokens: 34,
-            cacheReadTokens: 8,
-            cacheWriteTokens: 9,
-            costMicros: 7_000_000,
-          },
-          { provider: "alpha", grantKey: "other", requests: 99, costMicros: 99_000_000 },
-        ],
-      },
-    },
-  };
-  const trafficValues = () =>
-    Array.from(f.container.querySelectorAll(".clawrouter-pool__grant"), (grant) =>
-      Array.from(
-        grant.querySelectorAll(".clawrouter-pool__traffic dd"),
-        (value) => value.textContent,
-      ),
+  const result = structuredClone(pool);
+  result.pool.models = [];
+  result.pool.grants = [
+    { key: "subscription/shared", provider: "alpha", windows: [], eligibility: {} },
+    { key: "oauth/shared", provider: "beta", windows: [], eligibility: {} },
+  ];
+  result.pool.usage.grants = [
+    traffic("alpha", 2, 1, 3, 1),
+    traffic("alpha", 3, 2, 4, 2),
+    traffic("beta", 17, 8, 9, 7),
+    { provider: "alpha", grantKey: "other", requests: 99, costMicros: 99_000_000 },
+  ];
+  const cells = ".clawrouter-pool__traffic dd";
+  const expectTraffic = (...rows: string[]) =>
+    vi.waitFor(() =>
+      expect(
+        Array.from(f.container.querySelectorAll(".clawrouter-pool__grant"), (grant) =>
+          Array.from(grant.querySelectorAll(cells), (v) => v.textContent).join("|"),
+        ),
+      ).toEqual(rows),
     );
   f.first.resolve(result);
-  await vi.waitFor(() =>
-    expect(trafficValues()).toEqual([
-      ["5", "50", "10", "3", "7", "$3.00"],
-      ["17", "170", "34", "8", "9", "$7.00"],
-    ]),
-  );
+  await expectTraffic("5|50|10|3|7|$3.00", "17|170|34|8|9|$7.00");
 
   const refreshed = structuredClone(result);
   refreshed.pool.usage.grants[0]!.requests = 8;
   refreshed.pool.usage.grants[0]!.costMicros = 4_000_000;
   f.request.mockResolvedValueOnce(refreshed);
   f.button.click();
-  await vi.waitFor(() =>
-    expect(trafficValues()).toEqual([
-      ["11", "50", "10", "3", "7", "$6.00"],
-      ["17", "170", "34", "8", "9", "$7.00"],
-    ]),
-  );
+  await expectTraffic("11|50|10|3|7|$6.00", "17|170|34|8|9|$7.00");
 });
+
+function traffic(provider: string, requests: number, read: number, write: number, usd: number) {
+  return {
+    provider,
+    grantKey: "shared",
+    requests,
+    inputTokens: requests * 10,
+    outputTokens: requests * 2,
+    cacheReadTokens: read,
+    cacheWriteTokens: write,
+    costMicros: usd * 1_000_000,
+  };
+}

@@ -35,7 +35,7 @@ it.each([
   expect(stripReasoningTagsFromText(input)).toBe(expected);
 });
 
-// Issue #3952: code examples remain literal while real tags are removed.
+// Code examples remain literal while real tags are removed.
 const code = "```\n<think>code</think>\n```\n";
 it.each([
   ["Use `<final>` for final answers in code:\n```\n<final>42</final>\n```"],

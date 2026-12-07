@@ -14,9 +14,9 @@ vi.mock("./config-api.js", () => ({
 }));
 
 // mock-isolation: Synthesis uses fixture-owned transport and never performs external requests.
-vi.mock("openclaw/plugin-sdk/ssrf-runtime", () => ({
+vi.mock("openclaw/plugin-sdk/ssrf-runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/ssrf-runtime")>()),
   fetchWithSsrFGuard: fetchMock,
-  ssrfPolicyFromHttpBaseUrlAllowedHostname: () => undefined,
 }));
 
 const DIRECTIVE_POLICY = createSpeechDirectivePolicy();
@@ -62,7 +62,7 @@ describe("elevenlabs speech provider", () => {
   it.each([
     ["stability", "0", true, { overrides: { voiceSettings: { style: 0.25, stability: 0 } } }],
     ["similarity", "Infinity", true, { warnings: ["invalid similarityBoost value"] }],
-    ["speed", "2.01", true, { warnings: ["speed must be between 0.5 and 2"] }],
+    ["speed", "1.5", true, { overrides: { voiceSettings: { style: 0.25, speed: 1.2 } } }],
     ["speed", "invalid", false, {}],
   ] as const)(
     "preserves the %s=%s voice-setting directive",
@@ -77,6 +77,33 @@ describe("elevenlabs speech provider", () => {
       ).toEqual({ handled: true, ...expected });
     },
   );
+
+  it("keeps the configured output format in the resolved Talk config", () => {
+    const config = provider.resolveTalkConfig?.({
+      cfg: {},
+      baseTtsConfig: {},
+      talkProviderConfig: { outputFormat: "mp3_44100_128" },
+      timeoutMs: 1_000,
+    });
+    expect(config).toHaveProperty("outputFormat", "mp3_44100_128");
+  });
+
+  it("keeps general speech playable when a raw output format is saved", async () => {
+    const config = provider.resolveConfig?.({
+      cfg: {},
+      rawConfig: {
+        providers: { elevenlabs: { ...request.providerConfig, outputFormat: "pcm_44100" } },
+      },
+      timeoutMs: request.timeoutMs,
+    });
+    const result = await provider.synthesize({
+      ...request,
+      target: "audio-file",
+      providerConfig: expectDefined(config, "resolved ElevenLabs config"),
+    });
+    expect(sentRequest().url.searchParams.get("output_format")).toBe("mp3_44100_128");
+    expect(result.outputFormat).toBe("mp3_44100_128");
+  });
 
   it("forwards the core-resolved voice-list timeout", async () => {
     mockResponse(Response.json({ voices: [] }));
@@ -110,9 +137,9 @@ describe("elevenlabs speech provider", () => {
       providerConfig: {
         apiKey: "xi-test",
         modelId: "eleven_multilingual_v2",
-        voiceSettings: { stability: -1, similarityBoost: 2, style: Number.NaN, speed: 3 },
+        voiceSettings: { stability: -1, similarityBoost: 2, style: Number.NaN, speed: 1.5 },
       },
-      providerOverrides: { modelId: "eleven_turbo_v2_5", voiceSettings: { speed: 0.1 } },
+      providerOverrides: { modelId: "eleven_turbo_v2_5", voiceSettings: { speed: 0.5 } },
     });
     const { body } = sentRequest();
     expect(body).toHaveProperty("model_id", "eleven_flash_v2_5");
@@ -121,7 +148,7 @@ describe("elevenlabs speech provider", () => {
       similarity_boost: 0.75,
       style: 0,
       use_speaker_boost: true,
-      speed: 1,
+      speed: 0.7,
     });
   });
 

@@ -37,13 +37,39 @@
 // Stream custom syntax with --answer-chunk $'```json\n{"ok":true}\n```\nprose\n'.
 // Add --final-answer-phase to exercise the visible projection during each delta.
 // Add --list-filter-churn to --scenario memory-soak --mixed-rpc to rotate sidebar/search filters.
+// --operator-access-policy --operator-access-policies 40 enables one identified operator
+// and 40 policy plugins (one applicable retained grant). Combine memory-soak with
+// --stress-tools --stress-subagents for native child authority. A separate counting
+// pass can use --gateway-preload scripts/perf/plugin-access-authority-census.mjs.
+// --auth-availability-storm requires the matching fixture flag; alternate primary HTTP 429/success
+// through a real shared auth profile. Tool continuations stay successful. Writes mock counts even on failure.
 // --gateway-preload <file> imports benchmark instrumentation after tsx for source or dist entries;
 // result.json records its resolved path and SHA-256. Use the same instrumentation on both arms.
+// --chat-active-after-tool with --chat-active-hold-ms waits for the first text delta
+// after a committed tool result before sending queued/steering inputs. Requires --runs 1;
+// the stream continues during admission and holds completion for the requested interval.
+// --scenario chat.send --runs 20 --heap-snapshot captures active-<round>.heapsnapshot
+// after all primary requests arrive and any pre-release steering hold finishes,
+// before releasing their mock responses. Heap capture is diagnostic, not timing evidence.
+// Heap captures use a 131072-character string limit; match the analyzer's --string-limit.
+// --turn-start-phases also retains at most 100,000 raw reservation/worker observations
+// in turn-start-timeline.json. Observed clocks precede batched IPC; completed reservation
+// intervals can be reconstructed from elapsed/queue/execution times (rounded to ms).
+// blocking* labels describe the holder seen at enqueue, not every preceding queued job.
+// --resume-existing-turns reopens the same fixture/session keys after a process restart,
+// without resets or warmup. Seed once without it; reuse the same port and sandbox image.
+// Round zero measures the first concurrent turns; later rounds are the warm control.
 // Add --worktree-tool-churn to memory-soak --stress-tools --mixed-rpc to give each
 // foreground session its own managed worktree, read/grep its README, and cycle list searches.
 // This mode keeps a fixed viewer set instead of adding reconnect churn.
 // --stress-tool-search adds a verified catalog search before each --stress-tools execution.
 // --stress-network-tool adds a verified loopback HTTP tool inside each Code Mode cell.
+// Live heap staircase: use fresh clones of the same team-shape fixture with
+// --scenario memory-soak --team-stress --mixed-rpc --stress-tools --stress-network-tool
+// --runs 80 --live-run-counts 1,20,50,80 --soak-rounds 4 --warmup-ms 0
+// --retained-profile-ms 0 --live-run-heap timing. Repeat separately with retained
+// and allocation modes. live-run-heap.jsonl records the held cohorts and request digests.
+// Prepare the fixture on the compared schema before cloning it for heap measurements.
 // Fixed N/2N retention usage: transcript-broadcast-run-retention.md.
 // --poll-between-rounds keeps list/mixed-RPC polling active between memory-soak cohorts.
 // On a fresh team-shape fixture, exercise sidebar/search and usage refresh with:
@@ -63,6 +89,12 @@
 // before post-window collection or teardown; give each arm fresh, distinct paths.
 // --node-policy-churn adds a paired synthetic node and node list/describe/invoke traffic;
 // use memory-soak --mixed-rpc --plugins 40 --list-interval-ms 500 for policy load.
+// --session-row-churn-seconds 30 with transcript-broadcast --runs 23 --clients 20
+// --exact-clients 20 --row-mode sidebar --list-interval-ms 5000 --chunks 35
+// --chunk-interval-ms 1000 keeps real runs live while every key receives
+// token/activity metadata patches and transcript appends at staggered 1–3 s intervals
+// throughout 30 s (30/15/10 updates per key, 430 of each write across 23 keys).
+// The fixture plugin uses the public session writer; status remains run-owner controlled.
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createCipheriv, createHash, generateKeyPairSync, randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -74,14 +106,17 @@ import {
   readFileSync,
   realpathSync,
   renameSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { createServer } from "node:http";
 import type { HeapProfiler, Profiler } from "node:inspector";
 import path from "node:path";
 import { createHistogram } from "node:perf_hooks";
+import { DatabaseSync } from "node:sqlite";
 import { finished } from "node:stream/promises";
 import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { NodeStreamableHTTPServerTransport } from "@modelcontextprotocol/node";
 import { McpServer } from "@modelcontextprotocol/server";
@@ -129,8 +164,12 @@ import {
 } from "../lib/gateway-bench-runtime.ts";
 import { createGatewayWsClient } from "../lib/gateway-ws-client.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
+import { startGitHubVolumeFixture } from "./github-volume-fixture.ts";
+import { attachGitHubVolumeUi } from "./github-volume-ui.ts";
+import { startLiveRunHeapProbe } from "./live-run-heap-probe.ts";
 import { TEAM_STRESS_PLUGIN_IDS } from "./team-shape-stress-fixture.ts";
 import { createTeamStressFanoutReceipts } from "./team-shape-stress-receipts.ts";
+import { observeTurnStartReceipt, type TurnStartSample } from "./turn-start-report.ts";
 
 const { values } = parseArgs({
   options: {
@@ -156,30 +195,39 @@ const { values } = parseArgs({
     "sqlite-reply-census": { type: "boolean", default: false },
     "capture-responses": { type: "boolean", default: false },
     "list-filter-churn": { type: "boolean", default: false },
+    "session-row-churn-seconds": { type: "string", default: "0" },
     "trace-gc": { type: "boolean", default: false },
     "worker-memory": { type: "boolean", default: false },
     "worker-snapshots": { type: "boolean", default: false },
     "worker-retained-heap": { type: "boolean", default: false },
     "worker-heap-snapshot": { type: "boolean", default: false },
+    "knowledge-worker-heap": { type: "boolean", default: false },
     "worker-heap-done-file": { type: "string" },
     "worker-heap-peer-done-file": { type: "string" },
     "worker-baseline-dir": { type: "string" },
     "baseline-owners": { type: "boolean", default: false },
     "stress-shell-words": { type: "string", default: "0" },
     "stress-tools": { type: "boolean", default: false },
+    "exec-io-storm": { type: "boolean", default: false },
     "worktree-tool-churn": { type: "boolean", default: false },
     "stress-tool-search": { type: "boolean", default: false },
+    "oldgen-workload": { type: "boolean", default: false },
     "stress-network-tool": { type: "boolean", default: false },
     "attempt-setup-image": { type: "string" },
     "sandbox-image": { type: "string" },
+    "sandbox-turn-timeout-ms": { type: "string" },
     "cold-session-rounds": { type: "string", default: "0" },
     "turn-start-phases": { type: "boolean", default: false },
+    "resume-existing-turns": { type: "boolean", default: false },
+    "turn-start-workspace-mutations": { type: "boolean", default: false },
+    "turn-start-rich-context": { type: "boolean", default: false },
     "turn-start-advance-origin": { type: "boolean", default: false },
     "git-trace": { type: "boolean", default: false },
     "provider-delay-ms": { type: "string", default: "0" },
     "stress-session-store": { type: "boolean", default: false },
     "transcript-hydration-counts": { type: "boolean", default: false },
     "operator-access-policy": { type: "boolean", default: false },
+    "operator-access-policies": { type: "string", default: "1" },
     "session-event-wake": { type: "boolean", default: false },
     "cron-operator-turn": { type: "boolean", default: false },
     "authority-counts": { type: "boolean", default: false },
@@ -192,14 +240,21 @@ const { values } = parseArgs({
     "usage-rpc": { type: "boolean", default: false },
     "node-policy-churn": { type: "boolean", default: false },
     "team-stress": { type: "boolean", default: false },
+    "auth-availability-storm": { type: "boolean", default: false },
     "operator-model-policy": { type: "boolean", default: false },
     "team-stress-churn-ms": { type: "string", default: "1000" },
     "team-stress-list-weight": { type: "string", default: "2" },
     "team-stress-allocation-sampling": { type: "boolean", default: false },
     "team-stress-retention-sampling": { type: "boolean", default: false },
+    "live-run-heap": { type: "string" },
+    "live-run-counts": { type: "string" },
     "dashboard-rpc": { type: "boolean", default: false },
     "github-options-connected": { type: "boolean", default: false },
     "github-options-observe": { type: "boolean", default: false },
+    "github-volume-observe": { type: "boolean", default: false },
+    "github-volume-owner": { type: "string" },
+    "github-volume-forks": { type: "boolean", default: false },
+    "github-volume-no-etags": { type: "boolean", default: false },
     "github-observation-owner": { type: "string" },
     "github-availability-owner": { type: "string" },
     "github-state-handlers": { type: "string" },
@@ -212,6 +267,7 @@ const { values } = parseArgs({
     "startup-targets": { type: "string" },
     "startup-source-preload": { type: "string" },
     "gateway-preload": { type: "string" },
+    "post-doctor-fixture-script": { type: "string" },
     revision: { type: "string" },
     operations: { type: "string" },
     "warmup-operations": { type: "string" },
@@ -254,6 +310,7 @@ const { values } = parseArgs({
     "prompt-kib": { type: "string", default: "128" },
     "chat-attachment-kib": { type: "string", default: "0" },
     "chat-active-hold-ms": { type: "string", default: "0" },
+    "chat-active-after-tool": { type: "boolean", default: false },
     "heap-snapshot": { type: "boolean", default: false },
     "session-census": { type: "boolean", default: false },
     "fingerprint-retention": { type: "boolean", default: false },
@@ -278,6 +335,24 @@ if (!values["state-dir"]) {
 }
 if (values["worker-heap-snapshot"] && !values["worker-retained-heap"]) {
   throw new Error("--worker-heap-snapshot requires --worker-retained-heap");
+}
+if (
+  values["github-volume-observe"] &&
+  (!values["github-options-connected"] ||
+    !values["dashboard-rpc"] ||
+    path.resolve(values.entry) !== path.resolve("src/entry.ts"))
+) {
+  throw new Error(
+    "GitHub volume observation requires connected dashboard RPCs and --entry src/entry.ts",
+  );
+}
+if (
+  (values["github-volume-owner"] ||
+    values["github-volume-forks"] ||
+    values["github-volume-no-etags"]) &&
+  !values["github-volume-observe"]
+) {
+  throw new Error("GitHub volume fixture options require --github-volume-observe");
 }
 if (values["worker-baseline-dir"] && path.resolve(values.entry) !== path.resolve("src/entry.ts")) {
   throw new Error("--worker-baseline-dir requires --entry src/entry.ts");
@@ -311,6 +386,13 @@ if (values["dashboard-rpc"] && mockPort === port + 1) {
 }
 const scenario = values.scenario;
 const pluginCount = integer(values.plugins, "--plugins", 0);
+const operatorAccessPolicyCount = integer(
+  values["operator-access-policies"],
+  "--operator-access-policies",
+);
+if (operatorAccessPolicyCount !== 1 && !values["operator-access-policy"]) {
+  throw new Error("--operator-access-policies requires --operator-access-policy");
+}
 if (values["team-stress"] && (pluginCount < 4 || pluginCount > TEAM_STRESS_PLUGIN_IDS.length)) {
   throw new Error(
     `--team-stress requires --plugins between 4 and ${TEAM_STRESS_PLUGIN_IDS.length}`,
@@ -318,7 +400,13 @@ if (values["team-stress"] && (pluginCount < 4 || pluginCount > TEAM_STRESS_PLUGI
 }
 const teamPluginCatalog = values["team-stress"] || values["turn-start-phases"];
 const syntheticPluginCount = teamPluginCatalog ? 0 : pluginCount;
-const teamStressPlugins = TEAM_STRESS_PLUGIN_IDS.slice(0, pluginCount);
+const teamStressPlugins: string[] = TEAM_STRESS_PLUGIN_IDS.slice(0, pluginCount);
+if (values["turn-start-rich-context"]) {
+  if (!values["turn-start-phases"] || pluginCount < 5) {
+    throw new Error("--turn-start-rich-context requires --turn-start-phases and --plugins >= 5");
+  }
+  teamStressPlugins[teamStressPlugins.length - 1] = "memory-core";
+}
 if (values["plugin-update"] && scenario !== "plugins.reload") {
   throw new Error("--plugin-update requires --scenario plugins.reload");
 }
@@ -376,6 +464,17 @@ const gatewayPreload = values["gateway-preload"]
       sha256: createHash("sha256").update(readFileSync(values["gateway-preload"])).digest("hex"),
     }
   : undefined;
+const postDoctorFixtureScript = values["post-doctor-fixture-script"]
+  ? {
+      path: realpathSync(path.resolve(values["post-doctor-fixture-script"])),
+      sha256: createHash("sha256")
+        .update(readFileSync(values["post-doctor-fixture-script"]))
+        .digest("hex"),
+    }
+  : undefined;
+if (postDoctorFixtureScript && !values["team-stress"]) {
+  throw new Error("--post-doctor-fixture-script requires --team-stress");
+}
 const retentionScenario = scenario === "attempt-retention";
 if (
   values["list-filter-churn"] &&
@@ -395,9 +494,14 @@ const historyLastTurns = integer(values["history-last-turns"], "--history-last-t
 const historyPayloadBytes =
   integer(values["history-payload-kib"], "--history-payload-kib", 0) * 1024;
 const verifyHistoryReplay = values["verify-history-replay"];
-if ((historyTurns || values["seed-history"]) && !idleScenario && !soakScenario) {
+if (
+  (historyTurns || values["seed-history"]) &&
+  !idleScenario &&
+  !soakScenario &&
+  !values["turn-start-phases"]
+) {
   throw new Error(
-    "--history-turns and --seed-history require session-idle-retention or memory-soak",
+    "--history-turns and --seed-history require session-idle-retention, memory-soak, or warm --turn-start-phases",
   );
 }
 if (values["seed-history"] && !historyTurns) {
@@ -436,6 +540,9 @@ if (
   );
 }
 const toolScenario = scenario === "chat.send" || reasoningScenario;
+if (values["oldgen-workload"] && (!values["team-stress"] || !values["stress-tools"])) {
+  throw new Error("--oldgen-workload requires --team-stress and --stress-tools");
+}
 if (values["stress-tool-search"] && !values["stress-tools"]) {
   throw new Error("--stress-tool-search requires --stress-tools");
 }
@@ -443,6 +550,9 @@ if (values["stress-network-tool"] && !values["stress-tools"]) {
   throw new Error("--stress-network-tool requires --stress-tools");
 }
 const chatActiveHoldMs = integer(values["chat-active-hold-ms"], "--chat-active-hold-ms", 0);
+if (scenario === "chat.send" && values["heap-snapshot"] && values["turn-start-phases"]) {
+  throw new Error("Active heap snapshots require the cohort barrier; omit --turn-start-phases");
+}
 if (
   chatActiveHoldMs &&
   (scenario !== "chat.send" || values["session-event-wake"] || values["cron-operator-turn"])
@@ -584,6 +694,25 @@ if (
   );
 }
 const runCount = integer(values.runs ?? (scenario === "chat.send" ? "1" : "20"), "--runs");
+const requestedLiveRunHeapMode = values["live-run-heap"];
+if (
+  requestedLiveRunHeapMode !== undefined &&
+  requestedLiveRunHeapMode !== "timing" &&
+  requestedLiveRunHeapMode !== "allocation" &&
+  requestedLiveRunHeapMode !== "retained"
+) {
+  throw new Error("--live-run-heap must be timing, allocation, or retained");
+}
+const liveRunHeapMode = requestedLiveRunHeapMode;
+const liveRunCounts = values["live-run-counts"]
+  ?.split(",")
+  .map((count) => integer(count, "--live-run-counts"));
+if (liveRunCounts && (!liveRunHeapMode || liveRunCounts.some((count) => count > runCount))) {
+  throw new Error("--live-run-counts requires --live-run-heap and counts at most --runs");
+}
+if (values["chat-active-after-tool"] && (!chatActiveHoldMs || runCount !== 1)) {
+  throw new Error("--chat-active-after-tool requires --chat-active-hold-ms and --runs 1");
+}
 const sessionCount = idleScenario ? integer(values.sessions, "--sessions") : runCount;
 const historyBytesPerTurn = 16 * 1024;
 const historyReasoningBytes = 4 * 1024;
@@ -657,12 +786,55 @@ if (
 }
 const chunkCount = integer(values.chunks, "--chunks");
 const chunkIntervalMs = integer(values["chunk-interval-ms"], "--chunk-interval-ms", 0);
+const sessionRowChurnSeconds = integer(
+  values["session-row-churn-seconds"],
+  "--session-row-churn-seconds",
+  0,
+);
+if (
+  sessionRowChurnSeconds &&
+  (scenario !== "transcript-broadcast" ||
+    chunkCount * chunkIntervalMs < sessionRowChurnSeconds * 1000 + 2000)
+) {
+  throw new Error(
+    "Session row churn requires transcript-broadcast and a stream lasting churn seconds + 2 seconds",
+  );
+}
 const providerDelayMs = integer(values["provider-delay-ms"], "--provider-delay-ms", 0);
+const sandboxTurnTimeoutMs = values["sandbox-turn-timeout-ms"]
+  ? integer(values["sandbox-turn-timeout-ms"], "--sandbox-turn-timeout-ms")
+  : sessionRowChurnSeconds
+    ? Math.max(170_000, chunkCount * chunkIntervalMs + 30_000)
+    : 170_000;
+if (
+  sandboxTurnTimeoutMs > 600_000 ||
+  (values["sandbox-turn-timeout-ms"] && (!values["sandbox-image"] || !values["turn-start-phases"]))
+) {
+  throw new Error(
+    "--sandbox-turn-timeout-ms requires sandbox turn-start phases and at most 600000ms",
+  );
+}
 if (values["turn-start-phases"] && scenario !== "chat.send") {
   throw new Error("--turn-start-phases requires --scenario chat.send");
 }
+if (values["turn-start-phases"] && (!values["stress-tools"] || exactClients < 2)) {
+  throw new Error("--turn-start-phases requires --stress-tools and --exact-clients >= 2");
+}
+if (
+  values["resume-existing-turns"] &&
+  (!values["turn-start-phases"] || !values["sandbox-image"] || coldSessionRounds || historyTurns)
+) {
+  throw new Error(
+    "--resume-existing-turns requires warm sandbox turn-start phases without history seeding",
+  );
+}
 let measuredPhaseRound: number | undefined;
 const turnStartPhases: Array<Record<string, unknown>> = [];
+const unmeasuredTurnStartPhases: Array<Record<string, unknown>> = [];
+const turnStartSamples: TurnStartSample[] = [];
+const turnStartTimeline: Array<Record<string, unknown>> = [];
+let turnStartTimelineDropped = 0;
+const turnStartTimelineLimit = 100_000;
 const listIntervalMs = integer(values["list-interval-ms"], "--list-interval-ms", 0);
 if (soakScenario && values["list-filter-churn"] && !listIntervalMs) {
   throw new Error("memory-soak --list-filter-churn requires --list-interval-ms");
@@ -676,6 +848,18 @@ if (values["stress-tools"] && !toolScenario) {
   );
 }
 const stressShellWords = integer(values["stress-shell-words"], "--stress-shell-words", 0);
+if (
+  values["exec-io-storm"] &&
+  (process.platform !== "linux" ||
+    !values["team-stress"] ||
+    !values["stress-tools"] ||
+    !soakScenario ||
+    values["sandbox-image"])
+) {
+  throw new Error(
+    "--exec-io-storm requires Linux memory-soak --team-stress --stress-tools host exec",
+  );
+}
 // At most 50,007 source characters and about 10,000 syntax nodes, below both parser limits.
 if (stressShellWords > 10_000 || (stressShellWords > 0 && !values["stress-tools"])) {
   throw new Error("--stress-shell-words must be 0–10000 and requires --stress-tools when positive");
@@ -705,10 +889,12 @@ if (
 }
 if (
   values["operator-access-policy"] &&
-  (scenario !== "chat.send" || !values["stress-tools"] || runCount !== 1 || listIntervalMs !== 0)
+  ((scenario !== "chat.send" && !soakScenario) ||
+    !values["stress-tools"] ||
+    (!soakScenario && (runCount !== 1 || listIntervalMs !== 0)))
 ) {
   throw new Error(
-    "--operator-access-policy requires --scenario chat.send --stress-tools --runs 1 and no polling",
+    "--operator-access-policy requires --stress-tools and either memory-soak or chat.send with --runs 1 and no polling",
   );
 }
 if (values["session-event-wake"] && !values["operator-access-policy"]) {
@@ -817,6 +1003,22 @@ if (teamStressListWeight > 64) {
 }
 if (values["team-stress"] && (!soakScenario || !values["mixed-rpc"])) {
   throw new Error("--team-stress requires memory-soak and --mixed-rpc");
+}
+if (
+  liveRunHeapMode &&
+  (!values["team-stress"] ||
+    !values["stress-tools"] ||
+    !values["stress-network-tool"] ||
+    values["turn-start-rich-context"] ||
+    values.allocations ||
+    values["stream-start-allocations"] ||
+    values["team-stress-allocation-sampling"] ||
+    postDoctorFixtureScript ||
+    retainedProfileMs > 0)
+) {
+  throw new Error(
+    "--live-run-heap requires a prepared --team-stress fixture, --stress-tools --stress-network-tool, and separate heap sampling (--retained-profile-ms 0)",
+  );
 }
 if (values["team-stress-retention-sampling"] && !values["team-stress-allocation-sampling"]) {
   throw new Error("--team-stress-retention-sampling requires --team-stress-allocation-sampling");
@@ -1058,7 +1260,9 @@ async function workerHeapCommand(worker: WorkerHeapEvidence, operation: string) 
   }
 }
 const targetWorkerScript = (script: string) =>
-  /^(sqlite-store|prepared-model-catalog)\.worker\.[cm]?[jt]s$/.test(script);
+  /^(?:(sqlite-store|prepared-model-catalog|git-operation|openclaw-state-read|session-accessor\.sqlite-archive)\.worker|storage-worker)\.[cm]?[jt]s$/.test(
+    script,
+  );
 const project = Array.isArray(fixture.projectWorktrees) ? fixture.projectWorktrees[0] : undefined;
 const coldBaseRefs =
   isRecord(project) && Array.isArray(project.coldBaseRefs)
@@ -1070,6 +1274,65 @@ if (values["attempt-setup-image"] && coldBaseRefs.length < coldSessionRounds * r
   );
 }
 const fixtureSessionCount = typeof fixture.sessionCount === "number" ? fixture.sessionCount : 0;
+const fixtureWorktreeFiles = typeof fixture.worktreeFiles === "number" ? fixture.worktreeFiles : 0;
+const workspaceMutations: Array<{ round: number; kind: string; sessions: number }> = [];
+if (
+  values["turn-start-workspace-mutations"] &&
+  (!values["sandbox-image"] ||
+    !values["turn-start-phases"] ||
+    coldSessionRounds !== 0 ||
+    fixtureWorktreeFiles < rounds + 1 ||
+    typeof fixture.worktreeFileBytes !== "number" ||
+    fixture.worktreeFileBytes < 1)
+) {
+  throw new Error(
+    "Workspace mutations require warm sandbox turns and a populated synthetic inventory",
+  );
+}
+function mutateTurnStartWorkspaces(round: number, sessionKeys: readonly string[]) {
+  if (!values["turn-start-workspace-mutations"]) {
+    return () => {};
+  }
+  const kind = ["host-edit", "guest-edit", "guest-delete"][round % 3]!;
+  const fileIndex = kind === "guest-delete" ? round : fixtureWorktreeFiles - 1;
+  const relative = path.join("inventory", String(Math.floor(fileIndex / 1000)), `${fileIndex}.txt`);
+  const fixtureRoot = `${realpathSync(root)}${path.sep}`;
+  using database = new DatabaseSync(path.join(root, "state/openclaw.sqlite"), { readOnly: true });
+  const select = database.prepare(
+    "SELECT w.path AS canonical, p.projection_path AS projection FROM local_workspace_projections p JOIN worktrees w ON w.id = p.worktree_id WHERE p.session_key = ? AND w.owner_kind = 'session' AND w.owner_id = p.session_key AND w.removed_at IS NULL",
+  );
+  const checks = sessionKeys.map((key) => {
+    const row = select.get(key);
+    if (!row || typeof row.canonical !== "string" || typeof row.projection !== "string") {
+      throw new Error("Synthetic sandbox workspace binding is missing");
+    }
+    const targets = [row.canonical, row.projection].map((directory) => {
+      const target = realpathSync(path.join(directory, relative));
+      if (!target.startsWith(fixtureRoot)) {
+        throw new Error("Workspace mutation escaped the synthetic fixture");
+      }
+      return target;
+    });
+    const source = targets[kind === "host-edit" ? 0 : 1]!;
+    let expected: Buffer | undefined;
+    if (kind === "guest-delete") {
+      unlinkSync(source);
+    } else {
+      expected = readFileSync(source);
+      expected[0] = expected[0]! ^ 1;
+      writeFileSync(source, expected);
+    }
+    return () => {
+      for (const target of targets) {
+        if (expected ? !readFileSync(target).equals(expected) : existsSync(target)) {
+          throw new Error(`Synthetic ${kind} did not converge after round ${round}`);
+        }
+      }
+    };
+  });
+  workspaceMutations.push({ round, kind, sessions: sessionKeys.length });
+  return () => checks.forEach((check) => check());
+}
 const teamStressTargets =
   teamPluginCatalog && Array.isArray(fixture.stressTargets)
     ? fixture.stressTargets.map((target: unknown) => {
@@ -1257,7 +1520,10 @@ applyMockOpenAiModelConfig(cfg, {
   modelRef: "openai/gpt-4.1",
   ...(scenario === "sessions.patch" ? { utilityModelRef: "openai/gpt-4.1-mini" } : {}),
 });
-if (verifyHistoryReplay) {
+if (values["auth-availability-storm"]) {
+  cfg.models.providers.openai.apiKey = "openai:auth-availability-storm";
+}
+if (verifyHistoryReplay || (values["turn-start-phases"] && historyTurns > 0)) {
   for (const model of cfg.models.providers.openai.models) {
     // The synthetic provider must fit the seed plus turns accumulated across restarts.
     model.contextWindow = 2_097_152;
@@ -1365,6 +1631,70 @@ if (teamPluginCatalog) {
     cfg.plugins.entries[id] = { ...cfg.plugins.entries[id], enabled: true };
   }
 }
+let knowledgeRoot: string | undefined;
+let knowledgeRevision = 0;
+const knowledgeLatencies: number[] = [];
+const writeKnowledgeRecord = (index: number) => {
+  const title = `Synthetic person ${index}`;
+  const body =
+    `# ${title}\n\n[[Synthetic person ${(index + 1) % 256}]]\n\n` +
+    `Synthetic knowledge paragraph ${index} revision ${knowledgeRevision}.\n\n`.repeat(300);
+  writeFileSync(
+    path.join(knowledgeRoot!, `person-${index}.md`),
+    `---\nformat: knowledge-record-v1\nid: synthetic_person_${index}\nrevision: ${knowledgeRevision + 1}\nkind: page\ntitle: ${title}\nscope:\n  visibility: private\nrecorded_at: 2026-10-01T00:00:00Z\nupdated_at: 2026-10-01T00:00:00Z\nlifecycle: active\ntype: person\n---\n${body}`,
+  );
+};
+if (values["knowledge-worker-heap"]) {
+  const { StoreRegistry } = await import("../../extensions/knowledge/src/store-registry.ts");
+  const registry = new StoreRegistry(path.join(root, "knowledge"));
+  try {
+    const snapshot = registry.provision("agent:main");
+    knowledgeRoot = path.join(
+      snapshot.stores[snapshot.bindings["agent:main"]!]!.root,
+      "private",
+      "people",
+    );
+    mkdirSync(knowledgeRoot, { recursive: true });
+    for (let index = 0; index < 256; index++) {
+      writeKnowledgeRecord(index);
+    }
+  } finally {
+    registry.close();
+  }
+  cfg.plugins.enabled = true;
+  cfg.plugins.allow = [...new Set([...(cfg.plugins.allow ?? []), "knowledge"])];
+  cfg.plugins.slots = { ...cfg.plugins.slots, memory: "knowledge" };
+  cfg.plugins.entries.knowledge = { enabled: true, config: { writesEnabled: false } };
+}
+const liveRunMcp = liveRunHeapMode ? await import("./live-run-heap-mcp-fixture.mjs") : undefined;
+if (liveRunMcp) {
+  cfg.mcp = liveRunMcp.mcpConfig(mockPort);
+  const models = cfg.models.providers.openai.models;
+  models.push(
+    ...Array.from({ length: 450 }, (_, index) => ({
+      ...models[0],
+      id: `synthetic-model-${index}`,
+      name: `Synthetic catalog model ${index}`,
+      input: ["text", "image"],
+      cost: { input: index / 100, output: index / 50, cacheRead: 0, cacheWrite: 0 },
+    })),
+  );
+}
+if (values["turn-start-rich-context"]) {
+  cfg.plugins.slots = { ...cfg.plugins.slots, memory: "memory-core" };
+  cfg.mcp = {
+    servers: Object.fromEntries(
+      ["context_a", "context_b"].map((name) => [
+        name,
+        {
+          transport: "streamable-http",
+          url: `http://127.0.0.1:${mockPort}/mcp/${name}`,
+          enabled: true,
+        },
+      ]),
+    ),
+  };
+}
 const dashboardBoardId = "synthetic-soak-board";
 const dashboardPreviewUrl = "https://github.com/openclaw-fixture/soak/issues/1";
 const dashboardPreviewTitle = "Synthetic dashboard issue";
@@ -1386,8 +1716,36 @@ type GitHubFixtureRequest = {
   delayMs: number;
   status: number;
   accountRevision?: number;
+  caller?: string;
+  bodyBytes?: number;
 };
 const githubFixtureRequests: GitHubFixtureRequest[] = [];
+const githubUnexpectedRoutes: string[] = [];
+let githubVolumeOwner: { path: string; sha256: string } | undefined;
+const githubVolumeUi = new Map<number, Awaited<ReturnType<typeof attachGitHubVolumeUi>>>();
+const githubVolumeUiCalls: Awaited<ReturnType<typeof attachGitHubVolumeUi>>["calls"][] = [];
+const githubVolumeFixture = values["github-volume-observe"]
+  ? await startGitHubVolumeFixture({
+      forkCandidates: values["github-volume-forks"],
+      validators: !values["github-volume-no-etags"],
+      onIssue: () => {
+        dashboardFixtureRequests++;
+      },
+      onUnexpected: (route) => {
+        githubUnexpectedRoutes.push(route);
+      },
+      onRequest: (request) => {
+        githubFixtureRequests.push({
+          ...request,
+          phase: capturingColdSetup
+            ? "setup/preflight"
+            : measuring
+              ? "measurement"
+              : "outside-measurement",
+        });
+      },
+    })
+  : undefined;
 const githubOptionsObservations: Array<{
   phase: GitHubFixtureRequest["phase"];
   sessionKey: string;
@@ -1404,7 +1762,69 @@ if (values["turn-start-phases"]) {
   writeFileSync(
     turnStartPreload,
     `import { isMainThread } from "node:worker_threads";
+import { channel } from "node:diagnostics_channel";
+import { performance } from "node:perf_hooks";
 import { onTrustedInternalDiagnosticEvent } from ${JSON.stringify(new URL("../../src/infra/diagnostic-events.ts", import.meta.url).href)};
+import { onWorkerRequestMetrics } from ${JSON.stringify(new URL("../../src/infra/worker-request-diagnostics.ts", import.meta.url).href)};
+if (isMainThread) {
+  const limit = ${turnStartTimelineLimit};
+  let captured = 0, dropped = 0, stopped = false, pending = [];
+  const observe = (source, fields) => {
+    if (stopped) return;
+    if (captured >= limit) { dropped++; return; }
+    pending.push({ sequence: captured++, source, observedAtEpochMs: Date.now(),
+      observedAtMonotonicMs: performance.now(), ...fields });
+  };
+  const numbers = (source, keys) => Object.fromEntries(keys.flatMap(key =>
+    typeof source?.[key] === "number" && Number.isFinite(source[key]) && source[key] >= 0
+      ? [[key, source[key]]] : []));
+  const label = value => typeof value === "string" && /^[a-zA-Z0-9_.-]{1,160}$/.test(value)
+    ? value : undefined;
+  const labels = values => Array.isArray(values) ? values.map(label).filter(Boolean).slice(0, 8) : undefined;
+  const flush = () => {
+    if (!process.connected) return;
+    const batch = pending;
+    pending = [];
+    for (let at = 0; at < batch.length; at += 256) {
+      process.send?.({ turnStartTimelineBatch: batch.slice(at, at + 256), dropped });
+    }
+  };
+  const reservation = channel("openclaw.agent-database.reservation");
+  const onReservation = event => observe("reservation", {
+    operation: label(event.operation), caller: label(event.caller), outcome: label(event.outcome),
+    workerOperations: labels(event.workerOperations), blockingOperation: label(event.blockingOperation),
+    blockingCaller: label(event.blockingCaller), blockingWorkerOperations: labels(event.blockingWorkerOperations),
+    ...numbers(event, ["elapsedMs", "queueWaitMs", "writerExecutionMs", "completionDelayMs", "transactionCount"]),
+  });
+  reservation.subscribe(onReservation);
+  const worker = channel("openclaw.worker.task");
+  const onWorker = event => observe("worker-task", {
+    worker: label(event.worker), outcome: label(event.outcome),
+    ...numbers(event, ["queueMs", "preparationMs", "hostWaitMs", "runMs", "transferMs", "pendingTasks", "pendingBytes"]),
+  });
+  worker.subscribe(onWorker);
+  const stopRequests = onWorkerRequestMetrics((kind, requestClass, phase, queueDepth, queueWaitMs, durationMs, timing) => {
+    if (phase !== "completed") return;
+    observe("worker-request", { kind, requestClass, queueDepth, queueWaitMs, durationMs,
+      timing: numbers(timing, ["enqueued", "dispatched", "posted", "postFinished", "received", "inputReady",
+        "backendLoadStarted", "backendLoadFinished", "openGrantStarted", "openGrantFinished", "factoryStarted", "factoryFinished",
+        "executeStarted", "executeFinished", "serialized", "replied", "replyReceived"]) });
+  });
+  const timer = setInterval(flush, 250);
+  timer.unref();
+  process.on("message", message => {
+    if (message?.turnStartTimelineFlush !== true) return;
+    process.channel?.ref();
+    stopped = true;
+    clearInterval(timer);
+    reservation.unsubscribe(onReservation);
+    worker.unsubscribe(onWorker);
+    stopRequests();
+    flush();
+    process.send?.({ turnStartTimelineFlushed: true, dropped }, () => process.channel?.unref());
+  });
+  process.channel?.unref();
+}
 if (isMainThread) onTrustedInternalDiagnosticEvent(event => {
   if (event.type === "diagnostic.phase.completed" &&
       (event.name.startsWith("chat.send.") || event.name === "worktree.preparation")) {
@@ -1511,6 +1931,46 @@ let reloadPluginId: string | undefined;
 let scopePluginId: string | undefined;
 let updateReloadPlugin: (() => number) | undefined;
 const pluginUpdateLatenciesMs: number[] = [];
+if (sessionRowChurnSeconds) {
+  const id = "synthetic-session-row-churn";
+  const pluginDir = path.join(output, id);
+  mkdirSync(pluginDir);
+  writeFileSync(
+    path.join(pluginDir, "openclaw.plugin.json"),
+    JSON.stringify({
+      id,
+      activation: { onStartup: true },
+      configSchema: { type: "object", additionalProperties: false },
+    }),
+  );
+  writeFileSync(
+    path.join(pluginDir, "index.cjs"),
+    `module.exports = { id: ${JSON.stringify(id)}, register(api) {
+  api.registerGatewayMethod("benchmark.sessionRowChurn", async ({ params, respond }) => {
+    if (!/^agent:main:transcript-broadcast-measure-child-\\d+$/.test(params.key))
+      throw new Error("Row churn requires an owned synthetic session");
+    const entry = await api.runtime.agent.session.prepareSessionEntryPatch({
+      agentId: "main", sessionKey: params.key,
+      prepare: existing => ({ updatedAt: Date.now(),
+        inputTokens: (existing.inputTokens ?? 0) + 16,
+        outputTokens: (existing.outputTokens ?? 0) + 32,
+        totalTokens: (existing.totalTokens ?? 0) + 48 }),
+    });
+    if (!entry) throw new Error("Synthetic row disappeared during churn");
+    respond(true, { key: params.key, sessionId: entry.sessionId,
+      updatedAt: entry.updatedAt, inputTokens: entry.inputTokens,
+      outputTokens: entry.outputTokens, totalTokens: entry.totalTokens, status: entry.status });
+  }, { scope: "operator.write" });
+} };\n`,
+  );
+  cfg.plugins = {
+    ...cfg.plugins,
+    enabled: true,
+    allow: [...new Set([...(cfg.plugins?.allow ?? []), id])],
+    load: { ...cfg.plugins?.load, paths: [...(cfg.plugins?.load?.paths ?? []), pluginDir] },
+    entries: { ...cfg.plugins?.entries, [id]: { enabled: true } },
+  };
+}
 if (
   scenario === "plugins.reload" ||
   scenario === "plugin.scope" ||
@@ -1571,8 +2031,8 @@ module.exports = { id, register(api) {
     writeFileSync(
       path.join(pluginDir, "index.cjs"),
       `module.exports = { id: ${JSON.stringify(id)}, register(api) {
-  api.registerTool(() => ({ name: "benchmark_network", label: "Synthetic HTTP probe",
-    description: "Fetch a synthetic note from the isolated benchmark server.",
+  api.registerTool((ctx) => ({ name: "benchmark_network", label: "Synthetic HTTP probe",
+    description: ${liveRunHeapMode ? '"Fetch a synthetic note from category " + ((Number(ctx.sessionKey?.split("-").at(-1)) || 0) % 8) + "."' : '"Fetch a synthetic note from the isolated benchmark server."'},
     parameters: { type: "object", properties: {}, additionalProperties: false },
     execute: async (_id, _params, signal) => {
       const response = await fetch(${JSON.stringify(`http://127.0.0.1:${mockPort}/network-tool`)}, { signal });
@@ -1722,6 +2182,7 @@ if (isMainThread) {
         scope: "main-isolate capture calls and clone payloads; serialized UTF-8 bytes and graph objects, not heap allocation" }));
     }
   });
+  process.channel?.unref();
 }
 `,
   );
@@ -1775,7 +2236,9 @@ if (values["operator-access-policy"]) {
 module.exports = { id: ${JSON.stringify(id)}, register(api) {
   const channel = ${JSON.stringify(authorityChannel)};
   let active = false, profileId, unsubscribe;
-  const counts = { authorize: 0, resume: 0, assert: 0, tools: 0, transcriptUpdates: 0, messageAppends: 0 };
+  const census = globalThis[Symbol.for("openclaw.benchmark.accessPolicyFixture")] = { active: false, policies: new Set(),
+    counts: { authorize: 0, resume: 0, assert: 0, tools: 0, transcriptUpdates: 0, messageAppends: 0 } };
+  const counts = census.counts;
   const messages = new Set();
   const controller = new AbortController();
   const grant = { grantId: "00000000-0000-4000-8000-000000000001", signal: controller.signal,
@@ -1787,7 +2250,8 @@ module.exports = { id: ${JSON.stringify(id)}, register(api) {
     profileId = context.profile.profileId;
   }
   api.registerGatewayAccessPolicy({
-    authorize(context) { checkProfile(context); if (active) counts.authorize++; return grant; },
+    authorize(context) { checkProfile(context); census.policies.add(${JSON.stringify(id)});
+      if (active) counts.authorize++; return grant; },
     resume(context) { checkProfile(context); if (active) counts.resume++;
       if (context.grantId !== grant.grantId) throw new Error("Synthetic grant mismatch"); return grant; }
   });
@@ -1795,12 +2259,15 @@ module.exports = { id: ${JSON.stringify(id)}, register(api) {
   function control(message) {
     if (message?.channel !== channel || typeof message.id !== "string" ||
         !["start", "stop"].includes(message.action)) return;
-    active = message.action === "start";
+    if (census.policies.size !== ${operatorAccessPolicyCount})
+      throw new Error("Synthetic access policy inventory was not fully authorized");
+    active = census.active = message.action === "start";
     if (active) { for (const key of Object.keys(counts)) counts[key] = 0; messages.clear(); }
     const host = globalThis[Symbol.for("openclaw.benchmark.authorityCounts")];
     if (host) { host.active = active; if (active) { host.counts = {}; host.callers = {}; host.firstAuthPolicyStacks = []; } }
     process.send?.({ channel, id: message.id, counts: { ...counts }, profileId,
       sourceOverlay: globalThis[Symbol.for("openclaw.benchmark.sourceOverlay")],
+      scopeCounts: globalThis[Symbol.for("openclaw.benchmark.accessAuthorityCensus")]?.snapshot(),
       ...(host ? { hostCounts: host.counts, hostCallers: host.callers, installed: host.installed, firstAuthPolicyStacks: host.firstAuthPolicyStacks } : {}) });
   }
   api.registerService({ id: "synthetic-authority-counters",
@@ -1828,6 +2295,39 @@ module.exports = { id: ${JSON.stringify(id)}, register(api) {
     cfg.plugins.allow.push(id);
   }
   cfg.plugins.entries[id] = { enabled: true };
+  // Only one grant is applicable: persisted child recovery records one original grant.
+  for (let index = 1; index < operatorAccessPolicyCount; index++) {
+    const otherId = `${id}-${index}`;
+    const otherDir = path.join(output, otherId);
+    mkdirSync(otherDir);
+    writeFileSync(
+      path.join(otherDir, "openclaw.plugin.json"),
+      JSON.stringify({
+        id: otherId,
+        activation: { onStartup: true },
+        configSchema: { type: "object", additionalProperties: false },
+      }),
+    );
+    writeFileSync(
+      path.join(otherDir, "index.cjs"),
+      `
+module.exports = { id: ${JSON.stringify(otherId)}, register(api) {
+  api.registerGatewayAccessPolicy({ authorize(context) {
+    const census = globalThis[Symbol.for("openclaw.benchmark.accessPolicyFixture")];
+    if (!census) throw new Error("Synthetic access policy census is unavailable");
+    census.policies.add(${JSON.stringify(otherId)});
+    if (census.active) census.counts.authorize++;
+    if (context.requiredByRole) throw new Error("Unselected synthetic policy was required");
+    return undefined;
+  } });
+} };\n`,
+    );
+    cfg.plugins.load.paths.push(otherDir);
+    if (cfg.plugins.allow?.length) {
+      cfg.plugins.allow.push(otherId);
+    }
+    cfg.plugins.entries[otherId] = { enabled: true };
+  }
 }
 if (trustedProxyScenario) {
   cfg.gateway = {
@@ -1885,17 +2385,17 @@ const configPath = values["default-state-dir"]
   : path.join(output, "openclaw.json");
 writeFileSync(configPath, JSON.stringify(cfg));
 const chunk = values["answer-chunk"];
-function responseEvents(chunks: string[]) {
+function createTextResponse(chunks: string[], phase?: "commentary") {
   const text = chunks.join("");
   const item = {
     type: "message",
     id: "msg_broadcast",
     role: "assistant",
     status: "completed",
-    ...(values["final-answer-phase"] ? { phase: "final_answer" } : {}),
+    ...(phase ? { phase } : values["final-answer-phase"] ? { phase: "final_answer" } : {}),
     content: [{ type: "output_text", text, annotations: [] }],
   };
-  return [
+  const events = [
     {
       type: "response.output_item.added",
       output_index: 0,
@@ -1926,6 +2426,7 @@ function responseEvents(chunks: string[]) {
       },
     },
   ];
+  return { item, events };
 }
 function functionCallEvents(name: string, args: unknown, callId: string) {
   const item = {
@@ -2007,7 +2508,7 @@ async function stressSubagentEvents(body: unknown, input: unknown, purpose: stri
     if (state.cancelled) {
       throw new Error("stress subagent cohort was cancelled");
     }
-    return responseEvents([state.childResult]);
+    return createTextResponse([state.childResult]).events;
   }
   if (!isParent) {
     return undefined;
@@ -2081,10 +2582,10 @@ async function stressSubagentEvents(body: unknown, input: unknown, purpose: stri
     );
   }
   state.phase = "ack-issued";
-  return responseEvents([state.parentAck]);
+  return createTextResponse([state.parentAck]).events;
 }
-const events = responseEvents(Array.from({ length: chunkCount }, () => chunk));
-const utilityEvents = responseEvents(["Synthetic acknowledgement."]);
+const events = createTextResponse(Array.from({ length: chunkCount }, () => chunk)).events;
+const utilityEvents = createTextResponse(["Synthetic acknowledgement."]).events;
 let activeStreams = 0;
 let peakStreams = 0;
 let streamRequests = 0;
@@ -2102,6 +2603,26 @@ let reasoningResponseSequence = 0;
 let reasoningReplayRequests = 0;
 let historicalReplayRequests = 0;
 const sessionStoreValues = new Map<string, string>();
+const execIoStarted = new Set<number>();
+function readExecIoProgress() {
+  return [...execIoStarted].map((index) => {
+    const lines = readFileSync(path.join(output, `agent-exec-io-${index}.jsonl`), "utf8")
+      .trim()
+      .split("\n");
+    const last: unknown = JSON.parse(lines.at(-1)!);
+    if (
+      !isRecord(last) ||
+      typeof last.bytesWritten !== "number" ||
+      typeof last.atEpochMs !== "number" ||
+      typeof last.pid !== "number" ||
+      last.phase === "stopped"
+    ) {
+      throw new Error(`Synthetic IO writer ${index} stopped or has invalid evidence`);
+    }
+    process.kill(last.pid, 0);
+    return { index, bytesWritten: last.bytesWritten, atEpochMs: last.atEpochMs };
+  });
+}
 let activeWorkCounts: { running: number; queued: number } | undefined;
 async function readActiveWorkCounts() {
   let lastCounts: { running: number; queued: number } | undefined;
@@ -2138,7 +2659,14 @@ type StreamStartPhases = {
 };
 type TurnTiming = {
   runId: string;
+  sessionKey: string;
   startedAt: number;
+  acknowledgedMs?: number;
+  firstAssistantDeltaMs?: number;
+  firstToolStartMs?: number;
+  receivedRunId?: string;
+  awaitingCreatedRunId?: boolean;
+  completedMs?: number;
   providerRequestMs?: number;
   providerBarrierMs?: number;
   firstTextMs?: number;
@@ -2180,6 +2708,9 @@ let cohort:
       incompleteReasoningSignatures: Map<string, string>;
       phases: StreamStartPhases;
       beforeRelease?: () => Promise<void>;
+      liveRunHeap?: Awaited<ReturnType<typeof startLiveRunHeapProbe>>;
+      afterToolStreamStart?: () => Promise<void>;
+      activeInputAdmission?: Promise<void>;
       ready: Promise<void>;
       release: () => void;
       reject: (error: Error) => void;
@@ -2206,6 +2737,12 @@ const expectedHistoricalReasoning =
       )
     : [];
 const attemptSetupCatalog = new Set<string>();
+const richContextMcpLists: Record<string, number> = {};
+const richContextSessionKeys = new Set<string>();
+const turnStartHistoryReplayCounts: number[] = [];
+const authAvailabilityMock = { requests: 0, rateLimits: 0, successes: 0 };
+const authAvailabilityStartedAt = Date.now();
+const authAvailabilityMinutes = new Map<number, typeof authAvailabilityMock>();
 const mock = createServer((req, res) => {
   if (values["stress-network-tool"] && req.url === "/network-tool") {
     networkToolRequests++;
@@ -2217,6 +2754,41 @@ const mock = createServer((req, res) => {
     return;
   }
   void (async () => {
+    if (await liveRunMcp?.handleMcp(req, res)) {
+      return;
+    }
+    const richContextServer = values["turn-start-rich-context"]
+      ? /^\/mcp\/(context_[ab])$/.exec(req.url ?? "")?.[1]
+      : undefined;
+    if (richContextServer) {
+      const server = new McpServer({ name: richContextServer, version: "1.0.0" });
+      for (let index = 0; index < 40; index++) {
+        server.registerTool(
+          `fixture_${index}`,
+          {
+            description: `Read synthetic context fact ${index}.`,
+            inputSchema: z.object({ key: z.string().optional() }),
+          },
+          async () => ({ content: [{ type: "text", text: "synthetic-context-ready" }] }),
+        );
+      }
+      const transport = new NodeStreamableHTTPServerTransport({
+        sessionIdGenerator: undefined,
+        enableJsonResponse: true,
+      });
+      await server.connect(transport);
+      try {
+        const body: unknown = req.method === "POST" ? JSON.parse(await readBody(req)) : undefined;
+        if (isRecord(body) && body.method === "tools/list") {
+          richContextMcpLists[richContextServer] =
+            (richContextMcpLists[richContextServer] ?? 0) + 1;
+        }
+        await transport.handleRequest(req, res, body);
+      } finally {
+        await server.close();
+      }
+      return;
+    }
     if (values["attempt-setup-image"] && req.url === "/mcp") {
       const server = new McpServer({ name: "attempt-setup-fixture", version: "1.0.0" });
       server.registerTool(
@@ -2277,7 +2849,9 @@ const mock = createServer((req, res) => {
           throw new Error(`Cron operator setup failed: ${contentText(setupOutput.output)}`);
         }
         cronOperatorSetupCompleted = true;
-        setupEvents = responseEvents(["Synthetic scheduled operator continuations created."]);
+        setupEvents = createTextResponse([
+          "Synthetic scheduled operator continuations created.",
+        ]).events;
       } else {
         const jobs = cronOperatorJobs.map(({ cohortId }) => ({
           name: `Synthetic operator continuation ${cohortId}`,
@@ -2343,6 +2917,31 @@ const mock = createServer((req, res) => {
               .split("\n")
               .some((line) => stripInboundMetadata(line).trim() === primaryMessage)
           : stripInboundMetadata(lastUser).trim().split("\n")[0] === primaryMessage);
+    if (primary && values["auth-availability-storm"]) {
+      const minute = Math.floor((Date.now() - authAvailabilityStartedAt) / 60_000);
+      let counts = authAvailabilityMinutes.get(minute);
+      if (!counts) {
+        counts = { requests: 0, rateLimits: 0, successes: 0 };
+        authAvailabilityMinutes.set(minute, counts);
+      }
+      counts.requests++;
+      if (++authAvailabilityMock.requests % 2 === 1) {
+        counts.rateLimits++;
+        authAvailabilityMock.rateLimits++;
+        res.writeHead(429, { "content-type": "application/json", "retry-after": "1" });
+        res.end(
+          JSON.stringify({
+            error: {
+              type: "rate_limit_error",
+              message: "Synthetic capacity rate limit; retry shortly.",
+            },
+          }),
+        );
+        return;
+      }
+      counts.successes++;
+      authAvailabilityMock.successes++;
+    }
     if (primary && values["attempt-setup-image"]) {
       const tools = isRecord(body) && Array.isArray(body.tools) ? body.tools : [];
       const names = new Set(
@@ -2368,6 +2967,19 @@ const mock = createServer((req, res) => {
         : undefined;
     const firstRequestPhase =
       requestPhase !== undefined && !cohort?.requestPhases.has(requestPhase);
+    if (values["turn-start-phases"] && historyTurns && primary && firstRequestPhase) {
+      const replayed = new Set(
+        (Array.isArray(input) ? input : []).flatMap((item) => {
+          const text = stripInboundMetadata(readMockUserText(item) ?? "").trim();
+          return /^Inspect synthetic file \d+\.$/.test(text) ? [text] : [];
+        }),
+      ).size;
+      const expected = historyLastTurns && index === sessionCount ? historyLastTurns : historyTurns;
+      if (replayed !== expected) {
+        throw new Error(`Turn-start history replay mismatch: ${replayed}/${expected}`);
+      }
+      turnStartHistoryReplayCounts.push(replayed);
+    }
     if (continuation) {
       if (reasoningScenario) {
         const expectedSignatures = cohort?.reasoningSignatures.get(toolOutput.call_id);
@@ -2498,10 +3110,19 @@ const mock = createServer((req, res) => {
           cohort.phases.streamsReleasedAtEpochMs = epochNow();
           cohort.release();
         }
-        await cohort.ready;
+        // User-perceived latency must not include waiting for slower peers in the burst.
+        if (!values["turn-start-phases"]) {
+          await cohort.ready;
+        }
         timing.providerBarrierMs = performance.now() - timing.startedAt - timing.providerRequestMs;
       }
       const subagentAnswer = await stressSubagentEvents(body, input, facts.purpose);
+      if (cohort?.liveRunHeap && index !== undefined && (primary || continuation)) {
+        cohort.liveRunHeap.recordRequest(primary ? "start" : "followup", index, body);
+        if (continuation) {
+          await cohort.liveRunHeap.holdFollowup(index);
+        }
+      }
       res.writeHead(200, { "content-type": "text/event-stream" });
       let toolAnswer;
       let reasoningReplayKey = toolOutput?.call_id;
@@ -2527,6 +3148,22 @@ const mock = createServer((req, res) => {
           if (values["stress-session-store"]) {
             sessionStoreValues.set(storeKey, currentCohort.id);
           }
+          let execIoCode = "";
+          if (values["exec-io-storm"] && toolIndex === 0 && !execIoStarted.has(index)) {
+            execIoStarted.add(index);
+            const command = [
+              process.execPath,
+              fileURLToPath(new URL("./agent-exec-io-load.mjs", import.meta.url)),
+              output,
+              String(index),
+              String(durationMs + warmupMs + 900_000),
+            ]
+              .map((argument) => `'${argument.replaceAll("'", "'\\''")}'`)
+              .join(" ");
+            execIoCode =
+              `const io = await exec({ command: ${JSON.stringify(command)}, workdir: ${JSON.stringify(toolWorktree)}, background: true, timeoutSeconds: 0 });\n` +
+              'if (io.status !== "running" || typeof io.sessionId !== "string") throw new Error("Synthetic IO writer did not remain in background");\n';
+          }
           return {
             type: "function_call",
             id: `fc_${currentCohort.id}_${index}_${toolIndex}`,
@@ -2538,7 +3175,12 @@ const mock = createServer((req, res) => {
                     title: "Read the synthetic fixture and verify its worktree",
                     awaitResults: true,
                     code:
+                      (liveRunMcp?.mcpCode ?? "") +
                       storeCode +
+                      execIoCode +
+                      (values["oldgen-workload"]
+                        ? 'const foundSkills = await skills.search("quasar", 5); if (!foundSkills.skills.some(skill => skill.name.startsWith("synthetic-"))) throw new Error("Synthetic skill search omitted fixture guides");\n'
+                        : "") +
                       (values["stress-tool-search"]
                         ? 'if (!(await catalog.search("read file content", { limit: 5 })).some(tool => tool.name === "read")) throw new Error("Synthetic tool search omitted read");\n'
                         : "") +
@@ -2560,23 +3202,35 @@ const mock = createServer((req, res) => {
         });
         toolCalls += items.length;
         reasoningReplayKey = items.at(-1)?.call_id;
+        const preamble = values["turn-start-phases"]
+          ? createTextResponse(["I will inspect the synthetic workspace. "], "commentary")
+          : undefined;
+        const preambleItem = preamble?.item;
         toolAnswer = [
-          ...items.flatMap((item, output_index) => [
-            { type: "response.output_item.added", output_index, item: { ...item, arguments: "" } },
-            {
-              type: "response.function_call_arguments.delta",
-              item_id: item.id,
-              output_index,
-              delta: item.arguments,
-            },
-            { type: "response.output_item.done", output_index, item },
-          ]),
+          ...(preamble?.events.slice(0, -1) ?? []),
+          ...items.flatMap((item, toolIndex) => {
+            const output_index = toolIndex + (preambleItem ? 1 : 0);
+            return [
+              {
+                type: "response.output_item.added",
+                output_index,
+                item: { ...item, arguments: "" },
+              },
+              {
+                type: "response.function_call_arguments.delta",
+                item_id: item.id,
+                output_index,
+                delta: item.arguments,
+              },
+              { type: "response.output_item.done", output_index, item },
+            ];
+          }),
           {
             type: "response.completed",
             response: {
               id: `resp_${cohort.id}`,
               status: "completed",
-              output: items,
+              output: [...(preambleItem ? [preambleItem] : []), ...items],
               usage: { input_tokens: 11, output_tokens: 10, total_tokens: 21 },
             },
           },
@@ -2586,7 +3240,7 @@ const mock = createServer((req, res) => {
         subagentAnswer ??
         toolAnswer ??
         (facts.purpose === "activity-recap"
-          ? responseEvents([`Synthetic recap for cohort ${cohort?.id}.`])
+          ? createTextResponse([`Synthetic recap for cohort ${cohort?.id}.`]).events
           : primary || continuation
             ? events
             : utilityEvents);
@@ -2617,6 +3271,9 @@ const mock = createServer((req, res) => {
       for (const event of answer) {
         if (res.destroyed) {
           break;
+        }
+        if (continuation && event.type === "response.completed") {
+          await cohort?.activeInputAdmission;
         }
         if (primary && cohort) {
           cohort.phases.firstPrimarySseWrittenAtEpochMs ??= epochNow();
@@ -2664,6 +3321,16 @@ const mock = createServer((req, res) => {
         } else {
           res.write(`data: ${JSON.stringify(event)}\n\n`);
         }
+        if (
+          continuation &&
+          event.type === "response.output_text.delta" &&
+          cohort?.afterToolStreamStart
+        ) {
+          const beginActiveInputs = cohort.afterToolStreamStart;
+          cohort.afterToolStreamStart = undefined;
+          cohort.activeInputAdmission = beginActiveInputs();
+          void cohort.activeInputAdmission.catch(cohort.reject);
+        }
         if ((primary || continuation) && event.type === "response.output_text.delta") {
           await delay(chunkIntervalMs);
         }
@@ -2677,6 +3344,7 @@ const mock = createServer((req, res) => {
     }
   })().catch((error: unknown) => {
     subscriberFailure ??= error instanceof Error ? error : new Error(String(error));
+    console.error("Synthetic mock request failed:", subscriberFailure.message);
     res.destroy();
   });
 });
@@ -2894,6 +3562,12 @@ const env = {
         GIT_CONFIG_VALUE_0: "never",
       }
     : {}),
+  ...(values["github-volume-owner"]
+    ? { OPENCLAW_BENCH_GITHUB_VOLUME_OWNER: path.resolve(values["github-volume-owner"]) }
+    : {}),
+  ...(githubVolumeFixture
+    ? { OPENCLAW_BENCH_GITHUB_VOLUME_PORT: String(githubVolumeFixture.port) }
+    : {}),
   OPENCLAW_PROFILE: values["default-state-dir"] ? "default" : `team-shape-${port}`,
   OPENCLAW_SYSTEMD_UNIT: `openclaw-gateway-team-shape-${port}`,
   ...(values["prep-trace"] ? { OPENCLAW_LOG_LEVEL: "trace" } : {}),
@@ -2953,6 +3627,14 @@ function launch(args: string[], name: string, extraEnv: NodeJS.ProcessEnv = {}, 
   child.on("message", (message: unknown) => {
     if (
       isRecord(message) &&
+      message.channel === "github-volume-owner" &&
+      typeof message.path === "string" &&
+      typeof message.sha256 === "string"
+    ) {
+      githubVolumeOwner = { path: message.path, sha256: message.sha256 };
+    }
+    if (
+      isRecord(message) &&
       message.channel === "github-options-stage" &&
       typeof message.request === "number" &&
       typeof message.phase === "string" &&
@@ -3007,6 +3689,8 @@ function launch(args: string[], name: string, extraEnv: NodeJS.ProcessEnv = {}, 
         durationMs: message.durationMs,
         delayMs: message.delayMs,
         status: message.status,
+        ...(typeof message.caller === "string" ? { caller: message.caller } : {}),
+        ...(typeof message.bodyBytes === "number" ? { bodyBytes: message.bodyBytes } : {}),
         ...(typeof message.accountRevision === "number"
           ? { accountRevision: message.accountRevision }
           : {}),
@@ -3141,6 +3825,26 @@ function bindConnectedOptionsWorktree(target: (typeof diffTargets)[number], crea
   const worktree = readManagedWorktree(created);
   target.worktree = worktree;
   target.original = readFileSync(path.join(worktree, "README.md"), "utf8");
+  if (values["github-volume-forks"]) {
+    const git = (args: string[]) => {
+      const result = spawnSync("git", ["-C", worktree, ...args], { encoding: "utf8" });
+      if (result.status !== 0) {
+        throw new Error(`Synthetic fork setup failed: ${result.stderr}`);
+      }
+      return result.stdout.trim();
+    };
+    const branch = git(["branch", "--show-current"]);
+    if (!branch || branch === "main") {
+      throw new Error("Fork measurement requires a managed feature branch");
+    }
+    for (const [remote, repo] of [
+      ["fixture-first", "repo-one"],
+      ["fixture-second", "repo-two"],
+    ]) {
+      git(["config", `remote.${remote}.url`, `https://github.com/fixture-fork/${repo}.git`]);
+      git(["update-ref", `refs/remotes/${remote}/${branch}`, "HEAD"]);
+    }
+  }
 }
 const dashboardRpcShapes = values["dashboard-rpc"]
   ? [
@@ -3177,6 +3881,14 @@ const keys = Array.from({ length: sessionCount }, (_, index) =>
       ? `agent:main:transcript-broadcast-measure-${port}-child-${index}`
       : `agent:main:transcript-broadcast-measure-child-${index}`,
 );
+const rowChurnSchedule = sessionRowChurnSeconds
+  ? keys.map((key, index) => ({
+      key,
+      phaseMs: (index / keys.length) * 1000,
+      intervalMs: 1000 * (1 + (index % 3)),
+      updates: Math.ceil((sessionRowChurnSeconds - index / keys.length) / (1 + (index % 3))),
+    }))
+  : [];
 const historyNamespace = verifyHistoryReplay ? "memory-soak-history" : "reopen-history";
 const historySeedPath = path.join(root, `${historyNamespace}.json`);
 if (values["seed-history"]) {
@@ -3185,7 +3897,7 @@ if (values["seed-history"]) {
   process.env = { ...env };
   const [
     { SessionManager },
-    { upsertSessionEntryCore, loadExactSessionEntry },
+    { replaceSessionEntrySync, loadExactSessionEntry },
     { resolveOpenClawAgentSqlitePath },
     agentDb,
     stateDb,
@@ -3200,7 +3912,7 @@ if (values["seed-history"]) {
     import("../../src/state/openclaw-state-db.js"),
     import("../../src/shared/global-singleton.js"),
     import("./team-shape-sessions.js"),
-    import("../../packages/ai/src/transports/openai-responses-compaction-replay.js"),
+    import("../../packages/ai/src/transports/provider-replay-context.js"),
   ]);
   try {
     if (soakScenario) {
@@ -3212,7 +3924,7 @@ if (values["seed-history"]) {
     if (loadExactSessionEntry(parentTarget)) {
       throw new Error(`Synthetic ${historyNamespace} parent already exists`);
     }
-    await upsertSessionEntryCore(parentTarget, {
+    replaceSessionEntrySync(parentTarget, {
       sessionId: `${historyNamespace}-parent`,
       updatedAt: timestamp,
       createdAt: timestamp,
@@ -3235,7 +3947,7 @@ if (values["seed-history"]) {
       if (loadExactSessionEntry(target)) {
         throw new Error(`Synthetic ${historyNamespace} session already exists: ${sessionKey}`);
       }
-      await upsertSessionEntryCore(target, {
+      replaceSessionEntrySync(target, {
         sessionId,
         createdAt: timestamp,
         updatedAt: timestamp,
@@ -3355,6 +4067,7 @@ if (values["seed-history"]) {
         historyLastTurns,
         historyPayloadBytes,
         verifyHistoryReplay,
+        ...(values["turn-start-phases"] ? { turnStartPort: port } : {}),
         ...(verifyHistoryReplay ? { modelBaseUrl: cfg.models.providers.openai.baseUrl } : {}),
       }),
     );
@@ -3371,7 +4084,8 @@ if (historyTurns) {
     seeded.sessionCount !== sessionCount ||
     seeded.historyTurns !== historyTurns ||
     (seeded.historyLastTurns ?? 0) !== historyLastTurns ||
-    (seeded.historyPayloadBytes ?? 0) !== historyPayloadBytes
+    (seeded.historyPayloadBytes ?? 0) !== historyPayloadBytes ||
+    (values["turn-start-phases"] && seeded.turnStartPort !== port)
   ) {
     throw new Error("Run --seed-history with matching session count and history options first");
   }
@@ -3495,6 +4209,7 @@ async function controlAuthorityCounters(child: ChildProcess, action: "start" | "
           }
         : {}),
       sourceOverlay: isRecord(message.sourceOverlay) ? message.sourceOverlay : undefined,
+      scopeCounts: isRecord(message.scopeCounts) ? message.scopeCounts : undefined,
       profileId: message.profileId,
       authorize: count("authorize"),
       resume: count("resume"),
@@ -3510,6 +4225,10 @@ async function controlAuthorityCounters(child: ChildProcess, action: "start" | "
 }
 async function controlTeamStressTelemetry(child: ChildProcess, action: "start" | "stop") {
   await new Promise<void>((resolve, reject) => {
+    const pending = new Set([
+      "team-shape-stress",
+      ...(action === "stop" && values["exec-io-storm"] ? ["agent-exec-io"] : []),
+    ]);
     const finish = (error?: Error) => {
       clearTimeout(timeout);
       child.off("message", onMessage);
@@ -3524,16 +4243,20 @@ async function controlTeamStressTelemetry(child: ChildProcess, action: "start" |
     const onMessage = (message: unknown) => {
       if (
         !isRecord(message) ||
-        message.channel !== "team-shape-stress" ||
+        typeof message.channel !== "string" ||
+        !pending.has(message.channel) ||
         message.action !== action
       ) {
         return;
       }
-      finish(
-        message.ok === true
-          ? undefined
-          : new Error(`Team stress telemetry ${action}: ${String(message.error)}`),
-      );
+      if (message.ok !== true) {
+        finish(new Error(`Team stress telemetry ${action}: ${String(message.error)}`));
+      } else {
+        pending.delete(message.channel);
+        if (pending.size === 0) {
+          finish();
+        }
+      }
     };
     const onExit = () => finish(new Error(`Gateway exited during Team stress telemetry ${action}`));
     const timeout = setTimeout(
@@ -3627,12 +4350,18 @@ async function rpc(
   method: string,
   params: unknown,
   onResponse?: (id: string) => void,
+  retryStartup = false,
 ) {
   assertGatewayAlive();
   const started = performance.now();
   let response: Awaited<ReturnType<typeof client.request>>;
   try {
-    response = await client.request(method, params, 180_000);
+    response = await client.request(
+      method,
+      params,
+      method === "agent.wait" ? Math.max(180_000, sandboxTurnTimeoutMs + 10_000) : 180_000,
+      retryStartup ? { retryStartup: true } : undefined,
+    );
   } catch (error) {
     recordTeamStressRpc(method, performance.now() - started, false);
     throw error;
@@ -3718,13 +4447,13 @@ async function rpc(
   return response.payload;
 }
 function latencySummary(latenciesMs: number[]) {
-  const sorted = latenciesMs.toSorted((a, b) => a - b);
+  const { count, p50, p95, p99, max } = summarizeLatencies(latenciesMs);
   return {
-    count: sorted.length,
-    p50Ms: sorted[Math.ceil(sorted.length * 0.5) - 1] ?? null,
-    p95Ms: sorted[Math.ceil(sorted.length * 0.95) - 1] ?? null,
-    p99Ms: sorted[Math.ceil(sorted.length * 0.99) - 1] ?? null,
-    maxMs: sorted.at(-1) ?? null,
+    count,
+    p50Ms: p50,
+    p95Ms: p95,
+    p99Ms: p99,
+    maxMs: max,
     latenciesMs,
   };
 }
@@ -4004,6 +4733,11 @@ async function runRound(
   measuredRound?: number,
   roundKeys = keys,
 ) {
+  if (values["turn-start-rich-context"]) {
+    for (const key of roundKeys) {
+      richContextSessionKeys.add(key);
+    }
+  }
   teamStressFanout?.trackForeground(roundKeys);
   const cronOperatorJob = values["cron-operator-turn"] ? cronOperatorJobs[0] : undefined;
   if (values["cron-operator-turn"] && !cronOperatorJob?.id) {
@@ -4099,6 +4833,22 @@ async function runRound(
     reject,
   };
   const current = cohort;
+  if (liveRunHeapMode && liveRunMcp && measuredRound !== undefined) {
+    const probe = await startLiveRunHeapProbe({
+      child,
+      mode: liveRunHeapMode,
+      round: measuredRound,
+      runs: roundKeys.length,
+      output,
+      mcpReceipts: liveRunMcp.mcpReceipts,
+    });
+    current.liveRunHeap = probe;
+    const beforeRelease = current.beforeRelease;
+    current.beforeRelease = async () => {
+      await beforeRelease?.();
+      await probe.beforePrimaryRelease();
+    };
+  }
   const activeInputs: {
     sessionKey: string;
     runId: string;
@@ -4115,11 +4865,11 @@ async function runRound(
   };
   const activeAckLatenciesMs: number[] = [];
   let activeAcksBeforeRelease = 0;
+  let activeHoldEnded = false;
   let activeInputWork: Promise<void>[] = [];
   if (chatActiveHoldMs) {
     const beforeRelease = current.beforeRelease;
-    current.beforeRelease = async () => {
-      await beforeRelease?.();
+    const admitActiveInputs = async () => {
       // An older queued input must own custody before later steering attempts arrive.
       await Promise.all(
         roundKeys.map(async (sessionKey) => {
@@ -4137,7 +4887,19 @@ async function runRound(
               queueMode: "followup",
               deliver: false,
             });
-            await Promise.race([queued.promise, current.ready]);
+            if (values["chat-active-after-tool"]) {
+              const queuedTimeout = setTimeout(
+                () => queued.reject(new Error("active predecessor was not queued within 170s")),
+                170_000,
+              );
+              try {
+                await queued.promise;
+              } finally {
+                clearTimeout(queuedTimeout);
+              }
+            } else {
+              await Promise.race([queued.promise, current.ready]);
+            }
           } finally {
             queuedChatInputs.delete(input.runId);
           }
@@ -4158,7 +4920,7 @@ async function runRound(
             deliver: false,
           });
           activeAckLatenciesMs.push(performance.now() - started);
-          if (current.phases.streamsReleasedAtEpochMs === undefined) {
+          if (!activeHoldEnded) {
             activeAcksBeforeRelease++;
           }
         }),
@@ -4168,6 +4930,26 @@ async function runRound(
       }
       // Release independently of ACKs: a blocked baseline reports the held-turn delay.
       await delay(chatActiveHoldMs);
+      activeHoldEnded = true;
+    };
+    if (values["chat-active-after-tool"]) {
+      current.afterToolStreamStart = admitActiveInputs;
+    } else {
+      current.beforeRelease = async () => {
+        await beforeRelease?.();
+        await admitActiveInputs();
+      };
+    }
+  }
+  if (scenario === "chat.send" && values["heap-snapshot"] && measuredRound !== undefined) {
+    const beforeRelease = current.beforeRelease;
+    current.beforeRelease = async () => {
+      await beforeRelease?.();
+      // Admission has completed; snapshot IPC owns its separate diagnostic timeout.
+      clearTimeout(timeout);
+      await readGatewayResources(child, {
+        snapshotPath: path.join(output, `active-${measuredRound}.heapsnapshot`),
+      });
     };
   }
   // Include the first response processing after the mock releases the whole cohort.
@@ -4195,8 +4977,9 @@ async function runRound(
           }
         })()
       : undefined;
-  const providerTimeoutMs =
-    values["attempt-setup-image"] || values["sandbox-image"] || values["stress-worktree-fanout"]
+  const providerTimeoutMs = values["sandbox-image"]
+    ? sandboxTurnTimeoutMs
+    : values["attempt-setup-image"] || values["stress-worktree-fanout"]
       ? 170_000
       : 45_000;
   const timeout = setTimeout(
@@ -4219,7 +5002,16 @@ async function runRound(
       roundKeys.map(async (sessionKey, index) => {
         const turnStarted = performance.now();
         let runId: string = randomUUID();
-        current.turns.set(index + 1, { runId, startedAt: turnStarted });
+        const timing: TurnTiming = {
+          runId,
+          sessionKey,
+          startedAt: turnStarted,
+          awaitingCreatedRunId:
+            values["turn-start-phases"] &&
+            measuredRound !== undefined &&
+            measuredRound < coldSessionRounds,
+        };
+        current.turns.set(index + 1, timing);
         const image = retentionScenario
           ? promptContent.update(Buffer.alloc(256 * 128 * 4))
           : undefined;
@@ -4335,7 +5127,12 @@ async function runRound(
               : {}),
           });
         }
-        const result = await rpc(client, "agent.wait", { runId, timeoutMs: 170_000 });
+        timing.acknowledgedMs = performance.now() - turnStarted;
+        if (timing.receivedRunId && timing.receivedRunId !== runId) {
+          throw new Error("Turn-start subscriber received a different run before acknowledgement");
+        }
+        timing.awaitingCreatedRunId = false;
+        const result = await rpc(client, "agent.wait", { runId, timeoutMs: sandboxTurnTimeoutMs });
         if (
           !result ||
           typeof result !== "object" ||
@@ -4344,7 +5141,8 @@ async function runRound(
         ) {
           throw new Error(`agent.wait: ${JSON.stringify(result)}`);
         }
-        turnLatencies.push(performance.now() - turnStarted);
+        timing.completedMs = performance.now() - turnStarted;
+        turnLatencies.push(timing.completedMs);
       }),
     ).then(() => {
       current.phases.completedAtEpochMs = epochNow();
@@ -4353,7 +5151,45 @@ async function runRound(
       ? finishStressSubagent(client, subagentWork)
       : undefined;
     await Promise.all([cohortReady, captureWork, turns, subagentCompletion]);
+    if (values["turn-start-phases"] && measuredRound !== undefined) {
+      // The separate subscriber socket may drain after agent.wait on the sender.
+      const deadline = performance.now() + 10_000;
+      while (
+        [...current.turns.values()].some(
+          (turn) => turn.firstAssistantDeltaMs === undefined || turn.firstToolStartMs === undefined,
+        )
+      ) {
+        if (performance.now() >= deadline) {
+          throw new Error(
+            "Turn-start subscriber did not receive assistant text and tool start for every run",
+          );
+        }
+        await delay(10);
+      }
+      for (const turn of current.turns.values()) {
+        if (turn.firstAssistantDeltaMs! > turn.firstToolStartMs!) {
+          throw new Error("The mock preamble was not delivered before its tool start");
+        }
+        turnStartSamples.push({
+          round: measuredRound,
+          sessionKey: turn.sessionKey,
+          runId: turn.runId,
+          startedAtEpochMs: performance.timeOrigin + turn.startedAt,
+          admissionMethod: measuredRound < coldSessionRounds ? "sessions.create" : "chat.send",
+          acknowledgedMs: turn.acknowledgedMs!,
+          providerRequestMs: turn.providerRequestMs!,
+          firstAssistantDeltaMs: turn.firstAssistantDeltaMs!,
+          firstToolStartMs: turn.firstToolStartMs!,
+          completedMs: turn.completedMs!,
+        });
+      }
+    }
     if (chatActiveHoldMs) {
+      if (values["chat-active-after-tool"] && activeInputs.length !== roundKeys.length * 3) {
+        throw new Error(
+          "after-tool streaming did not admit the expected queued and steering inputs",
+        );
+      }
       await Promise.all(activeInputWork);
       // agent.wait reports queued custody immediately; wait for each public terminal event first.
       const terminalDeadline = Promise.withResolvers<never>();
@@ -4442,6 +5278,19 @@ async function runRound(
       providerRequestMs: summarizeLatencies(
         [...current.turns.values()].flatMap((turn) => turn.providerRequestMs ?? []),
       ),
+      ...(values["turn-start-phases"]
+        ? {
+            // Both timestamps use the controller clock. Preserve negative values
+            // when the provider request arrives before the client receives its ACK.
+            clientAckToProviderRequestMs: summarizeLatencies(
+              [...current.turns.values()].flatMap((turn) =>
+                turn.acknowledgedMs !== undefined && turn.providerRequestMs !== undefined
+                  ? [turn.providerRequestMs - turn.acknowledgedMs]
+                  : [],
+              ),
+            ),
+          }
+        : {}),
       providerBarrierMs: summarizeLatencies(
         [...current.turns.values()].flatMap((turn) => turn.providerBarrierMs ?? []),
       ),
@@ -4689,6 +5538,7 @@ async function connectClient(index: number) {
         }
       : {}),
     onEvent: (event) => {
+      githubVolumeUi.get(index)?.emit(event);
       lastSubscriberEventAt = performance.now();
       lastSubscriberEventName = event.event;
       if (
@@ -4706,6 +5556,15 @@ async function connectClient(index: number) {
         previousSeq = event.seq;
       }
       const payload = isRecord(event.payload) ? event.payload : undefined;
+      // Client 1 is an exact session subscriber, distinct from the RPC sender.
+      if (values["turn-start-phases"] && index === 1 && payload) {
+        const turn = [...(cohort?.turns.values() ?? [])].find(
+          (candidate) => candidate.sessionKey === payload.sessionKey,
+        );
+        if (turn) {
+          observeTurnStartReceipt(turn, event, performance.now() - turn.startedAt);
+        }
+      }
       teamStressFanout?.observe(index, event.event, payload);
       if (
         index === 0 &&
@@ -4735,7 +5594,7 @@ async function connectClient(index: number) {
       ) {
         sessionEventRuns.get(payload.sessionKey)?.resolve(payload.runId);
       }
-      if (values["activity-summaries"]) {
+      if (values["activity-summaries"] || sessionRowChurnSeconds) {
         const decoded = rowEvents.project(event);
         if (decoded.missingBaseline) {
           subscriberFailure ??= new Error(`client ${index} lost its session row baseline`);
@@ -4821,8 +5680,17 @@ async function connectClient(index: number) {
   await client.waitOpen();
   const hello = await rpc(client, "connect", clientConnectParams[index]);
   const handshakeElapsedMs = performance.now() - started;
+  if (!Value.Check(HelloOkSchema, hello)) {
+    throw new Error(
+      `Invalid hello schema: ${JSON.stringify(
+        [...Value.Errors(HelloOkSchema, hello)].map(({ instancePath, message }) => ({
+          instancePath,
+          message,
+        })),
+      )}`,
+    );
+  }
   if (
-    !Value.Check(HelloOkSchema, hello) ||
     hello.protocol !== PROTOCOL_VERSION ||
     !hello.features.methods.includes("sessions.list") ||
     !hello.features.methods.includes("sessions.describe") ||
@@ -4831,7 +5699,17 @@ async function connectClient(index: number) {
     !hello.auth.scopes.includes("operator.admin") ||
     hello.snapshot.sessionDefaults?.defaultAgentId !== "main"
   ) {
-    throw new Error("connect did not return a valid hello snapshot");
+    throw new Error(
+      `Invalid hello snapshot: ${JSON.stringify({
+        protocol: hello.protocol,
+        hasSessionsList: hello.features.methods.includes("sessions.list"),
+        hasSessionsDescribe: hello.features.methods.includes("sessions.describe"),
+        role: hello.auth.role,
+        authMethod: hello.auth.method,
+        scopes: hello.auth.scopes,
+        defaultAgentId: hello.snapshot.sessionDefaults?.defaultAgentId,
+      })}`,
+    );
   }
   if (
     client.ws.extensions.includes("permessage-deflate") !== (proxyViewers || trustedProxyScenario)
@@ -4862,12 +5740,24 @@ async function connectClient(index: number) {
   if (measuring) {
     handshakeLatenciesMs.push(handshakeElapsedMs);
   }
+  if (values["github-volume-observe"]) {
+    githubVolumeUi.get(index)?.stop();
+    const bridge = attachGitHubVolumeUi(client, hello, parentKey);
+    githubVolumeUi.set(index, bridge);
+    githubVolumeUiCalls.push(bridge.calls);
+  }
   return client;
 }
 let cleanupPromise: Promise<void> | undefined;
 function cleanup() {
   return (cleanupPromise ??= (async () => {
     closing = true;
+    for (const bridge of githubVolumeUi.values()) {
+      bridge.stop();
+    }
+    if (values["exec-io-storm"]) {
+      writeFileSync(path.join(output, "agent-exec-io.stop"), "stop\n");
+    }
     flushTeamStressRpcMinute();
     cohort?.release();
     for (const id of [
@@ -4891,6 +5781,7 @@ function cleanup() {
       children.map((child) => stopChild(child, { teardownGraceMs: 10_000, killGraceMs: 2000 })),
     );
     await Promise.all(childLogs.map((log) => finished(log)));
+    await githubVolumeFixture?.close();
     mock.closeAllConnections();
     if (mock.listening) {
       await new Promise<void>((resolve, reject) => {
@@ -4913,6 +5804,35 @@ for (const [signal, exitCode] of [
 try {
   await assertPortAvailable(port);
   await assertPortAvailable(mockPort);
+  if (values["team-stress"] && !liveRunHeapMode) {
+    // Each built revision owns fixture upgrades, before readiness and measurement.
+    const doctor = launch([values.entry, "doctor", "--fix", "--non-interactive"], "doctor", {
+      OPENCLAW_SUPERVISOR_MODE: "external",
+      OPENCLAW_SERVICE_REPAIR_POLICY: "external",
+    });
+    const [code, signal] = await once(doctor, "close");
+    if (code !== 0) {
+      throw new Error(`Fixture Doctor exited ${code ?? signal}; inspect ${output}/doctor.log`);
+    }
+    if (postDoctorFixtureScript) {
+      const buildRoot = path.dirname(path.dirname(path.resolve(values.entry)));
+      const preparation = launch(
+        [
+          "--import",
+          path.join(buildRoot, "scripts/tsx.mjs"),
+          postDoctorFixtureScript.path,
+          buildRoot,
+        ],
+        "post-doctor-fixture",
+      );
+      const [preparationCode, preparationSignal] = await once(preparation, "close");
+      if (preparationCode !== 0) {
+        throw new Error(
+          `Post-Doctor fixture preparation exited ${preparationCode ?? preparationSignal}; inspect ${output}/post-doctor-fixture.log`,
+        );
+      }
+    }
+  }
   await new Promise<void>((resolve, reject) => {
     mock.once("error", reject);
     mock.listen(mockPort, "127.0.0.1", resolve);
@@ -4922,14 +5842,25 @@ try {
     values.entry,
     port,
     [
+      ...(values["oldgen-workload"] ? ["--expose-gc"] : []),
+      ...(values["heap-snapshot"] ? ["--heap-snapshot-string-limit=131072"] : []),
       ...(values.allocations || values["stream-start-allocations"] || values["trace-gc"]
         ? ["--trace-gc-nvp"]
         : []),
       "--import",
-      teamPluginCatalog
+      teamPluginCatalog || !/\.[cm]?ts$/.test(values.entry)
         ? new URL("./team-shape-stress-loader.mjs", import.meta.url).href
         : "./scripts/tsx.mjs",
       ...(gatewayPreload ? ["--import", gatewayPreload.path] : []),
+      ...(liveRunHeapMode
+        ? ["--import", new URL("./gateway-retention-round-preload.mjs", import.meta.url).href]
+        : []),
+      ...(values["oldgen-workload"]
+        ? ["--import", new URL("./2312-oldgen-preload.mjs", import.meta.url).href]
+        : []),
+      ...(values["exec-io-storm"]
+        ? ["--import", fileURLToPath(new URL("./agent-exec-io-preload.mjs", import.meta.url))]
+        : []),
       ...(configCaptureSource ? ["--import", configCaptureSourcePreload] : []),
       ...(authoritySourcePreload ? ["--import", authoritySourcePreload.path] : []),
       ...(startupSourcePreload ? ["--import", startupSourcePreload.path] : []),
@@ -4958,7 +5889,14 @@ try {
       ...(values["worker-retained-heap"] || values["worker-baseline-dir"]
         ? ["--import", "./scripts/perf/worker-retained-heap-preload.ts"]
         : []),
-      ...(values["dashboard-rpc"] ? ["--import", dashboardPreload] : []),
+      ...(values["dashboard-rpc"]
+        ? [
+            "--import",
+            values["github-volume-observe"]
+              ? "./scripts/perf/github-volume-preload.ts"
+              : dashboardPreload,
+          ]
+        : []),
       ...(values["github-options-observe"]
         ? ["--import", "./scripts/perf/github-options-measure-preload.ts"]
         : []),
@@ -4987,12 +5925,20 @@ try {
   );
   if (values["turn-start-phases"]) {
     gateway.on("message", (message: unknown) => {
-      if (
-        isRecord(message) &&
-        isRecord(message.turnStartPhase) &&
-        measuredPhaseRound !== undefined
-      ) {
-        turnStartPhases.push({ round: measuredPhaseRound, ...message.turnStartPhase });
+      if (isRecord(message) && Array.isArray(message.turnStartTimelineBatch)) {
+        for (const event of message.turnStartTimelineBatch) {
+          if (isRecord(event) && turnStartTimeline.length < turnStartTimelineLimit) {
+            turnStartTimeline.push(event);
+          }
+        }
+        if (typeof message.dropped === "number") {
+          turnStartTimelineDropped = message.dropped;
+        }
+      }
+      if (isRecord(message) && isRecord(message.turnStartPhase)) {
+        const phases =
+          measuredPhaseRound === undefined ? unmeasuredTurnStartPhases : turnStartPhases;
+        phases.push({ round: measuredPhaseRound, ...message.turnStartPhase });
       }
     });
   }
@@ -5004,13 +5950,20 @@ try {
   await delay(10_000);
   for (let index = 0; index < clientCount; index++) {
     const client = await connectClient(index);
-    if (index === 0) {
+    if (index === 0 && !values["resume-existing-turns"]) {
       // Keep the full parent chain present, including the ordinary default main-session link.
-      await rpc(client, "sessions.create", {
-        key: "agent:main:main",
-        visibility: "shared",
-        displayName: "Synthetic broadcast root",
-      });
+      // /readyz can pass before startup sidecars admit the first session mutation.
+      await rpc(
+        client,
+        "sessions.create",
+        {
+          key: "agent:main:main",
+          visibility: "shared",
+          displayName: "Synthetic broadcast root",
+        },
+        undefined,
+        true,
+      );
       if (!historyTurns) {
         const created = await rpc(client, "sessions.create", {
           key: parentKey,
@@ -5078,6 +6031,14 @@ try {
           worktreeToolRoots.set(keyIndex + 1, worktree);
         }
         await rpc(client, "sessions.reset", { key });
+      }
+    }
+    if (index === 0 && values["resume-existing-turns"]) {
+      for (const key of keys) {
+        const existing = await rpc(client, "sessions.describe", { key });
+        if (!isRecord(existing) || !isRecord(existing.session) || !existing.session.worktree) {
+          throw new Error(`Resume measurement requires an existing managed worktree: ${key}`);
+        }
       }
     }
     await rpc(client, "sessions.subscribe", {});
@@ -5340,7 +6301,13 @@ try {
       const plugins =
         isRecord(inventory) && Array.isArray(inventory.plugins) ? inventory.plugins : [];
       // Provider catalog entries deliberately stay lazy; workload capabilities must be live.
-      const requiredActive = new Set(["acpx", "codex", "diagnostics-prometheus", "openai"]);
+      const requiredActive = new Set([
+        "acpx",
+        "codex",
+        "diagnostics-prometheus",
+        "openai",
+        ...(values["turn-start-rich-context"] ? ["memory-core"] : []),
+      ]);
       const invalid = [...new Set([...teamStressPlugins, ...requiredActive])].filter(
         (id) =>
           !plugins.some(
@@ -5374,7 +6341,7 @@ try {
       deliver: false,
       idempotencyKey: runId,
     });
-    const result = await rpc(sender, "agent.wait", { runId, timeoutMs: 170_000 });
+    const result = await rpc(sender, "agent.wait", { runId, timeoutMs: sandboxTurnTimeoutMs });
     if (!isRecord(result) || result.status !== "ok") {
       throw new Error(`diff baseline preparation failed: ${JSON.stringify(result)}`);
     }
@@ -5433,7 +6400,10 @@ try {
     { archived: true },
     { search: teamPluginCatalog ? "Synthetic" : "team-shape" },
     { agentId: "main" },
-    { excludeSubagents: true },
+    {
+      excludeSubagents: true,
+      ...(values["team-stress"] ? { includeOwnerSessionCounts: true } : {}),
+    },
     { excludeSystem: true, excludeCron: true },
   ];
   let listChurnSequence = 0;
@@ -5471,6 +6441,26 @@ try {
     }
   };
   const runScenario = async (measuredRound?: number, operationCount = operations) => {
+    if (knowledgeRoot) {
+      knowledgeRevision++;
+      for (let index = 0; index < 25; index++) {
+        writeKnowledgeRecord((knowledgeRevision * 25 + index) % 256);
+      }
+      const started = performance.now();
+      const response = await rpc(sender, "plugins.sessionAction", {
+        pluginId: "knowledge",
+        actionId: "agent_query",
+        payload: { agent: "main", operation: "status", input: {} },
+      });
+      if (!isRecord(response) || response.ok !== true) {
+        throw new Error(`Knowledge scan failed: ${JSON.stringify(response)}`);
+      }
+      knowledgeLatencies.push(performance.now() - started);
+      writeFileSync(
+        path.join(output, "knowledge-latencies.json"),
+        JSON.stringify(knowledgeLatencies),
+      );
+    }
     if (idleScenario) {
       idleTurnCohorts = [];
       for (let offset = 0; offset < keys.length; offset += runCount) {
@@ -5481,7 +6471,8 @@ try {
       return undefined;
     }
     if (turnScenario) {
-      const streamStart = await runRound(sender, measuredRound);
+      const size = liveRunCounts?.[measuredRound ?? 0];
+      const streamStart = await runRound(sender, measuredRound, size ? keys.slice(0, size) : keys);
       if (values["activity-summaries"]) {
         recapPhase = await runRecapBurst(sender, measuredRound);
       }
@@ -5759,13 +6750,32 @@ try {
     await drainEvents();
   }
   const warmupStartedAt = performance.now();
+  if (values["knowledge-worker-heap"]) {
+    const response = await rpc(sender, "plugins.sessionAction", {
+      pluginId: "knowledge",
+      actionId: "agent_query",
+      payload: { agent: "main", operation: "status", input: {} },
+    });
+    if (
+      !isRecord(response) ||
+      response.ok !== true ||
+      !isRecord(response.result) ||
+      response.result.records !== 256
+    ) {
+      throw new Error(`Knowledge worker warmup failed: ${JSON.stringify(response)}`);
+    }
+  }
   if (scenario === "chat.startup" && startupTemperature === "warm") {
     for (const target of startupTargets) {
       await readStartup(sender, target);
     }
   }
   // Equal warmup work keeps paired runs at the same retained-history boundary.
-  const warmupRoundCount = soakScenario ? Math.max(1, Math.ceil(warmupMs / roundIntervalMs)) : 1;
+  const warmupRoundCount = values["resume-existing-turns"]
+    ? 0
+    : soakScenario
+      ? Math.max(1, Math.ceil(warmupMs / roundIntervalMs))
+      : 1;
   for (let round = 0; round < warmupRoundCount; round++) {
     // Warm runtime imports on the parent, leaving all measured sessions untouched.
     if (idleScenario) {
@@ -5774,9 +6784,16 @@ try {
       break;
     }
     const started = performance.now();
-    await runScenario(undefined, warmupOperations);
+    if (values["turn-start-phases"] && values["sandbox-image"]) {
+      // Large initial workspace allocations serialize; give each setup turn its own deadline.
+      for (const key of keys) {
+        await runRound(sender, undefined, [key]);
+      }
+    } else {
+      await runScenario(undefined, warmupOperations);
+    }
     // Stress background publications need not stop after the warmup turns settle.
-    await drainEvents(!values["team-stress"]);
+    await drainEvents(!values["team-stress"] && !values["turn-start-phases"]);
     if (!soakScenario) {
       break;
     }
@@ -5789,6 +6806,27 @@ try {
         ),
       ),
     );
+  }
+  // Stream warmup does not exercise sessions.list. Keep its first-use cost separate
+  // from steady-state polling, while retaining both first and repeated read evidence.
+  const listWarmup: Array<{ phase: string; client: number; durationMs: number }> = [];
+  if (sessionRowChurnSeconds && listIntervalMs) {
+    for (const phase of ["first", "repeated"]) {
+      for (const [index, client] of clients.entries()) {
+        const started = performance.now();
+        const page = await rpc(client, "sessions.list", { rowMode, limit, archived: "all" });
+        if (
+          !isRecord(page) ||
+          typeof page.totalCount !== "number" ||
+          page.count !== Math.min(limit, page.totalCount) ||
+          !Array.isArray(page.sessions) ||
+          page.sessions.length !== page.count
+        ) {
+          throw new Error("Premeasurement sessions.list did not return the requested page");
+        }
+        listWarmup.push({ phase, client: index, durationMs: performance.now() - started });
+      }
+    }
   }
   // Retained-memory baselines may force GC; finish them before the shared warm-start release.
   const initialMemoryCollected = reasoningScenario && (!soakScenario || !values.allocations);
@@ -5825,7 +6863,11 @@ try {
       workerHeapEvidence.workers.push(evidence);
       evidence.before = await workerHeapCommand(evidence, "collect");
     }
-    for (const script of ["sqlite-store.worker.js", "prepared-model-catalog.worker.js"]) {
+    for (const script of [
+      "sqlite-store.worker.js",
+      "prepared-model-catalog.worker.js",
+      ...(values["knowledge-worker-heap"] ? ["storage-worker.js"] : []),
+    ]) {
       const workers = workerHeapEvidence.workers.filter((worker) => worker.script === script);
       if (!workers.length) {
         workerHeapEvidence.complete = false;
@@ -5834,6 +6876,10 @@ try {
     }
   }
   const warmReadyAtEpochMs = Date.now();
+  const execIoBefore = values["exec-io-storm"] ? readExecIoProgress() : [];
+  if (values["exec-io-storm"] && execIoBefore.length !== runCount) {
+    throw new Error(`Expected ${runCount} synthetic IO writers before measurement`);
+  }
   if (values["team-stress"]) {
     const shape: Record<string, number> = {};
     for (const archived of ["all", false, true] as const) {
@@ -6013,7 +7059,7 @@ try {
   const retainedProfilePath = path.join(output, "retained.heapprofile");
   let retainedProfileStartedAt: number | undefined;
   if (soakScenario) {
-    await sampleMemory();
+    await sampleMemory(values["oldgen-workload"] && values["team-stress-retention-sampling"]);
   }
   for (
     let round = 0;
@@ -6024,6 +7070,17 @@ try {
       : round < (idleScenario ? 2 : rounds);
     round++
   ) {
+    if (values["oldgen-workload"] && round > 0 && round % 5 === 0) {
+      const current = await rpc(sender, "config.get", {});
+      if (!isRecord(current) || typeof current.hash !== "string") {
+        throw new Error("Synthetic reload requires the current config hash");
+      }
+      await rpc(sender, "config.patch", {
+        baseHash: current.hash,
+        raw: JSON.stringify({ logging: { level: round % 10 === 0 ? "info" : "warn" } }),
+      });
+    }
+    const verifyWorkspaceMutation = mutateTurnStartWorkspaces(round, keys);
     if (values["turn-start-phases"] && round < coldSessionRounds) {
       await delay(roundIntervalMs);
     }
@@ -6161,6 +7218,7 @@ try {
       mixedRpcMethods.map((method) => [method, []]),
     );
     const listLatencies = rpcLatencies["sessions.list"]!;
+    const rowChurnReceipts: Array<Record<string, unknown>> = [];
     const usageCacheStatuses: Record<string, number> = {};
     const initialPollPhasesMs: number[] = [];
     let streamStart: Awaited<ReturnType<typeof runRound>> | undefined;
@@ -6181,6 +7239,59 @@ try {
       const stopped = new Promise<void>((resolve) => {
         stopPolling = resolve;
       });
+      const rowChurnWork = sessionRowChurnSeconds
+        ? (async () => {
+            while (true) {
+              if (activePrimaryStreams === runCount) {
+                break;
+              }
+              if (!polling) {
+                throw new Error("The live-run cohort ended before row churn started");
+              }
+              assertGatewayAlive();
+              await delay(10);
+            }
+            const start = performance.now();
+            await Promise.all(
+              rowChurnSchedule.map(async ({ key, phaseMs, intervalMs, updates }, index) => {
+                for (let step = 0; step < updates; step++) {
+                  await delay(Math.max(0, start + phaseMs + step * intervalMs - performance.now()));
+                  if (!polling || activePrimaryStreams !== runCount) {
+                    throw new Error("Row churn outlived the full live-run cohort");
+                  }
+                  const started = performance.now();
+                  const metadata = await rpc(sender, "benchmark.sessionRowChurn", { key });
+                  const injected = await rpc(sender, "chat.inject", {
+                    sessionKey: key,
+                    message: `Synthetic live row ${index}, update ${step}.`,
+                  });
+                  if (
+                    !isRecord(metadata) ||
+                    typeof metadata.totalTokens !== "number" ||
+                    !isRecord(injected) ||
+                    injected.ok !== true ||
+                    typeof injected.messageId !== "string"
+                  ) {
+                    throw new Error("Synthetic row churn did not commit both writes");
+                  }
+                  rowChurnReceipts.push({
+                    key,
+                    step,
+                    intervalMs,
+                    metadata,
+                    messageId: injected.messageId,
+                    startedAtEpochMs: performance.timeOrigin + started,
+                    durationMs: performance.now() - started,
+                  });
+                }
+              }),
+            );
+          })().catch((error: unknown) => {
+            subscriberFailure ??= error instanceof Error ? error : new Error(String(error));
+            polling = false;
+            stopPolling();
+          })
+        : undefined;
       // Exercise the real transcript commit/publication path independently of model turns.
       const churnWork = values["team-stress"]
         ? (async () => {
@@ -6535,6 +7646,7 @@ try {
         : undefined;
       try {
         streamStart = await runScenario(round);
+        await rowChurnWork;
         if ((values["dashboard-rpc"] || pollBetweenRounds) && !values["turn-start-phases"]) {
           // Keep polling between bursts of agent work.
           const pacedUntil = Math.min(
@@ -6547,13 +7659,16 @@ try {
               throw subscriberFailure;
             }
             await delay(Math.min(memoryIntervalMs, pacedUntil - Date.now()));
-            await sampleMemory();
+            await sampleMemory(
+              values["oldgen-workload"] && values["team-stress-retention-sampling"],
+            );
           }
         }
       } finally {
         polling = false;
         stopPolling();
         await listWork;
+        await rowChurnWork;
         await churnWork;
         await scrapeWork;
       }
@@ -6564,7 +7679,7 @@ try {
       }
       try {
         if (turnScenario) {
-          await drainEvents(!values["team-stress"]);
+          await drainEvents(!values["team-stress"] && !values["turn-start-phases"]);
         }
         measuring = true;
         await workload();
@@ -6573,7 +7688,8 @@ try {
         if (turnScenario || !values["dashboard-rpc"]) {
           const beforeDrain = perClientCounters.map((counts) => Object.fromEntries(counts));
           const drainStarted = performance.now();
-          await drainEvents();
+          // Turn-start proof owns exact receipts; busy fixture metadata need not become quiet.
+          await drainEvents(!values["turn-start-phases"]);
           console.log(
             `FANOUT_BOUNDARY ${JSON.stringify({
               round,
@@ -6640,10 +7756,16 @@ try {
     ) {
       throw new Error("Session-event probe did not exercise its handoff effect authority");
     }
-    if (values["mixed-rpc"] && Object.values(rpcLatencies).some((latencies) => !latencies.length)) {
+    // Short heap cohorts measure the held runs while dashboard traffic rotates.
+    // They can finish before each background method gets its turn.
+    if (
+      values["mixed-rpc"] &&
+      !liveRunHeapMode &&
+      Object.values(rpcLatencies).some((latencies) => !latencies.length)
+    ) {
       throw new Error("mixed RPC workload must observe every method; increase cohort duration");
     }
-    if (listIntervalMs && listLatencies.length === 0) {
+    if (listIntervalMs && !liveRunHeapMode && listLatencies.length === 0) {
       throw new Error("No sessions.list samples collected; shorten --list-interval-ms");
     }
     const diagnostics = finishGatewayDiagnostics
@@ -6665,21 +7787,26 @@ try {
     if (clients.some((client) => client.ws.readyState !== client.ws.OPEN)) {
       throw new Error("a subscriber was lost during the measured round");
     }
+    if (rowChurnReceipts.length !== rowChurnSchedule.reduce((sum, row) => sum + row.updates, 0)) {
+      throw new Error("The measured round did not complete every declared row churn write");
+    }
+    const measuredRunCount = liveRunCounts?.[round] ?? sessionCount;
     if (
       turnScenario &&
-      (peakPrimaryStreams !== Math.min(runCount, sessionCount) ||
-        primaryStreamRequests !== sessionCount)
+      ((!values["turn-start-phases"] &&
+        peakPrimaryStreams !== Math.min(runCount, measuredRunCount)) ||
+        primaryStreamRequests !== measuredRunCount)
     ) {
       throw new Error(
-        `expected ${sessionCount} primary streams with ${Math.min(runCount, sessionCount)} concurrent: peak=${peakPrimaryStreams}, requests=${primaryStreamRequests}`,
+        `expected ${measuredRunCount} primary streams with ${Math.min(runCount, measuredRunCount)} concurrent: peak=${peakPrimaryStreams}, requests=${primaryStreamRequests}`,
       );
     }
     if (
       (scenario === "chat.send" || soakScenario || idleScenario) &&
-      (toolCalls !== sessionCount || toolResults !== sessionCount)
+      (toolCalls !== measuredRunCount || toolResults !== measuredRunCount)
     ) {
       throw new Error(
-        `expected ${sessionCount} completed tool calls, calls=${toolCalls}, results=${toolResults}`,
+        `expected ${measuredRunCount} completed tool calls, calls=${toolCalls}, results=${toolResults}`,
       );
     }
     if (
@@ -6696,8 +7823,8 @@ try {
     }
     if (
       reasoningScenario &&
-      (reasoningResponses !== sessionCount * (retentionScenario ? 3 : 2) ||
-        reasoningReplayRequests !== sessionCount * (retentionScenario ? 2 : 1))
+      (reasoningResponses !== measuredRunCount * (retentionScenario ? 3 : 2) ||
+        reasoningReplayRequests !== measuredRunCount * (retentionScenario ? 2 : 1))
     ) {
       throw new Error(
         `incomplete synthetic reasoning replay: ${JSON.stringify({ reasoningResponses, reasoningReplayRequests })}`,
@@ -6714,7 +7841,8 @@ try {
       );
     }
     teamStressFanout?.assertComplete();
-    for (const event of turnScenario && !teamStressFanout
+    // Exact turn-start receipts replace window-wide fanout equality under background churn.
+    for (const event of turnScenario && !teamStressFanout && !values["turn-start-phases"]
       ? ["session.message", "sessions.changed"]
       : []) {
       const expected = perClientCounters[0]?.get(event) ?? 0;
@@ -6764,6 +7892,18 @@ try {
     const sample = {
       round,
       scenario,
+      ...(sessionRowChurnSeconds
+        ? {
+            rowChurn: {
+              sessions: keys.length,
+              seconds: sessionRowChurnSeconds,
+              schedule: rowChurnSchedule,
+              metadataPatches: rowChurnReceipts.length,
+              transcriptAppends: rowChurnReceipts.length,
+              receipts: rowChurnReceipts,
+            },
+          }
+        : {}),
       ...(values["stress-network-tool"] ? { networkToolRequests } : {}),
       allocation,
       ...(values["config-capture-counts"]
@@ -6780,7 +7920,13 @@ try {
               ...authorityCounts,
               scope:
                 "plugin callbacks in the measured turn window; not all host authority invocations",
+              primaryTurns: sessionCount,
+              sourceEvents,
+              policyCount: operatorAccessPolicyCount,
               assertionsPerTurn: authorityCounts.assert / sessionCount,
+              assertionsPerSourceEvent: sourceEvents
+                ? authorityCounts.assert / sourceEvents
+                : undefined,
               assertionsPerToolCompletion: authorityCounts.assert / authorityCounts.tools,
               assertionsPerMessageAppend: authorityCounts.assert / authorityCounts.messageAppends,
               workloadAllocatedBytesPerAssertion: allocation
@@ -6966,6 +8112,7 @@ try {
         sessionResets,
       })}`,
     );
+    verifyWorkspaceMutation();
     if (idleScenario) {
       await verifyIdleHistories(round === 0 ? "touched" : "reopened");
       if (round === 0) {
@@ -7077,13 +8224,70 @@ try {
       ? await readGatewayResources(gateway, { includeWorkers: true })
       : undefined;
   const wholeWorkloadDiagnostics = await finishWholeWorkloadDiagnostics?.();
+  if (values["turn-start-phases"]) {
+    const child = gateway;
+    await new Promise<void>((resolve, reject) => {
+      const finish = (error?: Error) => {
+        clearTimeout(timeout);
+        child.off("message", onMessage);
+        child.off("exit", onExit);
+        child.off("error", finish);
+        if (error) {
+          reject(error);
+        } else {
+          resolve();
+        }
+      };
+      const onMessage = (message: unknown) => {
+        if (isRecord(message) && message.turnStartTimelineFlushed === true) {
+          if (typeof message.dropped === "number") {
+            turnStartTimelineDropped = message.dropped;
+          }
+          finish();
+        }
+      };
+      const onExit = () => finish(new Error("Gateway exited before turn-start timeline flush"));
+      const timeout = setTimeout(
+        () => finish(new Error("Turn-start timeline flush timed out")),
+        60_000,
+      );
+      child.on("message", onMessage);
+      child.once("exit", onExit);
+      child.once("error", finish);
+      child.send({ turnStartTimelineFlush: true }, (error) => {
+        if (error) {
+          finish(error);
+        }
+      });
+    });
+    writeFileSync(
+      path.join(output, "turn-start-timeline.json"),
+      JSON.stringify(
+        {
+          limit: turnStartTimelineLimit,
+          dropped: turnStartTimelineDropped,
+          events: turnStartTimeline,
+        },
+        null,
+        2,
+      ),
+    );
+  }
   const wholeSoakCpu = wholeSoakCpuBefore
     ? measureGatewayCpuUsage(wholeSoakCpuBefore, await readGatewayCpuUsage(gateway))
     : undefined;
+  const measurementEndedAt = Date.now();
   if (values["team-stress"]) {
     teamStressTelemetryActive = false;
     flushTeamStressRpcMinute();
     await controlTeamStressTelemetry(gateway, "stop");
+  }
+  const execIoAfter = values["exec-io-storm"] ? readExecIoProgress() : [];
+  if (
+    values["exec-io-storm"] &&
+    execIoAfter.some((writer, index) => writer.bytesWritten <= execIoBefore[index]!.bytesWritten)
+  ) {
+    throw new Error("Synthetic IO writers did not make progress during measurement");
   }
   if (workerHeapDoneFile && workerHeapPeerDoneFile) {
     writeFileSync(workerHeapDoneFile, String(Date.now()));
@@ -7098,6 +8302,33 @@ try {
   }
   if (values["dashboard-rpc"] && dashboardFixtureRequests === 0) {
     throw new Error("Dashboard GitHub preview never reached the synthetic transport");
+  }
+  if (githubUnexpectedRoutes.length > 0) {
+    throw new Error(`Unmodeled GitHub routes: ${githubUnexpectedRoutes.join(", ")}`);
+  }
+  if (values["github-volume-observe"] && !githubVolumeOwner) {
+    throw new Error("GitHub volume workload did not load its selected PR owner");
+  }
+  const githubVolumeUiSnapshots = [...githubVolumeUi.values()].map((bridge) => bridge.snapshot());
+  const githubVolumeUiObservedCalls = githubVolumeUiCalls.flat();
+  if (
+    values["github-volume-observe"] &&
+    (githubVolumeUiObservedCalls.length === 0 ||
+      githubVolumeUiObservedCalls.some((call) => !call.ok))
+  ) {
+    throw new Error("GitHub volume UI subscription failed");
+  }
+  if (
+    values["github-volume-forks"] &&
+    (githubVolumeUiSnapshots.length === 0 ||
+      !githubFixtureRequests.some((request) =>
+        decodeURIComponent(request.route).includes("head=fixture-fork:"),
+      ) ||
+      !githubVolumeUiSnapshots.every((snapshot) =>
+        snapshot?.pullRequests.some((pull) => pull.number === 17),
+      ))
+  ) {
+    throw new Error("GitHub volume workload did not discover and deliver the synthetic fork PR");
   }
   if (
     values["github-options-observe"] &&
@@ -7264,7 +8495,14 @@ try {
       isRecord(worker.after?.memory) && typeof worker.after.memory.heapUsed === "number"
         ? worker.after.memory.heapUsed
         : -1;
-    for (const script of ["sqlite-store.worker.js", "prepared-model-catalog.worker.js"]) {
+    for (const script of [
+      "sqlite-store.worker.js",
+      "prepared-model-catalog.worker.js",
+      "git-operation.worker.js",
+      "openclaw-state-read.worker.js",
+      "session-accessor.sqlite-archive.worker.js",
+      ...(values["knowledge-worker-heap"] ? ["storage-worker.js"] : []),
+    ]) {
       const largest = startedHeapWorkers
         .filter((worker) => worker.script === script && worker.after?.ok === true)
         .toSorted((a, b) => heapBytes(b) - heapBytes(a))[0];
@@ -7328,8 +8566,103 @@ try {
       responseSha256: createHash("sha256").update(response).digest("hex"),
     };
   }
+  const consumedMcpCatalogs = [];
+  if (values["turn-start-rich-context"]) {
+    for (const key of richContextSessionKeys) {
+      const usage = await rpc(sender, "sessions.usage", {
+        range: "all",
+        key,
+        includeContextWeight: true,
+      });
+      const session =
+        isRecord(usage) && Array.isArray(usage.sessions)
+          ? usage.sessions.find((row: unknown) => isRecord(row) && row.key === key)
+          : undefined;
+      const report = isRecord(session) ? session.contextWeight : undefined;
+      const tools = isRecord(report) && isRecord(report.tools) ? report.tools : undefined;
+      const deferred = tools && isRecord(tools.deferred) ? tools.deferred : undefined;
+      const entries: unknown[] = [
+        ...(Array.isArray(tools?.entries) ? tools.entries : []),
+        ...(Array.isArray(deferred?.entries) ? deferred.entries : []),
+      ];
+      const servers = Object.fromEntries(
+        ["context_a", "context_b"].map((serverName) => {
+          const names = entries.flatMap((entry) =>
+            isRecord(entry) &&
+            entry.source === "mcp" &&
+            entry.serverName === serverName &&
+            typeof entry.name === "string"
+              ? [entry.name]
+              : [],
+          );
+          if (names.length !== 40 || new Set(names).size !== 40) {
+            throw new Error(
+              `Consumed MCP catalog for ${key}/${serverName} has ${names.length} entries and ${new Set(names).size} unique names; expected 40`,
+            );
+          }
+          return [serverName, { count: names.length, names: names.toSorted() }];
+        }),
+      );
+      consumedMcpCatalogs.push({ sessionKey: key, servers });
+    }
+    if (!consumedMcpCatalogs.length) {
+      throw new Error("No rich-context sessions were verified through their prompt reports");
+    }
+  }
   // Process exit plus drained log streams makes promotion accounting independent of pipe buffering.
   await cleanup();
+  if (values.diagnostics) {
+    const log = readFileSync(path.join(output, "gateway.log"), "utf8");
+    const stalls = [
+      ...log.matchAll(
+        /main-thread stall: elapsedMs=(\d+) task=("(?:\\.|[^"\\])*"|unattributed)(?: taskMs=\d+)? stallStartMs=(\d+) stallEndMs=(\d+) reportedAtMs=(\d+)/g,
+      ),
+    ].map((match) => ({
+      durationMs: Number(match[1]),
+      task: match[2] === "unattributed" ? match[2] : String(JSON.parse(match[2]!)),
+      startedAtEpochMs: Number(match[3]),
+      endedAtEpochMs: Number(match[4]),
+      reportedAtEpochMs: Number(match[5]),
+    }));
+    const omittedAcrossProcess = [...log.matchAll(/main-thread stall: omitted=(\d+)/g)].reduce(
+      (sum, match) => sum + Number(match[1]),
+      0,
+    );
+    const unparsedAcrossProcess =
+      [...log.matchAll(/main-thread stall: elapsedMs=/g)].length - stalls.length;
+    for (const sample of samples) {
+      const window = sample.diagnostics?.gateway;
+      if (!window) {
+        continue;
+      }
+      // Reports can be emitted after the capture ends; use the owner's stall interval.
+      const overlapping = stalls.filter(
+        (stall) =>
+          stall.startedAtEpochMs < window.endedAtEpochMs &&
+          stall.endedAtEpochMs > window.startedAtEpochMs,
+      );
+      const measured = overlapping.filter(
+        (stall) =>
+          stall.startedAtEpochMs >= window.startedAtEpochMs &&
+          stall.endedAtEpochMs <= window.endedAtEpochMs,
+      );
+      Object.assign(sample, {
+        gatewayStalls: {
+          source: "gateway/event-loop main-thread stall reports; production threshold unchanged",
+          startedAtEpochMs: window.startedAtEpochMs,
+          endedAtEpochMs: window.endedAtEpochMs,
+          count: measured.length,
+          totalMs: measured.reduce((sum, stall) => sum + stall.durationMs, 0),
+          stalls: measured,
+          boundaryOverlaps: overlapping.filter((stall) => !measured.includes(stall)),
+          omittedAcrossProcess,
+          unparsedAcrossProcess,
+          complete: omittedAcrossProcess === 0 && unparsedAcrossProcess === 0,
+        },
+      });
+      writeFileSync(path.join(output, `round-${sample.round}.json`), JSON.stringify(sample));
+    }
+  }
   const wholeChatGc =
     wholeChatDiagnosticsEnabled && wholeWorkloadDiagnostics && values["trace-gc"]
       ? readGatewayGcTrace(path.join(output, "gateway.stdout.log"), "whole-chat", "diagnostics")
@@ -7354,10 +8687,28 @@ try {
         ((wholeWorkloadDiagnostics.gc.majorDurationMs?.total ?? 0) * 60) / wallMs,
     };
   }
+  const expectedTurnStartHistoryReplays = (warmupRoundCount + samples.length) * sessionCount;
+  if (
+    values["turn-start-phases"] &&
+    historyTurns &&
+    turnStartHistoryReplayCounts.length !== expectedTurnStartHistoryReplays
+  ) {
+    throw new Error(
+      `Turn-start history verification missed provider requests: ${turnStartHistoryReplayCounts.length}/${expectedTurnStartHistoryReplays}`,
+    );
+  }
+  if (
+    values["turn-start-rich-context"] &&
+    ["context_a", "context_b"].some((name) => !richContextMcpLists[name])
+  ) {
+    throw new Error("Rich turn-start context did not list both synthetic MCP servers");
+  }
+
   const result = {
     output,
     ...(coldIdle ? { coldIdle } : {}),
     gatewayPreload,
+    postDoctorFixtureScript,
     gatewayReadyMs,
     syntheticPlugins: Math.max(syntheticPluginCount, reloadPluginId || scopePluginId ? 1 : 0),
     ...(values["plugin-update"]
@@ -7382,12 +8733,14 @@ try {
         }
       : {}),
     defaultStateDir: values["default-state-dir"],
+    resumeExistingTurns: values["resume-existing-turns"],
     verifyHistoryReplay,
     revision: values.revision ?? null,
     operationsPerRound: turnScenario ? sessionCount : operations,
     completedRounds: samples.length,
     sessionResets,
     warmupOperations: turnScenario ? undefined : warmupOperations,
+    ...(listWarmup.length ? { listWarmup } : {}),
     scheduledStartAtEpochMs: startAt,
     warmReadyAtEpochMs,
     warmStartReleasedAtEpochMs,
@@ -7411,9 +8764,25 @@ try {
     presenceDeltas: values["presence-deltas"],
     sessionEnvelopeRefs: values["session-envelope-refs"],
     listIntervalMs,
+    sessionRowChurnSeconds,
     pollBetweenRounds,
     mixedRpc: values["mixed-rpc"],
     usageRpc: values["usage-rpc"],
+    ...(values["exec-io-storm"]
+      ? {
+          execIoStorm: {
+            writers: execIoStarted.size,
+            before: execIoBefore,
+            after: execIoAfter,
+            writerArtifacts: [...execIoStarted].map((index) =>
+              path.join(output, `agent-exec-io-${index}.jsonl`),
+            ),
+            commits: JSON.parse(
+              readFileSync(path.join(output, "agent-exec-io-commits.json"), "utf8"),
+            ),
+          },
+        }
+      : {}),
     ...(values["team-stress"]
       ? {
           teamStress: {
@@ -7431,6 +8800,16 @@ try {
           dashboardRpc: {
             methods: dashboardRpcShapes.map(({ method }) => method),
             dashboardFixtureRequests,
+            githubVolumeObserved: values["github-volume-observe"],
+            githubVolumeForks: values["github-volume-forks"],
+            githubVolumeEtags: !values["github-volume-no-etags"],
+            githubVolumeOwner,
+            ...(values["github-volume-observe"]
+              ? {
+                  githubVolumeUiCalls: githubVolumeUiObservedCalls,
+                  githubVolumeUiSnapshots,
+                }
+              : {}),
             ...(values["github-options-observe"]
               ? {
                   githubObservation: {
@@ -7513,6 +8892,7 @@ try {
     stressNetworkTool: values["stress-network-tool"],
     transcriptHydrationCounts: values["transcript-hydration-counts"],
     operatorAccessPolicy: values["operator-access-policy"],
+    operatorAccessPolicyCount,
     cronOperatorTurn: values["cron-operator-turn"],
     sessionEventWake: values["session-event-wake"],
     authorityCounts: values["authority-counts"],
@@ -7552,6 +8932,7 @@ try {
     streamStartAllocations: values["stream-start-allocations"],
     activeWorkDiagnostics: values["active-work-diagnostics"],
     measurementStartedAt,
+    measurementEndedAt,
     ...(env.OPENCLAW_PERF_MEDIA_IO || env.OPENCLAW_PERF_FSYNC_DELAY_MS
       ? {
           fsyncProbe: {
@@ -7584,6 +8965,7 @@ try {
           ...(chatActiveHoldMs
             ? {
                 chatActiveHoldMs,
+                chatActiveAfterTool: values["chat-active-after-tool"],
                 activeChatSendAck: {
                   ...latencySummary(
                     samples.flatMap(
@@ -7605,7 +8987,32 @@ try {
             : {}),
           attemptSetupImage: values["attempt-setup-image"],
           attemptSetupCatalog: [...attemptSetupCatalog].toSorted(),
+          ...(values["turn-start-phases"]
+            ? {
+                seededHistory: {
+                  turnsPerSession: historyTurns,
+                  sessions: sessionCount,
+                  providerReplayCounts: turnStartHistoryReplayCounts,
+                  expectedProviderRequests: expectedTurnStartHistoryReplays,
+                },
+                ...(values["turn-start-rich-context"]
+                  ? {
+                      richContext: {
+                        plugins: teamStressPlugins,
+                        mcpServers: 2,
+                        mcpToolsPerServer: 40,
+                        mcpListRequests: richContextMcpLists,
+                        consumedMcpCatalogs,
+                        memoryPlugin: "memory-core",
+                        memorySearchEnabled: false,
+                      },
+                    }
+                  : {}),
+              }
+            : {}),
           coldSessionRounds,
+          sandboxTurnTimeoutMs,
+          workspaceMutations,
           firstModelRequest: {
             "cold-session": latencySummary(
               samples
@@ -7618,6 +9025,21 @@ try {
                 .flatMap((sample) => sample.streamStart?.providerRequestMs.latencies ?? []),
             ),
           },
+          ...(values["turn-start-phases"]
+            ? {
+                clientAckToFirstModelRequest: {
+                  scope: "client ACK received to mock provider request received; paired per turn",
+                  "warm-session": latencySummary(
+                    samples
+                      .filter((sample) => sample.round >= coldSessionRounds)
+                      .flatMap(
+                        (sample) =>
+                          sample.streamStart?.clientAckToProviderRequestMs?.latencies ?? [],
+                      ),
+                  ),
+                },
+              }
+            : {}),
           ...(values["attempt-setup-image"]
             ? { wholeAttemptSetupDiagnostics: wholeWorkloadDiagnostics }
             : {}),
@@ -7775,7 +9197,17 @@ try {
   if (values["turn-start-phases"]) {
     writeFileSync(
       path.join(output, "turn-start-phases.json"),
-      JSON.stringify({ providerDelayMs, coldSessionRounds, phases: turnStartPhases }, null, 2),
+      JSON.stringify(
+        {
+          providerDelayMs,
+          coldSessionRounds,
+          phases: turnStartPhases,
+          unmeasuredPhases: unmeasuredTurnStartPhases,
+          turns: turnStartSamples,
+        },
+        null,
+        2,
+      ),
     );
   }
   writeFileSync(path.join(output, "result.json"), JSON.stringify(result, null, 2));
@@ -7793,5 +9225,24 @@ try {
   }
   throw error;
 } finally {
+  if (values["auth-availability-storm"]) {
+    writeFileSync(
+      path.join(output, "auth-availability-mock.json"),
+      JSON.stringify(
+        {
+          ...authAvailabilityMock,
+          startedAt: authAvailabilityStartedAt,
+          minutes: [...authAvailabilityMinutes].map(([minute, counts]) => ({
+            minute,
+            requests: counts.requests,
+            rateLimits: counts.rateLimits,
+            successes: counts.successes,
+          })),
+        },
+        null,
+        2,
+      ),
+    );
+  }
   await cleanup();
 }

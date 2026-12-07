@@ -9,6 +9,7 @@ import "./test-helpers/fast-openclaw-tools.js";
 import type { OpenClawConfig } from "../config/config.js";
 import { setActivePluginRegistry } from "../plugins/runtime.js";
 import { createSessionConversationTestRegistry } from "../test-utils/session-conversation-registry.js";
+import { isAgentToolExecutionAvailable } from "./agent-tool-availability.js";
 import { createOpenClawCodingTools } from "./agent-tools.js";
 import { expectOwnerGated } from "./agent-tools.turn-authority.test-support.js";
 import type { SandboxFsBridge } from "./sandbox/fs-bridge.js";
@@ -56,7 +57,7 @@ describe("Agent-specific tool filtering", () => {
   }
 
   async function withApplyPatchEscapeCase(
-    workspaceOnly: boolean,
+    workspaceOnly: boolean | undefined,
     run: (params: {
       applyPatchTool: ReturnType<typeof createMainSessionTools>[number];
       escapedPath: string;
@@ -74,7 +75,7 @@ describe("Agent-specific tool filtering", () => {
         {
           tools: {
             allow: ["read", "write", "exec"],
-            exec: { applyPatch: workspaceOnly ? {} : { workspaceOnly: false } },
+            exec: { applyPatch: workspaceOnly === undefined ? {} : { workspaceOnly } },
           },
         },
         {
@@ -173,7 +174,7 @@ describe("Agent-specific tool filtering", () => {
     );
   });
 
-  it("defaults apply_patch to workspace-only (blocks traversal)", async () => {
+  it("enforces explicit apply_patch workspace containment", async () => {
     await withApplyPatchEscapeCase(true, async ({ applyPatchTool, escapedPath, patch }) => {
       await expect(applyPatchTool.execute("tc1", { input: patch })).rejects.toThrow(
         /Path escapes sandbox root/,
@@ -182,8 +183,8 @@ describe("Agent-specific tool filtering", () => {
     });
   });
 
-  it("allows disabling apply_patch workspace-only via config (dangerous)", async () => {
-    await withApplyPatchEscapeCase(false, async ({ applyPatchTool, escapedPath, patch }) => {
+  it("allows host apply_patch outside the workspace by default", async () => {
+    await withApplyPatchEscapeCase(undefined, async ({ applyPatchTool, escapedPath, patch }) => {
       await applyPatchTool.execute("tc2", { input: patch });
       const contents = await fs.readFile(escapedPath, "utf8");
       expect(contents).toBe("escaped\n");
@@ -241,8 +242,9 @@ describe("Agent-specific tool filtering", () => {
       modelId: "claude-opus-4-6-thinking",
     });
 
+    // A session lists message on every turn; the profile still decides the rest.
     const toolNames = tools.map((t) => t.name);
-    expect(toolNames.toSorted()).toEqual(["gateway", "session_status"]);
+    expect(toolNames.toSorted()).toEqual(["gateway", "message", "session_status"]);
   });
 
   it("should apply global per-sender tool policy to core tools", () => {
@@ -334,8 +336,11 @@ describe("Agent-specific tool filtering", () => {
       sessionKey: "agent:main:feishu:group:oc_group_chat:topic:om_topic_root:sender:ou_topic_user",
       messageProvider: "feishu",
     });
-    const names = tools.map((t) => t.name);
-    expectToolNames(names, ["read"], ["exec"]);
+    // The group's scoped policy refuses exec on this turn; the session keeps it listed.
+    const exec = tools.find((t) => t.name === "exec");
+    expect(exec && isAgentToolExecutionAvailable(exec)).toBe(false);
+    const read = tools.find((t) => t.name === "read");
+    expect(read && isAgentToolExecutionAvailable(read)).toBe(true);
   });
 
   it("should apply global tool policy before agent-specific policy", () => {

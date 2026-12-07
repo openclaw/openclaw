@@ -13,21 +13,42 @@ These semantics keep selection-time and runtime auth behavior aligned. They are 
 - `openclaw models status --probe`
 - `openclaw doctor` auth checks (`doctor-auth`)
 
+## Account status in Models
+
+In **Settings → Models**, OAuth access-token expiry is separate from sign-in
+health. **Access token expires in…** or **Access token expired** describes the
+short-lived token, not necessarily the saved sign-in. The page does not infer
+refresh support from OAuth alone. **Ready** requires a ready catalog result;
+without that evidence, an account reporting only access-token expiry remains
+**Credentials configured**.
+
+A missing OAuth credential shows **Sign in again**. A refresh marker whose outcome
+is not distinguished by the status response shows **Sign-in unavailable**, not a
+claim that another login is required. A provider authentication rejection shows
+**Credentials rejected** and takes precedence over expiry information. The card-wide
+result does not identify the rejected credential, so it does not prescribe OAuth
+sign-in or change recovery advice for an unrelated saved account. Static token
+expiry keeps its warning. Externally managed credentials remain identified as
+such, rather than being declared healthy just because another tool manages them.
+Provider-reported quota exhaustion and temporary rate-limit errors remain usage
+or connection results, not sign-out instructions.
+
 <a id="stable-probe-reason-codes" />
 
 ## Stable check reason codes
 
 Check results carry a `status` bucket (`ok`, `auth`, `rate_limit`, `billing`, `timeout`, `format`, `unknown`, `no_model`) plus a stable `reasonCode` when the check never reached a model call:
 
-| `reasonCode`             | Meaning                                                                      |
-| ------------------------ | ---------------------------------------------------------------------------- |
-| `excluded_by_auth_order` | Profile omitted from the explicit auth order for its provider.               |
-| `missing_credential`     | No inline credential or SecretRef is configured.                             |
-| `expired`                | Token `expires` is in the past.                                              |
-| `invalid_expires`        | `expires` is not a valid positive Unix ms timestamp.                         |
-| `unresolved_ref`         | Configured SecretRef could not be resolved.                                  |
-| `ineligible_profile`     | Profile is incompatible with provider config (includes malformed key input). |
-| `no_model`               | Credentials exist but no model candidate that can be tested resolved.        |
+| `reasonCode`             | Meaning                                                                             |
+| ------------------------ | ----------------------------------------------------------------------------------- |
+| `excluded_by_auth_order` | Profile omitted from the explicit auth order for its provider.                      |
+| `missing_credential`     | No inline credential or SecretRef is configured.                                    |
+| `expired`                | Token or OAuth refresh grant has expired, or an OAuth refresh is still in progress. |
+| `refresh_failed`         | An OAuth refresh failed terminally; only a fresh sign-in recovers.                  |
+| `invalid_expires`        | `expires` is not a valid positive Unix ms timestamp.                                |
+| `unresolved_ref`         | Configured SecretRef could not be resolved.                                         |
+| `ineligible_profile`     | Profile is incompatible with provider config (includes malformed key input).        |
+| `no_model`               | Credentials exist but no model candidate that can be tested resolved.               |
 
 Eligibility checks report `ok` as the reason code for usable credentials.
 
@@ -72,7 +93,7 @@ enter normal rotation, resolve through an explicit profile pin, or be copied to
 another agent. Only the owning setup operation can test the selected credential.
 After one successful tool-free turn, setup asks whether to activate it. Declining
 or failing the test keeps the saved credential inactive and preserves the current
-connection. Model Setup offers the same saved sign-in for a fresh test without
+connection. Models offers the same saved sign-in for a fresh test without
 another login. If applying a replacement fails, recovery restores its inactive
 state before rebuilding the previous connection. Gateway activation waits for
 config application; a required restart keeps the replacement inactive until setup
@@ -84,7 +105,7 @@ remove saved inactive replacements or restore the state from before setup.
 
 Noninteractive setup saves replacement credentials and prints a
 `openclaw models auth activate <profileId> --agent <id>` command to test and activate
-the saved sign-in. Model Setup offers the same operation. Interactive setup defaults
+the saved sign-in. Models offers the same operation. Interactive setup defaults
 to activation after a successful test. Reusing an existing credential
 and first-run noninteractive setup retain their existing behavior.
 
@@ -93,6 +114,13 @@ and first-run noninteractive setup retain their existing behavior.
 Agent auth inheritance is read-through. When an agent has no local profile, it resolves profiles from the shared auth store at runtime without copying secret material into its own credential store (`agents/<agentId>/agent/openclaw-agent.sqlite`). The shared store lives in `state/openclaw.sqlite` after `openclaw doctor --fix` performs the one-time relocation. Until then, doctor reports the legacy `agents/main/agent/openclaw-agent.sqlite` owner and leaves that agent undeletable.
 
 When `agents.defaults.authInheritance.agentId` names another agent, Doctor relocates that agent's credentials if `main` has none. If both stores contain credentials, Doctor leaves both untouched and reports a recoverable warning: keep the credentials agents should share in one store, then rerun `openclaw doctor --fix`. Agent-private credentials stay local. This repair applies during relocation; it does not change stores that have already completed the shared-state cutover.
+
+When `main` has left the agent roster and `agents.defaults.authInheritance.agentId`
+still names `main`, `openclaw models auth login --agent main --provider <id>` signs in
+to the shared credential store, and every agent without its own profile for that
+provider uses the new sign-in. This sign-in saves credentials only: it changes no
+agent's model or model policy, rejects `--set-default`, and leaves agent-private
+credentials in place. Other unknown agent IDs are still rejected.
 
 OAuth sibling synchronization writes the selected primary profile first, then the discovered shared owner before other siblings. This preserves read-through inheritance regardless of filesystem directory order. A shared owner outside the selected agents tree is not added to the synchronization targets.
 
@@ -106,6 +134,12 @@ Cold agent opens validate integrity asynchronously and recheck ownership before
 writing.
 OAuth upserts recheck the current local or inherited credential after admission,
 before applying the existing generation-replacement rules.
+
+Cooldown, blocked, and disabled windows update the current availability view
+without replacing prepared plugin generations. Selection reads the committed
+windows immediately; bursts of availability changes coalesce metadata notifications
+without announcing a model catalog change. Credential, profile membership, order,
+and ownership changes still invalidate the prepared runtime before its next use.
 
 Runtime auth-store updates keep their read, merge, encode, and commit in the
 existing SQLite worker. Update callbacks execute at most once against the
@@ -210,6 +244,12 @@ Explicit copy flows, such as `openclaw agents add`, use this portability policy:
 - `oauth` profiles are not portable by default because refresh tokens can be single-use or rotation-sensitive.
 - Provider-owned OAuth flows may opt in with `copyToAgents: true` only when copying refresh material across agents is known safe; the opt-in only applies when the profile carries inline access/refresh material.
 
+OAuth accounts may store `dpop`, an RFC 9449 device key bound to the refresh token.
+These accounts never copy to other agents, even with `copyToAgents: true`.
+Secret-free account inventories and refresh markers omit the key.
+The optional `refreshExpiresAt` is the refresh grant's end time in epoch milliseconds.
+Once it expires, the account is ineligible and cannot refresh: sign in again.
+
 Non-portable profiles remain available through the shared read-through base unless the target agent signs in separately and creates its own local profile.
 
 During OAuth refresh, the current credential generation is replaced by an inert
@@ -258,6 +298,11 @@ its marker and inherits the shared credential only after verifying that the
 shared credential belongs to the same account. If that identity cannot be
 verified, the peer remains terminally fenced instead of inheriting another
 account.
+
+Concurrent requests serialize first-use authorization capture when their local
+or shared credential stores overlap. Each request retains its own live authority;
+closing one does not close another. Credential replacement, revocation, pending
+writes, and uncertain settlement still refuse stale authorization.
 
 Catalog discovery fences and settles historical peers through the same
 request-owned native writer as the refreshing credential. Each peer update
@@ -391,11 +436,13 @@ deleting a database marker is not evidence that the old grant is safe to retry.
 When an uncertain-outcome error asks for sign-in, obtain a new grant through the
 existing credential owner:
 
-- System or agent model profiles: run `openclaw models auth login --provider <id>`
-  for the affected agent/profile. Personal model accounts reconnect from
+- System or agent model profiles: select **Sign in again** on the account in the
+  Control UI **Models** page (shown for `refresh_failed`), or run
+  `openclaw models auth login --provider <id>` for the affected agent/profile. Personal model accounts reconnect from
   **Settings → Profile → Connected accounts**, not the system auth store.
-- Shared MCP OAuth: run `openclaw mcp logout <name>`, then
-  `openclaw mcp login <name>`. Per-requester MCP users use their own sign-in flow.
+- Shared MCP OAuth: ask the agent to connect `<name>` in a direct chat, or run
+  `openclaw mcp login <name>`. The saved tokens stay until the new sign-in
+  completes. Per-requester MCP users use their own sign-in flow.
 - GitHub accounts: reconnect the affected shared or personal connection through
   its existing account setup, preserving the intended account identity.
 - Twitch: reauthorize the configured bot account and replace its configured
@@ -489,7 +536,7 @@ they do not change message-execution profile rotation or session pins.
 Codex owns its native login. Ordinary status and model reads do not import its
 credentials into OpenClaw profiles. To retain a configured CLI-backed
 `openai:default` profile, explicitly import the current Codex login with
-`openclaw models auth login --provider openai --method device-code`. When that
+`openclaw models auth login --provider openai --method oauth`. When that
 OAuth profile is declared in `auth.profiles`, the source is the current native
 Codex home, and no other managed OpenAI OAuth profile exists, import preserves
 the profile ID and its existing model and session pins. The configured model

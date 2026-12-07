@@ -73,10 +73,10 @@ it("reads remote skill status, cards and binary requirements through the workspa
     agents: { entries: { main: { workspace: gateway } } },
   };
   const loadSkills = vi.fn(async (request: WorkspaceSkillSourceRequest) => ({
-    ...readWorkspaceSkillSources({
+    ...(await readWorkspaceSkillSources({
       ...request,
       sourcePlan: resolveWorkspaceSkillSourcePlan(remote, { workspaceOnly: true }),
-    }),
+    })),
     runtime: { platform: hostPlatform, bins: ["host-tool", "brew"] },
   }));
   const release = registerAgentWorkspaceAccess(gateway, {
@@ -105,6 +105,9 @@ it("reads remote skill status, cards and binary requirements through the workspa
         ],
       },
     });
+    expect((await call("skills.status", { projection: "names" })).response).toEqual({
+      skills: [{ name: "available" }, { name: "installer" }, { name: "missing" }],
+    });
     expect(JSON.stringify(status.response)).not.toContain("# Remote card");
     expect(await call("skills.skillCard", { skillKey: "available" })).toMatchObject({
       ok: true,
@@ -129,7 +132,10 @@ it.each(["unchanged", "revoked", "replaced"] as const)(
       const cfg = {
         plugins: { enabled: false },
         skills: { load: { watch: false } },
-        agents: { entries: { main: { workspace: state.workspaceDir } } },
+        agents: {
+          defaults: { systemAgent: { agentId: "ops" } },
+          entries: { main: { workspace: state.workspaceDir }, ops: {} },
+        },
       };
       setRuntimeConfigSnapshot(cfg);
       const alice = ensureProfileForEmail("alice@example.test");

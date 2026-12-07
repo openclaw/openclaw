@@ -1,6 +1,8 @@
 import path from "node:path";
+import type { Worker } from "node:worker_threads";
 import { listAgentIds, tryResolveDefaultAgentId } from "openclaw/plugin-sdk/agent-scope-runtime";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
+import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
 import {
   maintenancePrincipal,
   pinPrincipal,
@@ -9,21 +11,30 @@ import {
   type VaultAccess,
 } from "./access.js";
 import { RegistryClient } from "./registry-client.js";
+import { KnowledgeRestartError } from "./restart-error.js";
+import { createStorageWorker } from "./storage-client.js";
 import { bindingState, type RegistrySnapshot } from "./store-registry.js";
 import { StoreRuntime } from "./store-runtime.js";
 import {
   agentIdPattern,
   canonicalJson,
   effectiveBinding,
+  coveringGrant,
   parseMembership,
+  grantsRevision,
   readStoresSection,
   storesRevision,
+  type ConversationGrants,
   type Membership,
   type Policy,
 } from "./stores-config.js";
-import type { StoreState } from "./stores-contract.js";
+import type { GrantAccess, StoreState } from "./stores-contract.js";
 
-const reloaded = () => new Error("Knowledge service was reloaded; retry the original request.");
+const reloaded = () =>
+  new KnowledgeRestartError(
+    "service-reloaded",
+    "Knowledge service was reloaded; retry the original request.",
+  );
 const reassigned = () =>
   new Error("This agent's knowledge store assignment changed; retry the original request.");
 const denied = () =>
@@ -31,18 +42,27 @@ const denied = () =>
 /** A store resolved for use, or the reason it cannot be used yet. */
 export type Opened =
   | { kind: "ready"; runtime: StoreRuntime; access: VaultAccess; binding: string }
-  | { kind: Exclude<StoreState, "ready">; agentId: string; binding?: string; message: string };
+  | (Principal & {
+      kind: Exclude<StoreState, "ready">;
+      binding?: string;
+      message: string;
+    });
 type Host = Pick<OpenClawPluginApi, "runtime">;
+const NO_GRANTS: ConversationGrants = Object.freeze({});
 
 /** Main-thread owner of store resolution (spec §5, §6). Membership comes from
  * the registry's reconciled copy of configuration; physical stores come from
  * registry bindings; each physical store gets one lazily started runtime. */
 export class Stores {
   readonly registry: RegistryClient;
+  /** One activation per service lifetime, including use of cached registry facts. */
+  onFirstUse?: () => void;
   private readonly runtimes = new Map<string, StoreRuntime>();
+  private preparedWorker?: Worker;
   private readonly provisioning = new Map<string, Promise<RegistrySnapshot>>();
   private readonly fenced = new Set<string>();
   private memo?: Membership;
+  private grantsMemo?: { revision: string; section: ConversationGrants };
   private syncing?: Promise<void>;
   // Revisions config.current() may report until the host publishes our write.
   private readonly lagging = new Set<string>();
@@ -50,6 +70,8 @@ export class Stores {
   activeChange?: string;
   private epoch = 0;
   private current = true;
+  // Stops whose workers may still be exiting; disposal waits for all of them.
+  private readonly stopping = new Set<Promise<void>>();
   constructor(
     readonly api: Host,
     readonly policy: Policy,
@@ -60,6 +82,32 @@ export class Stores {
     );
   }
 
+  prepareStorageCode(): (() => Promise<void>) | undefined {
+    if (this.registry.current || this.preparedWorker || !this.current) {
+      return undefined;
+    }
+    const worker = createStorageWorker();
+    this.preparedWorker = worker;
+    const forget = () => {
+      if (this.preparedWorker === worker) {
+        this.preparedWorker = undefined;
+      }
+    };
+    worker.once("error", forget);
+    worker.once("exit", forget);
+    return async () => {
+      if (this.preparedWorker === worker) {
+        forget();
+        await worker.terminate();
+      }
+    };
+  }
+  private takePreparedWorker = () => {
+    const worker = this.preparedWorker;
+    this.preparedWorker = undefined;
+    return worker;
+  };
+
   hostConfig() {
     return this.api.runtime.config.current();
   }
@@ -67,10 +115,17 @@ export class Stores {
   agents(): string[] {
     return listAgentIds(this.hostConfig());
   }
-  /** The configured default agent, or undefined when several agents are
-   * configured without one (operators must then choose an agent explicitly). */
+  /** Operators must choose an agent when the roster has no default. */
   defaultAgent(): string | undefined {
-    return tryResolveDefaultAgentId(this.hostConfig());
+    const config = this.hostConfig();
+    const systemAgent = config.agents?.defaults?.systemAgent?.agentId;
+    if (config.agents?.ownership === "explicit" && systemAgent?.trim()) {
+      const agentId = normalizeAgentId(systemAgent);
+      if (listAgentIds(config).includes(agentId)) {
+        return agentId;
+      }
+    }
+    return tryResolveDefaultAgentId(config);
   }
   /** The membership Knowledge enforces: the registry's reconciled section. */
   membership(): Membership {
@@ -81,6 +136,21 @@ export class Stores {
     }
     return this.memo;
   }
+  /** Owner conversation grants, as the registry last published them. A grant
+   * selects a partition of an agent's own store, never a physical store, and
+   * every principal re-resolves it at each live check, so a change applies as
+   * soon as its registry write returns. Empty until the registry first loads;
+   * every store resolution awaits that load first. */
+  grants(): { revision: string; section: ConversationGrants } {
+    const section = this.registry.current?.grants ?? NO_GRANTS;
+    if (this.grantsMemo?.section !== section) {
+      this.grantsMemo = { section, revision: grantsRevision(section) };
+    }
+    return this.grantsMemo;
+  }
+  /** The grant covering a conversation session key (bound for passing as a lookup). */
+  readonly grantFor = (sessionKey: string): GrantAccess | undefined =>
+    coveringGrant(this.grants().section, sessionKey);
   /** Physical store currently serving an agent, if any. */
   vaultFor(agentId: string): string | undefined {
     const binding = effectiveBinding(this.membership(), agentId);
@@ -95,6 +165,9 @@ export class Stores {
    * against the new assignment. */
   async ensure(): Promise<RegistrySnapshot> {
     this.assertLive(this.epoch);
+    const firstUse = this.onFirstUse;
+    this.onFirstUse = undefined;
+    firstUse?.();
     if (!this.registry.current) {
       await this.registry.load();
     }
@@ -221,7 +294,7 @@ export class Stores {
     }
     await this.retireUnused();
   }
-  // A runtime stops once its store serves no agent (no idle timer; spec §5.3).
+  // Assignment retirement releases runtimes whose stores serve no agent (spec §5.3).
   private async retireUnused() {
     const inUse = new Set(this.agents().map((agent) => this.vaultFor(agent)));
     await Promise.all(
@@ -258,7 +331,7 @@ export class Stores {
     if (!binding) {
       return {
         kind: "unavailable",
-        agentId,
+        ...pinned.principal,
         message:
           "This agent's store assignment is invalid; review the Knowledge stores configuration.",
       };
@@ -275,7 +348,7 @@ export class Stores {
       state = bindingState(snapshot, binding, false);
     }
     if (state !== "ready") {
-      return { kind: state, agentId, binding, message: stateMessage(state) };
+      return { kind: state, ...pinned.principal, binding, message: stateMessage(state) };
     }
     const vaultId = snapshot.bindings[binding]!,
       runtime = this.runtime(vaultId);
@@ -379,14 +452,12 @@ export class Stores {
           vaultId,
           publicationId: store.publicationId,
           writesEnabled: this.policy.writesEnabled,
+          hubPercentile: this.policy.hubPercentile,
         },
-        this.changed,
+        this.policy.operatorRead ? this.changed : undefined,
+        this.takePreparedWorker,
       );
       this.runtimes.set(vaultId, runtime);
-      // Change hints carry no data; operator reads reconcile through authorized calls.
-      if (this.policy.operatorRead) {
-        runtime.live.start();
-      }
     }
     return runtime;
   }
@@ -412,21 +483,38 @@ export class Stores {
       throw reloaded();
     }
   }
-  /** Plugin service lifecycle. Stopping retires every runtime after queued work settles. */
+  /** Plugin service lifecycle. Stopping fences the current incarnation at once,
+   * retires every runtime after queued work settles, waits for `settled` (work
+   * outside the lanes that still writes through the registry), then closes the
+   * registry unless the service restarted meanwhile. Resolves once those workers
+   * have exited. */
   start() {
     ++this.epoch;
     this.current = true;
   }
-  stop() {
+  stop(settled: Promise<unknown> = Promise.resolve()): Promise<void> {
+    this.onFirstUse = undefined;
     ++this.epoch;
     this.current = false;
     const runtimes = [...this.runtimes.values()];
     this.runtimes.clear();
-    void Promise.all(runtimes.map((runtime) => runtime.retire())).finally(() => {
-      if (!this.current) {
-        this.registry.close();
-      }
-    });
+    const stopped = Promise.allSettled([
+      this.takePreparedWorker()?.terminate(),
+      ...runtimes.map((runtime) => runtime.retire()),
+      settled,
+    ]).then(() => (this.current ? undefined : this.registry.close()));
+    this.stopping.add(stopped);
+    const forget = () => {
+      this.stopping.delete(stopped);
+    };
+    stopped.then(forget, forget);
+    return stopped;
+  }
+  /** Plugin instance disposal: stop for good once every earlier stop has
+   * finished. No worker starts afterwards; resolves once all have exited. */
+  async dispose(settled?: Promise<unknown>): Promise<void> {
+    await Promise.all([this.stop(settled), ...this.stopping]);
+    await this.registry.dispose();
   }
 }
 

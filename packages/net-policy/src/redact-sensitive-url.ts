@@ -50,8 +50,13 @@ const TELEGRAM_BOT_TOKEN_PATH_RE = /\/bot\d{6,}(?::|%3[aA])[A-Za-z0-9_-]{20,}(?=
 const MAX_NESTED_URL_REDACTION_DEPTH = 8;
 const URL_SCHEME_RE = /(?:^|[^a-z\d+.-])[a-z][a-z\d+.-]{0,31}:/iu;
 const SPECIAL_SCHEME_AUTHORITY_RE = /\b(?:https?|wss?|ftp):[\\/]{0,2}[^\\/?#\s]*/giu;
-const SPECIAL_SCHEME_SPILLED_USERINFO_RE = /\b(?:https?|wss?|ftp):[\\/]{0,2}[^\s]*@[^\\/?#\s]*/giu;
+// A scheme with no `@` left in its word matches the rest of that word, which is kept as is: no
+// later scheme there has an `@` either, and trying each of them would rescan the same tail.
+const SPECIAL_SCHEME_SPILLED_USERINFO_RE =
+  /\b(?:https?|wss?|ftp):(?:[\\/]{0,2}[^\s]*@[^\\/?#\s]*|[^\s]*)/giu;
 const PROTOCOL_RELATIVE_AUTHORITY_RE = /[\\/]{2,}[^\\/?#\s]*/gu;
+// The dot is the first one past the leading character, so a failed host is not retried per dot.
+const DOTTED_HOST_PREFIX_RE = /^[^/?#\s][^/?#\s.]*\.[^/?#\s]+(?:[/?#]|$)/u;
 
 type UrlRedactionResult = { value: string; parsedWholeUrl: boolean };
 
@@ -149,11 +154,26 @@ function redactDirectSensitiveUrl(value: string): string {
       parsed.password = parsed.password ? "***" : "";
       mutated = true;
     }
-    for (const key of Array.from(parsed.searchParams.keys())) {
-      if (isSensitiveUrlQueryParamName(key)) {
-        parsed.searchParams.set(key, "***");
-        mutated = true;
-      }
+    // Build the query once: `searchParams.set` per key reserializes the whole query each time.
+    const seenSensitiveKeys = new Set<string>();
+    let redactedQuery = false;
+    const entries = Array.from(parsed.searchParams).flatMap(
+      ([key, entryValue]): Array<[string, string]> => {
+        if (!isSensitiveUrlQueryParamName(key)) {
+          return [[key, entryValue]];
+        }
+        redactedQuery = true;
+        // Like `searchParams.set`: the first pair keeps its place, later pairs are removed.
+        if (seenSensitiveKeys.has(key)) {
+          return [];
+        }
+        seenSensitiveKeys.add(key);
+        return [[key, "***"]];
+      },
+    );
+    if (redactedQuery) {
+      parsed.search = new URLSearchParams(entries).toString();
+      mutated = true;
     }
     return mutated ? parsed.toString() : value;
   } catch {
@@ -198,11 +218,16 @@ function redactQueryString(value: string, depth: number): string {
 // this strictly additive -- every assignment masked before is still masked.
 function redactQueryAssignments(value: string, depth: number): string {
   return value.replace(
-    /([?&])([^=&]+)=([^&]*)/g,
-    (match, prefix: string, key: string, entryValue: string) => {
+    // Consume keys without `=` too, avoiding a rescan at every nested `?`.
+    /([?&])([^=&]+)(=[^&]*)?/g,
+    (match, prefix: string, key: string, assignment?: string) => {
+      if (assignment === undefined) {
+        return match;
+      }
       if (isSensitiveUrlQueryParamName(key)) {
         return `${prefix}${key}=***`;
       }
+      const entryValue = assignment.slice(1);
       // Only a nested "?" can start another assignment inside a value; "&" cannot
       // appear in one. Stop at the shared depth bound so nesting cannot grow work.
       if (depth >= MAX_NESTED_URL_REDACTION_DEPTH || !entryValue.includes("?")) {
@@ -271,21 +296,49 @@ function redactEmbeddedUrlUserInfo(value: string): string {
     );
 }
 
+// Returns the first `pattern` match at or after `start`, or -1. Callers only move `start` forward,
+// so a match stays the answer until they pass it and the text is scanned once overall.
+function createForwardSearch(value: string, pattern: RegExp): (start: number) => number {
+  let found: number | undefined;
+  return (start) => {
+    if (found === undefined || (found >= 0 && found < start)) {
+      pattern.lastIndex = start;
+      found = pattern.exec(value)?.index ?? -1;
+    }
+    return found;
+  };
+}
+
 function hasUnresolvedEmbeddedUrlUserInfo(value: string): boolean {
+  // Candidates share the text that follows them, so each lookup resumes from the previous one.
+  const findUserInfoEnd = createForwardSearch(value, /(?<!\*\*\*:\*\*\*)@/gu);
+  const findAuthorityEnd = createForwardSearch(value, /[\\/?#]/gu);
+  const findColon = createForwardSearch(value, /:/gu);
+  let hostStart = -1;
+  let hostIsDotted = false;
   for (const match of value.matchAll(/(?:\b(?:https?|wss?|ftp):[\\/]{0,2}|[\\/]{2,})/giu)) {
-    const remainder = value.slice((match.index ?? 0) + match[0].length);
-    const userInfoEnd = remainder.search(/(?<!\*\*\*:\*\*\*)@/u);
-    const authorityEnd = remainder.search(/[\\/?#]/u);
+    const start = (match.index ?? 0) + match[0].length;
+    const userInfoEnd = findUserInfoEnd(start);
+    if (userInfoEnd < 0) {
+      return false;
+    }
+    const authorityEnd = findAuthorityEnd(start);
+    if (authorityEnd < 0 || userInfoEnd <= authorityEnd) {
+      return true;
+    }
     // After the authority, only path text shaped like spilled userinfo remains ambiguous.
-    const pathBeforeAt = remainder.slice(authorityEnd + 1, userInfoEnd);
-    if (
-      userInfoEnd >= 0 &&
-      (authorityEnd < 0 ||
-        userInfoEnd <= authorityEnd ||
-        (remainder[authorityEnd] === "/" &&
-          (pathBeforeAt.includes(":") ||
-            /^[^/?#\s]+\.[^/?#\s]+(?:[/?#]|$)/u.test(remainder.slice(userInfoEnd + 1)))))
-    ) {
+    if (value[authorityEnd] !== "/") {
+      continue;
+    }
+    const pathColon = findColon(authorityEnd + 1);
+    if (pathColon >= 0 && pathColon < userInfoEnd) {
+      return true;
+    }
+    if (hostStart !== userInfoEnd + 1) {
+      hostStart = userInfoEnd + 1;
+      hostIsDotted = DOTTED_HOST_PREFIX_RE.test(value.slice(hostStart));
+    }
+    if (hostIsDotted) {
       return true;
     }
   }

@@ -33,6 +33,14 @@ follow-up thread.
 </Note>
 
 The Control UI shows the assigned task without model-only subagent instructions.
+When a Claude CLI session spawns a child with forked context, the child can use
+the opening request and recent guidance the parent accepted through `/steer`.
+The Gateway keeps the link to the requesting turn in memory. After a Gateway
+restart, or if that link has expired, the child receives the opening request and
+omits steering it can no longer match. The child receives this history alongside its task. If the replay limit is reached,
+the fork keeps the opening request and the most recent messages that fit. A
+stopped prompt and its partial reply take two slots and stay together. Older
+guidance remains in the copied session history.
 Named subagent sessions use their task title without an automatic “Subagent:”
 prefix; their parent relationship and view-only state still identify the run.
 
@@ -40,8 +48,11 @@ A subagent run ends; a session does not. In the Control UI, open **Subagents**
 from the parent conversation to see child runs, including swarm workers, under **Running** and
 **Finished**. Selecting a run opens its existing view-only transcript beside
 the parent. **Back to Subagents** returns to the list without replacing the
-parent conversation or its draft. The panel loads all child pages automatically;
-older running workers remain visible even when newer children have finished.
+parent conversation or its draft. Each parent initially shows up to 100 working
+children and ten finished children. Older workers can appear as soon as the
+working list arrives. Use **Show more working agents** or
+**Show more finished agents** to load the next page. The count shows how many
+rows are loaded.
 Follow delegated work and inspect finished runs in the **Subagents** panel.
 The transcript does not add a separate inline task tracker.
 
@@ -53,10 +64,12 @@ with `visible: true` are ordinary sessions in the session tree: they keep their
 parent for navigation and completion announcements, and you can always type in
 them and steer them like any other session.
 
-Visible spawned sessions can use the `message` tool for user-approved replies.
-Hidden helpers still communicate through the announce chain. Configured subagent,
-inherited sender, sandbox, and channel restrictions continue to apply, and every
-other subagent hard deny stays in place.
+Visible spawned sessions are interactive, so they do not get the built-in
+sub-agent tool denies: they can use `message`, session and conversation tools,
+and receive background exec completion wakes like any other session. Hidden
+helpers still communicate through the announce chain. Configured
+`tools.subagents.tools`, inherited sender, sandbox, and channel restrictions
+continue to apply, and spawn depth and child limits still govern their own spawns.
 
 Use ordinary subagents for internal QA, research, coding, review, and test lanes,
 with results returning to the parent task. Create a persistent visible session

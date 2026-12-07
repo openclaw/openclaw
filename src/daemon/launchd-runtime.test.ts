@@ -1,7 +1,11 @@
 import { expect, it, vi } from "vitest";
 import { execLaunchctl } from "./launchd-exec.js";
 import { LAUNCH_AGENT_EXIT_TIMEOUT_SECONDS } from "./launchd-plist.js";
-import { bootstrapLaunchAgentOrThrow, probeLaunchAgentState } from "./launchd-runtime.js";
+import {
+  bootstrapLaunchAgentOrThrow,
+  probeLaunchAgentState,
+  readLoadedLaunchAgentState,
+} from "./launchd-runtime.js";
 import { nativeExit } from "./systemd-exec.test-support.js";
 
 vi.mock("./launchd-exec.js", async (importOriginal) => ({
@@ -31,6 +35,17 @@ it.each([
   ],
   ["foreign job", job("\tstate = running\n\tpid = 4242", "gui/501/ai.openclaw.other"), unknownJob],
   ["duplicate state", job("\tstate = running\n\tstate = waiting"), unknownJob],
+  [
+    "root PID after a nested PID",
+    job("\tresource coalition = {\n\t\tpid = 1234\n\t}\n\tpid = 4242"),
+    { state: "running", runtime: { pid: 4242 } },
+  ],
+  [
+    "missing root PID with a nested PID",
+    job("\tresource coalition = {\n\t\tpid = 4242\n\t}"),
+    { state: "stopped", runtime: {} },
+  ],
+  ["duplicate PID", job("\tpid = 4242\n\tpid = 4243"), unknownJob],
 ] as const)("reports %s", async (_name, stdout, expected) => {
   vi.mocked(execLaunchctl).mockResolvedValue(nativeExit(stdout));
   await expect(probeLaunchAgentState(target)).resolves.toEqual(expected);
@@ -81,3 +96,22 @@ it.each([
     vi.useRealTimers();
   },
 );
+
+it("leaves the loaded environment unverified for dotted keys", async () => {
+  vi.mocked(execLaunchctl).mockImplementation(async ([, serviceTarget]) =>
+    nativeExit(
+      job(
+        [
+          "\tpath = /gateway.plist",
+          "\tprogram = /usr/bin/node",
+          "\targuments = {\n\t\t/usr/bin/node\n\t}",
+          "\tenvironment = {\n\t\tapp.mode => test\n\t}",
+        ].join("\n"),
+        serviceTarget,
+      ),
+    ),
+  );
+  await expect(readLoadedLaunchAgentState({ HOME: "/Users/test" })).rejects.toThrow(
+    "Loaded LaunchAgent environment is unavailable",
+  );
+});

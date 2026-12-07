@@ -1,5 +1,4 @@
 // Gateway event subscription wiring for agent, heartbeat, transcript, and lifecycle broadcasts.
-import { resolveAgentRunLifecycleTerminalFacts } from "@openclaw/normalization-core/agent-run-terminal-outcome";
 import { isAgentLifecycleYieldedWaiting } from "../agents/agent-lifecycle-parent-state.js";
 import { isDefinitiveRunLifecycle } from "../agents/agent-run-terminal-outcome.js";
 import { onBackgroundProcessesChanged } from "../agents/bash-process-registry.js";
@@ -16,6 +15,7 @@ import { onTrustedMessageAuditEvent } from "../audit/message-audit-events.js";
 import { configureRuntimeActionDecisionSink } from "../audit/runtime-action-decision.js";
 import { createChannelAdmissionAudit } from "../channels/message-access/admission-evidence.js";
 import { getRuntimeConfig } from "../config/io.js";
+import { resolveSessionLifecycleTerminal } from "../config/sessions/session-run-lifecycle-projection.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   type AgentEventRuntimePayload,
@@ -30,15 +30,17 @@ import {
 import { captureAgentRunTerminalPersistence } from "../infra/agent-run-terminal-writes.js";
 import { onTrustedToolExecutionEvent } from "../infra/diagnostic-events.js";
 import { heartbeatNotifications } from "../infra/heartbeat-events.js";
+import { runWithMainThreadTask } from "../infra/main-thread-stall.js";
 import {
   onGatewaySuspendAdmissionChange,
   retainGatewayRootWorkAdmissionContinuation,
   runWithRetainedGatewayRootWork,
 } from "../process/gateway-work-admission.js";
 import {
-  listRpcSourceEntries,
+  getRpcSourceForGateway,
   getRpcSourceIdentity,
   getRpcSourceLifecycleGeneration,
+  setRpcSourceTerminalProjection,
   type RpcSourceRef,
 } from "../sessions/session-controller.rpc-sources.js";
 import {
@@ -46,6 +48,10 @@ import {
   onSessionLifecycleEvent,
 } from "../sessions/session-lifecycle-events.js";
 import { onInternalSessionTranscriptUpdate } from "../sessions/transcript-events.js";
+import {
+  isProviderRefusalNoticeText,
+  resolvePublicLifecycleErrorNotice,
+} from "../shared/assistant-error-format.js";
 import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
@@ -75,20 +81,30 @@ import { createSessionLifecyclePersistenceOwner } from "./session-lifecycle-pers
 import { sessionObserverScopeKey } from "./session-observer-model.js";
 import { createSessionObserver } from "./session-observer.js";
 import {
+  tryResolveRunLookupAgentId,
   tryResolveSessionCompatibilityOwnerAgentId,
   resolveSessionEventAgentScope,
 } from "./session-request-agent.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
-import { captureGatewayScopeMatcher } from "./session-runtime-scope.js";
+import { captureRuntimeSessionTarget } from "./session-runtime-scope.js";
 
 /** Register gateway runtime event subscriptions and return unsubscribe handles. */
 export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionParams) {
-  const matchesGateway = captureGatewayScopeMatcher(params.resolveGatewayContext);
-  const getScopedRpcSource = (runId: string): RpcSourceRef | undefined => {
-    const matches = listRpcSourceEntries().filter(
-      ([candidateRunId, source]) => candidateRunId === runId && matchesGateway(source.input),
-    );
-    return matches.length === 1 ? matches[0]?.[1] : undefined;
+  const getScopedRpcSource = (runId: string) =>
+    getRpcSourceForGateway(runId, params.resolveGatewayContext);
+  const sessionEventPublication = {
+    sessionEventSubscribers: params.sessionEventSubscribers,
+    sessionMessageSubscribers: params.sessionMessageSubscribers,
+    getSessionRowProjection: params.getSessionRowProjection,
+    resolveGatewayContext: params.resolveGatewayContext,
+    broadcast: (...args: Parameters<typeof params.broadcast>) =>
+      runWithMainThreadTask("gateway:session-event", () => params.broadcast(...args), "publish"),
+    broadcastToConnIds: (...args: Parameters<typeof params.broadcastToConnIds>) =>
+      runWithMainThreadTask(
+        "gateway:session-event",
+        () => params.broadcastToConnIds(...args),
+        "publish",
+      ),
   };
   // Collection changes gate new work; the writer retains accepted work and maintenance.
   const auditRecorder = createAuditEventRecorder({
@@ -131,7 +147,9 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
       // Accepted notifications outlive their producer's scope. agentUnsub joins
       // them before clients and the row projection close.
       const publication = runWithRetainedGatewayRootWork(() =>
-        runOutsideAsyncWorkScope(() => broadcastSessionActivitySummary(target, params)),
+        runOutsideAsyncWorkScope(() =>
+          broadcastSessionActivitySummary(target, sessionEventPublication),
+        ),
       ).catch((error: unknown) =>
         params.log.warn("Activity summary publication failed", { error }),
       );
@@ -193,7 +211,6 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
     trackTrackedRunTerminalPersistence,
   } = createGatewayTerminalTracking({
     getScopedRpcSource,
-    restartRecoveryCandidates: params.restartRecoveryCandidates,
   });
   const getSessionKeyModule = createLazyRuntimeModule(() => import("./server-session-key.js"));
   // Lazy-load heavy chat modules only after the first agent event reaches the gateway.
@@ -255,6 +272,8 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
                 ? { row: null }
                 : {
                     ...snapshot,
+                    withholdEventFailure:
+                      event !== undefined && record?.facts?.pendingFailure(event.runId) === event,
                     ...(record ? { storePath: record.storeTarget.storePath } : {}),
                   };
             },
@@ -270,11 +289,18 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
             clearTrackedActiveRun,
             settleTrackedTerminal,
             trackTrackedRunTerminalPersistence,
-            isChatSendRunActive: (runId) => {
+            delegateChatError: (runId, event, linked) => {
               const entry = getScopedRpcSource(runId);
-              // This callback identifies the terminal-response owner, not the
-              // sessions.list activity projection. Retain it while the source settles.
-              return entry !== undefined && entry.adapter.kind !== "agent";
+              const presentation = entry?.adapter.chatFailurePresentation;
+              if (presentation?.event === event) {
+                return presentation.promise;
+              }
+              if (linked || !entry || entry.adapter.kind === "agent") {
+                return false;
+              }
+              // Source dispatch owns this response while native terminal persistence settles.
+              entry.adapter.chatErrorDispatchOwned = true;
+              return true;
             },
             resolveActiveLifecycleGenerationForRun: (runId) => {
               const entry = getScopedRpcSource(runId);
@@ -308,14 +334,16 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
   const transcriptPublications = new Map<Promise<false | void>, Promise<boolean>>();
   const getTranscriptUpdateHandler = createLazyRuntimeSurface(
     getSessionEvents,
-    ({ createTranscriptUpdateBroadcastHandler }) => createTranscriptUpdateBroadcastHandler(params),
+    ({ createTranscriptUpdateBroadcastHandler }) =>
+      createTranscriptUpdateBroadcastHandler(sessionEventPublication),
   );
   const getLifecycleEvents = createLazyRuntimeModule(
     () => import("./server-session-lifecycle-events.js"),
   );
   const getLifecycleEventHandler = createLazyRuntimeSurface(
     getLifecycleEvents,
-    ({ createLifecycleEventBroadcastHandler }) => createLifecycleEventBroadcastHandler(params),
+    ({ createLifecycleEventBroadcastHandler }) =>
+      createLifecycleEventBroadcastHandler(sessionEventPublication),
   );
 
   const isNonLifecycleDeliveryCurrent = () => true;
@@ -382,7 +410,7 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
             !lifecycleGeneration ||
             lifecycleGeneration === eventLifecycleGeneration)
         ) {
-          entry.adapter.projectSessionTerminalPending = terminal;
+          setRpcSourceTerminalProjection(entry, terminal);
           entry.adapter.projectSessionTerminalObservedAt = observedAt;
           if (
             definitiveTerminal &&
@@ -396,17 +424,13 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
           }
         }
       }
-      if (terminal) {
-        const outcome = resolveAgentRunLifecycleTerminalFacts({
-          phase: lifecyclePhase === "error" ? "error" : "end",
-          data: evt.data,
-        });
+      {
         const trackedEntry = candidateRunIds
           .map((candidateRunId) => getScopedRpcSource(candidateRunId))
           .find((entry) => entry !== undefined);
         const runContext = getAgentRunContext(evt.runId);
         const trackedIdentity = trackedEntry ? getRpcSourceIdentity(trackedEntry) : undefined;
-        // Match the chat projection owner before preparing the shared terminal write.
+        // Match the chat projection owner before preparing the shared lifecycle write.
         // A bound ACP runtime emits its target key, but the chat link owns the source run.
         const sessionAgentId =
           chatLink?.agentId ?? evt.agentId ?? trackedIdentity?.agentId ?? runContext?.agentId;
@@ -416,6 +440,17 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
           evt.sessionKey ??
           trackedIdentity?.sessionKey ??
           runContext?.sessionKey;
+        // A terminal without a run or a lookup owner has no session to persist or notify.
+        if (
+          terminal &&
+          !knownSessionKey &&
+          !sessionAgentId &&
+          !runContext &&
+          !trackedEntry &&
+          !tryResolveRunLookupAgentId(getRuntimeConfig())
+        ) {
+          return;
+        }
         const trackedLifecycleGeneration = trackedEntry
           ? getRpcSourceLifecycleGeneration(trackedEntry)
           : undefined;
@@ -433,14 +468,43 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
           !trackedLifecycleGeneration ||
           trackedLifecycleGeneration === eventLifecycleGeneration;
         const claimIsComplete = !evt.contextClaimId || terminalAuthority !== undefined;
-        const canPersistTerminal =
-          definitiveTerminal &&
+        const canPersistLifecycle =
+          (!terminal || definitiveTerminal) &&
           evt.projectSessionLifecycle !== false &&
           trackedOwnerIsCurrent &&
           claimIsComplete;
-        const { writeContext, track } =
-          evt.terminalPersistence ?? captureAgentRunTerminalPersistence(evt.runId);
-        const prepareTerminalPersistence = (sessionKey: string, agentId = sessionAgentId) => {
+        const { writeContext, track } = terminal
+          ? (evt.terminalPersistence ?? captureAgentRunTerminalPersistence(evt.runId))
+          : {};
+        const prepareLifecyclePersistence = (sessionKey: string, agentId = sessionAgentId) => {
+          const presentation = trackedEntry?.adapter.chatFailurePresentation;
+          if (
+            presentation &&
+            definitiveTerminal &&
+            terminalOwnerCurrent &&
+            trackedIdentity?.storePath &&
+            getScopedRpcSource(clientRunId) === trackedEntry &&
+            getRpcSourceForGateway(
+              evt.runId,
+              params.resolveGatewayContext,
+              captureRuntimeSessionTarget(
+                {
+                  storePath: trackedIdentity.storePath,
+                  physicalPaths: params.getSessionRowProjection?.()?.physicalPaths,
+                },
+                { sessionKey, agentId },
+              ),
+            ) === trackedEntry &&
+            resolveSessionLifecycleTerminal(evt).status === "failed" &&
+            evt.data.suppressErrorNotice !== true &&
+            evt.data.errorKind !== "state_contention" &&
+            resolvePublicLifecycleErrorNotice(evt.data)?.source !== "policy" &&
+            ![evt.data.error, evt.data.errorNotice].some(
+              (text) => typeof text === "string" && isProviderRefusalNoticeText(text),
+            )
+          ) {
+            presentation.event = evt;
+          }
           const persistence = sessionLifecyclePersistence.observe({
             sessionKey,
             ...(agentId ? { agentId } : {}),
@@ -449,6 +513,14 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
             ...(writeContext ? { writeContext } : {}),
             ...(clientRunId !== evt.runId ? { clientRunId } : {}),
           });
+          if (!terminal) {
+            // Queued execution registers its chat mapping after emitting start.
+            // Persist before that mapping change retires the lazy presentation event.
+            void persistence.catch((error: unknown) => {
+              params.log.warn("Start session persistence failed", { runId: evt.runId, error });
+            });
+            return persistence;
+          }
           if (terminalAuthority) {
             // A failed lazy handler cannot consume the prepared write and release
             // its claim. Persistence settlement becomes that cleanup boundary.
@@ -466,11 +538,7 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
           const tracked = trackTrackedRunTerminalPersistence({
             runId: evt.runId,
             clientRunId,
-            sessionId: evt.sessionId,
             persistence,
-            // Persisted interruption still needs its shutdown recovery cycle.
-            preserveRestartRecovery:
-              outcome.reason === "cancelled" && outcome.stopReason === "restart",
           });
           if (!tracked) {
             void persistence.catch((error: unknown) => {
@@ -479,11 +547,11 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
           }
           return persistence;
         };
-        if (canPersistTerminal) {
+        if (canPersistLifecycle) {
           if (knownSessionKey) {
-            const persistence = prepareTerminalPersistence(knownSessionKey);
+            const persistence = prepareLifecyclePersistence(knownSessionKey);
             track?.(persistence);
-          } else {
+          } else if (terminal) {
             // Context cleanup can precede a terminal event. Resolve its persisted
             // run mapping before the lazy chat handler consumes the same event.
             terminalPreparation = getSessionKeyModule().then(async ({ resolveSessionForRun }) => {
@@ -492,7 +560,7 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
                 projection: params.getSessionRowProjection?.(),
               });
               if (selected && isDeliveryCurrent()) {
-                await prepareTerminalPersistence(selected.sessionKey, selected.agentId);
+                await prepareLifecyclePersistence(selected.sessionKey, selected.agentId);
               }
             });
             track?.(terminalPreparation);
@@ -554,11 +622,12 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
         entry: getScopedRpcSource(candidateRunId),
       })),
     );
-    return () =>
-      evt.runId === runId &&
-      (!params.chatRunState.registry.peek(runId) ||
-        params.chatRunState.registry.peek(runId) === chatLink) &&
-      isRegistrationCurrent();
+    return () => {
+      const link = params.chatRunState.registry.peek(runId);
+      // A queued run links its client from its own start notification; that start is still its own.
+      const linkCurrent = !link || link === chatLink || (!chatLink && evt.data.phase === "start");
+      return evt.runId === runId && linkCurrent && isRegistrationCurrent();
+    };
   });
   const agentUnsub = async () => {
     auditPolicyClosed = true;
@@ -696,6 +765,15 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
         agentId: target.agentId,
         dropIfSlow: true,
       });
+      const dispatch = dispatchEventHandler({
+        loadHandler: getLifecycleEventHandler,
+        event: { ...target, reason: "background-processes", scope: "runtime" },
+        log: params.log,
+        failureMessage: "Background process row dispatch failed",
+        context: { sessionKey: target.sessionKey },
+      });
+      agentEventDispatches.add(dispatch);
+      void dispatch.then(() => agentEventDispatches.delete(dispatch));
     }
   });
 

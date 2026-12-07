@@ -6,11 +6,11 @@ import {
   fetchDeepSeekUsage,
   resolveProviderUsageApiKeyAuth,
 } from "openclaw/plugin-sdk/provider-usage";
+import { isDeepSeekV4ModelId } from "./models.js";
 import { applyDeepSeekConfig } from "./onboard.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 import { buildDeepSeekProvider } from "./provider-catalog.js";
 import { createDeepSeekV4ThinkingWrapper } from "./stream.js";
-import { resolveDeepSeekV4ThinkingProfile } from "./thinking.js";
 import { createDeepSeekWebSearchProvider } from "./web-search-provider.js";
 
 const PROVIDER_ID = "deepseek";
@@ -30,10 +30,17 @@ export default defineSingleProviderPluginEntry({
     docsPath: "/providers/deepseek",
     manifestAuth: { applyConfig: applyDeepSeekConfig },
     catalog: {
-      discoveryMode: "strict",
-      buildProvider: buildDeepSeekProvider,
-      buildStaticProvider: buildDeepSeekProvider,
-      liveModelDiscovery: true,
+      run: async (ctx) => {
+        const { buildOpenAICompatibleProviderCatalog } =
+          await import("openclaw/plugin-sdk/provider-catalog-live-runtime");
+        return buildOpenAICompatibleProviderCatalog({
+          ctx,
+          providerId: PROVIDER_ID,
+          discoveryMode: "strict",
+          buildProvider: () => buildDeepSeekProvider(ctx.manifestModelDefaults),
+        });
+      },
+      staticRun: async (ctx) => ({ provider: buildDeepSeekProvider(ctx.manifestModelDefaults) }),
     },
     augmentModelCatalog: ({ config }) =>
       readConfiguredProviderCatalogEntries({
@@ -48,8 +55,7 @@ export default defineSingleProviderPluginEntry({
     }),
     ...buildProviderToolCompatFamilyHooks("deepseek"),
     wrapStreamFn: (ctx) => createDeepSeekV4ThinkingWrapper(ctx.streamFn, ctx.thinkingLevel),
-    resolveThinkingProfile: ({ modelId }) => resolveDeepSeekV4ThinkingProfile(modelId),
-    isModernModelRef: ({ modelId }) => Boolean(resolveDeepSeekV4ThinkingProfile(modelId)),
+    isModernModelRef: ({ modelId }) => isDeepSeekV4ModelId(modelId),
     resolveUsageAuth: (ctx) => resolveProviderUsageApiKeyAuth(ctx, [ctx.env.DEEPSEEK_API_KEY]),
     fetchUsageSnapshot: async (ctx) =>
       await fetchDeepSeekUsage(ctx.token, ctx.timeoutMs, ctx.fetchFn),

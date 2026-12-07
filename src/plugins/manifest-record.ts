@@ -43,6 +43,7 @@ import {
   PLUGIN_TOOL_ACTIVITY_ICON_DIR,
   PORTABLE_PLUGIN_ICON_PATH,
 } from "./portable-icon-paths.js";
+import { prepareProviderManifestModelDefaults } from "./provider-manifest-defaults.js";
 
 function resolvePluginSourcePath(sourcePath: string): string {
   if (pluginCacheExistsSync(sourcePath)) {
@@ -323,6 +324,14 @@ export function buildPluginManifestRecord(params: {
     }
     return resolvedSourcePath;
   };
+  const providerDiscoverySource = resolveCatalogEntry("providerCatalogEntry");
+  const modelDefaults = prepareProviderManifestModelDefaults({
+    pluginId,
+    origin: params.candidate.origin,
+    providerCatalogEntry: params.manifest.providerCatalogEntry,
+    providerDiscoverySource,
+    modelCatalog: params.manifest.modelCatalog,
+  });
   const manifestChannelConfigs =
     params.candidate.origin === "bundled" && params.bundledChannelConfigCollector
       ? params.bundledChannelConfigCollector({
@@ -357,9 +366,11 @@ export function buildPluginManifestRecord(params: {
     name: normalizeOptionalString(params.manifest.name) ?? params.candidate.packageName,
     description:
       normalizeOptionalString(params.manifest.description) ?? params.candidate.packageDescription,
+    recommendedPrompts: params.manifest.recommendedPrompts,
     catalog: normalizeManifestCatalog({
       featured: params.manifest.catalog?.featured ?? officialCatalogManifest?.catalog?.featured,
       order: params.manifest.catalog?.order ?? officialCatalogManifest?.catalog?.order,
+      sidebar: params.manifest.catalog?.sidebar,
     }),
     ...resolvePortablePluginIcons({
       rootDir: params.candidate.rootDir,
@@ -371,23 +382,28 @@ export function buildPluginManifestRecord(params: {
     packageDescription: params.candidate.packageDescription,
     enabledByDefault: params.manifest.enabledByDefault === true ? true : undefined,
     enabledByDefaultOnPlatforms: params.manifest.enabledByDefaultOnPlatforms,
+    generationOverlap: params.manifest.generationOverlap,
     autoEnableWhenConfiguredProviders: params.manifest.autoEnableWhenConfiguredProviders,
     legacyPluginIds: params.manifest.legacyPluginIds,
     format: params.candidate.format ?? "openclaw",
     bundleFormat: params.candidate.bundleFormat,
     kind: params.manifest.kind,
+    memoryBackends: params.manifest.memoryBackends,
     contextEngineIds: params.manifest.contextEngineIds,
+    reload: params.manifest.reload,
     channels: params.manifest.channels ?? [],
     channelAccountKeyPolicies: params.manifest.channelAccountKeyPolicies,
     providers: params.manifest.providers ?? [],
+    providerNames: params.manifest.providerNames,
     managesOwnAvailability: params.manifest.managesOwnAvailability,
-    providerDiscoverySource: resolveCatalogEntry("providerCatalogEntry"),
+    providerDiscoverySource,
+    ...(modelDefaults.defaults ? { manifestModelDefaults: modelDefaults.defaults } : {}),
     capabilityCatalogSource:
       params.manifest.capabilityCatalogEntry === undefined
         ? undefined
         : (resolveCatalogEntry("capabilityCatalogEntry") ?? null),
     modelSupport: params.manifest.modelSupport,
-    modelCatalog: params.manifest.modelCatalog,
+    modelCatalog: modelDefaults.modelCatalog,
     modelPricing: params.manifest.modelPricing,
     modelIdNormalization: params.manifest.modelIdNormalization,
     providerEndpoints: params.manifest.providerEndpoints,
@@ -424,6 +440,7 @@ export function buildPluginManifestRecord(params: {
     }),
     mcpServers: params.manifest.mcpServers,
     skills: params.manifest.skills ?? [],
+    ...(params.manifest.agentSkillsDir ? { agentSkillsDir: params.manifest.agentSkillsDir } : {}),
     settingsFiles: [],
     hooks: [],
     origin: params.candidate.origin,
@@ -474,6 +491,7 @@ export function buildBundleManifestRecord(params: {
     id: string;
     name?: string;
     description?: string;
+    recommendedPrompts?: string[];
     version?: string;
     skills: string[];
     onboardingSkill?: string;
@@ -490,6 +508,7 @@ export function buildBundleManifestRecord(params: {
     id: params.manifest.id,
     name: normalizeOptionalString(params.manifest.name) ?? params.candidate.idHint,
     description: normalizeOptionalString(params.manifest.description),
+    recommendedPrompts: params.manifest.recommendedPrompts,
     ...resolvePortablePluginIcons({
       rootDir: params.candidate.rootDir,
       rejectHardlinks: params.rejectHardlinks,

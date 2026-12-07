@@ -20,6 +20,7 @@ import {
 import { GatewayClientRequestError } from "../gateway/client.js";
 import { projectGatewayUrlForDiagnostics } from "../gateway/connection-details.js";
 import { normalizeAgentIdStrict, parseAgentSessionKey } from "../routing/session-key.js";
+import { throwExpectedCliError } from "./expected-cli-error.js";
 import { parseSessionTargetInput, SessionTargetParseError } from "./session-ref.js";
 
 export type SessionTargetGateway = Pick<
@@ -33,6 +34,7 @@ export async function callSessionTargetGateway<T>(params: {
   request?: unknown;
   requiredScope: "operator.read" | "operator.write" | "operator.admin";
   timeoutMs?: number;
+  signal?: AbortSignal;
   shortRef?: boolean;
 }): Promise<T> {
   const explicitUrl = params.gateway.url?.trim() || undefined;
@@ -46,6 +48,7 @@ export async function callSessionTargetGateway<T>(params: {
       method: params.method,
       params: params.request,
       timeoutMs: params.timeoutMs,
+      signal: params.signal,
       mode: GATEWAY_CLIENT_MODES.CLI,
       clientName: GATEWAY_CLIENT_NAMES.CLI,
       ...(explicitUrl
@@ -62,7 +65,7 @@ export async function callSessionTargetGateway<T>(params: {
 
 function candidateId(key: string): string {
   const uuid = key.match(/([0-9a-f]{8}-[0-9a-f-]{27})$/iu)?.[1]?.replaceAll("-", "");
-  return (uuid ?? key).slice(0, 16);
+  return (uuid ?? sanitizeTerminalText(key)).slice(0, 16);
 }
 
 function sessionsListHint(gatewayUrl: string | undefined): string {
@@ -128,7 +131,7 @@ function shapeTargetError(
     if (!effectiveGatewayUrl) {
       return error;
     }
-    const hostname = new URL(effectiveGatewayUrl).hostname;
+    const hostname = URL.parse(effectiveGatewayUrl)?.hostname ?? "";
     const displayGatewayUrl = projectGatewayUrlForDiagnostics(effectiveGatewayUrl);
     const tailscaleHint = hostname.endsWith(".ts.net")
       ? " For this .ts.net host, check that Tailscale is connected and the gateway is reachable on your tailnet."
@@ -148,7 +151,7 @@ export async function resolveSessionTarget(params: {
   const parsed = parseSessionTargetInput(params.raw);
   const targetUrl = parsed.kind === "url" ? `${parsed.origin}${parsed.basePath}` : undefined;
   if (targetUrl && params.gateway?.url) {
-    throw new Error("pass one target: use either the session URL or --url, not both");
+    throwExpectedCliError("pass one target: use either the session URL or --url, not both");
   }
   const gateway: SessionTargetGateway = {
     ...params.gateway,
@@ -194,7 +197,9 @@ export async function resolveSessionTarget(params: {
     const keyOwner = parseAgentSessionKey(result.key)?.agentId;
     const owner = normalizeAgentIdStrict(result.agentId ?? keyOwner);
     if (!owner.ok || (keyOwner && keyOwner !== owner.value)) {
-      throw new Error("Gateway returned a session without a consistent agent identity.");
+      return throwExpectedCliError(
+        "Gateway returned a session without a consistent agent identity.",
+      );
     }
     return { gateway, sessionKey: result.key, agentId: owner.value };
   }
@@ -208,7 +213,7 @@ export async function resolveSessionTarget(params: {
     }));
     const nameWidth = Math.max(...rows.map((row) => visibleWidth(row.name)));
     const width = Math.max("SESSION".length, Math.min(40, nameWidth));
-    throw new Error(
+    return throwExpectedCliError(
       [
         "Session reference is ambiguous:",
         `${"SESSION".padEnd(width)}  ID PREFIX`,
@@ -217,5 +222,5 @@ export async function resolveSessionTarget(params: {
       ].join("\n"),
     );
   }
-  throw new Error(`No session found.\n${sessionsListHint(gateway.url)}`);
+  return throwExpectedCliError(`No session found.\n${sessionsListHint(gateway.url)}`);
 }

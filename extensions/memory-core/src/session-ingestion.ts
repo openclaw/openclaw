@@ -4,11 +4,11 @@ import path from "node:path";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
 import {
-  buildSessionEntry,
   loadMemorySessionMetadataBatchAsync,
-  matchesSessionEntryPrefixHash,
   sessionPathForFile,
   statSessionEntry,
+  streamSessionEntry,
+  type SessionEntryPage,
   type SessionTranscriptCorpusEntry,
 } from "openclaw/plugin-sdk/memory-core-host-engine-sessions";
 import type { MemorySearchResult } from "openclaw/plugin-sdk/memory-core-host-runtime-files";
@@ -34,7 +34,7 @@ import { normalizeMemoryCoreWorkspaceKey } from "./dreaming-state.js";
 import { captureMemoryMutationAuthority } from "./memory-mutation-authority.js";
 import { getMemoryWorkspaceMaintenance } from "./memory-workspace-files.js";
 
-export const SESSION_CORPUS_RELATIVE_DIR = path.join("memory", ".dreams", "session-corpus");
+export const SESSION_CORPUS_RELATIVE_DIR = "memory/.dreams/session-corpus";
 export const SESSION_INGESTION_SCORE = 0.58;
 export const SESSION_INGESTION_MAX_MESSAGES_PER_SWEEP = 240;
 const SESSION_INGESTION_MAX_MESSAGES_PER_FILE = 80;
@@ -42,7 +42,7 @@ const SESSION_INGESTION_MIN_MESSAGES_PER_FILE = 12;
 const SESSION_INGESTION_MIN_SNIPPET_CHARS = 12;
 const SESSION_INGESTION_MAX_SNIPPET_CHARS = 280;
 const SESSION_INGESTION_MAX_TRACKED_SCOPES = 2048;
-type BuildSessionEntryOptions = NonNullable<Parameters<typeof buildSessionEntry>[1]>;
+type BuildSessionEntryOptions = NonNullable<Parameters<typeof streamSessionEntry>[1]>;
 
 export type SessionEntryOrigin = {
   agentId: string;
@@ -68,6 +68,7 @@ export type SessionIngestionSource = {
   agentId: string;
   absolutePath: string;
   foreign: boolean;
+  contentRevision?: string;
   sessionPath: string;
   stateKey: string;
   scope: string;
@@ -78,6 +79,9 @@ export type SessionIngestionSource = {
 
 export type SessionIngestionCandidate = SessionIngestionMessage & {
   contentIndex: number;
+  /** Released hashes for this physical source and its canonical counterpart, physical first. */
+  released: { hashes: readonly [string, string?]; timestampMs: number; sqliteScope?: string };
+  alreadySeen?: true;
   hash: string;
   lineNumber: number;
   scope: string;
@@ -88,7 +92,7 @@ type SessionIngestionScan = {
   status: "absent" | "excluded" | "unavailable" | "unchanged" | "scanned";
   candidates: SessionIngestionCandidate[];
   fileState?: SessionIngestionFileState;
-  progressBlockIndex?: number;
+  legacyMatch?: { firstLine: number; count: number };
   scannedEndIndex: number;
 };
 
@@ -144,14 +148,12 @@ export function sessionIngestionSourceFromCorpus(
   ) {
     return null;
   }
-  const scope =
-    entry.transcriptSource === "sqlite"
-      ? `${entry.agentId}:${sessionPath}`
-      : buildSessionScope(entry.agentId, entry.sessionId);
+  const scope = buildSessionScope(entry.agentId, entry.sessionId);
   return {
     agentId: entry.agentId,
     absolutePath: entry.sessionFile,
     foreign: false,
+    contentRevision: entry.contentRevision,
     sessionPath,
     stateKey: `${entry.agentId}:${sessionPath}`,
     scope,
@@ -160,11 +162,7 @@ export function sessionIngestionSourceFromCorpus(
       sessionId: entry.sessionId,
       ...(entry.sessionKey ? { sessionKey: entry.sessionKey } : {}),
     },
-    ...(entry.transcriptSource === "sqlite"
-      ? {
-          legacyScope: buildSessionScope(entry.agentId, entry.sessionId),
-        }
-      : {}),
+    legacyScope: `${entry.agentId}:sessions/${entry.agentId}/${entry.sessionId}`,
     buildOptions: {
       sessionKind: "interactive",
       ...(entry.transcriptSource === "sqlite"
@@ -297,6 +295,16 @@ function hashSessionMessageId(value: string): string {
   return createHash("sha1").update(value).digest("hex");
 }
 
+export function releasedSessionMessageHash(
+  scope: string,
+  timestampMs: number,
+  line: number,
+  snippet: string,
+) {
+  const basis = timestampMs > 0 ? `ts:${Math.floor(timestampMs)}` : `line:${line}`;
+  return hashSessionMessageId(`${scope}\n${basis}\n${snippet}`);
+}
+
 async function statSessionSource(source: SessionIngestionSource) {
   if (source.buildOptions.agentId && source.buildOptions.storePath) {
     try {
@@ -329,6 +337,7 @@ export async function scanSessionIngestionSource(params: {
   timezone?: string;
   maxCandidates?: number;
   verifyContent?: boolean;
+  includePreviouslySeen?: boolean;
   acceptProvenance?: (provenance: SessionIngestionMessage["provenance"]) => boolean;
   classifyDay: (day: string) => DayDisposition;
 }): Promise<SessionIngestionScan> {
@@ -355,120 +364,248 @@ export async function scanSessionIngestionSource(params: {
   ) {
     return emptyScan("unchanged", params.previous);
   }
-  const entry = await buildSessionEntry(params.source.absolutePath, params.source.buildOptions);
-  if (!entry) {
+  // Appends usually keep the checkpoint's prefix: scan from its end while streaming, and only
+  // rescan from the start when the completed export shows the prefix changed.
+  const previous =
+    params.previous && params.previous.contentHash.length > 0 ? params.previous : undefined;
+  const first = await scanSessionEntryLines(
+    params,
+    previous &&
+      !previous.entryIdsHash &&
+      fingerprint &&
+      (previous.size !== fingerprint.size || previous.mtimeMs !== fingerprint.mtimeMs)
+      ? 0
+      : Math.max(0, previous?.lastContentLine ?? 0),
+    previous,
+  );
+  if (!first) {
     // Tolerant readers collapse transient failures to null. The stat boundary
     // above owns absence, so retain any prior checkpoint here.
     return emptyScan("unavailable", params.previous);
   }
+  const { summary } = first;
   const fileFingerprint = {
-    mtimeMs: Math.floor(Math.max(0, entry.revisionMs ?? entry.mtimeMs)),
-    size: Math.floor(Math.max(0, entry.size)),
+    mtimeMs: Math.floor(Math.max(0, summary.revisionMs ?? summary.mtimeMs)),
+    size: Math.floor(Math.max(0, summary.size)),
   };
-  const lines = entry.content ? entry.content.split("\n") : [];
   const terminalState = {
     ...fileFingerprint,
-    contentHash: entry.hash.trim(),
-    lineCount: lines.length,
-    lastContentLine: lines.length,
+    contentHash: summary.hash.trim(),
+    entryIdsHash: first.entryIdsHash,
+    lineCount: summary.lineCount,
+    lastContentLine: summary.lineCount,
   };
-  if (entry.generatedByDreamingNarrative || entry.generatedByCronRun) {
+  if (summary.generatedByDreamingNarrative || summary.generatedByCronRun) {
     return emptyScan("excluded", terminalState);
   }
   if (
     params.previous?.mtimeMs === fileFingerprint.mtimeMs &&
     params.previous.size === fileFingerprint.size &&
     params.previous.contentHash === terminalState.contentHash &&
-    params.previous.lineCount === lines.length &&
-    params.previous.lastContentLine >= lines.length
+    params.previous.entryIdsHash === first.entryIdsHash &&
+    params.previous.lineCount === summary.lineCount &&
+    params.previous.lastContentLine >= summary.lineCount
   ) {
     return emptyScan("unchanged", params.previous);
   }
   // Reuse the full hash for unchanged capped scans; only appends need a prefix hash.
   const previousSnapshotMatches =
-    params.previous !== undefined &&
-    params.previous.contentHash.length > 0 &&
-    ((params.previous.lineCount === lines.length &&
-      params.previous.contentHash === terminalState.contentHash) ||
-      (params.previous.lineCount < lines.length &&
-        matchesSessionEntryPrefixHash(
-          entry,
-          params.previous.lineCount,
-          params.previous.contentHash,
-        )));
-  const startIndex = previousSnapshotMatches
-    ? Math.max(0, Math.min(params.previous?.lastContentLine ?? 0, lines.length))
-    : 0;
-  const seen = new Set(params.seenMessages[params.source.scope] ?? []);
+    previous !== undefined &&
+    (!previous.entryIdsHash || previous.entryIdsHash === first.previousEntryIdsHash) &&
+    ((previous.lineCount === summary.lineCount &&
+      previous.contentHash === terminalState.contentHash) ||
+      (previous.lineCount < summary.lineCount && summary.prefixHash === previous.contentHash));
+  let scan = first;
+  if (
+    !previousSnapshotMatches &&
+    previous &&
+    previous.lastContentLine > 0 &&
+    summary.lineCount > 0
+  ) {
+    const rescan = await scanSessionEntryLines(params, 0);
+    // A transcript that changed between both reads retries from its checkpoint next sweep.
+    if (
+      !rescan ||
+      rescan.summary.hash !== summary.hash ||
+      rescan.entryIdsHash !== first.entryIdsHash
+    ) {
+      return emptyScan("unavailable", params.previous);
+    }
+    scan = rescan;
+  }
+  return {
+    status: "scanned",
+    candidates: scan.candidates,
+    fileState: {
+      ...terminalState,
+      lastContentLine: Math.min(scan.scannedEndIndex, scan.progressBlockIndex ?? Infinity),
+    },
+    ...(scan.legacyMatch ? { legacyMatch: scan.legacyMatch } : {}),
+    scannedEndIndex: scan.scannedEndIndex,
+  };
+}
+
+/** Streams one export, collecting candidates from `startIndex`, with no transcript text retained. */
+async function scanSessionEntryLines(
+  params: Parameters<typeof scanSessionIngestionSource>[0],
+  startIndex: number,
+  previous?: SessionIngestionFileState,
+) {
+  const recent = new Set(params.seenMessages[params.source.scope] ?? []);
   const legacySeen = params.source.legacyScope
     ? new Set(params.seenMessages[params.source.legacyScope] ?? [])
     : undefined;
-  const candidates: SessionIngestionCandidate[] = [];
-  let progressBlockIndex: number | undefined;
-  let scannedEndIndex = startIndex;
-  for (let index = startIndex; index < lines.length; index += 1) {
-    if (params.maxCandidates !== undefined && candidates.length >= params.maxCandidates) {
-      break;
+  const start = (): {
+    seen: Set<string>;
+    sourceLine: number;
+    segment: number;
+    legacyMatch?: { firstLine: number; count: number };
+    candidates: SessionIngestionCandidate[];
+    progressBlockIndex?: number;
+    scannedEndIndex: number;
+  } => ({
+    seen: new Set<string>(),
+    sourceLine: -1,
+    segment: 0,
+    candidates: [],
+    scannedEndIndex: startIndex,
+  });
+  let state = start();
+  let ids = createHash("sha256");
+  let previousEntryIdsHash: string | undefined;
+  const scanLine = (index: number, page: SessionEntryPage, offset: number) => {
+    ids.update(JSON.stringify(page.entryIds?.[offset] ?? null) + "\n");
+    if (index + 1 === previous?.lineCount) {
+      previousEntryIdsHash = ids.copy().digest("hex");
     }
-    scannedEndIndex = index + 1;
-    const snippet = normalizeSessionCorpusSnippet(lines[index] ?? "");
+    const lineNumber = page.lineMap[offset] ?? index + 1;
+    state.segment = lineNumber === state.sourceLine ? state.segment + 1 : 0;
+    state.sourceLine = lineNumber;
+    if (index < startIndex) {
+      return;
+    }
+    if (params.maxCandidates !== undefined && state.candidates.length >= params.maxCandidates) {
+      return;
+    }
+    // Lines arrive in order; candidates stop at the first line after the cap.
+    state.scannedEndIndex = index + 1;
+    const receiptSnippet = normalizeSessionCorpusSnippet(page.lines[offset] ?? "");
+    const projected = page.corpusLines?.[offset];
+    const snippet =
+      projected === undefined ? receiptSnippet : normalizeSessionCorpusSnippet(projected);
     if (snippet.length < SESSION_INGESTION_MIN_SNIPPET_CHARS) {
-      continue;
+      return;
     }
-    const lineNumber = entry.lineMap[index] ?? index + 1;
-    const timestampMs = entry.messageTimestampsMs[index] ?? 0;
-    const parsedProvenance = entry.lineProvenance[index] ?? {
-      originClass: "untrusted",
-      sessionKind: "interactive",
-      observedAt: timestampMs || entry.mtimeMs,
-    };
+    const timestampMs = page.messageTimestampsMs[offset] ?? 0;
+    const parsedProvenance = page.lineProvenance[offset]!;
     // Foreign JSONL is caller-controlled; only canonical stores authenticate provenance.
     const provenance = params.source.foreign
       ? { ...parsedProvenance, originClass: "untrusted" as const }
       : parsedProvenance;
     if (params.acceptProvenance && !params.acceptProvenance(provenance)) {
-      continue;
+      return;
     }
-    const day = formatMemoryDreamingDay(timestampMs || entry.mtimeMs, params.timezone);
+    // Rendered provenance already falls back to the export's activity time.
+    const day = formatMemoryDreamingDay(timestampMs || provenance.observedAt, params.timezone);
     const disposition = params.classifyDay(day);
     if (disposition !== "include") {
       if (disposition === "block") {
-        progressBlockIndex ??= index;
+        state.progressBlockIndex ??= index;
       }
-      continue;
+      return;
     }
-    const basis = timestampMs > 0 ? `ts:${Math.floor(timestampMs)}` : `line:${lineNumber}`;
-    const hash = hashSessionMessageId(`${params.source.scope}\n${basis}\n${snippet}`);
+    const entryId = page.entryIds?.[offset];
+    const physicalHash = releasedSessionMessageHash(
+      params.source.scope,
+      timestampMs,
+      lineNumber,
+      receiptSnippet,
+    );
+    const identity =
+      entryId && params.source.sessionOrigin
+        ? [params.source.agentId, params.source.sessionOrigin.sessionId, entryId]
+        : [params.source.stateKey, lineNumber];
+    const hash = createHash("sha256")
+      .update(JSON.stringify([...identity, state.segment, timestampMs, page.lines[offset]]))
+      .digest("base64url");
     const legacyHash = params.source.legacyScope
-      ? hashSessionMessageId(`${params.source.legacyScope}\n${basis}\n${snippet}`)
+      ? releasedSessionMessageHash(
+          params.source.legacyScope,
+          timestampMs,
+          lineNumber,
+          receiptSnippet,
+        )
       : undefined;
-    if (seen.has(hash) || (legacyHash && legacySeen?.has(legacyHash))) {
-      continue;
+    const alreadySeen = recent.has(hash) || legacySeen?.has(hash);
+    if (state.seen.has(hash) || (alreadySeen && !params.includePreviouslySeen)) {
+      return;
     }
-    candidates.push({
+    if (!alreadySeen && (recent.has(physicalHash) || (legacyHash && legacySeen?.has(legacyHash)))) {
+      // A released receipt identifies matching content. Recording the current ID as
+      // a successful write would also suppress its copies after a restore.
+      state.progressBlockIndex ??= index;
+      state.legacyMatch ??= { firstLine: lineNumber, count: 0 };
+      state.legacyMatch.count++;
+      return;
+    }
+    state.candidates.push({
       contentIndex: index,
+      ...(alreadySeen ? { alreadySeen: true } : {}),
+      released: {
+        hashes: legacyHash
+          ? params.source.buildOptions.agentId
+            ? [legacyHash, physicalHash]
+            : [physicalHash, legacyHash]
+          : [physicalHash],
+        sqliteScope: params.source.legacyScope,
+        timestampMs,
+      },
       day,
       hash,
       lineNumber,
       provenance,
-      rendered: truncateUtf16Safe(
-        `[${params.source.agentId}/${params.source.sessionPath}#L${lineNumber}] ${snippet}`,
-        SESSION_INGESTION_MAX_SNIPPET_CHARS + 64,
+      rendered: renderSessionCorpusLine(
+        `${params.source.agentId}/${params.source.sessionPath}`,
+        lineNumber,
+        snippet,
       ),
       scope: params.source.scope,
       stateKey: params.source.stateKey,
       snippet,
       ...(params.source.sessionOrigin ? { sessionOrigin: params.source.sessionOrigin } : {}),
     });
-    seen.add(hash);
-  }
-  return {
-    status: "scanned",
-    candidates,
-    fileState: { ...terminalState, lastContentLine: scannedEndIndex },
-    ...(progressBlockIndex !== undefined ? { progressBlockIndex } : {}),
-    scannedEndIndex,
+    state.seen.add(hash);
   };
+  const summary = await streamSessionEntry(
+    params.source.absolutePath,
+    { ...params.source.buildOptions, forIngestion: true },
+    {
+      ...(previous ? { prefixLineCount: previous.lineCount } : {}),
+      onPage(page) {
+        for (let offset = 0; offset < page.lines.length; offset++) {
+          scanLine(page.startLine + offset, page, offset);
+        }
+      },
+      onReset() {
+        state = start();
+        ids = createHash("sha256");
+        previousEntryIdsHash = undefined;
+      },
+    },
+  );
+  if (!summary) {
+    return null;
+  }
+  // A checkpoint beyond the export's end scanned nothing and clamps to its line count.
+  state.scannedEndIndex = Math.min(state.scannedEndIndex, summary.lineCount);
+  return { summary, entryIdsHash: ids.digest("hex"), previousEntryIdsHash, ...state };
+}
+
+export function renderSessionCorpusLine(source: string, line: number, snippet: string): string {
+  return truncateUtf16Safe(
+    `[${source}#L${line}] ${snippet}`,
+    SESSION_INGESTION_MAX_SNIPPET_CHARS + 64,
+  );
 }
 
 export function mergeTrackedMessageHashes(existing: string[], additions: string[]): string[] {
@@ -486,34 +623,39 @@ export function trimTrackedSessionScopes(seenMessages: Record<string, string[]>)
 export async function appendSessionCorpusLines(params: {
   workspaceDir: string;
   day: string;
-  lines: SessionIngestionMessage[];
+  lines: Array<SessionIngestionMessage & { existingCorpusLine?: { day: string; line: number } }>;
 }): Promise<Array<MemorySearchResult & { sessionOrigin?: SessionEntryOrigin }>> {
-  if (params.lines.length === 0) {
-    return [];
-  }
-  const relativePath = path.posix.join("memory", ".dreams", "session-corpus", `${params.day}.txt`);
-  const absolutePath = path.join(
-    params.workspaceDir,
-    SESSION_CORPUS_RELATIVE_DIR,
-    `${params.day}.txt`,
+  const appends = params.lines.flatMap((entry) =>
+    entry.existingCorpusLine ? [] : [entry.rendered],
   );
-  const content = `${params.lines.map((entry) => entry.rendered).join("\n")}\n`;
-  const files = getMemoryWorkspaceMaintenance(params.workspaceDir);
-  const assertCurrent = captureMemoryMutationAuthority();
-  assertCurrent?.();
-  const existingLines = files
-    ? await files.appendCorpus(absolutePath, content, assertCurrent)
-    : await appendSessionCorpusText(absolutePath, content);
-  return params.lines.map((entry, index) => ({
-    path: relativePath,
-    startLine: existingLines + index + 1,
-    endLine: existingLines + index + 1,
-    score: SESSION_INGESTION_SCORE,
-    snippet: entry.snippet,
-    source: "memory",
-    provenance: entry.provenance,
-    ...(entry.sessionOrigin ? { sessionOrigin: entry.sessionOrigin } : {}),
-  }));
+  let nextLine = 0;
+  if (appends.length) {
+    const absolutePath = path.join(
+      params.workspaceDir,
+      SESSION_CORPUS_RELATIVE_DIR,
+      `${params.day}.txt`,
+    );
+    const content = appends.join("\n") + "\n";
+    const files = getMemoryWorkspaceMaintenance(params.workspaceDir);
+    const assertCurrent = captureMemoryMutationAuthority();
+    assertCurrent?.();
+    nextLine = files
+      ? await files.appendCorpus(absolutePath, content, assertCurrent)
+      : await appendSessionCorpusText(absolutePath, content);
+  }
+  return params.lines.map((entry) => {
+    const { day, line } = entry.existingCorpusLine ?? { day: params.day, line: ++nextLine };
+    return {
+      path: `${SESSION_CORPUS_RELATIVE_DIR}/${day}.txt`,
+      startLine: line,
+      endLine: line,
+      score: SESSION_INGESTION_SCORE,
+      snippet: entry.snippet,
+      source: "memory",
+      provenance: entry.provenance,
+      ...(entry.sessionOrigin ? { sessionOrigin: entry.sessionOrigin } : {}),
+    };
+  });
 }
 
 /** Native file append; session admission and checkpoints stay with the caller. */

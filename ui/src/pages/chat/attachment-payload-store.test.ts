@@ -20,9 +20,10 @@ import {
   replaceChatAttachmentsFromEditor,
 } from "./attachment-payload-store.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
+import type { ChatWorkContext } from "./chat-work-context.ts";
 import { AssistantAttachments } from "./components/chat-message-attachments-solid.tsx";
+import { projectMessageMedia } from "./components/chat-message-media-projection.ts";
 import { stubObjectUrls } from "./components/chat-message-media.test-helpers.ts";
-import { projectMessageMedia } from "./components/chat-message-media.ts";
 import { hydrateDurableComposerAttachments } from "./durable-composer-persistence.ts";
 import { installOutboxBrowserStorage } from "./outbox-browser.test-support.ts";
 import { prepareOutboxPayload } from "./outbox-payloads.ts";
@@ -133,6 +134,24 @@ it("retains document Open and Download after complete outbox hydration", async (
   );
   releaseChatAttachmentPayloads([attachment]);
   expect(revoked.filter((value) => value === href)).toHaveLength(1);
+});
+
+it("drops a saved plugin reference that no longer validates instead of restoring it as a file", async () => {
+  // Saved drafts come back from IndexedDB untyped, so these stand in for tampered records.
+  const reference = (workContext: object) => ({
+    blob: new browserBlob(["reference"]),
+    mimeType: "text/plain",
+    fileName: "Welcome email",
+    workContext: workContext as ChatWorkContext,
+  });
+  const valid = { page: "workboard", title: "Welcome email" };
+  const restored = await hydrateDurableComposerAttachments([
+    reference(valid),
+    reference({ page: 5 }),
+    reference({ page: "workboard", title: "x".repeat(97) }),
+  ]);
+  owned.push(...restored);
+  expect(restored.map((attachment) => attachment.workContext)).toEqual([valid]);
 });
 
 it("keeps restored and independently cloned preview ownership separate", async () => {

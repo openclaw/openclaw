@@ -13,11 +13,10 @@ import {
   assertOkOrThrowHttpError,
   assertOkOrThrowProviderError,
   createProviderOperationDeadline,
+  readProviderBinaryResponse,
   readProviderJsonResponse,
   resolveProviderOperationTimeoutMs,
-  type ProviderOperationDeadline,
 } from "openclaw/plugin-sdk/provider-http";
-import { readResponseWithLimit } from "openclaw/plugin-sdk/response-limit-runtime";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import {
   isRecord,
@@ -380,34 +379,6 @@ function aspectRatioScore(aspectRatio: string, targetRatio: number): number {
   return Math.abs(Math.log(widthRatio / heightRatio) - Math.log(targetRatio));
 }
 
-async function fetchImageBuffer(
-  url: string,
-  deadline: ProviderOperationDeadline,
-  maxBytes: number,
-): Promise<{ buffer: Buffer; mimeType: string }> {
-  const { response, release } = await fetchWithSsrFGuard({
-    url,
-    timeoutMs: resolveProviderOperationTimeoutMs({
-      deadline,
-      defaultTimeoutMs: deadline.timeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS,
-    }),
-    auditContext: "fal-image-download",
-  });
-  try {
-    await assertOkOrThrowProviderError(response, "fal image download failed");
-    const mimeType = response.headers.get("content-type")?.trim() || "image/png";
-    return {
-      buffer: await readResponseWithLimit(response, maxBytes, {
-        onOverflow: ({ maxBytes: maxBytesLocal }) =>
-          new Error(`fal generated image download exceeds ${maxBytesLocal} bytes`),
-      }),
-      mimeType,
-    };
-  } finally {
-    await release();
-  }
-}
-
 function mapGptImage25Models<T>(value: () => T): Record<string, T> {
   return Object.fromEntries(FAL_GPT_IMAGE_25_MODELS.map((model) => [model, value()]));
 }
@@ -431,6 +402,9 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
         supportsSize: true,
         supportsAspectRatio: true,
         supportsResolution: true,
+        supportsGeometryByModel: {
+          [`${DEFAULT_FAL_IMAGE_MODEL}/${DEFAULT_FAL_EDIT_SUBPATH}`]: false,
+        },
       },
       edit: {
         enabled: true,
@@ -451,6 +425,10 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
         supportsSize: true,
         supportsAspectRatio: true,
         supportsResolution: true,
+        supportsGeometryByModel: {
+          [DEFAULT_FAL_IMAGE_MODEL]: false,
+          [`${DEFAULT_FAL_IMAGE_MODEL}/${DEFAULT_FAL_EDIT_SUBPATH}`]: false,
+        },
       },
       geometry: {
         sizes: [...FAL_SUPPORTED_SIZES],
@@ -509,6 +487,17 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
       const inputImageCount = req.inputImages?.length ?? 0;
       const hasInputImages = inputImageCount > 0;
       const requestedModel = req.model?.trim() || DEFAULT_FAL_IMAGE_MODEL;
+      const isFluxEdit =
+        requestedModel === `${DEFAULT_FAL_IMAGE_MODEL}/${DEFAULT_FAL_EDIT_SUBPATH}` ||
+        (requestedModel === DEFAULT_FAL_IMAGE_MODEL && hasInputImages);
+      if (
+        isFluxEdit &&
+        (req.size !== undefined || req.aspectRatio !== undefined || req.resolution !== undefined)
+      ) {
+        throw new Error(
+          "fal FLUX dev edit does not support size, aspectRatio, or resolution overrides",
+        );
+      }
       const schema = resolveFalImageModelSchema(requestedModel);
       const isGptImage25 = isFalGptImage25Model(requestedModel);
       if (isGptImage25 && req.resolution) {
@@ -621,7 +610,7 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
               schema.resolutionCase === "lower" ? req.resolution.toLowerCase() : req.resolution;
           }
         }
-      } else if (imageSize !== undefined) {
+      } else if (!isFluxEdit && imageSize !== undefined) {
         requestBody.image_size = imageSize;
       }
 
@@ -639,6 +628,7 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
       }
       const { response, release } = await fetchWithSsrFGuard({
         url: `${baseUrl}/${model}`,
+        signal: req.signal,
         init: {
           method: "POST",
           headers,
@@ -661,19 +651,43 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
           await readProviderJsonResponse(response, "fal.image-generation"),
         );
         const images: GeneratedImageAsset[] = [];
-        let imageIndex = 0;
         for (const entry of payload.images) {
           const url = normalizeOptionalString(entry.url);
           if (!url) {
             throw new Error(FAL_IMAGE_MALFORMED_RESPONSE);
           }
-          const downloaded = await fetchImageBuffer(url, deadline, maxImageBytes);
-          imageIndex += 1;
-          images.push({
-            buffer: downloaded.buffer,
-            mimeType: downloaded.mimeType,
-            fileName: `image-${imageIndex}.${imageFileExtensionForMimeType(downloaded.mimeType)}`,
+          const { response: download, release: releaseDownload } = await fetchWithSsrFGuard({
+            url,
+            signal: req.signal,
+            timeoutMs: resolveProviderOperationTimeoutMs({
+              deadline,
+              defaultTimeoutMs: deadline.timeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS,
+            }),
+            auditContext: "fal-image-download",
           });
+          try {
+            await assertOkOrThrowProviderError(download, "fal image download failed");
+            const mimeType = download.headers.get("content-type")?.trim() || "image/png";
+            const buffer = await readProviderBinaryResponse(
+              download,
+              "fal generated image download",
+              "image",
+              {
+                maxBytes: maxImageBytes,
+                // Guarded fetch already bounds the download; preserve its deadline-only timing.
+                chunkTimeoutMs: 0,
+                onOverflow: ({ maxBytes }) =>
+                  new Error(`fal generated image download exceeds ${maxBytes} bytes`),
+              },
+            );
+            images.push({
+              buffer,
+              mimeType,
+              fileName: `image-${images.length + 1}.${imageFileExtensionForMimeType(mimeType)}`,
+            });
+          } finally {
+            await releaseDownload();
+          }
         }
 
         if (images.length === 0) {

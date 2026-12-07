@@ -59,7 +59,7 @@ function is401Error(error: unknown): boolean {
   }
   // Fallback for non-Telegram errors without a structured error_code:
   // match "unauthorized" case-insensitively, but do NOT use bare "401"
-  // substring matching — that was the root cause of #94787.
+  // substring matching.
   const message = error instanceof Error ? error.message : JSON.stringify(error);
   return normalizeLowercaseStringOrEmpty(message).includes("unauthorized");
 }
@@ -67,7 +67,7 @@ function is401Error(error: unknown): boolean {
 /**
  * Creates a GLOBAL (per-account) handler for sendChatAction that tracks 401 and
  * transient errors across all message contexts. This prevents the infinite loop
- * that caused Telegram to delete bots (issue #27092).
+ * that caused Telegram to delete bots.
  *
  * When a 401 occurs, exponential backoff is applied (1s → 2s → 4s → ... → 5min).
  * After ten consecutive 401 failures, all sendChatAction calls are
@@ -81,8 +81,11 @@ export function createTelegramSendChatActionHandler({
   let consecutive401Failures = 0;
   let consecutiveTransientFailures = 0;
   let transientCooldownUntilMs = 0;
-  const blockedUntilByKey = new Map<string, number>();
+  const blockedUntilByScope = new Map<string, Map<ChatAction, number>>();
   const isSuspended = () => consecutive401Failures >= 10;
+
+  const resolveScopeKey = (chatId: number | string, threadId?: number) =>
+    JSON.stringify([String(chatId), threadId ?? null]);
 
   const clearTransientCooldown = () => {
     consecutiveTransientFailures = 0;
@@ -117,17 +120,24 @@ export function createTelegramSendChatActionHandler({
     assertNotCoolingDown();
 
     const threadId = threadParams?.message_thread_id;
-    const key = `${String(chatId)}:${action}${threadId === undefined ? "" : `:${threadId}`}`;
-    const blockedUntil = blockedUntilByKey.get(key);
+    const scopeKey = resolveScopeKey(chatId, threadId);
+    let blockedActions = blockedUntilByScope.get(scopeKey);
+    const blockedUntil = blockedActions?.get(action);
     if (blockedUntil !== undefined && attemptedAt < blockedUntil) {
       return;
     }
-    blockedUntilByKey.set(key, Number.POSITIVE_INFINITY);
+    if (!blockedActions) {
+      blockedActions = new Map();
+      blockedUntilByScope.set(scopeKey, blockedActions);
+    }
+    blockedActions.set(action, Number.POSITIVE_INFINITY);
 
     try {
       await send();
     } finally {
-      blockedUntilByKey.set(key, attemptedAt + TELEGRAM_CHAT_ACTION_INTERVAL_MS);
+      if (blockedUntilByScope.get(scopeKey) === blockedActions) {
+        blockedActions.set(action, attemptedAt + TELEGRAM_CHAT_ACTION_INTERVAL_MS);
+      }
     }
   };
 
@@ -241,11 +251,17 @@ export function createTelegramSendChatActionHandler({
   return {
     apiTransformer,
     sendChatAction,
+    // Telegram clients clear chat actions when a bot message arrives. Mirror
+    // that provider state so the next turn's first cue is not mistaken for a
+    // same-task keepalive.
+    noteMessageDelivered: (chatId: number | string, threadId?: number) => {
+      blockedUntilByScope.delete(resolveScopeKey(chatId, threadId));
+    },
     isSuspended,
     reset: () => {
       consecutive401Failures = 0;
       clearTransientCooldown();
-      blockedUntilByKey.clear();
+      blockedUntilByScope.clear();
     },
   };
 }

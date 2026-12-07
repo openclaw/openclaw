@@ -358,6 +358,9 @@ Normal navigation keeps the tab available in either access mode.
 In-flight CDP cache, extra-header, and service-worker bypass settings also survive
 allowed navigation. Pausing access, removing a selected tab from the OpenClaw
 group, or detaching its debugger still rejects in-flight command results.
+Document reads interrupted by an allowed navigation report that the document
+changed. Inspect the current page before retrying; this error does not require
+granting access again.
 Existing blank tabs, manually grouped blanks, and other `about:` pages remain
 unavailable. Navigating away, replacing the tab, or restarting or reconnecting
 the extension ends the initial blank admission. Returning to `about:blank`
@@ -557,9 +560,11 @@ invalidate another client's snapshot refs. This is not an isolated browser per
 client or complete isolation of every CDP domain and competing client policy.
 A complete tab-list request returns an error when native targets cannot yet be
 matched to Playwright pages, rather than reporting a partial list as complete.
-Pages that Chrome permanently refuses to debug, such as the Chrome Web Store,
-are excluded from this list. The Gateway logs a warning naming the skipped tab
-and Chrome's refusal; ordinary tabs remain available. Transient attachment
+Pages that Chrome permanently refuses to debug, such as the Chrome Web Store
+or tabs Chrome reports as "Cannot attach to this target.", are excluded from
+this list. The Gateway warns the first time it skips a tab for a given refusal,
+then retries on each listing without repeating the same warning. Ordinary tabs
+remain available. Transient attachment
 failures still fail the complete request. This handling is Gateway-side and
 does not require a new Chrome extension release.
 
@@ -606,6 +611,11 @@ authorization header.
 cannot use Browser Relay Authentication v2. It
 works only while `browser.extensionRelay.allowLegacyAuth=true` and prints the
 legacy credential on request.
+
+Replacing or removing the host's relay key retires connections authenticated
+with that key. Re-pair the extension and reconnect CDP clients with the current
+key before sending more commands. For a suspected compromise, follow
+[Operator incident response](/gateway/security/operator-incident-response).
 
 ## Permissions
 

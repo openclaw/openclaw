@@ -1,12 +1,12 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import { jsonPathValue } from "openclaw/plugin-sdk/database-engine-worker-runtime";
 import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
   runSqliteImmediateTransactionSync,
+  sqliteStringSet,
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { Check } from "typebox/value";
 import type { VaultAccess } from "./access.js";
@@ -25,8 +25,7 @@ import { readSourceDescriptor, recordSourceDependencies } from "./source-records
 import type { StorageTables } from "./storage-tables.js";
 import { canonical, scopeKey, blocked, type Row, type PublicationHook } from "./storage-types.js";
 import { Manifest, checkpointKey } from "./store-manifest.js";
-import type { SampleVault } from "./vault.js";
-import { digest } from "./vault.js";
+import { digest, type SampleVault, type ScanCache } from "./vault.js";
 /** Storage state, identity fencing, Git checkpointing and external-change observation shared by every storage layer. */
 export class StorageBase {
   protected readonly real: RealVault;
@@ -47,8 +46,8 @@ export class StorageBase {
     git?: GitHistory,
   ) {
     this.git = git ?? new GitHistory(config.root);
-    this.real = new RealVault(config, store, (records, access, evidence) =>
-      this.observe(records, access, evidence),
+    this.real = new RealVault(config, store, (records, access, evidence, manifest, files) =>
+      this.observe(records, access, evidence, manifest, files),
     );
   }
   async run<T>(access: VaultAccess, operation: (vault: SampleVault) => Promise<T>): Promise<T> {
@@ -64,11 +63,6 @@ export class StorageBase {
     if (!(await this.store.lookup(checkpointKey(this.config.vaultId)))) {
       await this.real.run(access, async () => undefined);
     }
-  }
-  protected transaction<T>(operationLabel: string, run: (db: DatabaseSync) => T): T {
-    return this.store.withDatabase((db) =>
-      runSqliteImmediateTransactionSync(db, () => run(db), { operationLabel }),
-    );
   }
   protected identity(
     db: DatabaseSync,
@@ -91,6 +85,18 @@ export class StorageBase {
     }
     return manifest;
   }
+  protected assertCheckpoint(db: DatabaseSync, expected: Manifest) {
+    const row = executeSqliteQueryTakeFirstSync(
+      db,
+      getNodeSqliteKysely<StorageTables>(db)
+        .selectFrom("identities")
+        .select("manifest")
+        .where("agent_key", "=", checkpointKey(this.config.vaultId)),
+    );
+    if (!row || canonical(JSON.parse(row.manifest)) !== canonical(expected)) {
+      throw new Error("Stale publisher identity");
+    }
+  }
   assertReadable() {
     this.store.withDatabase((db) => {
       if (db.prepare("SELECT 1 FROM mutations WHERE state!='published' LIMIT 1").get()) {
@@ -107,7 +113,10 @@ export class StorageBase {
   protected checkReplay(row: Row, intent: string) {
     if (row.intent !== intent) {
       throw new Error(
-        "Request ID already belongs to a different payload. Use the original payload for retries.",
+        "Request ID already belongs to a different payload. Nothing was accepted for this call. " +
+          (row.state === "published"
+            ? `For a distinct write, use this new requestId: ${randomUUID()}. For a retry of the earlier write, use its original ID and payload.`
+            : "Inspect the original request with knowledge_mutation before proceeding."),
       );
     }
   }
@@ -119,11 +128,16 @@ export class StorageBase {
         .select(["scope", "request", "intent", "state", "plan", "receipt"])
         .where("scope", "=", scope)
         .where(
-          (eb) => jsonPathValue(db, eb.ref("plan"), eb.val("$.source.provider")),
+          (eb) =>
+            eb.fn<string | null>("json_extract", [eb.ref("plan"), eb.val("$.source.provider")]),
           "=",
           source.provider,
         )
-        .where((eb) => jsonPathValue(db, eb.ref("plan"), eb.val("$.source.key")), "=", source.key)
+        .where(
+          (eb) => eb.fn<string | null>("json_extract", [eb.ref("plan"), eb.val("$.source.key")]),
+          "=",
+          source.key,
+        )
         .orderBy("rowid", "desc")
         .limit(1),
     );
@@ -160,7 +174,10 @@ export class StorageBase {
     );
     for (const c of changes) {
       if (c.raw === null && !c.fileHash) {
-        db.prepare("DELETE FROM git_files WHERE scope=? AND path=?").run(scope, c.path);
+        executeSqliteQuerySync(
+          db,
+          kysely.deleteFrom("git_files").where("scope", "=", scope).where("path", "=", c.path),
+        );
       } else {
         const hash = c.fileHash ?? digest(c.raw!);
         executeSqliteQuerySync(
@@ -235,9 +252,9 @@ export class StorageBase {
           .all(scope)
           .map((row) => [this.publicationToken(scope, String(row.request)), row.request!]),
       );
-      const jobAt = db.prepare("SELECT token,batch FROM git_jobs WHERE sequence=?");
+      const jobAt = db.prepare("SELECT token,batch,state FROM git_jobs WHERE sequence=?");
       const updateJob = db.prepare(
-        "UPDATE git_jobs SET state=?,commit_id=?,message=? WHERE sequence=?",
+        "UPDATE git_jobs SET state=?,commit_id=?,message=?,batch=COALESCE(?,batch) WHERE sequence=? AND state!='committed'",
       );
       const receiptAt = db.prepare("SELECT receipt FROM mutations WHERE scope=? AND request=?");
       const updateReceipt = db.prepare(
@@ -245,10 +262,26 @@ export class StorageBase {
       );
       for (const { sequence } of pending) {
         const job = jobAt.get(sequence!)!;
+        if (job.state === "committed") {
+          continue;
+        }
         access.assertCurrent();
         let result: NonNullable<Receipt["git"]>;
+        const request = requests.get(String(job.token));
+        let settledBatch: string | null = null;
         try {
-          const commit = this.git.checkpoint(JSON.parse(String(job.batch)), this.hook);
+          const batch: GitBatch = JSON.parse(String(job.batch));
+          const commit = this.git.checkpoint(batch, this.hook);
+          // The checkpoint owns the exact blob now. Retain its hash in the outbox;
+          // pending jobs must be able to commit even if the vault file changes.
+          const excerpt =
+            typeof request === "string" &&
+            batch.changes.find((c) => c.path === `${scope}/artifacts/${request}/excerpt.txt`);
+          if (excerpt && typeof excerpt.raw === "string") {
+            excerpt.fileHash = digest(excerpt.raw);
+            excerpt.raw = null;
+            settledBatch = JSON.stringify(batch);
+          }
           result = { state: "committed", commit, message: "Local Git history recorded." };
         } catch (e) {
           result = {
@@ -257,13 +290,22 @@ export class StorageBase {
             message: (e as Error).message.slice(0, 500),
           };
         }
-        const request = requests.get(String(job.token));
+        access.assertCurrent();
         // The checkpoint ref makes retries idempotent if this acknowledgement fails.
         runSqliteImmediateTransactionSync(
           db,
           () => {
-            access.assertCurrent();
-            updateJob.run(result.state, result.commit ?? null, result.message, sequence!);
+            if (
+              !updateJob.run(
+                result.state,
+                result.commit ?? null,
+                result.message,
+                settledBatch,
+                sequence!,
+              ).changes
+            ) {
+              return;
+            }
             if (request !== undefined) {
               const receipt: Receipt = JSON.parse(String(receiptAt.get(scope, request)!.receipt));
               receipt.git = result;
@@ -285,18 +327,21 @@ export class StorageBase {
     provenance: string,
     agentId?: string,
   ) {
-    db.prepare(
-      "INSERT INTO history(scope,id,provenance,at,path,revision,hash,raw,agent_id) VALUES (?,?,?,?,?,?,?,?,?)",
-    ).run(
-      scope,
-      r.id,
-      provenance,
-      new Date().toISOString(),
-      r.path,
-      r.revision,
-      r.hash,
-      r.raw,
-      agentId ?? null,
+    executeSqliteQuerySync(
+      db,
+      getNodeSqliteKysely<StorageTables>(db)
+        .insertInto("history")
+        .values({
+          scope,
+          id: r.id,
+          provenance,
+          at: new Date().toISOString(),
+          path: r.path,
+          revision: r.revision,
+          hash: r.hash,
+          raw: r.raw,
+          agent_id: agentId ?? null,
+        }),
     );
     const observed = { path: r.path, hash: r.hash, revision: r.revision, raw: r.raw };
     executeSqliteQuerySync(
@@ -333,16 +378,27 @@ export class StorageBase {
     }
     return sources;
   }
-  private observe(records: LoadedRecord[], access: VaultAccess, evidence: EvidenceInspector) {
+  private observe(
+    records: LoadedRecord[],
+    access: VaultAccess,
+    evidence: EvidenceInspector,
+    manifest: Manifest,
+    parsed: ScanCache["files"],
+  ) {
     const scope = access.scope;
     access.assertCurrent();
-    this.transaction("knowledge.observe", (db) => {
-      this.identity(db, new PublicationFiles(this.config.root));
+    this.store.withDatabase((db) => {
+      const before = this.identity(db, new PublicationFiles(this.config.root));
+      // A scan can see a publisher's displaced file before observation starts.
+      // Reject that stale scan before it records a false deletion.
+      if (canonical(before) !== canonical(manifest)) {
+        throw new Error("Knowledge vault identity changed during scan; retry the read.");
+      }
       if (db.prepare("SELECT 1 FROM mutations WHERE state!='published' LIMIT 1").get()) {
         throw blocked();
       }
       const key = scopeKey(scope);
-      observeWithdrawals(db, records, this.retrievalBinding(access));
+      let changes: GitChange[] = [];
       if (this.config.writesEnabled) {
         const files = new PublicationFiles(this.config.root);
         const snapshot = files.snapshot(key, true);
@@ -352,6 +408,11 @@ export class StorageBase {
         // SAFETY: the snapshot is the JSON [path, stamp] list this class serialized.
         for (const [relative, stamp] of JSON.parse(snapshot) as [string, string][]) {
           if (stamp === "directory") {
+            continue;
+          }
+          const scanned = parsed?.get(relative.slice(key.length + 1));
+          if (scanned?.record && scanned.stamp === stamp) {
+            current.set(relative, scanned.record.hash);
             continue;
           }
           const known = this.observedHashes.get(relative);
@@ -415,7 +476,7 @@ export class StorageBase {
             .all(key)
             .map((r) => [String(r.path), String(r.hash)]),
         );
-        const changes: GitChange[] = [...current]
+        changes = [...current]
           .filter(([p, hash]) => prior.get(p) !== hash)
           .map(([file, hash]) => {
             const raw = files.read(file);
@@ -438,69 +499,160 @@ export class StorageBase {
         if (files.snapshot(key, true) !== snapshot) {
           throw new Error("Vault changed during Git observation.");
         }
-        this.enqueueGit(db, key, changes, "external observation");
       }
       // Count IDs once: records with a duplicated ID are not observed.
       const idCounts = new Map<string, number>();
       for (const r of records) {
         idCounts.set(r.id, (idCounts.get(r.id) ?? 0) + 1);
       }
-      // Never materialize stored raw text just to compare hashes.
-      const priorOf = db.prepare(
-        "SELECT path,hash,revision FROM observations WHERE scope=? AND id=?",
+      const kysely = getNodeSqliteKysely<StorageTables>(db);
+      // Resolve bylines before reserving the writer. The serialized store lane owns
+      // history; the commit section still validates the observed revision below.
+      const writers = new Map(
+        executeSqliteQuerySync(
+          db,
+          kysely
+            .selectFrom("observations as o")
+            .leftJoin("history as h", (join) =>
+              join.on("h.sequence", "=", (eb) =>
+                eb
+                  .selectFrom("history")
+                  .select("sequence")
+                  .whereRef("scope", "=", "o.scope")
+                  .whereRef("id", "=", "o.id")
+                  .whereRef("hash", "=", "o.hash")
+                  .orderBy("sequence", "desc")
+                  .limit(1),
+              ),
+            )
+            .select(["o.id", "o.hash", "o.revision"])
+            .select((eb) =>
+              eb
+                .case()
+                .when("h.provenance", "=", "conversion")
+                .then(
+                  eb
+                    .selectFrom("history as original")
+                    .select((original) =>
+                      original
+                        .case()
+                        .when("original.provenance", "=", "agent")
+                        .then(original.ref("original.agent_id"))
+                        .else(null)
+                        .end()
+                        .as("agent_id"),
+                    )
+                    .whereRef("original.scope", "=", "o.scope")
+                    .whereRef("original.id", "=", "o.id")
+                    .whereRef("original.sequence", "<", "h.sequence")
+                    .where("original.provenance", "!=", "conversion")
+                    .orderBy("original.sequence", "desc")
+                    .limit(1),
+                )
+                .when("h.provenance", "=", "agent")
+                .then(eb.ref("h.agent_id"))
+                .else(null)
+                .end()
+                .as("agent_id"),
+            )
+            .where("o.scope", "=", key)
+            .where("o.id", "in", sqliteStringSet([...idCounts.keys()])),
+        ).rows.map((row) => [row.id, row]),
       );
-      const exactWriter = db.prepare(
-        "SELECT provenance,agent_id,sequence FROM history WHERE scope=? AND id=? AND hash=? ORDER BY sequence DESC LIMIT 1",
-      );
-      const convertedWriter = db.prepare(
-        "SELECT provenance,agent_id FROM history WHERE scope=? AND id=? AND sequence<? AND provenance!='conversion' ORDER BY sequence DESC LIMIT 1",
-      );
-      for (const r of records.filter((record) => record.valid && idCounts.get(record.id) === 1)) {
-        const prior = priorOf.get(key, r.id);
-        if (prior && (prior.hash !== r.hash || prior.path !== r.path)) {
-          r.revision = Math.max(r.revision, Number(prior.revision) + 1);
-        } else if (prior) {
-          r.revision = Math.max(r.revision, Number(prior.revision));
-        }
-        if (!prior || prior.hash !== r.hash || prior.path !== r.path) {
-          this.recordObservation(db, key, r, prior ? "external-edit" : "observed");
-        }
-        // Only journal-confirmed agent revisions may carry an agent byline.
-        // Scope ownership alone is not authorship (operator/import/external edits).
-        // In a shared store the writer is whichever agent published, never the viewer.
-        // A store conversion rewrote only the storage envelope; authorship stays
-        // with the revision it converted.
-        const exact = exactWriter.get(key, r.id, r.hash);
-        const writer =
-          exact?.provenance === "conversion"
-            ? convertedWriter.get(key, r.id, exact.sequence!)
-            : exact;
-        if (writer?.provenance === "agent" && writer.agent_id) {
-          r.writtenByAgentId = String(writer.agent_id);
-        }
-      }
-      const present = new Set(records.map((r) => r.id));
-      for (const prior of db
-        .prepare("SELECT id,path,revision FROM observations WHERE scope=? AND hash!=''")
-        .all(key)) {
-        if (!present.has(String(prior.id))) {
-          db.prepare(
-            "INSERT INTO history(scope,id,provenance,at,path,revision,hash,raw) VALUES (?,?,?,?,?,?,?,?)",
-          ).run(
-            key,
-            prior.id!,
-            "external-unavailable",
-            new Date().toISOString(),
-            prior.path!,
-            Number(prior.revision) + 1,
-            "",
-            "",
+      const pending = kysely
+        .selectFrom("mutations")
+        .select("request")
+        .where("state", "!=", "published")
+        .limit(1)
+        .compile();
+      access.assertCurrent();
+      runSqliteImmediateTransactionSync(
+        db,
+        () => {
+          this.assertCheckpoint(db, before);
+          if (executeSqliteQueryTakeFirstSync(db, { compile: () => pending })) {
+            throw blocked();
+          }
+          observeWithdrawals(db, records, this.retrievalBinding(access));
+          this.enqueueGit(db, key, changes, "external observation");
+          // Share metadata across reconciliation and deletion, retaining tombstone
+          // revisions only for IDs that reappeared in this scan.
+          const observations = new Map(
+            executeSqliteQuerySync(
+              db,
+              getNodeSqliteKysely<StorageTables>(db)
+                .selectFrom("observations")
+                .select(["id", "path", "hash", "revision"])
+                .where("scope", "=", key)
+                .where((eb) =>
+                  eb.or([
+                    eb("hash", "!=", ""),
+                    eb("id", "in", sqliteStringSet([...idCounts.keys()])),
+                  ]),
+                ),
+            ).rows.map((row) => [row.id, row]),
           );
-          db.prepare(
-            "UPDATE observations SET hash='',revision=revision+1 WHERE scope=? AND id=?",
-          ).run(key, prior.id!);
-        }
-      }
+          for (const r of records.filter(
+            (record) => record.valid && idCounts.get(record.id) === 1,
+          )) {
+            const prior = observations.get(r.id);
+            if (prior && (prior.hash !== r.hash || prior.path !== r.path)) {
+              r.revision = Math.max(r.revision, prior.revision + 1);
+            } else if (prior) {
+              r.revision = Math.max(r.revision, prior.revision);
+            }
+            if (!prior || prior.hash !== r.hash || prior.path !== r.path) {
+              this.recordObservation(db, key, r, prior ? "external-edit" : "observed");
+              // This revision was just recorded as non-agent; its writer is already known.
+              continue;
+            }
+            const writer = writers.get(r.id);
+            if (!writer || writer.hash !== prior.hash || writer.revision !== prior.revision) {
+              throw new Error(
+                "Knowledge observation changed during writer attribution; retry the scan.",
+              );
+            }
+            if (writer.agent_id) {
+              r.writtenByAgentId = writer.agent_id;
+            }
+          }
+          const removed = [...observations.values()]
+            .filter((prior) => prior.hash !== "" && !idCounts.has(prior.id))
+            .map((prior) => prior.id);
+          if (removed.length) {
+            const ids = sqliteStringSet(removed);
+            executeSqliteQuerySync(
+              db,
+              kysely
+                .insertInto("history")
+                .columns(["scope", "id", "provenance", "at", "path", "revision", "hash", "raw"])
+                .expression((eb) =>
+                  eb
+                    .selectFrom("observations")
+                    .select(["scope", "id"])
+                    .select((row) => [
+                      row.val("external-unavailable").as("provenance"),
+                      row.val(new Date().toISOString()).as("at"),
+                    ])
+                    .select("path")
+                    .select((row) => row("revision", "+", 1).as("revision"))
+                    .select((row) => [row.val("").as("hash"), row.val("").as("raw")])
+                    .where("scope", "=", key)
+                    .where("id", "in", ids),
+                ),
+            );
+            executeSqliteQuerySync(
+              db,
+              kysely
+                .updateTable("observations")
+                .set((eb) => ({ hash: "", revision: eb("revision", "+", 1) }))
+                .where("scope", "=", key)
+                .where("id", "in", ids),
+            );
+          }
+        },
+        { operationLabel: "knowledge.observe" },
+      );
     });
     this.store.withDatabase((db) =>
       applyLifecycleGuards(db, records, this.retrievalBinding(access)),

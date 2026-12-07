@@ -1,4 +1,4 @@
-import { CompactionReplayRefreshRequiredError } from "@openclaw/ai/transports";
+import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
 import { describe, expect, it, vi } from "vitest";
 import {
   buildExternalRunFailureReply,
@@ -12,6 +12,7 @@ import { buildAgentRunTerminalOutcomeFromLifecycleEvent } from "../../agent-run-
 import { FailoverError } from "../../failover-error.js";
 import { AgentHarnessPreflightError } from "../../harness/errors.js";
 import { recordModelFallbackStop } from "../../model-fallback-stop.js";
+import { createOperationalRunInstanceRef } from "../../operational-run-instance.js";
 import { resolveAgentRunErrorLifecycleFields } from "../../run-termination.js";
 import { buildAgentRuntimePlan } from "../../runtime-plan/build.js";
 import { SessionManager } from "../../sessions/session-manager.js";
@@ -136,6 +137,9 @@ describe("handleEmbeddedPromptFailure", () => {
       provider: "openai",
       modelId: "fixture",
       cyberAccessProgram: "daybreak_blue" as const,
+      admittedRunContext: {
+        operationalRunInstance: createOperationalRunInstanceRef("prompt-failure-test"),
+      },
       authProfileStore: { version: 1 as const, profiles: {} },
       preparedModelRuntime: runtime,
       runtimePlan: buildAgentRuntimePlan({
@@ -251,6 +255,19 @@ describe("handleEmbeddedPromptFailure", () => {
     });
   });
 
+  it("identifies the attempted account when a one-shot check rotates after a rate limit", async () => {
+    const params = makeParams();
+    params.runInput.runParams.modelRun = true;
+    await handleEmbeddedPromptFailure(params);
+    expect(params.traceAttempts).toMatchObject([
+      {
+        result: "rotate_profile",
+        reason: "rate_limit",
+        authProfileIdHash: redactIdentifier("openai:p1"),
+      },
+    ]);
+  });
+
   it("records local profile absence without an HTTP status in the fallback trace", async () => {
     const code = "selected_auth_profile_unavailable";
     const message = 'Selected auth profile "openai:work" was not found in OpenClaw.';
@@ -345,11 +362,15 @@ describe("handleEmbeddedPromptFailure", () => {
       const fields = resolveAgentRunErrorLifecycleFields(error, undefined);
       expect(fields).toEqual({
         stopReason: "timeout",
-        ...(phase === "prompt" ? { timeoutPhase: "provider", providerStarted: true } : {}),
+        ...(phase === "prompt"
+          ? { timeoutPhase: "provider", providerStarted: true }
+          : phase === "tool_execution"
+            ? { timeoutPhase: "tool_execution" }
+            : {}),
       });
       expect(
         buildAgentRunTerminalOutcomeFromLifecycleEvent({ phase: "error", data: fields }).reason,
-      ).toBe(phase === "prompt" ? "hard_timeout" : "timed_out");
+      ).toBe(phase === "compaction" ? "timed_out" : "hard_timeout");
     },
   );
 
@@ -369,7 +390,11 @@ describe("handleEmbeddedPromptFailure", () => {
     params.normalizedAttempt.attempt.promptTimeoutOutcome = { providerStarted: true };
     const error = await handleEmbeddedPromptFailure(params).catch((failure: unknown) => failure);
     const fields = resolveAgentRunErrorLifecycleFields(error, undefined);
-    expect(fields).toEqual({ stopReason: "timeout", providerStarted: true });
+    expect(fields).toEqual({
+      stopReason: "timeout",
+      timeoutPhase: "tool_execution",
+      providerStarted: true,
+    });
     expect(
       buildAgentRunTerminalOutcomeFromLifecycleEvent({ phase: "error", data: fields }).reason,
     ).toBe("hard_timeout");
@@ -388,91 +413,14 @@ describe("handleEmbeddedPromptFailure", () => {
 
       expect(resolveAgentRunErrorLifecycleFields(error, undefined)).toEqual({
         stopReason: "timeout",
-        ...(phase === "prompt" ? { timeoutPhase: "provider", providerStarted: true } : {}),
+        ...(phase === "prompt"
+          ? { timeoutPhase: "provider", providerStarted: true }
+          : phase === "tool_execution"
+            ? { timeoutPhase: "tool_execution" }
+            : {}),
       });
       expect(params.failover.advanceAuthProfile).not.toHaveBeenCalled();
       expect(error).toHaveProperty("cause", params.terminal.promptError);
-    },
-  );
-
-  it.each([false, true])(
-    "surfaces trusted checkpoint recovery without provider failover (altered message: %s)",
-    async (alteredMessage) => {
-      const promptError = new CompactionReplayRefreshRequiredError();
-      const recoveryText = promptError.message;
-      if (alteredMessage) {
-        promptError.message = "untrusted provider detail: rate limit exceeded";
-      }
-      const params = makeParams({ promptError, promptErrorSource: "precheck" });
-
-      const outcome = await handleEmbeddedPromptFailure(params);
-
-      expect(outcome).toMatchObject({
-        action: "complete",
-        result: {
-          payloads: [{ text: recoveryText, isError: true }],
-          meta: {
-            finalAssistantVisibleText: recoveryText,
-            finalAssistantRawText: recoveryText,
-            livenessState: "blocked",
-            error: { kind: "compaction_replay_refresh_required", message: recoveryText },
-          },
-        },
-      });
-      expect(recoveryText).toContain("/compact");
-      // oxlint-disable-next-line unicorn/prefer-structured-clone -- Verify JSON transport serialization, not an in-memory clone.
-      expect(JSON.parse(JSON.stringify(outcome))).toMatchObject({
-        result: { payloads: [{ text: recoveryText, isError: true }] },
-      });
-      expect(JSON.stringify(outcome)).not.toContain("untrusted provider detail");
-      expect(params.normalizedAttempt.setTerminalLifecycleMeta).toHaveBeenCalledWith({
-        replayInvalid: false,
-        livenessState: "blocked",
-      });
-      for (const callback of [
-        params.preparedRuntime.maybeRefreshRuntimeAuthForAuthError,
-        params.runInput.suspendForFailure,
-        params.failover.resolveAuthProfileFailureReason,
-        params.failover.advanceAuthProfile,
-        params.failover.maybeMarkAuthProfileFailure,
-      ]) {
-        expect(callback).not.toHaveBeenCalled();
-      }
-      expect(params.traceAttempts).toEqual([]);
-    },
-  );
-
-  it.each([
-    ["plain error", new Error(new CompactionReplayRefreshRequiredError().message), "precheck"],
-    [
-      "spoofed error name",
-      Object.assign(new Error(new CompactionReplayRefreshRequiredError().message), {
-        name: "CompactionReplayRefreshRequiredError",
-      }),
-      "precheck",
-    ],
-    [
-      "serialized error",
-      {
-        name: "CompactionReplayRefreshRequiredError",
-        message: new CompactionReplayRefreshRequiredError().message,
-      },
-      "precheck",
-    ],
-    ["provider error", new CompactionReplayRefreshRequiredError(), "prompt"],
-  ] satisfies Array<[string, unknown, Params["terminal"]["promptErrorSource"]]>)(
-    "does not trust %s as local checkpoint recovery",
-    async (_label, promptError, promptErrorSource) => {
-      const params = makeParams({
-        promptError,
-        promptErrorSource,
-        failover: { resolveAuthProfileFailureReason: vi.fn(() => null) },
-      });
-
-      await expect(handleEmbeddedPromptFailure(params)).rejects.toBeInstanceOf(Error);
-
-      expect(params.normalizedAttempt.setTerminalLifecycleMeta).not.toHaveBeenCalled();
-      expect(params.preparedRuntime.maybeRefreshRuntimeAuthForAuthError).toHaveBeenCalledOnce();
     },
   );
 
@@ -513,6 +461,7 @@ describe("handleEmbeddedPromptFailure", () => {
 
   it("returns the profile-rotation retry before failure marking finishes", async () => {
     const events: string[] = [];
+    const rawError = "429 Workspace rate limit reached.";
     const { promise: markCanFinish, resolve: releaseMark } = createDeferredCore();
     const maybeMarkAuthProfileFailure = vi.fn(async () => {
       events.push("mark-start");
@@ -523,6 +472,7 @@ describe("handleEmbeddedPromptFailure", () => {
     try {
       const outcome = await handleEmbeddedPromptFailure(
         makeParams({
+          promptError: new FailoverError("Retry-After: 30", { reason: "rate_limit", rawError }),
           failover: {
             advanceAuthProfile: vi.fn(async () => {
               events.push("advance");
@@ -544,6 +494,8 @@ describe("handleEmbeddedPromptFailure", () => {
         profileId: "openai:p1",
         reason: "rate_limit",
         modelId: "gpt-5",
+        message: rawError,
+        retryAfterMs: 30_000,
       });
     } finally {
       releaseMark?.();

@@ -127,7 +127,7 @@ describe("proxy stream wrappers", () => {
         role: "system",
         content: [
           { type: "text", text: "STABLE", cache_control: { type: "ephemeral" } },
-          { type: "text", text: "VOLATILE" },
+          { type: "text", text: "\nVOLATILE" },
         ],
       },
     ]);
@@ -163,7 +163,7 @@ describe("proxy stream wrappers", () => {
         role: "system",
         content: [
           { type: "text", text: "STABLE", cache_control: { type: "ephemeral" } },
-          { type: "text", text: "VOLATILE" },
+          { type: "text", text: "\nVOLATILE" },
         ],
       },
     ]);
@@ -187,9 +187,12 @@ describe("proxy stream wrappers", () => {
       };
       let payload: Record<string, unknown> = {};
       const base: StreamFn = (resolvedModel, context, options) => {
-        payload = buildOpenAICompletionsParams(resolvedModel, context, {
-          cacheRetention: options?.cacheRetention,
-        });
+        // Request building must use this fixture's real endpoint policy, not a prior file's host.
+        payload = runWithAiTransportHost(transportHost, () =>
+          buildOpenAICompletionsParams(resolvedModel, context, {
+            cacheRetention: options?.cacheRetention,
+          }),
+        );
         options?.onPayload?.(payload, resolvedModel);
         return createAssistantMessageEventStream();
       };
@@ -209,21 +212,33 @@ describe("proxy stream wrappers", () => {
           });
           const wire = JSON.stringify(payload);
           expect(wire.match(/"cache_control":/g) ?? []).toHaveLength(
-            cacheRetention === "none" || requiresStringContent
-              ? 0
-              : Number(Boolean(stable)) + Number(hasUser),
+            cacheRetention === "none" || requiresStringContent ? 0 : Number(Boolean(stable)) + 1,
           );
           expect(wire).not.toContain('"text":"VOLATILE","cache_control"');
-          expect(wire).not.toContain('"text":"Runtime","cache_control"');
+          if (cacheRetention !== "none" && !requiresStringContent) {
+            expect((payload.messages as unknown[]).at(-1)).toEqual({
+              role: "user",
+              content: [
+                {
+                  type: "text",
+                  text: "OpenClaw runtime context:\nRuntime",
+                  cache_control: {
+                    type: "ephemeral",
+                    ...(cacheRetention === "long" ? { ttl: "1h" } : {}),
+                  },
+                },
+              ],
+            });
+          }
           if (requiresStringContent) {
             expect(payload.messages).toEqual([
               { role: "system", content: `${stable}\nVOLATILE` },
               ...(hasUser ? [{ role: "user", content: "Question" }] : []),
-              { role: "developer", content: "OpenClaw runtime context:\nRuntime" },
+              { role: "user", content: "OpenClaw runtime context:\nRuntime" },
             ]);
           }
           expect(wire.includes('"ttl":"1h"')).toBe(
-            cacheRetention === "long" && Boolean(stable || hasUser),
+            cacheRetention === "long" && !requiresStringContent,
           );
         }
       }

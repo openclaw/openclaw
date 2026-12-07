@@ -1,8 +1,13 @@
 import { expectDefined } from "@openclaw/normalization-core";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { getReplyPayloadMetadata, type ReplyPayload } from "../../auto-reply/reply-payload.js";
+import { prepareCommandTranscriptReply } from "../../config/sessions/command-transcript.js";
 import { applyAssistantDeliveryDirectives } from "../../config/sessions/transcript-assistant-delivery.js";
-import { readAssistantDisplayContent } from "../../shared/assistant-display-content.js";
-import { combineNonStreamingReplyParts } from "../../shared/text/text-projection.js";
+import {
+  projectAssistantDisplayContent,
+  readAssistantDisplayContent,
+} from "../../shared/assistant-display-content.js";
+import { combineNonStreamingReplyParts } from "../../shared/text/trim-code-text.js";
 import { appendChatCanvasBlocksToMessage } from "../chat-display-projection.canvas.js";
 import { attachManagedOutgoingMediaToMessage } from "../managed-image-attachments.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "../session-utils-store-worker.js";
@@ -19,6 +24,7 @@ import {
   broadcastSideResult,
   isBtwReplyPayload,
 } from "./chat-broadcast.js";
+import { projectChatCommandDisplay, redactChatCommandContent } from "./chat-command-display.js";
 import { prepareWebchatReplyMediaForDisplay } from "./chat-reply-media.js";
 import {
   buildTranscriptReplyTextFromInputs,
@@ -130,6 +136,8 @@ export async function finalizeChatSendDispatchedReplies(
     runtimeOwnsTranscript?: boolean;
     state: "final" | "aborted";
     stopReason?: string;
+    commandText?: string;
+    requesterConnId?: string;
   },
 ): Promise<void> {
   const {
@@ -279,19 +287,27 @@ export async function finalizeChatSendDispatchedReplies(
     const ttsSupplementMarker = finalPayloads
       .map((payload) => buildMediaOnlyTtsSupplementTranscriptMarker(payload))
       .find((marker): marker is GatewayInjectedTtsSupplementMarker => Boolean(marker));
-    const persistedContentForAppend = hasAssistantDisplayMediaContent(persistedAssistantContent)
-      ? persistedAssistantContent
+    const storedContent =
+      params.commandText === undefined
+        ? persistedAssistantContent
+        : redactChatCommandContent(persistedAssistantContent, params.commandText);
+    const persistedContentForAppend = hasAssistantDisplayMediaContent(storedContent)
+      ? storedContent
       : undefined;
     const displayReply =
       extractAssistantDisplayText(assistantContent) ??
       buildTranscriptReplyTextFromInputs(finalInputs);
     const transcriptDisplayReply = displayReply?.trim() ?? "";
-    const transcriptReply =
+    const rawTranscriptReply =
       mediaMessage?.transcriptText ||
       (managedMediaPrepareFailed
         ? transcriptDisplayReply
         : buildTranscriptReplyTextFromInputs(finalInputs)) ||
       transcriptDisplayReply;
+    const transcriptReply =
+      params.commandText === undefined
+        ? rawTranscriptReply
+        : prepareCommandTranscriptReply(params.commandText, rawTranscriptReply);
     let message: Record<string, unknown> | undefined;
     const payloadOwnsAssistantTranscript = rawFinalPayloads.some(
       (payload) => getReplyPayloadMetadata(payload)?.assistantTranscriptOwned === true,
@@ -328,10 +344,21 @@ export async function finalizeChatSendDispatchedReplies(
       if (appended.ok) {
         message = broadcastAssistantContent?.length
           ? applyAssistantDeliveryDirectives({
-              ...appended.message,
+              ...(appended.message ? projectAssistantDisplayContent(appended.message) : {}),
               content: broadcastAssistantContent.map((block) => ({ ...block })),
             })
           : appended.message;
+        if (params.commandText !== undefined && message && appended.messageId) {
+          // The append receipt owns the durable row ID; raw append bodies can lack it.
+          // Private command display must survive the later canonical history projection.
+          message = {
+            ...message,
+            __openclaw: {
+              ...asOptionalRecord(message["__openclaw"]),
+              id: appended.messageId,
+            },
+          };
+        }
       } else {
         context.logGateway.warn(
           `webchat transcript append failed: ${appended.error ?? "unknown error"}`,
@@ -376,13 +403,18 @@ export async function finalizeChatSendDispatchedReplies(
     if (hasVisibleAssistantFinalMessage(message)) {
       emitFirstAssistantServerTiming();
     }
+    const projection = projectChatCommandDisplay(
+      message,
+      params.commandText,
+      params.requesterConnId,
+    );
     broadcastChatTerminal({
       terminalEntry: params.terminalEntry,
       context,
       runId: clientRunId,
       sessionKey,
       agentId,
-      message,
+      ...projection,
       state: params.state,
       stopReason: params.stopReason,
     });

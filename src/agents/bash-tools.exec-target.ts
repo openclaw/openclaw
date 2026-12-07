@@ -1,3 +1,4 @@
+import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { requireValidExecTarget, type ExecTarget } from "../infra/exec-approvals-core.js";
 import type { ExecToolDefaults } from "./bash-tools.exec-types.js";
@@ -12,7 +13,7 @@ export function resolveRequestedExecTarget(params: { host?: unknown; node?: unkn
   if (params.host != null && host !== "node") {
     throw markToolExecutionNotStarted(
       new Error(
-        `exec node=${JSON.stringify(node)} conflicts with host=${JSON.stringify(params.host)}; omit host or use host="node" to run on this node.`,
+        `exec node=${JSON.stringify(node)} conflicts with host=${JSON.stringify(params.host)}; omit node to run on the configured host, or omit host or use host="node" to run on this node.`,
       ),
     );
   }
@@ -132,4 +133,22 @@ export function resolveExecHost(
     sandboxAvailable: Boolean(defaults?.sandbox),
     sandboxRequired: defaults?.sandboxRequired,
   }).effectiveHost;
+}
+
+/** Foreground cancellation joins the local supervisor; remote/detached work has another owner. */
+export function canInterruptExec(args: unknown, defaults?: ExecToolDefaults): boolean {
+  try {
+    const params = asNonArrayRecord(args);
+    if (params.background === true) {
+      return false;
+    }
+    const host = resolveExecHost(params, defaults);
+    return (
+      host === "gateway" ||
+      (host === "sandbox" && Boolean(defaults?.sandbox?.prepareProcessCleanup))
+    );
+  } catch {
+    // The execution owner reports target-policy refusals through the normal tool result.
+    return false;
+  }
 }

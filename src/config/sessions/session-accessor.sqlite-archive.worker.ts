@@ -18,7 +18,6 @@ import {
   getNodeSqliteKysely,
   iterateSqliteQuerySync,
 } from "../../infra/kysely-sync.js";
-import type { EngineConnection } from "../../infra/sql-connection.js";
 import { withSqliteDatabaseAdmissionExchange } from "../../infra/sqlite-database-admission.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import {
@@ -27,8 +26,10 @@ import {
 } from "../../infra/sqlite-worker-database-admission-relay.js";
 import { assertDatabasePathIdentity } from "../../infra/sqlite-worker-identity.js";
 import { cancelWorkerIdleGc, scheduleWorkerIdleGc } from "../../infra/worker-idle-gc.js";
+import { serveWorkerMemorySamples } from "../../infra/worker-memory.js";
 import { encodeNativeWorkerFailure } from "../../infra/worker-native-error.js";
 import { routeLogsToStderr } from "../../logging/console.js";
+import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
 import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
 import { withFreshOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly-open.js";
 import { OpenClawAgentDatabaseReadOnlyScope } from "../../state/openclaw-agent-db-readonly-scope.js";
@@ -66,6 +67,8 @@ import {
 } from "./session-accessor.sqlite-delete-snapshot.js";
 import { isRecentHistoricalSessionId } from "./session-accessor.sqlite-history-recency.js";
 import type { SqliteSessionReclamationPlan } from "./session-accessor.sqlite-lifecycle-types.js";
+import { iterateSessionColdRecords } from "./session-cold-storage-chunks.js";
+import { readSessionColdTranscript } from "./session-cold-storage-state.js";
 import type { SqliteArchiveMutationRequest } from "./session-cold-storage-worker.js";
 import { transcriptEventJsonSql } from "./transcript-payload-read.js";
 
@@ -76,8 +79,32 @@ type TranscriptArchiveDatabase = Pick<
 
 const TRANSCRIPT_ARCHIVE_WRITE_BUFFER_BYTES = 64 * 1024;
 
+function* readTranscriptArchiveRows(
+  database: Pick<OpenClawAgentDatabase, "db" | "path">,
+  sessionId: string,
+  cold: ReturnType<typeof readSessionColdTranscript> | null,
+) {
+  if (cold) {
+    for (const record of iterateSessionColdRecords(database.db, database.path, cold)) {
+      if (record.kind === "event") {
+        yield record.row;
+      }
+    }
+    return;
+  }
+  const db = getNodeSqliteKysely<TranscriptArchiveDatabase>(database.db);
+  yield* iterateSqliteQuerySync(
+    database.db,
+    db
+      .selectFrom("transcript_events")
+      .select(transcriptEventJsonSql(database.db).as("event_json"))
+      .where("session_id", "=", sessionId)
+      .orderBy("seq", "asc"),
+  );
+}
+
 function stageTranscriptArchiveContent(
-  database: EngineConnection,
+  rows: Iterable<{ event_json: string | null }>,
   sessionId: string,
   stagedPath: string,
 ): number {
@@ -94,15 +121,7 @@ function stageTranscriptArchiveContent(
     bufferedBytes = 0;
   };
   try {
-    const db = getNodeSqliteKysely<TranscriptArchiveDatabase>(database);
-    for (const row of iterateSqliteQuerySync(
-      database,
-      db
-        .selectFrom("transcript_events")
-        .select(transcriptEventJsonSql(database).as("event_json"))
-        .where("session_id", "=", sessionId)
-        .orderBy("seq", "asc"),
-    )) {
+    for (const row of rows) {
       if (typeof row.event_json !== "string") {
         throw new Error(`Invalid transcript event row for ${sessionId}`);
       }
@@ -242,10 +261,14 @@ export async function materializeTranscriptArchiveInWorker(
             if (!plan) {
               return null;
             }
+            const cold =
+              plan.snapshot.coldArchiveSha256 !== undefined
+                ? (readSessionColdTranscript(database.db, input.sessionId) ?? null)
+                : undefined;
             if (
               "snapshot" in input &&
               !sqliteSessionStateDeleteSnapshotsEqual(
-                readSessionStateDeleteSnapshot(database.db, input.sessionId),
+                readSessionStateDeleteSnapshot(database.db, input.sessionId, cold),
                 input.snapshot,
               )
             ) {
@@ -256,7 +279,11 @@ export async function materializeTranscriptArchiveInWorker(
             let rows = 0;
             if (plan.snapshot.lastSeq !== null) {
               fs.mkdirSync(input.archiveDirectory, { recursive: true, mode: 0o700 });
-              rows = stageTranscriptArchiveContent(database.db, input.sessionId, stagedPath);
+              rows = stageTranscriptArchiveContent(
+                readTranscriptArchiveRows(database, input.sessionId, cold),
+                input.sessionId,
+                stagedPath,
+              );
             }
             return { plan, rows, preparedPlan };
           },
@@ -380,13 +407,22 @@ async function runArchiveSessionRequest(
   let response: SqliteArchiveSessionResponse;
   if (request.operation === "cold-prepare") {
     const { prepareSessionColdBatchInWorker } = await import("./session-cold-storage-prepare.js");
+    const { assertSessionColdSourceCurrent } = await import("./session-cold-storage-worker.js");
     const scope = new OpenClawAgentDatabaseReadOnlyScope();
     try {
       response = {
         type: "cold-prepared",
         results: [
-          await scope.run(request.input.databaseOptions, () =>
-            prepareSessionColdBatchInWorker(request.input),
+          await scope.run(
+            {
+              ...request.input.databaseOptions,
+              assertSourceCurrent: () =>
+                assertSessionColdSourceCurrent(
+                  request.input.databaseOptions.path,
+                  request.input.source,
+                ),
+            },
+            () => prepareSessionColdBatchInWorker(request.input),
           ),
         ],
       };
@@ -573,19 +609,34 @@ if (isRecord(workerData) && workerData.type === "sqlite-transcript-archive-v2") 
     }
   };
   const admissionPort = workerData.databaseAdmissionPort;
-  if (admissionPort instanceof MessagePort) {
-    bindSqliteDatabaseAdmissionUpstream(admissionPort);
-    try {
-      await withSqliteDatabaseAdmissionExchange(
-        (admissions, location, create) =>
-          exchangeSqliteDatabaseAdmissions(admissionPort, admissions, location, create),
-        () => run(workerPort),
-      );
-    } finally {
-      admissionPort.close();
+  // Pooled validation serves its own diagnostics; dedicated carriers own them until exit.
+  const memorySamples =
+    workerData.operation === "canonical-validation-pool"
+      ? undefined
+      : serveWorkerMemorySamples(workerPort);
+  try {
+    if (admissionPort instanceof MessagePort) {
+      bindSqliteDatabaseAdmissionUpstream(admissionPort);
+      try {
+        await withSqliteDatabaseAdmissionExchange(
+          (admissions, location, create, observedLocation) =>
+            exchangeSqliteDatabaseAdmissions(
+              admissionPort,
+              admissions,
+              location,
+              create,
+              observedLocation,
+            ),
+          () => run(workerPort),
+        );
+      } finally {
+        admissionPort.close();
+      }
+    } else {
+      // Task-pool dispatch installs its own existing admission exchange per task.
+      await run(workerPort);
     }
-  } else {
-    // Task-pool dispatch installs its own existing admission exchange per task.
-    await run(workerPort);
+  } finally {
+    memorySamples?.close();
   }
 }

@@ -4,9 +4,11 @@ import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
+import officialExternalProviderCatalog from "../../scripts/lib/official-external-provider-catalog.json" with { type: "json" };
+import { MANIFEST_KEY } from "../compat/legacy-names.js";
+import { normalizeManifestProviderEndpoints } from "./manifest-capability-normalizers.js";
 import type { PluginManifestRecord } from "./manifest-registry.js";
 import type { PluginManifestProviderEndpoint } from "./manifest.js";
-import { listOfficialExternalProviderEndpointManifests } from "./official-external-provider-endpoints.js";
 import type {
   PluginProviderAuthAliasCandidate,
   PluginProviderAuthContribution,
@@ -127,7 +129,33 @@ export function buildPluginMetadataProviderFacts(
   plugins: readonly PluginManifestRecord[],
   enabledPluginIds?: ReadonlySet<string>,
 ) {
-  const providerEndpoints = [...plugins, ...listOfficialExternalProviderEndpointManifests()]
+  /**
+   * Provider endpoint metadata for officially externalized provider plugins.
+   *
+   * Endpoint classification (SSRF, attribution, payload-compat policy) keys off
+   * base URLs and must keep working when the owning plugin is not installed:
+   * dist packages exclude externalized plugins, so their manifests are invisible
+   * to bundled discovery. Only the repo-bundled catalog JSON feeds this table;
+   * hosted marketplace feeds must never influence endpoint classification.
+   * Keep this JSON separate from official-external-plugin-catalog.ts so provider
+   * transports do not pull the ClawHub install/marketplace module graph.
+   */
+  /**
+   * Lists manifest-shaped catalog metadata blocks that declare provider endpoints.
+   *
+   * The catalog mirrors manifests faithfully, including endpoint classes core
+   * does not (yet) recognize (e.g. deepinfra-native, gmi-native). The endpoint
+   * reader filters unknown classes exactly as it does for installed manifests,
+   * so they stay inert instead of complicating the mirror contract.
+   */
+  const providerEndpoints = [
+    ...plugins,
+    ...officialExternalProviderCatalog.entries.flatMap((entry) => {
+      const manifest = entry[MANIFEST_KEY];
+      const catalogEndpoints = normalizeManifestProviderEndpoints(manifest.providerEndpoints);
+      return catalogEndpoints ? [{ ...manifest, providerEndpoints: catalogEndpoints }] : [];
+    }),
+  ]
     .flatMap((plugin) => prepareProviderEndpoints(plugin.providerEndpoints))
     .filter((endpoint) => isPluginProviderEndpointClass(endpoint.endpointClass));
   const providerRequests = new Map(
@@ -137,9 +165,27 @@ export function buildPluginMetadataProviderFacts(
     ]),
   );
   const providerAuthContributions: PluginProviderAuthContribution[] = [];
+  const providerNames = new Map<string, string>();
   const providersManagingOwnAvailability = new Set<string>();
   const selectedProviders = new Set<string>();
   for (const plugin of plugins) {
+    // A plugin names only the ids it declares, so one plugin cannot rename another's provider.
+    const declared = new Set(
+      [
+        ...plugin.providers,
+        ...plugin.cliBackends,
+        ...Object.keys(plugin.modelCatalog?.providers ?? {}),
+        ...(plugin.contracts?.decisionProviders ?? []),
+        ...(plugin.contracts?.mediaUnderstandingProviders ?? []),
+        ...(plugin.contracts?.realtimeTranscriptionProviders ?? []),
+      ].map(normalizeProviderId),
+    );
+    for (const [rawProvider, name] of Object.entries(plugin.providerNames ?? {})) {
+      const provider = normalizeProviderId(rawProvider);
+      if (declared.has(provider) && !providerNames.has(provider)) {
+        providerNames.set(provider, name);
+      }
+    }
     if (enabledPluginIds?.has(plugin.id)) {
       for (const rawProvider of plugin.providers) {
         const provider = normalizeProviderId(rawProvider);
@@ -176,6 +222,7 @@ export function buildPluginMetadataProviderFacts(
     providerEndpoints,
     providerRequests,
     providerAuthContributions,
+    providerNames,
     providersManagingOwnAvailability,
     modelIdNormalizationPolicies: collectManifestModelIdNormalizationPolicies(plugins),
     providerAuthAliases: buildPluginMetadataProviderAuthAliases(plugins),

@@ -4,6 +4,7 @@ import type {
   MessagePresentation,
   ReplyPayloadDelivery,
 } from "../interactive/payload.js";
+import type { ProviderFailure } from "./provider-failure-notice.js";
 
 export type ReplyMediaAttachment = {
   type?: "image" | "audio" | "video" | "file";
@@ -83,6 +84,8 @@ export type ReplyPayload = {
    */
   ttsSupplement?: ReplyPayloadTtsSupplement;
   isError?: boolean;
+  /** Classified provider failure; the shared checkpoint renders it for the destination. */
+  failure?: ProviderFailure;
   /** Marks this payload as a reasoning/thinking block. Channels that do not
    *  have a dedicated reasoning lane (e.g. WhatsApp, web) should suppress it. */
   isReasoning?: boolean;

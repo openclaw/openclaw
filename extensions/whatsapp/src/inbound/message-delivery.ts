@@ -16,8 +16,10 @@ import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import { maybeResolveWhatsAppApprovalReaction } from "../approval-reactions.js";
 import { logWhatsAppVerbose } from "../auto-reply/loggers.js";
+import { warnWhatsAppGroupNotRegistered } from "../auto-reply/monitor/group-registry-warning.js";
 import { resolveComparableIdentity } from "../identity.js";
 import { addWhatsAppImagePreviewFields } from "../image-preview.js";
+import { resolveWhatsAppInboundPolicy } from "../inbound-policy.js";
 import { cacheInboundMessageMeta } from "../quoted-message.js";
 import { formatError } from "../session.js";
 import {
@@ -46,6 +48,7 @@ import type { WebInboundCallbackMessage } from "./types.js";
 
 const INBOUND_CLOSE_DRAIN_TIMEOUT_MS = 5_000;
 const WHATSAPP_INGRESS_DRAIN_INTERVAL_MS = 1_000;
+export const WHATSAPP_APPEND_REPLY_MAX_AGE_MS = 20 * 60_000;
 
 function parseWhatsAppTimestampSeconds(value: unknown): number | undefined {
   if (value == null) {
@@ -66,12 +69,6 @@ function recordAcceptedInboundActivity(accountId: string): void {
   });
 }
 
-type WhatsAppAppendReplyWindow = {
-  afterMs: number;
-  untilMs: number;
-  maxAgeMs: number;
-};
-
 type WhatsAppMessageDeliveryOptions = {
   cfg: OpenClawConfig;
   loadConfig?: () => OpenClawConfig;
@@ -86,8 +83,8 @@ type WhatsAppMessageDeliveryOptions = {
   sendReadReceipts?: boolean;
   /** Debounce window (ms) for batching rapid consecutive messages from the same sender (0 to disable). */
   debounceMs?: number;
-  /** Bounded reconnect window for offline append auto-replies. */
-  appendReplyWindow?: WhatsAppAppendReplyWindow;
+  /** Maximum offline append age for established sessions. */
+  appendReplyMaxAgeMs?: number;
   shouldDebounce?: (msg: WebInboundCallbackMessage) => boolean;
   onPendingWorkChanged?: (pendingWorkCount: number, at?: number) => void;
   durableInboundQueue?: WhatsAppDurableInboundQueue;
@@ -193,6 +190,9 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
     },
   });
 
+  const appendReplyMaxAgeMs = socketSession.hasSyncedHistory
+    ? (options.appendReplyMaxAgeMs ?? WHATSAPP_APPEND_REPLY_MAX_AGE_MS)
+    : undefined;
   const shouldSkipStaleAppend = (msg: WAMessage, upsertType: string | undefined): boolean => {
     if (upsertType !== "append") {
       return false;
@@ -200,12 +200,9 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
     const APPEND_RECENT_GRACE_MS = 60_000;
     const msgTsSeconds = parseWhatsAppTimestampSeconds(msg.messageTimestamp);
     const msgTsMs = msgTsSeconds !== undefined ? msgTsSeconds * 1000 : 0;
-    // Reconnect catch-up is temporary; after it expires, preserve steady-state
-    // handling for fresh appends instead of rejecting every later append.
-    const nowMs = Date.now();
     const appendAfterMs =
-      options.appendReplyWindow && nowMs <= options.appendReplyWindow.untilMs
-        ? Math.max(options.appendReplyWindow.afterMs, nowMs - options.appendReplyWindow.maxAgeMs)
+      appendReplyMaxAgeMs !== undefined
+        ? Date.now() - appendReplyMaxAgeMs
         : connectedAtMs - APPEND_RECENT_GRACE_MS;
     return msgTsMs < appendAfterMs;
   };
@@ -226,6 +223,35 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
       resolveReactionTargetJids,
       logVerboseMessage: (message) => logWhatsAppVerbose(options.verbose, message),
     });
+
+  const isExcludedByGroupRegistry = (inbound: WhatsAppNormalizedInboundMessage): boolean => {
+    // Fresh config and the normalizer's account id keep this check identical to group
+    // gating across config reloads and multi-account groups inheritance.
+    const cfg = options.loadConfig?.() ?? options.cfg;
+    const policy = resolveWhatsAppInboundPolicy({
+      cfg,
+      accountId: options.accountId,
+      selfE164: self.e164 ?? null,
+    });
+    const conversationId = inbound.access.admission.conversation.id;
+    const groupPolicy = policy.resolveConversationGroupPolicy(conversationId);
+    if (!groupPolicy.allowlistEnabled || groupPolicy.allowed) {
+      return false;
+    }
+    // Rejecting here skips the downstream gating that used to explain this drop, so keep
+    // the same deduplicated, account-aware normal-mode warning at this boundary.
+    warnWhatsAppGroupNotRegistered({
+      cfg,
+      accountId: policy.account.accountId,
+      conversationId,
+      warn: inboundLogger.warn.bind(inboundLogger),
+    });
+    logWhatsAppVerbose(
+      options.verbose,
+      `Skipping media download for message from unregistered WhatsApp group ${inbound.remoteJid}.`,
+    );
+    return true;
+  };
 
   const processDurableInboundMessage = async (
     admission: WhatsAppIngressAdmission,
@@ -261,6 +287,14 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
     const deliveryReadReceipt = inbound.access.isSelfChat ? undefined : readReceipt;
     if (context.skipStaleAppend === true) {
       await maybeMarkNonSelfChatReadReceipt(inbound, readReceipt);
+      return "completed";
+    }
+
+    // The groups map is the conversation allowlist. Apply it before enrichment so an
+    // allowed sender in an excluded group never causes an attachment download or save.
+    // Agent dispatch drops these messages anyway (on-message.ts applyGroupGating).
+    if (inbound.group && isExcludedByGroupRegistry(inbound)) {
+      await maybeMarkNonSelfChatReadReceipt(inbound, deliveryReadReceipt);
       return "completed";
     }
 
@@ -454,9 +488,11 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
       rememberBaileysMessage(msg.key?.remoteJid, msg.key?.id, msg.message);
 
       const receiveOrder = nextReceiveOrder++;
+      // A reaction sent by this Gateway is not the account holder's approval.
+      const skipRecentOutboundEcho = shouldSkipRecentOutboundEcho(msg);
       let approvalReactionResolved = false;
       try {
-        approvalReactionResolved = await resolveApprovalReaction(msg);
+        approvalReactionResolved = !skipRecentOutboundEcho && (await resolveApprovalReaction(msg));
       } catch (error) {
         // Admit this reaction for durable replay without aborting its batch siblings.
         inboundLogger.warn(
@@ -470,7 +506,6 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
 
       const receivedAt = Date.now();
       const skipStaleAppend = shouldSkipStaleAppend(msg, upsert.type);
-      const skipRecentOutboundEcho = shouldSkipRecentOutboundEcho(msg);
       const remoteJid = msg.key?.remoteJid;
       const id = msg.key?.id;
       const durableId =
@@ -521,7 +556,13 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
       }
       if (result.kind === "durable" && result.queueResult.kind === "completed") {
         finishPreparation(undefined);
-        const inbound = await normalizeInboundMessage(msg);
+        const inbound = await normalizeInboundMessage(msg).catch((error: unknown) => {
+          inboundLogger.warn(
+            { error: formatError(error) },
+            "failed preparing read receipt for completed WhatsApp inbound",
+          );
+          return null;
+        });
         if (inbound) {
           await maybeMarkNonSelfChatReadReceipt(inbound, buildReadReceiptTarget(inbound));
         }

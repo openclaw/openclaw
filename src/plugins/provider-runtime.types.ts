@@ -96,6 +96,21 @@ export type ProviderPrepareRuntimeAuthContext = ProviderPreferRuntimeResolvedMod
   apiKey: string;
   authMode: string;
   profileId?: string;
+  /** Cancel caller-owned exchanges when the run stops or its auth budget expires. */
+  signal?: AbortSignal;
+};
+
+/** Transport identity available to every inference capability, without invented chat limits. */
+export type ProviderRuntimeAuthModel = Pick<ProviderRuntimeModel, "id" | "provider"> &
+  Partial<Pick<ProviderRuntimeModel, "name" | "api" | "baseUrl" | "headers">>;
+
+/** Capability-aware exchange; the legacy hook retains its shipped full chat-model contract. */
+export type ProviderPrepareRuntimeAuthContextV2 = Omit<
+  ProviderPrepareRuntimeAuthContext,
+  "model"
+> & {
+  capability: "chat" | "decision";
+  model: ProviderRuntimeAuthModel;
 };
 
 /**
@@ -137,6 +152,10 @@ export type ProviderResolveUsageAuthContext = {
   workspaceDir?: string;
   env: NodeJS.ProcessEnv;
   provider: string;
+  /** This plugin's CLI backend ids that config routes agent turns through. */
+  configuredCliBackends?: readonly string[];
+  /** A session is requesting this saved account's quota, not provider-wide usage. */
+  requiredAuthProfileId?: string;
   /** @deprecated Await resolveApiKeyCandidatesFromConfigAndStore instead. Removal follows an announced ordinary stable release window. */
   resolveApiKeyFromConfigAndStore: (params?: {
     providerIds?: string[];
@@ -155,6 +174,8 @@ export type ProviderResolveUsageAuthContext = {
 
 export type ProviderUsageAuthToken = {
   token: string;
+  /** Auth-store profile that supplied this credential, when known. */
+  authProfileId?: string;
   /** Provider-owned grant family used to authorize the usage endpoint. */
   authFlow?: string;
   accountId?: string;
@@ -188,6 +209,8 @@ export type ProviderResolvedUsageAuth = ProviderUsageAuthToken | { handled: true
  * owns the provider-specific HTTP request + response normalization.
  */
 export type ProviderFetchUsageSnapshotContext = ProviderUsageAuthToken & {
+  /** Do not substitute an ambient credential when fetching this account's quota. */
+  requiredAuthProfileId?: string;
   /** Custom transports must preserve this signal; fetchFn already includes it. */
   signal?: AbortSignal;
   config: OpenClawConfig;

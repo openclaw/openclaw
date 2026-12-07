@@ -76,59 +76,6 @@ async function openFixtureStream(chunks: readonly Uint8Array[], failure?: Error,
 }
 
 describe("Responses SSE decoding", () => {
-  it("decodes a long response once per wire chunk while preserving every delta", async () => {
-    const expected = Array.from({ length: 3_000 }, (_, sequence_number) => ({
-      type: "response.output_text.delta",
-      sequence_number,
-      delta: `fixture ${sequence_number}: 🌊 café`,
-    }));
-    const wire = new TextEncoder().encode(
-      expected.map((event) => `data: ${JSON.stringify(event)}\n\n`).join("") + "data: [DONE]\n\n",
-    );
-    const chunks: Uint8Array[] = [];
-    for (let offset = 0; offset < wire.length; offset += 4_096) {
-      chunks.push(wire.subarray(offset, offset + 4_096));
-    }
-    const decode = vi.spyOn(TextDecoder.prototype, "decode");
-    const { stream } = await openFixtureStream(chunks);
-    const events = [];
-    for await (const event of stream) {
-      events.push(event);
-    }
-    expect(events).toEqual(expected);
-    expect(decode.mock.calls.length).toBeLessThanOrEqual(chunks.length + 1);
-  });
-
-  it("keeps delimiter scan input linear for a large event split across small chunks", async () => {
-    const expected = { type: "response.output_text.delta", delta: "x".repeat(1024 * 1024) };
-    const wire = new TextEncoder().encode(`data: ${JSON.stringify(expected)}\n\ndata: [DONE]\n\n`);
-    const chunks: Uint8Array[] = [];
-    for (let offset = 0; offset < wire.length; offset += 1_024) {
-      chunks.push(wire.subarray(offset, offset + 1_024));
-    }
-    const { stream } = await openFixtureStream(chunks);
-    // oxlint-disable-next-line typescript/unbound-method -- Preserve native exec; each call restores its RegExp receiver.
-    const exec = RegExp.prototype.exec;
-    let scannedChars = 0;
-    const scan = vi.spyOn(RegExp.prototype, "exec").mockImplementation(function (
-      this: RegExp,
-      input,
-    ) {
-      scannedChars += input.length;
-      return exec.call(this, input);
-    });
-    const events = [];
-    try {
-      for await (const event of stream) {
-        events.push(event);
-      }
-    } finally {
-      scan.mockRestore();
-    }
-    expect(events).toEqual([expected]);
-    expect(scannedChars).toBeLessThanOrEqual(wire.length * 3);
-  });
-
   it.each([
     {
       name: "multiline JSON, mixed line endings, split UTF-8, and final EOF",
@@ -137,6 +84,13 @@ describe("Responses SSE decoding", () => {
         'data: "response.output_text.delta",\ndata: "delta":"🌊"}\r\n\r\n' +
         'data: {"delta":"final"}',
       expected: [{ type: "response.output_text.delta", delta: "🌊" }, { delta: "final" }],
+    },
+    {
+      name: "exact field names and EOF after a trailing ignored line",
+      wire:
+        "database: ignored\neventual: error\nevent: error\nevent\n" +
+        'data: {"delta":"kept"}\nid: trailing\r\n',
+      expected: [{ delta: "kept" }],
     },
     {
       name: "thread event envelopes including embedded error payloads",

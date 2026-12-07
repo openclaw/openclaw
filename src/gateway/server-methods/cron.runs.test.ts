@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { describe, expect, it, vi } from "vitest";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
@@ -8,7 +9,10 @@ import {
   deleteSessionEntryLifecycle,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
+import { resolveCronJobConfigRevision } from "../../cron/config-revision.js";
+import { cronRunLogEntryToDetail } from "../../cron/run-history-detail.js";
 import type { CronRunLogEntry } from "../../cron/run-log-types.js";
+import { scriptEvidenceDefinition } from "../../cron/script-offer.js";
 import type { CronService } from "../../cron/service.js";
 import { loadCronStore, saveCronStore } from "../../cron/store.js";
 import { cronStoreKey } from "../../cron/store/key.js";
@@ -27,6 +31,7 @@ import {
   persistRuns,
 } from "./cron-read.test-support.js";
 import {
+  createCronCallerClient,
   expectCronReply as expectReply,
   expectCronFailure as expectError,
 } from "./cron.validation.test-support.js";
@@ -43,7 +48,7 @@ function expectNotFound(respond: ReturnType<typeof vi.fn<RespondFn>>, jobId: str
 function makeRun(
   jobId: string,
   runId: string,
-  fields: Omit<Partial<CronRunLogEntry>, "runId"> = {},
+  fields: Omit<Partial<CronRunLogEntry>, "runId">,
 ): CronRunLogEntry & { runId: string } {
   return { action: "finished", jobId, runId, status: "ok", ts: Date.now(), ...fields };
 }
@@ -85,12 +90,18 @@ async function withCronHistory(
     query: (
       params: Record<string, unknown>,
       client?: GatewayClient,
-      method?: "cron.runs" | "cron.list" | "cron.get",
+      method?: "cron.runs" | "cron.list" | "cron.get" | "cron.update",
     ) => Promise<ReturnType<typeof vi.fn<RespondFn>>>;
     viewer: GatewayClient;
     owner: GatewayClient;
   }) => Promise<void>,
-  options: { unresolvedDefault?: boolean; agentId?: string } = {},
+  options: {
+    unresolvedDefault?: boolean;
+    agentId?: string;
+    scheduled?: boolean;
+    humanOwned?: boolean;
+    hostExecutionDisabled?: boolean;
+  } = {},
 ) {
   await withOpenClawTestState(profileState, async (state) => {
     const agentId = options.agentId ?? "main";
@@ -126,11 +137,39 @@ async function withCronHistory(
       cronEnabled: false,
       enqueueSystemEvent: vi.fn(),
       runIsolatedAgentJob: vi.fn(),
+      hostExecutionDisabled: options.hostExecutionDisabled,
     });
     try {
       const jobs = [];
       for (const sessionKey of [ownKey, foreignKey]) {
-        const result = await cron.add(createHistoryJob(agentId, sessionKey, sessionKey));
+        const result = await cron.add(
+          {
+            ...createHistoryJob(agentId, sessionKey, sessionKey),
+            ...(options.scheduled ? { owner: { agentId, sessionKey, accountId: "default" } } : {}),
+          },
+          options.scheduled
+            ? {
+                ...(options.humanOwned
+                  ? {
+                      createdActor: {
+                        type: "human",
+                        source: "profile",
+                        id: expectDefined(
+                          (sessionKey === ownKey ? owner : foreign).authenticatedUserProfile,
+                          "human owner",
+                        ).profileId,
+                      } as const,
+                    }
+                  : {}),
+                scheduledToolPolicy: {
+                  version: 1,
+                  mode: "account",
+                  ownerSessionKey: sessionKey,
+                  ownerAccountId: "default",
+                },
+              }
+            : undefined,
+        );
         jobs.push("job" in result ? result.job : result);
       }
       const jobId = expectDefined(jobs[0], "own job").id;
@@ -169,7 +208,7 @@ async function withCronHistory(
       const query = (
         params: Record<string, unknown>,
         client = owner,
-        method: "cron.runs" | "cron.list" | "cron.get" = "cron.runs",
+        method: "cron.runs" | "cron.list" | "cron.get" | "cron.update" = "cron.runs",
       ) => invokeCron(context, method, params, { client });
       const recordRun = (entry: CronRunLogEntry, suffix: string, runAgentId = agentId) =>
         persistRuns([
@@ -194,6 +233,37 @@ async function withCronHistory(
 }
 
 describe("cron.runs session visibility", () => {
+  it("lets an admitted job read its receipts across delivery accounts, but no other job", async () => {
+    await withCronHistory(
+      async ({ jobId, foreignJobId, query, owner }) => {
+        const client = {
+          ...owner,
+          internal: createCronCallerClient(
+            "main",
+            "delivery-account",
+            "agent:main:resumed-turn",
+            jobId,
+          ).internal,
+        };
+        expectReply(
+          await query({ id: jobId, limit: 2 }, client),
+          expect.objectContaining({
+            total: 5,
+            entries: [
+              expect.objectContaining({ runId: "history-run-4", deliveryStatus: "delivered" }),
+              expect.objectContaining({ runId: "history-run-3", deliveryStatus: "not-delivered" }),
+            ],
+          }),
+        );
+        expectNotFound(await query({ id: foreignJobId }, client), foreignJobId);
+        client.internal!.agentRuntimeIdentity!.cronSelfManagementContext!.expiresAtMs =
+          Date.now() - 1;
+        expectNotFound(await query({ id: jobId }, client), jobId);
+      },
+      { scheduled: true },
+    );
+  });
+
   it.each([true, false])(
     "keeps retained deleted-main visibility ahead of replacement-agent aliases (visible: %s)",
     (visible) =>
@@ -445,6 +515,177 @@ describe("cron.runs session visibility", () => {
         }
       }),
   );
+
+  /** A disk check whose six agent runs a script would have matched. */
+  async function recordDiskCheckRuns({
+    jobId,
+    cron,
+    rows,
+    storePath,
+  }: Parameters<Parameters<typeof withCronHistory>[0]>[0]) {
+    const message = "Run `cat disk.txt`. If usage is at or above 85, say so.";
+    const { payload } = await cron.update(jobId, { payload: { kind: "agentTurn", message } });
+    const definition = payload.kind === "agentTurn" ? scriptEvidenceDefinition(payload) : "";
+    const ownRun = expectDefined(rows[1], "own run");
+    persistRuns(
+      [62, 91, 70, 88, 55, 93].map((usage, index) => {
+        const entry = makeRun(jobId, `disk-${index}`, {
+          sessionKey: ownRun.sessionKey,
+          ts: ownRun.endedAt + 100 + index,
+          ...(usage >= 85 ? { summary: `Disk usage is ${usage}%.` } : {}),
+        });
+        const record = historyRecord(entry, storePath, "main", `cron:${jobId}:disk-${index}`);
+        const reading = { args: { command: "cat disk.txt" }, value: usage };
+        record.detail = cronRunLogEntryToDetail(entry, {
+          storeKey: ownRun.storeKey,
+          scriptEvidence: { definition, reading },
+        });
+        return record;
+      }),
+    );
+  }
+
+  async function expectNoOffer(
+    query: (params: Record<string, unknown>) => Promise<ReturnType<typeof vi.fn<RespondFn>>>,
+    jobId: string,
+  ) {
+    const reply = (await query({ id: jobId })).mock.calls[0]?.[1];
+    expect(reply).toMatchObject({ entries: expect.arrayContaining([expect.any(Object)]) });
+    expect(reply).not.toHaveProperty("scriptOffer");
+  }
+
+  it("offers a script for the current job version only while the job can take one", () =>
+    withCronHistory(async (fixture) => {
+      const { jobId, cron, query } = fixture;
+      await recordDiskCheckRuns(fixture);
+      const offered = await query({ id: jobId });
+      const job = expectDefined(cron.getJob(jobId), "job");
+      expectReply(
+        offered,
+        expect.objectContaining({
+          scriptOffer: expect.objectContaining({
+            configRevision: resolveCronJobConfigRevision(job),
+          }),
+        }),
+      );
+
+      await cron.update(jobId, { trigger: { script: "return true" } });
+      await expectNoOffer(query, jobId);
+    }));
+
+  it.each([
+    ["a cyber access program", { cyberAccessProgram: "standard" }],
+    ["an event schedule", { schedule: { kind: "event", source: "mcp-events", options: {} } }],
+  ] as const)("makes no script offer for a job with %s", (_label, patch) =>
+    withCronHistory(async (fixture) => {
+      await recordDiskCheckRuns(fixture);
+      await fixture.cron.update(fixture.jobId, patch);
+      await expectNoOffer(fixture.query, fixture.jobId);
+    }),
+  );
+
+  it("withdraws an offer and refuses its saved script after binding the parent workspace", () =>
+    withCronHistory(
+      async (fixture) => {
+        const { cron, jobId, query, owner, storePath } = fixture;
+        await recordDiskCheckRuns(fixture);
+        const reply = (await query({ id: jobId })).mock.calls[0]?.[1];
+        const offer =
+          isRecord(reply) && isRecord(reply.scriptOffer) ? reply.scriptOffer : undefined;
+        if (typeof offer?.script !== "string" || typeof offer.configRevision !== "string") {
+          throw new Error("Expected the unbound disk check to offer its script");
+        }
+        const sessionKey = expectDefined(cron.getJob(jobId)?.owner?.sessionKey, "parent key");
+        await upsertSessionEntryCore(
+          { agentId: "main", sessionKey },
+          {
+            spawnedCwd: path.join(path.dirname(storePath), "parent-project"),
+            sandbox: "required",
+          },
+        );
+        await cron.update(
+          jobId,
+          {},
+          { bindSourceConversation: { sessionKey, sessionId: sessionKey } },
+        );
+        await expectNoOffer(query, jobId);
+        const boundJob = expectDefined(cron.getJob(jobId), "bound job");
+        const actualConfigRevision = resolveCronJobConfigRevision(boundJob);
+        expect(actualConfigRevision).not.toBe(offer.configRevision);
+        // The Switch button sends the revision it displayed, not the revision after binding.
+        const staleSwitch = await query(
+          {
+            id: jobId,
+            expectedConfigRevision: offer.configRevision,
+            patch: { payload: { kind: "script", script: offer.script, toolsAllow: ["exec"] } },
+          },
+          owner,
+          "cron.update",
+        );
+        expectError(
+          staleSwitch,
+          expect.objectContaining({
+            details: {
+              code: "CRON_JOB_CHANGED",
+              expectedConfigRevision: offer.configRevision,
+              actualConfigRevision,
+            },
+          }),
+        );
+        expect(cron.getJob(jobId)?.payload.kind).toBe("agentTurn");
+
+        // A separate, intentional script edit is not an equivalence claim.
+        const manual = {
+          kind: "script",
+          script: 'return { notify: "Daily reminder" };',
+          toolsAllow: [],
+        };
+        expectReply(
+          await query({ id: jobId, patch: { payload: manual } }, owner, "cron.update"),
+          expect.objectContaining({
+            payload: expect.objectContaining({ kind: "script", script: manual.script }),
+          }),
+        );
+      },
+      { scheduled: true, humanOwned: true },
+    ));
+
+  it("withholds a script that would run after the automation’s scratch is cleared", () =>
+    withCronHistory(async (fixture) => {
+      const { cron, jobId, query } = fixture;
+      await recordDiskCheckRuns(fixture);
+      await cron.update(jobId, { payload: { kind: "agentTurn", skipIfScratchEmpty: true } });
+      await expectNoOffer(query, jobId);
+      await cron.update(jobId, { payload: { kind: "agentTurn", skipIfScratchEmpty: false } });
+      expectReply(
+        await query({ id: jobId }),
+        expect.objectContaining({ scriptOffer: expect.any(Object) }),
+      );
+    }));
+
+  it("offers only deadlines that the script can preserve without clamping", () =>
+    withCronHistory(async (fixture) => {
+      const { cron, jobId, query } = fixture;
+      await recordDiskCheckRuns(fixture);
+      for (const timeoutSeconds of [0, 1.5, 901]) {
+        await cron.update(jobId, { payload: { kind: "agentTurn", timeoutSeconds } });
+        await expectNoOffer(query, jobId);
+      }
+      await cron.update(jobId, { payload: { kind: "agentTurn", timeoutSeconds: 900 } });
+      expectReply(
+        await query({ id: jobId }),
+        expect.objectContaining({ scriptOffer: expect.any(Object) }),
+      );
+    }));
+
+  it("makes no script offer while the Gateway refuses host execution", () =>
+    withCronHistory(
+      async (fixture) => {
+        await recordDiskCheckRuns(fixture);
+        await expectNoOffer(fixture.query, fixture.jobId);
+      },
+      { hostExecutionDisabled: true },
+    ));
 
   it("refreshes run and job visibility after session creation and deletion", () =>
     withCronHistory(async ({ jobId, query, owner, rows, recordRun }) => {

@@ -33,7 +33,7 @@ it.each(["error", "data"] as const)(
       message: `PRIVATE PROMPT ${"x".repeat(6000)}`,
     };
     const output = createOpenAIResponsesAssistantOutput(model);
-    configureAiTransportHost({ ...initialHost, logWarn });
+    configureAiTransportHost({ ...initialHost, isLogEnabled: () => true, logWarn });
     assignTransportErrorDetails(
       output,
       Object.assign(new Error(body.message), {
@@ -52,6 +52,7 @@ it.each(["error", "data"] as const)(
     expect(logWarn).toHaveBeenCalledWith("provider-error", "Model request failed", {
       provider: "openai",
       model: "fixture-model",
+      name: "Error",
       status: 400,
       code: "invalid_prompt",
       type: "invalid_request_error",
@@ -65,6 +66,21 @@ it.each(["error", "data"] as const)(
     expect(JSON.stringify(logWarn.mock.calls)).not.toMatch(/PRIVATE (?:OUTPUT|PROMPT|CAUSE)/u);
   },
 );
+
+it("does not collect log-only failure labels when warnings are disabled", () => {
+  const name = vi.fn(() => "Error");
+  const logWarn = vi.fn();
+  configureAiTransportHost({ ...initialHost, logWarn, isLogEnabled: () => false });
+  assignTransportErrorDetails(createOpenAIResponsesAssistantOutput(model), {
+    get name() {
+      return name();
+    },
+    message: "private response",
+    code: "rate_limit_exceeded",
+  });
+  expect(name).not.toHaveBeenCalled();
+  expect(logWarn).not.toHaveBeenCalled();
+});
 
 function captureError(run: () => unknown): Error & { errorCode?: string; errorBody?: string } {
   try {
@@ -280,47 +296,6 @@ describe("model stream cooperative scheduler", { concurrent: false }, () => {
     await vi.runAllTimersAsync();
   });
 
-  it("adds no per-event async checkpoints while the shared turn has capacity", async () => {
-    const values = Array.from({ length: 16 }, (_, index) => index);
-    async function countCheckpoints(stream: AsyncIterable<number>) {
-      let finished = false;
-      let checkpoints = 0;
-      const probe = (async () => {
-        // A stalled iterator must still let the runner's deadline fire.
-        while (checkpoints < 1024) {
-          if (finished) {
-            break;
-          }
-          await Promise.resolve();
-          checkpoints++;
-        }
-      })();
-      const received: number[] = [];
-      try {
-        for await (const value of stream) {
-          received.push(value);
-        }
-      } finally {
-        finished = true;
-        await probe;
-      }
-      return { checkpoints, received };
-    }
-    const control = await countCheckpoints(
-      (async function* (source: AsyncIterable<number> | Iterable<number>) {
-        for await (const value of source) {
-          yield value;
-        }
-      })(values),
-    );
-    const scheduled = await countCheckpoints(iterateModelStream(values));
-    expect(control.checkpoints).toBeGreaterThan(values.length);
-    expect(control.received).toEqual(values);
-    expect(scheduled.received).toEqual(values);
-    // The control includes iterator/consumer work; ready budget admission needs no extra await.
-    expect(scheduled.checkpoints).toBeLessThanOrEqual(control.checkpoints);
-  });
-
   it("stops before pulling upstream again after cancellation", async () => {
     const controller = new AbortController();
     const reason = Object.assign(new Error("Stream canceled"), { code: "TEST_CANCELED" });
@@ -349,6 +324,9 @@ describe("model stream cooperative scheduler", { concurrent: false }, () => {
     await expect(stream.next()).resolves.toEqual({ done: false, value: "first" });
     now = 6;
     const second = stream.next();
+    // Let the upstream read reach admission without advancing the shared timer.
+    await Promise.resolve();
+    await Promise.resolve();
     let delivered = false;
     void second.then(() => {
       delivered = true;

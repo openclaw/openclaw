@@ -81,7 +81,7 @@ export async function quiesceJobs(
       }
       cancelled = true;
       for (const job of jobs) {
-        requestActiveCronJobCancellation(job.id, "Claw agent removal.");
+        requestActiveCronJobCancellation(job.id, "Template agent removal.");
       }
     };
     await commitGuard(cancel);
@@ -138,10 +138,11 @@ export async function add(
         pluginCommand: opts?.pluginCommand,
         pluginCommandSourceDigest: opts?.pluginCommandSourceDigest,
         streamSandbox: opts?.streamSandbox,
+        streamOperatorSource: opts?.streamOperatorSource,
         enabledExplicit: opts?.enabledExplicit,
+        keepDeclarationFor: opts?.keepDeclarationFor,
         systemOwned: opts?.systemOwned,
         createdActor: opts?.createdActor,
-        inferenceBinding: opts?.inferenceBinding,
         sourceConversation: opts?.sourceConversation,
         operatorSource: opts?.operatorSource,
         skillLibrarySelections: opts?.skillLibrarySelections,
@@ -155,12 +156,23 @@ export async function add(
       nowMs: state.deps.nowMs(),
       scheduler: await captureCronSchedulerSnapshot(state, configuredChannels, source),
     };
-    const plan = await prepareCronJobMutation(state, source, mutation, mutationSnapshot);
+    const plan = await prepareCronJobMutation(state, source, mutation, mutationSnapshot).catch(
+      (error: unknown) => {
+        opts?.onPlanRejected?.();
+        throw error;
+      },
+    );
     if (!plan.job) {
       throw new Error("Cron add produced no job");
     }
     const job = plan.job;
     const existing = plan.previous.jobs.find((entry) => entry.id === job.id);
+    if (existing && opts?.keepDeclarationFor) {
+      // No mutation: do not capture new runtime authority or republish the operator's job.
+      source.assertCurrent();
+      opts.commitGuard?.();
+      return { ...existing, created: false, updated: false, job: existing };
+    }
     const captured = consumeRuntimeAuthorityMutationOptions(opts);
     Object.assign(mutation.options, captured);
     if (!existing?.pluginCommand) {
@@ -282,6 +294,7 @@ async function updateLoadedJob(params: {
     patch,
     options: {
       streamSandbox: opts?.streamSandbox,
+      streamOperatorSource: opts?.streamOperatorSource,
       operatorSource: opts?.operatorSource,
       operatorSourceExecutionRevision: opts?.operatorSourceExecutionRevision,
       inferenceBinding: opts?.inferenceBinding,
@@ -289,6 +302,12 @@ async function updateLoadedJob(params: {
       toolsAllowProvenance: opts?.toolsAllowProvenance,
       toolsAllowExecTarget: opts?.toolsAllowExecTarget,
       bindSourceConversation: opts?.bindSourceConversation,
+      watchedCommandExited: opts?.watchedCommandExited,
+      offerOwnerProfileId: opts?.offerOwnerProfileId,
+      expectedOfferedOwner: opts?.expectedOfferedOwner,
+      requireOwnerReauthorization: opts?.requireOwnerReauthorization,
+      operatorSourceCaptured: opts?.operatorSourceCaptured,
+      adoptPersonalOwner: opts?.adoptPersonalOwner,
       captured: false,
     },
   };

@@ -1,22 +1,8 @@
 import { formatByteSize } from "openclaw/plugin-sdk/number-runtime";
 import { readPositiveIntegerParam } from "openclaw/plugin-sdk/param-readers";
 
-type GatewayCallOptions = {
-  gatewayUrl?: string;
-  gatewayToken?: string;
-  timeoutMs?: number;
-};
-
-export function readGatewayCallOptions(params: Record<string, unknown>): GatewayCallOptions {
-  const opts: GatewayCallOptions = {};
-  if (typeof params.gatewayUrl === "string" && params.gatewayUrl.trim()) {
-    opts.gatewayUrl = params.gatewayUrl.trim();
-  }
-  if (typeof params.gatewayToken === "string" && params.gatewayToken.trim()) {
-    opts.gatewayToken = params.gatewayToken.trim();
-  }
-  opts.timeoutMs = readPositiveIntegerParam(params, "timeoutMs");
-  return opts;
+export function readGatewayCallOptions(params: Record<string, unknown>): { timeoutMs?: number } {
+  return { timeoutMs: readPositiveIntegerParam(params, "timeoutMs") };
 }
 
 export function readClampedInt(params: {

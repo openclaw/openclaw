@@ -14,16 +14,17 @@ import type { ChannelAdmissionEvidence } from "../../../channels/message-access/
 import type { PrepareAssistantTranscriptMessage } from "../../../config/sessions/transcript-assistant-delivery.js";
 import type { ReplyToMode } from "../../../config/types.base.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
-import type { CronCreatorAuthorityRunScope as CronCreatorAuthorityCapability } from "../../../gateway/cron-creator-authority-grant.js";
+import type { CronCreatorAuthorityRunScope as CronCreatorAuthorityCapability } from "../../../gateway/cron-creator-authority-grant.types.js";
 import type { GatewayLocalUserIngress } from "../../../gateway/local-user-ingress.js";
 import type { MediaFact } from "../../../media/media-facts.js";
 import type { PromptImageOrderEntry } from "../../../media/prompt-image-order.js";
 import type { UserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.types.js";
-import type { ReplyPayload } from "../../../shared/reply-payload.types.js";
 import type { ExplicitSkillSelection } from "../../../skills/types.js";
 import type {
   GetReplyOptions,
+  QueuedFollowupReplyDelivery,
   QueuedReplyDeliveryCorrelation,
+  ReplyThreadingPolicy,
   TurnAdoptionLifecycle,
 } from "../../get-reply-options.types.js";
 import type { OriginatingChannelType } from "../../templating.js";
@@ -34,7 +35,8 @@ import type {
   TraceLevel,
   VerboseLevel,
 } from "../../thinking.shared.js";
-import type { GoalContinuation } from "../goal-continuation.types.js";
+import type { GoalContinuation, PlanFollowup } from "../goal-continuation.types.js";
+import type { ReplyCallbackCustodyBinding } from "../reply-callback-custody.js";
 import type {
   ScheduledSessionAutomation,
   SessionEventExecution,
@@ -44,27 +46,13 @@ type FollowupQueueDisposition = Parameters<
   NonNullable<GetReplyOptions["onFollowupQueueDisposition"]>
 >[0];
 
-export type QueuedFollowupReplyBatch = {
-  kind: "queued-followup";
-  runId: string;
-  originatingChannel: string | undefined;
-  payloads: ReplyPayload[];
-  completion:
-    | { kind: "progress" }
-    | { kind: "completed"; stopReason?: string; allowCanvasOnly?: true }
-    | { kind: "failed"; error: string; stopReason?: string; errorKind?: "timeout" }
-    | { kind: "aborted"; stopReason?: string };
-};
-
-export type QueuedFollowupReplyDelivery = ((
-  batch: QueuedFollowupReplyBatch,
-) => Promise<void> | void) & {
-  ownsCompletion?: (originatingChannel: string | undefined) => boolean;
-  createSourceRetry?: () => QueuedFollowupReplyDelivery;
-};
+export type {
+  QueuedFollowupReplyBatch,
+  QueuedFollowupReplyDelivery,
+} from "../../get-reply-options.types.js";
 
 // Leaf contracts only: get-reply.types.ts imports this module.
-export type FollowupRunPayload = {
+export type FollowupRunPayload = ReplyCallbackCustodyBinding & {
   /** Original config owner, read only when this input receives a new execution admission. */
   readAdmissionConfig?: () => OpenClawConfig;
   /** External-turn eligibility; queued execution refreshes the session-selected profile. */
@@ -77,6 +65,11 @@ export type FollowupRunPayload = {
     runId: string,
     isCurrentOwner?: () => boolean,
   ) => CronCreatorAuthorityCapability | undefined;
+  /** Fresh personal input only; the queue must retain the matching admitted human. */
+  createPersonalCronEditor?: (
+    runId: string,
+    authority?: AdmittedRunOperatorAuthority,
+  ) => CronCreatorAuthorityCapability | undefined;
   /** Original operator capability retained by this turn's queue/run lifecycle. */
   operatorAuthority?: AdmittedRunOperatorAuthority;
   /**
@@ -84,6 +77,8 @@ export type FollowupRunPayload = {
    * maintenance copies keep `run.senderIsOwner: false`, so they never gain owner tool authority.
    */
   memoryAudienceSenderIsOwner?: boolean;
+  /** Presentation only: captured from command admission, never used to authorize a turn. */
+  providerFailureAudience?: "owner" | "member";
   /** Latest session to claim without rewriting the queued run before store refresh. */
   admissionSessionId?: string;
   /** User-visible prompt body persisted to transcript; excludes runtime-only prompt context. */
@@ -106,6 +101,8 @@ export type FollowupRunPayload = {
   /** Queue-owned cancellation fence used when lifecycle cleanup invalidates pending work. */
   queueAbortSignal?: AbortSignal;
   deliveryCorrelations?: QueuedReplyDeliveryCorrelation[];
+  prepareQueuedOriginReply?: GetReplyOptions["prepareQueuedOriginReply"];
+  queuedOriginReply?: GetReplyOptions["queuedOriginReply"];
   /** Canonical ownership lifecycle for durable ingress / reply-lane transfer. */
   turnAdoptionLifecycle?: TurnAdoptionLifecycle;
   /** Records terminal queue-cap outcomes at the queue owner before lifecycle cleanup. */
@@ -131,12 +128,12 @@ export type FollowupRunPayload = {
   /** Turn-owned tool authority captured before queue ownership transfers. */
   toolsAllow?: string[];
   disableTools?: boolean;
-  forceRestartSafeTools?: boolean;
-  forceCodeModeTools?: boolean;
   /** Force individual drain; never merge this run into a collect batch. */
   disableCollectBatching?: boolean;
   /** Internal Goal nudge; admission must still observe this exact active Goal. */
   goalContinuation?: GoalContinuation;
+  /** Internal follow-up after an answer whose run left a saved plan unfinished. */
+  planFollowup?: PlanFollowup;
   /** Internal marker for the one-shot stranded final recovery retry. */
   strandedReplyRetry?: boolean;
   /** This continuation owes last-resort feedback if it also stalls, including claimed input. */
@@ -169,12 +166,15 @@ export type FollowupRunPayload = {
   originatingReplyToId?: string;
   /** Effective reply policy for deciding whether the reply target affects queued delivery. */
   originatingReplyToMode?: ReplyToMode;
+  originatingReplyThreading?: ReplyThreadingPolicy;
   /** Chat type for context-aware threading (e.g., DM vs channel). */
   originatingChatType?: string;
   run: QueuedAgentRunParams & {
     scheduledAutomation?: ScheduledSessionAutomation;
     bootstrapContextMode?: GetReplyOptions["bootstrapContextMode"];
     internalEventExecution?: SessionEventExecution;
+    /** Event origin retained after detaching from its occurrence: no channel-turn authority. */
+    sessionEventOrigin?: { deliver?: false };
     agentId: string;
     agentDir: string;
     runtimePolicySessionKey?: string;

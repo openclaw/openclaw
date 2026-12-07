@@ -1,5 +1,6 @@
 import { Portal, render } from "@solidjs/web";
 import { registerModalSurface } from "../../../components/overlay-registry.ts";
+import { Checkbox } from "../../../components/solid/checkbox.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { registerChatMessageMetadataEnglish } from "../../../i18n/locales/en-chat-message-metadata.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
@@ -100,7 +101,7 @@ export function RewindButton(props: { onRewind: () => void }) {
     <span class="chat-confirm-wrap chat-rewind-wrap">
       <openclaw-tooltip prop:content={label()}>
         <button
-          class="chat-group-rewind"
+          class="chat-group-rewind chat-footer-btn"
           aria-label={label()}
           onClick={(event: Event) =>
             // SAFETY: This handler is registered on the native button rendered here.
@@ -151,11 +152,7 @@ export function openChatRewindConfirmation(btn: HTMLElement, action: () => void)
         >
           <p class="chat-confirm-popover__text">{confirmText}</p>
           <label class="chat-confirm-popover__remember">
-            <input
-              ref={(element) => (check = element)}
-              type="checkbox"
-              class="chat-confirm-popover__check"
-            />
+            <Checkbox ref={(element) => (check = element)} />
             <span>{t("chat.messages.dontAskAgain")}</span>
           </label>
           <div class="chat-confirm-popover__actions">

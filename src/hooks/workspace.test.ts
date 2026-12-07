@@ -34,15 +34,15 @@ describe("hooks workspace", () => {
   beforeEach(() => {
     warnMock.mockClear();
     root = tempDirs.make("openclaw-hooks-workspace-");
-    hooksRoot = path.join(root, "hooks");
+    hooksRoot = path.join(root, process.platform === "win32" ? "hooks" : " hooks ");
   });
   afterEach(() => vi.restoreAllMocks());
 
-  function loadNames() {
+  function loadNames(extraDirs = [hooksRoot]) {
     return loadWorkspaceHookEntries(root, {
       managedHooksDir: path.join(root, "managed-none"),
       bundledHooksDir: path.join(root, "bundled-none"),
-      config: { plugins: { enabled: false }, hooks: { internal: { load: { extraDirs: [] } } } },
+      config: { plugins: { enabled: false }, hooks: { internal: { load: { extraDirs } } } },
     }).map((entry) => entry.hook.name);
   }
 
@@ -63,6 +63,14 @@ describe("hooks workspace", () => {
       expect(loadNames()).toEqual([]);
     },
   );
+
+  it("skips hook packs left behind by an interrupted install", () => {
+    writePlainHook(hooksRoot, "installed");
+    const stageDir = path.join(hooksRoot, ".openclaw-install-stage-AbC123");
+    writePlainHook(stageDir, "staged");
+    writeHookPackageManifest(stageDir, ["./staged"]);
+    expect(loadNames()).toEqual(["installed"]);
+  });
 
   it("accepts metadata at the size limit, warns above it, and continues discovery", () => {
     const packageDir = path.join(hooksRoot, "big-package");

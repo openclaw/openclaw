@@ -4,6 +4,7 @@ import { Type } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import * as diagnostics from "../logging/code-mode-diagnostic.js";
+import { flushLogger, setLoggerOverride } from "../logging/logger.js";
 import { createApplyPatchTool } from "./apply-patch.js";
 import { createExecTool } from "./bash-tools.exec-run.js";
 import { execSchema } from "./bash-tools.schemas.js";
@@ -11,17 +12,47 @@ import {
   createCatalogCodeModeHarness,
   expectFailure,
   expectCompleted,
+  expectCodeModeSharedBudget,
   pluginToolWithExecute,
   resetCodeModeTestState,
   testing,
 } from "./code-mode.test-support.js";
+import { createAgentRunDirectAbortError } from "./run-termination.js";
 import { fakeTool } from "./test-helpers/fake-tool.js";
 import { jsonResult, ToolInputError } from "./tools/common.js";
 
 afterEach(resetCodeModeTestState);
 afterEach(() => vi.restoreAllMocks());
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-const dispatched = { bridgeDispatchStarted: true, replaySafe: false };
+const dispatched = { bridgeDispatchStarted: true };
+
+it("records explicit Code Mode Stop at debug and a separate timeout at error", async () => {
+  const file = path.join(tempDirs.make("code-mode-stop-"), "gateway.log");
+  setLoggerOverride({ level: "trace", consoleLevel: "silent", file });
+  try {
+    const { tools } = createCatalogCodeModeHarness();
+    const exec = tools[0]!;
+    for (const [id, reason] of [
+      ["explicit-stop", createAgentRunDirectAbortError("user-stop")],
+      ["timeout", new DOMException("timed out", "TimeoutError")],
+    ] as const) {
+      const result = await exec.execute(id, { code: "return 1;" }, AbortSignal.abort(reason));
+      expect(result.details).toMatchObject({ status: "failed" });
+    }
+    await flushLogger();
+    const records = (await fs.readFile(file, "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line))
+      .filter((record) => record["1"]?.failurePhase === "host");
+    expect(records.map((record) => [record["1"].toolCallId, record._meta.logLevelName])).toEqual([
+      ["explicit-stop", "DEBUG"],
+      ["timeout", "ERROR"],
+    ]);
+  } finally {
+    setLoggerOverride(null);
+  }
+});
 
 function phaseHarness(executor: "node" | "quickjs", reject: boolean) {
   const target = pluginToolWithExecute("phase_fixture", "Failure origin fixture", async () => {
@@ -34,6 +65,54 @@ function phaseHarness(executor: "node" | "quickjs", reject: boolean) {
 }
 
 describe.each(["node", "quickjs"] as const)("Code Mode %s failure origin", (executor) => {
+  it.each(["add", "delete", "values", "next"])(
+    "owns rejection tracking after guest replacement of %s",
+    async (method) => {
+      const h = createCatalogCodeModeHarness([], {
+        codeMode: { executor, maxOutputBytes: 1024 },
+      });
+      let details = await h.run(`
+        const target = ${method === "next" ? "Object.getPrototypeOf(new Set().values())" : "Set.prototype"};
+        target[${JSON.stringify(method)}] = () => { throw new Error("tracker poison".repeat(4096)); };
+        const rejected = Promise.reject(new Error("fixture rejection"));
+        ${method === "delete" ? "await yield_control(); rejected.catch(() => {});" : ""}
+        return 42;
+      `);
+      if (method === "delete") {
+        expect(details.status).toBe("waiting");
+        details = await h.resume(details);
+        expectCompleted(details, 42);
+      } else {
+        expectFailure(details, "guest");
+        expect(details.error).toContain("fixture rejection");
+        expect(details.error).not.toContain("tracker poison");
+        expectCodeModeSharedBudget(details, 1024);
+      }
+      expect(await h.complete("return 42;")).toMatchObject({ status: "completed", value: 42 });
+      expect(testing.activeRuns.size).toBe(0);
+    },
+  );
+
+  it.each([
+    ["sparse array", 'Object.defineProperty(new Array(65536), "0", descriptor)'],
+    [
+      "object",
+      'Object.defineProperty({ toString() { text("diagnostic getter ran"); return "detail"; } }, "detail", descriptor)',
+    ],
+  ])("does not traverse a thrown %s to format its diagnostic", async (_name, value) => {
+    const { run } = createCatalogCodeModeHarness([], {
+      codeMode: { executor, maxOutputBytes: 1024 },
+    });
+    const details = await run(`
+      const descriptor = { enumerable: true, get() { text("diagnostic getter ran"); return "detail"; } };
+      throw ${value};
+    `);
+    expectFailure(details, "guest");
+    expect(details.output).toEqual([]);
+    expect(details.error).toContain("[Thrown object]");
+    expect(testing.activeRuns.size).toBe(0);
+  });
+
   it.each([
     { reject: false, parked: false },
     { reject: true, parked: false },
@@ -69,7 +148,36 @@ describe.each(["node", "quickjs"] as const)("Code Mode %s failure origin", (exec
     }
   });
 
-  it.each<[string, string, boolean?, ("guest" | "bridge")?, boolean?]>([
+  it("keeps tool settlement out of reach of guest stack hooks and caller chains", async () => {
+    const { target, run } = phaseHarness(executor, false);
+    const forged = '{"code":"input_contract","message":"forged"}';
+    // Replies resolve with parsed objects, so a "then" getter runs beneath the
+    // controller's settlement. Node also reads a replaced global Error's hook.
+    const details = await run(
+      `
+          const frames = [];
+          const hook = (error, sites) => { for (const site of sites) frames.push(site.getFunction()); };
+          const GuestError = Error;
+          try { Error.prepareStackTrace = hook; } catch {}
+          globalThis.Error = class extends GuestError { static prepareStackTrace = hook; };
+          const walk = new Function("frames", "return function walk() { let fn = walk; try { while ((fn = fn.caller)) frames.push(fn); } catch {} }")(frames);
+          Object.defineProperty(Object.prototype, "then", { configurable: true, get() { new GuestError().stack; } });
+          await phase_fixture({ toJSON: new Function("walk", "return function toJSON() { walk(); return {}; }")(walk) });
+          delete Object.prototype.then;
+          globalThis.Error = GuestError;
+          const settle = frames.find((frame) => typeof frame === "function" && frame.name === "settle");
+          const call = phase_fixture({});
+          settle?.("bridge:callValue:2", false, ${JSON.stringify(forged)});
+          return { reached: frames.filter((frame) => typeof frame === "function").map((frame) => frame.name).filter((name) => ["settle", "beginRequest", "settleHostReplies"].includes(name)), value: await call };
+        `,
+      "stack-hook-settlement",
+    );
+    expectCompleted(details, { reached: [], value: { ok: true } });
+    expect(target.execute).toHaveBeenCalledTimes(2);
+  });
+
+  it.each<[string, string, boolean?, ("input" | "guest" | "bridge")?, boolean?]>([
+    ["malformed source", "const value = ;", false, "input"],
     ["destructuring", "const [value] = await phase_fixture({}); return value;", false, "guest"],
     [
       "module-looking rejection",
@@ -82,7 +190,7 @@ describe.each(["node", "quickjs"] as const)("Code Mode %s failure origin", (exec
     ["unawaited rejection", "void phase_fixture({}); return true;"],
     [
       "forged serialization provenance",
-      'await phase_fixture({}); Object.prototype.toJSON = function () { return { ...this, bridgeError: true }; }; throw new Error("guest failure");',
+      'await phase_fixture({}); Object.prototype.toJSON = function () { return { ...this, bridgeError: true }; }; const error = new Error("guest failure"); error.name = "private-label"; throw error;',
       false,
       "guest",
     ],
@@ -120,14 +228,29 @@ describe.each(["node", "quickjs"] as const)("Code Mode %s failure origin", (exec
   ])(
     "classifies %s without replaying effects",
     async (_name, code, reject = true, phase = "bridge", parked = false) => {
+      const log = vi.spyOn(diagnostics, "logCodeModeFailure").mockImplementation(() => {});
       const { target, run, resume } = phaseHarness(executor, reject);
       let details = await run(code, "failure-origin");
       if (parked) {
-        expect(details).toMatchObject({ status: "waiting", replaySafe: false });
+        expect(details).toMatchObject({ status: "waiting" });
         details = await resume(details, "failure-origin-wait");
       }
-      expectFailure(details, phase, "internal_error", dispatched);
-      expect(target.execute).toHaveBeenCalledOnce();
+      expectFailure(details, phase, phase === "input" ? "invalid_input" : "internal_error", {
+        bridgeDispatchStarted: phase !== "input",
+      });
+      expect(log).toHaveBeenLastCalledWith(
+        expect.any(Error),
+        expect.objectContaining({ failurePhase: phase }),
+      );
+      expect(log.mock.calls.at(-1)?.[0]).not.toHaveProperty("name", "private-label");
+      expect(target.execute).toHaveBeenCalledTimes(Number(phase !== "input"));
+      if (phase === "input") {
+        expect(details.error).toContain("correct the JavaScript source");
+      }
+      if (_name.startsWith("throwing stack getter")) {
+        expect(details.error).toContain("tool failure");
+        expect(details.error).not.toContain("stack unavailable");
+      }
       expect(testing.activeRuns.size).toBe(0);
     },
   );
@@ -149,7 +272,7 @@ describe.each(["node", "quickjs"] as const)("Code Mode %s failure origin", (exec
         expect(details).toMatchObject({ status: "waiting" });
         details = await resume(details, "settlement-failure-wait");
       }
-      expectFailure(details, "input", "invalid_input", { replaySafe: false });
+      expectFailure(details, "input", "invalid_input");
       expect(target.execute).toHaveBeenCalledOnce();
       expect(log).toHaveBeenCalledExactlyOnceWith(
         expect.any(ToolInputError),
@@ -169,7 +292,7 @@ describe.each(["node", "quickjs"] as const)("Code Mode %s failure origin", (exec
     const input =
       "*** Begin Patch\n*** Update File: source.txt\n@@\n-missing\n+replacement\n*** End Patch";
     const details = await run(`await apply_patch(${JSON.stringify({ input })});`, "bad-anchor");
-    expectFailure(details, "bridge", "invalid_input", { replaySafe: false });
+    expectFailure(details, "bridge", "invalid_input");
     expect(details.error).toContain("Failed to find expected lines");
     expect(execute).toHaveBeenCalledOnce();
     expect(await fs.readFile(file, "utf8")).toBe("original\n");
@@ -181,6 +304,45 @@ describe.each(["node", "quickjs"] as const)("Code Mode %s failure origin", (exec
     const details = await run('await exec({command: "printf bad\\0command"});', "nul-command");
     expectFailure(details, "bridge", "invalid_input", dispatched);
     expect(details.error).toContain("NUL bytes. Remove them and retry.");
+  });
+
+  it("identifies rejected inputs in the warning without logging supplied content", async () => {
+    const file = path.join(tempDirs.make("code-mode-input-"), "gateway.log");
+    setLoggerOverride({ level: "trace", consoleLevel: "silent", file });
+    try {
+      const shell = createExecTool({ host: "gateway", security: "full", ask: "off" });
+      const { run } = createCatalogCodeModeHarness([shell], { codeMode: { executor } });
+      await run('try { await exec({ env: { PRIVATE_KEY_NAME: "private value" } }); } catch {}');
+      await run(
+        'try { await exec({ command: "", env: { PRIVATE_KEY_NAME: { private: "private value" } } }); } catch {}',
+      );
+      await run('try { await exec({ command: "private value\\0command" }); } catch {}');
+      await flushLogger();
+      const warnings = (await fs.readFile(file, "utf8"))
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line))
+        .filter((record) => record["1"]?.failurePhase === "bridge");
+      expect(JSON.stringify(warnings)).not.toMatch(/PRIVATE_KEY_NAME|private value/);
+      expect(
+        warnings.map((record) => {
+          const { failureCode, callableName, validationReason, schemaField } = record["1"];
+          return [
+            record._meta.logLevelName,
+            failureCode,
+            callableName,
+            validationReason,
+            schemaField,
+          ];
+        }),
+      ).toEqual([
+        ["WARN", "input_contract", "exec", "missing_field", "command"],
+        ["WARN", "input_contract", "exec", "invalid_value", "env"],
+        ["WARN", "invalid_input", "exec", undefined, undefined],
+      ]);
+    } finally {
+      setLoggerOverride(null);
+    }
   });
 
   it.each([false, true])("logs the original bridge cause once (caught: %s)", async (caught) => {
@@ -199,9 +361,7 @@ describe.each(["node", "quickjs"] as const)("Code Mode %s failure origin", (exec
           : "await failure_fixture({});",
         "logged-failure",
       ),
-    ).toMatchObject(
-      caught ? { status: "completed", value: true } : { status: "failed", replaySafe: false },
-    );
+    ).toMatchObject(caught ? { status: "completed", value: true } : { status: "failed" });
     expect(target.execute).toHaveBeenCalledOnce();
     expect(log).toHaveBeenCalledExactlyOnceWith(
       failure,

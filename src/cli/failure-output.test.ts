@@ -1,15 +1,18 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { createInvalidConfigError } from "../config/io.invalid-config.js";
+import { FailoverError } from "../agents/failover/error.js";
+import { createConfigReadError, createInvalidConfigError } from "../config/io.invalid-config.js";
 import { GatewayCredentialsRequiredError, GatewayTransportError } from "../gateway/call.js";
 import {
+  StateDatabaseAdmissionPendingError,
   StateDatabaseMaintenanceScopeError,
   StateDatabaseOfflineMaintenanceError,
 } from "../infra/gateway-state-owner-record.js";
 import { UpdateSchemaRefusalError } from "../state/openclaw-update-schema-refusal.js";
+import { ExpectedCliError } from "./expected-cli-error.js";
 import {
-  ExpectedCliError,
   formatCliFailureLines,
   formatCliJsonFailure,
+  formatCliOperatorError,
   toPluginCommandFailure,
 } from "./failure-output.js";
 
@@ -93,6 +96,33 @@ it("preserves the typed schema refusal when a runner migration fails before Doct
   });
 });
 
+it("shows provider-authored recovery copy while retaining diagnostics for debug", () => {
+  const copy = "Run the provider's recovery command. api_key=sk-fixture1234567890abcdefghijklmnop";
+  const error = new FailoverError("404 PRIVATE_PROVIDER_BODY", {
+    reason: "model_not_found",
+    userMessage: copy,
+    providerAuthoredUserMessage: true,
+  });
+  const message = formatCliOperatorError(error, { argv: [], env: {} });
+  expect(message).toContain("Run the provider's recovery command.");
+  expect(message).not.toMatch(/PRIVATE_PROVIDER_BODY|sk-fixture/);
+  expect(formatCliJsonFailure(error, { argv: [], env: {} }).error.message).toBe(message);
+  expect(formatCliOperatorError(error, { argv: [], env: { OPENCLAW_DEBUG: "1" } })).toBe(
+    "404 PRIVATE_PROVIDER_BODY",
+  );
+  expect(error.message).toBe("404 PRIVATE_PROVIDER_BODY");
+});
+
+it.each([
+  new FailoverError("original failure", { reason: "unknown", userMessage: "unmarked copy" }),
+  Object.assign(new Error("original failure"), {
+    userMessage: "untyped copy",
+    providerAuthoredUserMessage: true,
+  }),
+])("keeps other failures on the existing CLI path: %s", (error) => {
+  expect(formatCliOperatorError(error, { argv: [], env: {} })).toBe("original failure");
+});
+
 it("uses the canonical typed envelope and redacts the message", () => {
   const token = "sk-abcdefghijklmnopqrstuv";
   const payload = formatCliJsonFailure(new Error(`Authorization: Bearer ${token}`));
@@ -119,28 +149,26 @@ it("keeps nested causes behind the debug gate", () => {
   );
 });
 
-it.each(["gateway", "gateway run", "node run"])(
+it.each(["gateway", "gateway run", "gateway start", "daemon start", "node run"])(
   "prints the redacted service startup reason without debug: %s",
   (args) => {
     const token = "sk-abcdefghijklmnopqrstuv";
-    const lines = failure(
+    const output = failure(
       new Error(`Gateway startup failed. Authorization: Bearer ${token}`, {
         cause: new Error("private nested diagnostic"),
       }),
       args.split(" "),
-    );
-    const output = lines.join("\n");
-
+    ).join("\n");
     expect(output).toContain("[openclaw] Reason: Gateway startup failed.");
-    expect(output).not.toContain(token);
-    expect(output).not.toContain("private nested diagnostic");
-    expect(lines).not.toContain("[openclaw] Stack:");
+    expect(output).not.toMatch(/sk-abcdefghijklmnopqrstuv|private nested diagnostic|Stack:/u);
   },
 );
 
-it("keeps ordinary command failures terse", () => {
-  expect(failure(new Error("internal detail"), ["gateway", "status"])).toEqual([
+it.each(["Error", "GatewayClientRequestError"])("shows Gateway refusal reasons: %s", (name) => {
+  const error = Object.assign(new Error("internal detail"), { name });
+  expect(failure(error, ["gateway", "status"])).toEqual([
     "[openclaw] The CLI command failed.",
+    ...(name === "GatewayClientRequestError" ? ["[openclaw] Reason: internal detail"] : []),
     "[openclaw] For help, run `openclaw doctor`.",
   ]);
 });
@@ -163,6 +191,11 @@ it("emits expected guidance only when not already written even with debug output
 
 it.each([
   [
+    new StateDatabaseAdmissionPendingError("/fixture/state.sqlite", "waiting for a schema lock"),
+    "waiting for a schema lock",
+    false,
+  ],
+  [
     new StateDatabaseOfflineMaintenanceError(
       "/tmp/openclaw.sqlite",
       "offline maintenance; retry when it finishes.",
@@ -183,6 +216,7 @@ it.each([
     "Invalid config at /custom/openclaw.json:\n- gateway.port: Expected a number",
     true,
   ],
+  [createConfigReadError({ path: "/c", issues: [] }), "Config could not be read at /c", false],
 ])("keeps actionable refusal details without leaking diagnostics: %s", (error, reason, doctor) => {
   Object.assign(error, {
     message: `${error.message} Authorization: Bearer sk-abcdefghijklmnopqrstuv`,

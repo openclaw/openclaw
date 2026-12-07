@@ -10,10 +10,10 @@ import { providerModelRouteAcceptsAuthMode } from "../provider-model-route-auth.
 import { shouldForceDirectAuthFallbackModelResolve } from "./credential-scoped-model.js";
 import {
   canRunPreparedAgentRuntimeAuthAttempt,
+  createAuthProfileCooldownError,
   preparedAgentRuntimeProfileAttemptHasCandidate,
-  type PreparedAgentRuntimeAuthAttempt,
 } from "./prepare-auth.js";
-import type { AgentRuntimeAuthPlan } from "./types.js";
+import type { PreparedAgentRuntimeAuthAttempt, AgentRuntimeAuthPlan } from "./types.js";
 
 type PreparedRuntimeModelAuthResolution = Readonly<{
   auth: Awaited<ReturnType<typeof getApiKeyForModelCore>>;
@@ -116,6 +116,15 @@ export async function resolvePreparedRuntimeAuthAttempts<Model, Auth>(params: {
         modelId: params.modelId,
       }),
     );
+  const cooldownError = (attempt: PreparedAgentRuntimeAuthAttempt) =>
+    createAuthProfileCooldownError({
+      store: params.store,
+      provider: attempt.plan.providerForAuth,
+      modelId: params.modelId,
+      profileIds: params.attempts.flatMap((candidate) =>
+        candidate.kind === "profile" ? [candidate.profileId] : [],
+      ),
+    });
   let firstError: unknown;
   let priorProfileAttempted = false;
   for (const attempt of listDistinctPreparedRuntimeAuthAttempts(params.attempts)) {
@@ -125,11 +134,11 @@ export async function resolvePreparedRuntimeAuthAttempts<Model, Auth>(params: {
         priorProfileAttempted,
       })
     ) {
-      firstError ??= new Error("Prepared direct auth cannot bypass unavailable profiles.");
+      firstError ??= cooldownError(attempt);
       continue;
     }
     if (!hasAvailableCandidate(attempt)) {
-      firstError ??= new Error("Prepared runtime auth candidates are temporarily unavailable.");
+      firstError ??= cooldownError(attempt);
       continue;
     }
     try {
@@ -146,7 +155,7 @@ export async function resolvePreparedRuntimeAuthAttempts<Model, Auth>(params: {
           }),
       });
       if (!hasAvailableCandidate(attempt)) {
-        throw new Error("Prepared runtime auth candidates are temporarily unavailable.");
+        throw cooldownError(attempt);
       }
       // Direct fallback unlocks only after credential resolution really ran;
       // cooldown skips and route-materialization failures do not count.
@@ -336,7 +345,12 @@ export async function resolvePreparedRuntimeModelAuth(
       )
     : candidates;
   if (currentCandidates.length === 0) {
-    throw new Error("Prepared runtime auth candidates are temporarily unavailable.");
+    throw createAuthProfileCooldownError({
+      store,
+      provider: plan.providerForAuth,
+      modelId: params.model.id,
+      profileIds: candidates,
+    });
   }
   const candidateStore = store
     ? scopeAuthStoreToPreparedCandidates(store, currentCandidates)

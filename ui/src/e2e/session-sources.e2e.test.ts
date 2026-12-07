@@ -80,7 +80,7 @@ suite.define(() => {
     await suite.withPage({}, async ({ page, context }) => {
       await installMockGateway(page, { featureMethods, methodResponses });
       await page.goto(new URL(controlUiSessionPath("agent:main:main"), suite.server.baseUrl).href);
-      const trigger = page.getByRole("button", { name: "Filter & sort", exact: true });
+      const trigger = page.getByRole("button", { name: /^Filter & sort · /, exact: true });
       const item = page.getByRole("link", { name: "Session sources", exact: true });
       await trigger.click();
       const originalUrl = page.url();
@@ -108,7 +108,6 @@ suite.define(() => {
       expect(new URL(page.url()).hash).toBe("#settings-session-sources");
     });
   });
-
   it("indexes source labels before Appearance and waits for the catalog", async () => {
     await suite.withPage({}, async ({ page }) => {
       const gateway = await installMockGateway(page, {
@@ -125,19 +124,20 @@ suite.define(() => {
       await sidebar.getByRole("link", { name: /Session sources/ }).click();
       await gateway.waitForRequest("plugins.list");
       const section = page.locator("#settings-session-sources");
-      await expectText(section, "Loading");
+      const loading = section.getByRole("status", { name: "Loading…", exact: true });
+      await expectCount(loading, 1);
+      expect(await loading.getAttribute("aria-busy")).toBe("true");
       expect(await section.getByRole("switch").count()).toBe(0);
       expect(await gateway.getRequests("config.set")).toHaveLength(0);
       await gateway.resolveDeferred("plugins.list");
       await expectCount(section.getByRole("switch"), 2);
     });
   });
-
   it("navigates from the sidebar and independently saves source preferences", async () => {
     await suite.withPage({ viewport: { width: 1440, height: 1000 } }, async ({ page }) => {
       const gateway = await installMockGateway(page, { featureMethods, methodResponses });
       await page.goto(`${suite.server.baseUrl}chat`);
-      await page.getByRole("button", { name: "Filter & sort", exact: true }).click();
+      await page.getByRole("button", { name: /^Filter & sort · /, exact: true }).click();
       await page.getByRole("link", { name: "Session sources", exact: true }).click();
       await waitForControlUiSettingsTakeover(page);
       await expect.poll(() => new URL(page.url()).hash).toBe("#settings-session-sources");
@@ -188,7 +188,7 @@ suite.define(() => {
         },
       });
       await expectCount(section.getByRole("switch"), 0);
-      await expectText(section, "No supported session source plugins are installed");
+      await expectText(section, "No session source plugins yet");
       expect(await section.getByRole("link", { name: "Manage plugins" }).getAttribute("href")).toBe(
         "/settings/plugins",
       );
@@ -196,24 +196,33 @@ suite.define(() => {
     });
   });
 
-  it.each([false, true])(
-    "keeps installed sources disabled (missing schema: %s)",
-    async (missingSchema) =>
-      suite.withPage({}, async ({ page }) => {
-        const { gateway, section } = await openSources(
-          page,
-          missingSchema
-            ? { methodResponses: { "config.schema": { schema: objectSchema({}), uiHints: {} } } }
-            : { operatorScopes: ["operator.read"] },
-        );
-        await expectCount(section.getByRole("switch"), 2);
-        if (missingSchema) {
-          await expectText(section, "Session source settings are unavailable");
-        }
-        for (const toggle of await section.getByRole("switch").all()) {
-          expect(await toggle.isDisabled()).toBe(true);
-        }
-        expect(await gateway.getRequests("config.set")).toHaveLength(0);
-      }),
-  );
+  it("shows read-only source settings as Gateway-managed, not as default switches", async () => {
+    await suite.withPage({}, async ({ page }) => {
+      // A read-scope config.get carries no plugin config, so source switches would show defaults.
+      const { gateway, section } = await openSources(page, { operatorScopes: ["operator.read"] });
+      await expectText(section, "These settings are managed by Gateway operators.");
+      await expectCount(section.getByRole("switch"), 0);
+      expect(await gateway.getRequests("config.set")).toHaveLength(0);
+    });
+  });
+
+  it("keeps an unknown installed source disabled when its schema is missing", async () => {
+    await suite.withPage({}, async ({ page }) => {
+      const { gateway, section } = await openSources(page, {
+        methodResponses: { "config.schema": { schema: objectSchema({}), uiHints: {} } },
+      });
+      await expectCount(section.locator(".settings-row"), 2);
+      await expectCount(section.getByRole("switch"), 1);
+      const known = section.locator(".settings-row", { hasText: "Show Codex sessions" });
+      const unknown = section.locator(".settings-row", { hasText: "Show Pi sessions" });
+      expect(await known.getByRole("switch").isChecked()).toBe(false);
+      await expectText(unknown, "Couldn’t load session sources");
+      await expectCount(unknown.locator('[aria-busy="true"]'), 0);
+      await expectCount(unknown.getByRole("switch"), 0);
+      for (const toggle of await section.getByRole("switch").all()) {
+        expect(await toggle.isDisabled()).toBe(true);
+      }
+      expect(await gateway.getRequests("config.set")).toHaveLength(0);
+    });
+  });
 });

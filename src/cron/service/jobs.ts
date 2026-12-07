@@ -1,12 +1,14 @@
 /** Cron job scheduling, validation, creation, and patch helpers. */
 import crypto from "node:crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import type { SessionCreatedActor } from "../../config/sessions/session-entry-provenance.js";
 import type { CronConfig } from "../../config/types.cron.js";
 import { normalizeOptionalAccountId } from "../../routing/account-id.js";
-import { resolveCronDeliveryMode } from "../delivery-defaults.js";
+import { resolveCronDeliveryDefaultsScope, resolveCronDeliveryMode } from "../delivery-defaults.js";
+import { resolveScheduledPrincipal } from "../execution-context.js";
 import { assertCronJobStateTimestamps } from "../persisted-shape.js";
 import type { CronScheduledToolPolicy } from "../scheduled-tool-policy.js";
-import { normalizeCronScriptPayload } from "../script-payload.js";
+import { buildCronScriptSwitchPayload, normalizeCronScriptPayload } from "../script-payload.js";
 import { createCronSourceIdentity } from "../source-schedule.js";
 import { normalizeCronStaggerMs, resolveDefaultCronStaggerMs } from "../stagger.js";
 import {
@@ -26,9 +28,11 @@ import type {
 import { mergeCronDelivery, mergeCronFailureAlert } from "./delivery-merge.js";
 import { resolveInitialCronDelivery } from "./initial-delivery.js";
 import { normalizeDeclarativeLabel } from "./jobs-declarative.js";
+import { cloneCronJobForMutation } from "./jobs-mutation.js";
 import {
   computeJobNextRunAtMs,
   normalizeStreamScheduleBounds,
+  resolveFirstTriggerCheckAtMs,
   resolveEveryAnchorMs,
 } from "./jobs-scheduling.js";
 import { reconcileToolsAllowAuthority } from "./jobs-tool-policy.js";
@@ -46,6 +50,7 @@ import {
 } from "./jobs-validation.js";
 import { normalizeOptionalAgentId, normalizeRequiredName } from "./normalize.js";
 import { mergeCronPayload } from "./payload-merge.js";
+import { describeCronHostExecutionRestriction } from "./state.js";
 
 type DeliveryValidationOptions = { configuredChannels?: readonly string[] };
 
@@ -120,7 +125,7 @@ type JobValidationContext = {
   cronConfig?: CronConfig;
   defaultAgentId?: string;
 } & (
-  | { kind: "create"; nowMs: number }
+  | { kind: "create"; nowMs: number; createdActor?: SessionCreatedActor }
   | { kind: "patch"; patch: CronJobPatch; nowMs?: number }
   | { kind: "declarative"; input: CronJobCreate; nowMs: number }
 );
@@ -152,10 +157,12 @@ function validateFullJob(
     assertTriggerSupport(job, {
       cronConfig,
       validateAuthoredTrigger: triggerTouched,
+      lint: context.kind !== "declarative",
     });
     assertScriptPayloadSupport(job, {
       cronConfig,
       requireEnabled: scriptTouched,
+      lint: context.kind !== "declarative",
       ...(context.kind === "patch" ? { validateSyntax: context.patch.payload !== undefined } : {}),
     });
     assertExternalSourceScheduleSupport(job, { cronConfig, requireEnabled: sourceTouched });
@@ -174,6 +181,13 @@ function validateFullJob(
     job,
     configuredChannels,
     context.kind === "patch" ? context.patch : undefined,
+    resolveCronDeliveryDefaultsScope(
+      cronConfig,
+      context.kind === "create" && context.createdActor && !job.createdActor
+        ? { ...job, createdActor: context.createdActor }
+        : job,
+      context.defaultAgentId,
+    ),
   );
   assertFailureDestinationSupport(job);
   const scheduleTouched =
@@ -190,6 +204,8 @@ export function createJob(
   input: CronJobCreate,
   opts?: DeliveryValidationOptions & {
     createdAtMs?: number;
+    userTimezone?: string;
+    createdActor?: SessionCreatedActor;
     scheduledToolPolicy?: CronScheduledToolPolicy;
     toolsAllowProvenance?: CronToolsAllowProvenance;
     toolsAllowExecTarget?: CronToolsAllowExecTarget;
@@ -205,6 +221,11 @@ export function createJob(
         ? true
         : undefined;
   const enabled = typeof input.enabled === "boolean" ? input.enabled : true;
+  if (input.activationPending && (input.payload.kind !== "script" || enabled || input.owner)) {
+    throw new TypeError(
+      "Save a script copy as a new, disabled automation without an owner account.",
+    );
+  }
   const declarationKey = normalizeDeclarativeLabel(input.declarationKey, "declarationKey");
   const displayName = normalizeDeclarativeLabel(input.displayName, "displayName");
   const ownerAgentId = normalizeOptionalAgentId(input.owner?.agentId);
@@ -214,14 +235,18 @@ export function createJob(
   // Schedule activation is stamped only by committed scheduling mutations.
   // Accepting caller state here would let imports spoof restart catch-up ownership.
   delete initialState.scheduleActivatedAtMs;
+  delete initialState.oneShotEnded;
   delete initialState.runningScheduleChangeId;
   delete initialState.autoDisabled;
+  delete initialState.admissionDeferred;
   delete initialState.lastMeaningfulResult;
+  delete initialState.scriptOffer;
   delete initialState.sourceIdentity;
   delete initialState.streamSourceIdentity;
   assertCronJobStateTimestamps(initialState);
   const job: CronStoredJob = {
     id,
+    ...(input.activationPending ? { requiresOperatorSource: true } : {}),
     ...(declarationKey ? { declarationKey } : {}),
     ...(displayName ? { displayName } : {}),
     ...(ownerAgentId || ownerSessionKey || ownerAccountId
@@ -245,7 +270,13 @@ export function createJob(
     ...(input.pacing !== undefined ? { pacing: structuredClone(input.pacing) } : {}),
     ...(input.activeHours !== undefined ? { activeHours: structuredClone(input.activeHours) } : {}),
     ...(input.idleOnly !== undefined ? { idleOnly: input.idleOnly } : {}),
+    ...(input.cyberAccessProgram !== undefined
+      ? { cyberAccessProgram: input.cyberAccessProgram }
+      : {}),
     sessionTarget: input.sessionTarget,
+    ...(input.sessionTarget === "main" && input.payload.kind === "systemEvent"
+      ? { systemEventAccount: "session" as const }
+      : {}),
     wakeMode: input.wakeMode,
     payload:
       input.payload.kind === "script"
@@ -265,7 +296,9 @@ export function createJob(
   };
   // New trusted jobs are explicit by construction. Agent-runtime callers are
   // required to arrive with a creator cap before the service can apply this default.
-  applyDefaultCronToolsAllow(job);
+  if (!job.requiresOperatorSource) {
+    applyDefaultCronToolsAllow(job);
+  }
   reconcileToolsAllowAuthority({
     job,
     previouslyUsedToolRuntime: false,
@@ -281,10 +314,12 @@ export function createJob(
       cronConfig: state.deps.cronConfig,
       defaultAgentId: state.deps.defaultAgentId,
       nowMs: now,
+      createdActor: opts?.createdActor,
     },
     opts?.configuredChannels,
   );
-  job.state.nextRunAtMs = computeJobNextRunAtMs(job, now);
+  job.state.nextRunAtMs =
+    resolveFirstTriggerCheckAtMs(job, now, opts?.userTimezone) ?? computeJobNextRunAtMs(job, now);
   return job;
 }
 
@@ -307,6 +342,9 @@ export function applyJobPatch(
   const previouslyUsedToolRuntime = cronJobUsesToolRuntime(job);
   const explicitlyClearsToolsAllow = patch.payload?.toolsAllow === null;
   const previousScheduleKind = job.schedule.kind;
+  if (patch.ownerProfileId !== undefined) {
+    job.ownerProfileId = patch.ownerProfileId;
+  }
   if ("name" in patch) {
     job.name = normalizeRequiredName(patch.name);
   }
@@ -367,6 +405,13 @@ export function applyJobPatch(
       job.activeHours = structuredClone(patch.activeHours);
     }
   }
+  if ("cyberAccessProgram" in patch) {
+    if (patch.cyberAccessProgram == null) {
+      delete job.cyberAccessProgram;
+    } else {
+      job.cyberAccessProgram = patch.cyberAccessProgram;
+    }
+  }
   if ("idleOnly" in patch) {
     if (patch.idleOnly == null) {
       delete job.idleOnly;
@@ -379,6 +424,11 @@ export function applyJobPatch(
   }
   if (patch.payload) {
     job.payload = mergeCronPayload(job.payload, patch.payload);
+    if (job.requiresOperatorSource && job.payload.kind !== "script") {
+      throw new TypeError(
+        "Create a new automation to change a script copy to another payload kind.",
+      );
+    }
     if (job.payload.kind === "script") {
       job.payload = normalizeCronScriptPayload(job.payload);
     }
@@ -436,13 +486,21 @@ export function applyJobPatch(
     job.delivery = failureDestination ? { mode: "none", failureDestination } : undefined;
   }
   if (patch.state) {
+    if (job.requiresOperatorSource && Object.hasOwn(patch.state, "triggerState")) {
+      throw new TypeError(
+        "This script manages its own state; an automation update cannot replace it.",
+      );
+    }
     const statePatch = { ...patch.state } as Partial<CronJobState>;
     // Runtime state patches may report execution progress, but the scheduler
     // alone owns the boundary that decides whether restart catch-up can run.
     delete statePatch.scheduleActivatedAtMs;
+    delete statePatch.oneShotEnded;
     delete statePatch.runningScheduleChangeId;
     delete statePatch.autoDisabled;
+    delete statePatch.admissionDeferred;
     delete statePatch.lastMeaningfulResult;
+    delete statePatch.scriptOffer;
     delete statePatch.sourceIdentity;
     delete statePatch.streamSourceIdentity;
     assertCronJobStateTimestamps(statePatch);
@@ -479,6 +537,31 @@ export function applyJobPatch(
     },
     opts?.configuredChannels,
   );
+}
+
+/** Whether an offered `script` would save and run as the job's payload: the patch and checks cron.update applies, on a copy. */
+export function acceptsCronScriptPayload(
+  job: CronStoredJob,
+  script: string,
+  opts: { cronConfig?: CronConfig; defaultAgentId?: string; hostExecutionDisabled?: boolean },
+): boolean {
+  // The headless script executor cannot inherit a child's workspace, sandbox or lifetime.
+  // This limits equivalence offers, not scripts an operator explicitly authors.
+  const principal = resolveScheduledPrincipal(job, { trigger: "cron", agentId: job.agentId ?? "" });
+  if ("error" in principal || principal.kind === "parent") {
+    return false;
+  }
+  const candidate = cloneCronJobForMutation(job);
+  try {
+    applyJobPatch(
+      candidate,
+      { payload: buildCronScriptSwitchPayload(job.payload, script) },
+      { cronConfig: opts.cronConfig, defaultAgentId: opts.defaultAgentId },
+    );
+  } catch {
+    return false;
+  }
+  return !describeCronHostExecutionRestriction(candidate, opts.hostExecutionDisabled);
 }
 
 /** Converges the declared schedule, payload, delivery, and display label only. */
@@ -526,6 +609,11 @@ export function applyDeclarativeJobSpec(
     job.activeHours = structuredClone(input.activeHours);
   } else {
     delete job.activeHours;
+  }
+  if (input.cyberAccessProgram !== undefined) {
+    job.cyberAccessProgram = input.cyberAccessProgram;
+  } else {
+    delete job.cyberAccessProgram;
   }
   if (input.idleOnly !== undefined) {
     job.idleOnly = input.idleOnly;

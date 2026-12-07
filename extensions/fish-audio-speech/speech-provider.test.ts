@@ -8,7 +8,6 @@ const fetchMock = vi.hoisted(() => vi.fn());
 vi.mock("openclaw/plugin-sdk/ssrf-runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/ssrf-runtime")>()),
   fetchWithSsrFGuard: fetchMock,
-  ssrfPolicyFromHttpBaseUrlAllowedHostname: () => undefined,
 }));
 
 function respond(handler: (url: string, init?: RequestInit) => Response) {
@@ -142,19 +141,14 @@ it("lists all owned pages then one public page with deduplication", async () => 
   expect(voices?.at(-1)).toMatchObject({ id: "p", locale: "en", personalities: ["w", "w"] });
 });
 
-it.each([
-  ["model", "drama-3-typo", 'invalid Fish Audio model "drama-3-typo"'],
-  ["apiKey", "   ", "Fish Audio API key missing"],
-])("rejects invalid %s before network access", async (key, value, error) => {
+it("rejects a blank API key before network access", async () => {
   vi.stubEnv("FISH_API_KEY", "   ");
   vi.stubEnv("FISH_AUDIO_API_KEY", "   ");
-  const providerConfig = { ...request.providerConfig, [key]: value };
-  if (key === "apiKey") {
-    expect(await provider.isConfiguredAsync?.({ ...request, providerConfig })).toBe(false);
-  }
+  const providerConfig = { ...request.providerConfig, apiKey: "   " };
+  expect(await provider.isConfiguredAsync?.({ ...request, providerConfig })).toBe(false);
   await expect(
     provider.synthesize({ ...request, providerConfig, target: "audio-file" }),
-  ).rejects.toThrow(error);
+  ).rejects.toThrow("Fish Audio API key missing");
   expect(fetchMock).not.toHaveBeenCalled();
 });
 

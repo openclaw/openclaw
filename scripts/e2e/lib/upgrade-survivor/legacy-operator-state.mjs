@@ -7,6 +7,10 @@ import { assertAgentReplyContainsMarker } from "../agent-turn-output.mjs";
 import { readTcpPortEnv } from "../env-limits.mjs";
 import { readJson } from "../fixtures/common.mjs";
 import { readPluginInstallIndex } from "../plugin-index-sqlite.mjs";
+import {
+  prepareLegacyOperatorAuth,
+  seedLegacyOperatorAuth,
+} from "./legacy-operator-doctor-repairs.mjs";
 import { readDatabase } from "./observations.mjs";
 
 const MODEL = "survivor/gpt-5.6-luna";
@@ -93,6 +97,38 @@ function approvalsCommand() {
 }
 
 export function seedLegacyOperatorState() {
+  // Use the installed baseline's schema to select both the owner and opt-out field.
+  const schema = cli(["config", "schema"], "legacy-operator-config-schema", { json: true });
+  const coreAutonomous =
+    schema.properties?.skills?.properties?.workshop?.properties?.autonomous?.properties;
+  const pluginAutonomous =
+    schema.properties?.plugins?.properties?.entries?.properties?.["skill-workshop"]?.properties
+      ?.config?.properties?.autonomous?.properties;
+  const workshopInPlugin = Boolean(pluginAutonomous);
+  assert.notEqual(
+    Boolean(coreAutonomous),
+    workshopInPlugin,
+    "legacy operator Workshop schema must expose exactly one config location",
+  );
+  const autonomous = pluginAutonomous ?? coreAutonomous;
+  const hasEnabled = Object.hasOwn(autonomous, "enabled");
+  assert.notEqual(
+    hasEnabled,
+    Object.hasOwn(autonomous, "mode"),
+    "legacy operator Workshop schema must expose exactly one autonomous field",
+  );
+  const mode = autonomous.mode;
+  assert(
+    hasEnabled
+      ? autonomous.enabled?.type === "boolean"
+      : workshopInPlugin
+        ? mode?.type === "string" && Array.isArray(mode.enum) && mode.enum.includes("off")
+        : Array.isArray(mode?.anyOf) &&
+          mode.anyOf.some((option) => option.type === "string" && option.const === "off"),
+    "legacy operator Workshop schema does not support an explicit opt-out",
+  );
+  const workshopAutonomousField = hasEnabled ? "enabled" : "mode";
+  prepareLegacyOperatorAuth();
   const workspace = requiredEnv("OPENCLAW_TEST_WORKSPACE_DIR");
   const mockPort = readTcpPortEnv("OPENCLAW_UPGRADE_SURVIVOR_MOCK_PORT");
   const set = (key, value) =>
@@ -100,7 +136,7 @@ export function seedLegacyOperatorState() {
       ["config", "set", key, JSON.stringify(value), "--strict-json"],
       `legacy-operator-config-${key}`,
     );
-  // Only transport and model setup uses config set. Every state specimen below
+  // Configuration uses config set. Every state specimen below
   // is authored by the installed baseline, preserving its native storage era.
   set("gateway", {
     mode: "local",
@@ -115,7 +151,7 @@ export function seedLegacyOperatorState() {
   set("models.providers.survivor", {
     baseUrl: `http://127.0.0.1:${mockPort}/v1`,
     api: "openai-completions",
-    apiKey: { source: "env", provider: "default", id: "OPENAI_API_KEY" },
+    apiKey: { source: "env", provider: "default", id: "OPENCLAW_UPGRADE_SURVIVOR_API_KEY" },
     models: [
       {
         id: "gpt-5.6-luna",
@@ -139,13 +175,23 @@ export function seedLegacyOperatorState() {
     "legacy-operator-setup",
   );
   set("agents.defaults.model.primary", MODEL);
+  // Preserve an authored workspace skill without autonomous learning; the
+  // restrictive plugin allowlist intentionally excludes unrelated defaults.
+  const workshopPath = workshopInPlugin
+    ? "plugins.entries.skill-workshop.config"
+    : "skills.workshop";
+  set(`${workshopPath}.autonomous.${workshopAutonomousField}`, hasEnabled ? false : "off");
+  seedLegacyOperatorAuth();
   // Every fixture client shares this container's loopback network namespace.
   set("plugins.entries.device-pair", {
     enabled: true,
     config: { publicUrl: "ws://127.0.0.1:18789" },
   });
   unsetSystemAgent();
-  writeJson(artifact("legacy-operator-baseline.json"), {});
+  writeJson(artifact("legacy-operator-baseline.json"), {
+    workshopAutonomousField,
+    workshopInPlugin,
+  });
   seedLegacyOperatorWebhooks(set);
   const skillPath = path.join(workspace, "skills", "survivor-workspace", "SKILL.md");
   fs.mkdirSync(path.dirname(skillPath), { recursive: true });
@@ -327,6 +373,11 @@ export function assertLegacyOperatorExternalPlugin(expectedVersion) {
 }
 
 function seedLegacyOperatorApprovals() {
+  // Keep the requested policy aligned with the restrictive host migration specimen.
+  cli(
+    ["config", "set", "tools.exec.mode", JSON.stringify("allowlist"), "--strict-json"],
+    "legacy-operator-exec-policy",
+  );
   const approvals = approvalsCommand();
   const policyInput = artifact("legacy-operator-policy-input.json");
   const nativeEligibility = artifact("native-assignment-eligibility.json");
@@ -500,8 +551,22 @@ export function seedLegacyOperatorGatewayState() {
   const seeded = readJson(artifact("legacy-operator-baseline.json"));
   assert.equal(seeded.jobs?.length, 1, "baseline default-owner cron seed missing");
   seeded.jobs.push(seedCronJob(JOBS[1]));
-  // Capture the baseline's own creation receipts. Its global list can reject
-  // the now-ownerless first job; only the candidate must resolve both owners.
+  // Older baselines can reject listing the now-ownerless first job. Keep
+  // their historical-owner migration assertion; the 12.1 baseline instead
+  // publishes the ownerless job as unresolved on its explicit, markerless roster.
+  if (process.env.OPENCLAW_UPGRADE_SURVIVOR_BASELINE_VERSION === "2026.12.1") {
+    const { agents } = readJson(requiredEnv("OPENCLAW_CONFIG_PATH"));
+    assert.equal(agents?.ownership, "explicit", "expected an explicit baseline roster");
+    assert.equal(agents.defaults?.systemAgent, undefined, "baseline has a cron fallback owner");
+    seeded.defaultCronOwner = null;
+    seeded.defaultCronJob = readLegacyOperatorDefaultCronJob(seeded.jobs[0].id);
+    const listing = cli(["cron", "list", "--all", "--json"], "legacy-operator-baseline-cron", {
+      json: true,
+    });
+    assertLegacyOperatorCronOwners(listing, seeded, {
+      defaultCronJob: seeded.defaultCronJob,
+    });
+  }
   writeJson(artifact("legacy-operator-baseline.json"), seeded);
   console.log(
     "Legacy operator baseline: two CLI-authored cron jobs; default owner remains unpinned.",
@@ -574,6 +639,44 @@ export function assertLegacyOperatorConfig(stage) {
     );
   }
   assert.equal(config.agents?.defaults?.model?.primary, MODEL, "legacy operator model changed");
+  const coreWorkshop = Object.hasOwn(config.skills ?? {}, "workshop");
+  const pluginEntry = config.plugins?.entries?.["skill-workshop"];
+  const pluginWorkshop = Object.hasOwn(pluginEntry ?? {}, "config");
+  // Older releases keep core settings; newer ones write marked plugin config.
+  assert.notEqual(coreWorkshop, pluginWorkshop, "legacy operator Workshop locations changed");
+  const baseline =
+    stage === "baseline" ? readJson(artifact("legacy-operator-baseline.json")) : null;
+  const field = baseline ? baseline.workshopAutonomousField : "mode";
+  assert(
+    field === "enabled" || field === "mode",
+    "legacy operator Workshop baseline field missing",
+  );
+  if (baseline) {
+    assert.equal(
+      pluginWorkshop,
+      baseline.workshopInPlugin,
+      "legacy operator baseline Workshop placement changed",
+    );
+  }
+  if (pluginWorkshop) {
+    assert.equal(
+      config.meta?.migrations?.skillWorkshopPlugin,
+      true,
+      "legacy operator Workshop migration marker missing",
+    );
+  }
+  const autonomous =
+    (pluginWorkshop ? pluginEntry.config : config.skills.workshop)?.autonomous ?? {};
+  assert(
+    Object.hasOwn(autonomous, field) &&
+      !Object.hasOwn(autonomous, field === "enabled" ? "mode" : "enabled"),
+    "legacy operator Workshop opt-out changed",
+  );
+  assert.equal(
+    autonomous[field],
+    field === "enabled" ? false : "off",
+    "legacy operator Workshop opt-out changed",
+  );
   assert.equal(
     fs.readFileSync(
       path.join(
@@ -620,8 +723,15 @@ export function assertLegacyOperatorGatewayState(stage) {
     json: true,
   });
   const baseline = readJson(artifact("legacy-operator-baseline.json"));
-  assertLegacyOperatorCronOwners(listing, baseline);
-  console.log("Legacy operator cron owners: survivor-default-owner=main, survivor-ops-owner=ops.");
+  const observation =
+    baseline.defaultCronOwner === null
+      ? {
+          config: readJson(requiredEnv("OPENCLAW_CONFIG_PATH")),
+          defaultCronJob: readLegacyOperatorDefaultCronJob(baseline.jobs[0].id),
+        }
+      : {};
+  assertLegacyOperatorCronOwners(listing, baseline, observation);
+  console.log("Legacy operator cron owners preserved for both fixture jobs.");
   if (stage !== "baseline") {
     assertLegacyOperatorCronHistory(stage, baseline);
   }
@@ -795,25 +905,51 @@ function assertLegacyOperatorCronTranscript(stage, index, entry, marker) {
   return { sessionId: entry.sessionId, sessionKey: entry.sessionKey, recent, earlier };
 }
 
-export function assertLegacyOperatorCronOwners(listing, baseline) {
+function readLegacyOperatorDefaultCronJob(jobId) {
+  let row;
+  readDatabase(path.join(requiredEnv("OPENCLAW_STATE_DIR"), "state/openclaw.sqlite"), (db) => {
+    row = db
+      .prepare(
+        "SELECT agent_id, job_json, grant_definition_revision FROM cron_jobs WHERE job_id = ?",
+      )
+      .get(jobId);
+  });
+  assert(row, "legacy operator default-owner cron row missing");
+  return { ...row };
+}
+
+export function assertLegacyOperatorCronOwners(listing, baseline, { config, defaultCronJob } = {}) {
+  if (baseline.defaultCronOwner === null) {
+    assert(baseline.defaultCronJob, "baseline default-owner cron row missing");
+    assert.equal(defaultCronJob?.agent_id, null, "legacy operator stored cron owner changed");
+    assert.deepEqual(
+      defaultCronJob,
+      baseline.defaultCronJob,
+      "legacy operator stored cron definition or revision changed",
+    );
+  }
   const seededJobs = listing.jobs?.filter((job) => JOBS.some(({ name }) => job.name === name));
   assert.equal(seededJobs?.length, 2, "legacy operator cron job count changed");
   for (const expected of JOBS) {
     const before = baseline.jobs?.find((job) => job.name === expected.name);
     const after = seededJobs.find((job) => job.id === before?.id && job.name === expected.name);
     assert(after, `legacy operator cron job missing: ${expected.name}`);
+    const wasUnresolved = expected.agentId === "main" && baseline.defaultCronOwner === null;
     assert.equal(
       after.effectiveAgentId,
-      expected.agentId,
+      wasUnresolved ? (config?.agents?.defaults?.systemAgent?.agentId ?? null) : expected.agentId,
       `legacy operator cron owner unresolved or changed: ${expected.name}`,
     );
+    // Doctor may seed a system agent without changing this job's stored owner.
     // Doctor may pin an ownerless legacy-roster job to its historical owner
     // (docs/gateway/doctor/state-and-sessions.md); authored owners never move.
-    assert.equal(
-      after.agentId,
-      before.agentId ?? after.agentId,
-      `legacy operator cron explicit owner changed: ${expected.name}`,
-    );
+    if (before.agentId != null || wasUnresolved) {
+      assert.equal(
+        after.agentId ?? null,
+        before.agentId ?? null,
+        `legacy operator cron explicit owner changed: ${expected.name}`,
+      );
+    }
   }
 }
 

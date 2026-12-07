@@ -5,6 +5,7 @@ import {
 import { GATEWAY_STARTUP_ADMISSION_WAIT_MS } from "../../../../packages/gateway-protocol/src/startup-unavailable.js";
 import {
   isSessionDefaultDirectiveValue,
+  normalizeUsageDisplay,
   normalizeVerboseLevel,
 } from "../../../../src/auto-reply/thinking.shared.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
@@ -34,7 +35,7 @@ import {
   resolveThinkingLevelInput,
 } from "../../lib/chat/thinking.ts";
 import { formatUiError, formatUiExternalText } from "../../lib/format-error.ts";
-import { formatCompactTokenCount } from "../../lib/format.ts";
+import { formatCompactTokenCount, formatCost } from "../../lib/format.ts";
 import { loadModelCatalog } from "../../lib/model-catalog-store.ts";
 import { readSessionMethodAccess } from "../../lib/session-method-access.ts";
 import { resolveSessionContextLimit } from "../../lib/sessions/context-budget.ts";
@@ -42,8 +43,10 @@ import type { SessionCapability } from "../../lib/sessions/index.ts";
 import {
   DEFAULT_AGENT_ID,
   DEFAULT_MAIN_KEY,
+  areUiSessionKeysEquivalent,
   parseAgentSessionKey,
 } from "../../lib/sessions/session-key.ts";
+import { requestSessionUsage } from "../../lib/sessions/usage.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import { buildChatApiAttachments } from "./attachment-api.ts";
 import { normalizeChatSendAckStatus } from "./chat-send-ack.ts";
@@ -81,7 +84,7 @@ function commandFailure(key: string, error: unknown): SlashCommandResult {
 
 function assertCurrentSlashCommand(context: SlashCommandContext): void {
   if (context.isCurrent?.() === false) {
-    throw new Error("The Gateway connection changed. Retry the command.");
+    throw new Error(t("chat.commandResults.connectionChanged"));
   }
 }
 
@@ -140,7 +143,7 @@ export async function executeSlashCommand(
     case "verbose":
       return executeVerbose(sessionKey, args, context);
     case "usage":
-      return executeUsage(sessionKey, context);
+      return executeUsage(client, sessionKey, args, context);
     case "agents":
       return executeAgents(client);
     case "steer":
@@ -422,6 +425,41 @@ async function executeFast(
 }
 
 async function executeUsage(
+  client: GatewayBrowserClient,
+  sessionKey: string,
+  args: string,
+  context: SlashCommandContext,
+): Promise<SlashCommandResult> {
+  const rawMode = normalizeOptionalLowercaseString(args)?.trim() ?? "";
+  if (rawMode.startsWith("cost")) {
+    return executeUsageCost(client, sessionKey, context);
+  }
+  if (rawMode) {
+    if (isSessionDefaultDirectiveValue(rawMode)) {
+      return patchSession(
+        context,
+        sessionKey,
+        { responseUsage: null },
+        () => ({ content: t("chat.commandResults.usage.footerReset") }),
+        "chat.commandResults.usage.footerFailed",
+      );
+    }
+    const requested = normalizeUsageDisplay(rawMode);
+    if (!requested) {
+      return { content: t("chat.commandResults.usage.hint") };
+    }
+    return patchSession(
+      context,
+      sessionKey,
+      { responseUsage: requested },
+      () => ({ content: t("chat.commandResults.usage.footerSet", { mode: requested }) }),
+      "chat.commandResults.usage.footerFailed",
+    );
+  }
+  return executeUsageCard(sessionKey, context);
+}
+
+async function executeUsageCard(
   sessionKey: string,
   context: SlashCommandContext,
 ): Promise<SlashCommandResult> {
@@ -476,6 +514,107 @@ async function executeUsage(
     }
     if (session.model) {
       lines.push(t("chat.commandResults.usage.model", { model: `\`${session.model}\`` }));
+    }
+    return { content: lines.join("\n") };
+  } catch (err) {
+    return commandFailure("chat.commandResults.usage.failed", err);
+  }
+}
+
+function usageCostSuffix(partial: boolean): string {
+  return partial ? t("chat.commandResults.usage.costPartial") : "";
+}
+
+function formatUsageCostAmount(totalCost: number | undefined, missingCostEntries?: number): string {
+  if (totalCost === undefined || !Number.isFinite(totalCost)) {
+    return `**${t("chat.commandResults.usage.notAvailable")}**`;
+  }
+  if (totalCost === 0 && (missingCostEntries ?? 0) > 0) {
+    return `**${t("chat.commandResults.usage.costUnpriced")}**`;
+  }
+  return `**${formatCost(totalCost)}**`;
+}
+
+async function executeUsageCost(
+  client: GatewayBrowserClient,
+  sessionKey: string,
+  context: SlashCommandContext,
+): Promise<SlashCommandResult> {
+  try {
+    const { session } = await loadCurrentSessionState(context, sessionKey);
+    if (!session) {
+      return { content: t("chat.commandResults.usage.noActiveThread") };
+    }
+    assertCurrentSlashCommand(context);
+    const agentId = resolveSelectedAgentId(sessionKey, context);
+    const agentQuery = agentId ? { agentId } : {};
+    // The whole-history read carries the session's lifetime cost; the 30-day window
+    // provides the same Today/Last-30d aggregates the gateway-side /usage cost reports.
+    // The window read only consumes aggregates, so it asks for the overview projection:
+    // detail reports reject ranges over 20,000 session instances regardless of row limit.
+    const [lifetime, window] = await Promise.all([
+      requestSessionUsage(
+        client,
+        { range: "all", scope: "instance", timeZone: "local", ...agentQuery },
+        { key: sessionKey },
+      ),
+      requestSessionUsage(
+        client,
+        {
+          range: "30d",
+          scope: "instance",
+          timeZone: "local",
+          ...agentQuery,
+        },
+        { projection: "overview" },
+      ),
+    ]);
+    assertCurrentSlashCommand(context);
+    const row = lifetime.sessions.find((item) => areUiSessionKeysEquivalent(item.key, sessionKey));
+    const usage = row?.usage ?? null;
+    const lines = [`**${t("chat.commandResults.usage.costTitle")}**`];
+    if (usage) {
+      // Mirror the channel-side formatter: a stale lifetime total outranks the partial caveat.
+      const sessionStale = usage.staleSince !== undefined;
+      const sessionPartial =
+        !sessionStale &&
+        Boolean(lifetime.partial || row?.computing || usage.missingCostEntries > 0);
+      const tokens = usage.totalTokens
+        ? t("chat.commandResults.usage.costSessionTokens", {
+            count: formatCompactTokenCount(usage.totalTokens),
+          })
+        : "";
+      lines.push(
+        t("chat.commandResults.usage.costSession", {
+          cost: `${formatUsageCostAmount(usage.totalCost, usage.missingCostEntries)}${
+            sessionStale
+              ? t("chat.commandResults.usage.costStale")
+              : usageCostSuffix(sessionPartial)
+          }${tokens}`,
+        }),
+      );
+    } else {
+      lines.push(
+        t("chat.commandResults.usage.costSession", {
+          cost: formatUsageCostAmount(undefined),
+        }),
+      );
+    }
+    const todayKey = new Date().toLocaleDateString("en-CA");
+    const todayEntry = window.aggregates?.costDaily?.find((entry) => entry.date === todayKey);
+    lines.push(
+      t("chat.commandResults.usage.costToday", {
+        cost: `${formatUsageCostAmount(todayEntry?.totalCost, todayEntry?.missingCostEntries)}${usageCostSuffix(Boolean(todayEntry && todayEntry.missingCostEntries > 0))}`,
+      }),
+    );
+    lines.push(
+      t("chat.commandResults.usage.costLast30", {
+        cost: `${formatUsageCostAmount(window.totals?.totalCost, window.totals?.missingCostEntries)}${usageCostSuffix(window.totals.missingCostEntries > 0)}`,
+      }),
+    );
+    const cacheStatus = window.cacheStatus;
+    if (cacheStatus && cacheStatus.status !== "fresh") {
+      lines.push(t("chat.commandResults.usage.costCacheNote", { status: cacheStatus.status }));
     }
     return { content: lines.join("\n") };
   } catch (err) {
@@ -614,7 +753,11 @@ async function executeRunCommand(
         failed: true,
       };
     }
-    const result: SlashCommandResult = { content: t(`chat.commandResults.${command}.succeeded`) };
+    const result: SlashCommandResult = {
+      content: t(
+        `chat.commandResults.${command}.${ackStatus === "ok" ? "succeeded" : "requested"}`,
+      ),
+    };
     if (command === "redirect" && (ackStatus === "started" || ackStatus === "in_flight")) {
       result.trackRunId = typeof response?.runId === "string" ? response.runId : undefined;
     }

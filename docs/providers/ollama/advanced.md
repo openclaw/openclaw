@@ -64,9 +64,14 @@ Other balance failures include guidance for checking the server or its access pe
     its usage, reasoning, and tool calls. Streaming remains enabled when unset;
     this setting does not change native Ollama `/api/chat` requests.
 
-    OpenClaw injects `options.num_ctx` by default in this mode so Ollama does
-    not silently fall back to a 4096-token context. If your proxy rejects
-    unknown `options` fields, disable it:
+    OpenClaw forwards `options.num_ctx` by default in this mode for compatible
+    proxies that accept it. Ordinary Ollama `/v1` requests ignore this field,
+    so forwarding it does not enforce a server context size. For that API,
+    [set `PARAMETER num_ctx` in a Modelfile](https://docs.ollama.com/api/openai-compatibility#setting-the-local-context-size),
+    create the model, and select that model in OpenClaw. Alternatively, use
+    native `api: "ollama"` requests, which support `options.num_ctx`.
+
+    If your proxy rejects unknown `options` fields, disable forwarding:
 
     ```json5
     {
@@ -111,10 +116,16 @@ Other balance failures include guidance for checking the server or its access pe
     already wrote. Review or remove an oversized existing pin to let
     `contextTokens` drive the request again. Use `params.num_ctx` to override
     the native request context explicitly. The
-    OpenAI-compatible adapter still injects `options.num_ctx` by default from
+    OpenAI-compatible adapter still forwards `options.num_ctx` by default from
     `params.num_ctx`, then the matching model entry's `contextTokens` or
-    `contextWindow`; disable with
-    `injectNumCtxForOpenAICompat: false` if the upstream rejects `options`.
+    `contextWindow`, for proxies that support it; ordinary Ollama `/v1` ignores
+    it. Disable forwarding with `injectNumCtxForOpenAICompat: false` if the
+    upstream rejects `options`.
+
+    OpenClaw's context metadata and client-side input budgets are separate from
+    the context allocated by the server. For `/v1`, keep `contextWindow` and
+    `contextTokens` aligned with the configured server/model context; these
+    settings do not allocate or verify the server's context size.
 
     Native model entries also accept common Ollama runtime options under
     `params`, forwarded as native `/api/chat` `options`: `num_keep`, `seed`,
@@ -128,9 +139,12 @@ Other balance failures include guidance for checking the server or its access pe
     With `temperature: 0`, OpenClaw still normalizes `top_p` to `1` for greedy
     sampling after applying overrides.
     A few keys (`format`, `keep_alive`, `truncate`, `shift`) are forwarded as
-    top-level request fields instead of nested `options`. Local native chat
-    requests default to `truncate: false` and `shift: false`, so supporting
-    servers reject overflowing input instead of silently dropping history.
+    top-level request fields instead of nested `options`. Native requests omit
+    `format` when they offer tools so the model can emit tool calls. Without
+    tools, a supported per-request response format takes precedence over
+    `params.format`. Local native chat requests default to `truncate: false` and
+    `shift: false`, so supporting servers reject overflowing input instead of
+    silently dropping history.
     OpenClaw then attempts compaction and retries. If recovery cannot make the
     request fit, a replay-safe turn can use the configured model fallback chain,
     preferring candidates with known context headroom; otherwise it reports the failure.
@@ -152,6 +166,7 @@ Other balance failures include guidance for checking the server or its access pe
             models: [
               {
                 id: "llama3.3",
+                name: "Llama 3.3",
                 contextWindow: 131072,
                 contextTokens: 32768,
                 maxTokens: 65536,
@@ -178,8 +193,7 @@ Other balance failures include guidance for checking the server or its access pe
     Native local Ollama compaction summaries default to thinking off. This keeps
     summarization from using its default three-minute request window for reasoning;
     Qwen3.5 treats `low` as thinking enabled rather than a reduced thinking budget.
-    An explicit `agents.defaults.compaction.thinkingLevel` overrides this
-    preference. Existing per-model `params.think`/`params.thinking` settings
+    Existing per-model `params.think`/`params.thinking` settings
     keep their normal precedence. Hosted routes keep their compaction defaults.
 
     OpenClaw forwards thinking as Ollama expects it: top-level `think`, not
@@ -204,9 +218,13 @@ Other balance failures include guidance for checking the server or its access pe
     stays in place so local prompt caches can reuse the prefix. It is not mixed
     into visible answer text; compaction can still replace older history.
 
+    Run `openclaw agents list` and use your agent's ID in place of the example
+    `main`. The separate `thinking-demo` session leaves your normal session's
+    saved thinking level unchanged.
+
     ```bash
-    openclaw agent --model ollama/gemma4 --thinking off
-    openclaw agent --model ollama/gemma4 --thinking low
+    openclaw agent --agent main --session-key thinking-demo --model ollama/gemma4 --thinking off --message "Reply with exactly: pong"
+    openclaw agent --agent main --session-key thinking-demo --model ollama/gemma4 --thinking low --message "Reply with exactly: pong"
     ```
 
     Or set a model default:
@@ -266,13 +284,15 @@ Other balance failures include guidance for checking the server or its access pe
     and API key, calls `/api/embed`, and batches multiple memory chunks into
     one `input` request when possible.
 
-    For rootless Podman, a configured Ollama provider at
-    `http://host.containers.internal:11434` can resolve to a canonical IPv4
-    link-local host gateway such as `169.254.1.2`. Memory embeddings allow this
-    exact provider origin, including a remote override that matches it. Other
-    hostnames, cloud metadata addresses, and IPv6-encoded link-local addresses
-    keep their existing restrictions. These requests reject cross-origin
-    redirects, including changes to the scheme or port.
+    Embeddings trust the configured provider hostname with the same private-network
+    policy as chat, including hostnames that resolve to loopback or container
+    host-gateway addresses such as OrbStack's `host.docker.internal`. A remote
+    override that matches the provider host shares that trust; a separate remote
+    embedding host keeps the ordinary SSRF checks. Redirects to another hostname
+    cannot inherit the provider's private-network access.
+
+    Rootless Podman requests to a configured `http://host.containers.internal:11434`
+    also retain their exact-origin redirect restriction, including scheme and port.
 
     When `proxy.enabled=true`, embedding requests to the exact host-local
     loopback origin derived from the configured `baseUrl` use OpenClaw's
@@ -334,11 +354,20 @@ Other balance failures include guidance for checking the server or its access pe
     Reasoning visibility and private-tag filtering still apply.
     See [Text phases and final replies](/concepts/streaming#pending-text-phases).
 
-    For native requests, `/think off`, `openclaw agent --thinking off`, and
-    plugin `api.runtime.llm.complete({ reasoning: "off" })` calls send top-level
+    To try an agent turn, run `openclaw agents list` and replace the example
+    agent ID `main` with yours. The separate `thinking-demo` session leaves
+    your normal session's saved thinking level unchanged.
+
+    ```bash
+    openclaw agent --agent main --session-key thinking-demo --model ollama/gemma4 --thinking off --message "Reply with exactly: pong"
+    ```
+
+    For native requests, this command, `/think off`, and plugin
+    `api.runtime.llm.complete({ reasoning: "off" })` calls send top-level
     `think: false` unless an explicit `params.think`/`params.thinking` is
     configured or discovery reports a model that cannot disable thinking.
-    Direct completions that omit `reasoning` keep the model default.
+    Direct completions use the same native effort mapping for enabled thinking
+    levels. Omitting `reasoning` keeps the configured or model default.
     Without a discovered thinking descriptor, `/think low|medium|high` send
     the matching effort string. Verified full-effort
     Ollama Cloud families such as GLM 5.2, GLM 5.3, GLM 5.3 Flash, Kimi K3,

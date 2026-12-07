@@ -17,8 +17,8 @@ import { waitForGatewayActiveWork } from "../infra/gateway-active-work.js";
 import { getGatewayContextResolver } from "../plugins/runtime/gateway-context-binding.js";
 import { captureEnv } from "../test-utils/env.js";
 import { acquireTestPortBlock } from "../test-utils/port-claims.js";
+import { getGatewayLifecycleRuntime } from "./server-lifecycle-runtime-context.js";
 import type { GatewayContextResolver } from "./server-methods/types.js";
-import { getGatewayRecoveryRuntime } from "./server-recovery-runtime-context.js";
 import { runDirectSessionReplyScenario } from "./server.sessions-send.direct-reply.test-support.js";
 import {
   agentCommandMock,
@@ -190,7 +190,7 @@ beforeAll(async () => {
   process.env.OPENCLAW_GATEWAY_TOKEN = gatewayToken;
   server = await startTestGatewayServer(portClaim);
   resolveGatewayContext = expectDefined(
-    getGatewayContextResolver(expectDefined(getGatewayRecoveryRuntime(), "Gateway runtime")),
+    getGatewayContextResolver(expectDefined(getGatewayLifecycleRuntime(), "Gateway runtime")),
     "Gateway context resolver",
   );
   // Prepare real handlers before RPC deadlines; cold module loading is fixture setup.
@@ -386,4 +386,34 @@ it.each<[string, OpenClawConfig["tools"], string[] | undefined, string | undefin
     expect(stored?.sessionId).toBe(orionCall?.sessionId);
   },
   SESSION_SEND_E2E_TIMEOUT_MS,
+);
+
+it(
+  "does not copy a peer's final reply back into the sender",
+  { timeout: SESSION_SEND_E2E_TIMEOUT_MS },
+  async () => {
+    const target = "agent:main:dashboard:peer-target";
+    await writeConfig(allSessions);
+    await writeSessionStore({
+      entries: {
+        main: { sessionId: "peer-sender", updatedAt: Date.now() },
+        [target]: { sessionId: "peer-target", updatedAt: Date.now() },
+      },
+    });
+    await prepareGatewayReplyRuntimeForTest({ force: true });
+    const spy = mockLifecycleReply("peer-target", "peer answer", true);
+
+    const result = await send(
+      { sessionKey: target },
+      "status please",
+      { agentSessionKey: "agent:main:main", config: allSessions },
+      0,
+    );
+    expect
+      .soft(result.details)
+      .toMatchObject({ status: "accepted", delivery: { status: "skipped" } });
+    await waitForGatewayActiveWork(SESSION_SEND_E2E_TIMEOUT_MS);
+
+    expect(spy.mock.calls.map(([opts]) => opts.sessionKey)).toEqual([target]);
+  },
 );

@@ -23,7 +23,7 @@ export type ProfileStatus = {
 
 export type BrowserGraphicsAcceleration = "hardware" | "software" | "unknown";
 
-export type BrowserGraphicsDevice = {
+type BrowserGraphicsDevice = {
   vendorId: number;
   deviceId: number;
   vendor: string;
@@ -139,6 +139,8 @@ export type BrowserTab = {
   wsUrl?: string;
   /** Internal CDP lookup pin paired with wsUrl; omitted from model-facing summaries. */
   wsLookup?: BrowserCdpLookup;
+  /** True if Chrome last reported that this tab crashed. */
+  crashed?: true;
   type?: string;
 };
 

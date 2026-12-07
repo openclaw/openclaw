@@ -1,12 +1,12 @@
 import {
   getEmbeddingProvider,
+  type AcquireConfiguredProviderLocalService,
   type EmbeddingProvider,
   type EmbeddingProviderCreateOptions,
   type EmbeddingProviderCreateResult,
   type EmbeddingProviderIndexIdentity,
 } from "openclaw/plugin-sdk/embedding-providers";
 import { sanitizeAndNormalizeEmbedding } from "openclaw/plugin-sdk/memory-core-host-engine-embeddings";
-import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
 import {
   DEFAULT_LLAMA_CPP_EMBEDDING_CONTEXT_SIZE,
@@ -15,22 +15,15 @@ import {
   resolveLlamaCppModelCacheDir,
 } from "./defaults.js";
 import { resolveManagedLlamaCppProviderConfig } from "./managed-provider-config.js";
-import {
-  inspectLlamaServerRuntime,
-  type LlamaServerRuntimeFacts,
-} from "./managed-server-inspection.js";
+import { inspectLlamaServerRuntime } from "./managed-server-inspection.js";
 import {
   ensureLlamaCppModel,
   prepareManagedLlamaServer,
   reconcileManagedLlamaServer as reconcileLocalService,
+  resolveLlamaCppPresetPath,
 } from "./managed-server.js";
 import { resolveLlamaCppMediaModels } from "./media-config.js";
 import { formatLlamaServerRuntimeError } from "./runtime-error.js";
-
-type AcquireLocalService = OpenClawPluginApi["runtime"]["llm"]["acquireLocalService"];
-type LocalServiceAwareOptions = EmbeddingProviderCreateOptions & {
-  acquireLocalService?: AcquireLocalService;
-};
 
 const LOCAL_EMBEDDING_RUNTIME_FACTS = Symbol.for("openclaw.localEmbeddingRuntimeFacts");
 
@@ -47,6 +40,13 @@ async function prepareEmbeddingServer(
   embeddingSource: string,
 ): Promise<void> {
   const provider = resolveManagedLlamaCppProviderConfig(options.config);
+  // Direct commands do not consume the managed preset, so a new default cannot
+  // replace their loaded model or safely identify its existing vector space.
+  if (!resolveLlamaCppPresetPath(provider.localService) && !options.local?.modelPath?.trim()) {
+    throw new Error(
+      "Direct-model llama.cpp services require memory.search.local.modelPath to identify the model actually loaded by the service. Set it to that model, or rerun managed llama.cpp setup before using the default embedding model.",
+    );
+  }
   const mediaModels = resolveLlamaCppMediaModels(provider);
   const cacheDir = resolveLlamaCppModelCacheDir(provider);
   const embeddingModelPath = await ensureLlamaCppModel({
@@ -81,7 +81,7 @@ export async function createLlamaCppEmbeddingProvider(
   if (!genericAdapter) {
     throw new Error("OpenAI-compatible embedding transport is unavailable.");
   }
-  const acquireLocalService = (options as LocalServiceAwareOptions).acquireLocalService; // SAFETY: core runtime owns this injected option.
+  const acquireLocalService = options.acquireLocalService;
   const result = await genericAdapter.create({
     ...options,
     provider: LLAMA_CPP_PROVIDER_ID,
@@ -91,8 +91,9 @@ export async function createLlamaCppEmbeddingProvider(
     dimensions: undefined,
     ...(acquireLocalService
       ? {
-          acquireLocalService: (...[target, signal]: Parameters<AcquireLocalService>) =>
-            acquireLocalService({ ...target, reconcile: reconcileLocalService }, signal),
+          acquireLocalService: (
+            ...[target, signal]: Parameters<AcquireConfiguredProviderLocalService>
+          ) => acquireLocalService({ ...target, reconcile: reconcileLocalService }, signal),
         }
       : {}),
   });
@@ -121,7 +122,7 @@ export async function createLlamaCppEmbeddingProvider(
       dimensions === undefined ? vector : vector.slice(0, dimensions),
     );
   };
-  let runtimeFacts: LlamaServerRuntimeFacts | undefined;
+  let runtimeFacts: Awaited<ReturnType<typeof inspectLlamaServerRuntime>> | undefined;
   const refreshFacts = async (loadError?: string) => {
     runtimeFacts = await inspectLlamaServerRuntime({
       baseUrl,
@@ -162,6 +163,7 @@ export async function createLlamaCppEmbeddingProvider(
       id: "local",
       inlineQueryTimeoutMs: 5 * 60_000,
       inlineBatchTimeoutMs: 10 * 60_000,
+      inlineIndexConcurrency: 1,
       cacheKeyData: identity.cacheKeyData,
       ...((identity.aliases?.length ?? 0) > 0 ? { indexIdentityAliases: identity.aliases } : {}),
     },

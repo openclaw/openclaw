@@ -2,7 +2,6 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
-import { queryObjects } from "node:v8";
 import { notifyProviderStreamOpened } from "@openclaw/ai/transports";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import {
@@ -36,6 +35,7 @@ import {
 import { createHookRunnerWithRegistry } from "../../../plugins/hooks.test-fixtures.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { withEnvAsync } from "../../../test-utils/env.js";
+import { forceFullGc } from "../../../test-utils/retention.js";
 import { makeAssistantMessageFixture } from "../../test-helpers/assistant-message-fixtures.js";
 import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
 import { log } from "../logger.js";
@@ -119,6 +119,7 @@ async function completeSuppressedReasoning(params: {
   sessionKey?: string;
   model?: string;
   suppressed?: boolean;
+  reasoning?: boolean;
 }) {
   const stopReason = params.stopReason ?? "stop";
   const message = makeAssistantMessageFixture({
@@ -147,6 +148,7 @@ async function completeSuppressedReasoning(params: {
     provider: "ollama",
     id: params.model ?? "qwen3:4b",
     baseUrl: "http://localhost:11434",
+    reasoning: params.reasoning ?? false,
   });
   const stream = await wrap(source, {
     ...(params.sessionId === null ? {} : { sessionId: params.sessionId ?? "session-1" }),
@@ -198,7 +200,7 @@ describe("model diagnostic lifecycle", () => {
       const completed = await Promise.all(Array.from({ length: 20 }, settleRequest));
       const control = new WeakRef({});
       await nextTurn();
-      queryObjects(WeakRef);
+      forceFullGc();
       expect(control.deref()).toBeUndefined();
       expect(completed.filter(({ owner }) => owner.deref())).toHaveLength(0);
       expect(completed[0]!.frame(getModelTransportContext)).toMatchObject({
@@ -475,6 +477,35 @@ describe("model diagnostic lifecycle", () => {
     },
   );
 
+  it("reports only the kind of new output, not keepalives or cumulative snapshots", async () => {
+    const source = createAssistantMessageEventStream();
+    const partial = makeAssistantMessageFixture({
+      content: [{ type: "text", text: "already seen" }],
+    });
+    source.push({ type: "start", partial });
+    for (const type of ["thinking_delta", "text_delta", "toolcall_delta"] as const) {
+      source.push({ type, delta: "", contentIndex: 0, partial });
+      source.push({ type, delta: "private delta", contentIndex: 0, partial });
+    }
+    source.end(partial);
+    const onOutputDelta = vi.fn();
+    const stream = await wrap(() => source, { onOutputDelta })(
+      makeProviderModelFixture({
+        id: "synthetic",
+        provider: "synthetic",
+        api: "openai-responses",
+        baseUrl: "https://example.invalid",
+      }),
+      { messages: [] },
+    );
+    await drain(stream);
+    expect(onOutputDelta.mock.calls).toEqual([
+      ["thinking_delta"],
+      ["text_delta"],
+      ["toolcall_delta"],
+    ]);
+  });
+
   it("does not assimilate concrete event values as promises", async () => {
     let assimilations = 0;
     const chunk = new Proxy<AssistantMessageEvent>(
@@ -581,7 +612,7 @@ describe("model diagnostic lifecycle", () => {
         stream: true,
         input: [{ role: "user", content: "private preparation fixture" }],
       });
-      expect(await request.body.text()).toContain("private preparation fixture");
+      expect(await new Response(request.body).text()).toContain("private preparation fixture");
       return completedStream();
     });
     const events = await timeline(async () => {
@@ -954,6 +985,12 @@ describe("model diagnostic lifecycle", () => {
 });
 
 describe("suppressed reasoning diagnostics", () => {
+  it("does not report a configuration mismatch when a thinking model hides reasoning", async () => {
+    const warning = vi.spyOn(log, "warn").mockImplementation(() => {});
+    await completeSuppressedReasoning({ reasoning: true });
+    expect(warning).not.toHaveBeenCalled();
+  });
+
   beforeEach(() => resetDiagnosticSessionStateForTest());
   afterEach(() => {
     resetDiagnosticSessionStateForTest();

@@ -18,12 +18,18 @@ type MaterializationOwner = Parameters<typeof createSessionRowMaterializer>[0];
 type ExactRowPreparation = { completion: Deferred; store: string; bytes: number };
 // Independent archived pages may retain their read scopes concurrently.
 const MAX_CONCURRENT_EXACT_ROW_READS = 2;
+const MAX_PENDING_EXACT_ROWS = DEFAULT_WORKER_PENDING_TASKS * MAX_SESSION_ROW_FACTS_KEYS;
+
+function exactRowInputBytes(id: string) {
+  return 6 * id.length + 3;
+}
 
 /** Refreshes borrow projection state; the projection retains revisions, rows, and archive custody. */
 export function createSessionRowRefresh(
   owner: Omit<MaterializationOwner, "isActive"> & {
     state: () => {
       cfg: records.Inputs["cfg"];
+      stores: ReadonlyMap<string, records.SessionRowStore>;
       disposed: boolean;
       topologyDirty: boolean;
       registryPrepared: boolean;
@@ -127,10 +133,17 @@ export function createSessionRowRefresh(
       void readExactBatch(batch);
     }
   }
-  function pendingExactRows(queries: readonly records.Lookup[], fromSelection: boolean) {
+  function pendingExactRows(
+    queries: readonly records.Lookup[],
+    fromSelection: boolean,
+    selectedRows?: readonly (records.Row | undefined)[],
+    prepared?: ReadonlyMap<string, number>,
+  ) {
     const { cfg } = owner.state();
     const selected = new Set<string>();
-    for (const query of queries) {
+    let inputBytes = 0;
+    for (let index = 0; index < queries.length; index++) {
+      const query = queries[index]!;
       if (
         !fromSelection &&
         isIncognitoSessionKey(
@@ -143,40 +156,79 @@ export function createSessionRowRefresh(
       ) {
         continue;
       }
-      const row = owner.lookup(query);
-      if (row && (owner.dirty.has(records.identity(row)) || !records.ready(row))) {
-        selected.add(records.identity(row));
+      const row = selectedRows ? selectedRows[index] : owner.lookup(query);
+      if (!row) {
+        continue;
       }
+      const id = records.identity(row);
+      if (
+        (!owner.dirty.has(id) && records.ready(row)) ||
+        selected.has(id) ||
+        // A ready row republished after this request's worker read reaches the next request;
+        // retained facts still install without another read.
+        (records.ready(row) &&
+          prepared?.has(id) &&
+          prepared.get(id) !== row.databaseFactsRevision &&
+          rowNeedsDatabaseRead(id))
+      ) {
+        continue;
+      }
+      const bytes = exactRowInputBytes(id);
+      // A list reselects under its archive pins after each yield. Leave room for another reader.
+      if (
+        fromSelection &&
+        selected.size > 0 &&
+        (selected.size >= MAX_PENDING_EXACT_ROWS / MAX_CONCURRENT_EXACT_ROW_READS ||
+          inputBytes + bytes > DEFAULT_WORKER_PENDING_BYTES / MAX_CONCURRENT_EXACT_ROW_READS)
+      ) {
+        break;
+      }
+      selected.add(id);
+      inputBytes += bytes;
     }
     return selected;
   }
+  /**
+   * `prepared` holds one request's read rows by facts revision. Unfinished reads continue;
+   * a row republished since its read is served as published.
+   */
   function prepareExactRows(
     queries: readonly records.Lookup[],
     fromSelection = false,
+    selectedRows?: readonly (records.Row | undefined)[],
+    prepared?: Map<string, number>,
   ): Promise<void> | undefined {
     if (owner.state().disposed) {
       return undefined;
     }
-    const selected = pendingExactRows(queries, fromSelection);
+    const selected = pendingExactRows(queries, fromSelection, selectedRows, prepared);
     if (selected.size === 0) {
       return undefined;
     }
     const joined = new Set([...selected].flatMap((id) => bulkReads.get(id) ?? []));
+    // A joined bulk read skips materialization; its rows get their one exact read after it.
+    for (const id of selected) {
+      if (!bulkReads.has(id)) {
+        prepared?.set(id, owner.rows.get(id)!.databaseFactsRevision);
+      }
+    }
     const missing = [...selected].filter((id) => !exactReads.has(id) && !bulkReads.has(id));
-    const bytes = missing.reduce((total, id) => total + 6 * id.length + 3, 0);
+    const bytes = missing.reduce((total, id) => total + exactRowInputBytes(id), 0);
     if (
-      exactReads.size + missing.length >
-        DEFAULT_WORKER_PENDING_TASKS * MAX_SESSION_ROW_FACTS_KEYS ||
+      exactReads.size + missing.length > MAX_PENDING_EXACT_ROWS ||
       exactReadBytes + bytes > DEFAULT_WORKER_PENDING_BYTES
     ) {
       throw new WorkerTaskError("Session row preparation capacity reached", "overloaded");
     }
+    // Group the admitted agent/store-prefixed identities before
+    // appending to the FIFO so interleaved list rows share worker admissions.
+    missing.sort();
     for (const id of missing) {
       const row = owner.rows.get(id)!;
       const read: ExactRowPreparation = {
         completion: createDeferredCore(),
         store: `${row.storeTarget.agentId}\0${row.storeTarget.storePath}`,
-        bytes: 6 * id.length + 3,
+        bytes: exactRowInputBytes(id),
       };
       exactReads.set(id, read);
       queuedExactReads.set(id, read);
@@ -194,8 +246,10 @@ export function createSessionRowRefresh(
     if (joined.size === 0) {
       return exact.then(() => undefined);
     }
-    // The bulk read may reject its facts; recheck the rows once it settles.
-    return Promise.all([exact, ...joined]).then(() => prepareExactRows(queries, fromSelection));
+    // A list reselects after this wait. Exact callers still need to recheck a bulk read's facts.
+    return Promise.all([exact, ...joined]).then(() =>
+      fromSelection ? undefined : prepareExactRows(queries, false, undefined, prepared),
+    );
   }
   function readRows(
     selected: ReadonlySet<string>,
@@ -204,6 +258,7 @@ export function createSessionRowRefresh(
     return withSessionRowDatabaseFacts(
       {
         rows: owner.rows,
+        stores: owner.state().stores,
         dirty: owner.dirty,
         selected,
         isActive: () => !owner.state().disposed,
@@ -289,7 +344,7 @@ export function createSessionRowRefresh(
     if (options.yieldForCatalog && owner.catalog.isRefreshing) {
       // Adopt completed catalog publications without waiting for a pending renewal.
       return yieldSessionListWork().then(() =>
-        prepareSelection({ metadataOnly, includeCatalog }, candidateIds),
+        prepareSelection({ ...options, yieldForCatalog: false }, candidateIds),
       );
     }
     // Committed metadata can serve a picker while full-row readiness is still pending.

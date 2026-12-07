@@ -27,6 +27,7 @@ import {
   buildStartupLauncherScript,
   buildTaskScript,
   encodeWindowsLauncherScript,
+  findExistingGatewayStartupEntry,
   quoteSchtasksArg,
   readScheduledTaskCommand,
   resolveStartupEntryPath,
@@ -52,6 +53,7 @@ import {
   isStartupEntryInstalled,
   launchFallbackTaskScript,
   removeStartupEntries,
+  resolveControllableFallbackRuntime,
   resolveFallbackRuntime,
   waitForFallbackTakeoverRuntime,
   waitForScheduledTaskRunningEvidence,
@@ -60,7 +62,6 @@ import { probeScheduledTaskExists } from "./schtasks-state-probe.js";
 import { buildScheduledTaskXml, writeTaskXmlTempFile } from "./schtasks-xml.js";
 import { preserveServicePolicyXml } from "./service-policy-xml.js";
 import { resolveTaskUser } from "./service-process-env.js";
-import { publishServiceFile } from "./service-stage.js";
 import type {
   GatewayServiceEnv,
   GatewayServiceInstallArgs,
@@ -225,10 +226,9 @@ export async function installScheduledTask(
       if (startupRuntime.status === "running" && !fallbackPid) {
         throw new Error("Could not verify the existing Windows login item process.");
       }
-      await assertReplacementPortAvailableForTakeover({
+      await assertReplacementPortAvailable({
+        ...args,
         env: activationEnv,
-        programArguments: args.programArguments,
-        ...(args.environment ? { environment: args.environment } : {}),
         ...(fallbackPid ? { fallbackPid } : {}),
       });
     }
@@ -238,6 +238,13 @@ export async function installScheduledTask(
       );
       restoreTask = await backupScheduledTaskDefinition(activationEnv, scriptPath);
       if (restoreTask.registered) {
+        if (!startupRuntime) {
+          await assertReplacementPortAvailable({
+            ...args,
+            env: activationEnv,
+            registeredPort: resolveScheduledTaskCommandPort(fallbackEnv, installedCommand),
+          });
+        }
         writeFormattedLines(args.stdout, [
           {
             label: "Recovery backups",
@@ -320,6 +327,7 @@ export async function installScheduledTask(
         activationAttempted = true;
         const passwordTaskActivation = await runScheduledTaskOrThrow({
           taskName,
+          beforeMutation: args.beforeMutation,
           env: activationEnv,
           scriptPath,
           allowFallback: false,
@@ -364,8 +372,8 @@ export async function installScheduledTask(
         }
       }
 
-      // Re-apply the full XML so existing tasks inherit both false battery flags (#59299).
-      // The CLI flag form cannot set these and kills the Gateway when a laptop unplugs (#59299).
+      // Re-apply the full XML so existing tasks inherit both false battery flags.
+      // The CLI flag form cannot set these and kills the Gateway when a laptop unplugs.
       const xmlPath = await writeTaskXmlTempFile(expectedXml);
       let create: Awaited<ReturnType<typeof execSchtasks>>;
       try {
@@ -397,10 +405,17 @@ export async function installScheduledTask(
       if (create.code !== 0 && !updating) {
         const detail = create.stderr || create.stdout;
         if (shouldFallbackToStartupEntry({ code: create.code, detail })) {
-          if (isUpdateOwnedGatewayServiceCommand() || definitionTransaction) {
+          if (isUpdateOwnedGatewayServiceCommand() || definitionTransaction || !recovery) {
             throw new Error(
               "UPDATE_NATIVE_AUTHORITY: update-owned native commands require Task Scheduler; startup fallback is unsupported.",
             );
+          }
+          if (startupEntryInstalled && shouldUseHiddenWindowsTaskLauncher(activationEnv)) {
+            const existing = await findExistingGatewayStartupEntry(activationEnv, scriptPath);
+            if (existing) {
+              // Direct Gateway activation cannot verify a VBS at the next sign-in.
+              return activateLoginItem(existing);
+            }
           }
           const startupEntryPath = resolveStartupEntryPath(activationEnv);
           assertGatewayServiceUpdateCurrent();
@@ -417,16 +432,39 @@ export async function installScheduledTask(
                 scriptPath,
               });
           assertGatewayServiceUpdateCurrent();
-          await publishServiceFile({
-            filePath: startupEntryPath,
+          await recovery.publishStartupEntry({
+            path: startupEntryPath,
             contents: encodeWindowsLauncherScript({
               format: useHiddenLauncher ? "vbs" : "cmd",
               content: launcher,
             }),
-            mode: 0o600,
           });
+          return activateLoginItem(startupEntryPath);
+        }
+
+        async function activateLoginItem(startupEntryPath: string): Promise<"startup-fallback"> {
+          // Reinstalling a login item replaces its supervisor, not just its serving child.
+          // Match the old command: the launcher on disk already names the new port.
+          const previous =
+            startupEntryInstalled && registration && !registration.registered
+              ? await resolveControllableFallbackRuntime(fallbackEnv, installedCommand)
+              : null;
+          if (previous?.pid) {
+            await registration?.assertCurrent();
+            await terminateGatewayProcessTree(previous.pid, args.assertCurrent);
+          }
+          try {
+            await launchFallbackTaskScript(activationEnv);
+          } catch (error) {
+            if (!previous) {
+              // A newly published login item still needs its staged launcher.
+              registration?.retainRecovery();
+            } else if (previous.pid && installedCommand) {
+              await launchFallbackTaskScript(fallbackEnv, installedCommand);
+            }
+            throw error;
+          }
           registration?.retainRecovery();
-          await launchFallbackTaskScript(activationEnv);
           writeFormattedLines(stdout, [
             { label: "Installed Windows login item", value: startupEntryPath },
             { label: "Startup mode", value: "Per-user desktop (requires interactive logon)" },
@@ -443,6 +481,7 @@ export async function installScheduledTask(
       activationAttempted = true;
       const taskActivation = await runScheduledTaskOrThrow({
         taskName,
+        beforeMutation: args.beforeMutation,
         env: activationEnv,
         scriptPath,
         assertCurrent: definitionTransaction?.assertCurrent,
@@ -486,6 +525,7 @@ export async function installScheduledTask(
         // Re-reading ownership now would inspect the replacement command, not the captured fallback.
         await restartRegisteredScheduledTask({
           env: activationEnv,
+          beforeMutation: args.beforeMutation,
           stdout: args.stdout,
           mode: { kind: "fallback-takeover" },
           onRunMutation: () => {
@@ -513,11 +553,22 @@ export async function installScheduledTask(
     // The caller's definition transaction owns rollback and native lifecycle recovery.
     return install();
   }
+  // The caller's recovery hook waits for task recovery to stop the replacement and settle
+  // its processes; as with the shared wrapper, a failing hook never skips native recovery.
   return withGatewayServiceInstallationRecovery(install, async () => {
     if (!recovery || !restoreTask) {
       return false;
     }
-    return restoreTask.restore(recovery, activationAttempted);
+    let hookFailure: { error: unknown } | undefined;
+    const restored = await restoreTask.restore(recovery, activationAttempted, async () => {
+      await args.beforeRecovery?.().catch((error: unknown) => {
+        hookFailure = { error };
+      });
+    });
+    if (hookFailure) {
+      throw hookFailure.error;
+    }
+    return restored;
   }).catch((error: unknown) => {
     if (
       (error instanceof GatewayServiceAuthorityError && error.outcome === "recovery-pending") ||
@@ -588,7 +639,8 @@ export async function uninstallScheduledTask({
   }
 }
 
-async function assertReplacementPortAvailableForTakeover(params: {
+async function assertReplacementPortAvailable(params: {
+  registeredPort?: number | null;
   env: GatewayServiceEnv;
   programArguments: string[];
   environment?: GatewayServiceEnv;
@@ -606,6 +658,10 @@ async function assertReplacementPortAvailableForTakeover(params: {
     ),
   };
   const port = resolveScheduledTaskCommandPort(params.env, command);
+  // A registered task can keep its own port; only a move needs a free destination.
+  if (params.registeredPort !== undefined && (!port || port === params.registeredPort)) {
+    return;
+  }
   if (!port) {
     throw new Error("Could not verify the replacement Windows Scheduled Task port.");
   }
@@ -621,6 +677,9 @@ async function assertReplacementPortAvailableForTakeover(params: {
     throw new Error(`Could not verify replacement gateway port ${port}.`);
   }
 
+  if (params.registeredPort !== undefined) {
+    throw new Error(`Port ${port} is already in use. Choose an unused port and retry with --port.`);
+  }
   const allowedPids = new Set<number>();
   if (params.fallbackPid) {
     allowedPids.add(params.fallbackPid);

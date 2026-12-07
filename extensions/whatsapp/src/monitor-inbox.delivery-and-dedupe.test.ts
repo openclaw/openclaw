@@ -19,9 +19,11 @@ import {
 import {
   buildNotifyMessageUpsert,
   DEFAULT_ACCOUNT_ID,
+  mockLoadConfig,
   resetWebInboundDedupeForTests,
   settleInboundWork,
   startInboxMonitor,
+  upsertPairingRequestMock,
   waitForMessageCalls,
   waitForInboundWorkDrained,
   type InboxOnMessage,
@@ -122,6 +124,106 @@ describe("web monitor inbox delivery and dedupe", () => {
     approvalResolver.mockReset();
   });
 
+  it.each([
+    { domain: "lid", phone: "999" },
+    { domain: "hosted.lid", phone: "999" },
+    { domain: "lid", phone: "888" },
+    { domain: "hosted.lid", phone: "888" },
+  ])("retries unresolved @$domain DMs and authorizes mapped +$phone", ({ domain, phone }) =>
+    withRetryClock(async () => {
+      mockLoadConfig.mockReturnValue({
+        channels: { whatsapp: { dmPolicy: "allowlist", allowFrom: ["+999"] } },
+      });
+      const onMessage = vi.fn();
+      const queue = createWhatsAppDurableInboundQueue(DEFAULT_ACCOUNT_ID);
+      const { listener, sock } = await startInboxMonitor(onMessage, { durableInboundQueue: queue });
+      const mapping = sock.signalRepository.lidMapping.getPNForLID;
+      const upsert = buildNotifyMessageUpsert({
+        id: nextMessageId("unresolved-lid"),
+        remoteJid: `12345@${domain}`,
+        text: "late identity",
+        timestamp: 1_700_000_000,
+      });
+      try {
+        sock.ev.emit("messages.upsert", upsert);
+        await waitForInboundWorkDrained();
+        expect(await queue.listPending({ limit: "all" })).toMatchObject([{ attempts: 1 }]);
+        expect(onMessage).not.toHaveBeenCalled();
+        expect(sock.readMessages).not.toHaveBeenCalled();
+        expect(upsertPairingRequestMock).not.toHaveBeenCalled();
+
+        mapping.mockResolvedValue(`${phone}@s.whatsapp.net`);
+        await vi.advanceTimersByTimeAsync(1_000);
+        await waitForInboundWorkDrained();
+        expect(await queue.listPending({ limit: "all" })).toEqual([]);
+        expect(onMessage.mock.calls.map(([msg]) => msg.payload.body)).toEqual(
+          phone === "999" ? ["late identity"] : [],
+        );
+        if (phone === "999") {
+          expect(inboundMessage(onMessage).admission?.conversation.id).toBe("+999");
+        }
+
+        // A completed redelivery with a lost mapping must not abort its batch sibling.
+        mapping.mockResolvedValue(null);
+        sock.ev.emit("messages.upsert", {
+          type: "notify",
+          messages: [
+            ...upsert.messages,
+            ...dmUpsert(nextMessageId("lid-sibling"), "sibling").messages,
+          ],
+        });
+        await waitForInboundWorkDrained();
+        expect(onMessage.mock.calls.map(([msg]) => msg.payload.body)).toEqual(
+          phone === "999" ? ["late identity", "sibling"] : ["sibling"],
+        );
+        expect(await queue.listPending({ limit: "all" })).toEqual([]);
+        expect(upsertPairingRequestMock).not.toHaveBeenCalled();
+      } finally {
+        await listener.close();
+      }
+    }),
+  );
+
+  it("dead-letters permanently unresolved LID DMs across monitor restarts", () =>
+    withRetryClock(async () => {
+      const onMessage = vi.fn();
+      const queue = createWhatsAppDurableInboundQueue(DEFAULT_ACCOUNT_ID);
+      let { listener, sock } = await startInboxMonitor(onMessage, { durableInboundQueue: queue });
+      const receivedAt = Date.now();
+      try {
+        sock.ev.emit(
+          "messages.upsert",
+          buildNotifyMessageUpsert({
+            id: nextMessageId("permanent-lid"),
+            remoteJid: "12345@hosted.lid",
+            text: "unmapped",
+            timestamp: 1_700_000_000,
+          }),
+        );
+        await waitForInboundWorkDrained();
+        expect(await queue.listPending({ limit: "all" })).toMatchObject([{ attempts: 1 }]);
+        for (let attempt = 2; attempt <= 8; attempt += 1) {
+          // Closing joins worker settlement before the next monitor recovers the row.
+          await listener.close();
+          await vi.advanceTimersByTimeAsync(3 * 60_000);
+          ({ listener, sock } = await startInboxMonitor(onMessage, { durableInboundQueue: queue }));
+          await waitForInboundWorkDrained();
+          expect(await queue.listPending({ limit: "all" })).toMatchObject([{ attempts: attempt }]);
+        }
+        await listener.close();
+        vi.setSystemTime(receivedAt + 24 * 60 * 60_000);
+        ({ listener, sock } = await startInboxMonitor(onMessage, { durableInboundQueue: queue }));
+        await waitForInboundWorkDrained();
+        expect(await queue.listPending({ limit: "all" })).toEqual([]);
+        expect(await queue.listFailed?.()).toMatchObject([{ reason: "retry-limit-exceeded" }]);
+        expect(onMessage).not.toHaveBeenCalled();
+        expect(sock.readMessages).not.toHaveBeenCalled();
+        expect(upsertPairingRequestMock).not.toHaveBeenCalled();
+      } finally {
+        await listener.close();
+      }
+    }));
+
   it("replays approval reactions after Gateway loss without losing batch siblings", () =>
     withRetryClock(async () => {
       await registerWhatsAppApprovalReactionTarget({
@@ -209,6 +311,66 @@ describe("web monitor inbox delivery and dedupe", () => {
         }
       }
     }));
+
+  it("does not treat a Gateway-sent reaction echo as the account holder's approval", async () => {
+    const remoteJid = "120363000000000001@g.us";
+    await registerWhatsAppApprovalReactionTarget({
+      accountId: DEFAULT_ACCOUNT_ID,
+      remoteJid,
+      messageId: "approval-prompt",
+      approvalId: "exec-echo",
+      approvalKind: "exec",
+      allowedDecisions: ["allow-once", "deny"],
+    });
+    approvalResolver.mockResolvedValue({
+      applied: true,
+      approval: { status: "allowed", decision: "allow-once" },
+    });
+    // Baileys' own-send echo carries no key participant; a linked phone's group reaction does.
+    const ownReaction = (id: string, participant?: string) => ({
+      key: { id, remoteJid, fromMe: true, participant },
+      message: { reactionMessage: { text: "👍", key: { id: "approval-prompt", remoteJid } } },
+      messageTimestamp: 1_700_000_000,
+    });
+    const onMessage = vi.fn();
+    const { listener, sock } = await startInboxMonitor(onMessage as InboxOnMessage);
+    try {
+      sock.sendMessage.mockResolvedValueOnce({ key: { id: "agent-reaction" } });
+      await listener.sendReaction(remoteJid, "approval-prompt", "👍", true);
+      sock.ev.emit("messages.upsert", {
+        type: "append",
+        messages: [
+          ownReaction("agent-reaction"),
+          ...buildNotifyMessageUpsert({
+            id: nextMessageId("echo-batch-survivor"),
+            remoteJid: "999@s.whatsapp.net",
+            text: "batch survivor",
+            timestamp: Math.floor(Date.now() / 1000),
+          }).messages,
+        ],
+      });
+      // The batch is handled in order, so the sibling arrives after the echo was classified.
+      await waitForMessageCalls(onMessage, 1);
+      await waitForInboundWorkDrained();
+      expect(approvalResolver).not.toHaveBeenCalled();
+
+      // A reaction from the account holder's phone has an id this Gateway did not send.
+      sock.ev.emit("messages.upsert", {
+        type: "notify",
+        messages: [ownReaction("owner-phone-reaction", "123@s.whatsapp.net")],
+      });
+      await vi.waitFor(() => {
+        expect(approvalResolver).toHaveBeenCalledTimes(1);
+      });
+      expect(approvalResolver.mock.calls[0]?.[0]).toMatchObject({
+        approvalId: "exec-echo",
+        decision: "allow-once",
+        senderId: "+123",
+      });
+    } finally {
+      await listener.close();
+    }
+  });
 
   it("delivers inbound text without copying it into diagnostics", async () => {
     setLoggerOverride({ level: "trace" });

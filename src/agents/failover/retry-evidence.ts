@@ -14,9 +14,11 @@ import {
 } from "../../shared/assistant-error-format.js";
 import { classifyFailoverReasonFromCode } from "./classification-rules.js";
 import {
+  extractAuthWrappedTransientHttpStatus,
   INCOMPLETE_ASSISTANT_STREAM_RE,
-  MALFORMED_SSE_MESSAGE_RE,
   isPeriodicUsageLimitErrorMessage,
+  isTooManyConcurrentRequestsErrorMessage,
+  MALFORMED_SSE_MESSAGE_RE,
 } from "./message-patterns.js";
 import type { FailoverClassification, FailoverSignal } from "./signal.js";
 
@@ -27,9 +29,9 @@ type RateLimitWindow =
 
 const RETRYABLE_HTTP_STATUS_CODES = new Set([429, 500, 502, 503, 504, 524]);
 const RATE_LIMIT_RETRY_CONTEXT_RE =
-  /rate.?limit|too many requests|resource[_ -]?exhausted|daily (?:request|usage) limit|requests? per day|tokens? per day|quota[_ -]?exceeded/i;
+  /rate.?limit|too many (?:concurrent )?requests|resource[_ -]?exhausted|daily (?:request|usage) limit|requests? per day|tokens? per day|quota[_ -]?exceeded/i;
 const TRANSIENT_RETRY_EVIDENCE_RE =
-  /overloaded|rate.?limit|too many requests|service.?unavailable|server.?error|internal.?error|provider.?returned.?error|network.?error|connection.?error|connection.?refused|connection.?lost|other side closed|fetch failed|upstream.?connect|reset before headers|socket hang up|socket connection was closed|timed? out|timeout|terminated|websocket.?closed|websocket.?error|ended without|http2 request did not get a response|retry delay|you can retry your request|try your request again|please retry your request|resource[_ -]?exhausted/i;
+  /overloaded|rate.?limit|too many (?:concurrent )?requests|service.?unavailable|server.?error|internal.?error|provider.?returned.?error|network.?error|connection.?error|connection.?refused|connection.?lost|other side closed|fetch failed|upstream.?connect|reset before headers|socket hang up|socket connection was closed|timed? out|timeout|terminated|websocket.?closed|websocket.?error|ended without|http2 request did not get a response|retry delay|you can retry your request|try your request again|please retry your request|resource[_ -]?exhausted/i;
 const LONG_WINDOW_RATE_LIMIT_RE =
   /\b(?:daily|weekly|monthly|tokens per day|requests per day|per[- ](?:day|week|month)|usage limits?|subscription|insufficient[_ -]?quota|current quota|quota[_ -]?exceeded|(?:go|free)usagelimiterror|available balance|out of budget)\b/i;
 const SHORT_RATE_LIMIT_UNIT_RE =
@@ -65,14 +67,22 @@ function resolveRetrySignalStatus(signal: Pick<FailoverSignal, "message" | "stat
 
 /** Narrow evidence that replaying the same assistant request may succeed within this session. */
 function hasTransientRetryEvidence(
-  signal: Pick<FailoverSignal, "code" | "message" | "status">,
+  signal: Pick<FailoverSignal, "code" | "message" | "status" | "details">,
 ): boolean {
   const status = resolveRetrySignalStatus(signal);
+  const wrappedStatus =
+    extractAuthWrappedTransientHttpStatus(signal.message) ??
+    signal.details?.reduce<number | undefined>(
+      (found, detail) => found ?? extractAuthWrappedTransientHttpStatus(detail),
+      undefined,
+    );
   return (
     (status !== undefined && RETRYABLE_HTTP_STATUS_CODES.has(status)) ||
+    (wrappedStatus !== undefined && isRetryableProviderHttpStatus(wrappedStatus)) ||
     INCOMPLETE_ASSISTANT_STREAM_RE.test(signal.message ?? "") ||
     MALFORMED_SSE_MESSAGE_RE.test(signal.message ?? "") ||
     TRANSIENT_RETRY_EVIDENCE_RE.test(signal.message ?? "") ||
+    Boolean(signal.details?.some(isTooManyConcurrentRequestsErrorMessage)) ||
     isTransientNetworkError({ code: signal.code })
   );
 }
@@ -126,6 +136,11 @@ export function resolveRetryAfterMs(
   return seconds === undefined ? undefined : Math.ceil(seconds * 1000);
 }
 
+/** A thrown error can wrap provider text in its own retry or failover message. */
+export function readErrorRetrySignal(message: string, error: unknown, rawMessage = message) {
+  return { message: rawMessage, retryAfterMs: resolveRetryAfterMs(message, Date.now(), error) };
+}
+
 /** Usage-window evidence is distinct from a temporary throttle's retry floor. */
 export function hasLongWindowRateLimitEvidence(message: string | undefined): boolean {
   return Boolean(
@@ -135,12 +150,22 @@ export function hasLongWindowRateLimitEvidence(message: string | undefined): boo
   );
 }
 
+const ORGANIZATION_MINUTE_LIMIT =
+  /\brate limit reached\b[^\r\n]*?\bin organization\b[^:\r\n]*?\bon (tokens|requests) per min(?:ute)?\b/i;
+
 /** Explicit shared token-bucket exhaustion, distinct from per-request throttling. */
 export function hasOrganizationTpmRateLimitEvidence(message: string | undefined): boolean {
-  const unit = message?.match(
-    /\brate limit reached\b[^\r\n]*?\bin organization\b[^:\r\n]*?\bon (tokens|requests) per min(?:ute)?\b/i,
-  )?.[1];
-  return unit?.toLowerCase() === "tokens";
+  return message?.match(ORGANIZATION_MINUTE_LIMIT)?.[1]?.toLowerCase() === "tokens";
+}
+
+export function hasSharedRateLimitEvidence(message: string | undefined): boolean {
+  return Boolean(
+    message &&
+    (ORGANIZATION_MINUTE_LIMIT.test(message) ||
+      /\b(?:(?:organization|workspace|project)(?:['’]s|[- ]wide)?|provider[- ]wide)\s+(?:quota\b|(?:rate|usage|spend|token|request)\s*limit)/i.test(
+        message,
+      )),
+  );
 }
 
 /** Classify provider rate-limit text without deciding a caller's retry policy. */
@@ -175,13 +200,13 @@ export function classifyRateLimitWindow(
 /** Apply the intra-attempt replay policy to one already-classified failover signal. */
 export function shouldRetryFailoverSignal(params: {
   classification: FailoverClassification | null;
-  signal: Pick<FailoverSignal, "code" | "message" | "status">;
+  signal: Pick<FailoverSignal, "code" | "message" | "status" | "details">;
 }): boolean {
-  if (!hasTransientRetryEvidence(params.signal)) {
-    return false;
-  }
   const reason =
     params.classification?.kind === "reason" ? params.classification.reason : undefined;
+  if (reason === "route_unavailable" || !hasTransientRetryEvidence(params.signal)) {
+    return false;
+  }
   const status = resolveRetrySignalStatus(params.signal);
   // Preserve 4xx server-error retries unless a validation code proves rejection.
   if (
