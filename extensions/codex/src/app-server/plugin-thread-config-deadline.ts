@@ -82,22 +82,16 @@ export function resolveCodexPluginThreadConfigStartupPolicy(params: {
     (params.nativeToolSurfaceEnabled || params.scheduledRuntimeAuthority)
       ? params.pluginConfig
       : disableCodexPluginThreadConfig(params.pluginConfig);
-  const policy = resolveCodexPluginsPolicy(pluginThreadConfigPluginConfig);
-  const pluginThreadConfigRequired =
-    params.hostedAppsSupported === false ||
-    Boolean(params.scheduledRuntimeAuthority) ||
-    !params.nativeToolSurfaceEnabled ||
-    policy.configured;
-  const resolvedPluginPolicy = pluginThreadConfigRequired ? policy : undefined;
+  // An omitted codexPlugins block is disabled too: every thread gets the deny-all
+  // apps patch, so account apps stay opt-in instead of following Codex's default.
+  const resolvedPluginPolicy = resolveCodexPluginsPolicy(pluginThreadConfigPluginConfig);
   return {
     pluginThreadConfigPluginConfig,
     resolvedPluginPolicy,
-    enabledPluginConfigKeys: resolvedPluginPolicy
-      ? resolvedPluginPolicy.pluginPolicies
-          .filter((plugin) => plugin.enabled)
-          .map((plugin) => plugin.configKey)
-          .toSorted()
-      : undefined,
+    enabledPluginConfigKeys: resolvedPluginPolicy.pluginPolicies
+      .filter((plugin) => plugin.enabled)
+      .map((plugin) => plugin.configKey)
+      .toSorted(),
   };
 }
 
@@ -178,9 +172,6 @@ export function prepareCodexPluginThreadConfigStartupProvider(prepared: {
 }) {
   const { startupPolicy, appCacheKey } = prepared;
   const policy = startupPolicy.resolvedPluginPolicy;
-  if (!policy) {
-    return undefined;
-  }
   const { pluginThreadConfigPluginConfig: pluginConfig, enabledPluginConfigKeys } = startupPolicy;
   const inputFingerprint = buildScheduledCodexAppAuthorityInputFingerprint(
     buildCodexPluginThreadConfigInputFingerprint({ policy, appCacheKey }),

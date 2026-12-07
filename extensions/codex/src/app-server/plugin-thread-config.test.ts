@@ -36,7 +36,6 @@ import {
   isCodexPluginThreadBindingStale,
   mergeCodexThreadConfigs,
   refreshCodexPluginAppApprovalPolicy,
-  shouldBuildCodexPluginThreadConfig,
 } from "./plugin-thread-config.js";
 import { preparePluginThreadConfigForTest } from "./plugin-thread-config.test-helpers.js";
 import type {
@@ -825,7 +824,6 @@ describe("Codex plugin thread config", () => {
       allow_all_plugins: true,
       allow_destructive_actions: false,
     });
-    expect(shouldBuildCodexPluginThreadConfig(pluginConfig)).toBe(true);
     const installedParams: CodexAppServerRequestParams<"app/installed">[] = [];
     const accountApps = [
       { ...appInfo("chatgpt-meetings", true), name: "ChatGPT Meetings" },
@@ -1433,21 +1431,6 @@ describe("Codex plugin thread config", () => {
   );
 
   it("does not let per-plugin enablement override disabled native plugin support", async () => {
-    expect(
-      shouldBuildCodexPluginThreadConfig({
-        codexPlugins: {
-          enabled: false,
-          plugins: {
-            "google-calendar": {
-              enabled: true,
-              marketplaceName: CODEX_PLUGINS_MARKETPLACE_NAME,
-              pluginName: "google-calendar",
-            },
-          },
-        },
-      }),
-    ).toBe(true);
-
     const config = await buildCodexPluginThreadConfig({
       pluginConfig: {
         codexPlugins: {

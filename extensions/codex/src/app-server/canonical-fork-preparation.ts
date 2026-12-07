@@ -32,11 +32,7 @@ import {
   resolveCodexNativeSkillIsolation,
 } from "./native-skill-isolation.js";
 import { buildCodexPluginAppCacheKey } from "./plugin-app-cache-key.js";
-import {
-  buildCodexPluginThreadConfig,
-  mergeCodexThreadConfigs,
-  shouldBuildCodexPluginThreadConfig,
-} from "./plugin-thread-config.js";
+import { buildCodexPluginThreadConfig, mergeCodexThreadConfigs } from "./plugin-thread-config.js";
 import { isJsonObject, type CodexDynamicToolSpec } from "./protocol.js";
 import { resolveCodexProviderWebSearchSupportForClient } from "./provider-capabilities.js";
 import { readCodexAppServerClientDesktopGenerationFingerprint } from "./shared-client.js";
@@ -124,51 +120,49 @@ export async function prepareCanonicalCodexFork(params: {
     nativeProviderWebSearchSupport,
     webSearchAllowed,
   });
-  // Creation has native tools and no scheduled run, so only configured app policy
-  // needs preparation, including an explicit deny-all policy.
-  const apps = shouldBuildCodexPluginThreadConfig(pluginConfig)
-    ? await buildCodexPluginThreadConfig({
-        pluginConfig,
-        configCwd: cwd,
-        appCacheKey: buildCodexPluginAppCacheKey({
-          appServer,
-          agentDir: context.agentDir,
-          runtimeIdentity: context.client.getRuntimeIdentity(),
-          desktopGenerationFingerprint: readCodexAppServerClientDesktopGenerationFingerprint(
-            context.client,
-          ),
-        }),
-        request: async (method, requestParams) => {
-          assertCurrent();
-          // Inventory reads may discover that setup is required; creation cannot
-          // install plugins or rewrite native account/approval configuration.
-          if (
-            ![
-              "plugin/list",
-              "plugin/read",
-              "plugin/installed",
-              "app/list",
-              "app/read",
-              "app/installed",
-              "config/read",
-              "configRequirements/read",
-            ].includes(method) &&
-            !(
-              method === "mcpServerStatus/list" &&
-              isJsonObject(requestParams) &&
-              requestParams.serverName === "codex_apps"
-            )
-          ) {
-            throw new Error("Codex plugin setup is required before native fork preparation.");
-          }
-          const response = await context.client.request(method, requestParams);
-          assertCurrent();
-          return response;
-        },
-      })
-    : undefined;
+  // Creation has native tools and no scheduled run. An omitted or disabled policy
+  // still yields the deny-all apps patch without reading inventory.
+  const apps = await buildCodexPluginThreadConfig({
+    pluginConfig,
+    configCwd: cwd,
+    appCacheKey: buildCodexPluginAppCacheKey({
+      appServer,
+      agentDir: context.agentDir,
+      runtimeIdentity: context.client.getRuntimeIdentity(),
+      desktopGenerationFingerprint: readCodexAppServerClientDesktopGenerationFingerprint(
+        context.client,
+      ),
+    }),
+    request: async (method, requestParams) => {
+      assertCurrent();
+      // Inventory reads may discover that setup is required; creation cannot
+      // install plugins or rewrite native account/approval configuration.
+      if (
+        ![
+          "plugin/list",
+          "plugin/read",
+          "plugin/installed",
+          "app/list",
+          "app/read",
+          "app/installed",
+          "config/read",
+          "configRequirements/read",
+        ].includes(method) &&
+        !(
+          method === "mcpServerStatus/list" &&
+          isJsonObject(requestParams) &&
+          requestParams.serverName === "codex_apps"
+        )
+      ) {
+        throw new Error("Codex plugin setup is required before native fork preparation.");
+      }
+      const response = await context.client.request(method, requestParams);
+      assertCurrent();
+      return response;
+    },
+  });
   assertCurrent();
-  if (apps?.diagnostics.length) {
+  if (apps.diagnostics.length) {
     throw new Error(
       "Codex app policy is not ready for a native fork. Complete plugin setup and retry.",
     );
@@ -235,7 +229,7 @@ export async function prepareCanonicalCodexFork(params: {
     .join("\n\n");
   const threadConfig = applyCodexNativeSkillIsolation(
     mergeCodexThreadConfigs(
-      apps?.configPatch,
+      apps.configPatch,
       appServer.networkProxy?.configPatch,
       buildCodexNativeHookRelayConfig({
         relay,
@@ -275,7 +269,7 @@ export async function prepareCanonicalCodexFork(params: {
       ...request,
       developerInstructions: renderCodexThreadPolicy(request.developerInstructions),
     },
-    provisionalAppIds: apps?.provisionalAppIds ?? [],
+    provisionalAppIds: apps.provisionalAppIds ?? [],
     bindingPolicy: {
       nativeHookRelayGeneration: generation,
       agentWorkspaceDeveloperInstructions: workspaceInstructions,
@@ -288,9 +282,9 @@ export async function prepareCanonicalCodexFork(params: {
           })
         : undefined,
       webSearchThreadConfigFingerprint: fingerprintJsonObject(webSearch.threadConfig),
-      pluginAppsFingerprint: apps?.fingerprint,
-      pluginAppsInputFingerprint: apps?.inputFingerprint,
-      pluginAppPolicyContext: apps?.policyContext,
+      pluginAppsFingerprint: apps.fingerprint,
+      pluginAppsInputFingerprint: apps.inputFingerprint,
+      pluginAppPolicyContext: apps.policyContext,
     },
   };
 }

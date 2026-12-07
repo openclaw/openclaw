@@ -572,7 +572,9 @@ instead of falling back to an unrestricted default.
 
 OpenClaw injects a restrictive `config.apps` patch for the Codex thread:
 `_default` is disabled, and only apps owned by enabled configured plugins or
-accessible account apps admitted by `allow_all_plugins` are enabled.
+accessible account apps admitted by `allow_all_plugins` are enabled. Leaving
+`codexPlugins` out, or setting `codexPlugins.enabled: false`, also turns off
+Codex's `features.apps`, so the thread lists no connected account apps.
 
 An app can be installed and authenticated but non-callable in the account-wide
 snapshot while `_default` is disabled. OpenClaw provisionally admits only
