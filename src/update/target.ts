@@ -43,6 +43,14 @@ export type UpdateTarget =
       archivePath?: string;
     };
 
+/** Saved channels select a version; only an explicit request switches a Git install to npm. */
+export function resolveTargetKind(
+  installed: UpdateTarget["kind"],
+  requestedChannel?: UpdateChannel,
+): UpdateTarget["kind"] {
+  return requestedChannel === "stable" || requestedChannel === "beta" ? "package" : installed;
+}
+
 /** A replay may have the same contents as the serving build but a new commit timestamp. */
 export async function gitTargetIsCurrent(
   target: Extract<UpdateTarget, { kind: "git" }>,

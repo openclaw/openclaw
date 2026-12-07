@@ -173,10 +173,7 @@ async function converted(relativeSlot = "openclaw") {
   await fs.symlink(selected, slot, "junction");
 }
 
-it.each([
-  [{ tag: "main" }, "package", "openclaw"],
-  [{ channel: "stable" }, "git", "lib/node_modules/openclaw"],
-] as const)(
+it.each([[{ tag: "main" }, "package", "openclaw"]] as const)(
   "refuses a converted installation's mutating route %j (%s, %s)",
   async (opts, kind, slot) => {
     facts.kind = kind;
@@ -185,6 +182,23 @@ it.each([
     await expect(updateCommand({ ...options(), ...opts })).rejects.toThrow("resident launcher");
     expect(legacy).not.toHaveBeenCalled();
     expect(release).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["stable", "beta"] as const)(
+  "switches Git to the %s package release without the in-place installer",
+  async (channel) => {
+    facts.kind = "git";
+    for (const resident of [false, true]) {
+      if (resident) {
+        await converted("lib/node_modules/openclaw");
+      }
+      await updateCommand({ ...options(), channel, tag: "./openclaw.tgz", restart: false });
+      expect(release).toHaveBeenLastCalledWith(
+        expect.objectContaining({ channel, tag: expect.any(String), restart: false }),
+      );
+      expect(legacy).not.toHaveBeenCalled();
+    }
   },
 );
 

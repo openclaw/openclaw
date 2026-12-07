@@ -435,6 +435,7 @@ const readers: Readers & ThisType<ReaderContext> = {
       env: captureSessionTranscriptStorageEnvironment(input.env),
       sessionKeys: [...input.sessionKeys],
       continuation: input.continuation ? { ...input.continuation } : undefined,
+      ...(input.transcript ? { transcript: true as const } : {}),
     };
     return await this.runRequest(
       () => ({ kind: "session-row-facts", ...captured }),

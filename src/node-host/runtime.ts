@@ -195,6 +195,7 @@ export async function prepareNodeHostRuntime(params?: {
     : undefined;
   const workspaceOptions = {
     env,
+    gatewayProxyEnv: dedicatedNodeExecution ? env : undefined,
     filesystemIsolation: config.nodeHost?.workerRuns?.isolation === "filesystem",
     ephemeral: params?.ephemeral,
     managedIdentityTransport,

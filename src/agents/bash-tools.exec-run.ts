@@ -35,7 +35,6 @@ import { ExecProcessPreflightError } from "./bash-tools.exec-launch.js";
 import { buildExecRuntimeErrorOutcome, MAX_EXEC_YIELD_MS } from "./bash-tools.exec-output.js";
 import {
   assertSupportedExecParams,
-  assertDurableExecAvailable,
   createExecRequestPreparation,
   type ExecToolArgs,
   resolveExecPreparedRunEnvironment,
@@ -276,7 +275,6 @@ export function createExecTool(defaults?: ExecToolDefaults) {
             .join("\n"),
         );
       }
-      assertDurableExecAvailable(params, host, allowBackground);
       // host=node ignores background and runs synchronously: it keeps ordinary timeouts.
       const startsService = launchesBackground && params.background === true && host !== "node";
       // Hold a service slot through approval and startup; a running session then counts itself.
@@ -427,13 +425,13 @@ export function createExecTool(defaults?: ExecToolDefaults) {
         const subagentExecution = await resolveSubagentExecution();
         signal?.throwIfAborted();
         const storeBindings = storeEnv.secretEgressBindings ?? [];
-        const useSecretEgress = secretEgressEnabled && host === "gateway" && !params.durable;
+        // A service survives Gateway restarts when the host service manager can run it
+        // (bash-process-durable decides). Secret-egress grants end with the Gateway, so with
+        // the proxy enabled a service stays ordinary and keeps it; so does interactive input.
+        const durable =
+          startsService && host === "gateway" && params.pty !== true && !secretEgressEnabled;
+        const useSecretEgress = secretEgressEnabled && host === "gateway";
         const secretEgressBindings = useSecretEgress ? storeBindings : undefined;
-        if (secretEgressEnabled && params.durable && storeBindings.length) {
-          warnings.push(
-            `Durable execution starts without ${storeBindings.length} secret-store credential${storeBindings.length === 1 ? "" : "s"}: secret-egress grants end when the Gateway restarts. Use the managed GitHub identity, the command's own configuration, or non-durable background execution for commands that need them.`,
-          );
-        }
         if (useSecretEgress && !defaults?.operationalRunInstance) {
           throw new Error("Secret egress proxy requires an admitted agent run instance");
         }
@@ -550,7 +548,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
             hostAddedEnvKeys,
             workdir,
             secretEgressBindings,
-            durable: params.durable ? durableNotifications : undefined,
+            durable: durable ? durableNotifications : undefined,
             githubProfileDir,
             pathPrepend: defaultPathPrepend,
             pty: params.pty === true && !sandbox,
@@ -597,7 +595,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
           workdir,
           env,
           secretEgressBindings,
-          durable: params.durable ? durableNotifications : undefined,
+          durable: durable ? durableNotifications : undefined,
           sessionId: defaults?.sessionId,
           githubProfileDir,
           pathPrepend: defaultPathPrepend,
@@ -678,7 +676,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
           return;
         }
         const reason: unknown = signal?.reason;
-        if (params.durable && isAgentRunRestartAbortReason(reason)) {
+        if (run.session.durable && isAgentRunRestartAbortReason(reason)) {
           // The launch already has a saved owner. End the invocation even before it yields.
           backgrounded.reject(reason);
           return;

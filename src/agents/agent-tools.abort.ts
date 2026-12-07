@@ -4,7 +4,6 @@ import {
   getInternalToolExecutionPreparer,
 } from "../../packages/agent-core/src/internal-hooks.js";
 import { ToolInterruptedByUser } from "../../packages/agent-core/src/tool-interruption.js";
-import { createAbortError } from "../infra/abort-signal.js";
 import { AsyncContext } from "../shared/async-context.js";
 /**
  * Combines per-call cancellation with run-level aborts while preserving
@@ -13,6 +12,7 @@ import { AsyncContext } from "../shared/async-context.js";
 import { copyAgentToolMetadata } from "./agent-tool-metadata.js";
 import type { AnyAgentTool } from "./agent-tools.types.js";
 import { isCodeModeControlTool } from "./code-mode-control-tools.js";
+import { createAgentRunToolAbortError } from "./run-termination.js";
 import { markToolExecutionNotStarted as registerTrustedToolNoStartError } from "./tool-effect-receipt.js";
 import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 
@@ -57,8 +57,8 @@ export function readToolTurnHandoff(reason: unknown) {
   return typeof reason === "object" && reason !== null ? acceptedHandoffs.get(reason) : undefined;
 }
 
-function throwAbortError(): never {
-  throw registerTrustedToolNoStartError(createAbortError("Aborted"));
+function throwAbortError(signal: AbortSignal): never {
+  throw registerTrustedToolNoStartError(createAgentRunToolAbortError(signal.reason));
 }
 
 /**
@@ -95,7 +95,7 @@ export function raceWithAbortSignal<T>(
       ) {
         return;
       }
-      reject(createAbortError("Aborted"));
+      reject(createAgentRunToolAbortError(signal.reason));
     };
     signal.addEventListener("abort", onAbort, { once: true });
     promise.then(
@@ -148,7 +148,7 @@ export function wrapToolWithAbortSignal(
     execute: async (toolCallId, params, signal, onUpdate) => {
       const combinedSignal = signal ? AbortSignal.any([signal, abortSignal]) : abortSignal;
       if (combinedSignal.aborted) {
-        throwAbortError();
+        throwAbortError(combinedSignal);
       }
       const execution = execute(toolCallId, params, combinedSignal, onUpdate);
       // Code Mode cancels its worker and bridges itself. Racing that owner loses
@@ -172,7 +172,7 @@ export function wrapToolWithAbortSignal(
         ? AbortSignal.any([params.signal, abortSignal])
         : abortSignal;
       if (combinedSignal.aborted) {
-        throwAbortError();
+        throwAbortError(combinedSignal);
       }
       const yieldRunSignal = tool.name === "sessions_yield" ? abortSignal : undefined;
       const sourcePreparation = sourcePreparer({ ...params, signal: combinedSignal });
@@ -194,7 +194,7 @@ export function wrapToolWithAbortSignal(
         args: prepared.args,
         execute: (onImplementationStart) => {
           if (combinedSignal.aborted) {
-            throwAbortError();
+            throwAbortError(combinedSignal);
           }
           const execution = prepared.execute(onImplementationStart);
           return ownsCancellationOutcome

@@ -180,6 +180,13 @@ it("retains only bounded startup metadata from split stderr on a successful work
   const wire = JSON.stringify(phase) + "\n";
   harness.stderr.write("private tool output\n" + wire.slice(0, 20));
   harness.stderr.write(wire.slice(20));
+  harness.stderr.write(
+    JSON.stringify({ ...phase, phase: "hello-frame-received", bytes: 283206 }) + "\n",
+  );
+  harness.stderr.write(JSON.stringify({ ...phase, bytes: 283206 }) + "\n");
+  harness.stderr.write(
+    JSON.stringify({ ...phase, phase: "hello-frame-received", bytes: -1 }) + "\n",
+  );
   harness.stderr.write(JSON.stringify({ ...phase, content: "private tool output" }) + "\n");
   harness.stderr.write(JSON.stringify({ ...phase, phase: "private tool output" }) + "\n");
   harness.stderr.write("x".repeat(1024) + "\n");
@@ -187,6 +194,7 @@ it("retains only bounded startup metadata from split stderr on a successful work
   await expect(harness.close()).resolves.toEqual(completed());
   expect(startupLogs.mock.calls.filter(([message]) => message === "worker startup")).toEqual([
     ["worker startup", { phase: "connect-start", atMs: 1234, pid: 42 }],
+    ["worker startup", { phase: "hello-frame-received", atMs: 1234, pid: 42, bytes: 283206 }],
   ]);
 });
 

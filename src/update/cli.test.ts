@@ -281,7 +281,7 @@ it("prepares one first-switch run without restarting or reopening state after tr
       status: "running",
       phase: "activating",
     });
-    return { status: "pending", releaseRoot: root, target: { version: VERSION }, record };
+    return { status: "pending", record };
   });
   await runReleaseUpdateCli({
     json: true,
@@ -502,7 +502,7 @@ it.each(["followed", "expired-before-restart", "restart-unconfirmed", "no-restar
       if (scenario === "expired-before-restart") {
         vi.setSystemTime(deadline);
       }
-      return { status: "pending", target: { version: VERSION }, releaseRoot: root };
+      return { status: "pending" };
     });
     if (scenario === "restart-unconfirmed") {
       restartReply.mockRejectedValueOnce(
@@ -568,6 +568,8 @@ it.each(
 )(
   "persists the correct channel after $outcome (previous=$storedChannel)",
   async ({ storedChannel, outcome }) => {
+    install.kind = "package";
+    await fs.rm(path.join(root, ".git"), { recursive: true });
     const configPath = path.join(home.home, "openclaw.json");
     vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
     await fs.writeFile(
@@ -646,6 +648,8 @@ it.each(
 it.each(["refused", "failed"] as const)(
   "surfaces a config restore write failure after a known %s update",
   async (outcome) => {
+    install.kind = "package";
+    await fs.rm(path.join(root, ".git"), { recursive: true });
     const actual = await vi.importActual<typeof ConfigMutate>("../config/mutate.js");
     mutateConfig
       .mockImplementationOnce(actual.mutateConfigFileWithRetry)

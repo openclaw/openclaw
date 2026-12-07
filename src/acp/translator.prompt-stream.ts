@@ -261,23 +261,9 @@ export class AcpTranslatorPromptStream {
           }
           let sent = pending[sentField] ?? "";
           if (state === "final" && blockType === "text" && !fullText.startsWith(sent)) {
-            let boundary = pending.textLengthBeforeTool;
-            if (boundary instanceof Promise) {
-              const recovered = await boundary;
-              if (typeof recovered === "string") {
-                // Only retire narration that the editor actually received from this snapshot.
-                const count = Math.min(recovered.length, sent.length);
-                boundary = sent.startsWith(recovered.slice(0, count)) ? count : undefined;
-              } else {
-                boundary = recovered;
-              }
-              if (this.getPendingPrompt(sessionId, pending.idempotencyKey) !== pending) {
-                return;
-              }
-            }
-            // Native live text includes narration and a paragraph break; the final may be answer-only.
-            if (boundary !== undefined && boundary <= sent.length) {
-              sent = sent.slice(boundary).replace(/^\n{1,2}/u, "");
+            sent = await this.resolveSentReplyText(pending, fullText);
+            if (this.getPendingPrompt(sessionId, pending.idempotencyKey) !== pending) {
+              return;
             }
           }
           if (fullText.length <= sent.length || !fullText.startsWith(sent)) {
@@ -680,6 +666,28 @@ export class AcpTranslatorPromptStream {
     });
   }
 
+  private async resolveSentReplyText(pending: AcpPendingPrompt, fullText: string | undefined) {
+    const sent = pending.sentText ?? "";
+    if (!fullText || fullText.startsWith(sent)) {
+      return sent;
+    }
+    let boundary = pending.textLengthBeforeTool;
+    if (boundary instanceof Promise) {
+      const recovered = await boundary;
+      if (typeof recovered === "string") {
+        // Only retire narration that the editor actually received from this snapshot.
+        const count = Math.min(recovered.length, sent.length);
+        boundary = sent.startsWith(recovered.slice(0, count)) ? count : undefined;
+      } else {
+        boundary = recovered;
+      }
+    }
+    // Native live text includes narration and a paragraph break; the final may be answer-only.
+    return boundary !== undefined && boundary <= sent.length
+      ? sent.slice(boundary).replace(/^\n{1,2}/u, "")
+      : sent;
+  }
+
   private async readCommittedReply(pending: AcpPendingPrompt, result?: AcpAgentWaitResult) {
     const signal =
       this.sessionStore.getSession(pending.sessionId)?.abortController?.signal ??
@@ -751,7 +759,7 @@ export class AcpTranslatorPromptStream {
   /** Streams committed reply text the live stream did not deliver; the prompt settles as before. */
   private async emitCommittedReplyRemainder(pending: AcpPendingPrompt): Promise<void> {
     const fullText = (await this.readCommittedReply(pending)).outputText?.trimEnd() ?? "";
-    const sent = pending.sentText ?? "";
+    const sent = await this.resolveSentReplyText(pending, fullText);
     if (
       fullText.length <= sent.length ||
       !fullText.startsWith(sent) ||
@@ -782,12 +790,12 @@ export class AcpTranslatorPromptStream {
         return;
       }
     }
+    const reply = await this.readCommittedReply(pending, result);
     if (result.status === "timeout" && (disposition === "empty" || disposition === "silent")) {
       return this.finishPrompt(sessionId, pending, "cancelled", {
         interruption: result.error?.trim() || "The run timed out before replying.",
       });
     }
-    const reply = await this.readCommittedReply(pending, result);
     if (
       reply.unavailable === "history-request-failed" &&
       pending.disconnectContext &&
@@ -796,7 +804,8 @@ export class AcpTranslatorPromptStream {
       // The newer disconnect owns the next history read and its grace deadline.
       return;
     }
-    // A live final or cancellation can win while history is being read.
+    const sentText = await this.resolveSentReplyText(pending, reply.outputText);
+    // A live final or cancellation can win while history or its tool boundary is being read.
     if (!this.claimPendingPrompt(pending)) {
       return;
     }
@@ -805,7 +814,6 @@ export class AcpTranslatorPromptStream {
       // Committed history can confirm a run that had no terminal reply metadata.
       void pending.confirmAcceptance?.();
     }
-    const sentText = pending.sentText ?? "";
     const unavailable =
       reply.unavailable ??
       (disposition !== "silent" && outputText?.startsWith(sentText) === false

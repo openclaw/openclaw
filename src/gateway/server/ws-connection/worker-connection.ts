@@ -52,6 +52,7 @@ import {
 } from "../../worker-environments/placement-turn-claim-events.js";
 import { isReplayableWorkerTranscriptCommitError } from "../../worker-environments/transcript-commit-failure.js";
 import type { PublicWorkerIngressContext } from "../public-worker-ingress-context.js";
+import { createWorkerFrameWriteObserver } from "../worker-frame-write.js";
 import { raiseGatewayReceiverPayloadLimit } from "../ws-receiver.js";
 import type { GatewayWsClient, WsHandshakePhase } from "../ws-types.js";
 import type { GatewayWsMessageHandlerParams } from "./message-handler-types.js";
@@ -104,7 +105,7 @@ type WorkerWsMessageHandlerParams = {
   advanceHandshakePhase(phase: WsHandshakePhase): void;
   setCloseCause(cause: string): void;
   setLastFrameMeta(meta: { type?: string; method?: string }): void;
-  logGateway: Pick<GatewayWsMessageHandlerParams["logGateway"], "warn" | "debug">;
+  logGateway: Pick<GatewayWsMessageHandlerParams["logGateway"], "warn" | "debug" | "isEnabled">;
   logWsControl: WorkerLogger;
   publicAdmission?: PublicWorkerIngressContext;
 };
@@ -114,6 +115,7 @@ export function attachWorkerWsMessageHandler(params: WorkerWsMessageHandlerParam
   let expiryTimer: ReturnType<typeof setTimeout> | undefined;
   let disposed = false;
   let modelReportsSupported = false;
+  let transcriptCommitFailed = false;
   const toolOperations = new Set<string>();
   const connectionToolLifetime = new AbortController();
   const cleanup = () => {
@@ -351,7 +353,14 @@ export function attachWorkerWsMessageHandler(params: WorkerWsMessageHandlerParam
     params.setHandshakeState("connected");
     params.advanceHandshakePhase("session_attached");
     params.advanceHandshakePhase("hello_payload_prepared");
-    const sent = params.send(response);
+    const sent = params.send(
+      response,
+      createWorkerFrameWriteObserver(params.transport, params.logGateway, "Worker hello phase", {
+        connId: params.connId,
+        environmentId: admission.identity.environmentId,
+        runId: admission.identity.runId,
+      }),
+    );
     if (sent.kind === "sent") {
       params.logGateway.debug("worker hello-ok sent", {
         connId: params.connId,
@@ -467,6 +476,9 @@ export function attachWorkerWsMessageHandler(params: WorkerWsMessageHandlerParam
       payload?: unknown,
       error?: Parameters<Parameters<typeof dispatchWorkerRequest>[0]["respond"]>[2],
     ) => {
+      if (!ok && parsed.method === "worker.transcript.commit") {
+        transcriptCommitFailed = true;
+      }
       if (!canSend()) {
         diagnostics?.response("suppressed");
         return;
@@ -481,6 +493,12 @@ export function attachWorkerWsMessageHandler(params: WorkerWsMessageHandlerParam
         result.kind === "sent" ? result.bytes : undefined,
       );
     };
+    // FIFO settles the commit first; a rejected input must not buy provider work.
+    if (transcriptCommitFailed && parsed.method === WORKER_INFERENCE_METHODS[0]) {
+      respond(false, undefined, workerProtocolError("gateway-unavailable"));
+      diagnostics?.finish("rejected");
+      return;
+    }
     const dispatch = (signal?: AbortSignal) => {
       const invoke = () =>
         dispatchWorkerRequest({
