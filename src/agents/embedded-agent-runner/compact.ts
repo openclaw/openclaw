@@ -583,11 +583,11 @@ export async function compactEmbeddedAgentSessionDirect(
             resolvedPrimaryCandidate !== undefined &&
             sameRoute({ provider, model }, resolvedPrimaryCandidate);
           const preservesPrimaryAuth =
-            !configuredFallbackProfileId &&
+            (!configuredFallbackProfileId || params.authProfileIdSource === "user") &&
             (isPrimaryCandidate || primaryAuthProviders.has(resolveAuthProvider(provider)));
-          const authProfileId =
-            configuredFallbackProfileId ??
-            (preservesPrimaryAuth ? params.authProfileId : undefined);
+          const authProfileId = preservesPrimaryAuth
+            ? params.authProfileId
+            : configuredFallbackProfileId;
           return await compactEmbeddedAgentSessionDirectOnce({
             ...params,
             provider,
@@ -595,10 +595,10 @@ export async function compactEmbeddedAgentSessionDirect(
             agentHarnessId: isPrimaryCandidate ? params.agentHarnessId : undefined,
             requestedRouteResolution: isPrimaryCandidate ? undefined : "resolved",
             authProfileId,
-            authProfileIdSource: configuredFallbackProfileId
-              ? "user"
-              : preservesPrimaryAuth
-                ? params.authProfileIdSource
+            authProfileIdSource: preservesPrimaryAuth
+              ? params.authProfileIdSource
+              : configuredFallbackProfileId
+                ? "user"
                 : undefined,
             // The primary attempt retains its already prepared atomic plan. An
             // actual fallback may change runtime/auth class and must rebuild it.

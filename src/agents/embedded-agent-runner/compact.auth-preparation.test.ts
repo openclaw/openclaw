@@ -231,7 +231,9 @@ it.each(["direct", "queued"] as const)(
   },
 );
 
-it.each([false, true])("compacts after cooldown (same route=%s)", async (sameRoute) => {
+it.each(["cross-provider", "same-model", "user-pin"])("compacts with %s", async (mode) => {
+  const sameRoute = mode !== "cross-provider";
+  const sessionPin = mode === "user-pin";
   const backupProvider = sameRoute ? "primary" : "backup";
   const backupProfileId = sameRoute ? "primary:backup" : "backup:default";
   const baseParams = await prepareCompactionParams();
@@ -243,12 +245,14 @@ it.each([false, true])("compacts after cooldown (same route=%s)", async (sameRou
       [backupProfileId]: createApiKeyCredential(backupProvider, "test-backup-key"),
     },
     order: { primary: ["primary:default"] },
-    usageStats: {
-      "primary:default": {
-        cooldownUntil: Date.now() + 3_600_000,
-        cooldownReason: "rate_limit" as const,
-      },
-    },
+    usageStats: sessionPin
+      ? {}
+      : {
+          "primary:default": {
+            cooldownUntil: Date.now() + 3_600_000,
+            cooldownReason: "rate_limit" as const,
+          },
+        },
   };
   const runtimeAuthPlan = sameRoute
     ? prepareAgentRuntimeAuth({
@@ -269,6 +273,9 @@ it.each([false, true])("compacts after cooldown (same route=%s)", async (sameRou
     info: { ownsCompaction: false },
     compact: vi.fn(delegateCompactionToRuntime),
   });
+  if (sessionPin) {
+    sessionCompactImpl.mockRejectedValueOnce(new Error("404 The model `model` does not exist"));
+  }
 
   const result = await runOwnedCompaction(() =>
     compactEmbeddedAgentSession({
@@ -276,6 +283,8 @@ it.each([false, true])("compacts after cooldown (same route=%s)", async (sameRou
       agentDir,
       provider: "primary",
       model: "model",
+      authProfileId: sessionPin ? "primary:default" : undefined,
+      authProfileIdSource: sessionPin ? "user" : undefined,
       runtimeAuthPlan,
       trigger: "budget",
       config: {
@@ -283,7 +292,13 @@ it.each([false, true])("compacts after cooldown (same route=%s)", async (sameRou
           defaults: {
             model: {
               primary: "primary/model",
-              fallbacks: [sameRoute ? "primary/model@primary:backup" : "backup/model"],
+              fallbacks: [
+                sessionPin
+                  ? "primary/larger@primary:backup"
+                  : sameRoute
+                    ? "primary/model@primary:backup"
+                    : "backup/model",
+              ],
             },
           },
         },
@@ -292,8 +307,11 @@ it.each([false, true])("compacts after cooldown (same route=%s)", async (sameRou
   );
 
   expect(result, JSON.stringify(result)).toMatchObject({ ok: true, compacted: true });
-  expect(sessionCompactImpl).toHaveBeenCalledOnce();
-  expect(getApiKeyForModelMock).toHaveBeenCalledWith(
-    expect.objectContaining({ profileId: backupProfileId }),
+  expect(sessionCompactImpl).toHaveBeenCalledTimes(sessionPin ? 2 : 1);
+  expect(getApiKeyForModelMock).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      profileId: sessionPin ? "primary:default" : backupProfileId,
+      model: expect.objectContaining({ id: sessionPin ? "larger" : "model" }),
+    }),
   );
 });
