@@ -391,7 +391,13 @@ function workerDeployBuildConfig(
                 ? portable.slice(dependency + 1)
                 : path.relative(repoRoot, id).split(path.sep).join("/");
             });
-            return `worker/worker-chunk-${createHash("sha256").update(JSON.stringify(modules.toSorted())).digest("hex")}.mjs`;
+            return `worker/worker-chunk-${createHash("sha256")
+              .update(
+                JSON.stringify(
+                  modules.toSorted((left, right) => (left < right ? -1 : left > right ? 1 : 0)),
+                ),
+              )
+              .digest("hex")}.mjs`;
           }
         : "worker/worker-chunk-[hash].mjs",
       assetFileNames: "worker/[name][extname]",
@@ -548,6 +554,10 @@ function shouldAlwaysBundleDependency(id: string): boolean {
     // Bundle each HTML decoder from its importer: core and the HTML parsers use different majors.
     id === "entities" ||
     id === "entities/decode" ||
+    // Keep the HTML and XML parsers without installing their source and alternate module trees.
+    id === "linkedom" ||
+    id === "linkedom/worker" ||
+    id === "htmlparser2" ||
     id === "openclaw/plugin-sdk/ssrf-runtime-internal" ||
     id === "@openclaw/normalization-core" ||
     id.startsWith("@openclaw/normalization-core/") ||

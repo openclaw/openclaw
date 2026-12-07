@@ -111,6 +111,8 @@ export function collectProdResolvedPackagesFromLockfile(lockfileText) {
   // These build inputs ship as code in the core and AI bundles.
   for (const [importer, name] of [
     [".", "entities"],
+    [".", "htmlparser2"],
+    [".", "linkedom"],
     [".", "tar"],
     ["packages/ai", "@mistralai/mistralai"],
   ]) {

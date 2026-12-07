@@ -362,9 +362,6 @@ importers:
       hosted-git-info:
         specifier: 10.1.1
         version: 10.1.1
-      htmlparser2:
-        specifier: 12.0.0
-        version: 12.0.0
       iconv-lite:
         specifier: 0.7.3
         version: 0.7.3
@@ -386,9 +383,6 @@ importers:
       kysely:
         specifier: 0.29.9
         version: 0.29.9
-      linkedom:
-        specifier: 0.18.15
-        version: 0.18.15
       minimatch:
         specifier: 10.2.6
         version: 10.2.6
@@ -546,6 +540,9 @@ importers:
       highlight.js:
         specifier: 11.12.0
         version: 11.12.0
+      htmlparser2:
+        specifier: 12.0.0
+        version: 12.0.0
       ipaddr.js:
         specifier: 2.5.0
         version: 2.5.0
@@ -555,6 +552,9 @@ importers:
       jsdom:
         specifier: 30.1.3
         version: 30.1.3(@noble/hashes@2.4.0)
+      linkedom:
+        specifier: 0.18.15
+        version: 0.18.15
       markdown-it:
         specifier: 15.0.3
         version: 15.0.3
