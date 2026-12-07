@@ -176,18 +176,25 @@ function readSessionTranscriptProjectionState(
   };
 }
 
-/** Maintenance detects historical prefix loss with key seeks; reads keep their watermark check. */
-function selectLeadingRowsMissing(db: EngineConnection, sessionId: string | Expression<string>) {
+/** Maintenance checks the saved position bounds with index seeks. */
+function hasInvalidProjectionPositions(
+  db: EngineConnection,
+  sessionId: string | Expression<string>,
+  eventCount: Expression<number | null>,
+  messageCount: Expression<number | null>,
+) {
   const kysely = getIndexKysely(db);
   const eb = expressionBuilder<TranscriptIndexDatabase>();
+  const active = kysely
+    .selectFrom("session_transcript_active_events")
+    .select("session_id")
+    .where("session_id", "=", sessionId);
   return eb.and([
-    eb.exists(
-      kysely
-        .selectFrom("session_transcript_index_state")
-        .select("session_id")
-        .where("session_id", "=", sessionId)
-        .where("active_event_count", ">", 0),
-    ),
+    eb.or([
+      eb.and([eb(eventCount, ">", 0), eb.not(eb.exists(active.where("active_position", "=", 0)))]),
+      eb.exists(active.where("active_position", ">=", eventCount)),
+      eb.exists(active.where("message_position", ">=", messageCount)),
+    ]),
     // Cold bodies cannot serve a hot rebuild. Restore owns making them available again.
     eb.not(
       eb.exists(
@@ -197,15 +204,6 @@ function selectLeadingRowsMissing(db: EngineConnection, sessionId: string | Expr
           .where("session_id", "=", sessionId),
       ),
     ),
-    eb.not(
-      eb.exists(
-        kysely
-          .selectFrom("session_transcript_active_events")
-          .select("session_id")
-          .where("session_id", "=", sessionId)
-          .where("active_position", "=", 0),
-      ),
-    ),
   ]);
 }
 
@@ -213,7 +211,7 @@ function selectLeadingRowsMissing(db: EngineConnection, sessionId: string | Expr
 export function selectSessionTranscriptIndexStatus(
   db: EngineConnection,
   sessionId: string | Expression<string>,
-  options: { leadingGap?: boolean } = {},
+  options: { checkPositions?: boolean } = {},
 ) {
   const kysely = getIndexKysely(db);
   const postgres = isPostgresSqlConnection(db);
@@ -238,7 +236,16 @@ export function selectSessionTranscriptIndexStatus(
           eb("state.needs_rebuild", distinct, 0),
           eb("state.indexed_seq", distinct, eb.ref("latest.seq")),
           eb("state.has_unclassified", "=", postgres ? sql.lit(true) : 1),
-          ...(options.leadingGap ? [selectLeadingRowsMissing(db, sessionId)] : []),
+          ...(options.checkPositions
+            ? [
+                hasInvalidProjectionPositions(
+                  db,
+                  sessionId,
+                  eb.ref("state.active_event_count"),
+                  eb.ref("state.active_message_count"),
+                ),
+              ]
+            : []),
         ])
         .as("needs_reconcile"),
     );
@@ -750,7 +757,12 @@ function selectSessionsNeedingTranscriptIndexReconcile(db: EngineConnection) {
                 .where("pending.context_eligible", "is", null),
             ),
           ]),
-          selectLeadingRowsMissing(db, eb.ref("session_windows.session_id")),
+          hasInvalidProjectionPositions(
+            db,
+            eb.ref("session_windows.session_id"),
+            eb.ref("st.active_event_count"),
+            eb.ref("st.active_message_count"),
+          ),
         ]),
       )
       // Ordering keeps the session-window scan and one latest-row index seek per session.
