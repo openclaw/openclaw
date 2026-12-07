@@ -925,12 +925,14 @@ async function prepareCliRunContextWithinReadFence(
     const mcpClientGrant = mcpClient.grant;
     const bindMcpClientGrantAdmission = (
       admittedRunContext: NonNullable<RunCliAgentParams["admittedRunContext"]>,
+      skillsSnapshot: RunCliAgentParams["skillsSnapshot"],
     ) => {
       if (
         !bindMcpLoopbackClientGrantAdmission({
           token: mcpClientGrant.token,
           runtimeOwnerToken: runtime.ownerToken,
           admittedRunContext,
+          ...(skillsSnapshot?.resolvedSkills?.length ? { skillsSnapshot } : {}),
         })
       ) {
         throw new Error("CLI MCP client grant is no longer valid for this admitted run");
@@ -1623,7 +1625,10 @@ async function prepareCliRunContextWithinReadFence(
                 );
                 const replacement = await mintProcessGrant();
                 transportCleanup = replacement.cleanup;
-                replacement.bindMcpClientGrantAdmission(preparedParams.admittedRunContext);
+                replacement.bindMcpClientGrantAdmission(
+                  preparedParams.admittedRunContext,
+                  preparedSkills.skillsSnapshot,
+                );
                 const capture = replacement.mcpClientGrantCapture;
                 const overlay = await preparedBackend.renderRecoveryOverlay(capture.transportToken);
                 transportCleanup = sequenceCliCleanups(overlay.cleanup, replacement.cleanup);
@@ -1699,7 +1704,10 @@ async function prepareCliRunContextWithinReadFence(
         },
         workspaceResolution.agentId,
       );
-      grant?.bindMcpClientGrantAdmission(preparedParams.admittedRunContext);
+      grant?.bindMcpClientGrantAdmission(
+        preparedParams.admittedRunContext,
+        preparedSkills.skillsSnapshot,
+      );
       if (!isControlOperation) {
         recordAdmittedModelRoutingDecision({
           admittedRunContext: preparedParams.admittedRunContext,
