@@ -3,18 +3,13 @@ import Foundation
 /// Composes credentials for Gateway-owned HTTP routes without replacing a proxy login.
 public enum GatewayHTTPAuthorization {
     public static let header = "X-OpenClaw-Gateway-Authorization"
-    public static let acceptedHeader = "X-OpenClaw-Gateway-Authorization-Accepted"
 
     public static func needsDedicatedHeader(_ request: URLRequest) -> Bool {
         guard let authorization = request.value(forHTTPHeaderField: "Authorization") else { return false }
         return !authorization.lowercased().hasPrefix("bearer ")
     }
 
-    public static func accepted(_ response: HTTPURLResponse) -> Bool {
-        response.value(forHTTPHeaderField: self.acceptedHeader) == "v1"
-    }
-
-    /// Mutations use only a previously qualified transport; they are never retried here.
+    /// The current authenticated connection selects transport; mutations are never retried here.
     public static func authorize(
         _ original: URLRequest,
         credential: String,

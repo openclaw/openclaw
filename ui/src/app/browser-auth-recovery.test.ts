@@ -1,4 +1,3 @@
-import { racePromiseWithAbortSignal } from "@openclaw/retry";
 /* @vitest-environment jsdom */
 import { getByRole } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -184,367 +183,124 @@ describe("browser sign-in recovery", () => {
     ]);
   });
 
-  it.each([true, false])(
-    "requires a verified transport receipt before a Basic-protected write (ack=%s)",
-    async (ack) => {
-      getAuth = () => ({ settings: { token: "secret" } });
-      const writes: Array<{ ordinary: string | null; dedicated: string | null }> = [];
-      vi.stubGlobal("fetch", async (url: string | URL, init: RequestInit) => {
-        const path = new URL(url, window.location.origin).pathname;
+  it("selects the current hello transport without preliminary requests", async () => {
+    let capability = true;
+    getAuth = () => ({
+      hello: { features: { capabilities: capability ? ["gateway-http-authorization-v1"] : [] } },
+      settings: { token: "secret" },
+    });
+    const requests: Array<{ method: string; ordinary: string | null; dedicated: string | null }> =
+      [];
+    vi.stubGlobal("fetch", async (_url: string | URL, init: RequestInit = {}) => {
+      const headers = new Headers(init.headers);
+      requests.push({
+        method: init.method ?? "GET",
+        ordinary: headers.get("Authorization"),
+        dedicated: headers.get("X-OpenClaw-Gateway-Authorization"),
+      });
+      return new Response(null, { status: 204 });
+    });
+    const request = (method: string) =>
+      fetchWithControlUiAuth(
+        "/nested/resource",
+        {
+          method,
+          signal: new AbortController().signal,
+        },
+        ["secret"],
+        () => true,
+      );
+    await Promise.all([request("PUT"), request("POST"), request("GET")]);
+    notifyBrowserAuthRestored();
+    await request("PUT");
+    capability = false;
+    await request("PUT");
+    capability = true;
+    await request("PUT");
+    expect(requests.map((r) => r.method)).toEqual(["PUT", "POST", "GET", "PUT", "PUT", "PUT"]);
+    expect(requests.map((r) => [r.ordinary, r.dedicated])).toEqual([
+      [null, "Bearer secret"],
+      [null, "Bearer secret"],
+      [null, "Bearer secret"],
+      [null, "Bearer secret"],
+      ["Bearer secret", null],
+      [null, "Bearer secret"],
+    ]);
+  });
+
+  it.each([
+    { capability: true, accepted: false, rejected: true, retries: true },
+    { capability: true, accepted: true, rejected: true, retries: false },
+    { capability: true, accepted: false, rejected: false, retries: false },
+    { capability: false, accepted: false, rejected: false, retries: false },
+  ])(
+    "requires this mutation's pre-dispatch rejection (capability=$capability, accepted=$accepted, rejected=$rejected)",
+    async ({ capability, accepted, rejected, retries }) => {
+      getAuth = () => ({
+        hello: { features: { capabilities: capability ? ["gateway-http-authorization-v1"] : [] } },
+        settings: { token: "expired" },
+        password: "secret",
+      });
+      const writes: string[] = [];
+      vi.stubGlobal("fetch", async (_url: string | URL, init: RequestInit = {}) => {
         const headers = new Headers(init.headers);
-        if (init.method === "PUT") {
-          writes.push({
-            ordinary: headers.get("Authorization"),
-            dedicated: headers.get("X-OpenClaw-Gateway-Authorization"),
-          });
-          return new Response(null, { status: 503 });
-        }
-        if (path.endsWith("/upload")) {
-          return new Response(null, {
-            status: 401,
-            headers: { "WWW-Authenticate": 'Basic realm="proxy"' },
-          });
+        const credential =
+          headers.get("X-OpenClaw-Gateway-Authorization") ?? headers.get("Authorization") ?? "";
+        writes.push(`${init.method}:${credential}`);
+        if (credential === "Bearer secret") {
+          return new Response(null, { status: 204 });
         }
         return new Response(null, {
-          headers: ack ? { "X-OpenClaw-Gateway-Authorization-Accepted": "v1" } : {},
+          status: 401,
+          headers: {
+            ...(accepted ? { "X-OpenClaw-Gateway-Authorization-Accepted": "v1" } : {}),
+            ...(rejected ? { "X-OpenClaw-Gateway-Authorization-Rejected": "v1" } : {}),
+          },
         });
       });
-      const request = fetchControlUiResource("/nested/upload", {
-        method: "PUT",
-        body: "bytes",
-        headers: { Authorization: "Bearer upload-ticket" },
-      });
-      if (ack) {
-        expect((await request).status).toBe(503);
-        expect(writes).toEqual([{ ordinary: null, dedicated: "Bearer upload-ticket" }]);
-      } else {
-        await expect(request).rejects.toThrow("could not verify");
-        expect(writes).toEqual([]);
-      }
-    },
-  );
-
-  it.each([true, false])(
-    "uses a verified Gateway transport when only the write requires Basic (ack=%s)",
-    async (ack) => {
-      getAuth = () => ({ settings: { token: "secret" } });
-      const writes: Array<{ path: string; authorization: string | null }> = [];
-      vi.stubGlobal("fetch", async (url: string | URL, init: RequestInit) => {
-        const path = new URL(url, window.location.origin).pathname;
-        const headers = new Headers(init.headers);
-        if (init.method === "HEAD") {
-          return new Response(null, {
-            headers:
-              ack && path.endsWith("/control-ui-config.json")
-                ? { "X-OpenClaw-Gateway-Authorization-Accepted": "v1" }
-                : {},
-          });
-        }
-        const authorization = headers.get("Authorization");
-        writes.push({ path, authorization });
-        const accepted = ack
-          ? authorization === null &&
-            headers.get("X-OpenClaw-Gateway-Authorization") === "Bearer secret"
-          : authorization === "Bearer secret";
-        return new Response(null, { status: accepted ? 204 : 401 });
-      });
-      for (const path of ["/nested/upload", "/api/channels/example/default/settings"]) {
-        const response = await fetchControlUiResource(path, {
-          method: "PUT",
-          body: "bytes",
-          headers: { Authorization: "Bearer secret" },
-        });
-        expect(response.status).toBe(204);
-      }
-      expect(writes).toEqual([
-        { path: "/nested/upload", authorization: ack ? null : "Bearer secret" },
-        {
-          path: "/api/channels/example/default/settings",
-          authorization: ack ? null : "Bearer secret",
-        },
-      ]);
-    },
-  );
-
-  it.each(["reset", "timeout", "cancel"])(
-    "preserves ordinary writes after inconclusive HEAD probes (%s)",
-    async (failure) => {
-      getAuth = () => ({ settings: { token: "secret" } });
-      const controller = new AbortController();
-      const writes: Array<string | null> = [];
-      vi.stubGlobal("fetch", async (_url: string | URL, init: RequestInit) => {
-        if (init.method === "HEAD") {
-          if (failure === "cancel") {
-            controller.abort();
-            controller.signal.throwIfAborted();
-          }
-          throw failure === "timeout"
-            ? new DOMException("Probe timed out", "TimeoutError")
-            : new TypeError("Failed to fetch");
-        }
-        writes.push(new Headers(init.headers).get("Authorization"));
-        return new Response(null, { status: 204 });
-      });
-      const request = fetchControlUiResource("/api/channels/example/default/settings", {
-        method: "PUT",
-        body: "bytes",
-        headers: { Authorization: "Bearer secret" },
-        signal: controller.signal,
-      });
-      if (failure === "cancel") {
-        await expect(request).rejects.toMatchObject({ name: "AbortError" });
-        expect(writes).toEqual([]);
-      } else {
-        expect((await request).status).toBe(204);
-        expect(writes).toEqual(["Bearer secret"]);
-      }
-    },
-  );
-
-  it("bounds the entire write qualification when HEAD requests time out", async () => {
-    getAuth = () => ({
-      hello: { auth: { deviceToken: "expired" } },
-      settings: { token: "secret" },
-      password: "backup",
-    });
-    vi.useFakeTimers();
-    vi.spyOn(AbortSignal, "timeout").mockImplementation((delay) => {
-      const deadline = new AbortController();
-      setTimeout(() => deadline.abort(new DOMException("Probe timed out", "TimeoutError")), delay);
-      return deadline.signal;
-    });
-    const caller = new AbortController();
-    onTestFinished(() => caller.abort());
-    const writes: Array<string | null> = [];
-    vi.stubGlobal("fetch", async (_url: string | URL, init: RequestInit) => {
-      if (init.method === "HEAD") {
-        init.signal?.throwIfAborted();
-        return await new Promise<Response>((_resolve, reject) => {
-          init.signal?.addEventListener(
-            "abort",
-            () => reject(new DOMException("Probe timed out", "TimeoutError")),
-            { once: true },
-          );
-        });
-      }
-      writes.push(new Headers(init.headers).get("Authorization"));
-      return new Response(null, {
-        status: new Headers(init.headers).get("Authorization") === "Bearer expired" ? 401 : 204,
-      });
-    });
-    const write = () =>
-      fetchWithControlUiAuth(
+      const request = fetchWithControlUiAuth(
         "/nested/upload",
         {
           method: "PUT",
-          body: "bytes",
-          signal: caller.signal,
+          signal: new AbortController().signal,
         },
-        ["expired", "secret", "backup"],
-        () => true,
-      );
-    const request = write().then(
-      (response) => response.status,
-      () => "aborted",
-    );
-    await vi.advanceTimersByTimeAsync(5_000);
-    expect(await Promise.race([request, Promise.resolve("pending")])).toBe(204);
-    expect(writes).toEqual(["Bearer expired", "Bearer secret"]);
-    expect((await write()).status).toBe(204);
-    expect(writes).toEqual(["Bearer expired", "Bearer secret", "Bearer expired", "Bearer secret"]);
-  });
-
-  it("shares cold qualification, preserves waiter cancellation, and retires connection facts", async () => {
-    let connId = "first";
-    let token = "secret";
-    getAuth = () => ({ hello: { server: { connId } }, settings: { token } });
-    const first = createDeferred<Response>();
-    let heads = 0;
-    let writes = 0;
-    vi.stubGlobal("fetch", async (_url: string | URL, init: RequestInit) => {
-      if (init.method === "HEAD") {
-        heads++;
-        return heads === 1
-          ? racePromiseWithAbortSignal(first.promise, init.signal ?? undefined)
-          : new Response(null, { headers: { "X-OpenClaw-Gateway-Authorization-Accepted": "v1" } });
-      }
-      writes++;
-      return new Response(null, {
-        status: 204,
-        headers: { "X-OpenClaw-Gateway-Authorization-Accepted": "v1" },
-      });
-    });
-    const write = (signal = new AbortController().signal) =>
-      fetchWithControlUiAuth("/nested/upload", { method: "PUT", signal }, [token], () => true);
-    const cancelled = new AbortController();
-    const abandoned = write(cancelled.signal);
-    const retained = write();
-    cancelled.abort();
-    await expect(abandoned).rejects.toMatchObject({ name: "AbortError" });
-    first.resolve(
-      new Response(null, { headers: { "X-OpenClaw-Gateway-Authorization-Accepted": "v1" } }),
-    );
-    expect((await retained).status).toBe(204);
-    expect((await write()).status).toBe(204);
-    expect({ heads, writes }).toEqual({ heads: 1, writes: 2 });
-    connId = "reconnected";
-    await write();
-    token = "replacement";
-    await write();
-    notifyBrowserAuthRestored();
-    await write();
-    expect({ heads, writes }).toEqual({ heads: 4, writes: 5 });
-  });
-
-  it("uses the current write's rejection receipt for legitimate fallback", async () => {
-    getAuth = () => ({ settings: { token: "secret" }, password: "backup" });
-    let expired = false;
-    const requests: string[] = [];
-    vi.stubGlobal("fetch", async (_url: string | URL, init: RequestInit) => {
-      const value = new Headers(init.headers).get("X-OpenClaw-Gateway-Authorization");
-      requests.push(`${init.method}:${value}`);
-      const accepted = value === "Bearer backup" || (!expired && value === "Bearer secret");
-      return new Response(null, {
-        status: accepted ? 204 : 401,
-        headers: accepted
-          ? { "X-OpenClaw-Gateway-Authorization-Accepted": "v1" }
-          : { "X-OpenClaw-Gateway-Authorization-Rejected": "v1" },
-      });
-    });
-    const write = () =>
-      fetchWithControlUiAuth(
-        "/nested/upload",
-        { method: "PUT", signal: new AbortController().signal },
-        ["secret", "backup"],
-        () => true,
-      );
-    expect((await write()).status).toBe(204);
-    requests.length = 0;
-    expired = true;
-    expect((await write()).status).toBe(204);
-    expect(requests).toEqual(["PUT:Bearer secret", "PUT:Bearer backup"]);
-  });
-
-  it("does not replay a mutation using a cached credential rejection", async () => {
-    getAuth = () => ({ settings: { token: "expired" }, password: "secret" });
-    let changedBackend = false;
-    const writes: string[] = [];
-    vi.stubGlobal("fetch", async (_url: string | URL, init: RequestInit) => {
-      const credential = new Headers(init.headers).get("X-OpenClaw-Gateway-Authorization");
-      if (init.method !== "HEAD") {
-        writes.push(credential ?? "");
-      }
-      if (changedBackend && init.method !== "HEAD") {
-        // The route accepted this mutation; an intermediary lost its receipt.
-        return new Response(null, { status: 401 });
-      }
-      const accepted = credential === "Bearer secret";
-      return new Response(null, {
-        status: accepted ? 204 : 401,
-        headers: accepted
-          ? { "X-OpenClaw-Gateway-Authorization-Accepted": "v1" }
-          : { "X-OpenClaw-Gateway-Authorization-Rejected": "v1" },
-      });
-    });
-    const write = () =>
-      fetchWithControlUiAuth(
-        "/nested/upload",
-        { method: "PUT", signal: new AbortController().signal },
         ["expired", "secret"],
         () => true,
       );
-    expect((await write()).status).toBe(204);
-    writes.length = 0;
-    changedBackend = true;
-    await expect(write()).rejects.toThrow("on every Gateway route");
-    expect(writes).toEqual(["Bearer expired"]);
-  });
+      if (capability && !accepted && !rejected) {
+        await expect(request).rejects.toThrow("on every Gateway route");
+      } else {
+        expect((await request).status).toBe(retries ? 204 : 401);
+      }
+      expect(writes.filter((entry) => entry.startsWith("PUT:"))).toEqual(
+        retries ? ["PUT:Bearer expired", "PUT:Bearer secret"] : ["PUT:Bearer expired"],
+      );
+    },
+  );
 
-  it("keeps an explicit Basic challenge authoritative after an inconclusive bootstrap probe", async () => {
-    getAuth = () => ({ settings: { token: "secret" } });
-    let writes = 0;
-    vi.stubGlobal("fetch", async (url: string | URL, init: RequestInit) => {
-      if (init.method !== "HEAD") {
-        writes++;
-        return new Response(null, { status: 204 });
-      }
-      if (new URL(url, window.location.origin).pathname.endsWith("/control-ui-config.json")) {
-        throw new TypeError("Failed to fetch");
-      }
+  it("reports the older Gateway's Basic conflict after the actual request", async () => {
+    getAuth = () => ({ hello: { features: { capabilities: [] } }, settings: { token: "secret" } });
+    const methods: string[] = [];
+    vi.stubGlobal("fetch", async (_url: string | URL, init: RequestInit = {}) => {
+      methods.push(init.method ?? "GET");
       return new Response(null, {
         status: 401,
         headers: { "WWW-Authenticate": 'Basic realm="proxy"' },
       });
     });
     await expect(
-      fetchControlUiResource("/nested/upload", {
-        method: "PUT",
-        body: "bytes",
-        headers: { Authorization: "Bearer secret" },
-      }),
-    ).rejects.toThrow("could not verify");
-    expect(writes).toBe(0);
-  });
-
-  it.each([true, false])(
-    "does not replay a rejected write after transport negotiation (accepted=%s)",
-    async (accepted) => {
-      getAuth = () => ({ settings: { token: "secret" }, password: "backup" });
-      let writes = 0;
-      vi.stubGlobal("fetch", async (_url: string | URL, init: RequestInit) => {
-        if (init.method === "HEAD") {
-          return new Response(null, {
-            headers: { "X-OpenClaw-Gateway-Authorization-Accepted": "v1" },
-          });
-        }
-        writes++;
-        return new Response(null, {
-          status: 401,
-          headers: accepted ? { "X-OpenClaw-Gateway-Authorization-Accepted": "v1" } : {},
-        });
-      });
-      const request = fetchWithControlUiAuth(
-        "/api/channels/example/default/settings",
-        { method: "PUT", body: "bytes", signal: new AbortController().signal },
+      fetchWithControlUiAuth(
+        "/nested/upload",
+        {
+          method: "PUT",
+          signal: new AbortController().signal,
+        },
         ["secret", "backup"],
         () => true,
-      );
-      if (accepted) {
-        expect((await request).status).toBe(401);
-      } else {
-        await expect(request).rejects.toThrow("on every Gateway route");
-      }
-      expect(writes).toBe(1);
-    },
-  );
-
-  it("preserves saved-credential recovery after the current write credential is rejected", async () => {
-    getAuth = () => ({
-      hello: { auth: { deviceToken: "expired" } },
-      settings: { token: "secret" },
-    });
-    const writes: Array<string | null> = [];
-    vi.stubGlobal("fetch", async (_url: string | URL, init: RequestInit) => {
-      const credential = new Headers(init.headers).get("X-OpenClaw-Gateway-Authorization");
-      if (init.method !== "HEAD") {
-        writes.push(credential);
-      }
-      return new Response(null, {
-        status: credential === "Bearer secret" ? 204 : 401,
-        headers:
-          credential === "Bearer secret"
-            ? { "X-OpenClaw-Gateway-Authorization-Accepted": "v1" }
-            : { "X-OpenClaw-Gateway-Authorization-Rejected": "v1" },
-      });
-    });
-    const response = await fetchWithControlUiAuth(
-      "/api/channels/example/default/settings",
-      { method: "PUT", body: "bytes", signal: new AbortController().signal },
-      ["expired", "secret"],
-      () => true,
-    );
-    expect(response.status).toBe(204);
-    expect(writes).toEqual(["Bearer expired", "Bearer secret"]);
+      ),
+    ).rejects.toThrow("Update the Gateway");
+    expect(methods[0]).toBe("PUT");
+    expect(methods.filter((method) => method === "PUT")).toEqual(["PUT"]);
   });
 
   it.each(["browser", "native"])(
@@ -788,8 +544,6 @@ describe("browser sign-in recovery", () => {
     await expect.poll(() => restored.mock.calls.length).toBe(1);
     expect(credentials).toEqual([
       "Bearer expired-device-token",
-      "Bearer expired-device-token",
-      "Bearer stored-token",
       "Bearer stored-token",
       "Bearer stored-password",
     ]);

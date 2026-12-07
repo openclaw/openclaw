@@ -2,10 +2,9 @@ import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeUniqueTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
 import { formatUiExternalText } from "../lib/format-error.ts";
 import {
-  acceptedGatewayHttpAuthorization,
+  rejectedGatewayHttpAuthorization,
   fetchControlUiResource,
   reportBrowserAccessDenied,
-  type BrowserHttpAuthorizationAttempt,
 } from "./browser-http.ts";
 
 /** Decode a Gateway JSON response once, preserving validation details and HTTP status. */
@@ -36,10 +35,9 @@ export async function readControlUiJsonResponse(response: Response, signal: Abor
 
 export type ControlUiAuthSource = {
   hello?: {
-    server?: { connId?: string } | null;
+    features?: { capabilities?: string[] } | null;
     auth?: { deviceToken?: string | null } | null;
   } | null;
-  connectionRevision?: number;
   settings?: { token?: string | null } | null;
   password?: string | null;
 };
@@ -75,7 +73,6 @@ export async function fetchWithControlUiAuth(
   authCandidates: readonly string[],
   isCurrent: () => boolean,
 ): Promise<Response> {
-  const attempt: BrowserHttpAuthorizationAttempt = {};
   const candidates = authCandidates.length ? authCandidates : [""];
   const readOnly = !init.method || init.method === "GET" || init.method === "HEAD";
   for (let index = 0; ; index++) {
@@ -90,13 +87,13 @@ export async function fetchWithControlUiAuth(
         ...init,
         ...(token ? { headers: { ...init.headers, Authorization: `Bearer ${token}` } } : {}),
       },
-      attempt,
+      false,
     );
     init.signal.throwIfAborted();
-    // A mutation's 403 or accepted credential is not a rejected credential.
+    // Legacy 401s and missing receipts cannot prove a mutation was not executed.
     if (
       index === candidates.length - 1 ||
-      (!readOnly && acceptedGatewayHttpAuthorization(response)) ||
+      (!readOnly && !rejectedGatewayHttpAuthorization(response)) ||
       (response.status !== 401 && !(readOnly && response.status === 403))
     ) {
       if (response.status === 401) {

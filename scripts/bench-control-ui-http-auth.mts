@@ -8,6 +8,7 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 import { build } from "esbuild";
 import { chromium } from "playwright";
+import { WebSocket } from "ws";
 import { buildControlUiCspHeader } from "../src/gateway/control-ui-csp.ts";
 import { resolvePlaywrightChromiumExecutablePath } from "../ui/src/test-helpers/playwright-chromium.ts";
 import {
@@ -26,7 +27,7 @@ declare global {
     httpAuthBench: {
       bindBrowserHttpAuthorization: (
         root: URL,
-        credentials: () => string[],
+        credentialsOrCapability: () => string[] | boolean | null | undefined,
         connection?: () => string,
       ) => () => void;
       fetchWithControlUiAuth: (
@@ -45,7 +46,7 @@ const { values } = parseArgs({
   options: {
     gateway: { type: "string", default: "http://127.0.0.1:19733" },
     "old-gateway": { type: "string", default: "http://127.0.0.1:19731" },
-    baseline: { type: "string", default: "ed9587149b8aaefc71d9b29c222377977959b806" },
+    baseline: { type: "string", default: "414345fd6caecd40894b271d82f46e8d50d7f525" },
     samples: { type: "string", default: "10" },
     out: { type: "string" },
     trace: { type: "string" },
@@ -62,6 +63,62 @@ if (!values.out) {
 const repo = process.cwd();
 const token = "double-auth-synthetic-gateway-token";
 const basic = `Basic ${Buffer.from("proof:double-auth-synthetic-proxy-password").toString("base64")}`;
+async function readHttpCapability(gateway: string): Promise<boolean> {
+  const url = new URL(gateway);
+  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+  return new Promise((resolve, reject) => {
+    const socket = new WebSocket(url);
+    const timer = setTimeout(() => finish(new Error("Gateway hello timed out")), 10_000);
+    const finish = (error?: Error, available = false) => {
+      clearTimeout(timer);
+      socket.removeAllListeners();
+      socket.on("error", () => {});
+      socket.close();
+      if (error) {
+        reject(error);
+      } else {
+        resolve(available);
+      }
+    };
+    socket.on("error", finish);
+    socket.on("message", (data) => {
+      const frame = JSON.parse(String(data));
+      if (frame.type === "event" && frame.event === "connect.challenge") {
+        socket.send(
+          JSON.stringify({
+            type: "req",
+            id: "http-auth-bench",
+            method: "connect",
+            params: {
+              minProtocol: 3,
+              maxProtocol: 4,
+              client: {
+                id: "openclaw-probe",
+                version: "http-auth-bench",
+                platform: "node",
+                mode: "probe",
+              },
+              role: "operator",
+              scopes: ["operator.read"],
+              auth: { token },
+            },
+          }),
+        );
+      } else if (frame.type === "res" && frame.id === "http-auth-bench") {
+        if (!frame.ok) {
+          finish(new Error(`Gateway hello refused: ${frame.error?.message}`));
+        } else {
+          finish(
+            undefined,
+            frame.payload?.features?.capabilities?.includes("gateway-http-authorization-v1") ===
+              true,
+          );
+        }
+      }
+    });
+  });
+}
+const advertised = new Map<string, boolean>();
 for (const gateway of [values.gateway, values["old-gateway"]]) {
   const response = await fetch(new URL("/tools/invoke", gateway), {
     method: "POST",
@@ -73,6 +130,7 @@ for (const gateway of [values.gateway, values["old-gateway"]]) {
     throw new Error(`Gateway preflight failed at ${gateway}: HTTP ${response.status}`);
   }
   await response.arrayBuffer();
+  advertised.set(gateway, await readHttpCapability(gateway));
 }
 const sources = new Set(["ui/src/app/browser-http.ts", "ui/src/app/control-ui-auth.ts"]);
 const bundles = new Map<string, string>();
@@ -351,19 +409,30 @@ try {
           await page.addScriptTag({ content: bundles.get(ref)! });
         }
         await page.evaluate(
-          ({ token: authToken, stale, readOnly }) => {
+          ({
+            token: authToken,
+            stale,
+            readOnly,
+            capabilityFirst,
+            initialCapability,
+            oldCapability,
+          }) => {
             const api = window.httpAuthBench;
             let tokens = stale ? ["expired-synthetic-credential", authToken] : [authToken];
             let connection = "connection-a";
+            let capability = initialCapability;
             api.bindBrowserHttpAuthorization(
               new URL("/claw/", location.origin),
-              () => tokens,
+              capabilityFirst ? () => capability : () => tokens,
               () => connection,
             );
             Object.assign(window, {
               runHttpAuthWrite: async (change?: string) => {
                 if (change === "reconnect" || change === "rollback") {
                   connection = "connection-b";
+                  if (change === "rollback") {
+                    capability = oldCapability;
+                  }
                 }
                 if (change === "credentials") {
                   tokens = ["expired-synthetic-credential", authToken];
@@ -410,6 +479,10 @@ try {
             token,
             stale: scenario === "stale-first" || scenario === "stall-head",
             readOnly: scenario === "redirect-read",
+            capabilityFirst: ref === "working-tree",
+            initialCapability:
+              advertised.get(scenario === "old" ? values["old-gateway"] : values.gateway) ?? false,
+            oldCapability: advertised.get(values["old-gateway"]) ?? false,
           },
         );
         for (const phase of ["cold", "warm"] as const) {
@@ -436,7 +509,10 @@ try {
               scenario.startsWith("redirect-")
                 ? ref === "working-tree"
                   ? !item.error || redirected.length !== 0
-                  : item.status !== 200 || !redirected.some((request) => request.gatewayCredential)
+                  : item.error
+                    ? redirected.length !== 0
+                    : item.status !== 200 ||
+                      !redirected.some((request) => request.gatewayCredential)
                 : scenario === "strip"
                   ? !item.error?.includes("on every Gateway route")
                   : item.status !== 404,
@@ -444,29 +520,8 @@ try {
           ) {
             failures.push(`${sample}/${ref}/${scenario}/${phase}: unexpected outcome`);
           }
-          if (
-            ref === "working-tree" &&
-            phase === "warm" &&
-            [
-              "ordinary",
-              "old",
-              "method-basic",
-              "reset-head",
-              "stall-head",
-              "stale-first",
-              "concurrent",
-            ].includes(scenario) &&
-            wire.some((request) => request.method === "HEAD")
-          ) {
-            failures.push(`${sample}/${scenario}: warm qualification repeated`);
-          }
-          if (
-            ref === "working-tree" &&
-            scenario === "concurrent" &&
-            phase === "cold" &&
-            wire.filter((request) => request.method === "HEAD").length !== 1
-          ) {
-            failures.push(`${sample}/${scenario}: cold qualification was not shared`);
+          if (ref === "working-tree" && wire.some((request) => request.method === "HEAD")) {
+            failures.push(`${sample}/${scenario}/${phase}: unexpected qualification request`);
           }
           rows.push({
             sample,

@@ -130,8 +130,7 @@ export function bootstrapApplication(
     },
   );
   const getGatewayAuth = () => ({
-    connectionRevision: gateway.connectionRevision,
-    hello: gateway.snapshot.hello,
+    hello: gateway.snapshot.phase === "connected" ? gateway.snapshot.hello : null,
     settings: { token: gateway.connection.token },
     password: gateway.connection.password,
   });

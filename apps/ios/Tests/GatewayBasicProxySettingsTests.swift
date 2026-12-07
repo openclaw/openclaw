@@ -16,7 +16,9 @@ struct GatewayBasicProxySettingsTests {
     }
 
     @Test(.timeLimit(.minutes(1)), arguments: [false, true])
-    func `source resources retain Basic authentication and qualify the video transport`(dedicated: Bool) async throws {
+    func `source resources retain Basic authentication and select video transport from hello`(
+        dedicated: Bool) async throws
+    {
         let owner = "resource-proxy-\(UUID().uuidString)"
         let url = try #require(URL(string: "wss://127.0.0.1:1/claw"))
         let login = try GatewayBasicProxyLogin(url: url, username: "alice", password: "fixture")
@@ -52,7 +54,9 @@ struct GatewayBasicProxySettingsTests {
                     #"{"type":"res","id":"\#(id)","ok":true,"payload":{"runtimeConfig":{"gateway":{"controlUi":{"basePath":"/claw","automaticallyFetchFavicons":true}}}}}"#
                         .utf8)))
             }, receiveHook: { task, index in
-                if index == 0 { return .data(GatewayWebSocketTestSupport.connectChallengeData()) }
+                if index == 0 {
+                    return .data(GatewayWebSocketTestSupport.connectChallengeData())
+                }
                 return .data(GatewayWebSocketTestSupport.connectOkData(
                     id: task.snapshotConnectRequestID() ?? "connect", methods: ["config.get"],
                     capabilities: dedicated ? ["gateway-http-authorization-v1"] : []))
@@ -74,11 +78,13 @@ struct GatewayBasicProxySettingsTests {
             .init(config: config, gatewayID: owner, customHeaders: [:])
         })
         let usesTicketedUpload = await loader.supportsVideoUpload(route)
-        if usesTicketedUpload != dedicated { await gateway.disconnect() }
+        if usesTicketedUpload != dedicated {
+            await gateway.disconnect()
+        }
         try #require(usesTicketedUpload == dedicated)
         #expect(await loader.loadFavicon(host: "docs.example.com", ifCurrentRoute: route) == Data("png".utf8))
         #expect(requests.withLock { requests in
-            requests.count == (dedicated ? 2 : 1) &&
+            requests.count == 1 &&
                 requests.last?.url?.path == "/claw/__openclaw__/link-favicon/docs.example.com" &&
                 requests.allSatisfy { $0.value(forHTTPHeaderField: "Authorization") == "Basic YWxpY2U6Zml4dHVyZQ==" } &&
                 requests.allSatisfy {

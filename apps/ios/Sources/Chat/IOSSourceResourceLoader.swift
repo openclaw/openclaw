@@ -3,7 +3,6 @@ import OpenClawChatUI
 import OpenClawKit
 
 actor IOSSourceResourceLoader {
-    private var qualifiedDedicatedRoute: GatewayNodeSessionRoute?
     private let gateway: GatewayNodeSession
     private let connectionProvider: IOSMediaArtifactLoader.ConnectionProvider
     private var cached: (
@@ -19,7 +18,6 @@ actor IOSSourceResourceLoader {
     func invalidate() async {
         let previous = self.cached?.loader
         self.cached = nil
-        self.qualifiedDedicatedRoute = nil
         await previous?.invalidate()
     }
 
@@ -33,9 +31,9 @@ actor IOSSourceResourceLoader {
 
     func loadAgentAvatar(_ source: String, ifCurrentRoute route: GatewayNodeSessionRoute) async -> Data? {
         guard let connection = await connectionProvider(),
-              let context = await self.loadContext(ifCurrentRoute: route),
+              let context = await loadContext(ifCurrentRoute: route),
               let url = OpenClawSidebarAgentAvatarSource.resourceURL(source, context: context),
-              let (data, response) = try? await self.request(
+              let (data, response) = try? await request(
                   url: url,
                   maximumBytes: OpenClawSidebarAgentAvatarSource.maximumBytes,
                   connection: connection,
@@ -55,7 +53,7 @@ actor IOSSourceResourceLoader {
                   config: connection.config,
                   path: "api/users/\(id)/avatar",
                   queryItems: [URLQueryItem(name: "v", value: String(revision))]),
-              let (data, response) = try? await self.request(
+              let (data, response) = try? await request(
                   url: url,
                   maximumBytes: OpenClawSidebarAgentAvatarSource.maximumBytes,
                   connection: connection,
@@ -76,7 +74,7 @@ actor IOSSourceResourceLoader {
                   config: connection.config,
                   path: "__openclaw__/plugin-icon/" + id,
                   queryItems: []),
-              let (data, response) = try? await self.request(
+              let (data, response) = try? await request(
                   url: url,
                   maximumBytes: Self.maximumPluginIconBytes,
                   connection: connection,
@@ -104,9 +102,9 @@ actor IOSSourceResourceLoader {
             .thumbnailURL
         let buildURL = original ? OpenClawChatInboundMedia.originalURL : previewURL
         guard let connection = await connectionProvider(),
-              let context = await self.loadContext(ifCurrentRoute: route),
+              let context = await loadContext(ifCurrentRoute: route),
               let url = buildURL(source, context, sessionKey, agentID),
-              let (data, response) = try? await self.request(
+              let (data, response) = try? await request(
                   url: url,
                   maximumBytes: original
                       ? OpenClawChatInboundMedia.maximumOriginalBytes
@@ -123,14 +121,10 @@ actor IOSSourceResourceLoader {
     func supportsVideoUpload(_ route: GatewayNodeSessionRoute) async -> Bool {
         guard let connection = await connectionProvider(),
               connection.config.url.scheme?.lowercased() == "wss",
-              await self.isCurrent(connection: connection, route: route),
+              await isCurrent(connection: connection, route: route),
               let url = AuthenticatedControlUI.pageURL(
                   config: connection.config,
-                  path: "__openclaw__/assistant-media",
-                  queryItems: [
-                      URLQueryItem(name: "meta", value: "1"),
-                      URLQueryItem(name: "source", value: "media://inbound/http-authorization-probe"),
-                  ])
+                  path: "api/chat/video-upload")
         else { return false }
         let headers = if let ingress = connection.config.ingressAuthorization {
             try? await ingress.headers(url)
@@ -143,14 +137,7 @@ actor IOSSourceResourceLoader {
             request.setValue(value, forHTTPHeaderField: name)
         }
         guard GatewayHTTPAuthorization.needsDedicatedHeader(request) else { return true }
-        guard await self.gateway.supportsServerCapability(.gatewayHTTPAuthorization, ifCurrentRoute: route) == true
-        else { return false }
-        if self.qualifiedDedicatedRoute == route { return true }
-        // Native media stays available when dashboard hosting is disabled. Its
-        // metadata read authenticates before reporting the missing probe artifact.
-        _ = try? await self.request(url: url, maximumBytes: 1024 * 1024, connection: connection, route: route)
-        guard self.qualifiedDedicatedRoute == route else { return false }
-        return await self.isCurrent(connection: connection, route: route)
+        return await self.gateway.supportsServerCapability(.gatewayHTTPAuthorization, ifCurrentRoute: route) == true
     }
 
     /// Keep the temporary file private and alive until the pinned HTTP request finishes. The
@@ -228,8 +215,10 @@ actor IOSSourceResourceLoader {
             for (name, value) in headers {
                 request.setValue(value, forHTTPHeaderField: name)
             }
-            request = try GatewayHTTPAuthorization.authorize(
-                request, credential: ticket, dedicatedHeaderAvailable: self.qualifiedDedicatedRoute == route)
+            request = try await GatewayHTTPAuthorization.authorize(
+                request, credential: ticket,
+                dedicatedHeaderAvailable: self.gateway.supportsServerCapability(
+                    .gatewayHTTPAuthorization, ifCurrentRoute: route) == true)
             let session = GatewayTLSPinningSession(
                 params: GatewayTLSParams(
                     required: url.scheme == "https",
@@ -269,8 +258,8 @@ actor IOSSourceResourceLoader {
         if let cached, cached.route == route, Self.sameConnection(cached.connection, connection) {
             return cached.loader
         }
-        if let previous = self.cached {
-            self.cached = nil
+        if let previous = cached {
+            cached = nil
             Task { await previous.loader.invalidate() }
         }
         let gateway = self.gateway
@@ -342,9 +331,9 @@ actor IOSSourceResourceLoader {
         let session = GatewayTLSPinningSession(
             params: tls, allowsRedirects: false, allowsStoredCredentials: false)
         defer { session.finishTasksAndInvalidate() }
-        let supportsDedicated = await self.gateway.supportsServerCapability(
+        let supportsDedicated = await gateway.supportsServerCapability(
             .gatewayHTTPAuthorization, ifCurrentRoute: route) == true
-        let result = try await GatewayHTTPAuthorization.performRead(
+        return try await GatewayHTTPAuthorization.performRead(
             request,
             bearer: authorization.bearer,
             dedicatedHeaderAvailable: supportsDedicated,
@@ -369,12 +358,5 @@ actor IOSSourceResourceLoader {
             }
             return response
         }
-        if supportsDedicated, let response = result.1 as? HTTPURLResponse,
-           GatewayHTTPAuthorization.accepted(response),
-           await self.isCurrent(connection: connection, route: route)
-        {
-            self.qualifiedDedicatedRoute = route
-        }
-        return result
     }
 }

@@ -1,8 +1,10 @@
 import { createStore } from "solid-js";
+import { GATEWAY_SERVER_CAPS } from "../../../packages/gateway-protocol/src/server-capabilities.js";
 import { CONTROL_UI_BOOTSTRAP_CONFIG_PATH } from "../../../src/gateway/control-ui-bootstrap-contract.js";
 import { probeGatewayReachability } from "../api/gateway-browser-socket.ts";
 import { normalizeBasePath } from "../app-route-paths.ts";
 import { withPromiseModalHost } from "../components/promise-modal-host.ts";
+import { isGatewayCapabilityAdvertised } from "../lib/gateway-methods.ts";
 import { createIdleImport } from "../lib/idle-import.ts";
 import { openExternalUrlSafe } from "../lib/open-external-url.ts";
 import { listen } from "../lib/reactive/listener.ts";
@@ -59,14 +61,15 @@ export function startBrowserAuthRecovery(
   const root = new URL(`${normalizeBasePath(resourceBasePath)}/`, window.location.origin);
   const probeUrl = new URL(CONTROL_UI_BOOTSTRAP_CONFIG_PATH.slice(1), root);
   const lifetime = new AbortController();
-  const stopHttpAuthorization = bindBrowserHttpAuthorization(
-    root,
-    () => resolveControlUiAuthCandidates(getAuth()),
-    () => {
-      const source = getAuth();
-      return `${source.connectionRevision ?? 0}:${source.hello?.server?.connId ?? ""}`;
-    },
-  );
+  const stopHttpAuthorization = bindBrowserHttpAuthorization(root, () => {
+    const source = getAuth();
+    return source.hello
+      ? isGatewayCapabilityAdvertised(source, GATEWAY_SERVER_CAPS.GATEWAY_HTTP_AUTHORIZATION) ===
+          true
+      : resolveControlUiAuthCandidates(source).length > 0
+        ? null
+        : undefined;
+  });
   // Load the modal host while access is still valid; the dialog cannot fetch it
   // later. Opening the dialog retries a failed preload.
   const modalHost = createIdleImport(() =>

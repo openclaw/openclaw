@@ -1,5 +1,3 @@
-import { racePromiseWithAbortSignal } from "@openclaw/retry";
-import { CONTROL_UI_BOOTSTRAP_CONFIG_PATH } from "../../../src/gateway/control-ui-bootstrap-contract.js";
 import {
   GATEWAY_HTTP_AUTHORIZATION_HEADER,
   GATEWAY_HTTP_AUTHORIZATION_ACCEPTED_HEADER,
@@ -13,141 +11,24 @@ import { registerConnectionRecoveryEnglish } from "../i18n/locales/en-connection
 
 registerConnectionRecoveryEnglish();
 
-type HttpQualification = { dedicated: boolean };
-type HttpAuthorizationState = {
-  connection: string | null;
-  credentials: readonly string[];
-  lifetime: AbortController;
-  result?: HttpQualification;
-  pending?: Promise<HttpQualification>;
-};
 type HttpAuthorization = {
   root: URL;
-  readCredentials: () => readonly string[];
-  readConnection: () => string | null;
-  state?: HttpAuthorizationState;
-};
-/** One logical action keeps its probe budget across rejected-credential recovery. */
-export type BrowserHttpAuthorizationAttempt = {
-  state?: HttpAuthorizationState;
-  qualification?: HttpQualification;
-  deadline?: AbortSignal;
-  frontDoorChecked?: boolean;
+  readCapability: () => boolean | null | undefined;
 };
 let httpAuthorization: HttpAuthorization | undefined;
 
-function retireHttpAuthorization(owner: HttpAuthorization | undefined): void {
-  owner?.state?.lifetime.abort();
-  if (owner) {
-    owner.state = undefined;
-  }
-}
-
-/** The document's recovery lifetime owns HTTP transport selection for its Gateway. */
+/** The authenticated connection owns transport selection; unknown permits safe read recovery. */
 export function bindBrowserHttpAuthorization(
   root: URL,
-  readCredentials: () => readonly string[],
-  readConnection: () => string | null = () => null,
+  readCapability: () => boolean | null | undefined,
 ): () => void {
-  retireHttpAuthorization(httpAuthorization);
-  const owner: HttpAuthorization = { root, readCredentials, readConnection };
+  const owner: HttpAuthorization = { root, readCapability };
   httpAuthorization = owner;
   return () => {
-    retireHttpAuthorization(owner);
     if (httpAuthorization === owner) {
       httpAuthorization = undefined;
     }
   };
-}
-
-function currentHttpAuthorization(
-  owner: HttpAuthorization,
-  state: HttpAuthorizationState,
-): boolean {
-  const latest = owner.readCredentials();
-  return (
-    httpAuthorization === owner &&
-    state.connection === owner.readConnection() &&
-    state.credentials.length === latest.length &&
-    state.credentials.every((value, index) => value === latest[index])
-  );
-}
-
-function captureHttpAuthorization(owner: HttpAuthorization): HttpAuthorizationState {
-  if (!owner.state || !currentHttpAuthorization(owner, owner.state)) {
-    retireHttpAuthorization(owner);
-    owner.state = {
-      connection: owner.readConnection(),
-      credentials: owner.readCredentials(),
-      lifetime: new AbortController(),
-    };
-  }
-  return owner.state;
-}
-
-async function probeHttpAuthorization(
-  url: string | URL,
-  init: RequestInit,
-  signal: AbortSignal,
-): Promise<Response | undefined> {
-  try {
-    signal.throwIfAborted();
-    return await fetch(url, {
-      ...init,
-      method: "HEAD",
-      cache: "no-store",
-      redirect: "manual",
-      signal,
-    });
-  } catch {
-    // A failed HEAD says nothing about a working ordinary-Bearer route.
-    return undefined;
-  }
-}
-
-function qualifyHttpAuthorization(
-  owner: HttpAuthorization,
-  state: HttpAuthorizationState,
-): Promise<HttpQualification> {
-  if (state.result) {
-    return Promise.resolve(state.result);
-  }
-  if (state.pending) {
-    return state.pending;
-  }
-  const signal = AbortSignal.any([state.lifetime.signal, AbortSignal.timeout(5_000)]);
-  const pending = (async () => {
-    const result: HttpQualification = { dedicated: false };
-    const url = new URL(CONTROL_UI_BOOTSTRAP_CONFIG_PATH.slice(1), owner.root);
-    for (const token of state.credentials) {
-      if (signal.aborted) {
-        break;
-      }
-      const response = await probeHttpAuthorization(
-        url,
-        {
-          credentials: "same-origin",
-          headers: { [GATEWAY_HTTP_AUTHORIZATION_HEADER]: `Bearer ${token}` },
-        },
-        signal,
-      );
-      if (response?.ok && acceptedGatewayHttpAuthorization(response)) {
-        result.dedicated = true;
-        if (owner.state === state) {
-          state.result = result;
-        }
-        break;
-      }
-    }
-    return result;
-  })();
-  state.pending = pending;
-  void pending.finally(() => {
-    if (state.pending === pending) {
-      state.pending = undefined;
-    }
-  });
-  return pending;
 }
 
 function dedicatedAuthorization(init: RequestInit): RequestInit {
@@ -176,10 +57,19 @@ function requiresBasicAuthorization(response: Response): boolean {
   );
 }
 
+/** Only this response can establish that a mutation was refused before dispatch. */
+export function rejectedGatewayHttpAuthorization(response: Response): boolean {
+  return (
+    response.status === 401 &&
+    !acceptedGatewayHttpAuthorization(response) &&
+    response.headers.get(GATEWAY_HTTP_AUTHORIZATION_REJECTED_HEADER) ===
+      GATEWAY_HTTP_AUTHORIZATION_REJECTED_VALUE
+  );
+}
+
 async function fetchWithGatewayHttpAuthorization(
   url: string,
   init: RequestInit = {},
-  attempt: BrowserHttpAuthorizationAttempt = {},
 ): Promise<Response> {
   const owner = httpAuthorization;
   const target = owner && URL.parse(url, owner.root);
@@ -191,122 +81,38 @@ async function fetchWithGatewayHttpAuthorization(
   ) {
     return fetch(url, init);
   }
-  const state = attempt.state ?? captureHttpAuthorization(owner);
-  attempt.state = state;
-  const current = () => currentHttpAuthorization(owner, state);
+  const capability = owner.readCapability();
+  if (capability === undefined) {
+    return fetch(url, init);
+  }
   const readOnly = !init.method || /^(GET|HEAD)$/i.test(init.method);
-  const probeSignal = () => {
-    attempt.deadline ??= AbortSignal.timeout(5_000);
-    return AbortSignal.any([
-      attempt.deadline,
-      state.lifetime.signal,
-      ...(init.signal ? [init.signal] : []),
-    ]);
-  };
-  // An ordinary Bearer read can open Safari's native proxy-login sheet before
-  // JavaScript sees the 401. Try the independent header first on a new read
-  // lifetime; an older Gateway can safely fall back to ordinary Bearer.
-  let qualification =
-    attempt.qualification ?? (readOnly ? (state.result ?? { dedicated: true }) : undefined);
-  if (!readOnly && !qualification) {
-    if (state.result) {
-      qualification = state.result;
-      attempt.frontDoorChecked = true;
-    } else {
-      const signal = probeSignal();
-      try {
-        qualification = await racePromiseWithAbortSignal(
-          qualifyHttpAuthorization(owner, state),
-          signal,
-        );
-      } catch {
-        init.signal?.throwIfAborted();
-        qualification = { dedicated: false };
-      }
-    }
-    attempt.qualification = qualification;
-  }
-  if (!readOnly && !qualification?.dedicated && !attempt.frontDoorChecked) {
-    attempt.frontDoorChecked = true;
-    const frontDoor = await probeHttpAuthorization(
-      url,
-      {
-        headers: init.headers,
-        credentials: init.credentials ?? "same-origin",
-      },
-      probeSignal(),
-    );
-    if (frontDoor && requiresBasicAuthorization(frontDoor)) {
-      throw new Error(t("connection.browserSignIn.gatewayAuthorizationUnavailable"));
-    }
-  }
+  // A read before hello may try the separate header safely. This avoids a
+  // Safari Basic-login loop while the connection's capability is still unknown.
+  const dedicated = capability === true || (readOnly && capability === null);
   init.signal?.throwIfAborted();
-  if (!current()) {
-    throw new DOMException("Gateway request is no longer current", "AbortError");
-  }
-  const dedicated = qualification?.dedicated === true;
   const response = await fetch(url, dedicated ? dedicatedAuthorization(init) : init);
-  if (!readOnly && !dedicated && requiresBasicAuthorization(response)) {
-    state.result = undefined;
+  if (response.status !== 401 || acceptedGatewayHttpAuthorization(response)) {
+    return response;
+  }
+  if (dedicated && readOnly && capability === null) {
+    init.signal?.throwIfAborted();
+    if (httpAuthorization !== owner) {
+      return response;
+    }
+    // This is the actual resource read, never a qualification request or cache.
+    const alternate = await fetch(url, init);
+    void response.body?.cancel().catch(() => undefined);
+    return alternate;
+  }
+  if (dedicated && !rejectedGatewayHttpAuthorization(response)) {
+    void response.body?.cancel().catch(() => undefined);
+    throw new Error(t("connection.browserSignIn.gatewayAuthorizationRejected"));
+  }
+  if (!dedicated && requiresBasicAuthorization(response)) {
     void response.body?.cancel().catch(() => undefined);
     throw new Error(t("connection.browserSignIn.gatewayAuthorizationUnavailable"));
   }
-  if (
-    !readOnly &&
-    qualification?.dedicated &&
-    response.status === 401 &&
-    !acceptedGatewayHttpAuthorization(response)
-  ) {
-    state.result = undefined;
-    // Only this response can prove the mutation was refused before dispatch.
-    // A prior or later HEAD can hit a different backend or credential state.
-    if (
-      response.headers.get(GATEWAY_HTTP_AUTHORIZATION_REJECTED_HEADER) !==
-      GATEWAY_HTTP_AUTHORIZATION_REJECTED_VALUE
-    ) {
-      void response.body?.cancel().catch(() => undefined);
-      throw new Error(t("connection.browserSignIn.gatewayAuthorizationRejected"));
-    }
-  } else if (!readOnly && owner.state === state) {
-    if (acceptedGatewayHttpAuthorization(response)) {
-      state.result = { dedicated: true };
-    } else if (response.status === 401 || response.status === 403) {
-      state.result = undefined;
-    } else if (
-      !dedicated &&
-      response.status >= 200 &&
-      response.status < 500 &&
-      !state.result?.dedicated
-    ) {
-      // Retain the ordinary transport only after the real route answers. An
-      // inconclusive HEAD alone never becomes a connection-wide negative fact.
-      state.result = qualification;
-    }
-  }
-  if (readOnly && owner.state === state) {
-    if (acceptedGatewayHttpAuthorization(response)) {
-      state.result = { dedicated: true };
-    } else if (response.status === 401 || response.status === 403) {
-      state.result = undefined;
-    }
-  }
-  // Safari can conceal the proxy's Basic challenge behind the Gateway's final
-  // denial. Reads can safely try the other transport after a backend changes.
-  if (!readOnly || response.status !== 401 || acceptedGatewayHttpAuthorization(response)) {
-    return response;
-  }
-  init.signal?.throwIfAborted();
-  if (!current()) {
-    return response;
-  }
-  const alternate = await fetch(url, dedicated ? init : dedicatedAuthorization(init));
-  void response.body?.cancel().catch(() => undefined);
-  if (acceptedGatewayHttpAuthorization(alternate) && owner.state === state) {
-    if (!state.result?.dedicated) {
-      state.result = { dedicated: true };
-    }
-  }
-  return alternate;
+  return response;
 }
 
 // `null` is a refused Gateway reconnect rather than one failed resource.
@@ -345,7 +151,6 @@ export function subscribeBrowserAuthRestored(listener: () => void): () => void {
 }
 
 export function notifyBrowserAuthRestored(): void {
-  retireHttpAuthorization(httpAuthorization);
   // A retry can replace its resource subscription during notification.
   restoredListeners.publish();
 }
@@ -354,7 +159,7 @@ export function notifyBrowserAuthRestored(): void {
 export async function fetchControlUiResource(
   url: string,
   init?: RequestInit,
-  attempt?: BrowserHttpAuthorizationAttempt,
+  reportAuthFailure = true,
 ): Promise<Response> {
   const reportFailure = () => {
     if (!init?.signal?.aborted) {
@@ -362,9 +167,9 @@ export async function fetchControlUiResource(
     }
   };
   try {
-    const response = await fetchWithGatewayHttpAuthorization(url, init, attempt);
+    const response = await fetchWithGatewayHttpAuthorization(url, init);
     // The credential-recovery owner reports only its final rejected response.
-    if (response.status === 401 && !attempt) {
+    if (response.status === 401 && reportAuthFailure) {
       reportFailure();
     }
     return response;

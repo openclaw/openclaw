@@ -283,17 +283,18 @@ They do not guarantee exactly-once execution if a browser or network transport
 retries a request after losing its response. Operations that need that guarantee
 must provide their own idempotency contract.
 
-The Control UI tries the separate header first for authenticated reads, with
-ordinary Bearer fallback for older Gateways. It verifies the transport for the
-current connection and credentials. Later reads reuse it, and warm writes send their actual request
-without a preliminary HTTP request. A reconnect, Gateway selection, credential replacement, or renewed
-proxy login clears that result. Gateway upgrades and rollbacks are covered by
-the new connection. An explicit authentication rejection also clears the
-affected result. Failed or timed-out probes preserve ordinary Bearer access,
-and one logical action shares a five-second probe budget across credential
-recovery. Changing proxy forwarding rules without reconnecting can therefore
-produce one visible authentication failure before the next action verifies
-the transport again.
+The authenticated Gateway connection advertises whether it supports the separate
+header. The Control UI uses that capability for its actual reads and writes,
+including the first request after reconnect. It sends no preliminary transport
+qualification request. Older Gateways retain ordinary Bearer authentication.
+Before the connection finishes, safe reads may try both transports.
+
+A write retries another saved credential only when the response confirms rejection
+before execution. On older Gateways, an ambiguous authentication failure may
+require signing in or reconnecting before trying the action again. In a mixed-version
+backend pool, a request routed to an older backend can fail visibly until reconnect
+selects that backend's transport. Keep backend versions and forwarding rules
+consistent; missing response receipts never establish that a write did not run.
 
 Requests carrying the dedicated Gateway credential do not follow redirects.
 Use the final Gateway-owned HTTP route; a proxy sign-in redirect must not send

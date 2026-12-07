@@ -40,9 +40,12 @@ function mockBrowserHandoff() {
     Response.json({ bootstrapToken: "owner-bootstrap", bootstrapProfile: "owner" }),
   );
   vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) =>
-    input === "/control-ui-config.json"
-      ? Promise.resolve(new Response(null, { status: 401 }))
-      : fetchMock(input, init),
+    new URL(String(input), window.location.href).pathname ===
+    "/.well-known/openclaw/browser-bootstrap"
+      ? fetchMock(input, init)
+      : Promise.resolve(
+          init?.method === "HEAD" ? Response.json({}) : new Response(null, { status: 401 }),
+        ),
   );
   return fetchMock;
 }
@@ -144,8 +147,10 @@ describe("pending Gateway credentials", () => {
         .toBe(1);
       const [url, probeInit] = fetchMock.mock.calls.find(([, init]) => init?.method === "HEAD")!;
       expect(url).toBe("https://gateway.example/control-ui-config.json");
-      expect(probeInit?.redirect).toBe("manual");
-      expect(new Headers(probeInit?.headers).get("Authorization")).toBe(authorization);
+      expect(probeInit?.redirect).toBe(authorization ? "error" : "manual");
+      const headers = new Headers(probeInit?.headers);
+      expect(headers.get("Authorization")).toBeNull();
+      expect(headers.get("X-OpenClaw-Gateway-Authorization")).toBe(authorization);
     },
   );
 

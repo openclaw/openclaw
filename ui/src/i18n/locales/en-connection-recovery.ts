@@ -11,7 +11,7 @@ const enConnectionRecovery = {
       stillRequired: "Sign-in is still required. Finish signing in, then check again.",
       unavailable: "Couldn’t verify access. Check your connection and try again.",
       gatewayAuthorizationUnavailable:
-        "The Gateway could not verify separate HTTP authentication. Check that the proxy forwards X-OpenClaw-Gateway-Authorization.",
+        "Update the Gateway to use HTTP resources through this proxy login.",
       gatewayAuthorizationRejected:
         "HTTP authentication failed for this request. Check your Gateway secret and make sure the proxy forwards X-OpenClaw-Gateway-Authorization on every Gateway route.",
     },
