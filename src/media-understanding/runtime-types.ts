@@ -45,13 +45,20 @@ export type DescribeImageFileWithModelParams = Omit<
 export type PrepareImageDescriptionInputParams = Pick<
   DescribeImageFileWithModelParams,
   "filePath" | "mediaUrl" | "mime" | "cfg" | "timeoutMs"
-> & { modelOverride?: ProviderModelRef };
+> & {
+  modelCandidates?: readonly ProviderModelRef[];
+};
+
+type PreparedImageDescriptionInput = ImagesDescriptionInput & {
+  /** Size before normalization, for per-model attachment limits. */
+  originalByteLength?: number;
+};
 
 export type DescribePreparedImageWithModelParams = Omit<
   DescribeImageFileWithModelParams,
   "filePath" | "mediaUrl" | "mime"
 > & {
-  image: ImagesDescriptionInput;
+  image: PreparedImageDescriptionInput;
 };
 
 export type ExtractStructuredWithModelParams = Omit<
@@ -84,7 +91,7 @@ export type MediaUnderstandingRuntime = {
   describeImageFile: (params: DescribeImageFileParams) => Promise<RunMediaUnderstandingFileResult>;
   prepareImageDescriptionInput: (
     params: PrepareImageDescriptionInputParams,
-  ) => Promise<ImagesDescriptionInput>;
+  ) => Promise<PreparedImageDescriptionInput>;
   describePreparedImageWithModel: (
     params: DescribePreparedImageWithModelParams,
   ) => Promise<ImageDescriptionResult>;

@@ -236,7 +236,7 @@ export function registerImageCapabilityCommands(capabilityCommand: Command): voi
           const timeoutMs = parseOptionalTimeoutMs(opts.timeoutMs);
           const agent = resolveCapabilityAgentOption(command, opts.agent);
           const { MODEL_COMMAND_SECRET_TARGET_IDS } = await import("../model-secret-targets.js");
-          const { runWithImageModelFallback } =
+          const { resolveAllowedImageFallbackCandidates, runWithImageModelFallback } =
             await import("../../agents/model-fallback-image.js");
           const {
             describeImageFile,
@@ -274,6 +274,12 @@ export function registerImageCapabilityCommands(capabilityCommand: Command): voi
             return resolvedConfig.tools?.media?.models?.[index]?.request?.headers ?? headers;
           };
           const activeModel = requireProviderModelOverride(requestedModel);
+          const modelOverride = activeModel
+            ? `${activeModel.provider}/${activeModel.model}`
+            : undefined;
+          const modelCandidates = modelOverride
+            ? resolveAllowedImageFallbackCandidates({ cfg, modelOverride })
+            : undefined;
           const prompt = normalizeOptionalString(promptInput);
           const outputs = await Promise.all(
             files.map(async (filePath) => {
@@ -288,7 +294,7 @@ export function registerImageCapabilityCommands(capabilityCommand: Command): voi
                       filePath: resolvedPath,
                       ...(isRemoteUrl ? { mediaUrl: resolvedPath } : {}),
                       cfg,
-                      modelOverride: activeModel,
+                      modelCandidates,
                       timeoutMs,
                     },
                     execution,
@@ -298,7 +304,7 @@ export function registerImageCapabilityCommands(capabilityCommand: Command): voi
                 activeModel && preparedImage
                   ? await runWithImageModelFallback({
                       cfg,
-                      modelOverride: `${activeModel.provider}/${activeModel.model}`,
+                      modelOverride,
                       abortSignal: signal,
                       run: async (provider, model) => {
                         const described = await describePreparedImageWithModel(

@@ -25,7 +25,7 @@ import { projectAgentToolDefinition } from "../prepared-tool-definition.js";
 import { createStubTool } from "../test-helpers/agent-tool-stubs.js";
 import { attachToolAllowlistIntersection } from "../tool-policy.js";
 import { TOOL_CALL_RAW_TOOL_NAME, createToolSearchTools } from "../tool-search.js";
-import { prepareAgentToolSurfacePresentation } from "../tool-surface-plan.js";
+import { prepareAgentToolSurfacePresentation } from "../tool-surface-model-plan.js";
 import { createAgentsWaitTool } from "../tools/agents-wait-tool.js";
 import { createSessionsSpawnTool } from "../tools/sessions-spawn-tool.js";
 import {
@@ -33,6 +33,7 @@ import {
   createAgentHarnessPromptToolPolicy,
 } from "./prompt-tool-policy.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "./tool-surface-bridge.js";
+import { createPreparedAgentHarnessToolSurfaceRuntime } from "./tool-surface-runtime.js";
 
 type RuntimeOptions = Parameters<typeof createAgentHarnessToolSurfaceRuntimeCore>[0];
 const runtimes: ReturnType<typeof createAgentHarnessToolSurfaceRuntimeCore>[] = [];
@@ -434,7 +435,11 @@ describe("createAgentHarnessToolSurfaceRuntime", () => {
       const params = { config, model, modelProvider: "test", modelId: "model" };
       const presentation = preparePresentation(params);
       const local = rawRuntime(params);
-      const worker = rawRuntime({ presentation: structuredClone(presentation) });
+      const worker = createPreparedAgentHarnessToolSurfaceRuntime({
+        presentation: structuredClone(presentation),
+        modelToolsEnabled: true,
+      });
+      runtimes.push(worker);
       const buildTools = () => {
         const read = createStubTool("fixture_read");
         read.execute = async () => ({
