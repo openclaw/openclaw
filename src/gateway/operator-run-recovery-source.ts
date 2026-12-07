@@ -32,6 +32,11 @@ export function captureQueuedOperatorRecoverySource(
   assertAdmittedRunOperatorAuthority(authority);
   let captured: QueuedOperatorRecoverySource;
   const snapshot = authority.recoverySnapshot;
+  if (snapshot?.authPolicy?.delegation) {
+    // Same-process queues can still admit the original live grant. Saved evidence
+    // alone cannot replace its verifier after that grant is gone.
+    return { kind: "unavailable", reason: "delegation-verifier-unavailable" };
+  }
   if (authority.participationCeiling && !snapshot) {
     return { kind: "unavailable", reason: "decode-failed" };
   }
@@ -204,6 +209,7 @@ export async function captureGatewayOperatorRecoverySnapshot(params: {
     return { device, authPolicy, sharedGeneration, unavailableReason: "model-policy" };
   }
   const profile = identity.readCurrentProfile();
+  const { delegation, ...handshakePolicy } = sourcePolicy ?? {};
   const source = {
     profileId: authority.profileId,
     openclawIdPrincipal: authority.openclawIdPrincipal,
@@ -217,7 +223,10 @@ export async function captureGatewayOperatorRecoverySnapshot(params: {
     sharedGeneration,
     device: tokenDevice ?? (tokenlessIdentity ? device : undefined),
     authPolicy: {
-      ...sourcePolicy,
+      ...handshakePolicy,
+      ...(delegation && {
+        delegation: { identity: delegation.identity, scopes: delegation.scopes },
+      }),
       generation: "",
       fallbackCredentialGeneration: authPolicy.fallbackCredentialGeneration,
     },

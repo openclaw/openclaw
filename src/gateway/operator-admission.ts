@@ -500,7 +500,18 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
       }
       scopes = intersectOperatorScopes(scopes, channel.operatorProfile.scopes);
     }
-    const source = gateway?.authPolicy ?? live?.authPolicy;
+    let source = live?.authPolicy;
+    if (gateway?.authPolicy) {
+      const { delegation, ...handshakePolicy } = gateway.authPolicy;
+      if (delegation) {
+        // OCC's revision key authenticates the proxy, not this person's current
+        // access to the exact Agent. Only OCC can verify that on a detached start.
+        throw new OperatorRefusalError("delegated-recovery-unavailable", {
+          action: "start this saved work",
+        });
+      }
+      source = handshakePolicy;
+    }
     // Browser origin is checked at connect; saved work follows its person's access,
     // not the submitting browser (owner decision, 2026-11-20).
     const policy = source

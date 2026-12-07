@@ -5,6 +5,10 @@ import type { GatewayOperatorRoleDefinition } from "../config/types.gateway.js";
 import { GatewayOperatorRoleDefinitionSchema } from "../config/zod-schema.gateway-roles.js";
 import { freezeJsonSnapshot } from "../shared/immutable-data.js";
 import { userChannelAuthorizationReferenceSchema } from "../state/user-channel-authorization-reference.js";
+import {
+  delegatedProfileAuthority,
+  isDelegatedUserSubject,
+} from "../state/user-profile-delegation.js";
 import { openClawIdRecoveryPrincipalSchema } from "./openclaw-id/tunnel-principal-schema.js";
 
 const MAX_RECOVERY_SOURCE_BYTES = 65_536;
@@ -34,23 +38,38 @@ const handshakeRecoverySnapshotSchema = z.strictObject({
     .optional(),
   grant: z.strictObject({ pluginId: boundedString, grantId: boundedString }).nullable(),
   aliasBindingIds: z.array(boundedString).max(256),
-  authPolicy: z.strictObject({
-    generation: z.literal(""),
-    grantGeneration: boundedString,
-    role: z.literal("operator"),
-    authMethod: z.enum(["token", "password", "device-token", "tailscale", "trusted-proxy"]),
-    authModeOverride: z.enum(["none", "token", "password", "trusted-proxy"]).optional(),
-    verifiedIdentity: boundedString.optional(),
-    fallbackCredentialGeneration: boundedString.optional(),
-    browserOrigin: z
-      .strictObject({
-        requestHost: boundedString.optional(),
-        origin: boundedString.optional(),
-        isLocalClient: z.boolean().optional(),
-        openclawIdTunnel: z.boolean().optional(),
-      })
-      .optional(),
-  }),
+  authPolicy: z
+    .strictObject({
+      generation: z.literal(""),
+      grantGeneration: boundedString,
+      role: z.literal("operator"),
+      authMethod: z.enum(["token", "password", "device-token", "tailscale", "trusted-proxy"]),
+      authModeOverride: z.enum(["none", "token", "password", "trusted-proxy"]).optional(),
+      verifiedIdentity: boundedString.optional(),
+      delegation: z
+        .strictObject({
+          identity: z.strictObject({
+            authority: z.literal(delegatedProfileAuthority),
+            subject: boundedString.refine(isDelegatedUserSubject),
+          }),
+          scopes: z.tuple([z.enum(["operator.admin", "operator.sessions.write"])]),
+        })
+        .optional(),
+      fallbackCredentialGeneration: boundedString.optional(),
+      browserOrigin: z
+        .strictObject({
+          requestHost: boundedString.optional(),
+          origin: boundedString.optional(),
+          isLocalClient: z.boolean().optional(),
+          openclawIdTunnel: z.boolean().optional(),
+        })
+        .optional(),
+    })
+    .refine(({ authMethod, verifiedIdentity, delegation }) =>
+      delegation
+        ? authMethod === "trusted-proxy" && verifiedIdentity === delegation.identity.subject
+        : verifiedIdentity === undefined || !isDelegatedUserSubject(verifiedIdentity),
+    ),
   sharedGeneration: boundedString.optional(),
   device: z
     .strictObject({ deviceId: boundedString, key: z.string().regex(/^[a-f0-9]{64}$/) })
@@ -131,6 +150,7 @@ const recoveryUnavailableReasonSchema = z.enum([
   "model-policy",
   "channel-model-policy",
   "decode-failed",
+  "delegation-verifier-unavailable",
   "no-source",
 ]);
 export type OperatorRecoveryUnavailableReason = z.infer<typeof recoveryUnavailableReasonSchema>;

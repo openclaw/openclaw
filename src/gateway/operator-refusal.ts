@@ -74,6 +74,10 @@ const refusalCauses = {
     why: "The original requester's sign-in was not saved, so its permissions cannot be checked.",
     nextStep: "Send a new message to start the task with your current permissions.",
   },
+  "delegated-recovery-unavailable": {
+    why: "OpenClaw Enterprise cannot verify the original requester's Agent access outside their browser connection.",
+    nextStep: "Ask your Enterprise administrator about support for scheduled runs.",
+  },
   "invitation-ended": {
     why: "The invitation you joined this session with has ended.",
     nextStep: "Ask the session owner to invite you again.",

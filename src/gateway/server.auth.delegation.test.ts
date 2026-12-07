@@ -10,6 +10,8 @@ import type {
   UsersSelfResult,
 } from "../../packages/gateway-protocol/src/schema/users.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { runCronIsolatedAgentTurn } from "../cron/isolated-agent/run.js";
+import { loadCronStore } from "../cron/store.js";
 import { getPairedDevice, listDevicePairing } from "../infra/device-pairing.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
@@ -27,10 +29,12 @@ import {
   onceMessage,
   readConnectChallengeNonce,
   rpcReq,
+  testState,
   TRUSTED_BROWSER_HEADERS,
   waitForWsClose,
   withGatewayServer,
 } from "./server.auth.test-helpers.js";
+import { cronIsolatedRun } from "./test-helpers.js";
 import {
   getTestPluginRegistry,
   resetTestPluginRegistry,
@@ -92,7 +96,10 @@ test("delegated browsers retain profile identity and enforce scopes and current 
       },
     ],
   });
-  await withGatewayServer(
+  process.env.OPENCLAW_SKIP_CRON = "0";
+  const storePath = join(tempDirs.make("gateway-delegated-cron-"), "jobs.json");
+  testState.cronStorePath = storePath;
+  const jobId = await withGatewayServer(
     async ({ port }) => {
       const sockets: WebSocket[] = [];
       const headers = (subject: string, scope: string, credential = key) => ({
@@ -145,6 +152,18 @@ test("delegated browsers retain profile identity and enforce scopes and current 
         expect(operator.connected.ok, JSON.stringify(operator.connected.error)).toBe(true);
         expect(operator.auth?.scopes).toEqual(["operator.sessions.write"]);
         expect(operator.auth?.deviceToken).toBeUndefined();
+        const job = {
+          name: "Delegated prompt",
+          agentId: "main",
+          schedule: { kind: "every", everyMs: 3_600_000 },
+          sessionTarget: "isolated",
+          wakeMode: "now",
+          payload: { kind: "agentTurn", message: "Say hello" },
+          delivery: { mode: "none" },
+        };
+        const chatAdd = await rpcReq(operator.ws, "cron.add", job);
+        expect(chatAdd.ok).toBe(false);
+        expect(chatAdd.error?.message).toContain("missing scope");
         const self = await rpcReq<UsersSelfResult>(operator.ws, "users.self", {});
         expect(self.ok, JSON.stringify(self.error)).toBe(true);
         const profileId = self.payload!.profile.id;
@@ -155,9 +174,24 @@ test("delegated browsers retain profile identity and enforce scopes and current 
         const admin = await connect("b", "operator.admin");
         expect(admin.connected.ok).toBe(true);
         expect(admin.auth?.deviceToken).toBeUndefined();
+        const adminAdd = await rpcReq<{ id: string }>(admin.ws, "cron.add", job);
+        expect(adminAdd.ok, JSON.stringify(adminAdd.error)).toBe(true);
         const adminSelf = await rpcReq<UsersSelfResult>(admin.ws, "users.self", {});
         expect(adminSelf.ok).toBe(true);
         expect(adminSelf.payload!.profile.id).not.toBe(profileId);
+        const savedJob = (await loadCronStore(storePath)).jobs.find(
+          (entry) => entry.id === adminAdd.payload?.id,
+        );
+        expect(savedJob?.operatorSource?.source).toMatchObject({
+          kind: "gateway",
+          agentId: "main",
+          snapshot: { profileId: adminSelf.payload!.profile.id },
+        });
+        expect(savedJob?.operatorSource?.source.snapshot.authPolicy?.delegation).toEqual({
+          identity: { authority: "oce", subject: "oce:v1:" + "b".repeat(64) },
+          scopes: ["operator.admin"],
+        });
+        expect(JSON.stringify(savedJob)).not.toContain(key);
         expect((await rpcReq(admin.ws, "exec.approvals.get", {})).ok).toBe(true);
         expect(await listDevicePairing()).toEqual(before);
         // The first request for this person is HTTP, so profile creation cannot rely on WS connect.
@@ -337,6 +371,7 @@ test("delegated browsers retain profile identity and enforce scopes and current 
         );
         expect(await waitForWsClose(fresh.ws, 3000)).toBe(true);
         expect(staleResponses).toEqual([]);
+        return adminAdd.payload!.id;
       } finally {
         for (const ws of sockets) {
           ws.close();
@@ -344,5 +379,48 @@ test("delegated browsers retain profile identity and enforce scopes and current 
       }
     },
     { serverOptions: { controlUiEnabled: true, openAiChatCompletionsEnabled: true } },
+  );
+
+  // Restore the scheduler with the same store but under a different current admin.
+  // The original browser credential was removed and must not be replayed.
+  const replacement = randomBytes(32).toString("hex");
+  writeFileSync(credentialFile, replacement, { mode: 0o600 });
+  await withGatewayServer(
+    async ({ port }) => {
+      const ws = await openWs(port, {
+        ...TRUSTED_BROWSER_HEADERS,
+        "x-occ-identity": "oce:v1:" + "e".repeat(64),
+        "x-occ-browser-key": replacement,
+        "x-openclaw-scopes": "operator.admin",
+      });
+      try {
+        const connected = await connectReq(ws, {
+          skipDefaultAuth: true,
+          role: "operator",
+          scopes: ["operator.admin"],
+          device: null,
+          client: CONTROL_UI_CLIENT,
+          browserOrigin: BROWSER_ORIGIN,
+        });
+        expect(connected.ok, JSON.stringify(connected.error)).toBe(true);
+        cronIsolatedRun.mockImplementationOnce(runCronIsolatedAgentTurn);
+        const attempt = await rpcReq(
+          ws,
+          "cron.run",
+          { id: jobId, mode: "force", waitTimeoutMs: 10_000 },
+          15_000,
+        );
+        expect(attempt.ok, JSON.stringify(attempt.error)).toBe(true);
+        expect(attempt.payload).toMatchObject({
+          run: {
+            status: "error",
+            error: expect.stringContaining("cannot verify the original requester's Agent access"),
+          },
+        });
+      } finally {
+        ws.close();
+      }
+    },
+    { serverOptions: { controlUiEnabled: true } },
   );
 });
