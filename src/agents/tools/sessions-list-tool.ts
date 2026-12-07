@@ -11,10 +11,14 @@ import {
   createSessionVisibilityDecisionChecker,
   renderCreatorReadAudienceRefusal,
 } from "../../plugin-sdk/session-visibility-internal.js";
-import { classifySessionKeyShape, isIncognitoSessionKey } from "../../routing/session-key.js";
+import {
+  classifySessionKeyShape,
+  isIncognitoSessionKey,
+  parseAgentSessionKey,
+} from "../../routing/session-key.js";
 import { getSessionStateVersions } from "../../sessions/session-state-events.js";
 import { largestFittingValue } from "../../shared/largest-fitting-value.js";
-import { resolveSessionAgentIds } from "../agent-scope.js";
+import { listAgentIds, resolveSessionAgentIds } from "../agent-scope.js";
 import { requesterProfileSchema, stringEnum } from "../schema/typebox.js";
 import {
   describeSessionLinkRule,
@@ -592,6 +596,7 @@ export function createSessionsListTool(opts?: {
       );
 
       if (messageLimit > 0 && historyTargets.length > 0) {
+        const configuredAgents = new Set(listAgentIds(cfg));
         await pMap(
           historyTargets.filter((target) => !unavailableRows.has(target.row)),
           async (target) => {
@@ -600,7 +605,12 @@ export function createSessionsListTool(opts?: {
               ...(signal ? { signal } : {}),
               params: {
                 sessionKey: target.resolvedKey,
-                agentId: target.row.agentId,
+                // Qualified historical keys retain their owner even after agent removal.
+                // An explicit agent selector instead requires a currently configured agent.
+                ...(configuredAgents.has(target.row.agentId) ||
+                parseAgentSessionKey(target.resolvedKey)?.agentId !== target.row.agentId
+                  ? { agentId: target.row.agentId }
+                  : {}),
                 limit: messageLimit,
               },
             });
