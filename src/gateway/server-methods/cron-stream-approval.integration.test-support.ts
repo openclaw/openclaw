@@ -14,6 +14,7 @@ import { createContainerWorkspaceSandboxFsBridge } from "../../agents/test-helpe
 import { AUTOMATIONS_TOOL_NAME } from "../../agents/tools/automations-tool-name.js";
 import { withoutGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import { setRuntimeConfigSnapshot } from "../../config/config.js";
+import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   registerAgentRunDelegatedAuthorityClosedHandler,
@@ -39,9 +40,11 @@ import { dispatchGatewayRequestInProcess } from "../server-in-process-dispatch.j
 import { createRequestGatewayMethodRegistry } from "../server-methods.js";
 import { createSyntheticPluginRuntimeClient } from "../server-plugin-runtime-client.js";
 import { cancelAgentRuntimeBoundApprovals } from "./approval-run-cancellation.js";
+import { resolveGatewayChatCronCreatorAuthorityAdmission } from "./cron-creator-authority-admission.js";
 import { createExecApprovalHandlers } from "./exec-approval.js";
 import {
   SESSION,
+  SESSION_ID,
   cfg,
   stateDir,
   admission,
@@ -92,6 +95,7 @@ export async function withStreamApprovalFixture(
     turnSourceChannel?: string;
     controlUiAdmin?: boolean;
     recoverableRequester?: boolean;
+    personalChat?: "source" | "edit";
   } = {},
 ) {
   vi.stubEnv("OPENAI_API_KEY", undefined);
@@ -250,7 +254,40 @@ export async function withStreamApprovalFixture(
     );
     using _ = { [Symbol.dispose]: liveRequester.release };
     const runId = "stream-approval-creator";
-    const creatorAdmission = expectDefined(admission(runId, operator), "local stream admission");
+    const session = options.personalChat
+      ? {
+          sessionKey: `agent:main:stream-personal-${options.personalChat}`,
+          sessionId: `stream-personal-${options.personalChat}`,
+        }
+      : { sessionKey: SESSION, sessionId: SESSION_ID };
+    if (options.personalChat) {
+      replaceSessionEntrySync(
+        { sessionKey: session.sessionKey },
+        {
+          sessionId: session.sessionId,
+          updatedAt: 1,
+          createdActor: { type: "human", source: "profile", id: owner.id },
+        },
+      );
+    }
+    const creatorAdmission = expectDefined(
+      options.personalChat
+        ? resolveGatewayChatCronCreatorAuthorityAdmission({
+            runId,
+            resolvedSessionKey: session.sessionKey,
+            client: operator,
+            operatorAuthority: liveRequester.authority,
+            grant: liveRequester.authority.grant,
+            hasExplicitOrigin: false,
+            hasRestoredCronContinuation: options.personalChat === "edit",
+            isIncognito: false,
+            isSystemGenerated: false,
+            turnKind: "main",
+            isDirectExternalUser: true,
+          })
+        : admission(runId, operator),
+      "local stream admission",
+    );
     await inRun(
       runId,
       creatorAdmission,
@@ -298,6 +335,7 @@ export async function withStreamApprovalFixture(
             bindStreamSandboxContext(sandbox, { agentId: "main", scopeKey: SESSION });
           }
           const transport = await createCreatorTransportTools({
+            session,
             transport: "embedded",
             config,
             admitted,
@@ -359,6 +397,8 @@ export async function withStreamApprovalFixture(
         }
       },
       liveRequester.authority,
+      undefined,
+      session,
     );
   } finally {
     unregisterAuthorityClosed();

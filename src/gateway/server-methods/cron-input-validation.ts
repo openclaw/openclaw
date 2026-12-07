@@ -311,6 +311,8 @@ export async function captureCronCreatorSession(
     captureIndependentOperatorSource?: true;
     /** Capture custody only when this mutation authorizes a native host process. */
     captureNativeStreamSource?: true;
+    /** A personal timing edit may reauthorize the process without replacing its payload source. */
+    retainExecutionSource?: true;
     onOperatorAuthority?: (authority: AdmittedRunOperatorAuthority) => void;
     /** Keep the saved job parent when its human edits from another conversation. */
     executionParent?: CronStoredJob["owner"];
@@ -320,6 +322,7 @@ export async function captureCronCreatorSession(
   const inheritedAuthority = caller.client?.internal?.operatorRunAuthority;
   const scriptCopy = job.activationPending || job.requiresOperatorSource;
   const hasConversationResult =
+    !caller.retainExecutionSource &&
     !scriptCopy &&
     job.sessionTarget !== "main" &&
     (job.payload.kind === "agentTurn" ||
@@ -363,14 +366,16 @@ export async function captureCronCreatorSession(
     !caller.client.internal.agentToolCaller &&
     Boolean(caller.client.connId) &&
     readGatewayDeviceSourceAuthority(caller.hasCurrentClientAuthority) !== undefined;
-  const independent = Boolean(
-    directControlUi ||
-    caller.captureIndependentOperatorSource ||
-    inheritedAuthority?.openclawIdPrincipal ||
-    caller.client?.internal?.openclawIdPrincipal ||
-    job.operatorSource?.source.kind === "gateway" ||
-    job.operatorSource?.source.snapshot.openclawIdPrincipal,
-  );
+  const independent =
+    !caller.retainExecutionSource &&
+    Boolean(
+      directControlUi ||
+      caller.captureIndependentOperatorSource ||
+      inheritedAuthority?.openclawIdPrincipal ||
+      caller.client?.internal?.openclawIdPrincipal ||
+      job.operatorSource?.source.kind === "gateway" ||
+      job.operatorSource?.source.snapshot.openclawIdPrincipal,
+    );
   let captured: Awaited<ReturnType<typeof prepareGatewayOperatorRunAuthority>>;
   try {
     if (!inheritedAuthority && (independent || caller.captureNativeStreamSource)) {
@@ -386,7 +391,7 @@ export async function captureCronCreatorSession(
       });
     }
     const operatorAuthority = captured?.authority ?? inheritedAuthority;
-    if (scriptCopy) {
+    if (scriptCopy && !caller.retainExecutionSource) {
       const profileId = caller.client?.authenticatedUserProfile?.profileId;
       if (
         !directControlUi ||
@@ -399,7 +404,11 @@ export async function captureCronCreatorSession(
       }
       authorizeCronScriptTools(operatorAuthority, job.payload.toolsAllow);
     }
-    if (operatorAuthority?.participationCeiling && job.payload.kind === "systemEvent") {
+    if (
+      !caller.retainExecutionSource &&
+      operatorAuthority?.participationCeiling &&
+      job.payload.kind === "systemEvent"
+    ) {
       throw new TypeError(
         "Participating inputs require an agentTurn automation with retained authority.",
       );
@@ -414,6 +423,7 @@ export async function captureCronCreatorSession(
       );
     const legacyParent = parentLinked && caller.client?.internal?.agentRuntimeIdentity;
     const operatorSource =
+      !caller.retainExecutionSource &&
       operatorAuthority &&
       operatorScopeSatisfied("operator.cron", operatorAuthority.scopes) &&
       (independent ||
@@ -447,7 +457,11 @@ export async function captureCronCreatorSession(
             independent,
           })
         : undefined;
-    if ((independent || operatorAuthority?.participationCeiling) && !operatorSource) {
+    if (
+      !caller.retainExecutionSource &&
+      (independent || operatorAuthority?.participationCeiling) &&
+      !operatorSource
+    ) {
       throw new TypeError(
         "This requester cannot retain the authenticated execution authority for the automation.",
       );
@@ -476,7 +490,11 @@ export async function captureCronCreatorSession(
           }
         : {}),
       operatorSourceUnavailable: Boolean(
-        parentLinked && operatorAuthority && job.payload.kind === "agentTurn" && !operatorSource,
+        !caller.retainExecutionSource &&
+        parentLinked &&
+        operatorAuthority &&
+        job.payload.kind === "agentTurn" &&
+        !operatorSource,
       ),
       disposeOperatorSource: captured?.release,
       ...(sourceConversation ? { sourceConversation } : {}),
