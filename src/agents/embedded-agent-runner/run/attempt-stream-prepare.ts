@@ -359,6 +359,7 @@ function prepareStream(
     suppressLiveStreamOutput:
       attempt.suppressLiveStreamOutput || Boolean(attempt.completionCheck?.memoryScribe),
     config: attempt.config,
+    clientCaps: attempt.clientCaps,
     sessionPersistence: attempt.sessionPersistence,
     currentChannelId: attempt.currentChannelId,
     currentMessagingTarget: attempt.currentMessagingTarget,
@@ -378,6 +379,7 @@ function prepareStream(
     toolUsageIdsByName: agentSession.toolUsageIdsByName,
     trustedLocalMediaToolNames: agentSession.trustedLocalMediaToolNames,
     session: activeSession,
+    toolSearchCatalogRef: input.toolSearchCatalogRef,
     getUserTranscriptContexts: input.getUserTranscriptContexts,
     onModelUsage: input.onModelUsage,
     messageChannel: input.runtimeChannel,

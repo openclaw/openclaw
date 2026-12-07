@@ -320,11 +320,12 @@ already-finalizing parent, leaves those children alone.
 
 Sending `/stop` in the requester chat has broader scope: it aborts requester
 session work, clears its queues, and cancels its active child tree. Session-wide
-`sessions.abort` also requests descendant cancellation; clearing queued follow-ups
-requires `clearQueued: true`. A `chat.abort` without a `runId` cancels the children of
-the runs it stops, including an invited participant's own runs. Children that an
-earlier, finished turn started keep running; `sessions.abort` and `/stop` stop those
-too. These operations retain their normal authorization checks.
+`sessions.abort` also requests descendant cancellation. A `chat.abort` without a
+`runId` cancels the children of the runs it stops, including an invited
+participant's own runs. Children that an earlier, finished turn started keep
+running; `sessions.abort` and `/stop` stop those too. Key-only `sessions.abort`
+keeps queued follow-ups, which run next, unless the caller passes
+`clearQueued: true`. These operations retain their normal authorization checks.
 
 A typed `/stop` sent through `chat.send` stops the work of the chat as it is
 when the Gateway receives it. It does not compare the sender's leaf or session id.

@@ -160,6 +160,8 @@ Conversational requests can disable or delete an authorized automation by its ex
 
 Approval covers the saved command and paths for the watcher's lifetime. Gateway streams check executable, script, and working-directory identity across the approval wait. Sandbox streams recheck the configured image and sandbox policy across that wait; guest paths resolve in the image and approved mounts. Approval does not permanently freeze image tags or files at those paths. Each sandbox start resolves the operator-configured image and pins its immutable Docker image ID for that attempt.
 
+New and reauthorized Gateway-hosted streams retain the requester who authorized their native process separately from the automation's payload. Each fresh process start, including a restart after an exit or Gateway restart, admits that requester again under current access and role policy. A requester who now requires a sandbox cannot restart the saved command on the Gateway. The already-admitted process keeps its existing lifetime and stop rules; unrelated payload edits do not replace its requester. Older host streams without a saved requester stop with a recorded error; re-enable them to capture your current authority. Streams authorized through an authless local connection can restart while that access mode remains configured.
+
 #### Sandboxed streams
 
 An agent using a supported local Docker sandbox can create a stream in a dedicated container. Every start and restart creates a fresh container from the configured image, with the same approved workspace, mounts, user, filesystem access, and network restrictions. The configured `setupCommand` runs for each fresh container. Commands and working directories refer to guest paths. There is no host fallback.

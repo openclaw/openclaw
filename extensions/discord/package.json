@@ -14,7 +14,7 @@
     "libopus-wasm": "0.4.1",
     "mdast-util-from-markdown": "2.1.0",
     "typebox": "1.4.5",
-    "undici": "8.13.1",
+    "undici": "8.14.1",
     "ws": "8.23.0",
     "zod": "4.6.7"
   },
