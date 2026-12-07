@@ -1,5 +1,6 @@
 // The Git installer may remove the previous npm tree only after saved and registered
 // Gateway commands have moved away from it, including other profiles.
+import { realpath } from "node:fs/promises";
 import path from "node:path";
 import { resolveLaunchAgentLabel } from "../../src/daemon/launchd-label.ts";
 import { readLaunchAgentProgramArgumentsFromFile } from "../../src/daemon/launchd-plist.ts";
@@ -15,6 +16,7 @@ import { gatewayServiceCommandOverlapsPhysicalInstallation } from "../../src/dae
 import { isPathInside } from "../../src/infra/path-guards.ts";
 
 async function packageIsUnused(root: string) {
+  const physicalRoot = await realpath(root);
   const bindings = await discoverManagedGatewayBindings(process.env, {
     includeInvoking: true,
     requireComplete: true,
@@ -28,20 +30,30 @@ async function packageIsUnused(root: string) {
     ) {
       return false;
     }
+    let savedExecutable: string | undefined;
     const saved = await readLaunchAgentProgramArgumentsFromFile(
       binding.launchAgentPlistPath ?? resolveLaunchAgentPlistPath(env),
       {
         ...resolveLaunchAgentEnvironmentReadOptions(env, resolveLaunchAgentLabel(env)),
         requireEffective: true,
+        onEffectiveExecutable: (executable) => {
+          savedExecutable = executable;
+        },
       },
     );
-    for (const command of [live.command, saved]) {
+    for (const [command, executable] of [
+      [live.command, live.command?.programArguments[0]],
+      [saved, savedExecutable],
+    ] as const) {
       if (!command) {
         continue;
       }
-      const paths = [command.workingDirectory, ...command.programArguments];
+      const paths = [executable, command.workingDirectory, ...command.programArguments];
       if (
+        !executable ||
+        !path.isAbsolute(executable) ||
         paths.some((p) => p && path.isAbsolute(p) && isPathInside(root, p)) ||
+        isPathInside(physicalRoot, await realpath(executable)) ||
         (await gatewayServiceCommandOverlapsPhysicalInstallation(root, command)) !== false
       ) {
         return false;

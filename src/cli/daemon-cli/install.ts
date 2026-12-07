@@ -227,7 +227,7 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
     read: () => Promise<T>,
     snapshotOf?: (value: T) => ConfigFileSnapshot,
   ) => {
-    if (!loaded || !opts.force || (opts.stageOnly && !parkIdleLaunchAgent)) {
+    if (!parkIdleLaunchAgent && (!loaded || !opts.force || opts.stageOnly)) {
       return await read();
     }
     const { readServiceStartupState } = await import("./service-start-maintenance.js");

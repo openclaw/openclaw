@@ -3402,15 +3402,18 @@ try {
 }
 
 gateway_service_refresh_plan() {
-    local claw="$1" status_runtime=node
+    local claw="$1" status_runtime=node requested_bun=""
     if [[ "$INSTALL_RUNTIME" == "bun" ]]; then
         status_runtime="$BUN_PATH"
+        requested_bun="$BUN_PATH"
     fi
     gateway_service_status_json "$claw" | "$status_runtime" -e '
 try {
   const { service, gateway } = JSON.parse(require("fs").readFileSync(0, "utf8"));
   const port = gateway?.portSource === "service args" ? " " + gateway.port : "";
   const state = service?.runtime?.state;
+  const [before, requestedBun] = process.argv.slice(-2);
+  const needsRebind = service?.installationDrift || (requestedBun && service?.command && service.command.programArguments?.[0] !== requestedBun);
   const autoRestarting = state === "activating" && service.runtime.subState === "auto-restart";
   const verifyDisabled = process.platform === "linux" && service?.loaded === false && (state === "active" || state === "failed" || autoRestarting);
   if (service?.loaded !== true && !verifyDisabled) console.log(service?.loaded === false ? "unloaded" : "unknown");
@@ -3422,7 +3425,7 @@ try {
 } catch {
   console.log("unknown");
 }
-' "${2:-}"
+' "${2:-}" "$requested_bun"
 }
 
 gateway_service_should_restart() {
@@ -4152,7 +4155,7 @@ install_with_bun() {
     fi
     if [[ "$gateway_before_install" == running ]]; then
         read -r mode _ < <(gateway_service_refresh_plan "$OPENCLAW_BIN") || mode=unknown
-        if [[ "$mode" == refresh || "$mode" == stopped ]]; then
+        if [[ "$mode" == refresh || "$mode" == stopped || "$mode" == stage ]]; then
             run_quiet_step "Resuming gateway service" "$OPENCLAW_BIN" gateway start || return 1
         fi
         VERIFY_INSTALL=1

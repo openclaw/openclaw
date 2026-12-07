@@ -3335,9 +3335,18 @@ esac
       method: "git",
       drift: true,
     },
+    { initiallyRunning: false, manual: false, method: "git", drift: true, unloaded: true },
   ])(
     "preserves the Gateway state across package replacement: %j",
-    ({ initiallyRunning, manual, launcherDir = "", staleShim, method = "npm", drift }) => {
+    ({
+      initiallyRunning,
+      manual,
+      launcherDir = "",
+      staleShim,
+      method = "npm",
+      drift,
+      unloaded,
+    }) => {
       const home = tempDirs.make("install-gateway-state-");
       const bin = join(home, launcherDir);
       mkdirSync(bin, { recursive: true });
@@ -3356,7 +3365,7 @@ ${method === "git" ? '"$FIXTURE_NODE"' : "node"} --version >/dev/null || exit 12
 case "$*" in
   'daemon status --no-probe --json')
     if [ -f "$HOME/replaced" ]; then
-      echo '{"service":{"loaded":true,"runtime":{"status":"stopped","state":"not running","subState":"idle"},"command":${JSON.stringify(command)}${drift ? ',"installationDrift":"moved"' : ""}}}'
+      echo '{"service":{"label":"LaunchAgent","loaded":${!unloaded},"runtime":{"status":"stopped","state":"not running","subState":"idle"},"command":${JSON.stringify(command)}${drift ? ',"installationDrift":"moved"' : ""}}}'
     else
       echo '{"service":{"loaded":true,"runtime":{"status":"${initiallyRunning ? "running" : "stopped"}"}}}'
     fi ;;

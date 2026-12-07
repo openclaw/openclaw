@@ -474,6 +474,22 @@ describe("install.sh Bun runtime", () => {
     );
   });
 
+  it("stages a changed Bun fork for an idle login agent without starting it", () => {
+    const f = fixture();
+    const result = f.run(["--runtime", "bun", "--no-onboard"], {
+      OSTYPE: "darwin",
+      OPENCLAW_SQLITE_LIBRARY: join(f.root, "pin.json"),
+      FIXTURE_DAEMON_STATUS:
+        '{"service":{"label":"LaunchAgent","loaded":true,"runtime":{"status":"stopped","state":"not running","subState":"idle"},"command":{"programArguments":["/old/bun","/openclaw/dist/index.js","gateway"]}}}',
+    });
+    expect(result.status, output(result)).toBe(0);
+    const effects = readFileSync(join(f.root, "effects"), "utf8");
+    expect(effects).toContain(
+      `cli:gateway install --runtime bun --runtime-path ${f.home}/.openclaw/tools/bun-${tag}/bun --force --stage-only`,
+    );
+    expect(effects).not.toContain("cli:gateway start");
+  });
+
   it.each(["./local.tgz", "local.tgz", "local.tar.gz"])(
     "accepts an explicit fork for custom package %s",
     (spec) => {

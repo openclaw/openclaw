@@ -131,6 +131,12 @@ async function bootoutLaunchAgent(serviceTarget: string): Promise<void> {
   }
 }
 
+function canStageLaunchAgent(probe: Awaited<ReturnType<typeof probeLaunchAgentState>>) {
+  return (
+    probe.state === "not-loaded" || (probe.state === "stopped" && probe.runtime.subState === "idle")
+  );
+}
+
 export async function installLaunchAgent(
   args: GatewayServiceInstallArgs,
 ): Promise<{ plistPath: string }> {
@@ -160,11 +166,8 @@ export async function installLaunchAgent(
         }
         const wasLoaded = probe.state !== "not-loaded";
         const wasRestorable = wasLoaded && previous !== null;
-        if (
-          args.parkIdleLaunchAgent &&
-          !(wasRestorable && probe.state === "stopped" && probe.runtime.subState === "idle")
-        ) {
-          throw new Error("Only a loaded, idle Gateway can be staged for its next start.");
+        if (args.parkIdleLaunchAgent && (!previous || !canStageLaunchAgent(probe))) {
+          throw new Error("Only an installed, stopped Gateway can be staged for its next start.");
         }
         let customRunAtLoad = false;
         if (
@@ -188,7 +191,7 @@ export async function installLaunchAgent(
         return {
           publication: captured,
           previousJob: wasLoaded ? probe : null,
-          restoreLoaded: wasRestorable,
+          restoreLoaded: wasRestorable && !args.parkIdleLaunchAgent,
           enabled: wasEnabled,
           startAfterBootstrap: probe.state === "running" && customRunAtLoad,
         };
@@ -226,13 +229,12 @@ export async function installLaunchAgent(
   };
   let activationAttempted = false;
   const install = async () => {
-    if (args.parkIdleLaunchAgent) {
-      // kickstart would use the old registered command, and bootstrap would start a login job.
-      // Keep the on-disk login policy and let the next start load the replacement command.
+    if (args.parkIdleLaunchAgent && previousJob) {
       await (publication.kind === "local"
         ? publication.files.assertCurrent()
         : publication.hooks.beforeWrite());
       await assertNoSystemLaunchDaemonOwnership(label);
+      activationAttempted = true;
       await bootoutLaunchAgent(serviceTarget);
       await waitForLaunchAgentUnloaded(serviceTarget, [], assertGatewayServiceUpdateCurrent);
     }
@@ -241,6 +243,7 @@ export async function installLaunchAgent(
       publication.kind === "local" ? publication.files : undefined,
     );
     if (args.parkIdleLaunchAgent) {
+      // The saved login policy takes effect on the next start, never during this rebind.
       return published;
     }
     await (publication.kind === "local"
@@ -265,7 +268,12 @@ export async function installLaunchAgent(
           // A booted-out process that never exits, or a failing hook, never skips restoring the
           // previous agent; its error is thrown once that recovery is done.
           let failure: { error: unknown } | undefined;
-          if (activationAttempted) {
+          if (args.parkIdleLaunchAgent) {
+            await files.assertCurrent();
+            if (!canStageLaunchAgent(await probeLaunchAgentState(serviceTarget))) {
+              throw new Error("Cannot restore a staged LaunchAgent while its job may be running.");
+            }
+          } else if (activationAttempted) {
             await files.assertCurrent();
             const current = await probeLaunchAgentState(serviceTarget);
             if (current.state === "unknown") {
@@ -296,6 +304,8 @@ export async function installLaunchAgent(
               () => undefined,
               (error: unknown) => ({ error }),
             );
+          }
+          if (activationAttempted || args.parkIdleLaunchAgent) {
             failure ??= await args.beforeRecovery?.().then(
               () => undefined,
               (error: unknown) => ({ error }),

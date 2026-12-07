@@ -156,7 +156,8 @@ running when the install began, the installer resumes it even if it exits
 during the upgrade. The installer exits with an error if the Gateway fails its
 health check. When a stopped login job moves to another installation, the
 installer unloads the old command and saves the replacement for the next login
-or `openclaw gateway start`. It preserves the saved startup settings. When
+or `openclaw gateway start`. Switching checkouts again updates the saved
+command even while the job remains unloaded. It preserves the saved startup settings. When
 switching from npm to Git, the installer keeps the npm package until it can
 confirm that the registered and saved Gateway commands no longer use it.
 Pinning an older OpenClaw version can still start a

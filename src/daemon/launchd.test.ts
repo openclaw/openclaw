@@ -339,9 +339,33 @@ describe("launchd install", () => {
 
   it("refuses to park a running Gateway for a file-only install", async () => {
     setGatewayPlist(PREVIOUS_ARGS);
-    await expect(install({ parkIdleLaunchAgent: true })).rejects.toThrow("loaded, idle Gateway");
+    await expect(install({ parkIdleLaunchAgent: true })).rejects.toThrow(
+      "installed, stopped Gateway",
+    );
     expect(launchctlCommandNames()).not.toContain("bootout");
     expect(state.serviceRunning).toBe(true);
+  });
+
+  it("restores a failed parked write and retries on the unloaded definition without launching", async () => {
+    const old = setGatewayPlist(PREVIOUS_ARGS);
+    Object.assign(state, {
+      serviceRunning: false,
+      printOutput: "state = not running\nproperties = inferred program",
+    });
+    const beforeRecovery = vi.fn(async () => {});
+    vi.mocked(fs.rename).mockRejectedValueOnce(new Error("write failed"));
+    await expect(install({ parkIdleLaunchAgent: true, beforeRecovery })).rejects.toThrow(
+      "write failed",
+    );
+    expect(beforeRecovery).toHaveBeenCalledOnce();
+    expect(state.files.get(PLIST)).toBe(old);
+    expect(state.serviceLoaded).toBe(false);
+    await install({ parkIdleLaunchAgent: true });
+    expect((await decodeLaunchdPlistMetadata(await fs.readFile(PLIST)))?.ProgramArguments).toEqual(
+      defaultProgramArguments,
+    );
+    expect(launchctlCommandNames().filter((cmd) => cmd === "bootout")).toHaveLength(1);
+    expect(launchctlCommandNames()).not.toContain("bootstrap");
   });
 
   it("rebinds a running demand-only Gateway without enabling login startup or respawn", async () => {
