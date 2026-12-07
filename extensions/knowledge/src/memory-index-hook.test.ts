@@ -106,13 +106,16 @@ it("offers a permitted claim read only for a match saved after the workspace not
     f.tool,
   );
   const correction = saved.items[0]!.id;
-  const copy = repeated.items[0]!.id;
-  const competing = await hint();
-  expect(competing).toContain(JSON.stringify({ id: correction, includeEvidence: true }));
-  expect(competing).not.toContain(copy);
+  const restatement = repeated.items[0]!.id;
+  for (const prompt of [event.prompt, `Is “${text}” still true?`]) {
+    const competing = await hint({ ...event, prompt });
+    for (const id of [correction, restatement]) {
+      expect(competing).toContain(JSON.stringify({ id, includeEvidence: true }));
+    }
+  }
   const unverified = await hint(event, "read");
   expect(unverified).toContain(correction);
-  expect(unverified).toContain(copy);
+  expect(unverified).toContain(restatement);
   expect(await hint({ ...event, prompt: "Reply READY." })).toBeUndefined();
   expect(await hint(event, "knowledge_grep")).toBeUndefined();
   expect(await hint(event, "knowledge_record")).toBeUndefined();

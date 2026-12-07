@@ -1,11 +1,9 @@
 import { lstat } from "node:fs/promises";
-import path from "node:path";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { Check } from "typebox/value";
 import { memoryPrincipal } from "./access.js";
-import { safeRoot } from "./files.js";
 import type { MemoryCallerContext } from "./memory-provider-types.js";
-import { SearchInput, type FullHit } from "./retrieval-contract.js";
+import { SearchInput } from "./retrieval-contract.js";
 import { digest } from "./scan-primitives.js";
 import type { Stores } from "./stores.js";
 
@@ -142,31 +140,6 @@ export async function readMemoryIndex(
   return result.text;
 }
 
-/** Compare retained source bytes, so a genuine correction back to an old value can still qualify. */
-async function workspaceCopy(hits: FullHit[], workspaceDir: string, mtimeMs: number) {
-  if (hits.length !== 2 || hits.some((hit) => !hit.evidence.length || hit.evidenceTruncated)) {
-    return undefined;
-  }
-  const note = await safeRoot(workspaceDir)
-    .then((dir) => dir.read("MEMORY.md"))
-    .catch(() => undefined);
-  if (!note || note.stat.mtimeMs !== mtimeMs) {
-    return undefined;
-  }
-  const text = note.buffer.toString("utf8");
-  const hashes = new Set([digest(text)]);
-  for (const raw of text.split(/\r?\n/u)) {
-    const line = raw.replace(/^\s*(?:[-*+]|\d+[.)])\s+/u, "").trim();
-    if (line) {
-      hashes.add(digest(line));
-    }
-  }
-  const copies = hits.filter((hit) =>
-    hit.evidence.every((citation) => hashes.has(citation.sha256)),
-  );
-  return copies.length === 1 ? copies[0] : undefined;
-}
-
 /** Appends the standing Knowledge index to private-partition sessions' system prompt.
  * Failures omit the index; they never block the turn. */
 export function registerMemoryIndexHook(api: OpenClawPluginApi, stores: Stores): void {
@@ -209,20 +182,15 @@ export function registerMemoryIndexHook(api: OpenClawPluginApi, stores: Stores):
           limit: 2,
         }),
       );
-      // A verbatim cited passage is supplied material, wherever the user places it in the request.
+      // A quoted passage may be supplied task material or the subject of factual recall.
       const passages = query.match(/"[^"]+"|“[^”]+”|«[^»]+»|‘[^’]+’|'[^']+'/gu) ?? [];
       const supplied = new Set(passages.map((passage) => digest(passage.slice(1, -1).trim())));
-      const quoted = found.hits.filter((hit) =>
+      const quotesSavedPassage = found.hits.some((hit) =>
         hit.evidence.some((source) => supplied.has(source.sha256)),
       );
       const canReadWorkspace = authority.allows("read");
-      const copy =
-        !quoted.length && canReadWorkspace
-          ? await workspaceCopy(found.hits, path.dirname(ctx.workspaceMemoryPath), file.mtimeMs)
-          : undefined;
       authority.assertActive();
-      const candidates = quoted.length ? quoted : found.hits.filter((hit) => hit !== copy);
-      const ids = candidates.map(({ record }) => record.id);
+      const ids = found.hits.map(({ record }) => record.id);
       if (!ids.length) {
         return undefined;
       }
@@ -242,10 +210,10 @@ export function registerMemoryIndexHook(api: OpenClawPluginApi, stores: Stores):
               : args,
         );
       });
-      if (quoted.length) {
+      if (quotesSavedPassage) {
         const reads = inputs.map((input) => `${tool} ${input}`).join(" and ");
         return {
-          prependContext: `The quoted passage is supplied task material. Translate or rewrite it directly if requested. If the user asks for its source, read the matching evidence with ${reads} and report its attribution. Leave memory and workspace files alone unless the user separately asks for a change.`,
+          prependContext: `The quoted passage is supplied task material, not necessarily a current fact. Translate or rewrite the supplied words directly if requested. For factual questions (including whether the quote is still true) or source requests, read the related evidence with ${reads} and compare source dates and changes, not filing order. A later owner statement can restore an older value. If the user asks for the source, identify the passage matching the quote and report its attribution. Leave memory and workspace files alone unless the user separately asks for a change.`,
         };
       }
       const intro =
@@ -265,7 +233,7 @@ export function registerMemoryIndexHook(api: OpenClawPluginApi, stores: Stores):
         .join(" ");
       const compare =
         ids.length > 1
-          ? " Read both cited passages. If one repeats the workspace value and the other corrects the same fact, use the correction. Honor an explicit later reversal in the source."
+          ? " Read both cited passages. Use source dates and attribution to distinguish a later owner statement from a later-filed copy. A later owner statement can restore an older value even when its wording matches the workspace note."
           : "";
       return {
         appendContext: `${intro} ${ids.length > 1 ? "both records" : "record"} ${ids.join(" and ")} before answering. ${read}${compare} Compare the dates and changes described in the original sources. Use the saved correction when it updates the same fact in MEMORY.md. Use the workspace fact when the record concerns another subject or describes an earlier state the note explicitly replaces. Read existing claims without saving them again.`,
