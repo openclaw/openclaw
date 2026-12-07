@@ -36,6 +36,7 @@ import { prepareOperatorModelPolicy } from "../../agents/operator-model-policy.j
 import * as preparedModelCatalog from "../../agents/prepared-model-catalog.js";
 import { getPreparedModelRuntimeAuthStore } from "../../agents/prepared-model-runtime-auth.js";
 import { resolveDefaultAgentWorkspaceDir } from "../../agents/workspace.js";
+import { resolveAgentModelFallbackValues } from "../../config/model-input.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveProviderChannelLoginChoice } from "../../plugins/provider-login-options.js";
@@ -387,7 +388,7 @@ export async function loadModelsProviderData(
       addRawModelRef(modelConfig);
     } else if (modelConfig) {
       addRawModelRef(modelConfig.primary);
-      for (const fallback of modelConfig.fallbacks ?? []) {
+      for (const fallback of resolveAgentModelFallbackValues(modelConfig)) {
         addRawModelRef(fallback);
       }
     }

@@ -387,7 +387,10 @@ export function applyAgentDefaultModelPrimary(
   const defaults = cfg.agents?.defaults;
   const model = defaults?.model;
   const normalizedFallbacks = (typeof model === "string" ? undefined : model?.fallbacks)?.map(
-    normalizeAgentModelRefForConfig,
+    (entry) =>
+      typeof entry === "string"
+        ? normalizeAgentModelRefForConfig(entry)
+        : { ...entry, model: normalizeAgentModelRefForConfig(entry.model) },
   );
   const normalizedModels =
     defaults?.models === undefined ? undefined : normalizeAgentModelMapForConfig(defaults.models);

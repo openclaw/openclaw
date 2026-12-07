@@ -3,7 +3,7 @@ import {
   resolveAgentModelPrimaryValue,
   resolveAgentModelTimeoutMsValue,
 } from "../../config/model-input.js";
-import type { AgentToolModelConfig } from "../../config/types.agents-shared.js";
+import type { AgentModelConfig, AgentToolModelConfig } from "../../config/types.agents-shared.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveProviderAuthScope } from "../../plugins/provider-auth-scope.js";
 import {
@@ -378,7 +378,9 @@ export function resolveOpenAiImageMediaCandidate(params: {
   return { kind: "drop" };
 }
 
-export function coerceToolModelConfig(model?: AgentToolModelConfig): ToolModelConfig {
+export function coerceToolModelConfig(
+  model?: AgentModelConfig | AgentToolModelConfig,
+): ToolModelConfig {
   const primary = resolveAgentModelPrimaryValue(model);
   const fallbacks = resolveAgentModelFallbackValues(model);
   const timeoutMs = resolveAgentModelTimeoutMsValue(model);
