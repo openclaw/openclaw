@@ -176,15 +176,17 @@ export async function prepareUpdate(params: {
       return await fail("update-running", `Update ${lock.lock.runId} is already running.`);
     }
     try {
-      // No Gateway has started a pending trial yet, so this update replaces it.
-      const trial = await readTrial(prefix).then((found) =>
-        found?.phase === "pending" ? null : found,
-      );
+      let trial = await readTrial(prefix);
       if (trial?.phase === "trial" || trial?.phase === "restoring") {
         return await fail(
           "update-running",
           "Another update is switching releases. Wait for the Gateway to finish starting, then update again.",
         );
+      }
+      // No Gateway has started a pending trial; this update supersedes it and its run.
+      if (trial?.phase === "pending") {
+        await fs.rm(path.join(prefix, "releases", ".trial"));
+        trial = null;
       }
       await checkUpdateInstallationSlot(params.runningRoot, env);
       await assertUpdateRecoveryAdmission({ env });
