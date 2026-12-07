@@ -380,6 +380,7 @@ async function sendSubagentAnnounceDirectlyBound(
       inputProvenance: {
         kind: "inter_session",
         sourceSessionKey: params.sourceSessionKey,
+        ...(params.sourceRuns?.length ? { sourceRuns: params.sourceRuns } : {}),
         sourceChannel: INTERNAL_PROVENANCE_SOURCE_CHANNEL,
         sourceTool: params.sourceTool ?? "subagent_announce",
       },

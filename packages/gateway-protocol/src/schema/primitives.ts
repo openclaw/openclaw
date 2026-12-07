@@ -52,6 +52,9 @@ export const InputProvenanceSchema = closedObject({
   kind: Type.String({ enum: [...INPUT_PROVENANCE_KIND_VALUES] }),
   originSessionId: Type.Optional(Type.String()),
   sourceSessionKey: Type.Optional(Type.String()),
+  sourceRuns: Type.Optional(
+    Type.Array(closedObject({ sessionKey: NonEmptyString, runId: NonEmptyString })),
+  ),
   sourceChannel: Type.Optional(Type.String()),
   sourceTool: Type.Optional(Type.String()),
   sourceRole: Type.Optional(Type.Literal("subagent")),

@@ -14,6 +14,22 @@ describe("AgentParamsSchema", () => {
     },
   );
 
+  it("accepts exact completion sources and rejects incomplete run identities", () => {
+    const input = (sourceRuns: unknown) => ({
+      ...request,
+      inputProvenance: { kind: "inter_session", sourceTool: "subagent_settle", sourceRuns },
+    });
+    accepts(
+      S.AgentParamsSchema,
+      input([
+        { sessionKey: "agent:main:subagent:first", runId: "child-run-1" },
+        { sessionKey: "agent:main:subagent:second", runId: "child-run-2" },
+      ]),
+    );
+    rejects(S.AgentParamsSchema, input([{ runId: "child-run-1" }]));
+    rejects(S.AgentParamsSchema, input([{ sessionKey: "agent:main:subagent:first", runId: "" }]));
+  });
+
   it("accepts the backend expected-session binding without a revision", () => {
     accepts(S.AgentParamsSchema, {
       ...request,

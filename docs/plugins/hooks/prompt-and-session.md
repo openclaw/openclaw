@@ -307,7 +307,11 @@ For `before_prompt_build`, `ctx.inputProvenance` carries the host-classified
 origin of the turn's user-role input on the embedded, CLI, Codex, and Copilot
 prompt paths. Its `kind` is `external_user`, `inter_session`, or
 `internal_system`. Optional source fields are `originSessionId`,
-`sourceSessionKey`, `sourceChannel`, and `sourceTool`.
+`sourceSessionKey`, `sourceChannel`, and `sourceTool`. Subagent completion inputs
+also carry `sourceRuns`: an array of `{ sessionKey, runId }` pairs identifying
+the child runs that caused this turn. A batched completion includes each source,
+so plugins can correlate the continuation without guessing from session history.
+These links describe causality; they do not identify a user or grant permissions.
 
 The field is optional. It is absent when the producer does not supply a
 classification, including ordinary human turns on some paths. Absence does

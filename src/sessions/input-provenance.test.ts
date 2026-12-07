@@ -17,6 +17,22 @@ const interSession = {
 } as const;
 const annotate = (text: string) => annotateInterSessionPromptText(text, interSession);
 
+it("retains exact completion sources without putting run IDs in the prompt", () => {
+  const sourceRuns = [
+    { sessionKey: "agent:main:subagent:first", runId: "child-run-1" },
+    { sessionKey: "agent:main:subagent:second", runId: "child-run-2" },
+  ];
+  const provenance = normalizeInputProvenance({ ...interSession, sourceRuns });
+  expect(provenance).toEqual({ ...interSession, sourceRuns });
+  const message = { role: "user", content: "Children finished", timestamp: 1 } as const;
+  expect(applyInputProvenanceToUserMessage(message, provenance)).toMatchObject({
+    provenance: { sourceRuns },
+  });
+  expect(annotateInterSessionPromptText("Children finished", provenance)).toBe(
+    annotate("Children finished"),
+  );
+});
+
 it("retains cron run identity without changing the model-facing prompt", () => {
   const expected = {
     kind: "internal_system" as const,
