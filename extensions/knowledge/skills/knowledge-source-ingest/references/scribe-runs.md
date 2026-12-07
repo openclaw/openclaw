@@ -609,7 +609,11 @@ that is cut short.
    its size, remove page lines and write again; never split the page. If a
    scheduled run had to remove a line edited after `Edited through` minus one
    day, it ends with
-   `Scribe status: needs attention — more than 250 pages changed within a day; remove this scribe's automation, run it once with the same pages, then set it up again`.
+   `Scribe status: needs attention — more than 250 pages changed within a day; remove this scribe's automation, wait two days, run it once with the same pages, then set it up again`.
+   The wait matters: a one-time run that settles every page ends with
+   `Edited through` no earlier than a day before it listed, so the next
+   listing starts after changes more than two days old. Sooner, the scheduled runs list the same
+   pages again and cannot keep their lines.
 9. **Snapshot.** When the run ingested a page: find or create the canonical
    source page for `notion:<workspace id>` (steps 1 and 3 of the procedure),
    and run `scripts/source-manifest.mjs snapshot` over `rows.jsonl` with

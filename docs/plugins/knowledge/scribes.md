@@ -621,8 +621,9 @@ error, and reopening the scribe shows its current state.
   saved document says so.
 - More than 250 pages changed within one day is more than a scheduled run keeps
   track of. The run says so. To catch up: open the scribe, choose **Remove
-  automation…**, start it again as **Once** with the same "Which pages" choice,
-  and when it is done set it up to keep learning again. A different "Which
+  automation…**, wait two days, start it again as **Once** with the same "Which
+  pages" choice, and when it is done set it up to keep learning again. Started
+  sooner, the scheduled runs would list the same pages again and stall. A different "Which
   pages" choice would start the listing over.
 - When you withdraw or correct a claim that came from a Notion page and the page
   is edited later, the scribe looks for the earlier claim before it saves that
