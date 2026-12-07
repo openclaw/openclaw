@@ -6,6 +6,7 @@ import { disposeAllSessionMcpRuntimes } from "../agents/agent-bundle-mcp-tools.j
 import { disposeAllCliLiveSessions } from "../agents/cli-runner/cli-live-session-registry.js";
 import { disposeRegisteredAgentHarnesses } from "../agents/harness/registry.js";
 import { closePreparedModelRuntimeSnapshots } from "../agents/prepared-model-runtime.lifecycle.js";
+import { stopAllCachedBrowserBridges } from "../agents/sandbox/browser-bridges.js";
 import { fenceSessionSuspensionWritesForGatewayShutdown } from "../agents/session-suspension.js";
 import { closeSwarmScheduler } from "../agents/subagents/swarm/swarm-scheduler.js";
 import { type ChannelId, listChannelPlugins } from "../channels/plugins/index.js";
@@ -352,6 +353,7 @@ async function closeGatewayResources(
       | "agent-harnesses"
       | "bundle-mcp"
       | "bundle-lsp"
+      | "sandbox-browser-bridges"
       | "embedding-providers",
     dispose: () => Promise<void>,
   ) => {
@@ -539,6 +541,7 @@ async function closeGatewayResources(
       }
     }
     await disposeRuntime("embedding-providers", params.drainRetainedOpenAiEmbeddingProviders);
+    await disposeRuntime("sandbox-browser-bridges", stopAllCachedBrowserBridges);
   } catch (error) {
     closeFailure = { error };
   }
