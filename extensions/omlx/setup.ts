@@ -439,13 +439,20 @@ async function listOmlxModels(params: {
     if (result.kind !== "success") {
       return result;
     }
+    // The listing is from the completions adapter. Keep an authored model's effective
+    // route for comparison before replacing the provider-level API with that adapter.
+    const inheritedApi = existing?.api;
+    const models = existing?.models ?? [];
     const provider: ModelProviderConfig = {
       ...existing,
       baseUrl,
       api: "openai-completions",
       apiKey: existing?.apiKey ?? (apiKey ? OMLX_API_KEY_ENV_VAR : OMLX_LOCAL_API_KEY),
       ...(request ? { request } : {}),
-      models: existing?.models ?? [],
+      models:
+        inheritedApi && inheritedApi !== "openai-completions"
+          ? models.map((row) => (row.api ? row : { ...row, api: inheritedApi }))
+          : models,
     };
     // Current oMLX lists model_type (llm/vlm/embedding/audio); the shared owner
     // retains non-chat rows for pinned sessions, while setup offers likely chat only.

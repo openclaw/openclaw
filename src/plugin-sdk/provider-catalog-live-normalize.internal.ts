@@ -4,6 +4,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { commonPrefixLength } from "@openclaw/normalization-core/string-normalization";
 import { resolveDefaultModelMaxTokens } from "../agents/defaults.js";
+import { modelTransportRoutesMatch } from "../agents/model-compat-catalog.js";
 import { asBoolean } from "../utils/boolean.js";
 import { readParsedField } from "../utils/string-readers.js";
 import type { ModelDefinitionConfig, ModelProviderConfig } from "./provider-model-shared.js";
@@ -283,6 +284,10 @@ function buildOpenAICompatibleLiveModel(
   const parameterCount = readLiveModelCatalogPositiveSafeIntegerField(record, "parameterCount");
   const advertisedChatCapability = readLiveModelChatCapability(record);
   const exact = fallback.models.find((model) => model.id === id);
+  // The listing is evidence for its physical endpoint, not a model-level route override.
+  if (metadataPolicy === "configured" && exact && !modelTransportRoutesMatch(fallback, exact)) {
+    return exact;
+  }
   // Declared evidence decides: the row's own fields, then the catalog. Without it, weak
   // evidence makes an unknown row unlikely chat; no evidence at all is unknown, which
   // downstream treats as chat.
@@ -294,22 +299,29 @@ function buildOpenAICompatibleLiveModel(
       NON_TEXT_MODEL_ID_PATTERN.test(id) ||
       unknownModelChatEvidence === "unlikely");
 
+  let configured: ModelDefinitionConfig | undefined;
   if (exact && metadataPolicy !== "account") {
     const contextWindow =
       exact.contextWindow ?? readLiveModelContextWindow([record, ...nestedRecords]);
     const resolvedParameterCount = exact.parameterCount ?? parameterCount;
-    return chat !== (exact.inference?.chat ?? true) ||
+    const classified =
+      chat !== (exact.inference?.chat ?? true) ||
       contextWindow !== exact.contextWindow ||
       resolvedParameterCount !== exact.parameterCount
-      ? {
-          ...exact,
-          inference: { ...exact.inference, chat },
-          ...(contextWindow !== undefined ? { contextWindow } : {}),
-          ...(resolvedParameterCount !== undefined
-            ? { parameterCount: resolvedParameterCount }
-            : {}),
-        }
-      : exact;
+        ? {
+            ...exact,
+            inference: { ...exact.inference, chat },
+            ...(contextWindow !== undefined ? { contextWindow } : {}),
+            ...(resolvedParameterCount !== undefined
+              ? { parameterCount: resolvedParameterCount }
+              : {}),
+          }
+        : exact;
+    if (metadataPolicy !== "configured") {
+      return classified;
+    }
+    // Config can carry a sparse override (for example, just input), not a complete catalog row.
+    configured = classified;
   }
   // Only unknown ids need the provider's request-shaping gate.
   if (
@@ -328,7 +340,10 @@ function buildOpenAICompatibleLiveModel(
     ["input_modalities", "inputModalities", "input"],
   );
   const contextWindow =
-    readLiveModelContextWindow([record, ...nestedRecords]) ?? template?.contextWindow ?? 128_000;
+    configured?.contextWindow ??
+    readLiveModelContextWindow([record, ...nestedRecords]) ??
+    template?.contextWindow ??
+    128_000;
   const maxTokens =
     readLiveModelPositiveIntegerFromRecords(
       [record, topProvider, capabilities, modelInfo],
@@ -383,6 +398,20 @@ function buildOpenAICompatibleLiveModel(
         ? ["text"]
         : (template?.input ?? ["text"]);
 
+  const discovered = {
+    reasoning: configured?.reasoning ?? reasoning,
+    input: configured?.input ?? input,
+    cost: exact?.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    contextWindow,
+    maxTokens:
+      configured?.maxTokens ??
+      (configured ? asPositiveSafeInteger(fallback.maxTokens) : undefined) ??
+      (metadataPolicy === "account" ? Math.min(maxTokens, contextWindow) : maxTokens),
+  };
+  if (configured) {
+    return { ...configured, ...discovered };
+  }
+
   return {
     ...exact,
     id,
@@ -397,11 +426,7 @@ function buildOpenAICompatibleLiveModel(
         : {}),
     ...(parameterCount !== undefined ? { parameterCount } : {}),
     ...(template?.api ? { api: template.api } : {}),
-    reasoning,
-    input,
-    cost: exact?.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    contextWindow,
-    maxTokens: metadataPolicy === "account" ? Math.min(maxTokens, contextWindow) : maxTokens,
+    ...discovered,
     ...(template?.compat ? { compat: template.compat } : {}),
     ...(template?.thinkingLevelMap ? { thinkingLevelMap: template.thinkingLevelMap } : {}),
   };

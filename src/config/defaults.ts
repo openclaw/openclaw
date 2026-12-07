@@ -23,6 +23,7 @@ import {
   normalizeAgentModelSelectionForConfig,
 } from "./model-input.js";
 import { materializeConfiguredProviderModelRows } from "./model-provider-rows.js";
+import { recordSelectedOmlxDefaults } from "./omlx-model-defaults.js";
 import {
   applyProviderConfigDefaultsForConfig,
   normalizeProviderConfigForConfigDefaults,
@@ -253,6 +254,8 @@ export function applyModelDefaults(
       }
       const providerApi = normalizedProvider.api;
       const providerMaxTokens = asPositiveFiniteNumber(normalizedProvider.maxTokens);
+      const recordOmissions =
+        cfg.models?.mode !== "replace" && normalizeProviderId(providerId) === "omlx";
       const nextModels = models.map((model) => {
         const raw = model as ModelDefinitionLike;
         const id = raw.id;
@@ -328,7 +331,7 @@ export function applyModelDefaults(
         if (!modelMutated) {
           return model;
         }
-        return Object.assign(
+        const result = Object.assign(
           {},
           raw,
           {
@@ -343,6 +346,10 @@ export function applyModelDefaults(
           thinkingLevelMap !== undefined ? { thinkingLevelMap } : {},
           compat !== undefined ? { compat } : {},
         ) as ModelDefinitionConfig;
+        if (recordOmissions) {
+          recordSelectedOmlxDefaults(model, result, providerMaxTokens);
+        }
+        return result;
       });
 
       nextProviders[providerId] = { ...normalizedProvider, models: nextModels };

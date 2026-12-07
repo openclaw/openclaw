@@ -13,6 +13,7 @@ import {
 import { mergeModelCost } from "../../config/model-cost.js";
 import { findConfiguredProviderModel } from "../../config/model-provider-config.js";
 import { materializeConfiguredProviderModelRows } from "../../config/model-provider-rows.js";
+import { projectOmlxModelDefaults } from "../../config/omlx-model-defaults.js";
 import { projectConfigOntoRuntimeSourceSnapshot } from "../../config/runtime-source-projection.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { Api, Model } from "../../llm/types.js";
@@ -165,10 +166,13 @@ export function resolveConfiguredProviderDefaultApi(params: {
 export function findInlineModelMatch(params: {
   providers: Record<string, InlineProviderConfig>;
   preparedModels?: readonly InlineModelEntry[];
+  useListing?: boolean;
   provider: string;
   modelId: string;
 }) {
-  const inlineModels = params.preparedModels ?? buildInlineProviderModels(params.providers);
+  const inlineModels =
+    params.preparedModels ??
+    buildInlineProviderModels(params.providers, { useListing: params.useListing });
   const normalizedProvider = normalizeProviderId(params.provider);
   const providers = new Set([
     params.provider,
@@ -203,9 +207,9 @@ export function resolveConfiguredProviderConfig(
   provider: string,
 ): InlineProviderConfig | undefined {
   const configuredProviders = cfg?.models?.providers;
-  return (
-    configuredProviders?.[provider] ?? findNormalizedProviderValue(configuredProviders, provider)
-  );
+  const selected =
+    configuredProviders?.[provider] ?? findNormalizedProviderValue(configuredProviders, provider);
+  return selected && projectOmlxModelDefaults(provider, selected, cfg?.models?.mode !== "replace");
 }
 
 export function mergeCatalogInlineModel(
@@ -229,6 +233,13 @@ export function mergeCatalogInlineModel(
   return {
     ...catalogModel,
     ...inlineModel,
+    ...(normalizeProviderId(inlineModel.provider) === "omlx" && inlineModel.input === undefined
+      ? {
+          input: modelTransportRoutesMatch(catalogModel, inlineModel)
+            ? catalogModel.input
+            : ["text"],
+        }
+      : {}),
     api: inlineModel.api ?? catalogModel.api,
     baseUrl:
       normalizeOptionalString(inlineModel.baseUrl) ?? normalizeOptionalString(catalogModel.baseUrl),
