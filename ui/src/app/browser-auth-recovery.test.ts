@@ -112,9 +112,9 @@ describe("browser sign-in recovery", () => {
         });
       expect(await (await read("ordinary")).text()).toBe("ordinary");
       expect(await (await read("basic")).text()).toBe("dual");
-      expect(requests.filter((r) => r.path.endsWith("/ordinary"))).toHaveLength(1);
+      expect(requests.filter((r) => r.path.endsWith("/ordinary"))).toHaveLength(2);
       expect(requests.filter((r) => r.path.endsWith("/basic")).map((r) => r.authorization)).toEqual(
-        ["Bearer secret", null],
+        [null],
       );
     },
   );
@@ -144,11 +144,11 @@ describe("browser sign-in recovery", () => {
       );
     expect(await (await read()).text()).toBe("resource");
     expect(await (await read()).text()).toBe("resource");
-    expect(transports.splice(0)).toEqual(["ordinary", "dedicated", "dedicated"]);
+    expect(transports.splice(0)).toEqual(["dedicated", "dedicated"]);
     olderBackend = true;
     expect(await (await read()).text()).toBe("resource");
     expect(await (await read()).text()).toBe("resource");
-    expect(transports).toEqual(["dedicated", "ordinary", "ordinary"]);
+    expect(transports).toEqual(["dedicated", "ordinary", "dedicated", "ordinary"]);
   });
 
   it.each([true, false])(
@@ -780,7 +780,10 @@ describe("browser sign-in recovery", () => {
       if (probes === 3) {
         return probe.promise;
       }
-      expect(new Headers(init.headers).get("Authorization")).toBe("Bearer replacement-token");
+      const headers = new Headers(init.headers);
+      expect(headers.get("Authorization") ?? headers.get("X-OpenClaw-Gateway-Authorization")).toBe(
+        "Bearer replacement-token",
+      );
       return success();
     });
     await failedRead();

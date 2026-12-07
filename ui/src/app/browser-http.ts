@@ -203,7 +203,11 @@ async function fetchWithGatewayHttpAuthorization(
       ...(init.signal ? [init.signal] : []),
     ]);
   };
-  let qualification = attempt.qualification ?? (readOnly ? state.result : undefined);
+  // An ordinary Bearer read can open Safari's native proxy-login sheet before
+  // JavaScript sees the 401. Try the independent header first on a new read
+  // lifetime; an older Gateway can safely fall back to ordinary Bearer.
+  let qualification =
+    attempt.qualification ?? (readOnly ? (state.result ?? { dedicated: true }) : undefined);
   if (!readOnly && !qualification) {
     if (state.result) {
       qualification = state.result;
@@ -279,12 +283,12 @@ async function fetchWithGatewayHttpAuthorization(
       state.result = qualification;
     }
   }
-  if (
-    readOnly &&
-    (response.status === 401 || response.status === 403) &&
-    !acceptedGatewayHttpAuthorization(response)
-  ) {
-    state.result = undefined;
+  if (readOnly && owner.state === state) {
+    if (acceptedGatewayHttpAuthorization(response)) {
+      state.result = { dedicated: true };
+    } else if (response.status === 401 || response.status === 403) {
+      state.result = undefined;
+    }
   }
   // Safari can conceal the proxy's Basic challenge behind the Gateway's final
   // denial. Reads can safely try the other transport after a backend changes.

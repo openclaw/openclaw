@@ -283,8 +283,9 @@ They do not guarantee exactly-once execution if a browser or network transport
 retries a request after losing its response. Operations that need that guarantee
 must provide their own idempotency contract.
 
-The Control UI verifies this transport once for the current connection and
-credentials. Later reads reuse it, and warm writes send their actual request
+The Control UI tries the separate header first for authenticated reads, with
+ordinary Bearer fallback for older Gateways. It verifies the transport for the
+current connection and credentials. Later reads reuse it, and warm writes send their actual request
 without a preliminary HTTP request. A reconnect, Gateway selection, credential replacement, or renewed
 proxy login clears that result. Gateway upgrades and rollbacks are covered by
 the new connection. An explicit authentication rejection also clears the
