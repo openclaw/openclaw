@@ -299,6 +299,11 @@ export const QA_YIELD_REJECTION_PROMPT_RE = /yield rejection qa check/i;
 export const QA_YIELD_REJECTION_ACK_MARKER = "QA-YIELD-REJECTION-ACK";
 export const QA_YIELD_REJECTION_IMAGE_PROMPT = "QA yield rejection pending lighthouse image.";
 export const QA_YIELD_REJECTION_IMAGE_DELAY_MS = 4_000;
+// A direct turn that starts detached image generation, sends a progress ack with
+// message(final=false), and ends empty without sessions_yield. The delayed image
+// keeps the media run pending when the turn settles.
+export const QA_DETACHED_IMAGE_PROGRESS_PROMPT_RE = /detached image progress qa check/i;
+export const QA_DETACHED_IMAGE_PROGRESS_ACK_MARKER = "QA-DETACHED-IMAGE-PROGRESS-ACK";
 // A subagent that yields on its own behalf, then finishes on a later follow-up
 // dispatched to the same paused child session. The worker regex must not match
 // the follow-up text, so the two turns carry deliberately disjoint wording: the

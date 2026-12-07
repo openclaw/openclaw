@@ -1,0 +1,112 @@
+title: A progress ack before detached media does not post a failure notice
+
+scenario:
+  id: detached-image-progress-no-failure
+  surface: channel
+  coverage:
+    primary:
+      - channels.message-final-reply
+    secondary:
+      - media-generation.background-task-creation
+      - agent-runtime.failure-recovery-evidence
+  objective: Under message_tool visible replies, a direct turn that starts detached image generation, sends a progress ack with message(final=false), and ends empty while the image is still pending must not post a failure notice; the image arrives later. The run must behave the same on every agent runtime.
+  gatewayConfigPatch:
+    messages:
+      visibleReplies: message_tool
+  successCriteria:
+    - The mock turn calls image_generate, then message(action=send, final=false), then ends with empty text, without sessions_yield.
+    - The chat receives the progress ack marker exactly once.
+    - No outbound message in the chat is failure-marked.
+    - The generated image is delivered to the chat after the ack.
+  docsRefs:
+    - docs/channels/qa-channel.md
+    - docs/tools/image-generation.md
+  codeRefs:
+    - src/agents/embedded-agent-runner/run/attempt-terminal-evidence.ts
+    - extensions/codex/src/app-server/event-projector-tool-progress.ts
+    - extensions/qa-lab/src/providers/mock-openai/server.ts
+  execution:
+    kind: flow
+    summary: Drive image_generate -> message(final=false) -> empty final in a direct chat and verify no failure notice reaches the chat before the image.
+    config:
+      requiredProviderMode: mock-openai
+      conversationId: qa-detached-image-progress-dm
+      promptSnippet: detached image progress qa check
+      prompt: "detached image progress qa check: generate a QA lighthouse image and let me know when it is ready."
+      ackMarker: QA-DETACHED-IMAGE-PROGRESS-ACK
+      settleMs: 10000
+
+flow:
+  steps:
+    - name: keeps a pending media run's progress ack from failing the turn
+      actions:
+        - assert:
+            expr: "env.providerMode === config.requiredProviderMode"
+            message: this seeded scenario is mock-openai only
+        - call: ensureImageGenerationConfigured
+          args:
+            - ref: env
+        - call: reset
+        - set: requestCursorBefore
+          value:
+            expr: "(await fetchJson(`${env.mock.baseUrl}/debug/request-cursor`)).cursor"
+        - sendInbound:
+            conversation:
+              id:
+                expr: config.conversationId
+              kind: direct
+            senderId: qa-detached-operator
+            senderName: QA Detached Operator
+            text:
+              expr: config.prompt
+        # Poll the snapshot directly: transport waits abort on any failure-marked
+        # outbound, and this scenario must observe (not throw on) such messages.
+        - set: ackMessage
+          value:
+            expr: "(async () => { const deadline = Date.now() + liveTurnTimeoutMs(env, 60000); do { const message = state.getSnapshot().messages.find((candidate) => candidate.direction === 'outbound' && candidate.conversation.id === config.conversationId && String(candidate.text ?? '').includes(config.ackMarker)); if (message) { return message; } await sleep(100); } while (Date.now() < deadline); throw new Error(`timed out waiting for the progress ack; chat outbound=${JSON.stringify(state.getSnapshot().messages.filter((candidate) => candidate.direction === 'outbound' && candidate.conversation.id === config.conversationId).map((candidate) => ({ text: candidate.text, isError: candidate.isError ?? false })))}`); })()"
+        - call: sleep
+          args:
+            - expr: config.settleMs
+        - set: chatOutbound
+          value:
+            expr: "state.getSnapshot().messages.filter((message) => message.direction === 'outbound' && message.conversation.id === config.conversationId)"
+        - set: outboundSummary
+          value:
+            expr: "JSON.stringify(chatOutbound.map((message) => ({ text: message.text, isError: message.isError ?? false, attachments: message.attachments?.length ?? 0, msAfterAck: message.timestamp - ackMessage.timestamp })))"
+        - set: scenarioRequests
+          value:
+            expr: "(await fetchJson(`${env.mock.baseUrl}/debug/requests?after=${requestCursorBefore}`)).filter((request) => String(request.allInputText ?? '').includes(config.promptSnippet))"
+        - set: ackRequest
+          value:
+            expr: "scenarioRequests.find((request) => request.plannedToolName === 'message' && request.plannedToolArgs?.message === config.ackMarker)"
+        - set: ackOutbound
+          value:
+            expr: "chatOutbound.filter((message) => String(message.text ?? '').includes(config.ackMarker))"
+        - set: failureOutbound
+          value:
+            expr: "chatOutbound.filter((message) => message.isError === true || /⚠️|couldn't|could not/i.test(String(message.text ?? '')))"
+        - set: mediaOutbound
+          value:
+            expr: "chatOutbound.filter((message) => (message.attachments?.length ?? 0) > 0)"
+        - assert:
+            expr: "scenarioRequests.some((request) => request.plannedToolName === 'image_generate')"
+            message: expected the mock turn to start image_generate
+        - assert:
+            expr: "!scenarioRequests.some((request) => request.plannedToolName === 'sessions_yield')"
+            message: this turn must not call sessions_yield
+        - assert:
+            expr: "ackRequest?.plannedToolArgs?.final === false"
+            message: expected the progress ack message(action=send, final=false) to follow the image_generate result
+        - assert:
+            expr: "ackOutbound.length === 1"
+            message:
+              expr: "`expected exactly one progress ack in the chat; outbound=${outboundSummary}`"
+        - assert:
+            expr: "failureOutbound.length === 0"
+            message:
+              expr: "`a progress ack before a pending media run must not post a failure notice; outbound=${outboundSummary}`"
+        - assert:
+            expr: "mediaOutbound.length === 1 && mediaOutbound[0].timestamp > ackMessage.timestamp"
+            message:
+              expr: "`expected the generated image once after the ack; outbound=${outboundSummary}`"
+      detailsExpr: "`outbound=${outboundSummary}`"

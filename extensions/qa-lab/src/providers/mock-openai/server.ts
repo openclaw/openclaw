@@ -74,6 +74,8 @@ import {
   QA_MESSAGE_DECISION_SEND_PROMPT_RE,
   QA_SUBAGENT_DIRECT_FALLBACK_PROMPT_RE,
   QA_SUBAGENT_DIRECT_FALLBACK_WORKER_RE,
+  QA_DETACHED_IMAGE_PROGRESS_ACK_MARKER,
+  QA_DETACHED_IMAGE_PROGRESS_PROMPT_RE,
   QA_YIELD_REJECTION_ACK_MARKER,
   QA_YIELD_REJECTION_IMAGE_DELAY_MS,
   QA_YIELD_REJECTION_IMAGE_PROMPT,
@@ -880,6 +882,34 @@ async function buildResponsesPayload(
         message: `Waiting for ${QA_SUBAGENT_DIRECT_FALLBACK_MARKER}.`,
       });
     }
+  }
+  if (QA_DETACHED_IMAGE_PROGRESS_PROMPT_RE.test(allInputText)) {
+    // The completion turn stays empty so the generated-media fallback delivers the image.
+    if (
+      allInputText.includes("[Internal task completion event]") ||
+      hasEmptyResponseRetryInstruction ||
+      hasReasoningOnlyRetryInstruction
+    ) {
+      return buildAssistantEvents("");
+    }
+    if (!hasCompletedToolOutput && canCallScenarioTool(toolDeclarationBody, "image_generate")) {
+      return buildToolCallEventsWithArgs("image_generate", {
+        prompt: QA_YIELD_REJECTION_IMAGE_PROMPT,
+        filename: "qa-detached-progress-image.png",
+        size: "1024x1024",
+      });
+    }
+    if (
+      completedToolName === "image_generate" &&
+      canCallScenarioTool(toolDeclarationBody, "message")
+    ) {
+      return buildToolCallEventsWithArgs("message", {
+        action: "send",
+        message: QA_DETACHED_IMAGE_PROGRESS_ACK_MARKER,
+        final: false,
+      });
+    }
+    return buildAssistantEvents("");
   }
   if (QA_YIELD_REJECTION_PROMPT_RE.test(allInputText)) {
     // The completion turn stays empty so the generated-media fallback delivers

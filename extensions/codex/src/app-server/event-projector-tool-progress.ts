@@ -11,7 +11,10 @@ import {
   TOOL_PROGRESS_OUTPUT_MAX_CHARS,
   type ToolProgressDetailMode,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
-import type { getInternalToolResultContentSource } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
+import {
+  readAsyncStartedTaskIds,
+  type getInternalToolResultContentSource,
+} from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import {
   asNonArrayRecord,
   readStringField as readString,
@@ -193,7 +196,10 @@ export class CodexToolProgressProjection {
     this.metas.set(params.callId, {
       toolName: existing?.toolName ?? params.tool,
       ...(existing?.meta ? { meta: existing.meta } : {}),
-      ...(params.asyncStarted === true ? { asyncStarted: true } : {}),
+      // Core keeps a visible turn open only for a media run it can look up by these ids.
+      ...(params.asyncStarted === true
+        ? { asyncStarted: true, ...readAsyncStartedTaskIds({ details: params.details }) }
+        : {}),
       isError: !params.success,
     });
     if (params.terminalResolution) {
@@ -417,7 +423,13 @@ export class CodexToolProgressProjection {
     this.metas.set(item.id, {
       toolName,
       ...(meta ? { meta } : {}),
-      ...(existing?.asyncStarted ? { asyncStarted: true } : {}),
+      ...(existing?.asyncStarted
+        ? {
+            asyncStarted: true,
+            ...(existing.asyncTaskRunId ? { asyncTaskRunId: existing.asyncTaskRunId } : {}),
+            ...(existing.asyncTaskId ? { asyncTaskId: existing.asyncTaskId } : {}),
+          }
+        : {}),
       ...(isError === undefined ? {} : { isError }),
     });
   }

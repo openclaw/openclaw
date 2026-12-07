@@ -411,6 +411,14 @@ describe("CodexAppServerEventProjector dynamic tool projection", () => {
       success: true,
       sideEffectEvidence: true,
       contentItems,
+      // Core keeps a visible turn open for this run only when it can find the task.
+      details: {
+        async: true,
+        status: "started",
+        taskId: "task-image",
+        runId: "tool:image_generate:run-image",
+        task: { taskId: "task-image", runId: "tool:image_generate:run-image" },
+      },
     });
     await events.completed({
       type: "dynamicToolCall",
@@ -426,7 +434,14 @@ describe("CodexAppServerEventProjector dynamic tool projection", () => {
     const result = events.result();
 
     expect(result.toolMetas).toEqual([
-      { toolName: "image_generate", meta: "lighthouse", asyncStarted: true, isError: false },
+      {
+        toolName: "image_generate",
+        meta: "lighthouse",
+        asyncStarted: true,
+        asyncTaskRunId: "tool:image_generate:run-image",
+        asyncTaskId: "task-image",
+        isError: false,
+      },
     ]);
     expect(result.replayMetadata).toEqual({ hadPotentialSideEffects: true, replaySafe: false });
   });
