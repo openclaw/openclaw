@@ -233,6 +233,7 @@ export async function runWorkerDescriptor(
     },
     onHelloSent: () => {
       void prepareTurn().catch(() => {});
+      void prepareGitHub()?.catch(() => {});
     },
   });
   const abortFromCaller = () => {
@@ -275,6 +276,26 @@ export async function runWorkerDescriptor(
         signal: abortController.signal,
       }),
     ));
+  };
+  let githubPreparation: Promise<typeof githubRefresh> | undefined;
+  const prepareGitHub = () => {
+    const binding = descriptor.assignment.github;
+    if (!binding) {
+      return undefined;
+    }
+    return (githubPreparation ??= (async () => {
+      logWorkerStartupPhase("github-import-start");
+      const { prepareWorkerGitHubEnvironment } = await import("./github-binding.runtime.js");
+      logWorkerStartupPhase("github-import-ready");
+      options.assertWorkspaceCurrent?.();
+      return prepareWorkerGitHubEnvironment({
+        binding,
+        stateDir,
+        turnId: descriptor.assignment.turnId,
+        cwd: workspaceDir,
+        signal: abortController.signal,
+      });
+    })());
   };
   let wasAdmitted = false;
   const unsubscribeState = connection.onStateChange((state) => {
@@ -352,22 +373,7 @@ export async function runWorkerDescriptor(
             onCancelled: (reason) => abortController.abort(reason),
           });
     options.assertWorkspaceCurrent?.();
-    if (descriptor.assignment.github) {
-      logWorkerStartupPhase("github-import-start");
-    }
-    const github = descriptor.assignment.github
-      ? await import("./github-binding.runtime.js").then(({ prepareWorkerGitHubEnvironment }) => {
-          logWorkerStartupPhase("github-import-ready");
-          options.assertWorkspaceCurrent?.();
-          return prepareWorkerGitHubEnvironment({
-            binding: descriptor.assignment.github!,
-            stateDir,
-            turnId: descriptor.assignment.turnId,
-            cwd: workspaceDir,
-            signal: abortController.signal,
-          });
-        })
-      : undefined;
+    const github = await prepareGitHub();
     if (descriptor.assignment.github) {
       logWorkerStartupPhase("github-ready");
     }
@@ -553,6 +559,9 @@ export async function runWorkerDescriptor(
       transcriptNextSeq: transcript.nextSeq,
     };
   } finally {
+    if (!turnStarted) {
+      abortController.abort();
+    }
     if (forcedStopTimer) {
       clearTimeout(forcedStopTimer);
     }
@@ -565,7 +574,7 @@ export async function runWorkerDescriptor(
     // The environment/command owner removes profiles after admitted background
     // commands settle; stop joins credential writes before handing cleanup back.
     await connection.stop();
-    await Promise.allSettled([turnRuntime]);
+    await Promise.allSettled([turnRuntime, githubPreparation]);
     try {
       await preparation?.then(
         (value) => value.resources?.cleanup(),
