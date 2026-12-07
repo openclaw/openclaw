@@ -1,7 +1,17 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { createAssistantMessageEventStream, type Context } from "openclaw/plugin-sdk/llm";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  type Mock,
+  vi,
+} from "vitest";
 import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import {
@@ -22,6 +32,7 @@ import {
   closeOpenClawStateDatabaseForTest,
 } from "../../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
+import { CHECKPOINT_SECTIONS } from "../sessions/compaction/checkpoint.js";
 import { SessionManager } from "../sessions/index.js";
 import {
   buildEmbeddedRunnerAssistant,
@@ -38,6 +49,9 @@ import {
 import { withTestAdmission } from "./run-orchestrator.test-support.js";
 import type { EmbeddedRunAttemptParams, EmbeddedRunAttemptResult } from "./run/types.js";
 
+// The run carries the full core tool set (~48k tokens of schemas); the 16k fixture window
+// leaves the cold checkpoint request no room for history, so the summary never runs.
+const TEST_CONTEXT_WINDOW = 200_000;
 const tempRoots = createTempDirTracker();
 const runAttempt = vi.fn<(params: EmbeddedRunAttemptParams) => Promise<EmbeddedRunAttemptResult>>();
 const summaryStream = vi.fn();
@@ -47,8 +61,9 @@ const verified = { payloads: [{ text: "Blue Heron." }] };
 
 type ProductionRun = typeof import("./run.js").runEmbeddedAgent;
 let runEmbeddedAgent: ProductionRun;
-let beforeHook: ReturnType<typeof vi.fn>;
-let afterHook: ReturnType<typeof vi.fn>;
+type CompactionHookMock = Mock<(...args: unknown[]) => Promise<void>>;
+let beforeHook: CompactionHookMock;
+let afterHook: CompactionHookMock;
 let postEffects: ReturnType<typeof vi.spyOn>;
 let internalActions: string[];
 let internalListener: ((event: InternalHookEvent) => void) | undefined;
@@ -64,7 +79,11 @@ beforeAll(async () => {
     const { AuthStorage, ModelRegistry } = await import("../sessions/index.js");
     return {
       resolveModelAsync: async (provider: string, modelId: string) => {
-        const resolved = createResolvedEmbeddedRunnerModel(provider, modelId);
+        const fixture = createResolvedEmbeddedRunnerModel(provider, modelId);
+        const resolved = {
+          ...fixture,
+          model: { ...fixture.model, contextWindow: TEST_CONTEXT_WINDOW },
+        };
         const authStorage = AuthStorage.inMemory();
         authStorage.setRuntimeApiKey(provider, "synthetic-compaction-key");
         const modelRegistry = ModelRegistry.inMemory(authStorage);
@@ -92,8 +111,8 @@ beforeEach(async () => {
 
   // The runner reads plugin hooks through the mocked process-global runner; install a real
   // registry so host and delegated native compaction emit into the same observable sink.
-  beforeHook = vi.fn(async () => {});
-  afterHook = vi.fn(async () => {});
+  beforeHook = vi.fn<(...args: unknown[]) => Promise<void>>(async () => {});
+  afterHook = vi.fn<(...args: unknown[]) => Promise<void>>(async () => {});
   const { createHookRunnerWithRegistry } = await import("../../plugins/hooks.test-fixtures.js");
   const { runner } = createHookRunnerWithRegistry([
     { hookName: "before_compaction", handler: beforeHook },
@@ -162,12 +181,15 @@ async function createRun(agentId = "research") {
   await fs.mkdir(agentDir, { recursive: true });
   await fs.mkdir(workspaceDir, { recursive: true });
   const config = createEmbeddedAgentRunnerOpenAiConfig(["mock-1", "mock-2"]);
+  for (const model of config.models?.providers?.openai?.models ?? []) {
+    model.contextWindow = TEST_CONTEXT_WINDOW;
+  }
   config.agents = {
     ownership: "explicit",
     entries: { main: {}, research: {} },
     defaults: {
       model: { primary: "openai/mock-1", fallbacks: ["openai/mock-2"] },
-      compaction: { mode: "default", keepRecentTokens: 1 },
+      compaction: { keepRecentTokens: 1 },
     },
   };
   setRuntimeConfigSnapshot(config);
@@ -211,7 +233,13 @@ function workingSummaryStream() {
     stream.push({
       type: "done",
       reason: "stop",
-      message: assistant("The memory-only project is Blue Heron."),
+      // A checkpoint is accepted only with every required section.
+      message: assistant(
+        CHECKPOINT_SECTIONS.map(
+          (section) =>
+            `## ${section}\n${section === "Done" ? "The memory-only project is Blue Heron." : "(none)"}`,
+        ).join("\n"),
+      ),
     });
     stream.end();
     return stream;
