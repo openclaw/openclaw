@@ -75,6 +75,7 @@ packages/gateway-protocol/src/schema/worker-model-observation.ts
 packages/gateway-protocol/src/schema/worker-protocol-constants.ts
 packages/gateway-protocol/src/schema/worker-protocol-primitives.ts
 packages/gateway-protocol/src/schema/worker-session-tools.ts
+packages/gateway-protocol/src/schema/worker-tool-admission.ts
 packages/gateway-protocol/src/schema/worker-turn-admission.ts
 packages/gateway-protocol/src/schema/worktrees.ts
 packages/gateway-protocol/src/secret-ref-contract.ts

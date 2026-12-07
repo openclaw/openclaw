@@ -24,6 +24,11 @@ import type {
   WorkerGatewayToolCancelResponseFrame,
 } from "../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
 import { WORKER_PROTOCOL_MAX_CONCURRENT_TOOLS } from "../../packages/gateway-protocol/src/schema/worker-protocol-primitives.js";
+import {
+  WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE,
+  type WorkerToolAdmissionParams,
+  type WorkerToolAdmissionResponseFrame,
+} from "../../packages/gateway-protocol/src/schema/worker-tool-admission.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { computeBackoff, sleepWithAbort, type BackoffPolicy } from "../infra/backoff.js";
 import { DEFAULT_EXEC_APPROVAL_TIMEOUT_MS } from "../infra/exec-approvals-core.js";
@@ -75,6 +80,7 @@ export class WorkerConnection {
   private readonly stateListeners = new Set<(state: WorkerConnectionState) => void>();
   private readonly frames: WorkerConnectionFrameDispatcher;
   private readonly gatewayToolSlots = pLimit(WORKER_PROTOCOL_MAX_CONCURRENT_TOOLS);
+  private readonly toolAdmissionSlots = pLimit(WORKER_PROTOCOL_MAX_CONCURRENT_TOOLS);
   private readonly reconnectAbort = new AbortController();
   private readonly exit = createDeferredCore<WorkerConnectionExit>();
   private generation = 0;
@@ -225,21 +231,28 @@ export class WorkerConnection {
     return this.frames.request("computer", params, undefined, params.timeoutMs);
   }
 
-  captureExecApprovalAuthority(): () => void {
-    const generation = this.generation;
+  private captureFeatureAuthority(feature: string, operation: string): () => void {
+    const readyState = this.stateValue;
+    const socket = this.socket;
     const assertCurrent = () => {
       if (
-        this.stateValue.kind !== "ready" ||
-        this.generation !== generation ||
-        !this.stateValue.hello.protocolFeatures.includes(WORKER_EXEC_APPROVAL_PROTOCOL_FEATURE)
+        readyState.kind !== "ready" ||
+        this.stateValue !== readyState ||
+        this.socket !== socket ||
+        socket?.readyState !== WebSocket.OPEN ||
+        !readyState.hello.protocolFeatures.includes(feature)
       ) {
         throw new WorkerConnectionInterruptedError(
-          "Worker exec approval lost Gateway admission. Reconnect to an updated Gateway and retry.",
+          `Worker ${operation} lost Gateway admission. Reconnect to an updated Gateway and retry.`,
         );
       }
     };
     assertCurrent();
     return assertCurrent;
+  }
+
+  captureExecApprovalAuthority(): () => void {
+    return this.captureFeatureAuthority(WORKER_EXEC_APPROVAL_PROTOCOL_FEATURE, "exec approval");
   }
 
   requestExecApproval(params: WorkerExecApprovalParams): Promise<WorkerExecApprovalResponseFrame> {
@@ -250,6 +263,26 @@ export class WorkerConnection {
       params,
       undefined,
       Math.max(this.requestTimeoutMs, DEFAULT_EXEC_APPROVAL_TIMEOUT_MS + 10_000),
+    );
+  }
+
+  captureToolAdmissionAuthority(): () => void {
+    return this.captureFeatureAuthority(WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE, "tool admission");
+  }
+
+  admitToolCall(
+    params: WorkerToolAdmissionParams,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<WorkerToolAdmissionResponseFrame> {
+    // Tool admission is non-replayable across connection replacement to avoid duplicate hooks.
+    const assertAuthority = this.captureToolAdmissionAuthority();
+    return racePromiseWithAbortSignal(
+      this.toolAdmissionSlots(() => {
+        options.signal?.throwIfAborted();
+        assertAuthority();
+        return this.frames.request("tool-admission", params);
+      }),
+      options.signal,
     );
   }
 

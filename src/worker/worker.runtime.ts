@@ -7,6 +7,7 @@ import {
 } from "../../packages/gateway-protocol/src/schema/worker-admission.js";
 import { WORKER_GATEWAY_TOOLS_PROTOCOL_FEATURE } from "../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
 import { WORKER_MODEL_OBSERVATION_PROTOCOL_FEATURE } from "../../packages/gateway-protocol/src/schema/worker-model-observation.js";
+import { WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE } from "../../packages/gateway-protocol/src/schema/worker-tool-admission.js";
 import { WORKER_TURN_ADMISSION_PROTOCOL_FEATURE } from "../../packages/gateway-protocol/src/schema/worker-turn-admission.js";
 import { waitForExecScope } from "../agents/bash-process-registry.js";
 import type { ComputerContextEpoch } from "../agents/tools/computer-tool.js";
@@ -35,6 +36,7 @@ import { WorkerInferenceProxyClient } from "./worker-rpc-inference-client.js";
 import { WorkerLiveEventClient } from "./worker-rpc-live-event-client.js";
 import { WorkerTranscriptCommitClient } from "./worker-rpc-transcript-client.js";
 import { logWorkerStartupPhase } from "./worker-startup-timing.js";
+import { createWorkerToolAdmission } from "./worker-tool-admission.js";
 
 const WORKER_REMOTE_CANCEL_GRACE_MS = 1_000;
 const WORKER_TURN_ADMISSION_TIMEOUT_MS = 10 * 60_000;
@@ -345,6 +347,14 @@ export async function runWorkerDescriptor(
     const observeToolAttempts =
       hello.observeToolAttempts === true &&
       hello.protocolFeatures.includes(WORKER_TOOL_ATTEMPTS_PROTOCOL_FEATURE);
+    const admitToolCall =
+      hello.admitToolCalls === true &&
+      hello.protocolFeatures.includes(WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE)
+        ? createWorkerToolAdmission(connection, {
+            runId: descriptor.assignment.runId,
+            toolNames: hello.admitToolCallNames,
+          })
+        : undefined;
     const [{ runWorkerEmbeddedTurn }, { createWorkerInferenceStreamAdapter }] =
       await (turnRuntime ??= loadWorkerTurnRuntime());
     logWorkerStartupPhase("turn-runtime-imported");
@@ -404,6 +414,7 @@ export async function runWorkerDescriptor(
               {
                 ...assignment,
                 observeToolAttempts,
+                ...(admitToolCall ? { admitToolCall } : {}),
                 nativeInference,
                 cwd: workspaceDir,
                 workerContainmentRoot,
