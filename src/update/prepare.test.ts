@@ -692,9 +692,20 @@ describe("package release conversion", () => {
     // An explicit artifact rebuilt at the installed version is still a new release.
     { releaseAware: true, runtime: "node", build: "rebuilt" },
     { releaseAware: true, runtime: "node", build: "installed" },
+    { releaseAware: true, runtime: "node", gitChannel: "stable" as const, build: "installed" },
+    { releaseAware: true, runtime: "node", gitChannel: "beta" as const },
+    { releaseAware: false, runtime: "node", gitChannel: "stable" as const },
   ])(
-    "prepares a $runtime package with release support $releaseAware (npm adoption=$adopt, readOnly=$readOnly, build=$build, deferred node-only=$nodeOnly)",
-    async ({ releaseAware, runtime, adopt = false, readOnly = false, build, nodeOnly }) => {
+    "prepares a $runtime package with release support $releaseAware (npm adoption=$adopt, readOnly=$readOnly, build=$build, deferred node-only=$nodeOnly, Git channel=$gitChannel)",
+    async ({
+      releaseAware,
+      runtime,
+      adopt = false,
+      readOnly = false,
+      build,
+      nodeOnly,
+      gitChannel,
+    }) => {
       vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
       const runningVersion = adopt ? "2026.11.20" : "2026.11.21";
       const runningRoot = adopt
@@ -709,6 +720,10 @@ describe("package release conversion", () => {
             "openclaw",
           )
         : runningRoot;
+      if (gitChannel) {
+        await fs.mkdir(runningRoot, { recursive: true });
+        await exec("git", ["init", runningRoot]);
+      }
       await fs.mkdir(path.join(runningRoot, "dist"), { recursive: true });
       await fs.writeFile(
         path.join(runningRoot, "package.json"),
@@ -773,7 +788,7 @@ console.log(JSON.stringify(command === 'check-release'
   ? {ok:true,surfaces:[],warnings:[{code:'configured-plugin-path-unavailable',message:'Fixture plugin path is unavailable'}]}
   : {status:'ok',changed:false,warnings:[],sync:{changed:false,switchedToBundled:[],switchedToNpm:[],warnings:[],errors:[]},npm:{outcomes:[]}}));`,
       );
-      if (build === "installed") {
+      if (build === "installed" && !gitChannel) {
         await fs.copyFile(
           path.join(packedRoot, "openclaw.mjs"),
           path.join(runningRoot, "openclaw.mjs"),
@@ -850,6 +865,7 @@ if (process.argv[2] !== 'install') {
           runningRoot,
           runningVersion,
           channel: "stable",
+          requestedChannel: gitChannel,
           node: runner,
           ...(adopt ? { tag: `file:${frontend}` } : {}),
         });
@@ -881,7 +897,7 @@ if (process.argv[2] !== 'install') {
           expect(serviceConversion.stageReleaseService).not.toHaveBeenCalled();
           return;
         }
-        if (build === "installed") {
+        if (build === "installed" && !gitChannel) {
           // The installed build again: nothing is published and the serving install is untouched.
           expect(outcome).toMatchObject({ status: "current", version: "2026.11.21" });
           expect(await getUpdateRunAsync(run.runId)).toMatchObject({
@@ -926,6 +942,12 @@ if (process.argv[2] !== 'install') {
               `${path.join(prefix, "openclaw-launcher.mjs")}\n`,
             );
           }
+        }
+        if (gitChannel) {
+          expect(serviceConversion.stageReleaseService).toHaveBeenCalledOnce();
+          expect(
+            await fs.readFile(path.join(runningRoot, ".git", "openclaw-launcher"), "utf8"),
+          ).toBe(`${path.join(prefix, "openclaw-launcher.mjs")}\n`);
         }
         expect(await fs.readFile(path.join(root, "release-commands"), "utf8")).toBe(
           `check-release:${runtime}\n`,
