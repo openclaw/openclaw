@@ -3512,14 +3512,16 @@ describe("runReplyAgent typing", () => {
   });
 
   it.each([
-    ["direct chats", "direct", "whatsapp", true, "on"],
-    ["direct chats with verbosity off", "direct", "whatsapp", true, "off"],
-    ["internal clients", "direct", "webchat", true, "on"],
-    ["group chats", "group", "whatsapp", false, "on"],
-    ["channels", "channel", "whatsapp", false, "on"],
+    ["direct chats", "direct", "whatsapp", true, "on", undefined],
+    ["direct chats with verbosity off", "direct", "whatsapp", true, "off", undefined],
+    ["the owner's direct chat", "direct", "whatsapp", true, "on", "owner"],
+    ["a non-owner's direct chat", "direct", "whatsapp", false, "on", "member"],
+    ["internal clients", "direct", "webchat", true, "on", undefined],
+    ["group chats", "group", "whatsapp", false, "on", undefined],
+    ["channels", "channel", "whatsapp", false, "on", undefined],
   ] as const)(
     "controls fallback notices for %s without changing state or lifecycle",
-    async (_label, chatType, messageProvider, noticeVisible, verbose) => {
+    async (_label, chatType, messageProvider, noticeVisible, verbose, audience) => {
       const { sessionStore, storePath } = await makeSessionFixture();
       let callCount = 0;
 
@@ -3551,8 +3553,8 @@ describe("runReplyAgent typing", () => {
         });
       try {
         let turnIndex = 0;
-        const run = () =>
-          createMinimalRun({
+        const run = () => {
+          const minimal = createMinimalRun({
             resolvedVerboseLevel: verbose,
             sessionEntry: sessionStore.main,
             sessionStore,
@@ -3565,7 +3567,10 @@ describe("runReplyAgent typing", () => {
               MessageSid: `fallback-${++turnIndex}`,
             },
             runOverrides: { messageProvider },
-          }).run();
+          });
+          minimal.followupRun.providerFailureAudience = audience;
+          return minimal.run();
+        };
         const phases: string[] = [];
         const off = onAgentEvent((evt) => {
           const phase = typeof evt.data?.phase === "string" ? evt.data.phase : null;
