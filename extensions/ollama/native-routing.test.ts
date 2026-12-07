@@ -49,6 +49,7 @@ it.each(["authored override", "provider over default", "shared endpoint"] as con
             };
             const streamFn = expectDefined(
               provider.createStreamFn?.({
+                modelId: model.id,
                 provider: "ollama",
                 model,
                 config: {
