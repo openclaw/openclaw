@@ -30,6 +30,8 @@ const CHILD_MARKER = Symbol.for("openclaw.node-host.launcher-child");
 const MANAGED_STATE_MARKER = Symbol.for("openclaw.node-host.managed-state-path");
 const RESTART_INTERVAL_MS = 12 * 60 * 60 * 1_000;
 const READY_TIMEOUT_MS = 5 * 60 * 1_000;
+const LEASE_DIRECTORY = "leases";
+const LEASE_ID = randomUUID();
 const ROOT_VALUE_FLAGS = new Set(["--profile", "--log-level", "--container"]);
 const ROOT_BOOLEAN_FLAGS = new Set(["--dev", "--no-color"]);
 const normalize = (value) => {
@@ -295,8 +297,132 @@ function assertRestartInterval(runtimeDirectory, lastAcceptedRestartAt) {
   }
 }
 
-/** Keeps the activated and previously active runtimes; every older install is dead weight. */
-function pruneReleasedRuntimes(runtimeDirectory, retained) {
+function realpathIfExists(target) {
+  try {
+    return realpathSync(target);
+  } catch {
+    return undefined;
+  }
+}
+
+function mtimeIfExists(target) {
+  try {
+    return lstatSync(target).mtimeMs;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Advertises the generation this supervisor is running so a competing supervisor
+ * never reclaims a release whose code is still executing. The lease is replaced
+ * before each spawn and removed when the supervisor exits.
+ */
+function writeRuntimeLease(runtimeDirectory, runtimeRoot) {
+  const directory = path.join(runtimeDirectory, LEASE_DIRECTORY);
+  mkdirSync(directory, { recursive: true });
+  const file = path.join(directory, `${process.pid}-${LEASE_ID}.json`);
+  const temporary = `${file}.${randomUUID()}.tmp`;
+  writeFileSync(temporary, JSON.stringify({ pid: process.pid, runtimeRoot }));
+  try {
+    fs.renameSync(temporary, file);
+  } catch (error) {
+    try {
+      unlinkSync(temporary);
+    } catch {
+      // The original failure is the actionable one.
+    }
+    throw error;
+  }
+  return file;
+}
+
+function removeRuntimeLease(file) {
+  try {
+    unlinkSync(file);
+  } catch (error) {
+    if (error.code !== "ENOENT") {
+      process.stderr.write(
+        `openclaw: could not release the node runtime lease: ${error.message}\n`,
+      );
+    }
+  }
+}
+
+/**
+ * Reads the generations that live supervisors still use. A lease that cannot be
+ * understood means use cannot be established, so reclamation must defer.
+ */
+function readRuntimeLeases(runtimeDirectory) {
+  const directory = path.join(runtimeDirectory, LEASE_DIRECTORY);
+  let names;
+  try {
+    names = fs.readdirSync(directory);
+  } catch (error) {
+    if (error.code === "ENOENT") {
+      return { roots: [], certain: true };
+    }
+    process.stderr.write(
+      `openclaw: could not read the node runtime leases: ${error.message}; deferring superseded runtime cleanup\n`,
+    );
+    return { roots: [], certain: false };
+  }
+  const roots = [];
+  let certain = true;
+  for (const name of names) {
+    if (!name.endsWith(".json")) {
+      continue;
+    }
+    const file = path.join(directory, name);
+    let lease;
+    try {
+      lease = JSON.parse(readFileSync(file, "utf8"));
+    } catch {
+      lease = undefined;
+    }
+    if (!Number.isInteger(lease?.pid) || typeof lease.runtimeRoot !== "string") {
+      certain = false;
+      continue;
+    }
+    let alive = true;
+    try {
+      process.kill(lease.pid, 0);
+    } catch (error) {
+      alive = error.code !== "ESRCH";
+    }
+    if (!alive) {
+      try {
+        unlinkSync(file);
+      } catch (error) {
+        if (error.code !== "ENOENT") {
+          certain = false;
+        }
+      }
+      continue;
+    }
+    const resolved = realpathIfExists(lease.runtimeRoot);
+    if (resolved) {
+      roots.push(resolved);
+    }
+  }
+  if (!certain) {
+    process.stderr.write(
+      "openclaw: could not read a node runtime lease; deferring superseded runtime cleanup\n",
+    );
+  }
+  return { roots, certain };
+}
+
+/**
+ * Reclaims generations installed before the previously active one. A newer install
+ * may belong to another node that staged or is still installing it, and a leased
+ * generation is still running, so both stay. Only the activated and previously
+ * active selectors plus live leases survive. Any unreadable lease defers cleanup.
+ */
+function pruneReleasedRuntimes(runtimeDirectory, retained, cutoffMtime) {
+  if (cutoffMtime === undefined) {
+    return;
+  }
   const releases = path.join(runtimeDirectory, "releases");
   let entries;
   try {
@@ -307,14 +433,15 @@ function pruneReleasedRuntimes(runtimeDirectory, retained) {
     }
     throw error;
   }
+  const leases = readRuntimeLeases(runtimeDirectory);
+  if (!leases.certain) {
+    return;
+  }
   const keep = new Set();
-  for (const candidate of retained) {
-    try {
-      keep.add(realpathSync(candidate));
-    } catch (error) {
-      if (error.code !== "ENOENT") {
-        throw error;
-      }
+  for (const candidate of [...retained, ...leases.roots]) {
+    const resolved = realpathIfExists(candidate);
+    if (resolved) {
+      keep.add(resolved);
     }
   }
   for (const entry of entries) {
@@ -322,13 +449,12 @@ function pruneReleasedRuntimes(runtimeDirectory, retained) {
       continue;
     }
     const target = path.join(releases, entry.name);
-    let resolved;
-    try {
-      resolved = realpathSync(target);
-    } catch {
+    const installedAt = mtimeIfExists(target);
+    if (installedAt === undefined || installedAt >= cutoffMtime) {
       continue;
     }
-    if (keep.has(resolved)) {
+    const resolved = realpathIfExists(target);
+    if (resolved === undefined || keep.has(resolved)) {
       continue;
     }
     try {
@@ -344,16 +470,11 @@ function pruneReleasedRuntimes(runtimeDirectory, retained) {
 function activateRuntime(currentPath, runtimeRoot) {
   const temporary = `${currentPath}.${process.pid}.next`;
   const previous = `${currentPath}.previous`;
-  const retained = [runtimeRoot];
-  for (const selector of [currentPath, previous]) {
-    try {
-      retained.push(realpathSync(selector));
-    } catch (error) {
-      if (error.code !== "ENOENT") {
-        throw error;
-      }
-    }
-  }
+  const currentTarget = realpathIfExists(currentPath);
+  const previousTarget = realpathIfExists(previous);
+  const retained = [runtimeRoot, currentTarget, previousTarget].filter(Boolean);
+  // Only installs older than the generation this activation retires are candidates.
+  const cutoffMtime = mtimeIfExists(currentTarget ?? previousTarget);
   const removePrevious = () => {
     try {
       unlinkSync(previous);
@@ -392,7 +513,14 @@ function activateRuntime(currentPath, runtimeRoot) {
         throw publishError;
       }
     }
-    pruneReleasedRuntimes(path.dirname(currentPath), retained);
+    try {
+      pruneReleasedRuntimes(path.dirname(currentPath), retained, cutoffMtime);
+    } catch (error) {
+      // The selector is committed; cleanup must not report a failed activation.
+      process.stderr.write(
+        `openclaw: could not clean up superseded node runtimes: ${error.message}\n`,
+      );
+    }
     try {
       removePrevious();
     } catch (error) {
@@ -574,6 +702,7 @@ export async function runNodeHostLauncher({ entryPath, packageRoot }) {
   let releaseActivation;
   let stoppingSignal;
   let child;
+  let lease;
   let shutdownTimer;
   const signals =
     process.platform === "win32"
@@ -635,6 +764,16 @@ export async function runNodeHostLauncher({ entryPath, packageRoot }) {
       let bootstrap;
       let readyTimer;
       let readyKillTimer;
+      if (selected.runtimeRoot) {
+        try {
+          lease = writeRuntimeLease(runtimeDirectory, selected.runtimeRoot);
+        } catch (error) {
+          // A sibling may reclaim this generation; running the node still wins.
+          process.stderr.write(
+            `openclaw: could not record the node runtime lease: ${error.message}\n`,
+          );
+        }
+      }
       const result = await new Promise((resolve, reject) => {
         const childInvocation = resolveOpenClawCliInvocation({
           entryPath: selected.entryPath,
@@ -797,6 +936,9 @@ export async function runNodeHostLauncher({ entryPath, packageRoot }) {
   } finally {
     stopWatchingParent();
     clearTimeout(shutdownTimer);
+    if (lease) {
+      removeRuntimeLease(lease);
+    }
     releaseActivation?.();
     for (const [signal, listener] of listeners) {
       process.off(signal, listener);

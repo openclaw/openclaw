@@ -115,10 +115,15 @@ async function fixture(body = "throw new Error('the selected runtime must own th
   const base = await writePackage(path.join(root, "base"), "2026.9.1", body);
   const stateDir = path.join(root, "state");
   const runtimeDirectory = path.join(stateDir, "node-runtime");
+  // Install order is release age: each generation is stamped when it is staged.
+  let installedAt = Date.now() - 7 * 24 * 60 * 60 * 1_000;
   const release = async (source: string, version = "2026.9.2", schema = 1) => {
     const prefix = path.join(runtimeDirectory, "releases", version);
     const packageRoot = path.join(prefix, "lib", "node_modules", "openclaw");
     await writePackage(packageRoot, version, source, schema);
+    installedAt += 60_000;
+    const stamp = new Date(installedAt);
+    await fs.utimes(prefix, stamp, stamp);
     return { prefix, packageRoot, version };
   };
   const current = path.join(runtimeDirectory, "current");
@@ -544,8 +549,8 @@ if (process.env.TEST_SELECT_ONLY || version === process.env.TEST_VERSION) {
 
   it("prunes releases older than the previous activation", async () => {
     const f = await fixture();
-    const previous = await f.release(restartingRuntime("process.exit(0);"), "2026.9.1");
     const oldest = await f.release("throw new Error('oldest must not launch');", "2026.9.0");
+    const previous = await f.release(restartingRuntime("process.exit(0);"), "2026.9.1");
     await f.select(previous.prefix, { stale: true });
     const candidate = await f.release(
       `
@@ -561,6 +566,126 @@ setTimeout(() => process.exit(0), 100);
     await expectMissing(oldest.prefix);
     await expect(fs.access(previous.prefix)).resolves.toBeUndefined();
     await expectMissing(f.lock);
+  });
+
+  it("keeps a generation another live supervisor still runs and a newer staged install", async () => {
+    const liveBody = `
+await ready();
+report({ version, ready: true });
+const poll = setInterval(async () => {
+  if (!process.env.TEST_GO || !fs.existsSync(process.env.TEST_GO)) return;
+  clearInterval(poll);
+  try {
+    const mod = await import('./late.js');
+    report({ lazy: mod.value });
+  } catch (error) {
+    report({ lazyError: error.code ?? error.message });
+  }
+  report({ ownReleaseExists: fs.existsSync(new URL('../package.json', import.meta.url)) });
+  process.exit(0);
+}, 10);
+if (process.env.TEST_RUNTIME_ROOT && process.env.TEST_VERSION) {
+  await restartAndExit('update-not-accepted', 0);
+}
+`;
+    const f = await fixture();
+    const ancient = await f.release(
+      "throw new Error('abandoned runtime must not launch');",
+      "2026.8.0",
+    );
+    const live = await f.release(liveBody, "2026.9.2");
+    await fs.writeFile(
+      path.join(live.packageRoot, "dist", "late.js"),
+      "export const value = 'loaded';\n",
+    );
+    await f.select(live.prefix, { stale: true });
+    const candidate = await f.release(
+      `
+report('candidate-started');
+await ready();
+setTimeout(() => process.exit(0), 100);
+`,
+      "2026.9.3",
+    );
+    const staged = await f.release(
+      "throw new Error('staged runtime must not launch');",
+      "2026.9.6",
+    );
+    const go = path.join(f.root, "go");
+    const sibling = f.run({ TEST_GO: go });
+    await expect.poll(() => sibling.output(), { timeout: 10_000 }).toContain('"ready":true');
+    const result = await completed(f.update(candidate));
+    expect(result.stderr).toContain("node auto-update activated 2026.9.3");
+    await expectSelection(f.current, candidate.prefix);
+    await expectMissing(ancient.prefix);
+    await expect(fs.access(live.prefix)).resolves.toBeUndefined();
+    await expect(fs.access(staged.prefix)).resolves.toBeUndefined();
+    await fs.writeFile(go, "go");
+    const liveResult = await completed(sibling);
+    expect(jsonLines(liveResult.stdout).at(-2)).toEqual({ lazy: "loaded" });
+    expect(jsonLines(liveResult.stdout).at(-1)).toEqual({ ownReleaseExists: true });
+    await expectMissing(f.lock);
+  });
+
+  it("keeps a committed activation when release cleanup cannot enumerate", async () => {
+    const f = await fixture();
+    const oldest = await f.release("throw new Error('oldest must not launch');", "2026.9.0");
+    const previous = await f.release(restartingRuntime("process.exit(0);"), "2026.9.1");
+    await f.select(previous.prefix, { stale: true });
+    const candidate = await f.release(
+      `
+report('candidate-started');
+await ready();
+setTimeout(() => process.exit(0), 100);
+`,
+      "2026.9.2",
+    );
+    const preload = path.join(f.root, "releases-enumeration.mjs");
+    await fs.writeFile(
+      preload,
+      `
+import fs from 'node:fs';
+import path from 'node:path';
+const readdirSync = fs.readdirSync;
+fs.readdirSync = (target, options) => {
+  if (path.basename(String(target)) === 'releases') {
+    throw Object.assign(new Error('injected releases enumeration failure'), { code: 'EACCES' });
+  }
+  return readdirSync(target, options);
+};
+`,
+    );
+    const result = await completed(
+      f.update(candidate, {}, undefined, ["--import", pathToFileURL(preload).href]),
+    );
+    expect(result.stderr).toContain("could not clean up superseded node runtimes");
+    expect(result.stderr).toContain("node auto-update activated 2026.9.2");
+    await expectSelection(f.current, candidate.prefix);
+    await expect(fs.access(oldest.prefix)).resolves.toBeUndefined();
+    await expectMissing(`${f.current}.previous`);
+    await expectMissing(f.lock);
+  });
+
+  it("defers cleanup when a runtime lease cannot be read", async () => {
+    const f = await fixture();
+    const oldest = await f.release("throw new Error('oldest must not launch');", "2026.9.0");
+    const previous = await f.release(restartingRuntime("process.exit(0);"), "2026.9.1");
+    await f.select(previous.prefix, { stale: true });
+    const leases = path.join(f.runtimeDirectory, "leases");
+    await fs.mkdir(leases, { recursive: true });
+    await fs.writeFile(path.join(leases, "unreadable.json"), "{");
+    const candidate = await f.release(
+      `
+await ready();
+setTimeout(() => process.exit(0), 100);
+`,
+      "2026.9.2",
+    );
+    const result = await completed(f.update(candidate));
+    expect(result.stderr).toContain("deferring superseded runtime cleanup");
+    expect(result.stderr).toContain("node auto-update activated 2026.9.2");
+    await expect(fs.access(oldest.prefix)).resolves.toBeUndefined();
+    await expectSelection(f.current, candidate.prefix);
   });
 
   it("keeps the previous managed runtime serving after a failed candidate", async () => {
