@@ -2291,7 +2291,14 @@ function Install-OpenClawFromGit {
     if (-not (Test-Path $binDir)) {
         New-Item -ItemType Directory -Force -Path $binDir | Out-Null
     }
-    node $entryPath --version 2>$null | Out-Null
+    # Windows PowerShell 5.1 turns redirected native stderr into errors under Stop.
+    $previousErrorActionPreference = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = "Continue"
+        node $entryPath --version 2>$null | Out-Null
+    } finally {
+        $ErrorActionPreference = $previousErrorActionPreference
+    }
     if ($LASTEXITCODE -ne 0) {
         Write-Host "[!] Git replacement failed CLI verification" -ForegroundColor Red
         return $false
