@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { hasNodeErrorCode } from "@openclaw/fs-safe/path";
@@ -59,28 +61,31 @@ const RETIRED_GENERATED_TEMPLATE_SHA256: Readonly<Record<string, readonly string
   [DEFAULT_USER_FILENAME]: ["258f2d17167a3d4574d7c540e89ff598a705504fc16b3b081ece1bcc508438a5"],
 };
 
-export function readWorkspaceBootstrapEvidence(filePath: string): Promise<string> {
-  return runWithMainThreadTask("workspace:bootstrap:read-evidence", () =>
-    fs.readFile(filePath, "utf-8"),
-  );
+export function hashWorkspaceBootstrapEvidence(filePath: string): Promise<string> {
+  return runWithMainThreadTask("workspace:bootstrap:read-evidence", async () => {
+    const hash = createHash("sha256");
+    // Attestations hash decoded UTF-8, including replacement characters for malformed input.
+    for await (const text of fsSync.createReadStream(filePath, {
+      encoding: "utf8",
+      highWaterMark: 256 * 1024,
+    })) {
+      hash.update(text);
+    }
+    return hash.digest("hex");
+  });
 }
 
-export async function isGeneratedTemplateContent(
-  fileName: string,
-  content: string,
-): Promise<boolean> {
-  let template: string | undefined;
+export async function isGeneratedTemplateHash(fileName: string, hash: string): Promise<boolean> {
   try {
-    template = await loadWorkspaceTemplate(fileName);
+    if (hash === sha256Hex(await loadWorkspaceTemplate(fileName))) {
+      return true;
+    }
   } catch (error) {
     if (!(error instanceof MissingWorkspaceTemplateError)) {
       throw error;
     }
   }
-  return (
-    content === template ||
-    RETIRED_GENERATED_TEMPLATE_SHA256[fileName]?.includes(sha256Hex(content)) === true
-  );
+  return RETIRED_GENERATED_TEMPLATE_SHA256[fileName]?.includes(hash) === true;
 }
 
 export async function fileDiffersFromTemplate(
@@ -90,11 +95,8 @@ export async function fileDiffersFromTemplate(
 ): Promise<boolean> {
   try {
     return await retryWorkspaceRead(async () => {
-      const content = await readWorkspaceBootstrapEvidence(path.join(dir, fileName));
-      return (
-        (!generatedHash || sha256Hex(content) !== generatedHash) &&
-        !(await isGeneratedTemplateContent(fileName, content))
-      );
+      const hash = await hashWorkspaceBootstrapEvidence(path.join(dir, fileName));
+      return hash !== generatedHash && !(await isGeneratedTemplateHash(fileName, hash));
     });
   } catch (err) {
     if (hasNodeErrorCode(err, "ENOENT")) {

@@ -34,6 +34,7 @@ import {
   readWorkspaceStateSnapshot,
   replaceWorkspaceAttestation,
 } from "./workspace-state-store.js";
+import { fileDiffersFromTemplate } from "./workspace-template-load.js";
 import {
   DEFAULT_AGENTS_FILENAME as AGENTS,
   DEFAULT_BOOTSTRAP_FILENAME as BOOTSTRAP,
@@ -189,29 +190,42 @@ it("keeps warm workspace setup off synchronous filesystem existence checks", asy
   expect(stat).not.toHaveBeenCalled();
 });
 
-it("attributes whole-file workspace evidence reads", async () => {
-  await ensureWorkspace();
-  await writeWorkspaceFile(AGENTS, "Synthetic workspace instructions\n".repeat(32_768));
-  const agentsPath = workspacePath(AGENTS);
-  const originalRead = fs.readFile;
-  const tasks: Array<string | undefined> = [];
-  const monitor = createMainThreadStallMonitor();
-  const spy = vi.spyOn(fs, "readFile").mockImplementation(async (filePath, options) => {
-    const task = getMainThreadTaskName();
-    const content = await originalRead(filePath, options);
-    if (filePath === agentsPath) {
-      tasks.push(task, getMainThreadTaskName());
-    }
-    return content;
-  });
-  try {
+it.skipIf(Boolean(process.versions.bun))(
+  "bounds and attributes workspace evidence allocations",
+  async () => {
     await ensureWorkspace();
-    expect(tasks.length).toBeGreaterThan(0);
-    expect(new Set(tasks)).toEqual(new Set(["workspace:bootstrap:read-evidence"]));
-  } finally {
-    spy.mockRestore();
-    monitor.stop();
-  }
+    await writeWorkspaceFile(AGENTS, "Synthetic workspace instructions\n".repeat(32_768));
+    const allocate = Buffer.allocUnsafeSlow.bind(Buffer);
+    const allocations: number[] = [];
+    const monitor = createMainThreadStallMonitor();
+    const spy = vi.spyOn(Buffer, "allocUnsafeSlow").mockImplementation((size) => {
+      if (getMainThreadTaskName() === "workspace:bootstrap:read-evidence") {
+        allocations.push(size);
+      }
+      return allocate(size);
+    });
+    try {
+      await ensureWorkspace();
+      expect(allocations.length).toBeGreaterThan(0);
+      expect(Math.max(...allocations)).toBeLessThanOrEqual(256 * 1024);
+    } finally {
+      spy.mockRestore();
+      monitor.stop();
+    }
+  },
+);
+
+it("preserves generated evidence hashes when decoded characters cross read boundaries", async () => {
+  await ensureWorkspace();
+  const filename = workspacePath(AGENTS);
+  const bytes = Buffer.concat([
+    Buffer.alloc(256 * 1024 - 1, 65),
+    Buffer.from("🚀"),
+    Buffer.from([0xff]),
+  ]);
+  await fs.writeFile(filename, bytes);
+  const hash = createHash("sha256").update(bytes.toString("utf8")).digest("hex");
+  await expect(fileDiffersFromTemplate(path.dirname(filename), AGENTS, hash)).resolves.toBe(false);
 });
 
 it("refuses to re-seed a future-attested workspace after only generated remnants survive", async () => {
@@ -421,15 +435,18 @@ it("does not read setup state for an absent bootstrap file and refreshes after a
 it("propagates a transient profile read after the retry budget is exhausted", async () => {
   await ensureWorkspace();
   const identityPath = workspacePath(IDENTITY);
-  const originalReadFile = fs.readFile.bind(fs);
-  vi.spyOn(fs, "readFile").mockImplementation(async (filePath, options) => {
+  const createReadStream = fsSync.createReadStream.bind(fsSync);
+  vi.spyOn(fsSync, "createReadStream").mockImplementation((filePath, options) => {
+    const stream = createReadStream(filePath, options);
     if (filePath === identityPath) {
-      throw Object.assign(new Error("Unknown system error -11, read"), {
-        code: "EAGAIN",
-        errno: -11,
-      });
+      stream.destroy(
+        Object.assign(new Error("Unknown system error -11, read"), {
+          code: "EAGAIN",
+          errno: -11,
+        }),
+      );
     }
-    return await originalReadFile(filePath, options);
+    return stream;
   });
   await expect(ensureWorkspace()).rejects.toMatchObject({ code: "EAGAIN" });
 });
