@@ -480,7 +480,8 @@ it("lets a launcher child exit naturally while its IPC peer remains connected", 
       "tsx",
       "--input-type=module",
       "--eval",
-      `import ${JSON.stringify(new URL("./gateway-trial.ts", import.meta.url).href)};
+      `import { captureGatewayInstallationTrial } from ${JSON.stringify(new URL("../gateway/stale-install.ts", import.meta.url).href)};
+       await captureGatewayInstallationTrial(Object.assign(() => ({ ready: true }), { prepare: async () => ({}) }));
        process.send("loaded");`,
     ],
     {

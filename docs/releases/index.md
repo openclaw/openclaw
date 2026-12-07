@@ -14,6 +14,9 @@ who contributed, with links to the source changes.
 ### December 2026
 
 <CardGroup cols={2}>
+  <Card title="v2026.12.4" href="/releases/2026.12.4">
+    Patch release with fixes for chats, updates, model connections and scheduled work.
+  </Card>
   <Card title="v2026.12.3" href="/releases/2026.12.3">
     Patch release with fixes for chats, messaging, updates and model connections.
   </Card>

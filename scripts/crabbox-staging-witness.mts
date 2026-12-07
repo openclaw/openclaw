@@ -79,11 +79,15 @@ function gitRead(
   options: {
     absent?: boolean;
     quiet?: boolean;
+    indexPath?: string;
     failure?: (status: number) => string | undefined;
   } = {},
 ): Buffer | undefined {
   const result = spawnSync("git", [...gitOptions, ...location, ...args], {
-    env: gitEnvironment(),
+    env: {
+      ...gitEnvironment(),
+      ...(options.indexPath ? { GIT_INDEX_FILE: options.indexPath } : {}),
+    },
     stdio: ["ignore", options.quiet ? "ignore" : "pipe", "pipe"],
     timeout: remainingTime(deadline),
     killSignal: "SIGKILL",
@@ -111,6 +115,29 @@ function gitText(location: string[], args: string[], deadline: number) {
     throw new Error("source witness Git metadata is not UTF-8");
   }
   return value.toString("utf8").trim();
+}
+
+/** Read a disposable transport index without using its repository configuration. */
+export function verifyCapsuleIndex(
+  gitDir: string,
+  indexPath: string,
+  files: FrozenSource["files"],
+) {
+  const expected = Buffer.from(
+    files
+      .toSorted((left, right) => Buffer.compare(Buffer.from(left.path), Buffer.from(right.path)))
+      .map(({ mode, blob, path }) => `${mode} ${blob} 0\t${path}\0`)
+      .join(""),
+  );
+  const actual = gitRead(
+    ["--git-dir", gitDir],
+    ["ls-files", "--stage", "--full-name", "-z"],
+    Date.now() + 5_000,
+    { indexPath },
+  );
+  if (!actual?.equals(expected)) {
+    throw new Error("staging transport index no longer matches the sealed source and bundle");
+  }
 }
 
 function retainedRef(ref: string) {

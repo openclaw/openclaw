@@ -92,6 +92,8 @@ Before another update can proceed, restart the Gateway service with
 `openclaw gateway restart`. If you run the Gateway yourself, start it with
 `openclaw gateway run` instead, after stopping it if it is running. Either path
 settles the prepared release; waiting alone does not start a Gateway.
+When no Gateway service is installed, the update says the release is prepared
+but not active and names `openclaw gateway run`.
 Running `openclaw --container <name> gateway run` targets the container, not the
 host Gateway, so it leaves the host release pending even if the lookup fails.
 The first conversion keeps existing PATH shims working through forwarding
@@ -141,6 +143,8 @@ starting the prepared release. An inherited `NODE_COMPILE_CACHE` can also make
 a new Gateway lose the launcher's readiness connection. A healthy Gateway alone
 does not mean that the update completed.
 The same symptom and recovery also apply when updating to an older release.
+After two rollbacks of the same version, automatic updates stop trying it; a
+newer version or `openclaw update` tries again.
 
 Remove both variables from the Gateway service environment, including any
 drop-ins or service-manager environment. For the usual systemd user service, run
@@ -462,7 +466,9 @@ keep these invariants. Implementation details and rationale are
   reports ready with its recorded build identity; exit 78 during a trial,
   two failed starts, or an exhausted trial budget triggers launcher rollback.
   The rollback reason lists the last startup phase the launcher observed for each
-  candidate attempt, or `unknown` if it saw no matching phase. When available,
+  candidate attempt, or `unknown` if it saw no matching phase. A candidate the
+  launcher stops before it is ready also names its failing readiness checks; the
+  recorded startup output lists every startup phase still open. When available,
   it includes the child PID, elapsed time, and exit code or signal. Find these
   details in the launcher log, `openclaw update status`, or `openclaw doctor`.
   The app alert explains the rollback and how to retry instead.

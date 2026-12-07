@@ -2,9 +2,9 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import {
   collectErrorGraphCandidates,
-  extractErrorCode,
   toErrorObject,
 } from "@openclaw/normalization-core/error-coercion";
+import { WorkerTaskError } from "@openclaw/worker-runtime";
 import { resolveAgentDir } from "../agents/agent-scope-config.js";
 import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
 import { isUsageCountedSessionTranscriptFileName } from "../config/sessions/artifacts.js";
@@ -34,6 +34,7 @@ import {
 import { getDatabaseEngineInput } from "./database-engine/context.js";
 import { ignoreMissingPath } from "./errno.js";
 import { prepareSessionCostUsageRefreshLock } from "./session-cost-usage-cache.sqlite.js";
+import { isUsageCostMemoryFailure } from "./session-cost-usage-expressions.js";
 import { runSessionActorUsage } from "./session-cost-usage-memory.js";
 import {
   createUsageCostResolver,
@@ -340,6 +341,15 @@ async function runPreparedUsageCostWorker(
     } else {
       workerOperation = capturedOperation;
     }
+    const inputBytes =
+      2 *
+      JSON.stringify({ location, operation: workerOperation, archiveStorePaths, stores }).length;
+    if (inputBytes > 8 * 1024 * 1024) {
+      throw new WorkerTaskError(
+        "Usage request is too large. Try narrowing the request.",
+        "unavailable",
+      );
+    }
     const failures = openUsageCostRefreshFailures(location.env);
     const failureKey = (sessionFile: string) =>
       JSON.stringify([location.databasePath, sessionFile]);
@@ -365,10 +375,7 @@ async function runPreparedUsageCostWorker(
         {
           signal,
           beforeDispatch: assertCurrent,
-          inputBytes:
-            2 *
-            JSON.stringify({ location, operation: workerOperation, archiveStorePaths, stores })
-              .length,
+          inputBytes,
           timeoutMs: USAGE_COST_WORKER_TIMEOUT_MS,
           onRequest: async (value, context) => {
             try {
@@ -455,10 +462,9 @@ async function runPreparedUsageCostWorker(
       return result;
     } catch (error) {
       let failure = restoreWorkerFailure(error, hostErrors);
-      const reason =
-        error instanceof Error && extractErrorCode(error.cause) === "ERR_WORKER_OUT_OF_MEMORY"
-          ? "Usage refresh reached the transcript worker memory limit. Cached totals may be incomplete. Check Gateway logs."
-          : "Usage refresh failed; cached totals may be incomplete. Check Gateway logs.";
+      const reason = isUsageCostMemoryFailure(failure)
+        ? "Usage refresh reached the transcript worker memory limit. Cached totals may be incomplete. Check Gateway logs."
+        : "Usage refresh failed; cached totals may be incomplete. Check Gateway logs.";
       for (const sessionFile of signal?.aborted ? [] : uncommittedSessionFiles) {
         try {
           await failures.register(
