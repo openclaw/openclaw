@@ -480,7 +480,9 @@ export function buildElevenLabsSpeechProvider({
             return voices;
           }
           if (!json.next_page_token) {
-            throw new Error("ElevenLabs voices API returned no next page token");
+            throw new Error(
+              "ElevenLabs returned an incomplete voice list. Try listing voices again.",
+            );
           }
           url.searchParams.set("next_page_token", json.next_page_token);
         } finally {
