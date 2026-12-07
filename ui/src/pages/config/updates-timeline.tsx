@@ -261,9 +261,9 @@ export function UpdateFailureDetails(props: { run: UpdateRunRecord }) {
       text(steps.find(text))
     );
   };
-  // A finished update's follow-up advice is generated, so the output's own instructions win.
+  // A follow-up's generated retry can disagree with the commands its own output names.
   const facts = () =>
-    props.run.status === "succeeded"
+    props.run.status === "succeeded" && output()?.includes("openclaw ")
       ? []
       : failed().flatMap((step) =>
           (step.failureFacts ?? []).filter(
