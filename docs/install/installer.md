@@ -409,7 +409,9 @@ Quote `--prefix` and `--git-dir` values containing spaces or shell characters wh
   <Step title="Refresh loaded gateway service">
     If a gateway service is already loaded from that same prefix, the script runs
     `openclaw gateway install --force`, which activates the replacement service,
-    and then checks gateway health best-effort.
+    and then checks gateway health best-effort. If the service comes from another
+    prefix, or the installer cannot identify its installation, the CLI install
+    finishes without changing or restarting that service.
   </Step>
   <Step title="Show PATH setup">
     If `<prefix>/bin` was not on `PATH` when the installer started, prints a

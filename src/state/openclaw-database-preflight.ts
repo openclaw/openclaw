@@ -34,6 +34,7 @@ import { createAgentSchemaInspectionWorker } from "./openclaw-agent-schema-inspe
 import type { AgentSchemaInspection } from "./openclaw-agent-schema-inspection.js";
 import { preflightAgentDatabasesBounded } from "./openclaw-database-preflight-agent-scheduler.js";
 import { cleanupOpenClawStatePreflight } from "./openclaw-database-preflight-cleanup.js";
+import { inspectAgentSchemaInPlace } from "./openclaw-database-preflight-in-place.js";
 import {
   collectAgentDatabasePreflightTargets,
   inspectDatabaseCandidatePresence,
@@ -94,6 +95,7 @@ export async function assertOpenClawDatabasesReady(
     {
       env: options.env,
       onAgentInspection: options.onAgentInspection,
+      takeStateSchemaReader: options.takeStateSchemaReader,
       onRegisteredAgentDatabases: options.onRegisteredAgentDatabases,
       verifyCurrentSchemaShape: true,
       ...(options.config
@@ -314,7 +316,7 @@ export async function preflightOpenClawDatabaseSchemas(
           (purpose === "runtime" || inspectSource) &&
           (!options.requireStartupMigrationReadiness || liveState) &&
           !options.openStateSchemaReadAdmission
-            ? createAgentSchemaInspectionWorker()
+            ? (options.takeStateSchemaReader?.() ?? createAgentSchemaInspectionWorker())
             : undefined;
         // Online inspection needs one native read transaction, not a payload-sized copy.
         // Keep it in the child: closing a source here could release this process's writer locks.
@@ -514,7 +516,6 @@ export async function preflightOpenClawDatabaseSchemas(
           (row.agentId !== undefined && admittedAgentIds.has(row.agentId));
         const schemaInput = {
           pathname: realAgentPath,
-          allowClosedWal: purpose === "runtime" && isLiveStateRead(),
           agentId: row.agentId,
           env: options.env,
           supportedVersion: supportedVersions.agent,
@@ -530,19 +531,11 @@ export async function preflightOpenClawDatabaseSchemas(
             options.preserveSourceArtifacts !== true &&
             scheduling?.canDefer(row),
         };
-        // Explicit artifact preservation reads a live WAL family through a read-only index
-        // and leaves every other family to the private snapshot below. A full copy of a
-        // store the serving Gateway keeps writing never stabilizes.
-        if (!schemaInspection) {
-          schemaInspection = await inspectSchema(
-            {
-              ...schemaInput,
-              preserveSourceArtifacts:
-                options.preserveSourceArtifacts === true && !getDatabaseEngineInput("agent"),
-            },
-            options.signal,
-          );
-        }
+        schemaInspection ??= await inspectAgentSchemaInPlace(schemaInput, inspectSchema, {
+          purpose,
+          preserveSourceArtifacts: options.preserveSourceArtifacts,
+          signal: options.signal,
+        });
         if (!schemaInspection) {
           // The parent retains cleanup ownership for the isolated snapshot worker.
           agentSnapshot = await prepareSqliteReadOnlyLocation(realAgentPath, {
@@ -563,6 +556,11 @@ export async function preflightOpenClawDatabaseSchemas(
         }
         readSucceeded = !schemaInspection.failure && !schemaInspection.reason;
         const { version: agentVersion, writerAppVersion, agentSchemaMeta } = schemaInspection;
+        // Runtime readers use the published floor; explicit target/maintenance checks stay strict.
+        const agentAdmissionVersion =
+          purpose === "runtime" && options.supportedVersions === undefined
+            ? (schemaInspection.minReader ?? agentVersion)
+            : agentVersion;
         if (row.holdForDeletionRecovery) {
           recordAgentDatabaseRecoveryInspection(
             preparedDiscovery,
@@ -572,7 +570,7 @@ export async function preflightOpenClawDatabaseSchemas(
           );
           return undefined;
         }
-        if (agentVersion <= supportedVersions.agent && inspectOwnership && row.agentId) {
+        if (agentAdmissionVersion <= supportedVersions.agent && inspectOwnership && row.agentId) {
           const refusal = inspectAgentDatabaseAdmission({
             agentId: row.agentId,
             path: agentPath,
@@ -611,7 +609,7 @@ export async function preflightOpenClawDatabaseSchemas(
           inspection.indeterminate.push(failure);
           return undefined;
         }
-        if (agentVersion > supportedVersions.agent) {
+        if (agentAdmissionVersion > supportedVersions.agent) {
           const incompatible = {
             kind: "agent",
             path: agentPath,

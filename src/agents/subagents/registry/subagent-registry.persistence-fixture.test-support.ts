@@ -23,7 +23,7 @@ type AnnounceParams = Parameters<
 >[0];
 
 const { announceSpy } = vi.hoisted(() => ({
-  announceSpy: vi.fn<(params: AnnounceParams) => Promise<"delivered" | "retryable">>(
+  announceSpy: vi.fn<(params: AnnounceParams) => Promise<"delivered" | "undelivered">>(
     async () => "delivered",
   ),
 }));

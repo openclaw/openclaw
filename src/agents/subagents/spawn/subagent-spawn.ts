@@ -37,7 +37,6 @@ import {
 import {
   applySubagentContinuationLaunchFields,
   buildSubagentContinuationRegistrationFields,
-  resolveSubagentContinuationLaunchError,
   returnsPhaselessSubagentSpawnCancel,
   resolveSubagentContinuationChildRunId,
   resolveSubagentContinuationChildSessionKey,
@@ -49,7 +48,7 @@ import type {
 } from "./subagent-spawn-contract.js";
 import { prepareSubagentSpawnEnvelope } from "./subagent-spawn-envelope.js";
 import { buildSubagentSpawnGatewayIdentity } from "./subagent-spawn-gateway-identity.js";
-import { captureSubagentSpawnGatewayContext, readGatewayRunId } from "./subagent-spawn-gateway.js";
+import { bindSubagentSpawnOperatorAuthority, readGatewayRunId } from "./subagent-spawn-gateway.js";
 import { buildSubagentLaunchRequest } from "./subagent-spawn-launch-request.js";
 import {
   createSubagentSpawnLifecycleEmitter,
@@ -86,18 +85,17 @@ export async function spawnSubagentDirect(
   const label = params.label?.trim() || "";
   const requestThreadBinding = params.thread === true;
   const sandboxMode = params.sandbox === "require" ? "require" : "inherit";
-  // Capture before any await. operatorAuthority is a separate gate from
-  // continuationChainState: chain state is accounting, never authorization.
-  const { gatewayContextResolver, operatorAuthority, requester, creatorProfileId } =
-    captureSubagentSpawnGatewayContext();
-  const continuationLaunchError = await resolveSubagentContinuationLaunchError(params);
-  if (continuationLaunchError) {
-    return continuationLaunchError;
-  }
   const requestResolution = await resolveSubagentSpawnRequest(params, ctx);
   if (!requestResolution.ok) {
     return requestResolution.result;
   }
+  // operatorAuthority is a separate gate from continuationChainState: chain state is
+  // accounting, never authorization.
+  const { gatewayContextResolver, operatorAuthority, requester, creatorProfileId } =
+    requestResolution.resolved.gateway;
+  const withOperatorAuthority = bindSubagentSpawnOperatorAuthority(
+    requestResolution.resolved.gateway,
+  );
   const {
     taskName,
     spawnMode,
@@ -163,22 +161,24 @@ export async function spawnSubagentDirect(
       throw new Error("Operator subagent spawn requires its current Gateway binding");
     }
     if (params.collect && operatorAuthority) {
-      operatorAuthority.assertCurrent();
       preparationHold.retainAuthority(operatorAuthority.retain?.());
     }
-    const childPlan = await resolveSubagentChildPlan({
-      request: { ...params, context: contextMode },
-      ctx: { ...ctx, assertActive },
-      cfg,
-      requesterInternalKey,
-      requesterAgentId,
-      targetAgentId,
-      requesterEntry: requestResolution.resolved.requesterEntry,
-      sandboxMode,
-      swarmEnabled: swarmConfig.enabled,
-      requesterSandboxed: ctx.sandboxed,
-      spawnedBy: { profileId: creatorProfileId, operatorScopes: operatorAuthority?.scopes },
-    });
+    const childPlan =
+      requestResolution.resolved.participationChildPlan ??
+      (await resolveSubagentChildPlan({
+        request: { ...params, context: contextMode },
+        ctx: { ...ctx, assertActive },
+        operatorAuthority,
+        cfg,
+        requesterInternalKey,
+        requesterAgentId,
+        targetAgentId,
+        requesterEntry: requestResolution.resolved.requesterEntry,
+        sandboxMode,
+        swarmEnabled: swarmConfig.enabled,
+        requesterSandboxed: ctx.sandboxed,
+        spawnedBy: { profileId: creatorProfileId, operatorAuthority },
+      }));
     if (!childPlan.ok) {
       return childPlan.result;
     }
@@ -261,6 +261,7 @@ export async function spawnSubagentDirect(
         spawnedWorkspaceDir,
         spawnedCwd,
         sessionPermissionPolicy: ctx.sessionPermissionPolicy,
+        operatorAuthority,
         worktree: params.worktree ? params : undefined,
         admissionPatch: admission.childSessionPatch,
         inheritedToolAllowlist: ctx.inheritedToolAllowlist,
@@ -433,6 +434,7 @@ export async function spawnSubagentDirect(
         }),
       gatewayContextResolver,
       requester,
+      withOperatorAuthority,
       preparedLaunch: launchContext.preparedLaunch,
       cleanupOwner,
       onAccepted: (runId) => {
@@ -530,125 +532,128 @@ export async function spawnSubagentDirect(
     // The pipeline now owns initialization, dispatch and registration failures.
     cleanupUnlaunchedSession = undefined;
     pipelineEntered = true;
-    const pipelineResult = await runSpawnPipeline({
-      ...withExecRequestOwners({}, readExecRequestOwners(ctx)),
-      adapter,
-      assertActive,
-      admissionReservation,
-      progressOrigin,
-      progressSessionKey: requesterInternalKey,
-      buildRegistration: (_state, runId) => {
-        if (params.collect) {
-          assertSubagentCollectorAdmission(resolveAdmission);
-        }
-        return {
-          runId,
-          requesterTurnRunId: ctx.requesterTurnRunId,
-          nativePluginOwner: params.collect ? ctx.nativePluginOwner : undefined,
-          subagentProfile: profileReceipt,
-          ...childTarget,
-          controllerSessionKey: ownership.controllerSessionKey,
-          sessionEntry: childEntry,
-          requesterSessionKey: ownership.completionRequesterSessionKey,
-          requesterOrigin,
-          progressOrigin,
-          requesterDisplayKey: ownership.completionRequesterDisplayKey,
-          task: params.task,
-          taskName,
-          requesterAgentId,
-          cleanup,
-          label: label || undefined,
-          model: plan.resolvedModel,
-          agentDir: targetAgentDir,
-          workspaceDir: spawnedMetadata.workspaceDir,
-          runTimeoutSeconds,
-          expectsCompletionMessage: completionMode === "announce",
-          completionTarget: params.completionTarget,
-          completionRequesterSessionId,
-          completionRequesterLifecycleRevision,
-          spawnMode,
-          collect: params.collect === true,
-          swarmRequesterSessionKey: params.collect ? requesterInternalKey : undefined,
-          swarmLaunchIdempotencyKey: params.collect ? childIdem : undefined,
-          swarmLaunchReplayKey: params.collect ? swarmLaunchReplayKey : undefined,
-          swarmLaunchRequestFingerprint: params.collect
-            ? params.swarmLaunchRequestFingerprint
-            : undefined,
-          outputSchema: params.outputSchema,
-          groupId: swarmGroupId,
-          queued: params.collect === true,
-          ...(gatewayContextResolver ? { gatewayContextResolver } : {}),
-          attachmentId,
-          retainAttachmentsOnKeep: materializedAttachments?.retainOnSessionKeep ?? false,
-          ...buildSubagentContinuationRegistrationFields(params, {
-            continuationTargetSessionKeys,
-            continuationRecipientAuthorityBinding,
-          }),
-          ...acceptance.arm(params, acceptedChildRunId ?? runId, provisionalSessionIdentity),
-        };
-      },
-      ...acceptance.buildNativeSpawnAcceptance({ collect: params.collect === true, ctx }),
-      assertRegistrationAdmission: () =>
-        ctx.continuationDelegateAdmission?.assertCurrent("registry-acceptance"),
-      assertPostPublicationAdmission: () =>
-        ctx.continuationDelegateAdmission?.assertCurrent("final-acceptance"),
-      onAcceptanceConfirmed: () =>
-        notifyHomeOfAcceptedSubagentSession(cfg, childEntry, childSessionKey, targetAgentId),
-      afterRegistration: async (state, runId, registrationScope) => {
-        ctx.continuationDelegateAdmission?.assertCurrent("lifecycle-publication");
-        if (params.collect && swarmGroupId && swarmSchedulerGroupKey) {
-          for (
-            let claim = registrationScope?.waitForClaim();
-            claim;
-            claim = registrationScope?.waitForClaim()
-          ) {
-            await claim;
+    const runPipeline = () =>
+      runSpawnPipeline({
+        ...withExecRequestOwners({}, readExecRequestOwners(ctx)),
+        adapter,
+        assertActive,
+        admissionReservation,
+        progressOrigin,
+        progressSessionKey: requesterInternalKey,
+        buildRegistration: (_state, runId) => {
+          if (params.collect) {
+            assertSubagentCollectorAdmission(resolveAdmission);
           }
-          const canLaunch = registrationScope?.canLaunch() !== false;
-          if (swarmReservation?.isCurrent() !== false) {
-            // The scheduler also settles registrations that have lost launch authority.
-            const selection = { operatorAuthority, requesterOrigin: requester?.requesterOrigin };
-            // Run activation under the named requester's retained operator authority (d0dcc9dedd).
-            withGatewayToolOperatorContinuation(selection, () =>
-              activateSubagentCollectorSwarmRun(swarmSchedulerGroupKey, {
-                childRunId: runId,
-                childSessionKey,
-                requesterSessionKey: requesterInternalKey,
-                gatewayContextResolver,
-                // Queued launch requires BOTH live operator authority and live
-                // registration/continuation ownership. Authority is
-                // threaded here, not derived from chain state.
-                operatorAuthority,
-                releaseOperatorAuthority: preparationHold.releaseAuthority,
-                cleanupOwner,
-                registrationScope,
-                preparation: state.contextEnginePreparation,
-                provisionalSessionIdentity,
-                launchChildRun,
-                recordParticipant: recordRequesterParticipation,
-                emitSpawnLifecycleHooks: spawnLifecycle.spawned,
-                cleanupFailedSpawn,
-              }),
-            );
-          } else {
-            if (canRetireReservation?.() !== false) {
-              swarmReservation?.withdraw();
+          return {
+            runId,
+            requesterTurnRunId: ctx.requesterTurnRunId,
+            nativePluginOwner: params.collect ? ctx.nativePluginOwner : undefined,
+            subagentProfile: profileReceipt,
+            ...childTarget,
+            controllerSessionKey: ownership.controllerSessionKey,
+            sessionEntry: childEntry,
+            requiresCompletionAuthority: childEntry?.delegatedOperatorSource ? true : undefined,
+            requesterSessionKey: ownership.completionRequesterSessionKey,
+            requesterOrigin,
+            progressOrigin,
+            requesterDisplayKey: ownership.completionRequesterDisplayKey,
+            task: params.task,
+            taskName,
+            requesterAgentId,
+            cleanup,
+            label: label || undefined,
+            model: plan.resolvedModel,
+            agentDir: targetAgentDir,
+            workspaceDir: spawnedMetadata.workspaceDir,
+            runTimeoutSeconds,
+            expectsCompletionMessage: completionMode === "announce",
+            completionTarget: params.completionTarget,
+            completionRequesterSessionId,
+            completionRequesterLifecycleRevision,
+            spawnMode,
+            collect: params.collect === true,
+            swarmRequesterSessionKey: params.collect ? requesterInternalKey : undefined,
+            swarmLaunchIdempotencyKey: params.collect ? childIdem : undefined,
+            swarmLaunchReplayKey: params.collect ? swarmLaunchReplayKey : undefined,
+            swarmLaunchRequestFingerprint: params.collect
+              ? params.swarmLaunchRequestFingerprint
+              : undefined,
+            outputSchema: params.outputSchema,
+            groupId: swarmGroupId,
+            queued: params.collect === true,
+            ...(gatewayContextResolver ? { gatewayContextResolver } : {}),
+            attachmentId,
+            retainAttachmentsOnKeep: materializedAttachments?.retainOnSessionKeep ?? false,
+            ...buildSubagentContinuationRegistrationFields(params, {
+              continuationTargetSessionKeys,
+              continuationRecipientAuthorityBinding,
+            }),
+            ...acceptance.arm(params, acceptedChildRunId ?? runId, provisionalSessionIdentity),
+          };
+        },
+        ...acceptance.buildNativeSpawnAcceptance({ collect: params.collect === true, ctx }),
+        assertRegistrationAdmission: () =>
+          ctx.continuationDelegateAdmission?.assertCurrent("registry-acceptance"),
+        assertPostPublicationAdmission: () =>
+          ctx.continuationDelegateAdmission?.assertCurrent("final-acceptance"),
+        onAcceptanceConfirmed: () =>
+          notifyHomeOfAcceptedSubagentSession(cfg, childEntry, childSessionKey, targetAgentId),
+        afterRegistration: async (state, runId, registrationScope) => {
+          ctx.continuationDelegateAdmission?.assertCurrent("lifecycle-publication");
+          if (params.collect && swarmGroupId && swarmSchedulerGroupKey) {
+            for (
+              let claim = registrationScope?.waitForClaim();
+              claim;
+              claim = registrationScope?.waitForClaim()
+            ) {
+              await claim;
             }
-            await settlePreparedContextEngine(
-              contextEnginePreparation,
-              !canLaunch && canCleanupCreatedSession?.() !== false,
-            );
+            const canLaunch = registrationScope?.canLaunch() !== false;
+            if (swarmReservation?.isCurrent() !== false) {
+              // The scheduler also settles registrations that have lost launch authority.
+              const selection = { operatorAuthority, requesterOrigin: requester?.requesterOrigin };
+              // Run activation under the named requester's retained operator authority (d0dcc9dedd).
+              withGatewayToolOperatorContinuation(selection, () =>
+                activateSubagentCollectorSwarmRun(swarmSchedulerGroupKey, {
+                  childRunId: runId,
+                  childSessionKey,
+                  requesterSessionKey: requesterInternalKey,
+                  gatewayContextResolver,
+                  // Queued launch requires BOTH live operator authority and live
+                  // registration/continuation ownership. Authority is
+                  // threaded here, not derived from chain state.
+                  operatorAuthority,
+                  releaseOperatorAuthority: preparationHold.releaseAuthority,
+                  cleanupOwner,
+                  registrationScope,
+                  preparation: state.contextEnginePreparation,
+                  provisionalSessionIdentity,
+                  launchChildRun,
+                  recordParticipant: recordRequesterParticipation,
+                  emitSpawnLifecycleHooks: spawnLifecycle.spawned,
+                  cleanupFailedSpawn,
+                }),
+              );
+            } else {
+              if (canRetireReservation?.() !== false) {
+                swarmReservation?.withdraw();
+              }
+              await settlePreparedContextEngine(
+                contextEnginePreparation,
+                !canLaunch && canCleanupCreatedSession?.() !== false,
+              );
+            }
+            contextEnginePreparation = undefined;
+          } else {
+            await spawnLifecycle.spawned(runId);
           }
-          contextEnginePreparation = undefined;
-        } else {
-          await spawnLifecycle.spawned(runId);
-        }
-      },
-      ...acceptance.buildRegistrationRollback(() => ({
-        gatewayRunId: acceptedChildRunId,
-        identity: provisionalSessionIdentity,
-      })),
-    });
+        },
+        ...acceptance.buildRegistrationRollback(() => ({
+          gatewayRunId: acceptedChildRunId,
+          identity: provisionalSessionIdentity,
+        })),
+      });
+    const pipelineResult = await withOperatorAuthority(runPipeline);
     if (!pipelineResult.ok) {
       return buildSubagentSpawnPipelineFailureResult(pipelineResult, {
         childIdem,

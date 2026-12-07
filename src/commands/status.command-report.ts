@@ -20,6 +20,7 @@ import {
   formatConfigReloadHealthLine,
   formatContextEngineHealthLine,
   formatDeliveryQueueHealthLine,
+  formatDeliveryQueueHistoryLine,
   formatHealthChannelLines,
 } from "./health-format.js";
 import { formatSqliteWalHealthWarning } from "./sqlite-wal-health.js";
@@ -335,9 +336,11 @@ export async function buildStatusCommandReportLines(
       formatDeliveryQueueHealthLine(health),
       formatConfigReloadHealthLine(health),
     ].filter((line): line is string => line !== null);
+    const deliveryHistory = formatDeliveryQueueHistoryLine(health);
     const healthLines = [
       ...formatHealthChannelLines(health, { accountMode: "all" }),
       ...warningLines,
+      ...(deliveryHistory ? [deliveryHistory] : []),
     ];
     for (const line of healthLines) {
       const colon = line.indexOf(":");
@@ -346,6 +349,10 @@ export async function buildStatusCommandReportLines(
       }
       const item = line.slice(0, colon).trim();
       const detail = line.slice(colon + 1).trim();
+      if (line === deliveryHistory) {
+        healthRows.push({ Item: item, Status: theme.muted("INFO"), Detail: detail });
+        continue;
+      }
       const normalized = normalizeLowercaseStringOrEmpty(detail);
       // Auxiliary failures warn; intentionally disabled channel accounts remain OFF.
       const status = warningLines.includes(line)

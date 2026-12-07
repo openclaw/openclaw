@@ -6,6 +6,7 @@ import {
   buildSubagentPrivateCompletionInstruction,
   SUBAGENT_COMPLETION_OUTCOME_INSTRUCTION,
 } from "./subagents/completion/subagent-completion-instructions.js";
+import type { subagentWorkerOutcomeStatus } from "./subagents/registry/subagent-lifecycle-events.js";
 import {
   SUBAGENT_GATEWAY_STOPPED_ERROR,
   SUBAGENT_RESTART_INTERRUPTED_ERROR,
@@ -86,8 +87,8 @@ export function buildSubagentAnnounceMessages(params: {
   childRunId: string;
   taskLabel: string;
   outcome: SubagentRunOutcome;
-  /** A killed child produces no further output, so its notice never waits for one. */
-  killed?: boolean;
+  /** The run's one ended status; a killed child produces no further output. */
+  workerStatus: ReturnType<typeof subagentWorkerOutcomeStatus>;
   findings: string;
   noVisibleResult?: boolean;
   /** A restart found this delegate's child session entry missing (its registry row records it). */
@@ -99,18 +100,18 @@ export function buildSubagentAnnounceMessages(params: {
   internalEvents: AgentInternalEvent[];
   triggerMessage: string;
 } {
-  const statusLabel = params.killed
+  const { outcome, workerStatus } = params;
+  const killed = workerStatus === "killed";
+  const statusLabel = killed
     ? describeChildrenEndedWithoutResult([params.taskLabel])
     : (describeGatewayInterruption(params) ??
-      (params.outcome.status === "ok"
-        ? "completed; ready for parent review"
-        : params.outcome.status === "timeout"
-          ? params.outcome.error
-            ? `timed out: ${params.outcome.error}`
-            : "timed out"
-          : params.outcome.status === "error"
-            ? `failed: ${params.outcome.error || "unknown error"}`
-            : "finished with unknown status"));
+      {
+        ok: "completed; ready for parent review",
+        timeout: outcome.error ? `timed out: ${outcome.error}` : "timed out",
+        error: `failed: ${outcome.error || "unknown error"}`,
+        unknown: outcome.error || "worker outcome unknown",
+        interrupted: outcome.error || "worker outcome unknown",
+      }[workerStatus]);
   const replyInstruction = buildAnnounceReplyInstruction(params);
   const internalEvents: AgentInternalEvent[] = [
     {
@@ -120,7 +121,9 @@ export function buildSubagentAnnounceMessages(params: {
       childSessionKey: params.childSessionKey,
       childSessionId: params.childSessionId,
       taskLabel: params.taskLabel,
-      status: params.outcome.status,
+      // The internal event contract has no killed or interrupted status: keep the
+      // recorded producer status for a stop, unknown for a restart, as before.
+      status: killed ? outcome.status : workerStatus === "interrupted" ? "unknown" : workerStatus,
       statusLabel,
       result: params.findings,
       ...(params.noVisibleResult ? { noVisibleResult: true } : {}),

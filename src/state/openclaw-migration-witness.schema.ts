@@ -21,8 +21,10 @@ export const agentSchemaVersions = new Set([
   40,
   41,
   42,
-  // Continuation (karmaterminal): upstream's 43 sits below the recipient-authority step.
   43,
+  44,
+  // Continuation (karmaterminal): upstream's 45 sits below the recipient-authority step.
+  45,
   OPENCLAW_AGENT_SCHEMA_VERSION,
 ]);
 

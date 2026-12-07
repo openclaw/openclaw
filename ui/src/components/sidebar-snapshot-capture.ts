@@ -97,6 +97,7 @@ export function captureSidebarSnapshotModel(
     return null;
   }
   const zone = host.reconciledSidebarZone(rows);
+  const ownerId = host.sessionOwnerFilterId;
   const roster = rosterActivityStore(context).snapshot;
   if (
     host.sidebarSnapshot ||
@@ -144,6 +145,13 @@ export function captureSidebarSnapshotModel(
       }),
       presentation,
     ),
+    ...(ownerId && {
+      ownerScopedPinKeys: zone.entries.flatMap((entry) =>
+        entry.type === "session" && !entry.rail && !isIncognitoSessionKey(entry.key)
+          ? [entry.key]
+          : [],
+      ),
+    }),
     entries: zone.sidebarEntries.filter((value) => {
       const entry = parseSidebarEntry(value);
       return (
@@ -172,7 +180,7 @@ export function captureSidebarSnapshotModel(
     offlineUsers: (host.peopleView?.directory()?.result?.profiles ?? [])
       .filter((profile) => !profile.mergedInto)
       .map(profilePresenceViewer),
-    ownerId: host.sessionOwnerFilterId,
+    ownerId,
     involvingMe: host.sessionInvolvingMeFilterActive,
     windowKeys: windowKeys.filter((key) => !isIncognitoSessionKey(key)),
     rowFloor: host.scroll?.rowFloor() ?? 32,

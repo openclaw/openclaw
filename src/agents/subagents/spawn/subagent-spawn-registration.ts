@@ -2,8 +2,9 @@
 import type { SessionEntry } from "../../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { notifyHomeOfSessionCreated } from "../../../sessions/session-created.js";
-import { summarizeSpawnError, type runSpawnPipeline } from "../../spawn-pipeline.js";
+import type { runSpawnPipeline } from "../../spawn-pipeline.js";
 import {
+  buildSubagentSpawnFailureResult,
   isSpawnSubagentAdmissionCancelledError,
   type SpawnSubagentResult,
 } from "./subagent-spawn-contract.js";
@@ -61,26 +62,21 @@ export function buildSubagentSpawnPipelineFailureResult(
     acceptedRunCleanupError?: string;
   },
 ): SpawnSubagentResult {
-  const { phase, error } = pipelineResult;
-  const spawnStatus =
-    error && typeof error === "object" && "spawnStatus" in error ? error.spawnStatus : undefined;
+  const { status, ...result } = buildSubagentSpawnFailureResult({
+    failure: pipelineResult,
+    childSessionKey,
+    childIdem,
+    acceptedRunCleanupError,
+  });
+  // Continuation: a cancelled delegate admission and its failure phase stay visible to the caller.
   return {
-    status: isSpawnSubagentAdmissionCancelledError(error)
+    ...result,
+    status: isSpawnSubagentAdmissionCancelledError(pipelineResult.error)
       ? "cancelled"
-      : spawnStatus === "forbidden"
+      : status === "forbidden"
         ? "forbidden"
         : "error",
-    error: [
-      phase === "register" && spawnStatus !== "forbidden"
-        ? `Failed to register subagent run: ${summarizeSpawnError(error)}`
-        : summarizeSpawnError(error),
-      acceptedRunCleanupError,
-    ]
-      .filter(Boolean)
-      .join(" "),
-    childSessionKey,
-    ...(phase === "initialize" ? {} : { runId: pipelineResult.runId ?? childIdem }),
     context: undefined,
-    ...(reportFailurePhase ? { failurePhase: phase } : {}),
+    ...(reportFailurePhase ? { failurePhase: pipelineResult.phase } : {}),
   };
 }

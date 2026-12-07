@@ -1,6 +1,7 @@
 // Queued-launch helper split from the launch manager for its line budget: the
 // queued -> running start-transition plan.
 import { isAgentEventLifecycleGenerationCurrent } from "../../../infra/agent-events.js";
+import { hasSubagentKill } from "./subagent-control-kill-intent.js";
 import {
   SubagentRegistryMutationRejectedError,
   waitForPendingSubagentKillClaim,
@@ -35,8 +36,7 @@ export function planQueuedSubagentRunStart(
   const terminalBeforeAcceptance =
     current.collectorCompletion !== undefined && current.swarmLaunchPending === true;
   if (
-    current.killIntent ||
-    current.killReconciliation ||
+    hasSubagentKill(current) ||
     waitForPendingSubagentKillClaim(current, admission) ||
     (current.swarmLaunchPending === true &&
       typeof current.execution.endedAt === "number" &&

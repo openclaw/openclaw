@@ -8,6 +8,7 @@ import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { readAgentDatabaseAdmissionRefusal } from "../state/agent-database-admission.js";
 import { readAgentDeletionRecoveryHoldsInWorker } from "../state/agent-deletion-journal.read.js";
 import { completeDeletion } from "../state/agent-deletion-journal.test-support.js";
+import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../state/openclaw-agent-db-contract.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { assertOpenClawDatabasesReady } from "../state/openclaw-database-preflight.js";
 import { runOpenClawStateWriteTransaction } from "../state/openclaw-state-db.js";
@@ -128,9 +129,9 @@ it.each(["recovery-hold", "retained-deletion"] as const)(
     {
       using database = openNodeSqliteDatabase(pathname);
       database.exec(
-        // Continuation (karmaterminal): the current store also carries recipient authority (44);
+        // Continuation (karmaterminal): the current store also carries recipient authority (46);
         // upstream's 41 has none of these tables.
-        "DROP TABLE agent_tool_usage; DROP TABLE session_pending_inputs; DROP TABLE session_recipient_authority; PRAGMA user_version=41; UPDATE schema_meta SET schema_version=41",
+        "DROP TABLE agent_tool_usage; DROP TABLE session_pending_inputs; DROP TABLE session_recipient_authority; ALTER TABLE session_nodes DROP COLUMN archive_undo_marker; ALTER TABLE session_members DROP COLUMN access; PRAGMA user_version=41; UPDATE schema_meta SET schema_version=41",
       );
     }
     const original = await fs.readFile(pathname);
@@ -158,8 +159,10 @@ it.each(["recovery-hold", "retained-deletion"] as const)(
     });
     {
       using database = openNodeSqliteDatabase(pathname, { readOnly: true });
-      // Continuation (karmaterminal): recipient authority (44) sits above upstream's 43.
-      expect(database.prepare("PRAGMA user_version").get()).toEqual({ user_version: 44 });
+      // Continuation (karmaterminal): recipient authority (46) sits above upstream's 45.
+      expect(database.prepare("PRAGMA user_version").get()).toEqual({
+        user_version: OPENCLAW_AGENT_SCHEMA_VERSION,
+      });
     }
     expect(await fs.readFile(pathname)).not.toEqual(original);
     expect(await readAgentDeletionRecoveryHoldsInWorker()).toEqual([]);

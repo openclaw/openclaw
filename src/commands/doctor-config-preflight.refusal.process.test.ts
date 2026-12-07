@@ -130,6 +130,8 @@ it(
     fs.mkdirSync(workspaceDir);
     writeFixtureJsonSync(configPath, {
       agents: { ownership: "explicit", entries: { main: { workspace: workspaceDir } } },
+      // Later health checks now run past the retained approvals warning; keep auth quiet.
+      gateway: { auth: { mode: "token", token: "synthetic-doctor-token" } },
       plugins: { enabled: false },
     });
     const legacy = JSON.stringify({ version: 1, defaults: { security: "full" }, agents: {} });

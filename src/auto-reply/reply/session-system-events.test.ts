@@ -231,9 +231,7 @@ describe("drainFormattedSystemEvents trace context", () => {
         }),
       }),
     );
-    expect(mocks.adoptSelectedSystemEventEntries).toHaveBeenCalledWith(MAIN_QUEUE_KEY, [event], {
-      deferredEventIds: undefined,
-    });
+    expect(mocks.adoptSelectedSystemEventEntries).toHaveBeenCalledWith(MAIN_QUEUE_KEY, [event]);
     expect(mocks.emitContinuationQueueDrainSpan).toHaveBeenCalledWith(
       expect.objectContaining({ refusedCount: 1, refusalReason: "recipient-authority-changed" }),
     );

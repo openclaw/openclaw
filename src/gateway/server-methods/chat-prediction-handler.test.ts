@@ -27,7 +27,7 @@ vi.mock("../composer-prediction-completion.js", () => ({ completeComposerPredict
 
 beforeEach(() => complete.mockReset().mockResolvedValue("What should I try next?"));
 
-async function fixture(enabled = true) {
+async function fixture(enabled: boolean) {
   const feature = { enabled };
   const cfg: OpenClawConfig = rolePolicyConfig();
   cfg.gateway = {

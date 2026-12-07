@@ -163,6 +163,18 @@ it.each([
   }
 });
 
+it("renders the OpenClaw action with one uninterrupted claw outline", async () => {
+  const activity = toolActivity("openclaw", {});
+  await renderActivityFixture([group("current", [activity])], liveOptions);
+  advanceTimersByTime(200);
+  expect(label()).toBe("OpenClaw");
+  const paths = query("icon")?.querySelectorAll("svg path");
+  expect(paths).toHaveLength(1);
+  const outline = paths?.[0]?.getAttribute("d") ?? "";
+  expect(outline.match(/[Mm]/gu)).toHaveLength(1);
+  expect(outline).toMatch(/[Zz]$/u);
+});
+
 it("shows a command once when its live activity group is expanded", async () => {
   const command = "pnpm test transcript";
   const activity = toolActivity("exec", { command });
@@ -172,6 +184,37 @@ it("shows a command once when its live activity group is expanded", async () => 
   });
   expect(query("summary")?.textContent).not.toContain(command);
   expect(container.textContent?.split(command)).toHaveLength(2);
+});
+
+it("shows the recorded automation action without expanding the live activity group", async () => {
+  const args = { action: "list" };
+  const activity = projectAgentToolActivity({
+    toolCallId: "list",
+    name: "automations",
+    args,
+    phase: "result",
+    isError: false,
+  });
+  const groups = [group("current", [activity], "active-run", args)];
+  let expanded = false;
+  const options = {
+    ...liveOptions,
+    isToolMessageExpanded: () => expanded,
+    onToggleToolMessageExpanded: () => (expanded = !expanded),
+  };
+
+  await renderActivityFixture(groups, options);
+  advanceTimersByTime(200);
+  const summary = query("summary")!;
+  expect(summary.getAttribute("aria-expanded")).toBe("false");
+  expect(query("body")?.hidden).toBe(true);
+  const closedLabel = label();
+
+  summary.click();
+  await renderActivityFixture(groups, options);
+  expect(query("summary")?.getAttribute("aria-expanded")).toBe("true");
+  expect(query("body")?.textContent).toContain("Listed automations");
+  expect(closedLabel).toBe("Listed automations");
 });
 
 it("keeps the icon paired with the current action and restores the aggregate icon", async () => {

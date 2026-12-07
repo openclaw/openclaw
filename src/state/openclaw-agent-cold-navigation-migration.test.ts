@@ -18,9 +18,9 @@ import {
   assertOpenClawAgentSchemaContains,
   getOpenClawAgentMigrationSchema,
 } from "./openclaw-agent-db-schema-helpers.js";
-import { AGENT_PENDING_INPUT_ENDINGS_SCHEMA_VERSION } from "./openclaw-agent-pending-input-endings-schema.js";
 import { OPENCLAW_AGENT_SCHEMA_SQL } from "./openclaw-agent-schema.js";
 import { assertOpenClawMigrationWitnessPreserved } from "./openclaw-migration-witness.js";
+import { AGENT_ARCHIVE_UNDO_SCHEMA_VERSION } from "./openclaw-schema-versions.js";
 import {
   resolveSchemaMigrationBackupTables,
   resolveSchemaMigrationIntegrityCheck,
@@ -230,7 +230,7 @@ it("checks pending-input mutation integrity before crossing from v38 to the curr
     const observer = observeSqliteReadSql(requireNodeSqlite().StatementSync.prototype);
     try {
       // Continuation (karmaterminal): the startup gate's crossing to the current schema also
-      // includes recipient authority (44), so this checks the crossing to upstream's own 43.
+      // includes recipient authority (46), so this checks the crossing to upstream's own 45.
       for (const check of sqliteIntegrityCheckSteps(
         database,
         database.location()!,
@@ -238,7 +238,7 @@ it("checks pending-input mutation integrity before crossing from v38 to the curr
         resolveSchemaMigrationIntegrityCheck({
           kind: "agent",
           foundVersion: predecessor,
-          supportedVersion: AGENT_PENDING_INPUT_ENDINGS_SCHEMA_VERSION,
+          supportedVersion: AGENT_ARCHIVE_UNDO_SCHEMA_VERSION,
         }),
       )) {
         runSqliteIntegrityCheckSync(check);
@@ -248,14 +248,20 @@ it("checks pending-input mutation integrity before crossing from v38 to the curr
           /^PRAGMA (?:quick_check|integrity_check|foreign_key_check)/u.test(sql),
         ),
       ).toEqual([
-        "PRAGMA quick_check;",
-        "PRAGMA integrity_check('schema_meta');",
-        "PRAGMA integrity_check('session_conversations');",
-        "PRAGMA integrity_check('session_nodes');",
-        "PRAGMA integrity_check('session_pending_inputs');",
-        "PRAGMA integrity_check('session_transcript_active_events');",
-        "PRAGMA integrity_check('session_windows');",
-        "PRAGMA foreign_key_check;",
+        // A version step never scans the whole file; the next Gateway start owes that check.
+        "PRAGMA integrity_check('sqlite_schema');",
+        ...[
+          "schema_meta",
+          "session_conversations",
+          "session_members",
+          "session_nodes",
+          "session_pending_inputs",
+          "session_transcript_active_events",
+          "session_windows",
+        ].flatMap((table) => [
+          `PRAGMA integrity_check('${table}');`,
+          `PRAGMA foreign_key_check('${table}');`,
+        ]),
       ]);
       expect(
         resolveSchemaMigrationIntegrityCheck(

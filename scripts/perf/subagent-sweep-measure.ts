@@ -82,9 +82,7 @@ const unexpected = () => {
 let lifecycleSweeps = 0;
 const sweeper = createSubagentRegistrySweeper({
   runs: subagentRuns,
-  resumedRuns: new Set(),
   clearPendingLifecycleError: unexpected,
-  clearPendingLifecycleTimeout: unexpected,
   sweepPendingLifecycle: () => {
     lifecycleSweeps++;
   },
@@ -94,16 +92,8 @@ const sweeper = createSubagentRegistrySweeper({
   rollbackSubagentRunRegistration: unexpected,
   settleFailedQueuedSubagentLaunch: unexpected,
   startSubagentAnnounceCleanupFlow: unexpected,
-  completeCleanupBookkeeping: unexpected,
   resumeRequesterSettleWake: unexpected,
   resumePendingRequesterSettlements: () => false,
-  isCleanupOwnerCurrent: unexpected,
-  isTerminalTailActive: () => false,
-  sessionEffectsHostCurrent: unexpected,
-  shouldSuppressSessionEffects: unexpected,
-  discardTerminalDelivery: unexpected,
-  shouldEmitEndedHookForRun: unexpected,
-  emitSubagentEndedHookForRun: unexpected,
   shouldDeferArchive: unexpected,
   callGateway: unexpected,
   cleanupCollectorLaunchResources: unexpected,
@@ -296,8 +286,7 @@ try {
   assertUnchanged();
   const stepNames = new Set([
     "getRecordedSubagentChildAuthority",
-    "settleSubagentCompletionReservation",
-    "blockSubagentCompletionDelivery",
+    "settleSubagentCompletionInHistory",
     "reconcileRetiredSubagentCancellation",
     "settleUnreachableYieldedSubagentRun",
     "reconcileDurableSubagentKillIntent",

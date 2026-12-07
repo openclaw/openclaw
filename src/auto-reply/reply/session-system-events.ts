@@ -119,7 +119,6 @@ export async function prepareFormattedSystemEvents(params: {
   isMainSession: boolean;
   isNewSession: boolean;
   events?: readonly SystemEvent[];
-  deferredEventIds?: readonly string[];
   onEventsAdmitted?: (events: readonly SystemEvent[]) => void;
 }): Promise<PreparedFormattedSystemEvents> {
   const blocks: PreparedSystemEventBlock[] = [];
@@ -131,16 +130,12 @@ export async function prepareFormattedSystemEvents(params: {
   let selected = (params.events ?? peekDeliverableSystemEventEntries(queueKey)).filter(
     (event) => !isSystemEventTurnOwned(queueKey, event),
   );
-  // Prompt admission may defer captured occurrences to a delivery owner: they
-  // are still formatted into this prompt but stay queued until that owner commits.
   // Consume before the first await, as upstream does: a concurrent drain or a
   // same-store resolver handoff must not observe (or re-select) these entries
   // while this preparation waits on worker-backed reads below. Consumption into a
   // prompt is adoption (upstream #178650): it settles receipts as adopted, and an
   // entry restored after a failed read below stays adopted while it is re-queued.
-  let queued = adoptSelectedSystemEventEntries(queueKey, selected, {
-    deferredEventIds: params.deferredEventIds,
-  });
+  let queued = adoptSelectedSystemEventEntries(queueKey, selected);
   // Storage must resolve under the SAME agent the ownership filter selected for,
   // or a global-scope key under a non-default agent reads the wrong store.
   const agentId = resolveAgentIdFromSessionKey(params.sessionKey, params.agentId);
@@ -299,8 +294,8 @@ export async function prepareFormattedSystemEvents(params: {
       !(event.sessionDeliveryAckId && excludedAdoptedAckIds.has(event.sessionDeliveryAckId)) &&
       (!event.expectedSessionId || event.expectedSessionId === currentSessionId),
   );
-  // Upstream's admission hook sees every consumed entry (deferred ones included)
-  // so the admitting owner can retire its ordinary generic events after delivery.
+  // Upstream's admission hook sees every consumed entry so the admitting owner
+  // can retire its ordinary generic events after delivery.
   params.onEventsAdmitted?.(queued);
   const sessionStateNotices = promptEvents.flatMap((event) => {
     const targetSessionKey = event.contextKey

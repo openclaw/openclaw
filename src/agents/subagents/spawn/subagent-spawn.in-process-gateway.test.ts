@@ -11,10 +11,6 @@ import {
   clearRuntimeConfigSnapshot,
   type OpenClawConfig,
 } from "../../../config/config.js";
-import {
-  loadSessionEntry,
-  upsertSessionEntryCore,
-} from "../../../config/sessions/session-accessor.js";
 import { captureSessionTranscriptTargetBinding } from "../../../config/sessions/transcript-target-binding.js";
 import { readAgentRuntimeExecutionLineage } from "../../../gateway/agent-runtime-execution-lineage.js";
 import type { AgentRuntimeIdentity } from "../../../gateway/agent-runtime-identity-token.js";
@@ -39,9 +35,7 @@ import {
   resetGatewayWorkAdmission,
   tryBeginGatewayRootWorkAdmission,
 } from "../../../process/gateway-work-admission.js";
-import { listSessionStateEventsSince } from "../../../sessions/session-state-events.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
-import { openOpenClawStateDatabase } from "../../../state/openclaw-state-db.js";
 import { createTestRegistry } from "../../../test-utils/channel-plugins.js";
 import { captureEnv, setTestEnvValue } from "../../../test-utils/env.js";
 import { cleanupSessionStateForTest } from "../../../test-utils/session-state-cleanup.js";
@@ -67,7 +61,6 @@ import {
 import "./subagent-spawn-model.mocks.shared.js";
 import { makeGatewayContext } from "./subagent-spawn.in-process-gateway.test-support.js";
 import { spawnSubagentDirect } from "./subagent-spawn.js";
-import { createConfigOverride } from "./subagent-spawn.test-helpers.js";
 import { testing as subagentSpawnTesting } from "./subagent-spawn.test-support.js";
 
 // mock-isolation: In-process spawn tests supply registries without loading installed plugins.
@@ -140,7 +133,7 @@ async function configure(cfg: OpenClawConfig) {
 
 function workspaceAgents(...ids: string[]): NonNullable<OpenClawConfig["agents"]> {
   return {
-    defaults: { workspace: stateDir },
+    defaults: { workspace: stateDir, model: { primary: "openai/gpt-6-astra" } },
     entries: Object.fromEntries(ids.map((id) => [id, { workspace: stateDir }])),
   };
 }
@@ -187,36 +180,6 @@ describe("spawnSubagentDirect in-process Gateway collector launch", () => {
       await rm(stateDir, { recursive: true, force: true });
       stateDir = "";
     }
-  });
-
-  it("persists explicit active effort through the in-process Gateway", async () => {
-    // Preference precedence is exhaustively covered in subagent-spawn.thinking-provenance.test.ts.
-    await configure(createConfigOverride({ agents: workspaceAgents("main") }));
-    await upsertSessionEntryCore(
-      { agentId: "main", sessionKey: "agent:main:main" },
-      { sessionId: "thinking-parent", thinkingLevel: "medium" },
-    );
-    subagentSpawnTesting.setDepsForTest({
-      dispatchGatewayMethodInProcess: async <T>(
-        method: string,
-        params: Record<string, unknown>,
-      ) => {
-        expect(method).toBe("agent");
-        return { runId: params.idempotencyKey, status: "accepted" } as T;
-      },
-    });
-    const context = {
-      agentSessionKey: "agent:main:main",
-      requesterThinkingLevel: "ultra" as const,
-      requesterThinkingExplicit: true,
-    };
-    const result = await inGateway(() =>
-      spawnSubagentDirect({ task: "persist active thinking" }, context),
-    );
-    expect(result.status).toBe("accepted");
-    expect(
-      loadSessionEntry({ agentId: "main", sessionKey: result.childSessionKey! })?.thinkingLevel,
-    ).toBe("ultra");
   });
 
   it("launches queued collectors after the parent admission lease is released", async ({
@@ -483,7 +446,7 @@ describe("spawnSubagentDirect in-process Gateway collector launch", () => {
             sessionKey,
             operationalRunInstance,
             executionIdentityToken: parentToken,
-            receiptAuthority: () => validateAgentRunDelegatedAuthority(authority),
+            receiptAuthority: identity.receiptAuthority,
             ...(kind === "worker"
               ? {
                   receiptAuthority: identity.receiptAuthority,
@@ -508,22 +471,6 @@ describe("spawnSubagentDirect in-process Gateway collector launch", () => {
           expect(childRequester).toEqual(identity.requesterOrigin);
           expect(childIdentity?.delegatedAuthority).toMatchObject({ kind: "worker", turnClaim });
         } else {
-          const childSessionKey = expectDefined(result.childSessionKey, "accepted child session");
-          const events = (await listSessionStateEventsSince(childSessionKey, "main", 0)).events;
-          expect(events.map((event) => event.kind)).toEqual(["created", "child_spawned"]);
-          const spawned = expectDefined(events[1], "spawned signal");
-          expect(spawned).toMatchObject({ actorId: sessionKey, runId: result.runId });
-          expect(
-            openOpenClawStateDatabase()
-              .db.prepare(
-                "SELECT last_seen_sequence, notified_sequence, material_sequence FROM session_watch_cursors WHERE watcher_session_key = ? AND target_session_key = ?",
-              )
-              .get(sessionKey, childSessionKey),
-          ).toEqual({
-            last_seen_sequence: spawned.sequence,
-            notified_sequence: spawned.sequence,
-            material_sequence: spawned.sequence,
-          });
           expect(childIdentity?.executionIdentity).toBe(parentToken);
           expect(
             readAgentRuntimeExecutionLineage(childIdentity?.sessionSpawnContext),

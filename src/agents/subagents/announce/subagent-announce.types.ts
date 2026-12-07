@@ -1,14 +1,10 @@
-/** Subagent announce flow parameter and outcome types. */
+/** Subagent announce flow parameters; the outcome type is owned by subagent-announce-obligation.ts. */
 import type { ContinuationRecipientAuthorityBinding } from "../../../config/sessions/session-recipient-authority-types.js";
 import type { GatewayContextResolver } from "../../../gateway/server-methods/types.js";
 import type { SessionControllerInput } from "../../../sessions/session-controller.mailbox.js";
 import type { PendingFinalDeliveryPayload } from "../registry/subagent-registry-read.types.js";
 import type { SubagentRunRecord } from "../registry/subagent-registry.types.js";
 import type { SubagentAnnounceDeliveryResult } from "./subagent-announce-dispatch.js";
-
-export type SubagentAnnounceFlowOutcome =
-  | NonNullable<SubagentAnnounceDeliveryResult["disposition"]>
-  | "requester_waiting";
 
 export type SubagentAnnounceFlowParams = Omit<
   PendingFinalDeliveryPayload,

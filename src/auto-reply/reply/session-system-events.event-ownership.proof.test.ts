@@ -184,7 +184,7 @@ describe.each(scenarios)("system-event prompt ownership ($name)", ({ scope, fore
       const foreignIntact = enqueueForeign(EXEC_COMPLETION, "exec:job-7");
       const captured = peekSystemEventEntries(queueKey(scope));
 
-      const text = await prompt(scope, { events: captured, deferredEventIds: [] });
+      const text = await prompt(scope, { events: captured });
 
       expect(occurrences(text, "Exec finished")).toBe(1);
       expect(text).toContain("Model switched.");

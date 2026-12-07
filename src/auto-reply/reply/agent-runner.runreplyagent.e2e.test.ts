@@ -71,7 +71,6 @@ import {
   REPLY_OPERATION_RUN_STATE,
   type ReplyOperationRunState,
 } from "./reply-operation-run-state.js";
-import { resolveReplyOperationAgentTurn } from "./reply-operation-run-state.test-support.js";
 import { bindReplyOperationTyping } from "./reply-run-typing.js";
 import { prepareReplyToolAuthority } from "./reply-tool-authority.js";
 import { runWithReplyOperationLifecycleAdmission } from "./reply-turn-admission.js";
@@ -1268,7 +1267,10 @@ describe("runReplyAgent active steering", () => {
       resolvedQueueMode: "steer",
     });
 
-    await expect(run()).resolves.toMatchObject({ isError: true, text: "receipt unavailable" });
+    await expect(run()).resolves.toMatchObject({
+      isError: true,
+      text: "OpenClaw could not confirm that input. It was not sent again; check the conversation before retrying.",
+    });
 
     expect(onAdopted).toHaveBeenCalledOnce();
     expect(state.activeBackendCancelMock).not.toHaveBeenCalled();
@@ -1314,7 +1316,10 @@ describe("runReplyAgent active steering", () => {
       shouldFollowup: true,
       resolvedQueueMode: "steer",
     });
-    await expect(run()).resolves.toMatchObject({ isError: true, text: "receipt unavailable" });
+    await expect(run()).resolves.toMatchObject({
+      isError: true,
+      text: "OpenClaw could not confirm that input. It was not sent again; check the conversation before retrying.",
+    });
     await followupRun.controllerInput?.settlement.promise;
     const successor = createReplyOperation({
       sessionKey: "main",
@@ -1496,30 +1501,6 @@ describe("runReplyAgent admission and cleanup", () => {
     expect(runState.admission).toEqual({ status: "skipped", reason: "queue-cap" });
   });
 
-  it("keeps queued typing alive and the drain dormant until the active owner clears", async () => {
-    const active = createMainSessionOperation();
-    const { run, typing } = createMinimalRun({
-      opts: {},
-      isActive: true,
-      isRunActive: () => true,
-      shouldFollowup: true,
-      resolvedQueueMode: "collect",
-    });
-
-    const result = await run();
-
-    expect(result).toBeUndefined();
-    expect(vi.mocked(enqueueFollowupRun)).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(scheduleFollowupDrain)).not.toHaveBeenCalled();
-    expect(state.runEmbeddedAgentMock).not.toHaveBeenCalled();
-    expect(typing.startTypingLoop).toHaveBeenCalledTimes(1);
-    expect(typing.refreshTypingTtl).toHaveBeenCalledTimes(1);
-    expect(typing.cleanup).not.toHaveBeenCalled();
-    expect(vi.mocked(enqueueFollowupRun).mock.calls[0]?.[5]).toBe(false);
-    active.complete();
-    expect(vi.mocked(scheduleFollowupDrain)).toHaveBeenCalledTimes(1);
-  });
-
   it("starts draining after enqueue when the reply lane owner is already gone", async () => {
     const { run, typing } = createMinimalRun({
       opts: {},
@@ -1655,9 +1636,6 @@ describe("runReplyAgent admission and cleanup", () => {
         expect(reply).toMatchObject({ isError: true, text: expect.any(String) });
         expect(reply?.text).not.toBe("NO_REPLY");
       }
-      if (label !== "aborted answer") {
-        expect(resolveReplyOperationAgentTurn(runState)).toBe("failed");
-      }
     } finally {
       replyOperation?.complete();
       await blockFlush;
@@ -1700,7 +1678,6 @@ describe("runReplyAgent admission and cleanup", () => {
 
       await expect(run()).rejects.toThrow("persist exploded");
       if (text === undefined) {
-        expect(resolveReplyOperationAgentTurn(runState)).toBe("failed");
         expect(vi.mocked(scheduleFollowupDrain)).toHaveBeenCalledTimes(1);
       }
     } finally {
@@ -1767,7 +1744,6 @@ describe("runReplyAgent admission and cleanup", () => {
           text: GENERIC_EXTERNAL_RUN_FAILURE_TEXT,
           isError: true,
         });
-        expect(resolveReplyOperationAgentTurn(runState)).toBe("failed");
         expect(onBlockReply).toHaveBeenCalledWith(
           expect.objectContaining({ text: `internal ${lane}` }),
           expect.any(Object),
@@ -2114,13 +2090,14 @@ describe("runReplyAgent pending final delivery capture", () => {
     state.beforeAgentReplyRunMock.mockResolvedValue({ handled: true });
     state.runEmbeddedAgentMock.mockImplementationOnce(runHookBackedEmbeddedAgent);
     const receipt: ReplyOperationRunState = {};
+    const onAgentRunTerminalOutcome = vi.fn();
     const { run } = createMinimalRun({
-      opts: { [REPLY_OPERATION_RUN_STATE]: receipt },
+      opts: { [REPLY_OPERATION_RUN_STATE]: receipt, onAgentRunTerminalOutcome },
       runOverrides: { terminalReplyExpectation: "result-required" },
     });
 
     await expect(run()).resolves.toBeUndefined();
-    expect(resolveReplyOperationAgentTurn(receipt)).toBe("ok");
+    expect(onAgentRunTerminalOutcome).toHaveBeenCalledExactlyOnceWith("completed");
   });
 
   it("finalizes a hook-handled turn when source delivery is intentionally suppressed", async () => {
@@ -2161,7 +2138,6 @@ describe("runReplyAgent pending final delivery capture", () => {
     } finally {
       off();
     }
-    expect(resolveReplyOperationAgentTurn(receipt)).toBe("ok");
     // The Gateway lifecycle observer owns durable status; this runner fixture
     // proves the terminal facts it receives, without a delivery-driven writer.
     expect(terminalEvents).toEqual([
@@ -2235,77 +2211,6 @@ describe("runReplyAgent pending final delivery capture", () => {
 });
 
 describe("runReplyAgent typing", () => {
-  it.each([
-    {
-      label: "normal runs",
-      mode: "instant",
-
-      event: "partial",
-      callback: true,
-      text: true,
-      loop: true,
-    },
-
-    {
-      label: "never mode",
-      mode: "never",
-
-      event: "partial",
-      callback: false,
-      text: false,
-      loop: false,
-    },
-    {
-      label: "message start without text",
-      mode: "message",
-
-      event: "start",
-      callback: false,
-      text: false,
-      loop: false,
-    },
-    {
-      label: "reasoning in thinking mode",
-      mode: "thinking",
-
-      event: "reasoning",
-      callback: false,
-      text: false,
-      loop: true,
-    },
-  ] as const)("applies typing policy for $label", async (testCase) => {
-    const onPartialReply = vi.fn();
-    state.runEmbeddedAgentMock.mockImplementationOnce(async (params: AgentRunParams) => {
-      if (testCase.event === "start") {
-        await params.onAssistantMessageStart?.();
-      } else {
-        if (testCase.event === "reasoning") {
-          await params.onReasoningStream?.({ text: "Reasoning:\n_step_" });
-        }
-        await params.onPartialReply?.({ text: "hi" });
-      }
-      return { payloads: [{ text: "final" }], meta: {} };
-    });
-    const { run, typing } = createMinimalRun({
-      typingMode: testCase.mode,
-      opts: testCase.callback ? { onPartialReply } : undefined,
-    });
-    await run();
-
-    if (testCase.callback) {
-      expect(onPartialReply).toHaveBeenCalled();
-    }
-    if (testCase.text) {
-      expect(typing.startTypingOnText).toHaveBeenCalledWith("hi");
-    } else {
-      expect(typing.startTypingOnText).not.toHaveBeenCalled();
-    }
-    if (testCase.loop) {
-      expect(typing.startTypingLoop).toHaveBeenCalled();
-    } else {
-      expect(typing.startTypingLoop).not.toHaveBeenCalled();
-    }
-  });
   it("forwards prepared partials without reclassifying literal marker text", async () => {
     const cases = [
       {

@@ -19,6 +19,7 @@ import { createCliProcessVitestConfig } from "./vitest/vitest.cli-process.config
 import { createCliVitestConfig } from "./vitest/vitest.cli.config.ts";
 import { databaseWorkerCoreTestFiles } from "./vitest/vitest.database-worker-core-paths.mjs";
 import { createDatabaseWorkerWatchVitestConfig } from "./vitest/vitest.database-worker-watch.config.ts";
+import { createExtensionBrowserVitestConfig } from "./vitest/vitest.extension-browser.config.ts";
 import { databaseWorkerExtensionTestFiles } from "./vitest/vitest.extension-database-workers-paths.mjs";
 import { createExtensionDatabaseWorkersVitestConfig } from "./vitest/vitest.extension-database-workers.config.ts";
 import { createExtensionMatrixVitestConfig } from "./vitest/vitest.extension-matrix.config.ts";
@@ -303,6 +304,12 @@ describe("scoped vitest configs", () => {
     expect(productionBoundaryConfig.isolate).toBe(true);
     expect(productionBoundaryConfig.pool).toBe("forks");
     expect(productionBoundaryConfig.runner).toBeUndefined();
+  });
+
+  it("keeps browser listeners out of sibling test processes", () => {
+    expect(requireTestConfig(createExtensionBrowserVitestConfig({})).pool).toBe(
+      diagnosticForksPool,
+    );
   });
 
   it("isolates Telegram extension mocks while inheriting file scheduling", () => {

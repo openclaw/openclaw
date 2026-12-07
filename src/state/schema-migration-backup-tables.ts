@@ -50,6 +50,9 @@ export const SCHEMA_MIGRATION_BACKUP_TABLES: Record<
     42: ["agent_tool_usage"],
     // Pending input columns and legacy retirement facts change together.
     43: ["session_pending_inputs"],
+    44: ["session_members"],
+    // Only the node definition changes; existing nodes are not rewritten.
+    45: ["session_nodes"],
     // Continuation (karmaterminal): the authority step only creates its table.
     [AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION]: ["session_recipient_authority"],
   },
@@ -111,5 +114,6 @@ export const SCHEMA_MIGRATION_BACKUP_TABLES: Record<
     39: ["worker_environments"],
     40: ["worker_environments"],
     41: ["operator_approvals"],
+    42: ["worker_session_placements"],
   },
 };
