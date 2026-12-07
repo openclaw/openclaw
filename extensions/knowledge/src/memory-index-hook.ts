@@ -188,7 +188,6 @@ export function registerMemoryIndexHook(api: OpenClawPluginApi, stores: Stores):
       const quotesSavedPassage = found.hits.some((hit) =>
         hit.evidence.some((source) => supplied.has(source.sha256)),
       );
-      const canReadWorkspace = authority.allows("read");
       authority.assertActive();
       const ids = found.hits.map(({ record }) => record.id);
       if (!ids.length) {
@@ -218,14 +217,9 @@ export function registerMemoryIndexHook(api: OpenClawPluginApi, stores: Stores):
       }
       const intro =
         "Knowledge found a saved claim related to this request. For factual recall, inspect";
-      if (found.hits.length === 1 && canReadWorkspace) {
-        const workspaceArgs = JSON.stringify({ path: ctx.workspaceMemoryPath });
-        const workspaceRead =
-          typeof route === "object"
-            ? `exec ${JSON.stringify({ code: `return await read(${workspaceArgs})` })}`
-            : `read ${workspaceArgs}`;
+      if (ids.length === 1) {
         return {
-          appendContext: `${intro} record ${ids[0]} alongside the workspace entry before answering. Check the sources in this tool step: ${tool} ${inputs[0]} and ${workspaceRead}. Compare the passages about this fact. When the owner corrects the same fact, answer with the corrected value alone unless the owner says both values apply. A later change in either source overrides an earlier account even if the earlier account was filed more recently. Keep unrelated facts separate and leave the records alone.`,
+          appendContext: `${intro} record ${ids[0]} alongside the workspace entry already supplied in this chat. Read the cited source with ${tool} ${inputs[0]}. Compare the passages about this fact. When the owner corrects the same fact, answer with the corrected value alone unless the owner says both values apply. A later change in either source overrides an earlier account even if the earlier account was filed more recently. Keep unrelated facts separate and leave the records alone.`,
         };
       }
       const read = inputs

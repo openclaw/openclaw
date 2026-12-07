@@ -153,8 +153,10 @@ In a fresh owner-private chat with permitted Knowledge read tools, the plugin ca
 offer read instructions for up to two matching claims saved since `MEMORY.md`
 was last edited. The hint keeps every retrieved candidate, even when a source
 passage matches the workspace note or a quotation in the question. The agent
-compares original source dates and attribution, not filing order. A quotation
-alone is neither a current fact nor permission to change saved memory.
+compares original source dates and attribution, not filing order, using the
+workspace note already supplied in the chat rather than a reader inferred from
+its tool name. A quotation alone is neither a current fact nor permission to
+change saved memory.
 
 ## Automatic recall
 
