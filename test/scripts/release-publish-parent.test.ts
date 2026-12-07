@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
+import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -84,7 +85,7 @@ type Fixture = {
   capped?: boolean;
   completedBeforeSweep?: boolean;
   registry?: (Record<string, unknown> | null)[];
-  ledger?: { status: string; conclusion?: string }[];
+  ledger?: ({ status: string; conclusion?: string } | number)[];
   dispatchFails?: boolean;
   dispatchFailAt?: number;
   dispatchResponse?: Record<string, unknown> | string;
@@ -212,7 +213,9 @@ elif '/actions/runs/' in endpoint:
     run_id = endpoint.split('/')[-1]
     if run_id in config.get('runs', {}): emit(config['runs'][run_id][0])
     elif endpoint.startswith('repos/openclaw/releases/'):
-        emit(advance('ledger', config.get('ledger', [dict(status='completed', conclusion='success')])))
+        response = advance('ledger', config.get('ledger', [dict(status='completed', conclusion='success')]))
+        if isinstance(response, int): fail('gh: read failed (HTTP ' + str(response) + ')')
+        emit(response)
     else:
         run = next((run for run in children if str(run['id']) == run_id), None)
         if run is None: emit(dict(status='waiting') if run_id == '92' and state.get('dispatched') else parent(run_id))
@@ -720,6 +723,7 @@ it.each(["in_progress", "completed"])(
 );
 
 const visible = { versions: { "2026.9.6": {} }, "dist-tags": { latest: "2026.9.6" } };
+const ledgerRunUrl = "https://github.com/openclaw/releases/actions/runs/92";
 it.each<[string, Fixture, number]>([
   ["failed dispatch", { dispatchFails: true }, 1],
   ["failed sync", { ledger: ledgerStates("failure") }, 2],
@@ -744,23 +748,47 @@ it("does not sync non-latest channels", () => {
 });
 
 it.each([
+  { error: 404, reads: 4 },
+  { error: 403, reads: 1 },
+])("stops publication when an accepted sync stays unreadable (HTTP $error)", ({ error, reads }) => {
+  const result = fixture({ ledger: [error], dispatchResponse: { workflow_run_id: 92 } }).run(
+    `${source}sync_npm_beta_floor`,
+    { RELEASE_LEDGER_TOKEN: "fixture-ledger" },
+  );
+  expect(result.status).toBe(1);
+  expect(result.calls.filter(isDispatch)).toHaveLength(1);
+  expect(
+    result.calls.filter((call) => call.args.includes("repos/openclaw/releases/actions/runs/92")),
+  ).toHaveLength(reads);
+  expect(result.summary).toContain(ledgerRunUrl);
+});
+
+it.each([
   { resume: false, visible: true, sync: "absent" },
   { resume: true, visible: true, sync: "absent" },
   { resume: false, visible: false, sync: "absent" },
   { resume: false, visible: true, sync: "late" },
   { resume: true, visible: true, sync: "timeout" },
+  { resume: false, visible: false, sync: "absent", childFailed: true },
 ])(
-  "gates verification on registry visibility and own sync (resume=$resume, visible=$visible, sync=$sync)",
-  ({ resume, visible: isVisible, sync }) => {
+  "gates verification on child completion, registry visibility and own sync ($resume, $visible, $sync, $childFailed)",
+  ({ resume, visible: isVisible, sync, childFailed }) => {
     const transientRegistry = isVisible && !resume && sync === "absent";
     const harness = `
 ${noops("resolve_clawhub_release_plan", "verify_release_tag_target", "record_postpublish_diagnostics", "upload_dependency_evidence_release_asset", "upload_release_evidence_assets", "append_release_proof_to_github_release")}
-wait_for_run_background() { (printf success > "$4") & wait_run_pid=$!; }
 verify_published_release() {
   echo VERIFIED >> "$GITHUB_STEP_SUMMARY"
 }
 `;
     const result = fixture({
+      runs: {
+        "93": [
+          { status: "in_progress", jobs: [job("publish_openclaw_npm", null, "in_progress")] },
+          childFailed
+            ? terminal("failure", job("publish_openclaw_npm", "failure"))
+            : terminal("success", job("publish_openclaw_npm", "success")),
+        ],
+      },
       registry: transientRegistry
         ? [null, {}, { versions: { "2026.9.6": {} } }, visible]
         : [isVisible ? visible : { ...visible, "dist-tags": { latest: "2026.9.5" } }],
@@ -769,7 +797,11 @@ verify_published_release() {
       ledger:
         sync === "timeout"
           ? ledgerStates("in_progress")
-          : ledgerStates("queued", "in_progress", "in_progress", "in_progress", "success"),
+          : [
+              404,
+              502,
+              ...ledgerStates("queued", "in_progress", "in_progress", "in_progress", "success"),
+            ],
     }).run(step("Complete publish workflows").run!, {
       DEFER_CLAWHUB: String(resume),
       CHILD_PLUGIN_NPM_RUN_ID: "90",
@@ -780,7 +812,7 @@ verify_published_release() {
       CHILD_OPENCLAW_NPM_EXPECTED_WORKFLOW_REF: "main",
       CHILD_OPENCLAW_NPM_EXPECTED_WORKFLOW_SHA: sha,
       CHILD_OPENCLAW_NPM_RUN_ATTEMPT: "1",
-      CHILD_OPENCLAW_NPM_RUN_ID: resume ? "" : "92",
+      CHILD_OPENCLAW_NPM_RUN_ID: resume ? "" : "93",
       CORE_START_OUTCOME: "success",
       CLAWHUB_AUTHORIZATION_OUTCOME: "skipped",
       CLAWHUB_RECEIPT_OUTCOME: "skipped",
@@ -790,10 +822,21 @@ verify_published_release() {
     });
     expect(result.status, result.stderr).toBe(isVisible && sync !== "timeout" ? 0 : 1);
     const registryReads = result.calls.filter((call) => call.binary === "curl");
+    if (childFailed) {
+      expect(result.outputs).not.toContain("accepted_core_npm_run_id=");
+      expect(registryReads).toHaveLength(0);
+      expect(result.summary).not.toContain("VERIFIED");
+      return;
+    }
+    if (!resume) {
+      expect(result.outputs).toContain("accepted_core_npm_run_id=93\n");
+    }
     expect(registryReads).toHaveLength(transientRegistry ? 4 : 1);
     expect(registryReads[0]?.args).toContain("Cache-Control: no-cache");
     if (sync === "timeout") {
-      expect(result.stderr).toContain(`parent's own sync run is still in progress (${url(92)})`);
+      expect(result.stderr).toContain(
+        `parent's own sync run is still in progress (${ledgerRunUrl})`,
+      );
       expect(result.summary).toContain("verification was not judged against it");
       expect(result.summary).not.toContain("VERIFIED");
     } else if (isVisible) {
@@ -806,6 +849,7 @@ verify_published_release() {
           call.args.some((arg) => arg.startsWith("repos/openclaw/releases/")),
         );
         expect(ledgerCalls.every((call) => call.ledgerToken)).toBe(true);
+        expect(ledgerCalls.filter(isDispatch)).toHaveLength(1);
         expect(JSON.parse(ledgerCalls[0]!.body!)).toEqual({
           ref: "main",
           inputs: { mode: "sync_beta_to_stable" },
@@ -817,3 +861,29 @@ verify_published_release() {
     }
   },
 );
+
+describe("core roster readback loader", () => {
+  it("loads the TypeScript plugin roster with the core-start Node flags", () => {
+    const run = step("Start core npm publication").run!;
+    const lines = run.split("\n");
+    const importIndex = lines.findIndex((line) =>
+      line.includes("./.release-harness/scripts/plugin-npm-prepared-release.mjs"),
+    );
+    const invocation = lines[importIndex - 1]!.trim();
+    expect(invocation).toMatch(/^node .*<<'NODE'$/u);
+    const flags = invocation
+      .replace(/^node /u, "")
+      .replace(/<<'NODE'$/u, "")
+      .trim()
+      .split(/\s+/u);
+    // The publish job runs Node with only these flags; the test worker may be Bun.
+    const { NODE_OPTIONS: _nodeOptions, ...env } = process.env;
+    const result = spawnSync(resolveTestNodeExecPath(), flags, {
+      encoding: "utf8",
+      env,
+      input: 'await import("./scripts/plugin-npm-publication-readback.mjs");\n',
+    });
+    expect(result.stderr).not.toContain("ERR_MODULE_NOT_FOUND");
+    expect(result.status, result.stderr).toBe(0);
+  });
+});

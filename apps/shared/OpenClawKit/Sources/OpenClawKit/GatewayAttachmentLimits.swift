@@ -16,7 +16,10 @@ public struct GatewayAttachmentLimits: Sendable, Equatable {
     public let maxBytes: Int
     public let maxImageBytes: Int
 
-    public init(maxBytes: Int, maxImageBytes: Int) {
+    public let maxVideoUploadBytes: Int?
+
+    public init(maxBytes: Int, maxImageBytes: Int, maxVideoUploadBytes: Int? = nil) {
+        self.maxVideoUploadBytes = maxVideoUploadBytes
         self.maxBytes = maxBytes
         self.maxImageBytes = maxImageBytes
     }
@@ -31,6 +34,11 @@ extension HelloOk {
               maxBytes > 0, maxImageBytes > 0
         else { return nil }
         let ceiling = GatewayAttachmentLimits.frameSafeMaxBytes(maxPayload: self.policy["maxPayload"]?.intValue)
-        return GatewayAttachmentLimits(maxBytes: min(maxBytes, ceiling), maxImageBytes: min(maxImageBytes, ceiling))
+        return GatewayAttachmentLimits(
+            maxBytes: min(maxBytes, ceiling),
+            maxImageBytes: min(maxImageBytes, ceiling),
+            maxVideoUploadBytes: attachments["maxVideoUploadBytes"]?.intValue.map { min(
+                max(0, $0),
+                40_000_000) })
     }
 }

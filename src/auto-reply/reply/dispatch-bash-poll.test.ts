@@ -64,6 +64,7 @@ function fixture(alias = "!poll") {
   processes.push({ id, sessionKey });
   const process = createProcessSessionFixture({ id, backgrounded: true });
   process.scopeKey = "chat:bash";
+  process.agentId = "main";
   process.sessionKey = sessionKey;
   appendOutput(process, "stdout", "Completed synthetic work");
   addSession(process);

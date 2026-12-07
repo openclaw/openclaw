@@ -1,9 +1,14 @@
 import type { AssistantMessage } from "openclaw/plugin-sdk/llm";
 import { describe, expect, it } from "vitest";
+import { loadBundledProviderPlugin } from "../../test/helpers/media-generation/bundled-provider-builders.js";
 import {
   formatRawAssistantErrorForUi,
   MALFORMED_STREAMING_FRAGMENT_ERROR_MESSAGE,
 } from "../shared/assistant-error-format.js";
+import {
+  createCapturedPluginRegistration,
+  requireRegisteredProvider,
+} from "../test-utils/plugin-registration.js";
 import { classifyAssistantFailoverReason } from "./embedded-agent-helpers/assistant-message-failures.js";
 import {
   formatAssistantErrorText,
@@ -20,6 +25,21 @@ import { makeAssistantMessageFixture } from "./test-helpers/assistant-message-fi
 import { withPreparedFailoverProviders } from "./test-helpers/provider-failover-generation.js";
 
 describe("formatAssistantErrorText", () => {
+  it("renders the reasoning-disabled diagnostic template, not arbitrary error text", () => {
+    const message = makeAssistantMessageFixture({
+      provider: "local",
+      model: "proof-model",
+      stopReason: "error",
+      errorCode: "reasoning_disabled",
+      errorMessage: "PRIVATE_PROVIDER_TEXT",
+      content: [],
+    });
+    expect(formatUserFacingAssistantErrorText(message)).toBe(
+      "local/proof-model returned only reasoning while configured reasoning: false. " +
+        "Set reasoning: true for this model in models.providers.local.models or choose a non-thinking model.",
+    );
+  });
+
   const BILLING_ERROR_USER_MESSAGE =
     "⚠️ The AI service reported a billing problem. Check your account's credit balance and usage limits before trying again.";
   const makeAssistantError = (errorMessage: string): AssistantMessage =>
@@ -45,6 +65,39 @@ describe("formatAssistantErrorText", () => {
     expect(formatAssistantErrorText(msg)).toBe(expected);
     expect(formatUserFacingAssistantErrorText(msg)).toBe(expected);
   };
+
+  it("renders the registered Ollama recovery text without changing model_not_found classification", async () => {
+    const { api, providers } = createCapturedPluginRegistration({ registrationMode: "discovery" });
+    (await loadBundledProviderPlugin("ollama")).register(api);
+    const providerOwner = requireRegisteredProvider(providers, "ollama");
+    const msg = makeAssistantMessageFixture({
+      api: "ollama",
+      provider: "ollama",
+      model: "qwen3:8b",
+      errorMessage: `404 ${JSON.stringify({ error: "model 'qwen3:8b' not found" })}`,
+    });
+
+    expect(classifyAssistantFailoverReason(msg, { providerOwner })).toBe("model_not_found");
+    expect(formatUserFacingAssistantErrorText(msg, { providerOwner })).toBe(
+      'Ollama model "qwen3:8b" was not found. Run `ollama pull qwen3:8b` on the configured Ollama host. Choose another model in the OpenClaw app instead.',
+    );
+  });
+
+  it("retains affordability from structured provider details without exposing the body", () => {
+    const message = makeAssistantMessageFixture({
+      errorMessage: "402 Payment Required",
+      errorBody: JSON.stringify({
+        error: {
+          message:
+            "This request requires more credits, or fewer max_tokens. You requested up to 217003 tokens, but can only afford 134896.",
+        },
+        request: "PRIVATE_CANARY",
+      }),
+    });
+    const copy = formatUserFacingAssistantErrorText(message);
+    expect(copy).toContain("Reduce the maximum output tokens (`max_tokens`)");
+    expect(copy).not.toContain("PRIVATE_CANARY");
+  });
 
   it.each([401, 403])(
     "does not treat an upstream %s with a colliding code as a deployment denial",
@@ -165,11 +218,34 @@ describe("formatAssistantErrorText", () => {
       "Session history or replay state is invalid. Use /new to start a fresh session and try again.";
     expectBothCopies(msg, replayCopy);
   });
-  it("handles JSON-wrapped role errors", () => {
-    const msg = makeAssistantError('{"error":{"message":"400 Incorrect role information"}}');
-    const result = formatAssistantErrorText(msg);
-    expect(result).toContain("Message ordering conflict");
-    expect(result).not.toContain("400");
+  it.each([
+    "400 Incorrect role information",
+    "roles must alternate",
+    '{"error":{"message":"400 Incorrect role information"}}',
+    '{"error":{"message":"roles must alternate"}}',
+  ])("preserves ordering recovery for %s", (raw) => {
+    expectBothCopies(
+      makeAssistantError(raw),
+      "Message ordering conflict - please try again. If this persists, use /new to start a fresh session.",
+    );
+  });
+  it.each([
+    ["400 System role not supported", "System role not supported"],
+    [
+      "400 Only user and assistant roles are supported!",
+      String.raw`Only user and assistant roles are supported\!`,
+    ],
+    ["400 Invalid value for messages[0].role", String.raw`Invalid value for messages\[0\]\.role`],
+    [
+      '400 {"error":{"message":"System role not supported","type":"BadRequestError","code":400}}',
+      "System role not supported",
+    ],
+    [
+      '400\n{"error":{"message":"Unsupported role in provider information"}}',
+      "Unsupported role in provider information",
+    ],
+  ])("preserves non-ordering role rejection details for %s", (raw, detail) => {
+    expectBothCopies(makeAssistantError(raw), `LLM request rejected: ${detail}`);
   });
   it("points unclassified failures to diagnostics", () => {
     expect(

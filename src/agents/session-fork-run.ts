@@ -11,6 +11,7 @@ import {
   type PreparedSessionSourceAuthority,
 } from "../config/sessions/session-source-authority.js";
 import { readSessionTranscriptAnchorsAsync } from "../config/sessions/session-transcript-anchor-read.js";
+import { retainCompletedTurnTranscriptAnchor } from "../config/sessions/session-transcript-authority.js";
 import { prepareSessionTranscriptHydration } from "../config/sessions/session-transcript-hydration.js";
 import { SessionTranscriptReadFenceError } from "../config/sessions/session-transcript-read-fence.js";
 import { withSessionTranscriptReadSource } from "../config/sessions/session-transcript-read-source.js";
@@ -45,6 +46,7 @@ import {
 } from "./embedded-agent-runner/session-fork-request.js";
 import { parseSystemPromptRouteKey } from "./embedded-agent-runner/session-prompt-state.js";
 import type { EmbeddedAgentRunResult } from "./embedded-agent-runner/types.js";
+import { resolveFastModeState } from "./fast-mode.js";
 import { emitInternalRunUsageDiagnostic } from "./internal-run-usage.js";
 import { resolveSandboxRuntimeStatus } from "./sandbox/runtime-status.js";
 import {
@@ -61,15 +63,15 @@ import { resolveIngressWorkspaceOverrideForSessionRun } from "./spawned-context.
  * transcript entry. The fork sends the session's own request (system prompt, tool definitions,
  * prompt-cache key and history) and appends its prompt, so the provider serves the session's
  * cached prefix. Every session tool stays listed; only the listed `tools` may execute. It never
- * writes the source transcript, and stops when the source session is reset, replaced or
- * rewritten. Tools see the source through `inputProvenance` (`sourceTool: "session_fork"`).
+ * writes the source transcript. A reset, replacement, or rewrite of the reviewed history stops it.
+ * Tools see the source through `inputProvenance` (`sourceTool: "session_fork"`).
  */
 type SessionForkRunParams = {
   config: OpenClawConfig;
   /** The completed transcript entry the fork reads through. */
   source: TranscriptEntryAnchor;
   prompt: string;
-  /** Tools the fork may execute; empty for a tool-free fork. */
+  /** Tools the fork may execute, as admitted by `prepareSessionFork`; empty for a tool-free fork. */
   tools: readonly string[];
   /** Caller-chosen id, so the caller can find what the fork's tools recorded even when it fails. */
   runId: string;
@@ -197,9 +199,14 @@ export async function prepareSessionFork(params: {
   tools: readonly string[];
   model: { provider: string; model: string };
   workspaceDir: string;
+  /** The anchored turn's conversation facts, with the fork caller's owner flag. */
   requester?: SessionForkRequester;
   runtimePluginToolGrant?: RuntimePluginToolGrant;
 }): Promise<{ workspaceDir: string } | undefined> {
+  // exec is not on the owner-only list: a fork runs it only for a caller with owner authority.
+  if (params.tools.includes("exec") && params.requester?.senderIsOwner !== true) {
+    return undefined;
+  }
   const { prepareConversationCapabilityProfile } =
     await import("./conversation-capability-profile.js");
   const { isToolAllowedByPolicies } = await import("./tool-policy-match.js");
@@ -293,7 +300,12 @@ async function readSessionForkPin(
   }
   // SAFETY: the session prompt owner alone writes the checkpoint's tool definitions.
   const tools = data.tools as SessionForkPin["tools"];
-  return { prefix: data.prefix, tools };
+  return {
+    prefix: data.prefix,
+    tools,
+    sessionId: scope.sessionId,
+    boundaryCount: typeof data.boundaryCount === "number" ? data.boundaryCount : undefined,
+  };
 }
 
 /**
@@ -390,8 +402,10 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
   let validatedWriteToken: string | undefined;
   using sourceLifetime: Disposable & {
     entry?: ReturnType<typeof retainPreparedSessionEntryPredicate>;
+    transcript?: ReturnType<typeof retainCompletedTurnTranscriptAnchor>;
   } = {
     [Symbol.dispose]() {
+      this.transcript?.release();
       this.entry?.release();
     },
   };
@@ -400,7 +414,7 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
     scoped: TranscriptEntryAnchor,
     assertPhysicalCurrent: () => void,
     assertPreparationCurrent: () => void,
-    databaseIdentity?: string,
+    fileIdentityKey?: string,
   ) => {
     const sessionManager = await SessionManager.openModelContextAsync(scoped, {
       cwd: workspaceDir,
@@ -424,9 +438,13 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
         }
         if (facts.contextValidated) {
           sourceEntry = current;
-          if (databaseIdentity) {
+          if (fileIdentityKey) {
+            sourceLifetime.transcript = retainCompletedTurnTranscriptAnchor(
+              source,
+              fileIdentityKey.slice("file:".length),
+            );
             sourceLifetime.entry = retainPreparedSessionEntryPredicate({
-              databaseIdentity,
+              databaseIdentity: fileIdentityKey,
               sessionKey,
               entry: current,
               matches: (_before, after) =>
@@ -501,7 +519,10 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
           scoped,
           {
             entryIds: [],
-            contextValidation: { through: source, expectedAuthority: sourceEntry },
+            contextValidation: {
+              through: sourceLifetime.transcript?.through ?? source,
+              expectedAuthority: sourceEntry,
+            },
           },
           abortSignal,
           (facts) => {
@@ -570,6 +591,13 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
         }) ?? workspaceDir)
       : workspaceDir;
 
+  const fastModeState = resolveFastModeState({
+    cfg: config,
+    provider: params.model.provider,
+    model: params.model.model,
+    agentId,
+    sessionEntry: entry,
+  });
   const live = readLiveSessionForkRequest({ sessionKey, model: params.model });
   // A live parent's request is replayed byte for byte; the pin makes the fork's own rebuilt
   // request carry the session's system prompt and tool definitions too.
@@ -643,10 +671,7 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
       // A prewarm is one request; it never compacts the copy it reads.
       ...(params.cachePrewarm ? { disableCompactionRecovery: true } : {}),
       // Every session tool stays listed for the provider's cached prefix; the run gates execution.
-      // exec is not on the owner-only list, so a fork runs it only on the owner's own turn.
-      toolExecutionAllow: params.tools.filter(
-        (tool) => tool !== "exec" || params.requester?.senderIsOwner === true,
-      ),
+      toolExecutionAllow: [...params.tools],
       sessionForkRequest: {
         ...(live?.preparedRequest ? { preparedRequest: live.preparedRequest } : {}),
         ...(pin ? { pin } : {}),
@@ -655,8 +680,10 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
       },
       ...(live?.promptCacheKey ? { promptCacheKey: live.promptCacheKey } : {}),
       ...(params.maxTokens !== undefined ? { streamParams: { maxTokens: params.maxTokens } } : {}),
-      // Thinking is part of the cached prefix on Anthropic and OpenAI; follow the session.
+      // Thinking and fast-mode service tier affect prompt-cache routing; follow the session.
       thinkLevel: normalizeThinkLevel(entry?.thinkingLevel),
+      fastMode: fastModeState.requestMode,
+      fastModeAutoOnSeconds: fastModeState.fastAutoOnSeconds,
       timeoutMs: params.timeoutMs,
       disableTrajectory: true,
       silentExpected: true,

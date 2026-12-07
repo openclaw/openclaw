@@ -1,0 +1,416 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import http from "node:http";
+import {
+  CLIENT_CAPABILITIES_META_KEY,
+  SdkErrorCode,
+  type ClientCapabilities,
+} from "@modelcontextprotocol/client";
+import { toNodeHandler } from "@modelcontextprotocol/node";
+import { createMcpHandler, inputRequired, McpServer } from "@modelcontextprotocol/server";
+import { afterEach, expect, it } from "vitest";
+import { z } from "zod";
+import { readRequestText, respondJson } from "../../test/helpers/gateway-integration-fixtures.js";
+import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
+import { reserveTestPortListener } from "../test-utils/port-claims.js";
+import { runWithSessionMcpRequestSignal } from "./agent-bundle-mcp-request-context.js";
+import { createSessionMcpRuntime } from "./agent-bundle-mcp-runtime.js";
+import { runWithMcpElicitationHandler } from "./mcp-client-elicitation.js";
+
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const cleanup: Array<() => Promise<void>> = [];
+afterEach(async () => {
+  for (const task of cleanup.splice(0).toReversed()) {
+    await task();
+  }
+});
+
+async function connect(
+  handle: http.RequestListener,
+  route = "/mcp",
+  headers?: Record<string, string>,
+) {
+  const listener = await reserveTestPortListener({
+    offsets: [0],
+    createListener: () => http.createServer(handle),
+  });
+  const runtime = createSessionMcpRuntime({
+    sessionId: "mcp-protocol-" + listener.claim.port,
+    workspaceDir: tempDirs.make("mcp-protocol-"),
+    cfg: {
+      plugins: { enabled: false },
+      mcp: {
+        apps: { enabled: true },
+        servers: {
+          fixture: {
+            transport: "streamable-http",
+            url: `http://127.0.0.1:${listener.claim.port}${route}`,
+            headers,
+            connectionTimeoutMs: 2_000,
+          },
+        },
+      },
+    },
+  });
+  cleanup.push(async () => {
+    listener.listener.closeAllConnections();
+    await listener.releaseListener();
+    await listener.claim.release();
+  });
+  cleanup.push(async () => {
+    await runtime.dispose();
+    assert(runtime.joinCleanup);
+    await runtime.joinCleanup();
+  });
+  return runtime;
+}
+
+it("preserves server denials and allowed calls on a 2026-07-28 server", async () => {
+  let questions = 0;
+  const changed: string[] = [];
+  const legs: string[] = [];
+  const confirmation = inputRequired({
+    inputRequests: {
+      approval: inputRequired.elicit({
+        message: "Allow the change?",
+        requestedSchema: { type: "object", properties: {} },
+      }),
+    },
+  });
+  let discoveryCapabilities: ClientCapabilities | undefined;
+  let parameterHeader = "Id";
+  let rejectListing = false;
+  let renamedCalls = 0;
+  let hanging = false;
+  let cancelled = false;
+  const handler = createMcpHandler(
+    () => {
+      const server = new McpServer({ name: "modern-fixture", version: "1.0.0" });
+      server.registerTool(
+        "change",
+        { inputSchema: z.object({ id: z.string().meta({ "x-mcp-header": parameterHeader }) }) },
+        async ({ id }, context) => {
+          if (id === "protected") {
+            const answer = context.mcpReq.inputResponses?.approval;
+            if (
+              !server.server.getClientCapabilities()?.elicitation?.form ||
+              (answer && !z.object({ action: z.literal("accept") }).safeParse(answer).success)
+            ) {
+              return { isError: true, content: [{ type: "text", text: "Confirmation required." }] };
+            }
+            if (!answer) {
+              return confirmation;
+            }
+          }
+          changed.push(id);
+          return { content: [{ type: "text", text: id }] };
+        },
+      );
+      server.registerTool("ping", {}, async () => ({ content: [] }));
+      server.registerTool("hang", {}, (context) => {
+        hanging = true;
+        context.mcpReq.signal.addEventListener("abort", () => (cancelled = true));
+        return new Promise(() => {});
+      });
+      return server;
+    },
+    { legacy: "reject" },
+  );
+  cleanup.push(() => handler.close());
+  const serve = toNodeHandler({
+    async fetch(request, options) {
+      if (request.headers.get("mcp-method") === "server/discover") {
+        const message = (await request.clone().json()) as {
+          params: { _meta: Record<string, ClientCapabilities> };
+        };
+        discoveryCapabilities = message.params._meta[CLIENT_CAPABILITIES_META_KEY];
+      }
+      if (rejectListing && request.headers.get("mcp-method") === "tools/list") {
+        const { id } = (await request.json()) as { id: number };
+        return Response.json({
+          jsonrpc: "2.0",
+          id,
+          error: { code: -32603, message: "Listing unavailable" },
+        });
+      }
+      if (
+        [request.headers.get("mcp-param-id"), request.headers.get("mcp-param-newid")].includes(
+          "new-header",
+        )
+      ) {
+        renamedCalls++;
+      }
+      const toolId = request.headers.get("mcp-param-id");
+      if (toolId === "unsolicited" || toolId === "late-input" || toolId === "deferred") {
+        const { id, params } = (await request.json()) as {
+          id: number;
+          params: { requestState?: string; inputResponses?: unknown };
+        };
+        legs.push(
+          [toolId, params.requestState, params.inputResponses && "answered"]
+            .filter(Boolean)
+            .join("/"),
+        );
+        const pending = toolId !== "unsolicited" && params.requestState !== "pending";
+        const result = pending
+          ? inputRequired({ requestState: "pending" })
+          : toolId === "deferred"
+            ? { resultType: "complete", content: [{ type: "text", text: "deferred" }] }
+            : confirmation;
+        return Response.json({ jsonrpc: "2.0", id, result });
+      }
+      if (request.headers.get("mcp-param-id") !== "extended") {
+        return handler.fetch(request, options);
+      }
+      // Send the field on the wire before either SDK can strip it.
+      const { id } = (await request.json()) as { id: number };
+      return Response.json({
+        jsonrpc: "2.0",
+        id,
+        result: {
+          resultType: "complete",
+          content: [{ type: "text", text: "ok", "fixture/extension": true }],
+        },
+      });
+    },
+  });
+  const runtime = await connect((request, response) => void serve(request, response));
+
+  await runWithMcpElicitationHandler(
+    async () => {
+      questions++;
+      return { action: "accept", content: {} };
+    },
+    async () => {
+      await expect(
+        runtime.callTool(
+          "fixture",
+          "change",
+          { id: "protected" },
+          {
+            _meta: { [CLIENT_CAPABILITIES_META_KEY]: { elicitation: { form: {} } } },
+          },
+        ),
+      ).resolves.toMatchObject({
+        isError: true,
+        content: [{ type: "text", text: "Confirmation required." }],
+      });
+      for (const id of ["unsolicited", "unsolicited", "late-input"]) {
+        await expect(runtime.callTool("fixture", "change", { id })).rejects.toMatchObject({
+          code: SdkErrorCode.UnsupportedResultType,
+        });
+      }
+      await expect(
+        runtime.callTool("fixture", "change", { id: "deferred" }),
+      ).resolves.toMatchObject({
+        content: [{ type: "text", text: "deferred" }],
+      });
+      await expect(runtime.callTool("fixture", "change", { id: "allowed" })).resolves.toMatchObject(
+        {
+          content: [{ type: "text", text: "allowed" }],
+        },
+      );
+    },
+  );
+  expect(discoveryCapabilities).toEqual({
+    extensions: { "io.modelcontextprotocol/ui": { mimeTypes: ["text/html;profile=mcp-app"] } },
+  });
+  expect(questions).toBe(0);
+  expect(legs).toEqual([
+    "unsolicited",
+    "unsolicited",
+    "late-input",
+    "late-input/pending",
+    "deferred",
+    "deferred/pending",
+  ]);
+  // Three local conversion failures must still let the sibling tool reach the server.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await expect(runtime.callTool("fixture", "change", { id: "extended" })).rejects.toMatchObject({
+      code: "MCP_SDK_RESULT_UNREPRESENTABLE",
+      method: "tools/call",
+    });
+  }
+
+  const abort = new AbortController();
+  const call = runWithSessionMcpRequestSignal(abort.signal, () =>
+    runtime.callTool("fixture", "hang", {}),
+  );
+  const rejected = expect(call).rejects.toThrow("stop");
+  await expect.poll(() => hanging).toBe(true);
+  abort.abort(new Error("stop"));
+  await rejected;
+  await expect.poll(() => cancelled).toBe(true);
+
+  parameterHeader = "NewId";
+  const change = () => runtime.callTool("fixture", "change", { id: "new-header" });
+  await expect(change()).rejects.toMatchObject({ code: -32020 });
+  rejectListing = true;
+  await expect(change()).rejects.toThrow("waiting for its updated input schema");
+  await expect(runtime.callTool("fixture", "ping", {})).resolves.toMatchObject({ content: [] });
+  expect(renamedCalls).toBe(1);
+  rejectListing = false;
+  handler.notify.toolsChanged();
+  await expect.poll(() => runtime.peekCatalog()).toBeNull();
+  await expect(change()).resolves.toMatchObject({
+    content: [{ type: "text", text: "new-header" }],
+  });
+  expect(changed).toEqual(["allowed", "new-header"]);
+});
+
+it("hears tool changes after the 2026-07-28 change stream drops", async () => {
+  let added = false;
+  const handler = createMcpHandler(
+    () => {
+      const server = new McpServer(
+        { name: "modern-fixture", version: "1.0.0" },
+        { capabilities: { tools: { listChanged: true } } },
+      );
+      server.registerTool("ping", {}, async () => ({ content: [] }));
+      if (added) {
+        server.registerTool("added", {}, async () => ({ content: [] }));
+      }
+      return server;
+    },
+    { legacy: "reject" },
+  );
+  cleanup.push(() => handler.close());
+  const serve = toNodeHandler(handler);
+  const streams: http.ServerResponse[] = [];
+  const runtime = await connect((request, response) => {
+    if (request.headers["mcp-method"] === "subscriptions/listen") {
+      streams.push(response);
+    }
+    void serve(request, response);
+  });
+  const names = async () => (await runtime.getCatalog()).tools.map((tool) => tool.toolName);
+
+  expect(await names()).toEqual(["ping"]);
+  streams[0]!.destroy();
+  await expect
+    .poll(async () => {
+      await names();
+      return streams.length;
+    })
+    .toBe(2);
+  added = true;
+  handler.notify.toolsChanged();
+  await expect.poll(names).toEqual(["added", "ping"]);
+});
+
+it.each([false, true])(
+  "keeps refusals terminal (registered credentials: %s)",
+  async (registered) => {
+    const methods: string[] = [];
+    const authorization = "Bearer fixture/+value";
+    const cookie = randomUUID();
+    const [routeValue, tenantValue, headerValue] = [randomUUID(), randomUUID(), randomUUID()];
+    if (registered) {
+      for (const value of [routeValue, tenantValue, headerValue]) {
+        registerSecretValueForRedaction(value);
+      }
+    }
+    const ordinary = "assertion failed: HTTP 401; retry in 10 seconds; mcp sse documents 42";
+    const handle: http.RequestListener = (request, response) => {
+      void (async () => {
+        const { id, method } = JSON.parse(await readRequestText(request)) as {
+          id: number;
+          method: string;
+        };
+        methods.push(method);
+        const details = [
+          routeValue,
+          tenantValue,
+          headerValue,
+          "1",
+          encodeURIComponent(authorization),
+          encodeURIComponent(encodeURIComponent(authorization)),
+          Buffer.from(authorization).toString("base64"),
+          cookie,
+        ];
+        respondJson(response, {
+          jsonrpc: "2.0",
+          id,
+          error: {
+            code: -32022,
+            message: `No mutually supported version: ${ordinary}; ${details.join("; ")}`,
+            data: { supported: ["2027-01-01"], requested: "2026-07-28" },
+          },
+        });
+      })().catch(() => response.destroy());
+    };
+    const runtime = await connect(
+      handle,
+      `/mcp/sse/documents/${routeValue}?version=1&tenant=${tenantValue}`,
+      {
+        Authorization: authorization,
+        Cookie: `first=ordinary-cookie; session="${cookie}"`,
+        "X-Route": `  ${headerValue}  `,
+        "X-Count": "42",
+        "X-Api-Key": "1",
+      },
+    );
+    const catalog = await runtime.getCatalog();
+    const identifiers = registered ? ["***", "***", "***"] : [routeValue, tenantValue, headerValue];
+    expect(catalog.diagnostics?.[0]?.message).toContain(
+      `No mutually supported version: ${ordinary}; ${identifiers.join("; ")}; ***; ***; ***; ***; ***`,
+    );
+    expect(methods).toEqual(["server/discover"]);
+  },
+);
+
+it.each([
+  ["an HTTP 500", 500],
+  ["an empty HTTP 202", 202],
+  ["silence", 0],
+])("keeps an older server that answers the probe with %s", async (_answer, status) => {
+  const methods: string[] = [];
+  let legacyCapabilities: ClientCapabilities | undefined;
+  const runtime = await connect((request, response) => {
+    let body = "";
+    request.on("data", (chunk) => (body += String(chunk)));
+    request.on("end", () => {
+      if (request.method !== "POST") {
+        response.writeHead(405).end();
+        return;
+      }
+      const message = JSON.parse(body) as {
+        id?: number;
+        method: string;
+        params?: { protocolVersion?: string; capabilities?: ClientCapabilities };
+      };
+      methods.push(message.method);
+      if (message.method === "initialize") {
+        legacyCapabilities = message.params?.capabilities;
+      }
+      if (message.method === "server/discover") {
+        if (status) {
+          response.writeHead(status).end();
+        }
+        return;
+      }
+      if (message.id === undefined) {
+        response.writeHead(202).end();
+        return;
+      }
+      const result =
+        message.method === "initialize"
+          ? {
+              protocolVersion: message.params?.protocolVersion,
+              capabilities: { tools: {} },
+              serverInfo: { name: "old-fixture", version: "1.0.0" },
+            }
+          : message.method === "tools/list"
+            ? { tools: [{ name: "ping", inputSchema: { type: "object" } }] }
+            : { content: [{ type: "text", text: "pong" }] };
+      respondJson(response, { jsonrpc: "2.0", id: message.id, result });
+    });
+  });
+
+  await expect(runtime.callTool("fixture", "ping", {})).resolves.toMatchObject({
+    content: [{ type: "text", text: "pong" }],
+  });
+  expect(methods.slice(0, 2)).toEqual(["server/discover", "initialize"]);
+  expect(legacyCapabilities?.elicitation).toEqual({ form: {}, url: {} });
+});

@@ -5,7 +5,7 @@ import type { ConfigFileSnapshot } from "../../config/types.openclaw.js";
 import { isBunRuntime } from "../../daemon/runtime-binary.js";
 import { describePackageStagingShortfall } from "../../infra/disk-space.js";
 import { formatErrorMessage } from "../../infra/errors.js";
-import { compareSemverStrings } from "../../infra/npm-registry-spec.js";
+import { compareSemverStrings, isExactRegistryVersion } from "../../infra/npm-registry-spec.js";
 import { SqliteReadOnlyInspectionContentionError } from "../../infra/sqlite-readonly-worker-protocol.js";
 import {
   channelToNpmTag,
@@ -25,6 +25,7 @@ import {
   resolveNpmLifecyclePolicyGate,
   type ResolvedGlobalInstallTarget,
 } from "../../infra/update-global.js";
+import { resolveServingNpmFrontend } from "../../infra/update-npm-frontend.js";
 import { createUpdatePreflightFailure } from "../../infra/update-preflight-details.js";
 import { isFailedUpdateStep, updateRunStepsFromResultStep } from "../../infra/update-run-step.js";
 import { describeUnsupportedGit } from "../../infra/update-runner-git-commands.js";
@@ -59,11 +60,8 @@ import {
 import { reportPreMutationUpdateResult } from "./update-command-admission-report.js";
 import { createUpdateConfigFailure } from "./update-command-config-failure.js";
 import { readUpdateChannelConfig } from "./update-command-config.js";
-import {
-  captureUpdateCommandExecutorAuthority,
-  type UpdateCommandExecutor,
-} from "./update-command-executor.js";
-import { assertUpdatePackageActivationAdmission } from "./update-command-package-activation.js";
+import type { UpdateCommandExecutor } from "./update-command-executor.js";
+import { admitUpdatePackageRoot } from "./update-command-package-activation.js";
 import {
   inspectCheckoutLinkPackageSwitch,
   inspectNpmGlobalDestination,
@@ -295,7 +293,7 @@ export async function resolveUpdateCommandTarget(
       }
       if (channel === "dev" && requestedChannel !== "dev" && !opts.sourceUpdate) {
         try {
-          devTarget = readDevUpdateTarget();
+          devTarget ??= readDevUpdateTarget();
         } catch (error) {
           await refuseUpdate("invalid-dev-target", formatErrorMessage(error));
           return undefined;
@@ -326,6 +324,7 @@ export async function resolveUpdateCommandTarget(
       let downgradeRisk = false;
       let fallbackToLatest = false;
       let packageInstallSpec: string | null = null;
+      let previewFrontend: string | undefined;
       let packageInstallEnv: NodeJS.ProcessEnv | undefined;
       let packageInstallTarget: ResolvedGlobalInstallTarget | undefined;
       let installedPackageName: string;
@@ -362,20 +361,8 @@ export async function resolveUpdateCommandTarget(
 
       // Read-only native/root admission is complete. Own interruption settlement
       // before metadata can block, but defer mutable housekeeping until target admission.
-      if (updateInstallKind === "package" && !opts.dryRun) {
-        assertUpdatePackageActivationAdmission(root, { serviceRoot: managedServiceRoot });
-        const fence = await executor.enter(root, {
-          preflight: true,
-          serviceRoot: managedServiceRoot,
-        });
-        if (opts.run) {
-          opts.run.executorFence = fence;
-        }
-        fence.assertCurrent();
-        assertUpdatePackageActivationAdmission(
-          captureUpdateCommandExecutorAuthority(fence).installKey,
-          { serviceRoot: managedServiceRoot },
-        );
+      if (updateInstallKind === "package" && !switchToPackage && !opts.dryRun) {
+        await admitUpdatePackageRoot(executor, root, managedServiceRoot, opts.run);
       }
 
       const currentVersion = await readPackageVersion(root);
@@ -383,8 +370,16 @@ export async function resolveUpdateCommandTarget(
         recoveryState.triageTarget.root = root;
         recoveryState.triageTarget.nodeRunner = packageUpdateNodeRunner;
         installedPackageName = (await readPackageName(root)) ?? DEFAULT_PACKAGE_NAME;
+        if (opts.dryRun && !malformedConfig && installKind === "package") {
+          previewFrontend = await resolveServingNpmFrontend(
+            root,
+            updateStepTimeoutMs,
+            runCommandWithTimeout,
+          );
+        }
+        const ownerRoot = previewFrontend ?? root;
         const manager = await (malformedConfig ? assertGlobalUpdateOwner : resolveGlobalManager)({
-          root,
+          root: ownerRoot,
           installKind,
           timeoutMs: updateStepTimeoutMs,
           pkgOwnership,
@@ -421,7 +416,7 @@ export async function resolveUpdateCommandTarget(
                 : manager,
             runCommand: runCommandWithTimeout,
             timeoutMs: updateStepTimeoutMs,
-            pkgRoot: root,
+            pkgRoot: ownerRoot,
             honorPackageRoot:
               managedServiceRootRedirect !== null ||
               managedServiceRoot !== undefined ||
@@ -434,7 +429,7 @@ export async function resolveUpdateCommandTarget(
             // Candidate staging runs npm lifecycle scripts before the runtime preflight rebinds PATH.
             packageInstallEnv = withNodeRuntimePath(packageInstallEnv, packageUpdateNodeRunner);
           }
-          if (packageInstallTarget.manager === "npm") {
+          if (packageInstallTarget.manager === "npm" && !previewFrontend) {
             const destination = await inspectNpmGlobalDestination(root, packageInstallTarget, opts);
             if (destination.kind !== "owned" && destination.kind !== "empty") {
               await refuseUpdate(destination.reason, destination.message, destination.failureFacts);
@@ -449,6 +444,18 @@ export async function resolveUpdateCommandTarget(
               warn(destination.releaseBoundService.warning);
               packageInstallTarget = destination.releaseBoundService.installTarget;
             }
+          }
+          if (switchToPackage && packageInstallTarget.packageRoot) {
+            // The retained dry-run route previews the package destination.
+            if (
+              packageInstallTarget.manager === "npm" &&
+              managedServicePlan?.service &&
+              prepared.shouldRestart &&
+              process.platform !== "win32"
+            ) {
+              managedServiceRoot ??= discoveredRoot;
+            }
+            root = packageInstallTarget.packageRoot;
           }
           const npmLifecycleGate = resolveNpmLifecyclePolicyGate(packageInstallTarget);
           if (npmLifecycleGate.error) {
@@ -525,6 +532,21 @@ export async function resolveUpdateCommandTarget(
             currentVersion != null &&
             (targetVersion == null ? tag !== "latest" : cmp != null && cmp > 0);
           if (targetVersion) {
+            if (
+              canResolveRegistryVersionForPackageTarget(packageInstallSpec) &&
+              !isExactRegistryVersion(targetVersion)
+            ) {
+              const failure = createUpdatePreflightFailure(
+                "target-version-resolution",
+                `The package registry returned an invalid version: ${targetVersion}. Try again later, or report this response to the registry operator.`,
+              );
+              await refuseUpdate(
+                "target-metadata-preflight",
+                failure.message,
+                failure.failureFacts,
+              );
+              return undefined;
+            }
             // A package-spec override may select a different artifact or a mutable tag.
             if (packageSpec(targetVersion) !== `${DEFAULT_PACKAGE_NAME}@${targetVersion}`) {
               targetMetadata = undefined;
@@ -676,6 +698,7 @@ export async function resolveUpdateCommandTarget(
 
       return {
         root,
+        ...(previewFrontend ? { previewFrontend } : {}),
         ...(inspectionWarning ? { inspectionWarning } : {}),
         ...(preflightSteps.length ? { preflightSteps } : {}),
         mode: await resolveMode(),

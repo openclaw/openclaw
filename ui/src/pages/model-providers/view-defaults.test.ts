@@ -69,7 +69,7 @@ it("retains a saved unavailable model without offering it for another default se
     blocked.push(...picker.querySelectorAll(optionSelector("blocked")));
     ready.push(...picker.querySelectorAll(optionSelector("ready")));
   }
-  expect(blocked).toHaveLength(3);
+  expect(blocked).toHaveLength(4);
   expect(blocked.every((option) => option.getAttribute("aria-disabled") === "true")).toBe(true);
   expect(ready.every((option) => option.getAttribute("aria-disabled") === "false")).toBe(true);
   const utility = trigger(container, "utility");
@@ -85,6 +85,32 @@ it("retains a saved unavailable model without offering it for another default se
   expect(row.querySelector(optionSelector("blocked"))).toBeNull();
   await choosePickerValue(picker, "fixture/last");
   expect(onUtilityFallbackChange).toHaveBeenLastCalledWith("fixture/last");
+});
+
+it("shows a saved subagent model unfolded and clears it back to not set", async () => {
+  const onSubagentChange = vi.fn();
+  const container = mount(
+    props({
+      configuredModels: [
+        { provider: "fixture", id: "ready", name: "Ready", available: true },
+        { provider: "fixture", id: "last", name: "Last", available: true },
+      ],
+      defaultModels: {
+        primary: "fixture/ready",
+        fallbacks: [],
+        utilityModel: null,
+        subagentModel: "fixture/last",
+      },
+      onSubagentChange,
+    }),
+  );
+  await updatePickers(container);
+  const picker = trigger(container, "subagent");
+  expect(picker.textContent).toContain("Last");
+  await choosePickerValue(picker, "fixture/ready");
+  expect(onSubagentChange).toHaveBeenLastCalledWith("fixture/ready");
+  await choosePickerValue(picker, "__openclaw_inherit_subagent__");
+  expect(onSubagentChange).toHaveBeenLastCalledWith(null);
 });
 
 it("chooses a harness for the primary or fallback without offering the primary again", async () => {
@@ -188,8 +214,21 @@ it("names agents with their own utility settings and opens their Overview", asyn
   const onOpenAgent = vi.fn();
   const container = mount(
     props({
+      configuredModels: [
+        { provider: "fixture", id: "small", name: "Swift" },
+        { provider: "fixture", id: "backup", name: "Writer" },
+        { provider: "other", id: "backup", name: "Writer" },
+        { provider: "other", id: "missing", name: "Wrong provider" },
+        { provider: "fixture", id: "blank", name: " " },
+        { provider: "fixture", id: "small", name: "Swift", selectionRef: "fixture/small@pin" },
+      ],
       utilityOverrides: [
-        { agentId: "forge", label: "Forge", model: "fixture/small", fallbacks: ["fixture/backup"] },
+        {
+          agentId: "forge",
+          label: "Forge",
+          model: "fixture/small",
+          fallbacks: ["other/backup", "fixture/missing", "fixture/blank", "fixture/small@pin"],
+        },
         { agentId: "quiet", label: "Quiet", model: "", fallbacks: [] },
       ],
       onOpenAgent,
@@ -197,7 +236,9 @@ it("names agents with their own utility settings and opens their Overview", asyn
   );
   openMoreSettings(container);
   const row = settingsRow(container, "Utility model");
-  expect(row.textContent).toContain("Forge: fixture/small · fallbacks: fixture/backup");
+  expect(row.textContent).toContain(
+    "Forge: Swift · fallbacks: Writer (other/backup), fixture/missing, fixture/blank, fixture/small@pin",
+  );
   expect(row.textContent).toContain("Quiet: Disabled");
   const link = row.querySelector<HTMLAnchorElement>('[data-agent-id="forge"] a')!;
   expect(link.getAttribute("href")).toBe("/settings/agents/forge");
@@ -216,7 +257,15 @@ it("keeps the global decision model reachable for a new user without a chat mode
       defaultModels: { primary: "", fallbacks: [], utilityModel: null },
       thinkingOverridden: false,
       fastModeOverridden: false,
-      catalogProviders: [{ id: "openai", label: "OpenAI", choices: [], authProviders: ["openai"] }],
+      catalogProviders: [
+        {
+          id: "openai",
+          label: "OpenAI",
+          choices: [],
+          authProviders: ["openai"],
+          apiKeyProviders: [],
+        },
+      ],
     }),
   );
   // The catalog stays the first action; the defaults wait below it.

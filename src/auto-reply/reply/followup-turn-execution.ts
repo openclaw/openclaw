@@ -2,6 +2,7 @@ import {
   isFreshChannelCronAuthorityTurn,
   runWithCronCreatorAuthorityCapability,
 } from "../../agents/cron-creator-authority-context.js";
+import { appendCurrentInboundContext } from "../../agents/embedded-agent-runner/run/runtime-context-prompt.js";
 import { isRequiredReplyExpectation } from "../../agents/reply-completion.js";
 import { isAgentRunDirectAbortReason } from "../../agents/run-termination.js";
 import { isChannelRunAuthorizationError } from "../../channels/message-access/run-authorization-error.js";
@@ -32,8 +33,10 @@ import { createReplyInputAdmission } from "./reply-input-admission.js";
 import { resolveReplyOperationTerminationFields } from "./reply-operation-abort.js";
 import { recordReplyOperationAgentTurn } from "./reply-operation-run-state.js";
 import { prepareReplyRunToolAuthority } from "./reply-tool-authority.js";
+import { drainFormattedSystemEvents } from "./session-system-events.js";
 import { resolveFollowupReplyExpectation } from "./source-reply-delivery-mode.js";
 import { resolveReplySourceTurnId, setChannelSourceTurnId } from "./source-turn-id.js";
+import { isAutomaticTranscriptFollowup } from "./transcript-followup-run.js";
 import { createTypingSignaler, type TypingSignaler } from "./typing-mode.js";
 
 export type FollowupExecutionResult = {
@@ -59,6 +62,7 @@ function buildFollowupTemplateContext(turn: AdmittedFollowupTurn): TemplateConte
     OriginatingChannel: queued.originatingChannel,
     OriginatingTo: queued.originatingTo,
     To: queued.originatingTo,
+    ...(queued.originatingDeliveryTo ? { NativeChannelId: queued.originatingChatId } : {}),
     AccountId: queued.originatingAccountId ?? run.agentAccountId,
     ChatType: queued.originatingChatType ?? run.chatType,
     SessionKey: sessionKey,
@@ -90,7 +94,7 @@ export async function executeFollowupTurn(params: {
 }): Promise<FollowupExecutionResult> {
   const { turn, defaults } = params;
   const sourceOpts = defaults.opts;
-  const terminalReplyExpectation = resolveFollowupReplyExpectation(turn.queued, turn.config);
+  const terminalReplyExpectation = resolveFollowupReplyExpectation(turn);
   turn.queued.run.terminalReplyExpectation = terminalReplyExpectation;
   const roomEvent = turn.queued.currentInboundEventKind === "room_event";
   const deliveryAllowed = () => turn.sendPolicy === "allow" && !roomEvent;
@@ -187,10 +191,19 @@ export async function executeFollowupTurn(params: {
             return (await settleProgressVisibilityCallbackResult(callback(...args))).visible;
           })
       : undefined;
+  // An automatic turn may end silent, so it never starts typing before visible text.
+  const quietUntilText = isAutomaticTranscriptFollowup(turn.queued);
   const baseTypingSignals = createTypingSignaler({
     typing: defaults.typing,
-    mode: progressAllowed() ? defaults.typingMode : "never",
+    mode:
+      !progressAllowed() || defaults.typingMode === "never"
+        ? "never"
+        : quietUntilText
+          ? "message"
+          : defaults.typingMode,
   });
+  const signalExecutionActivity =
+    baseTypingSignals.signalExecutionActivity ?? baseTypingSignals.signalRunStart;
   const typingSignals: TypingSignaler = {
     ...baseTypingSignals,
     signalRunStart: () => enqueueProgress(baseTypingSignals.signalRunStart),
@@ -199,8 +212,10 @@ export async function executeFollowupTurn(params: {
     signalReasoningDelta: () => enqueueProgress(baseTypingSignals.signalReasoningDelta),
     signalToolStart: () => enqueueProgress(baseTypingSignals.signalToolStart),
     signalExecutionActivity: () =>
-      enqueueProgress(
-        baseTypingSignals.signalExecutionActivity ?? baseTypingSignals.signalRunStart,
+      enqueueProgress(() =>
+        // Each queued follow-up gets a fresh controller (followup-runner createFollowupTyping),
+        // so "active" here means this run's own visible text started typing.
+        quietUntilText && !defaults.typing.isActive() ? undefined : signalExecutionActivity(),
       ),
   };
   const progressOpts: InternalGetReplyOptions = {
@@ -281,7 +296,6 @@ export async function executeFollowupTurn(params: {
             (forceToolResultProgress || verboseToolResult || lifecycleToolResult);
           callback = callbackAllowed ? sourceOpts?.onToolResult : undefined;
         } else if (
-          turn.queued.run.sourceReplyDeliveryMode === "message_tool_only" &&
           !transientToolResultProgress &&
           !verboseToolResult &&
           !requiresDurableToolResult
@@ -369,6 +383,28 @@ export async function executeFollowupTurn(params: {
         outcome: { kind: "rejected", payload: turn.preflightFailurePayload },
       };
     } else {
+      // A queued turn continues the session like an ordinary turn, so it adopts passive
+      // notices queued after its prompt was prepared (for example drop:old evictions).
+      // Producer-owned turns consume only their own occurrence, as in ordinary admission.
+      if (
+        turn.session.kind === "session" &&
+        !turn.preflightError &&
+        !turn.queued.run.internalEventExecution
+      ) {
+        const eventsBlock = await drainFormattedSystemEvents({
+          cfg: turn.config,
+          agentId: turn.queued.run.agentId,
+          sessionKey: turn.session.key,
+          isMainSession: false,
+          isNewSession: false,
+        });
+        if (eventsBlock) {
+          turn.queued.currentInboundContext = appendCurrentInboundContext(
+            turn.queued.currentInboundContext,
+            [{ kind: "conversation-data", text: eventsBlock }],
+          );
+        }
+      }
       Object.assign(
         turn.queued.run,
         resolveTurnPersonalProfiles(
@@ -395,7 +431,7 @@ export async function executeFollowupTurn(params: {
       }
       const execute = () =>
         executeAgentTurn({
-          recoveryMemoryFlushAttempted: turn.memoryFlushAttempted,
+          implicitChildSettlement: "turn-end",
           completionSource: gatewayOwnsCompletion ? "reply-dispatch" : undefined,
           commandBody: turn.queued.prompt,
           transcriptCommandBody: turn.queued.transcriptPrompt,
@@ -438,7 +474,7 @@ export async function executeFollowupTurn(params: {
       // Only the original fresh ingress can recreate authority for this new run.
       // Maintenance copies and synthetic turns must not reuse the source factory.
       const run = turn.queued.run;
-      const capability =
+      const channelOwner =
         run.senderIsOwner &&
         isFreshChannelCronAuthorityTurn({
           messageProvider: run.messageProvider,
@@ -453,6 +489,14 @@ export async function executeFollowupTurn(params: {
               getCommandOwnerAuthority(run)?.isCurrent,
             )
           : undefined;
+      const capability =
+        channelOwner ??
+        (!roomEvent &&
+        !run.scheduledAutomation &&
+        !run.inputProvenance &&
+        !run.suppressNextUserMessagePersistence
+          ? turn.queued.createPersonalCronEditor?.(turn.runId, turn.queued.operatorAuthority)
+          : undefined);
       progressOpts.cronCreatorAuthorityCapability = capability;
       const runWithInput = () => withCurrentUserTurnInput(recorder, execute);
       execution = capability

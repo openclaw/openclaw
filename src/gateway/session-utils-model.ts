@@ -42,10 +42,12 @@ import { resolveAgentMainSessionKey, type SessionEntry } from "../config/session
 import { projectPublicSessionEntry } from "../config/sessions/session-entry-projection.js";
 import { resolveSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { PluginInstanceUnavailableError } from "../plugins/plugin-instance-error.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { LEGACY_IMPLICIT_AGENT_ID, normalizeAgentId } from "../routing/session-key.js";
 import { resolveSessionCommunicationPolicy } from "../sessions/communication-policy.js";
 import type { GatewayModelCatalogSnapshot } from "./server-model-catalog.types.js";
+import { resolveSessionProjectedAutoRuntime } from "./session-runtime-resolution.js";
 import {
   createSessionRowModelCacheKey,
   type GatewayModelThinkingFacts,
@@ -140,37 +142,54 @@ function resolveGatewayModelThinkingFacts(
   if (cached) {
     return cached;
   }
-  const thinkingProfile = resolveThinkingProfile({
-    provider: thinkingPolicyProvider,
-    model: params.model,
-    catalog: params.modelCatalog,
-    catalogResolver: params.catalogResolver,
-    agentRuntime,
-    configuredReasoning: params.configuredReasoning,
-    providerPolicySource: params.providerPolicySource,
-  });
-  const thinkingLevels = thinkingProfile.levels.map(({ id, label }) => ({ id, label }));
+  let thinkingProfile: ReturnType<typeof resolveThinkingProfile>;
   let thinkingDefault: GatewayModelThinkingProfile["thinkingDefault"];
-  if (thinkingLevels.length > 0) {
-    const defaultLevel = resolveThinkingDefaultCore({
-      cfg: params.cfg,
-      agentId: params.agentId,
-      withoutAgentThinkingDefault: params.withoutAgentThinkingDefault,
-      provider: params.provider,
+  try {
+    thinkingProfile = resolveThinkingProfile({
+      provider: thinkingPolicyProvider,
       model: params.model,
       catalog: params.modelCatalog,
       catalogResolver: params.catalogResolver,
       agentRuntime,
+      configuredReasoning: params.configuredReasoning,
       providerPolicySource: params.providerPolicySource,
     });
-    const resolved = resolveGatewaySessionThinkingLevel(params, thinkingProfile, defaultLevel);
-    // A harness-only Ultra choice must not invent an unsupported Off default.
-    // An explicit Ultra default remains valid even without native effort controls.
-    thinkingDefault =
-      thinkingProfile.levels.some(({ id }) => id !== "ultra") || resolved === "ultra"
-        ? resolved
-        : undefined;
+    if (thinkingProfile.levels.length > 0) {
+      const defaultLevel = resolveThinkingDefaultCore({
+        cfg: params.cfg,
+        agentId: params.agentId,
+        withoutAgentThinkingDefault: params.withoutAgentThinkingDefault,
+        provider: params.provider,
+        model: params.model,
+        catalog: params.modelCatalog,
+        catalogResolver: params.catalogResolver,
+        agentRuntime,
+        providerPolicySource: params.providerPolicySource,
+      });
+      const resolved = resolveGatewaySessionThinkingLevel(params, thinkingProfile, defaultLevel);
+      // A harness-only Ultra choice must not invent an unsupported Off default.
+      // An explicit Ultra default remains valid even without native effort controls.
+      thinkingDefault =
+        thinkingProfile.levels.some(({ id }) => id !== "ultra") || resolved === "ultra"
+          ? resolved
+          : undefined;
+    }
+  } catch (error) {
+    if (!(error instanceof PluginInstanceUnavailableError)) {
+      throw error;
+    }
+    // Presentation never waits for a provider reload. Accepted edge case: until the successor
+    // catalog publishes and re-projects rows, that provider shows base thinking levels.
+    return resolveGatewayModelThinkingFacts({
+      ...params,
+      agentRuntime,
+      modelCatalog: [],
+      catalogResolver: undefined,
+      rowContext: undefined,
+      providerPolicySource: { providers: [] },
+    });
   }
+  const thinkingLevels = thinkingProfile.levels.map(({ id, label }) => ({ id, label }));
   const facts = { profile: thinkingProfile, metadata: { thinkingLevels, thinkingDefault } };
   params.rowContext?.thinkingFactsByModelRef.set(key, facts);
   return facts;
@@ -194,7 +213,7 @@ type GatewaySessionThinkingProjectionParams = Parameters<
 export function resolveGatewaySessionThinkingProjectionInternal(
   params: GatewaySessionThinkingProjectionParams,
 ) {
-  const { acpMeta, agentRuntime, runtimeSelectionLocked } =
+  const { acpMeta, agentRuntime, runtimeSelectionLocked, configuredRuntime, embeddedAutoRuntime } =
     resolveGatewaySessionRuntimeProjection(params);
   // ACP owns runtime selection, but context-window projection still needs model metadata.
   const logicalEntry = params.modelCatalog
@@ -207,17 +226,24 @@ export function resolveGatewaySessionThinkingProjectionInternal(
     ? concretizeAgentRuntime(acpMeta.backend ?? agentRuntime.id)
     : agentRuntime.source === "session"
       ? agentRuntime.id
-      : (params.runtimeResolution?.effective(params, logicalEntry) ??
-        resolveEffectiveAgentRuntime({
-          cfg: params.cfg,
-          provider: params.provider,
-          modelId: params.model,
-          modelApi: logicalEntry?.api,
-          modelBaseUrl: logicalEntry?.baseUrl,
-          agentScope: { kind: "prepared", agentId: params.agentId },
-          sessionKey: params.sessionKey,
-          sessionEntry: params.entry,
-        }));
+      : !logicalEntry?.api && !normalizeOptionalString(logicalEntry?.baseUrl)
+        ? configuredRuntime === "auto"
+          ? (embeddedAutoRuntime ??
+            params.runtimeResolution?.effective(params) ??
+            resolveSessionProjectedAutoRuntime(params))
+          : configuredRuntime
+        : (params.runtimeResolution?.effective(params, logicalEntry, embeddedAutoRuntime) ??
+          resolveEffectiveAgentRuntime({
+            cfg: params.cfg,
+            provider: params.provider,
+            modelId: params.model,
+            modelApi: logicalEntry?.api,
+            modelBaseUrl: logicalEntry?.baseUrl,
+            preparedAutoRuntime: embeddedAutoRuntime,
+            agentScope: { kind: "prepared", agentId: params.agentId },
+            sessionKey: params.sessionKey,
+            sessionEntry: params.entry,
+          }));
   const catalogEntry =
     logicalEntry && params.modelCatalogRouteVariants
       ? (params.rowContext?.selectModelCatalogRuntimeEntry ?? selectModelCatalogRuntimeEntry)({

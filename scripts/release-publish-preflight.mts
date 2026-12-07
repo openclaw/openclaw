@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { checkFinalReleaseNotes } from "./check-release-notes-range.mts";
 import { normalizePublicationIntent } from "./full-release-publication-contract.mjs";
 import {
   fetchNpmRegistryPackumentWithRetry,
@@ -53,6 +54,7 @@ import { validateRetiredLineReason } from "./lib/release-version.mjs";
 import { verifyReleasePreflightToolingIdentity } from "./npm-preflight-tooling-identity.mjs";
 import { validateNpmPublishBoundary } from "./openclaw-npm-extended-stable-release.mjs";
 import { verifyOpenClawNpmResumeRun } from "./openclaw-npm-resume-run.mts";
+import { findPickFollowUps, formatPickFollowUps } from "./release-backport-companions.mjs";
 import { authenticateFullReleaseValidationEvidence } from "./validate-full-release-validation-evidence.mjs";
 
 type PreflightContext = {
@@ -270,7 +272,54 @@ export async function runReleasePublishPreflight(
       }),
     );
   }
+  const notesToolingRoot = fileURLToPath(new URL("../", import.meta.url));
+  const pinnedNotesRoot =
+    toolingSha &&
+    execFileSync("git", ["-C", notesToolingRoot, "rev-parse", "HEAD"], {
+      encoding: "utf8",
+    }).trim() === toolingSha
+      ? notesToolingRoot
+      : undefined;
   if (sourceSha) {
+    try {
+      const main = requirePreflightRecord(api("git/ref/heads/main"), "main");
+      const tip = requirePreflightRecord(main.object, "main commit").sha;
+      if (typeof tip !== "string" || !SHA.test(tip)) {
+        throw new Error("Could not pin main for the release pick check.");
+      }
+      const report = findPickFollowUps({ candidate: sourceSha, scanEnd: tip });
+      rows.push({
+        id: "release.pick-follow-ups",
+        status: report.blocked ? (options.tag.includes("-beta.") ? "WARN" : "FAIL") : "PASS",
+        message: formatPickFollowUps(report),
+        remediation: report.blocked
+          ? "Carry the correction or reassess it against the candidate and record the decision on the release line."
+          : "",
+      });
+    } catch (error) {
+      rows.push({
+        id: "release.pick-follow-ups",
+        status: "FAIL",
+        message: error instanceof Error ? error.message : String(error),
+        remediation:
+          "Fetch the candidate and current main with their history, then repeat preflight.",
+      });
+    }
+    if (options.publishOpenclawNpm !== false) {
+      await check(
+        "release.notes-range",
+        "Release notes cover the final code.",
+        "Refresh the notes and contribution record at the final code SHA.",
+        () =>
+          checkFinalReleaseNotes({
+            rootDir: process.cwd(),
+            repository: options.repo,
+            tag: options.tag,
+            targetSha: sourceSha,
+            toolingRoot: pinnedNotesRoot,
+          }),
+      );
+    }
     await check(
       "release.source-lineage",
       "Release source is reachable from a trusted release branch.",
@@ -308,7 +357,7 @@ export async function runReleasePublishPreflight(
         );
         if (
           selectedRun.status !== "completed" ||
-          (!options.fastTrackApproval && selectedRun.conclusion !== "success") ||
+          (!options.fastTrackRequest && selectedRun.conclusion !== "success") ||
           !POSITIVE_ID.test(String(selectedRun.run_attempt))
         ) {
           throw new Error("Validation run is not completed/success with an exact attempt.");
@@ -390,7 +439,7 @@ export async function runReleasePublishPreflight(
             }
             const validationOptions = {
               run,
-              fastTrackApproval: options.fastTrackApproval,
+              fastTrackRequest: options.fastTrackRequest,
               manifest: fullManifest,
               expectedRepository: options.repo,
               expectedRunId: options.fullReleaseValidationRunId,
@@ -539,6 +588,18 @@ export async function runReleasePublishPreflight(
             if (typeof version !== "string") {
               throw new Error(`openclaw@${options.npmDistTag} is missing.`);
             }
+            if (options.publishOpenclawNpm !== false && options.npmDistTag === "latest") {
+              const { checkPublishedStableCarry } =
+                await import("./check-release-stable-carry.mts");
+              checkPublishedStableCarry(
+                manifest,
+                options.tag,
+                sourceSha,
+                `v${version}`,
+                process.cwd(),
+                pinnedNotesRoot,
+              );
+            }
             return validatePublishPreflightNpm(
               {
                 repo: options.repo,
@@ -551,7 +612,7 @@ export async function runReleasePublishPreflight(
                 fullReleaseValidationRunId: options.fullReleaseValidationRunId,
                 fullReleaseValidationRunAttempt: attempt,
                 fullManifest: manifest,
-                fastTrackApproval: options.fastTrackApproval,
+                fastTrackRequest: options.fastTrackRequest,
                 pluginSdkApiAcknowledgement: options.pluginSdkApiAcknowledgement ?? "",
                 currentSelectorRef: `v${version}`,
                 currentSelectorSha: resolvePreflightTag(runGh, options.repo, `v${version}`),
@@ -574,7 +635,10 @@ export async function runReleasePublishPreflight(
             tag: options.tag,
             sourceSha,
             toolingSha,
+            toolingRoot: pinnedNotesRoot,
             retiredLineReason: options.retiredLinePublicationReason,
+            // Only successful full-evidence npm admission can report build-only.
+            dependencyEvidenceRequired: npmEvidence?.buildOnly !== true,
             runGh,
           }),
       );
@@ -648,6 +712,7 @@ export async function runReleasePublishPreflight(
           tag: options.tag,
           sourceSha,
           attempt,
+          toolingRoot: pinnedNotesRoot,
           runId: options.fullReleaseValidationRunId,
           runGh,
         }),
@@ -667,7 +732,7 @@ export async function runReleasePublishPreflight(
 }
 
 export async function runReleasePublishPreflightCommand(args = process.argv.slice(2)) {
-  if (args[0] === "approval") {
+  if (args[0] === "fast-track") {
     const { values, positionals } = parseArgs({
       args: args.slice(1),
       allowPositionals: true,
@@ -675,7 +740,7 @@ export async function runReleasePublishPreflightCommand(args = process.argv.slic
     });
     if (positionals.length !== 1 || positionals[0] !== "request" || !values.request) {
       throw new Error(
-        "Usage: pnpm release:publish-preflight approval request --request <immutable-request.json>. Preparation only; no machine approval or custom status operation.",
+        "Usage: pnpm release:publish-preflight fast-track request --request <immutable-request.json>. Preparation only; no machine approval or custom status operation.",
       );
     }
     const request = parseFastTrackRequest(JSON.parse(readFileSync(values.request, "utf8")));
@@ -687,9 +752,9 @@ export async function runReleasePublishPreflightCommand(args = process.argv.slic
         requestId: request.requestId,
         digest: fastTrackRequestDigest(request),
         payload: serializeFastTrackRequest(request),
-        state: "awaiting-explicit-maintainer-approval",
+        state: "awaiting-npm-release-environment-approval",
         instructions:
-          "Share this exact request and digest in the release-managers group. Obtain explicit approval from a human release manager, which may be the requester, before taking any fast-track action. Agents must never approve using available tokens. Preserve the approval permalink with release evidence and use the normal npm-release environment approval and existing release receipt.",
+          "Supply the exact request packet to the publisher. A release manager approves publication only through the GitHub Actions npm-release environment. No chat decision, approval URL or external approval service is required. Agents must not approve the environment using available tokens.",
         publicationAuthorized: false,
       })}\n`,
     );
@@ -699,8 +764,8 @@ export async function runReleasePublishPreflightCommand(args = process.argv.slic
   if (!parsed) {
     return;
   }
-  if (parsed.options.fastTrackApproval) {
-    parsed.options.fastTrackApproval = readFileSync(parsed.options.fastTrackApproval, "utf8");
+  if (parsed.options.fastTrackRequest) {
+    parsed.options.fastTrackRequest = readFileSync(parsed.options.fastTrackRequest, "utf8");
   }
   const report = await runReleasePublishPreflight(parsed.options);
   console.log(

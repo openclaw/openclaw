@@ -6,6 +6,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { recordSessionRowPartitionRevision } from "../infra/gateway-work-metrics.js";
 import {
   projectSessionOwner,
+  projectSessionPersonalProfileIds,
   projectSessionRelatedProfileIds,
   projectSessionProfileInvolvements,
 } from "./session-identity-projection.js";
@@ -15,25 +16,103 @@ import {
   type SelectionRow as SelectionTarget,
   type SelectionChange,
 } from "./session-row-projection-record.js";
-import type { prepareSessionRowScopes } from "./session-row-scope.js";
 import { sameSelectionFacts } from "./session-row-selection-facts.js";
 import type { SessionListRowContext } from "./session-utils-contracts.js";
 import { matchesSessionArchiveFilter } from "./session-utils-core.js";
 
 const sentinel = (key: string) => key === "global" || key === "unknown";
-type SelectionScope = Omit<
-  ReturnType<ReturnType<typeof prepareSessionRowScopes>["select"]>,
-  "targets"
->;
+type SelectionScope = {
+  path: string;
+  paths: ReadonlyMap<string, number>;
+  agentId?: string;
+  configuredAgentIds?: ReadonlySet<string>;
+  ownerAgentIds: ReadonlySet<string>;
+};
 const EMPTY_KEYS: ReadonlySet<string> = Object.freeze(new Set<string>());
 type IndexedTarget = { row: SelectionTarget; pair: SessionEntryPair };
+type SessionRowSelectionSource = {
+  onSelectionChange(listener: (change: SelectionChange) => void): void;
+  onMembershipChange(listener: (sessionKey?: string) => void): void;
+};
+
+export function isSelectionRowInScope(
+  cfg: OpenClawConfig,
+  scope: SelectionScope,
+  row: SelectionTarget,
+) {
+  return (
+    scope.paths.has(row.storeTarget.storePath) &&
+    (!scope.agentId || row.agentId === scope.agentId) &&
+    (!scope.configuredAgentIds ||
+      isConfiguredGatewaySessionEntry(cfg, scope.configuredAgentIds, row.key, row.entry))
+  );
+}
+
+function duplicateSelectionKey(key: string) {
+  return canonicalSessionKeyMigrationRequiredError(
+    `duplicate rows resolve to canonical session key ${key}`,
+  );
+}
+
+/** Resolve an indexed ordinary key in the federation scope. Sentinels use physical ownership. */
+export function selectUniqueSessionRow(
+  cfg: OpenClawConfig,
+  scope: SelectionScope,
+  rows: readonly SelectionTarget[],
+) {
+  let winner: SelectionTarget | undefined;
+  for (const row of rows) {
+    if (!isSelectionRowInScope(cfg, scope, row)) {
+      continue;
+    }
+    if (winner) {
+      throw duplicateSelectionKey(row.key);
+    }
+    winner = row;
+  }
+  return winner;
+}
+
+// Topology retires scopes; accepted facts advance only their affected partitions.
+const sessionRowSelections = new WeakMap<
+  SessionRowSelectionSource,
+  Map<SelectionScope, Map<boolean, ReturnType<typeof createSessionRowSelection>>>
+>();
+
+export function sessionRowSelectionScopes(projection: SessionRowSelectionSource) {
+  const previous = sessionRowSelections.get(projection);
+  if (previous) {
+    return previous;
+  }
+  const scopes = new Map<
+    SelectionScope,
+    Map<boolean, ReturnType<typeof createSessionRowSelection>>
+  >();
+  sessionRowSelections.set(projection, scopes);
+  projection.onMembershipChange((key) => {
+    for (const variants of scopes.values()) {
+      variants.get(false)?.membershipChanged(key);
+    }
+  });
+  projection.onSelectionChange((change) => {
+    if (change.kind === "reset") {
+      scopes.clear();
+    } else {
+      for (const variants of scopes.values()) {
+        for (const selection of variants.values()) {
+          selection.change(change);
+        }
+      }
+    }
+  });
+  return scopes;
+}
 
 export function createSessionRowSelection(
   cfg: OpenClawConfig,
   scope: SelectionScope,
   activeOnly: boolean,
   getContext: () => SessionListRowContext,
-  indexCreators = false,
 ) {
   // Singleton rows live only in winners; retain physical competitors only when needed.
   const groups = new Map<string, Map<string, IndexedTarget>>();
@@ -49,7 +128,13 @@ export function createSessionRowSelection(
   >();
   // Archive populations own separate revisions; each winner belongs to only one partition.
   let partitions:
-    | Array<{ archived: boolean; revision: object; entries: Map<string, SessionEntryPair> }>
+    | Array<{
+        archived: boolean;
+        revision: object;
+        // Membership publications rotate only invited views of this partition.
+        invitedRevision?: object;
+        entries: Map<string, SessionEntryPair>;
+      }>
     | undefined;
   const partitionFor = (key: string, target: IndexedTarget) => {
     if (!partitions) {
@@ -72,7 +157,7 @@ export function createSessionRowSelection(
   const creatorOrders = new Map<string, IndexedTarget[]>();
   const updateCreator = (target: IndexedTarget | undefined, remove = false) => {
     const profileId = target && sessionCreatorProfileId(target.row.entry.createdActor);
-    if (!indexCreators || !target || !profileId) {
+    if (!target || !profileId) {
       return;
     }
     const entries = creators.get(profileId) ?? new Map<string, IndexedTarget>();
@@ -97,9 +182,7 @@ export function createSessionRowSelection(
     Buffer.compare(Buffer.from(left.row.key), Buffer.from(right.row.key));
   const assertCanonical = () => {
     for (const key of duplicates) {
-      throw canonicalSessionKeyMigrationRequiredError(
-        `duplicate rows resolve to canonical session key ${key}`,
-      );
+      throw duplicateSelectionKey(key);
     }
   };
   // Store-admission scopes also include ACP IDs; owner facets use only the agent roster.
@@ -151,26 +234,10 @@ export function createSessionRowSelection(
         identities,
       );
       const related = projectSessionRelatedProfileIds(entry, identities, owner, states);
-      // Most rows have identical facets; copy only when a personal override changes membership.
-      let personal = related;
-      for (const [profileId, state] of states) {
-        if (state.hidden) {
-          if (personal?.has(profileId)) {
-            if (personal === related) {
-              personal = new Set(related);
-            }
-            personal.delete(profileId);
-          }
-        } else if (!personal?.has(profileId)) {
-          if (personal === related) {
-            personal = new Set(related);
-          }
-          (personal ??= new Set()).add(profileId);
-        }
-      }
+      const personal = projectSessionPersonalProfileIds(related, states);
       for (const [profiles, index] of [
-        [personal ?? EMPTY_KEYS, personalInvolvements],
-        [related ?? EMPTY_KEYS, relatedInvolvements],
+        [personal, personalInvolvements],
+        [related, relatedInvolvements],
       ] as const) {
         for (const profileId of profiles) {
           const keys = index.get(profileId) ?? new Set<string>();
@@ -178,10 +245,10 @@ export function createSessionRowSelection(
           index.set(profileId, keys);
         }
       }
-      if (personal?.size || related?.size) {
+      if (personal.size || related.size) {
         rowInvolvements.set(key, {
-          personal: personal?.size ? personal : EMPTY_KEYS,
-          related: related ?? EMPTY_KEYS,
+          personal: personal.size ? personal : EMPTY_KEYS,
+          related,
         });
       }
     }
@@ -192,12 +259,7 @@ export function createSessionRowSelection(
   const update = (id: string, key: string, row?: SelectionTarget, changeScope?: string) => {
     let group = groups.get(key);
     const oldWinner = winners.get(key);
-    const eligible =
-      row &&
-      scope.paths.has(row.storeTarget.storePath) &&
-      (!scope.agentId || row.agentId === scope.agentId) &&
-      (!scope.configuredAgentIds ||
-        isConfiguredGatewaySessionEntry(cfg, scope.configuredAgentIds, row.key, row.entry));
+    const eligible = row && isSelectionRowInScope(cfg, scope, row);
     if (!group && oldWinner && rowIdentity(oldWinner.row) !== id) {
       group = new Map([[rowIdentity(oldWinner.row), oldWinner]]);
     }
@@ -259,10 +321,12 @@ export function createSessionRowSelection(
     if (previousPartition && previousPartition !== partition) {
       previousPartition.entries.delete(key);
       previousPartition.revision = {};
+      previousPartition.invitedRevision = undefined;
       recordSessionRowPartitionRevision(changeScope);
     }
     if (partition) {
       partition.revision = {};
+      partition.invitedRevision = undefined;
       recordSessionRowPartitionRevision(changeScope);
       partition.entries.set(key, winner!.pair);
     }
@@ -304,7 +368,20 @@ export function createSessionRowSelection(
     change(change: Exclude<SelectionChange, { kind: "reset" }>) {
       update(change.id, keyFor(change), change.row, change.scope);
     },
-    createdEntries(profileIds: ReadonlySet<string>): Iterable<SelectionTarget> {
+    membershipChanged(key?: string) {
+      if (key === undefined) {
+        partitions?.forEach((part) => {
+          part.invitedRevision = {};
+        });
+      } else {
+        const target = winners.get(key);
+        const part = target && partitionFor(key, target);
+        if (part) {
+          part.invitedRevision = {};
+        }
+      }
+    },
+    createdEntries: (profileIds: ReadonlySet<string>): Iterable<SelectionTarget> => {
       assertCanonical();
       const profileOrders = Array.from(profileIds, (profileId) => {
         let entries = creatorOrders.get(profileId);

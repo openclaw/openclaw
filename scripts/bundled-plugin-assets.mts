@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 import { spawnSync } from "node:child_process";
+import { statSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -169,13 +170,15 @@ export async function readBundledPluginAssetHooks(options: AssetOptions = {}) {
 
 /**
  * Runs bundled plugin asset hook commands for the selected phase/plugins.
+ * Release packagers print machine-readable results on stdout, so hook progress
+ * goes to stderr.
  */
 export async function runBundledPluginAssetHooks(options: AssetOptions = {}) {
   const phase = options.phase;
   const hooks = await readBundledPluginAssetHooks(options);
   if (hooks.length === 0) {
     const scope = options.plugins?.length ? ` for ${options.plugins.join(", ")}` : "";
-    console.log(`No bundled plugin asset ${phase} hooks${scope}; skipping.`);
+    console.error(`No bundled plugin asset ${phase} hooks${scope}; skipping.`);
     return;
   }
   if (phase === "copy" || phase === "package") {
@@ -188,7 +191,7 @@ export async function runBundledPluginAssetHooks(options: AssetOptions = {}) {
   let failure = 0;
   const worker = async () => {
     for (let hook = queue.shift(); hook && !failure; hook = queue.shift()) {
-      console.log(`[${hook.pluginId}] ${phase}: ${hook.command}`);
+      console.error(`[${hook.pluginId}] ${phase}: ${hook.command}`);
       const status = await runPluginAssetCommand({
         command: hook.command,
         cwd: hook.pluginDir,
@@ -225,6 +228,11 @@ export function listStaleGeneratedPluginAssets(options: Pick<AssetOptions, "root
   const sources = listGeneratedExtensionAssetSources({ rootDir: repoRoot });
   if (sources.length === 0) {
     return [];
+  }
+  for (const source of sources) {
+    if (!statSync(path.join(repoRoot, source), { throwIfNoEntry: false })?.isFile()) {
+      throw new Error(`Plugin asset build did not produce a declared file: ${source}`);
+    }
   }
   const result = spawnSync("git", ["status", "--porcelain", "--", ...sources], {
     cwd: repoRoot,
@@ -317,7 +325,9 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
         console.error("Rebuild with `pnpm plugins:assets:build` and commit the regenerated files.");
         process.exit(1);
       }
-      console.log("Generated bundled plugin assets match the committed bytes.");
+      console.log(
+        "Declared plugin asset files exist and tracked outputs match the committed bytes.",
+      );
     }
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));

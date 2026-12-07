@@ -16,7 +16,7 @@ import type {
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveProjectedAgentRunModel } from "../infra/agent-run-registry.js";
 import type { PluginStateReadDependency } from "../plugin-state/plugin-state-publication.js";
-import { isIncognitoSessionKey, parseAgentSessionKey } from "../routing/session-key.js";
+import { isIncognitoSessionKey } from "../routing/session-key.js";
 import { resolveSessionPinnedHarnessId } from "../sessions/agent-harness-session-key.js";
 import type { OpenClawAgentDatabaseIdentity } from "../state/openclaw-agent-db-identity.js";
 import type { SessionRepositoryWorkspaceRecord } from "../state/session-repository-workspaces.types.js";
@@ -26,8 +26,9 @@ import { readSessionListSelectionFacts } from "./session-list-target.js";
 import { resolveGatewaySessionActiveModel } from "./session-row-model-facts.js";
 import { sameSelectionFacts, type SelectionRow } from "./session-row-selection-facts.js";
 import { selectStoredSessionLineage } from "./session-store-key.js";
-import { sessionTitleRequests } from "./session-title-state.js";
+import { isTitlePending } from "./session-title-state.js";
 import type { SessionChildActivity, SessionListRowContext } from "./session-utils-contracts.js";
+import { sameSessionRowChildLinkEntry } from "./session-utils-projection.js";
 import * as rowProjection from "./session-utils-row.js";
 import type { GatewaySessionRow } from "./session-utils.types.js";
 import type { WorkerSessionPlacementStore } from "./worker-environments/placement-store.js";
@@ -98,6 +99,8 @@ export type Row = Pick<GatewaySessionRow, "hasMessages"> & {
   pendingDatabaseFacts?: PreparedSessionRowDatabaseFacts;
   /** Presentation retains committed facets until their owner publishes or the row is demoted. */
   retainedDatabaseFacts?: RetainedSessionRowDatabaseFacts;
+  /** An exact recovery observation for a binding with no registry row. */
+  missingWorktree?: SessionWorktreeObservation;
   /** Durable search metadata survives archive demotion, until its owner invalidates it. */
   preparedAcpMeta?: SessionAcpMeta | null;
   preparedRuntimeOwnership?: AgentHarnessSessionRuntimeOwnership | null;
@@ -112,10 +115,11 @@ export type Row = Pick<GatewaySessionRow, "hasMessages"> & {
   selection: ReturnType<typeof readSessionListSelectionFacts>;
   /** One accepted selection snapshot shared by recents and list consumers. */
   selectionSnapshot?: SelectionRow;
-  materialized?: ReturnType<typeof rowProjection.materializeSessionRow>;
+  materialized?: ReturnType<typeof rowProjection.replaceSessionRowFacts>;
   materializedSequence?: number;
   profileRevision?: number;
   subagentRevision?: number;
+  fallbackTitle?: string | null;
   lastMessagePreview?: string;
   lastAssistantMessage?: GatewaySessionRow["lastAssistantMessage"];
   fallbackModel?: ReturnType<
@@ -198,7 +202,9 @@ export type Query = {
 export type Inputs = Parameters<typeof rowProjection.readSessionRowInputs>[0];
 export type SnapshotOptions = Pick<Inputs, "now" | "excludedChildKeys"> & {
   childActivity?: SessionChildActivity;
-  backgroundProcessCount?: number;
+  backgroundProcessActivity?: Parameters<
+    typeof rowProjection.presentSessionRow
+  >[1]["backgroundProcessActivity"];
   includeDerivedTitles?: boolean;
   includeLastMessage?: boolean;
   active?: boolean;
@@ -226,36 +232,10 @@ export function dependents(
   const local = read(physical(row.storeTarget.storePath, row.key));
   return logical && local ? new Set([...logical, ...local]) : (logical ?? local ?? []);
 }
-export function markRelated(
-  row: Row,
-  indexes: {
-    byParent: ReadonlyMap<string, Set<string>>;
-    byKey: ReadonlyMap<string, Set<string>>;
-  },
-  dirty: Set<string>,
-  includeChildren = true,
-  cfg?: Inputs["cfg"],
-) {
-  if (includeChildren) {
-    for (const id of dependents(row, indexes.byParent)) {
-      dirty.add(id);
-    }
-    if (cfg && parseAgentSessionKey(row.key)) {
-      // A new literal parent must wake children still indexed under its absent-row alias.
-      for (const id of indexes.byParent.get(parentReference(cfg, row.key, row.agentId)) ?? []) {
-        dirty.add(id);
-      }
-    }
-  }
-  for (const parent of row.parents) {
-    for (const id of indexes.byKey.get(parent) ?? []) {
-      dirty.add(id);
-    }
-  }
-}
+export type RelatedRows = "parents" | "children" | "all";
 
 /** Children consume parent model overrides, not its changing progress or display metadata. */
-export function changesSessionRowDependents(before: Row["storedEntry"], after: Row["storedEntry"]) {
+function changesSessionRowDependents(before: Row["storedEntry"], after: Row["storedEntry"]) {
   return (
     !before ||
     !after ||
@@ -347,10 +327,13 @@ export function seedSessionRowEntries(params: {
   targets: GatewayStoredSessionTargets;
   rows: ReadonlyMap<string, Row>;
   replaced: ReadonlySet<string>;
+  /** Keys published during the read keep their live rows; the projection marks them dirty. */
+  touched: ReadonlySet<string>;
+  sources: ReadonlyMap<string, unknown>;
   remove: (id: string) => void;
   put: (row: Row) => void;
 }) {
-  const { targets, rows, replaced, remove, put } = params;
+  const { targets, rows, replaced, touched, sources, remove, put } = params;
   const admitted = new Set<string>();
   const acquisitions: Array<{ row: Row; entry: SessionEntry }> = [];
   for (const [key, target] of targets) {
@@ -365,15 +348,16 @@ export function seedSessionRowEntries(params: {
     };
     const id = identity(fields);
     admitted.add(id);
-    if (!rows.has(id) || replaced.has(target.storeTarget.storePath)) {
+    if (!rows.has(id) || (replaced.has(target.storeTarget.storePath) && !touched.has(fields.key))) {
       remove(id);
       const row = create(fields, entry);
       put(row);
       acquisitions.push({ row, entry });
     }
   }
-  for (const id of rows.keys()) {
-    if (!admitted.has(id)) {
+  for (const [id, row] of rows) {
+    // A store that left topology retires its rows even when they were published during the read.
+    if (!admitted.has(id) && !(touched.has(row.key) && sources.has(row.storeTarget.storePath))) {
       remove(id);
     }
   }
@@ -389,6 +373,7 @@ export function renewGeneration(row: Row): Row {
     entryAcquisitionPending: undefined,
     pendingDatabaseFacts: undefined,
     retainedDatabaseFacts: undefined,
+    missingWorktree: undefined,
     preparedAcpMeta: undefined,
     preparedRuntimeOwnership: undefined,
     runtimeOwnershipDependencies: undefined,
@@ -397,6 +382,7 @@ export function renewGeneration(row: Row): Row {
     sharingEntry: undefined,
     materialized: undefined,
     hasMessages: undefined,
+    fallbackTitle: undefined,
     lastMessagePreview: undefined,
     lastAssistantMessage: undefined,
     fallbackModel: undefined,
@@ -422,7 +408,11 @@ export function publishTranscriptFields(
   row: MaterializedRow,
   fields: Pick<
     Row,
-    "hasMessages" | "lastMessagePreview" | "lastAssistantMessage" | "fallbackModel"
+    | "hasMessages"
+    | "lastMessagePreview"
+    | "lastAssistantMessage"
+    | "fallbackModel"
+    | "fallbackTitle"
   >,
   cfg: Inputs["cfg"],
   context: SessionListRowContext,
@@ -441,6 +431,7 @@ export function publishTranscriptFields(
     activeModel: fields.fallbackModel ?? null,
   });
   if (
+    (fields.fallbackTitle === undefined || row.fallbackTitle === fields.fallbackTitle) &&
     row.hasMessages === fields.hasMessages &&
     row.lastMessagePreview === fields.lastMessagePreview &&
     isDeepStrictEqual(row.lastAssistantMessage, fields.lastAssistantMessage) &&
@@ -453,8 +444,16 @@ export function publishTranscriptFields(
     lastMessagePreview: fields.lastMessagePreview,
     lastAssistantMessage: fields.lastAssistantMessage,
   };
+  if (fields.fallbackTitle !== undefined) {
+    row.fallbackTitle = fields.fallbackTitle;
+  }
   Object.assign(row, transcript, { fallbackModel });
-  row.materialized = rowProjection.replaceSessionRowFacts(row.materialized, transcript);
+  row.materialized = rowProjection.replaceSessionRowFacts(row.materialized, {
+    ...transcript,
+    ...(!row.materialized.row.derivedTitle && row.fallbackTitle
+      ? { derivedTitle: row.fallbackTitle }
+      : {}),
+  });
   return true;
 }
 
@@ -506,18 +505,12 @@ export function present(
     activeModel: active ? (live ?? undefined) : record.fallbackModel,
     excludedChildKeys: options.excludedChildKeys,
     childActivity: options.childActivity,
-    backgroundProcessCount: options.backgroundProcessCount,
+    backgroundProcessActivity: options.backgroundProcessActivity,
     preparedRunState: options.preparedRunState,
   });
   Object.assign(row, options.preparedFacts ?? record.facts?.present());
   row.hasBoard = record.hasBoard;
-  // Naming belongs to the in-flight owner, not persisted or materialized row state.
-  row.titlePending =
-    sessionTitleRequests.get({
-      storePath: record.storeTarget.storePath,
-      sessionKey: record.key,
-      sessionId: record.entry.sessionId,
-    }) !== undefined;
+  row.titlePending = isTitlePending(record);
   // Undefined omits wire fields without converting each presented row to dictionary storage.
   if (!options.includeDerivedTitles) {
     row.derivedTitle = undefined;
@@ -601,6 +594,7 @@ export function dematerialize(row: Row): Row {
     pendingDatabaseFacts: undefined,
     retainedDatabaseFacts: undefined,
     databaseFactsRevision: row.databaseFactsRevision + 1,
+    fallbackTitle: undefined,
     membership: new Set<string>(),
     lastMessagePreview: undefined,
     lastAssistantMessage: undefined,
@@ -665,12 +659,19 @@ export function readSessionRowLineage(
       ? row.entry
       : projected;
   const parents = readSessionRowParents(row, storedEntry, cfg, context, referenced);
-  const selection = entry === row.entry ? undefined : readSessionListSelectionFacts(row.key, entry);
+  const previous = row.selection;
+  const selection = entry === row.entry ? previous : readSessionListSelectionFacts(row.key, entry);
   return {
     entry,
     parents,
+    // Agent and cron classification depend only on the unchanged row key.
     selection:
-      selection && !isDeepStrictEqual(row.selection, selection) ? selection : row.selection,
+      selection.isDock === previous.isDock &&
+      selection.isSystem === previous.isSystem &&
+      selection.isSubagent === previous.isSubagent &&
+      selection.isPhantom === previous.isPhantom
+        ? previous
+        : selection,
   };
 }
 
@@ -683,7 +684,7 @@ export function acquireSessionRowEntry(params: {
   referenced?: (reference: string) => Row | undefined;
   remove: (id: string) => void;
   put: (row: Row) => void;
-  markRelated: (row: Row, includeChildren: boolean) => void;
+  markRelated: (row: Row, relations: RelatedRows) => void;
   archive: { demote: (row: Row) => Row; forget: (id: string) => void };
 }) {
   const { row, storedEntry, cfg, context, remove, put, archive } = params;
@@ -692,12 +693,12 @@ export function acquireSessionRowEntry(params: {
     return undefined;
   }
   const lineage = readSessionRowLineage(row, storedEntry, cfg, context, params.referenced);
-  const entryChanged = lineage.entry !== row.entry;
   const { entry, parents } = lineage;
+  const reparented = row.parents !== parents;
   // Lineage projection preserves all other stored fields; compare only the keys it rewrites.
   const changed =
-    entryChanged ||
-    row.parents !== parents ||
+    entry !== row.entry ||
+    reparented ||
     storedEntry.parentSessionKey !== row.storedEntry?.parentSessionKey ||
     storedEntry.spawnedBy !== row.storedEntry?.spawnedBy;
   if (!changed && row.sharingEntry === row.storedEntry && !row.entryAcquisitionPending) {
@@ -707,12 +708,10 @@ export function acquireSessionRowEntry(params: {
     return row;
   }
   // Archive custody can retain new stored metadata before its lineage is acquired.
-  const includeChildren =
-    changesSessionRowDependents(row.storedEntry, storedEntry) ||
-    changesSessionRowDependents(row.entry, entry);
-  if (changed) {
-    params.markRelated(row, includeChildren);
-  }
+  const refreshChildren = changesSessionRowDependents(row.entry, entry);
+  const refreshParents =
+    reparented ||
+    (parents.size > 0 && (!row.entry || !sameSessionRowChildLinkEntry(row.entry, entry)));
   const generation =
     !row.entry ||
     (row.entry.sessionId === entry.sessionId &&
@@ -721,12 +720,22 @@ export function acquireSessionRowEntry(params: {
       : Symbol("row");
   const retainedDatabaseFacts =
     row.retainedDatabaseFacts?.entry === storedEntry ? row.retainedDatabaseFacts : undefined;
+  const previousWorktree = row.entry?.worktree;
+  const worktree = entry.worktree;
   let next: Row = {
     ...row,
     storedEntry,
     entryAcquisitionPending: undefined,
     pendingDatabaseFacts: undefined,
     retainedDatabaseFacts,
+    missingWorktree:
+      row.missingWorktree &&
+      worktree &&
+      previousWorktree?.id === worktree.id &&
+      previousWorktree.branch === worktree.branch &&
+      previousWorktree.repoRoot === worktree.repoRoot
+        ? row.missingWorktree
+        : undefined,
     databaseFactsRevision: row.databaseFactsRevision + (retainedDatabaseFacts ? 0 : 1),
     ...lineage,
     sharingEntry: storedEntry,
@@ -738,6 +747,8 @@ export function acquireSessionRowEntry(params: {
         : undefined,
     ...(generation !== row.generation
       ? {
+          missingWorktree: undefined,
+          fallbackTitle: undefined,
           lastMessagePreview: undefined,
           lastAssistantMessage: undefined,
           fallbackModel: undefined,
@@ -754,8 +765,11 @@ export function acquireSessionRowEntry(params: {
   } else if (entry.archivedAt === undefined) {
     archive.forget(identity(next));
   }
-  if (changed) {
-    params.markRelated(next, includeChildren);
+  if (reparented) {
+    params.markRelated(row, "parents");
+  }
+  if (refreshChildren || refreshParents) {
+    params.markRelated(next, refreshChildren ? (refreshParents ? "all" : "children") : "parents");
   }
   return next;
 }

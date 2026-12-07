@@ -39,6 +39,9 @@ export const LogsTailResultSchema = closedObject({
 export const ChatHistoryParamsSchema = closedObject({
   sessionKey: NonEmptyString,
   agentId: Type.Optional(NonEmptyString),
+  resumeToolEventsForRun: Type.Optional(
+    Type.String({ minLength: 1, maxLength: CHAT_INPUT_RUN_ID_MAX_CHARS }),
+  ),
   cursor: Type.Optional(Type.String()),
   // Receipts are useful only with the exact retained fields, not the transcript cursor alone.
   knownState: Type.Optional(
@@ -112,6 +115,7 @@ export const ChatPendingInputsPageSchema = closedObject({
     { maxItems: 20 },
   ),
   total: Type.Integer({ minimum: 0 }),
+  hasQueuedInput: Type.Optional(Type.Boolean()),
   queuedCount: Type.Optional(Type.Integer({ minimum: 0 })),
   nextBefore: Type.Optional(Type.Integer({ minimum: 1 })),
 });
@@ -266,6 +270,17 @@ export const ChatPredictResultSchema = closedObject({
   text: Type.Union([Type.String({ maxLength: 500 }), Type.Null()]),
 });
 
+/** Read, copy, or remove only the authenticated author’s revoked, unconsumed inputs. */
+export const ChatPendingInputsOwnParamsSchema = closedObject({
+  sessionKey: NonEmptyString,
+  inputId: Type.Optional(NonEmptyString),
+  agentId: Type.Optional(NonEmptyString),
+  before: Type.Optional(Type.Integer({ minimum: 1 })),
+  inputIds: Type.Optional(
+    Type.Array(NonEmptyString, { minItems: 1, maxItems: 100, uniqueItems: true }),
+  ),
+});
+
 /** Dismiss displayed pending inputs that ended interrupted or cancelled. */
 export const ChatPendingInputsDismissParamsSchema = closedObject({
   sessionKey: NonEmptyString,
@@ -358,6 +373,8 @@ export const ChatAttachmentSchema = Type.Object(
     mimeType: Type.Optional(Type.String()),
     fileName: Type.Optional(Type.String()),
     origin: Type.Optional(stringLiteralUnion(["paste", "file"])),
+    // Only an admitted chat.send can claim a video staged on this connection.
+    videoUploadId: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),
     // Runtime normalization also accepts ArrayBuffer views from native/browser callers.
     content: Type.Optional(Type.Unknown()),
     sizeBytes: Type.Optional(Type.Number()),
@@ -435,6 +452,8 @@ export const ChatSendParamsSchema = closedObject({
   ),
   workContext: Type.Optional(ChatWorkContextSchema),
   intent: Type.Optional(ChatSendIntentSchema),
+  // Resolve the server-configured run preferences for a split Talk turn.
+  useTalkSettings: Type.Optional(Type.Literal(true)),
   thinking: Type.Optional(Type.String()),
   fastMode: Type.Optional(
     Type.Union([Type.Boolean(), Type.Literal("auto"), Type.Literal("ultrafast")]),
@@ -457,6 +476,12 @@ export const ChatSendParamsSchema = closedObject({
   systemInputProvenance: Type.Optional(InputProvenanceSchema),
   systemProvenanceReceipt: Type.Optional(Type.String()),
   suppressCommandInterpretation: Type.Optional(Type.Boolean()),
+  // One-way provenance claim: this text came from an agent-authored widget prompt
+  // (inline show_widget frames, board widget frames, or MCP App message channels).
+  // The server forces command/directive interpretation off for such sends; setting
+  // this flag can only reduce privilege, never elevate it, so any authenticated
+  // client may send it. A widget prompt is conversational text, never a command.
+  widgetPrompt: Type.Optional(Type.Literal(true)),
   // Transcript-branch CAS for non-steer interactive sends: the client's displayed
   // branch leaf (null = authoritative empty transcript). Steer sends ignore it;
   // the Gateway steers the session's direct run or starts a turn when idle.

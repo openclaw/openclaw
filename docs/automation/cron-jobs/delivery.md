@@ -17,7 +17,7 @@ Where a finished run sends its output, what happens when a run or a delivery fai
 | ---------- | ------------------------------------------------------------------ |
 | `announce` | Send the result, then record confirmed delivery in the destination |
 | `webhook`  | POST finished event payload to a URL                               |
-| `none`     | No automatic conversation result or notification                   |
+| `none`     | No automatic notification or delivery to another chat              |
 
 A successful primary webhook run with no nonblank summary intentionally skips the POST and records `deliverySuppressionReason: "empty"`, matching announce delivery's optional-output contract. Execution errors still send the error event even without a summary.
 
@@ -44,12 +44,13 @@ A newly committed visible result refreshes the destination's idle freshness, so 
 - Delivery to a different chat or topic writes the result **only in the destination**, not in the creating chat.
 - With no external route, such as a WebChat-created job, the creating conversation receives the result.
 - Jobs created through the CLI or older releases also get a destination transcript when they deliver to a chat, even without a creating conversation.
-- `none` and `webhook` do not write a conversation result.
+- Neither `none` nor `webhook` adds a message to a separate destination chat.
 
 If the destination chat belongs to a different agent, the result is sent but not added to either agent’s conversation.
-Channel-native payloads without a text projection are sent without a conversation entry and record a warning.
+Channel-native payloads without a text projection are sent without a conversation entry and record a warning. Without an external route, they are **Not delivered**.
 
 Execution context is separate: `isolated` starts without conversation history, `current` reads bounded creating-conversation context in a child run of that conversation, and `session:<key>` uses a persistent execution session. The private run transcript and tool history are not copied into the destination.
+With `session:<key>` and delivery `none`, a normal final reply still appears in the conversation where the job ran. No message-tool send is needed to put it there.
 When a persistent execution session is already the destination conversation, its final assistant message is the result; OpenClaw does not append a second copy.
 For an announcement without an external route, committing that result also satisfies required delivery for the persistent-session run.
 
@@ -57,7 +58,7 @@ Editing explicit delivery coordinates moves future results to that chat or topic
 
 With no external route, the conversation commit itself completes delivery. WebChat receives the committed result immediately and returns the same message from `chat.history` after reconnect. Failed or uncertain external sends do not add a conversation result. Uncertain sends record a warning and are not blindly replayed. If the channel confirms delivery but the conversation write fails, delivery remains successful and the run records a warning that the result was not added to the conversation.
 
-Conversation results and notifications share silent-reply handling. Suppressing a caption preserves attached media, and internal control tokens stay out of history. `none` disables automatic results and notifications; primary `webhook` delivery remains an external-only mode.
+Conversation results and notifications share silent-reply handling. Suppressing a caption preserves attached media, and internal control tokens stay out of history. `none` disables automatic delivery; primary `webhook` delivery remains an external-only mode.
 
 Do not set `delivery.channel: "webchat"`: internal conversation coordinates are not channel delivery targets. Leave the external route unset to deliver to the creating WebChat conversation.
 
@@ -88,7 +89,9 @@ Use `--announce --channel telegram --to "-1001234567890"` for channel delivery. 
 
 When an announcement omits `delivery.accountId`, OpenClaw uses the remembered session account, then the agent's channel binding, then the channel's configured default account. Set an explicit account to override this selection.
 
-For announce delivery in the Control UI Automations editor, choose a channel and an explicit **Account ID** under **Advanced** to see configured conversation targets in the **To** field. Selecting a target preserves your chosen account and does not infer a topic. Changing the agent, delivery mode, channel, account, or recipient clears the previous topic when you save. These configured suggestions apply only to the primary announce destination; failure-alert routing remains separate. You can still enter a target that is not in the suggestions.
+In the Automations editor, choose **Its own session** under **Runs in** to start with fresh history. When no delivery destination is configured, choose a chat under **Report to** to send the result there. To continue the chat with its history, choose it under **Runs in**. The editor saves the conversation key, so renaming the chat keeps the job linked.
+
+In the Automations editor, choose **To a chat** under **Send results** and enter the **Recipient**. If the menu offers **The owner’s direct messages**, choose it to send to the owner. To redirect that automation to another chat, choose **A chat or person** under **Advanced → Results → Send to**, then enter the **Recipient**. Choose a channel and an **Account ID** under **Advanced** to see suggested recipients for that account. Selecting a target preserves your chosen account and does not infer a topic. Changing the agent, delivery mode, channel, account, or recipient clears the previous topic when you save. These configured suggestions apply only to the primary announce destination; failure-alert routing remains separate. You can still enter a target that is not in the suggestions.
 
 On hosts with multiple configured channels, isolated announce jobs created with `automations add|create` or changed with `automations edit` must set `--channel <channel-plugin-id>` unless a provider-prefixed `--to` or a preserved session route selects the channel. Use `--best-effort-deliver` only when unresolved fallback delivery is acceptable; it does not choose a channel, and a delivery failure does not fail the job.
 
@@ -98,24 +101,22 @@ When announce delivery uses `channel: "last"` or omits `channel`, a provider-pre
 
 For isolated jobs, chat delivery is shared: if a chat route is available, the agent can use the `message` tool even with `--no-deliver`. If the agent sends to the configured/current target, OpenClaw skips the fallback announce. Otherwise `announce`, `webhook`, and `none` only control what the runner does with the final reply after the agent turn.
 
+A cron job can use the `message` tool with its agent’s own Telegram bots, shared bots, and bots without an account-wide agent binding. On another agent’s bot, the job can post to a chat or topic bound to its agent. A wildcard peer binding covers chats of the matching kind. For example, if Alpha has `peer: { kind: "group", id: "*" }` on Beta’s bot, Alpha can post in a group that has no individual binding. A more-specific chat or topic binding takes precedence, so a post to Beta’s topic is refused. OpenClaw captures these decisions when the run starts.
+
+This applies to every cron session target, implicit bot selection, and each destination in a broadcast. Event-triggered runs follow the same rule in isolation or in a session without a saved external chat destination. Configured announcements use the job’s delivery settings.
+
 For Claude CLI runs, text-only announcements on channels that prefer the final
 answer use that final message, not earlier progress narration. Silence and
 structured-media delivery keep their existing rules.
 
 A send to the delivery target does not end the job's turn unless it sets `final: true`, so steps after the send, such as updating a state file, still run.
 
-Scheduled `message` actions use the Gateway that owns the live run. Keep the
-job's account, channel, target, and configured delivery route, but do not supply
-per-call `gatewayUrl` or `gatewayToken` fields. Ordinary and standalone message
-calls can still use those fields. To recover an existing trusted job whose
-prompt or template supplies them, edit only that prompt or template to remove
-the two fields, then run the same job again. A Gateway action reports
-`Scheduled message actions require the active bound Gateway. Remove per-call
-gatewayUrl and gatewayToken fields and retry.` until those fields are removed;
-without a scheduler-host binding it reports `Scheduled message actions require
-an active bound Gateway.` Run the job on its owning Gateway instead of copying
-connection fields into the prompt. The next send then uses the live binding,
-including current cancellation and tool-policy withdrawal.
+Scheduled `message` actions use the Gateway that owns the live run, including
+its current cancellation and tool-policy withdrawal. Agent tools have no
+per-call Gateway URL or token; a prompt or template that still names
+`gatewayUrl` or `gatewayToken` runs normally and those fields are ignored.
+Without a scheduler-host binding, a scheduled action reports `Scheduled message
+actions require an active bound Gateway.` Run the job on its owning Gateway.
 
 When an agent creates an isolated reminder from an active chat, OpenClaw stores the preserved live delivery target for the fallback announce route. If it must recover a saved route, it reads the selected agent’s session store—even when the session key is the unqualified `global` alias. Explicit delivery targets still take precedence. When a [default destination](#default-destinations) applies to the job's creator or agent, no chat route is stored and the default is used instead. Internal session keys may be lowercase; provider delivery targets are not reconstructed from those keys when current chat context is available.
 
@@ -186,6 +187,9 @@ final-output delivery.
 
 ### Failure notifications
 
+When you set a failure-alert webhook destination on an automation, use an HTTP
+or HTTPS URL. The Gateway rejects an invalid URL before saving the change.
+
 Failure-alert webhooks stay **Unknown** when the request may have reached the
 receiver but its response is lost. An explicit HTTP rejection or a failure proven
 to precede sending records **Not delivered** and allows the in-app fallback
@@ -199,7 +203,9 @@ A model-backed run can finish successfully even when its final reply says the re
 
 Execution failures use one scheduler-owned threshold and cooldown policy. A job with an existing failure route is covered by default from its first failure, with a 1-hour cooldown between different failures. The same unresolved failure is raised again at most once a day, so a failed fix is noticed on the next run of a daily or weekly job. The route can be a resolved failure destination or the job's primary announce target. A job created from a conversation always has that conversation to notify. Other jobs with no such route stay quiet unless a per-job or global `failureAlert` object explicitly activates the policy.
 
-A timed one-shot job that ends after a permanent failure or exhausted retries notifies on that final failure without waiting for the consecutive-failure threshold or the cooldown. A watcher-fired `on-exit` job ends on any execution error, including a transient one: retrying would rerun the watched command. Eligible owned jobs receive a repair request in their owner conversation; other jobs use the enabled failure-alert route. Operator cancellations and runs retired by a Gateway restart send no repair or alert.
+When delivery was requested, an execution-failure alert in chat also says whether a message from the run reached its destination. It names the run's primary channel when known, even if the alert goes to a different channel. A progress update counts as a message; it does not mean the final report arrived. If delivery cannot be confirmed, the alert says so. Webhook messages are unchanged.
+
+A timed one-shot job that ends after a permanent failure or exhausted retries notifies on that final failure without waiting for the consecutive-failure threshold or the cooldown. A watcher-fired `on-exit` job ends on any execution error, including a transient one: retrying would rerun the watched command. Eligible owned jobs receive a repair request in their owner conversation; other jobs use the enabled failure-alert route. Operator cancellations and runs retired by a Gateway restart send no repair or alert. Removing a job also stops its pending or running repair notice. Editing the job does not stop the notice.
 
 Repeated failures with the same cause form one incident and do not send repeated alerts, even after the cooldown expires or the Gateway restarts. A changed cause or destination can send a new alert after the cooldown. A successful run clears the incident and its cooldown without sending a notification, so the next failure can alert again; the recovery stays visible in automation history. Skipped runs and unknown delivery outcomes do not establish recovery. A successful quiet trigger check can recover a trigger failure, but cannot establish that a previously failed payload has recovered.
 
@@ -234,19 +240,19 @@ or choose another provider for the automation.
 
 #### Owner-conversation repair
 
-Repair is on by default for owned automations with inherited failure destinations: every failure notice for such a job goes to the conversation that created it instead of to chat, and the agent there is the user's notice. If that turn cannot start, the normal alert is sent instead. A job with `failureAlert: false` gets neither.
+Repair is on by default for owned automations with inherited failure destinations: the first failure notice of a failure streak goes to the conversation that created the job instead of to chat, so its agent can fix the job before you see an error. If that turn cannot start, or fails before it replies (for example, the conversation's models are out of quota too), the normal alert is sent instead. A job with `failureAlert: false` gets neither.
 
 An explicitly selected job-level failure destination bypasses repair: setting `channel`, `to`, or `accountId` in `job.failureAlert` or `job.delivery.failureDestination` sends the alert directly to the resolved failure route, even when the job has an owner conversation. No separate repair opt-out key is needed. Destinations inherited from the primary announce route or global `cron.failureAlert` keep repair-first behavior. Overrides that only tune `after`, `cooldownMs`, or `includeSkipped`, or only select `mode`, do not bypass repair. Explicit destinations still honor alert opt-outs, thresholds, cooldowns, quick-retry holds, and incident deduplication. Terminal one-shot failures still bypass the threshold as described above.
 
-When an eligible job created from a conversation (it has an owner session) fails and the inherited alert would go to chat (`announce` mode), OpenClaw sends a repair request to that owner conversation instead of the alert. The request names the job and includes its schedule, name, payload, and last error; the name, payload, and error are marked as untrusted data. Command jobs and on-exit or stream schedules are operator-only and alert as before.
+When an eligible job created from a conversation (it has an owner session) fails and the inherited alert would go to chat (`announce` mode), OpenClaw sends a repair request to that owner conversation instead of the alert. The request names the job and includes its definition (schedule, session target, trigger, and payload), the last run's start time, and the last error; the name, definition, and error are marked as untrusted data. Command jobs and on-exit or stream schedules are operator-only and alert as before.
 
-The conversation handles the request as a system turn: it runs in that conversation's session, with its transcript, workspace, and tool policy, and the reply goes to the conversation's own route, including its thread or topic. Heartbeat settings do not apply. For recurring jobs, a transient outage gets no reply, a problem it can fix in the workspace (for example the helper script or instructions file the job follows) gets fixed with a one-line note, and otherwise it tells you in plain words what is broken and what it needs. For a terminal one-shot failure, the agent does the still-needed work or schedules a corrected automation, stays silent if the work is no longer needed, or asks you for what is missing. The repair turn acts for the job's requester, the same person or operator the job's own runs act for. When that requester is still an owner, the turn keeps owner-only tools such as automation control, so it can read the job's runs and update the job it repairs; OpenClaw rechecks owner status before each owner-only action. When the requester is not an owner, or no longer is, the turn can only read the automations that conversation can see. A job that records no requester uses the conversation owner's current access. Scheduler notices about a job, such as the auto-disable notice, follow the same rule.
+The conversation handles the request as a system turn: it runs in that conversation's session, with its transcript, workspace, and tool policy, and the reply goes to the conversation's own route, including its thread or topic. Heartbeat settings do not apply. For recurring jobs, a transient outage gets no reply. A problem it can fix (the job itself through `automations update`, or the helper script or instructions file the job follows) gets fixed with no reply: you are not told, and the next run shows whether the fix worked. Otherwise it tells you in plain words what is broken and what it needs. For a terminal one-shot failure, the agent does the still-needed work or schedules a corrected automation, stays silent if the work is no longer needed, or asks you for what is missing. The repair turn acts for the job's requester, the same person or operator the job's own runs act for. When that requester is still an owner, the turn keeps owner-only tools such as automation control, so it can read the job's runs and update the job it repairs; OpenClaw rechecks owner status before each owner-only action. When the requester is not an owner, or no longer is, the turn can only read the automations that conversation can see. A job that records no requester uses the conversation owner's current access. Scheduler notices about a job, such as the auto-disable notice, follow the same rule.
 
 The scheduler's repair instructions stay in the model transcript, not the chat feed. Chat shows only the agent's repair note or request for help; pending inputs, live updates, and reloaded history omit the internal request.
 When the scheduler's brief permits `NO_REPLY`, a silent repair is accepted without
 an empty-reply error in WebChat. Public provenance labels do not grant that permission.
 
-Repair requests follow the same deduplication as alerts: a new failure cause is sent after the 1-hour cooldown, and the same unresolved failure is sent again at most once a day, so a fix that did not work comes back to the conversation on the next daily or weekly run. Command jobs, on-exit and stream schedules, and jobs without an owner conversation get the alert instead. If the repair request cannot start, the normal failure alert is sent. Recurring jobs keep running while the repair turn works. A successful run clears the incident silently.
+Each failure streak gets one repair request. If the next run fails as well, whatever the cause, the repair did not work and the normal failure alert goes to you at once. Later failures in the same streak follow normal alert deduplication (a new cause after the 1-hour cooldown, the same failure at most once a day). Command jobs, on-exit and stream schedules, and jobs without an owner conversation get the alert instead. If the repair request cannot start, or its turn fails without replying, the normal failure alert is sent. Recurring jobs keep running while the repair turn works, so a job that runs again before its repair turn finishes can alert you while the repair is still in progress. A successful run clears the incident silently, and the next failure streak gets a repair request again.
 
 While a provider network failure, request timeout, overload, rate limit, or server error gets its quick scheduler re-runs (30 seconds, 1 minute, then 5 minutes, or the job's next scheduled run when that comes first), the alert and the repair request wait. The hold covers at most those three re-runs, whatever the schedule, and never applies when the job has no next run (disabled job, finished one-shot, or a schedule with no future slot). If those re-runs also fail, the normal alert or repair follows with the full failure count; if one succeeds, nothing is sent. Failures the job causes itself are not held: its own execution timeout, script failures, and command-job timeouts usually point at the job, so they alert or repair at the normal threshold.
 

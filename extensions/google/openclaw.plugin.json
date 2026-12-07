@@ -25,6 +25,11 @@
   },
   "enabledByDefault": true,
   "providers": ["google", "google-gemini-cli", "google-vertex"],
+  "providerNames": {
+    "google": "Google AI Studio",
+    "google-gemini-cli": "Gemini CLI",
+    "google-vertex": "Google Vertex AI"
+  },
   "providerCatalogEntry": "./provider-discovery.ts",
   "autoEnableWhenConfiguredProviders": ["google", "google-gemini-cli", "google-vertex"],
   "modelIdNormalization": {
@@ -126,8 +131,80 @@
             }
           },
           {
+            "id": "gemini-4-neon",
+            "name": "Gemini 4 Neon",
+            "reasoning": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "cost": {
+              "input": 3,
+              "output": 15,
+              "cacheRead": 0.15,
+              "cacheWrite": 0
+            },
+            "contextWindow": 1048576,
+            "maxTokens": 65536,
+            "thinkingLevelMap": {
+              "minimal": null
+            },
+            "compat": {
+              "codeMode": "preferred"
+            }
+          },
+          {
+            "id": "gemini-4-carbon",
+            "name": "Gemini 4 Carbon",
+            "reasoning": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "cost": {
+              "input": 4,
+              "output": 20,
+              "cacheRead": 0.2,
+              "cacheWrite": 0
+            },
+            "contextWindow": 1048576,
+            "maxTokens": 65536,
+            "thinkingLevelMap": {
+              "minimal": null,
+              "xhigh": null
+            },
+            "compat": {
+              "codeMode": "preferred"
+            }
+          },
+          {
+            "id": "gemini-flash-lite-latest",
+            "name": "Gemini Flash-Lite Latest",
+            "reasoning": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "cost": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "contextWindow": 1048576,
+            "maxTokens": 65536,
+            "thinkingLevelMap": {
+              "xhigh": null
+            },
+            "compat": {
+              "codeMode": "preferred"
+            }
+          },
+          {
             "id": "gemini-2.5-pro",
             "name": "Gemini 2.5 Pro",
+            "status": "deprecated",
+            "statusReason": "Google serves gemini-2.5-pro as gemini-3.8-flash from Dec 1, 2026, billed at that model's rate. Choose a replacement model.",
             "reasoning": true,
             "input": [
               "text",
@@ -145,6 +222,8 @@
           {
             "id": "gemini-2.5-flash",
             "name": "Gemini 2.5 Flash",
+            "status": "deprecated",
+            "statusReason": "Google serves gemini-2.5-flash as gemini-3.5-flash-lite from Dec 1, 2026, billed at that model's rate. Choose a replacement model.",
             "reasoning": true,
             "input": [
               "text",
@@ -391,7 +470,7 @@
       {
         "provider": "google",
         "model": "gemini-1.5-flash",
-        "reason": "Google shut down Gemini 1.5 Flash on 2025-09-29. Use google/gemini-2.5-flash."
+        "reason": "Google shut down Gemini 1.5 Flash on 2025-09-29. Use google/gemini-3.5-flash-lite."
       },
       {
         "provider": "google",
@@ -406,17 +485,17 @@
       {
         "provider": "google",
         "model": "gemini-2.0-flash",
-        "reason": "Google shut down Gemini 2.0 Flash on 2026-06-01. Use google/gemini-2.5-flash."
+        "reason": "Google shut down Gemini 2.0 Flash on 2026-06-01. Use google/gemini-3.5-flash-lite."
       },
       {
         "provider": "google",
         "model": "gemini-2.0-flash-001",
-        "reason": "Google shut down Gemini 2.0 Flash on 2026-06-01. Use google/gemini-2.5-flash."
+        "reason": "Google shut down Gemini 2.0 Flash on 2026-06-01. Use google/gemini-3.5-flash-lite."
       },
       {
         "provider": "google",
         "model": "gemini-2.0-flash-exp",
-        "reason": "Google shut down this Gemini 2.0 experimental model. Use google/gemini-2.5-flash."
+        "reason": "Google shut down this Gemini 2.0 experimental model. Use google/gemini-3.5-flash-lite."
       },
       {
         "provider": "google",
@@ -456,17 +535,17 @@
       {
         "provider": "google",
         "model": "gemini-2.0-flash-thinking-exp",
-        "reason": "Google shut down this Gemini 2.0 thinking experiment. Use google/gemini-2.5-flash."
+        "reason": "Google shut down this Gemini 2.0 thinking experiment. Use google/gemini-3.5-flash-lite."
       },
       {
         "provider": "google",
         "model": "gemini-2.0-flash-thinking-exp-01-21",
-        "reason": "Google shut down this Gemini 2.0 thinking experiment. Use google/gemini-2.5-flash."
+        "reason": "Google shut down this Gemini 2.0 thinking experiment. Use google/gemini-3.5-flash-lite."
       },
       {
         "provider": "google",
         "model": "gemini-2.0-flash-thinking-exp-1219",
-        "reason": "Google shut down this Gemini 2.0 thinking experiment. Use google/gemini-2.5-flash."
+        "reason": "Google shut down this Gemini 2.0 thinking experiment. Use google/gemini-3.5-flash-lite."
       },
       {
         "provider": "google",
@@ -506,12 +585,12 @@
       {
         "provider": "google",
         "model": "gemini-2.5-flash-preview-04-17",
-        "reason": "Google shut down this Gemini 2.5 Flash preview on 2025-07-15. Use google/gemini-2.5-flash."
+        "reason": "Google shut down this Gemini 2.5 Flash preview on 2025-07-15. Use google/gemini-3.5-flash-lite."
       },
       {
         "provider": "google",
         "model": "gemini-2.5-flash-preview-05-20",
-        "reason": "Google shut down this Gemini 2.5 Flash preview on 2025-11-18. Use google/gemini-2.5-flash."
+        "reason": "Google shut down this Gemini 2.5 Flash preview on 2025-11-18. Use google/gemini-3.5-flash-lite."
       },
       {
         "provider": "google",
@@ -1050,6 +1129,7 @@
       },
       {
         "id": "google",
+        "authMethods": ["oauth", "api-key"],
         "envVars": ["GEMINI_API_KEY", "GOOGLE_API_KEY"]
       }
     ]
@@ -1058,14 +1138,30 @@
   "providerAuthChoices": [
     {
       "provider": "google",
+      "method": "oauth",
+      "choiceId": "google-ai-ultra",
+      "choiceLabel": "Sign in with Google (AI Ultra)",
+      "choiceHint": "Use your Google AI Ultra plan",
+      "groupId": "google",
+      "groupLabel": "Google",
+      "groupHint": "Sign in with Google to use Gemini models",
+      "assistantPriority": -10,
+      "personalAccount": true,
+      "appGuidedAuth": "oauth",
+      "credentialOnly": true,
+      "channelLogin": {},
+      "onboardingFeatured": true
+    },
+    {
+      "provider": "google",
       "method": "api-key",
       "choiceId": "gemini-api-key",
       "appGuidedSecret": true,
       "choiceLabel": "Gemini API key",
       "choiceHint": "Supported API-key access from aistudio.google.com/apikey",
       "groupId": "google",
-      "groupLabel": "Gemini API key",
-      "groupHint": "Supported API-key setup",
+      "groupLabel": "Google",
+      "groupHint": "Sign in with Google to use Gemini models",
       "onboardingFeatured": true,
       "optionKey": "geminiApiKey",
       "cliFlag": "--gemini-api-key",

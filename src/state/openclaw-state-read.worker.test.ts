@@ -112,7 +112,9 @@ vi.mock("../infra/gateway-owner-lease.worker.js", async (importOriginal) => ({
   },
 }));
 // mock-isolation: Dispatch tests supply fixture handles without opening their synthetic source paths.
+// mock-isolation: exercise worker request handling independently of native handle lifetime.
 vi.mock("./openclaw-state-db-read-connection.js", () => ({
+  closeIdleOpenClawStateReadConnections: vi.fn(),
   closeRetainedOpenClawStateReadConnections: vi.fn(),
   openOpenClawStateReadConnection: mock.open,
   readOpenClawStateReadOnlyLocation: mock.settle,
@@ -319,6 +321,7 @@ it("starts its PG bridge while the first command module is still loading", async
     namespace: "state_reader_fixture",
     storeId: "state-store",
     version: 29,
+    minReader: 29,
     capabilities: { serverMajor: 17, serverEncoding: "UTF8", clientEncoding: "UTF8" },
     catalog: [],
   };

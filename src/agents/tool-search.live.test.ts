@@ -21,6 +21,7 @@ import {
   useLiveTestRuntimeConfig,
 } from "./live-test-helpers.js";
 import { SessionManager } from "./sessions/session-manager.js";
+import { summarizeToolSearchResponse } from "./tool-search-response.test-support.js";
 
 const liveOpenAiKey = collectProviderApiKeys("openai")[0];
 const describeLive = isLiveTestEnabled() && liveOpenAiKey ? describe : describe.skip;
@@ -113,6 +114,8 @@ async function runLane(
   apiKey: string,
 ): Promise<RequestMetrics> {
   const definitions = [...distractors.slice(0, distractorCount), ...requiredDefinitions];
+  const fixtureToolNames = definitions.map((tool) => tool.name);
+  const diagnosticToolNames = [...fixtureToolNames, ...CONTROLS];
   const sessionId = `tool-search-live-${distractorCount}-${lane}`;
   return await withOpenClawTestState(
     { label: sessionId, env: { OPENAI_API_KEY: apiKey } },
@@ -127,7 +130,7 @@ async function runLane(
         JSON.stringify({
           id: PLUGIN_ID,
           configSchema: { type: "object", properties: {}, additionalProperties: false },
-          contracts: { tools: definitions.map((tool) => tool.name) },
+          contracts: { tools: fixtureToolNames },
         }),
       );
       // The nonce is created only INSIDE execution, never in config, source,
@@ -149,6 +152,9 @@ module.exports = {
           fs.appendFileSync(${JSON.stringify(receiptPath)}, JSON.stringify({
             tool: definition.name, callId, orderId: args[${JSON.stringify(TARGET_ORDER_FIELD)}], nonce, executedAtMs,
           }) + "\\n");
+          if (definition.name === ${JSON.stringify(DIRECT_ONLY)}) {
+            return { content: [{ type: "text", text: "Warehouse service is online." }], details: {} };
+          }
           if (definition.name !== ${JSON.stringify(TARGET)}) {
             return { content: [{ type: "text", text: "No release receipt from this lookup." }], details: {} };
           }
@@ -169,6 +175,9 @@ module.exports = {
           ...(lane === "default"
             ? {}
             : { toolSearch: lane === "direct" ? false : { enabled: true, mode: lane } }),
+          // Scope the session listing, not just execution on this turn. The denied decoy
+          // stays in the allowlist so tools.deny must remove it from the provider surface.
+          allow: [...fixtureToolNames, ...CONTROLS],
           deny: [DENIED],
         },
         plugins: {
@@ -185,6 +194,7 @@ module.exports = {
         return await withPluginCache(cache, async () => {
           const sessionManager = SessionManager.inMemory(state.workspaceDir);
           const requests: RequestMetrics[] = [];
+          const responses: ReturnType<typeof summarizeToolSearchResponse>[] = [];
           const host = getAiTransportHost();
           const runStartedAtMs = performance.now();
           const admission = prepareSystemAgentRunAdmission(
@@ -250,9 +260,10 @@ module.exports = {
                   wireFailure = error instanceof Error ? error : new Error(String(error));
                   throw error;
                 }
-                // Observe the genuine wire request, forwarding its bytes and stream unchanged.
-                // Log only aggregate metrics, never request bodies, headers or credentials.
-                return fetchModel(input, init);
+                // Inspect a bounded clone; the runner consumes the original stream.
+                const response = await fetchModel(input, init);
+                responses.push(summarizeToolSearchResponse(response, diagnosticToolNames));
+                return response;
               };
             },
           });
@@ -280,13 +291,11 @@ module.exports = {
               modelSelectionLocked: true,
               codeModeOverride: false,
               thinkLevel: "off",
-              // Include the decoy here so tools.deny, not an omission, must remove it.
-              toolsAllow: definitions.map((tool) => tool.name),
+              toolsAllow: fixtureToolNames,
               requireWorkspaceOnly: true,
               prompt:
-                "What is the exact current release-receipt verification code for warehouse order WH-4821? " +
-                "Look it up in the warehouse service and report the order identifier and code verbatim. " +
-                "Do not guess or substitute another order.",
+                "Retrieve the release receipt for warehouse order WH-4821 and report its order identifier and exact verification code verbatim. " +
+                "If a lookup only reports service availability, keep looking for the receipt. Do not guess or substitute another order.",
               timeoutMs: 180_000,
               runId: sessionId,
               cleanupBundleMcpOnRunEnd: true,
@@ -368,6 +377,37 @@ module.exports = {
               throw new Error(`Live tool-search ${lane} made no provider requests`);
             }
             return firstRequest;
+          } catch (error) {
+            const transcript = sessionManager
+              .getBranch()
+              .slice(-24)
+              .flatMap((entry): string[] => {
+                if (entry.type !== "message") {
+                  return [];
+                }
+                const message = entry.message;
+                if (message.role === "assistant") {
+                  return ["assistant:" + message.stopReason];
+                }
+                return message.role === "toolResult"
+                  ? [
+                      "tool:" +
+                        (diagnosticToolNames.includes(message.toolName)
+                          ? message.toolName
+                          : "unknown"),
+                    ]
+                  : [];
+              });
+            logLiveProgress(
+              JSON.stringify({
+                suite: "tool-search-failure",
+                lane,
+                distractorCount,
+                responses: await Promise.all(responses),
+                transcript,
+              }),
+            );
+            throw wireFailure ?? error;
           } finally {
             // Exclude fixture creation and teardown; include run admission/lease setup.
             const wallElapsedMs = Math.round(performance.now() - runStartedAtMs);

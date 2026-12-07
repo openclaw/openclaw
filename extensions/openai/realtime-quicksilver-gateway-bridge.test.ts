@@ -5,6 +5,7 @@ import { createBridgeCallbacks } from "./realtime-quicksilver-bridge.test-suppor
 import { delegation } from "./realtime-quicksilver-events.test-support.js";
 import { OpenAIQuicksilverGatewayBridge } from "./realtime-quicksilver-gateway-bridge.js";
 import { createGatewayHarness } from "./realtime-quicksilver-gateway.test-support.js";
+import { OPENAI_QUICKSILVER_HOST_CONTROL_INSTRUCTIONS } from "./realtime-quicksilver-instructions.js";
 import type {
   OpenAIQuicksilverAudioPeerCallbacks,
   OpenAIQuicksilverAudioPeerContract,
@@ -85,6 +86,24 @@ function connectSideband(
 }
 
 describe("GPT-Live gateway relay bridge", () => {
+  it("sends the explicit Live 1.1 selector in the Discord relay's ChatGPT WebRTC offer", async () => {
+    const { bridge, fetchImpl } = createBridge({ model: "gpt-live-1.1-codex" });
+    onTestFinished(() => bridge.close());
+
+    await bridge.connect();
+
+    expect(fetchImpl).toHaveBeenCalledExactlyOnceWith(
+      "https://chatgpt.com/backend-api/codex/realtime/calls?intent=quicksilver&architecture=avas",
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          Authorization: "Bearer oauth-token",
+          "Content-Type": "application/json",
+        }),
+        body: expect.stringContaining('"model":"gpt-live-1.1-codex"'),
+      }),
+    );
+  });
+
   it.each(["accepted", "rejected"])(
     "retains early readiness until the WebRTC answer is %s",
     async (outcome) => {
@@ -337,7 +356,9 @@ describe("GPT-Live gateway relay bridge", () => {
       "Content-Type": expect.stringMatching(/^multipart\/form-data; boundary=/),
     });
     expect(body).toContain('"delegation":{"type":"client","ack_filler":false}');
-    expect(body).toContain("Wait for the host control result");
+    expect(body).toContain(
+      JSON.stringify(OPENAI_QUICKSILVER_HOST_CONTROL_INSTRUCTIONS).slice(1, -1),
+    );
     expect(peer.createOffer).toHaveBeenCalledOnce();
     expect(fetchImpl).toHaveBeenCalledOnce();
     expect(peer.applyAnswer).toHaveBeenCalledWith("v=answer\r\n");

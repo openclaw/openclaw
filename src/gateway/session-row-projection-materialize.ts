@@ -1,7 +1,6 @@
 import { performance } from "node:perf_hooks";
 import { isDeepStrictEqual } from "node:util";
 import { withAgentRosterFactsBatch } from "../agents/agent-scope-config.js";
-import { resolveUtilityModelRefForAgent } from "../agents/utility-model.js";
 import { isInternalSessionEffectsKey } from "../config/sessions/internal-session-key.js";
 import { memorySessionActorOwners } from "../config/sessions/session-actor-memory-owner.js";
 import {
@@ -22,6 +21,7 @@ import type { SessionRepositoryWorkspaceRecord } from "../state/session-reposito
 import { projectSessionDeliveryFields } from "../utils/delivery-context.shared.js";
 import { readSessionRowFacts } from "./server-methods/session-placement-read-projection.js";
 import { readPreparedGatewayModelMetadata } from "./server-model-catalog-view.js";
+import { activitySummaryModelRef } from "./session-activity-summary-state.js";
 import { materializeSessionRowIfChanged } from "./session-row-materialization.js";
 import {
   prepareSessionRowModelSearch,
@@ -193,7 +193,6 @@ export function createSessionRowMaterializer(owner: {
     read: typeof readResidentSessionRow,
     facts?: records.PreparedSessionRowDatabaseFacts,
   ) => boolean;
-  forgetBackfill: (id: string) => void;
   retainArchived: (row: records.MaterializedRow) => void;
 }) {
   function refresh(ids: readonly string[], accepted = false) {
@@ -228,7 +227,6 @@ export function createSessionRowMaterializer(owner: {
           current && (accepted ? current : owner.acquireEntry(current, databaseFacts.entry));
         if (row && isColdArchivedSessionRow(row) && !accepted) {
           owner.dirty.delete(id);
-          owner.forgetBackfill(id);
           continue;
         }
         if (row && owner.materialize(row, readRow, databaseFacts)) {
@@ -295,7 +293,6 @@ export function createSessionRowMaterializer(owner: {
               row.retainedDatabaseFacts = databaseFacts;
             }
             owner.dirty.delete(id);
-            owner.forgetBackfill(id);
           } else if (row) {
             row.pendingDatabaseFacts = databaseFacts;
             row.retainedDatabaseFacts = databaseFacts;
@@ -321,6 +318,7 @@ export function readResidentSessionRow(
     context: SessionListRowContext;
     subagentInputs: SessionListRowContext["subagentRuns"]["inputs"];
     gatewayContext: Parameters<typeof readSessionRowFacts>[0]["context"];
+    physicalPaths: Parameters<typeof readSessionRowFacts>[0]["physicalPaths"];
     placementFactsReader?: Parameters<typeof readSessionRowFacts>[0]["placementFactsReader"];
     links: readonly SessionChildLink[];
     readSourceEntry: (key: string) => records.Row["storedEntry"];
@@ -352,7 +350,7 @@ export function readResidentSessionRow(
       runtimeResolution,
       preparedModelMetadata: readPreparedGatewayModelMetadata(cfg),
       preparedRepositoryWorkspace: databaseFacts.repositoryWorkspace,
-      preparedWorktree: databaseFacts.worktree,
+      preparedWorktree: databaseFacts.worktree ?? row.missingWorktree,
       configuredAgentIds: params.configuredAgentIds,
       store: prepared?.entries ?? {},
       storePath: row.storeTarget.storePath,
@@ -368,11 +366,14 @@ export function readResidentSessionRow(
       },
       rowContext: context,
       preparedTitle: {
-        derivedTitle: deriveSessionTitle(
-          row.entry,
-          prepared?.titleFields?.firstUserMessage,
-          resolveGatewaySessionDisplayName(row.key, row.entry),
-        ),
+        derivedTitle:
+          deriveSessionTitle(
+            row.entry,
+            prepared?.titleFields?.firstUserMessage,
+            resolveGatewaySessionDisplayName(row.key, row.entry),
+          ) ??
+          row.fallbackTitle ??
+          undefined,
         lastMessagePreview: prepared?.titleFields?.lastMessagePreview ?? row.lastMessagePreview,
         lastAssistantMessage: row.lastAssistantMessage,
       },
@@ -399,12 +400,14 @@ export function readResidentSessionRow(
   // Row preparation may populate the metadata used by automatic utility policy.
   let activitySummaryEnabled: boolean | undefined;
   if (row.entry.sessionId && !row.entry.initializationPending) {
-    activitySummaryEnabled = activitySummaryEnabledByAgent?.get(row.agentId);
+    const defaults =
+      !row.entry.providerOverride && !row.entry.modelOverride && !row.entry.authProfileOverride
+        ? activitySummaryEnabledByAgent
+        : undefined;
+    activitySummaryEnabled = defaults?.get(row.agentId);
     if (activitySummaryEnabled === undefined) {
-      activitySummaryEnabled = Boolean(
-        resolveUtilityModelRefForAgent({ cfg, agentId: row.agentId }),
-      );
-      activitySummaryEnabledByAgent?.set(row.agentId, activitySummaryEnabled);
+      activitySummaryEnabled = Boolean(activitySummaryModelRef(cfg, row.agentId, row.entry));
+      defaults?.set(row.agentId, activitySummaryEnabled);
     }
   }
   const factsInput = {
@@ -413,6 +416,7 @@ export function readResidentSessionRow(
     entry: row.entry,
     preparedRuntimeOwnership: databaseFacts.runtimeOwnership,
     context: params.gatewayContext,
+    physicalPaths: params.physicalPaths,
     placementFactsReader: params.placementFactsReader,
     activitySummaryEnabled,
     databaseFacts,

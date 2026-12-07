@@ -13,7 +13,6 @@ import {
   onSettled,
 } from "solid-js";
 import { hasOperatorAdminAccess } from "../../app/operator-access.ts";
-import { ShellLayoutBoundary } from "../../app/shell-layout-traits-solid.tsx";
 import { RefreshButton } from "../../components/solid/refresh-button.tsx";
 import { SettingsDisclosure } from "../../components/solid/settings-disclosure.tsx";
 import {
@@ -34,6 +33,7 @@ import { useApplication } from "../../lib/reactive/context.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { liveValue } from "../../lib/reactive/live-value.ts";
 import { useVisiblePoll } from "../../lib/reactive/visible-poll.ts";
+import { BackupsSettings } from "./backups-settings.tsx";
 import { createSettingsStatus } from "./settings-status.ts";
 import { SESSION_STORAGE_SETTINGS_TARGET_ID } from "./settings-targets.ts";
 
@@ -275,6 +275,7 @@ export function SessionStorageSettings(props: SettingsProps) {
     return (
       <>
         <SettingsRow
+          info
           title={t("configView.sessionStorage.transcripts")}
           description={t("configView.sessionStorage.transcriptCounts", {
             hot: String(totals().transcripts - totals().cold),
@@ -283,25 +284,33 @@ export function SessionStorageSettings(props: SettingsProps) {
           control={<SettingsValue value={String(totals().transcripts)} />}
         />
         <SettingsRow
+          info
           title={t("configView.sessionStorage.database")}
           description={t("configView.sessionStorage.walSize", { size: storageSize(totals().wal) })}
           control={<SettingsValue value={storageSize(totals().database)} />}
         />
         <SettingsRow
+          info
           title={t("configView.sessionStorage.archives")}
           stackedOnNarrow
           control={<SettingsValue value={storageSize(totals().archives)} />}
         />
         <SettingsRow
+          info
           title={t("configView.sessionStorage.embeddedArchives")}
           description={t("configView.sessionStorage.embeddedArchivesHint")}
           control={<SettingsValue value={storageSize(totals().embedded)} />}
         />
         {inventoryProps.status.agents.length > 1 ? (
-          <SettingsDisclosure quiet title={t("configView.sessionStorage.byAgent")}>
+          <SettingsDisclosure
+            setting="aiAgents.sessionStorageByAgent"
+            quiet
+            title={t("configView.sessionStorage.byAgent")}
+          >
             <For each={inventoryProps.status.agents} keyed={(agent) => agent.agentId}>
               {(agent) => (
                 <SettingsRow
+                  info
                   title={agent().agentId}
                   description={t("configView.sessionStorage.agentCounts", {
                     hot: String(agent().hotTranscripts),
@@ -317,6 +326,7 @@ export function SessionStorageSettings(props: SettingsProps) {
           </SettingsDisclosure>
         ) : undefined}
         <SettingsRow
+          info
           title={t("configView.sessionStorage.worker")}
           description={
             inventoryProps.status.maintenance.running
@@ -424,6 +434,7 @@ export function SessionStorageSettings(props: SettingsProps) {
           <SettingsSection title={t("configView.sessionStorage.automatic")}>
             <>
               <SettingsToggleRow
+                setting="session.maintenance.coldStorage.enabled"
                 title={t("configView.sessionStorage.enabled")}
                 description={t("configView.sessionStorage.enabledHint")}
                 checked={storageConfig().enabled}
@@ -438,6 +449,7 @@ export function SessionStorageSettings(props: SettingsProps) {
                 }}
               />
               <SettingsRow
+                setting="session.maintenance.coldStorage.afterDays"
                 title={t("configView.sessionStorage.afterDays")}
                 description={t("configView.sessionStorage.afterDaysHint")}
                 control={
@@ -465,6 +477,7 @@ export function SessionStorageSettings(props: SettingsProps) {
                 }
               />
               <SettingsRow
+                setting="aiAgents.sessionStorageRunNow"
                 title={t("configView.sessionStorage.runNow")}
                 description={t("configView.sessionStorage.runHint")}
                 control={
@@ -518,19 +531,19 @@ export function SessionStorageSettings(props: SettingsProps) {
           <LearnMoreLink
             url={"https://docs.openclaw.ai/gateway/config-agents/sessions#cold-storage"}
           />
+          <BackupsSettings />
         </div>
       </SettingsPage>
-      <ShellLayoutBoundary traits={{ settingsPage: true }}>
-        <div class="settings-page">
-          <SettingsDisclosure
-            sections
-            title={t("configView.sessionStorage.advanced")}
-            open={props.advancedExpanded}
-          >
-            {props.buildEditor?.()}
-          </SettingsDisclosure>
-        </div>
-      </ShellLayoutBoundary>
+      <div class="settings-page">
+        <SettingsDisclosure
+          setting="aiAgents.sessionStorageAdvanced"
+          sections
+          title={t("configView.sessionStorage.advanced")}
+          open={props.advancedExpanded}
+        >
+          {props.buildEditor?.()}
+        </SettingsDisclosure>
+      </div>
     </openclaw-session-storage-settings>
   );
 }

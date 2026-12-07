@@ -15,9 +15,10 @@ import { cloneEnvWithPlatformSemantics } from "../config-env-vars.js";
 import type { SessionIdentityEvidenceResult } from "./session-accessor.sqlite-entry-availability.js";
 import { isSessionHistoryReadOperation } from "./session-history-read-operation-kind.js";
 import { encodeSessionTranscriptRequestError } from "./session-history-worker-errors.js";
+import type { SessionTranscriptMaintenanceRead } from "./session-transcript-hydration.types.js";
 import { withSessionTranscriptProjectionReceipt } from "./session-transcript-projection-facts-scope.js";
 import {
-  closeHistoryDatabaseScopes,
+  closeIdleHistoryDatabaseScopes,
   withHistoryDatabase,
   pruneClosedHistoryDatabaseScopes,
 } from "./session-transcript-worker-scopes.js";
@@ -28,6 +29,17 @@ import type {
 } from "./session-transcript-worker.types.js";
 
 type TranscriptReply = SessionTranscriptWorkerReply<keyof SessionTranscriptWorkerValues>;
+
+// Only fixed request kinds belong in diagnostics. Maintenance selectors can carry transcript data.
+const diagnosticMaintenanceOperations = new Set<SessionTranscriptMaintenanceRead["operation"]>([
+  "code-mode-store",
+  "custom-branch",
+  "identity",
+  "nested-activity",
+  "previous",
+  "suffix",
+  "version",
+]);
 
 const startup: { databaseEngineSelection?: DatabaseEngineSelection } | undefined = workerData;
 if (startup?.databaseEngineSelection) {
@@ -342,8 +354,23 @@ export const startHostedWorker = serveOwnedWorkerTasks(
         return readExactSessionEntriesWithLifecycleAsync(request, control.signal);
       }
       if (request.kind === "session-row-facts") {
-        const { readSessionRowDatabaseFacts } = await import("./session-entry-read.worker.js");
-        return readSessionRowDatabaseFacts(request);
+        const [{ readSessionRowDatabaseFacts }, title] = await Promise.all([
+          import("./session-entry-read.worker.js"),
+          request.transcript
+            ? Promise.all([
+                import("../../gateway/session-transcript-title-reader.worker.js"),
+                import("../../gateway/derive-goal-session-title.js"),
+              ])
+            : undefined,
+        ]);
+        return readSessionRowDatabaseFacts(
+          request,
+          title &&
+            ((scope) =>
+              title[1].deriveGoalSessionTitle(
+                title[0].readSessionTitleFieldsFromTranscript(scope).firstUserMessage,
+              ) ?? null),
+        );
       }
       if (request.kind === "session-entry-current") {
         const { readSessionEntryCurrentFacts } =
@@ -659,7 +686,12 @@ export const startHostedWorker = serveOwnedWorkerTasks(
                 : request.kind,
             () => withSessionTranscriptProjectionReceipt(request.projectionReceipt, readRequest),
             request.validation,
-            request.kind === "transcript-match" ? request.request.diagnostics : undefined,
+            request.kind === "transcript-match"
+              ? request.request.diagnostics
+              : request.kind === "transcript-maintenance" &&
+                  diagnosticMaintenanceOperations.has(request.request.operation)
+                ? { maintenanceOperation: request.request.operation }
+                : undefined,
             request.readCustody,
             request.creationClaim
               ? { witness: request.creationClaim, assertCurrent: () => control.throwIfCancelled() }
@@ -706,6 +738,6 @@ export const startHostedWorker = serveOwnedWorkerTasks(
       );
       pruneClosedHistoryDatabaseScopes();
     },
-    releaseRetainedResources: closeHistoryDatabaseScopes,
+    releaseRetainedResources: closeIdleHistoryDatabaseScopes,
   },
 );

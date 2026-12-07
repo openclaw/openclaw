@@ -62,6 +62,19 @@ export function findCaseInsensitiveEnvKey(env: NodeJS.ProcessEnv, key: string): 
   return Object.keys(env).find((candidate) => candidate.toUpperCase() === upperKey);
 }
 
+/** Capture selected values with the same exact-key precedence as a runtime env clone. */
+export function pickConfigEnvValues(source: NodeJS.ProcessEnv, keys: readonly string[]) {
+  const env: NodeJS.ProcessEnv = {};
+  for (const key of keys) {
+    const actual = process.platform === "win32" ? findCaseInsensitiveEnvKey(source, key) : key;
+    const value = actual === undefined ? undefined : source[actual];
+    if (value !== undefined) {
+      env[key] = value;
+    }
+  }
+  return env;
+}
+
 export type EnvSnapshotEntry = {
   key: string;
   value: string | undefined;

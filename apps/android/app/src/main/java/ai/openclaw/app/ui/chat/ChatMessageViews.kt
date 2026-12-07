@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
@@ -362,12 +363,16 @@ fun ChatOutboxBubble(
   onRetry: () -> Unit,
   onDelete: () -> Unit,
 ) {
-  val failed = item.status == ChatOutboxStatus.Failed
-  val statusColor = if (failed) ClawTheme.colors.danger else ClawTheme.colors.warning
+  val statusColor =
+    when (item.status) {
+      ChatOutboxStatus.Stopped -> ClawTheme.colors.textMuted
+      ChatOutboxStatus.Failed -> ClawTheme.colors.danger
+      else -> ClawTheme.colors.warning
+    }
   val statusLabel =
     when (item.status) {
       ChatOutboxStatus.Queued -> {
-        nativeString("Queued — sends when reconnected")
+        nativeString("Queued")
       }
 
       ChatOutboxStatus.Sending -> {
@@ -376,6 +381,10 @@ fun ChatOutboxBubble(
 
       ChatOutboxStatus.Accepted -> {
         nativeString("Sent — confirming delivery…")
+      }
+
+      ChatOutboxStatus.Stopped -> {
+        nativeString("Aborted")
       }
 
       ChatOutboxStatus.Failed -> {
@@ -450,12 +459,12 @@ fun ChatOutboxBubble(
         color = statusColor,
         modifier = Modifier.weight(1f),
       )
-      if (failed && retryEnabled) {
+      if (item.status == ChatOutboxStatus.Failed && retryEnabled) {
         ChatOutboxAction(label = nativeString("Retry"), borderColor = ClawTheme.colors.accent, onClick = onRetry)
       }
       // Sending rows are mid-dispatch and accepted rows may already be delivered; both stay
       // action-free until reconciliation resolves them, so a delete can never race a send.
-      if (item.status == ChatOutboxStatus.Queued || failed) {
+      if (item.status == ChatOutboxStatus.Queued || !item.status.isPending) {
         ChatOutboxAction(label = nativeString("Delete"), borderColor = ClawTheme.colors.textMuted, onClick = onDelete)
       }
     }
@@ -719,6 +728,7 @@ fun ChatCodeBlock(
   code: String,
   language: String?,
   isComplete: Boolean = true,
+  readerState: @Composable () -> LazyListState = { rememberLazyListState() },
 ) {
   val display = code.trimEnd()
   // A custom accent may be too light for keywords on the code surface.
@@ -755,7 +765,7 @@ fun ChatCodeBlock(
           ChatCodeText(highlighted, rememberChatReaderAnchor())
         }
       } else {
-        val scroll = rememberLazyListState()
+        val scroll = readerState()
         val action = key(display) { rememberChatReaderAction() }
         val requester = remember { BringIntoViewRequester() }
         val viewportAnchor = rememberChatReaderAnchor(display)

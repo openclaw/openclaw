@@ -46,10 +46,11 @@ provider selection, and failover behavior.
 </Note>
 
 `gpt-image-2` is the default for OpenAI text-to-image generation and image
-editing. `gpt-image-1.5`, `gpt-image-1`, and `gpt-image-1-mini` remain usable
-as explicit model overrides. Use `openai/gpt-image-1.5` for
-transparent-background PNG/WebP output; the current `gpt-image-2` API rejects
-`background: "transparent"`.
+editing. Run `openclaw doctor --fix` to move saved `gpt-image-1` and
+`gpt-image-1-mini` image selections on the OpenAI API to the default. Doctor
+leaves custom endpoint selections unchanged. If an update warns that a configured
+plugin path is unavailable, restore the path and run `openclaw doctor --fix` to
+finish the repair.
 
 <a id="gpt-image-2.5" />
 
@@ -150,8 +151,13 @@ an `openai` OAuth profile is configured, OpenClaw resolves that stored OAuth
 access token and sends image requests through the Codex Responses backend; it
 does not first try `OPENAI_API_KEY` or silently fall back to an API key.
 That Responses request runs on `gpt-6-astra`. If your ChatGPT plan rejects that
-model, OpenClaw retries with each `openai/*` model in `agents.defaults.model`
-(primary, then fallbacks), so configure a model your plan supports there.
+model, OpenClaw tries the selected agent’s configured OpenAI chat models (primary,
+then fallbacks). For example, `--agent art` honors `agents.entries.art.model`
+even when `agents.defaults.model` is unset. A known ChatGPT model such as `gpt-6-luna` does not need the
+`openai/` prefix. Configured aliases for OpenAI models also work.
+If a chat model includes an account suffix, such as `gpt-6-luna@openai:work`,
+the image retry uses the model name and stays on the account that started the
+image request.
 Configure `models.providers.openai` explicitly with an API key, custom base
 URL, or Azure endpoint when you want the direct OpenAI Images API route
 instead. If that custom image endpoint is on a trusted LAN/private address,

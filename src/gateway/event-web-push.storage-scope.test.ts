@@ -24,7 +24,8 @@ import {
   closeOpenClawStateDatabaseByPathAsync,
 } from "../state/openclaw-state-db-cache.js";
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
-import { createEventWebPushDelivery } from "./event-web-push.js";
+import { createWebPushNotificationDestination } from "./event-web-push.js";
+import { createNotificationDelivery } from "./notification-delivery.js";
 import { withCurrentWebPushAuthority } from "./web-push-authority.js";
 
 type PreparedSender = Awaited<ReturnType<typeof prepareWebPushNotificationSender>>;
@@ -120,6 +121,7 @@ function mockCapturedContext() {
       coordinationKey: `path:${databasePath}`,
       databasePath,
       identity: { key: `path:${databasePath}`, canonicalPath: databasePath },
+      isCurrent: () => true,
       assertCurrent: () => {},
     },
   };
@@ -216,7 +218,7 @@ it("orders binding and pairing reads before rebinding without retaining provider
       },
     },
     (current) => order.push(`mutation:${current.userProfileId}`),
-    { enabled: true, categories: { agentFinished: true } },
+    { enabled: true, categories: { scheduledTaskFailed: true } },
   );
   mocks.preparedSend.mockImplementation(() => {
     const binding = expectDefined(store.current(), "binding at provider start");
@@ -229,8 +231,8 @@ it("orders binding and pairing reads before rebinding without retaining provider
   order.length = 0;
   const warnings = createWarnLogCapture("web-push-storage-scope");
   onTestFinished(() => warnings.cleanup());
-  const delivery = createEventWebPushDelivery(() => ({}));
-  delivery.handleEvent("chat", { state: "final", runId: "scope-run" });
+  const delivery = createNotificationDelivery([createWebPushNotificationDestination(() => ({}))]);
+  delivery.handleEvent("cron", { action: "finished", status: "error", jobId: "scope-job" });
   await selected.promise;
   const mutation = upsertBinding(stateDir, "profile-b", 2);
   try {

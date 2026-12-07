@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import {
   collectErrorGraphCandidates,
+  extractErrorCode,
   toErrorObject,
 } from "@openclaw/normalization-core/error-coercion";
 import { resolveAgentDir } from "../agents/agent-scope-config.js";
@@ -409,6 +410,7 @@ async function runPreparedUsageCostWorker(
                       partitions: row.partitions,
                       removedDates: row.removedDates,
                       replacePartitions: row.replacePartitions,
+                      usage: row.usage,
                     })),
                     context.signal,
                   );
@@ -453,6 +455,10 @@ async function runPreparedUsageCostWorker(
       return result;
     } catch (error) {
       let failure = restoreWorkerFailure(error, hostErrors);
+      const reason =
+        error instanceof Error && extractErrorCode(error.cause) === "ERR_WORKER_OUT_OF_MEMORY"
+          ? "Usage refresh reached the transcript worker memory limit. Cached totals may be incomplete. Check Gateway logs."
+          : "Usage refresh failed; cached totals may be incomplete. Check Gateway logs.";
       for (const sessionFile of signal?.aborted ? [] : uncommittedSessionFiles) {
         try {
           await failures.register(
@@ -461,7 +467,7 @@ async function runPreparedUsageCostWorker(
               agentId: location.agentId,
               sessionFile,
               failedAt: Date.now(),
-              reason: "Usage refresh failed; cached totals may be incomplete. Check Gateway logs.",
+              reason,
             },
             { assertCurrent },
           );

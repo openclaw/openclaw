@@ -6,7 +6,7 @@ import { readPersistedMediaFacts, type MediaFact } from "../../media/media-facts
 import { retainsUserTurnTranscriptMedia } from "../../sessions/user-turn-transcript-media.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import { DEVICE_FOLDER_ATTACHMENTS_UNSUPPORTED } from "../../worker/node-workspace-protocol.js";
-import { resolveChatAttachmentMaxBytes } from "../chat-attachment-policy.js";
+import { chatVideoUploadLimit, resolveChatAttachmentMaxBytes } from "../chat-attachment-policy.js";
 import {
   discardPreparedInboundMedia,
   MediaOffloadError,
@@ -27,6 +27,7 @@ import type { GatewayRequestHandlerOptions } from "./types.js";
 
 /** Validate and durably offload attachments before input custody and ACK. */
 export async function prepareChatSendAttachments(params: {
+  client?: GatewayRequestHandlerOptions["client"];
   request: NormalizedChatSendRequest;
   session: PreparedChatSendSession;
   admission: AdmittedChatSend;
@@ -92,6 +93,12 @@ export async function prepareChatSendAttachments(params: {
             return imageSupport.value;
           };
           const parsed = await parseMessageWithAttachments(inboundMessage, normalizedAttachments, {
+            claimVideo: async (id) =>
+              (await import("../chat-video-upload.js")).claimChatVideo(
+                params.client,
+                request.p,
+                id,
+              ),
             maxBytes: resolveChatAttachmentMaxBytes(cfg),
             log: context.logGateway,
             supportsImages: imageSupport.value ?? resolveSupportsImages,
@@ -105,9 +112,17 @@ export async function prepareChatSendAttachments(params: {
           parsedMessage = parsedSupportsImages
             ? parsed.message
             : stripImageMediaMarkers(parsed.message, parsed.offloadedRefs);
+          offloadedRefs = parsed.offloadedRefs;
+          if (normalizedAttachments.some((a) => a.videoUploadId !== undefined)) {
+            const bytes =
+              offloadedRefs.reduce((n, ref) => n + ref.sizeBytes, 0) +
+              parsed.images.reduce((n, image) => n + Buffer.byteLength(image.data, "base64"), 0);
+            if (bytes > chatVideoUploadLimit(cfg)) {
+              throw new Error("The attachments are too large to send together.");
+            }
+          }
           parsedImages = parsed.images;
           imageOrder = parsed.imageOrder;
-          offloadedRefs = parsed.offloadedRefs;
           // The accepted input keeps durable originals. The turn's media preparation
           // owns the final workspace, cancellation, and visible staging failures.
           mediaPathOffloads = offloadedRefs

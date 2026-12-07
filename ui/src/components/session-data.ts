@@ -19,6 +19,7 @@ import {
   applySidebarChildSessionSnapshot,
   finishSidebarChildSessionLoad,
   type SidebarChildSessionQuery,
+  type SidebarChildSessionScope,
   retireStaleChildSessionRows,
   retrySidebarChildSessions,
   scheduleSidebarChildSessions,
@@ -114,7 +115,7 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
   private observedCanonicalListError: string | null | undefined;
   private filteredSessionScope: string | null = null;
   private unsubscribeFilteredSessions: (() => void) | null = null;
-  childSessionScope = {};
+  childSessionScope: SidebarChildSessionScope = { pendingParents: new Set() };
   private childSessionCanonicalListRevision: number | null = null;
   private readonly childSessionQueries = new Map<string, SidebarChildSessionQuery>();
   private gatewaySource: ApplicationContext["gateway"] | null = null;
@@ -458,7 +459,8 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
       query.observation?.dispose();
     }
     this.childSessionQueries.clear();
-    this.childSessionScope = {};
+    this.childSessionScope.cancelQueued?.();
+    this.childSessionScope = { pendingParents: new Set() };
     this.loadedChildSessionKeys = new Set();
     this.loadingChildSessionKeys = new Set();
     this.childSessionErrorsByParent = new Map();
@@ -632,6 +634,12 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     this.bindFilteredSessions();
     return refreshSidebarSessionList(this, { affectedAgentId });
   }
+
+  /** Gateway time crossed a saved pin's wake outside the sidebar window. */
+  wakeSidebarSessions = (): void =>
+    this.inputs.sidebarAgentsMode === "roster"
+      ? rosterActivityStore(this.context).wake()
+      : this.context.sessions.wakeList(this.sessionListQuery(this.inputs.expandedAgentId()));
 
   scheduleSidebarSessions(): Promise<void> {
     this.bindFilteredSessions();

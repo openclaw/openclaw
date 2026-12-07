@@ -4,7 +4,9 @@ import { formatByteSize, resolveIntegerOption } from "@openclaw/normalization-co
 import { LruCache } from "../infra/lru-cache.js";
 import type { ImageContent } from "../llm/types.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
-import type { ImageMetadata } from "../media/image-ops.js";
+import { readImageMetadataFromHeader } from "../media/image-header-metadata.js";
+import * as imageOps from "../media/image-ops.js";
+import { MAX_IMAGE_DOWNSCALE_SOURCE_PIXELS } from "../media/image-processor-config.js";
 import { isTextContentBlock } from "./content-blocks.js";
 import {
   DEFAULT_IMAGE_MAX_BYTES,
@@ -16,8 +18,14 @@ import type { AgentToolResult } from "./runtime/index.js";
 type ToolContentBlock = AgentToolResult<unknown>["content"][number];
 type ImageContentBlock = Extract<ToolContentBlock, { type: "image" }>;
 
+export type ImageOmissionReason =
+  | "invalid image payload"
+  | "image size limit exceeded"
+  | "image processing failed";
+
 type ToolImageSanitizationOptions = ImageSanitizationLimits & {
   verifyDecodability?: boolean;
+  onOmission?: (reason: ImageOmissionReason) => void;
 };
 
 // Anthropic Messages API rejects oversized images; sanitize here so replayed
@@ -40,7 +48,7 @@ type PreparedImage = {
   data: string;
   mimeType: string;
   canonicalData?: string;
-  omission?: string;
+  omission?: { reason: ImageOmissionReason; message: string };
   digest?: string;
 };
 // Keep byte validation with the block's lifetime, not a second content-addressed
@@ -56,14 +64,18 @@ function prepareImage(block: ImageContentBlock): PreparedImage {
   const prepared: PreparedImage = { data: block.data, mimeType: block.mimeType };
   // Enforce the raw input ceiling before trim/canonicalize/decode allocations.
   if (estimateBase64DecodedBytes(block.data) > MAX_IMAGE_INPUT_BYTES) {
-    prepared.omission = `omitted image payload: image exceeds input size limit (${formatBytesShort(MAX_IMAGE_INPUT_BYTES)})`;
+    prepared.omission = {
+      reason: "image size limit exceeded",
+      message: `omitted image payload: image exceeds input size limit (${formatBytesShort(MAX_IMAGE_INPUT_BYTES)})`,
+    };
   } else {
     const data = block.data.trim();
     const canonicalData = data ? canonicalizeBase64(data) : undefined;
     if (!canonicalData) {
-      prepared.omission = data
-        ? "omitted image payload: invalid base64"
-        : "omitted empty image payload";
+      prepared.omission = {
+        reason: "invalid image payload",
+        message: data ? "omitted image payload: invalid base64" : "omitted empty image payload",
+      };
     } else if (canonicalData !== block.data) {
       // Already-canonical input retains only the original string reference.
       prepared.canonicalData = canonicalData;
@@ -100,7 +112,7 @@ function inferMimeTypeFromBase64(base64: string): string | undefined {
 
 function imageWithinLimits(
   buffer: Buffer,
-  metadata: ImageMetadata | null,
+  metadata: imageOps.ImageMetadata | null,
   maxDimensionPx: number,
   maxBytes: number,
   maxInputPixels: number,
@@ -166,10 +178,7 @@ function inferImageFileName(params: {
   return undefined;
 }
 
-async function verifyImageDecodability(
-  buffer: Buffer,
-  imageOps: typeof import("../media/image-ops.js"),
-): Promise<boolean> {
+async function verifyImageDecodability(buffer: Buffer): Promise<boolean> {
   try {
     // Rastermill probes only headers; discard a tiny encode to verify full decodability.
     await imageOps.resizeToJpeg({ buffer, maxSide: 1, quality: 1, withoutEnlargement: true });
@@ -192,11 +201,14 @@ export async function sanitizeContentBlocksImages(
   });
   const maxBytes = resolveIntegerOption(opts.maxBytes, DEFAULT_IMAGE_MAX_BYTES, { min: 1 });
   const out: ToolContentBlock[] = [];
-  const omit = (reason: string) => out.push({ type: "text", text: `[${label}] ${reason}` });
+  const omit = (reason: ImageOmissionReason, message: string) => {
+    out.push({ type: "text", text: `[${label}] ${message}` });
+    opts.onOmission?.(reason);
+  };
   for (const block of blocks) {
     if (!isImageBlock(block)) {
       if (isImageTypeBlock(block)) {
-        omit("omitted image payload: missing data or mimeType");
+        omit("invalid image payload", "omitted image payload: missing data or mimeType");
         continue;
       }
       out.push(block);
@@ -205,18 +217,11 @@ export async function sanitizeContentBlocksImages(
 
     const prepared = prepareImage(block);
     if (prepared.omission) {
-      omit(prepared.omission);
+      omit(prepared.omission.reason, prepared.omission.message);
       continue;
     }
     const canonicalData = prepared.canonicalData ?? prepared.data;
-    // Only actual image work loads the backend; text replay stays data-only.
-    const [imageOps, imageMetadata] = await Promise.all([
-      import("../media/image-ops.js"),
-      import("../media/image-header-metadata.js"),
-    ]);
-    const { MAX_IMAGE_DOWNSCALE_SOURCE_PIXELS } =
-      await import("../media/image-processor-config.js");
-
+    let failureReason: ImageOmissionReason = "image processing failed";
     try {
       const inferredMimeType = inferMimeTypeFromBase64(canonicalData);
       const mimeType = inferredMimeType ?? block.mimeType;
@@ -234,8 +239,7 @@ export async function sanitizeContentBlocksImages(
             : { base64: cached, mimeType: "image/jpeg" };
         }
         const buf = Buffer.from(canonicalData, "base64");
-        const meta =
-          imageMetadata.readImageMetadataFromHeader(buf) ?? (await imageOps.getImageMetadata(buf));
+        const meta = readImageMetadataFromHeader(buf) ?? (await imageOps.getImageMetadata(buf));
         const overBytes = buf.byteLength > maxBytes;
         const overDimensions =
           meta !== null && (meta.width > maxDimensionPx || meta.height > maxDimensionPx);
@@ -243,7 +247,7 @@ export async function sanitizeContentBlocksImages(
           imageWithinLimits(buf, meta, maxDimensionPx, maxBytes, imageOps.MAX_IMAGE_INPUT_PIXELS)
         ) {
           // An unavailable backend passes images through unverified; never record that.
-          if (cacheKey !== undefined && (await verifyImageDecodability(buf, imageOps))) {
+          if (cacheKey !== undefined && (await verifyImageDecodability(buf))) {
             verifiedImageOutcomes.set(cacheKey, null);
           }
           return {
@@ -326,6 +330,7 @@ export async function sanitizeContentBlocksImages(
             triggerOverDimensions: overDimensions,
           },
         );
+        failureReason = "image size limit exceeded";
         throw new Error(
           `Image could not be reduced below ${formatBytesShort(maxBytes)} (got ${formatBytesShort(bestSize)})`,
         );
@@ -344,7 +349,7 @@ export async function sanitizeContentBlocksImages(
       }
       out.push(sanitized);
     } catch (err) {
-      omit(`omitted image payload: ${String(err)}`);
+      omit(failureReason, `omitted image payload: ${String(err)}`);
     }
   }
 

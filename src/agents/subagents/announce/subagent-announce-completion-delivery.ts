@@ -1,7 +1,7 @@
-import { asOptionalObjectRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
-import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { sanitizePendingFinalDeliveryText } from "../../../auto-reply/reply/pending-final-delivery-state.js";
 import { runOutsideAdmittedTurnScopes } from "../../../auto-reply/reply/queue/drain-admission-scope.js";
+import { createReplyMediaPathNormalizer } from "../../../auto-reply/reply/reply-media-paths.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { runOutsideOperatorToolGatewayAuthority } from "../../../gateway/operator-tool-gateway-authority.js";
 import { waitForGatewayDispatch } from "../../../gateway/server-in-process-dispatch.js";
@@ -10,31 +10,22 @@ import { getGatewayLifecycleRuntime } from "../../../gateway/server-lifecycle-ru
 import { materializeErrorStack } from "../../../infra/error-graph-internal.js";
 import { sendMessage as sendSubagentAnnounceMessage } from "../../../infra/outbound/message.js";
 import { normalizeOutboundReplyPayloadCore } from "../../../infra/outbound/reply-payload-normalize.js";
-import { sourceDeliveryTargetsMatch } from "../../../infra/outbound/source-delivery-plan.js";
 import { splitMediaFromOutput } from "../../../media/parse.js";
 import {
   getCanonicalGatewayContextResolver,
   getGatewayContextLifetime,
 } from "../../../plugins/runtime/gateway-request-scope.js";
 import { shouldPreserveUserFacingSessionStateForInputProvenance } from "../../../sessions/input-provenance.js";
-import { deriveSessionChatTypeFromKey } from "../../../sessions/session-chat-type-shared.js";
 import type { SessionControllerInput } from "../../../sessions/session-controller.mailbox.js";
-import { isNonTerminalAgentRunStatus } from "../../../shared/agent-run-status.js";
+import { withChannelReadAuthority } from "../../../shared/channel-read-authority.js";
 import type { SubagentCompletion } from "../../../shared/subagent-completion.js";
-import type { DeliveryContext } from "../../../utils/delivery-context.types.js";
-import { buildAgentRunTerminalOutcomeFromWaitResult } from "../../agent-run-terminal-outcome.js";
-import {
-  getGatewayAgentResult,
-  hasCommittedSourceReplyDeliveryEvidence,
-  hasMessagingToolDeliveryEvidence,
-  hasUnaccountedMessagingToolAggregateEvidence,
-  resolveExplicitFinalSourceReplyDeliveryEvidence,
-} from "../../embedded-agent-runner/delivery-evidence.js";
+import { resolveAgentWorkspaceDir } from "../../agent-scope.js";
 import { hasVisibleAgentPayload } from "../../embedded-agent-runner/message-visibility.js";
 import { hasVisibleCompletionResult } from "../../internal-event-contract.js";
 import { collectAgentInternalEventMedia, type AgentInternalEvent } from "../../internal-events.js";
 import type { ReplyExpectation } from "../../reply-completion.js";
 import { createAgentRunDirectAbortError } from "../../run-termination.js";
+import { resolveSubagentChildAgentId } from "../registry/subagent-child-owner-match.js";
 import {
   SourceOwnerChangedError,
   summarizeDeliveryError,
@@ -42,7 +33,7 @@ import {
 import { tryResolveSubagentRequesterAgentId } from "./subagent-announce-delivery.runtime.js";
 import type { SubagentAnnounceDeliveryResult } from "./subagent-announce-dispatch.js";
 import type { SubagentCompletionToolHandoffRegistration } from "./subagent-announce-handoff.js";
-import { inferDeliveryTargetChatType } from "./subagent-announce-origin.js";
+import { isDirectMessageDeliveryTarget } from "./subagent-announce-obligation.js";
 import { dispatchGatewayMethodInProcess } from "./subagent-announce.runtime.js";
 
 export async function runAnnounceAgentCall(params: {
@@ -162,7 +153,7 @@ export async function runAnnounceAgentCall(params: {
               materializeErrorStack(reason);
               sourceLifecycle.abort(reason);
               // Classify execution immediately, before Gateway observes cancellation.
-              throw createAgentRunDirectAbortError();
+              throw createAgentRunDirectAbortError("source-changed");
             }
             // Execution can be observed before acceptance on an already-running replay.
             clearTimeout(timer);
@@ -198,79 +189,17 @@ export async function runAnnounceAgentCall(params: {
   }
 }
 
-export function isGatewayAgentRunPending(response: unknown): boolean {
-  return isNonTerminalAgentRunStatus(asOptionalObjectRecord(response)?.status);
-}
+export {
+  isGatewayAgentRunPending,
+  resolvePrivateCompletionDeliveryResult,
+} from "./subagent-announce-obligation.js";
 
-export function resolvePrivateCompletionDeliveryResult(
-  response: Record<string, unknown> | undefined,
-  origin?: DeliveryContext,
-): SubagentAnnounceDeliveryResult {
-  const outcome = buildAgentRunTerminalOutcomeFromWaitResult(response);
-  if (outcome?.reason === "cancelled" && outcome.stopReason !== "restart") {
-    return {
-      delivered: false,
-      path: "direct",
-      reason: "delivery_suppressed",
-      error: "private requester continuation was cancelled",
-    };
-  }
-  // Successful internal consumption may be silent or start the next child.
-  // Queue acceptance alone is not consumption, and no external receipt is owed.
-  const delivery: SubagentAnnounceDeliveryResult =
-    response?.status === "ok" && response.inputProcessingCompleted === true
-      ? { delivered: true, path: "direct" }
-      : {
-          delivered: false,
-          path: "direct",
-          reason: "completion_handoff_pending",
-          error: "private requester turn has not completed successfully",
-        };
-  const result = getGatewayAgentResult(response);
-  if (
-    delivery.delivered &&
-    origin?.channel &&
-    origin.to &&
-    result &&
-    result.meta?.yielded !== true &&
-    result.meta?.continuationPending !== true &&
-    hasMessagingToolDeliveryToSource(result, origin, { requireFinalReply: true })
-  ) {
-    delivery.requesterVisibleFinalDelivered = true;
-  }
-  return delivery;
-}
-
-export function buildRequesterCompletionDeliveryResult(
-  finalCommitted: boolean,
-  text: unknown,
-): SubagentAnnounceDeliveryResult {
-  const finalAssistantVisibleText =
-    finalCommitted && typeof text === "string" ? truncateUtf16Safe(text.trim(), 12_000) : "";
-  return {
-    delivered: true,
-    path: "direct",
-    // A canceled partial payload or accepted handoff is not a visible final receipt.
-    ...(finalCommitted ? { requesterVisibleFinalDelivered: true } : {}),
-    ...(finalAssistantVisibleText ? { finalAssistantVisibleText } : {}),
-  };
-}
-
-export function isDirectMessageDeliveryTarget(
-  target: { channel?: string; to?: string; threadId?: string },
-  requesterSessionKey: string,
-): boolean {
-  if (target.threadId) {
-    return false;
-  }
-  const targetChatType = inferDeliveryTargetChatType(target);
-  if (targetChatType) {
-    return targetChatType === "direct";
-  }
-  return deriveSessionChatTypeFromKey(requesterSessionKey) === "direct";
-}
-
-type DirectCompletionContent = { content: string; mediaUrls: string[]; audioAsVoice?: boolean };
+type DirectCompletionContent = {
+  content: string;
+  mediaUrls: string[];
+  audioAsVoice?: boolean;
+  sourceSessionKey?: string;
+};
 
 function collectDirectCompletionContent(params: {
   agentResult?: { payloads?: unknown };
@@ -349,6 +278,7 @@ function collectDirectCompletionContent(params: {
       return {
         content: parsedEvent?.content ?? "",
         mediaUrls: [...mediaUrls],
+        sourceSessionKey: event.childSessionKey,
         ...(parsedEvent?.audioAsVoice ? { audioAsVoice: true as const } : {}),
       };
     }
@@ -359,8 +289,10 @@ function collectDirectCompletionContent(params: {
 export async function deliverCompletionDirect(params: {
   cfg: OpenClawConfig;
   requesterSessionKey: string;
+  runtimePolicySessionKey?: string;
+  sourceSessionKey?: string;
+  sourceAgentId?: string;
   requesterSessionId?: string;
-  requesterLifecycleRevision?: string;
   requesterAgentId?: string;
   directIdempotencyKey: string;
   deliveryTarget: {
@@ -381,8 +313,8 @@ export async function deliverCompletionDirect(params: {
     agentResult: params.agentResult,
     events: params.internalEvents,
   });
-  const content = completionContent?.content;
-  const mediaUrls = completionContent?.mediaUrls ?? [];
+  let content = completionContent?.content;
+  let mediaUrls = completionContent?.mediaUrls ?? [];
   const audioAsVoice = completionContent?.audioAsVoice === true;
   if (
     (!content && mediaUrls.length === 0) ||
@@ -417,6 +349,36 @@ export async function deliverCompletionDirect(params: {
     if (params.signal?.aborted) {
       return { delivered: false, path: "none" };
     }
+    if (mediaUrls.length > 0) {
+      const sourceSessionKey = completionContent?.sourceSessionKey;
+      const sourceAgentId = sourceSessionKey
+        ? resolveSubagentChildAgentId({
+            childSessionKey: sourceSessionKey,
+            childAgentId:
+              sourceSessionKey === params.sourceSessionKey ? params.sourceAgentId : undefined,
+          })
+        : agentId;
+      // Historical unqualified child keys need their recorded owner; never borrow the requester.
+      if (!sourceAgentId) {
+        return undefined;
+      }
+      const normalized = await withChannelReadAuthority(
+        assertDeliveryCurrent,
+        () =>
+          createReplyMediaPathNormalizer({
+            cfg: params.cfg,
+            agentId: sourceAgentId,
+            sessionKey:
+              sourceSessionKey ?? params.runtimePolicySessionKey ?? params.requesterSessionKey,
+            workspaceDir: resolveAgentWorkspaceDir(params.cfg, sourceAgentId),
+            messageProvider: params.deliveryTarget.channel,
+            accountId: params.deliveryTarget.accountId,
+          })({ text: content, mediaUrls, audioAsVoice }),
+        params.signal,
+      );
+      content = normalized.text;
+      mediaUrls = normalized.mediaUrls ?? [];
+    }
     const sendResult = await sendSubagentAnnounceMessage({
       cfg: params.cfg,
       channel: params.deliveryTarget.channel,
@@ -424,8 +386,8 @@ export async function deliverCompletionDirect(params: {
       accountId: params.deliveryTarget.accountId,
       threadId: params.deliveryTarget.threadId,
       requesterSessionKey: params.requesterSessionKey,
-      // The child produced this result; the requester key scopes policy only.
-      session: { agentId, policyKey: params.requesterSessionKey },
+      // Source media is prepared above; the requester scopes destination policy only.
+      session: { agentId, policyKey: params.runtimePolicySessionKey ?? params.requesterSessionKey },
       agentId,
       conversationType: "direct",
       content: content ?? "",
@@ -492,63 +454,4 @@ export async function deliverCompletionDirect(params: {
   } finally {
     await deliveryResultReported;
   }
-}
-
-export function hasMessagingToolDeliveryToSource(
-  result: {
-    didDeliverSourceReplyViaMessageTool?: unknown;
-    didSendViaMessagingTool?: unknown;
-    messagingToolSentTargets?: unknown;
-    messagingToolSourceReplyPayloads?: unknown;
-  },
-  deliveryTarget: Parameters<typeof sourceDeliveryTargetsMatch>[1],
-  options?: { requireFinalReply?: boolean },
-): boolean {
-  const targets = Array.isArray(result.messagingToolSentTargets)
-    ? result.messagingToolSentTargets
-    : [];
-  const sourceTargets = targets.filter((target) => {
-    if (
-      !target ||
-      typeof target !== "object" ||
-      Array.isArray(target) ||
-      !deliveryTarget.channel ||
-      !deliveryTarget.to
-    ) {
-      return false;
-    }
-    const record = target as Parameters<typeof sourceDeliveryTargetsMatch>[0];
-    // Older source receipts omit `to`; explicit off-target sends must never satisfy it.
-    const sourceTarget =
-      typeof record.to === "string" && record.to.trim()
-        ? record
-        : { ...record, to: deliveryTarget.to };
-    return sourceDeliveryTargetsMatch(sourceTarget, deliveryTarget);
-  });
-  if (options?.requireFinalReply) {
-    const hasCommittedSourceDelivery =
-      hasCommittedSourceReplyDeliveryEvidence(result) ||
-      (hasMessagingToolDeliveryEvidence(result) && sourceTargets.length > 0);
-    // Only current-source final markers count; another target's final cannot
-    // turn a source progress update into the owed requester reply.
-    return (
-      hasCommittedSourceDelivery &&
-      resolveExplicitFinalSourceReplyDeliveryEvidence({
-        messagingToolSentTargets: sourceTargets,
-        messagingToolSourceReplyPayloads: result.messagingToolSourceReplyPayloads,
-      }) !== false
-    );
-  }
-  if (
-    hasCommittedSourceReplyDeliveryEvidence(result) ||
-    hasUnaccountedMessagingToolAggregateEvidence({ ...result, didSendViaMessagingTool: false })
-  ) {
-    return true;
-  }
-
-  if (targets.length === 0 || !deliveryTarget.channel || !deliveryTarget.to) {
-    return hasMessagingToolDeliveryEvidence(result);
-  }
-
-  return hasMessagingToolDeliveryEvidence(result) && sourceTargets.length > 0;
 }

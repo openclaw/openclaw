@@ -18,7 +18,11 @@ import {
   withWorktreeSourceWait,
   WORKTREE_CREATE_LEASE_WAIT_MS,
 } from "../agents/worktrees/allocation.js";
-import { InvalidWorktreeBaseRefError, resolveWorktreeBase } from "../agents/worktrees/base-ref.js";
+import {
+  InvalidWorktreeBaseRefError,
+  namesRemoteDefault,
+  resolveWorktreeBase,
+} from "../agents/worktrees/base-ref.js";
 import { SessionWorktreeSourceChangedError } from "../agents/worktrees/errors.js";
 import { insideGitCheckout } from "../agents/worktrees/git.js";
 import { slugifyWorktreeTitle } from "../agents/worktrees/name.js";
@@ -595,6 +599,8 @@ export async function prepareSessionWorktreeCreation(params: {
   }
   const inheritedSource = parentSource;
   const withSource = inheritedSource?.withCurrent;
+  // The child keeps the project identity of the source it inherits.
+  const projectId = inheritedSource?.projectId;
   const withCommit: PreparedGatewaySessionLifecycle["withCommit"] = withSource
     ? async (run) =>
         await withWorktreeSourceWait(withSource, waitBudget, (current) => {
@@ -624,11 +630,13 @@ export async function prepareSessionWorktreeCreation(params: {
     return invalidSessionRequest(nonGitWorktreeSourceMessage(params.workspace));
   }
   // Reuse validates the binding, not a selected ref that may have since disappeared.
+  // A deferred base naming origin's default branch resolves in the run, where an empty base fetches.
   const resolvedBase =
     typeof workspace === "string" &&
     baseRef &&
     !params.projectGitUrl &&
-    !lifecycleTarget.entry?.worktree
+    !lifecycleTarget.entry?.worktree &&
+    !(params.deferWorktree && (await namesRemoteDefault(workspace, baseRef, signal, commitGuard)))
       ? withSource
         ? await withWorktreeSourceWait(withSource, waitBudget, (current) =>
             resolveSessionWorktreeBase(workspace, baseRef, signal, () => {
@@ -647,6 +655,7 @@ export async function prepareSessionWorktreeCreation(params: {
     return {
       ok: true,
       value: {
+        projectId,
         withCommit,
         pendingWorktree: {
           ...(params.projectGitUrl ? {} : { workspace }),
@@ -698,5 +707,7 @@ export async function prepareSessionWorktreeCreation(params: {
     waitBudget,
     withRollback: inheritedSource?.withRollback,
   });
-  return prepared.ok ? ok({ ...prepared.value, ...(withCommit ? { withCommit } : {}) }) : prepared;
+  return prepared.ok
+    ? ok({ ...prepared.value, projectId, ...(withCommit ? { withCommit } : {}) })
+    : prepared;
 }

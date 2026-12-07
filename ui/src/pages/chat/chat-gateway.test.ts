@@ -7,6 +7,7 @@ import { createRequireRecord } from "../../../../test/helpers/record.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { SessionsListResult } from "../../api/types.ts";
 import { extractText } from "../../lib/chat/message-extract.ts";
+import { normalizeMessage } from "../../lib/chat/message-normalizer.ts";
 import { createTestSessionCapability } from "../../lib/sessions/session-capability.test-support.ts";
 import { sessionListResult } from "../../test-helpers/chat-model.ts";
 import { createState } from "./chat-gateway.test-support.ts";
@@ -38,6 +39,7 @@ import {
   rememberAuthoritativeTerminal,
   rememberLiveTerminalRun,
 } from "./terminal-message-identity.ts";
+import type { ToolStreamHost } from "./tool-stream-contract.ts";
 import { buildToolStreamIdentity } from "./tool-stream-identity.ts";
 import { handleAgentEvent } from "./tool-stream.ts";
 
@@ -178,6 +180,139 @@ it("settles a saved transformed interrupted partial once with both error emitter
   });
   expect(restored.chatMessages).toEqual([user, saved]);
 });
+
+it.each([false, true])(
+  "replaces only the native widget preamble when persisted (result first=%s)",
+  (resultFirst) => {
+    vi.stubGlobal("window", globalThis);
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
+    const runId = "widget-persist";
+    const user = userText("Compare the routes", { id: "prompt", seq: 1, runId }, 1);
+    const sessions: ToolStreamHost["sessions"] = {
+      reconcileMutation: async () => ({ status: "refreshed" }),
+    };
+    const state = { ...createState({ chatRunId: runId, chatMessages: [user] }), sessions };
+    const text = "Trail conditions";
+    const title = "North Ridge";
+    const transcript = () =>
+      buildChatItems({
+        paneId: "widget-persist",
+        sessionKey: state.sessionKey,
+        runId,
+        messages: state.chatMessages,
+        toolMessages: state.chatToolMessages,
+        streamSegments: state.chatStreamSegments,
+        stream: state.chatStream,
+        streamStartedAt: state.chatStreamStartedAt,
+        showToolCalls: false,
+      }).flatMap((item) =>
+        item.kind === "stream"
+          ? [item.text]
+          : item.kind === "group"
+            ? item.messages.flatMap(({ message }) =>
+                normalizeMessage(message).content.flatMap((block) =>
+                  block.type === "canvas"
+                    ? [block.preview.title]
+                    : block.type === "text"
+                      ? [block.text]
+                      : [],
+                ),
+              )
+            : [],
+      );
+    receive(state, "delta", { runId, seq: 1, message: replyText(text) });
+    handleAgentEvent(state, {
+      sessionKey: "main",
+      runId,
+      seq: 1,
+      ts: 1,
+      stream: "tool",
+      data: {
+        phase: "widget_preview",
+        name: "show_widget",
+        toolCallId: "call-1",
+        preview: { title, html: "<p>Trail" },
+      },
+    });
+    handleAgentEvent(state, {
+      sessionKey: "main",
+      runId,
+      seq: 2,
+      ts: 3,
+      stream: "tool",
+      data: { phase: "start", name: "show_widget", toolCallId: "call-1" },
+    });
+    vi.advanceTimersByTime(100);
+    expect(transcript()).toEqual(["Compare the routes", text, title]);
+    const finishTool = () =>
+      handleAgentEvent(state, {
+        sessionKey: "main",
+        runId,
+        seq: 3,
+        ts: 4,
+        stream: "tool",
+        data: {
+          phase: "result",
+          name: "show_widget",
+          toolCallId: "call-1",
+          result: {
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  kind: "canvas",
+                  view: {
+                    backend: "canvas",
+                    id: "cv_routes",
+                    url: "/__openclaw__/canvas/documents/cv_routes/index.html",
+                    title,
+                  },
+                  presentation: { target: "assistant_message" },
+                }),
+              },
+            ],
+          },
+        },
+      });
+    if (resultFirst) {
+      finishTool();
+      expect(transcript()).toEqual(["Compare the routes", text, title]);
+    }
+    const saved = {
+      role: "assistant",
+      stopReason: "toolUse",
+      timestamp: 2,
+      content: [
+        { type: "text", text },
+        { type: "toolCall", id: "call-1", name: "show_widget", arguments: {} },
+      ],
+      __openclaw: { id: "entry", seq: 2, runId },
+    };
+    const persist = () =>
+      applySessionMessagePayload(
+        state,
+        { message: saved, messageId: "entry", messageSeq: 2 },
+        true,
+        {
+          kind: "live",
+          activeRunId: runId,
+        },
+      );
+    persist();
+    expect(state.chatMessages).toEqual([user, saved]);
+    expect(state.chatStream).toBeNull();
+    if (!resultFirst) {
+      finishTool();
+    }
+    expect(transcript()).toEqual(["Compare the routes", text, title]);
+    receive(state, "delta", { runId, seq: 2, replace: true, message: replyText("") });
+    receive(state, "delta", { runId, seq: 3, message: replyText(text) });
+    persist();
+    expect(transcript()).toEqual(["Compare the routes", text, title, text]);
+  },
+);
 
 it("keeps a later final distinct after an unpositioned steer", () => {
   const runId = "run-1";
@@ -714,7 +849,7 @@ describe("handleChatGatewayEvent", () => {
       { state: "error", errorKind: "timeout", errorMessage: "agent provider timeout" },
       "timeout",
       "timeout",
-      "Error: agent provider timeout",
+      "agent provider timeout",
     ],
   ] as const)(
     "projects the canonical %s status onto the selected session",
@@ -843,7 +978,7 @@ describe("handleChatGatewayEvent", () => {
       "First thought. Configure provider auth.",
     );
     expect(state.chatMessages[2]).toEqual(terminal);
-    expect(state.chatRunError).toEqual({ summary: "Error: gateway disconnected", runId: "run-1" });
+    expect(state.chatRunError).toEqual({ summary: "gateway disconnected", runId: "run-1" });
   });
 
   it.each([
@@ -898,26 +1033,26 @@ describe("handleChatGatewayEvent", () => {
     },
   );
 
-  it("adds bounded OAuth facts to live errors without changing the summary", () => {
-    const summary =
-      "⚠️ Your refresh token has already been used to generate a new access token. Please try signing in again.";
-    const state = createState({ chatRunId: "run-1" });
-    receive(state, "error", {
-      errorMessage: summary,
-      errorDetail: {
-        provider: "openai",
-        failoverReason: "refresh_token_reused",
-        providerRuntimeFailureKind: "auth_refresh",
-        providerErrorType: "invalid_request_error",
-        httpStatus: 401,
-      },
-    });
-    expect(state.chatRunError).toEqual({
+  it.each([
+    {
       kind: "auth_refresh",
-      runId: "run-1",
-      summary: `${summary}\n\nProvider: openai\nHTTP status: 401\nReason: refresh_token_reused\nType: invalid_request_error`,
-    });
-  });
+      payload: { errorDetail: { providerRuntimeFailureKind: "auth_refresh" } },
+    },
+    { kind: "stop", payload: { stopReason: "aborted-partial-persistence-failed" } },
+    { kind: "state_contention", payload: { errorKind: "state_contention" } },
+  ] as const)(
+    "adopts $kind recovery after history publishes the same failure",
+    ({ kind, payload }) => {
+      const summary = "The operation failed.";
+      const state = createState({
+        chatRunId: "run-1",
+        chatRunError: { runId: "run-1", summary },
+      });
+      seedTerminal(state, "error", { errorMessage: summary });
+      receive(state, "error", { errorMessage: summary, ...payload });
+      expect(state.chatRunError).toEqual({ runId: "run-1", summary, kind });
+    },
+  );
 
   it("does not label a newer response with a completed run's late error", () => {
     const state = createState({ chatRunId: "run-completed" });
@@ -929,7 +1064,11 @@ describe("handleChatGatewayEvent", () => {
       runId: "run-newer",
       message: replyText("Newer response"),
     });
-    receive(state, "error", { runId: "run-completed", errorMessage: "late provider failure" });
+    receive(state, "error", {
+      runId: "run-completed",
+      errorMessage: "late provider failure",
+      errorDetail: { providerRuntimeFailureKind: "auth_refresh", provider: "openai" },
+    });
     expect(state.chatRunId).toBe("run-newer");
     expect(state.chatStream).toBe("Newer response");
     expectAssistant(state, "Delivered once.");
@@ -1558,7 +1697,6 @@ describe("loadChatHistory retry handling", () => {
     expect(state.chatMessages).toEqual([replyText("visible old")]);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
 
 function createAbortDiagnosticState(runId = "run-validation-abort") {
   return runningSession("Partial assistant reply", { chatRunId: runId, chatRunError: null });
@@ -1568,7 +1706,7 @@ describe("aborted chat diagnostics", () => {
   it("keeps first-terminal provider sign-out killed and interrupted", () => {
     const stopReason = "auth-revoked";
     const expectedError =
-      "Error: This reply stopped because the provider was signed out. Sign in again or choose another model.";
+      "This reply stopped because the provider was signed out. Sign in again or choose another model.";
     const state = createAbortDiagnosticState();
     receive(state, "aborted", {
       runId: "run-validation-abort",

@@ -3,6 +3,10 @@
   "description": "Self-hosted gateway that connects Discord, Google Chat, iMessage, Matrix, Microsoft Teams, Signal, Slack, Telegram, WhatsApp, Zalo, and more to AI coding agents. Run one Gateway process on your own machine and message your AI assistant from anywhere.",
   "redirects": [
     {
+      "source": "/providers/google-ai-ultra-plan",
+      "destination": "/providers/google"
+    },
+    {
       "source": "/start/teams",
       "destination": "/start/multiplayer"
     },
@@ -37,6 +41,10 @@
     {
       "source": "/plugins/reference/linux-canvas",
       "destination": "/platforms/linux#retired-linux-canvas"
+    },
+    {
+      "source": "/plugins/reference/openclaw-id-access",
+      "destination": "/concepts/experimental-features#managing-remote-access"
     },
     {
       "source": "/plugins/reference/open-prose",
@@ -1333,6 +1341,10 @@
     {
       "source": "/plugins/webhooks",
       "destination": "/automation#background-execution-and-workflows"
+    },
+    {
+      "source": "/providers/liquid-inference",
+      "destination": "/providers/architect-inference"
     }
   ],
   "navigation": {
@@ -1851,7 +1863,6 @@
                     "group": "Models and memory",
                     "pages": [
                       "plugins/apple-fm",
-                      "plugins/gbrain",
                       "plugins/knowledge",
                       {
                         "group": "Knowledge",
@@ -2336,12 +2347,12 @@
                   {
                     "group": "Gateways and routers",
                     "pages": [
+                      "providers/architect-inference",
                       "providers/bifrost",
                       "providers/claude-max-api-proxy",
                       "providers/clawrouter",
                       "providers/cloudflare-ai-gateway",
                       "providers/kilocode",
-                      "providers/liquid-inference",
                       "providers/litellm",
                       "providers/neon",
                       "providers/openrouter",
@@ -2353,6 +2364,7 @@
                     "group": "Local runtimes",
                     "pages": [
                       "providers/ds4",
+                      "providers/llama",
                       "providers/llmman",
                       "providers/lmstudio",
                       "providers/ollama",
@@ -3272,7 +3284,15 @@
                 "group": "Release notes",
                 "pages": [
                   "releases/index",
-                  "releases/2026.11.8",
+                  "releases/2026.12.3",
+                  "releases/2026.12.2",
+                  "releases/2026.12.1",
+                  "releases/2026.11.13",
+                  "releases/2026.11.12",
+                  "releases/2026.11.11",
+                  "releases/2026.11.10",
+              "releases/2026.11.9",
+              "releases/2026.11.8",
                   "releases/2026.11.7",
                   "releases/2026.11.6",
                   "releases/2026.11.5",

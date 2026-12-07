@@ -27,6 +27,7 @@ import { registerPluginInteractiveHandlerInRegistry } from "./interactive-regist
 import { recordPluginLoadDiagnostic } from "./load-diagnostics.js";
 import type { PluginDiagnostic } from "./manifest-types.js";
 import { getPluginInstance } from "./plugin-instance-scope.js";
+import { hasHostDistributedToolEntry } from "./plugin-runtime-artifact-binding.js";
 import { createHostRegistrars } from "./registry-registrars-host.js";
 import { createMemoryRegistrars } from "./registry-registrars-memory.js";
 import { createNetworkRegistrars } from "./registry-registrars-network.js";
@@ -234,31 +235,6 @@ export function createPluginRegistrars(state: PluginRegistryState) {
     }
   };
 
-  const registerCompactionProvider = (
-    record: PluginRecord,
-    provider: Parameters<OpenClawPluginApi["registerCompactionProvider"]>[0],
-  ) => {
-    const id = normalizeOptionalString(provider?.id);
-    if (!id) {
-      reportRegistrationError(record, "compaction provider registration missing id");
-      return;
-    }
-    if (typeof provider?.summarize !== "function") {
-      reportRegistrationError(record, `compaction provider "${id}" registration missing summarize`);
-      return;
-    }
-    const existing = registry.compactionProviders.find((entry) => entry.provider.id.trim() === id);
-    if (existing) {
-      const ownerDetail = existing.ownerPluginId ? ` (owner: ${existing.ownerPluginId})` : "";
-      reportRegistrationError(
-        record,
-        `compaction provider already registered: ${id}${ownerDetail}`,
-      );
-      return;
-    }
-    registry.compactionProviders.push({ provider, ownerPluginId: record.id });
-  };
-
   const { createRegistration, registryParams, pluginsWithChannelRegistrationConflict } = state;
   const declaredToolNames = new WeakMap<PluginRecord, ReadonlySet<string>>();
 
@@ -437,9 +413,13 @@ export function createPluginRegistrars(state: PluginRegistryState) {
       return result;
     };
     getPluginInstance(record)?.admitFactory(inspectedFactory, "tool");
+    const verifyRead = opts?.verifyRead;
     registry.tools.push({
       ...createRegistration(record, {
         factory: inspectedFactory,
+        ...(typeof verifyRead === "function" && hasHostDistributedToolEntry(record)
+          ? { verifyRead }
+          : {}),
         ...(versioned ? { contextVersion: 2 as const } : {}),
         names: normalized,
         optional,
@@ -618,8 +598,9 @@ export function createPluginRegistrars(state: PluginRegistryState) {
       ...(timeoutMs !== undefined ? { timeoutMs } : {}),
       ...(eligibleTriggers ? { eligibleTriggers } : {}),
       ...(eligibleDispatchKinds ? { eligibleDispatchKinds } : {}),
-      ...(hookName === "before_prompt_build" && opts?.requiresToolAuthority === true
-        ? { requiresToolAuthority: true }
+      ...(hookName === "before_prompt_build" &&
+      (opts?.requiresToolAuthority === true || opts?.requiresToolAuthority === "after-prefilter")
+        ? { requiresToolAuthority: opts.requiresToolAuthority }
         : {}),
       ...(hookName === "session_end" && conversationAccessAllowed
         ? { conversationAccessAllowed: true }
@@ -632,7 +613,6 @@ export function createPluginRegistrars(state: PluginRegistryState) {
     registerDecisionProvider,
     registerInteractiveHandler,
     registerContextEngine,
-    registerCompactionProvider,
     registerAgentToolResultMiddleware,
     registerTool,
     registerHook,

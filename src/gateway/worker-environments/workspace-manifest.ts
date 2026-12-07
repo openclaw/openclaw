@@ -72,6 +72,8 @@ export function manifestPath(value: unknown): string {
   if (
     typeof value !== "string" ||
     !value ||
+    !value.isWellFormed() ||
+    value.endsWith("/") ||
     value.includes("\\") ||
     path.posix.isAbsolute(value) ||
     path.posix.normalize(value) !== value ||
