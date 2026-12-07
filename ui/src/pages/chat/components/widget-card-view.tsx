@@ -432,7 +432,7 @@ function WidgetContent(props: {
                       props.options?.widgetLayout?.write(layoutKey(), nextHeight, rowKey(), settled)
                     }
                     inputPreview={input()}
-                    inputViewId={
+                    getInputViewId={() =>
                       props.preview.render === "url" ? props.preview.inputViewId : undefined
                     }
                     allowScripts={allowScripts()}

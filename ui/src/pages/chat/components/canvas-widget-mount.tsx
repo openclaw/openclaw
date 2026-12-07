@@ -19,7 +19,7 @@ type WidgetProperties = Pick<
   | "connectionGeneration"
 >;
 type CanvasWidgetMountProps = WidgetProperties & {
-  inputViewId?: string;
+  getInputViewId?: () => string | undefined;
   onElement?: (element: OpenClawCanvasWidgetView | undefined) => void;
 };
 type ParkedWidget = {
@@ -53,6 +53,7 @@ function CanvasWidgetHost(props: {
   const [element, setElement] = createSignal<OpenClawCanvasWidgetView>();
   onSettled(() => {
     // The predecessor belongs to this keyed mount, not to later property updates.
+    // Use a callback from the caller so this read does not create a lazy JSX memo.
     const inputKey = props.inputKey();
     const onElement = props.onElement;
     const retained =
@@ -167,9 +168,9 @@ function CanvasWidgetHost(props: {
 }
 
 export function CanvasWidgetMount(props: CanvasWidgetMountProps) {
-  const properties = omit(props, "onElement", "inputViewId");
+  const properties = omit(props, "onElement", "getInputViewId");
   const inputKey = () => {
-    const viewId = props.inputViewId;
+    const viewId = props.getInputViewId?.();
     return viewId ? `${props.sessionKey}\0${viewId}` : undefined;
   };
   return (
