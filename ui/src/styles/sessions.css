@@ -475,7 +475,8 @@
   background: var(--accent);
 }
 
-/* Actions stay in the accessibility tree and keyboard order; they show on hover or focus. */
+/* Actions stay in the accessibility tree, keyboard order and hit testing; a pointer
+   over them always hovers the row first, so they are visible before any click. */
 .session-row__actions {
   position: absolute;
   inset-block: 0;
@@ -484,13 +485,13 @@
   align-items: center;
   gap: 2px;
   opacity: 0;
+  pointer-events: auto;
 }
 
 .session-row:hover .session-row__actions,
 .session-row:focus-within .session-row__actions,
 .session-row--menu-open .session-row__actions {
   opacity: 1;
-  pointer-events: auto;
 }
 
 .session-row:hover .session-row__state,
@@ -699,7 +700,6 @@
     position: static;
     margin-inline-start: 4px;
     opacity: 1;
-    pointer-events: auto;
   }
 
   .session-row__archive {
