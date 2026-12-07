@@ -57,8 +57,13 @@ export async function findDiscordGuildPauses(cfg: OpenClawConfig, env: NodeJS.Pr
   if (!rules.length) {
     return { changes, warnings };
   }
-  for (const accountId of listDiscordAccountIds(cfg)) {
-    const account = inspectDiscordAccount({ cfg, accountId, envToken: env.DISCORD_BOT_TOKEN });
+  for (const accountKey of listDiscordAccountIds(cfg)) {
+    const account = inspectDiscordAccount({
+      cfg,
+      accountId: accountKey,
+      envToken: env.DISCORD_BOT_TOKEN,
+    });
+    const { accountId } = account;
     const effectiveRules = rules.filter(({ guilds }) => guilds === account.config.guilds);
     if (!account.enabled || !effectiveRules.length) {
       continue;
