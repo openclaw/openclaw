@@ -4,7 +4,7 @@ import type { deliverSubagentAnnouncement } from "./subagent-announce-delivery.j
 let sessionStore: Record<string, Record<string, unknown>> = {};
 const configOverride = { session: { mainKey: "main", scope: "per-sender" } } as const;
 const isActive = vi.fn((_sessionId: string) => false);
-const waitForEnd = vi.fn(async (_sessionId: string, _timeoutMs?: number) => true);
+const waitForEnd = vi.fn(async (_sessionId: string, _timeoutMs?: number, _runId?: string) => true);
 let chatHistoryMessages: Array<Record<string, unknown>> = [];
 
 const callGateway = vi.fn(async (request: unknown) =>
@@ -44,7 +44,8 @@ vi.mock("../../../sessions/session-controller.native-runtime.js", async (importO
   ...(await importOriginal<
     typeof import("../../../sessions/session-controller.native-runtime.js")
   >()),
-  waitForSessionRunEnd: (sessionId: string, timeoutMs?: number) => waitForEnd(sessionId, timeoutMs),
+  waitForSessionRunEnd: (sessionId: string, timeoutMs?: number, runId?: string) =>
+    waitForEnd(sessionId, timeoutMs, runId),
 }));
 // mock-isolation: Timeout scenarios supply requester depth directly without opening a session database.
 vi.mock("../spawn/subagent-depth.js", () => ({
@@ -181,6 +182,27 @@ describe("subagent announce timeout config", () => {
 
     expect(didAnnounce).toBe("undelivered");
     expect(deliver).not.toHaveBeenCalled();
+  });
+
+  it("delivers a recorded final reply while a queued follow-up keeps the child busy", async () => {
+    sessionStore["agent:main:subagent:worker"] = { sessionId: "child-session" };
+    // The run itself has settled; a queued follow-up now keeps the session active.
+    isActive.mockReturnValue(true);
+    waitForEnd.mockResolvedValue(true);
+
+    const didAnnounce = await announce("followup-busy", {
+      cleanup: "delete",
+      terminalReply: { disposition: "visible", text: "first task done" },
+    });
+
+    expect(didAnnounce).toBe("delivered");
+    expect(waitForEnd).toHaveBeenCalledWith("child-session", expect.any(Number), "followup-busy");
+    expect(completionEvent()).toMatchObject({ result: "first task done" });
+    expect(
+      callGateway.mock.calls.filter(
+        ([request]) => (request as { method?: string }).method === "sessions.delete",
+      ),
+    ).toHaveLength(0);
   });
 
   it("does not announce cached reply text when the child run terminally failed", async () => {

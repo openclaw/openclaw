@@ -194,14 +194,25 @@ async function runSubagentAnnounceFlowBound(
           ? undefined
           : params.roundOneReply;
     const outcome: SubagentRunOutcome = params.outcome ?? { status: "unknown" };
+    // A later run in the child session, such as a queued follow-up that started when this run
+    // ended. This completion is delivered without waiting it out and without reading its output.
+    let followUpActive = false;
     if (
       childSessionId &&
       (await prepareChildSessionEffects()) &&
       childSessionEffectsAllowed() &&
       isSessionRunActive(childSessionId)
     ) {
-      const settled = await waitForSessionRunEnd(childSessionId, settleTimeoutMs);
-      if (!settled && isSessionRunActive(childSessionId)) {
+      // Wait for this run, not for the session: a descendant wake still needs the session idle.
+      const settled = await waitForSessionRunEnd(
+        childSessionId,
+        settleTimeoutMs,
+        params.wakeOnDescendantSettle === true ? undefined : params.childRunId,
+      );
+      if (settled && isSessionRunActive(childSessionId)) {
+        followUpActive = true;
+        shouldDeleteChildSession = false;
+      } else if (!settled && isSessionRunActive(childSessionId)) {
         shouldDeleteChildSession = false;
         // Keep the child session until the active child can be removed.
         if (outcome.status !== "timeout" || params.cleanup === "delete") {
@@ -337,6 +348,7 @@ async function runSubagentAnnounceFlowBound(
       completionDeliveryAllowed,
       prepareChildSessionEffects,
       childSessionEffectsAllowed,
+      followUpActive,
     });
     if (preparedReply.silent) {
       return "delivered";
@@ -558,7 +570,8 @@ async function runSubagentAnnounceFlowBound(
       (await prepareChildSessionEffects()) &&
       childSessionEffectsAllowed() &&
       ((await params.onBeforeDeleteChildSession?.()) ?? true) &&
-      childSessionEffectsAllowed()
+      childSessionEffectsAllowed() &&
+      !(childSessionId && isSessionRunActive(childSessionId))
     ) {
       await deleteSubagentSessionForCleanup({
         callGateway: callSubagentLifecycleGateway,
@@ -627,6 +640,7 @@ async function prepareChildAnnounceReply(
     completionDeliveryAllowed: () => boolean;
     prepareChildSessionEffects: () => Promise<boolean>;
     childSessionEffectsAllowed: () => boolean;
+    followUpActive: boolean;
   },
 ) {
   let { reply } = context;
@@ -637,7 +651,10 @@ async function prepareChildAnnounceReply(
     completionDeliveryAllowed,
     prepareChildSessionEffects,
     childSessionEffectsAllowed,
+    followUpActive,
   } = context;
+  // The child transcript's tail belongs to a later run while a follow-up is active.
+  const transcriptReadAllowed = () => !followUpActive && childSessionEffectsAllowed();
   const failedTerminalOutcome = outcome.status === "error";
   const expectsCompletionMessage = params.expectsCompletionMessage === true;
   let ownResult: PreparedAnnounceResult | undefined;
@@ -662,7 +679,7 @@ async function prepareChildAnnounceReply(
     params.terminalReply?.disposition === "empty" &&
     outcome.status === "timeout" &&
     (await prepareChildSessionEffects()) &&
-    childSessionEffectsAllowed()
+    transcriptReadAllowed()
   ) {
     const timeoutProgress = await readSubagentTimeoutProgress(
       params.childSessionKey,
@@ -685,7 +702,7 @@ async function prepareChildAnnounceReply(
       !reply &&
       allowFailedOutputCapture &&
       (await prepareChildSessionEffects()) &&
-      childSessionEffectsAllowed()
+      transcriptReadAllowed()
     ) {
       reply = await readSubagentOutput(params.childSessionKey, outcome, {
         childAgentId: params.childAgentId,
@@ -696,7 +713,7 @@ async function prepareChildAnnounceReply(
       !reply?.trim() &&
       allowFailedOutputCapture &&
       (await prepareChildSessionEffects()) &&
-      childSessionEffectsAllowed()
+      transcriptReadAllowed()
     ) {
       reply = await readLatestSubagentOutputWithRetry({
         sessionKey: params.childSessionKey,

@@ -1,4 +1,5 @@
 import { isGatewayRestartDraining } from "../../../process/gateway-work-admission.js";
+import { isSessionRunActiveForKey } from "../../../sessions/session-controller.queries.js";
 import { isCronRunSessionKey } from "../../../sessions/session-key-utils.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
@@ -349,7 +350,12 @@ async function finishSubagentCleanup(
   const { cleanup, cleanupGeneration, stateContext, isCurrent } = args;
   let entry = args.entry;
   const sessionEffectsCurrent = () => isCurrent() && context.sessionEffectsHostCurrent(entry);
-  if (shouldRemoveSubagentAttachments(entry, cleanup) && sessionEffectsCurrent()) {
+  // A follow-up running in the child session may still use the staged attachments.
+  if (
+    shouldRemoveSubagentAttachments(entry, cleanup) &&
+    sessionEffectsCurrent() &&
+    !isSessionRunActiveForKey(entry.childSessionKey)
+  ) {
     await safeRemoveAttachmentsDir(entry, sessionEffectsCurrent);
   }
   if (!isCurrent()) {
