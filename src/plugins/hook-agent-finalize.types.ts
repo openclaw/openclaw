@@ -1,7 +1,20 @@
 // Terminal agent-run hook payloads: finalize review and the observed run outcome.
 import type { ReplyPayload } from "../auto-reply/reply-payload.js";
 
+/** Per-input attribution, not caller authority. References belong to this hook invocation. */
+export type PluginHookAcceptedInputAuthors = {
+  version: 1;
+  inputs: readonly {
+    /** Exact message reference in event.messages; never match by text or sender labels. */
+    message: unknown;
+    /** Null refuses author attribution for a native app input without a canonical profile. */
+    author: Readonly<{ type: "profile"; id: string }> | null;
+  }[];
+};
+
 export type PluginHookAgentEndEvent = {
+  /** Host projection of accepted native UI inputs, including queued/recovered inputs. */
+  acceptedInputAuthors?: PluginHookAcceptedInputAuthors;
   runId?: string;
   messages: unknown[];
   success: boolean;

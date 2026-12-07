@@ -67,6 +67,7 @@ export type {
   PluginHookToolAuthority,
 } from "./hook-agent-context.types.js";
 export type {
+  PluginHookAcceptedInputAuthors,
   PluginHookAgentEndEvent,
   PluginHookBeforeAgentFinalizeEvent,
   PluginHookBeforeAgentFinalizeResult,

@@ -387,6 +387,11 @@ augmentation.
   (`command` or `read`).
 - `event.modelIterations`: the number of model calls, when the runtime reports
   it. Count assistant messages in `event.messages` when it is absent.
+- When available, `event.acceptedInputAuthors.inputs` pairs native app messages
+  with the profile recorded when each input was accepted. Match the `message`
+  reference against `event.messages` within the same hook invocation. Follow-up
+  messages can have different authors. If an entry is missing or its `author`
+  is null, leave that message unattributed.
 - `ctx.toolNames`: the OpenClaw tools the model could call this turn, after
   policy. Runtime-native tools, such as the Codex shell, are not listed. It is
   absent for runtimes that cannot report it, such as CLI backends.
