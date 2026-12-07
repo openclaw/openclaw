@@ -10,7 +10,10 @@ import { onAgentEventForRun } from "../../infra/agent-events.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { resolvePreparedRunAdmission } from "../admitted-run-context.js";
 import { resolveAgentRunCwd } from "../agent-scope.js";
-import { cliBackendSupportsSessionFork } from "../cli-backends.js";
+import {
+  cliBackendSupportsSessionFork,
+  resolveCliRuntimeCanonicalProvider,
+} from "../cli-backends.js";
 import { claudeCliSessionTranscriptHasContent } from "../command/attempt-execution.helpers.js";
 import { stripOpenClawMcpToolPrefix } from "../tool-display-call.js";
 import { normalizeToolPolicyName } from "../tool-policy.js";
@@ -261,8 +264,17 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
       media: params.media,
       provider: eligibility.provider,
       model: params.model,
+      // A runtime alias (a session fork's `claude-cli` turn model) names the model its turns
+      // name, so the fork's system prompt matches theirs.
       ...(params.requestedRouteResolution === "resolved" && params.provider && params.model
-        ? { requesterModel: { provider: params.provider, model: params.model } }
+        ? {
+            requesterModel: {
+              provider:
+                resolveCliRuntimeCanonicalProvider({ runtime: params.provider, config }) ??
+                params.provider,
+              model: params.model,
+            },
+          }
         : {}),
       authProfileId,
       modelHasVision: params.modelHasVision,

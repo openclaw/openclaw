@@ -493,6 +493,7 @@ describe("runEmbeddedAgentViaCliBackendIfEligible execution", () => {
       resolveRuntimeCliBackends.mockReturnValue([
         {
           id: "claude-cli",
+          modelProvider: "anthropic",
           subscriptionAuthDispatch: true,
           config: { command: "claude", forkArg: "--fork-session", resumeAtArg: "--resume-at" },
         },
@@ -523,8 +524,11 @@ describe("runEmbeddedAgentViaCliBackendIfEligible execution", () => {
         sandboxSessionKey: "agent:main:source",
         toolsAllow: undefined,
         toolExecutionAllow: ["read"],
+        requestedRouteResolution: "resolved",
       });
       const cliParams = runCliAgent.mock.calls[0]?.[0] as RunCliAgentParams;
+      // The fork's system prompt names the model the source's turns name, not its runtime alias.
+      expect(cliParams.requesterModel).toEqual({ provider: "anthropic", model: "claude-opus-4-8" });
       if (!sameNativeSession || !nativeFileExists) {
         expect(cliParams.controlOperation).toBeUndefined();
         expect(cliParams.cliSessionId).toBeUndefined();
