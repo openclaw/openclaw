@@ -10,6 +10,7 @@
 // --inference continues through the first model request with a synthetic response.
 // --samples 20 repeats warm-process samples; --github-checkout present|missing adds a private
 // synthetic GitHub identity, with its admitted URL redirected to a local prepared Git repository.
+// --github-fetch-ms 554 replays recorded network latency before the local upload-pack starts.
 // Accept lower median/p95 admission-to-inference latency, with identical input and request counts.
 // Five interleaved fresh processes per bundle after priming. Add --profile for a separate CPU pass.
 // Accept lower median/p95 entry-to-admission and CPU, preserving the admission request bytes.
@@ -32,6 +33,7 @@ import {
   WORKER_RPC_SET_VERSION,
 } from "../../packages/gateway-protocol/src/schema/worker-admission.js";
 import { projectAgentToolDefinition } from "../../src/agents/prepared-tool-definition.js";
+import { quoteCliArg } from "../../src/cli/quote-cli-arg.js";
 import {
   GATEWAY_PER_MESSAGE_DEFLATE,
   installGatewayDeflateCodec,
@@ -51,6 +53,13 @@ const githubCheckout = githubIndex < 0 ? undefined : args[githubIndex + 1];
 assert(githubIndex < 0 || githubCheckout === "present" || githubCheckout === "missing");
 if (githubIndex >= 0) {
   args.splice(githubIndex, 2);
+}
+const githubFetchIndex = args.indexOf("--github-fetch-ms");
+const githubFetchMs = githubFetchIndex < 0 ? 0 : Number(args[githubFetchIndex + 1]);
+assert(Number.isFinite(githubFetchMs) && githubFetchMs >= 0);
+assert(githubCheckout || githubFetchMs === 0, "Fetch latency requires --github-checkout");
+if (githubFetchIndex >= 0) {
+  args.splice(githubFetchIndex, 2);
 }
 const nodePreconnect = args.includes("--node-preconnect");
 assert(!nodePreconnect || globalThis.gc, "Run node relay measurements with --expose-gc");
@@ -143,6 +152,24 @@ if (github) {
     `HEAD:refs/heads/${githubCheckout === "present" ? github.branch : "main"}`,
   );
   git(output, "config", "--file", gitConfig, `url.${origin}.insteadOf`, github.remoteUrl);
+  if (githubFetchMs > 0) {
+    const uploadPack = path.join(output, "delayed-upload-pack.cjs");
+    await writeFile(
+      uploadPack,
+      `const { spawnSync } = require("node:child_process");
+setTimeout(() => {
+  const child = spawnSync("git", ["upload-pack", ...process.argv.slice(2)], { stdio: "inherit" });
+  process.exit(child.status ?? 1);
+}, ${githubFetchMs});
+`,
+    );
+    git(
+      workspace,
+      "config",
+      "remote.origin.uploadpack",
+      `${quoteCliArg(process.execPath)} ${quoteCliArg(uploadPack)}`,
+    );
+  }
 }
 const tlsOptions = tls
   ? await (async () => {
@@ -626,7 +653,7 @@ process.once('exit',()=>writeFileSync(${JSON.stringify(metrics)},JSON.stringify(
         }),
       );
       const row = {
-        ...(githubCheckout ? { githubCheckout } : {}),
+        ...(githubCheckout ? { githubCheckout, githubFetchMs } : {}),
         ...Object.fromEntries(
           [...phases].map(([phase, at]) => [
             `phase:${phase}`,
