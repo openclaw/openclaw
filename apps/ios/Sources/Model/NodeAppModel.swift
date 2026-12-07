@@ -515,7 +515,7 @@ final class NodeAppModel {
     var lastPublishedShareDestinations: ShareRecentDestinations?
     var shareDestinationStore: ShareDestinationStore? = ShareDestinationStore.shared
     private var gatewaySessionScope: String?
-    let appearanceModel = AppAppearanceModel()
+    let appearanceModel: AppAppearanceModel
     private var appearanceRefreshGeneration: UInt64 = 0
     private var appearanceWriteTask: Task<Void, Never>?
     private var appearancePreferenceRoute: GatewayNodeSessionRoute?
@@ -1262,10 +1262,12 @@ final class NodeAppModel {
         voiceNoteRecorder: OpenClawVoiceNoteRecorder = OpenClawVoiceNoteRecorder(),
         audioAdmissionInitiallyAllowed: Bool = true,
         restoringSavedGatewayRoute: Bool = false,
+        appearanceDefaults: UserDefaults = .standard,
         mediaAuthorizationProvider: @escaping @MainActor () -> MediaAuthorizationSnapshot = { .current() })
     {
         let savedGatewayID = GatewaySettingsStore.activeGatewayEntry()?.stableID
         self.savedChatGatewayKey = GatewayStableIdentifier.key(savedGatewayID)
+        self.appearanceModel = AppAppearanceModel(userDefaults: appearanceDefaults)
         if restoringSavedGatewayRoute, let stableID = savedGatewayID {
             // A cold launch opens this agent’s main chat. Only an in-app Gateway switch restores its focused chat.
             self.connectedGatewayID = stableID
@@ -2152,7 +2154,7 @@ final class NodeAppModel {
                 await self.refreshPersonalSidebarPins()
             }
             // An event without readable keys does not tell us which preference changed.
-            if keys?.contains("ui.accent") != false {
+            if keys?.contains(where: { AppAppearanceModel.Key(rawValue: $0) != nil }) != false {
                 await self.refreshBrandingFromGateway(shouldApply: shouldContinue)
             }
         case "voicewake.changed":

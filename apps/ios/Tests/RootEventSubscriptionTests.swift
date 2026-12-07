@@ -47,7 +47,10 @@ struct RootEventSubscriptionTests {
     }
 
     @Test func `preference changes only read affected state`() async throws {
-        let model = NodeAppModel()
+        let suite = "RootEventSubscriptionTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = NodeAppModel(appearanceDefaults: defaults)
         let gatewayID = "manual|preferences-test.invalid|80"
         model.connectedGatewayID = gatewayID
         let socket = GatewayTestWebSocketTask(sendHook: { socket, message, index in
@@ -64,13 +67,21 @@ struct RootEventSubscriptionTests {
             let keys = params?["keys"] as? [String]
             let payload = switch (method, keys?.first) {
             case ("config.get", _): ##"{"config":{"ui":{"seamColor":"#123456"}}}"##
-            case ("users.prefs.get", "ui.accent"): ##"{"status":"ok","entries":{"ui.accent":"#445566"}}"##
+            case ("users.prefs.get", "ui.theme"):
+                #"{"status":"ok","entries":{"ui.theme":"tide","ui.themeMode":"dark","ui.accent":"#445566"}}"#
             case ("users.prefs.get", IOSSidebarPins.preferenceKey):
                 #"{"status":"ok","entries":{"ui.railShortcuts":["session:agent:main:pinned"]}}"#
             default:
                 "{}"
             }
             socket.emitReceiveSuccess(.data(GatewayWebSocketTestSupport.okResponseData(id: id, payload: payload)))
+        }, receiveHook: { socket, index in
+            if index == 0 { return .data(GatewayWebSocketTestSupport.connectChallengeData()) }
+            let id = try #require(socket.snapshotConnectRequestID())
+            return .data(GatewayWebSocketTestSupport.connectOkData(
+                id: id,
+                methods: ["config.get", "users.prefs.get"],
+                scopes: ["operator.read"]))
         })
         var options = GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions
         options.allowStoredDeviceAuth = false
@@ -85,18 +96,24 @@ struct RootEventSubscriptionTests {
             onInvoke: { BridgeInvokeResponse(id: $0.id, ok: true) })
 
         for (keys, expectedReads) in [
-            (["ui.theme"], 0),
+            (["ui.unrelated"], 0),
+            (["ui.theme"], 2),
+            (["ui.themeMode"], 2),
             ([IOSSidebarPins.preferenceKey], 1),
             (["ui.accent"], 2),
             ([IOSSidebarPins.preferenceKey, "ui.accent"], 3),
         ] {
             let before = socket.snapshotSendCount()
+            model.appearanceModel.applyRemote([:], revisions: model.appearanceModel.revisions, protected: [])
             await model.handleOperatorGatewayServerEvent(EventFrame(
                 type: "event", event: "users.prefs.changed", payload: AnyCodable(["keys": keys])))
             #expect(socket.snapshotSendCount() - before == expectedReads, "Changed keys: \(keys)")
+            let readsAppearance = expectedReads >= 2
+            #expect(model.appearanceModel.family == (readsAppearance ? .tide : .claw))
+            #expect(model.appearanceModel.preference == (readsAppearance ? .dark : .system))
+            #expect(model.appearanceModel.accentHex == (readsAppearance ? "#445566" : nil))
         }
         #expect(model.personalSidebarPins.orderedKeys == ["agent:main:pinned"])
-        #expect(model.gatewayAccentColorHex == "#445566")
 
         for (paths, expectedReads) in [
             (["logging.level", "logging.consoleLevel"], 0),
@@ -104,20 +121,21 @@ struct RootEventSubscriptionTests {
             (["ui.prefs"], 2), (["session.scope"], 2), (["env"], 2), ([], 2),
         ] {
             let before = socket.snapshotSendCount()
-            model.gatewayAccentColorHex = "#112233"
+            model.appearanceModel.applyRemote(
+                [.accent: "#112233"], revisions: model.appearanceModel.revisions, protected: [])
             await model.handleOperatorGatewayServerEvent(EventFrame(
                 type: "event", event: "config.changed", payload: AnyCodable(["changedPaths": paths])))
             #expect(socket.snapshotSendCount() - before == expectedReads, "Changed paths: \(paths)")
-            #expect(model.gatewayAccentColorHex == (expectedReads == 0 ? "#112233" : "#445566"))
+            #expect(model.appearanceModel.accentHex == (expectedReads == 0 ? "#112233" : "#445566"))
         }
 
         for event in ["config.changed", "users.prefs.changed"] {
             let before = socket.snapshotSendCount()
-            model.gatewayAccentColorHex = nil
+            model.appearanceModel.applyRemote([.accent: nil], revisions: model.appearanceModel.revisions, protected: [])
             await model.handleOperatorGatewayServerEvent(EventFrame(
                 type: "event", event: event, payload: AnyCodable([:] as [String: String])))
             #expect(socket.snapshotSendCount() - before == 2)
-            #expect(model.gatewayAccentColorHex == "#445566")
+            #expect(model.appearanceModel.accentHex == "#445566")
         }
         await model.operatorSession.disconnect()
     }
