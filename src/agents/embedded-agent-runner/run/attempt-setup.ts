@@ -436,6 +436,7 @@ export function installEmbeddedAttemptContextGuards(input: {
       onCompactionRequest: (requested) => {
         engineRequestedCompaction = requested;
       },
+      onActiveTurnRewrite: () => declarePromptHistoryRewrite({ ...attempt, reason: "pruning" }),
       runtimeSettings,
     });
   }
