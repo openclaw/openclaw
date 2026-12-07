@@ -2584,7 +2584,9 @@ describe("gateway channel hot reload handlers", () => {
       await withChannelReloadsEnabled(async () => {
         await withDiscordAccountResolver(
           (config) => ["default", ...Object.keys(config.channels?.discord?.accounts ?? {})],
-          async () => await applyHotReload(createAccountReloadPlan([accountId]), nextConfig),
+          async () => {
+            await applyHotReload(createAccountReloadPlan([accountId]), nextConfig);
+          },
         );
       });
 
