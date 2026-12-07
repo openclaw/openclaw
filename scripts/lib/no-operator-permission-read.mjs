@@ -16,7 +16,7 @@ const READERS = new Set([
   "resolveOperatorRoleSelection",
 ]);
 // The one constructor of run authority. A new caller is how a second decision or a revocation
-// signal gets into a started run (#204847).
+// signal gets into a started run.
 const MINTER = "createAdmittedRunOperatorAuthority";
 const MINTER_OWNER = "src/agents/admitted-run-context.ts";
 
@@ -30,7 +30,7 @@ export const ADMISSION_FILES = new Map([
   ["src/flows/doctor-member-roles.store.ts", 2],
   ["src/gateway/agent-turn/agent-session-persist.ts", 2],
   ["src/gateway/assistant-media-policy.ts", 2],
-  ["src/gateway/channel-operator-authority.ts", 6],
+  ["src/gateway/channel-operator-authority.ts", 5],
   ["src/gateway/control-ui-session-pr-read.ts", 4],
   ["src/gateway/factory-github-proof.ts", 2],
   ["src/gateway/github-publication-inspect-reader.ts", 2],
@@ -98,11 +98,29 @@ export const MINT_FILES = new Map([
   ["src/plugin-sdk/plugin-test-runtime.ts", 2],
 ]);
 
-// Requests that re-check their connection's access after admission.
-export const ACCESS_RECHECK_FILES = new Map([
-  ["src/gateway/question-session-access.ts", 3],
-  ["src/gateway/session-communication-approval.ts", 1],
+// Agent tools that still read the sender bit. Owner-only tools are gated once by the turn tool
+// gate; a tool reads the admitted grant, never the sender. Forwarding the bit to another
+// factory counts too. `session-portal-target.ts` builds the turn gate's owner-only denylist.
+export const TOOL_OWNER_READ_FILES = new Map([
+  ["src/agents/openclaw-tools.gateway.ts", 1],
+  ["src/agents/openclaw-tools.plugin-context.ts", 1],
+  ["src/agents/openclaw-tools.ts", 1],
+  ["src/agents/tools/gateway-tool.ts", 1],
+  ["src/agents/tools/message-tool-discovery.ts", 1],
+  ["src/agents/tools/message-tool-execution.ts", 1],
+  ["src/agents/tools/openclaw-delegate-tool.ts", 1],
+  ["src/agents/tools/session-portal-target.ts", 4],
+  ["src/agents/tools/sessions-operator-authority.ts", 1],
+  ["src/agents/tools/sessions-send-self-hold.ts", 1],
+  ["src/agents/tools/sessions-spawn-tool.ts", 1],
+  ["src/agents/tools/sessions-spawn-visible.ts", 1],
+  ["src/agents/tools/sessions-tool.ts", 2],
 ]);
+const TOOL_ROOTS = [
+  "src/agents/tools/",
+  "src/agents/openclaw-tools",
+  `${BOUNDARY_GUARD_FIXTURE_ROOT}/tool-owner-read-violation.ts`,
+];
 
 // Stop on access loss is a command from a permission writer, never a decision. Its module selects
 // work by the recorded requester only; reading admission, roles or membership there would turn it
@@ -134,10 +152,17 @@ const CHECKS = {
     message: () =>
       `Run authority minted: ${MINTER} outside admission. Pass the admitted run authority on; a started run keeps it until it ends.`,
   },
+  // Requests that re-check their connection's access after admission. The count reached zero;
+  // the check keeps it there.
   recheck: {
-    files: ACCESS_RECHECK_FILES,
+    files: new Map(),
     message: () =>
       "Access re-check: operatorAccessAuthority.assertCurrent() after the request started. Access is checked once when the request is admitted; a started request finishes.",
+  },
+  tool: {
+    files: TOOL_OWNER_READ_FILES,
+    message: () =>
+      "Tool owner check: an agent tool reads senderIsOwner. The turn tool gate refuses owner-only tools from the admitted grant; read grant.owner for owner-dependent behavior.",
   },
   stop: {
     files: new Map(),
@@ -173,7 +198,8 @@ export default {
     }
     const ignoreAllowlists = context.options[0]?.ignoreAllowlists === true;
     const seen = new Set();
-    const counts = { read: 0, mint: 0, recheck: 0, stop: 0 };
+    const counts = { read: 0, mint: 0, recheck: 0, stop: 0, tool: 0 };
+    const toolModule = TOOL_ROOTS.some((root) => repoPath.startsWith(root));
     const stopModule = STOP_MODULES.has(repoPath);
     const report = (kind, node) => {
       // Shorthand import, export and destructuring specifiers share one span.
@@ -197,7 +223,9 @@ export default {
         }
       },
       MemberExpression(node) {
-        if (
+        if (toolModule && node.property.name === "senderIsOwner") {
+          report("tool", node.property);
+        } else if (
           node.property.name === "assertCurrent" &&
           node.object.type === "MemberExpression" &&
           node.object.property.name === "operatorAccessAuthority"

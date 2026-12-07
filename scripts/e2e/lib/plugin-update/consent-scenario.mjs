@@ -432,7 +432,19 @@ export async function runConsentScenario(entry, coreTarball, options = {}) {
           coreUpdateFixtures[1].targetVersion,
           path.join(root, "accepted-terminal.json"),
         );
-        assert.equal(pluginStep.status, "completed", pluginStep.detail);
+        assert.equal(pluginStep.status, "failed", pluginStep.detail);
+        assert(
+          pluginStep.detail?.includes(`Plugin "${pluginId}" requires capability consent`),
+          "boot maintenance must decline inherited consent for the same plugin",
+        );
+        assert.deepEqual(await snapshot("boot-denied-preserved", 2), repaired);
+        // Boot maintenance is unattended; consent belongs to the explicit plugin command.
+        await cli("plugins-update-accepted", [
+          "plugins",
+          "update",
+          pluginId,
+          "--accept-capabilities",
+        ]);
       } else {
         assert.equal(acceptedResult.status, "ok", "accepted core update must execute, not skip");
         const installedPackage = JSON.parse(
@@ -444,7 +456,7 @@ export async function runConsentScenario(entry, coreTarball, options = {}) {
           "accepted update did not hand off to a fresh post-core process",
         );
       }
-      const final = await snapshot("fresh-process-accepted", 3);
+      const final = await snapshot("final-accepted", 3);
       const payload = path.join(final.record.installPath, "index.js");
       assert(
         final.record.installPath.startsWith(process.env.OPENCLAW_STATE_DIR + path.sep),
@@ -476,7 +488,9 @@ export async function runConsentScenario(entry, coreTarball, options = {}) {
               "no-consent preserves old payload and record",
               "repair accepts exact surface and integrity",
               "acceptance grants no future widening",
-              "fresh-process update receives consent",
+              acceptedResult.phase !== undefined
+                ? "boot declines inherited consent; explicit plugin update accepts reviewed capabilities"
+                : "fresh-process update receives consent",
               "runtime exposes precisely reviewed tools",
               "missing payload requires consent before repair",
             ],

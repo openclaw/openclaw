@@ -467,11 +467,10 @@ export async function runRuntimeToolFixture(
     await ensureImageGenerationConfigured(env);
   }
   const metadata = readRuntimeToolCoverageMetadata({ config });
-  const forcedCodexNativeWorkspace =
-    env.gateway.runtimeEnv.OPENCLAW_QA_FORCE_RUNTIME === "codex" &&
-    metadata.expectedLayer === "codex-native-workspace";
+  const codexNativeWorkspace =
+    env.runtimeId === "codex" && metadata.expectedLayer === "codex-native-workspace";
 
-  const nativeWorkspaceBehaviorId = forcedCodexNativeWorkspace
+  const nativeWorkspaceBehaviorId = codexNativeWorkspace
     ? readQaNativeWorkspaceBehaviorId(config.nativeWorkspaceBehavior)
     : undefined;
   await fs.writeFile(
@@ -526,7 +525,7 @@ export async function runRuntimeToolFixture(
     throw new Error(details);
   };
   const tools = await readEffectiveTools(env, happySessionKey);
-  if (forcedCodexNativeWorkspace) {
+  if (codexNativeWorkspace) {
     const nativeDetails = await runCodexNativeWorkspaceFixture({
       env,
       behaviorId: nativeWorkspaceBehaviorId,
@@ -541,11 +540,10 @@ export async function runRuntimeToolFixture(
       return nativeDetails;
     }
   }
-  // Effective tool discovery may advertise the native name. The forced
-  // runtime and scenario owner, not inventory absence, decide who executes it.
-  const dynamicExposureIntentionallyExcluded = forcedCodexNativeWorkspace && !tools.has(toolName);
+  // Effective tool discovery may advertise the native name. The cell runtime and scenario owner identify the native executor.
+  const dynamicExposureIntentionallyExcluded = codexNativeWorkspace && !tools.has(toolName);
   const requireCodexNativePatchCoverage =
-    forcedCodexNativeWorkspace && metadata.required && toolName === "apply_patch";
+    codexNativeWorkspace && metadata.required && toolName === "apply_patch";
   const expectedAvailable = asBoolean(config.expectedAvailable) ?? true;
   if (!tools.has(toolName) && !dynamicExposureIntentionallyExcluded) {
     if (!expectedAvailable) {
@@ -559,6 +557,11 @@ export async function runRuntimeToolFixture(
     );
   }
 
+  const requireSearchEvidence =
+    !env.mock && searchEvidence.needsSearchEvidence(env, metadata.capabilityLayer);
+  const discoveryPrompt = requireSearchEvidence
+    ? `First discover openclaw.${toolName} with native tool_search using query "openclaw ${toolName}". `
+    : "";
   const happyPrompt =
     normalizeOptionalString(config.happyPrompt) ??
     `tool search qa check target=${toolName}. Call exactly that tool once and then summarize.`;
@@ -585,7 +588,7 @@ export async function runRuntimeToolFixture(
   const runHappyPrompt = () =>
     runAgentPrompt(env, {
       sessionKey: happySessionKey,
-      message: happyPrompt,
+      message: discoveryPrompt + happyPrompt,
       timeoutMs: liveTurnTimeoutMs(env, 45_000),
       ...(happyPathOutputRequired && requireTranscriptEvidence
         ? { transcriptToolName: toolName, requireSuccessfulTranscriptToolResult: true }
@@ -618,7 +621,7 @@ export async function runRuntimeToolFixture(
   const runFailurePrompt = () =>
     runAgentPrompt(env, {
       sessionKey: failureSessionKey,
-      message: failurePrompt,
+      message: discoveryPrompt + failurePrompt,
       timeoutMs: liveTurnTimeoutMs(env, 45_000),
       ...(requireTranscriptEvidence ? { transcriptToolName: toolName } : {}),
     });
@@ -768,14 +771,12 @@ export async function runRuntimeToolFixture(
     );
   }
 
-  const discoveryDetails =
-    !env.mock && searchEvidence.needsSearchEvidence(env, metadata.capabilityLayer)
-      ? await searchEvidence.requireRuntimeToolSearchDiscoveryDetails(env, {
-          sessionKeys,
-          callIds: discoveryCallIds,
-          toolName,
-        })
-      : [];
+  const discoveryDetails = requireSearchEvidence
+    ? await searchEvidence.requireRuntimeToolSearchDiscoveryDetails(env, {
+        sessionKeys,
+        callIds: discoveryCallIds,
+        toolName,
+      })
+    : [];
   return [...plannedArgsDetails, ...discoveryDetails].join("\n");
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

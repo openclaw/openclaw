@@ -75,15 +75,16 @@ struct ChatMessageReactions: View {
 }
 
 #if os(iOS)
-/// A message's reactions as one pill: the three most used faces, then the total once there is more
-/// than one reaction. Same ranking, face limit and total as the web tab
-/// (ui/src/pages/chat/components/chat-message-reaction-chips-view.tsx).
+/// A message's reactions as one pill: the three most used faces, then how many people reacted once
+/// more than one person did. The faces rank like the web tab
+/// (ui/src/pages/chat/components/chat-message-reaction-chips-view.tsx); the number counts people,
+/// never emoji, so one person with two emoji shows no number.
 struct ChatReactionSummary: Equatable {
     static let faceLimit = 3
 
     let faces: [String]
-    /// One per person per emoji, as the Gateway counts them.
-    let total: Int
+    /// Each person once across emoji. Capped identity lists still contribute their unnamed reactors.
+    let people: Int
 
     init?(_ reactions: [OpenClawChatReactionSummary]) {
         guard !reactions.isEmpty else { return nil }
@@ -93,7 +94,20 @@ struct ChatReactionSummary: Equatable {
                 $0.element.count != $1.element.count ? $0.element.count > $1.element.count : $0.offset < $1.offset
             }
         self.faces = ranked.prefix(Self.faceLimit).map(\.element.emoji)
-        self.total = reactions.reduce(0) { $0 + $1.count }
+        var peopleIDs = Set<String>()
+        var peopleFloor = 0
+        for reaction in reactions {
+            var knownAgents = 0
+            for identity in reaction.identities {
+                if identity.id.hasPrefix("agent:") {
+                    knownAgents += 1
+                } else {
+                    peopleIDs.insert(identity.id)
+                }
+            }
+            peopleFloor = max(peopleFloor, reaction.count - knownAgents)
+        }
+        self.people = max(peopleIDs.count, peopleFloor)
     }
 }
 
@@ -145,6 +159,8 @@ struct ChatReactionPillLabel: View {
     @ScaledMetric(relativeTo: .footnote) private var height: CGFloat = 24
     @Environment(\.openClawReactionPillOnUserBubble) private var onUserBubble
     @Environment(\.openClawChatUserAccent) private var userAccent
+    /// Another person's message: the pill takes their bubble color, as yours takes yours.
+    @Environment(\.openClawChatPeer) private var peer
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
@@ -153,8 +169,8 @@ struct ChatReactionPillLabel: View {
                 Text(verbatim: face)
                     .font(OpenClawChatTypography.reactionEmoji)
             }
-            if self.summary.total > 1 {
-                Text(self.summary.total, format: .number.notation(.compactName))
+            if self.summary.people > 1 {
+                Text(self.summary.people, format: .number.notation(.compactName))
                     .font(OpenClawChatTypography.reactionCount)
                     .monospacedDigit()
                     .foregroundStyle(OpenClawChatTheme.muted)
@@ -162,7 +178,7 @@ struct ChatReactionPillLabel: View {
             }
         }
         .lineLimit(1)
-        .padding(.horizontal, self.summary.total > 1 ? 7 : self.onUserBubble ? 6 : 0)
+        .padding(.horizontal, self.horizontalPadding)
         .frame(minWidth: self.onUserBubble ? self.height + 6 : self.height, minHeight: self.height)
         .background(self.fill, in: Capsule())
         .padding(Self.ring)
@@ -172,10 +188,26 @@ struct ChatReactionPillLabel: View {
         .fixedSize()
     }
 
+    /// A number or several faces need room inside the capsule; one bare face sits in it.
+    private var horizontalPadding: CGFloat {
+        if self.summary.people > 1 { return 7 }
+        if self.onUserBubble { return 6 }
+        return self.summary.faces.count > 1 ? 5 : 0
+    }
+
+    /// Agent replies have no bubble, so their pill keeps the quiet card fill.
     private var fill: AnyShapeStyle {
-        self.onUserBubble
-            ? AnyShapeStyle(OpenClawChatTheme.userBubbleSurface(in: self.colorScheme, accent: self.userAccent))
-            : OpenClawChatTheme.subtleCard
+        guard self.onUserBubble else { return OpenClawChatTheme.subtleCard }
+        let fill = Self.bubbleFill(peerHue: self.peer?.hue, scheme: self.colorScheme, accent: self.userAccent)
+        return AnyShapeStyle(fill)
+    }
+
+    /// On a bubble the pill takes that bubble's color: the writer's own, or yours.
+    static func bubbleFill(peerHue: Int?, scheme: ColorScheme, accent: Color?) -> Color {
+        if let peerHue {
+            return OpenClawChatParticipantColors.bubble(hue: peerHue, scheme: scheme)
+        }
+        return OpenClawChatTheme.userBubbleSurface(in: scheme, accent: accent)
     }
 }
 

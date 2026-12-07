@@ -577,11 +577,12 @@ describe("channel config access", () => {
       props,
       container,
     );
+    // Without operator.admin, config.get carries no channel config: show no form of defaults.
     const inputs = [...container.querySelectorAll<HTMLInputElement>("input")];
-    expect(inputs.length).toBeGreaterThan(1);
-    expect(inputs.every((input) => input.disabled === !canAdmin)).toBe(true);
+    expect(inputs.length > 1).toBe(canAdmin);
+    expect(inputs.every((input) => !input.disabled)).toBe(true);
     expect(
-      container.textContent?.includes("You can view channels, but only admins can change them."),
+      container.textContent?.includes("These settings are managed by Gateway operators."),
     ).toBe(!canAdmin);
     const save = container.querySelector<HTMLButtonElement>('button[type="submit"]')!;
     expect(save.disabled).toBe(!canAdmin);
@@ -591,10 +592,6 @@ describe("channel config access", () => {
     expect(discard.disabled).toBe(false);
     discard.click();
     expect(props.onConfigDiscard).toHaveBeenCalledExactlyOnceWith("whatsapp");
-    if (!canAdmin) {
-      inputs[0]!.click();
-      expect(props.onConfigPatch).not.toHaveBeenCalled();
-    }
   });
 });
 

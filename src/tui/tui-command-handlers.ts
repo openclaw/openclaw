@@ -362,7 +362,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
         }
         if (id === "thinking") {
           state.showThinking = value === "on";
-          void loadHistory();
+          void loadHistory("toggle-thinking");
         }
         tui.requestRender();
       },
@@ -401,8 +401,10 @@ export function createCommandHandlers(context: CommandHandlerContext) {
     let incarnation = captureTuiSessionIncarnation(state);
     const { selection, sessionId } = incarnation;
     const finishSessionTransition = beginSessionTransition(command);
+    let settleDraft: ((createdKey?: string) => void) | undefined;
     try {
       if (command === "new") {
+        settleDraft = context.beginNewSessionDraft?.();
         const result = await client.createSession(
           {
             key: `tui-${randomUUID()}`,
@@ -417,6 +419,8 @@ export function createCommandHandlers(context: CommandHandlerContext) {
         if (!result.key) {
           throw new Error("sessions.create returned no session key");
         }
+        settleDraft?.(result.key);
+        settleDraft = undefined;
         const adoption = setSession(result.key);
         incarnation = captureTuiSessionIncarnation(state);
         await adoption;
@@ -454,6 +458,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
         );
       }
     } finally {
+      settleDraft?.();
       finishSessionTransition();
     }
   };
@@ -778,8 +783,8 @@ export function createCommandHandlers(context: CommandHandlerContext) {
     const descriptor = resolveTuiCommandDescriptor(name);
     const command = sessionTransition.active;
     const commandName = descriptor?.name ?? "";
-    const sideQuestion = commandName === "btw" && args;
-    if (command && !sideQuestion && !["exit", "stop", "abort"].includes(commandName)) {
+    const chatDraft = args && (commandName === "btw" || commandName === "followup");
+    if (command && !chatDraft && !["exit", "stop", "abort"].includes(commandName)) {
       reportBlockedMessageSubmit({ status: "blocked", reason: "session-transition", command });
       return;
     }
@@ -1019,4 +1024,3 @@ export function createCommandHandlers(context: CommandHandlerContext) {
     openSessionSelector,
   };
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

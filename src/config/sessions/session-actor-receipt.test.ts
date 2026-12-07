@@ -458,30 +458,31 @@ it("commits an append when deep historical JSON cannot cross the reload transpor
   });
 });
 
-it.each([false, true])("restores only an exact preimage (delta=%s)", (changed) => {
-  const before = hot(1);
-  before.entry = { sessionId: "session", updatedAt: 1, label: "removed", inputTokens: 3 };
-  const entry = changed
-    ? { sessionId: "session", updatedAt: 2, inputTokens: 3, outputTokens: 4 }
-    : before.entry;
-  const outcome = createSessionActorCommittedOutcome({
-    phase: changed ? "patch" : "appendTranscriptEvent",
-    command: { commandId: "append", phaseId: "turn" },
-    before,
-    after: { ...hot(2), entry },
-    applied: { value: { projectionNeedsReconcile: false }, reducers: [] },
-  });
-  const wire = projectSessionActorCommittedOutcome(outcome, before);
-  expect(wire.receipt.postimage.entry).toBeUndefined();
-  for (const reference of [undefined, { ...before, writeToken: "another-revision" }]) {
-    expect(() => restoreSessionActorCommittedOutcome(wire, reference)).toThrow(
+it.each([false, true])(
+  "restores the complete receipt from its admitted preimage (delta=%s)",
+  (changed) => {
+    const before = hot(1);
+    before.entry = { sessionId: "session", updatedAt: 1, label: "removed", inputTokens: 3 };
+    const entry = changed
+      ? { sessionId: "session", updatedAt: 2, inputTokens: 3, outputTokens: 4 }
+      : before.entry;
+    const outcome = createSessionActorCommittedOutcome({
+      phase: changed ? "patch" : "appendTranscriptEvent",
+      command: { commandId: "append", phaseId: "turn" },
+      before,
+      after: { ...hot(2), target: before.target, entry },
+      applied: { value: { projectionNeedsReconcile: false }, reducers: [] },
+    });
+    const wire = structuredClone(projectSessionActorCommittedOutcome(outcome, before));
+    expect(() => restoreSessionActorCommittedOutcome(wire, undefined)).toThrow(
       "Session actor receipt entry reference is unavailable",
     );
-    expect(wire.receipt.postimage.entry).toBeUndefined();
-  }
-  expect(restoreSessionActorCommittedOutcome(wire, before).receipt.postimage.entry).toEqual(entry);
-  expect(before.entry).toMatchObject({ label: "removed", updatedAt: 1 });
-});
+    const restored = restoreSessionActorCommittedOutcome(wire, before);
+    expect(restored).toStrictEqual(outcome);
+    expect(restored.receipt.postimage.target).toBe(before.target);
+    expect(before.entry).toMatchObject({ label: "removed", updatedAt: 1 });
+  },
+);
 
 it.each(["append", "tool", "patch", "adopt"] as const)(
   "bounds receipts against the resident or admitted preimage of a %s command",

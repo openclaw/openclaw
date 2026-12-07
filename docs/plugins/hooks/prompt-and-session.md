@@ -53,19 +53,26 @@ Use the phase-specific hooks for new plugins:
   behavior.
   Return `prependContext`, `appendContext`, `systemPrompt`,
   `prependSystemContext`, `appendSystemContext`, or `toolsAllow`. `toolsAllow`
-  can only narrow the host-resolved tool surface for the current turn; `[]`
-  submits no optional tools, while omitting it leaves the existing surface unchanged.
-  Restrictions returned by multiple hooks are intersected. The embedded runner
-  and Copilot harness apply this field to their turn-scoped submitted tool
-  surfaces. The Codex app-server harness rejects restrictive values because its
-  dynamic tools are thread-scoped and Codex `turn/start` has no tool-surface
-  override; use the embedded or Copilot runtime when a plugin requires this
-  policy.
+  limits which optional tools can run on supported runtimes. `[]` allows none
+  on this turn; omitting the field adds no restriction. Multiple hooks can
+  only narrow the list. The embedded runner [keeps tool definitions stable between turns](/reference/prompt-caching#stable-tools-between-turns):
+  tools already shown to the model stay visible, but denied calls do not run.
+  Copilot filters the tool definitions it submits for the turn. The Codex
+  app-server harness rejects restrictive lists because its tools are set for
+  the thread. [Agents API](/plugins/agentsapi#current-limitations) does not
+  enforce this hook restriction.
 - `before_prompt_build` with `{ requiresToolAuthority: true }`: runs in a
   second, post-policy phase. Use it when prompt enrichment reads data through
   a tool-backed capability and the same turn must be allowed to call that
   tool. See [Authorized prompt
   enrichment](/plugins/hooks/prompt-and-session#authorized-prompt-enrichment).
+  Use `{ requiresToolAuthority: "after-prefilter" }` for optional enrichment.
+  The Decision tool prefilter can then narrow the available tools before the hook runs.
+  Before reading plugin-private data for a tool, check
+  `ctx.toolAuthority?.routeForPluginTool?.(pluginId, toolName)`. Return early if
+  the route is absent. The embedded runner
+  verifies a direct, Tool Search or Code Mode binding. When a harness cannot
+  attest the final route, the hook skips that lookup.
 - `heartbeat_prompt_contribution`: retains its public name for receipt-owned
   proactive automation jobs and returns `prependContext` or `appendContext`.
   It adds monitoring context without changing user-initiated turns. It does not
@@ -275,6 +282,9 @@ images. This hook remains limited to runners that implement it. Return `{ outcom
 to stop the run before the model reads the prompt. `reason` is internal;
 `message` is the user-facing replacement. Only `pass` and `block` outcomes are
 supported; unsupported decision shapes are rejected.
+
+If `before_agent_reply` answers instead of running the model, input deferred
+for the model gate is saved in chat history but excluded from model context.
 
 When a run is blocked, OpenClaw stores only the replacement text in
 `message.content` plus non-sensitive block metadata such as the blocking

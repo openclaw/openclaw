@@ -13,6 +13,7 @@ import { withoutMemberInvitations } from "../../lib/chat/human-mentions.ts";
 import { copyToClipboard } from "../../lib/clipboard.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
+import { canInviteNewFromMentions } from "../../lib/openclaw-id/mention-invite-availability.ts";
 import { readSessionMethodAccess } from "../../lib/session-method-access.ts";
 import {
   areUiSessionKeysEquivalent,
@@ -220,6 +221,7 @@ export abstract class ChatPaneSharingActions extends ChatPaneSidePanels {
       inviteAccessAvailable:
         isGatewayMethodAdvertised(this.context.gateway.snapshot, "session.members.setAccess") ===
         true,
+      inviteNew: canInviteNewFromMentions(this.context),
       members: this.state
         ? this.collaboration.sharingStates.get(this.sessionSharingCacheKey(this.state.sessionKey))
             ?.result?.members

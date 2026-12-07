@@ -301,6 +301,8 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
                     phase === "execution" ? boundClientGrant.mintCronRequesterGrant : undefined,
                   agentId,
                   sessionKey: requestContext.sessionKey,
+                  // Same run model the coding tools carry; spawn completions wake on it.
+                  sessionEventModel: requestContext.requesterModel,
                   requesterOrigin: requestContext.requesterOrigin,
                   turnSourceChannel: requestContext.messageProvider,
                   turnSourceLocal:
@@ -324,7 +326,10 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
           // Tools capture their creator at construction, not the later HTTP execution scope.
           let scopedTools: Awaited<ReturnType<typeof toolCache.resolve>>;
           try {
+            const restoreExecRequest = boundClientGrant?.withExecRequestTurn;
             const resolveTools = () =>
+              restoreExecRequest ? restoreExecRequest(resolveToolsInScope) : resolveToolsInScope();
+            const resolveToolsInScope = () =>
               withAgentQuestionAnswerAuthority(boundClientGrant?.questionAnswerAuthority, () =>
                 toolCache.resolve({
                   context: requestContext,
@@ -333,6 +338,7 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
                   messageActionTurnCapability: boundClientGrant?.messageActionTurnCapability,
                   // Only a run-bound CLI grant carries a verified turn sender's audience.
                   memoryAudience: boundClientGrant?.memoryAudience,
+                  skillsSnapshot: boundClientGrant?.skillsSnapshot,
                   cfg: boundClientGrant?.toolPolicyConfig ?? cfg,
                   signal: requestAbort.signal,
                   authProfileStore: boundClientGrant?.toolAuth?.store,
@@ -496,13 +502,21 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
                   runWithTrackedCancellation(
                     // Runtime shutdown must reach a cooperating tool while it still holds the
                     // response open; the request signal alone waits for the socket to close.
-                    AbortSignal.any([requestAbort.signal, work.signal]),
+                    AbortSignal.any([
+                      requestAbort.signal,
+                      work.signal,
+                      ...(boundClientGrant?.abortSignal ? [boundClientGrant.abortSignal] : []),
+                    ]),
                     handleRequest,
                   ),
                 );
-              response = await (runRequestScope
-                ? runInMcpGrantRequestScope(runRequestScope, handleAsCaller)
-                : handleAsCaller());
+              const handleInRequestScope = () =>
+                runRequestScope
+                  ? runInMcpGrantRequestScope(runRequestScope, handleAsCaller)
+                  : handleAsCaller();
+              response = await (boundClientGrant?.withExecRequestTurn
+                ? boundClientGrant.withExecRequestTurn(handleInRequestScope)
+                : handleInRequestScope());
             } finally {
               markMcpLoopbackToolCallFinished(cliCaptureHandle);
             }

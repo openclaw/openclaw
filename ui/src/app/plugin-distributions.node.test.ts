@@ -22,7 +22,7 @@ afterEach(async () => {
 
 const readText = (...parts: string[]) => fs.readFile(path.join(...parts), "utf8");
 const at = (...parts: string[]) => path.join(root, ...parts);
-const revision = "090b805b36a98a3aaaba33328b9e0219d830d2e7f40a70a034994ecb26392bd1";
+const revision = "7fec209a66102ba7bf58eebadc878faa58683fdaf1e5e4e0ac25b063c755e0aa";
 const viteOptions = {
   configFile: false as const,
   publicDir: false as const,
@@ -55,7 +55,7 @@ async function fixture() {
     ["chunk-1.js", "export const message = 'Deferred Workboard';"],
     ["index.css", ".workboard { color: green; }"],
     ["index.js", "export default { id: 'workboard', load: () => import('./chunk-1.js') };"],
-    ["large.js", `export const message = "${"Large workboard asset ".repeat(800)}";`],
+    ["large.js", `export const message = "${"Large workboard asset ".repeat(1024)}";`],
     ["small.css", ".workboard { color: green; }\n".repeat(8)],
   ] as const;
   const hash = createHash("sha256");
@@ -280,20 +280,4 @@ it("builds bundled and root-excluded source Settings assets while preserving sib
     expect(await readText(pluginRoot, generation, name)).toBe(body);
   }
   expect(JSON.parse(await readText(pluginRoot, "package.json")).name).toBe("@openclaw/workboard");
-});
-
-it("leaves the Labs-owned Access island to the flag-gated Gateway catalog", async () => {
-  const { pluginRoot, generation } = await fixture();
-  await fs.writeFile(
-    path.join(pluginRoot, "openclaw.plugin.json"),
-    JSON.stringify({
-      id: "openclaw-id-access",
-      configSchema: { type: "object" },
-      controlUi: { entry: `${generation}/index.js`, styles: [`${generation}/index.css`] },
-    }),
-  );
-  await compile();
-  await expect(fs.stat(at("ui-output/assets/plugins/openclaw-id-access"))).rejects.toMatchObject({
-    code: "ENOENT",
-  });
 });

@@ -757,6 +757,38 @@ describe("sidebar attention source publication", () => {
     },
   );
 
+  it("shows one Inbox row per automation that can run as a script until it is dismissed or switched", async () => {
+    vi.useFakeTimers();
+    const request = inventoryRequest(() => {
+      const page = cronPage("disk", "ok");
+      page.jobs[0]!.scriptOffer = { tokensPerRun: 15_900 };
+      return page;
+    });
+    const harness = startAuthenticatedStore(request);
+    const attention = harness.attention;
+    store = attention;
+    await vi.advanceTimersByTimeAsync(0);
+    const offers = () => attention.entries.filter((entry) => entry.type === "attention");
+    expect(offers()).toMatchObject([
+      {
+        label: "disk",
+        detail: "Can run as a script and save about 15.9k tokens per run",
+        action: { kind: "navigate", routeId: "cron", search: "?job=disk" },
+      },
+    ]);
+    const job = eventJob({ id: "disk", name: "disk", state: { lastRunStatus: "ok" } });
+    harness.emitEvent("cron", { action: "finished", jobId: job.id, job });
+    expect(offers()).toEqual([]);
+    harness.emitEvent("cron", {
+      action: "finished",
+      jobId: job.id,
+      job: { ...job, state: { ...job.state, scriptOffer: {} } },
+    });
+    expect(offers()).toHaveLength(1);
+    attention.dismiss({ kind: "automationScriptOffer", signature: "disk" });
+    expect(offers()).toEqual([]);
+  });
+
   it("keeps the indicator while a replacement inventory is only partially loaded", async () => {
     const remaining = deferred<CompactCronPage>();
     let reads = 0;

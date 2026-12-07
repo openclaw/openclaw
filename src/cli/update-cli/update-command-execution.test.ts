@@ -251,7 +251,7 @@ describe("mutable update execution", () => {
     "admits activation only when Doctor can migrate (migrating=$migrating, live owner=$owner, retained=$retained, owned service=$owned)",
     async ({ migrating, owner, retained, owned }) => {
       await withTestDir({ prefix: "migration-owner-" }, async (state) => {
-        // #202700: a Gateway this update does not stop keeps Doctor out of maintenance.
+        // A Gateway this update does not stop keeps Doctor out of maintenance.
         vi.stubEnv("OPENCLAW_STATE_DIR", state);
         const external = path.join(state, "..", "archive-data", "openclaw-agent.sqlite");
         const read = vi
@@ -320,7 +320,7 @@ describe("mutable update execution", () => {
     "refuses before the Gateway stops while a node service keeps the state open (node=$node, node state=$nodeState)",
     async ({ node, nodeState }) => {
       await withTestDir({ prefix: "update-node-" }, async (state) => {
-        // #203457: the node host keeps openclaw.sqlite open, so update Doctor cannot take exclusion.
+        // The node host keeps openclaw.sqlite open, so update Doctor cannot take exclusion.
         vi.stubEnv("OPENCLAW_STATE_DIR", state);
         const alias = path.join(path.dirname(state), `${path.basename(state)}-alias`);
         await fs.symlink(state, alias);

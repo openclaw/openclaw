@@ -36,18 +36,24 @@ function bundledPluginFile(pluginId: string, relativePath: string, suffix = ""):
 // Package scripts, workflows, Docker scenarios, and documented maintainer commands invoke these
 // files by path. They are executable roots rather than importable library modules.
 const repositoryScriptEntries = [
-  "scripts/check-update-lines-ratchet.mts!",
   "scripts/perf/ci-adaptive-scoring-measure.mjs!",
   "scripts/perf/cron-run-history-sort-measure.mjs!",
   "scripts/perf/ui-e2e-worker-affinity-measure.mts",
+  "scripts/perf/worker-launch-build.ts!",
+  "scripts/perf/worker-boot-measure.mts!",
+  "scripts/perf/worker-bundle-delta-measure.mjs!",
   "scripts/perf/isolated-completion-registry-measure.ts!",
   "scripts/perf/audit-retention-fixture.mjs!",
   "scripts/ios-theme-palettes.mjs!",
   "scripts/perf/file-log-main-thread-measure.mjs!",
   "scripts/perf/session-history-page-reads-measure.ts!",
+  "scripts/perf/session-archive-retention-measure.ts!",
   "scripts/diagnostics/windows-link-service.mjs!",
   "scripts/boat-release-runner.mjs!",
+  // The Crabbox staging wrapper spawns this independent writer owner by path.
+  "scripts/crabbox-staging-writer-owner.mts!",
   "scripts/build-iroh.mjs!",
+  "scripts/generate-model-profile-base.mjs!",
   // The macOS packager verifies the staged app before signing.
   "scripts/lib/mac-runtime-portability.mjs!",
   "scripts/lib/tsdown-memory-admission.mts!",
@@ -76,6 +82,8 @@ const repositoryScriptEntries = [
   "test/scripts/fixtures/mantis-telegram-failure.mts",
   // Spawned directly by beam-handoff.joined.e2e.test.ts.
   "test/fixtures/beam-live-handoff-client/beam.mjs",
+  // Run directly by the model profile parity fixture guide.
+  "test/fixtures/model-profile-parity/inventory.mjs!",
   // Spawned directly by fs-safe-drvfs-calls.test.ts under Node and Bun.
   "test/fixtures/fs-safe-drvfs-calls.mjs!",
   // Forked by update-command-doctor-child.test.ts to model the successor's state swap.
@@ -132,12 +140,16 @@ const repositoryScriptEntries = [
   // Package scripts execute these maintained generators, whose inputs are production contracts.
   "scripts/generate-runtime-script-assets.mjs!",
   "scripts/generate-static-validators.mts!",
+  // The resident launcher embeds this resolver through generate-runtime-script-assets.mjs.
+  "src/update/launcher-config.ts!",
   // ToolOperationCatalog.swift consumes this CLI's generated wording catalog.
   "scripts/tool-operations.ts!",
   // src/daemon/systemd-directives.ts documents this node regeneration command.
   "scripts/generate-systemd-directives.mjs!",
   // ui:validators:gen/check compile canonical payload schemas into browser runtime guards.
   "scripts/generate-control-ui-validators.mts!",
+  // providers:names:gen/check project manifest provider names for server and clients.
+  "scripts/generate-provider-display-names.mts!",
   // Immutable activation and release deployment launch this packaged entry by path.
   "gateway-prewarm.mjs!",
   "apps/linux/scripts/test-runtime-boundary.mjs!",
@@ -164,7 +176,7 @@ const repositoryScriptEntries = [
   "scripts/ci-adaptive-costs.mjs!",
   // The scheduled-run execution context design invokes this development replay by path.
   "scripts/dev/cron-context-replay.mts!",
-  // #183131 invokes this fresh-process cron flake workload by path.
+  // Standalone cron flake workload; invoke it by path for fresh-process samples.
   "scripts/perf/repeat-cron-test.mjs!",
   // Its header documents the paired operator-role currency-check benchmark.
   "scripts/perf/operator-role-source-policy-measure.mjs!",
@@ -196,7 +208,8 @@ const repositoryScriptEntries = [
   ".github/actions/setup-node-env/dependency-fingerprint.mjs!",
   ".github/actions/setup-node-env/seed-bun-from-image.mjs!",
   ".github/actions/setup-node-env/transform-fingerprint.mjs!",
-  // setup-pnpm-store-cache invokes this helper from composite-action YAML.
+  // setup-pnpm-store-cache invokes these helpers from composite-action YAML.
+  ".github/actions/setup-pnpm-store-cache/check-pnpm-version.mjs!",
   ".github/actions/setup-pnpm-store-cache/seed-pnpm-from-image.mjs!",
   "apps/android/scripts/build-release-artifacts.ts!",
   // scripts/README.md invokes this warm-interaction benchmark CLI by path.
@@ -225,7 +238,7 @@ const repositoryScriptEntries = [
   // scripts/README.md invokes these exact memory-search benchmarks by path.
   "scripts/bench-memory-search.mjs!",
   "scripts/bench-memory-search-sqlite.mjs!",
-  // #180983 invokes this isolated plugin-registration benchmark CLI by path.
+  // The source header documents how to invoke the isolated plugin-registration benchmark.
   "scripts/bench-plugin-registration.mts!",
   // The cold-load benchmark guide invokes this opt-in CLI by path.
   "scripts/bench-control-ui-cold-load.ts!",
@@ -238,11 +251,11 @@ const repositoryScriptEntries = [
   "scripts/perf/hosted-doctor-measure.mts!",
   // scripts/control-ui-retention/README.md invokes this opt-in production census.
   "scripts/control-ui-retention/retention-suite.ts!",
-  // #179175 invokes this development-loop benchmark CLI by path.
+  // scripts/README.md invokes this development-loop benchmark CLI by path.
   "scripts/bench-control-ui-dev-loop.mts!",
   // The Control UI development guide invokes this watcher/dispatch diagnostic.
   "scripts/bench-control-ui-hmr.mts!",
-  // #179449 documents this document-handler benchmark CLI by path.
+  // The source header documents this document-handler benchmark CLI by path.
   "scripts/bench-control-ui-document.ts!",
   // The channel-turn benchmark guide invokes this opt-in CLI by path.
   "scripts/bench-channel-turn.mts!",
@@ -255,6 +268,8 @@ const repositoryScriptEntries = [
   "scripts/perf/slow-wait-holder-measure.ts!",
   "scripts/perf/session-entry-projection-measure.ts!",
   "scripts/perf/session-lifecycle-delete-sql-measure.ts!",
+  // The source header documents this opt-in transcript assertion benchmark.
+  "scripts/perf/session-source-assertion-measure.ts!",
   // docs/reference/test/performance.md invokes the Decision transport comparison driver.
   "scripts/bench-decision-transport.mts!",
   // docs/reference/test/performance.md invokes the frozen-revision benchmark builder.
@@ -280,6 +295,8 @@ const repositoryScriptEntries = [
   "scripts/perf/plugin-invocation-scope-measure.ts!",
   "scripts/perf/prepared-plugin-lease-measure.mjs!",
   "scripts/perf/plugin-state-polling.mts!",
+  "scripts/perf/prepared-repository-startup.mts!",
+  "scripts/perf/prepared-repository-node.mts!",
   "scripts/bench-codex-validators.mts!",
   "scripts/bench-control-ui-navigation.ts!",
   // Per-method delay census and cross-engine readiness comparison.
@@ -299,10 +316,13 @@ const repositoryScriptEntries = [
   "scripts/perf/sandbox-paths-measure.ts!",
   "scripts/perf/github-publication-snapshot-measure.ts!",
   "scripts/perf/github-detail-retention.ts!",
+  "scripts/perf/github-external-content.ts!",
   "scripts/perf/tool-result-lifecycle-measure.ts!",
   "scripts/perf/tool-search-retention.ts!",
+  "scripts/perf/code-mode-mcp-catalog-measure.ts!",
   "scripts/perf/tool-catalog-rewrap-measure.ts!",
   "scripts/perf/workspace-reconciliation-measure.ts!",
+  "scripts/perf/worker-workspace-preparation-measure.ts!",
   "scripts/perf/workspace-snapshot-read-measure.ts!",
   "scripts/perf/workspace-git-main-thread-measure.mjs!",
   "scripts/perf/session-create-root-measure.mjs!",
@@ -370,6 +390,8 @@ const repositoryScriptEntries = [
   "scripts/e2e/anthropic-cache-live.mts!",
   "scripts/e2e/lib/browser-cdp-snapshot/assert-snapshot.mjs!",
   "scripts/e2e/lib/browser-cdp-snapshot/fixture-server.mjs!",
+  // The browser profiles Docker scenario copies this script into the container and runs it.
+  "scripts/e2e/lib/browser-plugin-profiles/assert-tab-isolation.mjs!",
   // The Bun-only smoke runs this harness by path and loads the preload through BUN_OPTIONS.
   "scripts/e2e/lib/bun-only-runtime/harness.mjs!",
   "scripts/e2e/lib/bun-only-runtime/spawn-trace-preload.mjs!",
@@ -408,6 +430,7 @@ const repositoryScriptEntries = [
   // Installed-package authority proof runs by path and injects its worker preload via NODE_OPTIONS.
   "scripts/e2e/lib/paired-node-skills-authority/scenario.mjs!",
   "scripts/e2e/lib/paired-node-skills-authority/pause-worker.mjs!",
+  "scripts/e2e/lib/npm-onboard-channel-agent/memory-fingerprint.mjs!",
   "scripts/e2e/lib/npm-telegram-live/prepare-package.mts!",
   "scripts/e2e/lib/onboard/assert-config.mjs!",
   "scripts/e2e/lib/onboard/write-config.mjs!",
@@ -553,7 +576,7 @@ const repositoryScriptEntries = [
   "scripts/preflight-frozen-target-contracts.mjs!",
   // The documented stable-to-candidate Goal upgrade proof runs as a standalone CLI.
   "scripts/proof-control-ui-goal-upgrade.ts!",
-  // #175328 invokes this real agent-exec streaming proof by path.
+  // The agent-exec streaming proof runs as a standalone CLI.
   "scripts/proof-final-answer-stream.mts!",
   // Generates the checked-in native protocol models from core descriptor metadata.
   "scripts/protocol-gen.ts!",
@@ -804,7 +827,7 @@ const rootEntries = [
   // OpenGrep rule tests read these as static source inputs; they are never executed.
   "security/opengrep/rules/*/*.{js,ts}!",
   "{openclaw,docker-entrypoint}.mjs!",
-  // Desktop service integration consumes this API in the staged builder/app cutover (#172569).
+  // Desktop service integration consumes this API in the staged builder/app cutover.
   // Remove this audit root after those in-tree callers land.
   "cli-invocation.mjs!",
   // update-command-node-runtime-resolution loads this package-root module by absolute URL.
@@ -815,10 +838,10 @@ const rootEntries = [
   // audit roots once accept-input, transcript, and delivery callers activate it.
   "src/config/sessions/session-actor-contract.ts!",
   "src/config/sessions/session-actor-durable.ts!",
-  // PR #174294 stages the local credential owner without activating production consumers.
+  // The local credential owner is staged without active production consumers.
   // Remove this audit root when the client credential cutover wires those consumers.
   "src/infra/client-credential-store.ts!",
-  // PR #202654 stages the restricted writer transport ahead of its Session Share handlers.
+  // The restricted writer transport is staged ahead of its Session Share handlers.
   // Remove this audit root when they consume prepareGatewayPublicationTransportV1.
   "src/gateway/publication-reader.ts!",
   // Startup metadata renders source help through a generated child module's file-URL import.
@@ -1249,7 +1272,7 @@ const config = {
     // This worker-thread proof entry is loaded from its test with new URL(),
     // which Knip cannot discover as a static import.
     "src/worker/repro-worker-connection-closing-window.ts",
-    // Dormant host half of the durable cross-store source fence (#168018). Its real
+    // Dormant host half of the durable cross-store source fence. Its real
     // broker tests are the only importer until GitHub publication, session titles,
     // or worktree finalization adopt it; drop this entry with that first caller.
     "src/infra/sqlite-source-fence-admission.ts",
@@ -1270,9 +1293,9 @@ const config = {
     // Direct release-checkout and global-package boundary tests consume these helpers;
     // the full-tree scan still audits their exports against those consumers.
     "src/cli/update-cli/update-command-git.ts": ["exports"],
-    // These in-module helpers are direct seams in compaction-floor.test.ts and
+    // These in-module helpers are direct seams in checkpoint.test.ts and
     // package-release-retention.test.ts. The full-tree scan verifies those consumers.
-    "packages/agent-core/src/harness/compaction/compaction-floor.ts": ["exports"],
+    "src/agents/sessions/compaction/checkpoint.ts": ["exports"],
     "src/infra/package-release-retention.ts": ["exports"],
     "src/infra/package-release-slot.ts": ["exports"],
     // P3-6c.1 stages manifest write/archive and typed replacement outcomes for P3-6c.2.
@@ -1281,7 +1304,7 @@ const config = {
     "src/infra/database-port-recovery.ts": ["exports"],
     "src/infra/sqlite-snapshot.ts": ["exports"],
     "scripts/**": ["exports", "nsExports", "types", "nsTypes", "enumMembers", "namespaceMembers"],
-    // PR2a admits physical facts now; PR2b routes state maintenance to these capabilities.
+    // Physical facts are available before state maintenance starts using them.
     // The full-tree test-aware scan still audits their boundary-test consumers.
     "src/infra/database-engine/physical-facts.ts": ["exports"],
     // Focused config-migration and exec-approval tests exercise these semantic owners directly;
@@ -1296,6 +1319,8 @@ const config = {
     "src/gateway/plugin-command-scheduled-run.ts": ["exports"],
     // Cron regression fixtures reset the process-wide provider backoff between cases.
     "src/cron/service/provider-backoff.ts": ["exports"],
+    // Session-state tests seed explicit watch cursors directly; spawns seed them in production.
+    "src/sessions/session-state-events.ts": ["exports"],
     // Cookie and plugin-route tests exercise the authorization step directly.
     "src/gateway/http-auth-plugin-cookie.ts": ["exports"],
     // Post-ready release tests drive the lean deferral clock with these bounds.
@@ -1400,8 +1425,6 @@ const config = {
     "src/gateway/openclaw-id/tunnel-principal.ts": ["types"],
     "src/gateway/openclaw-id/tunnel-runtime.ts": ["exports"],
     "src/gateway/openclaw-id/tunnel-supervisor.ts": ["exports", "types"],
-    "extensions/openclaw-id-access/browser/owner-signing.ts": ["exports"],
-    "extensions/openclaw-id-access/browser/people-format.ts": ["exports"],
   },
   workspaces: {
     ".": {
@@ -1483,12 +1506,13 @@ const config = {
           "scripts/control-ui-parity/vitest.config.ts",
           "scripts/control-ui-retention/vitest.config.ts",
           "test/vitest.codex-worker-authority.config.ts",
-          "extensions/openclaw-id-access/test/member-devices.vitest.config.ts",
         ],
       },
       project: [
         ".github/actions/**/*.{js,mjs,cjs,ts,mts,cts}!",
         "apps/**/*.{js,mjs,cjs,ts,mts,cts}!",
+        // The full-tree scan follows the installer workflows; their verifier is not shipped.
+        "apps/linux/tests/windows_installer_smoke.mjs",
         "config/**/*.{ts,mts,cts}!",
         "config/knip-dynamic-consumers.mjs!",
         "config/knip-vite-consumers.mjs!",
@@ -1531,7 +1555,7 @@ const config = {
         "vitest*.ts!",
         // The standalone Solid compiler smoke is not a production import.
         "src/solid-smoke/solid-smoke.tsx!",
-        // Solid presentation primitives (#168576) and the chat render lifecycle (#168657) land
+        // Solid presentation primitives and the chat render lifecycle land
         // before their page and chat consumers; drop each entry with its first production importer.
         "src/components/solid/*.tsx!",
         "!src/components/solid/*.test.tsx!",
@@ -1655,6 +1679,11 @@ const config = {
       "test/journal-allocation-probe.mjs!",
     ]),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/copilot-proxy`]: bundledPluginWorkspace(),
+    [`${BUNDLED_PLUGIN_ROOT_DIR}/crabbox`]: bundledPluginWorkspace([
+      "scripts/capture-runtime-transfer-setup.mjs!",
+      // crabbox-apps/SKILL.md has agents run this bundled script by path.
+      "skills/crabbox-apps/scripts/direct-portal.mjs!",
+    ]),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/codex`]: bundledPluginWorkspace([
       // Provider runtime and harness surfaces are reached through plugin
       // registration contracts rather than static imports from the entrypoint.
@@ -1759,10 +1788,6 @@ const config = {
       "session-catalog-plugin.ts!",
     ]),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/opencode-go`]: bundledPluginWorkspace(),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/openclaw-id-access`]: bundledPluginWorkspace([
-      // Opt-in member-device visual proof selects this config directly through Vitest.
-      "test/member-devices.vitest.config.ts",
-    ]),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/openrouter`]: bundledPluginWorkspace([
       // OAuth, model, and media provider helpers are runtime/plugin surfaces.
       "image-generation-provider.ts!",

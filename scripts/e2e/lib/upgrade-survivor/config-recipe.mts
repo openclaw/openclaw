@@ -124,6 +124,11 @@ const scenarioConfigSteps = new Map<string, ConfigStep[]>([
         argv: ["config", "set", "tools.allow", '["read","skill_workshop"]', "--strict-json"],
       },
       {
+        id: "workspace-only-read",
+        intent: "workspace-only-read",
+        argv: ["config", "set", "tools.fs.workspaceOnly", "true", "--strict-json"],
+      },
+      {
         id: "logging-file",
         intent: "logging",
         // Raw debug output stays in the isolated home, outside uploaded artifact roots.
@@ -413,6 +418,26 @@ function* adaptRecipeForBaseline(
       };
     }
     yield adaptStepForBaseline(step, baselineVersion);
+    if (
+      scenario === "plugin-deps-cleanup" &&
+      step.id === "agents" &&
+      (compareReleaseVersions(pinnedVersion ?? "", "2026.9.1") ?? -1) >= 0
+    ) {
+      yield {
+        id: "retired-openai-image-models",
+        intent: "retired-openai-image-models",
+        argv: [
+          "config",
+          "set",
+          "agents.defaults.mediaModels.image",
+          JSON.stringify({
+            primary: "openai/gpt-image-1",
+            fallbacks: ["other/image", "openai/gpt-image-1-mini@openai:work"],
+          }),
+          "--strict-json",
+        ],
+      };
+    }
   }
 }
 

@@ -185,10 +185,7 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
     } = input;
     nativeHeader.externalPanelsToggle = externalPanelsToggle;
     const desktopFrame =
-      this.sessionPresentation === "desktop" &&
-      !catalog &&
-      !this.compact &&
-      !this.onBackToSubagents;
+      this.sessionPresentation === "desktop" && !catalog && !this.compact && !this.subagentReader;
     const main = sidebarMainPanel(sidebarLayout);
     const side = sidebarActivePanel(sidebarLayout);
     const destinations = {
@@ -440,7 +437,7 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
                 }
               : undefined,
           },
-          mobile: this.viewport?.mergedChrome === true && !this.onBackToSubagents,
+          mobile: this.viewport?.mergedChrome === true && !this.subagentReader,
           nativePresentation: this.sessionPresentation,
           mobileHost,
           contentPending:
@@ -458,10 +455,10 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
           },
         }
       : undefined;
-    const subagentHeader = this.onBackToSubagents
+    const subagentHeader = this.subagentReader
       ? {
           sessionKey: state.sessionKey,
-          onBack: this.onBackToSubagents,
+          ...this.subagentReader,
           title: this.resolveHeaderSessionTitle(selectedSession),
           stop: subagentStop,
           details: headerDetails,

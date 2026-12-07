@@ -1,7 +1,10 @@
 // Unit-fast test discovery and classification helpers for fast local routing.
 import fs from "node:fs";
 import path from "node:path";
-import { isAgentsCoreIsolatedTestFile } from "./vitest.agents-paths.mjs";
+import {
+  isAgentsCoreIsolatedTestFile,
+  isAgentsSpawnProductionBoundaryTestFile,
+} from "./vitest.agents-paths.mjs";
 import { cliProcessTestFiles } from "./vitest.cli-process-paths.mjs";
 import { commandsLightTestFiles } from "./vitest.commands-light-paths.mjs";
 import { isDatabaseWorkerCoreTestFile } from "./vitest.database-worker-core-paths.mjs";
@@ -421,6 +424,30 @@ function collectUnitFastCandidateInventory(cwd, selected) {
   return inventory;
 }
 
+export function prepareUnitFastTestFileInventory(files) {
+  const cwd = normalizeRepoPath(process.cwd());
+  if (unitFastCandidateInventoryByCwd.has(JSON.stringify([cwd, undefined]))) {
+    return;
+  }
+  const selected = [...new Set(files.map(normalizeRepoPath))].filter(
+    (file) =>
+      isUnitFastCandidateFile(file) &&
+      !unitFastCandidateInventoryByCwd.has(JSON.stringify([cwd, [file]])),
+  );
+  if (selected.length < 2) {
+    return;
+  }
+  const inventory = new Set(collectUnitFastCandidateInventory(cwd, selected));
+  // Carry this batch's membership into the existing per-file process snapshot.
+  // Do not analyze bodies or seed a full inventory for a partial selection.
+  for (const file of selected) {
+    unitFastCandidateInventoryByCwd.set(
+      JSON.stringify([cwd, [file]]),
+      inventory.has(file) ? [file] : [],
+    );
+  }
+}
+
 function normalizeScopedDir(dir) {
   const normalized = normalizeRepoPath(dir ?? "").replace(/^\.\/+|\/+$/gu, "");
   return normalized === "." ? "" : normalized;
@@ -523,6 +550,8 @@ function analyzeUnitFastTestFile(cwd, file) {
     analysis = { file, unitFast: false, reasons: ["database-worker-owner"] };
   } else if (isAgentsCoreIsolatedTestFile(file)) {
     analysis = { file, unitFast: false, reasons: ["agents-core-isolated-owner"] };
+  } else if (isAgentsSpawnProductionBoundaryTestFile(file)) {
+    analysis = { file, unitFast: false, reasons: ["agents-spawn-production-boundary-owner"] };
   } else if (isToolingIsolatedTestFile(file)) {
     // Explicit project ownership wins over inferred eligibility so full-suite
     // configs cannot run the same stateful tooling test in two worker pools.

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -15,14 +16,67 @@ import {
   LLAMA_CPP_PROVIDER_ID,
 } from "./defaults.js";
 import { resolveLlamaCppModelCandidates } from "./model-catalog.js";
+import { formatLlamaServerRuntimeError } from "./runtime-error.js";
 import { authContext, config, GIB, mocks, modelPath, tempRoot } from "./setup.test-support.js";
 
 const { detectLlamaCppSetup, prepareLlamaCppSetup, runLlamaCppSetup } = await import("./setup.js");
 const { UnsupportedLlamaServerHostError } = await import("./llama-server-install.js");
 
+it("reclaims stale model and runtime staging before measuring setup disk space", async () => {
+  const ctx = authContext(true);
+  providerFor(ctx.config).localService = localService();
+  ctx.config.memory = localMemory();
+  vi.stubEnv("OPENCLAW_STATE_DIR", tempRoot);
+  const runtimeDir = path.join(tempRoot, "tools", "llama.cpp");
+  const staleModel = path.join(
+    tempRoot,
+    `${DEFAULT_LLAMA_CPP_MODEL_CACHE_FILE}.partial-${randomUUID()}`,
+  );
+  const unrelated = path.join(tempRoot, `notes.txt.partial-${randomUUID()}`);
+  const customModel = path.join(tempRoot, `personal.gguf.partial-${randomUUID()}`);
+  ctx.config.memory = localMemory(customModel);
+  const staleRuntime = path.join(runtimeDir, `.extract-${randomUUID()}`);
+  const old = new Date(Date.now() - 11 * 60_000);
+  try {
+    await fs.mkdir(staleRuntime, { recursive: true });
+    await fs.writeFile(staleModel, "partial");
+    await fs.utimes(staleModel, old, old);
+    await fs.utimes(staleRuntime, old, old);
+    for (const file of [unrelated, customModel]) {
+      await fs.writeFile(file, "GGUFkeep");
+      await fs.utimes(file, old, old);
+    }
+    const cancelled = new Error("setup cancelled");
+    await expect(
+      runLlamaCppSetup({ ...ctx, embeddingOnly: true, signal: AbortSignal.abort(cancelled) }),
+    ).rejects.toBe(cancelled);
+    expect(await fs.readFile(staleModel, "utf8")).toBe("partial");
+    const hardware = mocks.hardware.getMockImplementation()!;
+    mocks.hardware.mockImplementationOnce(async (...args) => {
+      await expect(fs.stat(staleModel)).rejects.toMatchObject({ code: "ENOENT" });
+      await expect(fs.stat(staleRuntime)).rejects.toMatchObject({ code: "ENOENT" });
+      return await hardware(...args);
+    });
+
+    const result = await runLlamaCppSetup({ ...ctx, embeddingOnly: true });
+
+    expect(result.configPatch?.models?.providers?.["llama-cpp"]?.localService).toBeDefined();
+    for (const file of [unrelated, customModel]) {
+      expect(await fs.readFile(file, "utf8")).toBe("GGUFkeep");
+    }
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
 const CUSTOM_EMBEDDING_MODEL =
   "hf:ggml-org/embeddinggemma-300M-qat-q4_0-GGUF/embeddinggemma-300M-qat-Q4_0.gguf";
 const OTHER_CUSTOM_EMBEDDING_MODEL = "hf:example/other-embedding-GGUF/other-Q4_K_M.gguf";
+const MISSING_LIBRARY_ERROR = formatLlamaServerRuntimeError(
+  new Error(
+    "Command failed: /tmp/llama-server --version\n/tmp/llama-server: error while loading shared libraries: libgomp.so.1: cannot open shared object file: No such file or directory",
+  ),
+);
 function localMemory(embeddingPath?: string) {
   return {
     search: {
@@ -91,6 +145,11 @@ async function expectSkipped(ctx: ProviderAuthContext, reason: string | RegExp) 
     "Setup skipped",
   );
   expect(ctx.prompter.confirm).not.toHaveBeenCalled();
+}
+async function getSetupError(): Promise<Error> {
+  const failure = await runLlamaCppSetup(authContext(true)).catch((error: unknown) => error);
+  assert.ok(failure instanceof Error, "Expected setup to reject with an Error");
+  return failure;
 }
 
 describe("llama.cpp managed setup", () => {
@@ -209,6 +268,40 @@ describe("llama.cpp managed setup", () => {
     },
   );
 
+  it.each(["ensureServerInstalled", "prepareServer"] as const)(
+    "reports missing shared libraries without doctor advice during %s",
+    async (stage) => {
+      mocks[stage].mockRejectedValueOnce(MISSING_LIBRARY_ERROR);
+      const { message } = await getSetupError();
+      expect(message).toMatch(
+        /^Managed llama\.cpp setup failed\. Missing llama-server shared library libgomp\.so\.1\./u,
+      );
+      expect(message).not.toContain("openclaw doctor");
+      if (stage === "ensureServerInstalled") {
+        expectNoDownload();
+        expect(mocks.prepareServer).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it.each([
+    ["an ordinary installation failure", new Error("runtime installation failed")],
+    [
+      "an unclassified startup failure",
+      formatLlamaServerRuntimeError(
+        new Error("Command failed: /tmp/llama-server --version\nllama-server: invalid argument"),
+      ),
+    ],
+    ["an ordinary error with missing-library text", new Error(MISSING_LIBRARY_ERROR.message)],
+  ] as const)("keeps doctor advice for %s", async (_scenario, error) => {
+    const detail = error.message;
+    mocks.ensureServerInstalled.mockRejectedValueOnce(error);
+    const { message } = await getSetupError();
+    expect(message).toBe(
+      `Managed llama.cpp setup failed. Run openclaw doctor, fix the reported runtime or model issue, then retry. ${detail}`,
+    );
+  });
+
   it("pins the default model identity and integrity", () => {
     expect(DEFAULT_LLAMA_CPP_MODEL_URI).toBe(
       "hf:unsloth/gemma-4-E4B-it-GGUF/gemma-4-E4B-it-Q4_K_M.gguf",
@@ -260,15 +353,28 @@ describe("llama.cpp managed setup", () => {
     expect(mocks.prepareServer).not.toHaveBeenCalled();
   });
 
-  it("does not offer the default download below the RAM floor", async () => {
-    vi.mocked(os.totalmem).mockReturnValue(4 * GIB);
-    const ctx = authContext(true);
-    await expectSkipped(
-      ctx,
-      /embedding-only.*0\.3 GB.*memory\.search\.provider.*local.*models auth login --provider llama-cpp --method local/su,
-    );
-    expectNoDownload();
-  });
+  it.each([
+    { total: 4, available: 4, reason: /below every recommended recipe.*Freeing memory cannot/su },
+    { total: 8, available: 3, reason: /3 GiB available now.*needs about 6 GiB available/su },
+  ])(
+    "explains the memory refusal without downloading ($total/$available GiB)",
+    async ({ total, available, reason }) => {
+      mocks.hardware.mockResolvedValue({
+        ...(await mocks.hardware()),
+        totalMemoryBytes: total * GIB,
+        availableMemoryBytes: available * GIB,
+      });
+      const ctx = authContext(true);
+      await expectSkipped(ctx, reason);
+      expect(ctx.prompter.note).toHaveBeenCalledWith(
+        expect.stringMatching(
+          /embedding-only.*0\.3 GB.*memory\.search\.provider.*local.*models auth login --provider llama-cpp --method local/su,
+        ),
+        "Setup skipped",
+      );
+      expectNoDownload();
+    },
+  );
 
   it("uses the configured embedding model during chat setup", async () => {
     vi.mocked(os.totalmem).mockReturnValue(16 * GIB);

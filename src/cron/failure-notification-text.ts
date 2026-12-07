@@ -1,5 +1,4 @@
 import type { FailoverReason } from "../agents/failover/signal.js";
-import { operatorRefusalText } from "../gateway/operator-refusal.js";
 import type { CronFailureNotificationDetail, CronTriggerFailureCode } from "./types.js";
 
 const GENERIC_FAILURE_DETAIL = "Check automation history for details.";
@@ -49,17 +48,7 @@ const SCRIPT_FAILURE_COPY = {
 export function cronFailureDetailLines(
   errorReason: FailoverReason | undefined,
   failureNotificationDetail?: CronFailureNotificationDetail,
-  jobId = "<jobId>",
 ): string[] {
-  if (
-    errorReason === "auth_permanent" &&
-    failureNotificationDetail?.kind === "inference-account-retired"
-  ) {
-    return [
-      "Cause: the account this automation runs on was removed, signed out or replaced.",
-      `Sign in again if needed, then rebind this automation with \`openclaw automations edit ${jobId} --model <provider/model>@<profileId>\`. To use a configured key instead, omit \`@<profileId>\`.`,
-    ];
-  }
   if (errorReason === "billing" || errorReason === "server_error") {
     return [
       `Cause: ${errorReason}`,
@@ -85,14 +74,6 @@ export function cronFailureDetailLines(
   }
   if (!failureNotificationDetail) {
     return [GENERIC_FAILURE_DETAIL];
-  }
-  if (failureNotificationDetail.kind === "inference-account-unrecorded") {
-    // The refusal names the stored account; keep it in automation history, not in chat.
-    return [operatorRefusalText("automation-account-unrecorded", "run this automation")];
-  }
-  if (failureNotificationDetail.kind === "inference-account-retired") {
-    // Failed runs pause with their own notice; an aborted run keeps the detail for its alert.
-    return ["Cause: the account this automation runs on was removed, signed out or replaced."];
   }
   if (failureNotificationDetail.kind === "human-owner-unavailable") {
     return failureNotificationDetail.catalogUnavailable

@@ -235,10 +235,10 @@ struct ChatMediaImageAttachment: View {
     let loadingLabel: String?
     /// The viewer's loader, when the transcript's reads a smaller rendition than the original.
     let viewerLoad: (@MainActor @Sendable (String) async throws -> OpenClawChatLoadedMedia?)?
-    /// A size remembered from an earlier load, read once when the row appears: adopting it later
-    /// would reshape a box that is already on screen.
+    /// Keeps the last known size while an evicted image reloads.
     @State private var rememberedSize: CGSize?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.imageComment) private var imageComment
     #endif
 
     @State private var state: LoadState
@@ -299,10 +299,12 @@ struct ChatMediaImageAttachment: View {
 
     #if os(iOS)
     private var pixelSize: CGSize? {
-        self.gatewaySize ?? self.rememberedSize
+        if let known = self.gatewaySize ?? self.rememberedSize { return known }
+        guard case let .loaded(image) = self.state else { return nil }
+        return image.size
     }
 
-    /// Loading, the image fade, and retry all occupy the same box.
+    /// When dimensions are missing, only the placeholder uses the 3:2 fallback.
     private var boxedImage: some View {
         // The bubble's corner: the Control UI pairs 20 px images with 18 px bubbles
         // (ui/src/styles/chat/message-layout.css:546-553, grouped.css:2089-2097).
@@ -327,15 +329,14 @@ struct ChatMediaImageAttachment: View {
                             artifactId: self.artifactId,
                             thumbnail: image,
                             usesReducedThumbnails: self.viewerLoad != nil,
+                            comment: self.imageComment,
                             load: self.viewerLoad ?? self.load)
                     } label: {
-                        // The UIKit thumbnail is the zoom transition's source. A known size or a
-                        // tile fills its own box; an unknown size keeps the 3:2 box. It takes no
-                        // touches, so the clear overlay gives the button its hit area.
+                        // The UIKit thumbnail is the zoom source; the overlay gives the button its hit area.
                         ChatImageViewerThumbnail(
                             image: image,
                             artifactId: self.artifactId,
-                            fillsProposal: self.pixelSize != nil || self.tileSide != nil)
+                            fillsProposal: true)
                             .allowsHitTesting(false)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                             .overlay { Color.clear.contentShape(Rectangle()) }

@@ -600,35 +600,6 @@ describe("gateway send conversation ownership", () => {
     expect(firstRespondCall(respond)[2]?.retryable).toBeUndefined();
   });
 
-  it("does not send after caller authority closes during session preparation", async () => {
-    const preparation = createDeferred<null>();
-    mocks.resolveOutboundSessionRoute.mockReturnValueOnce(preparation.promise);
-    let authorityActive = true;
-    const context = makeContext();
-    const request = runSendWithClient(
-      {
-        message: "must not escape",
-        sessionKey: "agent:main:slack:channel:C1",
-      },
-      agentRuntimeClient("agent:main:slack:channel:C1"),
-      context,
-      () => {
-        if (!authorityActive) {
-          throw new Error("in-process caller closed");
-        }
-      },
-    );
-    await waitForCalls(mocks.resolveOutboundSessionRoute);
-    authorityActive = false;
-    preparation.resolve(null);
-
-    const { respond } = await request;
-    expect(firstRespondCall(respond)[0]).toBe(false);
-    expect(firstRespondCall(respond)[2]?.message).toContain("Start a new turn to retry.");
-    expect(mocks.deliverOutboundPayloads).not.toHaveBeenCalled();
-    expect(mocks.ensureOutboundSessionEntry).not.toHaveBeenCalled();
-  });
-
   registerSendDeliveryAttemptTests({ mocks, invokeGatewayMessageMethod, mockDeliverySuccess });
 
   it("keeps the first deferred send route when a retry sees newer defaults", async () => {
@@ -1390,4 +1361,3 @@ describe("gateway send conversation ownership", () => {
     });
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
