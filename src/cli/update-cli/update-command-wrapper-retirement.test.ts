@@ -8,11 +8,8 @@ import { createGitReleaseDirs, publishGitRelease } from "../../infra/git-release
 import { pkgQueryResult } from "../../infra/update-freebsd-pkg-ownership.test-support.js";
 import * as exec from "../../process/exec.js";
 import { withMockedPlatform } from "../../test-utils/vitest-spies.js";
-import {
-  exposeGlobalPackageThroughRelease,
-  resolveGitReleaseCheckout,
-  retireStandaloneGitWrapper,
-} from "./update-command-git.js";
+import { resolveGitReleaseCheckout, retireStandaloneGitWrapper } from "../../update/git-wrapper.js";
+import { exposeGlobalPackageThroughRelease } from "./update-command-git.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
 const installerWrapper = (root: string) =>

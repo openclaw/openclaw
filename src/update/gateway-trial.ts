@@ -1,3 +1,4 @@
+import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { isGatewayProtocolResponseError } from "../../packages/gateway-client/src/protocol-request.js";
 import { wakeUpdateRunWatcher } from "../gateway/update-run-watcher.js";
@@ -12,6 +13,7 @@ import { createSubsystemLogger } from "../logging/subsystem.js";
 import { withCommandProcessScope } from "../process/exec-spawn.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { resolveRuntimeServiceBuildId, VERSION } from "../version.js";
+import { retireStandaloneGitWrapper } from "./git-wrapper.js";
 import type { LegacyTrial } from "./legacy-trial-record.js";
 import {
   collectReleases,
@@ -177,6 +179,23 @@ async function settleRunFromTrial(trial: Trial | null, prefix = resolvePrefix())
     // Only the release that actually booted may claim successful activation.
     if (outcome.status === "succeeded" && trial.buildId && buildId !== trial.buildId) {
       return;
+    }
+    if (outcome.status === "succeeded") {
+      // This runs in the candidate, including a first hop driven by a shipped updater.
+      // Point at the resident launcher, not this release, so rollback keeps the CLI in sync.
+      try {
+        const { error } = await retireStandaloneGitWrapper({
+          previousRoot: path.resolve(prefix, trial.previous),
+          replacementRoot: path.join(prefix, "openclaw"),
+        });
+        if (error) {
+          log.warn(error);
+        }
+      } catch (error) {
+        log.warn(
+          `Could not attach the installer Git wrapper to the release launcher: ${String(error)}`,
+        );
+      }
     }
     if (!trial.reported) {
       trial.reported = true;
