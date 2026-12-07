@@ -120,10 +120,11 @@ export async function settleApprovalReaction(params: {
     senderId: string;
   };
   approvers: readonly string[];
-  authorizeActorAction: NonNullable<
-    | ChannelApprovalCapability["authorizeActorAction"]
-    | ChannelApprovalCapability["authorizeActorActionAsync"]
-  >;
+  authorizeActorAction: (
+    input: Parameters<NonNullable<ChannelApprovalCapability["authorizeActorAction"]>>[0],
+  ) =>
+    | ReturnType<NonNullable<ChannelApprovalCapability["authorizeActorAction"]>>
+    | ReturnType<NonNullable<ChannelApprovalCapability["authorizeActorActionAsync"]>>;
   loadResolver: () => Promise<typeof resolveApprovalOverGateway>;
   clearTarget: () => void | Promise<void>;
   onResolved: (result: ApprovalResolveResult) => void;
