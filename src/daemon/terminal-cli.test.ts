@@ -52,7 +52,7 @@ async function interceptPublication(file: string, mutation: () => Promise<unknow
 }
 
 async function fixture(profile = "default", shell = "/bin/bash") {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-terminal-"));
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-terminal-")));
   roots.push(root);
   const home = path.join(root, "home with '$ characters");
   // Keep distro first-login notices out of stdout without bypassing shell startup.
