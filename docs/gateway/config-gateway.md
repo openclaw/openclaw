@@ -417,11 +417,14 @@ plugins such as Knowledge also keep their own workers. Runtimes where closing a 
 database is not qualified to release its native resources (such as Bun on Windows) keep
 dedicated workers too, because their cleanup relies on worker exit.
 
-Hosted endpoints share one thread and one failure boundary. Their work runs in turn, so a
-long transcript read delays other hosted work until it finishes. A failed, cancelled or
-timed-out hosted task replaces the whole shared host: every hosted endpoint's in-flight work
-fails with an explicit error, and the next request starts a new host. Neither profile is a
-memory cap or OOM guarantee. One-shot CLI commands outside the Gateway, such as
+Hosted endpoints share one thread. Their work runs in turn, so a long transcript read delays
+other hosted work until it finishes. An individual read can fail while sibling work continues.
+For example, cancelling a state read before dispatch or with its reply already available
+can leave the database writer running on the same thread.
+
+If the physical worker terminates, in-flight work on all its endpoints fails with an explicit
+error. A later request starts a new host. Neither profile is a memory cap or OOM guarantee.
+One-shot CLI commands outside the Gateway, such as
 `openclaw agent --local`, use the shared host the same way, whatever this setting is.
 
 ### Lean startup
