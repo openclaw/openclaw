@@ -403,7 +403,12 @@ type LabeledScreenshotOptions = InteractionTargetOptions &
 export async function screenshotWithLabelsViaPlaywright(opts: LabeledScreenshotOptions) {
   const page = await getPageForTargetId(opts);
   return await runScreenshotOperation(page, opts, async (signal) => {
-    const locator = screenshotLocator(page, opts.ref, opts.element);
+    restoreRoleRefsForTarget({ cdpUrl: opts.cdpUrl, targetId: opts.targetId, page });
+    const locator = screenshotLocator(
+      page,
+      normalizeOptionalString(opts.ref),
+      normalizeOptionalString(opts.element),
+    );
     await locator?.waitFor({
       state: "attached",
       timeout: opts.timeoutMs ?? DEFAULT_BROWSER_SCREENSHOT_TIMEOUT_MS,

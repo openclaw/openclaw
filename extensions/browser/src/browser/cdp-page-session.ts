@@ -46,6 +46,7 @@ export type CurrentDocumentPolicy = {
 export async function readCdpCurrentHistoryUrl(
   send: (method: "Page.getNavigationHistory") => Promise<unknown>,
 ): Promise<string> {
+  // SAFETY: CDP defines currentIndex and entries; the selected URL is validated below.
   const history = (await send("Page.getNavigationHistory")) as {
     currentIndex?: number;
     entries?: Array<{ url?: string }>;

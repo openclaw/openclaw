@@ -4,11 +4,16 @@ import { assertBrowserNavigationResultAllowed } from "./navigation-guard.js";
 import { launchChromium, readTargetId } from "./pw-chromium.test-support.js";
 import {
   closePlaywrightBrowserConnection,
+  ensurePageState,
   getCurrentHistoryUrlViaPlaywright,
   getPageForTargetId,
+  storeRoleRefsForTarget,
 } from "./pw-session.js";
 import { getPageTextViaPlaywright } from "./pw-tools-core.activity.js";
-import { takeScreenshotViaPlaywright } from "./pw-tools-core.interactions.content.js";
+import {
+  screenshotWithLabelsViaPlaywright,
+  takeScreenshotViaPlaywright,
+} from "./pw-tools-core.interactions.content.js";
 import { responseBodyViaPlaywright } from "./pw-tools-core.responses.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -19,6 +24,32 @@ const policy = { dangerouslyAllowPrivateNetwork: true, blockedHostnames: ["127.0
 describe.runIf(process.env.OPENCLAW_BROWSER_RESPONSE_E2E === "1")(
   "browser producing-document policy",
   () => {
+    it("restores target-cached refs for a labeled screenshot on another Page", async () => {
+      const { context, cdpUrl } = await launchChromium(tempDirs.make("document-policy-refs-"));
+      try {
+        const page = context.pages()[0] ?? (await context.newPage());
+        await page.setContent("<button>Capture</button>");
+        const target = { cdpUrl, cdpPolicy: {}, targetId: await readTargetId(page) };
+        const replacement = await getPageForTargetId(target);
+        expect(replacement).not.toBe(page);
+        storeRoleRefsForTarget({
+          ...target,
+          page,
+          refs: { e1: { role: "button", name: "Capture" } },
+          mode: "role",
+        });
+        expect(ensurePageState(replacement).roleRefs).toBeUndefined();
+        const result = await screenshotWithLabelsViaPlaywright({ ...target, ref: " e1 " });
+        expect(result.buffer.length).toBeGreaterThan(0);
+        expect(result.annotations).toContainEqual(
+          expect.objectContaining({ ref: "e1", role: "button", name: "Capture" }),
+        );
+      } finally {
+        await closePlaywrightBrowserConnection({ cdpUrl });
+        await context.close();
+      }
+    }, 30_000);
+
     it("preserves allowed waiting readers and refuses denied screenshot/response producers", async () => {
       const { context, cdpUrl } = await launchChromium(tempDirs.make("document-policy-"));
       try {
