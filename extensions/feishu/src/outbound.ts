@@ -24,7 +24,7 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { convertMarkdownTables } from "openclaw/plugin-sdk/text-chunking";
 import type { ChannelOutboundAdapter } from "../runtime-api.js";
-import { resolveFeishuAccount } from "./accounts.js";
+import { resolveDefaultFeishuAccountId, resolveFeishuAccount } from "./accounts.js";
 import { sendCommentThreadReply } from "./comment-send.js";
 import { parseFeishuCommentTarget } from "./comment-target.js";
 import { resolveFeishuIdentityHeaderTitle } from "./identity-header.js";
@@ -68,6 +68,7 @@ import {
   sendStructuredCardFeishu,
   type CardHeaderConfig,
 } from "./send.js";
+import { claimFeishuTurnCardSlot } from "./turn-card-slots.js";
 
 // Preserve direct-send upload failures through the shared payload fallback contract.
 export const FEISHU_PROPAGATE_MEDIA_UPLOAD_FAILURE_MARKER = "__openclawPropagateMediaUploadFailure";
@@ -656,6 +657,23 @@ export const feishuOutbound: ChannelOutboundAdapter = withFeishuOutboundSendCont
       }
 
       const title = identity ? resolveFeishuIdentityHeaderTitle(identity) : undefined;
+      // A send produced by the session answering a turn in this chat renders
+      // into that turn's streaming card (the Codex harness and every
+      // `visibleReplies: "message_tool"` route answer this way) instead of
+      // forking a plain post beside it.
+      const turnCard = claimFeishuTurnCardSlot({
+        accountId: ctx.accountId ?? resolveDefaultFeishuAccountId(cfg),
+        sessionKey: ctx.sessionKey,
+        to,
+      });
+      if (turnCard) {
+        const rendered = await turnCard.render(text);
+        if (rendered) {
+          return toFeishuOutboundResult(
+            await reportFeishuOutboundDelivery(rendered, onDeliveryResult),
+          );
+        }
+      }
       return toFeishuOutboundResult(
         await sendOutboundText({
           ...sendParams,

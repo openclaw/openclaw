@@ -51,6 +51,7 @@ import {
 } from "./reply-delivery-result.js";
 import { streamingStartBackoffUntilByAccount } from "./reply-dispatcher-state.js";
 import { getFeishuRuntime } from "./runtime.js";
+import { toFeishuSendResult } from "./send-result.js";
 import {
   chunkFeishuCardMarkdown,
   sendCardFeishu,
@@ -59,7 +60,9 @@ import {
 } from "./send.js";
 import { FeishuStreamingSession } from "./streaming-card.js";
 import { queueFeishuStreamingUpdate } from "./streaming-update.js";
-import { resolveReceiveIdType } from "./targets.js";
+import { normalizeFeishuTarget, resolveReceiveIdType } from "./targets.js";
+import { openFeishuTurnCardSlot } from "./turn-card-slots.js";
+import type { FeishuSendResult } from "./types.js";
 import { addTypingIndicator, removeTypingIndicator, type TypingIndicatorState } from "./typing.js";
 
 function mergeStreamingFinalText(
@@ -129,6 +132,12 @@ type CreateFeishuReplyDispatcherParams = {
    *  indicators on old/replayed messages after context compaction. */
   messageCreateTimeMs?: number;
   sessionKey?: string;
+  /**
+   * Extra identity the turn's chat answers by — a DM is addressed both as its
+   * `oc_` chat and as its `ou_` peer — so message-tool sends claiming either
+   * find this turn's card.
+   */
+  turnCardPeerTarget?: string;
 };
 
 export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherParams) {
@@ -549,6 +558,67 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
     }
   };
 
+  // A message-tool answer belongs to this turn's card while the turn runs. The
+  // send claims the slot lent for its session and chat; rendering appends the
+  // answer to the card instead of forking a second, non-streaming message.
+  const renderTurnOwnedText = async (text: string): Promise<FeishuSendResult | undefined> => {
+    if (!text.trim() || !streamingEnabled || text.length > textChunkLimit) {
+      return undefined;
+    }
+    if (inFlightStreamingClose || isStreamingStartBackedOff(account.accountId)) {
+      return undefined;
+    }
+    if (streaming && !streaming.isActive()) {
+      // This turn's card already closed; later sends keep their ordinary delivery.
+      return undefined;
+    }
+    startStreaming();
+    if (streamingStartPromise) {
+      await streamingStartPromise;
+    }
+    const session = streaming;
+    if (!session?.isActive()) {
+      return undefined;
+    }
+    // Commit only an accepted write: a rejected one leaves streamText untouched,
+    // so the card close cannot replay text the caller already re-delivered.
+    const nextText = streamText ? `${streamText}\n\n${text}` : text;
+    const accepted = await session.update(buildCombinedStreamText(reasoningText, nextText), {
+      force: true,
+    });
+    if (!accepted) {
+      return undefined;
+    }
+    streamText = nextText;
+    hasStreamingFinalText = true;
+    visibleReplySent = true;
+    deliveredFinalTexts.add(text);
+    // The idle pass owns card finalization and static-card recovery; the send
+    // receipt is already settled, so nothing consumes this finalization.
+    void deferStreamingDelivery(
+      createFeishuReplyDeliveryResult({
+        results: [{ messageId: session.cardMessageId }],
+        visibleReplySent: true,
+        content: text,
+        kind: "card",
+      }),
+      "final",
+    ).finalization.catch(() => {});
+    return toFeishuSendResult(
+      { code: 0, data: { message_id: session.cardMessageId } },
+      normalizeFeishuTarget(sendTarget) ?? sendTarget,
+      "card",
+    );
+  };
+  // The slot lives exactly as long as the turn's card: it closes with the card
+  // when the reply dispatch goes idle, so later sends post on their own.
+  const closeTurnCardSlot = openFeishuTurnCardSlot({
+    accountId: account.accountId,
+    sessionKey: params.sessionKey,
+    targets: [sendTarget, chatId, params.turnCardPeerTarget],
+    slot: { render: renderTurnOwnedText },
+  });
+
   const updateStreamingStatusLine = (nextStatusLine: string, startIfNeeded = true) => {
     statusLine = nextStatusLine;
     const hasStreamingSession = Boolean(streaming?.isActive() || streamingStartPromise);
@@ -884,6 +954,7 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
         } while (pendingStreamingDeliveries.length > 0);
       } finally {
         typingCallbacks?.onIdle?.();
+        closeTurnCardSlot();
       }
     });
     activeIdleSideEffectsPromise = nextIdleSideEffects;

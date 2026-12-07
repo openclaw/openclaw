@@ -941,6 +941,9 @@ export const feishuPlugin: ChannelPlugin<ResolvedFeishuAccount, FeishuProbeResul
               to,
               text: text ?? "",
               accountId: ctx.accountId,
+              // The session producing this send lets the Feishu outbound adapter
+              // route it through the streaming card of the turn answering it.
+              ...(ctx.sessionKey ? { sessionKey: ctx.sessionKey } : {}),
               ...(ctx.mediaAccess ? { mediaAccess: ctx.mediaAccess } : {}),
               mediaLocalRoots: ctx.mediaLocalRoots,
               ...(ctx.mediaReadFile ? { mediaReadFile: ctx.mediaReadFile } : {}),

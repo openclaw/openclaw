@@ -1308,6 +1308,10 @@ export async function handleFeishuMessage(params: {
         runtime: runtime as RuntimeEnv,
         chatId: ctx.chatId,
         sendTarget: feishuReplyTarget,
+        // A DM answers as both its `oc_` chat and its `ou_` peer; the session
+        // route targets the peer, so message-tool sends claiming either find
+        // this turn's streaming card.
+        turnCardPeerTarget: isGroup ? undefined : feishuTo,
         replyToMessageId: replyTargetMessageId,
         typingTargetMessageId,
         skipReplyToInMessages: !isGroup && !directThreadReply,

@@ -63,6 +63,8 @@ Feishu/Lark supports streaming replies via interactive cards (Card Kit streaming
 
 If Card Kit rejects the completed answer after accepting a streaming preview, OpenClaw sends the complete answer as a separate static reply instead of leaving only the preview.
 
+An answer sent through the `message` tool — the way the Codex harness always answers, and every `visibleReplies: "message_tool"` route — renders into the same streaming card while its turn runs, as long as the send comes from the session answering that chat. Sends from other sessions, sends to other chats, sends after the turn ends, and answers too long for one card go out as ordinary messages.
+
 ```json5
 {
   channels: {

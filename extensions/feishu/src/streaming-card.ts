@@ -407,7 +407,8 @@ export class FeishuStreamingSession {
     }, delayMs);
   }
 
-  private async flushPendingUpdate(): Promise<void> {
+  private async flushPendingUpdate(): Promise<boolean> {
+    let sent = false;
     this.queue = this.queue.then(async () => {
       if (!this.state || this.closed) {
         return;
@@ -418,36 +419,44 @@ export class FeishuStreamingSession {
       }
       this.pendingText = null;
       if (nextText === this.state.sentText) {
+        sent = true;
         return;
       }
-      const sent = await this.writeCardContent(nextText, false, (e) =>
+      const written = await this.writeCardContent(nextText, false, (e) =>
         this.log?.(`Update failed: ${String(e)}`),
       );
-      if (sent && this.state) {
+      if (written && this.state) {
         this.state.sentText = nextText;
       }
+      sent = written;
     });
     await this.queue;
+    return sent;
   }
 
-  async update(text: string): Promise<void> {
+  /**
+   * Writes the complete current card text. CardKit derives its own display
+   * delta, so merging snapshots here can duplicate divergent reasoning.
+   * Returns whether CardKit accepted the write; `force` bypasses the preview
+   * throttle for sends that must be visible before their receipt is returned.
+   */
+  async update(text: string, options?: { force?: boolean }): Promise<boolean> {
     if (!this.state || this.closed || !text) {
-      return;
+      return false;
     }
-    // The caller supplies the complete current card text. CardKit derives its own
-    // display delta, so merging snapshots here can duplicate divergent reasoning.
     this.state.currentText = text;
     this.pendingText = text;
     this.clearFlushTimer();
 
-    const shouldForceUpdate = shouldPushStreamingUpdate(this.state.sentText, text);
+    const shouldForceUpdate =
+      options?.force === true || shouldPushStreamingUpdate(this.state.sentText, text);
     const now = Date.now();
     if (!shouldForceUpdate && now - this.lastUpdateTime < this.updateThrottleMs) {
       this.schedulePendingFlush();
-      return;
+      return false;
     }
     this.lastUpdateTime = now;
-    await this.flushPendingUpdate();
+    return this.flushPendingUpdate();
   }
 
   private async updateNoteContent(note: string): Promise<void> {
@@ -579,5 +588,10 @@ export class FeishuStreamingSession {
 
   isActive(): boolean {
     return this.state !== null && !this.closed;
+  }
+
+  /** Message id of the sent card, once the provider returned one. */
+  get cardMessageId(): string | undefined {
+    return this.state?.messageId;
   }
 }
