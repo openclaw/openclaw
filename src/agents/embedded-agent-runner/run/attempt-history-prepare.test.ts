@@ -14,6 +14,7 @@ import { convertResponsesMessages } from "../../../../packages/ai/src/transports
 import { awaitGateBeforeSettlement, createDeferred } from "../../../../test/helpers/promise.js";
 import { freezeTranscriptSnapshot } from "../../../config/sessions/transcript-snapshot.js";
 import type { SessionEntry } from "../../../config/sessions/types.js";
+import type { ContextEngine } from "../../../context-engine/types.js";
 import {
   freezeJsonSnapshot,
   isDeeplyFrozenPlainData,
@@ -554,3 +555,27 @@ it.each([
     );
   },
 );
+
+it("gives embedded pre-turn assembly the runtime context without transcript rewrites", async () => {
+  const fixture = createFixture();
+  const assemble = vi.fn<ContextEngine["assemble"]>(async ({ messages }) => ({
+    messages,
+    estimatedTokens: 0,
+  }));
+  Object.assign(fixture.input, {
+    activeContextEngine: { info: { id: "probe", name: "probe" }, assemble },
+    agentDir: "/tmp/s11-hierarchy/agent",
+    resolveActiveContextEnginePluginId: () => "probe-plugin",
+  });
+  Object.assign(fixture.input.setup, { effectiveCwd: "/tmp/s11-hierarchy/task" });
+  Object.assign(fixture.input.attempt, { contextTokenBudget: 64_000 });
+  await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
+  const runtimeContext = assemble.mock.calls[0]?.[0].runtimeContext;
+  expect(runtimeContext).toMatchObject({
+    cwd: "/tmp/s11-hierarchy/task",
+    tokenBudget: 64_000,
+    transcriptStorage: { kind: "sqlite" },
+    llm: { complete: expect.any(Function) },
+  });
+  expect(runtimeContext).not.toHaveProperty("rewriteTranscriptEntries");
+});
