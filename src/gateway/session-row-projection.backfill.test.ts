@@ -17,6 +17,7 @@ import {
   resolveSqliteTranscriptReadScope,
   toDatabaseOptions,
 } from "../config/sessions/session-accessor.sqlite-scope.js";
+import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import { derivePersistedSessionLifecyclePatch } from "../config/sessions/session-run-lifecycle-projection.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
@@ -54,6 +55,7 @@ import {
 } from "./session-row-projection.test-support.js";
 import { terminalAssistantMessage } from "./session-row-terminal-message.test-support.js";
 import * as transcriptBackfill from "./session-row-transcript-backfill.js";
+import * as transcriptBackfillWorker from "./session-row-transcript-backfill.worker.js";
 import { applyGatewaySessionRowMode } from "./session-utils-display.js";
 import { listProjectedSessions } from "./session-utils-list.js";
 
@@ -107,6 +109,25 @@ it.for(["native", "worker"] as const)(
     });
   },
 );
+
+it("settles header-only history without a transcript read", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    setRuntimeConfigSnapshot(cfg);
+    const { target, query } = seedTranscriptRow("header-only");
+    await replaceTranscriptEvents(target, [{ type: "session", version: 3, id: target.sessionId }]);
+    clearStoredSessionRowTranscriptForTest(target);
+    const derive = vi.spyOn(transcriptBackfillWorker, "readSessionRowTranscriptFieldsInDatabase");
+    using projection = await createTestProjection({ cfg });
+    await projection.ensureMaterialized();
+    const row = await withReadySessionRows(
+      projection,
+      () => [query],
+      () => projection.snapshot(query, { includeLastMessage: true }).row,
+    );
+    expect(row?.hasMessages).toBe(false);
+    expect(derive).not.toHaveBeenCalled();
+  });
+});
 
 async function withStreamingProjection(
   run: (fixture: {
