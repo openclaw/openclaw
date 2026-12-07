@@ -1,7 +1,7 @@
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
-import { whatsappSetupPlugin } from "../../../extensions/whatsapp/setup-plugin-api.js";
 import { createMessageReceiptFromOutboundResults } from "../../channels/message/receipt.js";
+import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
 import {
   appendTranscriptMessages,
   loadTranscriptEvents,
@@ -9,6 +9,7 @@ import {
 } from "../../config/sessions/session-accessor.js";
 import { readTranscriptEventMessage } from "../../config/sessions/session-accessor.sqlite-read.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
+import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import { createTestRegistry } from "../../test-utils/channel-plugins.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { mirrorDeliveredSourceReplyToTranscript } from "./source-reply-mirror.js";
@@ -16,6 +17,9 @@ import { mirrorDeliveredSourceReplyToTranscript } from "./source-reply-mirror.js
 afterEach(() => resetPluginRuntimeStateForTest());
 
 it("saves both delivered group answers when their quotes name different inbound messages", async () => {
+  const { whatsappSetupPlugin } = await loadBundledPluginFacade<{
+    whatsappSetupPlugin: ChannelPlugin;
+  }>({ pluginId: "whatsapp", artifactBasename: "setup-plugin-api.js" });
   setActivePluginRegistry(
     createTestRegistry([{ pluginId: "whatsapp", plugin: whatsappSetupPlugin, source: "test" }]),
   );

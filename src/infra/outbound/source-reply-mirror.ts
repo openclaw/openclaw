@@ -89,7 +89,7 @@ function resolveDeliveredThreadPlacement(
   }
   const deliveredReplyToId = normalizeOptionalString(receipt.replyToId);
   if (deliveredReplyToId) {
-    const plugin = getChannelPlugin(params.channel as ChannelId);
+    const plugin = getChannelPlugin(params.channel);
     // Quotes on non-threaded transports do not change a send's destination.
     if (
       params.action === "send" &&
