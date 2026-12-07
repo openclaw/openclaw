@@ -264,6 +264,7 @@ describe("tui session actions", () => {
         listAgents: async () => ({
           defaultId: "main",
           mainKey: "main",
+          scope: "per-sender",
           agents: [{ id: "main" }],
         }),
       },
