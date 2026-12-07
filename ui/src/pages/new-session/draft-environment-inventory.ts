@@ -12,7 +12,7 @@ type NodeListEntry = {
 };
 
 type NodeListResponse = {
-  nodes?: unknown;
+  nodes?: readonly NodeListEntry[];
 };
 
 /** Live device capacity has its own refresh and retry lifetime, independent of cloud metadata. */
@@ -94,7 +94,7 @@ export class DraftEnvironmentInventory {
           return;
         }
         const pairedIds = new Set<string>();
-        for (const entry of result.nodes as NodeListEntry[]) {
+        for (const entry of result.nodes) {
           const nodeId = typeof entry?.nodeId === "string" ? entry.nodeId.trim() : "";
           if (nodeId && (entry.paired === true || entry.connected === true)) {
             pairedIds.add(nodeId);
