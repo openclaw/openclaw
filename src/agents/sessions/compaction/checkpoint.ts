@@ -67,8 +67,8 @@ const QUOTE_HEAD_CHARS = 300;
 const CITABLE_ORIGINS: Record<string, true> = { User: true, "Inter-session input": true };
 const ORIGIN_PATTERN = "User|Inter-session input";
 const REF_PATTERN = /\[m:(\d+)\]/g;
-const QUOTE_START = new RegExp(`^${QUOTE_PREFIX}\\[m:(\\d+) (${ORIGIN_PATTERN})\\] ?(.*)$`);
-const RECENT_START = new RegExp(`^\\[m:(\\d+) (${ORIGIN_PATTERN})\\] ?(.*)$`);
+const QUOTE_START = new RegExp(`^${QUOTE_PREFIX}\\[m:(\\d+) (${ORIGIN_PATTERN})\\] ?(.*)$`, "s");
+const RECENT_START = new RegExp(`^\\[m:(\\d+) (${ORIGIN_PATTERN})\\] ?(.*)$`, "s");
 
 /**
  * One citable message: `ref` is its 1-based position in the loaded session branch, shifted past
@@ -169,9 +169,6 @@ function readPreviousCheckpoint(summary: string): PreviousCheckpoint {
       } else if (recent && line.startsWith(CONTINUATION)) {
         recent.text += `\n${line.slice(CONTINUATION.length)}`;
       }
-    }
-    for (const message of messages) {
-      message.text = message.text.trimEnd();
     }
   }
   const checkpoint = kept.join("\n").trim();

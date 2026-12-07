@@ -420,6 +420,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     if (!records.hasEntry(row) || (!databaseFacts && !isIncognitoSessionKey(row.key))) {
       return false;
     }
+    catalog.notePresented();
     const links = readChildLinks(row, databaseFacts !== undefined);
     const prepared = readRow({
       row,
@@ -663,7 +664,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     readPreparedSpawnedBy,
     describe,
     ...rowRelations.createSessionRowAncestorReads({
-      state: () => ({ cfg, context: metadata.current, catalog }),
+      state: () => ({ cfg, context: metadata.current }),
       referenced,
       lookup,
       prepareExactRows,

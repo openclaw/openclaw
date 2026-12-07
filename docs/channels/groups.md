@@ -249,7 +249,7 @@ This does not change group admission, mention gating, or reply routing.
 
 Yes — this works well if your "personal" traffic is **DMs** and your "public" traffic is **groups**.
 
-Why: in single-agent mode, DMs typically land in the **main** session key (`agent:main:main`), while groups use **non-main** session keys (`agent:main:<channel>:group:<id>`) under the default `groupScope: "per-group"`. If you enable sandboxing with `mode: "non-main"`, those group sessions run in the configured sandbox backend while your main DM session stays on-host. Docker is the default backend if you do not choose one.
+In single-agent mode, DMs typically share the **main** conversation (`agent:main:main`). External DMs use a separate per-account runtime policy key, so `mode: "non-main"` sandboxes their tools and reply attachments. Groups use **non-main** session keys (`agent:main:<channel>:group:<id>`) under the default `groupScope: "per-group"` and run in the configured sandbox too. Local main-session turns stay on the host. Docker is the default backend if you don't choose one.
 
 <Warning>
 A room configured with `groupScope: "main"` is a main session and is not
@@ -259,8 +259,8 @@ into main when you rely on that sandbox boundary.
 
 This gives you one agent "brain" (shared workspace + memory), but two execution postures:
 
-- **DMs**: full tools (host)
-- **Groups**: sandbox + restricted tools
+- **Local main-session turns**: full tools on the host
+- **External DMs and separate group sessions**: sandbox and configured restricted tools
 
 <Note>
 If you need truly separate workspaces/personas ("personal" and "public" must never mix), use a second agent + bindings. See [Multi-Agent Routing](/concepts/multi-agent).
