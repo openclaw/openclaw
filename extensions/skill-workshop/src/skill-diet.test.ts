@@ -58,6 +58,7 @@ const PLAN = JSON.stringify({
     },
   ],
 });
+const CHECKS_LINKED = `${FRONTMATTER}\n# Deploy\n\n## Procedure\n\n1. Build only from the exact tag.\n2. Run [checks](references/checks.md#verify).\n${filler("procedure", 7000)}\n\n## Rare case\n\n${filler("rare", 6000)}\n`;
 const clean = JSON.stringify({ findings: [] });
 const finding = JSON.stringify({
   findings: [{ rule: "Build only from the exact tag", problem: "weakened", detail: "exact" }],
@@ -212,6 +213,37 @@ it("refuses a move that breaks an existing reference's link into SKILL.md", asyn
   expect(await diet(complete)).toBeUndefined();
   expect(calls).toEqual(["plan"]);
   expect((await live()).content).toBe(LIVE);
+});
+
+it("refuses a rewrite that drops the only link to an existing reference", async () => {
+  await seed(CHECKS_LINKED);
+  const skill = [
+    "# Deploy",
+    "",
+    "## Procedure",
+    "",
+    "1. Build only from the exact tag.",
+    filler("procedure", 7000),
+    "",
+    "## Look up the case",
+    "",
+    "- Rare hosts → [branches](references/branches.md)",
+  ].join("\n");
+  const plan = JSON.stringify({
+    skill,
+    references: [
+      {
+        file: "references/branches.md",
+        title: "Rare hosts",
+        readWhen: "Read when the host is rare.",
+        sections: ["Rare case"],
+      },
+    ],
+  });
+  const { complete, calls } = scripted({ plan, audits: [] });
+  expect(await diet(complete)).toBeUndefined();
+  expect(calls).toEqual(["plan"]);
+  expect((await live()).content).toBe(CHECKS_LINKED);
 });
 
 it.each(["notes.md", "docs/guide.md"])(
