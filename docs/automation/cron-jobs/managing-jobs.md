@@ -22,8 +22,11 @@ transfers and tool restrictions.
 
 A deleted owner stops the next scheduled run or watcher launch. An administrator
 can open the affected job on **Automations**, select an existing **Owner**, and
-save. Transfer pauses the job. Review its permissions and reauthorize its
-inference account if required, then run `openclaw automations enable <jobId>`.
+save. An active job stays with its current owner and runs on schedule until the
+recipient opens the job and selects **Accept and use my account**. The handoff
+keeps its ID and next run, switches execution to the recipient, and stops an
+in-flight run from using the former owner’s access. Paused jobs transfer paused;
+the recipient can enable them later. An old owner’s personal model pin does not transfer.
 To verify the repair when it is safe to run the job, use
 `openclaw automations run <jobId> --wait` with the same ID.
 
@@ -193,7 +196,7 @@ Before archiving or deleting a session with an enabled bound job, the Control UI
 
 The agent `automations` tool's `run` action waits in the Gateway instead: it returns the finished run (status, error, delivery status, and summary) when the run ends within the call's `timeoutMs` (default 60 seconds, capped at 10 minutes). A longer run returns its `runId`; read it later with the `runs` action and that `runId`. Main-session jobs, and jobs that run in the calling session, return at once because they start only after the calling turn ends. With global session scope, this includes `session:global` and main-session aliases for the calling agent. Quiet jobs targeting another agent's global conversation retain the normal bounded wait.
 
-Run-now delivery measures lateness from when the manual request was accepted. An old pending scheduled slot does not make its fresh output stale; automatic and `--due` runs keep the original scheduled time for that check. A manual run still preserves the job's recurring cadence or future one-shot occurrence.
+Run-now delivery measures lateness from when the manual request was accepted. An old pending scheduled slot does not make its fresh output stale. Automatic and `--due` runs measure from the original scheduled time, except that a one-shot held outside its active hours measures from the first time its window permits execution. Clearing a window before it first opens makes the edit time the first permitted start; if it has already opened, that earlier time still applies. This time is retained if an idle-only wait follows. Quiet hours do not count toward the three-hour late-start limit; a delay after that opening still does. A manual run still preserves the job's recurring cadence or future one-shot occurrence.
 
 Running a paused future one-shot leaves it paused and keeps its saved occurrence. Re-enable it when automatic execution is wanted. If a manual run was accepted before the scheduled time but waited past it in the command queue, that occurrence remains available after re-enabling or restarting the Gateway.
 
@@ -202,6 +205,22 @@ Run history keeps payload execution in `status` (`ok`, `error`, or `skipped`) an
 Once a successful one-shot consumes its scheduled occurrence, its finished event and run history omit `nextRunAtMs`, including when the job auto-deletes. An early manual run that preserves a future occurrence still reports that occurrence.
 
 Control UI run history shows `OK · Error` or `OK · Unknown` when execution succeeded but whole-run completion failed or remains unknown. Its status filter still selects the execution status.
+
+An isolated agent turn can qualify for **Run this automation as a script?** when its entire alert decision is one comparison against one command's numeric output. For example: “Run `cat disk.txt`. If usage is at or above 85, say so. Otherwise reply NO_REPLY.” The rule can refer to the reading directly, or use a metric name that its alert format explicitly binds to the reading: `Alert if the salinity is above 3%. For an alert, say "Salinity: N%." with N replaced by the reading.` A numeric example reply is wording, not a second limit.
+
+The comparison recognizes directions for making one call, using its result, and returning the reply. When the limit has units, the instructions must place the **unconverted** reading in the alert in those same units. At least two distinct alert readings must demonstrate that format, and every recorded alert must match exactly. For example, past alert decisions alone do not establish that a temperature reading is in Celsius rather than Fahrenheit. An exception, another decision, or unrecognized wording leaves the job on the agent.
+
+Each run records its instruction and tool version. Qualifying runs must all use the same replayable `exec` call and print just one number. Recording the outcome with `automations` (`record_result`) doesn't count as another tool call. The comparison preserves `command`, `workdir`, `env`, and `timeoutSeconds`; a display title or yield interval doesn't affect the decision. Both alerts and quiet runs must appear. At least four more runs must agree after both outcomes have appeared, and no compared run may lack its reading. The offer shows average tokens per checked run. If the job consistently recorded a dashboard outcome for an alert or quiet check, the script preserves that outcome. The offer is withheld when identical decisions produced different kinds of recorded results.
+
+**Switch to script** replaces the agent turn with a [script payload](/automation/cron-jobs/payloads#script-payloads) that repeats the same `exec` call, compares the number using the instructed limit, and preserves the alert text. A prescribed literal stays literal; `N` changes only when the instructions mark it as the reading. Without prescribed wording, at least two distinct alert readings must demonstrate one consistent template. There is no invented fallback message. Schedule and delivery stay as they were, and the script may use only `exec`.
+
+An automation configured to skip runs when its scratch is empty stays on the agent. A script would otherwise run even after the scratch was cleared.
+
+A saved job timeout carries over unchanged if it is a whole number from 1 to 900 seconds. No offer appears for an unlimited (`0`), fractional, or longer timeout. With no saved timeout, switching uses the normal 300-second script default.
+
+No offer appears when the Gateway would refuse the script: for automations with a condition trigger, when `cron.triggers.enabled` is `false`, or when host execution is disabled. A parent-bound isolated agent turn gets no automatic offer: a headless script cannot inherit the parent's workspace, working directory, sandbox, or access lifetime. Binding a parent changes the job revision, so a previously displayed offer cannot be applied. You can still deliberately replace the payload with a script in the editor. An offer applies only to the version of the automation it was made for. Editing the instructions or tools starts the comparison over. Gateway clients read the offer as `scriptOffer` on a `cron.runs` response for one job.
+
+After each run, the Gateway also records whether the automation qualifies in the job's `state.scriptOffer` (with `tokensPerRun` when runs reported usage), and the Control UI Inbox lists each such automation once, linking to its offer. Any edit to the automation clears it.
 
 A scheduled run can use the automations tool with `action: "runs"`, its own
 `jobId`, and optional `limit`, `offset`, or `runId` to read its job's recorded
@@ -225,11 +244,11 @@ After a temporary Gateway reconnect, Automations reopens the current selected jo
 
 Gateway clients can read a run’s recorded conversation using `cron.history` with a job `id` and an exact `runId` or `runAtMs`; the response contains `messages`, optional `activity`, and an opaque `nextCursor`. Missing or ambiguous run records remain unavailable rather than opening a different run. The selected run identifies its recorded conversation generation: isolated runs have a fresh generation, while custom sessions retain their shared conversation history across runs. Current job and session permissions apply to every page. Unavailable or inaccessible transcripts return a generic error without disclosing the selected session key.
 
-Intentional silence (`NO_REPLY`), heartbeat acknowledgments, and channel reply transforms record `deliverySuppressionReason` without claiming delivery or triggering delivery-failure alerts. These successful non-outcomes and successful executions with explicit `delivery.bestEffort: true` delete one-shots normally. An empty model final is not intentional silence; exhausted recovery records a failed run rather than a synthetic successful `NO_REPLY`. A transport hook veto instead records a delivery error without an intentional-suppression reason. Active descendants without a final reply, stale interim output, and output emptied by TTS instead record a delivery error. Retained one-shot jobs do not automatically rerun; inspect their history and delivery outcome before retrying or removing them.
+Intentional silence (`NO_REPLY`), heartbeat acknowledgments, and channel reply transforms record `deliverySuppressionReason` without claiming delivery or triggering delivery-failure alerts. These successful non-outcomes and successful executions with explicit `delivery.bestEffort: true` delete one-shots normally. An empty model final is not intentional silence; exhausted recovery records a failed run rather than a synthetic successful `NO_REPLY`. A transport hook veto instead records a delivery error without an intentional-suppression reason. Active descendants without a final reply, stale interim output, and output emptied by TTS instead record a delivery error. If a one-shot main-session reminder has saved its reply in the conversation and delivery times out, delivery is marked unknown. Check the saved reply and the destination before retrying. Retained one-shot jobs do not automatically rerun; inspect their history and delivery outcome before retrying or removing them.
 
 Direct Gateway event sources can use `cron.run` with `mode: "if-enabled"` to run immediately without overriding an operator-disabled or auto-disabled job. Explicit operator run-now commands continue to use `force`.
 
-After a timed one-shot fails and has no retries left, fix the cause and run `openclaw automations enable <jobId>` to give it one fresh attempt. The failed run stays in history. Enabling a successfully completed one-shot does not run it again. If you disable a one-shot during its scheduled run or after using **Run now** for an overdue run, enabling it does not replay the stopped occurrence. Use **Run now** for another manual run, or set a new time for a scheduled run.
+After a timed one-shot fails and has no retries left, fix the cause and run `openclaw automations enable <jobId>` to give it one fresh attempt. If the payload succeeded but required delivery failed, enabling the job runs the payload again; it does not just resend the previous output. Delivery measures lateness from when you enable the job, not from the failed attempt. The failed run stays in history. Enabling a successfully completed one-shot does not run it again. If you disable a one-shot during its scheduled run or after using **Run now** for an overdue run, enabling it does not replay the stopped occurrence. Use **Run now** for another manual run, or set a new time for a scheduled run.
 
 Re-enabling an auto-disabled job or an exhausted stream resets its failure counters. API clients reconciling a `declarationKey` can do the same with explicit `enabled: true`; routine declarations that omit enablement preserve stopped jobs, and routine reconciliation preserves existing failure streaks.
 

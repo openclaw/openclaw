@@ -28,6 +28,7 @@ export async function expectPassthroughReplayPolicy(params: {
       sanitizeThoughtSignatures: {
         allowBase64Only: true,
         includeCamelCase: true,
+        keepEncryptedReasoningDetails: true,
       },
     });
   } else {

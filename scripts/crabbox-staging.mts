@@ -22,6 +22,7 @@ import { basename, dirname, isAbsolute, join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { DatabaseSync } from "node:sqlite";
 import { parseArgs } from "node:util";
+import { inflateSync } from "node:zlib";
 import { z } from "zod";
 import {
   crabboxArtifactEvidenceSchema,
@@ -46,6 +47,12 @@ import {
 } from "./crabbox-staging-identity.mts";
 import { canRecordStaging, stagingPrefix } from "./crabbox-staging-location.mts";
 import {
+  headerLimit,
+  readBounded,
+  receiptName,
+  writerClosureName,
+} from "./crabbox-staging-metadata.mts";
+import {
   currentProcessProvenance,
   currentBootTimeNs,
   processDomain,
@@ -55,15 +62,14 @@ import {
 import { verifyNoStagingUsers } from "./crabbox-staging-users.mts";
 import {
   selectSourceWitness,
+  verifyCapsuleIndex,
   verifySourceWitness,
   type FrozenSource,
   type SourceWitness,
 } from "./crabbox-staging-witness.mts";
 
 const prefix = stagingPrefix;
-const receiptName = "staging.json";
 const manifestName = "manifest.json";
-const headerLimit = 32 * 1024;
 const manifestLimit = 64 * 1024 * 1024;
 const identitySchema = crabboxArtifactIdentitySchema;
 const witnessSchema = z.strictObject({
@@ -110,6 +116,7 @@ const receiptSchema = z.strictObject({
   payloadIdentity: identitySchema,
   durable: z.boolean(),
   users: z.enum(["none", "admitted", "settled"]),
+  writerGeneration: z.uuid().optional(),
   state: z.enum(["preparing", "prepared", "admitted", "settled", "preserved", "removing"]),
   manifest: z
     .string()
@@ -196,37 +203,6 @@ function safeRelative(path: string) {
     !path.includes("\0") &&
     path.split("/").every((part) => part !== "" && part !== "." && part !== "..")
   );
-}
-
-function readBounded(path: string, limit: number, observe?: (stat: BigIntStats) => void) {
-  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-  try {
-    const before = fstatSync(fd, { bigint: true });
-    if (!before.isFile() || before.size > BigInt(limit)) {
-      throw new Error("staging metadata is not a bounded regular file");
-    }
-    const bytes = Buffer.alloc(Number(before.size));
-    for (let offset = 0; offset < bytes.length;) {
-      const count = readSync(fd, bytes, offset, bytes.length - offset, null);
-      if (!count) {
-        throw new Error("staging metadata became shorter while reading");
-      }
-      offset += count;
-    }
-    const after = fstatSync(fd, { bigint: true });
-    if (
-      before.ino !== after.ino ||
-      before.size !== after.size ||
-      before.mtimeNs !== after.mtimeNs ||
-      before.ctimeNs !== after.ctimeNs
-    ) {
-      throw new Error("staging metadata changed while reading");
-    }
-    observe?.(before);
-    return bytes;
-  } finally {
-    closeSync(fd);
-  }
 }
 
 function writeAtomic(root: string, name: string, bytes: string, durable = true) {
@@ -600,7 +576,7 @@ export type StagingHandle = {
     witness?: SourceWitness,
     observeEntry?: (path: string, stat: Stats) => void,
   ) => void;
-  admitted: (claims?: ClaimNamespace, leases?: string[]) => void;
+  admitted: (claims?: ClaimNamespace, leases?: string[], writerGeneration?: string) => void;
   settled: (leases?: string[]) => void;
   preserved: (artifacts: CrabboxArtifactEvidence) => void;
   hold: (reason: NonNullable<Receipt["hold"]>) => void;
@@ -722,7 +698,8 @@ function stagingHandle(root: string, initialReceipt: Receipt, recorded: boolean)
         witness,
       });
     },
-    admitted: (claims, leases) => update({ state: "admitted", users: "admitted", claims, leases }),
+    admitted: (claims, leases, writerGeneration) =>
+      update({ state: "admitted", users: "admitted", claims, leases, writerGeneration }),
     settled: (leases) =>
       update({ state: "settled", users: "settled", leases: leases ?? receipt.leases }),
     preserved(artifacts) {
@@ -1400,6 +1377,7 @@ export function createMirrorStaging(
       repositoryIdentity: identity(repository),
       state: "preparing",
       users: "none",
+      writerGeneration: undefined,
       claims: undefined,
       leases: undefined,
       witness: undefined,
@@ -1551,6 +1529,17 @@ function readArtifactRecord(root: string, digest: string) {
   }
 }
 
+function writerClosureRecorded(root: string, generation: string) {
+  try {
+    return readBounded(join(root, writerClosureName(generation)), 0).length === 0;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return false;
+    }
+    throw error;
+  }
+}
+
 function recoveryMetadata(root: string, source: string, artifacts?: CrabboxArtifactEvidence) {
   const names = readdirSync(root).toSorted();
   if (names.length > 68) {
@@ -1563,8 +1552,13 @@ function recoveryMetadata(root: string, source: string, artifacts?: CrabboxArtif
   const generations: string[] = [];
   const receipt = readReceipt(root);
   const mirror = receipt.mirror;
+  const writerClosure = receipt.writerGeneration && writerClosureName(receipt.writerGeneration);
   for (const name of names) {
     if (known.has(name)) {
+      continue;
+    }
+    if (name === writerClosure && writerClosureRecorded(root, receipt.writerGeneration!)) {
+      generations.push(name);
       continue;
     }
     if (
@@ -1679,7 +1673,13 @@ function metadataStatus(
         "Preparation or durable recovery metadata is incomplete; preserve this copy for inspection.",
     };
   }
-  if (receipt.users === "admitted" || receipt.state === "preparing") {
+  const writerClosed =
+    receipt.users === "admitted" &&
+    receipt.state === "admitted" &&
+    receipt.writerGeneration &&
+    writerClosureRecorded(root, receipt.writerGeneration);
+  const state = writerClosed ? "settled" : receipt.state;
+  if ((!writerClosed && receipt.users === "admitted") || state === "preparing") {
     return {
       ...base,
       status: "protected",
@@ -1694,7 +1694,10 @@ function metadataStatus(
         "Writer or registration settlement is unverified; inspect and preserve this copy before manual disposition.",
     };
   }
-  if (!explicit && (receipt.hold || (receipt.users === "settled" && receipt.state === "settled"))) {
+  if (
+    !explicit &&
+    (receipt.hold || ((writerClosed || receipt.users === "settled") && state === "settled"))
+  ) {
     return {
       ...base,
       status: "protected",
@@ -1702,7 +1705,7 @@ function metadataStatus(
         "Claim or diagnostic preservation is incomplete; repair the named destination or lease, then run staging recover with this ID to retry.",
     };
   }
-  if (!["prepared", "settled", "preserved", "removing"].includes(receipt.state)) {
+  if (!["prepared", "settled", "preserved", "removing"].includes(state)) {
     return {
       ...base,
       status: "protected",
@@ -1815,7 +1818,66 @@ function inspectStaging(
   return { entries, incomplete, nextCursor, elapsedMs: performance.now() - started };
 }
 
-function validatePayload(root: string, receipt: Receipt, manifest: Manifest) {
+function capsuleTransport(manifest: Manifest) {
+  const bundlePath = ".openclaw-crabbox-changed-gate.bundle";
+  const bundle = manifest.entries.find((entry) => entry.path === "source/" + bundlePath);
+  if (bundle?.kind !== "file" || bundle.mode !== "100644" || !bundle.blob) {
+    return undefined;
+  }
+  const files: FrozenSource["files"] = [
+    ...manifest.source.files,
+    { path: bundlePath, mode: bundle.mode, blob: bundle.blob },
+  ];
+  const directories = new Map<string, { name: string; mode: string; blob: string }[]>([["", []]]);
+  for (const file of files) {
+    const parts = file.path.split("/");
+    const name = parts.pop()!;
+    for (let count = 1; count <= parts.length; count++) {
+      const directory = parts.slice(0, count).join("/");
+      if (!directories.has(directory)) {
+        directories.set(directory, []);
+      }
+    }
+    directories.get(parts.join("/"))!.push({ name, mode: file.mode, blob: file.blob });
+  }
+  // Only the final root tree can be added by native sync: all child trees were
+  // already written for the source carrier before the root-level bundle existed.
+  for (const directory of [...directories.keys()].toSorted((a, b) => b.length - a.length)) {
+    const entries = directories.get(directory)!;
+    entries.sort((a, b) =>
+      Buffer.compare(
+        Buffer.from(a.name + (a.mode === "40000" ? "/" : "")),
+        Buffer.from(b.name + (b.mode === "40000" ? "/" : "")),
+      ),
+    );
+    const content = Buffer.concat(
+      entries.flatMap(({ name, mode, blob: oid }) => [
+        Buffer.from(`${mode} ${name}\0`),
+        Buffer.from(oid, "hex"),
+      ]),
+    );
+    const bytes = Buffer.concat([Buffer.from(`tree ${content.length}\0`), content]);
+    const hash = createHash("sha1").update(bytes).digest("hex");
+    if (!directory) {
+      const objectDirectory = "source/.git/objects/" + hash.slice(0, 2);
+      return { files, bytes, objectDirectory, objectPath: objectDirectory + "/" + hash.slice(2) };
+    }
+    const parent = dirname(directory);
+    directories.get(parent === "." ? "" : parent)!.push({
+      name: basename(directory),
+      mode: "40000",
+      blob: hash,
+    });
+  }
+  return undefined;
+}
+
+function validatePayload(
+  root: string,
+  receipt: Receipt,
+  manifest: Manifest,
+  witness: SourceWitness,
+) {
   const payload = join(root, "payload");
   const present = lstatSync(payload, { throwIfNoEntry: false });
   if (!present && receipt.state === "removing") {
@@ -1833,20 +1895,42 @@ function validatePayload(root: string, receipt: Receipt, manifest: Manifest) {
     throw new Error("staging manifest contains duplicate or unsafe paths");
   }
   const actual = inventory(payload, new Map(), Boolean(manifest.artifacts));
+  const transport = receipt.kind === "capsule" ? capsuleTransport(manifest) : undefined;
+  const addedTree = transport && actual.some((entry) => entry.path === transport.objectPath);
+  let changedIndex = false;
   for (const entry of actual) {
     const frozen = expected.get(entry.path);
-    if (
-      !frozen ||
-      frozen.kind !== entry.kind ||
-      frozen.mode !== entry.mode ||
-      frozen.blob !== entry.blob
-    ) {
+    if (!frozen && transport && addedTree) {
+      if (entry.path === transport.objectDirectory && entry.kind === "directory") {
+        continue;
+      }
+      if (entry.path === transport.objectPath && entry.kind === "file" && entry.mode === "100644") {
+        const bytes = inflateSync(readBounded(join(payload, entry.path), manifestLimit), {
+          maxOutputLength: transport.bytes.length,
+        });
+        if (!bytes.equals(transport.bytes)) {
+          throw new Error("staging transport tree no longer matches the sealed source and bundle");
+        }
+        continue;
+      }
+    }
+    if (!frozen || frozen.kind !== entry.kind || frozen.mode !== entry.mode) {
       throw new Error("staging contents changed or gained an entry: " + entry.path);
+    }
+    if (frozen.blob !== entry.blob) {
+      if (transport && entry.path === "source/.git/index" && entry.kind === "file") {
+        changedIndex = true;
+      } else {
+        throw new Error("staging contents changed or gained an entry: " + entry.path);
+      }
     }
     expected.delete(entry.path);
   }
   if (expected.size && receipt.state !== "removing") {
     throw new Error("staging contents are missing before disposal");
+  }
+  if (changedIndex && transport) {
+    verifyCapsuleIndex(witness.gitDir, join(payload, "source/.git/index"), transport.files);
   }
   return JSON.stringify(actual);
 }
@@ -2039,7 +2123,6 @@ async function recoverStaging(syncRoot: string, id: string, options: RecoveryOpt
         allocation();
       }
     }
-    // Interrupted owners do not supply settlement evidence for their child tools.
     if (!options.dryRun) {
       mkdirSync(lock, { mode: 0o700 });
       locked = true;
@@ -2085,6 +2168,17 @@ async function recoverStaging(syncRoot: string, id: string, options: RecoveryOpt
       receipt = readReceipt(root);
       currentSignature = receiptSignature(receipt);
     };
+    if (receipt.users === "admitted") {
+      if (!receipt.writerGeneration || !writerClosureRecorded(root, receipt.writerGeneration)) {
+        throw new Error("Staging writer settlement changed while acquiring recovery.");
+      }
+      const settled: Receipt = { ...receipt, users: "settled", state: "settled" };
+      if (options.dryRun) {
+        receipt = settled;
+      } else {
+        saveReceipt(settled);
+      }
+    }
     if (confirmation && !options.dryRun) {
       saveReceipt({
         ...receipt,
@@ -2193,7 +2287,7 @@ async function recoverStaging(syncRoot: string, id: string, options: RecoveryOpt
     options.signal?.throwIfAborted();
     // Both asynchronous readers have settled. Recheck all remaining bytes and
     // authority immediately before recording disposal and removing this payload.
-    validatePayload(root, receipt, manifest);
+    validatePayload(root, receipt, manifest, witness.witness);
     if (manifest.artifacts) {
       verifyPreservedCrabboxArtifacts(
         source,

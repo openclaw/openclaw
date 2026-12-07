@@ -143,6 +143,7 @@ For the full key index and the other top-level config domains, see [Configuratio
   into the Control UI also use this origin. It supplies the browser-origin
   allowlist when `gateway.controlUi.allowedOrigins` is omitted. Set `gateway.controlUi.basePath`
   separately when the Control UI is served below a reverse-proxy path prefix.
+- `portals.ingress`: optional private wildcard HTTPS ingress for portals; `portals.permanent`: apps on the Gateway host that the Gateway keeps open as portals across restarts, keyed by stable name (`port`, optional `title`, `description`, `path`). Both restart the Gateway when changed. See [Portals](/gateway/portals#permanent-portals).
 - `bind`: `auto`, `loopback` (default on regular hosts), `lan` (`0.0.0.0`), `tailnet` (Tailscale IPv4 when available, otherwise loopback), or `custom` (one IPv4 address). With `gateway.bind` unset, a detected container defaults to `auto`, which resolves to `0.0.0.0`; Tailscale Serve/Funnel still forces loopback. A resolved `tailnet` address and any `custom` address other than `127.0.0.1` or `0.0.0.0` require `127.0.0.1` on the same port for same-host clients; startup fails if either listener cannot bind. Non-loopback exposure remains limited to the selected interface.
 - **Legacy bind aliases**: use bind mode values in `gateway.bind` (`auto`, `loopback`, `lan`, `tailnet`, `custom`), not host aliases (`0.0.0.0`, `127.0.0.1`, `localhost`, `::`, `::1`).
 - **Docker note**: with Tailscale off, the standalone image leaves `gateway.bind` unset, so detected-container startup uses `auto` and listens on `0.0.0.0`; Tailscale Serve/Funnel instead forces loopback. Non-loopback startup still requires configured auth. The image defines no host port publication; actual reachability depends on the runtime and network topology. Peers on the same container network and hosts with a route to the container address can reach the wildcard listener. Set `bind: "loopback"` explicitly for a loopback-only listener; host networking changes what that interface represents.
@@ -344,7 +345,11 @@ With automatic reload enabled, the Gateway watches the certificate, key, and CA
 files at their accepted paths. Replacing their contents renews all Gateway HTTPS
 listeners without disconnecting existing connections. The complete material is
 validated first; a missing, unreadable, or mismatched pair keeps the previous
-certificate serving and logs the failure. Renewal never generates missing files.
+certificate serving and logs the failure. If the renewed certificate chain is not
+yet valid, the Gateway keeps serving the current certificate. `openclaw doctor`
+and `openclaw health` show the local time when the new certificate takes effect
+and how long remains. The Gateway retries automatically at that time. Renewal
+never generates missing files.
 Background observation follows atomic symlink and projected-directory replacements too.
 Changing TLS configuration or file paths still requires a Gateway restart.
 
@@ -402,19 +407,22 @@ Reload debounce and in-flight operation deferral are no longer configurable and 
   On Linux, Node.js can account for both CPU affinity and the cgroup CPU quota.
 - Changing the setting requires a Gateway restart.
 
-`standard` keeps the existing worker layout. `lean` runs the first worker of each core
-kind (SQLite store per carrier class, session transcript, state reader and plugin model
-catalog reader) as a logical endpoint inside one shared host worker. The endpoints load
-their common code once but keep their own ports, queues and task state; extra workers of
-the same kind, CPU-heavy kinds, external databases, Postgres-engine installs and plugins
-such as Knowledge keep their own workers. Runtimes where closing a SQLite database is not
-qualified to release its native resources (such as Bun on Windows) also keep dedicated
-workers, because their cleanup relies on worker exit. A failed, cancelled or timed-out hosted task
-replaces the whole shared host: every hosted endpoint's in-flight work fails with an
-explicit error, and the next request starts a new host. Neither profile is a memory cap or
-OOM guarantee. One-shot CLI commands outside the Gateway, such as `openclaw agent --local`,
-always run every worker of these core kinds, not only the first, in the shared host, whatever
-this setting is.
+`standard` keeps the existing worker layout. `lean` runs the workers of each core kind
+(SQLite store, session transcript, state reader and plugin model catalog reader) as logical
+endpoints inside one shared host worker. The endpoints load their common code once but keep
+their own ports, queues and task state. Every lane of a hosted worker pool is an endpoint;
+SQLite store carriers get one endpoint per carrier class, and further carriers of a class
+keep their own workers. CPU-heavy kinds, external databases, Postgres-engine installs and
+plugins such as Knowledge also keep their own workers. Runtimes where closing a SQLite
+database is not qualified to release its native resources (such as Bun on Windows) keep
+dedicated workers too, because their cleanup relies on worker exit.
+
+Hosted endpoints share one thread and one failure boundary. Their work runs in turn, so a
+long transcript read delays other hosted work until it finishes. A failed, cancelled or
+timed-out hosted task replaces the whole shared host: every hosted endpoint's in-flight work
+fails with an explicit error, and the next request starts a new host. Neither profile is a
+memory cap or OOM guarantee. One-shot CLI commands outside the Gateway, such as
+`openclaw agent --local`, use the shared host the same way, whatever this setting is.
 
 ### Lean startup
 
@@ -431,6 +439,23 @@ Lean also lowers memory use while the Gateway starts:
   same as hosts with 1 GiB or less. Commands and SQLite readers spawn from the
   Gateway, trading some fork latency for the broker's memory. The plugin
   native-resource broker still starts when plugins first need it.
+
+### Lean worker heap
+
+In `lean`, worker threads that start after the profile resolves use a smaller V8 young
+generation: 4 MiB semi-spaces instead of V8's default, which lets each worker's young
+generation grow to 64 MiB under load. Workers collect short-lived objects more often and
+hold less memory between collections. The main thread and workers that started earlier
+keep V8's default. `standard` doesn't change it.
+
+The setting is process-wide and takes precedence over a worker's own young-generation
+limit, including a smaller one: the Code Mode worker's young generation can reach 12 MiB
+instead of 6 MiB. Old-generation limits are unchanged.
+
+If you start the Gateway with your own `--max-semi-space-size` (on the command line or in
+`NODE_OPTIONS`), lean leaves that value in place for the main thread and all workers. Lean
+also leaves the setting alone on Bun and when V8 flags are frozen
+(`--freeze-flags-after-init` or the contradictory-flags modes).
 
 ### Lean worker memory admission
 
@@ -465,6 +490,11 @@ restart.
   budget. Otherwise the task waits in the same pool queue for an existing worker. It
   is never dropped; existing deadlines and cancellation still apply.
 - **Nested pools** created inside worker threads stay at their floor in lean.
+- **Hosted lanes are not charged.** A lane of a pool that runs in the shared host adds an
+  endpoint, not a worker thread, so it reserves no memory of its own. The shared host is
+  charged once. Hosted lanes still stop growing while memory use is at the budget. While a
+  failed shared host is being replaced, new lanes get their own workers and are charged
+  like any other worker until they retire.
 - **Measurement.** Inside a cgroup v2 limit, memory use is the limiting cgroup's
   `memory.current` minus `inactive_file`. Active file cache still counts, so this can
   overstate process memory. Without a cgroup limit, it is the Gateway process RSS,

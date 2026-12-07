@@ -26,10 +26,12 @@ const code =
 const tableMarkdown = "| Name | Value |\n| --- | --- |\n| alpha | 1 |\n| café | `<ready>` |";
 const tableText = "Name\tValue\nalpha\t1\ncafé\t<ready>";
 const selectionParagraph = "Select just these words for the clipboard.";
+const fractionSentence = String.raw`The probability is \(\frac{1}{2}\) for this outcome.`;
 const assistantMarkdown = [
   selectionParagraph,
+  fractionSentence,
   `\`\`\`ts\n${code}\n\`\`\``,
-  tableMarkdown,
+  tableMarkdown + "\n| Half | \\[\\frac{1}{2}\\] |",
   "[Reference](https://example.com/copy-reference)",
   "- [ ] Keep this item unchecked",
 ].join("\n\n");
@@ -155,6 +157,9 @@ suite.define(() => {
             { type: "image", data: imageData, mimeType: "image/png", alt: "Copy boundary image" },
             attachment("video", "copy-boundary.mp4", "video/mp4", videoUrl),
           ]),
+          message("assistant", "copy-display", 3, [
+            { type: "text", text: "Opening explanation.\n\n$$E=mc^2$$\n\nClosing explanation." },
+          ]),
         ],
       });
       await page.goto(`${suite.server.baseUrl}chat`);
@@ -180,13 +185,32 @@ suite.define(() => {
       await copy(codeBlock.locator(".code-block-viewport"), "Copy code", code);
 
       const table = assistant.locator(".markdown-table");
-      await copy(table.locator("td").first(), "Copy table", tableText);
+      await table.locator(".katex").waitFor();
+      const mathTableText = tableText + "\nHalf\t\\[\\frac{1}{2}\\]";
+      await copy(table.locator("td").first(), "Copy table", mathTableText);
       await exactButton(table, "Expand table").click();
       const expandedTable = page.locator(".markdown-table-dialog");
       await expandedTable.waitFor({ state: "visible" });
-      await copy(expandedTable.locator("td").first(), "Copy table", tableText);
+      await copy(expandedTable.locator("td").first(), "Copy table", mathTableText);
       await exactButton(expandedTable, "Close expanded table").click();
       await expandedTable.waitFor({ state: "detached" });
+
+      const sentence = assistant.locator("p").filter({ hasText: "The probability is" });
+      const fraction = sentence.locator(".katex");
+      await fraction.waitFor();
+      await sentence.evaluate((element) => window.getSelection()?.selectAllChildren(element));
+      await copy(fraction, "Copy", fractionSentence);
+
+      const display = page.locator('.chat-bubble[data-entry-id="copy-display"]');
+      await display.locator(".katex").waitFor();
+      await display
+        .locator(".chat-text")
+        .evaluate((element) => window.getSelection()?.selectAllChildren(element));
+      await copy(
+        display.locator(".katex"),
+        "Copy",
+        "Opening explanation.\n\n$$E=mc^2$$\nClosing explanation.",
+      );
 
       const prose = assistant.getByText(selectionParagraph, { exact: true });
       await prose.scrollIntoViewIfNeeded();

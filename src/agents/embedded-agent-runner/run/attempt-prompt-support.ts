@@ -17,10 +17,14 @@ import {
   CODE_MODE_EXEC_TOOL_NAME,
   CODE_MODE_WAIT_TOOL_NAME,
 } from "../../code-mode-control-tools.js";
-import { createAgentHarnessPromptToolPolicy } from "../../harness/prompt-tool-policy.js";
+import {
+  collectPluginToolRoutes,
+  createAgentHarnessPromptToolPolicy,
+} from "../../harness/prompt-tool-policy.js";
 import type { ResolvedToolPromptFinalizer } from "../../resolved-tool-prompt.types.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import type { AgentSession } from "../../sessions/index.js";
+import { toolPolicyNames, boundToolOperations } from "../../tool-operation-identity.js";
 import { normalizeToolPolicyName } from "../../tool-policy.js";
 import { TOOL_SEARCH_CONTROL_TOOL_NAMES } from "../../tool-search-protocol.js";
 import type { ToolSearchCatalogEntry, ToolSearchCatalogRef } from "../../tool-search.js";
@@ -63,6 +67,7 @@ export function createPromptBuildToolPolicy<
   const current = {
     activeToolNames: [...baseline.activeToolNames],
     callableToolNames: [...baseline.activeToolNames],
+    getPluginToolRoutes: () => collectPluginToolRoutes([]),
     effectiveTools: params.effectiveTools,
     uncompactedEffectiveTools: params.uncompactedEffectiveTools,
     tools: params.tools,
@@ -165,7 +170,8 @@ export function applyPromptBuildToolsAllow<
   }).apply(policyInput);
   // The execution cap keeps already-refused definitions on their original executor.
   // Reachable listed catalog names also survive; guidance consumes the callable list below.
-  const allowedToolNames = promptPolicy.tools.map((tool) => tool.name);
+  const directToolNames = promptPolicy.tools.map((tool) => tool.name);
+  const allowedToolNames = [...directToolNames];
   if (
     promptPolicy.tools.some((tool) => {
       const name = normalizeToolPolicyName(tool.name);
@@ -186,11 +192,22 @@ export function applyPromptBuildToolsAllow<
   const allowedUncompactedTools = filterTools(params.uncompactedEffectiveTools);
   const allowedTools = filterTools(params.tools);
   const activeToolNames = [...params.baseline.activeToolNames];
-  params.session.setActiveToolsByName(activeToolNames, allowedToolNames);
+  const caps = new Map(
+    promptPolicy.tools
+      .filter(boundToolOperations)
+      .map((tool) => [tool.name, new Set(toolPolicyNames(tool))]),
+  );
+  if (caps.size) {
+    params.session.setActiveToolsByName(activeToolNames, directToolNames, caps);
+  } else {
+    params.session.setActiveToolsByName(activeToolNames, directToolNames);
+  }
 
   return {
     activeToolNames,
     callableToolNames: promptPolicy.callableToolNames,
+    getPluginToolRoutes: () =>
+      collectPluginToolRoutes(promptPolicy.tools, params.catalogRef?.current?.entries),
     effectiveTools: params.effectiveTools,
     uncompactedEffectiveTools: allowedUncompactedTools,
     tools: allowedTools,

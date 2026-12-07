@@ -172,6 +172,7 @@ Notes:
 - Local `model run` exits non-zero for empty output or a failed/aborted response, even when partial text was received. These runs do not emit a successful JSON envelope.
 - When the Gateway runs `model run`, whether selected automatically or with `--gateway`, the CLI allows two minutes for startup. When the Gateway advertises model output progress and accepts the run, the CLI waits up to two minutes for the first output and another two minutes after each subsequent output. Only reported text or thinking output extends the wait, not heartbeats or tool activity. A model that does not stream output must finish within the idle window. Older Gateways keep the original two-minute limit. A CLI timeout does not cancel generation on the Gateway. A failed, timed-out, or cancelled run exits non-zero with the Gateway’s error detail.
 - When a completed response contains only reasoning and no final text, local `model run` reports that it returned reasoning but no text output, and notes when it stopped at the output token limit. Failed or aborted responses keep the generic no-text error with any provider error detail. Reasoning content is not printed as the answer.
+- On local `model run` failures, a temporary rate limit suggests retrying after the provider limit resets; exhausted billing or quota suggests checking the provider account before retrying. OpenClaw preserves the provider detail and does not retry automatically.
 - Use `model run --gateway` to test Gateway routing or agent-runtime setup while keeping the model input raw. Use [`openclaw agent`](/cli/agent) or a chat surface for full agent context, tools, memory, and session transcript.
 - With `model run --gateway --model provider/model@profile`, the profile is a preference: another eligible account can answer if the preferred one fails. For an account health check, compare `requestedAuthProfileIdHash` with `authProfileIdHash` in the JSON receipt. A match confirms the requested account answered. A different hash identifies the backup; an absent answering hash means the account was not confirmed (for example, on an older Gateway). Failed account attempts on the answering model record their profile hash and reason in `attempts`. These hashes match the identifiers in the Gateway failover logs.
 - `--thinking adaptive` maps to the completion-runtime level `medium`; `--thinking max` maps to `max` for OpenAI models that support the native max effort, otherwise `xhigh`.
@@ -221,11 +222,12 @@ Notes:
   The response reports `ok`, `provider`, `model`, `attempts`, and written output paths. When `--output` is set, the final extension may follow the provider's returned MIME type.
 
 - For `image describe` and `image describe-many`, use `--prompt` for a task-specific instruction (OCR, comparison, UI inspection, concise captioning).
-- Use `--timeout-ms` for slow local vision models or cold Ollama starts.
+- Use `--timeout-ms` for slow local vision models or cold Ollama starts. For this request, it overrides the selected media model entry’s `timeoutSeconds`.
 - For `image describe`, an explicit `--model` (must be an image-capable `<provider/model>`) runs first, then tries configured `agents.defaults.imageModel.fallbacks` if that call fails. Input-preparation errors (missing file, unsupported URL) fail before any fallback attempt, and the model must be image-capable in the model catalog or provider config.
 - For local Ollama vision models, pull the model first and set `OLLAMA_API_KEY` to any placeholder value, for example `ollama-local`. See [Ollama](/providers/ollama#vision-and-image-description).
 - Both `image describe --model` and a text-only agent’s `view_image` use the auth profiles from the entry matching the selected provider and model (`profile` and `preferredProfile`).
-- If you run Ollama vision on a separate server, `image describe --model` uses the matching media model entry’s `baseUrl` or, if unset, `tools.media.image.baseUrl`. Set `request.headers.Authorization` on the entry or under `tools.media.image` for that endpoint. The legacy `headers` field still works. OpenClaw does not forward the chat server’s key or another vision server’s headers.
+- If you run Ollama vision on a separate server, `image describe` uses the selected media model entry’s `baseUrl` (with or without `--model`) or, if unset, `tools.media.image.baseUrl`. On the model entry, set `request.auth.mode` to `authorization-bearer` and `request.auth.token` to the vision token, or set `request.headers.Authorization` to the full header. You can also set the header under `tools.media.image`. Both the token and the header accept a [SecretRef](/gateway/secrets). The legacy `headers` field still works. OpenClaw does not forward the chat server’s key or another vision server’s headers.
+- If chat and vision share an Ollama proxy URL but require different bearers, set the vision model entry’s `baseUrl` to that URL and its `request.headers.Authorization` to the vision bearer. Chat keeps using the provider API key.
 - For llmman vision models such as `llmman/gemma4:e4b`, configure the `llmman` provider with `input: ["text", "image"]` on the model entry and set `LLMMAN_API_KEY` to a placeholder such as `llmman-local`. See [llmman](/providers/llmman#vision-and-image-description).
 
 ## Audio
@@ -239,10 +241,13 @@ openclaw infer audio transcribe --file ./team-sync.m4a --language en --prompt "F
 openclaw infer audio transcribe --file ./memo.m4a --model openai/whisper-1 --json
 ```
 
-`--model` must be `<provider/model>`.
+`--model` must be `<provider/model>`. If the matching `tools.media.models` entry names an auth `profile`, transcription uses that profile rather than a provider-wide API key.
 
 If transcription skips a file, the error reports the reason when available,
 such as a missing file or the minimum or maximum size limit.
+
+For a local WebM recording, the CLI uses `ffprobe` (included with FFmpeg) to
+check for an audio track and no video track. Without `ffprobe`, use a WAV copy.
 
 An accepted interrupt cancels the pending transcription request and suppresses
 late transcript output.
@@ -267,7 +272,7 @@ Speech synthesis and TTS provider/persona state.
 openclaw infer tts convert --text "hello from openclaw" --output ./hello.mp3 --json
 openclaw infer tts convert --text "Your build is complete" --output ./build-complete.mp3 --json
 openclaw infer tts convert --provider xiaomi --text "Provider-only selection" --output ./xiaomi.mp3 --json
-openclaw infer tts convert --channel telegram --text "Voice-note format" --output ./voice.opus --json
+openclaw infer tts convert --channel telegram --text "Voice-note format" --output ./voice.ogg --json
 openclaw infer tts providers --json
 openclaw infer tts personas --json
 openclaw infer tts status --json
@@ -280,6 +285,7 @@ Notes:
 - If interruption is accepted before the output copy begins, `tts convert` leaves the requested destination unchanged. Completed synthesis audio remains in the media store for its normal lifetime.
 - Interrupting `tts convert --gateway` cancels the caller's pending RPC and exits with status 130 without printing a late result. Gateway-owned speech synthesis keeps its existing lifetime.
 - Remote-Gateway `tts convert --output` is rejected before requesting speech synthesis.
+- `tts convert --output` keeps the requested extension only when it matches the returned audio; otherwise the file gets the matching extension (Ogg Opus voice notes are written as `.ogg`). Read the written file from `outputs[].path`.
 - Use `tts convert --provider <id>` when selecting a provider without overriding its model.
 - `--channel <id>` is an output-format hint, not a delivery request. Local conversion
   uses bundled voice capabilities even without a loaded channel account; Telegram

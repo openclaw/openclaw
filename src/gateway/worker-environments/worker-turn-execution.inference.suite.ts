@@ -180,7 +180,7 @@ export function registerWorkerTurnInferenceTests(): void {
       };
       const provider = createWorkerSessionTurnPlacementProvider({ environments, placements });
       const runLocal = vi.fn();
-      const params = turn("run-inference-placement");
+      const params = turn("inference-placement-run");
       const baseUrl = "https://gateway-inference.example.test/v1";
       const apiKey = ["synthetic", "gateway", "inference", "fixture"].join("-");
       const workerLocal = providerId === "device" && inference === "worker";

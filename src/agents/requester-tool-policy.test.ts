@@ -11,6 +11,7 @@ import {
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
 import { resolvePluginHarnessToolPolicies } from "./harness/execution-environment.js";
 import { resolveRequesterToolPolicies } from "./requester-tool-policy.js";
+import type { TrustedSubagentCompletionHandoff } from "./subagents/announce/subagent-announce-handoff.js";
 import { withPreparedSessionCapabilityRead } from "./subagents/spawn/subagent-session-store.js";
 import { resolveWebSearchToolPolicy } from "./web-search-tool-policy.js";
 
@@ -547,6 +548,61 @@ describe("resolveRequesterToolPolicies", () => {
     expect(result.senderPolicy).toBeUndefined();
     const controllerResult = await resolvePolicy({ sessionKey: controllerSessionKey, ...handoff });
     expectCurrentSource(controllerResult);
+  });
+
+  it("uses an unrestricted ACP parent's cap only for the exact one-shot completion", async () => {
+    const child = "agent:main:acp:helper";
+    const cap = {
+      allow: ["apply_patch", "edit", "exec", "process", "read", "write"],
+      deny: ["message"],
+    };
+    const entry = {
+      createdVia: "spawn" as const,
+      lifecycleRevision: "first",
+      spawnedBy: requester,
+      completionOwnerSessionKey: requester,
+      inheritedToolPolicyVersion: 1 as const,
+      inheritedToolAllow: cap.allow,
+      inheritedToolDeny: cap.deny,
+    };
+    await writeSession(child, entry);
+    const facts = completionHandoffFacts(child, requester);
+    const registration = {
+      ...facts.trustedInternalHandoff,
+      sourceSessionId: `${child}-session`,
+      idempotencyKey: "one-shot",
+    };
+    const receipt = consumeSubagentCompletionToolHandoff({
+      ...registration,
+      sourceTool: "subagent_announce",
+      handoffId: registerSubagentCompletionToolHandoff({
+        ...registration,
+        oneShotSourceRevision: entry.lifecycleRevision,
+      }),
+    });
+    if (!receipt) {
+      throw new Error("Expected a consumed completion receipt");
+    }
+    const resolve = (handoff?: TrustedSubagentCompletionHandoff) =>
+      resolvePolicy({ ...facts, sessionKey: requester, trustedInternalHandoff: handoff });
+    expectInherited(await resolve(receipt), "completion-handoff", cap);
+    expectCurrentSource(await resolve());
+    expectCurrentSource(await resolve({ ...receipt, oneShotSourceRevision: undefined }));
+    expectCurrentSource(await resolve({ ...receipt, sourceSessionId: undefined }));
+    expectCurrentSource(await resolvePolicy({ sessionKey: child }));
+    for (const change of [
+      { spawnedBy: "agent:main:another" },
+      { completionOwnerSessionKey: "agent:main:another" },
+      { sessionId: "replacement" },
+      { lifecycleRevision: "reset-with-same-id" },
+      { spawnDepth: 1 },
+      { inheritedToolAllow: [] },
+      { inheritedToolPolicyVersion: undefined },
+      { inheritedToolPolicySource: "sender" as const },
+    ]) {
+      await writeSession(child, { ...entry, ...change });
+      expectCurrentSource(await resolve(receipt));
+    }
   });
 
   it("does not treat an ordinary dashboard key as a completion authority", async () => {

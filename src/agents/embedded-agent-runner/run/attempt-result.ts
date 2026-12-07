@@ -38,6 +38,7 @@ import { resolveToolCallName } from "./attempt-tool-call-name-resolution.js";
 import { hasComposedVisibleAnswerAfterSettledTools } from "./incomplete-turn-classification.js";
 import { shouldTreatEmptyAssistantReplyAsSilent } from "./incomplete-turn-recovery.js";
 import { readSubscriptionCompletionEvidence } from "./subscription-completion-evidence.js";
+import { shouldDeferHooksForSupersededPreparedRuntime } from "./superseded-runtime-recovery.js";
 import type { EmbeddedRunAttemptResult } from "./types.js";
 
 type EmbeddedAttemptSubscription = ReturnType<typeof subscribeEmbeddedAgentSession>;
@@ -158,7 +159,8 @@ export function completeEmbeddedAttemptResult(
   const state = {
     agentTerminal: input.state.agentTerminal,
     terminal: input.state.terminal,
-    preflightRecovery: prompt.preflightRecovery,
+    requestBoundaryCompacted: prompt.requestBoundaryCompacted,
+    engineCompactionRequested: prompt.engineCompactionRequested,
     sessionIdUsed: prompt.sessionIdUsed,
     sessionFileUsed: prompt.sessionFileUsed,
     diagnosticTrace: input.diagnostics.diagnosticTrace,
@@ -186,11 +188,23 @@ export function completeEmbeddedAttemptResult(
   const { assistantTexts, setTerminalLifecycleMeta } = subscription;
   const evidence = readSubscriptionCompletionEvidence(subscription);
 
+  const deferCompletionHooksForSupersededRuntime = shouldDeferHooksForSupersededPreparedRuntime({
+    attempt,
+    terminal: state.terminal,
+    currentAttemptAssistant: state.currentAttemptAssistant,
+    currentAttemptCompletedAssistant: state.currentAttemptCompletedAssistant,
+    messagesSnapshot: state.messagesSnapshot,
+    subscription,
+    yieldDetected: state.yieldDetected,
+    hasClientToolCalls: clientToolCallSlots.some((slot) => slot.completed && Boolean(slot.params)),
+  });
+
   if (
     !attempt.inputAlreadyDelivered &&
     attempt.operation !== "settled-tool-finalization" &&
     hookRunner?.hasHooks("llm_output") &&
     terminal.promptErrorSource !== "hook:before_agent_run" &&
+    !deferCompletionHooksForSupersededRuntime &&
     // A refresh continues this logical turn; its final attempt reports the output.
     !(state.terminal.kind === "ok" && captureAgentPluginRuntimeRefresh().continuesAfterAttempt())
   ) {

@@ -253,7 +253,7 @@ function renderRecentSessionRow(params: RecentSessionParams) {
           return;
         }
         if (event.dataTransfer) {
-          writeSessionDragData(event.dataTransfer, session().key);
+          writeSessionDragData(event.dataTransfer, session().key, label());
           host().sessionOrganizer.startSessionDrag(actionSession(), params.pinReorder);
         }
       }}

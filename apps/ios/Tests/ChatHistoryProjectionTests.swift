@@ -5,6 +5,32 @@ import XCTest
 
 @MainActor
 final class ChatHistoryProjectionTests: XCTestCase {
+    func testWorkReplyClassificationPreservesVisibleText() {
+        let cases: [([OpenClawChatMessageContent], Bool)] = [
+            ([.init(type: "text", text: " Answer ")], true),
+            ([.init(type: "text", text: " \t\u{00A0}"), .init(type: "thinking", thinking: "Private")], false),
+            ([.init(type: "text", text: "<think>Private</think>")], false),
+            ([.init(type: "text", text: "<think>Private</think><final>Answer</final>")], true),
+            ([.init(type: "text", text: "<think>Private"), .init(type: "text", text: "Still hidden</think>")], false),
+            ([.init(type: "text", text: "<think>Private</think>"), .init(type: "text", text: "Answer")], true),
+            ([.init(type: "text", text: "<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>\nPrivate")], false),
+        ]
+        for (content, expected) in cases {
+            let message = OpenClawChatMessage(role: "assistant", content: content, timestamp: nil)
+            XCTAssertEqual(message.hasWorkReplyContent, expected)
+            XCTAssertEqual(message.hasWorkReplyContent, ChatMessageVisibleText.hasVisibleText(in: message))
+        }
+
+        let failed = OpenClawChatMessage(
+            role: "assistant",
+            content: [],
+            timestamp: nil,
+            stopReason: "error",
+            errorMessage: "Synthetic failure")
+        XCTAssertTrue(failed.hasWorkReplyContent)
+        XCTAssertEqual(ChatMessageVisibleText.visibleText(in: failed), "Synthetic failure")
+    }
+
     private typealias Projection = ChatTranscriptPresentation
     private lazy var history = Projection.History()
 

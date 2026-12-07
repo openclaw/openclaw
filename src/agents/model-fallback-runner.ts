@@ -32,6 +32,10 @@ import {
 import { isAgentHarnessPreflightError, isMissingAgentHarnessError } from "./harness/errors.js";
 import { LiveSessionModelSwitchError } from "./live-model-switch-error.js";
 import {
+  resolveProviderEntryApiKeyProfileReference,
+  shouldPreferExplicitConfigApiKeyAuth,
+} from "./model-auth-provider-config.js";
+import {
   appendFailedCandidateAttempt,
   hasDifferentLiveSessionAuthProfileSelection,
   hasDifferentLiveSessionRuntimeSelection,
@@ -294,26 +298,33 @@ async function runWithModelFallbackInternal<T>(
 
     let candidateAuthProfileIds: string[] | undefined;
     let quotaRequiresAuthPreparation = false;
-    let userLockedAuthProfileEligible = false;
+    let eligiblePin: string | undefined;
     if (authRuntime && authStore) {
-      userLockedAuthProfileEligible =
-        userLockedAuthProfileId !== undefined &&
-        authRuntime.resolveAuthProfileEligibility({
-          cfg: params.cfg,
-          store: authStore,
-          provider: candidate.provider,
-          profileId: userLockedAuthProfileId,
-          includePendingOAuthRefresh: true,
-        }).eligible;
-      let profileIds = authRuntime.resolveAuthProfileOrder({
-        cfg: params.cfg,
-        store: authStore,
-        provider: candidate.provider,
-        forModel: candidate.model,
-        includePendingOAuthRefresh: true,
-      });
-      if (userLockedAuthProfileEligible && userLockedAuthProfileId) {
-        profileIds = [...new Set([userLockedAuthProfileId, ...profileIds])];
+      const authSelection = { cfg: params.cfg, store: authStore, provider: candidate.provider };
+      eligiblePin = [userLockedAuthProfileId, candidate.configuredFallbackProfileId].find(
+        (profileId) =>
+          profileId &&
+          authRuntime.resolveAuthProfileEligibility({
+            ...authSelection,
+            profileId,
+            includePendingOAuthRefresh: true,
+          }).eligible,
+      );
+      const usesExplicitApiKey =
+        !eligiblePin &&
+        shouldPreferExplicitConfigApiKeyAuth(params.cfg, candidate.provider) &&
+        !candidate.configuredFallbackProfileId &&
+        !params.resolveConfiguredAuthProfileId?.(candidate.provider, candidate.model) &&
+        resolveProviderEntryApiKeyProfileReference(authSelection).kind === "literal";
+      let profileIds = usesExplicitApiKey
+        ? []
+        : authRuntime.resolveAuthProfileOrder({
+            ...authSelection,
+            forModel: candidate.model,
+            includePendingOAuthRefresh: true,
+          });
+      if (eligiblePin) {
+        profileIds = [...new Set([eligiblePin, ...profileIds])];
       }
       const quota = await authRuntime.maybeReprobeWhamBlockedProfiles({
         store: authStore,
@@ -330,7 +341,7 @@ async function runWithModelFallbackInternal<T>(
       }
     }
     const candidateAuthScope = resolveFallbackAuthScope({
-      userLockedAuthProfileId: userLockedAuthProfileEligible ? userLockedAuthProfileId : undefined,
+      userLockedAuthProfileId: eligiblePin,
       profileIds: candidateAuthProfileIds,
     });
 

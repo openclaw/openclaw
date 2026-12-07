@@ -6,7 +6,9 @@ export const AGENT_PENDING_INPUT_ENDINGS_SCHEMA_VERSION = 43;
 export const AGENT_MEMBER_ACCESS_SCHEMA_VERSION = 44;
 export const AGENT_ARCHIVE_UNDO_SCHEMA_VERSION = 45;
 export const AGENT_TRANSCRIPT_SEARCH_OVERFLOW_SCHEMA_VERSION = 46;
+export const AGENT_SEARCH_CASE_SCHEMA_VERSION = 47;
 
+// v47 indexes PostgreSQL keywords independently of the database case locale.
 // v46 keeps transcripts when PostgreSQL cannot represent their search vector.
 // v45 reserves a private archive occurrence marker without inferring authority for existing rows.
 // v44 stores optional per-session invitation levels.
@@ -22,7 +24,7 @@ export const AGENT_TRANSCRIPT_SEARCH_OVERFLOW_SCHEMA_VERSION = 46;
 // v34 aligns non-null PostgreSQL index keys with default query ordering.
 // v33 adds a stored PostgreSQL binary vector candidate projection.
 // v32 replaces the PostgreSQL vector decoder without rewriting canonical rows.
-export const OPENCLAW_AGENT_SCHEMA_VERSION = 46;
+export const OPENCLAW_AGENT_SCHEMA_VERSION = 47;
 
 // Agent reader floor (`schema_meta.min_reader`): the oldest agent schema whose builds may open a
 // store. Every agent floor publisher calls `agentReaderFloor`; `check:schema-reader-floor` fails

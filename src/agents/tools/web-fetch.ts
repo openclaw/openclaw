@@ -1,5 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { extensionForMime, getFileExtension } from "@openclaw/media-core/mime";
+import {
+  detectMime,
+  extensionForMime,
+  FILE_TYPE_SNIFF_MAX_BYTES,
+  getFileExtension,
+  mimeTypeFromFilePath,
+} from "@openclaw/media-core/mime";
 import {
   asPositiveFiniteNumber,
   resolveIntegerOption,
@@ -63,6 +69,7 @@ import {
   DEFAULT_TIMEOUT_SECONDS,
   normalizeCacheKey,
   readCache,
+  readResponseBytes,
   readResponseText,
   resolveCacheTtlMs,
   resolveTimeoutSeconds,
@@ -730,7 +737,17 @@ export function createWebFetchTool(options?: {
               const fileName = disposition
                 ? (await loadMediaFetch()).parseContentDispositionFileName(disposition)
                 : undefined;
-              extension = getFileExtension(fileName) ?? getFileExtension(finalUrl);
+              const fileHint = [fileName, finalUrl, url].find((path) => getFileExtension(path));
+              extension = getFileExtension(fileHint);
+              if (!mimeTypeFromFilePath(fileHint)) {
+                const prefix = await readResponseBytes(res.clone(), {
+                  maxBytes: Math.min(maxResponseBytes, FILE_TYPE_SNIFF_MAX_BYTES),
+                });
+                throwIfFetchAborted(signal);
+                extension = extensionForMime(
+                  await detectMime({ buffer: Buffer.from(prefix.bytes) }),
+                );
+              }
             } else if (extension === ".xls") {
               // CSV exports share this MIME type. BIFF and OLE workbook headers contain
               // non-whitespace controls, even if the download is named .csv.
