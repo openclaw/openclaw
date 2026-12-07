@@ -268,11 +268,8 @@ export async function buildProbeTargets(params: {
     const providerKey = normalizeProviderId(provider);
     const authProviderKey = resolveProviderIdForAuth(providerKey, authAliasLookupParams);
 
-    const model = selectProbeModel({
-      provider: providerKey,
-      candidates,
-      catalog,
-    });
+    const modelSelection = { provider: providerKey, candidates, catalog };
+    const defaultModel = selectProbeModel(modelSelection);
     const configuredProviderEntry = resolveMergedModelProviderEntry(cfg, providerKey);
     const configuredProvider = configuredProviderEntry?.providerConfig;
     const hasConfiguredProviderSecretRef = Boolean(
@@ -371,24 +368,40 @@ export async function buildProbeTargets(params: {
       findNormalizedProviderValue(store.order, providerKey) ??
       findNormalizedProviderValue(cfg?.auth?.order, authProviderKey) ??
       findNormalizedProviderValue(cfg?.auth?.order, providerKey);
-    const orderResolution = resolveAuthProfileOrderWithMetadata({
-      cfg,
-      store,
-      provider: providerKey,
-      forModel: model?.model,
-      readinessMode: selectedProfileApi ? "read-only" : "execution",
-    });
-    const allowedProfiles = orderResolution.hasExplicitOrder
-      ? new Set(orderResolution.profileIds)
-      : null;
     // Explicit auth.order both selects and documents profile eligibility; report
     // excluded profiles instead of silently skipping them.
     const filteredProfiles = profileFilter.size
       ? profileIds.filter((id) => profileFilter.has(id))
       : profileIds;
+    const usesPlanOAuth = (profile: ProfileEntry | undefined) =>
+      profile?.type === "oauth" && profile.authFlow === "plan-oauth";
+    // A catalog-first model can be API-key-only even when this provider has a plan route.
+    const planModel =
+      !candidates.has(providerKey) &&
+      filteredProfiles.some((id) => usesPlanOAuth(store.profiles[id]))
+        ? selectProbeModel({ ...modelSelection, config: cfg, authRequirement: "subscription" })
+        : defaultModel;
+    const resolveAllowedProfiles = (forModel: string | undefined) => {
+      const order = resolveAuthProfileOrderWithMetadata({
+        cfg,
+        store,
+        provider: providerKey,
+        forModel,
+        readinessMode: selectedProfileApi ? "read-only" : "execution",
+      });
+      return order.hasExplicitOrder ? new Set(order.profileIds) : null;
+    };
+    const defaultAllowedProfiles = resolveAllowedProfiles(defaultModel?.model);
+    const planAllowedProfiles =
+      planModel?.model === defaultModel?.model
+        ? defaultAllowedProfiles
+        : resolveAllowedProfiles(planModel?.model);
 
     for (const profileId of filteredProfiles) {
       const profile = store.profiles[profileId];
+      const plan = usesPlanOAuth(profile);
+      const model = plan ? planModel : defaultModel;
+      const allowedProfiles = plan ? planAllowedProfiles : defaultAllowedProfiles;
       const mode = profile?.type;
       const label = resolveAuthProfileDisplayLabel({ cfg, store, profileId });
       const target: AuthProbeTarget = {
@@ -493,6 +506,7 @@ export async function buildProbeTargets(params: {
     if (filteredProfiles.length === 0 && profileFilter.size > 0) {
       continue;
     }
+    const model = defaultModel;
     if (includeConfigKey) {
       const target = {
         provider: providerKey,
@@ -572,12 +586,12 @@ export async function buildProbeTargets(params: {
       cfg,
       provider: providerKey,
     });
-    if (orderResolution.hasExplicitOrder && !hasUsableModelsJsonKey && !hasSyntheticLocalAuth) {
+    if (defaultAllowedProfiles !== null && !hasUsableModelsJsonKey && !hasSyntheticLocalAuth) {
       continue;
     }
 
     const envKey =
-      orderResolution.hasExplicitOrder || hasConfiguredProviderSecretRef
+      defaultAllowedProfiles !== null || hasConfiguredProviderSecretRef
         ? null
         : resolveEnvApiKey(authProviderKey, process.env, {
             config: cfg,
