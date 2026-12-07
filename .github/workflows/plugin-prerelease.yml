@@ -818,8 +818,11 @@ jobs:
             sudo -n apt-get update
             sudo -n apt-get install -y --no-install-recommends strace
           fi
-          strace -fqk --seccomp-bpf --trace=none --signal=SIGSEGV -o /dev/null true
-          echo "directory=$(mktemp -d "$RUNNER_TEMP/worker-traces.XXXXXX")" >> "$GITHUB_OUTPUT"
+          trace_dir=$(mktemp -d "$RUNNER_TEMP/worker-traces.XXXXXX")
+          strace -fqk --seccomp-bpf --trace=none --signal=SIGSEGV -o "$trace_dir/probe" \
+            sh -c 'trap : SEGV; kill -s SEGV "$$"'
+          grep -Eq '^[[:space:]]*> /' "$trace_dir/probe"
+          echo "directory=$trace_dir" >> "$GITHUB_OUTPUT"
 
       - name: Run extension shard
         env:
