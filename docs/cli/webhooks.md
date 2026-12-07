@@ -94,7 +94,7 @@ This command connects Gmail transport but does not create a restricted reader ag
 | -------- | ------------------------------------------------- |
 | `--json` | Print a machine-readable summary instead of text. |
 
-<Warning>Setup output is sensitive: `--json` includes `hookToken` and `pushToken`, and the push endpoint printed in either format can contain its token. Redact output before sharing it.</Warning>
+Setup summaries mask `hookToken` and `pushToken` in `--json` and redact the push endpoint's token in both formats. Full tokens remain in the config; the authenticated Pub/Sub push endpoint is unchanged. Review other setup details before sharing output.
 
 Command failures show bounded tails from both stdout and stderr, with terminal colors and progress redraws removed. Exit codes and recorded termination reasons distinguish timeouts, signals, and output limits. Exit code `124` alone does not mean a timeout. An omission marker (`…`) indicates truncated output. These diagnostics can still contain sensitive command output: redact them before sharing.
 
