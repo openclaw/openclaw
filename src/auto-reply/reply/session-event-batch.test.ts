@@ -9,7 +9,10 @@ import type { SessionEventOptions, SessionEventReceipt } from "./session-event-c
 const mocks = vi.hoisted(() => ({
   enqueue: vi.fn(),
   entry: { sessionId: "budget", lifecycleRevision: "r1", lastInteractionAt: 1 },
-  notice: vi.fn(async () => ({ status: "posted", delivered: false })),
+  notice: vi.fn(async (_params: { notice: { text: string }; deliver?: object }) => ({
+    status: "posted",
+    delivered: false,
+  })),
 }));
 // mock-isolation: count started turns without running a model; the batch owner is real.
 vi.mock("./session-event-handoff.js", async (importOriginal) => ({
@@ -18,10 +21,16 @@ vi.mock("./session-event-handoff.js", async (importOriginal) => ({
   // The fixture target is not a captured one; members share it as is.
   combineSessionEventTargetsForHost: (targets: unknown[]) => targets[0],
 }));
-vi.mock("../../config/sessions/session-entry-read-runtime.js", () => ({
+// mock-isolation: the chat's last human interaction is the budget's only input.
+vi.mock("../../config/sessions/session-entry-read-runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../config/sessions/session-entry-read-runtime.js")>()),
   readSessionEntryReadOnlyInWorker: async () => mocks.entry,
 }));
-vi.mock("../../sessions/session-notice.js", () => ({ postSessionNotice: mocks.notice }));
+// mock-isolation: record the pause notice without a transcript or channel.
+vi.mock("../../sessions/session-notice.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../sessions/session-notice.js")>()),
+  postSessionNotice: mocks.notice,
+}));
 
 const { enqueueBatchedSessionEventForHost } = await import("./session-event-batch.js");
 
@@ -43,13 +52,20 @@ test("coalesces close completions and pauses a runaway loop with one notice", as
   vi.useFakeTimers();
   setRuntimeConfigSnapshot({ agents: { entries: { main: {} } } });
   // A started turn adopts its occurrences, as ordinary admission does.
+  let refuseNext = false;
   mocks.enqueue.mockImplementation((_text: string, options: SessionEventOptions) => {
     consumeSelectedSystemEventEntries(options.sessionKey, options.occurrences ?? []);
+    const executionStarted = !refuseNext;
+    refuseNext = false;
     return {
       id: "turn",
       cancel: () => true,
       accepted: Promise.resolve({ ok: true }),
-      settled: Promise.resolve({ status: "completed", executionStarted: true, delivered: true }),
+      settled: Promise.resolve({
+        status: executionStarted ? "completed" : "failed",
+        executionStarted,
+        delivered: executionStarted,
+      }),
     };
   });
   // Five exits inside the settle window share one turn.
@@ -59,6 +75,12 @@ test("coalesces close completions and pauses a runaway loop with one notice", as
   expect(mocks.enqueue.mock.calls[0]?.[0]).toBe("a\nb\nc\nd\ne");
   await Promise.all(burst.map((receipt) => receipt.settled));
 
+  // An admission refused before execution is not charged, so its retry still runs.
+  refuseNext = true;
+  const refused = completion("refused");
+  await vi.advanceTimersByTimeAsync(1_000);
+  await refused.settled;
+
   // Each completion turn starts the next command: 20 turns run, the 21st and later pause.
   const outcomes = [];
   for (let turn = 2; turn <= 22; turn++) {
@@ -66,7 +88,7 @@ test("coalesces close completions and pauses a runaway loop with one notice", as
     await vi.advanceTimersByTimeAsync(1_000);
     outcomes.push(await receipt.settled);
   }
-  expect(mocks.enqueue).toHaveBeenCalledTimes(20);
+  expect(mocks.enqueue).toHaveBeenCalledTimes(21);
   expect(outcomes.slice(-2)).toEqual([
     expect.objectContaining({ status: "failed", executionStarted: false }),
     expect.objectContaining({ status: "failed", executionStarted: false }),
@@ -82,5 +104,5 @@ test("coalesces close completions and pauses a runaway loop with one notice", as
   const resumed = completion("after message");
   await vi.advanceTimersByTimeAsync(1_000);
   await resumed.settled;
-  expect(mocks.enqueue).toHaveBeenCalledTimes(21);
+  expect(mocks.enqueue).toHaveBeenCalledTimes(22);
 });

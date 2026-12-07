@@ -1,14 +1,17 @@
 /** Producer occurrences that arrive while the session's previous one runs share its next turn. */
+import { isSubagentEnvelopeSession } from "../../agents/subagents/spawn/subagent-capabilities.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { readExecRequestOwners } from "../../infra/exec-request-context.js";
 import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.js";
 import { consumeSelectedSystemEventEntries } from "../../infra/system-events.js";
+import { logWarn } from "../../logger.js";
 import { channelRouteDedupeKey } from "../../plugin-sdk/channel-route.js";
 import { chatRef } from "../../sessions/chat-ref.js";
 import { fold, type Owed } from "../../sessions/owed.js";
-import { isCronRunSessionKey, isSubagentSessionKey } from "../../sessions/session-key-utils.js";
+import { isCronRunSessionKey } from "../../sessions/session-key-utils.js";
 import { postSessionNotice } from "../../sessions/session-notice.js";
 import { createDeferredCore, type Deferred } from "../../shared/deferred.js";
+import { runInDetachedAsyncContext } from "../../shared/detached-async-context.js";
 import {
   claimSessionEventOccurrenceInput,
   prepareSessionEventInput,
@@ -59,8 +62,8 @@ const BATCH_MAX_CHARS = 8_000;
  */
 const MAX_TURNS_PER_MESSAGE = 20;
 
-/** Turns started per lane since its chat's last human interaction; process-local. */
-const budgets = new Map<string, { since?: number; turns: number }>();
+/** Turns that started execution per lane since its chat's last human interaction. */
+const budgets = new Map<string, { since?: number; turns: number; noticed?: true }>();
 const PAUSED = `Paused automatic follow-ups: ${MAX_TURNS_PER_MESSAGE} turns started from background command results since your last message. Send a message to continue; process log keeps each command's output.`;
 
 /**
@@ -189,10 +192,15 @@ function flush(key: string, held: HeldOccurrence[]) {
   })
     .then((entry) => {
       const since = entry?.lastInteractionAt;
-      const budget = budgets.get(key);
-      const turns = budget && budget.since === since ? budget.turns + 1 : 1;
-      budgets.set(key, { since, turns });
-      if (turns <= MAX_TURNS_PER_MESSAGE || isSubagentSessionKey(sessionKey)) {
+      let budget = budgets.get(key);
+      if (!budget || budget.since !== since) {
+        budget = { since, turns: 0 };
+        budgets.set(key, budget);
+      }
+      if (
+        budget.turns < MAX_TURNS_PER_MESSAGE ||
+        isSubagentEnvelopeSession(sessionKey, { entry })
+      ) {
         return startGroup(key, held);
       }
       const group = held.splice(0);
@@ -207,25 +215,35 @@ function flush(key: string, held: HeldOccurrence[]) {
         group.map((member) => member.occurrence),
         PAUSED,
       );
-      if (turns === MAX_TURNS_PER_MESSAGE + 1 && entry?.sessionId && expectedTarget.storePath) {
-        void postSessionNotice({
-          config: getSessionEventRuntimeConfig(),
-          pluginId: "exec",
-          generation: {
-            agentId,
-            sessionKey,
-            storePath: expectedTarget.storePath,
-            sessionId: entry.sessionId,
-            lifecycleRevision: entry.lifecycleRevision ?? null,
-          },
-          notice: {
-            type: "system-notice",
-            text: PAUSED,
-            data: {},
-          },
-          idempotencyKey: `exec-wake-budget:${entry.sessionId}:${since ?? 0}`,
-          deliver: {},
-        }).catch(() => {});
+      const { storePath } = expectedTarget;
+      if (!budget.noticed && entry?.sessionId && storePath) {
+        budget.noticed = true;
+        // The exit callback can still carry the finished turn's transcript writer; post outside it.
+        void runInDetachedAsyncContext(() =>
+          postSessionNotice({
+            config: getSessionEventRuntimeConfig(),
+            pluginId: "exec",
+            generation: {
+              agentId,
+              sessionKey,
+              storePath,
+              sessionId: entry.sessionId,
+              lifecycleRevision: entry.lifecycleRevision ?? null,
+            },
+            notice: {
+              type: "system-notice",
+              text: PAUSED,
+              data: {},
+            },
+            idempotencyKey: `exec-wake-budget:${entry.sessionId}:${since ?? 0}`,
+            deliver: {},
+          }),
+        ).then(
+          (result) =>
+            result.status === "posted" ||
+            logWarn(`exec: wake pause notice ${JSON.stringify(result)}`),
+          (error: unknown) => logWarn(`exec: wake pause notice failed: ${String(error)}`),
+        );
       }
     })
     .catch(() => startGroup(key, held));
@@ -342,5 +360,12 @@ function startSharedTurn(
     member.accepted.resolve(receipt.accepted);
     member.settled.resolve(receipt.settled);
   }
+  // Only a turn that ran counts: a refused admission and its retry from the stored row are free.
+  void receipt.settled.then((outcome) => {
+    const budget = budgets.get(key);
+    if (outcome.executionStarted && budget) {
+      budget.turns += 1;
+    }
+  });
   track(key, held, receipt);
 }
