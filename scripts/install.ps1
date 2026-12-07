@@ -1981,14 +1981,36 @@ function Assert-GitCheckoutHasCommit {
 }
 
 function Resolve-PhysicalDirectoryPath {
-    param([string]$Path)
+    param(
+        [string]$Path,
+        [System.Collections.Generic.HashSet[string]]$ResolvingLinks
+    )
 
-    # Legacy PowerShell/.cmd argument passing strips embedded quotes; keep code on stdin.
-    $resolved = 'process.stdout.write(require("node:fs").realpathSync(process.argv[2]))' | & node - $Path
-    if ($LASTEXITCODE -ne 0 -or -not $resolved) {
+    if ($null -eq $ResolvingLinks) {
+        $ResolvingLinks = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    }
+    $directory = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+    if (-not $directory.PSIsContainer) {
         throw "Could not resolve directory path: $Path"
     }
-    return [string]$resolved
+    # A linked ancestor also needs resolving before Node is available.
+    if ($directory.Parent) {
+        $parent = Resolve-PhysicalDirectoryPath -Path $directory.Parent.FullName -ResolvingLinks $ResolvingLinks
+        $directory = Get-Item -LiteralPath (Join-Path $parent $directory.Name) -Force -ErrorAction Stop
+    }
+    if ($directory.LinkType -eq 'Junction' -or $directory.LinkType -eq 'SymbolicLink') {
+        if (-not $ResolvingLinks.Add($directory.FullName)) {
+            throw "Could not resolve directory path: $Path"
+        }
+        Push-Location -LiteralPath $directory.Parent.FullName
+        try {
+            return (Resolve-PhysicalDirectoryPath -Path @($directory.Target)[0] -ResolvingLinks $ResolvingLinks)
+        } finally {
+            Pop-Location
+            $null = $ResolvingLinks.Remove($directory.FullName)
+        }
+    }
+    return $directory.FullName
 }
 
 function Resolve-GitCheckoutPath {
