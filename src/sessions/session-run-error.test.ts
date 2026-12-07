@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { appendSessionTranscriptReport } from "../config/sessions/session-accessor.js";
 import { SessionTranscriptWriterClaimReboundError } from "../config/sessions/session-transcript-writer-claim-error.js";
+import { resolveBlockMessage } from "../plugins/hook-decision-types.js";
 import { resolveSessionRunError } from "./session-run-error-format.js";
 import { recordGatewaySessionRunFailure } from "./session-run-error.js";
 
@@ -106,6 +107,46 @@ it("keeps the update-required code and its instructions in the failure notice", 
     errorObservation: { provider: "openai", providerErrorCode: "harness_update_required" },
   });
 });
+
+it.each([
+  [
+    resolveBlockMessage(
+      { outcome: "block", reason: "synthetic internal reason", message: "Ask again." },
+      { blockedBy: "access-rules" },
+    ),
+    "Your message could not be sent: Ask again. (blocked by access-rules)",
+  ],
+  [
+    'Transcript write failed for "Your message could not be sent: synthetic internal detail"',
+    "Your request couldn't be completed.",
+  ],
+] as const)(
+  "shows a plugin block notice, not other errors, as receipt content: %s",
+  async (error, content) => {
+    expect.hasAssertions();
+    vi.mocked(appendSessionTranscriptReport).mockImplementation(async (_target, report) => {
+      if (report.kind !== "custom") {
+        throw new Error("Expected a custom run-failure notice");
+      }
+      expect(report.selectReport(undefined)).toMatchObject({ content, details: { error } });
+      expect(JSON.stringify(report.selectReport(undefined))).not.toContain(
+        "synthetic internal reason",
+      );
+      return { ok: true, value: undefined };
+    });
+
+    await recordGatewaySessionRunFailure({
+      target: {
+        agentId: "main",
+        storePath: "/synthetic/sessions.json",
+        sessionKey: "agent:main:plugin-block",
+        sessionId: "plugin-block",
+      },
+      runId: "blocked-run",
+      error,
+    });
+  },
+);
 
 it.each([
   ...storageFailures.map(([, legacyError, summary]) => [legacyError, summary] as const),

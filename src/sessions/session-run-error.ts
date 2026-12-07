@@ -13,6 +13,7 @@ import type { CustomMessageReportAppend } from "../config/sessions/session-acces
 import type { SessionEntryCurrentCheck } from "../config/sessions/session-entry-current.types.js";
 import { withSessionTranscriptWriteAssertion } from "../config/sessions/transcript-write-context.js";
 import { classifyGatewayStorageFailure } from "../infra/sqlite-error-diagnostics.js";
+import { isBlockMessageText } from "../plugins/hook-decision-types.js";
 import {
   formatProviderCyberPolicyText,
   isProviderRefusalNoticeText,
@@ -68,6 +69,8 @@ export async function recordGatewaySessionRunFailure(
           ? `Your request couldn't be completed: ${sanitized}`
           : undefined) ??
         (isHostMissingReplyNoticeText(sanitized) ? sanitized : undefined) ??
+        // A plugin's block notice is what the requester saw; other readers get only content.
+        (isBlockMessageText(sanitized) ? sanitized : undefined) ??
         renderRecordedAssistantFailureCopy(
           { errorMessage: sanitized },
           { includeRawFormatDetails: false },
