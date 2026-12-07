@@ -171,9 +171,10 @@ export function renderProjectsView(model: ProjectsModel, view: () => ProjectsMod
       lazy
       label={t("projectsPage.register")}
       placement="bottom-end"
-      triggerClass="btn"
+      triggerClass="btn primary"
       trigger={
         <>
+          <Icon name="plus" />
           {t("projectsPage.register")}
           <Icon name="chevronDown" />
         </>
@@ -199,6 +200,7 @@ export function renderProjectsView(model: ProjectsModel, view: () => ProjectsMod
     <>
       <HubPageHeader<SessionHubTab>
         active="projects"
+        title={t("tabs.sessions")}
         tabs={sessionHubTabs("projects", (tab) => model.context.navigate(tab))}
         docsUrl={PROJECTS_DOCS_URL}
         class="sessions-hub-header"

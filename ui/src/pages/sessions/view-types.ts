@@ -3,14 +3,13 @@ import type { SessionsPageOwner } from "./sessions-page-state.ts";
 
 type View = ReturnType<SessionsPageOwner["view"]>;
 type OptionalFields =
-  | "labelDisabledReason"
-  | "patchAdminDisabledReason"
   | "groupWriteDisabledReason"
   | "groupCreateDisabledReason"
+  | "archiveDisabledReason"
   | "deleteArchivedDisabledReason"
   | "deleteSelectedDisabledReason";
 
-type Command = "onDeleteSelected" | "onDeleteAllArchived" | "onPatch" | "onAssignCategory";
+type Command = "onDeleteSelected" | "onDeleteAllArchived" | "onAssignCategory";
 export type SessionsProps = Omit<
   View,
   OptionalFields | "sessionMenu" | "commandEpoch" | Command
@@ -20,6 +19,6 @@ export type SessionsProps = Omit<
     sessionMenu: { key: string } | null;
     agents: readonly GatewayAgentRow[];
     commandPending?: boolean;
-    /** Phone width renders list rows and the sort controls the table headers own elsewhere. */
+    /** Phone width moves the filter trigger into the search field. */
     phoneLayout?: boolean;
   };

@@ -667,6 +667,7 @@ export function isPrimarySessionListQuery(options: SessionListScope): boolean {
     !query.activeMinutes &&
     !query.search &&
     !query.ownerId &&
+    query.group === undefined &&
     query.involvingMe !== true &&
     query.includeOwnerSessionCounts !== true &&
     query.excludeSubagents !== true &&

@@ -5,19 +5,20 @@ import type { SessionArchivedFilter } from "../../lib/sessions/index.ts";
 import { buildSessionsListQuery } from "./list-query.ts";
 
 export type SessionsRouteData = {
-  expandedSessionKey: string | null;
+  /** `?session=` narrows the list to that session so a link always finds it. */
+  linkedSessionKey: string | null;
   statusFilter: SessionArchivedFilter;
 };
 
 function routeOptions(location: RouteLocation) {
   const search = new URLSearchParams(location.search);
-  const expandedSessionKey = search.get("session")?.trim() || null;
+  const linkedSessionKey = search.get("session")?.trim() || null;
   // The retired internal `showArchived` param is deliberately not read; Sessions
   // URLs are not a shipped contract and stale links fall back to the Active view.
   const requestedStatus = search.get("status");
   const statusFilter: SessionArchivedFilter =
     requestedStatus === "archived" ? "archived" : requestedStatus === "all" ? "all" : "active";
-  return { expandedSessionKey, statusFilter };
+  return { linkedSessionKey, statusFilter };
 }
 
 export const page = defineSolidPage<"sessions", ApplicationContext, SessionsRouteData>(
@@ -26,7 +27,7 @@ export const page = defineSolidPage<"sessions", ApplicationContext, SessionsRout
   {
     loaderDeps: (context: ApplicationContext, location: RouteLocation) => {
       const options = routeOptions(location);
-      return `${options.expandedSessionKey ?? ""}\u0000${options.statusFilter}\u0000${context.agentSelection.state.scopeId ?? "all"}`;
+      return `${options.linkedSessionKey ?? ""}\u0000${options.statusFilter}\u0000${context.agentSelection.state.scopeId ?? "all"}`;
     },
     loader: (context: ApplicationContext, { location, cause }): SessionsRouteData => {
       const options = routeOptions(location);
@@ -42,9 +43,9 @@ export const page = defineSolidPage<"sessions", ApplicationContext, SessionsRout
             {
               statusFilter: options.statusFilter,
               includeGlobal: true,
-              includeUnknown: Boolean(options.expandedSessionKey),
+              includeUnknown: Boolean(options.linkedSessionKey),
             },
-            options.expandedSessionKey,
+            options.linkedSessionKey,
           ),
         );
       }
