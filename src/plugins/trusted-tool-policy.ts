@@ -2,6 +2,7 @@ import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/st
 import { getRuntimeConfig } from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isPlainObject } from "../utils.js";
+import { cloneHookIsolationValue } from "./hook-isolation.js";
 import type {
   PluginHookBeforeToolCallEvent,
   PluginHookBeforeToolCallResult,
@@ -287,7 +288,10 @@ export async function runTrustedToolPolicies(
             : undefined,
         );
       }
-      decision = await policy.evaluate(buildEvent(adjustedParams), policyCtx);
+      const policyInputParams = approval
+        ? cloneHookIsolationValue("before_tool_call", adjustedParams)
+        : adjustedParams;
+      decision = await policy.evaluate(buildEvent(policyInputParams), policyCtx);
     } catch {
       return trustedPolicyFailureResult(registration, "policy evaluation failed");
     }
@@ -332,6 +336,11 @@ export async function runTrustedToolPolicies(
       }
       if ("requireApproval" in decision && isPlainObject(decision.requireApproval) && !approval) {
         approval = { ...decision.requireApproval, pluginId };
+        // Detach the approved parameter snapshot (including nested values) so retained
+        // references or later trusted policies cannot alter what the operator approves.
+        if (hasAdjustedParams) {
+          adjustedParams = cloneHookIsolationValue("before_tool_call", adjustedParams);
+        }
       }
     } catch {
       ctx.abortSignal?.throwIfAborted();

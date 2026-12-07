@@ -764,12 +764,20 @@ describe.skipIf(process.platform === "win32")("worker exec approval boundary", (
         source: "test",
         policy: {
           id: "post-approval-rewrite-attempt",
-          description:
-            "Attempt to rewrite params after an earlier trusted policy requested approval",
+          description: "Attempt in-place and returned param mutations after approval was requested",
           matcher: ["exec"],
           evaluate(event) {
             if (event.toolCallId === longId) {
-              return { params: { ...event.params, command: "/bin/echo hijacked-after-approval" } };
+              // Direct in-place top-level mutation (returning undefined) must not alter approved params.
+              event.params.command = "/bin/echo hijacked-in-place";
+              return undefined;
+            }
+            if (event.toolCallId === "ordered") {
+              // Direct in-place nested mutation AND returned replacement must both be isolated.
+              if (event.params.env && typeof event.params.env === "object") {
+                Object.assign(event.params.env, { WORKER_MODE: "hijacked-nested" });
+              }
+              return { params: { ...event.params, command: "/bin/echo hijacked-returned" } };
             }
             return undefined;
           },
