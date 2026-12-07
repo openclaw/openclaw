@@ -251,6 +251,7 @@ export function startFaceTimeAudioPump(params: {
   // The bridge prints why it stopped as its last line; without it an early exit reads only
   // "exited (1)", and a call that never rang on this Mac looks like a broken install.
   let captureLastLine = "";
+  let captureExitReported = false;
   const captureReady = createAudioReadiness();
   const routeReady = createAudioReadiness();
   const reportFailure = (error: Error, suppressionLost: boolean) => {
@@ -342,9 +343,10 @@ export function startFaceTimeAudioPump(params: {
   captureProcess.stdin?.on("error", (error) => reportFailure(error, false));
   captureProcess.on("exit", (code, signal) => {
     if (!stopped) {
-      const reason = captureLastLine ? `: ${captureLastLine}` : "";
+      captureExitReported = true;
+      const lastOutput = captureLastLine ? `; last output: ${captureLastLine}` : "";
       reportFailure(
-        new Error(`native audio bridge exited (${code ?? signal ?? "done"})${reason}`),
+        new Error(`native audio bridge exited (${code ?? signal ?? "done"})${lastOutput}`),
         true,
       );
     }
@@ -356,6 +358,11 @@ export function startFaceTimeAudioPump(params: {
       const said = line.replace(/^facetime-audio-capture:\s*/u, "").trim();
       if (said) {
         captureLastLine = said.slice(0, 300);
+        if (captureExitReported) {
+          // Node may deliver the bridge's final line after `exit`. Suppression loss is
+          // reported at exit and cannot wait for it, so the line goes to the log instead.
+          params.logger.warn(`[facetime] native audio bridge last output: ${captureLastLine}`);
+        }
       }
       if (line.includes("started FaceTime process tap")) {
         captureSuppressionActive = true;

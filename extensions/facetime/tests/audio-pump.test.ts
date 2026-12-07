@@ -187,7 +187,25 @@ describe("FaceTime native audio bridge", () => {
     processes[0]?.emit("exit", 1, null);
 
     expect(onError).toHaveBeenCalledWith(
-      expect.objectContaining({ message: `native audio bridge exited (1): ${reason}` }),
+      expect.objectContaining({
+        message: `native audio bridge exited (1); last output: ${reason}`,
+      }),
+    );
+  });
+
+  it("logs a reason that arrives after the bridge's exit event", () => {
+    const onError = vi.fn(async () => false);
+    const warn = vi.fn();
+    const { processes } = createPump({ onError, logger: { ...console, warn } });
+
+    processes[0]?.emit("exit", 1, null);
+    expect(onError).toHaveBeenCalledWith(
+      expect.objectContaining({ message: "native audio bridge exited (1)" }),
+    );
+    processes[0]?.stderr.emit("data", "facetime-audio-capture: No active call was found.\n");
+
+    expect(warn).toHaveBeenLastCalledWith(
+      "[facetime] native audio bridge last output: No active call was found.",
     );
   });
 
