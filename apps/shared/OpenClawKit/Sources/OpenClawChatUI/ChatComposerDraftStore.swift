@@ -103,7 +103,7 @@ extension OpenClawChatSQLiteTranscriptCache {
                 completion(false)
                 return
             }
-            if text == draft.text {
+            if text.utf8.elementsEqual(draft.text.utf8) {
                 completion(true)
             } else {
                 await completion(self.saveComposerDraftText(key: key, text: text, revision: draft.revision &+ 1))

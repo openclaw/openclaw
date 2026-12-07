@@ -383,19 +383,71 @@ struct QuickChatModelTests {
         #expect(parkedReply == "")
     }
 
-    @Test func `offline main draft follows the resolved default conversation`() async {
+    @Test(arguments: [false, true])
+    func `offline main draft follows the resolved default conversation`(_ sending: Bool) async {
         var online = false
-        let model = self.makeModel(fallbackKey: "main", agentsProvider: {
-            guard online else { throw FakeSendError.rejected }
-            return Self.agentsResult(defaultID: "work", agentIDs: ["work"])
-        })
+        let latch = SendLatch()
+        let model = self.makeModel(
+            fallbackKey: "main",
+            agentsProvider: {
+                guard online else { throw FakeSendError.rejected }
+                return Self.agentsResult(defaultID: "work", agentIDs: ["work"])
+            },
+            sendHandler: { _, _, _, _, _, _ in try await latch.wait() })
         await self.prepare(model)
         model.text = "Offline draft"
+        let send = sending ? Task { await model.send() } : nil
+        if sending {
+            while !latch.started {
+                await Task.yield()
+            }
+        }
         model.endPresentation()
         online = true
         await self.prepare(model)
+        if let send {
+            latch.finish(with: "started")
+            #expect(await send.value)
+        }
         #expect(model.sessionKey == "agent:work:main")
-        #expect(model.text == "Offline draft")
+        #expect(model.text == (sending ? "" : "Offline draft"))
+    }
+
+    @Test func `quit saves the next edit while a send is pending for offline reopening`() async throws {
+        let directory = try makeTempDirForTests()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let databases = try OpenClawClientDatabases(directoryURL: directory)
+        defer { try? databases.close() }
+        let store = databases.store(gatewayID: "test")
+        let latch = SendLatch()
+        let model = self.makeModel(draftStore: store, sendHandler: { _, _, _, _, _, _ in try await latch.wait() })
+        await self.prepare(model)
+        model.text = "First message"
+        try await TestWait.observed("first draft ready") { model.canSend }
+        let send = Task { await model.send() }
+        while !latch.started {
+            await Task.yield()
+        }
+        model.text = "Follow-up"
+        await model.persistDrafts()
+        let parked = await store.quickChatDraft(for: .init(sessionKey: "agent:main:main", agentID: nil))
+        latch.finish(with: "started")
+        #expect(await send.value)
+        #expect(parked == "Follow-up")
+
+        var online = false
+        let reopened = self.makeModel(
+            fallbackKey: "main", draftStore: store, gate: online ? .available : .disconnected,
+            agentsProvider: {
+                guard online else { throw FakeSendError.rejected }
+                return Self.agentsResult(defaultID: "work", agentIDs: ["work"])
+            })
+        await self.prepare(reopened)
+        await reopened.persistDrafts()
+        #expect(reopened.text == "Follow-up")
+        online = true
+        #expect(await !reopened.send())
+        #expect(reopened.sessionKey == "agent:work:main")
     }
 
     @Test func `agent switch clears recent override`() async {
@@ -773,7 +825,7 @@ struct QuickChatModelTests {
     private func makeModel(
         fallbackKey: String = "agent:main:main",
         draftStore: OpenClawChatSQLiteTranscriptCache? = nil,
-        gate: QuickChatConnectionGate = .available,
+        gate: @autoclosure @escaping @MainActor () -> QuickChatConnectionGate = .available,
         sendStatus: String = "ok",
         sendError: Error? = nil,
         permissionStatus: [Capability: Bool]? = nil,
@@ -800,7 +852,7 @@ struct QuickChatModelTests {
             permissionGrantProvider: { capabilities in
                 Dictionary(uniqueKeysWithValues: capabilities.map { ($0, true) })
             },
-            connectionGateProvider: { gate },
+            connectionGateProvider: gate,
             frontmostAppNameProvider: { "Finder" },
             modelControlsProvider: { _ in .testFixture },
             modelCatalogEventsProvider: { AsyncStream { $0.finish() } },
