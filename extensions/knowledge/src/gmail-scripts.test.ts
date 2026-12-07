@@ -153,6 +153,13 @@ it.each([
     expected: undefined,
   },
   {
+    name: "named inline body section is not an attachment",
+    messageText: undefined,
+    html: "<p>Incomplete HTML without the inline details</p>",
+    namedInline: true,
+    expected: undefined,
+  },
+  {
     name: "preview only",
     messageText: undefined,
     html: "<style>p { color: red }</style>",
@@ -160,7 +167,17 @@ it.each([
   },
 ])(
   "uses only $name when the preferred Gmail body is undecodable",
-  async ({ messageText, html, expected, mixed, related, signed, brokenHtml, htmlOnly }) => {
+  async ({
+    messageText,
+    html,
+    expected,
+    mixed,
+    related,
+    signed,
+    brokenHtml,
+    htmlOnly,
+    namedInline,
+  }) => {
     const dir = tempDirs.make("gmail-body-fallback-");
     const input = path.join(dir, "thread.json");
     const output = path.join(dir, "messages.jsonl");
@@ -204,6 +221,16 @@ it.each([
             ...(brokenHtml ? [{ ...undecodable.payload.parts[0], mimeType: "text/html" }] : []),
           ],
         },
+        ...(namedInline
+          ? [
+              {
+                mimeType: "text/plain",
+                filename: "details.txt",
+                headers: [{ name: "Content-Disposition", value: 'inline; filename="details.txt"' }],
+                body: { data: b64("Required inline details") },
+              },
+            ]
+          : []),
         { mimeType: "application/pdf", filename: "attachment.pdf", body: {} },
       ],
     };

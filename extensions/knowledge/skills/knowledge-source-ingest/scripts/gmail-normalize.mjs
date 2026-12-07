@@ -109,11 +109,13 @@ function fullHtmlAlternative(part, alternative = false) {
     return alternative ? partText(part, "text/html") : "";
   }
   const parts = (Array.isArray(part.parts) ? part.parts : []).map(record).filter(Boolean);
-  const inline = parts.filter(
-    (child) =>
-      !child.filename &&
-      !/^attachment(?:\s*;|$)/i.test(partHeader(child, "content-disposition") ?? ""),
-  );
+  const inline = parts.filter((child) => {
+    const disposition = partHeader(child, "content-disposition")
+      ?.split(";", 1)[0]
+      .trim()
+      .toLowerCase();
+    return disposition === "inline" || (disposition !== "attachment" && !child.filename);
+  });
   if (part.mimeType === "multipart/related") {
     const [, quoted, bare] =
       /;\s*start\s*=\s*(?:"([^"]+)"|([^;\s]+))/i.exec(partHeader(part, "content-type") ?? "") ?? [];
