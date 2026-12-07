@@ -198,3 +198,37 @@ it("selects logical overrides from a legacy fallback", () => {
     });
   }
 });
+
+it("retains Moonshot catalog metadata when the selected route names its native endpoint", () => {
+  vi.mocked(openAIModelCatalogRoutePolicy.resolveIdentity).mockRestore();
+  vi.mocked(openAIModelCatalogRoutePolicy.matchesRoute).mockRestore();
+  const route = {
+    api: "openai-completions",
+    baseUrl: "https://api.moonshot.ai/v1",
+    authRequirement: "api-key",
+    requestTransportOverrides: "none",
+  } as const;
+  const source: ModelCatalogEntry = {
+    provider: "moonshot",
+    id: "kimi-k3",
+    name: "Kimi K3",
+    api: route.api,
+    baseUrl: route.baseUrl,
+    contextWindow: 1_048_576,
+    reasoning: true,
+    input: ["text", "image", "video"],
+    compat: { supportsTools: true },
+  };
+  const { entry, runtimeEntry } = projectModelCatalogEntryForRoute({
+    entry: source,
+    projection: { kind: "selected", route },
+  });
+  expect(entry).toMatchObject({
+    id: "kimi-k3",
+    contextWindow: 1_048_576,
+    reasoning: true,
+    input: ["text", "image", "video"],
+  });
+  expect(entry).not.toHaveProperty("compat");
+  expect(runtimeEntry.compat).toEqual({ supportsTools: true });
+});

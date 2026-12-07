@@ -7,9 +7,10 @@ import manifest from "./openclaw.plugin.json" with { type: "json" };
 
 export const MOONSHOT_BASE_URL = "https://api.moonshot.ai/v1";
 export const MOONSHOT_CN_BASE_URL = "https://api.moonshot.cn/v1";
+/** The only transport this provider's native endpoints serve. */
+const NATIVE_API = "openai-completions";
 
 const MODELS = manifest.modelCatalog.providers.moonshot.models;
-const CATALOG_MODEL_IDS = new Set(MODELS.map((row) => row.id));
 // Rows that cannot turn thinking off own their profile (compat.defaultThinkingLevel).
 const ALWAYS_THINKING_MODEL_IDS = new Set(
   MODELS.filter((row) => row.compat.thinkingRequired).map((row) => row.id),
@@ -39,8 +40,14 @@ function canonicalNativeMoonshotBaseUrl(baseUrl: unknown): string | null {
 /**
  * The bundled catalog ships the global (.ai) endpoint, and the `api-key-cn` onboarding route
  * writes a connection-only China (.cn) provider entry whose merge-mode model rows stay empty.
- * Declare the selected native endpoint as the provider-owned route for bundled Kimi models so
- * runtime resolution accepts it without generated catalog rows in the saved config.
+ * Declare the selected native endpoint as the provider-owned route for Moonshot models so runtime
+ * resolution accepts it without generated catalog rows in the saved config. Live discovery is
+ * enabled for this provider, so model identity is not gated on the bundled catalog rows.
+ *
+ * Authored configuration owns endpoint precedence: the model row first, then the provider entry,
+ * then observed route facts. The first source that names an endpoint decides it, so a custom
+ * endpoint (proxy, gateway) keeps its own route instead of being replaced by a native endpoint
+ * from a lower-precedence source.
  */
 export function resolveModelRoutes(
   context: ProviderResolveModelRoutesContext,
@@ -49,15 +56,14 @@ export function resolveModelRoutes(
   if (context.provider !== "moonshot" || context.capability || !modelId) {
     return null;
   }
-  if (!CATALOG_MODEL_IDS.has(modelId)) {
+  // This provider owns one transport; an explicitly configured different API keeps its own route.
+  const configuredApi = context.configuredModel?.api ?? context.configuredProvider?.api;
+  if (configuredApi && configuredApi !== NATIVE_API) {
     return null;
   }
-  const baseUrl =
-    context.observedRoutes
-      ?.map((route) => canonicalNativeMoonshotBaseUrl(route.baseUrl))
-      .find((candidate): candidate is string => candidate !== null) ??
-    canonicalNativeMoonshotBaseUrl(context.configuredModel?.baseUrl) ??
-    canonicalNativeMoonshotBaseUrl(context.configuredProvider?.baseUrl);
+  const baseUrl = effectiveEndpointCandidates(context)
+    .map((candidate) => canonicalNativeMoonshotBaseUrl(candidate))
+    .find((candidate): candidate is string => candidate !== null);
   if (!baseUrl) {
     return null;
   }
@@ -65,13 +71,32 @@ export function resolveModelRoutes(
     kind: "routes",
     routes: [
       {
-        api: "openai-completions",
+        api: NATIVE_API,
         baseUrl,
         authRequirement: "api-key",
         requestTransportOverrides: context.requestTransportOverrides ?? "none",
       },
     ],
   };
+}
+
+/**
+ * Endpoint sources in precedence order: the authored model row, then the provider entry, then
+ * observed route facts. Only the first source that names an endpoint is consulted, so a custom
+ * endpoint is never replaced by a native one from a lower-precedence source.
+ */
+function effectiveEndpointCandidates(context: ProviderResolveModelRoutesContext): string[] {
+  const namesEndpoint = (candidate: unknown): candidate is string =>
+    typeof candidate === "string" && candidate.trim() !== "";
+  const modelBaseUrl = context.configuredModel?.baseUrl;
+  if (namesEndpoint(modelBaseUrl)) {
+    return [modelBaseUrl];
+  }
+  const providerBaseUrl = context.configuredProvider?.baseUrl;
+  if (namesEndpoint(providerBaseUrl)) {
+    return [providerBaseUrl];
+  }
+  return (context.observedRoutes ?? []).map((route) => route.baseUrl).filter(namesEndpoint);
 }
 
 export function isMoonshotK3NativeVideoRoute(route: {

@@ -159,9 +159,16 @@ export function projectModelCatalogEntryForRoute(params: {
   }
 
   const provider = normalizeProviderId(params.entry.provider);
+  // Route owners may need the selected endpoint to recognize their own route, so the probe
+  // carries the selected route facts instead of asking the owner to guess an endpoint.
+  const selectedRoute = params.projection.kind === "selected" ? params.projection.route : undefined;
   const policy =
     provider !== "openai" &&
-    resolveProviderModelRoutes({ provider, modelId: params.entry.id })?.kind === "routes"
+    resolveProviderModelRoutes({
+      provider,
+      modelId: params.entry.id,
+      ...(selectedRoute ? { api: selectedRoute.api, baseUrl: selectedRoute.baseUrl } : {}),
+    })?.kind === "routes"
       ? createProviderModelCatalogRoutePolicy(provider)
       : openAIModelCatalogRoutePolicy;
   const id =
