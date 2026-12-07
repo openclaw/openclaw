@@ -1450,6 +1450,42 @@ describe("loadGatewayPlugins", () => {
     },
   );
 
+  test("binds caller-owned child completion to only its plugin request", async () => {
+    const context = createTestContext("plugin-owned-followup");
+    const runtime = await loadPluginRuntimeForTest(
+      addLoadedPlugin(createRegistry([]), { id: "workboard", origin: "bundled" }),
+      context,
+      false,
+    );
+    const params = {
+      name: "sessions_send",
+      sessionKey: "agent:main:requester",
+      args: { sessionKey: "agent:main:subagent:child", message: "continue", timeoutSeconds: 0 },
+    };
+    let bound: PluginRuntimeGatewayRequestScope["sessionSendCompletionOwner"];
+    handleGatewayRequest.mockImplementationOnce(async (opts: HandleGatewayRequestOptions) => {
+      bound =
+        gatewayRequestScopeModule.getPluginRuntimeGatewayRequestScope()?.sessionSendCompletionOwner;
+      expect(bound?.claim("run-1")).toBe(true);
+      expect(bound?.claim("run-2")).toBe(false);
+      opts.respond(true, { ok: true });
+    });
+    await gatewayRequestScopeModule.withPluginRuntimePluginScope(
+      { pluginId: "workboard", pluginOrigin: "bundled" },
+      () => runtime.gateway.request("tools.invoke", params, { completionOwner: "caller" }),
+    );
+    expect(bound).toMatchObject({
+      pluginId: "workboard",
+      requesterSessionKey: params.sessionKey,
+      childSessionKey: params.args.sessionKey,
+    });
+    expect(bound?.claim("run-1")).toBe(false);
+    expect(
+      gatewayRequestScopeModule.getPluginRuntimeGatewayRequestScope()?.sessionSendCompletionOwner,
+    ).toBeUndefined();
+    expect(getLastDispatchedParams()).toEqual(params);
+  });
+
   test("returns resolved runtime metadata for an owner-tagged least-privilege subagent run", async () => {
     const runtime = await createSubagentRuntime();
     serverPluginsModule.setFallbackGatewayContext(createTestContext("resolved-subagent-runtime"));

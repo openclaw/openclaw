@@ -165,6 +165,26 @@ observation means that owner is no longer current. Once `executionStarted` is
 true, the start watch is complete. See the
 [migration details](/plugins/sdk-migration#agent-turn-start-observation).
 
+### Owning a child follow-up completion
+
+A trusted plugin that already owns the durable obligation to report its own
+child follow-up can pass `{ completionOwner: "caller" }` as the third argument
+of `api.runtime.gateway.request("tools.invoke", params, options)`. Use
+`params.name: "sessions_send"`, an explicit canonical requester `sessionKey`,
+and the child's explicit canonical `args.sessionKey`.
+
+The host binds that declaration to this plugin, requester, child, and one send
+run, then reuses the existing caller-owned completion path. It does not add a
+routing hook, result access, or a subscription. A different plugin, requester,
+or target cannot use the declaration. Without a matching owner, native child
+completion remains unchanged. Inline replies, self-sends, steering, and
+registry-owned completion retain their existing behavior; inspect the returned
+delivery status rather than assuming a registry-owned result was transferred.
+
+The plugin must retain and settle its obligation, including after restart. Use
+`system.enqueueSessionEvent` with a stable `idempotencyKey` for its requester
+notice, and inspect that input's receipt independently of the child's result.
+
 ### Session resource methods
 
 A plugin can declare `sessionAccess` when registering an additive Gateway method:

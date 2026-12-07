@@ -23,6 +23,13 @@ export type GatewayRequestAuthorityV1 = Readonly<{
 }>;
 
 export type PluginRuntimeGatewayRequestScope = {
+  /** Host-bound caller ownership for one plugin's exact sessions_send invocation. */
+  sessionSendCompletionOwner?: {
+    pluginId: string;
+    requesterSessionKey: string;
+    childSessionKey: string;
+    claim(runId: string): boolean;
+  };
   readRequestAuthority?: (
     client: PluginRuntimeGatewayRequestScope["client"],
   ) => GatewayRequestAuthorityV1 | undefined;

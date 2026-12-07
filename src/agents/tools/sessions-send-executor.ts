@@ -15,6 +15,7 @@ import {
   lookupFailedOperationMessage,
   sessionOwnershipLookupFailure,
 } from "../../plugin-sdk/session-visibility-internal.js";
+import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import {
   classifySessionKeyShape,
   isUnscopedSessionKeySentinel,
@@ -654,11 +655,22 @@ export async function executeSessionsSend(
             });
           },
         };
+        const pluginScope = getPluginRuntimeGatewayRequestScope();
+        const pluginOwner = pluginScope?.sessionSendCompletionOwner;
+        const completionOwner =
+          opts?.completionOwner ??
+          (ownChild &&
+          pluginOwner &&
+          pluginOwner.pluginId === pluginScope?.pluginId &&
+          pluginOwner.requesterSessionKey === requesterSession.canonicalKey &&
+          pluginOwner.childSessionKey === resolvedKey &&
+          pluginOwner.claim(runId)
+            ? "caller"
+            : undefined);
         const replyContext = prepareSessionsSendReplyContext({
           requesterTarget: requesterSession,
           requesterSessionId: opts?.agentSessionId,
-          callerOwnsCompletion:
-            opts?.completionOwner === "caller" || access.basis === "scoped-grant",
+          callerOwnsCompletion: completionOwner === "caller" || access.basis === "scoped-grant",
           requesterIsSubagent,
           ownedTask: communication.ownedTask,
           isIsolatedCronRequester,

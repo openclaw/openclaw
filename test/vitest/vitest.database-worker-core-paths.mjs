@@ -424,6 +424,7 @@ export const databaseWorkerCoreTestFiles = [
   "src/auto-reply/reply/session-event-handoff.test.ts",
   "src/auto-reply/reply/session-event-handoff.restart-requester.test.ts",
   "src/auto-reply/reply/session-event-permissions.test.ts",
+  "src/auto-reply/reply/session-event-plugin-retry.test.ts",
   "src/auto-reply/reply/session-event-reply-expectation.test.ts",
   "src/auto-reply/reply/session-reset-prompt.test.ts",
   "src/auto-reply/reply/session-updates.exec-preparation.test.ts",

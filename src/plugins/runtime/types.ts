@@ -192,6 +192,8 @@ type RuntimeNodeDuplexChannel = {
 };
 
 export type RuntimeGatewayRequestOptions = {
+  /** Own this request's child follow-up notice; tools.invoke sessions_send only, never a result-access grant. */
+  completionOwner?: "caller";
   timeoutMs?: number;
   /** Cancel this request without extending the current caller or plugin lifetime. */
   signal?: AbortSignal;

@@ -38,6 +38,8 @@ import type { NormalizeReplySkipReason } from "./normalize-reply-skip-reason.js"
 export type SessionEventOutcome = {
   status: "completed" | "failed" | "cancelled";
   executionStarted: boolean;
+  /** This input was committed earlier; not a model-completion or external-delivery receipt. */
+  previouslyCommitted?: true;
   delivered: boolean;
   /** The settled answer was committed by the existing conversation-result writer. */
   conversationResultCommitted?: true;
@@ -118,6 +120,8 @@ export type SessionEventOptions = {
     // already posted to the chat; hidden from chat display.
     | "cron_failure_repair";
   contextKey?: string;
+  /** Host-namespaced plugin occurrence; receipt reads stay in the admitted transcript. */
+  producerEventId?: string;
   /** Stable identity for durable host producers across restart handoffs. */
   sourceTurnId?: string;
   /** Run that started the producer's work; a provenance fact for this turn, never authority. */

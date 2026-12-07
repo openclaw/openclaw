@@ -100,11 +100,24 @@ keep the existing synchronous fallback.
     replaced silently with a new conversation.
 
     Event options require `agentId` and `sessionKey`; optional fields are
-    `contextKey`, `deliveryContext`, `abortSignal`, `expectedTarget`, and
+    `contextKey`, `idempotencyKey`, `deliveryContext`, `abortSignal`, `expectedTarget`, and
     `createIfMissing: true`. Use `createIfMissing` only for authorized fresh
     ingress, not a completion bound to an earlier target. The runtime fixes the
     source to the plugin; callers cannot supply internal automation or operator
     authority. `receipt.cancel()` requests cancellation through the same owner.
+
+    For a retryable notice, pass a stable `idempotencyKey` with an existing
+    captured target. The host namespaces the key by the active plugin identity
+    and looks for committed input only in the admitted session's current transcript.
+    Different plugins or keys remain distinct,
+    even when their text is identical. Reusing a pending key is refused; after
+    its input commits, a retry settles with `status: "completed"`,
+    `previouslyCommitted: true`, and `executionStarted: false` without starting
+    another turn. This acknowledges the input only, not model completion or
+    external delivery. The original turn or its recovery owner still owns those
+    outcomes. Target, cancellation, and requester checks still apply before the
+    receipt is exposed. After restart, capture the same stored session again;
+    an old process's opaque handle is not reusable.
 
     The `openclaw/plugin-sdk/system-event-runtime` helpers resolve legacy session
     aliases at the SDK boundary. Pass a resolved `agentId` alongside `sessionKey`

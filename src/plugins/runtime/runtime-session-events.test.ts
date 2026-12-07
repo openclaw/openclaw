@@ -5,7 +5,10 @@ import type {
 } from "../../auto-reply/reply/session-event-contract.js";
 import { enqueueSessionEventForHost } from "../../auto-reply/reply/session-event-handoff.js";
 import { createDeferredCore } from "../../shared/deferred.js";
-import { withPluginRuntimeGatewayRequestScope } from "./gateway-request-scope.js";
+import {
+  withPluginRuntimeGatewayRequestScope,
+  withPluginRuntimePluginScope,
+} from "./gateway-request-scope.js";
 import { createRuntimeBase } from "./runtime-base.js";
 
 const host = vi.hoisted(() => ({
@@ -71,6 +74,7 @@ describe("plugin session-event boundary", () => {
       scheduledAutomation: { assertCurrent: vi.fn() },
       onAdopted: vi.fn(),
       occurrences: [{ id: "forged" }],
+      producerEventId: "plugin-event:forged",
       deliver: false,
     };
     const receipt = { id: "host-receipt" };
@@ -81,6 +85,24 @@ describe("plugin session-event boundary", () => {
       expectedTarget: target,
       source: "plugin",
     });
+  });
+
+  it("keeps a plugin notice occurrence stable after a lost acknowledgement", async () => {
+    const expectedTarget = await captureTarget();
+    const options = { ...address, expectedTarget, idempotencyKey: "child-result-1" };
+    const enqueue = (pluginId: string, key = options.idempotencyKey) =>
+      withPluginRuntimePluginScope({ pluginId }, () =>
+        system().enqueueSessionEvent("Completed", { ...options, idempotencyKey: key }),
+      );
+    enqueue("fixture-owner");
+    enqueue("fixture-owner");
+    enqueue("another-plugin");
+    enqueue("fixture-owner", "child-result-2");
+    const ids = host.enqueue.mock.calls.map((call) => call[1].producerEventId);
+    expect(ids[0]).toEqual(expect.any(String));
+    expect(ids[0]).not.toBe("");
+    expect(ids[1]).toBe(ids[0]);
+    expect(new Set([ids[0], ids[2], ids[3]]).size).toBe(3);
   });
 
   it("redeems handles across runtime copies and rejects copied handles", async () => {

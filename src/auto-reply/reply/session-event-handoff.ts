@@ -12,6 +12,7 @@ import {
   composeSessionSourceAssertion,
   createDynamicSessionSourceAssertion,
 } from "../../config/sessions/session-source-authority.js";
+import { findTranscriptEvent } from "../../config/sessions/session-transcript-match.js";
 import { SessionWorkStartError } from "../../config/sessions/session-work-start.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context-store.js";
 import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
@@ -449,6 +450,46 @@ export function enqueueSessionEventForHost(
     await prepareCurrent();
     checkedSettings = generationLease.readSessionSettings();
     settings = narrowSessionEventSettings(settings, checkedSettings);
+    // A host readmission retains the original execution obligation, not a new producer retry.
+    if (
+      options.source === "plugin" &&
+      options.producerEventId &&
+      !options.occurrences &&
+      target.sessionId
+    ) {
+      const prior = await findTranscriptEvent(
+        { agentId, sessionKey, storePath, sessionId: target.sessionId, env },
+        { kind: "idempotency", key: occurrenceId },
+        signal,
+      );
+      assertEffectCurrent();
+      if (prior) {
+        const event = prior.event;
+        const message = isRecord(event) && event.type === "message" ? event.message : undefined;
+        if (
+          !isRecord(message) ||
+          message.role !== "user" ||
+          !isRecord(message.provenance) ||
+          message.provenance.kind !== "internal_system" ||
+          message.provenance.sourceTool !== "plugin"
+        ) {
+          throw new Error("Plugin event identity belongs to a different transcript input");
+        }
+        // Acknowledge only this input. The original turn/recovery owner still owns its result.
+        accept();
+        settlement = "finished";
+        signal.removeEventListener("abort", onAbort);
+        input.claim.ownership.cancel();
+        releaseOperatorAuthority?.();
+        resolve({
+          status: "completed",
+          executionStarted: false,
+          previouslyCommitted: true,
+          delivered: false,
+        });
+        return;
+      }
+    }
     const promptText = options.scheduledAutomation?.preparePrompt
       ? await options.scheduledAutomation.preparePrompt(cfg)
       : input.claim.eventText;
