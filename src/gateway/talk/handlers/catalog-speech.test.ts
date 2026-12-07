@@ -3,6 +3,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../../../config/types.js";
+import { normalizeResolvedSecretInputString } from "../../../config/types.secrets.js";
 import type {
   RealtimeTranscriptionProviderPlugin,
   RealtimeVoiceProviderPlugin,
@@ -286,6 +287,56 @@ it("serves the last catalog during one slow refresh and publishes its late succe
   expectCatalog(await read(), "speech", { providers: [{ configured: false }] });
   expect(readiness).toHaveBeenCalledTimes(2);
 });
+
+it.each([false, true])(
+  "isolates an inactive realtime SecretRef with async resolver=%s",
+  async (asyncResolver) => {
+    const cfg: OpenClawConfig = {
+      plugins: { enabled: false },
+      talk: {
+        realtime: {
+          provider: "healthy",
+          providers: {
+            inactive: { apiKey: { source: "store", provider: "default", id: "INACTIVE_KEY" } },
+          },
+        },
+      },
+    };
+    const resolveConfig: NonNullable<RealtimeVoiceProviderPlugin["resolveConfig"]> = ({
+      rawConfig,
+    }) => ({
+      apiKey: normalizeResolvedSecretInputString({
+        value: rawConfig.apiKey,
+        path: "talk.realtime.providers.inactive.apiKey",
+      }),
+    });
+    registry.realtime = [
+      realtimeProvider(async () => true, "healthy"),
+      {
+        ...realtimeProvider(unexpectedSession, "inactive"),
+        ...(asyncResolver
+          ? { resolveConfigAsync: async (context) => resolveConfig(context) }
+          : { resolveConfig }),
+        [Symbol.for("openclaw.internal.realtime-voice-provider.v1")]: {
+          resolveBrowserSessionCapabilities: unexpectedSession,
+        },
+      },
+    ];
+    expectCatalog(await readCatalog(cfg), "realtime", {
+      ready: true,
+      activeProvider: "healthy",
+      providers: [
+        { id: "healthy", configured: true },
+        { id: "inactive", configured: false },
+      ],
+    });
+    registry.realtime[1].resolveConfig = () => {
+      throw new Error("unrelated provider configuration failure");
+    };
+    delete registry.realtime[1].resolveConfigAsync;
+    expectWarming(await readCatalog(cfg));
+  },
+);
 
 it("retries failed cold discovery after its backoff", async () => {
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
