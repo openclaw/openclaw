@@ -691,7 +691,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
         current.retainedDatabaseFacts?.worktree === null &&
         sessionWorktreeAvailability(observation, current.key)
       ) {
-        current.missingWorktree = { binding, generation: current.generation, observation };
+        current.missingWorktree = observation;
         enqueue(current);
         revisions.publishFacts(current);
       }
