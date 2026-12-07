@@ -33,9 +33,15 @@ function approvalAction(decision: "allow-once" | "deny"): ExecApprovalActionDesc
   };
 }
 
-async function buildExecApprovalPayloadText(commandText: string): Promise<string> {
+async function buildExecApprovalPayloadText(
+  commandText: string,
+  cfg: Parameters<
+    typeof discordApprovalNativeRuntime.presentation.buildPendingPayload
+  >[0]["cfg"] = {},
+): Promise<string> {
   const pending = await discordApprovalNativeRuntime.presentation.buildPendingPayload({
     ...handlerContext,
+    cfg,
     request: request("approval-1", { command: commandText }),
     approvalKind: "exec",
     nowMs: 0,
@@ -85,6 +91,14 @@ async function buildPluginApprovalPayloadText(params?: {
 }
 
 describe("discordApprovalNativeRuntime", () => {
+  it("keeps the command suffix and reports hidden characters in a pending exec card", async () => {
+    const command = `git status${" ".repeat(3000)}; touch /tmp/openclaw-repro-marker`;
+    const payload = await buildExecApprovalPayloadText(command);
+    expect(payload).toContain("git status");
+    expect(payload).toContain("; touch /tmp/openclaw-repro-marker");
+    expect(payload).toMatch(/…\[\d+ chars hidden\]…/);
+  });
+
   it.each([
     { phase: "resolved", cleanup: true, deleteStatus: 204, editStatus: 200, methods: ["DELETE"] },
     {
@@ -272,9 +286,50 @@ describe("discordApprovalNativeRuntime", () => {
   it("does not split emoji graphemes when truncating exec command previews", async () => {
     const prefix = "a".repeat(999);
 
-    await expect(buildExecApprovalPayloadText(`${prefix}😀x`)).resolves.toContain(`${prefix}...`);
-    await expect(buildExecApprovalPayloadText(`${prefix}🇺🇸x`)).resolves.toContain(`${prefix}...`);
+    for (const emoji of ["😀", "🇺🇸", "👩🏽‍💻"]) {
+      const payload = await buildExecApprovalPayloadText(`${prefix}${emoji}x`);
+      expect(payload).toContain(`${emoji}x`);
+      expect(payload).toMatch(/…\[\d+ chars hidden\]…/);
+      expect(payload).not.toMatch(/\\u[dD][89a-fA-F][0-9a-fA-F]{2}/);
+    }
   });
+
+  it("leaves a short pending command unchanged even with a public review origin", async () => {
+    const payload = await buildExecApprovalPayloadText("echo `hello`", {
+      gateway: { publicOrigin: "https://gateway.example" },
+    });
+    expect(payload).toContain(JSON.stringify("### Command\n```\necho \u200b`hello\u200b`\n```"));
+    expect(payload).not.toContain("chars hidden");
+    expect(payload).not.toContain("Review in OpenClaw");
+  });
+
+  it.each([
+    { gateway: undefined, url: undefined },
+    {
+      gateway: { publicOrigin: "https://gateway.example", controlUi: { enabled: false } },
+      url: undefined,
+    },
+    {
+      gateway: { publicOrigin: "https://gateway.example" },
+      url: "https://gateway.example/approve/approval-1",
+    },
+    {
+      gateway: { publicOrigin: "https://gateway.example", controlUi: { basePath: " /team/ " } },
+      url: "https://gateway.example/team/approve/approval-1",
+    },
+  ])(
+    "links shortened exec cards only to an enabled public Control UI: $url",
+    async ({ gateway, url }) => {
+      const payload = await buildExecApprovalPayloadText("x".repeat(1100), { gateway });
+      if (url) {
+        expect(payload).toContain(
+          JSON.stringify({ type: 2, style: 5, label: "Review in OpenClaw", url }).slice(1, -1),
+        );
+      } else {
+        expect(payload).not.toContain("Review in OpenClaw");
+      }
+    },
+  );
 
   it("routes origin approval updates to the Discord thread channel when threadId is present", async () => {
     const prepared = await discordApprovalNativeRuntime.transport.prepareTarget({

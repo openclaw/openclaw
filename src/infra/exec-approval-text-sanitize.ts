@@ -59,6 +59,31 @@ export function boundExecApprovalVisibleText(text: string, maxChars: number): st
 }
 
 /**
+ * Shortens already-sanitized command text, keeping both ends at grapheme boundaries.
+ * The marker counts omitted UTF-16 units, matching the channel display budgets.
+ */
+export function truncateExecApprovalCommand(text: string, maxChars: number): string {
+  if (text.length <= maxChars) {
+    return text;
+  }
+  // Reserve the largest possible count so rounding to whole graphemes cannot overflow.
+  const marker = `…[${text.length} chars hidden]…`;
+  if (maxChars <= marker.length) {
+    return truncateUtf16Safe(marker, Math.max(0, maxChars));
+  }
+  const budget = maxChars - marker.length;
+  const segments = new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(text);
+  const headEnd = segments.containing(Math.ceil(budget / 2))!.index;
+  const tailOffset = text.length - Math.floor(budget / 2);
+  const tailSegment = segments.containing(tailOffset);
+  const tailStart =
+    tailSegment && tailSegment.index < tailOffset
+      ? tailSegment.index + tailSegment.segment.length
+      : tailOffset;
+  return `${text.slice(0, headEnd)}…[${tailStart - headEnd} chars hidden]…${text.slice(tailStart)}`;
+}
+
+/**
  * Sanitizes exec command text for approval UI and reports whether size caps changed it.
  */
 export function sanitizeExecApprovalDisplayTextWithStatus(

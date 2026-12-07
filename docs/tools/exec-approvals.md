@@ -651,6 +651,10 @@ so up front: automation approvals carry a scope line describing exactly what
 Always allow will mint.
 
 Card and ledger previews truncate sanitized text without splitting UTF-16 surrogate pairs.
+Discord and Slack pending exec cards keep the beginning and end of long commands
+at whole-grapheme boundaries, with a marker showing how many characters were hidden.
+When `gateway.publicOrigin` is configured and the Control UI is enabled, shortened
+cards also include a **Review in OpenClaw** link to the full command.
 Those display limits do not shorten the command, working directory, or
 environment used to bind and match a grant.
 

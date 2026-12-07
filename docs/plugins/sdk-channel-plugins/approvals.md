@@ -163,6 +163,14 @@ iMessage native poll and reaction indexes follow the same rule after a restart.
 
 Other approval helpers:
 
+- Use `truncateExecApprovalCommand` from
+  `openclaw/plugin-sdk/approval-reply-runtime` for shorter previews of already-sanitized
+  exec command text. It keeps both ends at grapheme boundaries and counts hidden
+  UTF-16 units within the supplied display budget; short text is unchanged.
+  `resolveExecApprovalReviewUrl` from the same subpath returns a full-review link
+  using `gateway.publicOrigin` and the Control UI base path, or `undefined` when
+  no public origin is available or the Control UI is disabled.
+
 - Use `settleApprovalReaction` from
   `openclaw/plugin-sdk/approval-reaction-runtime` for explicitly authorized
   reaction decisions. It checks the supplied approvers and actor authorization,

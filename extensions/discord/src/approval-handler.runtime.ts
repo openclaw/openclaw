@@ -12,7 +12,11 @@ import {
   type ExpiredApprovalView,
   type ResolvedApprovalView,
 } from "openclaw/plugin-sdk/approval-handler-runtime";
-import type { ExecApprovalActionDescriptor } from "openclaw/plugin-sdk/approval-reply-runtime";
+import {
+  resolveExecApprovalReviewUrl,
+  truncateExecApprovalCommand,
+  type ExecApprovalActionDescriptor,
+} from "openclaw/plugin-sdk/approval-reply-runtime";
 import { formatChannelApprovalResolvedLabel } from "openclaw/plugin-sdk/approval-runtime";
 import type { DiscordExecApprovalConfig } from "openclaw/plugin-sdk/config-contracts";
 import { logDebug, logError } from "openclaw/plugin-sdk/logging-core";
@@ -95,13 +99,20 @@ function buildExecApprovalPayload(container: APIContainerComponent): MessagePayl
   return { components: [container], allowed_mentions: DISCORD_APPROVAL_ALLOWED_MENTIONS };
 }
 
-function formatCommandPreview(commandText: string, maxChars: number): string {
+function formatCommandPreview(commandText: string, maxChars: number, keepTail = false): string {
   const end = findGraphemeChunkEnd(commandText, 0, maxChars, maxChars, false);
-  const preview = end < commandText.length ? `${commandText.slice(0, end)}...` : commandText;
+  const preview = keepTail
+    ? truncateExecApprovalCommand(commandText, maxChars)
+    : end < commandText.length
+      ? `${commandText.slice(0, end)}...`
+      : commandText;
   return preview.replace(/`/g, "\u200b`");
 }
 
-function createApprovalContainer(view: ApprovalViewModel): APIContainerComponent {
+function createApprovalContainer(
+  view: ApprovalViewModel,
+  reviewUrl?: string,
+): APIContainerComponent {
   const plugin = view.approvalKind === "plugin";
   const systemAgent = view.approvalKind === "system-agent";
   const pending = view.phase === "pending";
@@ -109,10 +120,15 @@ function createApprovalContainer(view: ApprovalViewModel): APIContainerComponent
   const commandPreview = formatCommandPreview(
     plugin ? view.title : view.commandText,
     plugin ? 700 : pending ? 1000 : 500,
+    pending && view.approvalKind === "exec",
   );
   const secondaryText = plugin ? view.description : view.commandPreview;
   const commandSecondaryPreview = secondaryText
-    ? formatCommandPreview(secondaryText, plugin ? 1000 : pending ? 500 : 300)
+    ? formatCommandPreview(
+        secondaryText,
+        plugin ? 1000 : pending ? 500 : 300,
+        pending && view.approvalKind === "exec",
+      )
     : null;
   const decisionLabel =
     view.phase === "resolved"
@@ -176,7 +192,19 @@ function createApprovalContainer(view: ApprovalViewModel): APIContainerComponent
   if (pending) {
     components.push({
       type: ComponentType.ActionRow,
-      components: view.actions.map((descriptor) => createApprovalActionButton(view, descriptor)),
+      components: [
+        ...view.actions.map((descriptor) => createApprovalActionButton(view, descriptor)),
+        ...(reviewUrl
+          ? [
+              {
+                type: ComponentType.Button as const,
+                style: ButtonStyle.Link as const,
+                label: "Review in OpenClaw",
+                url: reviewUrl,
+              },
+            ]
+          : []),
+      ],
     });
   }
   components.push(
@@ -233,7 +261,13 @@ export const discordApprovalNativeRuntime = createChannelApprovalNativeRuntimeAd
       if (!resolved) {
         return { body: {} };
       }
-      const container = createApprovalContainer(view);
+      const shortened =
+        view.approvalKind === "exec" &&
+        (view.commandText.length > 1000 || (view.commandPreview?.length ?? 0) > 500);
+      const container = createApprovalContainer(
+        view,
+        shortened ? resolveExecApprovalReviewUrl(cfg, view.approvalId) : undefined,
+      );
       return {
         body: stripUndefinedFields(serializePayload(buildExecApprovalPayload(container))),
       };

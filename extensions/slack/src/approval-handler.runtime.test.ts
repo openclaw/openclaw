@@ -91,7 +91,10 @@ type PendingInput = (
     }
 ) & { metadata?: ApprovalMetadataView[]; decisions?: ApprovalDecision[] };
 
-async function buildPendingPayload(input: PendingInput): Promise<SlackPayload> {
+async function buildPendingPayload(
+  input: PendingInput,
+  cfg: Parameters<typeof presentation.buildPendingPayload>[0]["cfg"] = {},
+): Promise<SlackPayload> {
   const {
     decisions = input.approvalKind === "exec" ? ["allow-once"] : ["deny"],
     metadata = [],
@@ -99,6 +102,7 @@ async function buildPendingPayload(input: PendingInput): Promise<SlackPayload> {
   } = input;
   return (await presentation.buildPendingPayload({
     ...APPROVAL_CONTEXT,
+    cfg,
     approvalKind: input.approvalKind,
     request:
       input.approvalKind === "exec"
@@ -233,6 +237,22 @@ function findApprovalMrkdwn(payload: SlackPayload, prefix: string): string {
 }
 
 describe("slackApprovalNativeRuntime", () => {
+  it("keeps the command suffix and reports hidden characters without changing fallback text", async () => {
+    const commandText = `git status${" ".repeat(3000)}; touch /tmp/openclaw-repro-marker`;
+    const payload = await buildPendingPayload({
+      approvalKind: "exec",
+      approvalId: "req-padded",
+      commandText,
+    });
+    const commandMrkdwn = findApprovalMrkdwn(payload, "*Command*");
+    expect(commandMrkdwn).toContain("git status");
+    expect(commandMrkdwn).toContain("; touch /tmp/openclaw-repro-marker");
+    expect(commandMrkdwn).toMatch(/…\[\d+ chars hidden\]…/);
+    expect(payload.text).toBe(
+      `*Exec approval required*\nA command needs your approval.\n\n*Command*\n\`\`\`\n${commandText}\n\`\`\``,
+    );
+  });
+
   it.each([
     { phase: "resolved", status: "processing", threadTs: "1712345678.000001" },
     { phase: "expired", status: "active", threadTs: "1712345678.000001" },
@@ -322,9 +342,54 @@ describe("slackApprovalNativeRuntime", () => {
     });
 
     const commandMrkdwn = findApprovalMrkdwn(payload, "*Command*");
-    expect(commandMrkdwn).toMatch(/…\n```$/);
+    expect(commandMrkdwn).toMatch(/…\[\d+ chars hidden\]…/);
+    expect(commandMrkdwn).toMatch(/😀tail\n```$/);
     expect(UNPAIRED_SURROGATE_RE.test(commandMrkdwn)).toBe(false);
   });
+
+  it("leaves short pending exec command blocks and fallback text unchanged", async () => {
+    const payload = await buildPendingPayload(
+      { approvalKind: "exec", approvalId: "short", commandText: "echo hi" },
+      {
+        gateway: { publicOrigin: "https://gateway.example" },
+      },
+    );
+    expect(findApprovalMrkdwn(payload, "*Command*")).toBe("*Command*\n```\necho hi\n```");
+    expect(payload.text).toBe(
+      "*Exec approval required*\nA command needs your approval.\n\n*Command*\n```\necho hi\n```",
+    );
+    expect(JSON.stringify(payload.blocks)).not.toContain("Review in OpenClaw");
+  });
+
+  it.each([
+    { gateway: undefined, url: undefined },
+    {
+      gateway: { publicOrigin: "https://gateway.example", controlUi: { enabled: false } },
+      url: undefined,
+    },
+    {
+      gateway: { publicOrigin: "https://gateway.example" },
+      url: "https://gateway.example/approve/req%2Flink",
+    },
+    {
+      gateway: { publicOrigin: "https://gateway.example", controlUi: { basePath: " team/ " } },
+      url: "https://gateway.example/team/approve/req%2Flink",
+    },
+  ])(
+    "links shortened exec cards only to an enabled public Control UI: $url",
+    async ({ gateway, url }) => {
+      const payload = await buildPendingPayload(
+        { approvalKind: "exec", approvalId: "req/link", commandText: "x".repeat(3000) },
+        { gateway },
+      );
+      if (url) {
+        expect(readMrkdwnTexts(payload.blocks)).toContain(`<${url}|Review in OpenClaw>`);
+      } else {
+        expect(JSON.stringify(payload.blocks)).not.toContain("Review in OpenClaw");
+      }
+      expect(payload.text).not.toContain("Review in OpenClaw");
+    },
+  );
 
   it("renders only the allowed pending actions", async () => {
     const payload = await buildPendingPayload({

@@ -4,6 +4,7 @@ import {
   boundExecApprovalVisibleText,
   sanitizeExecApprovalDisplayText,
   sanitizeExecApprovalWarningText,
+  truncateExecApprovalCommand,
 } from "./exec-approval-text-sanitize.js";
 
 function runPlan(commandText: string, commandPreview: string, argv = ["echo", "hi"]) {
@@ -89,4 +90,29 @@ it("ignores plan fallback for non-node hosts", () => {
       systemRunPlan: runPlan("echo hi", "echo hi"),
     }),
   ).toEqual({ commandText: "", commandPreview: null });
+});
+
+it.each([1000, 2600])(
+  "keeps both ends of a command within the %i-character card budget",
+  (limit) => {
+    const command = `git status${" ".repeat(3000)}; touch /tmp/openclaw-repro-marker`;
+    const preview = truncateExecApprovalCommand(command, limit);
+    const match = /^(.*)…\[(\d+) chars hidden\]…(.*)$/.exec(preview);
+    expect(match).not.toBeNull();
+    const [, head, hidden, tail] = match!;
+    expect(head).toMatch(/^git status +$/);
+    expect(tail).toMatch(/^ +; touch \/tmp\/openclaw-repro-marker$/);
+    expect(Number(hidden) + head!.length + tail!.length).toBe(command.length);
+    expect(preview.length).toBeLessThanOrEqual(limit);
+    expect(truncateExecApprovalCommand("echo hi", limit)).toBe("echo hi");
+    const exact = "x".repeat(limit);
+    expect(truncateExecApprovalCommand(exact, limit)).toBe(exact);
+  },
+);
+
+it.each(["😀", "🇺🇸", "👩🏽‍💻", "e\u0301"])("keeps grapheme boundaries at both cuts for %s", (emoji) => {
+  const command = `aaaaaaaaaa${emoji}${"x".repeat(200)}${emoji}zzzzzzzzzz`;
+  const preview = truncateExecApprovalCommand(command, 42);
+  expect(preview).toBe(`aaaaaaaaaa…[${200 + 2 * emoji.length} chars hidden]…zzzzzzzzzz`);
+  expect(preview.isWellFormed()).toBe(true);
 });

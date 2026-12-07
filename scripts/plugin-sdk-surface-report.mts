@@ -356,7 +356,8 @@ export function readPluginSdkSurfaceBudgets(env: NodeJS.ProcessEnv = process.env
       // agent-harness-runtime, plus harness/embedded type mirrors on agent-harness.
       // +1: required-caller question resolver V2 type; legacy operator/reaction contracts stay public.
       // +7: approved channel command-source types and projection helpers (#214012).
-      3971,
+      // +2: shared native exec command previews and full-review links for Discord and Slack.
+      3973,
       env,
     ),
     publicFunctionExports: readPluginSdkSurfaceBudgetEnv(
@@ -430,7 +431,8 @@ export function readPluginSdkSurfaceBudgets(env: NodeJS.ProcessEnv = process.env
       // +2: resolveCommandOwnerEntries and collectAccountCommandOwnerWarnings.
       // +1: resolveSubagentCapabilities, so the Codex harness applies the subagent depth cap.
       // +5: the same channel command-source projection helpers (#214012).
-      2284,
+      // +2: shared native exec command previews and full-review links for Discord and Slack.
+      2286,
       env,
     ),
     publicDeprecatedExports: readPluginSdkSurfaceBudgetEnv(
