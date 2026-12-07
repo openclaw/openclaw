@@ -295,9 +295,65 @@ function assertRestartInterval(runtimeDirectory, lastAcceptedRestartAt) {
   }
 }
 
+/** Keeps the activated and previously active runtimes; every older install is dead weight. */
+function pruneReleasedRuntimes(runtimeDirectory, retained) {
+  const releases = path.join(runtimeDirectory, "releases");
+  let entries;
+  try {
+    entries = fs.readdirSync(releases, { withFileTypes: true });
+  } catch (error) {
+    if (error.code === "ENOENT") {
+      return;
+    }
+    throw error;
+  }
+  const keep = new Set();
+  for (const candidate of retained) {
+    try {
+      keep.add(realpathSync(candidate));
+    } catch (error) {
+      if (error.code !== "ENOENT") {
+        throw error;
+      }
+    }
+  }
+  for (const entry of entries) {
+    if (!entry.isDirectory() && !entry.isSymbolicLink()) {
+      continue;
+    }
+    const target = path.join(releases, entry.name);
+    let resolved;
+    try {
+      resolved = realpathSync(target);
+    } catch {
+      continue;
+    }
+    if (keep.has(resolved)) {
+      continue;
+    }
+    try {
+      fs.rmSync(target, { recursive: true, force: true });
+    } catch (error) {
+      process.stderr.write(
+        `openclaw: could not remove the superseded node runtime at ${target}: ${error.message}\n`,
+      );
+    }
+  }
+}
+
 function activateRuntime(currentPath, runtimeRoot) {
   const temporary = `${currentPath}.${process.pid}.next`;
   const previous = `${currentPath}.previous`;
+  const retained = [runtimeRoot];
+  for (const selector of [currentPath, previous]) {
+    try {
+      retained.push(realpathSync(selector));
+    } catch (error) {
+      if (error.code !== "ENOENT") {
+        throw error;
+      }
+    }
+  }
   const removePrevious = () => {
     try {
       unlinkSync(previous);
@@ -336,6 +392,7 @@ function activateRuntime(currentPath, runtimeRoot) {
         throw publishError;
       }
     }
+    pruneReleasedRuntimes(path.dirname(currentPath), retained);
     try {
       removePrevious();
     } catch (error) {

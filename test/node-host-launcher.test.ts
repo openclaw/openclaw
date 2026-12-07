@@ -542,6 +542,27 @@ if (process.env.TEST_SELECT_ONLY || version === process.env.TEST_VERSION) {
     },
   );
 
+  it("prunes releases older than the previous activation", async () => {
+    const f = await fixture();
+    const previous = await f.release(restartingRuntime("process.exit(0);"), "2026.9.1");
+    const oldest = await f.release("throw new Error('oldest must not launch');", "2026.9.0");
+    await f.select(previous.prefix, { stale: true });
+    const candidate = await f.release(
+      `
+report('candidate-started');
+await ready();
+setTimeout(() => process.exit(0), 100);
+`,
+      "2026.9.2",
+    );
+    const result = await completed(f.update(candidate));
+    expect(result.stdout).toContain('"candidate-started"');
+    await expectSelection(f.current, candidate.prefix);
+    await expectMissing(oldest.prefix);
+    await expect(fs.access(previous.prefix)).resolves.toBeUndefined();
+    await expectMissing(f.lock);
+  });
+
   it("keeps the previous managed runtime serving after a failed candidate", async () => {
     const reportRuntime =
       "report({version,state:getManagedNodeHostStatePath() ?? null,argv:process.argv.slice(2)});";
