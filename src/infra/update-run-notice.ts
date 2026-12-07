@@ -1,5 +1,6 @@
 import { UPDATE_RUN_PHASES } from "../../packages/gateway-protocol/src/update-run-vocabulary.js";
 import {
+  formatSharedInstallGatewayFailure,
   formatUpdateFailureFact,
   selectUpdateFailureReportSteps,
 } from "./update-failure-facts-format.js";
@@ -213,19 +214,7 @@ export function renderUpdateRunSummary(
           : keptServing && run.verification.serviceRunning
             ? run.verification.runningVersion
             : undefined);
-    const sharedGatewayBlocker =
-      run.reason === "runtime-artifact-publication"
-        ? selected
-            .flatMap((step) => step.failureFacts ?? [])
-            .filter(
-              (fact) =>
-                fact.check === "shared-install-gateway" &&
-                fact.code === "runtime-artifact-publication",
-            )
-            .map((fact) => fact.message)
-            .filter(Boolean)
-            .join(" ")
-        : "";
+    const sharedGatewayBlocker = formatSharedInstallGatewayFailure(run);
     const stepName = failedStep ? ` Failed step: ${failedStep.step}.` : "";
     return [
       headline,

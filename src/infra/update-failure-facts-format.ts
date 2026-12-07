@@ -41,6 +41,34 @@ export function selectUpdateFailureReportSteps<
   return firstFact && !recent.includes(firstFact) ? [firstFact, ...recent.slice(-2)] : recent;
 }
 
+/** Keep the shared-install refusal and its recovery together in CLI and UI summaries. */
+export function formatSharedInstallGatewayFailure(run: {
+  reason: string | null;
+  steps?: readonly {
+    step: string;
+    status: string;
+    failureFacts?: readonly UpdateFailureFact[];
+  }[];
+}): string {
+  if (run.reason !== "runtime-artifact-publication") {
+    return "";
+  }
+  return selectUpdateFailureReportSteps(
+    (run.steps ?? []).filter(
+      (step) =>
+        step.status === "failed" || step.step === "outcome" || step.step === "diagnostic:startup",
+    ),
+  )
+    .flatMap((step) => step.failureFacts ?? [])
+    .filter(
+      (fact) =>
+        fact.check === "shared-install-gateway" && fact.code === "runtime-artifact-publication",
+    )
+    .map((fact) => fact.message)
+    .filter(Boolean)
+    .join(" ");
+}
+
 /** Render producer-redacted facts in both server and browser reports. */
 export function formatUpdateFailureFact(fact: UpdateFailureFact): string {
   const message = fact.destination
