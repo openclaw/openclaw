@@ -109,6 +109,44 @@ describe.skipIf(process.platform === "win32")("Gateway agent CLI shim", () => {
     }),
   );
 
+  it("grants Gateway identity only to its own CLI on its own state", () =>
+    withTempDir("openclaw-agent-cli-identity-", async (root) => {
+      const stateDir = path.join(root, "state");
+      const gatewayEnv = {
+        OPENCLAW_STATE_DIR: stateDir,
+        OPENCLAW_CONFIG_PATH: undefined,
+        OPENCLAW_PROFILE: undefined,
+        OPENCLAW_GATEWAY_TOKEN: "synthetic-gateway-token",
+        OPENCLAW_GATEWAY_PORT: "18809",
+        OPENCLAW_LAUNCHD_LABEL: "ai.openclaw.custom",
+        OPENCLAW_EXEC_SHELL_SNAPSHOT: "0",
+      };
+      const probe =
+        'printf "%s,%s,%s;" "${OPENCLAW_GATEWAY_TOKEN-}" "${OPENCLAW_GATEWAY_PORT-}" "${OPENCLAW_LAUNCHD_LABEL-}"';
+      vi.spyOn(cliInvocation, "resolveCurrentOpenClawCliInvocation").mockReturnValue({
+        command: "/bin/sh",
+        args: ["-c", probe, "openclaw"],
+        cwd: root,
+      });
+      const output = await withEnvAsync(gatewayEnv, async () => {
+        await prepareGatewayAgentCliShim();
+        const tool = createExecTool({
+          ...execConfig(),
+          host: "gateway",
+          security: "full",
+          ask: "off",
+          cwd: root,
+          notifyOnExit: false,
+        });
+        const result = await tool.execute("gateway-identity-probe", {
+          command: `${probe}; openclaw; OPENCLAW_STATE_DIR=${quoteCliArg(path.join(root, "scratch"))} openclaw`,
+          yieldMs: 120_000,
+        });
+        return readExecText(result);
+      });
+      expect(output).toBe(",,;synthetic-gateway-token,18809,ai.openclaw.custom;,,;");
+    }));
+
   it("renders an upgrade-stable Homebrew interpreter into the launcher", () =>
     withTempDir("openclaw-agent-cli-shim-brew-", async (root) => {
       const cellarNode = path.join(root, "Cellar", "node", "26.8.2", "bin", "node");

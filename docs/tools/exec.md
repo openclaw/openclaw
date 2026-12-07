@@ -285,6 +285,8 @@ For ordinary configured full/off execution without prompts for these forms, leav
 
 Gateway-hosted commands use an `openclaw` launcher tied to the running Gateway's installation. Source checkouts pin any inherited TSX preload to that checkout on both Node and Bun, so the launcher also works from an agent workspace outside the checkout.
 
+Gateway-hosted commands do not inherit the Gateway's port, shared token or password, or service and supervisor markers. The `openclaw` launcher adds them back only while the command still selects the Gateway's own state directory and config path, so `openclaw status`, `openclaw update` and `openclaw gateway restart` reach the running Gateway. A source checkout's CLI, a test suite, or a Gateway started with another `OPENCLAW_STATE_DIR` starts without them and cannot reach or supervise the running Gateway by accident. Pass `--port`, `--token` or an explicit `env` entry to target it on purpose.
+
 Prepared child commands resolve the launcher's concrete path before they start.
 Switching an installation symlink during an update does not redirect a command
 that was already prepared. A fresh `openclaw` invocation follows the updated link.
