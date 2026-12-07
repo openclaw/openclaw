@@ -150,15 +150,15 @@ async function readCronState({
   const identity = admission.identity;
   const canonicalPath = identity.canonicalPath;
   const maintenance = getOpenClawDatabaseMaintenanceScope();
-  // Startup already owns live reads here. Keep private recovery for a rollback
-  // journal and artifact preservation for Doctor's all-partition inventory.
+  // Admitted startup planning reads current rows, including all partitions. Offline
+  // Doctor inventory and rollback-journal recovery still use a private snapshot.
   const preserveArtifacts =
     !isStatePostgres() &&
-    (storeKey === undefined ||
-      (isArtifactPreservingStateRead() &&
-        (!maintenance?.ownsSchemaMaintenance ||
-          !isLiveStateRead() ||
-          pathMayExistSync(`${canonicalPath}-journal`))));
+    (storeKey === undefined || isArtifactPreservingStateRead()) &&
+    ((storeKey === undefined && inspect !== undefined) ||
+      !maintenance?.ownsSchemaMaintenance ||
+      !isLiveStateRead() ||
+      pathMayExistSync(`${canonicalPath}-journal`));
   // Snapshot files and maintenance custody need confirmed retirement before cleanup.
   // Ordinary reads close their connection in the worker and reuse only its isolate.
   const dedicated = preserveArtifacts || maintenance !== undefined;
