@@ -22,6 +22,35 @@ export function showsSessionActivity(row: SidebarRecentSession): boolean {
   );
 }
 
+export function resolveSessionLeadingRun(session: SidebarRecentSession, trailingState = false) {
+  const ownRunActive = session.isRunVisuallyActive ?? session.hasActiveRun;
+  const waitLabel = resolveSessionYieldWaitLabel(session.yieldWaitReasons);
+  const subagentsWorking =
+    !trailingState && (session.subagentSummary?.runningChildCount ?? session.runningChildCount) > 0;
+  const pausedForMessage =
+    !ownRunActive &&
+    !trailingState &&
+    session.attention.kind === "none" &&
+    session.yieldWaitReasons?.includes("message") === true;
+  return {
+    ownRunActive,
+    waitLabel,
+    subagentsWorking,
+    pausedForMessage,
+    running: ownRunActive || (!pausedForMessage && (waitLabel !== undefined || subagentsWorking)),
+  };
+}
+
+export function countUnreadChildSessions(session: Pick<SidebarRecentSession, "children">): number {
+  return session.children.reduce(
+    (count, child) =>
+      count +
+      Number(child.unread && !resolveSessionLeadingRun(child).running) +
+      countUnreadChildSessions(child),
+    0,
+  );
+}
+
 export function describeSessionState(session: SidebarRecentSession) {
   return [
     !session.isChild && session.forkSource ? t("sessionsView.forkedSession") : "",

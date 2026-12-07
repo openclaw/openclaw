@@ -1915,7 +1915,8 @@ div.shell.shell--onboarding {
   height: var(--sidebar-session-row-min-height);
   flex: 0 0 var(--sidebar-child-session-toggle-width, 30px);
   margin-left: 2px;
-  padding: 0 9px 0 0;
+  padding: 0;
+  padding-inline-end: 9px;
   border: 0;
   border-radius: var(--radius-sm);
   background: transparent;
@@ -1938,6 +1939,20 @@ div.shell.shell--onboarding {
   font-weight: 500;
   font-variant-numeric: tabular-nums;
   line-height: 1;
+}
+
+.sidebar-child-session-toggle__count:has(> .sidebar-child-session-toggle__unread) {
+  position: relative;
+}
+
+.sidebar-child-session-toggle
+  > .sidebar-child-session-toggle__count
+  > .sidebar-child-session-toggle__unread {
+  position: absolute;
+  top: -8px;
+  inset-inline-start: calc(100% + 1px);
+  width: 6px;
+  height: 6px;
 }
 
 .viewer-facepile {

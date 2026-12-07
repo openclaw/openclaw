@@ -56,6 +56,7 @@
   }
 
   > .sidebar-child-session-toggle {
+    gap: 8px;
     flex: 0 0 auto;
     width: auto;
     min-width: 32px;

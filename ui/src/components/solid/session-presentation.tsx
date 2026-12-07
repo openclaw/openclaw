@@ -21,7 +21,7 @@ import {
   sessionAttentionTooltipParts,
   sessionAttentionIconName,
 } from "../session-attention-presentation.ts";
-import { resolveSessionYieldWaitLabel } from "../session-leading-indicator.ts";
+import { resolveSessionLeadingRun } from "../session-leading-indicator.ts";
 import {
   resolveSessionRowBadges,
   type SessionRowBadgesParams,
@@ -438,21 +438,12 @@ export function renderSessionLeadingState(props: {
   runVisibility?: SessionRunVisibility;
 }) {
   const session = () => props.session;
-  const subagentsWorking = createMemo(
-    () =>
-      !props.trailingState &&
-      (session().subagentSummary?.runningChildCount ?? session().runningChildCount) > 0,
-  );
-  const ownRunActive = () => session().isRunVisuallyActive ?? session().hasActiveRun;
-  const waitLabel = createMemo(() => resolveSessionYieldWaitLabel(session().yieldWaitReasons));
-  const pausedForMessage = () =>
-    !ownRunActive() &&
-    !props.trailingState &&
-    session().attention.kind === "none" &&
-    session().yieldWaitReasons?.includes("message");
-  const running = createMemo(
-    () => ownRunActive() || (!pausedForMessage() && (Boolean(waitLabel()) || subagentsWorking())),
-  );
+  const leadingRun = createMemo(() => resolveSessionLeadingRun(session(), props.trailingState));
+  const subagentsWorking = createMemo(() => leadingRun().subagentsWorking);
+  const ownRunActive = createMemo(() => leadingRun().ownRunActive);
+  const waitLabel = createMemo(() => leadingRun().waitLabel);
+  const pausedForMessage = createMemo(() => leadingRun().pausedForMessage);
+  const running = createMemo(() => leadingRun().running);
   const ownRunQueued = createMemo(() => ownRunActive() && session().status === "queued");
   const showRun = createMemo(
     () => running() && !props.trailingState && session().attention.kind !== "question",
