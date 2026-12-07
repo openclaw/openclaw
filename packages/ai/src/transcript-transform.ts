@@ -7,6 +7,7 @@ import {
 } from "@openclaw/llm-core/types";
 import { isImageWithMediaPayload } from "./media-payload.js";
 import { prepareModelBoundThinkingReplay } from "./providers/anthropic-model-contract.js";
+import { withoutAnthropicProgressUpdateSignature } from "./providers/anthropic-progress-update.js";
 import {
   FAILED_ASSISTANT_REPLAY_TEXT,
   resolveFailedAssistantReplay,
@@ -117,7 +118,10 @@ function transformAssistant<TApi extends Api>(
       return sameModel ? block : { type: "text" as const, text: block.thinking };
     }
     if (block.type === "text") {
-      return sameModel ? block : { type: "text" as const, text: block.text };
+      if (!sameModel) {
+        return { type: "text" as const, text: block.text };
+      }
+      return replayMode === "drop" ? withoutAnthropicProgressUpdateSignature(block) : block;
     }
     // Pairing uses these IDs as shared keys, before model-specific normalization runs.
     const trimmedId = block.id.trim();

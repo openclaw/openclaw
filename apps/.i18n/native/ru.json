@@ -1593,6 +1593,7 @@
     "native.android.cad294844b0d5b92": "· $phrase",
     "native.android.caf5d7c9fd73b9ad": "Подключиться к этому шлюзу?",
     "native.android.cb4541d4534f81bd": "Обновлено",
+    "native.android.cb5269bf70e96e9a": "Этот сохранённый Gateway теперь предъявляет сертификат, которому это устройство не доверяет. Соединение может быть перехвачено. Продолжайте только после проверки нового отпечатка на хосте Gateway.\n\nНовый SHA-256:\n$fingerprint",
     "native.android.cb60664be55860e8": "Подключитесь к Gateway, чтобы загрузить каналы.",
     "native.android.cb6ea8a1a1bcc2f2": "Нет архивных обсуждений",
     "native.android.cb98d7da9c3804fc": "OpenClaw: срочные уведомления",

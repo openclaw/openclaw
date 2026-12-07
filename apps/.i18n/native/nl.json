@@ -1593,6 +1593,7 @@
     "native.android.cad294844b0d5b92": "· $phrase",
     "native.android.caf5d7c9fd73b9ad": "Verbinding maken met deze gateway?",
     "native.android.cb4541d4534f81bd": "Bijgewerkt",
+    "native.android.cb5269bf70e96e9a": "Deze opgeslagen Gateway biedt nu een certificaat aan dat dit apparaat niet vertrouwt. De verbinding wordt mogelijk onderschept. Ga alleen verder nadat je de nieuwe vingerafdruk op de Gateway-host hebt gecontroleerd.\n\nNieuwe SHA-256:\n$fingerprint",
     "native.android.cb60664be55860e8": "Maak verbinding met de gateway om kanalen te laden.",
     "native.android.cb6ea8a1a1bcc2f2": "Geen gearchiveerde gesprekken",
     "native.android.cb98d7da9c3804fc": "OpenClaw Tijdgevoelig",

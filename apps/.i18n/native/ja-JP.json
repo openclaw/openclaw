@@ -1593,6 +1593,7 @@
     "native.android.cad294844b0d5b92": "· $phrase",
     "native.android.caf5d7c9fd73b9ad": "このゲートウェイに接続しますか？",
     "native.android.cb4541d4534f81bd": "更新済み",
+    "native.android.cb5269bf70e96e9a": "保存済みのこの Gateway は現在、このデバイスが信頼していない証明書を提示しています。接続が傍受されている可能性があります。Gateway ホストで新しいフィンガープリントを確認した場合にのみ続行してください。\n\n新しい SHA-256:\n$fingerprint",
     "native.android.cb60664be55860e8": "チャンネルを読み込むには、Gatewayに接続してください。",
     "native.android.cb6ea8a1a1bcc2f2": "アーカイブ済みのスレッドはありません",
     "native.android.cb98d7da9c3804fc": "OpenClaw 即時通知",

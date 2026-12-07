@@ -588,7 +588,6 @@ export async function prepareSlackMessage(params: {
   const hasBoundSession = Boolean(
     routing.runtimeBoundSessionKey || routing.configuredBindingSessionKey,
   );
-  const { configuredBinding } = routing;
   const isAssistantThreadMessage = Boolean(isDirectMessage && messageAssistantThreadContext);
   const shouldForceAssistantReplyThread = Boolean(
     assistantThreadContext?.threadTs &&
@@ -598,20 +597,6 @@ export async function prepareSlackMessage(params: {
     ? assistantThreadContext?.threadTs
     : undefined;
   const forcedReplyThreadTs = agentViewThreadTs ?? forcedAssistantReplyThreadTs;
-  if (configuredBinding) {
-    const ensured = await ensureConfiguredBindingRouteReady({
-      cfg,
-      bindingResolution: configuredBinding,
-    });
-    if (!ensured.ok) {
-      if (shouldLogVerbose()) {
-        logVerbose(
-          `slack: configured ACP binding unavailable for ${configuredBinding.record.conversation.conversationId}: ${ensured.error}`,
-        );
-      }
-      return drop("configured-binding-unavailable");
-    }
-  }
   const senderNameForAuthPromise = ctx.allowNameMatching ? resolveSenderName() : undefined;
   let threadStarterPromise: Promise<SlackThreadStarter | null> | undefined;
   const getThreadStarter = () => {
@@ -852,8 +837,16 @@ export async function prepareSlackMessage(params: {
     preflightAudioTranscript = undefined;
     preflightAudioMedia = undefined;
   }
-  const { route, runtimeBinding, threadContext, threadTs, isThreadReply, threadKeys, sessionKey } =
-    routing;
+  const {
+    route,
+    runtimeBinding,
+    configuredBinding,
+    threadContext,
+    threadTs,
+    isThreadReply,
+    threadKeys,
+    sessionKey,
+  } = routing;
   const replyToMode = forcedReplyThreadTs ? "off" : routing.replyToMode;
   const directThreadRoutedToDmSession =
     !assistantThreadContext &&
@@ -915,6 +908,22 @@ export async function prepareSlackMessage(params: {
 
   if (isRoom && shouldRequireMention && mentionDecision.shouldSkip) {
     return drop("missing-mention");
+  }
+
+  // Only admitted messages may start or re-create the bound ACP session on the Gateway host.
+  if (configuredBinding) {
+    const ensured = await ensureConfiguredBindingRouteReady({
+      cfg,
+      bindingResolution: configuredBinding,
+    });
+    if (!ensured.ok) {
+      if (shouldLogVerbose()) {
+        logVerbose(
+          `slack: configured ACP binding unavailable for ${configuredBinding.record.conversation.conversationId}: ${ensured.error}`,
+        );
+      }
+      return drop("configured-binding-unavailable");
+    }
   }
 
   const inboundEventKind = classifyChannelInboundEvent({

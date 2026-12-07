@@ -1593,6 +1593,7 @@
     "native.android.cad294844b0d5b92": "· $phrase",
     "native.android.caf5d7c9fd73b9ad": "이 게이트웨이에 연결하시겠습니까?",
     "native.android.cb4541d4534f81bd": "업데이트됨",
+    "native.android.cb5269bf70e96e9a": "저장된 이 Gateway가 현재 이 기기에서 신뢰하지 않는 인증서를 제시하고 있습니다. 연결이 가로채질 수 있습니다. Gateway 호스트에서 새 지문을 확인한 후에만 계속하세요.\n\n새 SHA-256:\n$fingerprint",
     "native.android.cb60664be55860e8": "채널을 불러오려면 Gateway에 연결하세요.",
     "native.android.cb6ea8a1a1bcc2f2": "보관된 스레드가 없습니다",
     "native.android.cb98d7da9c3804fc": "OpenClaw 시간 민감",
