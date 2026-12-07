@@ -27,6 +27,7 @@ import {
   listDailyMemoryPaths,
   listLanceDbImportSources,
   resolveMemoryImportFile,
+  selectedMemoryFilePage,
   verifyMemoryImportSource,
 } from "./memory-import-sources.js";
 import { registerMemoryIndexHook } from "./memory-index-hook.js";
@@ -380,16 +381,28 @@ export function createKnowledgeService(
         const learning = decision && "items" in decision ? decision : undefined;
         const reviewReason =
           decision && "noDurableFacts" in decision ? decision.noDurableFacts.trim() : undefined;
-        const requestedPaths =
-          input.operation === "check" ? input.files.map((file) => file.path) : undefined;
+        const check = input.operation === "check" ? input : undefined;
+        let requestedFiles = check?.files;
+        let dailyInventory: Promise<string[] | undefined> | undefined;
+        const listDaily = () => (dailyInventory ??= listDailyMemoryPaths(tool, context.signal));
         assertMemoryImportPathsSelected(
           selection,
-          requestedPaths ?? (finishing ? [finishing.file.path] : ["lancedb:"]),
+          check
+            ? (requestedFiles ?? []).map((file) => file.path)
+            : finishing
+              ? [finishing.file.path]
+              : ["lancedb:"],
         );
         const result = await withStore(
           context,
           learning ? "write" : finishing ? "progress" : "read",
           async (runtime, access) => {
+            let workspaceCursor: string | undefined;
+            if (check && requestedFiles === undefined) {
+              const selected = await selectedMemoryFilePage(selection, check.cursor, listDaily);
+              requestedFiles = selected.paths.map((path) => ({ path }));
+              workspaceCursor = selected.nextCursor;
+            }
             const page =
               input.operation === "lancedb"
                 ? await listLanceDbImportSources(tool, input.cursor, context.signal)
@@ -466,8 +479,8 @@ export function createKnowledgeService(
                 };
               }
               const files = page?.files ?? [];
-              if (input.operation === "check") {
-                for (const file of input.files) {
+              if (requestedFiles) {
+                for (const file of requestedFiles) {
                   const resolved = await resolveMemoryImportFile(file, tool, context.signal);
                   if (resolved) {
                     files.push(resolved);
@@ -486,7 +499,12 @@ export function createKnowledgeService(
                   delete file.text;
                 }
               }
-              return { ...page, files, completed };
+              return {
+                ...page,
+                ...(workspaceCursor ? { nextCursor: workspaceCursor } : {}),
+                files,
+                completed,
+              };
             });
           },
         );
@@ -496,8 +514,8 @@ export function createKnowledgeService(
             result,
             input.operation === "complete" ? input.file : undefined,
             input.operation === "lancedb" ? (input.cursor ?? null) : undefined,
-            requestedPaths,
-            () => listDailyMemoryPaths(tool, context.signal),
+            requestedFiles?.map((file) => file.path),
+            listDaily,
           );
           if (typeof nextAction === "string") {
             return { ...result, nextAction };

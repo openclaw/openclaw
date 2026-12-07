@@ -7,6 +7,8 @@ import { createKnowledgeService } from "./service.js";
 import { PluginConfig, STORES_CONFIG_PATH } from "./stores-config.js";
 import { leanToolResults } from "./tool-results.js";
 
+const isMemoryScribe = (scope: unknown) => scope === "memory" || hasMemorySourceSelection(scope);
+
 const feature = defineFeaturePlugin({
   contract,
   name: "Knowledge",
@@ -40,10 +42,8 @@ const feature = defineFeaturePlugin({
       case "plan_conversations":
       case "finish_conversation":
         return toolBindings?.knowledge_scribe === "conversations";
-      case "memory_import_progress": {
-        const scribe = toolBindings?.knowledge_scribe;
-        return scribe === "memory" || hasMemorySourceSelection(scribe);
-      }
+      case "memory_import_progress":
+        return isMemoryScribe(toolBindings?.knowledge_scribe);
       case "remember":
         return Boolean(memoryFlush) || !hasMemorySourceSelection(toolBindings?.knowledge_scribe);
       default:
@@ -74,7 +74,7 @@ const entry = definePluginEntry({
         api.registerTool((context) => {
           const registered = factory(context);
           const scribe = context.toolBindings?.knowledge_scribe;
-          if (registered && (scribe === "memory" || scribe === "conversations")) {
+          if (registered && (isMemoryScribe(scribe) || scribe === "conversations")) {
             // Grouped-operation policy metadata belongs to the original tool object.
             for (const tool of Array.isArray(registered) ? registered : [registered]) {
               tool.catalogMode = "direct-only";

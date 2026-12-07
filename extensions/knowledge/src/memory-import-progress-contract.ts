@@ -9,6 +9,7 @@ const MemoryImportPath = Type.String({
 const uuid = "[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}";
 const source = Type.Union([MemoryImportPath, Type.String({ pattern: `^lancedb:${uuid}$` })]);
 const hash = Type.String({ pattern: "^[a-f0-9]{64}$" });
+export const MEMORY_IMPORT_CHECK_LIMIT = 100;
 const cursor = Type.String({ pattern: `^${uuid}$` });
 const learning = Type.Pick(RememberInput, ["excerpt", "items"], { additionalProperties: false });
 const reviewed = Type.Object(
@@ -32,7 +33,11 @@ export const LanceDbImportPage = Type.Object({
 
 export const MemoryImportProgressInput = Type.Union([
   Type.Object(
-    { operation: Type.Literal("check"), files: Type.Array(file, { maxItems: 100 }) },
+    {
+      operation: Type.Literal("check"),
+      files: Type.Optional(Type.Array(file, { maxItems: MEMORY_IMPORT_CHECK_LIMIT })),
+      cursor: Type.Optional(Type.String()),
+    },
     { additionalProperties: false },
   ),
   Type.Object(
@@ -70,13 +75,13 @@ const checkedSource = Type.Object(
 );
 export type CheckedMemorySource = Static<typeof checkedSource>;
 export const MemoryImportProgressOutput = Type.Object({
-  files: Type.Optional(Type.Array(checkedSource, { maxItems: 100 })),
-  completed: Type.Array(source, { maxItems: 100 }),
+  files: Type.Optional(Type.Array(checkedSource, { maxItems: MEMORY_IMPORT_CHECK_LIMIT })),
+  completed: Type.Array(source, { maxItems: MEMORY_IMPORT_CHECK_LIMIT }),
   nextAction: Type.Optional(Type.String()),
   saved: Type.Optional(Type.Integer({ minimum: 0 })),
   alreadyKnown: Type.Optional(Type.Integer({ minimum: 0 })),
   noDurableFacts: Type.Optional(reviewed.properties.noDurableFacts),
   unchanged: Type.Optional(Type.Literal(true)),
-  nextCursor: Type.Optional(cursor),
+  nextCursor: Type.Optional(Type.Union([cursor, MemoryImportPath])),
   lanceDbStatus: Type.Optional(Type.Union([Type.Literal("unavailable"), Type.Literal("failed")])),
 });

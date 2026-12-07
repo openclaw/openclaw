@@ -97,11 +97,11 @@ this agent’s LanceDB memories when selected.
 Start from the selected sources on every run, including after a restart. A
 completed path with the same hash is already covered. Leave all originals intact.
 
-1. List the selected daily notes in `memory/`, including dated reset notes.
-   Call `knowledge_memory_import_progress` with `operation: "check"` for the
-   selected paths, up to 100 at a time. Include `MEMORY.md` or `DREAMS.md` if
-   selected even when missing. Check an empty list for an empty daily directory.
-   A sandbox can supply hashes from its authorized workspace.
+1. Start with `knowledge_memory_import_progress` and `{"operation":"check"}`.
+   The tool lists and checks the workspace sources selected in the dialog.
+   Pass each returned `nextCursor` as `cursor` to `check` for the next page.
+   If the workspace cannot be listed here, use `ls` and supply the selected
+   paths in `files` in batches of up to 100. A sandbox can supply observed hashes.
 2. Read each pending workspace file with `read`. For **Saved memories**, also
    call `knowledge_memory_import_progress` with `operation: "lancedb"`. A
    pending row already contains the current agent’s source text. A daily note’s

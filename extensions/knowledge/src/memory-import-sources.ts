@@ -8,6 +8,7 @@ import { Check } from "typebox/value";
 import {
   datedMemoryNote,
   LanceDbImportPage,
+  MEMORY_IMPORT_CHECK_LIMIT,
   type CheckedMemorySource,
 } from "./memory-import-progress-contract.js";
 import { REMEMBER_EXCERPT_MAX_BYTES } from "./remember-contract.js";
@@ -69,6 +70,32 @@ cd memory && exec find . -maxdepth 1 -type f -name "*.md" -print0`,
       .map((entry) => entry.name);
   }
   return names.filter((name) => datedMemoryNote.test(name)).map((name) => `memory/${name}`);
+}
+
+/** The picker already specifies the workspace sources. Page their names before hashing files. */
+export async function selectedMemoryFilePage(
+  scope: unknown,
+  cursor: string | undefined,
+  listDaily: () => Promise<string[] | undefined>,
+) {
+  if (!hasMemorySourceSelection(scope)) {
+    throw new Error("Provide the files to check for this file-only import.");
+  }
+  const notes = scope.sources.includes("daily-notes") ? await listDaily() : [];
+  if (!notes) {
+    throw new Error(
+      "List the dated notes in the authorized workspace and pass their paths in check.files.",
+    );
+  }
+  const paths = [
+    ...(scope.sources.includes("memory-md") ? ["MEMORY.md"] : []),
+    ...(scope.sources.includes("dreams") ? ["DREAMS.md"] : []),
+    ...notes,
+  ]
+    .filter((sourcePath) => cursor === undefined || sourcePath > cursor)
+    .toSorted();
+  const page = paths.slice(0, MEMORY_IMPORT_CHECK_LIMIT);
+  return { paths: page, nextCursor: paths.length > page.length ? page.at(-1) : undefined };
 }
 
 export async function resolveMemoryImportFile(

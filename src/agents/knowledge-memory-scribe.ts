@@ -132,11 +132,10 @@ export class MemoryScribeWork {
       return `${read} Call knowledge_memory_import_progress with {"operation":"complete","file":${fileArg},"result":{"excerpt":"<exact passage>","items":[{"kind":"fact","text":"<fact from that passage>"}]}}. Replace the example with this source’s evidence and items, including facts already known. Only if it contains no durable facts, give result.noDurableFacts explaining why.`;
     }
     const missing = this.missingWorkspace.values().next().value;
-    if (missing === "memory/") {
-      if (!this.dailyInventory) {
-        return 'List memory/ with ls and call knowledge_memory_import_progress with operation "check" for its dated notes, including reset notes. Check an empty list if there are none.';
-      }
-    } else if (missing) {
+    if (!this.workspaceChecked || (missing === "memory/" && !this.dailyInventory)) {
+      return 'Call knowledge_memory_import_progress with {"operation":"check"} to check the workspace sources selected in the import dialog.';
+    }
+    if (missing && missing !== "memory/") {
       const check = { operation: "check", files: [{ path: missing }] };
       return `Call knowledge_memory_import_progress with ${JSON.stringify(check)} to check this selected source.`;
     }

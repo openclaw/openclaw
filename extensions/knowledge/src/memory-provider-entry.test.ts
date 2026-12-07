@@ -7,6 +7,7 @@ import { Check } from "typebox/value";
 import { expect, it } from "vitest";
 import { contract } from "./contract.js";
 import plugin from "./index.js";
+import { selectedMemoryFilePage } from "./memory-import-sources.js";
 import { memoryFixture } from "./memory-provider.test-support.js";
 import { deriveMemoryFlushRequestId } from "./publication-request-id.js";
 import {
@@ -419,16 +420,25 @@ it("publishes a reset fact with its own checkpoint and refuses a bare or mismatc
   };
   await mkdir(path.join(workspace, "memory"));
   await writeFile(path.join(workspace, file.path), text);
+  await writeFile(path.join(workspace, "MEMORY.md"), "Unselected long-term memory.");
   const checkpoints = new Map<string, string>();
   Object.assign(f.api.runtime.state, {
     openKeyedStoreV2: () => ({
       lookup: checkpoints.get.bind(checkpoints),
+      lookupMany: async (keys: string[]) =>
+        keys.map((key) => ({ ok: true, value: checkpoints.get(key) })),
       register: checkpoints.set.bind(checkpoints),
     }),
   });
   Object.assign(f.tool.tool, {
     workspaceDir: workspace,
     toolBindings: { knowledge_scribe: { kind: "memory", sources: ["daily-notes"] } },
+  });
+  const check = { operation: "check" } as const;
+  expect(Check(contract.operations.memory_import_progress.input, check)).toBe(true);
+  await expect(f.service.memory_import_progress(check, f.tool)).resolves.toMatchObject({
+    files: [file],
+    completed: [],
   });
   const complete = { operation: "complete" as const, file };
   const result = { excerpt: text, items: [{ kind: "fact" as const, text }] };
@@ -451,4 +461,18 @@ it("publishes a reset fact with its own checkpoint and refuses a bare or mismatc
   await expect(
     f.service.memory_import_progress({ ...complete, result }, f.tool),
   ).resolves.toMatchObject({ completed: [file.path], unchanged: true });
+});
+
+it("continues a selected directory after the last returned filename", async () => {
+  const notes = Array.from(
+    { length: 101 },
+    (_, i) => `memory/2026-10-04-${String(i).padStart(3, "0")}.md`,
+  );
+  const page = (cursor?: string) =>
+    selectedMemoryFilePage({ kind: "memory", sources: ["daily-notes"] }, cursor, async () =>
+      notes.toReversed(),
+    );
+  const first = await page();
+  expect(first.paths).toHaveLength(100);
+  expect(await page(first.nextCursor)).toEqual({ paths: [notes[100]], nextCursor: undefined });
 });
