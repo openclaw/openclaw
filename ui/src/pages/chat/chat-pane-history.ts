@@ -87,7 +87,10 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
     this.stagedOlder = { controller: new AbortController(), page: null, load: null };
     if (this.history.loadingOlder) {
       if (interrupted) {
-        this.history.olderError = { message: t("chat.thread.earlierInterrupted") };
+        this.history.olderError = {
+          message: t("chat.thread.earlierInterrupted"),
+          retryMessage: true,
+        };
       }
       // A cancelled viewport fill remains eligible after reveal. Do not reset
       // scroll anchors, consumed cursors, or the reader's navigation intent.
@@ -460,7 +463,10 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
         if (!result) {
           // A same-session refresh may supersede the request without changing
           // the pane. Preserve the cursor and make that interrupted action retryable.
-          this.history.olderError = { message: t("chat.thread.earlierInterrupted") };
+          this.history.olderError = {
+            message: t("chat.thread.earlierInterrupted"),
+            retryMessage: true,
+          };
           return false;
         }
         const { applyOlderHistoryPage } = await import("./chat-older-history-page.ts");

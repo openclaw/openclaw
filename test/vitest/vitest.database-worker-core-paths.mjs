@@ -863,7 +863,6 @@ export const databaseWorkerCoreTestFiles = [
   "src/cli/run-main.profile-env.test.ts",
   "src/cli/update-cli.deferred-completion.test.ts",
   "src/cli/update-cli.admission-ledger.test.ts",
-  "src/cli/update-cli.already-current.test.ts",
   "src/cli/update-cli.candidate-admission.test.ts",
   "src/cli/update-cli.config-convergence.test.ts",
   "src/cli/update-cli.finalizer.test.ts",

@@ -457,7 +457,7 @@ export function createProcessTool(
             if (signal?.reason instanceof ToolInterruptedByUser) {
               return runningSessionResult(
                 scopedSession,
-                `Poll interrupted by the user. Background process ${sessionId} remains independently managed; use process poll to check it or process kill to stop it.`,
+                `Poll ended early for a new message. Background process ${sessionId} keeps running; use process poll to check it or process kill to stop it.`,
               );
             }
             if (signal?.aborted) {

@@ -72,8 +72,6 @@ describe("worker runtime imports during admission", () => {
         "connect-start",
         "socket-open",
         "hello-sent",
-        "github-import-start",
-        "github-import-ready",
         "hello-frame-received",
         "hello-ok-received",
         "turn-runtime-imported",

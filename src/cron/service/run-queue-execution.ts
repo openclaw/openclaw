@@ -228,7 +228,6 @@ export async function launchCronRun(
   if (isImmediateCronRunMode(options.mode)) {
     executionJob.state.nextRunAtMs = options.scheduleOwnershipAtMs;
   } else if (
-    executionJob.sessionTarget === "isolated" &&
     executionJob.schedule.kind === "at" &&
     executionJob.state.startupCatchupAtMs !== undefined
   ) {
