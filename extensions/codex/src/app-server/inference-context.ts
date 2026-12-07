@@ -38,7 +38,7 @@ function forgetRequest(prefix: PreparedPrefix | undefined) {
   }
 }
 
-function retainRequest(prefix: PreparedPrefix, body: JsonObject, bytes: number) {
+function retainRequest(prefix: PreparedPrefix, body: JsonObject, wireBytes: number) {
   const continuation = body.previous_response_id != null;
   const previous = continuation ? retained.requests.get(prefix) : undefined;
   forgetRequest(prefix);
@@ -49,6 +49,7 @@ function retainRequest(prefix: PreparedPrefix, body: JsonObject, bytes: number) 
   const snapshot: JsonObject = {};
   let carriedBytes: CarriedBytes | undefined;
   // Charge the whole prepared wire body, plus declarations absent from those bytes.
+  let bytes = wireBytes;
   for (const key of RETAINED_FIELDS) {
     // A WS delta cannot stand in for full history. Only declarations survive it.
     if (continuation && key === "input") {

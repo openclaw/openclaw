@@ -86,11 +86,11 @@ describe("native inference context", () => {
     const { context, controller, register } = fixture();
     const parent = await register(text);
     const dispatch = createCodexInferenceDispatch({ context, assertCurrent: () => {} });
-    const wire = Buffer.from(JSON.stringify(request("root", parent.generation)));
+    const requestBytes = Buffer.from(JSON.stringify(request("root", parent.generation)));
     const stringify = vi.spyOn(JSON, "stringify");
     try {
       const prepared = await dispatch.prepare(
-        wire,
+        requestBytes,
         "/responses",
         {},
         controller.signal,
@@ -100,7 +100,7 @@ describe("native inference context", () => {
       if (text) {
         expect(JSON.parse(prepared.bytes.toString()).instructions).toBe("native base\n\nprivate");
       } else {
-        expect(prepared.bytes).toBe(wire);
+        expect(prepared.bytes).toBe(requestBytes);
       }
       prepared.release();
     } finally {
@@ -292,14 +292,14 @@ describe("native inference context", () => {
       const { context, controller, register } = contexts[index];
       const parent = await register(text, "parent");
       const dispatch = createCodexInferenceDispatch({ context, assertCurrent: () => {} });
-      const wire = Buffer.from(
+      const requestBytes = Buffer.from(
         JSON.stringify({
           ...request("parent", parent.generation),
           input: [{ role: "user", content: payload }],
         }),
       );
       const prepared = await dispatch.prepare(
-        wire,
+        requestBytes,
         "/responses",
         {},
         controller.signal,
