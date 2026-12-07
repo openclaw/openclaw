@@ -290,6 +290,68 @@ describe("plugin tools MCP server", () => {
       }
     },
   );
+
+  it("strips Symbol metadata keys (such as @sinclair/typebox Kind/Modifier) when listing tool schemas", async () => {
+    const kindSym = Symbol.for("TypeBox.Kind");
+    const modifierSym = Symbol.for("TypeBox.Modifier");
+    const typeboxLikeSchema = {
+      [kindSym]: "Object",
+      type: "object",
+      properties: {
+        query: {
+          [kindSym]: "String",
+          type: "string",
+          description: "Search pattern",
+        },
+        limit: {
+          [kindSym]: "Number",
+          [modifierSym]: "Optional",
+          type: "number",
+        },
+        filters: {
+          [kindSym]: "Array",
+          type: "array",
+          items: {
+            [kindSym]: "Union",
+            anyOf: [
+              { [kindSym]: "String", type: "string" },
+              { [kindSym]: "Number", type: "number" },
+            ],
+          },
+        },
+      },
+      required: ["query"],
+    };
+    const tool = {
+      ...createTool("lcm_grep", stored()),
+      parameters: typeboxLikeSchema,
+    };
+
+    const handlers = createPluginToolsMcpHandlers([tool]);
+    const listed = await handlers.listTools();
+
+    expect(listed.tools).toEqual([
+      {
+        name: "lcm_grep",
+        description: "lcm_grep",
+        inputSchema: {
+          type: "object",
+          properties: {
+            query: { type: "string", description: "Search pattern" },
+            limit: { type: "number" },
+            filters: {
+              type: "array",
+              items: {
+                anyOf: [{ type: "string" }, { type: "number" }],
+              },
+            },
+          },
+          required: ["query"],
+        },
+      },
+    ]);
+    expect(Object.getOwnPropertySymbols(typeboxLikeSchema)).toEqual([kindSym]);
+  });
 });
 
 describe("Codex supervision MCP server", () => {
