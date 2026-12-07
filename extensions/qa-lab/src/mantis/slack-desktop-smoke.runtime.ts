@@ -875,9 +875,7 @@ exit 0
           "OPENCLAW_QA_SLACK_DRIVER_BOT_TOKEN",
           "OPENCLAW_QA_SLACK_SUT_BOT_TOKEN",
           "OPENCLAW_QA_SLACK_SUT_APP_TOKEN",
-        ]
-          .filter((key) => trimToValue(env[key]))
-          .flatMap((key) => ["--allow-env", key]),
+        ].flatMap((key) => (trimToValue(env[key]) ? ["--allow-env", key] : [])),
       ]);
       timer.recordPhase("crabbox.remote_run", remoteRunStartedAt, "pass");
     } catch (error) {
