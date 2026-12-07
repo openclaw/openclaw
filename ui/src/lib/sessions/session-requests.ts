@@ -116,7 +116,7 @@ export function buildSessionListParams(options: SessionListOptions = {}): Sessio
   if (activeMinutes > 0) {
     params.activeMinutes = activeMinutes;
   }
-  for (const key of ["agentId", "spawnedBy", "search", "ownerId"] as const) {
+  for (const key of ["agentId", "spawnedBy", "search", "ownerId", "group"] as const) {
     const value = options[key]?.trim();
     if (value) {
       params[key] = value;

@@ -51,7 +51,6 @@ export type SessionListOptions = SchemaContract<
     | "label"
     | "projectId"
     | "workspaceDir"
-    | "group"
     | "pinned"
     | "creatorId"
     | "profileRelation"
