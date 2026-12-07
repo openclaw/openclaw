@@ -1,6 +1,9 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { bindWorkerToolPreparation } from "../../agents/harness/host-private-capabilities.js";
+import {
+  bindWorkerToolPreparation,
+  readReplyInputChannel,
+} from "../../agents/harness/host-private-capabilities.js";
 import { bindPreparedToolAuthority } from "../../agents/harness/tool-authority-preparation.js";
 import { isIngressAdoptionLostError } from "../../channels/message/ingress-drain.js";
 import { logVerbose } from "../../globals.js";
@@ -278,7 +281,10 @@ export async function runActiveReplySteer(
           disableTools: followupRun.disableTools === true,
         })
       : undefined;
+    // Like the other joins, only host-recorded human ingress may borrow the active turn's authority.
     const collaborativeCaller =
+      inboundCaller &&
+      readReplyInputChannel(inboundCaller) &&
       followupRun.run.config.messages?.queue?.allowCollaborativeSteering === true &&
       !isExplicitCommandTurn(resolveCommandTurnContext(params.sessionCtx))
         ? inboundCaller
