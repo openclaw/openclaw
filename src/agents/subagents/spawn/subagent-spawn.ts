@@ -123,8 +123,6 @@ export async function spawnSubagentDirect(
     admissionReservation,
     childDepth,
     maxSpawnDepth,
-    continuationTargetSessionKeys,
-    continuationRecipientAuthorityBinding,
     childIdem: resolvedChildIdem,
     blind,
   } = requestResolution.resolved;
@@ -584,10 +582,7 @@ export async function spawnSubagentDirect(
             ...(gatewayContextResolver ? { gatewayContextResolver } : {}),
             attachmentId,
             retainAttachmentsOnKeep: materializedAttachments?.retainOnSessionKeep ?? false,
-            ...buildSubagentContinuationRegistrationFields(params, {
-              continuationTargetSessionKeys,
-              continuationRecipientAuthorityBinding,
-            }),
+            ...buildSubagentContinuationRegistrationFields(params, requestResolution.resolved),
             ...acceptance.arm(params, acceptedChildRunId ?? runId, provisionalSessionIdentity),
           };
         },
