@@ -74,6 +74,11 @@ public struct ClientCredentialReceipt: Codable, Sendable {
         self.source = source
         self.sharedFile = sharedFile
     }
+
+    /// APFS can assign the same volume a different device number at the next boot.
+    package func matchesSharedFile(_ current: SharedFile?) -> Bool {
+        self.sharedFile?.path == current?.path && self.sharedFile?.ino == current?.ino
+    }
 }
 
 extension OpenClawClientCredentialStore {
@@ -160,7 +165,7 @@ extension OpenClawClientCredentialStore {
             throw OpenClawNativeStateError(
                 "Client credential migration is incomplete; run openclaw doctor --fix before starting the app")
         }
-        guard current == state.receipt.sharedFile else {
+        guard state.receipt.matchesSharedFile(current) else {
             throw OpenClawNativeStateError(
                 "Client credentials do not match restored shared state; run openclaw doctor --fix")
         }
