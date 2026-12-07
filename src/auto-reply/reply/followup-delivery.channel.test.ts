@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
+import type { ProgressContinuationCapability } from "../../channels/progress-continuation.js";
 import { OutboundDeliveryError } from "../../infra/outbound/deliver-types.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
 import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
@@ -220,6 +221,98 @@ describe("follow-up delivery channel boundary", () => {
       expect(observed).toHaveBeenCalledTimes(visible ? 1 : 0);
     },
   );
+  it.each([
+    { offered: "kept", adopted: true },
+    { offered: "declined", adopted: false },
+    { offered: "not offered", adopted: undefined },
+  ] as const)(
+    "offers a queued waiting reply's progress draft to the channel before routing it ($offered)",
+    async ({ adopted }) => {
+      const adopt = vi.fn(() => true);
+      const close = vi.fn();
+      const waiting = setReplyPayloadMetadata(
+        { text: "Started 3 sub-agents; results follow when they finish." },
+        { progressContinuation: { adopt, close } },
+      );
+      const adoptQueuedFollowupProgressDraft = vi.fn(
+        async (_payload: ReplyPayload, offer: ProgressContinuationCapability["adopt"]) =>
+          adopted === true && offer({ push: () => {}, retire: () => {} }),
+      );
+      const delivered = vi.fn();
+      const observed = vi.fn();
+      const turn = createTurn("slack");
+      turn.queued.deliveryCorrelations = [{ begin() {}, onReplyDelivered: delivered }];
+      channelState.outcomes = ["delivered"];
+      const onBlockReply = vi.fn(async () => {});
+      const defaults = createDefaults(onBlockReply);
+
+      const result = await sendToOrigin(turn, [waiting], {
+        defaults:
+          adopted === undefined
+            ? defaults
+            : { ...defaults, opts: { ...defaults.opts, adoptQueuedFollowupProgressDraft } },
+        onObservedReplyDelivery: observed,
+      });
+
+      expect(adoptQueuedFollowupProgressDraft).toHaveBeenCalledTimes(adopted === undefined ? 0 : 1);
+      if (adopted !== undefined) {
+        expect(adoptQueuedFollowupProgressDraft).toHaveBeenCalledWith(waiting, adopt);
+      }
+      expect(channelState.deliver).toHaveBeenCalledTimes(adopted ? 0 : 1);
+      expect(onBlockReply).not.toHaveBeenCalled();
+      expect(delivered).toHaveBeenCalledOnce();
+      expect(observed).toHaveBeenCalledOnce();
+      expect(adopt).toHaveBeenCalledTimes(adopted ? 1 : 0);
+      expect(close).not.toHaveBeenCalled();
+      expect(result).toEqual({ kind: "completed", payloads: [] });
+    },
+  );
+
+  it.each([
+    { name: "suppressed by every source policy", suppressed: true, routable: true },
+    { name: "not routable to its origin", suppressed: false, routable: false },
+  ])("does not offer the progress draft for a final $name", async ({ suppressed, routable }) => {
+    const adoptQueuedFollowupProgressDraft = vi.fn(async () => true);
+    const waiting = setReplyPayloadMetadata(
+      { text: "Started 3 sub-agents; results follow when they finish." },
+      { progressContinuation: { adopt: () => true, close: () => {} } },
+    );
+    const turn = createTurn("slack");
+    if (!routable) {
+      turn.queued.originatingTo = undefined;
+    }
+    turn.queued.deliveryCorrelations = [{ begin() {}, shouldSuppressReply: () => suppressed }];
+    channelState.outcomes = ["delivered"];
+    const onBlockReply = vi.fn(async () => {});
+    const defaults = createDefaults(onBlockReply);
+
+    await sendToOrigin(turn, [waiting], {
+      defaults: { ...defaults, opts: { ...defaults.opts, adoptQueuedFollowupProgressDraft } },
+    });
+
+    expect(adoptQueuedFollowupProgressDraft).not.toHaveBeenCalled();
+    expect(channelState.deliver).not.toHaveBeenCalled();
+    expect(onBlockReply).toHaveBeenCalledTimes(routable ? 0 : 1);
+  });
+
+  it("offers the progress draft for finals only", async () => {
+    const adoptQueuedFollowupProgressDraft = vi.fn(async () => true);
+    const block = setReplyPayloadMetadata(
+      { text: "progress block" },
+      { progressContinuation: { adopt: () => true, close: () => {} } },
+    );
+    channelState.outcomes = ["delivered"];
+    const defaults = createDefaults(vi.fn(async () => {}));
+
+    await sendToOrigin(createTurn("slack"), [block], {
+      kind: "block",
+      defaults: { ...defaults, opts: { ...defaults.opts, adoptQueuedFollowupProgressDraft } },
+    });
+
+    expect(adoptQueuedFollowupProgressDraft).not.toHaveBeenCalled();
+    expect(channelState.deliver).toHaveBeenCalledOnce();
+  });
+
   it.each(["a2a", "slack"])(
     "delivers queued terminal content and keeps host notices specific to human channels: %s",
     async (channel) => {

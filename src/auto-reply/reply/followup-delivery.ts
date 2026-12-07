@@ -580,6 +580,7 @@ export async function deliverFollowupDecision(params: {
   const currentMessageId = resolveFollowupSourceMessageId(turn.queued);
   const finalSourceId = kind === "final" ? currentMessageId : undefined;
   let originReply = resolveFollowupImplicitReply(turn.queued, finalSourceId);
+  const adoptQueuedProgressDraft = defaults.opts?.adoptQueuedFollowupProgressDraft;
   for (let payload of payloads) {
     const providerRoute = deliveryPlan.resolveFollowupRoute({
       payload,
@@ -607,6 +608,20 @@ export async function deliverFollowupDecision(params: {
       );
       if (suppressions.length > 0 && suppressions.every(Boolean)) {
         logVerbose("followup queue: origin reply suppressed by source policy");
+        continue;
+      }
+      // A routed final bypasses the reply dispatcher, which offers this to the channel deliverer.
+      const progressContinuation =
+        kind === "final" ? getReplyPayloadMetadata(payload)?.progressContinuation : undefined;
+      if (
+        progressContinuation &&
+        adoptQueuedProgressDraft &&
+        (await adoptQueuedProgressDraft(payload, progressContinuation.adopt)) === true
+      ) {
+        for (const correlation of turn.queued.deliveryCorrelations ?? []) {
+          correlation.onReplyDelivered?.(payload);
+        }
+        await onObservedReplyDelivery?.();
         continue;
       }
     }
