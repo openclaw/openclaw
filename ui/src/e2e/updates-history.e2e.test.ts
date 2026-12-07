@@ -614,7 +614,27 @@ suite.define(() => {
         ],
       });
       await suite.withPage(pageOptions(width), async ({ page }) => {
-        await openUpdates(page, [run, ...seededRuns(now)], run);
+        const commits = [
+          "fix: restore New Agent and prompt-cache CI fixtures (#214642)",
+          "chore(workers): log large startup frame writes so a slow gateway boot points at the frame that held it (#214777)",
+        ].map((subject, index) => ({ sha: `${index}4481bf3`.padEnd(40, "0"), subject }));
+        const git = {
+          channel: "dev",
+          currentVersion: "2026.12.3",
+          latestVersion: "2026.12.3",
+          currentSha: "a".repeat(40),
+          upstreamSha: "c".repeat(40),
+          commitsBehind: 15,
+        };
+        await openUpdates(page, [run, ...seededRuns(now)], run, {
+          serverVersion: "2026.12.3",
+          updateAvailable: { ...git, commits },
+          updateSchedule: {
+            channel: "dev",
+            autoEnabled: true,
+            install: { kind: "git", git: { status: "behind", ...git } },
+          },
+        });
         const entry = page.locator(`[data-run-id="${run.runId}"]`);
         await entry.getByText("Show details", { exact: true }).click();
         await entry.getByText("Plugin messages", { exact: true }).click();
@@ -630,6 +650,12 @@ suite.define(() => {
                 (element) => element.getBoundingClientRect().right - right,
               ),
             ),
+            // Each short commit hash renders as one line box beside its subject.
+            hashLines: [...document.querySelectorAll(".updates-commits code")].map((element) => {
+              const range = document.createRange();
+              range.selectNodeContents(element);
+              return new Set([...range.getClientRects()].map((rect) => Math.round(rect.top))).size;
+            }),
             factTitles: Math.min(
               ...[...document.querySelectorAll(".updates-facts .settings-row__text")].map(
                 (element) => element.getBoundingClientRect().width,
@@ -638,6 +664,7 @@ suite.define(() => {
           };
         });
         expect(layout.overflow).toBeLessThanOrEqual(0);
+        expect(layout.hashLines).toEqual([1, 1]);
         // A fact's title keeps its words on one line instead of one letter per line.
         expect(layout.factTitles).toBeGreaterThan(40);
         await shot(page, `updates-long-output-${width}`);

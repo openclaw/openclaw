@@ -875,6 +875,7 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
           <div class="settings-group updates-facts">
             <SettingsRow
               info
+              stacked
               title={t("updates.history.facts.running")}
               control={
                 <span class="updates-facts__version">
