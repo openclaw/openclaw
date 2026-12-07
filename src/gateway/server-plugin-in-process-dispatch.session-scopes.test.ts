@@ -1,3 +1,5 @@
+import fs from "node:fs/promises";
+import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
@@ -13,6 +15,7 @@ import {
 import { createSessionsCreateTool } from "../agents/tools/sessions-create-tool.js";
 import { createSessionsSpawnTool } from "../agents/tools/sessions-spawn-tool.js";
 import { maybeSpawnVisibleSession } from "../agents/tools/sessions-spawn-visible.js";
+import { runGit } from "../agents/worktrees/git.js";
 import { prepareChannelRunAdmission } from "../auto-reply/reply/channel-run-admission.js";
 import { withVisibleWorkSessionReporter } from "../auto-reply/reply/visible-work-sessions.js";
 import { getRequesterProfile, transferRequesterProfile } from "../auto-reply/requester-profile.js";
@@ -37,6 +40,7 @@ import {
   bindGatewayContextResolver,
   withPluginRuntimeGatewayRequestScope,
 } from "../plugins/runtime/gateway-request-scope.js";
+import { registerProjectRegistry } from "../projects/project-registry.js";
 import { createReplyTurnParticipants } from "../sessions/session-controller.tool-authority.js";
 import { drainGlobalSingletonLifecycleState } from "../shared/global-singleton.js";
 import { linkUserChannelIdentity } from "../state/user-channel-identities.js";
@@ -53,6 +57,10 @@ import { createDirectChatContext } from "./server-chat.agent-events.test-helpers
 import { readGatewayRequestMutationAuthority } from "./server-methods/session-mutation-guards.js";
 import { sessionCreateHandlers } from "./server-methods/sessions-create.js";
 import type { GatewayRequestHandlerOptions } from "./server-methods/types.js";
+import {
+  initializeRepository,
+  removeOwnedSessionWorktree,
+} from "./server.sessions.create.projects.test-support.js";
 import type { TrustedSessionCreation } from "./session-creation-provenance.js";
 import { roleClient } from "./session-sharing.test-utils.js";
 
@@ -555,6 +563,65 @@ describe("hosted visible spawn permission inheritance", () => {
 });
 
 describe("independent session creation tool", () => {
+  it("prepares an idle registered-project worktree and rejects an invalid base before kickoff", () =>
+    withHostedCreation(async ({ toolCreate, read, workspaceDir, keys }) => {
+      const repository = await initializeRepository(workspaceDir, "project");
+      const project = await registerProjectRegistry({ path: repository });
+      const base = (await runGit(repository, ["rev-parse", "HEAD"])).stdout.trim();
+      await fs.writeFile(path.join(repository, "README.md"), "newer checkout\n");
+      const committed = await runGit(repository, ["commit", "-am", "Advance source"]);
+      expect(committed.code, committed.stderr).toBe(0);
+      const result = await toolCreate({
+        projectId: project.id,
+        worktree: true,
+        worktreeName: "independent-project",
+        worktreeBaseRef: base,
+      });
+      const receipt = result.details as { sessionKey: string; sessionId: string };
+      try {
+        expect(result.details).toMatchObject({ runStarted: false });
+        const entry = read(receipt.sessionKey);
+        expect(entry).toMatchObject({
+          sessionId: receipt.sessionId,
+          projectId: project.id,
+          sandbox: "required",
+          createdIndependently: true,
+          worktree: { branch: "openclaw/independent-project", repoRoot: repository },
+        });
+        const cwd = expectDefined(entry?.spawnedCwd, "prepared checkout");
+        expect(cwd).not.toBe(repository);
+        expect(await fs.readFile(path.join(cwd, "README.md"), "utf8")).toBe("project\n");
+        expect((await runGit(cwd, ["rev-parse", "HEAD"])).stdout.trim()).toBe(base);
+        const before = await keys();
+        await expect(
+          toolCreate({
+            projectId: project.id,
+            worktree: true,
+            worktreeBaseRef: "missing-independent-base",
+            message: "Must not start",
+          }),
+        ).rejects.toThrow(/base ref/i);
+        expect(await keys()).toEqual(before);
+        expect(kickoff.internal).not.toHaveBeenCalled();
+        expect(kickoff.external).not.toHaveBeenCalled();
+      } finally {
+        await removeOwnedSessionWorktree(receipt.sessionKey);
+      }
+    }, "scheduled"));
+
+  it("does not grant access to a registered project by accepting its selector", () =>
+    withHostedCreation(async ({ toolCreate, workspaceDir, keys }) => {
+      const repository = await initializeRepository(workspaceDir, "ungranted-project");
+      const project = await registerProjectRegistry({ path: repository });
+      const before = await keys();
+      await expect(
+        toolCreate({ projectId: project.id, worktree: true, message: "Must not start" }),
+      ).rejects.toThrow(`unknown project id: ${project.id}`);
+      expect(await keys()).toEqual(before);
+      expect(kickoff.internal).not.toHaveBeenCalled();
+      expect(kickoff.external).not.toHaveBeenCalled();
+    }));
+
   it.each([false, true])(
     "creates for an admitted unlinked channel (supplied user=%s)",
     (suppliedUser) =>

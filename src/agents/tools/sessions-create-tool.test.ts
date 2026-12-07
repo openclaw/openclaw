@@ -150,6 +150,10 @@ describe("sessions_create", () => {
       { parentSessionKey: "agent:main:main" },
       { permissionMode: "full" },
       { visible: false },
+      { projectId: 3 },
+      { worktree: "true" },
+      { worktreeName: null },
+      { worktreeBaseRef: 3 },
     ]) {
       await expect(createFromChannel(args)).rejects.toThrow();
     }

@@ -27,6 +27,18 @@ export const SessionsCreateToolSchema = Type.Object(
           "Absolute Gateway working directory, subject to existing workspace permissions. Omitted uses destination defaults.",
       }),
     ),
+    projectId: {
+      ...SessionsCreateParamsSchema.properties.projectId,
+      description: "Registered project for the new session. Mutually exclusive with cwd.",
+    },
+    worktree: Type.Optional(
+      Type.Boolean({
+        description:
+          "Prepare a managed checkout before work begins; idle creation waits for preparation.",
+      }),
+    ),
+    worktreeName: SessionsCreateParamsSchema.properties.worktreeName,
+    worktreeBaseRef: SessionsCreateParamsSchema.properties.worktreeBaseRef,
     group: SessionsCreateParamsSchema.properties.category,
     model: SessionsCreateParamsSchema.properties.model,
   },
