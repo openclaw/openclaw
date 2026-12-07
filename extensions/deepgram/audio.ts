@@ -81,6 +81,11 @@ export async function transcribeDeepgramAudio(
       if (value === undefined) {
         continue;
       }
+      if (key === "model" && params.model?.trim()) {
+        // An explicit model selection wins over providerOptions so the
+        // reported model and the requested model agree (#214458).
+        continue;
+      }
       setDeepgramQueryParam(url.searchParams, key, value);
     }
   }

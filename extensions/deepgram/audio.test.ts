@@ -102,3 +102,27 @@ it.each([
 ] satisfies [string, unknown, string][])("rejects %s", async (_name, channels, error) => {
   await expect(capture(channels).run()).rejects.toThrow(error);
 });
+
+it("prefers the explicit model over providerOptions.model", async () => {
+  const { run, getRequest } = capture();
+  const result = await run({
+    baseUrl: "https://api.example.com/v1/",
+    model: "nova-3",
+    mime: "audio/wav",
+    query: { model: "nova-2", punctuate: true },
+  });
+  const { url: seenUrl } = getRequest();
+  expect(result).toMatchObject({ model: "nova-3" });
+  expect(seenUrl).toBe("https://api.example.com/v1/listen?model=nova-3&punctuate=true");
+});
+
+it("still honors providerOptions.model when no model is selected", async () => {
+  const { run, getRequest } = capture();
+  await run({
+    baseUrl: "https://api.example.com/v1/",
+    mime: "audio/wav",
+    query: { model: "nova-2" },
+  });
+  const { url: seenUrl } = getRequest();
+  expect(seenUrl).toBe("https://api.example.com/v1/listen?model=nova-2");
+});
