@@ -59,6 +59,8 @@ let importReachability: Promise<boolean> | undefined;
 // A shared probe can release automatic and manual recovery in the same microtask.
 // Admit one navigation before either path can replace the guard or reload.
 let inFlightDocumentProbe: Promise<{ sameBuild: boolean } | null> | null = null;
+let failedAssets: PerformanceObserver | undefined;
+const failedAssetUrls = new Set<string>();
 
 // These browser errors identify failed assets, not whether the deployed build changed.
 export function isStaleChunkImportError(error: unknown): error is Error {
@@ -374,6 +376,7 @@ async function waitForReachableControlUiDocument(
       return false;
     }
     if (reachable) {
+      await refreshFailedAssets();
       return !deps.checkServingBuild || !reachable.sameBuild;
     }
     const remainingWait = deadline - performance.now();
@@ -387,6 +390,26 @@ async function waitForReachableControlUiDocument(
     } else {
       await waitForRecoverySignal(Math.min(1_000 * 2 ** Math.min(attempt, 4), 15_000), signal);
     }
+  }
+}
+
+// Chromium keeps a cached asset error even across reloads; the serving Gateway can replace it.
+async function refreshFailedAssets(): Promise<void> {
+  for (const entry of failedAssets?.takeRecords() ?? []) {
+    recordFailedAsset(entry as PerformanceResourceTiming);
+  }
+  const urls = [...failedAssetUrls];
+  failedAssetUrls.clear();
+  await Promise.allSettled(urls.map((url) => fetch(url, { cache: "reload" })));
+}
+
+function recordFailedAsset(entry: PerformanceResourceTiming): void {
+  if (
+    entry.responseStatus >= 400 &&
+    ["script", "link", "css"].includes(entry.initiatorType) &&
+    new URL(entry.name).origin === location.origin
+  ) {
+    failedAssetUrls.add(entry.name);
   }
 }
 
@@ -469,6 +492,16 @@ export async function retryStaleChunkReloadWhenReachable(
 /** Classify caught failures by the serving build, including exhausted background retries. */
 export function installStaleChunkReloadListener(): () => void {
   let active = true;
+  try {
+    failedAssets = new PerformanceObserver((list) => {
+      for (const entry of list.getEntries()) {
+        recordFailedAsset(entry as PerformanceResourceTiming);
+      }
+    });
+    failedAssets.observe({ type: "resource", buffered: true });
+  } catch {
+    // Without resource timing, recovery still retries and reloads.
+  }
   const stop = listen(window, "vite:preloadError", (event: Event & { payload?: unknown }) => {
     if (isStaleChunkImportError(event.payload)) {
       // The existing target owns classification too, so dismissals retire the whole recovery.
@@ -477,6 +510,8 @@ export function installStaleChunkReloadListener(): () => void {
   });
   return () => {
     active = false;
+    failedAssets?.disconnect();
+    failedAssets = undefined;
     stop();
   };
 }
