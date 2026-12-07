@@ -73,7 +73,9 @@ Gateway workspace preflight has a ten-minute budget covering both Git enumeratio
 
 Starting a cloud session in the Control UI shows your submitted prompt immediately and keeps it visible while the worker starts. Provisioning and workspace preparation appear beneath it in the chat. Once dispatch records its destination, the Gateway durably queues your prompt before acknowledging it. The turn waits for active placement. You can keep typing and use **Stop** to cancel the queued turn while the device starts. Provider-reported allocation, boot, repository preparation, enrollment, runtime startup, and snapshot saving appear in the conversation when observed.
 
-If setup fails, **Retry** starts a fresh elapsed timer and keeps the original prompt timestamp. Reconnecting to the same attempt keeps its elapsed timer.
+Queued input also waits while a prepared device is claimed or refreshed. If setup fails, the turn reports that setup error. **Retry** starts a fresh elapsed timer and keeps the original prompt timestamp. Reconnecting to the same attempt keeps its elapsed timer.
+
+Once a dedicated cloud device is active, turn admission reuses the provider confirmation recorded during provisioning or reconciliation. New turns don't wait for another provider inspection or an ongoing maintenance inspection. After a Gateway restart, admission needs a new confirmation. If that inspection times out, check provider connectivity, then retry your message. Background reconciliation still detects lost leases and stops their execution authority.
 
 Session lifecycle admission refreshes its maintenance inventory once if another session's worker placement changes during preparation. A change to the admitting session's placement, or another inventory change during the retry, still rejects admission. This requires only a Gateway update and changes no stored data or worker protocol.
 
@@ -206,7 +208,7 @@ Codex `remote-exec` sessions and the Control UI **Publish PR** action use the Ga
 
 ### Resolve conflicts and queued follow-ups
 
-Stage new Gateway files with `git add` to include them in the next worker reconciliation. Unstaged local-only files remain outside the worker workspace, including files selected by worker changes to ignore rules.
+Stage new Gateway files with `git add` to include them in the next worker reconciliation. Unstaged local-only files remain outside the worker workspace, including files selected by worker changes to ignore rules. Creating a file on the device does not make an existing local-only Gateway file eligible. Stage that Gateway file explicitly if you want to share it.
 
 Recovery of an already accepted result preserves its accepted workspace baseline while inspecting local conflicts. A later worker deletion of a previously synchronized Gateway file still applies after recovery; staging another Gateway file does not retroactively include it in that accepted result.
 
@@ -352,6 +354,8 @@ For chat turns using OpenClaw worker-turn mode, the Gateway also records an erro
 The Gateway records interrupted workspace recovery and waits for the node within the normal two-minute worker admission window. Once the worker becomes available and workspace recovery settles, an admitted chat turn whose transcript was saved hands off one automatic follow-up through its own reply owner. It continues the same session from that transcript, before newer queued input. A second node loss during this follow-up does not schedule another continuation. If the worker remains unavailable, saving fails, recovery cannot finish safely, or this execution has no matching continuation owner, the error states that this turn will not be continued automatically. The session remains available for another message after its normal placement recovery.
 
 Worker-turn transcript commits validate the session in their existing database worker, avoiding a separate session-entry read before each commit. The captured session revision is checked again before writing and retained through publication. Final replies follow durable transcript completion; workspace reconciliation and its separate conflict or recovery notices finish in the background. This optimization needs only a Gateway update; transcript storage and the worker protocol are unchanged.
+
+Cloud device turns send their initial chat-history commit and first model request together. The Gateway processes the commit first and rejects inference if that commit fails. The device waits for confirmation before exposing model output or running tools, and aborts any in-flight inference on failure. Later chat-history writes retain their normal confirmation boundary. Update the Gateway and installed worker bundle together; the protocol is unchanged.
 
 Worker-turn live previews are snapshots of the current assistant message. Corrections, shorter previews, and empty replacements update that message without replaying or erasing earlier messages in the turn. Explicit commentary is kept out of answer text, including when its phase arrives at message completion. Live previews are bounded and can be dropped after stream degradation; the committed transcript remains authoritative.
 

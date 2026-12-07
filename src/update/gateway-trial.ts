@@ -1,6 +1,8 @@
+import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { isGatewayProtocolResponseError } from "../../packages/gateway-client/src/protocol-request.js";
 import { wakeUpdateRunWatcher } from "../gateway/update-run-watcher.js";
+import { servingGitReleaseSlot } from "../infra/git-release-paths.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import { createPluginMaintenanceRetry } from "../infra/update-run-notice.js";
 import { getUpdateRunAsync, getUpdateRunStatusAsync } from "../infra/update-run-reader.js";
@@ -12,6 +14,7 @@ import { createSubsystemLogger } from "../logging/subsystem.js";
 import { withCommandProcessScope } from "../process/exec-spawn.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { resolveRuntimeServiceBuildId, VERSION } from "../version.js";
+import { retireStandaloneGitWrapper } from "./git-wrapper.js";
 import type { LegacyTrial } from "./legacy-trial-record.js";
 import {
   collectReleases,
@@ -146,20 +149,22 @@ export function schedulePluginMaintenance(): void {
   );
 }
 
-// IPC also reaches Windows, where POSIX signals cannot request a graceful child stop.
-if (process.env.OPENCLAW_LAUNCHER_IPC === "1") {
-  process.on("message", (message: unknown) => {
-    if (
-      message &&
-      typeof message === "object" &&
-      "type" in message &&
-      message.type === "openclaw.stop"
-    ) {
-      process.kill(process.pid, "SIGTERM");
+/** Both trial formats attach only after the candidate has established core readiness. */
+async function attachInstallerGitWrapper(previous: string, prefix: string): Promise<void> {
+  // Point at the resident launcher, not this release, so rollback keeps the CLI in sync.
+  try {
+    const { error } = await retireStandaloneGitWrapper({
+      previousRoot: path.resolve(prefix, previous),
+      replacementRoot: path.join(prefix, "openclaw"),
+    });
+    if (error) {
+      log.warn(error);
     }
-  });
-  // The listener must receive stop requests without keeping a settled Gateway alive.
-  process.channel?.unref();
+  } catch (error) {
+    log.warn(
+      `Could not attach the installer Git wrapper to the release launcher: ${String(error)}`,
+    );
+  }
 }
 
 async function settleRunFromTrial(trial: Trial | null, prefix = resolvePrefix()): Promise<void> {
@@ -177,6 +182,9 @@ async function settleRunFromTrial(trial: Trial | null, prefix = resolvePrefix())
     // Only the release that actually booted may claim successful activation.
     if (outcome.status === "succeeded" && trial.buildId && buildId !== trial.buildId) {
       return;
+    }
+    if (outcome.status === "succeeded") {
+      await attachInstallerGitWrapper(trial.previous, prefix);
     }
     if (!trial.reported) {
       trial.reported = true;
@@ -226,8 +234,20 @@ export async function observeLegacyTrialReadiness(
   runningRoot: string | null,
   captured?: LegacyTrial,
 ): Promise<(() => Promise<boolean>) | undefined> {
-  const { disarmLegacyTrial, recoverLegacyTrialRun } = await import("./legacy-trial.js");
-  const receipt = await disarmLegacyTrial(runningRoot, buildId, captured);
+  const { captureLegacyTrial, disarmLegacyTrial, recoverLegacyTrialRun } =
+    await import("./legacy-trial.js");
+  const trial = captured ?? (await captureLegacyTrial(runningRoot, buildId));
+  if (!trial) {
+    return undefined;
+  }
+  const receipt = await disarmLegacyTrial(runningRoot, buildId, trial);
+  if (receipt) {
+    const prefix = resolvePrefix();
+    await attachInstallerGitWrapper(
+      path.resolve(path.dirname(servingGitReleaseSlot(prefix)), trial.previous),
+      prefix,
+    );
+  }
   return receipt && (() => recoverLegacyTrialRun(receipt));
 }
 

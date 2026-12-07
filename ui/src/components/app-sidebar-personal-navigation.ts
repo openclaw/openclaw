@@ -192,7 +192,9 @@ export function createSidebarPinnedSessions(
       }
     }
     for (const [key, branch] of branches) {
-      if (!host.sessionInvolvingMeFilterActive || !pins.get(key)) {
+      // Keep accepted involvement membership for the lifetime of the pin,
+      // including while another owner filter is displayed.
+      if (!pins.get(key)) {
         retireBranch(key, branch);
       }
     }
@@ -392,7 +394,6 @@ export function createSidebarPinnedSessions(
     childReads.set(parentKey, read);
     const isCurrent = () =>
       host.isConnected &&
-      host.sessionInvolvingMeFilterActive &&
       host.sessionDataContext === context &&
       sessions.isConnectionScopeCurrent(connection) &&
       childReads.get(parentKey) === read;
@@ -468,7 +469,12 @@ export function createSidebarPinnedSessions(
     });
     return pending ? { ...session, loadingChildren: true } : session;
   }
-  return { synchronize, seed, get, projectInvolvedBranch, dispose };
+  function observedRow(key: string) {
+    synchronizeSource();
+    const read = reads.get(key);
+    return read && read !== "invalidated" ? (read.observation?.row ?? undefined) : undefined;
+  }
+  return { synchronize, seed, get, observedRow, projectInvolvedBranch, dispose };
 }
 
 function resolvePinnedSession(

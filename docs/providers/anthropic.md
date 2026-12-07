@@ -487,51 +487,36 @@ OpenClaw's Anthropic adapter converts a forced tool choice to `auto`
 when thinking is enabled. State in the prompt when a particular tool must run;
 see Anthropic's [migration guide](https://platform.claude.com/docs/en/models/fable-5-1/migration-guide).
 
+Opus 5.5, Sonnet 5.5, Fable, and Mythos return
+[progress updates](https://platform.claude.com/docs/en/build-with-claude/thinking#progress-updates)
+(the short notes they write between tool calls) as signed `thinking` blocks.
+OpenClaw shows them as normal replies, so what the model says while it keeps
+working appears in chat. On the next request, OpenClaw sends the original signed
+block back unchanged.
+
 Fable 5.1 binds retained thinking to the preceding system prompt, tools, and
-conversation history. Changing that prefix can invalidate later thinking
-blocks. On direct Anthropic API-key Messages routes, OpenClaw enables
-`inHistorySystemUpdates` for Opus 4.8, Opus 5/5.5, Sonnet 5/5.5, Fable 5/5.1,
-and Mythos 5/5.1. It pins the complete system prompt and appends changed, added,
-or removed prompt sections as system messages after the current user turn.
-Workspace instructions, skills, and permission changes therefore preserve the
-earlier prefix. Changing the provider, model, transport, or selected personal
-profile, or compacting the session, starts a new prefix series. After a Gateway restart, the saved series
-continues and any refreshed sections arrive as appended updates. Dynamic suffix
-changes use the same update path.
+chat history. Changing that prefix can invalidate later thinking blocks.
+OpenClaw pins the complete system prompt on every Anthropic route and preserves
+earlier runtime context in its original user-side position. Tool loops, retries,
+and later turns append to that history instead of moving or replacing context.
 
-These routes also keep runtime context append-only as turn-scoped system
-messages, without user-message delimiters. OpenClaw sends
-`clear_at: "next_user_message"` with the
-`mid-conversation-system-clear-at-2026-08-21` beta: earlier carriers stay in the
-transcript but consume no input tokens after the next user message. Persistent
-prompt updates need no beta header. Operator system messages follow all other
-context for their user turn, including tool results.
-When replay excludes a Talk consult prompt, OpenClaw inserts a neutral user
-anchor (`.`) before any stranded system updates. This preserves their content,
-order, and lifetime without changing the pinned system prompt.
-Tool results and queued extension context also clear turn-scoped messages, so
-OpenClaw renews the current user turn's runtime context after those continuations.
+Workspace instructions, skills, and permission changes arrive as appended prompt
+updates. The transport chooses their supported role. Direct Anthropic API-key
+routes that support mid-conversation system messages use that channel for
+persistent prompt updates, not runtime facts. Other routes use user-role notes.
 
-Every other Anthropic route (OAuth, proxies and custom base URLs, Vertex,
-Foundry, Bedrock, and other Claude models) also pins the session system prompt. The prompt
-updates arrive as user-role notes, because these routes cannot send
-mid-conversation system messages. Runtime context keeps its user-role carrier.
+Changing the provider, model, transport, or selected personal profile, or
+compacting the session, starts a new prefix series. After a Gateway restart,
+the saved series continues and refreshed sections arrive as appended updates.
+Runtime context remains in the context window until compaction.
+Messages API routes preserve consecutive user turns. Bedrock Converse merges
+them in its wire format.
+
+Provider plugins cannot disable runtime-context retention. The legacy
+`appendOnlyRuntimeContext` and `inHistorySystemUpdates` replay-policy fields are
+deprecated and ignored. Fallback attempts preserve the original user message
+and attachments without submitting them again.
 See [Session prefix stability](/reference/prompt-caching#session-prefix-stability).
-Every Claude model binds its thinking to the request prefix except a closed list
-of older generations: Claude 3, Claude 4.x, Opus 5, Sonnet 5, Fable 5, Mythos 5,
-and Mythos Preview. That list never grows, so a Claude model released after this
-OpenClaw version (such as Fable 5.2) is treated as prefix-binding without an update.
-Prefix-binding models such as Fable 5.2, Fable 5.1, Opus 5.5, and Sonnet 5.5 retain hidden
-user-role runtime-context carriers and inline inbound metadata, preserving
-consecutive user turns on the Messages API; Bedrock Converse still merges
-consecutive user turns. Those carriers contain the delimited context body,
-with interpretation guidance once in the stable system prompt. Every other
-route also retains earlier runtime-context carriers, so each request extends the
-previous one; Messages API routes keep consecutive user turns separate. A
-provider plugin can opt out with `appendOnlyRuntimeContext: false` in its replay
-policy, for a proxy that answers a trailing carrier instead of the user.
-Fallback attempts keep the same route-specific context format without repeating
-the original user message or attachments.
 
 Direct Anthropic API-key requests and Amazon Bedrock Claude requests with
 adaptive thinking send the `thinking-binding-controls-2026-08-01` beta and

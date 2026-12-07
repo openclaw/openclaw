@@ -138,6 +138,30 @@ describe("transcript projection", () => {
     vi.useRealTimers();
   });
 
+  it("adds and clears the background wait on the same transcript without showing the working claw", async () => {
+    const props = threadProps("background-wait", undefined, [
+      { role: "user", content: "Wait for the command.", timestamp: 1 },
+    ]);
+    const thread = drawThread(props);
+    const selected = {
+      key: props.sessionKey,
+      kind: "direct" as const,
+      hasActiveRun: false,
+    };
+    const refresh = async (waitingForBackgroundProcess: boolean) => {
+      props.selectedSession = { ...selected, waitingForBackgroundProcess };
+      thread.draw();
+      await thread.settle();
+    };
+    await refresh(false);
+    expect(thread.container.textContent).not.toContain("Waiting for a background command");
+    await refresh(true);
+    expect(thread.container.textContent).toContain("Waiting for a background command");
+    expect(thread.query(".chat-reading-indicator")).toBeNull();
+    await refresh(false);
+    expect(thread.container.textContent).not.toContain("Waiting for a background command");
+  });
+
   it("parks hidden live text without projecting rows and catches up on return", async () => {
     const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
     onTestFinished(() => visibility.mockRestore());

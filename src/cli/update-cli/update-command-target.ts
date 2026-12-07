@@ -5,7 +5,7 @@ import type { ConfigFileSnapshot } from "../../config/types.openclaw.js";
 import { isBunRuntime } from "../../daemon/runtime-binary.js";
 import { describePackageStagingShortfall } from "../../infra/disk-space.js";
 import { formatErrorMessage } from "../../infra/errors.js";
-import { compareSemverStrings } from "../../infra/npm-registry-spec.js";
+import { compareSemverStrings, isExactRegistryVersion } from "../../infra/npm-registry-spec.js";
 import { SqliteReadOnlyInspectionContentionError } from "../../infra/sqlite-readonly-worker-protocol.js";
 import {
   channelToNpmTag,
@@ -446,8 +446,7 @@ export async function resolveUpdateCommandTarget(
             }
           }
           if (switchToPackage && packageInstallTarget.packageRoot) {
-            // A switch from Git updates the package destination, which owns this update's
-            // lease and publication recovery; the installed target's continuation checks them.
+            // The retained dry-run route previews the package destination.
             if (
               packageInstallTarget.manager === "npm" &&
               managedServicePlan?.service &&
@@ -457,9 +456,6 @@ export async function resolveUpdateCommandTarget(
               managedServiceRoot ??= discoveredRoot;
             }
             root = packageInstallTarget.packageRoot;
-            if (!opts.dryRun) {
-              await admitUpdatePackageRoot(executor, root, managedServiceRoot, opts.run);
-            }
           }
           const npmLifecycleGate = resolveNpmLifecyclePolicyGate(packageInstallTarget);
           if (npmLifecycleGate.error) {
@@ -536,6 +532,21 @@ export async function resolveUpdateCommandTarget(
             currentVersion != null &&
             (targetVersion == null ? tag !== "latest" : cmp != null && cmp > 0);
           if (targetVersion) {
+            if (
+              canResolveRegistryVersionForPackageTarget(packageInstallSpec) &&
+              !isExactRegistryVersion(targetVersion)
+            ) {
+              const failure = createUpdatePreflightFailure(
+                "target-version-resolution",
+                `The package registry returned an invalid version: ${targetVersion}. Try again later, or report this response to the registry operator.`,
+              );
+              await refuseUpdate(
+                "target-metadata-preflight",
+                failure.message,
+                failure.failureFacts,
+              );
+              return undefined;
+            }
             // A package-spec override may select a different artifact or a mutable tag.
             if (packageSpec(targetVersion) !== `${DEFAULT_PACKAGE_NAME}@${targetVersion}`) {
               targetMetadata = undefined;

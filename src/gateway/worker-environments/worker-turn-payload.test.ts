@@ -180,6 +180,26 @@ function fit(messages: Messages, parsed = false) {
   });
 }
 
+it("prepares and sizes a fitting launch only once, including an empty first-turn history", async () => {
+  const build = vi.fn((token: string, messages: Messages) =>
+    parseWorkerLaunchPlan(buildDescriptor(messages, token)),
+  );
+  const measure = vi.fn(measureLaunch);
+  const result = await fitLaunchDescriptorWithRuntimeIdentity({
+    build,
+    measure,
+    messages: [],
+    runtimeIdentity: {
+      agentId: "main",
+      sessionKey: "worker:session",
+      operationalRunInstance: runInstance,
+    },
+  });
+  expect(result.kind).toBe("launch");
+  expect(build).toHaveBeenCalledOnce();
+  expect(measure).toHaveBeenCalledOnce();
+});
+
 function completeWindow(messages: AgentMessage[], promptMessages = 1) {
   const projected = windowInitialMessages(messages, promptMessages);
   assert(projected.kind === "complete", "expected complete projection");

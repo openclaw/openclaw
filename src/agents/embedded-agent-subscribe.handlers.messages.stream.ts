@@ -419,7 +419,7 @@ export function emitAssistantMessageStart(ctx: EmbeddedAgentSubscribeContext) {
   runBestEffortCallback({
     label: "assistant message start",
     log: ctx.log,
-    callback: () => ctx.params.onAssistantMessageStart?.(),
+    callback: () => ctx.params.onAssistantMessageStart?.(ctx.state.assistantMessageIndex),
   });
 }
 

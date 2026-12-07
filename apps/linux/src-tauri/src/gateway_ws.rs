@@ -65,6 +65,12 @@ pub enum GatewayOwnership {
     Remote,
 }
 
+#[derive(PartialEq)]
+pub(crate) enum ConfirmedTerminalReply {
+    Silent,
+    Stopped,
+}
+
 #[derive(Clone)]
 pub struct GatewayWsConfig {
     pub(crate) ws_url: String,
@@ -914,20 +920,26 @@ impl GatewayClient {
         })
     }
 
-    pub(crate) async fn confirm_silent_reply(
+    pub(crate) async fn confirm_terminal_reply(
         &self,
         run_id: String,
         generation: GatewayGeneration,
-    ) -> Result<bool, String> {
+    ) -> Result<Option<ConfirmedTerminalReply>, String> {
         let receipt: Value = self
             .request(GatewayRequest::AgentWait {
                 run_id: run_id.clone(),
                 generation,
             })
             .await?;
-        Ok(receipt["runId"] == run_id
-            && receipt["status"] == "ok"
-            && receipt["terminalReply"]["disposition"] == "silent")
+        Ok(if receipt["runId"] != run_id {
+            None
+        } else if receipt["status"] == "ok" && receipt["terminalReply"]["disposition"] == "silent" {
+            Some(ConfirmedTerminalReply::Silent)
+        } else if receipt["status"] == "error" && receipt["stopReason"] == "rpc" {
+            Some(ConfirmedTerminalReply::Stopped)
+        } else {
+            None
+        })
     }
 
     pub(crate) async fn chat_history(

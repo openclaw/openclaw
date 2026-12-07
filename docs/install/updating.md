@@ -50,6 +50,12 @@ schema steps in place, then confirms readiness. It does not migrate a private
 state tree, run a Doctor chain, rebuild databases generically, or swap database
 files to publish the upgrade.
 
+An explicitly selected compatible release can have a lower version than the
+config's recorded writer. Only that launcher's selected trial may pass the
+writer-version startup check. After handoff, the target validates and writes
+the config through its normal writer, preserving the original for rollback.
+Ordinary older-binary startup and incompatible database schemas still refuse.
+
 On Linux, if the loaded Gateway unit’s `ExecStart` points directly to an installed
 release instead of the resident launcher, the update refuses before it builds or
 stages anything. Restore the launcher path shown in the error in the unit or its
@@ -86,6 +92,8 @@ Before another update can proceed, restart the Gateway service with
 `openclaw gateway restart`. If you run the Gateway yourself, start it with
 `openclaw gateway run` instead, after stopping it if it is running. Either path
 settles the prepared release; waiting alone does not start a Gateway.
+When no Gateway service is installed, the update says the release is prepared
+but not active and names `openclaw gateway run`.
 Running `openclaw --container <name> gateway run` targets the container, not the
 host Gateway, so it leaves the host release pending even if the lookup fails.
 The first conversion keeps existing PATH shims working through forwarding
@@ -456,7 +464,9 @@ keep these invariants. Implementation details and rationale are
   reports ready with its recorded build identity; exit 78 during a trial,
   two failed starts, or an exhausted trial budget triggers launcher rollback.
   The rollback reason lists the last startup phase the launcher observed for each
-  candidate attempt, or `unknown` if it saw no matching phase. When available,
+  candidate attempt, or `unknown` if it saw no matching phase. A candidate the
+  launcher stops before it is ready also names its failing readiness checks; the
+  recorded startup output lists every startup phase still open. When available,
   it includes the child PID, elapsed time, and exit code or signal. Find these
   details in the launcher log, `openclaw update status`, or `openclaw doctor`.
   The app alert explains the rollback and how to retry instead.
@@ -756,8 +766,10 @@ rollback; successful checks defer migration to the fresh post-core updater.
 Managed-service inspection is best effort. If the service manager is unavailable,
 including Linux hosts without systemd, the update continues and records a warning.
 It leaves unverified service definitions unchanged and skips their automatic
-restart. Restart the Gateway you launched manually after the update, or use its
-actual supervisor. Doctor still checks for active state writers before migrations.
+restart. If an update rolls back and leaves your terminal Gateway stopped, retry
+the same update before starting it again with `openclaw gateway`. For a supervised
+Gateway, use its actual supervisor. Doctor still checks for active state writers
+before migrations.
 
 Git updates also check persisted Gateway ownership before replacing checkout or
 runtime files. When native service discovery misses a live or unverifiable owner,
@@ -903,6 +915,11 @@ The retained shutdown code includes restart-marker persistence and subagent
 settlement. Running 2026.11.5 and 2026.11.6 Gateways load both only at shutdown,
 so after an in-place replacement such as `openclaw update --no-restart` they can
 fail that shutdown without recording which interrupted sessions to resume.
+
+If a running older Gateway logs `retained npm generation cleanup failed` after
+npm replaces its package, start the updated Gateway through its usual service
+owner. Its idle cleanup reclaims retired plugin files that are no longer in
+use. You don't need to delete plugin directories by hand.
 
 When a writable managed Node Gateway service points at another global installation,
 the update keeps the active CLI's installation as its target and refreshes the

@@ -5,13 +5,16 @@ import {
   parseNodeWorkerPreparedWorkspaceResult,
   type NodeWorkerPreparedWorkspaceInput,
 } from "../../worker/node-workspace-prepared-protocol.js";
+import { NODE_WORKSPACE_EMPTY_MANIFEST_REF } from "../../worker/node-workspace-transfer-protocol.js";
 import type { NodeWorkerSupervisorTransport } from "../node-registry-private.js";
+import { withNodeWorkerProvisioningReconnect } from "./node-worker-provisioning-reconnect.js";
 import type { NodeWorkspaceTransferService } from "./node-workspace-transfer-service.js";
 import type { WorkerSessionPlacementStore } from "./placement-store.js";
 import { readWorkerProjectPreparation } from "./preparation-identity.schema.js";
 import {
   prepareRepositoryCheckpoint,
   preparedRepositoryArtifactPath,
+  readPreparedRepositoryCheckpoint,
 } from "./prepared-repository-checkpoint.js";
 import { readWorkerProjectSnapshot } from "./project-preparation.js";
 import type { WorkerProviderLifecycleInputOptions } from "./provider-lifecycle.types.js";
@@ -23,8 +26,8 @@ type PreparedWorkspaceTransport = Required<
 
 /** Register and bind only while the durable owner and paired node still authorize the operation. */
 export function createNodeWorkerPreparedWorkspaceTransport(options: {
-  store: WorkerEnvironmentStore;
-  placementStore: WorkerSessionPlacementStore;
+  store: Pick<WorkerEnvironmentStore, "get" | "getCredential">;
+  placementStore: Pick<WorkerSessionPlacementStore, "get" | "getAsync">;
   getNodeTransport: () => NodeWorkerSupervisorTransport | undefined;
   gatewayNamespace: string;
   workspaceTransfer: NodeWorkspaceTransferService;
@@ -46,7 +49,10 @@ export function createNodeWorkerPreparedWorkspaceTransport(options: {
       throw new Error("Prepared workspace node transport is unavailable");
     }
     const node = await racePromiseWithAbortSignal(
-      transport.getCurrentNode(request.deviceId),
+      transport.getCurrentNode(
+        request.deviceId,
+        input.action === "register" && signal ? { signal, assertCurrent } : undefined,
+      ),
       signal,
     );
     assertCurrent();
@@ -55,16 +61,56 @@ export function createNodeWorkerPreparedWorkspaceTransport(options: {
     }
     // Registration may capture initial artifacts; first binding verifies contents and replay preserves edits.
     const timeoutMs = input.action === "register" ? 10 * 60_000 + 5_000 : 30_000;
-    const result = await transport.invoke({
+    const result = await withNodeWorkerProvisioningReconnect({
       node,
-      command: NODE_WORKER_WORKSPACE_PREPARE_COMMAND,
-      params: input,
+      transport,
       signal,
       timeoutMs,
-      idempotencyKey: `${input.environmentId}:${input.preparationKey}:${input.action}`,
-      isDispatchAuthorized: () => {
-        assertCurrent();
-        return transport.isCurrent(node);
+      retry: input.action === "register",
+      assertCurrent,
+      operation: async (currentNode, attemptSignal, remainingMs) => {
+        let attemptInput = input;
+        if (
+          currentNode.connId !== node.connId &&
+          input.action === "register" &&
+          input.initialCheckpointCapture
+        ) {
+          // Capture uploads are single-use too, including an interrupted body.
+          await Promise.all(
+            Object.values(input.initialCheckpointCapture).map((token) =>
+              options.workspaceTransfer.revoke(input.environmentId, token),
+            ),
+          );
+          attemptSignal.throwIfAborted();
+          attemptInput = {
+            ...input,
+            initialCheckpointCapture: {
+              checkpointToken: options.workspaceTransfer.prepareUpload(
+                input.environmentId,
+                input.sourceManifestRef,
+                assertCurrent,
+                2,
+              ),
+              publicationToken: options.workspaceTransfer.prepareUpload(
+                input.environmentId,
+                NODE_WORKSPACE_EMPTY_MANIFEST_REF,
+                assertCurrent,
+              ),
+            },
+          };
+        }
+        return await transport.invoke({
+          node: currentNode,
+          command: NODE_WORKER_WORKSPACE_PREPARE_COMMAND,
+          params: attemptInput,
+          signal: attemptSignal,
+          timeoutMs: remainingMs,
+          idempotencyKey: `${input.environmentId}:${input.preparationKey}:${input.action}`,
+          isDispatchAuthorized: () => {
+            assertCurrent();
+            return transport.isCurrent(currentNode);
+          },
+        });
       },
     });
     assertCurrent();
@@ -145,11 +191,7 @@ export function createNodeWorkerPreparedWorkspaceTransport(options: {
           },
         });
       const project = readWorkerProjectSnapshot(record.profileSnapshot.project);
-      if (
-        !project ||
-        !("source" in project) ||
-        (!snapshot && (!record.preparation || record.preparation.consumedAtMs != null))
-      ) {
+      if (!project || !("source" in project)) {
         await register();
         return;
       }
@@ -160,8 +202,17 @@ export function createNodeWorkerPreparedWorkspaceTransport(options: {
           snapshot,
         );
         if (await pathEntryExists(root)) {
-          // Incomplete pairs keep ordinary startup; adoption owns their validation.
-          await register();
+          // Admit immutable Gateway artifacts alongside the serving node's
+          // mutable-tree witness, before this reserve reports READY.
+          await Promise.all([
+            register(),
+            readPreparedRepositoryCheckpoint({
+              environmentId: record.environmentId,
+              baseCommit: project.baseCommit,
+              ...workspace,
+              snapshot,
+            }),
+          ]);
           return;
         }
       }

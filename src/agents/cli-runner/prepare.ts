@@ -97,6 +97,7 @@ import {
 import { waitForSessionMaintenance } from "../session-maintenance/coordinator.js";
 import { resolveStableCliSkillAuthoring } from "../stable-skill-authoring.js";
 import { buildSystemPromptReport } from "../system-prompt-report.js";
+import { boundToolOperations, toolPolicyNames } from "../tool-operation-identity.js";
 import { normalizeToolPolicyName } from "../tool-policy.js";
 import { assertNativeCronCreatorCapabilities } from "../tools/cron-tool-creator-cap.js";
 import {
@@ -777,7 +778,7 @@ async function prepareCliRunContextWithinReadFence(
       ...params,
       cliToolAvailability: {
         native: params.cliToolAvailability?.native ?? [], // empty or operator-managed
-        openClaw: hookFilteredProjectedTools.map((tool) => tool.name),
+        openClaw: hookFilteredProjectedTools.flatMap(toolPolicyNames),
       },
     };
   }
@@ -880,6 +881,17 @@ async function prepareCliRunContextWithinReadFence(
     nativeAuthorityAllowed: !skipsTurnPrefix && !nodeClaudePlacement,
     projectNativeToolAuthority: backendResolved.projectNativeToolAuthority,
   });
+  // The grant and continuation carry operation IDs. The CLI itself enables the
+  // model-facing MCP names, which need not match those IDs for a grouped tool.
+  if (params.cliToolAvailability && projectedTools.some((tool) => boundToolOperations(tool))) {
+    params = {
+      ...params,
+      cliToolAvailability: {
+        ...params.cliToolAvailability,
+        openClaw: projectedTools.map((tool) => tool.name),
+      },
+    };
+  }
   const extraSystemPromptHash = resolveCliBootstrapPromptHash({
     baseHash: resolveCliToolAvailabilityHash(
       baseExtraSystemPromptHash,
@@ -1652,7 +1664,9 @@ async function prepareCliRunContextWithinReadFence(
       contextWindowInfo,
       systemPrompt,
       systemPromptReport,
-      cliMcpSchemaHash,
+      cliMcpCatalog: cliMcpSchemaHash
+        ? { schemaHash: cliMcpSchemaHash, toolsAllow: promptTools.flatMap(toolPolicyNames) }
+        : undefined,
       claudeSkillsPlugin,
       ...(cliHistoryAdmission ? { cliHistoryAdmission } : {}),
       resumeContext: sessionPromptContext?.resumeContext,

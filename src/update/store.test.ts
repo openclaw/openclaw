@@ -210,7 +210,7 @@ it.each([
 
 it("publishes the prepared tree by rename and admits no overlapping trial", async () => {
   const dir = await prefix();
-  const stage = await allocateStaging({ kind: "package", id: "candidate" }, dir);
+  const stage = await allocateStaging({ id: "candidate" }, dir);
   await fs.mkdir(stage.releaseRoot, { recursive: true });
   expect(stage.releaseRoot).toBe(path.join(dir, "releases", ".staging-candidate", "openclaw"));
   await fs.writeFile(path.join(stage.releaseRoot, "package.json"), '{"version":"2.0.0"}');

@@ -181,15 +181,54 @@ describe("Crabbox project snapshot provisioning", () => {
     },
   );
 
-  it.each(["complete", "missing", "failed"] as const)(
+  it.each(["complete", "missing", "failed", "cancelled"] as const)(
     "keeps exact-fork $0 completion inspection before enrollment",
     async (inspection) => {
       const preparation = { ...reservePreparation(), purpose: "session" as const };
+      const cancellation = new AbortController();
+      const inspectionStarted = createDeferred<void>();
+      const releaseInspection = createDeferred<void>();
       const events: string[] = [];
       let current = projectOptions(events, undefined, preparation);
       let captures = 0;
-      const { provider, calls } = createWarmProvider((call) => {
+      // Recorded large-S2-1/-2 receipts: client wall minus commandMs is the native envelope.
+      const timingSamples = [
+        { wall: [25648.798792, 18696.794417], body: [4681, 6041] },
+        { wall: [18893.663125, 18028.049708], body: [4701, 5381] },
+      ];
+      const replayMs = [0, 0];
+      let replayRuns = 0;
+      let replay = false;
+      const { provider, calls } = createWarmProvider(async (call) => {
         current.observe(call);
+        if (replay && call.argv[1] === "run") {
+          const inspect = String(call.options.input).includes("exact-fork-inspection");
+          const enroll = call.argv.includes("CRABBOX_WORKER_BOOTSTRAP_TOKEN");
+          for (const [index, sample] of timingSamples.entries()) {
+            const position = replayRuns === 0 ? 0 : 1;
+            replayMs[index]! +=
+              sample.wall[position]! -
+              sample.body[position]! +
+              (inspect ? sample.body[0]! : 0) +
+              (enroll ? sample.body[1]! : 0);
+          }
+          replayRuns++;
+        }
+        if (String(call.options.input).includes("exact-fork-inspection")) {
+          if (inspection === "cancelled") {
+            inspectionStarted.resolve();
+            await releaseInspection.promise;
+          }
+          return commandResult(
+            inspection === "failed"
+              ? { code: 1, stderr: "completion inspection failed" }
+              : {
+                  stdout: JSON.stringify(
+                    inspection === "complete" ? { baseCommit: BASE_COMMIT } : null,
+                  ),
+                },
+          );
+        }
         return call.argv[2] === "create"
           ? checkpointResult(
               `${CHECKPOINT_ID}_${++captures}`,
@@ -203,13 +242,15 @@ describe("Crabbox project snapshot provisioning", () => {
         { ...source, profile: PROFILE },
         { preparationKey: preparation.key, demandAtMs: preparation.demandAtMs },
       );
-      current = projectOptions(events, undefined, preparation);
+      current = projectOptions(events, cancellation, preparation);
       Object.assign(current.options.project, {
-        inspectPreparedWorkspace: async () => {
-          if (inspection === "failed") {
-            throw new Error("completion inspection failed");
-          }
-          return inspection === "complete";
+        inspectPreparedWorkspace: async (transport: {
+          runScript: (script: string, signal: AbortSignal) => Promise<string>;
+        }) => {
+          const result: unknown = JSON.parse(
+            await transport.runScript("# exact-fork-inspection", current.options.project.signal),
+          );
+          return result !== null;
         },
       });
       current.options.project.prepare.mockResolvedValueOnce({
@@ -218,16 +259,35 @@ describe("Crabbox project snapshot provisioning", () => {
         captureRequired: true,
       });
       events.length = 0;
+      const runs = commandCount(calls, "run");
+      replay = true;
       const operation = provider.provision(PROFILE, "repair-fork", current.options);
+      if (inspection === "cancelled") {
+        const outcome = operation.catch((error: unknown) => error);
+        try {
+          await inspectionStarted.promise;
+          cancellation.abort(new Error("inspection cancelled"));
+          expect(commandCount(calls, "stop")).toBe(0);
+        } finally {
+          releaseInspection.resolve();
+        }
+        expect(await outcome).toBe(cancellation.signal.reason);
+        expect(commandCount(calls, "stop")).toBe(0);
+        return;
+      }
       if (inspection === "failed") {
         await expect(operation).rejects.toMatchObject({ code: "cleanup_complete" });
-        expect(current.options.beginNodeEnrollment).not.toHaveBeenCalled();
         expect(commandCount(calls, "stop")).toBe(1);
         return;
       }
       await operation;
       expect(commandCount(calls, "fork")).toBe(1);
       if (inspection === "complete") {
+        console.info(
+          "Exact-fork recorded-timing replay",
+          JSON.stringify({ nativeRuns: replayRuns, milliseconds: replayMs }),
+        );
+        expect(commandCount(calls, "run") - runs).toBe(1);
         expect(captures).toBe(1);
         expect(current.options.project.prepare).not.toHaveBeenCalled();
         expect(current.options.beginNodeEnrollment).toHaveBeenCalledOnce();
@@ -235,7 +295,7 @@ describe("Crabbox project snapshot provisioning", () => {
       }
       expect(captures).toBe(2);
       expect(events.indexOf("capture")).toBeGreaterThanOrEqual(0);
-      expect(events.indexOf("capture")).toBeLessThan(events.indexOf("enrollment-begun"));
+      expect(events.indexOf("capture")).toBeLessThan(events.lastIndexOf("enrollment-install"));
     },
   );
 
@@ -979,15 +1039,16 @@ exec "$CRABBOX_TEST_NODE" "$@"
     },
   );
 
-  it("prepares runtime without project capture for an opted-out profile", async () => {
+  it("enrolls without separate runtime preparation or project capture for an opted-out profile", async () => {
     const profile = { ...PROFILE, warmImage: false };
     const f = projectFixture();
     const { options, provider, calls } = f;
     expect(provider.supportsProjectPreparation?.(profile)).toBe(false);
     await f.provision({}, profile);
     expect(options.project.prepare).not.toHaveBeenCalled();
-    expect(options.prepareNodeRuntime).toHaveBeenCalledOnce();
+    expect(options.prepareNodeRuntime).not.toHaveBeenCalled();
     expect(options.beginNodeEnrollment).toHaveBeenCalledOnce();
+    expect(commandCount(calls, "run")).toBe(1);
     expect(commandCount(calls, "checkpoint")).toBe(0);
     expect(await listCrabboxWarmImages(crabboxState)).toEqual([]);
   });

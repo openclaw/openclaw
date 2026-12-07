@@ -912,7 +912,7 @@ packages/ai/src/transports/openai-completions-params.ts	3
 packages/ai/src/transports/openai-completions-replay.ts	1
 packages/ai/src/transports/openai-completions-stream.ts	8
 packages/ai/src/transports/openai-completions-transport.ts	5
-packages/ai/src/transports/openai-responses-client.ts	8
+packages/ai/src/transports/openai-responses-client.ts	7
 packages/ai/src/transports/openai-responses-contracts.ts	1
 packages/ai/src/transports/openai-responses-debug.ts	8
 packages/ai/src/transports/openai-responses-params-internal.ts	1
@@ -989,7 +989,7 @@ src/acp/runtime/registry.ts	2
 src/acp/server.ts	2
 src/acp/session-mapper.ts	1
 src/acp/tool-status.ts	1
-src/acp/translator.agent-events.ts	11
+src/acp/translator.agent-events.ts	9
 src/acp/translator.prompt-stream.ts	5
 src/acp/translator.replay.ts	1
 src/acp/translator.session-state.ts	1

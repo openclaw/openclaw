@@ -99,11 +99,16 @@ that list is the boundary between two people, so each switch between the owner a
 a participant starts the prompt cache again while every owner turn shares one list.
 
 An isolated cron run and a Side chat question each start their own request series.
-They list only the tools allowed for that run. On-demand promotion of a tool found
-through the catalog is the one way a tool joins a series after its first request.
-A memory flush reuses matching session prompts and tools without widening what it
-can execute; overflow recovery and flushes without a usable pin keep their smaller
-request.
+They list only the tools allowed for that run. A memory flush reuses matching
+session prompts and tools without widening what it can execute; overflow recovery
+and flushes without a usable pin keep their smaller request.
+
+A change to a requester's MCP listing starts a new series on every tool surface.
+After sign-in, the account tools
+replace the sign-in action; in a shared chat, each person sees their own account's
+tool descriptions. Token refreshes and ordinary tool discovery do not restart the
+list. Internal continuations keep the same definitions but cannot use a person's
+account.
 
 A tool already in the pinned list keeps its pinned definition. A turn that builds
 it with a different description or schema
@@ -164,12 +169,9 @@ channel, scheduled, heartbeat, and senderless wake turns retain the same
 Gateway checks current identity, target access, and full operator write authority
 for privileged PR actions when called. Listing an action does not grant it.
 
-With Tool Search or Code Mode active, `computer` and the yielding
-`github_publish` listing are [on-demand](/tools/tool-search#on-demand-tools):
-they stay out of the provider tool list until the model first looks one up or
-calls it. Loading appends that definition, so the tool list changes once, on
-the next request, and the session pin keeps it fixed for the rest of the
-series.
+With Tool Search or Code Mode active, `computer` and `github_publish` can stay
+deferred for the full prompt series. Looking up or calling them does not add
+their definitions to the provider tool list.
 
 The `message` description and schema use the session's channel, bound account,
 and configured bindings, not the current turn's source. CLI, restart recovery, and subagent
@@ -304,15 +306,20 @@ recovery send a separate summary request that carries the full history. See
 When an interactive session goes idle with a large cached prompt, the Gateway
 sends one read-only prewarm request shortly before the provider's cache lifetime
 ends. The prewarm is the session's own next request (pinned system prompt and
-tool definitions, history, cache markers, cache key, thinking settings and
-`tool_choice`) with one trailing placeholder item that is never cached or
+tool definitions, history, cache markers, cache key with the session's
+authoritative compaction boundary count, thinking settings, fast-mode
+`service_tier`, and `tool_choice`) with one trailing placeholder item that is never cached or
 answered, sent so that the provider generates no output:
 
 - Anthropic Messages (direct API, setup-token, compatible proxies, GitHub
   Copilot Claude): `max_tokens: 0` without streaming. The reply is empty and
   bills no output tokens.
 - OpenAI Responses: `prompt_cache_options.prewarm: true`, with the lifetime the
-  session already sends.
+  session already sends. When the session's turns continue a stored response
+  chain (`previous_response_id`), the prewarm continues from the session's last
+  response and sends only its placeholder item, so it reads the same prefix the
+  next turn will. Without a live chain (for example after a Gateway restart) it
+  sends the full history.
 
 The prewarm reads the cached prefix and so restarts its lifetime. Nothing is
 written to the transcript. Each prewarm records its usage as an internal
@@ -327,10 +334,18 @@ A session gets prewarms only when all of these hold:
   Routes with an undocumented or no lifetime (ChatGPT sign-in, xAI, Gemini, Chat
   Completions, local models) get none. A 12-hour lifetime gets none: a read
   does not restart it.
+- The session runs on the embedded OpenClaw runtime (non-embedded harnesses
+  such as Codex or Agents API get none).
+- Fast mode is not `auto`: auto mode picks the service tier from each run's own
+  clock, so a prewarm cannot match the tier of the session's last request.
 - The last reply settled on the session's current route, with no compaction,
-  reset or model change after it, and its prompt was at least 50,000 tokens.
+  reset or model change after it, its prompt was at least 50,000 tokens, and it
+  still has headroom below the model's compaction threshold.
 - A person used the session within one cache lifetime of its last request.
-  Automation runs, subagents and ACP sessions get none.
+  Automation runs, subagents and ACP sessions get none. With
+  [idle summaries](#idle-summary) turned on, sessions that get one are the
+  exception: they get prewarms whatever started their last turn, except
+  subagent, cron-run, ACP and internal sessions.
 - The request does not use Anthropic budget thinking, a forced tool or
   structured output, which cannot be prewarmed without changing the cached
   prefix.
@@ -350,6 +365,67 @@ restart therefore resumes a series where it stopped. Cache-TTL pruning reads the
 same record as a cache touch, so a prewarmed cache is not pruned as expired.
 
 Set `agents.defaults.promptCacheKeepWarm: false` to turn it off.
+
+<a id="idle-summary" />
+
+### Idle summary
+
+Idle summaries are off by default. Turn them on in the Control UI under
+**Settings → Agents → Advanced settings → Defaults → Compaction → Idle compaction**
+(or search Settings for "idle compaction"), or in config:
+
+```json5
+{
+  agents: {
+    defaults: {
+      compaction: { idle: true },
+    },
+  },
+}
+```
+
+With the setting off, keep-warm sends its normal prewarm series and nothing is
+summarized or held. With it on, a session whose last prompt was at least
+150,000 tokens ends its prewarm series with a summary instead of a third
+prewarm. That slot sends the
+[warm compaction request](#warm-compaction-requests) as a background session
+fork: the session's own request plus the compaction instruction, with the same
+cache key, service tier and thinking settings, `tool_choice: none` and no tool
+execution. It reads the cached prefix like a prewarm and counts as one in the
+prewarm record. A reply that fails the checkpoint check is asked for once more;
+no separate cold summary request is ever sent. A miss, an error or a second
+failed check holds nothing.
+
+The Gateway keeps the summary in memory and sends no more prewarms. When the
+session's next request starts:
+
+- **The cache has expired** (one cache lifetime after the summary response
+  ended): OpenClaw commits the summary as an automatic compaction, then sends
+  the request on the compacted history. The returning message and anything
+  that arrived since stay in the kept tail. The Gateway logs `Idle compaction
+  applied` with `precomputed: true`.
+- **The cache is still warm:** the summary is discarded and the request runs on
+  the full history, reading the cache.
+
+The summary is also discarded when the session moved on since it was
+generated: another reply, compaction, reset or model change, a different
+route, or kept history that is no longer on the branch. This applies to every
+return, including a background result or other automation wake.
+
+Edges to know:
+
+- A Gateway restart loses the held summary. If the cache is still warm at the
+  next slot, a new summary is generated from the stored prewarm count;
+  otherwise the next request runs on the full history.
+- Idle compaction skips the [memory flush](/concepts/compaction#memory-flush).
+- A provider that evicts the cache early makes the warm-cache case cost a full
+  uncached request, the same as without idle summaries.
+
+Turning `agents.defaults.compaction.idle` off discards a summary already held.
+Idle summaries also follow the same off switches as compaction before
+requests: `agents.defaults.promptCacheKeepWarm: false`,
+`agents.defaults.compaction.enabled: false`, or a selected
+[context engine](/concepts/context-engine) turns them off.
 
 ## Primary knobs
 
@@ -496,6 +572,7 @@ cache billing are described in [Model Studio context caching](https://www.alibab
 - Lifetime fields require both cache-key support and `compat.supportsLongCacheRetention` (true by default; Together AI and Cloudflare profiles disable it). Opted-in proxies use the same GPT-5.6+ TTL mapping and otherwise receive `"24h"`; disable long-retention support if the proxy rejects lifetime fields.
 - `cacheRetention: "short"` sends the key without lifetime fields, leaving the provider's default lifetime in effect. `cacheRetention: "none"` suppresses the key and both lifetime fields; it does not disable OpenAI's automatic prompt caching.
 - Native ChatGPT-backed Responses routes keep the session cache key, honor `none`, and omit both OpenAI lifetime fields.
+- The Codex runtime signed in with ChatGPT: ChatGPT routes its cache by the `session-id` header, which Codex sets to its per-thread id, so each new thread starts cold. When a run has its own cache key (isolated automations, session forks), OpenClaw sends a session id derived from that key, the agent and the ChatGPT account instead, from the thread's first connection on, so the next run of the same automation reuses the earlier run's prefix; other runs keep Codex's per-thread id, and different agents or accounts never share one.
 - Azure OpenAI Responses sends the cache key by default and honors `none`; set `compat.supportsPromptCacheKey: false` on deployments that reject `prompt_cache_key`.
 - Cache hits surface via `usage.prompt_tokens_details.cached_tokens` (Chat Completions) or `input_tokens_details.cached_tokens` (Responses API), mapped to `cacheRead`.
 - Responses API payloads can also expose `input_tokens_details.cache_write_tokens`, mapped to `cacheWrite` and priced at the model's cache-write rate; Responses payloads that omit the field keep `cacheWrite` at `0`. Chat Completions payloads that include `prompt_tokens_details.cache_write_tokens` also populate `cacheWrite`; availability depends on the model and route.
@@ -806,8 +883,8 @@ or `systemPromptSeries=restarted:<reason>` when the attempt restarted it.
 Reasons are `new` (no saved series), `history` (compaction or a history rewrite),
 `model-change` (a model-change entry after the checkpoint), or `route:<part>`.
 The route part names the first changed element: `provider`, `model`, `api`,
-`baseUrl`, `inHistorySystemUpdates`, or `personalProfile`. Only these reason
-tokens are reported, never profile IDs, route-key contents, or prompt text.
+`baseUrl`, or `personalProfile`. Only these reason tokens are reported, never
+profile IDs, route-key contents, or prompt text.
 Raw model runs and settled-turn finalization have no series and omit the field.
 
 History baselines share a 16 MiB budget for fingerprint strings and container overhead, in addition to the 512-tracker limit. The least recently used baselines are released when either limit is reached; a single history exceeding the byte budget is not retained and can also evict older baselines. Evicted sessions start a fresh diagnostic baseline on their next request. Provider prompt observations retain bounded digests and wire metadata, not request payloads.
@@ -839,17 +916,15 @@ sessions, and the deferred tools the turn's requester was granted) are sent
 only when they change. A turn compares each snapshot with the latest copy the
 request already carries and omits an identical one, so history does not grow with
 repeated state. A snapshot the request does not carry, for example after
-compaction or on a route that clears turn-scoped updates, is sent in full,
-including its empty form. The granted-tools list is the exception: a missing
+compaction, is sent in full, including its empty form. The granted-tools list is the exception: a missing
 copy means no grant, so its empty form (`none`) is sent only to revoke an
 earlier grant. Execution still checks each call against the current turn's
 grant.
 
-Mid-session changes (skills, workspace files, permissions, exec wakes,
-inter-session input, subagent completions) go out as appended deltas: an
-in-history system message where the route supports one (direct Anthropic API
-keys on prefix-binding Claude models, native OpenAI Responses), otherwise a
-user-role note. Tools change only at a rebuild point or a tool configuration
+Runtime facts (exec wakes, inter-session input, and subagent completions) go out
+as appended user-side context. Persistent prompt changes (skills, workspace
+files, and permissions) use an in-history system message where the model API
+supports one, otherwise a user-role note. Tools change only at a rebuild point or a tool configuration
 change. Reordering existing `##` sections also appends an update, even when their
 text is unchanged. That update includes the complete current prompt in its new
 order; ordinary text edits still send only the changed sections. The pinned
@@ -874,12 +949,6 @@ model see a fully re-rendered prompt.
 
 Known exceptions:
 
-- Remote worker turns still render the system prompt on each turn.
-- A provider plugin can opt out of retained runtime-context carriers
-  (`appendOnlyRuntimeContext: false` in its replay policy), for example for
-  Gemini's managed explicit caching or a proxy that misreads a trailing
-  carrier. That route then drops the previous turn's carrier, which rewrites
-  that turn's tail once.
 - Routes that merge consecutive user turns (strict Chat Completions
   compatibility, Google, Bedrock) can rewrite the last message once. This
   happens when a turn with a prompt update ends without a stored assistant
