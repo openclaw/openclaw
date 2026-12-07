@@ -832,6 +832,7 @@ it.each(["workspace", "library"] as const)("preserves the first %s error", async
       cause: first === "workspace" ? workspaceError : libraryError,
     });
   });
-  expect(readWorkspace).toHaveBeenCalledTimes(first === "workspace" ? 1 : 0);
-  expect(readManifests).toHaveBeenCalledTimes(first === "library" ? 1 : 0);
+  // Both bounded reads start; catalog order still chooses the reported error.
+  expect(readWorkspace).toHaveBeenCalledTimes(1);
+  expect(readManifests).toHaveBeenCalledTimes(1);
 });
