@@ -42,14 +42,12 @@ const defaultInspectors = {
   getEmbeddedRuns: getActiveSessionRunCount,
   getBackgroundExecSessions: getActiveBackgroundExecSessionCount,
   getCronRuns: () => Math.max(getActiveCronJobCount(), getSuspensionVisibleCronTaskRunCount()),
-  getCronRunHolders: listActiveCronJobIds,
   getAgentRuns: getActiveAgentRunContextCount,
   getAcpRuns: getActiveAcpTurnCount,
   getMediaRuns: getActiveMediaGenerationRunCount,
   getRootRequests: () => getActiveGatewayRootWorkCount({ excludeCurrent: true }),
   getRootRequestHolders: () => getActiveGatewayRootWorkHolders({ excludeCurrent: true }),
   getSessionAdmissions: getSessionControllerWorkCount,
-  getSessionAdmissionHolders: listSessionControllerWorkHolders,
   getSessionMutations: getSessionMutationCount,
   getChatRuns: () => 0,
   getQueuedTurns: () => 0,
@@ -146,7 +144,7 @@ export function createGatewayActiveWorkSnapshot(
   add(counts.pendingReplies, "reply", "pending reply delivery operation(s)");
   add(counts.embeddedRuns, "embedded-run", "active embedded run(s)");
   add(counts.backgroundExecSessions, "background-exec", "active background exec session(s)");
-  add(counts.cronRuns, "cron-run", "active cron run(s)", resolved.getCronRunHolders);
+  add(counts.cronRuns, "cron-run", "active cron run(s)", listActiveCronJobIds);
   add(counts.agentRuns, "agent-run", "admitted agent run(s)");
   add(counts.acpRuns, "acp-run", "active ACP turn(s)");
   add(counts.mediaRuns, "media-generation", "active media generation(s)");
@@ -162,7 +160,7 @@ export function createGatewayActiveWorkSnapshot(
     counts.sessionAdmissions,
     "session-admission",
     "admitted session turn(s)",
-    resolved.getSessionAdmissionHolders,
+    listSessionControllerWorkHolders,
   );
   add(counts.sessionMutations, "session-mutation", "active session lifecycle mutation(s)");
   add(counts.chatRuns, "chat-run", "active chat run(s)", resolved.getChatRunHolders);
