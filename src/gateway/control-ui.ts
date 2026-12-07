@@ -394,6 +394,8 @@ export async function handleControlUiHttpRequest(
   if (!asset) {
     // Missing assets stay 404; dotted routes can still use the SPA document.
     if (isControlUiStaticAssetExtension(path.extname(fileRel).toLowerCase())) {
+      // A proxy's default TTL would pin this miss across a release switch.
+      res.setHeader("Cache-Control", "no-store");
       respondControlUiNotFound(res);
       return true;
     }
