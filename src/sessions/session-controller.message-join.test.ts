@@ -86,6 +86,7 @@ it("copies private turn participants and freezes only their shared command targe
 });
 
 type JoinCase = {
+  harness?: "observed" | "pinned";
   differentConversation?: true;
   legacy?: true;
   profile?: "pin" | "auto" | "legacy-pin" | "legacy-auto";
@@ -141,6 +142,8 @@ it.each<[string, Outcome, JoinCase?]>([
   ["missing selection compatible", "accepted", { legacy: true }],
   ["missing selection expanded caps", "deferred", { legacy: true, caps: "expand" }],
   ["session-only", "accepted", { sessionOnly: true }],
+  ["observed harness completion", "accepted", { sessionOnly: true, harness: "observed" }],
+  ["changed harness pin", "deferred", { sessionOnly: true, harness: "pinned" }],
   ["current tool policy", "accepted", { mismatch: "tools" }],
   ["saved elevation", "deferred", { mismatch: "elevation" }],
   ["exec configuration", "deferred", { mismatch: "exec" }],
@@ -264,6 +267,8 @@ it.each<[string, Outcome, JoinCase?]>([
         lifecycleRevision: "join-revision",
         updatedAt: 1,
         permissionMode: "full",
+        ...(c.harness ? { agentHarnessId: "openclaw" } : {}),
+        ...(c.harness === "pinned" ? { modelSelectionLocked: true } : {}),
       };
       const storePath = resolveOpenClawAgentSqlitePath({ agentId: "main", env: state.env });
       const address = { agentId: "main", sessionKey: key, storePath };
@@ -514,6 +519,9 @@ it.each<[string, Outcome, JoinCase?]>([
           });
         }
         let currentEntry = entry;
+        if (c.harness) {
+          currentEntry = { ...entry, agentHarnessId: undefined };
+        }
         if (c.profile === "legacy-pin" || c.profile === "legacy-auto") {
           currentEntry = {
             ...entry,

@@ -394,6 +394,7 @@ export function createChatViewFrame(
         ) ?? []),
       ],
       pendingInputs?.cancelling,
+      pendingInputs?.steering,
     ),
     ...inputDisplay.queue,
   ];

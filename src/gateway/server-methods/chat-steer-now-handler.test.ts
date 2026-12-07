@@ -192,7 +192,7 @@ async function fixture(
       input,
       target: steerTarget,
       retry: start,
-      retryWithdrawnSteer: assertCurrent !== undefined,
+      retryQueuedSteer: assertCurrent ? "captured" : undefined,
       text: "Use the correction.",
       options: {
         waitForTranscriptCommit: true,

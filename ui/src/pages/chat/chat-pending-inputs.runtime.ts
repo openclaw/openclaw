@@ -2,8 +2,10 @@ import type {
   ChatInputReceipts,
   ChatPendingInputsPage,
   ChatPendingInputsDismissResult,
+  ChatSteerResult,
 } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import { t } from "../../i18n/index.ts";
 import { copyToClipboard } from "../../lib/clipboard.ts";
 import { resolveUiSelectedSessionAgentId } from "../../lib/sessions/session-key.ts";
 import {
@@ -46,6 +48,29 @@ export async function executePendingInputAction(
   action: ChatPendingInputAction,
 ): Promise<void> {
   const scope = { sessionKey: view.sessionKey, agentId: view.agentId };
+  if (action.kind === "steer-queued") {
+    const input = view.queuedInputs.find(
+      (item) => item.id === action.inputId && item.queued && item.state === "queued",
+    );
+    if (!input?.runId) {
+      return;
+    }
+    const result = await client.request<ChatSteerResult>("chat.steer", {
+      ...scope,
+      sessionId,
+      runId: input.runId,
+    });
+    if (current()) {
+      if (result.status === "queued") {
+        view.steering?.set(action.inputId, {
+          pending: true,
+          error: t("chat.queue.steerRefused." + (result.reason ?? "unavailable")),
+        });
+      }
+      await requestPendingInputPage(state, view.before, "refresh");
+    }
+    return;
+  }
   if (action.kind === "copy") {
     const result = await client.request<{ text: string | null }>("chat.pendingInputs.own", {
       ...scope,

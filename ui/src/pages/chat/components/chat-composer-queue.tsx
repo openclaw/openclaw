@@ -361,7 +361,9 @@ function ChatQueueItem(rowProps: {
     !editing() &&
     !item().localCommandName &&
     !item().intent &&
-    (isSteerableQueuedMessage(item()) || item().sendState === "waiting-model");
+    ((item().serverQueued && !item().cancelled) ||
+      isSteerableQueuedMessage(item()) ||
+      item().sendState === "waiting-model");
   const segment = createMemo(() => reorder().segments.find((ids) => ids.includes(item().id)) ?? []);
   const moveIndex = () => segment().indexOf(item().id);
   const move = () => rowProps.controls.onQueueMove;

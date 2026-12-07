@@ -132,15 +132,21 @@ export function createChatSendMessageInjectionStarter(params: {
   const { agentId, cfg, entry, sessionKey, storePath, clientRunId, resolvedSessionModel } =
     params.session;
   const { ctx, isInternalTextSlashCommandTurn, replyOptionImages, replyOptionMedia } = params.turn;
-  return async function start(
-    assertSendNowCurrent?: () => void,
+  params.sourceRef.input.steer = {
+    retry: (target, assertCurrent) => start(assertCurrent, target, true),
+  };
+  return start;
+
+  async function start(
+    assertRetryCurrent?: () => void,
+    target = params.target,
+    retryQueuedSteer = false,
   ): Promise<ReplyMessageInjectionAttempt | undefined> {
     const assertCurrent = () => {
       params.abortSignal.throwIfAborted();
       params.assertCurrent?.();
-      assertSendNowCurrent?.();
+      assertRetryCurrent?.();
     };
-    const target = params.target;
     // Without a configured model, follow-up dispatch reports the missing model.
     if (!target || isInternalTextSlashCommandTurn || !resolvedSessionModel) {
       return undefined;
@@ -314,8 +320,12 @@ export function createChatSendMessageInjectionStarter(params: {
       phase?.mark("detail.run_admission.steer_admit");
       const attempt = await beginSessionControllerSteer({
         input: params.sourceRef.input,
-        retry: start,
-        retryWithdrawnSteer: assertSendNowCurrent !== undefined,
+        retry: (assertSendNowCurrent) => start(assertSendNowCurrent, target),
+        retryQueuedSteer: retryQueuedSteer
+          ? "current"
+          : assertRetryCurrent
+            ? "captured"
+            : undefined,
         target,
         text: p.replyToId
           ? buildChatSendReplyInjectionText({ body: text, cfg, ctx, sessionEntry: entry })
@@ -414,7 +424,7 @@ export function createChatSendMessageInjectionStarter(params: {
         release();
       }
     }
-  };
+  }
 }
 
 /** Keep a terminal injection decision through detached preparation and reply dispatch. */

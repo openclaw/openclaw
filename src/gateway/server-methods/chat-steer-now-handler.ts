@@ -3,20 +3,22 @@ import {
   errorShape,
   validateChatSteerNowParams,
   type ChatSteerNowResult,
+  type ChatSteerResult,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { getRpcSourceForGateway } from "../../sessions/session-controller.rpc-sources.js";
-import { sendSessionControllerSteerNow } from "../../sessions/session-controller.steer.js";
+import {
+  sendSessionControllerSteer,
+  sendSessionControllerSteerNow,
+} from "../../sessions/session-controller.steer.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import { getSessionRowProjection } from "../session-row-projection-access.js";
 import { captureRuntimeSessionTarget } from "../session-runtime-scope.js";
-import type { GatewayRequestHandlers } from "./types.js";
+import type { GatewayRequestHandler, GatewayRequestHandlers } from "./types.js";
 import { assertValidParams } from "./validation.js";
 
-const METHOD = "chat.steerNow";
-
-export const chatSteerNowHandlers: GatewayRequestHandlers = {
-  [METHOD]: async ({ params, respond, context, signal, sessionAccessAuthority }) => {
-    if (!assertValidParams(params, validateChatSteerNowParams, METHOD, respond)) {
+function createChatSteerHandler(method: "chat.steer" | "chat.steerNow"): GatewayRequestHandler {
+  return async ({ params, respond, context, signal, sessionAccessAuthority }) => {
+    if (!assertValidParams(params, validateChatSteerNowParams, method, respond)) {
       return;
     }
     if (!sessionAccessAuthority) {
@@ -25,7 +27,7 @@ export const chatSteerNowHandlers: GatewayRequestHandlers = {
         undefined,
         errorShape(
           ErrorCodes.FORBIDDEN,
-          "Sending a pending steer now requires session write access.",
+          "Steering a pending message requires session write access.",
         ),
       );
       return;
@@ -41,7 +43,8 @@ export const chatSteerNowHandlers: GatewayRequestHandlers = {
       const projection = getSessionRowProjection(context);
       const chat = projection?.sharingTarget({ agentId: target.agentId, key: target.sessionKey });
       const source = getRpcSourceForGateway(params.runId, context.resolveGatewayContext);
-      let result: ChatSteerNowResult = { status: "settled", tools: [] };
+      let result: ChatSteerResult | ChatSteerNowResult =
+        method === "chat.steer" ? { status: "settled" } : { status: "settled", tools: [] };
       if (source) {
         // The run's controller entry is the chat; its captured session id goes stale.
         const inChat =
@@ -54,9 +57,14 @@ export const chatSteerNowHandlers: GatewayRequestHandlers = {
               target,
             ),
           ) === source;
-        result = inChat
-          ? await sendSessionControllerSteerNow(source.input, assertCurrent)
-          : { status: "unavailable", tools: [] };
+        result =
+          method === "chat.steer"
+            ? inChat
+              ? await sendSessionControllerSteer(source.input, assertCurrent)
+              : { status: "queued", reason: "unavailable" }
+            : inChat
+              ? await sendSessionControllerSteerNow(source.input, assertCurrent)
+              : { status: "unavailable", tools: [] };
       }
       respond(true, result);
     } catch (error) {
@@ -66,5 +74,10 @@ export const chatSteerNowHandlers: GatewayRequestHandlers = {
       }
       throw error;
     }
-  },
+  };
+}
+
+export const chatSteerHandlers: GatewayRequestHandlers = {
+  "chat.steer": createChatSteerHandler("chat.steer"),
+  "chat.steerNow": createChatSteerHandler("chat.steerNow"),
 };

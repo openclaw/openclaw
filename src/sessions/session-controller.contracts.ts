@@ -1,3 +1,4 @@
+import type { ChatSteerResult } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import type { SessionPermissionMode } from "../../packages/gateway-protocol/src/schema/sessions-row.js";
 import type {
   AdmittedRunOperatorAuthority,
@@ -585,6 +586,14 @@ export type SessionControllerInput = {
     settled: Promise<boolean>;
     settle(accepted: boolean): void;
     admitted?: boolean;
+  };
+  /** Retained prepared input can be explicitly retried against a newly captured active turn. */
+  steer?: {
+    retry: (
+      target: ReplyMessageInjectionTarget,
+      assertCurrent: () => void,
+    ) => Promise<ReplyMessageInjectionAttempt | undefined>;
+    result?: Promise<ChatSteerResult>;
   };
   /** The accepted steer's captured run survives withdrawal into followup custody. */
   steerNow?: {

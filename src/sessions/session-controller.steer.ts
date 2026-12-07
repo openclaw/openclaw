@@ -1,3 +1,4 @@
+import type { ChatSteerResult } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { bindWorkerToolPreparation } from "../agents/harness/host-private-capabilities.js";
 import {
   admitFollowupRunLifecycle,
@@ -39,7 +40,7 @@ type SessionControllerSteerParams = {
   text: string;
   options: ReplyMessageInjectionOptions;
   retry?: NonNullable<SessionControllerInput["steerNow"]>["retry"];
-  retryWithdrawnSteer?: boolean;
+  retryQueuedSteer?: "captured" | "current";
 };
 
 export type SessionControllerSteerResult =
@@ -64,7 +65,7 @@ export async function beginSessionControllerSteer(
   params: SessionControllerSteerParams,
 ): Promise<ReplyMessageInjectionAttempt | undefined> {
   const injection = beginSessionControllerSourceInjection(params.input, {
-    retryWithdrawnSteer: params.retryWithdrawnSteer,
+    retryQueuedSteer: params.retryQueuedSteer,
   });
   if (!(await injection.admit())) {
     return undefined;
@@ -125,7 +126,7 @@ export async function beginSessionControllerSteer(
   const acceptance = attempt.acceptance.then((accepted) => {
     injection.accepted(
       accepted,
-      params.retryWithdrawnSteer
+      params.retryQueuedSteer === "captured"
         ? undefined
         : { target: params.target, queueIdentity, retry: params.retry },
     );
@@ -134,7 +135,7 @@ export async function beginSessionControllerSteer(
   void acceptance.catch(() => {});
   const finish = async (consumed: boolean) => {
     try {
-      if (consumed && params.retryWithdrawnSteer && params.input.source) {
+      if (consumed && params.retryQueuedSteer && params.input.source) {
         try {
           await admitFollowupRunLifecycle(params.input.source);
         } finally {
@@ -154,8 +155,20 @@ export async function beginSessionControllerSteer(
         await finish(true);
         throw error;
       }
-      // The failure owner already retains ambiguous acceptance and releases proven withdrawal.
-      await finish(nativeOutcome.status === "accepted" || nativeOutcome.status === "indeterminate");
+      // Initial sends finalize in their caller; retained retries own that step here.
+      try {
+        if (params.retryQueuedSteer) {
+          await finalizeReplyMessageInjectionAttempt({
+            attempt,
+            target: params.target,
+            inboundAudio: params.options.inboundAudio,
+          });
+        }
+      } finally {
+        await finish(
+          nativeOutcome.status === "accepted" || nativeOutcome.status === "indeterminate",
+        );
+      }
       if (nativeOutcome.status === "rejected" && nativeOutcome.errorMessage) {
         diagnosticLogger.warn("steering runtime rejected input", {
           sessionKey: params.input.mailbox.key,
@@ -175,6 +188,65 @@ export async function beginSessionControllerSteer(
   );
   void outcome.catch(() => {});
   return { ...attempt, acceptance, outcome };
+}
+
+/** Retry the original queued source against one captured active turn, without interrupting it. */
+export async function sendSessionControllerSteer(
+  input: SessionControllerInput,
+  assertCurrent: () => void,
+): Promise<ChatSteerResult> {
+  assertCurrent();
+  if (input.abortSignal.aborted || input.retirementRequested || input.claim) {
+    return { status: "settled" };
+  }
+  const steer = input.steer;
+  if (steer?.result) {
+    return steer.result;
+  }
+  if (input.injection) {
+    return input.steerNow ? { status: "accepted" } : { status: "queued", reason: "busy" };
+  }
+  if (input.phase !== "waiting" || !input.custody.enqueued || input.withdrawalHolds) {
+    return { status: "queued", reason: "busy" };
+  }
+  if (!steer) {
+    return { status: "queued", reason: "unavailable" };
+  }
+  const active = input.mailbox.owner.active;
+  const target = captureReplyMessageInjectionTarget(active);
+  if (!target) {
+    return { status: "queued", reason: active ? "unavailable" : "no_active_run" };
+  }
+  const sending = (async (): Promise<ChatSteerResult> => {
+    const attempt = await steer.retry(target, assertCurrent);
+    if (!attempt) {
+      return { status: "queued", reason: "incompatible" };
+    }
+    if (await attempt.acceptance) {
+      return { status: "accepted" };
+    }
+    const outcome = await attempt.outcome;
+    if (outcome.status === "failed") {
+      throw outcome.error;
+    }
+    return outcome.status === "rejected"
+      ? {
+          status: "queued",
+          reason:
+            outcome.reason === "no_active_run"
+              ? "no_active_run"
+              : outcome.reason === "injection_unavailable"
+                ? "unavailable"
+                : "incompatible",
+        }
+      : { status: "accepted" };
+  })().finally(() => {
+    if (steer.result === sending) {
+      steer.result = undefined;
+    }
+  });
+  steer.result = sending;
+  return sending;
 }
 
 function resolvePendingSteerControl(input: SessionControllerInput) {

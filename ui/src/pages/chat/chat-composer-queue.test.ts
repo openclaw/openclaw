@@ -165,6 +165,53 @@ describe("chat composer steering queue", () => {
     expect(rows[0]?.classList.contains("chat-queue__item--failed")).toBe(true);
     expect(text(rows[0], "error .chat-queue__badge")).toBe(t("common.failed"));
   });
+
+  it("steers the original server input once and preserves its queue on refusal", async () => {
+    const queued = { ...input, state: "queued" as const, queued: true as const };
+    const page = { items: [queued], total: 1, queuedCount: 1 };
+    const result = Promise.withResolvers<{ status: "queued"; reason: "incompatible" }>();
+    const steer = vi.fn(() => result.promise);
+    const host = makeChatPageHost({
+      sessionKey,
+      currentSessionId: sessionId,
+      agentsSelectedId: "main",
+      chatMessage: "Unsent draft",
+      requestHandlers: {
+        "chat.steer": steer,
+        "chat.history": { sessionId, pendingInputs: page },
+      },
+    });
+    applyChatPendingInputs(host, page);
+    const view = getChatPendingInputs(host)!;
+    const props = () => ({
+      queue: [],
+      canAbort: true,
+      connected: true,
+      displayQueue: buildPendingInputQueueItems(view.queuedInputs, view.cancelling, view.steering),
+      onQueueSteer: host.steerQueuedChatMessage,
+    });
+    const container = renderQueue(props());
+    find(container, "steer")!.click();
+    await waitForSolid(() => expect(steer).toHaveBeenCalledOnce());
+    renderQueue(props(), container);
+    expect(find(container, "steer")!.hasAttribute("disabled")).toBe(true);
+    await host.steerQueuedChatMessage("pending-input:" + input.id);
+    expect(steer).toHaveBeenCalledOnce();
+    expect(steer).toHaveBeenCalledWith({
+      sessionKey,
+      agentId: "main",
+      sessionId,
+      runId: input.runId,
+    });
+    result.resolve({ status: "queued", reason: "incompatible" });
+    await waitForSolid(() => expect(view.steering?.get(input.id)?.pending).toBe(false));
+    renderQueue(props(), container);
+    expect(view.queuedInputs).toEqual([queued]);
+    expect(text(container, "error-text")).toContain("It will stay queued.");
+    expect(find(container, "steer")!.hasAttribute("disabled")).toBe(false);
+    expect(host.chatMessage).toBe("Unsent draft");
+    expect(host.request.mock.calls.some(([method]) => method === "chat.send")).toBe(false);
+  });
 });
 
 function renderQueue(
