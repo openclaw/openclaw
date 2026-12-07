@@ -16,15 +16,18 @@ import { canChannelEnforcePluginReviewerPolicy } from "../infra/approval-channel
 import {
   doesApprovalRequestSelectChannelAccountFromDelivery,
   type ApprovalRequestSessionDelivery,
-  type ApprovalRequestLike,
 } from "../infra/approval-request-account-binding.js";
-import { isPluginApprovalRequest, type ChannelApprovalKind } from "../infra/approval-types.js";
+import {
+  isPluginApprovalRequest,
+  type ApprovalRequestInput,
+  type ChannelApprovalKind,
+} from "../infra/approval-types.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 
 type PreparedApprovalChannelCustody = {
   resolverId: string;
-  authorizes: (request: ApprovalRequestLike) => Promise<boolean>;
-  isCurrent: (request: ApprovalRequestLike) => boolean;
+  authorizes: (request: ApprovalRequestInput) => Promise<boolean>;
+  isCurrent: (request: ApprovalRequestInput) => boolean;
   [Symbol.dispose]: () => void;
 };
 
@@ -81,7 +84,7 @@ export function prepareApprovalChannelCustody(params: {
     return null;
   }
   const prepared = new Map<
-    ApprovalRequestLike,
+    ApprovalRequestInput,
     {
       authorized: boolean;
       isCurrent: () => boolean;
@@ -171,7 +174,8 @@ export function prepareApprovalChannelCustody(params: {
                       senderId,
                       action: "approve",
                       approvalKind: params.approvalKind,
-                      ...(pluginRequest ? { request: pluginRequest } : {}),
+                      request,
+                      conversationId: params.reviewer.conversationId,
                       sessionDelivery: delivery,
                     });
                     return result.authorized ? candidateAccountId : undefined;
