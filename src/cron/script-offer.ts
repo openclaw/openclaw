@@ -456,9 +456,9 @@ export function compareCronJobWithScript(
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-/** Instructions that can expect an alert while the output stays the same ("still failing after 2 days", "at 12:00"). */
+/** Instructions that can expect an alert while the output stays the same ("still failing after 2 days", "at 1200 UTC"), including any number. */
 const ELAPSED_TIME =
-  /\b(?:\d+\s*(?:s|m|h|d|w)|(?:sec|second|min|minute|hour|hr|day|week|month|year)s?|still|again|remind(?:ers?)?|since|ago|anymore|longer|until|overdue|stale|today|tonight|tomorrow|yesterday|daily|weekly|hourly|monthly|morning|afternoon|evening|night|weekend|noon|midnight|\d{1,2}(?::\d{2})?\s*[ap]m|\d{1,2}:\d{2}|(?:mon|tues|wednes|thurs|fri|satur|sun)day)\b/i;
+  /\d|\b(?:(?:sec|second|min|minute|hour|hr|day|week|month|year)s?|still|again|remind(?:ers?)?|since|ago|anymore|longer|until|overdue|stale|today|tonight|tomorrow|yesterday|daily|weekly|hourly|monthly|morning|afternoon|evening|night|weekend|noon|midnight|(?:mon|tues|wednes|thurs|fri|satur|sun)day)\b/i;
 
 /**
  * Runs the agent's command and starts the agent when its output changed, or when the agent last

@@ -307,7 +307,7 @@ describe("compareCronJobWithCheck", () => {
     expect(compareCronJobWithCheck(builds, buildHistory(repeatedAlert))).toBeUndefined();
     for (const message of [
       `Run: ${command}. Tell me if a build is still failing after 2 days.`,
-      `Run: ${command}. Notify me at 12:00 if a build failed. Otherwise reply NO_REPLY.`,
+      `Run: ${command}. Notify me at 1200 UTC if a build failed. Otherwise reply NO_REPLY.`,
     ]) {
       expect(
         compareCronJobWithCheck({ ...builds, message }, buildHistory(runs, message)),
