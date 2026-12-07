@@ -39,6 +39,7 @@ import { controlUiHoverGuardPlugin } from "./config/control-ui-hover-guard.ts";
 import { controlUiLocaleModulesPlugin } from "./config/control-ui-locales.ts";
 import { controlUiNavigationPreloadsPlugin } from "./config/control-ui-navigation-preloads.ts";
 import { controlUiPluginDistributionsPlugin } from "./config/control-ui-plugin-distributions.ts";
+import { openControlUiSidecarCache } from "./config/control-ui-sidecar-cache.ts";
 import { controlUiSocialCardPlugin } from "./config/control-ui-social-card.ts";
 import { controlUiSolidPlugin } from "./config/control-ui-solid.ts";
 import { extractControlUiStartupAssetPaths } from "./config/control-ui-startup-assets.ts";
@@ -615,6 +616,21 @@ function controlUiPrecompressedAssetsPlugin(): Plugin {
         ...routes.login,
       ]);
       const logger = this.environment.logger;
+      const cacheRoot = process.env.OPENCLAW_CONTROL_UI_SIDECAR_CACHE_DIR;
+      let cache: ReturnType<typeof openControlUiSidecarCache> = undefined;
+      if (cacheRoot) {
+        try {
+          const libdeflate = require.resolve("libdeflate");
+          cache = openControlUiSidecarCache(cacheRoot, [
+            path.join(here, "vite.config.ts"),
+            path.join(here, "config/control-ui-asset-compression.ts"),
+            libdeflate,
+            path.join(path.dirname(libdeflate), "dist/libdeflate.wasm.mjs"),
+          ]);
+        } catch {
+          // Failure to identify the compressor disables reuse, not compression.
+        }
+      }
       let completed = 0;
       let sidecars = 0;
       let lastProgressAt = performance.now();
@@ -624,11 +640,13 @@ function controlUiPrecompressedAssetsPlugin(): Plugin {
         // later generateBundle hook. Read from disk here so sidecars always
         // encode the exact final bytes that the identity response serves.
         const source = fs.readFileSync(path.join(buildOutDir, output.fileName));
-        const variants = await createControlUiPrecompressedAssetVariants(
-          output.fileName,
-          source,
-          bootAssets,
-        );
+        const compress = () =>
+          createControlUiPrecompressedAssetVariants(output.fileName, source, bootAssets);
+        const boot = bootAssets.has(output.fileName);
+        const variants =
+          cache && shouldPrecompressControlUiAsset(output.fileName, source.byteLength, boot)
+            ? await cache.resolve(output.fileName, source, boot, compress)
+            : await compress();
         if (variants.length === 0) {
           return;
         }
@@ -661,6 +679,10 @@ function controlUiPrecompressedAssetsPlugin(): Plugin {
       const results = await Promise.allSettled(
         Array.from({ length: Math.min(4, outputs.length) }, compressNext),
       );
+      if (cache) {
+        cache.close();
+        logger.info(`Control UI precompression cache: ${cache.hits} hits`);
+      }
       for (const result of results) {
         if (result.status === "rejected") {
           throw result.reason;
