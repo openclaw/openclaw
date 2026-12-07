@@ -11,7 +11,8 @@ const USAGE =
   "and notion-fetch tools that the run saved to files. It reads files only: it never calls Notion, the\n" +
   "Gateway or the network, and keeps no state. A saved file holds one result: the result object, a Code\n" +
   "Mode MCP result ({structuredContent, isError?}), or the text a model sees (a first line\n" +
-  "`structuredContent:`, then the result as JSON).\n\n" +
+  "`structuredContent:`, then the result as JSON). A short text that is neither JSON nor a page is read\n" +
+  "as Notion's error answer.\n\n" +
   "candidates  Plans the search windows from --from through --through (both inclusive; at most 30 dates\n" +
   "            each, without overlap) and reads DIR/search-<start>_<end>.json for each; DIR is a new\n" +
   "            folder for each listing, since file names record no coverage or run. A window with 50\n" +
@@ -38,7 +39,8 @@ const USAGE =
   "--now replaces the clock.\n\n" +
   "Exit codes: 0 with one JSON object on stdout; 1 for a usage error, with a message on stderr; 2 for a\n" +
   'read problem, printing {"ok": false, "problem", "detail", "file"?, "retry_after_seconds"?}. problem is\n' +
-  "temporary (Notion asked to retry later), gone (page only: the page was deleted or access was lost),\n" +
+  "temporary (Notion asked to retry later, or an error answer saved as text names a rate limit or a\n" +
+  "server error), gone (page only: the page was deleted or access was lost),\n" +
   "notion-error (another Notion error), bad-result (a file this script can't read as a result),\n" +
   "incomplete-copy (page only: the text does not end with its closing </page> line), plan-unsupported\n" +
   "(edited only: Notion dropped a filter or ran no search, because the workspace's plan can't filter by\n" +
@@ -254,6 +256,12 @@ async function readResult(file, { missingOk = false } = {}) {
     return { result: value, isError: false };
   }
   const value = parse(text);
+  if (value === undefined) {
+    const answer = errorAnswer(text);
+    if (answer) {
+      throw new ReadProblem(answer, ERROR_TEXT_DETAIL[answer], { file: name });
+    }
+  }
   if (!isJsonObject(value)) {
     throw bad("The file holds neither a result object nor the structuredContent: text form");
   }
@@ -265,6 +273,30 @@ async function readResult(file, { missingOk = false } = {}) {
   }
   // An MCP error result carries only text content: it is an error whatever the text says.
   return { result: value, isError: Array.isArray(value.content) && value.isError === true };
+}
+
+// Without Code Mode a failed call is saved as the text the model saw: a short message that is
+// neither JSON nor a page. A copy of a result that went wrong is still JSON-shaped or holds <page.
+const ERROR_TEXT_MAX_BYTES = 4096;
+const TEMPORARY_TEXT =
+  /\b(?:429|50[0-4]|rate[ _-]?limit(?:ed)?|too many requests|service[ _]unavailable|gateway[ _]time-?out|internal[ _]server[ _]error)\b/i;
+const ERROR_TEXT_DETAIL = {
+  temporary: "Notion answered with a temporary error, saved as text",
+  "notion-error": "Notion answered with an error, saved as text",
+};
+
+/** The problem a saved plain-text answer stands for, or null when it is no error answer. */
+function errorAnswer(text) {
+  const trimmed = text.trim();
+  if (
+    !trimmed ||
+    /^[[{]/.test(trimmed) ||
+    trimmed.includes("<page") ||
+    Buffer.byteLength(trimmed) > ERROR_TEXT_MAX_BYTES
+  ) {
+    return null;
+  }
+  return TEMPORARY_TEXT.test(trimmed) ? "temporary" : "notion-error";
 }
 
 const TEMPORARY_CODES = new Set([

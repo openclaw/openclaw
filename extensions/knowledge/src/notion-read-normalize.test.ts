@@ -1131,3 +1131,37 @@ it("15: never prints a title, path or page text", async () => {
   // The document itself holds the page, as it should.
   expect(page.document).toContain("Fixture paragraph one.");
 });
+
+it("16: reads an error answer saved as plain text as a Notion error, not as a bad copy", async () => {
+  const dir = tempDirs.make("notion-text-errors-");
+  const limitedDir = tempDirs.make("notion-text-errors-limited-");
+  // Without Code Mode a failed call is saved as the text the model saw, which is not JSON.
+  await writeFile(
+    searchFile(limitedDir, "2026-03-14", "2026-03-14"),
+    "Error: Notion API error 429 rate_limited: Too many requests for Fixture secret title",
+  );
+  const [limited, down, failed, empty] = await Promise.all([
+    candidates("created", "2026-03-14", "2026-03-14", limitedDir),
+    readPage(dir, "down", "MCP error -32603: Request failed with status 503 Service Unavailable"),
+    readPage(dir, "failed", "Error: Could not fetch Fixture secret title"),
+    readPage(dir, "empty", "   \n"),
+  ]);
+  expect(limited.json).toStrictEqual({
+    ok: false,
+    problem: "temporary",
+    detail: "Notion answered with a temporary error, saved as text",
+    file: "search-2026-03-14_2026-03-14.json",
+  });
+  expect(down.json).toMatchObject({ ok: false, problem: "temporary", file: "down.json" });
+  expect(failed.json).toStrictEqual({
+    ok: false,
+    problem: "notion-error",
+    detail: "Notion answered with an error, saved as text",
+    file: "failed.json",
+  });
+  for (const answer of [limited, down, failed]) {
+    expect(answer.stdout).not.toContain("Fixture secret title");
+  }
+  // An empty file is a copy that went wrong, not an answer from Notion.
+  expect(empty.json).toMatchObject({ ok: false, problem: "bad-result", file: "empty.json" });
+});
